@@ -1579,7 +1579,7 @@ export class ProductsImportTargetAdapter
     private readonly choice?: ProductsChoiceServices,
   ) {
     this.validator = new ProductsRowValidator(handler, prisma, parsers);
-    this.existing = new ProductsExistingWriter({ parsers, readProducts, readVariants, taxIds: (...args) => this.taxIds(...args), services: choice });
+    this.existing = new ProductsExistingWriter({ parsers, readProducts, readVariants, undoArchived: undoArchivedIds, taxIds: (...args) => this.taxIds(...args), services: choice });
   }
 
   /** D13: only stock and accounting are high impact; the quantity column has its own card. */
@@ -1753,16 +1753,41 @@ export class ProductsImportTargetAdapter
     const out = new Map<number, ImportRowIssue>();
     if (scope.table_ids.length < 2) return out;
     const db = this.prisma.withoutScope() as unknown as ExistingRawClient;
+    const found = await fileRowsWith(db, scope, null);
+    const skusOf = this.skusOfSheets(found);
     const first = new Map<string, ImportFileRow>();
-    for (const row of await fileRowsWith(db, scope, 'sku')) {
-      const sku = textKey(row.data.sku) as string;
-      const other = first.get(sku);
-      if (!other) first.set(sku, row);
-      else if (other.table_id !== row.table_id) {
+    for (const row of found) {
+      for (const sku of skusOf.get(row.id) ?? []) {
+        const key = textKey(sku) as string;
+        const other = first.get(key);
+        if (!other) first.set(key, row);
+        if (!other || other.table_id === row.table_id || out.has(row.id)) continue;
         out.set(
           row.id,
-          issue('sku', SKU_REPEATED_IN_FILE, `El SKU ${String(text(row.data.sku))} ya está en la ${fileRowOf(other, row)}, que se carga primero: esta fila saldrá con error. Cambia el SKU o exclúyela.`, 'warning'),
+          issue('sku', SKU_REPEATED_IN_FILE, `El SKU ${sku} ya está en la ${fileRowOf(other, row)}, que se carga primero: esta fila saldrá con error. Cambia el SKU o exclúyela.`, 'warning'),
         );
+      }
+    }
+    return out;
+  }
+
+  /** The SKUs each row writes: its own, and the ones the tree of its sheet makes («S; M; L» of CAM: CAM, CAM-S…). */
+  private skusOfSheets(found: readonly ImportFileRow[]): Map<number, string[]> {
+    const out = new Map(found.map((row) => [row.id, text(row.data.sku) ? [String(text(row.data.sku))] : []]));
+    const sheets = new Map<string, ImportFileRow[]>();
+    for (const row of found) {
+      const sheet = sheets.get(row.table_id);
+      if (sheet) sheet.push(row);
+      else sheets.set(row.table_id, [row]);
+    }
+    for (const sheet of sheets.values()) {
+      if (!sheet.some((row) => hasVariantSignals(row.data))) continue;
+      const { groups } = buildGroups(sheet.map((row) => ({ ...row, row_ref: `0:0:${row.row_number}` })), new Map(), this.parsers);
+      for (const { node, head_row_id, variant_row_ids } of groups) {
+        if (node.variants.length === 0) continue;
+        const own = new Map<number, string[]>([[head_row_id, node.sku ? [node.sku] : []]]);
+        node.variants.forEach(({ sku }, i) => own.set(variant_row_ids[i], [...(own.get(variant_row_ids[i]) ?? []), ...(sku ? [sku] : [])]));
+        for (const [id, skus] of own) out.set(id, skus);
       }
     }
     return out;

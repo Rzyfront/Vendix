@@ -35,8 +35,8 @@ export interface ImportFileRepeatHooks {
 export const hasFileRepeats = <T>(handler: T): handler is T & ImportFileRepeatHooks =>
   !!handler && typeof (handler as Partial<ImportFileRepeatHooks>).fileRepeats === 'function';
 
-/** Rows still in the load that are not a record of the store, with something in `field`; `only` narrows them. */
-export async function fileRowsWith(db: ExistingRawClient, scope: ImportFileScope, field: string, only: Prisma.Sql = Prisma.empty): Promise<ImportFileRow[]> {
+/** Rows still in the load that are not a record of the store, with something in `field` (`null`: all of them); `only` narrows them. */
+export async function fileRowsWith(db: ExistingRawClient, scope: ImportFileScope, field: string | null, only: Prisma.Sql = Prisma.empty): Promise<ImportFileRow[]> {
   const found = await importScopedQueryRaw<(Omit<ImportFileRow, 'id'> & { id: bigint | number })[]>(
     db,
     importScopedSql`
@@ -45,7 +45,7 @@ export async function fileRowsWith(db: ExistingRawClient, scope: ImportFileScope
       WHERE ${tenantSql({ store_id: scope.store_id }, 'r')} AND r."run_id" = ${scope.run_id}
         AND r."table_id"::text = ANY(${[...scope.table_ids]}::text[])
         AND r."excluded" = false AND r."action" <> 'skip' AND r."matched_by" IS NULL
-        AND btrim(coalesce(r."data" ->> ${field}::text, '')) <> '' ${only}
+        ${field === null ? Prisma.empty : Prisma.sql`AND btrim(coalesce(r."data" ->> ${field}::text, '')) <> ''`} ${only}
       ORDER BY r."table_id", r."row_number", r."id"`,
   );
   return found.map((row) => ({ ...row, id: Number(row.id), row_number: Number(row.row_number), data: row.data ?? {} }));

@@ -67,6 +67,8 @@ export interface ProductsExistingDeps {
   /** Snapshots the undo restores, by id. */
   readProducts(db: Tx, storeId: number, ids: number[]): Promise<Map<number, Record<string, unknown>>>;
   readVariants(db: Tx, storeId: number, where: { productIds: number[] }): Promise<Map<number, Record<string, unknown> & { product_id: number }>>;
+  /** Categories and brands an import undo archived: the load brings them back without asking. */
+  undoArchived(db: Tx, storeId: number): Promise<Record<'categories' | 'brands', ReadonlySet<number>>>;
   taxIds(db: Tx, storeId: number, organizationId: number, names: string[]): Promise<Map<string, number>>;
   services?: ProductsChoiceServices;
 }
@@ -167,6 +169,10 @@ const attributesKey = (attributes: Record<string, string>): string =>
     .map(([axis, value]) => `${headerKey(axis)}=${nameKey(value)}`)
     .sort()
     .join('|');
+
+/** The row speaks of the product itself, not only of one of its variants. */
+const ownsProduct = (head: ImportChosenRow, alsoVariant: boolean, record: ProductRecord): boolean =>
+  !alsoVariant || textKey(head.data.sku) === textKey(record.sku);
 
 const axisField = (axis: string): string => DIRECT_VARIANT_AXES.find((a) => headerKey(a.label) === headerKey(axis))?.field ?? 'attr_value_1';
 
@@ -407,7 +413,6 @@ export class ProductsExistingWriter {
       const value = cell(field);
       return value === undefined || value === null ? value : (parse(cellText(value)) ?? undefined);
     };
-    const ownsProduct = !alsoVariant || textKey(data.sku) === textKey(record.sku);
 
     put('name', 'name', text(cell('name', true)) ?? undefined);
     const derived = textKey(data.sku) === textKey(data.barcode);
@@ -416,7 +421,7 @@ export class ProductsExistingWriter {
       if (sku && !derived && textKey(sku) !== textKey(record.sku)) put('sku', 'sku', sku);
       put('barcode', 'barcode', read('barcode', text));
     }
-    if (ownsProduct) {
+    if (ownsProduct(head, alsoVariant, record)) {
       put('base_price', 'base_price', filled(data, 'base_price') ? (parsers.parseMoney(cellText(data.base_price)) ?? undefined) : undefined, 'number');
       const sale = read('sale_price', (value) => parsers.parseMoney(value));
       const onSale = read('is_on_sale', (value) => parsers.parseBoolean(value));
@@ -434,8 +439,8 @@ export class ProductsExistingWriter {
     const service = record.product_type === 'service';
     if (!service) put('weight', 'weight', read('weight', (value) => parsers.parseMoney(value)), 'number');
 
-    await this.brandPatch(cell('brand_name'), record, refs, loading, plan, patch);
-    await this.categoriesPatch(cell('category_names'), record, refs, loading, plan, patch);
+    await this.brandPatch(cell('brand_name'), record, ctx, refs, loading, plan, patch);
+    await this.categoriesPatch(cell('category_names'), record, ctx, refs, loading, plan, patch);
     await this.taxesPatch(cell('tax_category_names'), record, ctx, plan, patch);
     await this.trackingPatch(head, record, ctx, plan, patch);
 
@@ -452,6 +457,7 @@ export class ProductsExistingWriter {
   private async brandPatch(
     value: unknown,
     record: ProductRecord,
+    ctx: ApplyCtx,
     refs: ReturnType<ProductsExistingWriter['references']>,
     loading: boolean,
     plan: ImportExistingPlan,
@@ -463,7 +469,7 @@ export class ProductsExistingWriter {
     if (found && found.id === record.brand_id) return;
     const changes = changeOf('brand_name', record.brands?.name, name, 'list', true);
     if (changes.length === 0) return;
-    if (name && loading && found?.state !== 'active') {
+    if (name && (loading ? found?.state !== 'active' : await this.staysArchived('brands', found, ctx))) {
       plan.issues.push(this.missingReference('brand_name', 'marca', name, found));
       return;
     }
@@ -474,6 +480,7 @@ export class ProductsExistingWriter {
   private async categoriesPatch(
     value: unknown,
     record: ProductRecord,
+    ctx: ApplyCtx,
     refs: ReturnType<ProductsExistingWriter['references']>,
     loading: boolean,
     plan: ImportExistingPlan,
@@ -484,12 +491,10 @@ export class ProductsExistingWriter {
     const found = await Promise.all(wanted.map((name) => refs('categories', name)));
     const ids = [...new Set(found.flatMap((ref) => ref?.id ?? []))];
     if (found.every(Boolean) && sameSet(ids, record.product_categories.map((c) => c.category_id))) return;
-    if (loading) {
-      const missing = found.findIndex((ref) => ref?.state !== 'active');
-      if (missing >= 0) {
-        plan.issues.push(this.missingReference('category_names', 'categoría', wanted[missing], found[missing]));
-        return;
-      }
+    for (const [i, ref] of found.entries()) {
+      if (loading ? ref?.state === 'active' : !(await this.staysArchived('categories', ref, ctx))) continue;
+      plan.issues.push(this.missingReference('category_names', 'categoría', wanted[i], ref));
+      return;
     }
     plan.changes.push({
       field: 'category_names',
@@ -497,6 +502,12 @@ export class ProductsExistingWriter {
       after: wanted.join(', ') || null,
     });
     patch.category_ids = ids;
+  }
+
+  /** One a person archived: the load does not bring it back, so the preview does not promise it. */
+  private async staysArchived(kind: 'categories' | 'brands', found: CatalogRef | null, ctx: ApplyCtx): Promise<boolean> {
+    if (!found || found.state === 'active') return false;
+    return !(await this.deps.undoArchived(ctx.tx, ctx.snapshot.store_id))[kind].has(found.id);
   }
 
   private missingReference(field: string, noun: string, name: string, found: CatalogRef | null): ImportRowIssue {
@@ -617,8 +628,8 @@ export class ProductsExistingWriter {
     const price = item.price_override;
     if (price !== undefined) {
       const effective = own.price_override ?? record.base_price;
-      // The row of the product already shows the price its variants inherit.
-      const inherited = row.id === head?.id && own.price_override === null;
+      // The row of the product already shows the price its variants inherit: one of a variant alone does not.
+      const inherited = row.id === head?.id && own.price_override === null && ownsProduct(head, single, record);
       if (!sameNumber(effective, price) && !inherited) show(changeOf('base_price', effective, price, 'number'));
       const next = sameNumber(price, nextBase) ? null : price;
       if (!sameNumber(own.price_override, next)) data.price_override = next;
@@ -779,23 +790,22 @@ export class ProductsExistingWriter {
     return out;
   }
 
-  /** An archived product comes back only while nobody took its codes nor its address. */
+  /** An archived product comes back only while nobody took its address, nor its codes or the ones of its variants. */
   private async reactivationIssues(unit: ProductExistingUnit, record: ProductRecord, patch: ProductPatch, ctx: ApplyCtx): Promise<void> {
-    const taken = await ctx.tx.products.findFirst({
-      where: {
-        store_id: ctx.snapshot.store_id,
-        id: { not: record.id },
-        state: { not: 'archived' },
-        OR: [
-          { slug: record.slug },
-          ...(record.sku ? [{ sku: { equals: record.sku, mode: 'insensitive' as const } }] : []),
-          ...(record.barcode ? [{ barcode: record.barcode }] : []),
-        ],
-      },
-      select: { name: true },
-    });
-    if (!taken) return;
-    patch.byRow.get(unit.rows[0].id)?.issues.push(issueOf('sku', 'key_in_use', `No se puede reactivar: «${taken.name}» ya usa su nombre o sus códigos.`));
+    const own = [record, ...record.product_variants];
+    const codes = [
+      ...own.flatMap(({ sku }) => (sku ? [{ sku: { equals: sku, mode: 'insensitive' as const } }] : [])),
+      ...own.flatMap(({ barcode }) => (barcode ? [{ barcode }] : [])),
+    ];
+    const live = { store_id: ctx.snapshot.store_id, id: { not: record.id }, state: { not: 'archived' as const } };
+    const product = await ctx.tx.products.findFirst({ where: { ...live, OR: [{ slug: record.slug }, ...codes] }, select: { name: true } });
+    const variant =
+      product || codes.length === 0
+        ? null
+        : await ctx.tx.product_variants.findFirst({ where: { products: live, OR: codes }, select: { products: { select: { name: true } } } });
+    const name = product?.name ?? variant?.products?.name;
+    if (!name) return;
+    patch.byRow.get(unit.rows[0].id)?.issues.push(issueOf('sku', 'key_in_use', `No se puede reactivar: «${name}» ya usa su nombre o sus códigos.`));
   }
 
   // ── Quantity ───────────────────────────────────────────────────────────────

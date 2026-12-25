@@ -707,6 +707,7 @@ export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImp
         document: CUSTOMER_DOCUMENT,
         tracked: adapter.trackedColumns,
         rowDocument,
+        withPerson: withCustomerPerson,
         otherStoreCustomer: (row, ctx) => adapter.otherStoreCustomer(row, ctx),
       },
       customers,
@@ -766,7 +767,8 @@ export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImp
         if (names.length > 0 && !names.some((name) => stored.includes(name))) return [];
         const document = canonicalPartyDocument(row.data, CUSTOMER_DOCUMENT, 'by_person_type');
         if (document.type === 'NIT' && document.expectedDv !== record.verification_digit) return [];
-        const person = nameKey(row.data.person_type);
+        // As the writer saved it: «Persona jurídica» is `JURIDICA`, and so is a NIT without a type.
+        const person = nameKey(withCustomerPerson(row).data.person_type);
         if (person && person !== nameKey(record.person_type)) return [];
         if (!savedConsents(row.data, record)) return [];
         return isEmptyValue(row.data.address_line_1) || record.addresses.some((address) => savedAddress(row.data, address, 'whole')) ? [row.id] : [];

@@ -284,6 +284,7 @@ function stockReasons(tx: Db, run: Run): Promise<{ table_id: string; reason: str
           SELECT o."source_id", o."table_key", o."row_number", NULL::bigint AS table_id, NULL::text AS reason
           FROM "import_row_outcomes" o
           WHERE o."run_id" = ${run.id} AND ${tenantSql(store, 'o')} AND o."failure_code" = ${IMPORT_STOCK_NOT_LOADED}
+            AND o."outcome" = 'created'
           UNION ALL
           SELECT t."source_id", t."table_key", s."row_number", t."id", COALESCE(${safeCode(Prisma.sql`i.issue ->> 'reason'`)}, 'other')
           FROM "import_staging_rows" s
@@ -304,19 +305,20 @@ function stockReasons(tx: Db, run: Run): Promise<{ table_id: string; reason: str
 async function readTally(tx: Db, run: Run): Promise<ImportRunTally> {
   const store = { store_id: run.store_id };
   const rows = await importScopedQueryRaw<
-    { table_id: string; source_id: number; counted: boolean; retry: boolean; outcome: string | null; n: number; no_stock: number }[]
+    { table_id: string; source_id: number; counted: boolean; retry: boolean; outcome: string | null; n: number; no_stock: number; kept_stock: number }[]
   >(
     tx,
     // Counted before the join: one read of the results, not one per table.
     importScopedSql`WITH counts AS MATERIALIZED (
         SELECT o."source_id", o."table_key", o."outcome", COUNT(*)::int AS n,
-          (COUNT(*) FILTER (WHERE o."failure_code" = ${IMPORT_STOCK_NOT_LOADED} AND o."outcome" = 'created'))::int AS no_stock
+          (COUNT(*) FILTER (WHERE o."failure_code" = ${IMPORT_STOCK_NOT_LOADED} AND o."outcome" = 'created'))::int AS no_stock,
+          (COUNT(*) FILTER (WHERE o."failure_code" = ${IMPORT_STOCK_NOT_LOADED} AND o."outcome" = 'updated'))::int AS kept_stock
         FROM "import_row_outcomes" o
         WHERE o."run_id" = ${run.id} AND ${tenantSql(store, 'o')}
         GROUP BY o."source_id", o."table_key", o."outcome"
       )
       SELECT t."id"::text AS table_id, t."source_id", (t."row_ledger" IS NOT NULL) AS counted, ${isRetry} AS retry,
-        c."outcome", COALESCE(c.n, 0) AS n, COALESCE(c.no_stock, 0) AS no_stock
+        c."outcome", COALESCE(c.n, 0) AS n, COALESCE(c.no_stock, 0) AS no_stock, COALESCE(c.kept_stock, 0) AS kept_stock
       FROM "import_tables" t
       LEFT JOIN counts c ON c."source_id" = t."source_id" AND c."table_key" = t."table_key"
       WHERE t."run_id" = ${run.id} AND ${tenantSql(store, 't')} AND NOT ${isReplaced}
@@ -325,7 +327,7 @@ async function readTally(tx: Db, run: Run): Promise<ImportRunTally> {
   );
   const reasons = rows.some((row) => row.no_stock > 0) ? await stockReasons(tx, run) : [];
   const tables = new Map<string, ImportStoredTableTally>();
-  const total = { received: 0, outcomes: emptyOutcomes(), created_without_stock: 0 };
+  const total: ImportRunTally['total'] = { received: 0, outcomes: emptyOutcomes(), created_without_stock: 0 };
   for (const row of rows) {
     const table = tables.get(row.table_id) ?? {
       table_id: row.table_id,
@@ -345,6 +347,10 @@ async function readTally(tx: Db, run: Run): Promise<ImportRunTally> {
     total.outcomes[outcome] += row.n;
     total.received += row.n;
     total.created_without_stock += row.no_stock;
+    if (row.kept_stock > 0) {
+      table.updated_without_stock = (table.updated_without_stock ?? 0) + row.kept_stock;
+      total.updated_without_stock = (total.updated_without_stock ?? 0) + row.kept_stock;
+    }
   }
   for (const { table_id, reason, n } of reasons) {
     const table = tables.get(table_id);

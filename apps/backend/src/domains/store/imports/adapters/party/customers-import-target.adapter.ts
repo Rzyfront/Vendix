@@ -399,7 +399,7 @@ function customerPersonType(data: Record<string, unknown>): 'JURIDICA' | 'NATURA
  * a company whose file has a single name column («Nombre o razón social» of
  * Alegra, «Nombre tercero» of Siigo). The staging row is never mutated.
  */
-export function withCustomerPerson(row: ImportStagingRow): ImportStagingRow {
+export function withCustomerPerson<R extends { data: Record<string, unknown> }>(row: R): R {
   const person_type = customerPersonType(row.data);
   if (person_type === null) return row;
   const named = person_type === 'JURIDICA' && isEmptyValue(row.data.legal_name) && !isEmptyValue(row.data.full_name);

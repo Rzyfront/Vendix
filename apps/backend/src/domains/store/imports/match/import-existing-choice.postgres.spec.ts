@@ -119,6 +119,8 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
   let undoService: ImportRevertService;
   let undoRunner: ImportRevertRunner;
   let queue: MemoryQueue;
+  /** What the person who loads may do. */
+  const granted = new FixedPermissions('all');
   let current: SpecStore;
 
   const db = () => prisma.withoutScope() as any;
@@ -315,7 +317,7 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
       new ImportApplyLockService(new FakeRedis() as any),
       registry,
       new PrismaImportApplyTransactions(prisma),
-      new FixedPermissions('all'),
+      granted,
       new ManualSignals(),
       clock,
     );
@@ -334,6 +336,7 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
       .mockImplementation((tx: any) => costing.resolveCostingMethod(current.organization_id, current.store_id, tx));
   });
   afterEach(() => {
+    granted.granted = 'all';
     jest.restoreAllMocks();
   });
   afterAll(async () => {
@@ -527,6 +530,138 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     await chooseAll(a, p, 'update');
     const missing = (await inStore(a, async () => view.view(await runOf(p)), onlyCreate)).missing_permissions;
     expect(missing).toEqual([expect.objectContaining({ target: 'suppliers', movement: 'upsert' })]);
+    // Nor does the load itself, when the permission was taken away after «Importar».
+    granted.granted = onlyCreate;
+    const { items } = await load(a, p);
+    expect(items).toEqual([]);
+    expect((await db().suppliers.findUnique({ where: { id: old.id } })).name).toBe(old.name);
+  });
+
+  // ─── Direcciones, permisos de contacto y tipo de persona ────────────────
+
+  const CONTACT = ['document_type', 'document_number', 'first_name', 'last_name', 'address_line_1', 'city', 'municipality_code', 'contact_consent'];
+  const consentsOf = (record: any): string[] => record.store_users.map((l: any) => [l.whatsapp_consent, l.sms_consent, l.email_consent, l.ai_ads_consent].join());
+  const saveAddress = (store: SpecStore, data: Record<string, unknown>) =>
+    db().addresses.create({ data: { store_id: store.store_id, address_line1: 'Calle 1 # 2-3', city: 'Cali', country_code: 'CO', ...data } });
+
+  it.each(['update', 'replace'] as const)('clientes, «%s»: la dirección con código DANE se agrega y el permiso de contacto cambia; deshacer quita la una y devuelve el otro', async (choice) => {
+    const a = await createStore('A');
+    const old = await customer(a, { document_type: 'CC', document_number: nit() });
+    await saveAddress(a, { user_id: old.id, type: 'shipping', is_primary: true });
+    const [before] = await photo('users', [old.id]);
+    const p = await preview(a, 'customers', CONTACT, [['CC', old.document_number, old.first_name, old.last_name, 'Carrera 70 # 10-20', 'Medellín', '05001', 'Sí']]);
+    await chooseAll(a, p, choice);
+    const [row] = await rowsOf(a, p);
+    expect(row.action).toBe('update');
+    expect(changed(row)).toEqual({ address_line_1: [null, 'Carrera 70 # 10-20, Medellín'], contact_consent: [null, 'Sí'] });
+    expect(codes(row)).toContain('address_added');
+    expect((await load(a, p)).counters).toMatchObject({ updated: 1, errors: 0 });
+    const [now] = await photo('users', [old.id]);
+    expect(now.addresses).toHaveLength(2);
+    expect(now.addresses.find((x: any) => x.city === 'Medellín')).toMatchObject({ address_line1: 'Carrera 70 # 10-20', municipality_code: '05001', is_primary: false, store_id: a.store_id });
+    expect(now.addresses.find((x: any) => x.city === 'Cali')).toEqual(before.addresses[0]);
+    expect(consentsOf(now)).toEqual([expect.stringMatching(/^opted_in,opted_in,opted_in,/)]);
+    expect(await undo(a, p)).toBe('reverted');
+    const [back] = await photo('users', [old.id]);
+    expect(back.addresses).toEqual(before.addresses);
+    expect(consentsOf(back)).toEqual(consentsOf(before));
+    expect({ ...back, store_users: null }).toEqual({ ...before, store_users: null });
+  });
+
+  it('un código DANE que no existe es error de su fila y no tumba la elección de las demás', async () => {
+    const a = await createStore('A');
+    const [bad, good] = [await customer(a, { document_type: 'CC', document_number: nit() }), await customer(a, { document_type: 'CC', document_number: nit() })];
+    const p = await preview(a, 'customers', CONTACT, [
+      ['CC', bad.document_number, bad.first_name, bad.last_name, 'Carrera 1', 'Medellín', '99999', ''],
+      ['CC', good.document_number, 'Nombre', good.last_name, '', '', '', ''],
+    ]);
+    expect(await chooseAll(a, p, 'update')).toMatchObject({ updated: 2 });
+    const rows = await rowsOf(a, p);
+    expect(rows.map((r) => r.action)).toEqual(['error', 'update']);
+    expect(codes(rows[0])).toContain('invalid_municipality');
+    expect(await edit(a, p, 0, { municipality_code: '05001' })).toMatchObject({ action: 'update' });
+    expect((await load(a, p)).counters).toMatchObject({ updated: 2, errors: 0 });
+  });
+
+  it('«Reemplazar» un cliente con la dirección y el permiso vacíos los conserva, y la fila lo dice', async () => {
+    const a = await createStore('A');
+    const old = await customer(a, { document_type: 'CC', document_number: nit() });
+    await saveAddress(a, { user_id: old.id, type: 'shipping', is_primary: true });
+    await db().store_users.updateMany({ where: { user_id: old.id }, data: { whatsapp_consent: 'opted_in' } });
+    const p = await preview(a, 'customers', CONTACT, [['CC', old.document_number, 'Nombre', old.last_name, '', '', '', '']]);
+    await chooseAll(a, p, 'replace');
+    expect(codes((await rowsOf(a, p))[0])).toEqual(expect.arrayContaining(['address_kept', 'consent_kept']));
+    expect((await load(a, p)).counters).toMatchObject({ updated: 1, errors: 0 });
+    const [now] = await photo('users', [old.id]);
+    expect([now.first_name, now.addresses.length, now.store_users[0].whatsapp_consent]).toEqual(['Nombre', 1, 'opted_in']);
+  });
+
+  it('proveedores: «Actualizar» le pone la dirección nueva y con «Reemplazar» la vacía se la quita; deshacer devuelve la de antes', async () => {
+    const a = await createStore('A');
+    const fields = ['code', 'name', 'address_line1', 'city'];
+    const cases: [ImportExistingChoice, Cells, unknown][] = [
+      ['update', ['Avenida 9 # 1-1', 'Bogotá'], { address_line1: 'Avenida 9 # 1-1', city: 'Bogotá' }],
+      ['update', ['', ''], { address_line1: 'Calle 1 # 2-3', city: 'Cali' }],
+      ['replace', ['', ''], null],
+    ];
+    for (const [choice, address, expected] of cases) {
+      const own = await saveAddress(a, { organization_id: a.organization_id });
+      const old = await supplier(a, { address_id: own.id });
+      const before = await photo('suppliers', [old.id]);
+      const p = await preview(a, 'suppliers', fields, [[old.code, `Otro ${uid()}`, ...address]]);
+      await chooseAll(a, p, choice);
+      const [row] = await rowsOf(a, p);
+      expect(row.action).toBe('update');
+      expect('address_line1' in changed(row)).toBe(choice === 'replace' || address[0] !== '');
+      expect((await load(a, p)).counters).toMatchObject({ updated: 1, errors: 0 });
+      const [now] = await photo('suppliers', [old.id]);
+      if (expected === null) expect([now.address_id, now.addresses]).toEqual([null, null]);
+      else expect(now.addresses).toMatchObject(expected as object);
+      expect(await undo(a, p)).toBe('reverted');
+      expect(await photo('suppliers', [old.id])).toEqual(before);
+    }
+  });
+
+  it.each(['JURIDICA', 'Persona jurídica', ''])('una empresa con una sola columna de nombre («%s») cambia su razón social, y deshacer la devuelve', async (person) => {
+    const a = await createStore('A');
+    const old = await customer(a, { document_type: 'NIT', document_number: nit(), person_type: 'JURIDICA', first_name: '', last_name: '', legal_name: 'Acme SAS' });
+    const before = await photo('users', [old.id]);
+    const p = await preview(a, 'customers', ['document_type', 'document_number', 'person_type', 'full_name'], [['NIT', old.document_number, person, 'Acme Renovada SAS']]);
+    await chooseAll(a, p, 'update');
+    expect(changed((await rowsOf(a, p))[0])).toEqual({ legal_name: ['Acme SAS', 'Acme Renovada SAS'] });
+    expect((await load(a, p)).counters).toMatchObject({ updated: 1, errors: 0 });
+    expect((await photo('users', [old.id]))[0]).toMatchObject({ person_type: 'JURIDICA', legal_name: 'Acme Renovada SAS' });
+    expect(await undo(a, p)).toBe('reverted');
+    expect(await photo('users', [old.id])).toEqual(before);
+  });
+
+  it('una persona natural con NIT no se vuelve empresa porque el archivo no diga el tipo; y una que sí lo diga necesita NIT', async () => {
+    const a = await createStore('A');
+    const natural = await customer(a, { document_type: 'NIT', document_number: nit(), first_name: 'Ana', last_name: 'Torres' });
+    const p = await preview(a, 'customers', ['document_type', 'document_number', 'full_name', 'phone'], [['NIT', natural.document_number, 'Ana Torres', '3001112233']]);
+    await chooseAll(a, p, 'update');
+    expect(changed((await rowsOf(a, p))[0])).toEqual({ phone: [null, '3001112233'] });
+    expect((await load(a, p)).counters).toMatchObject({ updated: 1, errors: 0 });
+    expect((await photo('users', [natural.id]))[0]).toMatchObject({ person_type: null, legal_name: null, first_name: 'Ana' });
+
+    const cc = await customer(a, { document_type: 'CC', document_number: nit() });
+    const q = await preview(a, 'customers', ['email', 'person_type', 'full_name'], [[cc.email, 'Jurídica', 'Ana Torres SAS']]);
+    await chooseAll(a, q, 'update');
+    const [refused] = await rowsOf(a, q);
+    expect([refused.action, codes(refused).includes('legal_person_needs_nit')]).toEqual(['error', true]);
+  });
+
+  it('de jurídica a natural: el antes y después dice que pierde la razón social', async () => {
+    const a = await createStore('A');
+    const old = await customer(a, { document_type: 'NIT', document_number: nit(), person_type: 'JURIDICA', first_name: '', last_name: '', legal_name: 'Acme SAS' });
+    const before = await photo('users', [old.id]);
+    const p = await preview(a, 'customers', ['document_type', 'document_number', 'person_type', 'first_name', 'last_name'], [['NIT', old.document_number, 'Natural', 'Ana', 'Torres']]);
+    await chooseAll(a, p, 'update');
+    expect(changed((await rowsOf(a, p))[0])).toMatchObject({ legal_name: ['Acme SAS', null], first_name: [null, 'Ana'] });
+    expect((await load(a, p)).counters).toMatchObject({ updated: 1, errors: 0 });
+    expect((await photo('users', [old.id]))[0]).toMatchObject({ person_type: 'NATURAL', legal_name: null, first_name: 'Ana', last_name: 'Torres' });
+    expect(await undo(a, p)).toBe('reverted');
+    expect(await photo('users', [old.id])).toEqual(before);
   });
 
   // ─── Inventario ─────────────────────────────────────────────────────────
@@ -627,6 +762,18 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     await db().workflow_approval_gates.updateMany({ where: { store_id: a.store_id }, data: { status: 'approved' } });
     expect((await load(a, p)).counters).toMatchObject({ updated: 1, errors: 0 });
     expect(await stockOf(old.id)).toBe(12);
+
+    // «Excluir conteos y ajustes»: the rest of the row is loaded and its stock stays.
+    const q = await preview(a, 'products', ['sku', 'name', 'base_price', 'stock_quantity'], [[old.sku, old.name, 1_800, 20]]);
+    await chooseAll(a, q, 'update');
+    await db().import_decisions.updateMany({ where: { run_id: q.run.id, kind: 'approval' }, data: { status: 'resolved', chosen: { value: 'exclude' } } });
+    await inStore(a, () => validation.revalidateTable(q.run, q.table_id));
+    const [row] = await rowsOf(a, q);
+    expect(changed(row)).toEqual({ base_price: ['1500', '1800'] });
+    expect(codes(row)).toContain('count_excluded');
+    expect((await load(a, q)).counters).toMatchObject({ updated: 1, errors: 0 });
+    expect([Number((await db().products.findUnique({ where: { id: old.id } })).base_price), await stockOf(old.id)]).toEqual([1_800, 12]);
+    expect(await db().workflow_approval_gates.count({ where: { store_id: a.store_id } })).toBe(1);
   });
 
   // ─── Productos con variantes ────────────────────────────────────────────
@@ -678,6 +825,26 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     expect([now.id, Number(now.price_override), await stockOf(parent.id, now.id)]).toEqual([s.id, 1_200, 9]);
     expect([xl.attributes, Number(xl.price_override), await stockOf(parent.id, xl.id)]).toEqual([{ Talla: 'XL' }, 1_300, 6]);
     expect(Number((await db().products.findUnique({ where: { id: parent.id } })).base_price)).toBe(1_000);
+  });
+
+  it.each([
+    { s: 50_000, m: 50_000, shown: [['1000', '50000'], ['1000', '50000']] },
+    { s: 50_000, m: 1_000, shown: [['1000', '50000'], undefined] },
+  ])('una fila por talla, sin la del producto: el precio de la primera también se muestra y se escribe ($s y $m)', async ({ s, m, shown }) => {
+    const a = await createStore('A');
+    const parent = await shirt(a, ['S', 'M']);
+    const p = await preview(a, 'products', ['sku', 'name', 'base_price', 'variant_size'], [
+      [`${parent.sku}-S`, parent.name, s, 'S'],
+      [`${parent.sku}-M`, parent.name, m, 'M'],
+    ]);
+    await chooseAll(a, p, 'update');
+    expect((await rowsOf(a, p)).map((r) => changed(r).base_price)).toEqual(shown);
+    expect((await load(a, p)).counters).toMatchObject({ errors: 0 });
+    const price = async () => (await variantsOf(parent.id)).map((v) => (v.price_override === null ? null : Number(v.price_override)));
+    expect(await price()).toEqual([m === 1_000 ? null : m, s]);
+    expect(Number((await db().products.findUnique({ where: { id: parent.id } })).base_price)).toBe(1_000);
+    expect(await undo(a, p)).toBe('reverted');
+    expect(await price()).toEqual([null, null]);
   });
 
   it('la elección de una fila va con todo su producto', async () => {
@@ -743,6 +910,36 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
       expect([stock, results[0].outcome]).toEqual([0, 'existing']);
       expect(shown?.entries_count ?? 0).toBe(0);
     }
+  });
+
+  it('un producto que archivó un deshacer no vuelve si otro ya tomó el SKU de una de sus variantes', async () => {
+    const a = await createStore('A');
+    const sku = `TALLAS-${uid()}`;
+    const fields = ['sku', 'name', 'base_price', 'variant_size'];
+    const first = await preview(a, 'products', fields, [[sku, `Tallas ${sku}`, 1_000, 'S; M']]);
+    expect((await load(a, first)).counters).toMatchObject({ created: 1 });
+    expect(await undo(a, first)).toBe('reverted');
+    const p = await preview(a, 'products', ['sku', 'name', 'base_price'], [[sku, `Tallas ${sku}`, 1_500]]);
+    await product(a, { sku: `${sku}-S` });
+    await chooseAll(a, p, 'update');
+    const [row] = await rowsOf(a, p);
+    expect([row.action, codes(row).includes('key_in_use')]).toEqual(['error', true]);
+  });
+
+  it('una marca que archivó una persona no se promete: la fila lo dice en la vista previa', async () => {
+    const a = await createStore('A');
+    const old = await product(a);
+    const name = `Archivada ${uid()}`;
+    const brand = await db().brands.create({ data: { store_id: a.store_id, name, slug: name.toLowerCase().replace(' ', '-'), state: 'archived' } });
+    const p = await preview(a, 'products', ['sku', 'name', 'base_price', 'brand_name'], [[old.sku, old.name, 2_000, name]]);
+    await chooseAll(a, p, 'update');
+    const [row] = await rowsOf(a, p);
+    expect([row.action, codes(row).includes('reference_missing')]).toEqual(['error', true]);
+    expect(changed(row)).not.toHaveProperty('brand_name');
+    await db().brands.update({ where: { id: brand.id }, data: { state: 'active' } });
+    await inStore(a, () => validation.revalidateTable(p.run, p.table_id));
+    expect((await load(a, p)).counters).toMatchObject({ updated: 1, errors: 0 });
+    expect((await db().products.findUnique({ where: { id: old.id } })).brand_id).toBe(brand.id);
   });
 
   it('marca y categorías del archivo se cambian y se deshacen; la que falta se crea', async () => {
@@ -835,5 +1032,17 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     expect(second.issues.find((i) => i.code === 'sku_repeated_in_file')?.message).toContain('fila 2 de «Hoja 1»');
     expect(codes(await edit(a, two, 0, { sku: `${sku}-B` }))).not.toContain('sku_repeated_in_file');
     expect((await load(a, one)).counters).toMatchObject({ created: 2, errors: 0 });
+  });
+
+  it('el SKU que arma «S; M; L» en una hoja y viene escrito en otra también se avisa', async () => {
+    const a = await createStore('A');
+    const sku = `ARMA-${uid()}`;
+    const [, two] = await previewSheets(a, 'products', [
+      { fields: ['name', 'sku', 'base_price', 'variant_size'], rows: [['Camisa', sku, 1, 'S; M; L']] },
+      { fields: ['name', 'sku', 'base_price'], rows: [['Suelta', `${sku}-M`, 2], ['Otra', `${sku}-XL`, 2]] },
+    ]);
+    const rows = await rowsOf(a, two);
+    expect(rows.map((r) => codes(r).includes('sku_repeated_in_file'))).toEqual([true, false]);
+    expect(rows[0].issues.find((i) => i.code === 'sku_repeated_in_file')?.message).toContain(`${sku}-M ya está en la fila 2 de «Hoja 1»`);
   });
 });

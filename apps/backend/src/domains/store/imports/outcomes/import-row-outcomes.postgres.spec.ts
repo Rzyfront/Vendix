@@ -312,6 +312,14 @@ describeTwoStores('Resultado por fila y recuento · Postgres (u6-21)', () => {
       const again = await expectCount(h, run.id, 12, { created: 12 });
       expect(again.total.created_without_stock).toBe(2);
       expect(again.tables[0].stock_reasons).toEqual({ variants_without_quantity: 2 });
+      expect(again.total.updated_without_stock).toBeUndefined();
+
+      // A row that changed a product the store had counts apart: it was not created.
+      await h.tx.$executeRawUnsafe(`UPDATE import_row_outcomes SET outcome = 'updated' WHERE run_id = $1 AND row_number = 7`, run.id);
+      await settleRowOutcomes(h.tx as any, { id: run.id, store_id: h.a.store_id });
+      const mixed = await expectCount(h, run.id, 12, { created: 11, updated: 1 });
+      expect(mixed.total).toMatchObject({ created_without_stock: 1, updated_without_stock: 1 });
+      expect(mixed.tables[0]).toMatchObject({ created_without_stock: 1, updated_without_stock: 1 });
     });
   });
 

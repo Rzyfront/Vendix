@@ -1,7 +1,8 @@
 import { Prisma } from '@prisma/client';
 import { CONSENT_KINDS, changesFromPermissions, parseConsentCell, recordConsentChanges, type ConsentChanges, type ConsentKind, type ConsentValue } from '../../../customers/consent/customer-consent';
 import type { CustomersService } from '../../../customers/customers.service';
-import { changedSincePreview, chosenRowError, type ChosenRowsWriter, type ChosenUnitPlan } from '../../apply/import-chosen-rows';
+import { findDianMunicipality } from '../../../invoicing/providers/dian-direct/constants/dian-geography';
+import { changedSincePreview, chosenRowError, writeSavedUnit, type ChosenRowsWriter, type ChosenUnitPlan } from '../../apply/import-chosen-rows';
 import type { ImportApplyRowEffect, ImportApplyRowResult } from '../../apply/import-apply.types';
 import type { ApplyCtx, RevertCtx } from '../../contracts/import-target-handler.types';
 import type { ImportRowIssue, ImportRunEffect } from '../../contracts/imports-contract';
@@ -11,7 +12,7 @@ import { customerLabel } from '../../match/import-existing.reader';
 import { IMPORT_MATCHED_OTHER_STORE, type ImportExistingChange } from '../../match/import-existing.types';
 import { computeImportAfterHash } from '../bulk-import-target.adapter';
 import { COLLATERAL_EFFECT_KIND, collateralEffect } from '../import-adapter.helpers';
-import { canonicalPartyDocument, isEmptyValue, type PartyDocumentFields } from './import-party-document';
+import { canonicalPartyDocument, isEmptyValue, partyPersonType, type PartyDocumentFields } from './import-party-document';
 import { ADDRESS_TABLE } from './party-existing-address';
 
 /**
@@ -26,6 +27,11 @@ import { ADDRESS_TABLE } from './party-existing-address';
 export type CustomersChoiceService = Pick<CustomersService, 'update' | 'findStoreLinkConflict' | 'announceContactChange'>;
 
 const CONSENT_TABLE = 'crm_consent_events';
+
+const NEEDS_NIT = {
+  code: 'legal_person_needs_nit',
+  message: 'Una persona jurídica se identifica con NIT. Cambia el tipo de documento o el tipo de persona.',
+};
 
 export const CONSENT_COLUMNS = {
   whatsapp: 'whatsapp_consent',
@@ -86,6 +92,8 @@ export interface CustomersExistingDeps {
   document: PartyDocumentFields;
   tracked: readonly string[];
   rowDocument(data: Record<string, unknown>): TypedDocument;
+  /** The row in the words of the writer: `JURIDICA`/`NATURAL`, and the legal name of a file with one name column. */
+  withPerson<R extends { data: Record<string, unknown> }>(row: R): R;
   /** Customer of another store of the organization `row` repeats, read now. */
   otherStoreCustomer(row: ImportChosenRow, ctx: ApplyCtx): Promise<number | null>;
 }
@@ -210,6 +218,11 @@ export class CustomersExistingWriter {
    * added to this one. None of its data is read, shown nor changed.
    */
   async link(row: ImportChosenRow, ctx: ApplyCtx): Promise<ImportApplyRowResult> {
+    const [result] = await writeSavedUnit([row], ctx, 'customers', async () => [await this.linkRow(row, ctx)]);
+    return result;
+  }
+
+  private async linkRow(row: ImportChosenRow, ctx: ApplyCtx): Promise<ImportApplyRowResult> {
     if (!this.customers) throw new Error('customers service missing: chosen rows cannot be written');
     const { store_id } = ctx.snapshot;
     const id = await this.deps.otherStoreCustomer(row, ctx);
@@ -242,12 +255,25 @@ export class CustomersExistingWriter {
     return Object.fromEntries(this.deps.tracked.map((column) => [column, (record as Record<string, unknown>)[column] ?? null]));
   }
 
+  /**
+   * The person type of the file, else the one the customer has. Without either
+   * a NIT means a company, as in `CustomersService.update`: only when nobody
+   * wrote the names of a natural person.
+   */
+  private asWritten(row: ImportChosenRow, record: CustomerRecord): ImportChosenRow {
+    if (partyPersonType(row.data.person_type)) return this.deps.withPerson(row);
+    if (record.person_type) return this.deps.withPerson({ ...row, data: { ...row.data, person_type: record.person_type } });
+    const natural = isEmptyValue(record.legal_name) && !(isEmptyValue(record.first_name) && isEmptyValue(record.last_name));
+    return natural ? row : this.deps.withPerson(row);
+  }
+
   private patchOf(
-    row: ImportChosenRow,
+    asked: ImportChosenRow,
     record: CustomerRecord,
     scope: ImportChosenScope,
     ctx: ApplyCtx,
   ): CustomerPatch {
+    const row = this.asWritten(asked, record);
     const { data } = row;
     const dto: Record<string, unknown> = {};
     const changes: ImportExistingChange[] = [];
@@ -259,8 +285,7 @@ export class CustomersExistingWriter {
       Object.assign(dto, values);
     };
 
-    const written = upper(data.person_type);
-    const person = written === 'JURIDICA' || written === 'NATURAL' ? written : (record.person_type ?? null);
+    const person = partyPersonType(data.person_type) ?? record.person_type ?? null;
     const legal = person === 'JURIDICA';
     const becomes = person !== (record.person_type ?? null);
     if (becomes) put(changeOf('person_type', record.person_type, person), { person_type: person });
@@ -274,14 +299,22 @@ export class CustomersExistingWriter {
       }
       if (!isEmptyValue(data.last_name)) put(changeOf('last_name', stored, text(data.last_name)), { last_name: text(data.last_name) });
     }
+    if (legal && isEmptyValue(data.legal_name) && !(isEmptyValue(data.first_name) && isEmptyValue(data.last_name))) {
+      issues.push({ field: 'first_name', code: 'names_not_used', message: 'Es una persona jurídica: su nombre es la razón social. Los nombres y apellidos de la fila no se cargan.', severity: 'warning' });
+    }
     if (legal && becomes) {
       changes.push(...changeOf('first_name', record.first_name, null, 'text', true), ...changeOf('last_name', record.last_name, null, 'text', true));
     }
     const legalName = chosenValue(row, 'legal_name', scope, { required: legal });
     if (legalName !== undefined) put(changeOf('legal_name', record.legal_name, text(legalName), 'text', true), { legal_name: text(legalName) });
+    // `CustomersService.update` takes the legal name away from who stops being a company.
+    else if (becomes && person === 'NATURAL' && record.person_type === 'JURIDICA') changes.push(...changeOf('legal_name', record.legal_name, null, 'text', true));
     if (legal && isEmptyValue(legalName) && isEmptyValue(record.legal_name)) error('legal_name', 'missing_legal_name', 'Una persona jurídica necesita su razón social.');
 
     this.documentPatch(row, record, scope, legal, put, error);
+    if (legal && becomes && !('document_type' in dto) && record.document_type && record.document_type !== 'NIT' && !issues.some((i) => i.code === NEEDS_NIT.code)) {
+      error(this.deps.document.type, NEEDS_NIT.code, NEEDS_NIT.message);
+    }
 
     const email = chosenValue(row, 'email', scope);
     if (email !== undefined) {
@@ -292,6 +325,7 @@ export class CustomersExistingWriter {
     if (phone !== undefined) put(changeOf('phone', record.phone, text(phone), 'phone', true), { phone: text(phone) });
 
     this.consentPatch(data, record, put);
+    this.keptNotices(row, record, scope, issues);
     const reactivates = record.state === 'archived';
     if (reactivates) changes.push({ field: 'record_state', before: 'Archivado', after: 'Activo' });
     return { dto, changes, issues, reactivates, address: this.addressPatch(data, record, changes, issues, ctx) };
@@ -327,7 +361,7 @@ export class CustomersExistingWriter {
     const same = cell === undefined || sameDocument(file, { number: record.document_number, type: record.document_type });
     const nextType = written ?? (same ? record.document_type : null) ?? (legal ? 'NIT' : file.type) ?? record.document_type ?? 'CC';
     if (legal && nextType !== 'NIT') {
-      error(type, 'legal_person_needs_nit', 'Una persona jurídica se identifica con NIT. Cambia el tipo de documento o el tipo de persona.');
+      error(type, NEEDS_NIT.code, NEEDS_NIT.message);
       return;
     }
     const canonical = canonicalPartyDocument(
@@ -362,6 +396,22 @@ export class CustomersExistingWriter {
       const now = [...new Set(kinds.map((kind) => link[CONSENT_COLUMNS[kind]]))];
       const before = now.length > 1 ? 'Solo algunos canales' : now[0] === 'opted_in' ? 'Sí' : now[0] === 'opted_out' ? 'No' : null;
       put([{ field, before, after: value ? 'Sí' : 'No' }], { [field]: value });
+    }
+  }
+
+  /** What «Reemplazar» does not clear although its cell comes empty: the person has to know. */
+  private keptNotices(row: ImportChosenRow, record: CustomerRecord, scope: ImportChosenScope, issues: ImportRowIssue[]): void {
+    const keep = (field: string, code: string, message: string) => issues.push({ field, code, message, severity: 'warning' });
+    if (record.addresses.length > 0 && chosenValue(row, 'address_line_1', scope) === null) {
+      keep('address_line_1', 'address_kept', 'La celda viene vacía, pero la dirección del cliente no se borra desde aquí. Quítala en su ficha.');
+    }
+    const [link] = record.store_users;
+    for (const field of ['contact_consent', 'smart_ads_consent'] as const) {
+      if (!link || chosenValue(row, field, scope) !== null) continue;
+      const kinds = CONSENT_KINDS.filter((kind) => changesFromPermissions({ [field]: true })[kind] !== undefined);
+      if (kinds.some((kind) => link[CONSENT_COLUMNS[kind]] === 'opted_in' || link[CONSENT_COLUMNS[kind]] === 'opted_out')) {
+        keep(field, 'consent_kept', 'La celda viene vacía: el permiso del cliente queda como está. Escribe «Sí» o «No» para cambiarlo.');
+      }
     }
   }
 
@@ -404,6 +454,9 @@ export class CustomersExistingWriter {
       return null;
     }
     changes.push({ field: 'address_line_1', before: null, after: `${line}, ${city}` });
+    if (record.addresses.length > 0) {
+      issues.push({ field: 'address_line_1', code: 'address_added', message: 'Se agrega como otra dirección del cliente: las que ya tiene se conservan.', severity: 'warning' });
+    }
     return {
       store_id: ctx.snapshot.store_id,
       user_id: record.id,

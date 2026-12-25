@@ -97,45 +97,59 @@ const isBadValue = (error: unknown): boolean => {
   return code === 'P2000' || code === 'P2020' || /\b2200[13]\b|value too long|out of range/i.test(String(message ?? ''));
 };
 
+type ChosenCtx = ApplyCtx & Partial<Pick<ImportApplyPageCtx, 'options'>>;
+
+/**
+ * One unit in its own savepoint of the page: what goes wrong with its rows
+ * takes back only them. A failure nobody expects still stops the page.
+ */
+export async function writeSavedUnit(
+  unit: readonly ImportChosenRow[],
+  ctx: ChosenCtx,
+  entity: ImportTargetKey,
+  write: () => Promise<ImportApplyRowResult[]>,
+  deadline = ctx.options?.deadline ?? Date.now() + DEFAULT_BUDGET_MS,
+): Promise<ImportApplyRowResult[]> {
+  const { tx } = ctx;
+  const wait = Math.min(LOCK_WAIT_MS, deadline - Date.now());
+  if (wait <= 0) return unit.map((row) => chosenRowError(row, 'page_time_exhausted', NO_TIME_MESSAGE));
+  await tx.$executeRawUnsafe(`SAVEPOINT ${SAVEPOINT}`);
+  try {
+    await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = ${Math.max(1, Math.floor(wait))}`);
+    const results = await write();
+    await tx.$executeRawUnsafe('SET LOCAL lock_timeout TO DEFAULT');
+    await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${SAVEPOINT}`);
+    return results;
+  } catch (error) {
+    const failure = isBusy(error)
+      ? { code: 'record_busy', message: BUSY_MESSAGE }
+      : error instanceof HttpException
+        ? { code: 'writer_rejected', message: messageOf(error) }
+        : isTaken(error)
+          ? { code: 'key_in_use', message: 'Un código o documento de la fila ya lo usa otro registro.' }
+          : isBadValue(error)
+            ? { code: 'writer_rejected', message: 'Un dato de la fila es más largo o más grande de lo que se puede guardar. Corrígelo.' }
+            : null;
+    if (!failure) throw error;
+    await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${SAVEPOINT}`);
+    logger.warn(`run=${ctx.run_public_id} ${entity} rows=${unit.map((row) => row.id).join(',')}: ${(error as Error)?.message}`);
+    return unit.map((row) => chosenRowError(row, failure.code, failure.message));
+  }
+}
+
 export async function writeChosenRows<P extends ChosenUnitPlan>(
   units: readonly ImportChosenRow[][],
-  ctx: ApplyCtx & Partial<Pick<ImportApplyPageCtx, 'options'>>,
+  ctx: ChosenCtx,
   writer: ChosenRowsWriter<P>,
 ): Promise<ImportApplyRowResult[]> {
   const out: ImportApplyRowResult[] = [];
-  const { tx } = ctx;
   const deadline = ctx.options?.deadline ?? Date.now() + DEFAULT_BUDGET_MS;
   const inRun = await updatedByRun(ctx, writer.entity, units.flatMap((unit) => unit.flatMap((row) => row.existing_id ?? [])));
   for (const unit of units) {
-    const wait = Math.min(LOCK_WAIT_MS, deadline - Date.now());
-    if (wait <= 0) {
-      out.push(...unit.map((row) => chosenRowError(row, 'page_time_exhausted', NO_TIME_MESSAGE)));
-      continue;
-    }
-    await tx.$executeRawUnsafe(`SAVEPOINT ${SAVEPOINT}`);
-    try {
-      await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = ${Math.floor(wait)}`);
-      const record = unit.find((row) => row.existing_id)?.existing_id ?? null;
-      const results = await writeUnit(unit, writer, record !== null && inRun.has(record));
-      if (record !== null && results.some((r) => r.status === 'updated')) inRun.add(record);
-      await tx.$executeRawUnsafe('SET LOCAL lock_timeout TO DEFAULT');
-      await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${SAVEPOINT}`);
-      out.push(...results);
-    } catch (error) {
-      const failure = isBusy(error)
-        ? { code: 'record_busy', message: BUSY_MESSAGE }
-        : error instanceof HttpException
-          ? { code: 'writer_rejected', message: messageOf(error) }
-          : isTaken(error)
-            ? { code: 'key_in_use', message: 'Un código o documento de la fila ya lo usa otro registro.' }
-            : isBadValue(error)
-              ? { code: 'writer_rejected', message: 'Un dato de la fila es más largo o más grande de lo que se puede guardar. Corrígelo.' }
-              : null;
-      if (!failure) throw error;
-      await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${SAVEPOINT}`);
-      logger.warn(`run=${ctx.run_public_id} ${writer.entity} rows=${unit.map((row) => row.id).join(',')}: ${(error as Error)?.message}`);
-      out.push(...unit.map((row) => chosenRowError(row, failure.code, failure.message)));
-    }
+    const record = unit.find((row) => row.existing_id)?.existing_id ?? null;
+    const results = await writeSavedUnit(unit, ctx, writer.entity, () => writeUnit(unit, writer, record !== null && inRun.has(record)), deadline);
+    if (record !== null && results.some((r) => r.status === 'updated')) inRun.add(record);
+    out.push(...results);
   }
   return out;
 }
