@@ -643,7 +643,9 @@ export class DispatchAnalyticsService {
 
     const truncated = routes.length > DISPATCH_EXPORT_LIMIT;
     // Rutas abiertas: «A recaudar» descuenta los abonos tardíos, como la planilla.
-    const capped = await withLiveRouteTotals(
+    // `StorePrismaService` devuelve filas sin tipo: sin esto se pierden sus columnas.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const capped = await withLiveRouteTotals<any>(
       this.prisma,
       truncated ? routes.slice(0, DISPATCH_EXPORT_LIMIT) : routes,
     );

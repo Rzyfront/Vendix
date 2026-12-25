@@ -119,7 +119,9 @@ describeDestructiveE2E('Cierre detallado de ruta contra Postgres real (QUI-1376)
   const notes = new DispatchNoteEventsListener(
     prisma, stock, commit, serials, events, undefined, orderFlow, runner, validator,
   );
-  const sessions = new SessionsService(prisma, {} as any, events, {} as any);
+  const sessions = new SessionsService(
+    prisma, {} as any, events, {} as any, { getSettings: async () => ({}) } as any,
+  );
   const carrier = new CarrierDeliveryService(
     prisma, {} as any, {} as any, {} as any, routes, events, {} as any,
   );

@@ -220,7 +220,9 @@ export class DispatchRouteDataProvider implements IDocumentDataProvider {
         total_prepaid: true,
       },
     });
-    const rows = await withLiveRouteTotals(this.prisma, routes);
+    // `StorePrismaService` devuelve filas sin tipo: sin esto se pierden sus columnas.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const rows = await withLiveRouteTotals<any>(this.prisma, routes);
     const fmt = new Intl.DateTimeFormat('es-CO', {
       dateStyle: 'short',
       timeStyle: 'short',

@@ -608,6 +608,7 @@ describe('QUI-650 — Modificar Orden abre el modal de ítems', () => {
       order: () => order,
       showItemsEditModal,
       router,
+      editLockedByInvoice: () => false,
       openItemsEditModal: OrderDetailsPageComponent.prototype.openItemsEditModal,
     };
     return { self, showItemsEditModal, router };
