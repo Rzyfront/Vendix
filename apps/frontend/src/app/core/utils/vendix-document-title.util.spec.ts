@@ -23,6 +23,8 @@ describe('syncGenericDocumentTitle — pantallas de Vendix sin «Tienda en líne
     [AppType.STORE_ECOMMERCE, '/auth/login?returnUrl=%2F'],
     [AppType.ORG_LANDING, '/auth/login'],
     [AppType.STORE_HOME, '/auth/login'],
+    [AppType.ORG_LANDING, '/pricing'],
+    [AppType.STORE_LANDING, '/pricing?plan=pro'],
   ];
   for (const [env, url] of vendixScreens) {
     it(`${env} ${url}: título de Vendix`, () => {
@@ -34,6 +36,7 @@ describe('syncGenericDocumentTitle — pantallas de Vendix sin «Tienda en líne
     [AppType.STORE_ECOMMERCE, '/'],
     [AppType.STORE_ECOMMERCE, '/catalog'],
     [AppType.STORE_ECOMMERCE, '/administracion'],
+    [AppType.STORE_ECOMMERCE, '/pricing'],
     [AppType.STORE_LANDING, '/'],
     [AppType.ORG_LANDING, '/'],
   ];

@@ -35,7 +35,7 @@ import {
 import { PaymentActionsService } from '../../services/payment-actions.service';
 import { PaymentCenterService } from '../../services/payment-center.service';
 import { bankAccountLabel, methodLabel, originLabel, VARIANT_COLOR } from '../../utils/payment-center-view.util';
-import { ListUrlConfig, ListUrlStateService } from '../../../../../../shared/services/list-url-state.service';
+import { ListUrlConfig, ListUrlStateService, lastPageIfEmptied } from '../../../../../../shared/services/list-url-state.service';
 
 const PAGE_SIZE = 20;
 
@@ -285,6 +285,11 @@ export class PaymentsQueuePageComponent implements OnInit {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
+          const last = lastPageIfEmptied(result.data.length, result.total, this.filters().page, this.filters().limit);
+          if (last) {
+            this.onPageChange(last);
+            return;
+          }
           this.rows.set(result.data);
           this.total.set(result.total);
           this.totalPages.set(result.totalPages);

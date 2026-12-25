@@ -2290,6 +2290,37 @@ describe('ProductsService', () => {
       ]);
     });
 
+    it('si el guardado se rechaza después de quitar una foto, su archivo no se borra', async () => {
+      const key = 'organizations/acme-1/stores/tienda-1/products/suelta.webp';
+      const row = {
+        id: 1, store_id: 1, name: 'Camisa', slug: 'camisa', state: ProductState.ACTIVE,
+        stock_levels: [], product_variants: [], product_images: [],
+        _count: { product_variants: 0, product_images: 1, reviews: 0 },
+      };
+      const images = mockPrismaService.product_images;
+      images.findMany.mockResolvedValue([{ image_url: key }]);
+      images.deleteMany.mockResolvedValue({ count: 1 });
+      images.count.mockResolvedValue(0);
+      mockPrismaService.products.findFirst.mockResolvedValue(row);
+      mockPrismaService.products.update.mockResolvedValue(row);
+      mockS3Service.deleteFile.mockReset().mockResolvedValue(undefined);
+      jest.spyOn(service as any, 'getStoreWithOrgContext').mockResolvedValue({ org: {}, store: {} });
+      jest.spyOn(service as any, 'handleImageUploads').mockImplementation(async (list: any) => list);
+
+      // Todo el guardado corre y la base de datos lo rechaza al confirmarlo.
+      mockPrismaService.$transaction.mockImplementation(async (callback) => {
+        await callback(mockPrismaService);
+        throw new Error('commit rechazado');
+      });
+      await expect(service.update(1, { images: [] })).rejects.toThrow('commit rechazado');
+      expect(images.deleteMany).toHaveBeenCalled();
+      expect(mockS3Service.deleteFile).not.toHaveBeenCalled();
+
+      mockPrismaService.$transaction.mockImplementation((callback) => callback(mockPrismaService));
+      await service.update(1, { images: [] });
+      expect(mockS3Service.deleteFile).toHaveBeenCalledWith(key);
+    });
+
     // QUI-1119 — borrar el SKU y guardar decía "guardado" pero no lo borraba.
     describe('borrar el SKU (QUI-1119)', () => {
       const existing = {

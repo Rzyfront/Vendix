@@ -78,7 +78,7 @@ private route = inject(ActivatedRoute);
   constructor() {
     this.budget_id = Number(this.route.snapshot.paramMap.get('budgetId'));
     if (!this.budget_id) {
-      this.router.navigate(['/store/accounting/budgets']);
+      this.router.navigate(['/admin/accounting/budgets']);
       return;
     }
     this.loadBudget();
@@ -133,7 +133,7 @@ private loadBudget(): void {
   }
 
   goToEditor(): void {
-    this.router.navigate(['/store/accounting/budgets', this.budget_id, 'editor']);
+    this.router.navigate(['/admin/accounting/budgets', this.budget_id, 'editor']);
   }
 
   formatCurrency(value: number): string {

@@ -40,6 +40,21 @@ export const urlDate = (): ListUrlRule => ({
 });
 
 /**
+ * La página pedida se vació mientras se trabajaba en un registro (se validó, archivó o cambió
+ * de estado su única fila): la última página que sí existe, o `null` si no hay que moverse.
+ */
+export function lastPageIfEmptied(
+  rows: number,
+  total: number | null | undefined,
+  page: number | null | undefined,
+  limit: number | null | undefined,
+): number | null {
+  const current = Number(page);
+  const last = Math.ceil(Number(total) / Number(limit));
+  return rows === 0 && last >= 1 && last < current && Number.isFinite(last) ? last : null;
+}
+
+/**
  * QUI-1331 — búsqueda, filtros y página de un listado en la URL, para que
  * sobrevivan a recargar y a entrar a un detalle y volver.
  *

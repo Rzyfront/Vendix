@@ -43,6 +43,7 @@ import { ProductionSseService } from '../../../../restaurant-ops/production/serv
 import { ProductionOrder } from '../../../../restaurant-ops/production/interfaces/production-order.interface';
 import { CompleteOrderModalComponent } from '../../components/complete-order-modal/complete-order-modal.component';
 import { BatchDocumentViewerComponent } from '../../components/batch-document-viewer/batch-document-viewer.component';
+import { ListUrlStateService } from '../../../../../../../shared/services/list-url-state.service';
 
 const LIST_ROUTE = '/admin/manufacturing/orders';
 
@@ -69,6 +70,7 @@ export class OrderDetailPageComponent implements OnInit {
   private readonly dialogService = inject(DialogService);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
+  private readonly listUrl = inject(ListUrlStateService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly sse = inject(ProductionSseService);
 
@@ -188,7 +190,7 @@ export class OrderDetailPageComponent implements OnInit {
               this.toastService.error(
                 typeof error === 'string' ? error : 'No se pudo cargar la orden',
               );
-              this.router.navigate([LIST_ROUTE]);
+              this.router.navigate([LIST_ROUTE], { queryParams: this.listUrl.returnParams(LIST_ROUTE) });
               return EMPTY;
             }),
           ),
@@ -201,7 +203,7 @@ export class OrderDetailPageComponent implements OnInit {
     this.route.paramMap.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((params) => {
       const id = Number(params.get('id'));
       if (!Number.isFinite(id) || id < 1) {
-        this.router.navigate([LIST_ROUTE]);
+        this.router.navigate([LIST_ROUTE], { queryParams: this.listUrl.returnParams(LIST_ROUTE) });
         return;
       }
       if (this.currentId !== id) {

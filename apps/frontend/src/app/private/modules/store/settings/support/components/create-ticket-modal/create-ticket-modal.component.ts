@@ -31,6 +31,7 @@ import {
   TicketCategory,
   TicketPriority,
 } from '../../models/ticket.model';
+import { compressImage } from '../../../../../../../shared/utils/compress-image';
 
 @Component({
   selector: 'app-create-ticket-modal',
@@ -316,7 +317,7 @@ export class CreateTicketModalComponent {
   onFileSelected(event: Event) {
     const input = event.target as HTMLInputElement;
     if (input.files && input.files.length > 0) {
-      this.readImageFile(input.files[0]);
+      void this.readImageFile(input.files[0]);
     }
     // Clear input value to allow selecting the same file again
     input.value = '';
@@ -353,12 +354,12 @@ export class CreateTicketModalComponent {
 
     const files = event.dataTransfer?.files;
     if (files && files.length > 0) {
-      this.readImageFile(files[0]);
+      void this.readImageFile(files[0]);
     }
   }
 
-  private readImageFile(file: File) {
-    if (!file.type.startsWith('image/')) {
+  private async readImageFile(original: File) {
+    if (!original.type.startsWith('image/')) {
       this.imageError.set(
         'Solo puedes adjuntar imágenes. El archivo no se agregó.',
       );
@@ -369,6 +370,11 @@ export class CreateTicketModalComponent {
 
     const readVersion = ++this.imageReadVersion;
     this.isReadingImage.set(true);
+
+    // Una foto de celular viaja dentro de la solicitud: se aligera antes.
+    const file = await compressImage(original, 'photo');
+    // La persona ya eligió otra, la quitó o cerró la ventana.
+    if (readVersion !== this.imageReadVersion || !this.isOpen()) return;
 
     const reader = new FileReader();
     reader.onload = (e) => {

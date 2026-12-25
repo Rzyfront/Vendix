@@ -47,6 +47,7 @@ import {
   orderPlantOptions,
 } from '../../../services';
 import { InventoryService } from '../../../../inventory/services/inventory.service';
+import { ListUrlStateService } from '../../../../../../../shared/services/list-url-state.service';
 
 interface OrderFormShape {
   recipe_id: FormControl<number | null>;
@@ -83,6 +84,7 @@ export class OrderFormPageComponent implements OnInit {
   private readonly plantsService = inject(ManufacturingPlantsService);
   private readonly toastService = inject(ToastService);
   private readonly router = inject(Router);
+  private readonly listUrl = inject(ListUrlStateService);
   private readonly route = inject(ActivatedRoute);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -229,7 +231,7 @@ export class OrderFormPageComponent implements OnInit {
             typeof error === 'string' ? error : 'No se pudo cargar la orden',
           );
           this.isLoading.set(false);
-          this.router.navigate([LIST_ROUTE]);
+          this.router.navigate([LIST_ROUTE], { queryParams: this.listUrl.returnParams(LIST_ROUTE) });
         },
       });
   }
@@ -303,6 +305,6 @@ export class OrderFormPageComponent implements OnInit {
   }
 
   onCancel(): void {
-    this.router.navigate([LIST_ROUTE]);
+    this.router.navigate([LIST_ROUTE], { queryParams: this.listUrl.returnParams(LIST_ROUTE) });
   }
 }
