@@ -655,6 +655,7 @@ describe('PurchaseOrdersService.receive()', () => {
     const mockOrderInStatus = (status: string) => {
       const tx = {
         $queryRaw: jest.fn().mockResolvedValue([]),
+        $executeRaw: jest.fn().mockResolvedValue(0),
         purchase_orders: {
           findUnique: jest.fn().mockResolvedValue({
             id: PO_ID,
@@ -1987,6 +1988,7 @@ describe('PurchaseOrdersService.receive()', () => {
       (prismaService.$transaction as jest.Mock).mockImplementation(
         async (callback: any) =>
           callback({
+            $executeRaw: jest.fn().mockResolvedValue(0),
             purchase_orders: { findUnique: jest.fn().mockResolvedValue(null) },
             purchase_order_items: { findMany: jest.fn() },
           }),
