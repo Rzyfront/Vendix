@@ -7,6 +7,10 @@ import type {
   ExtractorInput,
   ImportSourceMeta,
 } from '../../contracts/import-target-handler.types';
+import {
+  PRODUCT_IMAGES_ZIP_HEADERS,
+  readProductImagesZip,
+} from './product-images-zip.reader';
 import { readWholeSource, throwIfAborted } from './byte-source';
 import { isBlankRow } from './csv-stream.extractor';
 import {
@@ -28,7 +32,7 @@ import {
   readZipDirectory,
 } from './zip-guard';
 
-/** Classes a ZIP entry may hold here; images and PDF belong to u3-17 / u4. */
+/** Classes a ZIP entry may hold here; a ZIP of images by SKU is `productImagesTable`. */
 const TABULAR_ENTRY_CLASSES = new Set(['sheet', 'json', 'text', 'docx', 'xml']);
 
 const TABULAR_ENTRY_NAME = /\.(csv|tsv|txt|xlsx|xlsm|xls|ods|json|xml|docx)$/i;
@@ -153,14 +157,43 @@ export async function* zipTabularEntries(
 }
 
 /**
+ * The table of a ZIP of product images, one folder per SKU (u3-17): a row per
+ * image, read from the ZIP directory without inflating anything. `null` for
+ * any other ZIP, which keeps its reading.
+ */
+export function productImagesTable(
+  buffer: Buffer,
+  onWarning?: TabularExtractorContext['onWarning'],
+): (TabularChunk & { headers: string[] }) | null {
+  const zip = readProductImagesZip(buffer);
+  if (!zip) return null;
+  for (const name of zip.skipped) {
+    onWarning?.({
+      code: 'zip_entry_skipped',
+      locator: name,
+      message: `«${name}» no es una imagen dentro de una carpeta con el SKU y no se importa.`,
+    });
+  }
+  return {
+    table_key: 'images',
+    locator: 'Imágenes por SKU',
+    headers: [...PRODUCT_IMAGES_ZIP_HEADERS],
+    rows: zip.images.map((image) => [image.folder, image.path]),
+    first_row_number: 1,
+    done: true,
+    value_rows: zip.images.length,
+  };
+}
+
+/**
  * Extractor `zip` (§3.1 etapa 2): a ZIP of tabular files (CSV, Excel, JSON,
  * Word, XML exported together by another system, D19). Entries come from
  * `zipTabularEntries` (every guard before and while inflating) and each one
  * goes to the extractor of its detected class. Tables are renamed `z<n>-<key>` (valid
  * opaque `table_key` for `importSheetRowRef`) with locator `<entry> · <table>`,
  * and the row cap is shared by all entries.
- * Images and PDF inside a ZIP are skipped with a warning (serials and images
- * by SKU are u3-17).
+ * Images and PDF next to tables are skipped with a warning; a ZIP with only
+ * images in folders is the table of `productImagesTable`.
  */
 export class ZipExtractor implements TabularExtractor {
   readonly key = 'zip';
@@ -185,6 +218,14 @@ export class ZipExtractor implements TabularExtractor {
       ctx.signal,
     );
     const maxRows = ctx.maxRows ?? IMPORT_MAX_ROWS;
+    const images = productImagesTable(buffer, ctx.onWarning);
+    if (images) {
+      if (images.rows.length > maxRows) {
+        throw new ImportRowLimitError(images.rows.length, maxRows);
+      }
+      yield images;
+      return;
+    }
     let dataRows = 0;
     let index = 0;
     // One entry inflated at a time: memory holds a single entry.

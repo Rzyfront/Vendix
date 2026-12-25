@@ -53,6 +53,29 @@ export const IMPORT_TARGET_SIGNAL_FIELDS: Partial<Record<ImportTargetKey, readon
   document_lines: ['order_ref'],
   // A stock sheet without its store is of ONE store (u3-19).
   org_inventory_adjustments: ['store'],
+  // «Correo» or «Documento» alone is any list of people (u3-20).
+  crm_segment_members: ['segment'],
+};
+
+/**
+ * Targets that give way in R to a more general one when the table has one of
+ * `fields`: a list of customers with their names and a «Segmento» column
+ * creates customers, as before u3-20 (D11). The context that names the target
+ * lifts it.
+ */
+export const IMPORT_TARGET_YIELDS_TO: Partial<
+  Record<ImportTargetKey, { to: ImportTargetKey; fields: readonly string[] }>
+> = {
+  crm_segment_members: { to: 'customers', fields: ['customer_name'] },
+};
+
+/**
+ * Required groups no field of the target says by itself: a member of a
+ * segment is found by any one of these, and without one there is no customer
+ * (a products list with «Segmento» is not a list of members).
+ */
+const IMPORT_TARGET_REQUIRED_GROUPS: Partial<Record<ImportTargetKey, readonly (readonly string[])[]>> = {
+  crm_segment_members: [['document', 'email', 'phone', 'identifier']],
 };
 
 /**
@@ -166,7 +189,7 @@ export class RegistryCascadeTargetCatalog extends CascadeTargetCatalog {
       specs.set(handler.key, {
         key: handler.key,
         fields,
-        required_groups: requiredGroupsOf(handler, fields),
+        required_groups: [...requiredGroupsOf(handler, fields), ...(IMPORT_TARGET_REQUIRED_GROUPS[handler.key] ?? [])],
         movements: [...handler.movements],
         impact: (movement) =>
           typeof impactOf === 'function'
