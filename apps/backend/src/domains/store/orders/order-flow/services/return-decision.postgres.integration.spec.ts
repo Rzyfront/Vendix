@@ -554,7 +554,7 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
       });
       await as(shop, () =>
         commit.commitOrderDelivery(sale.id, {
-          movementType: 'sale', blockOnInsufficient: true, reason: 'Otra entrega',
+          movementType: 'sale', blockOnInsufficient: true, consumeSerials: true, reason: 'Otra entrega',
         }),
       );
       const before = [await onHand(shop, plain), await onHand(shop, soap)];

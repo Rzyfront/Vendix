@@ -3,6 +3,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { of } from 'rxjs';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { DialogService, ToastService } from '../../../../../../shared/components';
+import type { ReturnDecisionRecord, ReturnOptions } from '../../interfaces/order.interface';
 import { StoreOrdersService } from '../../services/store-orders.service';
 import { OrderReturnDecisionsComponent, returnDecisionLabel } from './order-return-decisions.component';
 
@@ -23,13 +24,13 @@ describe('Devoluciones del pedido (QUI-1402)', () => {
     orders = jasmine.createSpyObj('StoreOrdersService', [
       'getReturnDecisions', 'getReturnOptions', 'deliverReplacement', 'cancelReplacement',
     ]);
-    orders.getReturnDecisions.and.returnValue(of(rows as never));
+    orders.getReturnDecisions.and.returnValue(of(rows as ReturnDecisionRecord[]));
     orders.getReturnOptions.and.returnValue(
-      of({ version: '0:0', is_open: true, lines: [{ order_item_id: 1, is_serialized: false, serials_per_unit: 0, available_serials: [], ...line }] } as never),
+      of({ version: '0:0', is_open: true, lines: [{ order_item_id: 1, is_serialized: false, serials_per_unit: 0, available_serials: [], ...line }] } as unknown as ReturnOptions),
     );
-    const delivered = of([row({ replacement_status: 'delivered' })] as never);
+    const delivered = of([row({ replacement_status: 'delivered' })] as unknown as ReturnDecisionRecord[]);
     orders.deliverReplacement.and.returnValue(delivered);
-    orders.cancelReplacement.and.returnValue(of([row({ replacement_status: 'cancelled' })] as never));
+    orders.cancelReplacement.and.returnValue(of([row({ replacement_status: 'cancelled' })] as unknown as ReturnDecisionRecord[]));
     confirm = jasmine.createSpy('confirm').and.resolveTo(true);
     TestBed.configureTestingModule({
       imports: [OrderReturnDecisionsComponent],
