@@ -3,6 +3,11 @@ import {
   InventoryToolServices,
 } from './inventory.tools';
 import { RegisteredTool } from '../interfaces/tool.interface';
+import { ErrorCodes, VendixHttpException } from '../../../common/errors';
+import {
+  markInProcessWriteApplied,
+  normalizeToolResult,
+} from '../tool-result.normalizer';
 
 /**
  * Track B paso 5 — contrato O-14 / O-15 (inventario writes).
@@ -428,6 +433,59 @@ describe('inventory.tools · O-14 manage_stock_transfers / O-15 approve_stock_ad
 
       expect(answer.error).toMatch(/ya fue aprobado/);
       expect(approveAdjustment).not.toHaveBeenCalled();
+    });
+
+    describe('si falla a la mitad, dice cuáles sí quedaron aprobados', () => {
+      const approve = async (error: Error) => {
+        const saved = new Set<number>();
+        const { tools } = buildTools({
+          adjustmentsService: {
+            getAdjustmentById: jest.fn(async (id: number) => ({
+              ...ADJUSTMENT,
+              id,
+              approved_at: saved.has(id) ? '2026-12-24' : null,
+            })),
+            approveAdjustment: jest.fn(async (id: number) => {
+              if (id === 3) throw error;
+              saved.add(id);
+            }),
+          } as any,
+        });
+        const output = markInProcessWriteApplied(
+          await getTool(tools, 'approve_stock_adjustment').handler!(
+            { adjustment_ids: [1, 2, 3, 4] },
+            CONTEXT,
+          ),
+        );
+        return {
+          answer: JSON.parse(output as string),
+          result: normalizeToolResult(output, { write: true }),
+        };
+      };
+
+      it('el sistema lo rechazó: aplicado a medias, no «no se aplicó»', async () => {
+        const { answer, result } = await approve(
+          new VendixHttpException(ErrorCodes.INV_ADJ_001),
+        );
+        expect(result).toMatchObject({ status: 'ok', effect_status: 'applied' });
+        expect(answer.summary).toMatch(
+          /^Quedaron aprobados 2 ajustes: #1, #2\. 1 no se aprobó: #3.*Sin intentar: #4\.$/,
+        );
+        expect(answer.summary.length).toBeLessThanOrEqual(200);
+        expect(answer).toMatchObject({
+          adjustment_ids: [1, 2],
+          no_aprobado: 3,
+          sin_intentar: [4],
+          quedo: { aprobados: [1, 2], sin_aprobar: [] },
+        });
+      });
+
+      it('se cayó en ese ajuste: queda sin confirmar', async () => {
+        const { answer } = await approve(new Error('timeout'));
+        expect(answer.summary).toContain('1 sin confirmar: #3');
+        expect(answer.sin_confirmar).toBe(3);
+        expect(answer.no_aprobado).toBeUndefined();
+      });
     });
   });
 

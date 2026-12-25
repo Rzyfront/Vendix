@@ -1513,6 +1513,8 @@ export type OrderEventType =
   | 'item_ready'
   | 'item_delivered'
   | 'item_cancelled'
+  // QUI-1378 — qué pasó con un producto entregado y cancelado: payload {product_name, quantity, outcome, note}.
+  | 'item_outcome_explained'
   | 'item_delivery_reverted'
   | 'shipping_assigned'
   // pos-envio-flujo — precio de envío puesto a mano (POS o editor): payload

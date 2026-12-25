@@ -210,6 +210,7 @@ export const SETTINGS_FIELDS = {
     { kind: 'toggle', setting: 'pagos-no-efectivo', path: `${CASH}.track_non_cash_payments`, fallback: true, disabled: cashOff },
     { kind: 'toggle', setting: 'varias-sesiones', path: `${CASH}.allow_multiple_sessions_per_user`, fallback: false, disabled: cashOff },
     { kind: 'toggle', setting: 'productos-cierre', path: `${CASH}.include_products_in_close`, fallback: false, disabled: cashOff },
+    { kind: 'toggle', setting: 'canceladas-cierre', path: `${CASH}.reversals_detail_in_close`, fallback: true, disabled: cashOff },
     { kind: 'toggle', setting: 'caja-defecto', path: `${CASH}.auto_create_default_register`, fallback: true, disabled: cashOff },
   ],
   emision: [

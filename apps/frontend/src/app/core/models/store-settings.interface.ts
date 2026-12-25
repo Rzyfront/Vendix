@@ -883,6 +883,8 @@ export interface CashRegisterSettings {
   blind_close?: boolean;
   /** QUI-1288 — «Incluir productos vendidos en el cierre». Ausente = false. */
   include_products_in_close?: boolean;
+  /** QUI-1378 — listado de canceladas y devueltas en el cierre impreso. Ausente = true. */
+  reversals_detail_in_close?: boolean;
 }
 
 export type VariableBarcodePreset =

@@ -1,6 +1,5 @@
 import { Prisma } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
-import type { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { REFUND_LEDGER_STATES } from '../../orders/order-flow/services/refund-calculation.service';
 import { awaitsGatewayConfirmation } from '../../payments/utils/gateway-refund-claim.util';
 import {
@@ -9,6 +8,9 @@ import {
 } from '../utils/order-refunded-lines.util';
 import { lineIdentityResolver } from '../../accounting/auto-entries/sale-return-union.util';
 import { LIVE_REFUND_CREDIT_NOTE_WHERE } from './credit-note-balance.service';
+
+/** The store client, or a transaction of it holding the order row lock. */
+type RefundReader = Pick<Prisma.TransactionClient, 'refunds' | 'invoices' | 'order_items'>;
 
 /** Invoice being corrected, as `createNote` and the options endpoint read it. */
 export interface RefundOptionsInvoice {
@@ -75,7 +77,7 @@ const ROUNDING = new Prisma.Decimal(1);
  * route, and those this invoice never billed.
  */
 async function readRefunds(
-  prisma: StorePrismaService,
+  prisma: RefundReader,
   invoice: RefundOptionsInvoice,
 ): Promise<RefundRow[]> {
   if (invoice.order_id == null || !SALE_INVOICE_TYPES.includes(invoice.invoice_type)) {
@@ -175,7 +177,7 @@ async function readRefunds(
 }
 
 async function isBilledBy(
-  prisma: StorePrismaService,
+  prisma: RefundReader,
   invoice: RefundOptionsInvoice & { order_id: number },
   refund: {
     id: number;
@@ -183,6 +185,16 @@ async function isBilledBy(
     refund_items: ReadonlyArray<{ order_item_id: number }>;
   },
 ): Promise<boolean> {
+  // By amount or only shipping: no product tells it apart, so its date does, as
+  // in the ledger (`AutoEntryService.orderReturns`).
+  if (
+    !refund.refund_items.length &&
+    refund.created_at &&
+    invoice.created_at &&
+    refund.created_at < invoice.created_at
+  ) {
+    return false;
+  }
   if (!billsOrderLines(invoice)) {
     // A split account bills its own share of the order lines.
     const billed = new Set(
@@ -203,7 +215,7 @@ async function isBilledBy(
 }
 
 export async function findRefundOptions(
-  prisma: StorePrismaService,
+  prisma: RefundReader,
   invoice: RefundOptionsInvoice,
 ): Promise<RefundOption[]> {
   return (await readRefunds(prisma, invoice)).map((refund) => ({
@@ -226,7 +238,7 @@ export async function findRefundOptions(
  *    refunded ones are worth more than what was billed of that product.
  */
 export async function resolveRefundAnswers(
-  prisma: StorePrismaService,
+  prisma: RefundReader,
   invoice: RefundOptionsInvoice,
   answers: readonly RefundAnswer[],
   note_lines: ReadonlyArray<{ source_invoice_item_id: number; total_amount: Prisma.Decimal.Value }>,
@@ -257,7 +269,7 @@ export async function resolveRefundAnswers(
 }
 
 async function assertIncludedInNote(
-  prisma: StorePrismaService,
+  prisma: RefundReader,
   invoice: RefundOptionsInvoice,
   included: readonly RefundRow[],
   note_lines: ReadonlyArray<{ source_invoice_item_id: number }>,

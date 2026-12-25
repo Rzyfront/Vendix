@@ -9,6 +9,7 @@ import { UpdateRecipeItemDto } from '../../../domains/store/recipes/dto/update-r
 import { RecipeItemInputDto } from '../../../domains/store/recipes/dto/replace-recipe-items.dto';
 import { MenusService } from '../../../domains/store/menus/menus.service';
 import { readBack } from './read-back';
+import { confirmGone } from './read-back-existence';
 import { MenuSectionsService } from '../../../domains/store/menus/menu-sections.service';
 import { MenuAvailabilityService } from '../../../domains/store/menus/menu-availability.service';
 import { MenuAvailabilityCheckerService } from '../../../domains/store/menus/menu-availability-checker.service';
@@ -1292,7 +1293,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
               return JSON.stringify({
                 resumen: `${label}: sección #${sectionId} eliminada.`,
                 menu_id: menuId,
-                ...(await readMenuBack(menusService, menuId, pickSection(sectionId))),
+                ...confirmGone(await readMenuBack(menusService, menuId, pickSection(sectionId))),
               });
             }
             const checked = toValidatedDto(UpdateMenuSectionDto, {
@@ -1330,7 +1331,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
               return JSON.stringify({
                 resumen: `${label}: plato #${itemId} quitado de la sección #${sectionId}.`,
                 menu_id: menuId,
-                ...(await readMenuBack(
+                ...confirmGone(await readMenuBack(
                   menusService,
                   menuId,
                   pickDish(sectionId, (item) => item.id === itemId),
@@ -1374,7 +1375,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `${label}: ventana #${windowId} eliminada.`,
               menu_id: menuId,
-              ...(await readMenuBack(menusService, menuId, pickWindow(windowId))),
+              ...confirmGone(await readMenuBack(menusService, menuId, pickWindow(windowId))),
             });
           }
           if (action === 'update-window') {
