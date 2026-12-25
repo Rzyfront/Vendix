@@ -30,6 +30,7 @@ import {
   type FieldSpec,
   type ImportAiBatchReason,
   type ImportDecisionView,
+  type ImportDocumentCheckView,
   type ImportDocumentHeaderField,
   type ImportExistingMatch,
   type ImportExtractedBy,
@@ -55,6 +56,7 @@ import {
 import type { ApplyCtx, ImportTargetHandler } from '../contracts/import-target-handler.types';
 import { importTableScopeRejection, type ImportScopedTable } from '../common/import-scope';
 import { importLoadRowLimit, importRowLimit, type ImportRowLimit } from '../extract/tabular/tabular-limits';
+import { printedAmount } from '../extract/document/document-extraction.validator';
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
 import { documentLinesDeliveryView } from '../adapters/document-lines/document-lines-delivery';
 import {
@@ -177,6 +179,8 @@ export interface StagingRowsQuery {
   action?: ImportRowAction;
   error_code?: string;
   match?: ImportMatchFilter;
+  /** «Solo filas con dudas»: what the reading of the document is not sure of (u4-03). */
+  doubtful?: boolean;
 }
 
 export interface StagingRowCell {
@@ -187,6 +191,9 @@ export interface StagingRowCell {
   /** Value of the matched record, when the update changes it. */
   before?: string;
   error?: { code: string; message: string };
+  /** The reading of this cell is doubtful, and why (u4-03). */
+  confidence?: 'low';
+  doubt?: { code: string; message: string };
 }
 
 export interface StagingRowView {
@@ -256,6 +263,12 @@ const toIso = (d: Date | null | undefined): string | null => (d ? d.toISOString(
 
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+
+/** What the check of the document left in a table read from one (u4-03). */
+const documentCheckOf = (table: Pick<StagingTableRecord, 'document_header'>): ImportDocumentCheckView | null => {
+  const check = record(record(table.document_header).check);
+  return typeof check.doubtful_rows === 'number' ? (check as unknown as ImportDocumentCheckView) : null;
+};
 
 const num = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
 
@@ -453,7 +466,7 @@ export class ImportRunViewService {
       decisions_open: openDecisions.length,
       // §14.12: the cards themselves (id, options…), so the UI can answer them
       // with `PATCH …/decisions/:id`. Obsolete ones are history, not cards.
-      decisions: decisions.filter((d) => d.status !== 'obsolete').map((d) => this.decisions.toView(d)),
+      decisions: decisions.filter((d) => d.status !== 'obsolete').map((d) => this.decisionView(d, tables)),
       sources: this.sourceViews(run, sources, this.loadRowLimit(tables, countsByTable), duplicates),
       tables: tableViews,
       relations: await this.relations(run, tenant, tables, decisions),
@@ -481,7 +494,8 @@ export class ImportRunViewService {
 
   async decisionsOf(run: StagingRunRecord): Promise<{ revision: number; decisions: ImportDecisionView[] }> {
     const rows = await this.decisions.list(run.id);
-    return { revision: run.revision, decisions: rows.map((d) => this.decisions.toView(d)) };
+    const tables = rows.some((d) => d.kind === 'document_total') ? await this.tables(run.id) : [];
+    return { revision: run.revision, decisions: rows.map((d) => this.decisionView(d, tables)) };
   }
 
   // ─── Rows of a table (200 per page) ────────────────────────────────────
@@ -512,6 +526,7 @@ export class ImportRunViewService {
               : { not: null, notIn: ['name', IMPORT_MATCHED_OTHER_STORE] };
       where.excluded = false;
     }
+    if (query.doubtful) Object.assign(where, { extraction_confidence: { not: null, lt: 1 }, excluded: false });
 
     const [total, rows] = await Promise.all([
       this.prisma.import_staging_rows.count({ where }),
@@ -923,6 +938,20 @@ export class ImportRunViewService {
     return 'sheet';
   }
 
+  /**
+   * A card with what is not stored in it: the figures of a total that does not
+   * match are data of the document (§4.2 rule 3), read from its table.
+   */
+  private decisionView(d: StagingDecisionRecord, tables: readonly StagingTableRecord[]): ImportDecisionView {
+    const view = this.decisions.toView(d);
+    if (view.kind !== 'document_total') return view;
+    const table = tables.find((t) => t.id.toString() === view.table_id);
+    const total = table ? documentCheckOf(table)?.total : undefined;
+    if (!total?.message) return view;
+    const { printed, expected, difference } = total;
+    return { ...view, details: { ...view.details, reason: total.message, printed, expected, difference } };
+  }
+
   private tableView(
     table: StagingTableRecord,
     source: StagingSourceRecord | undefined,
@@ -932,6 +961,7 @@ export class ImportRunViewService {
     const decidedBy = record(table.decided_by);
     const ignored = decidedBy.ignored_reason;
     const header = this.documentHeaderView(table);
+    const check = documentCheckOf(table);
     const notices = (Array.isArray(decidedBy.notices) ? decidedBy.notices : []) as ImportTableNotice[];
     return {
       table_id: table.id.toString(),
@@ -948,6 +978,7 @@ export class ImportRunViewService {
       extracted_by: this.extractedBy(table, source),
       layout: table.layout === 'raw' ? 'raw' : table.layout === 'grid' ? 'grid' : null,
       ...(header ? { document_header: header } : {}),
+      ...(check ? { document_check: check } : {}),
       ...(table.status === 'skipped' && (ignored === 'totals' || ignored === 'empty' || ignored === 'duplicate')
         ? { ignored_reason: ignored }
         : table.status === 'skipped'
@@ -1010,8 +1041,11 @@ export class ImportRunViewService {
       ...detected.map((d) => String(d.key)),
       ...Object.keys(assigned),
     ]);
+    // Two «Total» with other figures: the one the card talks about.
+    const compared = record(record(record(stored).check).total).printed;
     for (const key of keys) {
-      const pair = detected.find((d) => d.key === key);
+      const pairs = detected.filter((d) => d.key === key);
+      const pair = pairs.find((d) => typeof d.value === 'string' && typeof compared === 'number' && printedAmount(d.value) === compared) ?? pairs[0];
       const choice = record(assigned[key]);
       let value = typeof pair?.value === 'string' ? pair.value : '';
       let extracted_by: ImportExtractedBy = (pair?.extracted_by as ImportExtractedBy) ?? 'pdf_text';
@@ -1368,10 +1402,12 @@ export class ImportRunViewService {
     const issues: ImportRowIssue[] = stored.map(({ match: _match, ...issue }) => issue);
     const data = record(row.data);
     const derivedFields = new Set(stored.filter((i) => i.code === IMPORT_EXISTING_CODES.derived).map((i) => i.field));
-    // The extractor's doubt (AI page still cut, value not recovered, §7.2)
-    // lives in `raw` because revalidation rebuilds `errors`.
-    if (raw.doubt && !issues.some((i) => i.code === raw.doubt!.code)) {
-      issues.push({ code: raw.doubt.code, message: raw.doubt.message, severity: 'warning' });
+    // The doubts of the reading (AI page still cut, value not recovered, a
+    // total that does not match, §7.2) live in `raw` because revalidation
+    // rebuilds `errors`. `raw.doubt` alone: a row not checked yet.
+    const doubts = row.excluded ? [] : (raw.doubts ?? (raw.doubt ? [{ column: null, ...raw.doubt }] : []));
+    for (const { code, message } of doubts) {
+      if (!issues.some((i) => i.code === code)) issues.push({ code, message, severity: 'warning' });
     }
     const prior = row.existing_id !== null ? matches.before.get(row.existing_id) : undefined;
     const reactivated = record(raw.before);
@@ -1381,6 +1417,7 @@ export class ImportRunViewService {
       const derived = !read && !!column.field && derivedFields.has(column.field);
       const value = derived ? String(data[column.field as string] ?? '') : read;
       const error = column.field ? issues.find((i) => i.field === column.field && i.severity === 'error') : undefined;
+      const doubt = doubts.find((d) => d.column === column.ref);
       const was = column.field && prior ? prior[column.field] : undefined;
       return {
         column: column.ref,
@@ -1388,6 +1425,7 @@ export class ImportRunViewService {
         ...(derived ? { derived: true as const } : {}),
         ...(was !== undefined && was !== null && String(was) !== value ? { before: String(was) } : {}),
         ...(error ? { error: { code: error.code, message: error.message } } : {}),
+        ...(doubt ? { confidence: 'low' as const, doubt: { code: doubt.code, message: doubt.message } } : {}),
       };
     });
     const detail = matches.existing.get(Number(row.id));

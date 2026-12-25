@@ -181,6 +181,15 @@ describeTwoStores('ImportStagingRepository · Postgres', () => {
       expect([...(await repo.valuesInTables(tenantOf(h.a), run.id, [t], 'category', ['bebidas', 'aseo']))]).toEqual(['bebidas']);
       const [row] = await h.tx.$queryRawUnsafe<any[]>('SELECT existing_id, match_key FROM import_staging_rows WHERE id = $1', ids[0].id);
       expect(row).toMatchObject({ existing_id: 7, match_key: 'k1' });
+      // Confidence of the row (u4-03): written, kept when it is not named, cleared with null.
+      const confidence = async () =>
+        (await h.tx.$queryRawUnsafe<{ c: string | null }[]>('SELECT extraction_confidence::text AS c FROM import_staging_rows WHERE id = $1', ids[0].id))[0].c;
+      await repo.updateRows(tenantOf(h.a), run.id, [{ id: BigInt(ids[0].id), extraction_confidence: 0.5 }]);
+      expect(await confidence()).toBe('0.500');
+      await repo.updateRows(tenantOf(h.a), run.id, [{ id: BigInt(ids[0].id), status: 'valid' }]);
+      expect(await confidence()).toBe('0.500');
+      await repo.updateRows(tenantOf(h.a), run.id, [{ id: BigInt(ids[0].id), extraction_confidence: null }]);
+      expect(await confidence()).toBeNull();
     });
   });
 

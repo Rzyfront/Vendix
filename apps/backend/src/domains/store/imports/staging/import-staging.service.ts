@@ -21,6 +21,7 @@ import {
   type RelationSpec,
 } from '../contracts/imports-contract';
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
+import { isDocumentTable, manualPageLocator } from '../extract/document/document-extraction.validator';
 import { parseDateCell, parseNumberCell } from '../normalize/value-parsers';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
@@ -310,11 +311,12 @@ export class ImportStagingService {
           });
           cursor = ids[ids.length - 1];
           updated += rows.length;
-          if (!whole) await this.validation.revalidateRows(bumped, tableId, rows.map((r) => r.id));
+          if (!whole) await this.validation.revalidateRows(bumped, tableId, rows.map((r) => r.id), { documents: false });
           if (rows.length < PAGE) break;
         }
       }
       if (updated > 0 && (body.exclude || whole)) await this.validation.revalidateTable(bumped, tableId);
+      else if (updated > 0 && isDocumentTable(table)) await this.validation.validateDocuments(bumped, table.source_id);
       await this.decisions.settle(bumped);
       return { updated, revision: bumped.revision };
     });
@@ -638,6 +640,9 @@ export class ImportStagingService {
       const documentAfter = this.view.headerCovered({ ...table, document_header: { detected, assigned } }).size > 0;
       if (documentBefore || documentAfter) {
         await this.validation.revalidateTable(bumped, tableId);
+      } else if (isDocumentTable(table)) {
+        // The total of the header is compared with the lines (§7.5).
+        await this.validation.validateDocuments(bumped, table.source_id);
       }
       await this.decisions.settle(bumped);
       return { revision: bumped.revision };
@@ -689,7 +694,7 @@ export class ImportStagingService {
         {
           source_id: source.id,
           table_key: `m${manualCount + 1}`,
-          locator: body.page !== undefined ? `pág. ${body.page} · a mano` : 'a mano',
+          locator: body.page !== undefined ? manualPageLocator(body.page) : 'a mano',
           layout: 'grid',
           is_manual: true,
           target_key: target,
@@ -764,8 +769,9 @@ export class ImportStagingService {
           // `row_count` follows the rows even when a delete fails half way.
           if (doomed.length) await this.touchRowCount(run.id, table.id);
         }
-        if (doomed.length) await this.validation.revalidateTable(bumped, table.id);
+        if (doomed.length) await this.validation.revalidateTable(bumped, table.id, undefined, { documents: false });
       }
+      if (rows_removed) await this.validation.validateDocuments(bumped, sourceId);
       const batches = Array.isArray(source.ai_batches) ? (source.ai_batches as Record<string, unknown>[]) : [];
       await this.prisma.import_sources.updateMany({
         where: { id: sourceId, run_id: run.id },
@@ -1098,6 +1104,8 @@ export class ImportStagingService {
       await this.validation.revalidateHomonyms(run, table);
       // …and the stock sheets of the run with what it was going to create.
       await this.validation.revalidateStockSheets(run, table);
+      // …and its lines no longer count in the total of their document.
+      if (isDocumentTable(table)) await this.validation.validateDocuments(run, table.source_id);
       return;
     }
     const handler = this.registry.require(plan.target);
@@ -1135,7 +1143,8 @@ export class ImportStagingService {
         }),
       },
     });
-    await this.decisions.obsoleteTable(run.id, table.id, ['target']);
+    // The total of the document is the same in any module.
+    await this.decisions.obsoleteTable(run.id, table.id, ['target', 'document_total']);
     if (!targetCardId) {
       const card = await this.decisions.find(run.id, table.id, 'target');
       if (card) await this.decisions.choose(run.id, card.id, plan.target);
