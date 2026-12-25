@@ -29,6 +29,17 @@ import {
 
 type Row = Record<string, any>;
 
+/** What Postgres does with the pattern Prisma sends: `%` and `_` are wildcards unless escaped. */
+function like(value: unknown, pattern: string, flags = ''): boolean {
+  if (typeof value !== 'string') return false;
+  const source = pattern.replace(/\\([\s\S])|[\s\S]/g, (token, escaped?: string) => {
+    if (escaped === undefined && token === '%') return '[\\s\\S]*';
+    if (escaped === undefined && token === '_') return '[\\s\\S]';
+    return (escaped ?? token).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  });
+  return new RegExp(`^${source}$`, flags).test(value);
+}
+
 /** Prisma `where` subset used by the service, relations (`some`) included. */
 function matches(row: Row, where: Row = {}): boolean {
   return Object.entries(where).every(([key, cond]) => {
@@ -47,8 +58,8 @@ function matches(row: Row, where: Row = {}): boolean {
     if ('not' in cond && (value === null || value === cond.not)) return false;
     if ('gte' in cond && !(value >= cond.gte)) return false;
     if ('gt' in cond && !(value !== null && value > cond.gt)) return false;
-    if ('startsWith' in cond && !(typeof value === 'string' && value.startsWith(cond.startsWith))) return false;
-    if ('contains' in cond && !String(value).toLowerCase().includes(cond.contains.toLowerCase())) return false;
+    if ('startsWith' in cond && !like(value, `${cond.startsWith}%`)) return false;
+    if ('contains' in cond && !like(value, `%${cond.contains}%`, 'i')) return false;
     return true;
   });
 }
@@ -106,6 +117,7 @@ function world() {
       ...STORE_A,
       public_id: PUBLIC(id),
       number: id,
+      origin: 'ui',
       user_id,
       user: NAMES[user_id],
       status: 'completed',
@@ -367,6 +379,51 @@ describe('ImportHistoryService (u5-05)', () => {
       expect(await vias(w, { via: 'importer' })).toEqual(['importer:completed']);
       expect(await vias(w, { via: 'template' })).toEqual(['template:completed', 'template:completed']);
       expect(await vias(w, { via: 'vex' })).toEqual(['vex:completed']);
+    });
+
+    it('una importación hecha en Vex sale como «Vex», con su número, y se abre', async () => {
+      const w = world();
+      w.run({ origin: 'vex', number: 31, status: 'ready' });
+      w.run({ number: 32 });
+      w.log({ session_id: 'bi_1' });
+
+      const vex = await w.as([USE, LEGACY]).list({ via: 'vex' });
+      expect([vex.total, vex.data.length]).toEqual([2, 2]);
+      expect(vex.data[0]).toMatchObject({
+        via: 'vex',
+        number: 31,
+        public_id: PUBLIC(1),
+        log_id: null,
+        can_open: true,
+        available_actions: ['discard'],
+      });
+      expect(vex.data[1]).toMatchObject({ via: 'vex', public_id: null, log_id: 1 });
+      expect(await vias(w, { via: 'importer' })).toEqual(['importer:completed']);
+      expect(await vias(w, { via: 'template' })).toEqual([]);
+      expect((await w.as(ALL).list()).data.map((r) => r.via).sort()).toEqual(['importer', 'vex', 'vex']);
+      // Whoever only opens the old loads does not see it by filtering by «Vex».
+      expect((await w.as([LEGACY]).list({ via: 'vex' })).data.map((r) => r.public_id)).toEqual([null]);
+    });
+
+    it('el buscador y el prefijo «bi_» leen «_», «%» y «\\» como texto', async () => {
+      const w = world();
+      const file = (file_name: string) => ({ sources: [{ file_name, chat_attachment_kept: null }] });
+      w.run(file('lista_1.xlsx'));
+      w.run(file('listaX1.xlsx'));
+      w.run(file('iva 100%.xlsx'));
+      w.log({ file_name: 'lista_1.csv', session_id: 'biz-7' });
+      w.log({ file_name: 'listaX1.csv', session_id: 'bi_7' });
+      w.log({ file_name: 'iva 1005.csv' });
+      const names = async (query: Partial<QueryImportHistoryDto>) =>
+        (await w.as(ALL).list(query)).data.flatMap((r) => r.files.map((f) => f.name)).sort();
+
+      expect(await names({ search: 'a_1' })).toEqual(['lista_1.csv', 'lista_1.xlsx']);
+      expect(await names({ search: '100%' })).toEqual(['iva 100%.xlsx']);
+      expect(await names({ search: '%' })).toEqual(['iva 100%.xlsx']);
+      expect(await names({ search: '\\' })).toEqual([]);
+      expect(await names({ search: 'LISTA' })).toHaveLength(4);
+      expect(await names({ via: 'vex' })).toEqual(['listaX1.csv']);
+      expect(await names({ via: 'template' })).toEqual(['iva 1005.csv', 'lista_1.csv']);
     });
 
     it('por estado, en las dos fuentes; una cerrada con filas pendientes es «Cargada en parte»', async () => {

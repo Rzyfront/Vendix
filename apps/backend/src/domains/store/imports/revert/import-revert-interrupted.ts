@@ -32,7 +32,8 @@ import { ImportTargetRegistry } from '../registry/import-target-registry';
  * The undo works from `import_run_items`, so before planning it recognises
  * those records with the SAME function «Continuar» uses
  * (`reconcileInterrupted`) and gives them their item. It never writes a row
- * of the file that was not in the store.
+ * of the file that was not in the store. The close of a run nobody continued
+ * uses it too (`ImportRunControlService.closePartial`, u6-32).
  */
 export interface ImportRevertAdoption {
   /** Records of the cut page that now have their item. */

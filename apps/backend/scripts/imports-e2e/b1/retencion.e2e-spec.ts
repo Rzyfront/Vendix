@@ -82,24 +82,37 @@ describe('B1 · retención', () => {
   };
   const continuar = (imp: Importacion) => () => imp.pedir('POST', '/continue', { revision: imp.vista.revision });
 
-  it('R02a · la purga le gana a «Continuar»: 409, y el recuento queda corto (D4, defecto conocido)', async () => {
+  it('R02a · la purga le gana a «Continuar»: 409, y el recuento dice lo que hay en la base (u6-32)', async () => {
     const { t, base, imp, alCorte } = await cortada('R2A');
     const [pasada, res] = await enOrden(e, imp, () => barrer(8), continuar(imp));
     await imp.asentar();
     expect(pasada.errors).toEqual([]);
     expect([res.status, res.body?.error_code]).toEqual([409, 'IMPORT_RUN_STATE_CONFLICT']);
     expect([imp.vista.status, imp.vista.close_reason]).toEqual(['completed', 'auto_closed']);
-    // DEFECTO CONOCIDO (D4 del informe, lo arregla u6-32): los productos de la
-    // página cortada SÍ quedaron en el catálogo, pero el cierre automático no los
-    // reconoce. El recuento dice 100 creados y 50 pendientes; la base tiene 150,
-    // y esos 50 están sin existencias, sin asiento y sin ítem de la importación.
-    // Cuando u6-32 lo arregle, estas cifras deben fallar y corregirse aquí.
-    await exigirCuadre(imp, { recibidas: 150, created: 100, pending: 50 });
+    // Los 50 productos de la página cortada salen como creados y sin existencias,
+    // cada uno con su ítem; el cierre no escribe productos, existencias ni asientos.
+    await exigirCuadre(imp, { recibidas: 150, created: 150 });
     expect(await base.productos()).toBe(150);
-    expect(await sinRastro(t, imp)).toBe(50);
-    // La purga no toca las existencias ni los asientos que ya estaban.
-    expect(await exigirInventario(imp, base, { creados: 100, cantidad: 5, costo: 2_000 })).toEqual(alCorte);
-    anotarEvidencia('R02a', { continuar: res.status, cierre: imp.vista.close_reason, recuento: imp.vista.tally.total, productos: 150, productos_sin_rastro: 50, inventario: alCorte });
+    expect(await sinRastro(t, imp)).toBe(0);
+    const items = await base.numero(
+      `SELECT count(DISTINCT i.entity_id) FROM import_run_items i JOIN import_runs r ON r.id = i.run_id WHERE r.public_id = $1 AND i.entity = 'products'`,
+      [imp.id],
+    );
+    expect(items).toBe(150);
+    const { con_inventario: con, sin_inventario: sin } = alCorte;
+    expect(await base.existencias()).toBe(con * 5);
+    expect(await base.asientos()).toEqual({ n: con, total: con * 5 * 2_000, descuadrados: 0 });
+    // Lo que lee la persona: cuántos quedaron sin existencias, y cuáles.
+    expect(imp.vista.tally.total.created_without_stock).toBe(sin + 50);
+    const motivos = imp.vista.tally.tables.flatMap((x: any) => x.stock_reasons.map((m: any) => [m.code, m.count]));
+    expect(Object.fromEntries(motivos)).toEqual({ IMPORT_ROW_INTERRUPTED: 50, ...(sin ? { stock_busy: sin } : {}) });
+    const cortadas = await base.numero(
+      `SELECT count(*) FROM import_row_outcomes o JOIN import_runs r ON r.id = o.run_id
+       WHERE r.public_id = $1 AND o.outcome = 'created' AND o.failure_code = 'stock_not_loaded' AND o.row_number > 101`,
+      [imp.id],
+    );
+    expect(cortadas).toBe(50);
+    anotarEvidencia('R02a', { continuar: res.status, cierre: imp.vista.close_reason, recuento: imp.vista.tally.total, productos: 150, items, productos_sin_rastro: 0, inventario: alCorte });
   }, 600_000);
 
   it('R02b · «Continuar» le gana a la purga: termina entera y el barrido no la cierra', async () => {
@@ -135,7 +148,7 @@ describe('B1 · retención', () => {
     anotarEvidencia('R03', { barridos, inventario });
   });
 
-  it('R04 · un nombre de persona en un encabezado, una celda y un error no queda en ninguna tabla `import_*`', async () => {
+  it('R04 · un nombre de persona en la hoja, un encabezado y las celdas, también de una fila con error, no queda en ninguna tabla `import_*`', async () => {
     // Nombres propios de esta corrida: la búsqueda mira la base entera y los
     // borradores de una corrida anterior aún conservan los suyos.
     const sufijo = [...randomBytes(6)].map((x) => String.fromCharCode(97 + (x % 26))).join('');
@@ -179,7 +192,9 @@ describe('B1 · retención', () => {
     anotarEvidencia('R04', { analizada, cargada, purgada, pasada });
     expect(pasada.errors).toEqual([]);
     expect(purgada).toEqual({ dairon: {}, rosalba: {} });
-  });
+    // Busca en cada columna de texto de cada tabla `import_*`: con millones de
+    // filas de otras corridas tarda minutos.
+  }, 900_000);
 
   it('R05 · una importación cancelada pierde sus filas en la primera pasada', async () => {
     const t = await crearTienda(e);

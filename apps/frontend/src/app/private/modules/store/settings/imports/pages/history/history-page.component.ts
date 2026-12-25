@@ -550,7 +550,10 @@ export class ImportHistoryPageComponent {
     this.load();
   }
 
-  /** A row with an import opens it; a load of before, its detail. The «Vía» does not decide it. */
+  /**
+   * A row with an import opens it, also the one started in the chat with Vex;
+   * a load of before, its detail. The «Vía» does not decide it.
+   */
   open({ row }: ImportHistoryItem): void {
     if (!row.can_open) return;
     if (row.public_id !== null) void this.router.navigate([IMPORTS_BASE_ROUTE, row.public_id]);
