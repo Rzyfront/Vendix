@@ -1,5 +1,6 @@
 import { NO_ERRORS_SCHEMA, provideZonelessChangeDetection, signal } from '@angular/core';
-import { CommonModule, CurrencyPipe } from '@angular/common';
+import { CommonModule, CurrencyPipe, registerLocaleData } from '@angular/common';
+import localeEsCO from '@angular/common/locales/es-CO';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
@@ -16,9 +17,10 @@ import { CurrencyFormatService } from '../../../../../../../shared/pipes/currenc
 import { PosTicketService } from '../../../../pos/services/pos-ticket.service';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
-import { ButtonComponent, DialogService, IconComponent, ToastService } from '../../../../../../../shared/components';
+import { ButtonComponent, DialogService, DropdownComponent, IconComponent, StickyHeaderComponent, ToastService } from '../../../../../../../shared/components';
 import type { PaymentPendingView, TableSession, TableSessionOrderItem } from '../../interfaces';
 import { PanelDatePipe } from '../../../../../../../shared/pipes/panel-date.pipe';
+import { DEFAULT_READING_PREFERENCES, panelReading } from '../../../../../../../shared/utils/panel-reading.util';
 
 /**
  * QUI-1053 — los botones de solo icono de la sesión de mesa deben tener nombre
@@ -100,7 +102,7 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
         { provide: TablesService, useValue: api },
         { provide: KitchenTicketsService, useValue: jasmine.createSpyObj('KitchenTicketsService', ['markDelivered']) },
         { provide: KdsSseService, useValue: { tickets: signal([]), connect: () => {}, refreshSnapshot: () => Promise.resolve([]) } },
-        { provide: AdminTablesSseService, useValue: { lastEvent: signal(null), connect: () => {}, disconnect: () => {} } },
+        { provide: AdminTablesSseService, useValue: { lastEvent: signal(null), connect: () => {}, disconnect: () => {}, currentSeq: () => 0, accountChangeSeq: () => 0 } },
         { provide: StoreSettingsFacade, useValue: { settings } },
         { provide: CurrencyFormatService, useValue: { loadCurrency: () => undefined, format: (v: number) => `$${Math.round(v)}` } },
         { provide: AuthFacade, useValue: { isHospitality: () => false, userPermissions: () => permissions(), userRoles: () => [], printsVatBreakdown: () => false } },
@@ -112,7 +114,7 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
     })
       .overrideComponent(TableSessionPageComponent, {
         set: {
-          imports: [CommonModule, CurrencyPipe, PanelDatePipe, ButtonComponent, IconComponent, TableItemGroupsComponent, TableItemLineComponent],
+          imports: [CommonModule, CurrencyPipe, PanelDatePipe, ButtonComponent, DropdownComponent, IconComponent, StickyHeaderComponent, TableItemGroupsComponent, TableItemLineComponent],
           schemas: [NO_ERRORS_SCHEMA],
         },
       })
@@ -349,5 +351,109 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
     expect(all.length).toBeGreaterThan(0);
     const sinNombre = all.filter((btn) => accessibleName(btn) === '').map((btn) => btn.outerHTML.slice(0, 160));
     expect(sinNombre).toEqual([]);
+  });
+
+  it('M7: la fecha de un pago sale como en Colombia, y respeta a quien lee la hora de 24', async () => {
+    registerLocaleData(localeEsCO, 'es-CO');
+    const page = fixture.componentInstance;
+    await render([item(1, true)]);
+    const created_at = new Date(2026, 11, 25, 12, 14).toISOString();
+    const payment = { id: 1, order_id: 30, amount: '20000', state: 'pending', created_at } as PaymentPendingView;
+    page.pendingPayments.set([payment]);
+    page.receivedPayments.set([{ ...payment, id: 2, state: 'succeeded' } as PaymentPendingView]);
+    const times = async () => {
+      fixture.detectChanges();
+      await fixture.whenStable();
+      return Array.from(
+        (fixture.nativeElement as HTMLElement).querySelectorAll('.pending-payment-meta .time'),
+        (el) => el.textContent!.replace(/\s+/g, ' ').trim(),
+      );
+    };
+    expect(await times()).toEqual(['25/12/26, 12:14 p. m.', '25/12/26, 12:14 p. m.']);
+    try {
+      panelReading.set({ ...DEFAULT_READING_PREFERENCES, time_format: '24h' });
+      fixture.componentInstance.pendingPayments.set([{ ...payment }]);
+      expect((await times())[0]).toBe('25/12/26, 12:14');
+    } finally {
+      panelReading.set(DEFAULT_READING_PREFERENCES);
+    }
+  });
+
+  describe('M6: el menú «Opciones» se ve entero', () => {
+    let frame: HTMLIFrameElement | null = null;
+    afterEach(() => {
+      frame?.remove();
+      frame = null;
+    });
+
+    /** Copia la página a una pantalla del tamaño pedido, dentro del panel con su barra de arriba. */
+    const show = async (width: number, height: number): Promise<Document> => {
+      frame?.remove();
+      frame = document.createElement('iframe');
+      frame.style.cssText = `position:fixed;left:0;top:0;width:${width}px;height:${height}px;border:0`;
+      document.body.appendChild(frame);
+      const doc = frame.contentDocument!;
+      doc.open();
+      doc.write(
+        '<!doctype html><html data-ui-scale><head></head><body style="margin:0">' +
+          '<div style="height:100vh;display:flex;flex-direction:column"><div style="height:64px;flex:none"></div>' +
+          '<main style="flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding:0 16px"></main></div></body></html>',
+      );
+      doc.close();
+      const loads: Promise<unknown>[] = [];
+      document.querySelectorAll('style, link[rel="stylesheet"]').forEach((node) => {
+        const clone = node.cloneNode(true) as HTMLElement;
+        if (node instanceof HTMLLinkElement) {
+          (clone as HTMLLinkElement).href = node.href;
+          loads.push(new Promise((done) => (clone.onload = clone.onerror = done)));
+        }
+        doc.head.appendChild(clone);
+      });
+      doc.querySelector('main')!.appendChild(doc.importNode(fixture.nativeElement as HTMLElement, true));
+      await Promise.all(loads);
+      await new Promise((done) => setTimeout(done, 50));
+      return doc;
+    };
+
+    /** Opciones que quedan recortadas aunque se mueva la lista del menú, con el recorte que las tapa. */
+    const unreachable = (doc: Document): string[] => {
+      const view = doc.defaultView!;
+      const list = doc.querySelector<HTMLElement>('.header-more-list');
+      return Array.from(doc.querySelectorAll<HTMLElement>('.header-more-item')).flatMap((option) => {
+        if (list) list.scrollTop += option.getBoundingClientRect().top - list.getBoundingClientRect().top;
+        const box = option.getBoundingClientRect();
+        const cut: string[] = [];
+        if (box.height < 1 || box.top < -1 || box.left < -1 || box.bottom > view.innerHeight + 1 || box.right > view.innerWidth + 1) {
+          cut.push('pantalla');
+        }
+        const hit = doc.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+        if (!hit || !option.contains(hit)) cut.push(`tapada por ${hit?.className ?? 'nada'}`);
+        for (let el = option.parentElement; el && el !== doc.body; el = el.parentElement) {
+          const style = view.getComputedStyle(el);
+          const clip = el.getBoundingClientRect();
+          if (style.overflowY !== 'visible' && (box.top < clip.top - 1 || box.bottom > clip.bottom + 1)) cut.push(`alto ${el.className}`);
+          if (style.overflowX !== 'visible' && (box.left < clip.left - 1 || box.right > clip.right + 1)) cut.push(`ancho ${el.className}`);
+        }
+        return cut.length ? [`${option.textContent!.trim()}: ${cut.join(', ')} [${Math.round(box.top)}-${Math.round(box.bottom)}]`] : [];
+      });
+    };
+
+    for (const [name, count] of [['corta', 1], ['larga', 14]] as const) {
+      it(`con una cuenta ${name}, en computador, tableta y celular`, async () => {
+        settings.set({ restaurant: { enable_table_checkout: true } });
+        await render(Array.from({ length: count }, (_, i) => item(i + 1, true)));
+        (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.header-more-menu app-dropdown button')!.click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        for (const [width, height] of [[1440, 900], [1280, 640], [1024, 768], [768, 1024], [390, 844], [360, 640]]) {
+          const doc = await show(width, height);
+          const at = `${width}x${height}`;
+          expect(doc.querySelectorAll('.header-more-item').length).withContext(at).toBeGreaterThan(4);
+          expect(unreachable(doc)).withContext(at).toEqual([]);
+          const main = doc.querySelector('main')!;
+          expect(main.scrollWidth).withContext(at).toBeLessThanOrEqual(main.clientWidth);
+        }
+      });
+    }
   });
 });

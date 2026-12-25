@@ -10315,7 +10315,7 @@ export const ErrorCodes = {
   KITCHEN_FIRE_ALL_ALREADY_CONSUMED: {
     code: 'KITCHEN_FIRE_ALL_ALREADY_CONSUMED',
     httpStatus: 409,
-    devMessage: 'Todos los items ya fueron enviados a cocina (idempotente)',
+    devMessage: 'Este plato ya se envió a cocina',
   },
   KITCHEN_FIRE_NOT_ELIGIBLE_001: {
     code: 'KITCHEN_FIRE_NOT_ELIGIBLE_001',
