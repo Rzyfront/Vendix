@@ -19,6 +19,7 @@ import {
   SelectorOption,
   IconComponent} from '../../../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import { PanelHistoryService } from '../../../../../../../shared/services/panel-history.service';
 
 @Component({
   selector: 'vendix-budget-variance',
@@ -33,6 +34,7 @@ import { CurrencyFormatService } from '../../../../../../../shared/pipes/currenc
   templateUrl: './budget-variance.component.html',
   styleUrls: ['./budget-variance.component.scss']})
 export class BudgetVarianceComponent {
+  private readonly panelHistory = inject(PanelHistoryService);
   private destroyRef = inject(DestroyRef);
 private route = inject(ActivatedRoute);
   private router = inject(Router);
@@ -127,7 +129,7 @@ private loadBudget(): void {
   }
 
   goBack(): void {
-    this.router.navigate(['/store/accounting/budgets']);
+    this.panelHistory.back('/admin/accounting/budgets');
   }
 
   goToEditor(): void {

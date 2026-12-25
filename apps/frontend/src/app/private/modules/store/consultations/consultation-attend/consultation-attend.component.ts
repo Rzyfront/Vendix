@@ -28,6 +28,7 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
 import { extractApiErrorMessage } from '../../../../../core/utils/api-error-handler';
 import { DynamicFieldComponent } from '../../../ecommerce/pages/data-collection-form/components/dynamic-field/dynamic-field.component';
 import { getItemWidth, getItemWidthClass, DEFAULT_TEMPLATE_ICON, DEFAULT_SECTION_ICON, DEFAULT_TAB_ICON } from '../../data-collection/utils/item-width.util';
+import { PanelHistoryService } from '../../../../../shared/services/panel-history.service';
 
 @Component({
   selector: 'app-consultation-attend',
@@ -864,6 +865,7 @@ import { getItemWidth, getItemWidthClass, DEFAULT_TEMPLATE_ICON, DEFAULT_SECTION
 export class ConsultationAttendComponent {
   private route = inject(ActivatedRoute);
   private router = inject(Router);
+  private readonly panelHistory = inject(PanelHistoryService);
   private consultationsService = inject(ConsultationsService);
   private toastService = inject(ToastService);
   private destroyRef = inject(DestroyRef);
@@ -1164,6 +1166,7 @@ export class ConsultationAttendComponent {
       .subscribe({
         next: () => {
           this.toastService.success('Consulta completada');
+          this.panelHistory.finish();
           this.router.navigate(['/admin/reservations']);
         },
         error: (err) => this.toastService.error(extractApiErrorMessage(err)),

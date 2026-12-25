@@ -915,7 +915,9 @@ describe('write_off_receivable · castigar cartera', () => {
 
   it('el servicio de la pantalla guarda el motivo en las notas y en el evento contable', async () => {
     const updates: any[] = [];
-    const prisma = {
+    const prisma: any = {
+      $transaction: jest.fn(async (fn: any) => fn(prisma)),
+      $executeRawUnsafe: jest.fn(),
       accounts_receivable: {
         findFirst: jest.fn(async () => ({
           id: 12,

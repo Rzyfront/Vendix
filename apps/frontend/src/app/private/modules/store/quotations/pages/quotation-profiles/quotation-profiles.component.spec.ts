@@ -99,7 +99,7 @@ describe('QuotationProfilesComponent', () => {
 
     root.querySelector('app-options-dropdown button[aria-label="Acciones"]')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     fixture.detectChanges();
-    expect(root.textContent).toContain('Volver a cotizaciones');
+    expect(root.textContent).toContain('Volver');
     expect(root.textContent).toContain('Nuevo perfil');
   });
 

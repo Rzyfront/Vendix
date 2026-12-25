@@ -16,6 +16,7 @@ import { MenuFilterService } from '../../../core/services/menu-filter.service';
 import { ConfigFacade } from '../../../core/store/config';
 import { PlanIntentRedirectService } from '../../../core/services/plan-intent-redirect.service';
 import { API_PARTNER_LAYOUT } from '../../modules/api-partner/api-partner-layout.config';
+import { PanelHistoryService } from '../../../shared/services/panel-history.service';
 import type { MenuItem } from '../../../shared/components/sidebar/sidebar.component';
 import * as AuthActions from '../../../core/store/auth/auth.actions';
 
@@ -60,6 +61,9 @@ describe('OrganizationAdminLayoutComponent', () => {
             userOrganizationSlug$: of('aliado-sas'),
             organizationPublicLinkHostname$: of(null),
             userOrganization$: of({ logo_url: null }),
+            userId: () => 1,
+            userOrganization: () => ({ id: 1 }),
+            userStore: () => null,
           },
         },
         { provide: OrganizationStoresService, useValue: stores },
@@ -175,6 +179,14 @@ describe('OrganizationAdminLayoutComponent', () => {
     const partner = create({ [ADMIN_LAYOUT_CONFIG_KEY]: API_PARTNER_LAYOUT });
     expect(partner.sidebarSubtitle()).toBeNull();
     expect(partner.showPublicLink()).toBeFalse();
+  });
+
+  it('Organización y Aliado llevan caminos distintos para «Atrás» (QUI-1374)', () => {
+    const attach = spyOn(PanelHistoryService.prototype, 'attach');
+    create(null);
+    TestBed.resetTestingModule();
+    create({ [ADMIN_LAYOUT_CONFIG_KEY]: API_PARTNER_LAYOUT });
+    expect(attach.calls.allArgs().map(([environment]) => environment)).toEqual(['organization', 'api-partner']);
   });
 
   it('the partner menu has no AI entry (plan API sin IA)', () => {

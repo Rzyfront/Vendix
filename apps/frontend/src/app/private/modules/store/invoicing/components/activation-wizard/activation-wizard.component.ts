@@ -42,6 +42,7 @@ import { ActivationProductionRangesStepComponent } from './steps/activation-prod
 import { ActivationPromoteStepComponent } from './steps/activation-promote-step.component';
 import { ActivationSoftwareStepComponent } from './steps/activation-software-step.component';
 import { ActivationTestingStepComponent } from './steps/activation-testing-step.component';
+import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 
 const STORE_OWNED_BY_ORG_REASON =
   'La facturación electrónica de esta tienda la gestiona la organización.';
@@ -204,6 +205,7 @@ export class ActivationWizardComponent {
   private readonly fiscalWizard = inject(FiscalActivationWizardService);
   private readonly auth = inject(AuthFacade);
   private readonly router = inject(Router);
+  private readonly panelHistory = inject(PanelHistoryService);
 
   readonly steps = ACTIVATION_STEPS;
 
@@ -376,6 +378,7 @@ export class ActivationWizardComponent {
   }
 
   goToInvoices(): void {
+    this.panelHistory.finish();
     void this.router.navigate(['/admin/invoicing/invoices']);
   }
 }

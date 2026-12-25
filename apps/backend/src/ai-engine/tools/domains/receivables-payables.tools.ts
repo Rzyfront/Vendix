@@ -8,6 +8,7 @@ import { AccountsPayableService } from '../../../domains/store/accounts-payable/
 import { toolErrorMessage, toolFailure } from '../tool-error-guide';
 import { pageInfo } from '../tool-page';
 import { withReadMany } from '../read-many';
+import { readBack } from './read-back';
 
 /**
  * Familia receivables-payables de Vex (paso 8 del plan vex-agent).
@@ -159,6 +160,34 @@ function paymentRow(payment: Record<string, any> | undefined) {
         'reference',
       ])
     : undefined;
+}
+
+/**
+ * El abono y la cuenta tal como quedaron. Sin el abono en lo guardado no se da
+ * por comprobado.
+ */
+function readSavedPayment(
+  read: () => Promise<unknown>,
+  paymentsKey: 'ar_payments' | 'ap_payments',
+  paymentId: unknown,
+  howToCheck: string,
+) {
+  return readBack(
+    async () => {
+      const account = (await read()) as Record<string, any> | null;
+      const payment = (account?.[paymentsKey] ?? []).find(
+        (saved: any) => saved.id === paymentId,
+      );
+      return account && payment ? { account, payment } : null;
+    },
+    ({ account, payment }) => ({
+      estado: account.status,
+      pagado: account.paid_amount,
+      saldo: account.balance,
+      abono: paymentRow(payment),
+    }),
+    howToCheck,
+  );
 }
 
 /** Page of a service list: chosen columns, the real total and how to go on. */
@@ -466,6 +495,12 @@ export function createReceivablesPayablesTools(
             payment: paymentRow(row?.payment),
             account: row?.ar ? receivableRow(row.ar) : undefined,
           },
+          ...(await readSavedPayment(
+            () => deps.accountsReceivableService.findOne(id),
+            'ar_payments',
+            row?.payment?.id,
+            'get_receivable',
+          )),
         };
       }),
     },
@@ -753,6 +788,12 @@ export function createReceivablesPayablesTools(
             account: row?.ap ? payableRow(row.ap) : undefined,
             withholding_amount: row?.withholding_amount,
           },
+          ...(await readSavedPayment(
+            () => deps.accountsPayableService.findOne(id),
+            'ap_payments',
+            row?.payment?.id,
+            'get_payable',
+          )),
         };
       }),
     },

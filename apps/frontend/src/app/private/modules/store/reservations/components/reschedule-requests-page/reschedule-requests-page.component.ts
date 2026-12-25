@@ -32,6 +32,7 @@ import { StickyHeaderTab } from '../../../../../../shared/components/sticky-head
 import { CardComponent } from '../../../../../../shared/components/card/card.component';
 import { InputsearchComponent } from '../../../../../../shared/components/inputsearch/inputsearch.component';
 import { OptionsDropdownComponent } from '../../../../../../shared/components/options-dropdown/options-dropdown.component';
+import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 
 interface RescheduleStats {
   by_status: { pending: number; approved: number; rejected: number; cancelled: number; total: number };
@@ -79,6 +80,7 @@ interface RejectModalState {
   styleUrls: ['./reschedule-requests-page.component.scss'],
 })
 export class RescheduleRequestsPageComponent implements OnInit {
+  private readonly panelHistory = inject(PanelHistoryService);
   private readonly reservationsService = inject(ReservationsService);
   private readonly toast_service = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
@@ -161,7 +163,7 @@ export class RescheduleRequestsPageComponent implements OnInit {
   }
 
   goBack(): void {
-    this.router.navigate(['/admin/reservations']);
+    this.panelHistory.back('/admin/reservations');
   }
 
   load() {

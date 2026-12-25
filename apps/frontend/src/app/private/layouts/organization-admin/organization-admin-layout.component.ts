@@ -44,6 +44,7 @@ import { PlanIntentRedirectService } from '../../../core/services/plan-intent-re
 import { ORG_ADMIN_MENU_ITEMS } from './organization-admin-menu-items';
 import { PlanPaywallOutletComponent } from '../../../core/components/plan-paywall-outlet.component';
 import { UiScaleService } from '../../../core/services/ui-scale.service';
+import { PanelHistoryService } from '../../../shared/services/panel-history.service';
 
 /**
  * Optional shell config passed through the route `data` under
@@ -227,6 +228,12 @@ export class OrganizationAdminLayoutComponent {
   constructor() {
     // QUI-1229: tamaño de la interfaz elegido por el usuario, solo en el panel.
     inject(UiScaleService).applyWhile(this.destroyRef);
+    // QUI-1374: el camino recorrido, para que «Atrás» vuelva a la pantalla anterior.
+    // El entorno de Aliado usa este mismo layout: su camino no se mezcla con el de Organización.
+    inject(PanelHistoryService).attach(
+      this.layoutConfig ? 'api-partner' : 'organization',
+      this.destroyRef,
+    );
 
     // S2: si el onboarding terminó con «Pagar» y el cambio de entorno recargó
     // la página, el checkout del plan elegido se abre aquí (una sola vez).

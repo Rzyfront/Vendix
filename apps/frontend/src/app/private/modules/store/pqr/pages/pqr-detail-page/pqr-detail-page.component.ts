@@ -9,12 +9,13 @@ import {
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { CommonModule, DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { ActivatedRoute, Router } from '@angular/router';
+import { ActivatedRoute } from '@angular/router';
 import { PqrAdminService } from '../../services/pqr-admin.service';
 import { PqrDetail, PqrCommentCreateDto } from '../../models/pqr.model';
 import { PqrStatusPillComponent } from '../../components/pqr-status-pill.component';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 import { ListUrlStateService } from '../../../../../../shared/services/list-url-state.service';
 
 /**
@@ -36,12 +37,12 @@ import { ListUrlStateService } from '../../../../../../shared/services/list-url-
   styleUrls: ['./pqr-detail-page.component.scss'],
 })
 export class PqrDetailPageComponent {
+  private readonly panelHistory = inject(PanelHistoryService);
   private destroyRef = inject(DestroyRef);
   private readonly adminService = inject(PqrAdminService);
   private readonly listUrl = inject(ListUrlStateService);
   private readonly authFacade = inject(AuthFacade);
   private readonly route = inject(ActivatedRoute);
-  private readonly router = inject(Router);
 
   readonly detail = signal<PqrDetail | null>(null);
   readonly loading = signal(false);
@@ -299,7 +300,7 @@ export class PqrDetailPageComponent {
   }
 
   goBack() {
-    this.router.navigate(['/admin/pqrs'], {
+    this.panelHistory.back('/admin/pqrs', {
       queryParams: this.listUrl.returnParams('/admin/pqrs'),
     });
   }
