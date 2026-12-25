@@ -141,6 +141,9 @@ const NO_INVOICE_PERMISSION = 'La nota crédito la crea alguien con permiso de f
                       <span class="min-w-0 flex-1 text-xs text-text-secondary">
                         <span class="block text-sm font-medium text-text-primary">Orden de devolución</span>
                         Se repone después sin cobrar. La factura no cambia.
+                        @if (row.replace_products) {
+                          <span class="block" data-testid="replace-items">Solo {{ row.replace_products }}: lo demás ya se reembolsó o tiene nota.</span>
+                        }
                       </span>
                     </label>
                   }
@@ -345,7 +348,8 @@ export class UndeliveredReturnsComponent {
           row.can_credit && !this.canInvoice() ? NO_INVOICE_PERMISSION : row.credit_blocked_reason,
         is_open,
         choice,
-        products: row.items.map((item) => `${item.quantity} × ${item.product_name}`).join(', '),
+        products: listOf(row.items),
+        replace_products: listOf(row.replace_items ?? []),
         badge: badgeOf(row),
         refund_options: loaded ?? [],
         refund_answers,
@@ -516,6 +520,9 @@ export class UndeliveredReturnsComponent {
     return this.auth.hasPermission(permission);
   }
 }
+
+const listOf = (items: UndeliveredReturn['items']): string =>
+  items.map((item) => `${item.quantity} × ${item.product_name}`).join(', ');
 
 function badgeOf(row: UndeliveredReturn): {
   label: string;
