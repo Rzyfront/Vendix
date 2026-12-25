@@ -1,4 +1,4 @@
-import { focusFloorPart, type FloorDirection, type FloorPoint, wholeFloorZoom } from './floor-map-focus.util';
+import { focusFloorPart, type FloorDirection, type FloorPoint, type FloorStep, wholeFloorZoom } from './floor-map-focus.util';
 import { FLOOR_CARD, FLOOR_FIT, FLOOR_FOCUS } from './floor-map-motion.util';
 import type { FloorView } from './floor-map-travel.util';
 
@@ -129,6 +129,31 @@ describe('floor-map-focus.util (QUI-1391)', () => {
       const moved = (there.x - again.x) * (go === 'right' ? -1 : 1);
       expect(moved).withContext(go).toBeGreaterThan(100);
     }
+  });
+
+  it('si → saltó de fila porque ahí no había mesas, ↑ y ↓ conservan el acercamiento', () => {
+    const small = { width: 560, height: 480 };
+    // Cuatro mesas arriba y una sola abajo a la izquierda.
+    const tables = grid(4, 2).slice(0, 5);
+    const zoom = wholeFloorZoom(tables, small);
+    const start = { x: small.width / 2 - (108 + 1.5 * 250) * zoom, y: small.height / 2 - (86 + 101) * zoom, zoom };
+    const walk = (...keys: FloorDirection[]): FloorView[] => {
+      let previous: FloorStep | null = null;
+      return keys.map((direction) => {
+        const from: FloorView = previous?.to ?? start;
+        const to = focusFloorPart(tables, from, small, direction, previous)!;
+        previous = { direction, from, to };
+        return to;
+      });
+    };
+    const [down, right, up, again] = walk('down', 'right', 'up', 'up');
+    expect(right.y).toBeGreaterThan(down.y + 50);
+    expect(up.zoom).toBeCloseTo(down.zoom, 6);
+    // Repetirla ya es pedir más cerca.
+    expect(again.zoom).toBeGreaterThan(up.zoom * 1.1);
+    const back = walk('down', 'right', 'down')[2];
+    expect(back.zoom).toBeCloseTo(down.zoom, 6);
+    expect(back.y).toBeLessThan(right.y - 50);
   });
 
   it('arriba y luego derecha enfoca la esquina superior derecha', () => {

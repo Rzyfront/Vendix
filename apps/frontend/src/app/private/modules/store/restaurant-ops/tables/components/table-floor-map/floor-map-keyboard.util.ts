@@ -24,6 +24,8 @@ const OPEN_LAYERS = [
   '[role="menu"]', '[role="listbox"]',
   // Menú de usuario y notificaciones de la cabecera: no declaran `role`.
   '.user-dropdown-container.open', '.notif-dropdown-container.open',
+  // «Acciones» y «Filtros» de las listas (`app-options-dropdown`): solo existe abierto.
+  '.options-dropdown-content',
 ].join(',');
 
 /** El plano está a la vista (al menos la mitad) y nada lo tapa por completo. */

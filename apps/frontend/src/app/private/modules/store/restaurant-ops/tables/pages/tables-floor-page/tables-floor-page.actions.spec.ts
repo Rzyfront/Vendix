@@ -5,6 +5,7 @@ import { provideRouter, Router } from '@angular/router';
 import { of, tap } from 'rxjs';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
+import { ScrollableTabsComponent } from '../../../../../../../shared/components/scrollable-tabs/scrollable-tabs.component';
 import { StickyHeaderComponent } from '../../../../../../../shared/components/sticky-header/sticky-header.component';
 import { DialogService, ToastService } from '../../../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
@@ -110,7 +111,7 @@ describe('TablesFloorPageComponent · «⋯» en el plano', () => {
     })
       .overrideComponent(TablesFloorPageComponent, {
         set: {
-          imports: [StickyHeaderComponent, TableFloorMapComponent, TableActionsMenuComponent, TableQuickActionsComponent],
+          imports: [ScrollableTabsComponent, StickyHeaderComponent, TableFloorMapComponent, TableActionsMenuComponent, TableQuickActionsComponent],
           schemas: [NO_ERRORS_SCHEMA],
         },
       })
@@ -210,6 +211,32 @@ describe('TablesFloorPageComponent · «⋯» en el plano', () => {
           expect(fixture.componentInstance.view()).toBe(id as 'mine' | 'all');
         }
       }
+    });
+
+    it('en el Panel principal, con las pestañas sin caber, ← y → también mueven el mapa', async () => {
+      el().style.width = '260px';
+      fixture.componentRef.setInput('embedded', true);
+      await settle();
+      const barTab = (id: string) => el().querySelector<HTMLElement>(`app-scrollable-tabs [data-tab-id="${id}"]`)!;
+      const bar = barTab('mine').closest('nav')!;
+      Object.assign(bar.style, { overflowX: 'auto' });
+      expect(bar.scrollWidth).toBeGreaterThan(bar.clientWidth);
+      for (const id of ['mine', 'all']) {
+        barTab(id).focus();
+        barTab(id).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+        await settle();
+        expect(fixture.componentInstance.view()).toBe(id as 'mine' | 'all');
+        map().resetView();
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        const before = view();
+        expect((await key('ArrowRight')).defaultPrevented).withContext(id).toBeTrue();
+        expect(view()).withContext(id).not.toEqual(before);
+      }
+      // Con el teclado conserva el foco, para seguir recorriendo la barra.
+      barTab('mine').focus();
+      barTab('mine').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 0 }));
+      await settle();
+      expect(document.activeElement).toBe(barTab('mine'));
     });
 
     it('con el teclado, la pestaña conserva el foco y ← y → cambian de pestaña', async () => {

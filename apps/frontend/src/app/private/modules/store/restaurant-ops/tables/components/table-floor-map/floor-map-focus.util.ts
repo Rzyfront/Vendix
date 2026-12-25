@@ -1,7 +1,7 @@
 /** QUI-1391 — qué parte del salón enfoca cada flecha. Funciones puras. */
 
 import { FLOOR_CARD, FLOOR_FIT, FLOOR_FOCUS } from './floor-map-motion.util';
-import type { FloorView } from './floor-map-travel.util';
+import { type FloorView, sameView } from './floor-map-travel.util';
 
 export type FloorDirection = 'up' | 'down' | 'left' | 'right';
 
@@ -16,7 +16,16 @@ export interface FloorSize {
   height: number;
 }
 
+/** Lo que hizo la última flecha. */
+export interface FloorStep {
+  direction: FloorDirection;
+  from: FloorView;
+  to: FloorView;
+}
+
 type Axis = 'x' | 'y';
+
+const axisOf = (direction: FloorDirection): Axis => (direction === 'left' || direction === 'right' ? 'x' : 'y');
 
 const CARD: Record<Axis, number> = { x: FLOOR_CARD.width, y: FLOOR_CARD.height };
 /** Margen de redondeo, en medidas del plano. */
@@ -106,15 +115,19 @@ const visibleAround = (tables: readonly FloorPoint[], axis: Axis, center: number
  *  - En el borde: un paso más cerca, hasta un tamaño cómodo.
  *
  * El otro eje conserva su centro, siempre sobre mesas. `null` si no hay mesas.
+ *
+ * `previous` es la flecha anterior: si por falta de mesas ya cambió de franja en
+ * este eje (→ que salta a la fila de arriba), esta conserva el acercamiento.
  */
 export function focusFloorPart(
   tables: readonly FloorPoint[],
   view: FloorView,
   size: FloorSize,
   direction: FloorDirection,
+  previous: FloorStep | null = null,
 ): FloorView | null {
   if (tables.length === 0) return null;
-  const axis: Axis = direction === 'left' || direction === 'right' ? 'x' : 'y';
+  const axis = axisOf(direction);
   const cross: Axis = axis === 'x' ? 'y' : 'x';
   const forward = direction === 'right' || direction === 'down';
   const middle = screenMiddle(size);
@@ -156,6 +169,12 @@ export function focusFloorPart(
     y: (middle.y - view.y) / view.zoom,
   };
   const slack = CARD[axis] * 0.4;
+  const strayed =
+    !!previous &&
+    axisOf(previous.direction) === cross &&
+    sameView(previous.to, view) &&
+    Math.abs(previous.from.zoom - view.zoom) < 0.001 &&
+    Math.abs(previous.to[axis] - previous.from[axis]) / view.zoom > slack;
   const isAhead = (part: readonly FloorPoint[]): boolean =>
     (middleOf(part, axis) - center[axis]) * (forward ? 1 : -1) > slack;
   const nextOf = (set: readonly FloorPoint[]): FloorPoint[] | undefined => {
@@ -178,6 +197,7 @@ export function focusFloorPart(
     // sobre esa mitad ya es haber elegido lado, y la contraria no debe acercar.
     const onHalf = partsOf(tables, axis, Infinity).some((half) => Math.abs(middleOf(half, axis) - center[axis]) <= slack);
     const undecided =
+      !strayed &&
       !onHalf &&
       halves.length === 2 &&
       halves.every((half) => spanOf(half, axis) <= reach(axis, view.zoom) + EPSILON) &&
@@ -193,6 +213,6 @@ export function focusFloorPart(
 
   // Con una sola fila no hay otro lado que acercar: se queda donde está.
   const hasSides = partsOf(tables, axis, Infinity).length > 1;
-  const zoom = hasSides ? Math.max(view.zoom, Math.min(closest, view.zoom * FLOOR_FOCUS.nextStep)) : view.zoom;
+  const zoom = hasSides && !strayed ? Math.max(view.zoom, Math.min(closest, view.zoom * FLOOR_FOCUS.nextStep)) : view.zoom;
   return lookAt(last(partsIn(band, reach(axis, zoom))), zoom, center[cross]);
 }

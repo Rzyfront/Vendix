@@ -1366,6 +1366,7 @@ describe('TableFloorMapComponent información y movimiento', () => {
         '<div data-vendix-modal-wrapper>x</div>',
         '<div role="menu">x</div>',
         '<div class="user-dropdown-container open">x</div>',
+        '<div class="options-dropdown-content actions-dropdown">x</div>',
         '<div style="position:fixed;inset:0;z-index:100000">x</div>',
       ];
       for (const html of layers) {
@@ -1480,6 +1481,22 @@ describe('TableFloorMapComponent información y movimiento', () => {
       expect(map().zoom()).toBe(1);
       expect(map().panX()).toBeLessThan(-20);
       expect(inView().length).toBeGreaterThan(0);
+    });
+
+    it('en un salón incompleto, ↓ → ↑ no acerca de más: recuerda la flecha anterior', () => {
+      reduceMotion(true);
+      fixture.nativeElement.style.width = '560px';
+      fixture.nativeElement.style.setProperty('--floor-map-height', '480px');
+      render([0, 1, 2, 3].map((i) => table(i + 1, i * 174, 0)).concat(table(5, 0, 140)));
+      whole();
+      key('ArrowDown');
+      const { zoom, y } = view();
+      key('ArrowRight');
+      expect(map().panY()).toBeGreaterThan(y + 20);
+      expect(inView()).toEqual(jasmine.arrayContaining([1, 2]));
+      key('ArrowUp');
+      expect(map().zoom()).toBeCloseTo(zoom, 6);
+      expect(inView()).toEqual(jasmine.arrayContaining([1, 2]));
     });
 
     it('las mitades salen de las mesas visibles, y al editar no mueve ninguna', () => {

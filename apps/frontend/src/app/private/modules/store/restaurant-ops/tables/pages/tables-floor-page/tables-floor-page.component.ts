@@ -727,7 +727,7 @@ export class TablesFloorPageComponent implements OnInit {
    */
   releaseTabFocus(ev: MouseEvent): void {
     if (ev.detail === 0 || (this.view() !== 'all' && this.view() !== 'mine')) return;
-    if (ev.target instanceof Element) ev.target.closest<HTMLElement>('[role="tab"]')?.blur();
+    if (ev.target instanceof Element) ev.target.closest<HTMLElement>('[data-tab-id]')?.blur();
   }
 
   onTabChanged(id: string): void {

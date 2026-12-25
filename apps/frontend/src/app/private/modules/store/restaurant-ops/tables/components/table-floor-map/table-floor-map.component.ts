@@ -68,7 +68,7 @@ import {
   releaseVelocity,
   wheelZoomFactor,
 } from './floor-map-motion.util';
-import { focusFloorPart } from './floor-map-focus.util';
+import { focusFloorPart, type FloorStep } from './floor-map-focus.util';
 import { FLOOR_ARROWS, floorOwnsKey } from './floor-map-keyboard.util';
 import { FloorTravel, type FloorView, sameView } from './floor-map-travel.util';
 
@@ -423,6 +423,8 @@ export class TableFloorMapComponent {
   private glideFrame: number | null = null;
   private readonly travel = new FloorTravel();
   private travelFrame: number | null = null;
+  /** Última flecha; solo cuenta si la vista sigue donde ella la dejó. */
+  private lastArrow: FloorStep | null = null;
   private wheelTimer: ReturnType<typeof setTimeout> | null = null;
   /** Estado del pinch (distancia base + zoom base). */
   private pinchBaseDistance = 0;
@@ -1408,8 +1410,11 @@ export class TableFloorMapComponent {
       x: cell.x * FLOOR_DRAW_SCALE + FLOOR_CARD.width / 2,
       y: cell.y * FLOOR_DRAW_SCALE + FLOOR_CARD.height / 2,
     }));
-    const to = focusFloorPart(tables, this.view(), { width, height }, direction);
-    if (to) this.travelTo(to);
+    const from = this.view();
+    const to = focusFloorPart(tables, from, { width, height }, direction, this.lastArrow);
+    if (!to) return;
+    this.lastArrow = { direction, from, to };
+    this.travelTo(to);
   }
 
   private prefersReducedMotion(): boolean {
