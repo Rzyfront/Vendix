@@ -45,7 +45,8 @@ Per person, never permissions. `user_settings.config.start_menu.STORE_ADMIN` (`P
 
 - Only landing on `/admin` uses the home screen (`firstActiveModuleRedirectGuard`); the target then runs its own guards. Guard fallbacks keep using `firstActiveModuleRoute`. A home refused by its guard falls back after 3 attempts.
 - The sidebar gets favorites in its own input (`[favorites]`), outside `menuItems`.
-- `MenuCompactService` (localStorage, per user and device) drives `[collapsed]` in the three admin layouts; opening a group uses `expandForNow()` and does not change the choice.
+- `MenuCompactService` (localStorage, per user and device) drives `[collapsed]` in the three admin layouts; opening a group uses `expandForNow()` and does not change the choice; choosing an entry (`itemChosen`) calls `restore()`. On phones the menu is always full.
+- The registered tree is dropped on every environment switch (`registerStoreSwitchReset`): entry guards run before the new layout mounts, so they read the cold store tree, never the organization menu.
 
 ## Module catalog — key, not label
 

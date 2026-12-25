@@ -1,5 +1,5 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { Router, provideRouter } from '@angular/router';
 
 import { MenuFilterService } from '../../../core/services/menu-filter.service';
 import { ToastService } from '../toast/toast.service';
@@ -53,5 +53,27 @@ describe('Sidebar · favoritos y menú compacto (QUI-1395)', () => {
       'Punto de Venta',
       'Restaurante',
     ]);
+    expect(host.querySelector('aside')!.classList).toContain('collapsed');
+  });
+
+  it('en celular el menú va completo aunque sea compacto', async () => {
+    const host = await render({ collapsed: true });
+    fixture.componentInstance.isMobile.set(true);
+    fixture.detectChanges();
+    expect(host.querySelector('aside')!.classList).not.toContain('collapsed');
+  });
+
+  it('avisa al elegir una pantalla, no al abrir un grupo', async () => {
+    const host = await render({ collapsed: true });
+    spyOn(TestBed.inject(Router), 'navigateByUrl').and.resolveTo(true);
+    let expanded = 0;
+    let chosen = 0;
+    fixture.componentInstance.expandSidebar.subscribe(() => expanded++);
+    fixture.componentInstance.itemChosen.subscribe(() => chosen++);
+
+    host.querySelector<HTMLButtonElement>('button[title="Restaurante"]')!.click();
+    expect([expanded, chosen]).toEqual([1, 0]);
+    host.querySelector<HTMLAnchorElement>('.submenu a')!.click();
+    expect([expanded, chosen]).toEqual([1, 1]);
   });
 });

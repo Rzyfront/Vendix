@@ -5,13 +5,17 @@ import { TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { NEVER, Observable, of } from 'rxjs';
 
+import { ORG_ADMIN_MENU_ITEMS } from '../../private/layouts/organization-admin/organization-admin-menu-items';
 import type { MenuItem } from '../../shared/components/sidebar/sidebar.component';
 import { ToastService } from '../../shared/components/toast/toast.service';
 import { firstActiveModuleRedirectGuard } from '../guards/panel-ui.guard';
 import { AuthFacade } from '../store/auth/auth.facade';
 import type { StartMenuPreference } from '../utils/start-menu.util';
+import { resetStoreScopedCaches } from '../utils/store-scoped-cache';
+import { AccessGateService } from './access-gate.service';
 import { MenuFilterService } from './menu-filter.service';
 import { StartMenuService } from './start-menu.service';
+import { SubscriptionAccessService } from './subscription-access.service';
 
 @Component({ template: '' })
 class ScreenStub {}
@@ -169,5 +173,76 @@ describe('StartMenuService (QUI-1395)', () => {
 
       expect(service.preference().home).toBe('/admin/pos');
     });
+  });
+});
+
+/** Con el `MenuFilterService` real: es único y recuerda el último menú registrado. */
+describe('StartMenuService al entrar a una tienda desde la organización (QUI-1395)', () => {
+  it('abre la pantalla elegida, no la busca en el menú de la organización', async () => {
+    const keys = ['dashboard', 'pos'];
+    const panelUi = { dashboard: true, pos: true };
+    const organization = { operating_scope: 'STORE', fiscal_scope: 'STORE' };
+    TestBed.configureTestingModule({
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        provideRouter([]),
+        {
+          provide: AuthFacade,
+          useValue: {
+            userSettings: signal({
+              config: { start_menu: { STORE_ADMIN: { home: '/admin/pos', favorites: [] } } },
+            }),
+            getVisibleModules$: () => of(keys),
+            userStoreType$: of('physical'),
+            userIndustries$: of(['retail']),
+            storeSettings$: of({}),
+            userOrganization$: of(organization),
+            activeFiscalAreas$: of([]),
+            currentAppPanelUi$: of(panelUi),
+            userPermissions$: of([]),
+            fiscalScope: signal('STORE'),
+            operatingScope: signal('STORE'),
+            activeFiscalAreas: signal([]),
+            fiscalStatus: signal(null),
+            storeSettings: signal({}),
+            userIndustries: signal(['retail']),
+            userStoreType: signal('physical'),
+            currentAppPanelUi: signal(panelUi),
+            selectedAppType: signal('STORE_ADMIN'),
+            hasPermission: () => false,
+            hasAnyPermission: () => false,
+            hasAnyRole: () => false,
+            isModuleVisible: (key: string) => keys.includes(key),
+            isOwner: () => true,
+            isAdmin: () => false,
+          },
+        },
+        {
+          provide: AccessGateService,
+          useValue: {
+            mode: signal('audit'),
+            industries: signal(null),
+            orgPanelUi: signal(null),
+            currentPlan: signal(null),
+            report: () => undefined,
+            currentApp: () => 'STORE_ADMIN',
+            ensureLoaded: () => Promise.resolve(),
+          },
+        },
+        { provide: SubscriptionAccessService, useValue: { canUseAI: () => () => true } },
+        { provide: ToastService, useValue: {} },
+      ],
+    });
+    const menuFilter = TestBed.inject(MenuFilterService);
+    const service = TestBed.inject(StartMenuService);
+
+    // El panel de organización registra su menú al montarse.
+    menuFilter.filterMenuItems(ORG_ADMIN_MENU_ITEMS);
+    expect(await service.homeRoute()).toBeNull();
+
+    // `EnvironmentSwitchService` lo corre antes de navegar a la tienda.
+    resetStoreScopedCaches();
+    expect(await service.homeRoute()).toBe('/admin/pos');
   });
 });

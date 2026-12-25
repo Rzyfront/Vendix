@@ -125,6 +125,9 @@ const toOption = ({ route, label, icon, group }: MenuScreen): SelectorOption => 
             </button>
           }
         </div>
+        <p class="m-0 mt-2 text-xs text-text-secondary md:hidden">
+          En el celular el menú siempre se ve amplio.
+        </p>
       </div>
 
       <div class="flex justify-end">

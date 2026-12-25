@@ -49,6 +49,7 @@ menuItems: MenuItem[] = [
 | Output        | Tipo         | Descripcion                                                                                   |
 | ------------- | ------------ | --------------------------------------------------------------------------------------------- |
 | expandSidebar | EventEmitter | Emite cuando se hace click en un submenu mientras esta colapsado (indica que debe expandirse) |
+| itemChosen | EventEmitter | Emite al elegir una entrada (abrir un grupo no cuenta) |
 
 ## Interfaz MenuItem
 

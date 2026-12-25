@@ -42,6 +42,11 @@ export class MenuCompactService {
     this.current.set(false);
   }
 
+  /** Vuelve a lo elegido después de `expandForNow()`. */
+  restore(): void {
+    this.current.set(this.saved());
+  }
+
   private read(userId: number | null | undefined): boolean {
     if (userId === null || userId === undefined) return false;
     try {

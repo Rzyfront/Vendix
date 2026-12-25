@@ -44,6 +44,17 @@ describe('MenuCompactService (QUI-1395)', () => {
     expect(menu.collapsed()).toBeTrue();
   });
 
+  it('al elegir una pantalla vuelve a lo elegido', () => {
+    const menu = open();
+    menu.choose(true);
+    menu.expandForNow();
+    menu.restore();
+    expect(menu.collapsed()).toBeTrue();
+    menu.choose(false);
+    menu.restore();
+    expect(menu.collapsed()).toBeFalse();
+  });
+
   it('otra persona en el mismo equipo tiene el suyo', () => {
     const menu = open();
     menu.choose(true);

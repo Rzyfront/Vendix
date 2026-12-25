@@ -52,6 +52,7 @@ import { PanelHistoryService } from '../../../shared/services/panel-history.serv
         [vlink]="organizationSlug() || currentVlink"
         [collapsed]="sidebarCollapsed()"
         (expandSidebar)="menuCompact.expandForNow()"
+        (itemChosen)="menuCompact.restore()"
       >
       </app-sidebar>
 

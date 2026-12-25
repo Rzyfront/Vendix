@@ -95,6 +95,7 @@ export { ORG_FISCAL_MENU_CHILDREN } from './organization-admin-menu-items';
         [domainHostname]="organizationDomainHostname()"
         [collapsed]="sidebarCollapsed()"
         (expandSidebar)="menuCompact.expandForNow()"
+        (itemChosen)="menuCompact.restore()"
       >
       </app-sidebar>
 

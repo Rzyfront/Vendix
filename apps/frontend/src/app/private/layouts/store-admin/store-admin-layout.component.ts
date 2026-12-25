@@ -108,6 +108,7 @@ import { PanelHistoryService } from '../../../shared/services/panel-history.serv
         [showFooter]="true"
         [shimmer]="sidebarShimmer()"
         (expandSidebar)="menuCompact.expandForNow()"
+        (itemChosen)="menuCompact.restore()"
         (sectionsRequested)="settingsSectionsOpen.set(true)"
       >
         <!-- Footer Content -->

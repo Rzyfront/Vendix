@@ -484,6 +484,8 @@ export class SidebarComponent implements AfterViewInit {
 
   // --- Outputs ---
   readonly expandSidebar = output<void>();
+  /** QUI-1395: se eligió una entrada; abrir un grupo no cuenta. */
+  readonly itemChosen = output<void>();
   /** An entry with `sectionsRoute` was chosen: the layout opens its modal. */
   readonly sectionsRequested = output<MenuItem>();
 
@@ -601,7 +603,8 @@ export class SidebarComponent implements AfterViewInit {
   getSidebarClasses(): string {
     const classes = ['sidebar'];
 
-    if (this.collapsed()) {
+    // En celular el menú siempre va completo, con su pie (QUI-1395).
+    if (this.collapsed() && !this.isMobile()) {
       classes.push('collapsed');
     }
 
@@ -743,6 +746,7 @@ export class SidebarComponent implements AfterViewInit {
     // desde la sección "Módulos del Panel" en Settings → General; un click
     // de sidebar ya no debe mermar silenciosamente ese contador.
     void item;
+    this.itemChosen.emit();
 
     // Close mobile sidebar when menu item is clicked
     if (this.isMobile()) {
