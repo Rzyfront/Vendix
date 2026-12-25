@@ -38,6 +38,7 @@
 **/core/services/menu-filter.service.spec.ts
 **/core/services/organization-store-fiscal-status.service.spec.ts
 **/core/services/panel-message-readout.service.spec.ts
+**/core/services/panel-order.service.spec.ts
 **/core/services/panel-voice-preferences.service.spec.ts
 **/core/services/panel-voice-test.service.spec.ts
 **/core/services/plan-intent-redirect.service.spec.ts
@@ -62,6 +63,7 @@
 **/core/utils/keyboard-modality.util.spec.ts
 **/core/utils/layout-mode.util.spec.ts
 **/core/utils/marketing-surface.util.spec.ts
+**/core/utils/panel-order.util.spec.ts
 **/core/utils/signup-attribution.spec.ts
 **/core/utils/store-scoped-cache.spec.ts
 **/core/utils/vendix-document-title.util.spec.ts
@@ -542,6 +544,7 @@
 **/shared/components/item-list/item-list.tooltip.spec.ts
 **/shared/components/list-search-bar/list-search-bar.component.spec.ts
 **/shared/components/modal/modal.component.spec.ts
+**/shared/components/module-card/module-card.component.spec.ts
 **/shared/components/multi-selector/multi-selector.search.spec.ts
 **/shared/components/options-dropdown/options-dropdown.adaptive.spec.ts
 **/shared/components/options-dropdown/options-dropdown.component.panel-fit.ui.spec.ts

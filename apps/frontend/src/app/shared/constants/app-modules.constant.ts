@@ -2,6 +2,8 @@ export interface AppModule {
   key: string;
   label: string;
   description?: string;
+  /** Icon of an organization module; the store ones come from `PANEL_CATALOG`. */
+  icon?: string;
   isParent?: boolean;
   /** Pantalla retirada: el editor no la ofrece, pero conserva su valor. */
   retired?: boolean;
@@ -17,31 +19,37 @@ export const APP_MODULES: {
   ORG_ADMIN: [
     {
       key: 'dashboard',
+      icon: 'home',
       label: 'Panel Principal',
       description: 'Vista general de la organizaci\u00f3n',
     },
     {
       key: 'stores',
+      icon: 'store',
       label: 'Tiendas',
       description: 'Gestionar tiendas de la organizaci\u00f3n',
     },
     {
       key: 'users',
+      icon: 'users',
       label: 'Usuarios',
       description: 'Gestionar usuarios y permisos',
     },
     {
       key: 'domains',
+      icon: 'globe',
       label: 'Dominios',
       description: 'Gestionar dominios de la organizaci\u00f3n',
     },
     {
       key: 'audit',
+      icon: 'eye',
       label: 'Auditor\u00eda',
       description: 'Logs de auditor\u00eda del sistema',
     },
     {
       key: 'settings',
+      icon: 'settings',
       label: 'Configuraci\u00f3n',
       description: 'Ajustes de la organizaci\u00f3n',
       isParent: true,
@@ -71,21 +79,25 @@ export const APP_MODULES: {
     },
     {
       key: 'accounting',
+      icon: 'book-open',
       label: 'Contabilidad',
       description: 'Plan de cuentas y asientos contables',
     },
     {
       key: 'payroll',
+      icon: 'banknote',
       label: 'N\u00f3mina',
       description: 'Gesti\u00f3n de n\u00f3mina consolidada',
     },
     {
       key: 'invoicing',
+      icon: 'receipt',
       label: 'Facturaci\u00f3n',
       description: 'Facturas emitidas y documentos recibidos de proveedores',
     },
     {
       key: 'fiscal_operations',
+      icon: 'clipboard-list',
       label: 'Operaci\u00f3n fiscal',
       description: 'Obligaciones, declaraciones, evidencias y cierres',
       isParent: true,
