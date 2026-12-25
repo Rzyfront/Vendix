@@ -10,6 +10,7 @@ import {
   Signal,
   signal,
   viewChild,
+  viewChildren,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { Router } from '@angular/router';
@@ -40,7 +41,6 @@ import {
   ButtonComponent,
   CardComponent,
   IconComponent,
-  ModalComponent,
   ScrollableTabsComponent,
   SpinnerComponent,
   StatsComponent,
@@ -55,7 +55,6 @@ import {
   TableStatus,
   OpenTableSessionDto,
   TableSession,
-  TransferResult,
 } from '../../interfaces';
 import { TablesService } from '../../services/tables.service';
 import {
@@ -67,11 +66,20 @@ import { OpenTableModalComponent } from '../../components/open-table-modal/open-
 import { SeatBookingModalComponent } from '../../components/seat-booking-modal/seat-booking-modal.component';
 import { QuickStatusModalComponent } from '../../components/quick-status-modal/quick-status-modal.component';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
-import { TransferTableModalComponent } from '../../components/transfer-table-modal/transfer-table-modal.component';
+import { TableActionsMenuComponent } from '../../components/table-actions-menu/table-actions-menu.component';
+import { TableQuickActionsComponent } from '../../components/table-quick-actions/table-quick-actions.component';
 import { OccupiedTablesBoardComponent } from '../../components/occupied-tables-board/occupied-tables-board.component';
 import { buildOccupiedCards } from '../../utils/occupied-tables.util';
 import { FloorChanges, touchedTableIds } from '../../utils/floor-changes.util';
 import { tablesOpenedBy } from '../../utils/my-tables.util';
+import {
+  buildTableStateActions,
+  hasOpenAccount,
+  permissionCheck,
+  TableActionsRequest,
+  TableStateActionId,
+  tablesWithActions,
+} from '../../utils/table-actions.util';
 import {
   buildDeliveryGroups,
   DeliveryGroup,
@@ -195,8 +203,8 @@ interface TablesStats {
     OpenTableModalComponent,
     SeatBookingModalComponent,
     QuickStatusModalComponent,
-    ModalComponent,
-    TransferTableModalComponent,
+    TableActionsMenuComponent,
+    TableQuickActionsComponent,
   ],
   templateUrl: './tables-floor-page.component.html',
   styleUrl: './tables-floor-page.component.scss',
@@ -324,10 +332,35 @@ export class TablesFloorPageComponent implements OnInit {
   readonly seatTable = signal<Table | null>(null);
   readonly isQuickStatusOpen = signal(false);
   readonly quickStatusTable = signal<Table | null>(null);
-  /** Mesa del engranaje de «Ocupadas» (menú de opciones y cambio de mesa). */
-  readonly optionsTable = signal<Table | null>(null);
-  readonly isTableOptionsOpen = signal(false);
-  readonly isTransferOpen = signal(false);
+
+  // ── Menú «⋯» de cada mesa (QUI-1389) ────────────────────────────────
+  private readonly can = computed(() =>
+    permissionCheck(this.authFacade.userPermissions(), this.authFacade.userRoles()),
+  );
+  /** Mesas donde la persona tiene algo que hacer: solo esas muestran «⋯». */
+  readonly actionTableIds = computed(() => tablesWithActions(this.tables(), this.can()));
+  /** Menú abierto de una mesa sin cuenta (libre, reservada o en limpieza). */
+  readonly stateMenu = signal<TableActionsRequest | null>(null);
+  readonly stateActions = computed(() => {
+    const open = this.stateMenu();
+    return open ? buildTableStateActions(this.freshTable(open.table), this.can()) : [];
+  });
+  /**
+   * Mesas con cuenta sobre las que se está actuando. Casi siempre una: la
+   * anterior solo se conserva si aún tiene algo en curso (un envío a cocina).
+   */
+  readonly accountMenus = signal<(TableActionsRequest & { key: number })[]>([]);
+  private readonly accountMenuRefs = viewChildren<TableQuickActionsComponent>('accountMenu');
+  private lastMenuKey = 0;
+  readonly openActionsTableId = computed(
+    () =>
+      this.stateMenu()?.table.id ??
+      this.accountMenuRefs().find((menu) => menu.menuOpen())?.table().id ??
+      null,
+  );
+  /** Abrir o sentar desde «⋯» no sale del plano; tocar la mesa sí entra a la cuenta. */
+  readonly stayOnFloor = signal(false);
+  private readonly refreshFloor$ = new Subject<void>();
 
   /**
    * Live counts de mesas con sesión abierta, alimentados por el SSE
@@ -467,6 +500,7 @@ export class TablesFloorPageComponent implements OnInit {
       ),
       reconnected$,
       backup$,
+      this.refreshFloor$,
     )
       .pipe(
         filter(() => !this.isLoading()),
@@ -474,7 +508,7 @@ export class TablesFloorPageComponent implements OnInit {
         takeUntilDestroyed(),
       )
       .subscribe(() => {
-        // Solo se llega aquí en «Mis entregas» tras una reconexión o el respaldo.
+        // Solo se llega aquí en «Mis entregas» tras una reconexión, el respaldo o una acción.
         if (this.view() === 'deliveries' && this.deliveriesBusy() == null) {
           this.loadDeliveries({ silent: true });
         }
@@ -574,6 +608,16 @@ export class TablesFloorPageComponent implements OnInit {
           );
         },
       });
+  }
+
+  /**
+   * Relee el plano sin desmontarlo: conserva el acercamiento y la posición.
+   * `loadFloor` muestra «Cargando» y vuelve a encuadrar. Siempre completo: una
+   * acción puede tocar varias mesas y los avisos pendientes ser de otras.
+   */
+  refreshFloor(): void {
+    this.floorChanges.addAll();
+    this.refreshFloor$.next();
   }
 
   onHeaderAction(id: string): void {
@@ -825,6 +869,7 @@ export class TablesFloorPageComponent implements OnInit {
   }
 
   onTableClick(t: Table): void {
+    this.stayOnFloor.set(false);
     const status = t.effective_status ?? t.status;
     // Shortcut 1: occupied + active session → navigate (current behavior).
     if (status === 'occupied' && t.active_session) {
@@ -874,38 +919,97 @@ export class TablesFloorPageComponent implements OnInit {
   }
 
   onQuickStatusChanged(_status: TableStatus): void {
-    // Modal already closed itself; reload the floor map to reflect the
-    // new status on every cell.
+    // Modal already closed itself; re-read the floor to reflect the new
+    // status, keeping the operator's zoom and position.
     this.closeQuickStatus();
-    this.loadFloor();
+    this.refreshFloor();
   }
 
-  /** Engranaje de «Ocupadas»: las mismas acciones del menú «Opciones» de la cuenta. */
-  openTableOptions(t: Table): void {
-    this.optionsTable.set(t);
-    this.isTableOptionsOpen.set(true);
+  /** La mesa como está ahora en el plano, no como estaba al abrir el menú. */
+  private freshTable(table: Table): Table {
+    return this.tables().find((t) => t.id === table.id) ?? table;
   }
 
-  openTransfer(): void {
-    this.isTableOptionsOpen.set(false);
-    this.isTransferOpen.set(true);
-  }
-
-  openOptionsStatus(): void {
-    const t = this.optionsTable();
-    this.isTableOptionsOpen.set(false);
-    if (t) this.openQuickStatus(t);
-  }
-
-  /** El modal ya hizo el traslado y avisa sus propios errores. */
-  onTransferConfirmed(result: TransferResult): void {
-    this.isTransferOpen.set(false);
-    this.toastService.success(
-      result.mode === 'swap'
-        ? 'Cuentas intercambiadas entre mesas'
-        : 'Cuenta trasladada a la mesa de destino',
+  /** «⋯» del plano y de «Ocupadas». */
+  openTableActions({ table, anchor }: TableActionsRequest): void {
+    const fresh = this.freshTable(table);
+    if (!hasOpenAccount(fresh)) {
+      this.stateMenu.set({ table: fresh, anchor });
+      return;
+    }
+    const busy = new Set(
+      this.accountMenuRefs()
+        .filter((menu) => menu.busy())
+        .map((menu) => menu.anchor()),
     );
-    this.loadFloor();
+    this.accountMenus.update((menus) => [
+      ...menus.filter((menu) => busy.has(menu.anchor)),
+      { table: fresh, anchor, key: ++this.lastMenuKey },
+    ]);
+  }
+
+  /** Al volver, el plano queda con el mismo acercamiento y posición. */
+  rememberFloorView(): void {
+    this.floorMap()?.rememberView();
+  }
+
+  closeAccountMenu(key: number): void {
+    this.accountMenus.update((menus) => menus.filter((menu) => menu.key !== key));
+  }
+
+  onStateAction(id: string): void {
+    const menu = this.stateMenu();
+    this.stateMenu.set(null);
+    if (!menu) return;
+    menu.anchor.focus({ preventScroll: true });
+    const table = this.freshTable(menu.table);
+    const action = buildTableStateActions(table, this.can()).find((a) => a.id === id);
+    if (!action || action.disabled) {
+      this.toastService.warning(`${table.name} cambió en otro equipo. Revisa su estado.`);
+      this.refreshFloor();
+      return;
+    }
+    this.runStateAction(action.id, table);
+  }
+
+  private runStateAction(id: TableStateActionId, table: Table): void {
+    switch (id) {
+      case 'open':
+        this.stayOnFloor.set(true);
+        this.selectedTable.set(table);
+        this.isOpenModalOpen.set(true);
+        return;
+      case 'seat':
+        this.stayOnFloor.set(true);
+        this.seatTable.set(table);
+        this.isSeatModalOpen.set(true);
+        return;
+      case 'status':
+        this.openQuickStatus(table);
+        return;
+      case 'release':
+        this.releaseTable(table);
+        return;
+    }
+  }
+
+  /** «Dejar libre»: lo mismo que tocar la píldora «Limpieza». */
+  private releaseTable(table: Table): void {
+    this.tablesService
+      .releaseTable(table.id, table.active_session?.id ?? null)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.toastService.success(`${table.name} disponible`);
+          this.refreshFloor();
+        },
+        error: (err: unknown) => {
+          this.toastService.error(
+            typeof err === 'string' ? err : 'No se pudo marcar la mesa como disponible',
+          );
+          this.refreshFloor();
+        },
+      });
   }
 
   closeSeatModal(): void {
@@ -914,7 +1018,8 @@ export class TablesFloorPageComponent implements OnInit {
   }
 
   onBookingSeated(): void {
-    this.loadFloor();
+    if (this.stayOnFloor()) this.refreshFloor();
+    else this.loadFloor();
   }
 
   onOpenSession(dto: OpenTableSessionDto): void {
@@ -931,6 +1036,10 @@ export class TablesFloorPageComponent implements OnInit {
           this.isOpenModalOpen.set(false);
           this.selectedTable.set(null);
           this.toastService.success(`Mesa abierta — sesión #${session.id}`);
+          if (this.stayOnFloor()) {
+            this.refreshFloor();
+            return;
+          }
           this.router.navigate([
             '/admin/restaurant-ops/tables/session',
             session.id,
@@ -941,7 +1050,8 @@ export class TablesFloorPageComponent implements OnInit {
           this.isOpeningSession.set(false);
           this.isOpenModalOpen.set(false);
           this.selectedTable.set(null);
-          this.loadFloor();
+          if (this.stayOnFloor()) this.refreshFloor();
+          else this.loadFloor();
           const msg = typeof err === 'string' ? err : 'Error al abrir la mesa';
           this.toastService.warning(
             msg.toLowerCase().includes('abierta') ||

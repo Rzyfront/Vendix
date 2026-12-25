@@ -3973,14 +3973,22 @@ export class OrderDetailsPageComponent {
         error: () => this.electronicEmissionLive.set(false),
       });
 
-    // Umbral de 5 UVT: solo informativo. Si falla queda null y no se avisa.
-    this.invoicingService
-      .getPosUvtThreshold()
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (response) => this.uvtThreshold.set(response?.data ?? null),
-        error: () => this.uvtThreshold.set(null),
-      });
+    // Umbral de 5 UVT: solo informativo. Se pide una vez, y solo si esta orden
+    // puede mostrar el aviso. Si falla queda null y no se avisa.
+    let uvtThresholdRequested = false;
+    effect(() => {
+      if (uvtThresholdRequested || !this.uvtNoticeApplies()) return;
+      uvtThresholdRequested = true;
+      untracked(() =>
+        this.invoicingService
+          .getPosUvtThreshold()
+          .pipe(takeUntilDestroyed(this.destroyRef))
+          .subscribe({
+            next: (response) => this.uvtThreshold.set(response?.data ?? null),
+            error: () => this.uvtThreshold.set(null),
+          }),
+      );
+    });
 
     // Mismas trece acciones que `InvoicingEffects.mutationSuccess$` trata como
     // mutación. No se duplica la lista por gusto: no hay un símbolo exportado
@@ -9441,6 +9449,18 @@ export class OrderDetailsPageComponent {
 
   readonly uvtThreshold = signal<PosUvtThreshold | null>(null);
 
+  /** Lo que el aviso de 5 UVT exige de la orden y la tienda, sin el tope. */
+  private readonly uvtNoticeApplies = computed(() => {
+    const order = this.order();
+    return (
+      !!order &&
+      this.electronicEmissionLive() &&
+      !order.active_financial_split_id &&
+      !['cancelled', 'refunded'].includes(order.state) &&
+      this.reinvoiceable()
+    );
+  });
+
   /**
    * Aviso INFORMATIVO (nunca bloquea): facturación de producción activa, sin
    * factura de venta vigente, orden no dividida/cancelada y total sobre 5 UVT.
@@ -9451,13 +9471,7 @@ export class OrderDetailsPageComponent {
     if (!order || !threshold?.enforced) return false;
     const limit = Number(threshold.limit_cop);
     if (!(limit > 0)) return false;
-    return (
-      this.electronicEmissionLive() &&
-      !order.active_financial_split_id &&
-      !['cancelled', 'refunded'].includes(order.state) &&
-      this.reinvoiceable() &&
-      Number(order.grand_total) > limit
-    );
+    return this.uvtNoticeApplies() && Number(order.grand_total) > limit;
   });
 
   /**

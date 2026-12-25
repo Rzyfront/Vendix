@@ -967,6 +967,10 @@ jobs:
           src/domains/store/accounts-receivable/accounts-receivable.lifecycle.spec.ts
           src/domains/store/accounts-receivable/services/credit-surplus.service.spec.ts
           src/domains/store/analytics/services/financial-analytics.service.spec.ts
+          src/domains/store/analytics/services/sales-analytics.trends.spec.ts
+          src/domains/store/stores/stores.dashboard-stats.spec.ts
+          src/common/services/fiscal-status.checklist-sources.spec.ts
+          src/domains/fiscal-operations/services/fiscal-config-checklist.service.spec.ts
           src/domains/store/analytics/services/payments-analytics.service.spec.ts
           src/domains/store/orders/order-flow/order-flow.partial-cancel.spec.ts
           src/domains/store/orders/order-flow/order-flow.history.spec.ts
@@ -1111,6 +1115,10 @@ jobs:
           src/domains/store/payments/counter-charge-balance.spec.ts
           src/domains/store/orders/orders.service.seller.spec.ts
           src/domains/store/print-formats/providers/ticket-credit-section.spec.ts
+          src/domains/store/print-formats/services/print-gateway.early-data.spec.ts
+          src/domains/superadmin/support/support.service.stats.spec.ts
+          src/domains/store/brands/brands.service.spec.ts
+          src/common/services/fiscal-invoice-threshold.service.spec.ts
           src/domains/store/accounting/auto-entries/manual-refund-accounting.util.spec.ts
           src/domains/store/payments/payments.service.table-promo.spec.ts
           src/domains/store/payments/services/credit-online-leg-settlement.spec.ts
@@ -1433,6 +1441,7 @@ jobs:
           --include='**/pos/components/pos-option-selector/pos-option-selector.component.spec.ts'
           --include='**/pos/services/pos-cash-register.service.spec.ts'
           --include='**/pos/services/pos-ticket.service.spec.ts'
+          --include='**/pos/pos.component.settings-read.spec.ts'
           --include='**/pos/services/pos-pre-cuenta-print.service.spec.ts'
           --include='**/pos/components/pos-order-confirmation.component.spec.ts'
           --include='**/invoicing-not-configured/invoicing-not-configured.component.spec.ts'
@@ -1614,8 +1623,12 @@ jobs:
           --include='**/restaurant-ops/tables/utils/floor-changes.util.spec.ts'
           --include='**/shared/components/confirmation-modal/confirmation-modal.component.spec.ts'
           --include='**/restaurant-ops/tables/pages/tables-floor-page/tables-floor-page.component.spec.ts'
+          --include='**/restaurant-ops/tables/pages/tables-floor-page/tables-floor-page.actions.spec.ts'
           --include='**/restaurant-ops/tables/pages/tables-floor-page/tables-floor-page.embedded.spec.ts'
           --include='**/restaurant-ops/tables/components/occupied-tables-board/occupied-tables-board.component.spec.ts'
+          --include='**/restaurant-ops/tables/components/table-actions-menu/table-actions-menu.component.spec.ts'
+          --include='**/restaurant-ops/tables/components/table-quick-actions/table-quick-actions.component.spec.ts'
+          --include='**/restaurant-ops/tables/utils/table-actions.util.spec.ts'
           --include='**/restaurant-ops/tables/components/add-items-modal/add-items-modal.component.spec.ts'
           --include='**/restaurant-ops/tables/components/table-item-line/table-item-line.component.spec.ts'
           --include='**/restaurant-ops/tables/components/table-item-groups/table-item-groups.component.spec.ts'

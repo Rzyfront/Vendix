@@ -105,6 +105,15 @@ interface PaginatedApiResponse<T> {
 /** Tope de mesas por lectura parcial del plano (mismo del backend). */
 export const FLOOR_MAP_PARTIAL_MAX = 100;
 
+/** Acercamiento y posición del plano, con el tamaño en que se veían. */
+export interface FloorViewSnapshot {
+  zoom: number;
+  panX: number;
+  panY: number;
+  width: number;
+  height: number;
+}
+
 /**
  * Store-scoped HTTP service for the Tables + Table Sessions + Split
  * domain (Restaurant Suite — Fase E). One service for the three
@@ -132,6 +141,12 @@ export class TablesService {
   private floorReads = 0;
   private readonly shownFloorRead = signal(0);
   private readonly shownRowReads = signal<ReadonlyMap<number, number>>(new Map());
+
+  /**
+   * QUI-1389 — dónde estaba el plano al salir a «Ver orden» o a revisar un pago.
+   * Lo usa una sola vez el siguiente plano que se monte.
+   */
+  floorViewToRestore: FloorViewSnapshot | null = null;
 
   // ─── Tables ────────────────────────────────────────────────────────
 

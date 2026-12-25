@@ -275,7 +275,11 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
     isReadingFloor: () => boolean;
     getSession: jasmine.Spy;
     markItemDelivered: jasmine.Spy;
+    openSession: () => Observable<TableSession>;
+    releaseTable: jasmine.Spy;
   };
+  let releaseTable: jasmine.Spy;
+  const permissions = signal<string[]>([]);
   let kdsMarkDelivered: jasmine.Spy;
   let toast: { success: jasmine.Spy; error: jasmine.Spy; warning: jasmine.Spy };
   let confirm: jasmine.Spy;
@@ -304,10 +308,13 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
     kdsLastEvent.set(null);
     physicalKitchen.set(false);
     kdsConnect = jasmine.createSpy('kdsConnect');
+    releaseTable = jasmine.createSpy('releaseTable').and.callFake(() => of(FLOOR[0]));
     tablesService = {
       floorTables,
       getFloorMap: () => of(floorTables()),
       isReadingFloor: () => false,
+      openSession: () => of(MY_SESSION),
+      releaseTable,
       getSession: jasmine.createSpy('getSession').and.callFake(() => of(MY_SESSION)),
       markItemDelivered: jasmine
         .createSpy('markItemDelivered')
@@ -332,6 +339,7 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
       error: jasmine.createSpy('error'),
       warning: jasmine.createSpy('warning'),
     };
+    permissions.set(['store:table_sessions:read', 'store:table_sessions:create', 'store:tables:update']);
     confirm = jasmine.createSpy('confirm').and.returnValue(Promise.resolve(true));
     await TestBed.configureTestingModule({
       imports: [TablesFloorPageComponent],
@@ -339,7 +347,7 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
         provideZonelessChangeDetection(),
         provideRouter([]),
         // Mesera sin privilegios de administración (como la del reporte).
-        { provide: AuthFacade, useValue: { user: signal({ id: USER_ID, roles: ['waiter'] }) } },
+        { provide: AuthFacade, useValue: { user: signal({ id: USER_ID, roles: ['waiter'] }), userPermissions: permissions, userRoles: signal(['waiter']) } },
         { provide: ToastService, useValue: toast },
         {
           provide: KitchenTicketsService,
@@ -413,34 +421,71 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
     expect(page.visibleTables().map((t) => t.id)).toEqual([2, 5]);
   });
 
-  it('el engranaje de «Ocupadas» ofrece cambiar de mesa o de estado, sin abrir la cuenta', () => {
-    const page = fixture.componentInstance;
-    const navigate = spyOn(TestBed.inject(Router), 'navigate');
+  describe('menú «⋯» (QUI-1389)', () => {
+    let page: TablesFloorPageComponent;
+    let navigate: jasmine.Spy;
+    let reload: jasmine.Spy;
+    const anchor = document.createElement('button');
+    const openOn = (t: Table) => page.openTableActions({ table: t, anchor });
 
-    page.openTableOptions(FLOOR[2]);
-    expect(page.isTableOptionsOpen()).toBeTrue();
-    page.openOptionsStatus();
-    expect(page.isTableOptionsOpen()).toBeFalse();
-    expect(page.isQuickStatusOpen()).toBeTrue();
-    expect(page.quickStatusTable()?.id).toBe(3);
+    beforeEach(() => {
+      page = fixture.componentInstance;
+      navigate = spyOn(TestBed.inject(Router), 'navigate');
+      reload = spyOn(tablesService, 'getFloorMap').and.callThrough();
+    });
 
-    page.openTableOptions(FLOOR[1]);
-    page.openTransfer();
-    expect(page.isTableOptionsOpen()).toBeFalse();
-    expect(page.isTransferOpen()).toBeTrue();
-    expect(page.optionsTable()?.id).toBe(2);
-    expect(navigate).not.toHaveBeenCalled();
-  });
+    it('una mesa con cuenta abre el menú de la cuenta, sin entrar a ella', () => {
+      openOn(FLOOR[2]);
+      expect(page.accountMenus().map((m) => m.table.id)).toEqual([3]);
+      expect(page.stateMenu()).toBeNull();
+      openOn(FLOOR[1]);
+      expect(page.accountMenus().map((m) => m.table.id)).toEqual([2]);
+      page.closeAccountMenu(page.accountMenus()[0].key);
+      expect(page.accountMenus()).toEqual([]);
+      expect(navigate).not.toHaveBeenCalled();
+    });
 
-  it('al confirmar el cambio de mesa, avisa y relee el plano', () => {
-    const page = fixture.componentInstance;
-    const reload = spyOn(tablesService, 'getFloorMap').and.callThrough();
-    page.openTableOptions(FLOOR[1]);
-    page.openTransfer();
-    page.onTransferConfirmed({ mode: 'swap', source_session: MY_SESSION, target_session: null });
-    expect(page.isTransferOpen()).toBeFalse();
-    expect(toast.success).toHaveBeenCalledWith('Cuentas intercambiadas entre mesas');
-    expect(reload).toHaveBeenCalledTimes(1);
+    it('una mesa libre ofrece abrirla o cambiar su estado; al abrirla sigue en el plano', () => {
+      openOn(FLOOR[0]);
+      expect(page.stateActions().map((a) => a.id)).toEqual(['open', 'status']);
+      page.onStateAction('open');
+      expect(page.stateMenu()).toBeNull();
+      expect(page.isOpenModalOpen()).toBeTrue();
+      page.onOpenSession({ table_id: 1 } as never);
+      expect(navigate).not.toHaveBeenCalled();
+      expect(page.isLoading()).toBeFalse();
+      expect(reload).toHaveBeenCalledTimes(1);
+
+      // Tocar la mesa sigue entrando a la cuenta, como siempre.
+      page.onTableClick(FLOOR[0]);
+      page.onOpenSession({ table_id: 1 } as never);
+      expect(navigate).toHaveBeenCalledOnceWith(['/admin/restaurant-ops/tables/session', 20]);
+    });
+
+    it('«Dejar libre» marca disponible la mesa en limpieza', () => {
+      const dirty: Table = { ...table(8), status: 'cleaning', effective_status: 'cleaning' };
+      floorTables.set([...FLOOR, dirty]);
+      openOn(dirty);
+      expect(page.stateActions().map((a) => a.id)).toEqual(['release']);
+      page.onStateAction('release');
+      expect(releaseTable).toHaveBeenCalledOnceWith(8, null);
+      expect(toast.success).toHaveBeenCalledWith('Mesa 8 disponible');
+      expect(reload).toHaveBeenCalledTimes(1);
+    });
+
+    it('si otra persona abrió la mesa con el menú abierto, avisa y no actúa', () => {
+      openOn(FLOOR[0]);
+      floorTables.set([table(1, 99), ...FLOOR.slice(1)]);
+      page.onStateAction('open');
+      expect(page.isOpenModalOpen()).toBeFalse();
+      expect(toast.warning).toHaveBeenCalledTimes(1);
+    });
+
+    it('sin permisos ninguna mesa muestra «⋯»', () => {
+      expect(page.actionTableIds().size).toBe(4);
+      permissions.set([]);
+      expect(page.actionTableIds().size).toBe(0);
+    });
   });
 
   it('recuerda la pestaña al volver a entrar', () => {
@@ -765,6 +810,17 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
         jasmine.clock().tick(DELIVERIES_LIVE_WINDOW_MS + 100);
       }
       expect(read.calls.allArgs()).toEqual([[[2]], [[2, 3]]]);
+    });
+
+    it('tras una acción del «⋯» relee todo el plano, aunque haya un aviso pendiente de otra mesa', () => {
+      jasmine.clock().install();
+      jasmine.clock().mockDate(new Date('2026-12-20T12:00:00.000Z'));
+      fixture.componentInstance.onTabChanged('occupied');
+      const read = spyOn(tablesService, 'getFloorMap').and.callThrough();
+      tablesLastEvent.set({ type: 'item_added', data: { session_id: 30 } });
+      TestBed.tick();
+      fixture.componentInstance.refreshFloor();
+      expect(read).toHaveBeenCalledOnceWith(null);
     });
 
     it('QUI-1396: con el stream conectado, el plano completo se relee una vez por minuto', () => {
