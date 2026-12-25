@@ -21,12 +21,15 @@ import { AttendanceSessionService } from '../services/attendance-session.service
             ? 'border-primary/25 bg-primary/10 text-primary-on-tint hover:bg-primary/15'
             : 'border-border bg-surface text-text-primary hover:bg-text-secondary/10'
         "
-        [attr.aria-label]="'Asistencia. ' + label()"
+        [attr.aria-label]="session.status() ? 'Asistencia. ' + label() : label()"
         [attr.title]="label()"
         data-testid="attendance-chip"
         (click)="session.open()"
       >
         <app-icon [name]="icon()" [size]="16" />
+        @if (short(); as text) {
+          <span class="whitespace-nowrap sm:hidden">{{ text }}</span>
+        }
         <span class="hidden whitespace-nowrap sm:inline">{{ label() }}</span>
       </button>
     }
@@ -39,14 +42,20 @@ export class AttendanceChipComponent {
   protected readonly pending = computed(() => this.session.kind() === 'check_in');
   protected readonly icon = computed(() => {
     const kind = this.session.kind();
-    if (kind) return kind === 'check_in' ? 'log-in' : 'log-out';
+    // `log-out` es el dibujo de «Cerrar sesión», que está al lado.
+    if (kind) return kind === 'check_in' ? 'log-in' : 'clock';
     return this.session.status()?.state === 'done' ? 'user-check' : 'clock';
   });
+  /** En el celular el ícono solo no dice que hay que marcar la salida. */
+  protected readonly short = computed(() =>
+    this.session.kind() === 'check_out' ? 'Salida' : null,
+  );
   protected readonly label = computed(() => {
     const status = this.session.status();
+    if (!status) return 'Asistencia';
     const kind = this.session.kind();
     if (kind) return kind === 'check_in' ? 'Marcar entrada' : 'Marcar salida';
-    return status?.state === 'done'
+    return status.state === 'done'
       ? `Salida ${clock(status.record?.check_out_at, this.api.timezone())}`
       : 'Sin entrada hoy';
   });

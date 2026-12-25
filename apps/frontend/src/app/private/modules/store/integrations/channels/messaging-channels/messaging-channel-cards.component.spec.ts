@@ -3,6 +3,7 @@ import { of, throwError } from 'rxjs';
 
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { ToastService } from '../../../../../../shared/components';
+import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { MessagingChannelCardsComponent } from './messaging-channel-cards.component';
 import { MessagingChannels } from './messaging-channels.interface';
 import { MessagingChannelsService } from './messaging-channels.service';
@@ -60,6 +61,7 @@ describe('MessagingChannelCardsComponent', () => {
       imports: [MessagingChannelCardsComponent],
       providers: [
         { provide: MessagingChannelsService, useValue: api },
+        { provide: CurrencyFormatService, useValue: { currencyFormatStyle: () => 'comma_dot', currencyDecimals: () => 2 } },
         {
           provide: ToastService,
           useValue: jasmine.createSpyObj<ToastService>('ToastService', [

@@ -437,6 +437,10 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.platform_whatsapp_messages;
   }
 
+  get platform_whatsapp_approvals() {
+    return this.baseClient.platform_whatsapp_approvals;
+  }
+
   get platform_whatsapp_preferences() {
     return this.baseClient.platform_whatsapp_preferences;
   }

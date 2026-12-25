@@ -15,6 +15,7 @@ import {
 } from '@prisma/client';
 import { StockLevelManager } from '../inventory/shared/services/stock-level-manager.service';
 import { TaxesService } from '../taxes/taxes.service';
+import { resolveTierSnapshotsForItems } from '../products/services/tier-snapshot.util';
 import { TaxFiscalType } from '../taxes/dto';
 // F-166: `TaxesService.resolveLineTotals` es una fachada delgada que delega
 // EXACTO (sin normalizar entradas ni leer estado, ver taxes.service.ts:189-194)
@@ -640,7 +641,14 @@ describe('PaymentsService', () => {
         orderId: 9, customerId: 1, amount: 30000, currency: 'COP',
         storePaymentMethodId: 1, storeId: 1,
       };
-      const tx = { marker: 'tx' } as any;
+      const tx = {
+        orders: {
+          findUnique: jest.fn(async () => ({ id: 9, payment_form: '1', grand_total: 90000, remaining_balance: 90000, tip_amount: 0, refunds: [] })),
+          update: jest.fn(),
+        },
+        payments: { findMany: jest.fn(async () => [{ id: 321, state: 'succeeded', amount: 30000 }]) },
+        order_events: { findMany: jest.fn(async () => []) },
+      } as any;
 
       // El gateway real invoca `onSucceeded` dentro de la tx que confirma el pago.
       const arrange = (methodType: string | null, processingMode: string | null = null) => {
@@ -664,6 +672,10 @@ describe('PaymentsService', () => {
       it('efectivo: crea el sale con payment_id y la tx del pago', async () => {
         arrange('cash');
         await service.processPayment(dto as any, mockUser);
+        // El abono baja el saldo del pedido en la misma tx.
+        expect(tx.orders.update).toHaveBeenCalledWith({
+          where: { id: 9 }, data: expect.objectContaining({ total_paid: 30000, remaining_balance: 60000 }),
+        });
         expect(movementsService.recordSaleMovement).toHaveBeenCalledWith(
           5,
           expect.objectContaining({
@@ -718,7 +730,7 @@ describe('PaymentsService', () => {
       const settle = (methodType: string, after?: () => never) =>
         async (_data: any, options?: any) => {
           await options.onSucceeded({
-            tx: {}, paymentId: 321, methodType, processingMode: null,
+            tx: { orders: { findUnique: async () => null } }, paymentId: 321, methodType, processingMode: null,
             amount: 30000, orderId: 9, storeId: 1,
           });
           after?.();
@@ -5194,6 +5206,70 @@ describe('PaymentsService', () => {
           ([payload]) => (payload as any)?.event === 'pos.line_gross_mismatch',
         );
         expect(mismatchCalls).toHaveLength(0);
+      });
+    });
+
+    describe('caja leída con su código, cobrada por el Cajero', () => {
+      const CODE = '7700000000066';
+      const cashier = { id: 7, permissions: ['store:pos:access', 'store:orders:create'], roles: ['cashier'] };
+      let allowsEditing: boolean;
+
+      const charge = async (extra: Record<string, unknown>, inclusive: boolean | null = null) => {
+        const tx: any = {
+          price_tiers: {
+            findMany: jest.fn().mockResolvedValue([
+              { id: 5, name: 'Caja x6', is_active: true, is_package_unit: true, units_per_package: 6, discount_percentage: 0, adjustment_type: 'percent_discount', adjustment_value: null, amount_scope: 'per_unit' },
+            ]),
+          },
+          product_price_tier_assignments: {
+            findMany: jest.fn().mockResolvedValue([{ product_id: 1, price_tier_id: 5, barcode: CODE }]),
+          },
+          product_price_tier_overrides: {
+            findMany: jest.fn().mockResolvedValue([
+              { product_id: 1, price_tier_id: 5, variant_id: null, override_price: 30000, override_units_per_package: null },
+            ]),
+          },
+          products: {
+            findFirst: jest.fn().mockResolvedValue({
+              id: 1, name: 'Cerveza', base_price: 6000, product_type: 'physical',
+              allow_pos_price_override: allowsEditing, price_unit_quantity: 1,
+            }),
+          },
+        };
+        const taxes = new TaxesService({} as any, {} as any);
+        (service as any).priceResolverService = new PriceResolverService();
+        (service as any).taxes_service = {
+          resolveLineTotals: taxes.resolveLineTotals.bind(taxes),
+          calculateProductTaxes: async (_id: number, price: number) => {
+            const rates = inclusive == null ? [] : [{ rate: 0.19, is_inclusive: inclusive }];
+            const totals = taxes.resolveLineTotals(price, rates);
+            return { ...totals, total_rate: inclusive == null ? 0 : 0.19, taxes: [] };
+          },
+        };
+        const item = { product_id: 1, quantity: 1, unit_price: 6000, applied_price_tier_id: 5, ...extra } as any;
+        const [tier] = await resolveTierSnapshotsForItems(tx, [item], cashier as any);
+        return (service as any).buildPosOrderItem(tx, item, 1, cashier, tier);
+      };
+      beforeEach(() => (allowsEditing = false));
+
+      it.each([
+        ['sin impuesto', null, 30000, 30000],
+        ['IVA agregado', false, 30000, 35700],
+        ['IVA incluido', true, 25210.09, 30000],
+      ])('%s: cobra la caja y descuenta 6 unidades', async (_name, inclusive, unit, final) => {
+        const row = await charge({ scanned_barcode: CODE }, inclusive);
+        expect([Number(row.unit_price), Number(row.final_unit_price)]).toEqual([unit, final]);
+        expect(Number(row.stock_units_consumed)).toBe(6);
+        expect(row.applied_price_tier).toEqual({ connect: { id: 5 } });
+      });
+
+      it('sin el código, elegir la caja sigue pidiendo el permiso', async () => {
+        await expect(charge({})).rejects.toMatchObject({ errorCode: 'PRICING_TIER_PERMISSION_DENIED' });
+      });
+
+      it.each([false, true])('un precio alterado en la pantalla no se cobra (producto editable: %s)', async (editable) => {
+        allowsEditing = editable;
+        await expect(charge({ scanned_barcode: CODE, final_unit_price: 100 })).rejects.toBeDefined();
       });
     });
 

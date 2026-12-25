@@ -1450,6 +1450,16 @@ describe('orders.tools · contrato T4', () => {
         expect(deps.orderFlowService.payOrder).not.toHaveBeenCalled();
       });
 
+      it.each([
+        ['a crédito manda a recibirlo en Cartera', '2', 'collect_receivable'],
+        ['de contado ofrece cobrar completa', '1', 'no admite abonos'],
+      ])('una venta %s', async (_name, payment_form, hint) => {
+        const { deps, tools } = buildTools();
+        deps.ordersService.findOne.mockResolvedValue({ ...UNPAID, state: 'delivered', remaining_balance: 100000, payment_form });
+        expect((await run(tools, 'pay_order', ABONO)).next_step).toContain(hint);
+        expect(deps.orderFlowService.payOrder).not.toHaveBeenCalled();
+      });
+
       it('orden pendiente de pago con saldo: la tarjeta y el cobro llevan el abono', async () => {
         const { deps, tools } = buildTools();
         deps.ordersService.findOne.mockResolvedValue({

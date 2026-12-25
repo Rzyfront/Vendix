@@ -158,6 +158,7 @@ import {
 } from '@common/audit/audit.service';
 // F-222 — comparación de dinero en centavos enteros (no `Math.abs` en floats).
 import { differsByAtLeastCents } from '@common/money-kernel';
+import { isUsableGeoName } from '@common/utils/geo-name.util';
 import { ShippingTaxService } from '../shipping/services/shipping-tax.service';
 import { ShippingCalculatorService } from '../shipping/shipping-calculator.service';
 import { assertOrderLineTotalInvariant } from '../orders/shared/order-arithmetic.guard';
@@ -214,7 +215,8 @@ import { ProcessReservedPosPaymentDto } from './dto/create-payment.dto';
 import { WalletBalanceService } from '../wallet/services/wallet-balance.service';
 import { assertNoActiveFinancialSplit } from '../orders/shared/financial-split-policy';
 import { SETTLED_PAYMENT_STATES } from '../orders/order-flow/order-cancellation-policy.util';
-import { getSettledOrderAmount } from './services/payment-validator.service';
+import { getPaidTowardSale } from './services/payment-validator.service';
+import { COMPLETED_REFUNDS_NET_SELECT } from '../orders/shared/refund-cancelled-lines.util';
 import {
   creditOrderBalanceDue,
   syncOrderBalanceFromPayments,
@@ -306,6 +308,8 @@ interface PosShippingPriceGuard {
    * permiso) registra ese mismo costo. Sin esa constancia, `null`.
    */
   persisted_cost: number | null;
+  /** Envío que ya tenía la orden adoptada, con la misma tarifa, dirección y cliente. */
+  agreed_cost?: number | null;
   /** r4 — impuesto de envío que llevaba esa orden (se conserva al cobrarla). */
   persisted_tax?: {
     snapshot: ShippingTaxSnapshot;
@@ -490,7 +494,8 @@ export class PaymentsService {
    * B06: un cobro de mostrador confirmado por `POST /store/payments` (o IA)
    * deja su `sale` en la caja de quien cobra, en la misma tx que el pago.
    * Misma política que el POS y `flow/pay` (`shouldRecordCashMovement`); las
-   * pasarelas y el contra entrega no mueven el cajón.
+   * pasarelas y el contra entrega no mueven el cajón. Ahí mismo deja al día lo
+   * pagado y lo que falta de la orden.
    */
   private counterSaleOptions(onCounterPayment: (paymentId: number) => unknown) {
     return {
@@ -504,6 +509,8 @@ export class PaymentsService {
         storeId: number;
       }) => {
         if (!(ctx.amount > 0)) return;
+        // El abono baja el saldo del pedido en la misma tx que confirma el pago.
+        await syncOrderBalanceFromPayments(ctx.tx, ctx.orderId, { received: ctx.amount });
         if (!shouldRecordCashMovement(ctx.methodType, ctx.processingMode)) {
           return;
         }
@@ -4605,7 +4612,7 @@ export class PaymentsService {
     dto: CreatePosPaymentDto,
     store_id: number,
     order: any,
-  ): Promise<Pick<PosShippingPriceGuard, 'persisted_cost' | 'persisted_tax'>> {
+  ): Promise<Omit<PosShippingPriceGuard, 'can_override_price'>> {
     if (!order || !this.samePosShippingContext(dto, order)) {
       return { persisted_cost: null, persisted_tax: null };
     }
@@ -4630,7 +4637,7 @@ export class PaymentsService {
           }
         : null;
     if (cost <= 0 || typeof tx?.order_events?.findFirst !== 'function') {
-      return { persisted_cost: null, persisted_tax };
+      return { persisted_cost: null, agreed_cost: cost, persisted_tax };
     }
     const lastOverride = await tx.order_events.findFirst({
       where: {
@@ -4644,7 +4651,7 @@ export class PaymentsService {
     const proven =
       lastOverride?.amount != null &&
       !differsByAtLeastCents(Number(lastOverride.amount), cost, 1);
-    return { persisted_cost: proven ? cost : null, persisted_tax };
+    return { persisted_cost: proven ? cost : null, agreed_cost: cost, persisted_tax };
   }
 
   /**
@@ -6826,7 +6833,10 @@ export class PaymentsService {
       where: { id: tableSessionId },
       include: {
         order: {
-          include: { stores: { select: { organization_id: true } } },
+          include: {
+            stores: { select: { organization_id: true } },
+            refunds: COMPLETED_REFUNDS_NET_SELECT,
+          },
         },
       },
     });
@@ -6869,7 +6879,10 @@ export class PaymentsService {
       select: { id: true, state: true, amount: true, withheld_amount: true },
     });
     const hasPriorPayments = priorPayments.length > 0;
-    const priorSettled = getSettledOrderAmount({ payments: priorPayments }).toNumber();
+    const priorSettled = getPaidTowardSale({
+      ...session.order,
+      payments: priorPayments,
+    }).toNumber();
     // QUI-1361 — the abonos from Cuentas por cobrar are not in `payments`, and a
     // credit sale returned and reactivated owes nothing: neither owes the total.
     if (
@@ -7580,7 +7593,7 @@ export class PaymentsService {
         shipping_method_id: true,
         type: true,
         base_cost: true,
-        shipping_method: { select: { type: true } },
+        shipping_method: { select: { type: true, distance_pricing_enabled: true } },
       },
     });
     if (!rate || !dto.shipping_method_id) {
@@ -7669,7 +7682,7 @@ export class PaymentsService {
       const applicableCost = await this.recalculatePosRateCost(
         tx, dto, store_id, rate.id, order_items,
       );
-      if (applicableCost == null) {
+      if (typeof applicableCost !== 'number') {
         // La tarifa ya no recotiza esta dirección (sin `country_code`,
         // dirección no resoluble, o fuera de cobertura). Regresión H5:
         // esto rechazaba con ORD_SHIP_RATE_MISMATCH_001 y bloqueaba una
@@ -7742,13 +7755,30 @@ export class PaymentsService {
     //    `chargeForRate(base_cost).gross`, o `base_cost` sin
     //    `chargeForRate` (dobles viejos de specs). Las calculadas quedan
     //    sin costo esperado (`null` ⇒ manual), igual que antes del paso.
-    const quoted = await this.recalculatePosRateCost(
+    //  - Una `flat` que SÍ se cotizó con la dirección y ya no se ofrece
+    //    (cambió de zona o de tramos mientras se cobraba) no cae al atajo:
+    //    se pide volver a calcular. Se respeta el envío que la orden ya tenía.
+    const requoted = await this.recalculatePosRateCost(
       tx,
       dto,
       store_id,
       rate.id,
       order_items,
+      rate.shipping_method?.distance_pricing_enabled === true,
     );
+    if (
+      requoted === 'not_offered' &&
+      rate.type === 'flat' &&
+      (price_guard.agreed_cost == null ||
+        differsByAtLeastCents(shipping_cost, price_guard.agreed_cost, 1))
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.PAY_VALIDATE_001,
+        'La tarifa de envío ya no cubre la dirección de entrega. Vuelve a calcular el envío antes de cobrar.',
+        { shipping_rate_id: rate.id, client_shipping_cost: shipping_cost },
+      );
+    }
+    const quoted = requoted === 'not_offered' ? null : requoted;
     const flat_charge =
       quoted == null &&
       rate.type === 'flat' &&
@@ -7860,6 +7890,11 @@ export class PaymentsService {
    * (incluye `carrier_calculated`, que el calculador no cotiza). Aplica a
    * CUALQUIER tipo de tarifa, incluida `flat` (el llamador cae al atajo
    * histórico solo si esto devuelve `null`).
+   *
+   * `'not_offered'`: la dirección se pudo comparar con las zonas y la tarifa ya
+   * no es una opción para ella. Con una dirección incomparable (ciudad vacía o
+   * guardada con el número del catálogo) o, si cobra por distancia, sin punto en
+   * el mapa, no se puede afirmar: `null`.
    */
   private async recalculatePosRateCost(
     tx: any,
@@ -7867,7 +7902,8 @@ export class PaymentsService {
     store_id: number,
     rate_id: number,
     order_items: ReadonlyArray<any>,
-  ): Promise<number | null> {
+    by_distance = false,
+  ): Promise<number | 'not_offered' | null> {
     if (!this.shippingCalculatorService) return null;
 
     let address: {
@@ -7935,8 +7971,13 @@ export class PaymentsService {
         };
       });
 
+    const comparable =
+      isUsableGeoName(address.city) &&
+      (!address.state_province || isUsableGeoName(address.state_province)) &&
+      (!by_distance || (address.latitude != null && address.longitude != null));
+
     try {
-      return await this.shippingCalculatorService.quoteRateGross(
+      const cost = await this.shippingCalculatorService.quoteRateGross(
         store_id,
         rate_id,
         items,
@@ -7952,6 +7993,7 @@ export class PaymentsService {
             address.longitude != null ? Number(address.longitude) : undefined,
         },
       );
+      return cost ?? (comparable ? 'not_offered' : null);
     } catch (error) {
       this.logger.warn(
         `POS: no se pudo recalcular la tarifa de envío #${rate_id}: ${(error as Error)?.message}`,
@@ -8323,6 +8365,17 @@ export class PaymentsService {
       tx,
       items,
       context,
+      existingOrder
+        ? () =>
+            tx.order_items.findMany({
+              where: { order_id: existingOrder.id },
+              select: {
+                product_id: true,
+                product_variant_id: true,
+                applied_price_tier_id: true,
+              },
+            })
+        : undefined,
     );
 
     // QUI-999: one batch load for the whole sale, outside the retry loop.

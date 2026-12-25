@@ -42,6 +42,7 @@ const REQUIRED_COLUMNS = [
   // --- QUI-1380 consultas por WhatsApp (20270505110000) ---
   'platform_whatsapp_links.active_store_id',
   'platform_whatsapp_store_settings.assistant_enabled',
+  'platform_whatsapp_store_settings.approvals_enabled',
   // --- Vendix Print (20270427090000) ---
   // Cada impresión consulta las reglas: sin la migración da 500.
   'print_routes.printer_id',
@@ -674,6 +675,8 @@ const REQUIRED_TABLES = [
   // QUI-1385 — conexión de una IA externa (20270603110000).
   'store_mcp_settings',
   'mcp_activity',
+  // QUI-1380 — cambios aprobados por WhatsApp (20270602110000).
+  'platform_whatsapp_approvals',
 ];
 
 /** Tipos enum que el schema referencia y la base debe conocer. */

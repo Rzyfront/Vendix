@@ -284,11 +284,57 @@ describe('Asistencia · pantallas (QUI-1375)', () => {
       expect(button(fixture, 'Guardar corrección')).toBeUndefined();
     });
 
+    const nobody = { rows: [], total: 0, totalPages: 0, summary: null };
+
+    it('al registrar a quien ya marcó, lo avisa y corrige ese registro', async () => {
+      const fixture = await open(null);
+      const modal: any = fixture.componentInstance;
+      modal.person.set(7);
+      modal.workDate.set('2027-05-03');
+      await settle(fixture);
+      expect(api.records).toHaveBeenCalledWith({
+        user_id: 7,
+        date_from: '2027-05-03',
+        date_to: '2027-05-03',
+        limit: 1,
+      });
+      expect(text(fixture)).toContain('Ana Ruiz ya tiene entrada a las 8:12');
+      expect(text(fixture)).toContain('Historial');
+      expect(modal.checkIn()).toBe('2027-05-03T08:12');
+      expect(button(fixture, 'Registrar')).toBeUndefined();
+      expect(button(fixture, 'Guardar corrección')).toBeDefined();
+    });
+
+    it('si marcó con la ventana abierta, no lo reemplaza: primero avisa', async () => {
+      api.records.and.returnValue(of(nobody));
+      const fixture = await open(null);
+      const modal: any = fixture.componentInstance;
+      modal.person.set(7);
+      modal.workDate.set('2027-05-03');
+      await settle(fixture);
+      modal.checkIn.set('2027-05-03T09:00');
+      modal.reason.set('Sin teléfono');
+      api.records.and.returnValue(of({ ...nobody, rows: [ROW] }));
+      modal.save();
+      await settle(fixture);
+      expect(api.correct).not.toHaveBeenCalled();
+      expect(modal.saving()).toBeFalse();
+      expect(text(fixture)).toContain('ya tiene entrada a las 8:12');
+      modal.checkIn.set('2027-05-03T09:00');
+      modal.save();
+      expect(api.correct).toHaveBeenCalledTimes(1);
+    });
+
     it('registra el día de quien no marcó', async () => {
-      const modal: any = (await open(null)).componentInstance;
+      // Una ausencia ya guardada no es una marca.
+      const absent = { ...ROW, status: 'absent' as const, check_in_at: null, check_out_at: null };
+      api.records.and.returnValue(of({ ...nobody, rows: [absent] }));
+      const fixture = await open(null);
+      const modal: any = fixture.componentInstance;
       expect(api.history).not.toHaveBeenCalled();
       modal.person.set(7);
       modal.workDate.set('2027-05-02');
+      await settle(fixture);
       modal.checkIn.set('2027-05-02T08:00');
       modal.reason.set('Sin teléfono');
       modal.save();
@@ -447,6 +493,21 @@ describe('Asistencia · pantallas (QUI-1375)', () => {
       });
       expect(text(fixture)).toContain('Ya habías marcado tu entrada');
       expect(text(fixture)).toContain('8:12');
+    });
+
+    it('en el celular la salida lleva texto y no el dibujo de cerrar sesión', () => {
+      const session = TestBed.inject(AttendanceSessionService);
+      session.status.set(status({ state: 'can_check_out' }));
+      const chip = TestBed.createComponent(AttendanceChipComponent);
+      chip.detectChanges();
+      const el = chip.nativeElement as HTMLElement;
+      expect(el.querySelector('.sm\\:hidden')?.textContent?.trim()).toBe('Salida');
+      expect((chip.componentInstance as any).icon()).toBe('clock');
+
+      session.status.set(null);
+      session.failed.set(true);
+      chip.detectChanges();
+      expect(el.querySelector('button')?.textContent?.trim()).toBe('Asistencia');
     });
 
     it('el acceso de la cabecera abre la ventana y desaparece si no debe marcar', () => {

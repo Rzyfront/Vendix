@@ -55,6 +55,19 @@ export class VendixWhatsappAccessService {
     });
   }
 
+  /**
+   * Aprobar cambios está encendido en Vendix y en la tienda. No dice quién
+   * puede: eso sale de `storesFor` y de los permisos de la persona.
+   */
+  async approvalsOn(store_id: number): Promise<boolean> {
+    if (!(await this.config.runtime()).approvals_enabled) return false;
+    const settings = await this.prisma.platform_whatsapp_store_settings.findUnique({
+      where: { store_id },
+      select: { approvals_enabled: true },
+    });
+    return settings?.approvals_enabled === true;
+  }
+
   /** Lo que la persona podría hacer con la sesión abierta en esa tienda. */
   context(user_id: number, store_id: number): Promise<RequestContext | null> {
     return resolveStoreAccessContext(this.prisma, user_id, store_id);

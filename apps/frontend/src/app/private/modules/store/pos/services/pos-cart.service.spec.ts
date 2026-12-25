@@ -2494,8 +2494,9 @@ describe('PosCartService — presentación escaneada con adiciones (QUI-1277)', 
           provide: PriceTierCacheService,
           useValue: {
             getActiveTiers: () => of([sixPackTier]),
-            getProductOverrides: () =>
+            readProductOverrides: () =>
               of([{ variant_id: null, price_tier_id: 5, override_price: 30000, override_units_per_package: null }]),
+            invalidate: () => undefined,
           },
         },
         {
@@ -2575,7 +2576,7 @@ describe('PosCartService — presentación escaneada con adiciones (QUI-1277)', 
 
   it('QUI-1224 T37.2: si la presentación responde tarde no pisa el precio recién escrito', async () => {
     const late = new Subject<any>();
-    TestBed.inject(PriceTierCacheService).getProductOverrides = () => late;
+    TestBed.inject(PriceTierCacheService).readProductOverrides = () => late;
     service.addToCart({ product, quantity: 1, scannedPriceTierId: 5 } as any).subscribe();
     const itemId = service.getCurrentState().items[0].id;
     await firstValueFrom(service.updateCartItemPrice({ itemId, finalPrice: 5000 }));
@@ -2653,8 +2654,8 @@ describe('PosCartService — presentación escaneada con adiciones (QUI-1277)', 
     it('mientras carga el precio de la caja, «Cobrar» espera y la suelta no se le suma', async () => {
       const late = new Subject<any>();
       const cache = TestBed.inject(PriceTierCacheService);
-      const overrides = await firstValueFrom(cache.getProductOverrides(8001));
-      cache.getProductOverrides = () => late;
+      const overrides = await firstValueFrom(cache.readProductOverrides(8001));
+      cache.readProductOverrides = () => late;
       service.addToCart(pack).subscribe();
       expect(service.applyingTier()).toBeTrue();
       service.addToCart(pack).subscribe();
@@ -2693,6 +2694,20 @@ describe('PosCartService — presentación escaneada con adiciones (QUI-1277)', 
       expect(lines(await add({ ...pack, product: tracked }))).toEqual([[1, 30000]]);
     });
 
+    it('servidor sin la caja en la lectura: si no se lee su precio, no entra como unidad ni a $36.000', async () => {
+      const cache = TestBed.inject(PriceTierCacheService);
+      await add(loose);
+      const rejected = service.rejectedSaveCount();
+      cache.readProductOverrides = () => throwError(() => 'Error del servidor');
+      await expectAsync(add(pack)).toBeRejectedWithError(/No se pudo leer el precio/);
+      cache.getActiveTiers = () => of([]);
+      cache.readProductOverrides = () => of([]);
+      await expectAsync(add(pack)).toBeRejectedWithError(/No se pudo leer el precio/);
+      expect(lines(service.getCurrentState())).toEqual([[1, 6000]]);
+      expect(service.rejectedSaveCount()).toBe(rejected + 2);
+      expect(service.applyingTier()).toBeFalse();
+    });
+
     it('leer dos cajas de una vez con existencias para una no vende una sola callada', async () => {
       const tracked = { ...product, track_inventory: true, stock: 7 };
       await expectAsync(add({ ...pack, quantity: 2, product: tracked })).toBeRejectedWithError(/solo hay 7 unidades/);
@@ -2710,8 +2725,8 @@ describe('PosCartService — presentación escaneada con adiciones (QUI-1277)', 
       const tracked = { ...product, track_inventory: true, stock: 7 };
       const late = new Subject<any>();
       const cache = TestBed.inject(PriceTierCacheService);
-      const overrides = await firstValueFrom(cache.getProductOverrides(8001));
-      cache.getProductOverrides = () => late;
+      const overrides = await firstValueFrom(cache.readProductOverrides(8001));
+      cache.readProductOverrides = () => late;
       const first = add({ ...pack, product: tracked });
       void add({ ...pack, product: tracked });
       late.next(overrides);
@@ -2719,6 +2734,101 @@ describe('PosCartService — presentación escaneada con adiciones (QUI-1277)', 
       await expectAsync(first).toBeRejectedWithError(/solo hay 7 unidades/);
       expect(lines(service.getCurrentState())).toEqual([[1, 30000]]);
       expect(service.applyingTier()).toBeFalse();
+    });
+  });
+
+  /**
+   * Como cajero sin acceso a las listas de precios, quiero vender la caja que leí
+   * con el lector. Aquí las listas responden vacías, como a ese rol.
+   */
+  describe('caja leída por el Cajero: el servidor la entrega con el producto', () => {
+    const CODE = '7700000000066';
+    const read = {
+      barcode: CODE,
+      tier: sixPackTier,
+      overrides: [{ price_tier_id: 5, variant_id: null, override_price: 30000, override_units_per_package: null }],
+    };
+    const box = (extra: Record<string, unknown> = {}, request: Record<string, unknown> = {}) =>
+      ({
+        product: { ...product, track_inventory: true, stock: 100, scanned_presentation: read, ...extra },
+        quantity: 1,
+        scannedPriceTierId: 5,
+        ...request,
+      }) as any;
+    const add = (request: any) => firstValueFrom(service.addToCart(request));
+    const lines = (state: any) => state.items.map((item: any) => [item.quantity, item.finalPrice]);
+
+    beforeEach(() => {
+      const cache = TestBed.inject(PriceTierCacheService);
+      cache.getActiveTiers = () => of([]);
+      cache.readProductOverrides = () => throwError(() => '403');
+    });
+
+    it('entra la caja a $30.000, cuenta 6 unidades y lleva su código', async () => {
+      const state = await add(box());
+      expect(lines(state)).toEqual([[1, 30000]]);
+      expect(state.summary.total).toBe(30000);
+      expect(state.items[0]).toEqual(
+        jasmine.objectContaining({ applied_price_tier_id: 5, units_per_package: 6, scanned_barcode: CODE }),
+      );
+    });
+
+    it('caja + caja + suelta: 2 cajas y 1 unidad, $66.000', async () => {
+      await add(box());
+      await add(box());
+      const state = await add({ ...box({ scanned_presentation: null }), scannedPriceTierId: undefined });
+      expect(lines(state)).toEqual([[1, 6000], [2, 30000]]);
+      expect(state.summary.total).toBe(66000);
+    });
+
+    it('si la caja ya no está activa, avisa y el carrito queda igual', async () => {
+      await expectAsync(add(box({ scanned_presentation: null }))).toBeRejectedWithError(/No se pudo leer el precio/);
+      expect(service.getCurrentState().items).toEqual([]);
+    });
+
+    it('con 5 unidades no cabe: avisa y no entra una suelta', async () => {
+      await expectAsync(add(box({ stock: 5 }))).toBeRejectedWithError(/solo hay 5 unidades/);
+      expect(service.getCurrentState().items).toEqual([]);
+    });
+
+    it('con 7 unidades cabe una caja, no dos', async () => {
+      await add(box({ stock: 7 }));
+      await expectAsync(add(box({ stock: 7 }))).toBeRejected();
+      expect(lines(service.getCurrentState())).toEqual([[1, 30000]]);
+    });
+
+    it('variante: vale el precio de caja de esa variante y su inventario', async () => {
+      const variants = [
+        { id: 8, name: 'Roja', price_override: 7000, stock: 6, attributes: [] },
+        { id: 9, name: 'Negra', price_override: 7000, stock: 5, attributes: [] },
+      ];
+      const presentation = {
+        ...read,
+        overrides: [...read.overrides, { price_tier_id: 5, variant_id: 8, override_price: 33000, override_units_per_package: null }],
+      };
+      const extra = { has_variants: true, product_variants: variants, scanned_presentation: presentation };
+      const state = await add(box(extra, { variant: variants[0] }));
+      expect(lines(state)).toEqual([[1, 33000]]);
+      expect(state.items[0].variant_id).toBe(8);
+      await expectAsync(add(box(extra, { variant: variants[1] }))).toBeRejectedWithError(/solo hay 5 unidades/);
+    });
+
+    it('IVA agregado e incluido', async () => {
+      const vat = (inclusive: boolean) => [
+        { is_inclusive: inclusive, tax_categories: { tax_rates: [{ rate: '0.19' }] } },
+      ];
+      const [added] = (await add(box({ tax_assignments: vat(false) }))).items;
+      expect([added.unitPrice, added.finalPrice]).toEqual([30000, 35700]);
+      await firstValueFrom(service.clearCart());
+      const [included] = (await add(box({ tax_assignments: vat(true) }))).items;
+      expect([included.unitPrice, included.finalPrice]).toEqual([25210.08, 30000]);
+    });
+
+    it('al quitarle la presentación, la línea ya no lleva el código', async () => {
+      const { items } = await add(box());
+      const state = await firstValueFrom(service.applyTierToCartItem(items[0].id, null));
+      expect(state.items[0].applied_price_tier_id).toBeNull();
+      expect(state.items[0].scanned_barcode).toBeUndefined();
     });
   });
 
@@ -4015,6 +4125,8 @@ describe('PosCartService — orden guardada con cajas y unidades sueltas (QUI-12
   /** Lo que responde el catálogo al leer el producto de la orden. */
   let catalog: any;
   let overrides$: Observable<any>;
+  /** Lo que la orden dice de la lista de cada línea; ausente en servidores viejos. */
+  let savedTier: { is_active: boolean } | undefined;
 
   const TIER_PERMISSION = 'store:products:apply_pricing_tier';
   const READ_PERMISSION = 'store:price-tiers:read';
@@ -4067,6 +4179,7 @@ describe('PosCartService — orden guardada con cajas y unidades sueltas (QUI-12
           line.catalog_final_price != null ? String(line.catalog_final_price) : null,
         is_price_overridden: line.is_price_overridden === true,
         applied_price_tier_id: tierId,
+        ...(tierId && savedTier ? { applied_price_tier: savedTier } : {}),
         applied_price_tier_name_snapshot: tierId === 6 ? 'Mayorista' : tierId ? 'Six-pack' : null,
         stock_units_consumed: tierId === 5 ? String(line.quantity * 6) : null,
         products: {
@@ -4124,6 +4237,7 @@ describe('PosCartService — orden guardada con cajas y unidades sueltas (QUI-12
   beforeEach(() => {
     rows = [];
     sent = [];
+    savedTier = undefined;
     permissions = [TIER_PERMISSION, READ_PERMISSION];
     activeTiers = [boxTier, wholesaleTier];
     stock = 100;
@@ -4296,6 +4410,40 @@ describe('PosCartService — orden guardada con cajas y unidades sueltas (QUI-12
       expect(sent).toEqual([]);
       expect(lines(service.getCurrentState())).toEqual([[1, 6000]]);
       expect(service.loading()).toBeFalse();
+    });
+
+    it('sin permiso para las listas: entra la caja leída, con su código, y al recargar sigue siendo caja', async () => {
+      permissions = [];
+      activeTiers = [];
+      overrides$ = throwError(() => '403');
+      await openWithLoose();
+      const product = {
+        ...catalogProduct(),
+        scanned_presentation: {
+          barcode: '7700000000066',
+          tier: boxTier,
+          overrides: [{ price_tier_id: 5, variant_id: null, override_price: 30000, override_units_per_package: null }],
+        },
+      };
+      savedTier = { is_active: true };
+      const state = await add({ ...box, product });
+      expect(lines(state)).toEqual([[1, 30000], [1, 6000]]);
+      expect(sent[0]).toEqual(
+        jasmine.objectContaining({ applied_price_tier_id: 5, scanned_barcode: '7700000000066', unit_price: 30000 }),
+      );
+      expect(sent[1].scanned_barcode).toBeUndefined();
+
+      // Otra suelta reenvía la caja guardada como caja, no como una unidad.
+      expect(lines(await add())).toEqual([[1, 30000], [2, 6000]]);
+      expect(sent.map((line) => line.applied_price_tier_id ?? null)).toEqual([5, null]);
+    });
+
+    it('si la caja guardada fue desactivada, no se reenvía: el servidor la rechazaría', async () => {
+      permissions = [];
+      savedTier = { is_active: false };
+      await saveAndOpen();
+      await add();
+      expect(sent.every((line) => line.applied_price_tier_id == null)).toBeTrue();
     });
 
     it('sin permiso para ver las listas, lo dice y no pide reintentar', async () => {
