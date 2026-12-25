@@ -452,7 +452,7 @@ describe('planChartImport · correcciones de la revisión 2', () => {
     expect(out.rows.get(r.id)?.issues[0]).toMatchObject({
       code: 'inherited_plan',
       message:
-        'Tu organización usa un plan de cuentas heredado (sin contabilidad asignada): el importador todavía no puede completarlo, así que no se carga ninguna cuenta.',
+        'Tu organización usa un plan de cuentas heredado (sin contabilidad asignada): el importador todavía no puede completarlo, así que no se carga ninguna cuenta. Para cargar el resto del archivo, deja fuera esta tabla.',
     });
   });
 });

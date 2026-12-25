@@ -858,12 +858,17 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
         const fiscal = { findFiscalAccountingEntityId: async () => 25 };
         const target = new ChartOfAccountsImportTarget(prisma as any, {} as any, fiscal as any, {} as any, {} as any) as any;
         const w = build({ handlers: [products, target] });
-        target.loadPlan = jest.fn(async () => new Map(plan.map((a) => [a.code, a])));
+        target.loadPlan = jest.fn(async () => ({
+          plan: new Map(plan.map((a) => [a.code, a])),
+          mapped: new Map(plan.filter((a) => a.mapped.length > 0).map((a) => [a.code, a.mapped])),
+        }));
         target.tableRows = async (_db: unknown, _store: number, table_id: string) =>
           w.db
             .rows('import_staging_rows')
             .filter((r: any) => String(r.table_id) === table_id && !r.excluded)
             .map((r: any) => ({ ...r, id: Number(r.id), table_id, issues: r.errors ?? [] }));
+        // The run has no other PUC sheet.
+        target.otherSheetCodes = async () => new Set<string>();
         const { run, tableId } = await analyzed(w, AUTHOR, rows, {
           target_key: 'chart_of_accounts', movement: 'chart_upsert', column_map,
         });
