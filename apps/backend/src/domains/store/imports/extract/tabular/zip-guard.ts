@@ -1,6 +1,6 @@
 import * as AdmZip from 'adm-zip';
 import { promisify } from 'util';
-import { inflateRaw } from 'zlib';
+import { constants, inflateRaw, inflateRawSync } from 'zlib';
 
 import { IMPORT_LIMITS } from '../../contracts/import-decisions';
 import {
@@ -109,6 +109,26 @@ export function assertWorkbookFits(buffer: Buffer): void {
   ).length;
   if (sheets > IMPORT_LIMITS.maxSheetsPerWorkbook) {
     throw tooManySheetsError(sheets);
+  }
+}
+
+/** What {@link zipEntryHead} opens, compressed and inflated: a bomb gives `null`. */
+const HEAD_COMPRESSED_BYTES = 8 * 1024;
+const HEAD_MAX_BYTES = 256 * 1024;
+
+/**
+ * The first bytes of an entry, to tell what it is without opening it whole.
+ * `null` when it is encrypted, damaged, inflates far more than a text does or
+ * uses another compression.
+ */
+export function zipEntryHead({ entry }: ZipDirectoryEntry): Buffer | null {
+  const method = Number(entry.header.method);
+  if ((Number(entry.header.flags) & 1) === 1 || (method !== 0 && method !== 8)) return null;
+  try {
+    const raw = entry.getCompressedData().subarray(0, HEAD_COMPRESSED_BYTES);
+    return method === 0 ? raw : inflateRawSync(raw, { finishFlush: constants.Z_SYNC_FLUSH, maxOutputLength: HEAD_MAX_BYTES });
+  } catch {
+    return null;
   }
 }
 
