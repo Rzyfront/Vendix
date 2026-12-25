@@ -4745,38 +4745,6 @@ export class InvoiceFlowService {
     const invoice = await this.getInvoice(id);
     const is_support_document = this.isSupportDocumentType(invoice.invoice_type);
 
-    // LECTURAS INDEPENDIENTES DEL ENVÍO. Arrancan juntas y se esperan abajo, en
-    // el punto y el orden donde cada una se juzga: el documento, las compuertas
-    // y el error que gana son los de siempre. Aquí no se escribe ni se
-    // transmite nada; la reserva del envío (`claimSubmission`) sigue siendo la
-    // que decide quién transmite.
-    const pending = {
-      order_paid: startRead(() => this.assertOrderPaidForEmission(invoice)),
-      period_open: startRead(() =>
-        this.assertFiscalPeriodOpen(
-          invoice.accounting_entity_id,
-          invoice.issue_date,
-          'send',
-          Number(invoice.organization_id),
-        ),
-      ),
-      timezone: startRead(() => this.resolveTimezone(invoice)),
-      unit_codes: startRead(() =>
-        this.resolveLineUnitCodes(invoice.invoice_items || []),
-      ),
-      withholding_batches: startRead(() =>
-        this.resolveWithholdingBatches(invoice, is_support_document),
-      ),
-      technical_key: startRead(() => this.revealResolutionTechnicalKey(id)),
-      provider: startRead(() =>
-        this.resolver.resolve({
-          configuration_type: this.configurationType(invoice.invoice_type),
-        }),
-      ),
-      dian_configuration_id: startRead(() =>
-        this.resolveTransmissionConfigId(invoice),
-      ),
-    };
     await assertNoteOriginalHasNoAcceptedRadianEvent(this.prisma, {
       note_type: invoice.invoice_type,
       related_invoice_id: invoice.related_invoice_id,
@@ -4786,7 +4754,17 @@ export class InvoiceFlowService {
     });
     await this.assertInvoicingAreaActive(invoice);
     this.validateTransition(invoice.status, 'sent');
-    await pending.order_paid;
+    // Pago y periodo se leen a la vez y se juzgan en el orden de siempre.
+    const order_paid = startRead(() => this.assertOrderPaidForEmission(invoice));
+    const period_open = startRead(() =>
+      this.assertFiscalPeriodOpen(
+        invoice.accounting_entity_id,
+        invoice.issue_date,
+        'send',
+        Number(invoice.organization_id),
+      ),
+    );
+    await order_paid;
 
     // REENVÍO DE UN RECHAZO — `rejected -> sent` es una transición LEGAL en
     // `VALID_TRANSITIONS`, pero legal no es lo mismo que revisada. Hasta acá
@@ -4815,10 +4793,34 @@ export class InvoiceFlowService {
       });
     }
 
-    await pending.period_open;
-    if (this.isSupportDocumentType(invoice.invoice_type)) {
+    await period_open;
+    if (is_support_document) {
       this.assertSupportDocumentReady(invoice);
     }
+
+    // LECTURAS INDEPENDIENTES DEL ENVÍO. Con las compuertas ya pasadas arrancan
+    // juntas y se esperan abajo, en el punto y el orden donde cada una se juzga:
+    // el documento y el error que gana son los de siempre. Aquí no se escribe ni
+    // se transmite nada; la reserva del envío (`claimSubmission`) sigue siendo
+    // la que decide quién transmite.
+    const pending = {
+      timezone: startRead(() => this.resolveTimezone(invoice)),
+      unit_codes: startRead(() =>
+        this.resolveLineUnitCodes(invoice.invoice_items || []),
+      ),
+      withholding_batches: startRead(() =>
+        this.resolveWithholdingBatches(invoice, is_support_document),
+      ),
+      technical_key: startRead(() => this.revealResolutionTechnicalKey(id)),
+      provider: startRead(() =>
+        this.resolver.resolve({
+          configuration_type: this.configurationType(invoice.invoice_type),
+        }),
+      ),
+      dian_configuration_id: startRead(() =>
+        this.resolveTransmissionConfigId(invoice),
+      ),
+    };
 
     const timezone = await pending.timezone;
 

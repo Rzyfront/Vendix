@@ -3556,15 +3556,18 @@ export class InvoicingService {
    *
    * El `where` NO filtra por tenant a mano: `this.prisma` es el cliente scoped
    * y ya inyecta `organization_id`/`store_id` (ver `vendix-prisma-scopes`).
+   *
+   * `reversedIds` recoge las facturas ya revertidas por completo, que no
+   * cuentan: quien repita la revisión con la orden bloqueada descarta las mismas.
    */
   private async assertNotAlreadyInvoiced(
     where: { order_id: number } | { sales_order_id: number },
+    reversedIds: number[] = [],
   ): Promise<void> {
     // S4: en el caso `order_id`, una factura aceptada revertida por completo
     // con notas crédito ACEPTADAS no cuenta como «ya facturado» (la orden se
     // puede re-facturar tras cambiar el titular). Se descartan una a una; si
     // queda cualquier otra factura viva (o una NC parcial/no aceptada) bloquea.
-    const reversedIds: number[] = [];
     let existing: { id: number; invoice_number: string | null; status: string } | null =
       null;
     for (;;) {
@@ -3598,7 +3601,15 @@ export class InvoicingService {
       return;
     }
 
-    throw new VendixHttpException(
+    throw this.alreadyInvoicedError(existing);
+  }
+
+  private alreadyInvoicedError(existing: {
+    id: number;
+    invoice_number: string | null;
+    status: string;
+  }): VendixHttpException {
+    return new VendixHttpException(
       ErrorCodes.INVOICING_CREATE_002,
       `Este documento ya tiene la factura ${existing.invoice_number}. ` +
         'Anúlala antes de emitir una nueva: cada emisión consume un ' +
@@ -3703,7 +3714,11 @@ export class InvoicingService {
     const order = keepUnrefundedOrderUnits(order_row);
 
     assertNoActiveFinancialSplit(order);
-    await this.assertNotAlreadyInvoiced({ order_id: order.id });
+    const reversed_invoice_ids: number[] = [];
+    await this.assertNotAlreadyInvoiced(
+      { order_id: order.id },
+      reversed_invoice_ids,
+    );
 
     // QUI-1160 — single control point for every manual path (invoice-data
     // link, «Facturar» from the order detail): an order with no value at all
@@ -4301,7 +4316,7 @@ export class InvoicingService {
         ? (opts?.due_date ?? (await this.resolveCreditDueDate(order.id)))
         : undefined;
 
-    const invoice = await this.prisma.invoices.create({
+    const invoice_args = {
       data: {
         organization_id: context.organization_id,
         store_id: context.store_id,
@@ -4347,7 +4362,33 @@ export class InvoicingService {
       // Con impuestos por línea el documento completo se lee más abajo, ya con
       // sus filas de impuesto: traerlo también acá era leerlo dos veces.
       ...(split_order_line_taxes ? {} : { include: INVOICE_INCLUDE }),
-    });
+    } satisfies Prisma.invoicesCreateArgs;
+    // Dos toques a la vez sobre la misma venta pasaban ambos la revisión de
+    // arriba y nacían dos facturas. Con la orden bloqueada (el mismo candado de
+    // `validate` y de las cuentas divididas) el segundo espera, ve la primera y
+    // recibe el aviso de siempre.
+    const invoice = await this.prisma.$transaction(
+      async (tx: Prisma.TransactionClient) => {
+        await tx.$queryRaw`SELECT id FROM orders WHERE id = ${order.id} AND store_id = ${context.store_id} FOR UPDATE`;
+        const existing = await tx.invoices.findFirst({
+          where: {
+            order_id: order.id,
+            store_id: context.store_id,
+            financial_account_id: null,
+            invoice_type: 'sales_invoice',
+            status: { notIn: ['voided', 'cancelled'] },
+            ...(reversed_invoice_ids.length > 0
+              ? { id: { notIn: reversed_invoice_ids } }
+              : {}),
+          },
+          select: { id: true, invoice_number: true, status: true },
+          orderBy: { id: 'desc' },
+        });
+        if (existing) throw this.alreadyInvoicedError(existing);
+        return tx.invoices.create(invoice_args);
+      },
+      { maxWait: 10_000, timeout: 30_000 },
+    );
 
     let created = invoice;
     if (split_order_line_taxes) {

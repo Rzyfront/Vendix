@@ -205,4 +205,33 @@ describe('InvoicingService.createFromOrder — crédito: due_date y medio de pag
     expect(data).not.toHaveProperty('due_date');
     expect(prisma.accounts_receivable.findFirst).not.toHaveBeenCalled();
   });
+
+  describe('doble toque sobre la misma venta', () => {
+    it('con la venta bloqueada ve la factura que nació en medio y no crea otra', async () => {
+      prisma.invoices.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ id: 88, invoice_number: 'FA1', status: 'validated' });
+
+      await expect(create({})).rejects.toMatchObject({
+        errorCode: 'INVOICING_CREATE_002',
+      });
+
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(prisma.$queryRaw.mock.calls[0][0].join('?')).toContain('FOR UPDATE');
+      expect(prisma.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        prisma.invoices.findFirst.mock.invocationCallOrder[1],
+      );
+      expect(prisma.invoices.create).not.toHaveBeenCalled();
+    });
+
+    it('la revisión con la venta bloqueada sigue siendo de la misma tienda', async () => {
+      await create({});
+      expect(prisma.invoices.findFirst.mock.calls[1][0].where).toMatchObject({
+        store_id: 105,
+        financial_account_id: null,
+        invoice_type: 'sales_invoice',
+      });
+      expect(prisma.invoices.create).toHaveBeenCalledTimes(1);
+    });
+  });
 });
