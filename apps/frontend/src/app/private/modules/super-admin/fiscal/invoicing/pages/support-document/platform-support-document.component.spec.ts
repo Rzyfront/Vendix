@@ -329,6 +329,34 @@ describe('Documento soporte de la plataforma', () => {
     expect(view.busy()).toBeNull();
   });
 
+  it('al anular avisa si la compra ya se declaró, y deja continuar', async () => {
+    api.runVendorSupportDocumentAction.and.returnValue(of({}));
+    const { componentInstance: view } = await render();
+    const message = () => dialog.confirm.calls.mostRecent().args[0].message;
+    await view.run('void', doc());
+    expect(message()).not.toContain('declaración');
+
+    api.getVendorSupportDocument.and.returnValue(
+      of(
+        doc({
+          closed_declarations: [
+            {
+              id: 4,
+              declaration_type: 'withholding',
+              period_start: '2026-11-01T00:00:00.000Z',
+              period_end: '2026-11-30T00:00:00.000Z',
+            },
+          ],
+        }),
+      ),
+    );
+    await view.run('void', doc());
+    expect(message()).toContain(
+      'Retención en la fuente del 01/11/2026 al 30/11/2026',
+    );
+    expect(api.runVendorSupportDocumentAction).toHaveBeenCalledTimes(2);
+  });
+
   it('muestra el motivo del servidor cuando algo falla', async () => {
     api.runVendorSupportDocumentAction.and.returnValue(
       throwError(() => ({
