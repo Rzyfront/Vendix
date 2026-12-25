@@ -146,6 +146,21 @@ describe('OptionPricingService.resolve', () => {
     });
   });
 
+  it('QUI-1396: con el mismo memo el ajuste de la tienda se lee una sola vez', async () => {
+    const isEnabled = jest.fn().mockResolvedValue(true);
+    const service = new OptionPricingService({
+      isEnabled,
+      isAllowedOnline: jest.fn().mockResolvedValue(true),
+      applicableForProduct: jest.fn().mockResolvedValue([frutas]),
+    } as unknown as ProductOptionsService);
+    const memo = {};
+    await service.resolve(1, 5, [11], 1, { memo });
+    await service.resolve(1, 5, [12], 1, { memo });
+    expect(isEnabled).toHaveBeenCalledTimes(1);
+    await service.resolve(1, 5, [11], 1);
+    expect(isEnabled).toHaveBeenCalledTimes(2);
+  });
+
   it('sin ids y sin grupos deja la línea como hoy', async () => {
     const result = await build(true, []).resolve(1, 5, undefined, 1);
     expect(result.unit_price_delta.toNumber()).toBe(0);

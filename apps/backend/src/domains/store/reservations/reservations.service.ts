@@ -2064,7 +2064,14 @@ export class ReservationsService {
     table_id?: number | null;
   }): void {
     if (booking.table_id == null) return;
-    this.tablesService.announceTableChanged(booking.store_id, booking.table_id);
+    try {
+      this.tablesService.announceTableChanged(booking.store_id, booking.table_id);
+    } catch (error: unknown) {
+      // Lo guardado ya quedó: el aviso no puede tumbar la acción.
+      this.logger.warn(
+        `No se pudo avisar la mesa ${booking.table_id}: ${error instanceof Error ? error.message : error}`,
+      );
+    }
   }
 
   /**
@@ -2380,6 +2387,8 @@ export class ReservationsService {
     // No money to decide: the open "cobro para reservar" request (and its Wompi link) goes with the booking.
     if (!closed) await this.cancelOpenPrepayRequests(id);
     const booking = closed ? await this.findOne(id) : await this.transition(id, 'cancelled');
+    // QUI-1396 — el cierre con anticipo no pasa por `transition`, que es quien avisa.
+    if (closed) this.announceBookingTable(booking);
     // QUI-1063 — its unpaid order leaves the charge queue as "Cancelada".
     await this.releaseBookingOrder(id, 'Reserva cancelada');
     // A retention closes the booking as a no-show and already announced it.
@@ -3553,6 +3562,8 @@ export class ReservationsService {
         updated_at: now,
       },
     });
+
+    this.announceBookingTable(updated);
 
     this.eventEmitter.emit('booking.checked_in', {
       store_id: updated.store_id,

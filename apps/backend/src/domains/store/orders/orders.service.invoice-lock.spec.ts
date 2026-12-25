@@ -19,6 +19,8 @@ describe('OrdersService — bloqueo por factura (ORD_INVOICED_LOCKED_001)', () =
     accounts_receivable: { findFirst: jest.fn() },
     shipping_methods: { findFirst: jest.fn() },
     table_sessions: { findFirst: jest.fn() },
+    // Antes del bloqueo se mira si la orden quedó vaciada.
+    order_items: { findMany: jest.fn() },
     // Flujos P1.3: a discount in the PATCH asks whether a flow governs it;
     // this store has none.
     withoutScope: () => ({ stores: { findFirst: async () => null } }),
@@ -72,6 +74,7 @@ describe('OrdersService — bloqueo por factura (ORD_INVOICED_LOCKED_001)', () =
     } as any);
     prisma.invoices.findFirst.mockResolvedValue(null);
     prisma.table_sessions.findFirst.mockResolvedValue(null);
+    prisma.order_items.findMany.mockResolvedValue([]);
     prisma.orders.findFirst.mockResolvedValue(order());
     jest.spyOn(service, 'findOne').mockResolvedValue(order());
   });

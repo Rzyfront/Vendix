@@ -7,7 +7,7 @@ import {
   canConfirmTablePayments,
 } from '../../../../../../../core/utils/payment-confirm-permission.util';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { interval } from 'rxjs';
+import { interval, timeout } from 'rxjs';
 import {
   CardComponent,
   StickyHeaderComponent,
@@ -1444,7 +1444,8 @@ export class TableSessionPageComponent extends TableAccountActions implements On
     if (!opts.silent) this.isLoadingPendingPayments.set(true);
     this.tablesService
       .listPayments(sessionId)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      // Con mala señal, una lectura colgada no puede frenar los avisos siguientes.
+      .pipe(timeout(15_000), takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (rows) => {
           this.pendingPayments.set((rows ?? []).filter((row) => row.state === 'pending'));
