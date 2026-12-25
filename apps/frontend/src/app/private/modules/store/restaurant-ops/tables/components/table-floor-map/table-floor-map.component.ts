@@ -24,7 +24,8 @@ import { CurrencyFormatService } from '../../../../../../../shared/pipes/currenc
 import { STORE_TIMEZONE } from '../../../../../../../shared/services/store-timezone.token';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { Table, TableStatus } from '../../interfaces';
-import { TablesService } from '../../services/tables.service';
+import { FloorViewSnapshot, TablesService } from '../../services/tables.service';
+import type { TableActionsRequest } from '../../utils/table-actions.util';
 import { AdminTablesSseService, type AdminTablesLivePayload } from '../../services/admin-tables-sse.service';
 import { isoToStoreLocalInput } from '../../../../reservations/components/service-stations/station-clock.util';
 import { nextBookingOf } from '../../utils/next-booking.util';
@@ -154,6 +155,8 @@ function peopleOf(guests: number | null, capacity: number | null): string | null
   if (capacity != null) return `${guests}/${capacity} personas`;
   return `${guests} ${guests === 1 ? 'persona' : 'personas'}`;
 }
+/** Diferencia de tamaño (barra de desplazamiento) con la que aún sirve la vista guardada. */
+const RESTORE_SIZE_TOLERANCE = 24;
 
 /**
  * Lienzo tipo Canva con todas las mesas del restaurante.
@@ -237,6 +240,11 @@ export class TableFloorMapComponent {
    * gestiona internamente con `setTimeout` (signals, sin NgZone).
    */
   readonly callingTableId = input<number | null>(null);
+  /** Mesas con «⋯» (QUI-1389): las que tienen alguna acción permitida. */
+  readonly actionTableIds = input<ReadonlySet<number>>(new Set<number>());
+  /** Mesa cuyo menú está abierto. */
+  readonly openActionsTableId = input<number | null>(null);
+  readonly tableActions = output<TableActionsRequest>();
   readonly tableClicked = output<Table>();
   readonly tableMoved = output<TableMovedEvent>();
   /**
@@ -341,6 +349,8 @@ export class TableFloorMapComponent {
    * container that will never get dimensions.
    */
   private fitRetries = 0;
+  /** Vista guardada que se aplica en cuanto el plano tenga tamaño. */
+  private viewToRestore: FloorViewSnapshot | null = null;
   private static readonly MAX_FIT_ATTEMPTS = 5;
 
   constructor() {
@@ -767,6 +777,24 @@ export class TableFloorMapComponent {
     if (this.editable() || ev.target !== ev.currentTarget) return;
     ev.preventDefault();
     if (!(ev as KeyboardEvent).repeat) this.tableClicked.emit(cell.table);
+  }
+
+  /** En la edición del plano no hay menú. */
+  showsActions(cell: TableCell): boolean {
+    return !this.editable() && this.actionTableIds().has(cell.table.id);
+  }
+
+  /** El «⋯» no arrastra el plano; si iba deslizándose, lo detiene. */
+  onActionsPointerDown(ev: PointerEvent): void {
+    ev.stopPropagation();
+    this.holdMap();
+  }
+
+  openActions(ev: MouseEvent, cell: TableCell): void {
+    ev.stopPropagation();
+    // El toque solo detuvo el mapa. Con teclado (`detail` 0) siempre abre.
+    if (this.suppressClick && ev.detail > 0) return;
+    this.tableActions.emit({ table: cell.table, anchor: ev.currentTarget as HTMLElement });
   }
 
   /** True si la píldora de estado de esta celda marca la mesa disponible. */
@@ -1208,6 +1236,19 @@ export class TableFloorMapComponent {
     this.zoomAtCenter(this.zoom() - ZOOM_STEP);
   }
 
+  /** Guarda el acercamiento y la posición para volver al mismo sitio. */
+  rememberView(): void {
+    const rect = this.viewport()?.nativeElement.getBoundingClientRect();
+    if (!rect || rect.width === 0) return;
+    this.tablesService.floorViewToRestore = {
+      zoom: this.zoom(),
+      panX: this.panX(),
+      panY: this.panY(),
+      width: rect.width,
+      height: rect.height,
+    };
+  }
+
   /** Botón «Encuadrar»: todas las mesas a la vista. */
   resetView(): void {
     this.followsFocus = false;
@@ -1216,9 +1257,14 @@ export class TableFloorMapComponent {
 
   /**
    * Vista al abrir: todas las mesas si así se leen; si no, un acercamiento
-   * legible desde la primera, y el resto se recorre.
+   * legible desde la primera, y el resto se recorre. Al volver de «Ver orden»
+   * queda donde estaba (QUI-1389).
    */
   private openView(): void {
+    if (!this.editable()) {
+      this.viewToRestore = this.tablesService.floorViewToRestore ?? null;
+      this.tablesService.floorViewToRestore = null;
+    }
     this.frame(FLOOR_DETAIL.readableZoom);
   }
 
@@ -1259,6 +1305,18 @@ export class TableFloorMapComponent {
       return;
     }
     this.fitRetries = 0;
+
+    const saved = this.viewToRestore;
+    this.viewToRestore = null;
+    if (
+      saved &&
+      Math.abs(saved.width - rect.width) <= RESTORE_SIZE_TOLERANCE &&
+      Math.abs(saved.height - rect.height) <= RESTORE_SIZE_TOLERANCE
+    ) {
+      this.zoom.set(this.clampZoom(saved.zoom));
+      this.movePan(saved.panX, saved.panY);
+      return;
+    }
 
     const spanX = bounds.right - bounds.left;
     const spanY = bounds.bottom - bounds.top;

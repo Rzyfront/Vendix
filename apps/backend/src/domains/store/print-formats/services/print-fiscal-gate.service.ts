@@ -65,6 +65,11 @@ export interface PrintTarget {
    * hecho registrado para quien tome ese carril.
    */
   requiresInvoiceEmission: boolean;
+  /**
+   * ¿El tiquete sale rotulado «Pre-cuenta»? Solo viene cuando el caller pidió
+   * el estado del pago y el destino es el tiquete de una orden.
+   */
+  paymentPending?: boolean;
 }
 
 @Injectable()
@@ -102,6 +107,8 @@ export class PrintFiscalGateService {
     organizationId: number;
     orderId?: number;
     invoiceId?: number;
+    /** Leer también el pago (`isOrderPaymentPending`) si sale el tiquete. */
+    includePaymentStatus?: boolean;
   }): Promise<PrintTarget> {
     // 1. Caller ya pasó el id de factura — siempre gana.
     if (params.invoiceId) {
@@ -121,20 +128,17 @@ export class PrintFiscalGateService {
     // Se filtra en JS: una factura DRAFT sin número asignado no cuenta como
     // "FE emitida", sólo la que trae número válido.
     if (params.orderId) {
-      const order = await this.storePrisma.orders.findFirst({
-        where: { id: params.orderId, store_id: params.storeId },
-        select: {
-          id: true,
-          invoices: {
-            where: PRINTABLE_ORDER_INVOICE_WHERE,
-            select: { id: true, invoice_number: true },
-            take: 1,
-            orderBy: { created_at: 'desc' },
-          },
+      // QUI-1396 — directo a la factura, en un viaje. La orden debe ser de la
+      // tienda (`order.store_id`): la de otra tienda no devuelve nada.
+      const existing = await this.storePrisma.withoutScope().invoices.findFirst({
+        where: {
+          ...PRINTABLE_ORDER_INVOICE_WHERE,
+          order_id: params.orderId,
+          order: { store_id: params.storeId },
         },
+        select: { id: true, invoice_number: true },
+        orderBy: { created_at: 'desc' },
       });
-
-      const existing = order?.invoices?.[0];
       if (existing?.invoice_number) {
         return {
           formatType: 'pos_electronic_invoice' as print_format_type_enum,
@@ -152,17 +156,24 @@ export class PrintFiscalGateService {
     //    corresponde al flujo de venta, arriba. Si la venta no la emitió,
     //    este flag se lo elide al orquestador para que la gestione; mientras
     //    tanto, el tiquete es la salida honesta.
+    let paymentStatus: Pick<PrintTarget, 'paymentPending'> = {};
     if (params.orderId) {
-      const canEmit = await this.storeCanEmitFeInProduction(
-        params.storeId,
-        params.organizationId,
-      );
+      // Desde aquí el destino ya es el tiquete: el pago y la activación fiscal
+      // no dependen uno del otro y se leen a la vez (QUI-1396).
+      const [canEmit, paymentPending] = await Promise.all([
+        this.storeCanEmitFeInProduction(params.storeId, params.organizationId),
+        params.includePaymentStatus
+          ? this.isOrderPaymentPending(params.storeId, params.orderId)
+          : undefined,
+      ]);
+      if (paymentPending !== undefined) paymentStatus = { paymentPending };
       if (canEmit) {
         return {
           formatType: 'pos_sale_ticket' as print_format_type_enum,
           documentId: params.orderId,
           reason: 'fe_pending_emission',
           requiresInvoiceEmission: true,
+          ...paymentStatus,
         };
       }
     }
@@ -181,6 +192,7 @@ export class PrintFiscalGateService {
       documentId: params.orderId,
       reason: 'no_fiscal_activation',
       requiresInvoiceEmission: false,
+      ...paymentStatus,
     };
   }
 
@@ -278,7 +290,12 @@ export class PrintFiscalGateService {
       return false;
     }
 
+    // El resultado depende de la entidad contable, no de la fila: dos
+    // configuraciones de la misma entidad se revisan una sola vez.
+    const checked = new Set<number>();
     for (const cfg of candidates) {
+      if (checked.has(cfg.accounting_entity_id)) continue;
+      checked.add(cfg.accounting_entity_id);
       try {
         await this.readiness.resolveOwnSoftwareConfig({
           organization_id: organizationId,
