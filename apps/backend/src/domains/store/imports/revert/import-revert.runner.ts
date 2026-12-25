@@ -39,7 +39,6 @@ import {
   importRevertMissingPermissions,
   importRevertPages,
   importRevertRunTarget,
-  propagateImportRevertBlocks,
   withRevertPermissions,
   type ImportRevertCounts,
   type ImportRevertCursor,
@@ -188,15 +187,17 @@ export class ImportRevertRunner {
         });
         return 'queued';
       }
+      // A recovered one was already counted by the recovery.
+      const attempts = Math.max(1, revert.attempts);
       const moved = await this.store.updateRevert(base, revert, ['queued'], {
         status: 'running',
-        attempts: revert.attempts + 1,
+        attempts,
       });
       if (!moved) {
         await this.locks.releaseRun(revert.public_id, state.keys);
         return 'skipped';
       }
-      state.revert = { ...revert, status: 'running', attempts: revert.attempts + 1 };
+      state.revert = { ...revert, status: 'running', attempts };
     } else {
       if (!(await this.store.touch(base, run, jobId, new Date(this.clock.now())))) return 'skipped';
       if ((await this.locks.renewAll(revert.public_id, state.keys)) > 0) {
@@ -261,6 +262,16 @@ export class ImportRevertRunner {
       return this.finish(state, undefined, true);
     }
 
+    // What an earlier undo left blocked or failed is tried again from zero:
+    // the probes read its state from the database.
+    const again = left.filter((i) => i.revert_status !== 'pending').map((i) => i.id);
+    if (again.length > 0) {
+      await this.tx.run(async (tx) => {
+        if (!(await this.store.isOwner(tx, run, state.jobId))) throw new ImportRevertOwnershipLostError();
+        await this.store.reopenItems(tx, run, again, revert.id);
+      }, IMPORT_LIMITS.tx.revertItem);
+    }
+
     // Pre-pass (§9.3): read-mode probes of what is left; what this undo
     // already left blocked or failed still keeps its parents alive.
     const now = this.effectiveNow(state);
@@ -269,13 +280,13 @@ export class ImportRevertRunner {
       .filter((i) => i.revert_id === revert.id)
       .map((i) => ({ item_id: i.id, reason: i.revert_status === 'blocked' && i.revert_reason ? i.revert_reason : 'used_downstream' }));
     let found = [...signals, ...decided];
-    let held = indexOf(propagateImportRevertBlocks(scope, found, plan.effects, plan.references));
+    let held = indexOf(this.engine.blocks(plan, scope, found));
     const leftIds = new Set(left.map((i) => i.id));
     const preBlocks = [...held.values()].filter((b) => leftIds.has(b.item_id));
     if (preBlocks.length > 0) await this.mark(state, preBlocks.map(importRevertBlockMark));
 
     const todo = left.filter((i) => !held.has(i.id));
-    const pages = importRevertPages(this.engine.units(todo), IMPORT_LIMITS.revertPageSize);
+    const pages = importRevertPages(this.engine.units(todo, plan), IMPORT_LIMITS.revertPageSize);
     await this.progress(state, todo[0]?.target);
     for (const [index, page] of pages.entries()) {
       if (!this.windowOpen(state)) {
@@ -301,7 +312,7 @@ export class ImportRevertRunner {
             }) as LaterActivity);
           if (fresh.length > 0) {
             found = [...found, ...fresh];
-            held = indexOf(propagateImportRevertBlocks(scope, found, plan.effects, plan.references));
+            held = indexOf(this.engine.blocks(plan, scope, found));
           }
         }
         state.cursor = {

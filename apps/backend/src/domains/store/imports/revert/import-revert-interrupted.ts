@@ -45,6 +45,11 @@ export abstract class ImportRevertInterruptedPages {
   /** `true` while a table keeps the mark of a page that never committed. */
   abstract pending(db: ImportApplyDb, storeId: number, runId: number): Promise<boolean>;
   /**
+   * Rows of a cut page whose table ended as `failed`: their error already asks
+   * to check them by hand, and the undo cannot recognise their records.
+   */
+  abstract toCheck(db: ImportApplyDb, storeId: number, runId: number): Promise<number>;
+  /**
    * Gives an item to every record of the cut pages it recognises. `db` must
    * be a transaction. With `settle` it also leaves the result of each row, so
    * a later «Continuar» does not write them again; without it (the preview,
@@ -74,6 +79,12 @@ export class PrismaImportRevertInterruptedPages extends ImportRevertInterruptedP
 
   async pending(db: ImportApplyDb, storeId: number, runId: number): Promise<boolean> {
     return (await this.repo.loadTables(db, storeId, runId)).some(isCut);
+  }
+
+  async toCheck(db: ImportApplyDb, storeId: number, runId: number): Promise<number> {
+    return (await this.repo.loadTables(db, storeId, runId))
+      .filter((table) => table.status === 'failed' && table.page_mark !== null)
+      .reduce((sum, table) => sum + markedIds(table.page_mark as ImportPageMark).length, 0);
   }
 
   async adopt(

@@ -429,6 +429,13 @@ const NON_PROPAGATING_REASONS: ReadonlySet<RevertBlockReason> = new Set([
   'not_found',
 ]);
 
+/** Adds to the list of `key` without copying it. */
+function pushTo<K, V>(map: Map<K, V[]>, key: K, value: V): void {
+  const list = map.get(key);
+  if (list) list.push(value);
+  else map.set(key, [value]);
+}
+
 /** Parent → children of the group rule: the u0-03 graph plus product → variant. */
 const GROUP_DEPENDENCIES: Readonly<Record<string, readonly string[]>> = {
   ...IMPORT_REVERT_DEPENDENCIES,
@@ -502,7 +509,7 @@ export interface RevertItemReference {
  * `already_reverted` and `not_found` are kept as direct signals but never
  * propagate (nothing alive uses the parents).
  *
- * Pure and order independent: items are processed by id until a fixpoint, so
+ * Pure and order independent: signals start in id order until a fixpoint, so
  * any input order gives the same result. Direct reasons are never replaced.
  */
 export function propagateRevertBlocks(
@@ -518,13 +525,17 @@ export function propagateRevertBlocks(
   const byEntity = new Map<string, ImportRunItem[]>();
   for (const item of live) {
     if (item.entity_id === null) continue;
-    const key = `${item.entity}:${item.entity_id}`;
-    byEntity.set(key, [...(byEntity.get(key) ?? []), item]);
+    pushTo(byEntity, `${item.entity}:${item.entity_id}`, item);
+  }
+  const byGroup = new Map<string, ImportRunItem[]>();
+  const createdByEntity = new Map<string, ImportRunItem[]>();
+  for (const item of live) {
+    if (item.group_key) pushTo(byGroup, item.group_key, item);
+    if (item.action === 'created') pushTo(createdByEntity, item.entity, item);
   }
   const linksByItem = new Map<number, [string, number][]>();
   const addLink = (itemId: number, entity: string, id: number | null) => {
-    if (id === null) return;
-    linksByItem.set(itemId, [...(linksByItem.get(itemId) ?? []), [entity, id]]);
+    if (id !== null) pushTo(linksByItem, itemId, [entity, id]);
   };
   for (const effect of effects) {
     addLink(effect.item_id, 'products', effect.product_id);
@@ -534,18 +545,25 @@ export function propagateRevertBlocks(
     addLink(reference.item_id, reference.entity, reference.entity_id);
   }
 
+  /** Variant items by the product they point to. */
+  const variantsOfProduct = new Map<number, ImportRunItem[]>();
+  for (const item of live) {
+    if (item.entity !== PROBE_VARIANT_ENTITY) continue;
+    for (const [entity, id] of linksByItem.get(item.id) ?? []) {
+      if (entity === 'products') pushTo(variantsOfProduct, id, item);
+    }
+  }
+  /** Entities whose created items were all blocked by the conservative rule. */
+  const allHeld = new Set<string>();
+
   const parentsOf = (item: ImportRunItem): number[] => {
     const ancestors = ancestorEntities(item.entity);
     const parents = new Set<number>();
     /** Parent entities with an exact link (group, effect or reference). */
     const linked = new Set<string>();
     if (item.group_key) {
-      for (const other of live) {
-        if (
-          other.id !== item.id &&
-          other.group_key === item.group_key &&
-          ancestors.has(other.entity)
-        ) {
+      for (const other of byGroup.get(item.group_key) ?? []) {
+        if (other.id !== item.id && ancestors.has(other.entity)) {
           parents.add(other.id);
           linked.add(other.entity);
         }
@@ -562,15 +580,10 @@ export function propagateRevertBlocks(
       }
     }
     for (const entity of contractParentEntities(item.entity)) {
-      if (linked.has(entity)) continue;
-      for (const other of live) {
-        if (
-          other.id !== item.id &&
-          other.entity === entity &&
-          other.action === 'created'
-        ) {
-          parents.add(other.id);
-        }
+      if (linked.has(entity) || allHeld.has(entity)) continue;
+      allHeld.add(entity);
+      for (const other of createdByEntity.get(entity) ?? []) {
+        if (other.id !== item.id) parents.add(other.id);
       }
     }
     return [...parents].sort((a, b) => a - b);
@@ -583,19 +596,14 @@ export function propagateRevertBlocks(
    */
   const treeOf = (item: ImportRunItem): number[] =>
     item.entity === 'products' && item.action === 'created'
-      ? live
-          .filter(
-            (o) =>
-              o.id !== item.id &&
-              o.entity === PROBE_VARIANT_ENTITY &&
-              ((item.group_key !== null && o.group_key === item.group_key) ||
-                (item.entity_id !== null &&
-                  (linksByItem.get(o.id) ?? []).some(
-                    ([entity, id]) =>
-                      entity === 'products' && id === item.entity_id,
-                  ))),
-          )
-          .map((o) => o.id)
+      ? [
+          ...(item.group_key ? (byGroup.get(item.group_key) ?? []) : []).filter(
+            (o) => o.entity === PROBE_VARIANT_ENTITY,
+          ),
+          ...(item.entity_id !== null
+            ? (variantsOfProduct.get(item.entity_id) ?? [])
+            : []),
+        ].map((o) => o.id)
       : [];
 
   const result = new Map<number, LaterActivity>();
@@ -612,8 +620,10 @@ export function propagateRevertBlocks(
     .filter((signal) => !NON_PROPAGATING_REASONS.has(signal.reason))
     .map((signal) => signal.item_id)
     .sort((a, b) => a - b);
-  while (queue.length > 0) {
-    const blockedId = queue.shift() as number;
+  // First in, first out from an order by id: the same result for any input
+  // order, and linear (a run has up to 50 000 items).
+  for (let next = 0; next < queue.length; next++) {
+    const blockedId = queue[next];
     const blocked = byId.get(blockedId) as ImportRunItem;
     const targets = [...parentsOf(blocked), ...treeOf(blocked)].sort(
       (a, b) => a - b,
@@ -627,7 +637,6 @@ export function propagateRevertBlocks(
       });
       queue.push(target);
     }
-    queue.sort((a, b) => a - b);
   }
   return [...result.values()].sort((a, b) => a.item_id - b.item_id);
 }
