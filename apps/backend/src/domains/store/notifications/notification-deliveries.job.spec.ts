@@ -45,6 +45,8 @@ function build(opts: {
   hubEmail?: boolean;
   emailEnabled?: boolean;
   templateId?: number | null;
+  /** A quién llega el correo de Flujos que esperó (QUI-1395). */
+  workflowEmail?: string | null;
   /** Fin del horario sin molestar o de la pausa (QUI-1395). */
   silentUntil?: Date;
 } = {}) {
@@ -63,6 +65,9 @@ function build(opts: {
   const classify = jest
     .fn()
     .mockResolvedValue(new Map(recipient ? [[recipient.user_id, recipient]] : []));
+  const workflowEmail = jest
+    .fn()
+    .mockResolvedValue(opts.workflowEmail === undefined ? 'ana@tienda.co' : opts.workflowEmail);
   const resolveForUsers = jest
     .fn()
     .mockResolvedValue(new Map([[5, { push: true, email: opts.emailPref ?? true }]]));
@@ -86,7 +91,7 @@ function build(opts: {
     .mockResolvedValue(new Map(opts.silentUntil ? [[5, opts.silentUntil]] : []));
   const job = new NotificationDeliveriesJob(
     prisma,
-    { classify } as any,
+    { classify, workflowEmail } as any,
     { resolveForUsers } as any,
     { send, sendReady, isStoreEmailEnabled, resolveFlowTemplateId } as any,
     { resolveFlow, resolveEmission } as any,
@@ -97,6 +102,7 @@ function build(opts: {
     updateMany,
     queryRaw,
     classify,
+    workflowEmail,
     send,
     sendReady,
     resolveForUsers,
@@ -164,6 +170,31 @@ describe('NotificationDeliveriesJob.dispatchBatch', () => {
       expect(resolveEmission).toHaveBeenCalledWith(STORE_ID, 'workflow_task');
       expect(sendReady).toHaveBeenCalledWith('ana@tienda.co', email);
       expect(send).not.toHaveBeenCalled();
+    });
+
+    it('llega a una dueña sin vínculo con la tienda, que no la tiene en la campana', async () => {
+      const { job, sendReady, workflowEmail } = build({
+        rows: [ready],
+        recipient: null,
+        workflowEmail: 'duena@tienda.co',
+      });
+      expect(await job.dispatchBatch(20, NOW)).toMatchObject({ sent: 1, skipped: 0 });
+      expect(workflowEmail).toHaveBeenCalledWith(STORE_ID, 5);
+      expect(sendReady).toHaveBeenCalledWith('duena@tienda.co', email);
+    });
+
+    it('no sale si la persona ya no llega a la tienda', async () => {
+      const { job, sendReady } = build({ rows: [ready], workflowEmail: null });
+      expect(await job.dispatchBatch(20, NOW)).toMatchObject({ skipped: 1, sent: 0 });
+      expect(sendReady).not.toHaveBeenCalled();
+    });
+
+    it('el de un recordatorio sigue exigiendo ser personal de la tienda', async () => {
+      const reminder = { ...ready, type: 'reminder_due' as ClaimedDelivery['type'] };
+      const { job, sendReady, workflowEmail } = build({ rows: [reminder], recipient: null });
+      expect(await job.dispatchBatch(20, NOW)).toMatchObject({ skipped: 1, sent: 0 });
+      expect(workflowEmail).not.toHaveBeenCalled();
+      expect(sendReady).not.toHaveBeenCalled();
     });
 
     it('sigue esperando si la persona alargó su silencio', async () => {

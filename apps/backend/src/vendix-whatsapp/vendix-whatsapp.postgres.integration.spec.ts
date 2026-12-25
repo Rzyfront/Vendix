@@ -935,6 +935,39 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
       expect(await hold()).toBe(false);
     });
 
+    it('el correo de Flujos que esperó llega a quien Flujos ya le escribe, con o sin vínculo con la tienda', async () => {
+      const roleNamed = async (name: string) =>
+        (await db.roles.create({ data: { name, organization_id: org } as never, select: { id: true } })).id;
+      const everywhere = async (role_id: number) => {
+        const user_id = await createUser([]);
+        await db.user_roles.create({ data: { user_id, role_id, store_id: null } });
+        return user_id;
+      };
+      const owner_role = await roleNamed('owner');
+      const owner = await everywhere(owner_role);
+      const mail = (user_id: number, store_id = store) => recipients.workflowEmail(store_id, user_id);
+
+      expect((await recipients.classify(store, [owner])).size).toBe(0);
+      expect(await mail(owner)).toContain('@example.com');
+      await db.users.update({ where: { id: owner }, data: { state: 'pending_verification' } });
+      expect(await mail(owner)).toContain('@example.com');
+      await db.users.update({ where: { id: owner }, data: { state: 'inactive' } });
+      expect(await mail(owner)).toBeNull();
+
+      expect(await mail(laura)).toContain('@example.com');
+      // Sin vínculo: ni un rol común, ni ser dueño en otra tienda, ni de otra organización.
+      expect(await mail(await everywhere(role))).toBeNull();
+      const elsewhere = await createUser([other_store], owner_role);
+      expect(await mail(elsewhere)).toBeNull();
+      const foreign_org = await db.organizations.create({
+        data: { name: `WB ${run}`, slug: `wb-${run}`, email: `wb-${run}@example.com`, state: 'active' } as never,
+        select: { id: true },
+      });
+      const foreigner = await everywhere(owner_role);
+      await db.users.update({ where: { id: foreigner }, data: { organization_id: foreign_org.id } });
+      expect(await mail(foreigner)).toBeNull();
+    });
+
     it('sin confirmación de Meta no se repite; un rechazo temporal sí, y no gasta cupo', async () => {
       await connect(laura, newPhone());
       await wants(laura);

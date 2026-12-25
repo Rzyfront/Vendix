@@ -641,6 +641,7 @@ jobs:
           src/domains/store/notifications/notifications-push.service.spec.ts
           src/domains/store/notifications/notification-dispatcher.service.spec.ts
           src/domains/store/notifications/notification-deliveries.job.spec.ts
+          src/domains/store/notifications/notification-recipients.service.spec.ts
           src/domains/store/workflows/engine/workflow-email.service.spec.ts
           src/domains/store/reminders/user-reminder-due.job.spec.ts
           src/domains/auth/auth.service.banner-dismissals.spec.ts

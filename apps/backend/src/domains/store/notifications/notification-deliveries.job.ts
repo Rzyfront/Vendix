@@ -80,7 +80,8 @@ type DeliveryOutcome =
  * al terminar (QUI-1395): con la campana del flujo apagada es su único rastro.
  * Flujos y los recordatorios envían su propio correo; en silencio lo dejan aquí
  * ya armado (`payload.email`) y sale con las reglas de ese emisor: el correo del
- * flujo, sin el maestro de tienda ni plantilla.
+ * flujo, sin el maestro de tienda ni plantilla. El de Flujos llega también a
+ * dueños y administradores de la organización sin vínculo con la tienda.
  */
 @Injectable()
 export class NotificationDeliveriesJob {
@@ -207,14 +208,24 @@ export class NotificationDeliveriesJob {
     flows: Map<string, Promise<EffectiveNotificationFlow>> = new Map(),
     templates: Map<string, Promise<number | null>> = new Map(),
   ): Promise<DeliveryOutcome> {
-    const recipient = (
-      await this.recipients.classify(row.store_id, [row.user_id])
-    ).get(row.user_id);
-    if (!recipient || recipient.kind !== 'staff') {
+    const payload = parsePayload(row.payload);
+    // Flujos also writes to owners and admins without a store row, who have no
+    // bell there: this e-mail is their only trace (QUI-1395).
+    const from_workflow = !!payload.email && row.type === 'workflow_task';
+    const recipient = from_workflow
+      ? null
+      : (await this.recipients.classify(row.store_id, [row.user_id])).get(row.user_id);
+    if (!from_workflow && recipient?.kind !== 'staff') {
       return { status: 'skipped', reason: 'Recipient is no longer active staff of the store' };
     }
-    if (!recipient.email) {
-      return { status: 'skipped', reason: 'Recipient has no e-mail' };
+    const to = from_workflow
+      ? await this.recipients.workflowEmail(row.store_id, row.user_id)
+      : recipient?.email;
+    if (!to) {
+      return {
+        status: 'skipped',
+        reason: from_workflow ? 'Recipient is out of reach of the store or has no e-mail' : 'Recipient has no e-mail',
+      };
     }
     if (getNotificationCatalogEntry(row.type)?.channels.email) {
       const prefs = await this.preferences.resolveForUsers(row.store_id, [row.user_id], row.type);
@@ -225,7 +236,6 @@ export class NotificationDeliveriesJob {
     const silent = await this.silence.silentPeople(row.store_id, [row.user_id], row.type, 'email', now);
     const until = silent.get(row.user_id);
     if (until) return { status: 'held', until };
-    const payload = parsePayload(row.payload);
     const by_key = !!payload.flow_key && !!getNotificationFlow(payload.flow_key);
     const flow_id = `${row.store_id}|${by_key ? `flow:${payload.flow_key}` : `type:${row.type}`}`;
     let pending = flows.get(flow_id);
@@ -242,7 +252,7 @@ export class NotificationDeliveriesJob {
       return { status: 'skipped', reason: 'Flow e-mail is off in the store' };
     }
     if (payload.email) {
-      return delivered(await this.email_service.sendReady(recipient.email, payload.email));
+      return delivered(await this.email_service.sendReady(to, payload.email));
     }
     let master = masters.get(row.store_id);
     if (!master) {
@@ -268,8 +278,8 @@ export class NotificationDeliveriesJob {
 
     return delivered(await this.email_service.send({
       store_id: row.store_id,
-      to: recipient.email,
-      first_name: recipient.first_name,
+      to,
+      first_name: recipient?.first_name ?? null,
       title: payload.title,
       body: payload.body,
       url: payload.url,
