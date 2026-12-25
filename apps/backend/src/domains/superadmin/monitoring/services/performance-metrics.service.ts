@@ -7,6 +7,8 @@ import {
   MinuteBucket,
   EventLoopSample,
 } from './performance-collector.service';
+import { getSlowRequests } from '../../../../common/observability/slow-requests';
+import { getPoolStatus } from '../../../../prisma/base/metered-pool';
 import { CACHE_TTL_PERFORMANCE } from '../constants/cloudwatch.constants';
 
 export interface ResponseTimeStats {
@@ -52,6 +54,8 @@ export class PerformanceMetricsService {
     const result = {
       responseTime: this.calculateResponseTimeStats(buffer),
       slowestEndpoints: this.getTopSlowEndpoints(buffer, 50),
+      slowRequests: getSlowRequests(),
+      dbPools: getPoolStatus(),
       throughput: {
         current: this.getCurrentThroughput(minuteBuckets),
         history: minuteBuckets.map((b) => ({

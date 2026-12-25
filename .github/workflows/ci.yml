@@ -335,6 +335,10 @@ jobs:
           --runTestsByPath
           src/common/workflows/contract/workflow-contract.parity.spec.ts
           src/common/middleware/http-compression.middleware.spec.ts
+          src/common/observability/slow-requests.spec.ts
+          src/prisma/base/metered-pool.spec.ts
+          src/common/reports/report-worker.spec.ts
+          src/common/reports/report-builder.spec.ts
           src/common/services/s3.service.thumbnail.spec.ts
           src/common/services/s3.service.images.spec.ts
           src/common/public-images/public-image-policy.spec.ts
@@ -1993,6 +1997,7 @@ jobs:
           --include='**/store/inventory/movements/**/*.spec.ts'
           --include='**/bulk-uploads/pages/bulk-upload-history-page.component.spec.ts'
           --include='**/super-admin/monitoring/services/monitoring-alerts.service.spec.ts'
+          --include='**/super-admin/monitoring/components/slow-requests/slow-requests.component.spec.ts'
           --include='**/super-admin/monitoring/pages/alerts/monitoring-alerts.page.spec.ts'
           --include='**/store/platform-crm/*.spec.ts'
           --include='**/shared/components/store-activity-charts/*.spec.ts'

@@ -130,11 +130,38 @@ export interface ServerInfo {
 export interface PerformanceSnapshot {
   responseTime: { p50: number; p95: number; p99: number; mean: number; min: number; max: number };
   slowestEndpoints: SlowEndpoint[];
+  /** Ausentes mientras se despliega el servidor. */
+  slowRequests?: SlowRequest[];
+  dbPools?: DbPoolStatus[];
   throughput: { current: number; history: { timestamp: string; count: number; totalDuration: number; errors4xx: number; errors5xx: number }[] };
   eventLoop: { current: EventLoopStats | null; samples: (EventLoopStats & { timestamp: string })[] };
   errors: { last1min: ErrorCounts; last5min: ErrorCounts; last60min: ErrorCounts };
   activeRequests: number;
   totalRecorded: number;
+}
+
+/** Una respuesta lenta y en qué se le fue el tiempo. */
+export interface SlowRequest {
+  timestamp: string;
+  method: string;
+  path: string;
+  statusCode: number;
+  totalMs: number;
+  waitMs: number;
+  dbMs: number;
+  loopMs: number;
+  gcMs: number;
+  queries: number;
+  newConnections: number;
+  concurrent: number;
+}
+
+export interface DbPoolStatus {
+  name: string;
+  total: number;
+  idle: number;
+  waiting: number;
+  max: number;
 }
 
 export interface SlowEndpoint {
