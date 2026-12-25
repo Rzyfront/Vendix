@@ -2178,6 +2178,7 @@ export class FinancialAnalyticsService {
       previousUnbookedRefund,
       currentKeptInOrder,
       previousKeptInOrder,
+      withoutRefund,
     ] = await Promise.all([
       this.prisma.refunds.aggregate({
         where: {
@@ -2324,6 +2325,7 @@ export class FinancialAnalyticsService {
       this.aggregateUnbookedRefunds(storeId, previousStartDate, previousEndDate),
       this.aggregateRefundsKeptInOrder(startDate, endDate),
       this.aggregateRefundsKeptInOrder(previousStartDate, previousEndDate),
+      this.aggregateReturnsWithoutRefund(startDate, endDate),
     ]);
 
     const currentRevenue = computeOperatingRevenue({
@@ -2475,6 +2477,93 @@ export class FinancialAnalyticsService {
         refund_amount: this.round2(Number(p.refund_amount)),
       })),
       series,
+      without_refund: withoutRefund,
+    };
+  }
+
+  /**
+   * QUI-1402 — returns settled without giving the units' money back. Replacing costs the
+   * store what left minus what came back sellable; they are not refunds, so they never
+   * enter "Total reembolsado" nor the return rate. The day is the decision's.
+   */
+  private async aggregateReturnsWithoutRefund(start: Date, end: Date) {
+    const rows = await this.prisma.order_return_decisions.groupBy({
+      by: ['decision', 'replacement_status'],
+      where: {
+        decision: { in: ['replace', 'customer_assumes'] },
+        created_at: { gte: start, lte: end },
+      },
+      _sum: { quantity: true, replacement_cost: true, returned_cost: true },
+    });
+    const units = (pick: (row: (typeof rows)[number]) => boolean) =>
+      rows.filter(pick).reduce((sum, row) => sum + Number(row._sum.quantity ?? 0), 0);
+    const store_cost = rows
+      .filter((row) => row.replacement_status === 'delivered')
+      .reduce(
+        (sum, row) =>
+          sum + Number(row._sum.replacement_cost ?? 0) - Number(row._sum.returned_cost ?? 0),
+        0,
+      );
+    return {
+      replaced_units: units((row) => row.replacement_status === 'delivered'),
+      pending_units: units((row) => row.replacement_status === 'pending'),
+      customer_units: units((row) => row.decision === 'customer_assumes'),
+      store_cost: this.round2(store_cost),
+    };
+  }
+
+  /** QUI-1402 — the rows behind {@link aggregateReturnsWithoutRefund}, newest first. */
+  async getReturnsWithoutRefundList(query: AnalyticsQueryDto) {
+    if (!RequestContextService.getContext()?.store_id) {
+      throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    }
+    const { startDate, endDate } = parseDateRange(query, await this.getStoreTimezone());
+    const limit = Math.min(Math.max(1, Math.floor(Number(query.limit)) || 20), 100);
+    const page = Math.min(
+      Math.max(1, Math.floor(Number(query.page)) || 1),
+      REFUNDS_LIST_MAX_PAGE,
+    );
+    const where = {
+      decision: { in: ['replace', 'customer_assumes'] },
+      created_at: { gte: startDate, lte: endDate },
+    };
+    const [rows, total] = await Promise.all([
+      this.prisma.order_return_decisions.findMany({
+        where,
+        orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
+        skip: (page - 1) * limit,
+        take: limit,
+        select: {
+          id: true, created_at: true, order_id: true, decision: true, quantity: true,
+          reason: true, replacement_status: true, replacement_cost: true, returned_cost: true,
+          orders: { select: { order_number: true } },
+          order_items: { select: { product_name: true } },
+          decided_by: { select: { first_name: true, last_name: true } },
+        },
+      }),
+      this.prisma.order_return_decisions.count({ where }),
+    ]);
+    return {
+      data: rows.map((row) => ({
+        id: row.id,
+        created_at: row.created_at.toISOString(),
+        order_id: row.order_id,
+        order_number: row.orders.order_number,
+        product_name: row.order_items.product_name,
+        quantity: row.quantity,
+        decision: row.decision,
+        replacement_status: row.replacement_status,
+        reason: row.reason,
+        store_cost:
+          row.replacement_status === 'delivered'
+            ? this.round2(Number(row.replacement_cost) - Number(row.returned_cost))
+            : 0,
+        decided_by:
+          [row.decided_by?.first_name, row.decided_by?.last_name].filter(Boolean).join(' ') || null,
+      })),
+      total,
+      page,
+      limit,
     };
   }
 

@@ -23,6 +23,7 @@ type MockStorePrismaService = {
     findMany?: jest.Mock;
   };
   expenses: { aggregate: jest.Mock; findMany: jest.Mock };
+  order_return_decisions?: { groupBy: jest.Mock };
   cash_register_sessions: {
     findMany: jest.Mock;
     count: jest.Mock;
@@ -2117,6 +2118,8 @@ describe('FinancialAnalyticsService', () => {
       /** Money returned that was never a sale (QUI-1311): [current, previous]. */
       unbooked?: [number, number];
       series?: Array<{ period: string; amount: number; count: number }>;
+      /** Returns settled without a refund (QUI-1402), already grouped. */
+      withoutRefund?: unknown[];
     }) => {
       prisma.refunds.aggregate
         .mockResolvedValueOnce({
@@ -2136,6 +2139,9 @@ describe('FinancialAnalyticsService', () => {
           _count: { id: opts.previous.count },
         });
       prisma.refunds.groupBy = jest.fn().mockResolvedValue([]);
+      prisma.order_return_decisions = {
+        groupBy: jest.fn().mockResolvedValue(opts.withoutRefund ?? []),
+      };
       const revenueAgg = (subtotal: number) => ({
         _sum: {
           subtotal_amount: subtotal,
@@ -2217,6 +2223,27 @@ describe('FinancialAnalyticsService', () => {
       // avg 150 vs 100 → +50 %
       expect(result.average_refund_growth).toBe(50);
       expect(result.refunds_count_growth).toBe(100);
+    });
+
+    it('QUI-1402: lo repuesto muestra lo que asumió la tienda y no entra en lo reembolsado', async () => {
+      setupSummary({
+        current: { amount: 300, subtotal: 300, tax: 0, shipping: 0, count: 2 },
+        previous: { amount: 100, count: 1 },
+        revenue: [3000, 2000],
+        withoutRefund: [
+          { decision: 'replace', replacement_status: 'delivered', _sum: { quantity: 3, replacement_cost: 90, returned_cost: 30 } },
+          { decision: 'replace', replacement_status: 'pending', _sum: { quantity: 2, replacement_cost: 0, returned_cost: 10 } },
+          { decision: 'customer_assumes', replacement_status: null, _sum: { quantity: 1, replacement_cost: 0, returned_cost: 5 } },
+        ],
+      });
+
+      const result = await service.getRefundsSummary(QUERY as any);
+
+      expect(result.without_refund).toEqual({
+        replaced_units: 3, pending_units: 2, customer_units: 1, store_cost: 60,
+      });
+      expect(result.total_refunds).toBe(300);
+      expect(result.return_rate).toBe(10);
     });
 
     it('QUI-1311: cancelar una venta ya reembolsada no mueve la tasa ni infla los ingresos', async () => {
