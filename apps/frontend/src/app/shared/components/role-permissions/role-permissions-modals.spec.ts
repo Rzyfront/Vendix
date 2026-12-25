@@ -16,10 +16,13 @@ const PERMISSIONS = [
   { id: 2, name: 'store:orders:order_flow:create', status: 'active' },
   { id: 3, name: 'store:orders:return_orders:create', status: 'active' },
   { id: 4, name: 'store:brands:read', status: 'active' },
+  { id: 10, name: 'store:customers:read', status: 'active' },
+  { id: 11, name: 'store:reviews:read', status: 'active' },
   { id: 5, name: 'store:sin_clasificar', description: 'Permiso nuevo', status: 'active' },
 ];
 const page = (data: unknown[]) => of({ data } as unknown as PaginatedPermissionsResponse);
-const role = (scope: string, id = 7) => ({ id, name: 'Cajero', scope, _count: { user_roles: 4 } });
+const access = (permission_ids: number[]) => of({ permission_ids, people_count: 1 });
+const role = (scope: string, id = 7) => ({ id, name: 'Cajero', scope, _count: { user_roles: 5 } });
 
 describe('pantallas de permisos de un rol (QUI-1393)', () => {
   let confirm: jasmine.Spy;
@@ -38,13 +41,13 @@ describe('pantallas de permisos de un rol (QUI-1393)', () => {
     ]);
     storeService.getAvailablePermissions.and.returnValue(of(PERMISSIONS));
     storeService.getRolePermissions.and.returnValue(
-      of({ role_id: 7, permission_ids: [1, 5, HIDDEN], total_permissions: 3 }),
+      of({ role_id: 7, permission_ids: [1, 5, HIDDEN], total_permissions: 3, people_count: 4 }),
     );
     storeService.assignPermissions.and.returnValue(of({}));
     storeService.removePermissions.and.returnValue(of({}));
-    orgService = jasmine.createSpyObj<OrgRolesService>(['getPermissions', 'getRolePermissions']);
+    orgService = jasmine.createSpyObj<OrgRolesService>(['getPermissions', 'getRoleAccess']);
     orgService.getPermissions.and.returnValue(page(PERMISSIONS));
-    orgService.getRolePermissions.and.returnValue(of([1, 5, HIDDEN]));
+    orgService.getRoleAccess.and.returnValue(access([1, 5, HIDDEN]));
 
     TestBed.configureTestingModule({
       providers: [
@@ -92,6 +95,39 @@ describe('pantallas de permisos de un rol (QUI-1393)', () => {
     expect(element.querySelector('.people')?.textContent).toContain('4 personas');
   });
 
+  it('organización: cuenta personas, no asignaciones', async () => {
+    await open(PermissionTreeSelectorComponent, role('organization'));
+    expect(element.querySelector('.people')?.textContent).toContain('1 persona');
+  });
+
+  it('avisa lo que «Solo ver» no incluye, también antes de apagarlo', async () => {
+    await open(StoreRolePermissionsModalComponent, role('store'));
+    const customers = cardOf('Clientes');
+    expect(button(customers, 'Solo ver').title).toContain('Ver clientes y atender la fila');
+    await click(customers.querySelector<HTMLElement>('.main')!);
+    expect(customers.querySelector('.left-out')?.textContent).toContain(
+      'Ver clientes y atender la fila',
+    );
+    await click(
+      [...customers.querySelectorAll<HTMLElement>('.row')].find((row) =>
+        row.textContent?.includes('Ver clientes y atender la fila'),
+      )!,
+    );
+    expect(levelOf('Clientes')).toBe('A medida');
+    await click(button(customers, 'Solo ver'));
+    expect(confirm.calls.mostRecent().args[0].message).toContain(
+      'También se apaga: Ver clientes y atender la fila.',
+    );
+    expect(levelOf('Clientes')).toBe('Solo ver');
+  });
+
+  it('no ofrece «Solo ver» cuando sería lo mismo que «Todo»', async () => {
+    await open(StoreRolePermissionsModalComponent, role('store'));
+    expect(button(cardOf('Productos'), 'Solo ver')).toBeUndefined();
+    expect(button(cardOf('Productos'), 'Todo')).toBeTruthy();
+    expect(cardOf('Productos').querySelector('.left-out')).toBeNull();
+  });
+
   it('tienda: guardar sin tocar nada no manda nada', async () => {
     await open(StoreRolePermissionsModalComponent, role('store'));
     await click(button(element, 'Guardar Permisos'));
@@ -124,7 +160,7 @@ describe('pantallas de permisos de un rol (QUI-1393)', () => {
         { id: 8, name: 'system.health', is_system_permission: true },
       ]),
     );
-    orgService.getRolePermissions.and.returnValue(of([1, 6]));
+    orgService.getRoleAccess.and.returnValue(access([1, 6]));
     await open(PermissionTreeSelectorComponent, role('organization'));
     await click(cardOf('Plataforma Vendix').querySelector<HTMLElement>('.main')!);
     const rows = cardOf('Plataforma Vendix').querySelectorAll<HTMLButtonElement>('.row');
@@ -134,19 +170,19 @@ describe('pantallas de permisos de un rol (QUI-1393)', () => {
   });
 
   it('si no se pudo cargar, avisa y no deja guardar', async () => {
-    orgService.getRolePermissions.and.returnValue(throwError(() => new Error('sin red')));
+    orgService.getRoleAccess.and.returnValue(throwError(() => new Error('sin red')));
     await open(PermissionTreeSelectorComponent, role('organization'));
     expect(element.querySelector('[role=alert]')?.textContent).toContain('No se pudieron cargar');
     expect(button(element, 'Guardar Permisos').disabled).toBe(true);
   });
 
   it('la respuesta tardía de otro rol no cae sobre el que está abierto', async () => {
-    const late = new Subject<number[]>();
-    orgService.getRolePermissions.and.returnValues(late, of([4]));
+    const late = new Subject<{ permission_ids: number[] }>();
+    orgService.getRoleAccess.and.returnValues(late, access([4]));
     const created = await open(PermissionTreeSelectorComponent, role('organization', 7));
     created.componentRef.setInput('role', role('organization', 8));
     await created.whenStable();
-    late.next([1, 2, 3]);
+    late.next({ permission_ids: [1, 2, 3] });
     late.complete();
     await created.whenStable();
     expect(levelOf('Órdenes')).toBe('Nada');

@@ -52,7 +52,7 @@ export const ORGANIZATION_PERMISSION_THEMES: readonly PermissionTheme[] = [
     module: 'organization',
     theme: 'Seguridad',
     permissions: [
-      actSensitive('organization:audit:read', 'Ver y descargar la auditoría', 'historial cambios registro exportar'),
+      viewSensitive('organization:audit:read', 'Ver y descargar la auditoría', 'historial cambios registro exportar'),
       viewSensitive('organization:login_attempts:read', 'Ver intentos de acceso', 'inicio de sesión fallidos'),
       viewSensitive('organization:user_sessions:read', 'Ver sesiones abiertas', 'dispositivos conectados'),
       actSensitive('organization:user_sessions:delete', 'Cerrar sesiones de usuarios', 'dispositivos sacar eliminar'),
@@ -62,7 +62,7 @@ export const ORGANIZATION_PERMISSION_THEMES: readonly PermissionTheme[] = [
     module: 'organization',
     theme: 'Dominios de la organización',
     permissions: [
-      view('organization:domains:read', 'Ver dominios', 'dirección web'),
+      actSensitive('organization:domains:read', 'Ver dominios y actualizar su conexión', 'dirección web certificado'),
       actSensitive('organization:domains:create', 'Crear dominios', 'dirección web agregar'),
       actSensitive('organization:domains:update', 'Configurar dominios', 'dirección web editar certificado'),
       actSensitive('organization:domains:verify', 'Verificar dominios', 'dirección web dns comprobar'),
@@ -73,7 +73,7 @@ export const ORGANIZATION_PERMISSION_THEMES: readonly PermissionTheme[] = [
     module: 'organization',
     theme: 'Suscripción',
     permissions: [
-      actSensitive('subscriptions:read', 'Ver el plan y las facturas de Vendix', 'suscripción pagos recarga ia'),
+      actSensitive('subscriptions:read', 'Ver el plan y confirmar recargas pendientes', 'suscripción facturas pagos recarga ia vendix'),
       actSensitive('subscriptions:write', 'Pagar, cambiar o cancelar el plan de Vendix', 'suscripción tarjeta recarga ia comprar'),
     ],
   },
@@ -129,7 +129,7 @@ export const ORGANIZATION_PERMISSION_THEMES: readonly PermissionTheme[] = [
     module: 'finance',
     theme: 'Facturación',
     permissions: [
-      actSensitive('invoicing:read', 'Ver y descargar facturas', 'factura electrónica dian notas pdf'),
+      viewSensitive('invoicing:read', 'Ver y descargar facturas', 'factura electrónica dian notas pdf'),
       actSensitive('invoicing:write', 'Crear y enviar facturas y notas', 'factura electrónica dian crédito débito emitir devolver'),
       actSensitive('invoicing:delete', 'Eliminar facturas y numeraciones', 'factura electrónica dian resolución borrar'),
       view('invoicing:profiles:read', 'Ver perfiles de facturación', 'factura tipo de operación'),
@@ -157,11 +157,11 @@ export const ORGANIZATION_PERMISSION_THEMES: readonly PermissionTheme[] = [
     module: 'finance',
     theme: 'Facturación de la organización',
     permissions: [
-      actSensitive('organization:invoicing:read', 'Ver y descargar facturas de todas las tiendas', 'factura electrónica dian pdf'),
+      viewSensitive('organization:invoicing:read', 'Ver y descargar facturas de todas las tiendas', 'factura electrónica dian pdf'),
       actSensitive('organization:invoicing:write', 'Crear y enviar facturas y notas de la organización', 'factura electrónica dian crédito débito'),
       view('organization:invoicing:resolutions:read', 'Ver numeraciones de facturación', 'resolución dian consecutivos'),
       actSensitive('organization:invoicing:resolutions:write', 'Crear, modificar y eliminar numeraciones', 'resolución dian consecutivos'),
-      actSensitive('organization:invoicing:dian:read', 'Ver y consultar la conexión con la DIAN', 'habilitación certificado pruebas'),
+      viewSensitive('organization:invoicing:dian:read', 'Ver y consultar la conexión con la DIAN', 'habilitación certificado pruebas'),
       actSensitive('organization:invoicing:dian:write', 'Configurar la conexión con la DIAN', 'habilitación certificado pruebas producción'),
     ],
   },
@@ -198,7 +198,7 @@ export const ORGANIZATION_PERMISSION_THEMES: readonly PermissionTheme[] = [
     module: 'finance',
     theme: 'Retenciones',
     permissions: [
-      actSensitive('withholding:read', 'Ver retenciones y certificados', 'retefuente reteica reteiva empleados'),
+      viewSensitive('withholding:read', 'Ver retenciones y certificados', 'retefuente reteica reteiva empleados'),
       actSensitive('withholding:write', 'Crear, modificar y aplicar retenciones', 'retefuente reteica reteiva uvt'),
       actSensitive('withholding:delete', 'Eliminar retenciones', 'retefuente reteica reteiva borrar'),
       view('organization:withholding:read', 'Ver retenciones de la organización', 'retefuente reteica reteiva certificados'),
@@ -223,14 +223,14 @@ export const ORGANIZATION_PERMISSION_THEMES: readonly PermissionTheme[] = [
     module: 'finance',
     theme: 'Exógena',
     permissions: [
-      actSensitive('exogenous:read', 'Ver y descargar la exógena', 'dian reporte anual medios magnéticos'),
+      viewSensitive('exogenous:read', 'Ver y descargar la exógena', 'dian reporte anual medios magnéticos'),
       actSensitive('exogenous:write', 'Generar y presentar la exógena', 'dian reporte anual medios magnéticos enviar'),
-      actSensitive('organization:exogenous:read', 'Ver y descargar la exógena de la organización', 'dian reporte anual medios magnéticos'),
+      viewSensitive('organization:exogenous:read', 'Ver y descargar la exógena de la organización', 'dian reporte anual medios magnéticos'),
       actSensitive('organization:exogenous:write', 'Generar la exógena de la organización', 'dian reporte anual medios magnéticos'),
       actSensitive('organization:exogenous:submit', 'Marcar la exógena de la organización como presentada', 'dian reporte anual enviar'),
       view('organization:exogenous:config:read', 'Ver la configuración de la exógena de la organización', 'dian reporte anual formatos'),
       actSensitive('organization:exogenous:config:write', 'Configurar la exógena de la organización', 'dian reporte anual formatos editar'),
-      actSensitive('organization:exogenous:preview', 'Revisar y descargar el borrador de la organización', 'exógena dian vista previa excel'),
+      viewSensitive('organization:exogenous:preview', 'Revisar y descargar el borrador de la organización', 'exógena dian vista previa excel'),
     ],
   },
   {
@@ -286,11 +286,11 @@ export const ORGANIZATION_PERMISSION_THEMES: readonly PermissionTheme[] = [
     module: 'finance',
     theme: 'Nómina de la organización',
     permissions: [
-      act('organization:payroll:read', 'Entrar a la nómina de la organización', 'sueldo'),
+      view('organization:payroll:read', 'Entrar a la nómina de la organización', 'sueldo'),
       viewSensitive('organization:payroll:employees:read', 'Ver empleados y salarios de la organización', 'sueldo datos'),
       actSensitive('organization:payroll:employees:create', 'Crear empleados de la organización', 'contratar'),
       actSensitive('organization:payroll:employees:update', 'Modificar empleados de la organización', 'sueldo editar'),
-      actSensitive('organization:payroll:runs:read', 'Ver nóminas de la organización', 'sueldo dian'),
+      actSensitive('organization:payroll:runs:read', 'Ver nóminas y actualizar su estado en la DIAN', 'sueldo dian'),
       actSensitive('organization:payroll:runs:create', 'Crear nóminas de la organización', 'sueldo quincena mes'),
       actSensitive('organization:payroll:runs:manage', 'Calcular, aprobar, pagar y enviar nóminas de la organización', 'sueldo dian cancelar'),
       viewSensitive('organization:payroll:novelties:read', 'Ver novedades de la organización', 'horas extra incapacidad vacaciones'),
@@ -303,7 +303,7 @@ export const ORGANIZATION_PERMISSION_THEMES: readonly PermissionTheme[] = [
       view('organization:payroll:settings:read', 'Ver la configuración de nómina de la organización', 'periodicidad pila'),
       actSensitive('organization:payroll:settings:write', 'Cambiar la configuración de nómina de la organización', 'periodicidad pila editar'),
       viewSensitive('organization:payroll:reports:read', 'Ver reportes de nómina de la organización', 'sueldo provisiones informe'),
-      actSensitive('payroll:read', 'Ver y descargar desprendibles de pago', 'nómina sueldo comprobante colilla'),
+      viewSensitive('payroll:read', 'Ver y descargar desprendibles de pago', 'nómina sueldo comprobante colilla'),
       actSensitive('payroll:write', 'Generar desprendibles de pago', 'nómina sueldo comprobante colilla'),
     ],
   },
@@ -313,7 +313,7 @@ export const ORGANIZATION_PERMISSION_THEMES: readonly PermissionTheme[] = [
     permissions: [
       viewSensitive('reports:sales:read', 'Ver reportes de ventas de la organización', 'informes tiendas canales'),
       view('reports:inventory:read', 'Ver reportes de inventario de la organización', 'informes existencias valor'),
-      actSensitive('reports:financial:read', 'Ver y descargar reportes financieros de la organización', 'informes balance resultados consolidación'),
+      viewSensitive('reports:financial:read', 'Ver y descargar reportes financieros de la organización', 'informes balance resultados consolidación'),
     ],
   },
   {

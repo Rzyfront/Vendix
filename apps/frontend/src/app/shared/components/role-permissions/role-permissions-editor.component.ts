@@ -16,6 +16,7 @@ import {
   buildPermissionCards,
   countOn,
   filterThemes,
+  leftOutOfView,
   levelOf,
   searchTerms,
 } from './role-permissions.logic';
@@ -25,6 +26,10 @@ interface CardView {
   readonly themes: readonly PermissionThemeGroup[];
   readonly on: number;
   readonly level: PermissionLevel;
+  /** Without «Solo ver» when it would be the same as «Todo». */
+  readonly levels: typeof LEVELS;
+  /** What «Solo ver» leaves off although it sounds like a read. */
+  readonly leftOut: string;
   readonly expanded: boolean;
 }
 
@@ -62,7 +67,6 @@ export class RolePermissionsEditorComponent {
   /** People with the role; `null` hides the count. */
   readonly people = input<number | null>(null);
 
-  protected readonly levels = LEVELS;
   protected readonly filters = FILTERS;
 
   protected readonly query = signal('');
@@ -93,6 +97,12 @@ export class RolePermissionsEditorComponent {
         themes,
         on: countOn(card.rows, selected),
         level: levelOf(card.rows, selected),
+        levels: card.rows.every(({ viewOnly }) => viewOnly)
+          ? LEVELS.filter(({ value }) => value !== 'view')
+          : LEVELS,
+        leftOut: leftOutOfView(card.rows)
+          .map(({ label }) => label)
+          .join(' · '),
         expanded: terms.length
           ? !this.closedInSearch().has(card.key)
           : this.opened().has(card.key),
@@ -146,9 +156,17 @@ export class RolePermissionsEditorComponent {
     }
     if (level === view.level) return;
     if (view.level === 'custom') {
+      const lost =
+        level === 'view'
+          ? leftOutOfView(card.rows).filter(
+              ({ id, locked }) => !locked && this.selected().has(id),
+            )
+          : [];
       const confirmed = await this.dialog.confirm({
         title: `¿Cambiar a «${this.levelLabel(level)}»?`,
-        message: `Se pierden los permisos que ajustaste a mano en ${card.label}.`,
+        message: `Se pierden los permisos que ajustaste a mano en ${card.label}.${
+          lost.length ? ` También se apaga: ${lost.map(({ label }) => label).join(' · ')}.` : ''
+        }`,
         confirmText: 'Cambiar',
         cancelText: 'Cancelar',
       });

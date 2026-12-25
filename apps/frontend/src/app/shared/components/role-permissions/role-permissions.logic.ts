@@ -113,6 +113,11 @@ export function buildPermissionCards(items: readonly RolePermissionItem[]): Perm
   });
 }
 
+/** Its name says «Ver…», but it also changes something: «Solo ver» leaves it off. */
+export function leftOutOfView(rows: readonly PermissionRow[]): PermissionRow[] {
+  return rows.filter(({ label, viewOnly }) => !viewOnly && /^ver\b/i.test(label));
+}
+
 export function countOn(rows: readonly PermissionRow[], selected: ReadonlySet<number>): number {
   return rows.reduce((total, row) => total + (selected.has(row.id) ? 1 : 0), 0);
 }

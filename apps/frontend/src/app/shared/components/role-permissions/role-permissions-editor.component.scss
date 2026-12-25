@@ -90,6 +90,21 @@
   display: none;
 }
 
+.left-out {
+  display: flex;
+  grid-column: 1 / -1;
+  gap: 0.375rem;
+  margin: 0;
+  color: var(--soft-text);
+  font-size: 0.78125rem;
+  line-height: 1.4;
+
+  app-icon {
+    flex-shrink: 0;
+    margin-top: 0.125rem;
+  }
+}
+
 .theme {
   min-width: 0;
   padding: 0.625rem 0.75rem;

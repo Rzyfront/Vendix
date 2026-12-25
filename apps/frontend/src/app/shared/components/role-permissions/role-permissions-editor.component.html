@@ -40,6 +40,12 @@
     <div class="levels-narrow">
       <ng-container [ngTemplateOutlet]="levelButtons" [ngTemplateOutletContext]="{ view }" />
     </div>
+    @if (view.leftOut) {
+      <p class="left-out">
+        <app-icon name="info" [size]="14" />
+        <span>«Solo ver» no incluye, porque también cambian algo: {{ view.leftOut }}.</span>
+      </p>
+    }
     @for (group of view.themes; track group.theme) {
       <section class="theme" [attr.aria-label]="group.theme">
         <h4>{{ group.theme }}</h4>
@@ -75,11 +81,12 @@
     [attr.aria-label]="'Permisos de ' + view.card.label"
     data-ui-segmented
   >
-    @for (option of levels; track option.value) {
+    @for (option of view.levels; track option.value) {
       <button
         type="button"
         [attr.aria-pressed]="view.level === option.value"
         [disabled]="!canChoose(view.card, option.value)"
+        [attr.title]="option.value === 'view' && view.leftOut ? 'No incluye: ' + view.leftOut : null"
         (click)="chooseLevel(view, option.value)"
       >
         {{ option.label }}

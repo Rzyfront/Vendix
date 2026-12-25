@@ -32,39 +32,54 @@ const CATALOG_PATH =
   'apps/frontend/src/app/shared/constants/permission-catalog';
 const SKILL = 'skills/vendix-permissions/SKILL.md, paso g';
 
-/** POST que solo calculan, validan o muestran un ejemplo: no guardan nada. */
-const REVIEWED_POSTS = new Set([
-  '/store/orders/:orderId/flow/refund/preview',
-  '/store/orders/purchase-orders/cost-preview',
-  '/store/orders/purchase-orders/new-item-conflicts',
-  '/store/kitchen-fire/preview',
-  '/store/brands/:id/products/preview',
-  '/store/dispatch-notes/from-orders/validate',
-  '/store/promotions/validate-code',
-  '/store/accounting/bank-reconciliation/transactions/import/preview',
-  '/store/print-formats/:formatType/preview',
-  '/store/email-template-library/preview',
-  '/store/email-template-library/:id/preview',
-  '/store/templates/variables/sample',
-  '/store/templates/variables/validate',
-  '/organization/domains/validate-hostname',
-  '/store/invoicing/profiles/:id/preview',
-  '/organization/withholding-tax/calculate',
-  '/store/taxes/ica/calculate',
-  '/organization/taxes/ica/calculate',
-  '/superadmin/subscriptions/fiscal/profiles/:id/preview',
+/**
+ * Rutas que no son GET, leídas una por una: calculan, validan, muestran un
+ * ejemplo o anotan un dato técnico. Ninguna cambia algo del negocio.
+ */
+const REVIEWED_ROUTES = new Set([
+  'POST /store/orders/:orderId/flow/refund/preview',
+  'POST /store/orders/purchase-orders/cost-preview',
+  'POST /store/orders/purchase-orders/new-item-conflicts',
+  'POST /store/kitchen-fire/preview',
+  'POST /store/brands/:id/products/preview',
+  'POST /store/dispatch-notes/from-orders/validate',
+  'POST /store/promotions/validate-code',
+  'POST /store/accounting/bank-reconciliation/transactions/import/preview',
+  'POST /store/print-formats/:formatType/preview',
+  'POST /store/print-formats/render',
+  'POST /store/print-formats/resolve-for-document',
+  'POST /store/email-template-library/preview',
+  'POST /store/email-template-library/:id/preview',
+  'POST /store/email-templates/:eventType/preview',
+  'POST /store/templates/variables/sample',
+  'POST /store/templates/variables/validate',
+  'POST /organization/domains/validate-hostname',
+  'POST /store/invoicing/profiles/:id/preview',
+  'POST /organization/withholding-tax/calculate',
+  'POST /store/withholding-tax/calculate',
+  'POST /store/withholding-tax/preview',
+  'POST /store/taxes/ica/calculate',
+  'POST /organization/taxes/ica/calculate',
+  'POST /superadmin/subscriptions/fiscal/profiles/:id/preview',
+  'POST /store/payroll/employees/:id/fiscal-profile/calculate-semester-rate',
+  // La fila del permiso dice POST, pero los controladores solo tienen GET.
+  'POST /store/exogenous/preview/:year/:format_code',
+  'POST /organization/exogenous/preview/:year/:format_code',
+  // Anota qué resultado de la búsqueda se eligió.
+  'POST /store/products/search-selections',
+  // Lee un aviso en voz alta.
+  'POST /store/kds/voice',
+  // Fija un embudo solo para la persona que lo pide.
+  'PUT /store/customers/crm/pipelines/pin',
 ]);
 
-/** Abren un archivo adjunto o una plantilla vacía; no exportan datos en masa. */
-const REVIEWED_DOWNLOADS = new Set([
-  '/store/record-documents/purchase_order/:id/files/:fileId/download',
-  '/store/record-documents/supplier/:id/files/:fileId/download',
-  '/store/record-documents/expense/:id/files/:fileId/download',
-  '/store/inventory/adjustments/bulk/template/download',
-  '/store/official-fiscal/documents/:id/download',
-  '/store/documents/files/:id/download',
+/** DELETE que solo descartan un borrador o quitan una etiqueta. */
+const REVIEWED_DELETES = new Set([
+  'DELETE /store/products/bulk/session/:id',
+  'DELETE /store/products/bulk-images/session/:id',
+  'DELETE /store/inventory/adjustments/bulk/session/:id',
+  'DELETE /store/customers/:customerId/crm/segments/:segmentId',
 ]);
-const DOWNLOAD = /export|download|\.zip|xlsx|csv|flat-?file/i;
 
 describe('guard de CI · catálogo de permisos (QUI-1393)', () => {
   let places: CatalogPlace[];
@@ -136,25 +151,40 @@ describe('guard de CI · catálogo de permisos (QUI-1393)', () => {
     );
   });
 
-  it('«solo ver» solo protege lecturas', () => {
+  /** Rutas de sus decoradores y la de su fila, que también autoriza. */
+  const routesOf = (name: string): string[] => {
+    const row = rows.get(name);
+    return [
+      ...(row ? [`${row.method} ${row.path.replace(/^\/api/, '')}`] : []),
+      ...(routes.get(name) ?? []),
+    ];
+  };
+
+  it('«solo ver» solo protege lecturas y descargas', () => {
     const wrong = places
       .filter(({ entry }) => entry.viewOnly)
-      .flatMap(({ entry: { name } }) => {
-        const row = rows.get(name);
-        // La fila también autoriza por ruta y verbo, aunque ningún decorador
-        // nombre el permiso.
-        const own = row
-          ? [`${row.method} ${row.path.replace(/^\/api/, '')}`]
-          : [];
-        return [...own, ...(routes.get(name) ?? [])]
-          .filter((route) => {
-            const [verb, path] = route.split(' ');
-            if (verb === 'POST') return !REVIEWED_POSTS.has(path);
-            if (verb !== 'GET' && verb !== 'SSE') return true;
-            return DOWNLOAD.test(path) && !REVIEWED_DOWNLOADS.has(path);
-          })
-          .map((route) => `${name} → ${route}`);
-      });
+      .flatMap(({ entry: { name } }) =>
+        routesOf(name)
+          .filter(
+            (route) =>
+              !/^(GET|SSE) /.test(route) && !REVIEWED_ROUTES.has(route),
+          )
+          .map((route) => `${name} → ${route}`),
+      );
+    expect(wrong).toEqual([]);
+  });
+
+  it('un permiso con el que se puede borrar siempre es delicado', () => {
+    const wrong = places
+      .filter(({ entry }) => !entry.sensitive)
+      .flatMap(({ entry: { name } }) =>
+        routesOf(name)
+          .filter(
+            (route) =>
+              route.startsWith('DELETE ') && !REVIEWED_DELETES.has(route),
+          )
+          .map((route) => `${name} → ${route}`),
+      );
     expect(wrong).toEqual([]);
   });
 
@@ -168,17 +198,34 @@ describe('guard de CI · catálogo de permisos (QUI-1393)', () => {
     expect(wrong.map(({ entry }) => entry.name)).toEqual([]);
   });
 
+  // «Solo ver» tiene que dejar abrir las listas principales.
   it.each([
     'store:orders:read',
     'store:products:read',
-    'store:customers:read',
-    'store:settings:read',
-    'store:payroll:read',
+    'store:cash_registers:read',
     'store:analytics:read',
-    'organization:audit:read',
+    'store:settings:read',
     'invoicing:read',
-  ])('%s parece una lectura, pero también exporta o cambia algo', (name) => {
+    'organization:invoicing:read',
+  ])('%s es «solo ver», aunque también descargue', (name) => {
+    const place = places.find(({ entry }) => entry.name === name);
+    expect(place?.entry.viewOnly).toBe(true);
+  });
+
+  // Su GET cambia, envía o genera algo, y eso no se ve en el verbo de la ruta.
+  it.each([
+    ['store:customers:read', 'atiende y saca gente de la fila'],
+    ['store:reservations:read', 'genera y guarda el prediagnóstico con IA'],
+    ['store:payroll:runs:read', 'registra la planilla PILA'],
+    ['store:attendance:read', 'cierra turnos vencidos'],
+    ['store:weekly_report:read', 'genera el resumen y avisa'],
+    ['store:domains:read', 'prepara dominios'],
+    ['organization:domains:read', 'activa un dominio y desactiva los demás'],
+    ['subscriptions:read', 'confirma recargas pendientes'],
+  ])('%s parece una lectura, pero %s', (name) => {
     const place = places.find(({ entry }) => entry.name === name);
     expect(place?.entry.viewOnly).toBe(false);
+    // La tarjeta avisa de los «Ver…» que «Solo ver» deja apagados.
+    expect(place?.entry.label).toMatch(/^Ver /);
   });
 });

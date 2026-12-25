@@ -29,7 +29,7 @@ let nextId = 0;
           <span class="text">
             <span class="name">{{ label() }}</span>
             <span class="description">
-              <span class="pill-inline">{{ pill() }}</span>
+              <span class="pill-inline">{{ pill() }} permisos</span>
               <span class="description-text">{{ description() }}</span>
             </span>
           </span>

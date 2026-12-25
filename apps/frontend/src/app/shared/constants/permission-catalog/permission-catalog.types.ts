@@ -48,11 +48,11 @@ const entry =
   (viewOnly: boolean, sensitive: boolean): Entry =>
   (name, label, words = '') => ({ name, label, words, viewOnly, sensitive });
 
-/** Only shows things. When in doubt it is NOT this one: use `act`. */
+/** Only shows or downloads things. When in doubt it is NOT this one: use `act`. */
 export const view = entry(true, false);
-/** Only shows things, but salaries, bank data, health, security… */
+/** Only shows or downloads things, but salaries, bank data, health, security… */
 export const viewSensitive = entry(true, true);
-/** Creates, changes, sends, or a read that also exports or writes. */
+/** Creates, changes, sends, or a read that also does one of those. */
 export const act = entry(false, false);
 /** Same as `act`, and it touches money, deletes, configures or exposes data. */
 export const actSensitive = entry(false, true);

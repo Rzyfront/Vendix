@@ -5,6 +5,7 @@ import {
   applyShortcut,
   buildPermissionCards,
   filterThemes,
+  leftOutOfView,
   levelOf,
   permissionChanges,
   searchTerms,
@@ -56,6 +57,20 @@ describe('permisos de un rol por módulo (QUI-1393)', () => {
     expect(rows.filter(({ id }) => view.has(id)).every(({ viewOnly }) => viewOnly)).toBe(true);
     const act = rows.find(({ viewOnly }) => !viewOnly)!;
     expect(levelOf(rows, new Set([...view, act.id]))).toBe('custom');
+  });
+
+  it('«Solo ver» enciende las listas principales y dice cuáles «Ver…» deja por fuera', () => {
+    const idOf = (name: string) => ITEMS.find((item) => item.name === name)!.id;
+    const viewOf = (key: string) => applyShortcut(card(key).rows, 'view', new Set());
+    expect(viewOf('orders').has(idOf('store:orders:read'))).toBe(true);
+    expect(viewOf('products').has(idOf('store:products:read'))).toBe(true);
+    expect(viewOf('reports').has(idOf('store:analytics:read'))).toBe(true);
+    expect(viewOf('finance').has(idOf('invoicing:read'))).toBe(true);
+    expect(leftOutOfView(card('customers').rows).map(({ label }) => label)).toEqual([
+      'Ver clientes y atender la fila',
+      'Ver la bandeja y marcar mensajes como leídos',
+    ]);
+    expect(leftOutOfView(card('products').rows)).toEqual([]);
   });
 
   it('un permiso bloqueado no cambia con ningún atajo', () => {

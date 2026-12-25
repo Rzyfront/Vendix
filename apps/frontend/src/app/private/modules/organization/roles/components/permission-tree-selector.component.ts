@@ -117,10 +117,7 @@ export class PermissionTreeSelectorComponent {
   protected readonly readOnlyReason = computed(
     () => getRoleReadOnlyReason(this.role()?.scope, ACTOR_LEVEL) ?? '',
   );
-  /** The count of a system role adds up other businesses: not shown. */
-  protected readonly people = computed(() =>
-    this.role()?.scope === 'system' ? null : (this.role()?._count?.user_roles ?? null),
-  );
+  protected readonly people = signal<number | null>(null);
 
   private readonly openRoleId = computed(() => (this.isOpen() ? (this.role()?.id ?? null) : null));
   private loading?: Subscription;
@@ -140,12 +137,13 @@ export class PermissionTreeSelectorComponent {
     this.state.set('loading');
     this.loading = forkJoin({
       available: this.rolesService.getPermissions({ status: 'active' }),
-      current: this.rolesService.getRolePermissions(roleId),
+      current: this.rolesService.getRoleAccess(roleId),
     })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: ({ available, current }) => {
-          const ids = new Set(current);
+          const ids = new Set(current.permission_ids);
+          this.people.set(current.people_count ?? null);
           // The backend rejects the whole request if it carries a platform
           // permission: only shown, locked, when the role already has it.
           this.permissions.set(

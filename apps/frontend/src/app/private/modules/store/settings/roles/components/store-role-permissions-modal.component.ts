@@ -67,7 +67,7 @@ const ACTOR_LEVEL = 'store' as const;
             [permissions]="permissions()"
             [(selected)]="selected"
             [disabled]="!canEdit() || isSaving()"
-            [people]="role()?._count?.user_roles ?? null"
+            [people]="people()"
           />
         }
       }
@@ -106,6 +106,7 @@ export class StoreRolePermissionsModalComponent {
   /** Every id the role has, also the ones this screen does not show. */
   private readonly original = signal<ReadonlySet<number>>(new Set());
   protected readonly selected = signal<ReadonlySet<number>>(new Set());
+  protected readonly people = signal<number | null>(null);
   protected readonly isSaving = signal(false);
 
   private readonly changes = computed(() => permissionChanges(this.original(), this.selected()));
@@ -144,6 +145,7 @@ export class StoreRolePermissionsModalComponent {
         next: ({ available, current }) => {
           const ids = new Set(current.permission_ids);
           this.permissions.set(available);
+          this.people.set(current.people_count ?? null);
           this.original.set(ids);
           this.selected.set(ids);
           this.state.set('ready');
