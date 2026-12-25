@@ -15,7 +15,8 @@ import {
 } from '../contracts/imports-contract';
 import {
   importLoadRowLimit,
-  IMPORT_ROW_LIMIT_OPTIONS,
+  importSplitAsked,
+  importRowLimitOptions,
 } from '../extract/tabular/tabular-limits';
 import { ImportRunAccessService } from './import-run-access.service';
 import { ImportStagingDecisionsService } from './import-staging-decisions.service';
@@ -229,7 +230,9 @@ export class ImportStagingWriterService {
     await this.checkDocuments(run);
     const rows = await this.repo.countRunRows(this.access.tenantOf(run), run.id);
     const limit = importLoadRowLimit(rows);
-    if (!limit) {
+    // «Dividir» already asked: the cut at the end of the analysis takes these rows (u2-10).
+    const cutPending = limit?.can_split === null && (await this.splitPending(run.id));
+    if (!limit || cutPending) {
       // Back under the cap (reduced file): an old card no longer holds.
       await this.decisions.obsolete(run.id, null, 'row_limit');
       return false;
@@ -238,11 +241,21 @@ export class ImportStagingWriterService {
       kind: 'row_limit',
       table_id: null,
       impact: 'high',
-      options: [...IMPORT_ROW_LIMIT_OPTIONS],
+      options: importRowLimitOptions(limit),
       details: { ...limit },
     });
     await this.moveToDecisions(run);
     return true;
+  }
+
+  /** The run was asked to be divided and has no part 2 yet. */
+  private async splitPending(runId: number): Promise<boolean> {
+    const run = await this.prisma.import_runs.findFirst({
+      where: { id: runId },
+      select: { split_group_id: true, split_part: true },
+    });
+    if (!run || !importSplitAsked(run)) return false;
+    return (await this.prisma.import_runs.count({ where: { split_group_id: run.split_group_id, id: { not: runId } } })) === 0;
   }
 
   /**

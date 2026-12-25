@@ -9,7 +9,7 @@ import {
   type ImportDuplicateVia,
   type ImportSourceView,
 } from '../contracts/imports-contract';
-import { verifyImportSource } from '../extract/tabular/tabular-source-verifier';
+import { countedImportRows, verifyImportSource } from '../extract/tabular/tabular-source-verifier';
 import { ImportHistoryService } from '../history/import-history.service';
 import { importRunCountersOf } from '../progress/import-progress.event';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
@@ -20,6 +20,14 @@ import {
 } from '../staging/staging.types';
 
 export type ImportDuplicateOf = NonNullable<ImportSourceView['duplicate_of']>;
+
+/** What reading a file once, before «Analizar», says of it (`null` = left to the analysis). */
+export interface ImportReceivedFileFacts {
+  content_fingerprint: string | null;
+  row_count_estimate: number | null;
+}
+
+const NOT_READ: ImportReceivedFileFacts = { content_fingerprint: null, row_count_estimate: null };
 
 /** What the check reads of a file of the run (`import_sources`). */
 export interface DuplicateCheckSource {
@@ -63,34 +71,35 @@ export class ImportDuplicateFileCheck {
   ) {}
 
   /**
-   * C4 fingerprint of a file just received, so the notice shows before
-   * «Analizar». Same reader as the analysis (its own thread). Best effort:
-   * `null` leaves it to the analysis and never makes an upload fail.
+   * C4 fingerprint and row count of a file just received, so the notice and
+   * the row limit (§12.1 point 1) show before «Analizar». Same reader as the
+   * analysis (its own thread). Best effort: `null` leaves it to the analysis
+   * and never makes an upload fail.
    */
-  async fingerprint(file: { buffer: Buffer; file_name: string; mime: string }): Promise<string | null> {
+  async received(file: { buffer: Buffer; file_name: string; mime: string }): Promise<ImportReceivedFileFacts> {
     try {
       const read = await verifyImportSource(file, { signal: AbortSignal.timeout(FINGERPRINT_TIMEOUT_MS) });
-      return read.content_fingerprint;
+      return { content_fingerprint: read.content_fingerprint, row_count_estimate: countedImportRows(read) };
     } catch (error) {
       this.logger.warn(`IMPORT_FINGERPRINT_DEFERRED: ${(error as Error)?.message ?? error}`);
-      return null;
+      return NOT_READ;
     }
   }
 
   /** The same for a file already stored (chat attachment), up to the size an upload has. */
-  async storedFingerprint(file: {
+  async stored(file: {
     s3_key: string;
     size_bytes: number;
     file_name: string;
     mime: string;
-  }): Promise<string | null> {
-    if (file.size_bytes > IMPORT_LIMITS.presignedUploadAboveBytes) return null;
+  }): Promise<ImportReceivedFileFacts> {
+    if (file.size_bytes > IMPORT_LIMITS.presignedUploadAboveBytes) return NOT_READ;
     try {
       const buffer = await this.s3.downloadFile(file.s3_key);
-      return await this.fingerprint({ buffer, file_name: file.file_name, mime: file.mime });
+      return await this.received({ buffer, file_name: file.file_name, mime: file.mime });
     } catch (error) {
       this.logger.warn(`IMPORT_FINGERPRINT_DEFERRED: ${(error as Error)?.message ?? error}`);
-      return null;
+      return NOT_READ;
     }
   }
 
