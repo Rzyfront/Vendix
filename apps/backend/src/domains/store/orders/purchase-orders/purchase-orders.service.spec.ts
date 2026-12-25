@@ -125,6 +125,7 @@ describe('PurchaseOrdersService.receive()', () => {
     // Mocked tx object that the $transaction callback receives — it carries
     // every Prisma model the receive() flow touches.
     const buildTxMock = () => ({
+      $queryRaw: jest.fn().mockResolvedValue([]),
       $executeRaw: jest.fn().mockResolvedValue(0),
       purchase_order_receptions: { create: jest.fn().mockResolvedValue({ id: 1 }) },
       purchase_order_reception_items: { create: jest.fn().mockResolvedValue({}) },
@@ -557,6 +558,7 @@ describe('PurchaseOrdersService.receive()', () => {
                 order_number: 'PO-20260706-216',
               }),
             },
+            $queryRaw: jest.fn().mockResolvedValue([]),
             $executeRaw: jest.fn().mockResolvedValue(0),
             purchase_order_receptions: { create: jest.fn() },
             purchase_order_reception_items: { create: jest.fn() },
@@ -1988,6 +1990,7 @@ describe('PurchaseOrdersService.receive()', () => {
       (prismaService.$transaction as jest.Mock).mockImplementation(
         async (callback: any) =>
           callback({
+            $queryRaw: jest.fn().mockResolvedValue([]),
             $executeRaw: jest.fn().mockResolvedValue(0),
             purchase_orders: { findUnique: jest.fn().mockResolvedValue(null) },
             purchase_order_items: { findMany: jest.fn() },
@@ -2077,6 +2080,7 @@ describe('PurchaseOrdersService.receive()', () => {
       };
 
       const buildTxMock = () => ({
+        $queryRaw: jest.fn().mockResolvedValue([]),
         $executeRaw: jest.fn().mockResolvedValue(0),
         purchase_order_receptions: {
           create: jest.fn().mockResolvedValue({ id: receptionId }),
@@ -2360,6 +2364,7 @@ describe('PurchaseOrdersService.receive()', () => {
         };
 
         const buildTxMock = () => ({
+          $queryRaw: jest.fn().mockResolvedValue([]),
           $executeRaw: jest.fn().mockResolvedValue(0),
           purchase_order_receptions: {
             create: jest.fn().mockResolvedValue({ id: receptionId }),

@@ -35,10 +35,23 @@ const PURCHASE_ORDER_RECEIPT_LOCK_KEY = 1_357_001;
  * No usa `lockPurchaseOrderRow` a propósito: una recepción grande tarda, y con
  * la fila bloqueada esperarían hasta fallar los pagos y la cuenta por
  * pagar de la recepción anterior.
+ *
+ * Devuelve `true` si mientras esperaba se guardó otra recepción de la orden: su
+ * asiento se crea después de guardar, así que puede no existir todavía.
  */
 export async function lockPurchaseOrderReceipt(
   tx: Prisma.TransactionClient,
   purchaseOrderId: number,
-): Promise<void> {
+): Promise<boolean> {
+  const lastReception = async () => {
+    const [row] = await tx.$queryRaw<Array<{ id: number }>>`
+      SELECT id FROM purchase_order_receptions
+      WHERE purchase_order_id = ${purchaseOrderId}
+      ORDER BY id DESC
+      LIMIT 1`;
+    return row?.id;
+  };
+  const before = await lastReception();
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(${PURCHASE_ORDER_RECEIPT_LOCK_KEY}::integer, ${purchaseOrderId}::integer)`;
+  return (await lastReception()) !== before;
 }

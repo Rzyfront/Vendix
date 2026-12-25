@@ -6410,7 +6410,7 @@ export class PurchaseOrdersService {
   async receive(id: number, dto: ReceivePurchaseOrderDto) {
     const result = await this.prisma.$transaction(
       async (tx) => {
-        await lockPurchaseOrderReceipt(
+        const overlapped_reception = await lockPurchaseOrderReceipt(
           tx as unknown as Prisma.TransactionClient,
           id,
         );
@@ -7128,6 +7128,7 @@ export class PurchaseOrdersService {
         return {
           updated_po,
           all_items_received,
+          overlapped_reception,
           reception_id: reception.id,
           received_batch_subtotal: receivedBatchSubtotal,
           received_batch_capitalized: receivedBatchCapitalized,
@@ -7338,7 +7339,10 @@ export class PurchaseOrdersService {
         Math.round((net_total + capitalized_iva + capitalized_freight) * 100) /
         100;
 
-      if (result.all_items_received) {
+      // Si otra recepción se guardó mientras esta esperaba el candado, su asiento
+      // aún puede no existir: el remanente contabilizaría también su mercancía.
+      // En ese cruce cada una contabiliza solo su parte.
+      if (result.all_items_received && !result.overlapped_reception) {
         // Sum what accounting already posted (NET) for THIS order's earlier
         // receptions (source_type is fixed; source_id ranges over this
         // order's other reception ids).
@@ -7442,7 +7446,7 @@ export class PurchaseOrdersService {
       // en la cuenta por pagar. Con las compras sin contabilizar, o el asiento
       // anterior fallido o demorado, la resta contable volvía a sumar todo. Por
       // eso la última recepción manda el total de la orden y
-      // `upsertPayableForReception` calcula el resto contra sus vínculos.
+      // `upsertPayableForReception` calcula el resto contra lo ya cargado.
       const order_payable_total = result.all_items_received
         ? PurchaseOrdersService.resolveOrderPayableTotal(
             emit_total +

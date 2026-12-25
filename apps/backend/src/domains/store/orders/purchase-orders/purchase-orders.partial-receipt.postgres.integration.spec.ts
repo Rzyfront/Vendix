@@ -512,11 +512,43 @@ describeDestructiveE2E('Recibir una compra en partes contra Postgres', () => {
         expect(state).toMatchObject({
           debt: TOTAL,
           balance: TOTAL - 700_000,
+          status: 'partial',
           order: 'received/partial',
         });
         await pay(po, TOTAL - 700_000);
         expect(await snapshot(po)).toMatchObject(settled);
       });
+    });
+  });
+
+  describe('órdenes empezadas antes de enlazar cada recepción con su cuenta', () => {
+    it.each([
+      ['una cuenta anterior', TWO],
+      ['una cuenta por cada recepción anterior', THREE],
+    ])('%s: cerrar la orden completa la deuda sin sumarla otra vez', async (_name, steps) => {
+      const po = await order({ lines: MESAS_Y_ARROZ });
+      for (const step of steps) await receive(po, (step as { receive: number[] }).receive);
+      const notices = received();
+      const last = notices.pop();
+      for (const e of notices) {
+        await asStaff(() =>
+          payables.createFromEvent({
+            supplier_id: supplierId,
+            source_type: 'purchase_order',
+            source_id: po.id,
+            original_amount: e.total_amount,
+            organization_id: organizationId,
+            store_id: storeId,
+          }),
+        );
+      }
+      await deliver(last);
+      const { _sum } = await db.accounts_payable.aggregate({
+        where: { source_type: 'purchase_order', source_id: po.id },
+        _sum: { original_amount: true, balance: true },
+      });
+      expect(Number(_sum.original_amount)).toBe(TOTAL);
+      expect(Number(_sum.balance)).toBe(TOTAL);
     });
   });
 
@@ -559,6 +591,12 @@ describeDestructiveE2E('Recibir una compra en partes contra Postgres', () => {
         debt: TOTAL,
         order: 'received/unpaid',
       });
+      // Los asientos se crean después: cada persona contabiliza solo su parte.
+      expect(entries().sort()).toEqual([
+        ['inventario', 1_000_000],
+        ['inventario', 6_000],
+        ['iva', 191_140],
+      ]);
     });
 
     it('recibir de más se rechaza y no mueve la deuda; lo faltante no se cobra', async () => {

@@ -615,7 +615,7 @@ export class AccountsPayableService {
     gross_reception_share: number; // gross amount contributed by THIS reception
     /**
      * Solo en la recepción que cierra la orden: lo que se debe por toda ella.
-     * Esa recepción aporta el resto contra lo ya enlazado, haya o no asientos.
+     * Esa recepción aporta el resto contra lo ya cargado, haya o no asientos.
      */
     order_payable_total?: number;
     document_number?: string;
@@ -771,7 +771,8 @@ export class AccountsPayableService {
           cents(Number(ap.balance) + contribution - prepaid),
           0,
         );
-        let status = Number(ap.balance) <= 0 ? 'open' : ap.status;
+        let status = ap.status;
+        if (Number(ap.balance) <= 0) status = paid > 0 ? 'partial' : 'open';
         if (ap.status === 'written_off') status = ap.status;
         else if (newBalance <= 0 && paid > 0) status = 'paid';
         result_ap = await tx.accounts_payable.update({
@@ -799,7 +800,11 @@ export class AccountsPayableService {
 
   /**
    * Cuánto suma esta recepción a la deuda de la orden. Corre con la orden
-   * bloqueada, así que lo enlazado no cambia mientras se calcula.
+   * bloqueada, así que lo cargado no cambia mientras se calcula.
+   *
+   * Lo ya cargado sale de las cuentas y no de `ap_reception_links`: las órdenes
+   * recibidas antes de que existieran esos vínculos (jul-2026) no los tienen, y
+   * podían tener una cuenta por cada recepción.
    *
    * La que cierra la orden completa el total; si la de una recepción anterior
    * llega DESPUÉS (los avisos no garantizan orden), ya está incluida y suma 0.
@@ -815,15 +820,13 @@ export class AccountsPayableService {
     ap_id?: number,
   ): Promise<number> {
     if (data.order_payable_total != null) {
-      const linked = ap_id
-        ? await tx.ap_reception_links.aggregate({
-            where: { accounts_payable_id: ap_id },
-            _sum: { gross_amount: true },
-          })
-        : null;
+      const charged = await tx.accounts_payable.aggregate({
+        where: { source_type: 'purchase_order', source_id: data.source_id },
+        _sum: { original_amount: true },
+      });
       const remaining =
         Number(data.order_payable_total) -
-        Number(linked?._sum.gross_amount ?? 0);
+        Number(charged._sum.original_amount ?? 0);
       return Math.max(Math.round(remaining * 100) / 100, 0);
     }
 
