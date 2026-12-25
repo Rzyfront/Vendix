@@ -2207,7 +2207,10 @@ export class PopComponent implements OnInit, OnDestroy {
     // Líneas nuevas ya resueltas por lotes: viajan con su product_id.
     this._applyResolvedLines(request, draftState);
 
-    this.purchaseOrdersService.createPurchaseOrder(request).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+    this.purchaseOrdersService.createPurchaseOrder(request).pipe(
+      tap((r) => this.warnKeptTaxes(r?.data)),
+      takeUntilDestroyed(this.destroyRef),
+    ).subscribe({
       next: (response) => {
         this.toastService.success('Orden guardada como borrador');
         this._recordBulkUpload(response?.data);
@@ -2854,6 +2857,7 @@ export class PopComponent implements OnInit, OnDestroy {
     this._applyResolvedLines(request, state);
 
     this.purchaseOrdersService.createPurchaseOrder(request).pipe(
+      tap((r) => this.warnKeptTaxes(r?.data)),
       switchMap((response) => {
         if (!response?.success || !response.data) return of(response);
         // La aprobación NO puede tumbar una orden que ya existe: si falla, la
@@ -3493,6 +3497,11 @@ export class PopComponent implements OnInit, OnDestroy {
     this.bulkRetryAction = null;
   }
 
+  /** T37.5: la compra se creó, pero no cambió impuestos de productos. */
+  private warnKeptTaxes(order?: { tax_warning?: string } | null): void {
+    if (order?.tax_warning) this.toastService.warning(order.tax_warning);
+  }
+
   /**
    * A.10 — aprueba la OC recién creada por la VÍA CORRECTA.
    *
@@ -3552,6 +3561,7 @@ export class PopComponent implements OnInit, OnDestroy {
     this._applyResolvedLines(request, state);
 
     return this.purchaseOrdersService.createPurchaseOrder(request).pipe(
+      tap((r) => this.warnKeptTaxes(r?.data)),
       switchMap((response) =>
         response.success && response.data
           ? of(response.data)

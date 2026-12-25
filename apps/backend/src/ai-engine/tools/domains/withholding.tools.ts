@@ -33,6 +33,7 @@ import {
   UpdateTaxCategoryDto,
 } from '../../../domains/store/taxes/dto';
 import { toolErrorMessage } from '../tool-error-guide';
+import { readBack } from './read-back';
 import { pageArgs, pageParameters, pageRows } from '../tool-page';
 import { givenArg } from '../tool-args.validator';
 
@@ -206,11 +207,19 @@ function nonSalesTaxHint(taxType: unknown): string {
 const WITHHOLDING_NOT_SALES_TAX_HINT =
   'Las retenciones se manejan con conceptos de retención en Contabilidad → Retenciones y declaraciones, no como categoría de impuesto de venta.';
 
-function isTaxCalcType(value: unknown): value is TaxType {
-  return (
-    typeof value === 'string' &&
-    (Object.values(TaxType) as string[]).includes(value)
-  );
+// El impuesto de venta solo se guarda como porcentaje: no hay columna para un
+// valor fijo, y un «fixed» de 50 quedaría como 50 %. Se rechaza antes de aprobar.
+const FIXED_TAX_MESSAGE =
+  'Un impuesto de venta solo puede ser un porcentaje sobre la base: el valor fijo en pesos no está disponible y no se guardó nada.';
+const FIXED_TAX_HINT =
+  'Díselo a la persona y pídele la tarifa en porcentaje; no conviertas por tu cuenta el valor fijo en un porcentaje.';
+
+/** Tarifa guardada como fracción (0.19), en el porcentaje que ve la persona. */
+function ratePercent(value: unknown): string | null {
+  const fraction = toNumberOrNull(value);
+  return fraction === null
+    ? null
+    : `${Math.round(fraction * 100 * 10000) / 10000} %`;
 }
 
 /** Certificate with its monthly detail cut; totals always cover the year. */
@@ -245,6 +254,41 @@ export function createWithholdingTools(
     exogenousService,
     taxesService,
   } = deps;
+
+  /** Lo que quedó guardado del reporte de exógena, leído de nuevo. */
+  const readSavedReport = (reportId: number) =>
+    readBack(
+      () => exogenousService.findOne(reportId) as Promise<any>,
+      (saved) => ({
+        formato: saved.format_code,
+        ano: saved.fiscal_year,
+        estado: saved.status,
+        registros: toNumberOrNull(saved.total_records),
+        total: toNumberOrNull(saved.total_amount),
+        presentado_el: toIsoDate(saved.submitted_at),
+      }),
+      'list_exogenous_reports',
+    );
+
+  /** Lo que quedó guardado de la categoría de impuesto, leído de nuevo. */
+  const readSavedCategory = (categoryId: number) =>
+    readBack(
+      () => taxesService.findOne(categoryId, null) as Promise<any>,
+      (saved) => ({
+        nombre: saved.name,
+        descripcion: saved.description ?? null,
+        tipo_de_impuesto: saved.tax_type,
+        incluido_en_precio: saved.is_inclusive ?? null,
+        tarifas: (saved.tax_rates ?? []).map((rate: any) => ({
+          nombre: rate.name ?? null,
+          tarifa: ratePercent(rate.rate),
+          incluida_en_precio: rate.is_inclusive ?? null,
+          compuesta: rate.is_compound ?? null,
+          orden: toNumberOrNull(rate.priority),
+        })),
+      }),
+      'list_tax_categories',
+    );
 
   return [
     // ─── F-39: preview_withholding ─────────────────────────────────────
@@ -1301,6 +1345,7 @@ export function createWithholdingTools(
           total_amount: toNumberOrNull(
             generated?.report?.total_amount ?? generated?.total_amount,
           ),
+          ...(await readSavedReport(generated?.report?.id ?? generated?.id)),
         });
       },
     },
@@ -1422,6 +1467,7 @@ export function createWithholdingTools(
           fiscal_year: submitted?.fiscal_year ?? null,
           status: submitted?.status ?? 'submitted',
           submitted_at: toIsoDate(submitted?.submitted_at),
+          ...(await readSavedReport(reportId)),
         });
       },
     },
@@ -1518,9 +1564,8 @@ export function createWithholdingTools(
           },
           type: {
             type: 'string',
-            enum: ['percentage', 'fixed'],
             description:
-              'Método de cálculo: percentage (sobre la base) o fixed (valor fijo).',
+              'Método de cálculo: siempre percentage (sobre la base). El valor fijo en pesos no está disponible: si lo piden, dilo y no lo conviertas en porcentaje.',
           },
           rate: {
             type: 'number',
@@ -1579,13 +1624,15 @@ export function createWithholdingTools(
               'tax_type es obligatorio (iva o inc): nunca se asume IVA. Indica a qué impuesto pertenece la categoría.',
           };
         }
-        if (!isTaxCalcType(args.type)) {
+        if (args.type !== TaxType.PERCENTAGE) {
           return {
             status: 'error',
             target: 'Crear categoría de impuesto',
             changes: [],
             message:
-              'type es obligatorio: percentage (sobre la base) o fixed (valor fijo).',
+              args.type === TaxType.FIXED
+                ? `${FIXED_TAX_MESSAGE} ${FIXED_TAX_HINT}`
+                : 'type es obligatorio: percentage (sobre la base).',
           };
         }
         const validated = toValidatedDto(CreateTaxCategoryDto, {
@@ -1650,9 +1697,12 @@ export function createWithholdingTools(
             'Indica a qué impuesto pertenece la categoría; nunca se asume IVA.',
           );
         }
-        if (!isTaxCalcType(args.type)) {
+        if (args.type === TaxType.FIXED) {
+          return writeToolError(FIXED_TAX_MESSAGE, FIXED_TAX_HINT);
+        }
+        if (args.type !== TaxType.PERCENTAGE) {
           return writeToolError(
-            'type es obligatorio: percentage o fixed.',
+            'type es obligatorio: percentage.',
             'Indica el método de cálculo de la categoría.',
           );
         }
@@ -1692,10 +1742,9 @@ export function createWithholdingTools(
           category_id: created?.id ?? null,
           name: created?.name ?? null,
           tax_type: created?.tax_type ?? null,
-          rates: (created?.tax_rates ?? []).map((rate: any) => ({
-            id: rate.id ?? null,
-            rate: toNumberOrNull(rate.rate),
-          })),
+          // La tarifa sale de lo releído: si la categoría ya existía, `created`
+          // trae todavía la tarifa anterior.
+          ...(await readSavedCategory(created?.id)),
         });
       },
     },
@@ -1706,7 +1755,7 @@ export function createWithholdingTools(
       version: '1',
       domain: 'withholding',
       description:
-        'Cambia un impuesto de venta existente: nombre, descripción, método, tarifa o clasificación (solo iva o inc; nunca retención ni ICA). Úsala para «cambia la tarifa de este impuesto». No la uses para crear uno nuevo (create_tax_category) ni para retenciones (Contabilidad → Retenciones y declaraciones). Requiere category_id (míralo en list_tax_categories) y que los impuestos no los administre la organización. Solo cambia lo que envíes; cambiar tax_type mueve el impuesto a otra cuenta contable y otra declaración. Devuelve id, nombre y clasificación.',
+        'Cambia un impuesto de venta existente: nombre, descripción, tarifa o clasificación (solo iva o inc; nunca retención ni ICA). Úsala para «cambia la tarifa de este impuesto». No la uses para crear uno nuevo (create_tax_category) ni para retenciones (Contabilidad → Retenciones y declaraciones). Requiere category_id (míralo en list_tax_categories) y que los impuestos no los administre la organización. Solo cambia lo que envíes; cambiar tax_type mueve el impuesto a otra cuenta contable y otra declaración. Devuelve id, nombre y clasificación.',
       parameters: {
         type: 'object',
         properties: {
@@ -1716,14 +1765,10 @@ export function createWithholdingTools(
           },
           name: { type: 'string', description: 'Nuevo nombre.' },
           description: { type: 'string', description: 'Nueva descripción.' },
-          type: {
-            type: 'string',
-            enum: ['percentage', 'fixed'],
-            description: 'Nuevo método de cálculo.',
-          },
           rate: {
             type: 'number',
-            description: 'Nueva tasa en PORCENTAJE 0-100.',
+            description:
+              'Nueva tasa en PORCENTAJE 0-100. El valor fijo en pesos no está disponible: si lo piden, dilo y no lo conviertas en porcentaje.',
           },
           tax_type: {
             type: 'string',
@@ -1776,19 +1821,20 @@ export function createWithholdingTools(
             message: 'tax_type inválido: usa iva o inc.',
           };
         }
-        if (args.type !== undefined && args.type !== null && !isTaxCalcType(args.type)) {
+        // `type` ya no se ofrece, pero si llega «fixed» no se ignora: la tasa
+        // que lo acompaña se guardaría como porcentaje.
+        if (args.type === TaxType.FIXED) {
           return {
             status: 'error',
             target: 'Actualizar categoría de impuesto',
             changes: [],
-            message: 'type inválido: usa percentage o fixed.',
+            message: `${FIXED_TAX_MESSAGE} ${FIXED_TAX_HINT}`,
           };
         }
         const patch: Record<string, unknown> = {};
         for (const field of [
           'name',
           'description',
-          'type',
           'rate',
           'tax_type',
           'is_inclusive',
@@ -1831,7 +1877,6 @@ export function createWithholdingTools(
         const labels: Record<string, string> = {
           name: 'Nombre',
           description: 'Descripción',
-          type: 'Método de cálculo',
           rate: 'Tasa (%)',
           tax_type: 'Clasificación fiscal',
           is_inclusive: 'Incluido en precio',
@@ -1885,17 +1930,13 @@ export function createWithholdingTools(
             'Revisa la clasificación fiscal a asignar.',
           );
         }
-        if (args.type !== undefined && args.type !== null && !isTaxCalcType(args.type)) {
-          return writeToolError(
-            'type inválido: usa percentage o fixed.',
-            'Revisa el método de cálculo a asignar.',
-          );
+        if (args.type === TaxType.FIXED) {
+          return writeToolError(FIXED_TAX_MESSAGE, FIXED_TAX_HINT);
         }
         const patch: Record<string, unknown> = {};
         for (const field of [
           'name',
           'description',
-          'type',
           'rate',
           'tax_type',
           'is_inclusive',
@@ -1944,6 +1985,7 @@ export function createWithholdingTools(
           category_id: updated?.id ?? categoryId,
           name: updated?.name ?? null,
           tax_type: updated?.tax_type ?? null,
+          ...(await readSavedCategory(categoryId)),
         });
       },
     },

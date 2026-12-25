@@ -7,6 +7,7 @@ import {
 } from '../interfaces/tool.interface';
 import { toolErrorMessage } from '../tool-error-guide';
 import { pageInfo, pageParameters, pageRows } from '../tool-page';
+import { readBack } from './read-back';
 import { EmissionPlanGate, emissionLockPreview } from './emission-lock';
 import { PayrollRunsService } from '../../../domains/store/payroll/payroll-runs/payroll-runs.service';
 import { PayrollFlowService } from '../../../domains/store/payroll/payroll-runs/payroll-flow.service';
@@ -451,6 +452,35 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
     return { ok: true, run };
   };
 
+  /** Lo que quedó guardado de la nómina, leído de nuevo. */
+  const readSavedRun = (runId: number) =>
+    readBack(
+      () => payrollRunsService.findOne(runId),
+      (saved: any) => ({
+        numero: saved.payroll_number,
+        estado: saved.status,
+        empleados: (saved.payroll_items ?? []).length,
+        totales: projectRunTotals(saved),
+        aprobada_el: toIsoDate(saved.approved_at),
+        pagada_el: toIsoDate(saved.payment_date),
+        cune: saved.cune ?? null,
+        estado_dian: saved.dian_status ?? null,
+      }),
+      'get_payroll_run',
+    );
+
+  /** Lo que quedó guardado de la liquidación, sin repetir el paso a paso. */
+  const readSavedSettlement = (settlementId: number) =>
+    readBack(
+      () => settlementsService.findOne(settlementId),
+      (saved) => {
+        const { calculation_steps, warnings, ...settlement } =
+          projectSettlement(saved);
+        return settlement;
+      },
+      'Nómina › Liquidaciones',
+    );
+
   return [
     // ─── F-50: list_payroll_runs ─────────────────────────────────────────
     {
@@ -792,6 +822,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             status: updated.status,
             employee_count: (updated.payroll_items ?? []).length,
             totals: projectRunTotals(updated),
+            ...(await readSavedRun(runId)),
           });
         } catch (error) {
           return writeToolError(
@@ -891,6 +922,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             status: updated.status,
             approved_at: toIsoDate(updated.approved_at),
             totals: projectRunTotals(updated),
+            ...(await readSavedRun(runId)),
           });
         } catch (error) {
           return writeToolError(
@@ -990,6 +1022,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             status: updated.status,
             payment_date: toIsoDate(updated.payment_date),
             totals: projectRunTotals(updated),
+            ...(await readSavedRun(runId)),
           });
         } catch (error) {
           return writeToolError(
@@ -1127,6 +1160,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               all_success: result.dian_summary.all_success,
               message: result.dian_summary.message ?? null,
             },
+            ...(await readSavedRun(runId)),
             next_step:
               'Verifica el estado con get_payroll_dian_status.',
           });
@@ -1605,7 +1639,14 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             );
           }
           const created = await noveltiesService.create(validated.dto);
-          return JSON.stringify(projectNovelty(created));
+          return JSON.stringify({
+            ...projectNovelty(created),
+            ...(await readBack(
+              () => noveltiesService.findOne(created.id),
+              projectNovelty,
+              'list_payroll_novelties',
+            )),
+          });
         } catch (error) {
           return writeToolError(
             `No pude registrar la novedad: ${describeReadError(error)}`,
@@ -1880,7 +1921,14 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               : args.action === 'reject'
                 ? await advancesService.reject(advanceId)
                 : await advancesService.cancel(advanceId);
-          return JSON.stringify(projectAdvance(updated));
+          return JSON.stringify({
+            ...projectAdvance(updated),
+            ...(await readBack(
+              () => advancesService.findOne(advanceId),
+              projectAdvance,
+              'list_employee_advances',
+            )),
+          });
         } catch (error) {
           return writeToolError(
             `No pude decidir el anticipo #${advanceId}: ${describeReadError(error)}`,
@@ -2050,7 +2098,10 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
           const created = await settlementFlowService.createAndCalculate(
             validated.dto,
           );
-          return JSON.stringify(projectSettlement(created));
+          return JSON.stringify({
+            ...projectSettlement(created),
+            ...(await readSavedSettlement(created.id)),
+          });
         } catch (error) {
           return writeToolError(
             `No pude calcular la liquidación: ${describeReadError(error)}`,
@@ -2174,7 +2225,10 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             settlementId,
             validated.dto,
           );
-          return JSON.stringify(projectSettlement(updated));
+          return JSON.stringify({
+            ...projectSettlement(updated),
+            ...(await readSavedSettlement(settlementId)),
+          });
         } catch (error) {
           return writeToolError(
             `No pude aprobar la liquidación #${settlementId}: ${describeReadError(error)}`,
@@ -2283,7 +2337,10 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             );
           }
           const updated = await settlementFlowService.pay(settlementId);
-          return JSON.stringify(projectSettlement(updated));
+          return JSON.stringify({
+            ...projectSettlement(updated),
+            ...(await readSavedSettlement(settlementId)),
+          });
         } catch (error) {
           return writeToolError(
             `No pude pagar la liquidación #${settlementId}: ${describeReadError(error)}`,

@@ -1,6 +1,7 @@
-import { Component } from '@angular/core';
+import { inject, Component } from '@angular/core';
 
 import { Router } from '@angular/router';
+import { PanelHistoryService } from '../../services/panel-history.service';
 
 @Component({
   selector: 'app-development-placeholder',
@@ -36,9 +37,10 @@ import { Router } from '@angular/router';
   styles: ``,
 })
 export class DevelopmentPlaceholderComponent {
+  private readonly panelHistory = inject(PanelHistoryService);
   constructor(private router: Router) {}
 
   goBack(): void {
-    window.history.back();
+    this.panelHistory.back('/admin');
   }
 }

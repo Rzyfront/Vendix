@@ -781,6 +781,8 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
         },
         next_step:
           'Asiento creado en borrador. Para contabilizarlo usa post_journal_entry citando este ID.',
+        verificado: false,
+        nota: expect.stringContaining('No lo repitas'),
       });
     });
 

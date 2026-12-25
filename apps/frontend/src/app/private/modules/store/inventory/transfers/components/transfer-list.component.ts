@@ -34,9 +34,10 @@ import { StockTransfer, TransferStatus } from '../interfaces';
         <app-list-search-bar
           label="Transferencias"
           placeholder="Buscar transferencia..."
+          [searchValue]="searchValue()"
           (searchChange)="onSearchChange($event)"
           [filters]="filterConfigs"
-          [filterValues]="filterValues"
+          [filterValues]="filterValues()"
           [actions]="dropdownActions"
           [isLoading]="isLoading()"
           (filterChange)="onFilterChange($event)"
@@ -123,8 +124,9 @@ export class TransferListComponent {
   readonly cancel = output<StockTransfer>();
   readonly deleteTransfer = output<StockTransfer>();
 
-  searchTerm = '';
-  filterValues: FilterValues = {};
+  /** Búsqueda y filtros vigentes: los guarda la página, no esta lista. */
+  readonly searchValue = input('');
+  readonly filterValues = input<FilterValues>({});
 
   filterConfigs: FilterConfig[] = [
     {
@@ -293,24 +295,20 @@ export class TransferListComponent {
 
   readonly hasFilters = computed(() => {
     return !!(
-      this.searchTerm ||
-      Object.keys(this.filterValues).some((k) => this.filterValues[k])
+      this.searchValue() ||
+      Object.values(this.filterValues()).some(Boolean)
     );
   });
 
   onSearchChange(term: string): void {
-    this.searchTerm = term;
     this.search.emit(term);
   }
 
   onFilterChange(values: FilterValues): void {
-    this.filterValues = values;
     this.filterChange.emit(values);
   }
 
   onClearFilters(): void {
-    this.searchTerm = '';
-    this.filterValues = {};
     this.clearFilters.emit();
   }
 

@@ -40,13 +40,12 @@ import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
  * `custom_config.accounts` (a qué cuenta bancaria llega el dinero).
  *
  * Permiso por handler:
- *   - lectura (`getAvailable`, `getEnabled`, `getStats`, `findOne`): `store:settings:read`
- *   - escritura (`reEnable`, `enable`, `update`, `disable`, `remove`, `reorder`): `store:settings:write`
- *
- * No existe fila `store:payment_methods:*` en permissions-roles.seed.ts; las
- * filas `store:settings:read/write` son las más próximas que owner/admin ya
- * poseen. `cashier` solo tiene `store:settings:read`, así que los 6 writes
- * quedan reservados al admin — el cajero no puede tocar los métodos de pago.
+ *   - `getEnabled` y `findOne`: `store:settings:read`. Los usan la caja, las
+ *     órdenes, las reservas y los separados para cobrar. También abren con
+ *     `store:payment_methods:manage`, para la pantalla de Configuración.
+ *   - Lo que usa la pantalla de Configuración (`getAvailable`, `getStats` y las
+ *     6 escrituras): `store:payment_methods:manage` (T37.6). Lo reciben dueño,
+ *     administrador y gerente; `store:settings:write` ya no basta.
  *
  * CP-POLLO-ARABE-727 (verificación E2E) — ningún handler devuelve
  * `responseService.error(...)`: se lanza siempre y el filtro global traduce la
@@ -63,7 +62,7 @@ export class StorePaymentMethodsController {
   ) {}
 
   @Patch(':methodId/enable')
-  @Permissions('store:settings:write')
+  @Permissions('store:payment_methods:manage')
   @ApiOperation({ summary: 'Re-enable payment method for store' })
   @ApiResponse({
     status: 200,
@@ -92,7 +91,7 @@ export class StorePaymentMethodsController {
   }
 
   @Get('available')
-  @Permissions('store:settings:read')
+  @Permissions('store:payment_methods:manage')
   @ApiOperation({ summary: 'Get available payment methods to enable' })
   @ApiResponse({
     status: 200,
@@ -112,7 +111,7 @@ export class StorePaymentMethodsController {
   }
 
   @Get()
-  @Permissions('store:settings:read')
+  @Permissions('store:settings:read', 'store:payment_methods:manage')
   @ApiOperation({ summary: 'Get enabled payment methods for store' })
   @ApiResponse({
     status: 200,
@@ -131,7 +130,7 @@ export class StorePaymentMethodsController {
   }
 
   @Get('stats')
-  @Permissions('store:settings:read')
+  @Permissions('store:payment_methods:manage')
   @ApiOperation({ summary: 'Get payment method statistics' })
   @ApiResponse({
     status: 200,
@@ -150,7 +149,7 @@ export class StorePaymentMethodsController {
   }
 
   @Get(':methodId')
-  @Permissions('store:settings:read')
+  @Permissions('store:settings:read', 'store:payment_methods:manage')
   @ApiOperation({ summary: 'Get single store payment method' })
   @ApiResponse({
     status: 200,
@@ -178,7 +177,7 @@ export class StorePaymentMethodsController {
   }
 
   @Post('enable/:systemMethodId')
-  @Permissions('store:settings:write')
+  @Permissions('store:payment_methods:manage')
   @ApiOperation({ summary: 'Enable a system payment method for this store' })
   @ApiResponse({
     status: 201,
@@ -212,7 +211,7 @@ export class StorePaymentMethodsController {
   }
 
   @Patch(':methodId')
-  @Permissions('store:settings:write')
+  @Permissions('store:payment_methods:manage')
   @ApiOperation({ summary: 'Update store payment method configuration' })
   @ApiResponse({
     status: 200,
@@ -246,7 +245,7 @@ export class StorePaymentMethodsController {
   }
 
   @Patch(':methodId/disable')
-  @Permissions('store:settings:write')
+  @Permissions('store:payment_methods:manage')
   @ApiOperation({ summary: 'Disable payment method for store' })
   @ApiResponse({
     status: 200,
@@ -275,7 +274,7 @@ export class StorePaymentMethodsController {
   }
 
   @Delete(':methodId')
-  @Permissions('store:settings:write')
+  @Permissions('store:payment_methods:manage')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Remove payment method from store' })
   @ApiResponse({
@@ -304,7 +303,7 @@ export class StorePaymentMethodsController {
   }
 
   @Post('reorder')
-  @Permissions('store:settings:write')
+  @Permissions('store:payment_methods:manage')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Reorder payment methods display' })
   @ApiResponse({

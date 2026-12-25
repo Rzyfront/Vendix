@@ -64,7 +64,7 @@ import {
   FormControl,
   FormGroup,
 } from '@angular/forms';
-import { ActivatedRoute, Router } from '@angular/router';
+import { ActivatedRoute } from '@angular/router';
 import type { Observable, Subscription } from 'rxjs';
 
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
@@ -115,6 +115,7 @@ import {
   getBulkEditProductTypeOptions,
   getVisibleBulkEditFields,
   getVisibleBulkEditGroups,
+  lockTaxField,
   resolveEffectiveStoreIndustries,
 } from './bulk-editable-fields.constant';
 import {
@@ -144,6 +145,7 @@ import { coerceBulkTaxAction } from '../utils/product-tax-inclusive.util';
 import { PriceTierCacheService } from '../../price-tiers/services/price-tier-cache.service';
 import type { PriceTier } from '../../price-tiers/interfaces';
 import { describePriceTierRule } from '../../price-tiers/utils/price-tier-rule.util';
+import { PanelHistoryService } from '../../../../../shared/services/panel-history.service';
 
 /** Tope del endpoint de ids (`MAX_PRODUCT_IDS` en el backend). */
 const MAX_FILTER_IDS = 1000;
@@ -168,6 +170,7 @@ const PAGE_SIZE = 20;
   styleUrl: './products-bulk-edit-page.component.scss',
 })
 export class ProductsBulkEditPageComponent {
+  private readonly panelHistory = inject(PanelHistoryService);
   private readonly bulkEditService = inject(ProductsBulkEditService);
   private readonly authFacade = inject(AuthFacade);
   private readonly uomService = inject(UomService);
@@ -177,7 +180,6 @@ export class ProductsBulkEditPageComponent {
   private readonly priceTierCache = inject(PriceTierCacheService);
   private readonly kdsStationsService = inject(KdsStationsService);
   private readonly toastService = inject(ToastService);
-  private readonly router = inject(Router);
   private readonly route = inject(ActivatedRoute);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -335,16 +337,30 @@ export class ProductsBulkEditPageComponent {
 
   /** Grupos a pintar. El grupo `type` lo renderiza el panel aparte. */
   readonly changeGroups = computed<BulkEditVisibleGroup[]>(() =>
-    getVisibleBulkEditGroups(this.fieldContext()).filter(
-      (group) => group.key !== 'type',
+    lockTaxField(
+      getVisibleBulkEditGroups(this.fieldContext()).filter(
+        (group) => group.key !== 'type',
+      ),
+      this.canApproveTaxes(),
     ),
+  );
+
+  /** T37.5: `bulk_update` no basta para los impuestos; el servidor lo exige. */
+  private readonly canApproveTaxes = computed<boolean>(
+    () =>
+      this.authFacade.isOwner() ||
+      this.authFacade.hasPermission('store:products:taxes:approve'),
   );
 
   /** Claves que EXISTEN para el contexto actual. Base de la intersección. */
   private readonly availableFieldKeys = computed<ReadonlySet<BulkEditableFieldKey>>(
     () =>
       new Set(
-        getVisibleBulkEditFields(this.fieldContext()).map((field) => field.key),
+        getVisibleBulkEditFields(this.fieldContext())
+          .map((field) => field.key)
+          .filter(
+            (key) => key !== 'tax_category_action' || this.canApproveTaxes(),
+          ),
       ),
   );
 
@@ -866,7 +882,7 @@ export class ProductsBulkEditPageComponent {
   onHeaderAction(actionId: string): void {
     if (actionId === 'back') {
       // QUI-1331: vuelve al listado con los filtros con los que se salió.
-      void this.router.navigate(['/admin/products'], {
+      this.panelHistory.back('/admin/products', {
         queryParams: readProductListReturnParams(
           this.route.snapshot.queryParams,
         ),

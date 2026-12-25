@@ -1,8 +1,8 @@
 <section class="pqr-detail-page">
-  <a class="back-link" (click)="goBack()">
+  <button type="button" class="back-link" (click)="goBack()">
     <app-icon name="chevron-left" [size]="14"></app-icon>
-    Volver al listado
-  </a>
+    Volver
+  </button>
 
   @if (loading() && !detail()) {
   <div class="loading">Cargando…</div>

@@ -54,6 +54,16 @@ Cross-process SSE (QUI-949): `NotificationsSseService.push/pushToUser` deliver t
 - Flow params (days of anticipation, thresholds, hours): the setting stays the single source and the emitter reads it with `notificationFlowParamValue(settings, PARAM)` (invalid or missing value = catalog default), the same value the screen shows; never hardcode the window in the job. A new param needs its key in the settings DTO, defaults and interface (the screen resends the whole section). Example: `MEMBERSHIP_EXPIRING_DAYS_PARAM` read by `MembershipExpiryNotifierJob`.
 - Screen: Configuración → General → Notificaciones (`apps/frontend/.../settings/general/components/notification-flows/`). Never duplicate the catalog in the frontend; it comes from the GET. A flow change that writes a bound setting must also call `GeneralSettingsStore.syncPersistedSetting(path, value)`, otherwise «Guardar Cambios» (which resends the whole section) restores the old value. Search/filter/group logic is pure (`notification-flow-finder.ts`); module visibility reuses `MenuFilterService.canSeeKey` without the person's layer.
 
+## External Recipients Of A Notice (QUI-1379)
+
+`notifications/external/` sends a notice to people the store writes itself: staff, emails and WhatsApp numbers (`notice_recipients`), each with its filters. First user: «Enviar cada cierre» (`cash_close_report`, `cash-registers/close-notice/`).
+
+- Add another one: a catalog flow with `external_recipients: true` + `new_notice: true`, an `ExternalNoticeProvider` registered in `NoticeProviderRegistry` (content, filters, who must not receive it) and one `NoticeDeliveriesService.enqueue(...)` from its event. The screen (`app-notice-recipients`), confirmation, unsubscribe, retries and links come for free.
+- An address that is not active staff starts `pending` and only gets the confirmation until it accepts. Opted-out people must accept again. `GET` of a public link never changes anything; the button (`POST`) does.
+- Outbox `notice_recipient_deliveries`: `dedupe_key` = source + channel + address; `NoticeDeliveriesJob` (worker) retries like `NotificationDeliveriesJob`. Everything is checked again when sending.
+- WhatsApp goes through `NoticeWhatsappChannel` (today the number of the store, with approved templates) and never through `crm_messages`: the figures of the store must not show in the customer inbox. Its Meta status arrives by `applyNoticeWhatsappStatus`; a transient failure goes back to the outbox within the same attempts.
+- Show an address only through `visibleNoticeAddress`: without `store:settings:update` (the cashier reads settings and closes) it goes masked.
+
 ## Delivery Channels
 
 | Channel | Behavior |

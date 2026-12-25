@@ -15,8 +15,11 @@ export interface ReturnDocumentLine {
   key?: string | null;
   /** Units that came back; `undefined` = the document does not say. */
   units?: number;
-  /** Set by `separateReturns`: only shares value with lines of the same return. */
-  return_key?: string;
+  /**
+   * Set by `separateReturns`: another return than the refunds nobody was asked
+   * about. It only shares value with those the person said the note includes.
+   */
+  separate?: boolean;
   cents: bigint;
   components?: ValueComponents;
 }
@@ -27,6 +30,12 @@ export interface ReturnDocument {
   cents: bigint;
   /** Credit notes only: the refund this note documents (`invoices.refund_id`). */
   refund_id?: number | null;
+  /**
+   * Hand-made credit notes only (QUI-1370): what the person said about each
+   * refund the sale already had. `true` = the note includes it, `false` = it is
+   * another return. A refund that is not here was never asked about.
+   */
+  refund_answers?: ReadonlyMap<number, boolean>;
   /** Empty = the document does not say which products came back. */
   lines: readonly ReturnDocumentLine[];
   /** Only read when the document has no lines. */
@@ -62,6 +71,8 @@ export function addComponents(target: ValueComponents, source: ValueComponents):
 interface Pool {
   cents: bigint;
   components: ValueComponents;
+  /** See `ReturnDocumentLine.separate`. */
+  separate?: boolean;
 }
 
 function drain(pool: Pool, cents: bigint, taken: ValueComponents): void {
@@ -104,10 +115,16 @@ function remainder(doc: OpenDocument): Pool {
   return rest;
 }
 
-function shareProducts(a: OpenDocument, b: OpenDocument, shared: Pool): void {
+function shareProducts(
+  a: OpenDocument,
+  b: OpenDocument,
+  shared: Pool,
+  told = true,
+): void {
   for (const [key, line] of a.lines) {
     const other = b.lines.get(key);
-    if (other) share(line, other, shared);
+    if (!other || (!told && (line.separate || other.separate))) continue;
+    share(line, other, shared);
   }
 }
 
@@ -115,10 +132,14 @@ function shareProducts(a: OpenDocument, b: OpenDocument, shared: Pool): void {
  * Value that the credit notes and the refunds of a sale both take back:
  *
  *  1. A note linked to a refund shares value with that refund only.
- *  2. Without a link, they share what both take back of the same product (the
- *     criterion `RefundCoverageService` uses for notes issued by hand); see
+ *  2. A hand-made note shares the products it has in common with the refunds
+ *     the person said it includes, and nothing with those said to be another
+ *     return (QUI-1370).
+ *  3. Without a link nor an answer, they share what both take back of the same
+ *     product (the criterion `RefundCoverageService` uses for notes issued by
+ *     hand), unless `separateReturns` told them apart; see
  *     `lineIdentityResolver` for the lines that have no product.
- *  3. A document without lines (cancellation refund, return order) does not
+ *  4. A document without lines (cancellation refund, return order) does not
  *     say what came back: it is taken as the same return, up to its value, so
  *     that a sale is never reversed twice.
  */
@@ -154,19 +175,28 @@ export function sharedReturnValue(
 
   const keyOf = productKeyResolver([...free_notes, ...free_refunds]);
   const openAll = (docs: readonly ReturnDocument[]) =>
-    [...docs].sort((a, b) => a.id - b.id).map((doc) => open(doc, keyOf));
+    [...docs]
+      .sort((a, b) => a.id - b.id)
+      .map((doc) => ({ id: doc.id, answers: doc.refund_answers, open: open(doc, keyOf) }));
   const open_notes = openAll(free_notes);
   const open_refunds = openAll(free_refunds);
-  for (const refund of open_refunds) {
-    for (const note of open_notes) shareProducts(refund, note, shared);
+  // What the person said goes first; then what nobody was asked about.
+  const pairs = [true, undefined].flatMap((answer) =>
+    open_refunds.flatMap((refund) =>
+      open_notes
+        .filter((note) => note.answers?.get(refund.id) === answer)
+        .map((note) => ({ refund, note, told: answer === true })),
+    ),
+  );
+  for (const { refund, note, told } of pairs) {
+    shareProducts(refund.open, note.open, shared, told);
   }
-  const rest_notes = open_notes.map((note) => ({ doc: note, rest: remainder(note) }));
-  for (const refund of open_refunds) {
-    const rest = remainder(refund);
-    for (const note of rest_notes) {
-      if (refund.lines.size && note.doc.lines.size) continue;
-      share(rest, note.rest, shared);
-    }
+  const rests = new Map(
+    [...open_notes, ...open_refunds].map((doc) => [doc, remainder(doc.open)]),
+  );
+  for (const { refund, note } of pairs) {
+    if (refund.open.lines.size && note.open.lines.size) continue;
+    share(rests.get(refund)!, rests.get(note)!, shared);
   }
   return shared;
 }
@@ -270,10 +300,9 @@ function productKeyResolver(docs: readonly ReturnDocument[]) {
       .map((line) => line.product_id),
   );
   return (line: ReturnDocumentLine): string => {
-    const own = line.return_key ? `#${line.return_key}` : '';
-    if (line.product_id == null) return `${line.key ?? 'unknown'}${own}`;
+    if (line.product_id == null) return line.key ?? 'unknown';
     const variant = whole_product.has(line.product_id) ? '' : line.product_variant_id;
-    return `${line.product_id}:${variant}${own}`;
+    return `${line.product_id}:${variant}`;
   };
 }
 
@@ -295,6 +324,10 @@ function addsUp(target: number, values: readonly number[], tolerance: number): b
  * with fewer (it may document a part), is still taken as the same return, so
  * that a sale is never reversed twice. `sold`: units billed per product; if the
  * two would go over them, they cannot be different returns either.
+ *
+ * QUI-1370 — what the person said about a refund is not guessed again: only the
+ * refunds nobody asked about (made after the note) are compared, with what the
+ * note has left once the refunds it includes are taken out.
  */
 export function separateReturns<Note extends ReturnDocument>(
   notes: readonly Note[],
@@ -322,6 +355,8 @@ export function separateReturns<Note extends ReturnDocument>(
     rows.reduce((acc, row) => acc + row.units, 0);
   /** Units already told apart, per product. */
   const separated = new Map<string, number>();
+  /** What is left of each included refund: two notes may share one. */
+  const included_left = new Map<string, { units: number; cents: number }>();
 
   return notes.map((note) => {
     if (note.refund_id != null) return note;
@@ -333,20 +368,39 @@ export function separateReturns<Note extends ReturnDocument>(
         // A refund without lines does not say what came back.
         !refund.lines.length || refund.lines.some((line) => line.cents > 0n && keyOf(line) === key),
       );
-      const returned = same_product.map((refund) => amounts(refund.lines, key));
-      const known = returned.flatMap((row) => (row ? [row] : []));
-      if (!own || !billed || !known.length || known.length < returned.length) continue;
+      const returned = same_product.map((refund) => ({
+        id: refund.id,
+        answer: note.refund_answers?.get(refund.id),
+        amounts: amounts(refund.lines, key),
+      }));
+      const known = returned.flatMap((row) => (row.amounts ? [row.amounts] : []));
+      if (!own || !billed || known.length < returned.length) continue;
+      const rest = { ...own };
+      for (const row of returned) {
+        if (row.answer !== true) continue;
+        const id = `${row.id}|${key}`;
+        const left = included_left.get(id) ?? row.amounts!;
+        const units = Math.min(rest.units, left.units);
+        const cents = Math.min(rest.cents, left.cents);
+        rest.units -= units;
+        rest.cents -= cents;
+        included_left.set(id, { units: left.units - units, cents: left.cents - cents });
+      }
+      const unasked = returned.flatMap((row) =>
+        row.answer === undefined ? [row.amounts!] : [],
+      );
+      if (!unasked.length) continue;
       if (
-        own.units <= total(known) + UNITS_TOLERANCE ||
-        addsUp(own.units, known.map((row) => row.units), UNITS_TOLERANCE) ||
-        addsUp(own.cents, known.map((row) => row.cents), Number(RETURN_ROUNDING_CENTS))
+        rest.units <= total(unasked) + UNITS_TOLERANCE ||
+        addsUp(rest.units, unasked.map((row) => row.units), UNITS_TOLERANCE) ||
+        addsUp(rest.cents, unasked.map((row) => row.cents), Number(RETURN_ROUNDING_CENTS))
       ) {
         continue;
       }
       const documented = notes
         .filter((other) => other.refund_id != null)
         .flatMap((other) => amounts(other.lines, key) ?? []);
-      const units = own.units + (separated.get(key) ?? 0);
+      const units = rest.units + (separated.get(key) ?? 0);
       if (units + total(known) + total(documented) > billed.units + UNITS_TOLERANCE) continue;
       separated.set(key, units);
       distinct.add(key);
@@ -355,7 +409,7 @@ export function separateReturns<Note extends ReturnDocument>(
     return {
       ...note,
       lines: note.lines.map((line) =>
-        distinct.has(keyOf(line)) ? { ...line, return_key: `note:${note.id}` } : line,
+        distinct.has(keyOf(line)) ? { ...line, separate: true } : line,
       ),
     };
   });
@@ -482,8 +536,9 @@ function linesByProduct(
   const cents = proportional(doc.cents, lines.map((line) => line.cents));
   lines.forEach((line, index) => {
     const key = keyOf(line);
-    const pool = result.get(key) ?? { cents: 0n, components: new Map() };
+    const pool: Pool = result.get(key) ?? { cents: 0n, components: new Map() };
     pool.cents += cents[index];
+    if (line.separate) pool.separate = true;
     addComponents(
       pool.components,
       scaleComponents(line.components ?? new Map(), cents[index]),

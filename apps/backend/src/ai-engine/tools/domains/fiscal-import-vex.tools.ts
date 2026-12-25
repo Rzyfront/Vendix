@@ -17,7 +17,10 @@ import type {
   JournalImportMeta,
 } from '../../../domains/store/bulk-import/handlers/journal-entries-bulk-import.handler';
 import type { S3Service } from '../../../common/services/s3.service';
+import type { JournalEntriesService } from '../../../domains/store/accounting/journal-entries/journal-entries.service';
+import { ENTRY_STATUS_LABELS } from '../../../domains/store/accounting/source-documents/source-document-registry';
 import { toolErrorMessage, toolFailure } from '../tool-error-guide';
+import { readBack } from './read-back';
 
 /**
  * FV8 · TV8 (R6, R11 · RV0.8, RV1.1) — Vex: importación general fiscal.
@@ -41,6 +44,8 @@ import { toolErrorMessage, toolFailure } from '../tool-error-guide';
 export interface FiscalImportVexToolDeps {
   bulkImport: Pick<BulkImportService, 'dryRun' | 'apply' | 'getSessionRecord'>;
   s3: Pick<S3Service, 'uploadFile' | 'getPresignedUrl'>;
+  /** Relee los asientos importados. */
+  journalEntries: Pick<JournalEntriesService, 'findAll'>;
 }
 
 export const FISCAL_IMPORT_PERMISSION = 'store:accounting:journal_entries:create';
@@ -56,6 +61,11 @@ const XLSX_MIME =
 const MAX_ERRORS_SHOWN = 100;
 const MAX_ENTRIES_SHOWN = 60;
 const MAX_PREVIEW_ENTRIES = 25;
+
+/** Suma en centavos para no arrastrar decimales. */
+const sumOf = (rows: any[], field: string) =>
+  rows.reduce((sum, row) => sum + Math.round(Number(row[field] ?? 0) * 100), 0) /
+  100;
 
 const KIND_LABELS: Record<FiscalImportKind, string> = {
   journal_entries: 'Asientos contables',
@@ -285,6 +295,39 @@ export function createFiscalImportVexTools(
       domain: 'accounting',
     };
   }
+
+  /**
+   * Los asientos recién importados, leídos de nuevo en una sola consulta (son
+   * los últimos creados; el margen cubre los que entren a la vez). Si falta
+   * alguno no se da por comprobado.
+   */
+  const readImported = (numbers: string[], expected: number) =>
+    readBack(
+      async () => {
+        const page = await deps.journalEntries.findAll({
+          limit: expected + 50,
+          sort_by: 'created_at',
+          sort_order: 'desc',
+        } as any);
+        const saved = (page.data as any[]).filter((entry) =>
+          numbers.includes(entry.entry_number),
+        );
+        return numbers.length === expected && saved.length === expected
+          ? saved
+          : null;
+      },
+      (saved) => ({
+        asientos: saved.length,
+        debitos: sumOf(saved, 'total_debit'),
+        creditos: sumOf(saved, 'total_credit'),
+        estados: [
+          ...new Set(
+            saved.map((entry) => ENTRY_STATUS_LABELS[entry.status] ?? 'Otro'),
+          ),
+        ],
+      }),
+      'Contabilidad > Asientos',
+    );
 
   return [
     // ─── download_fiscal_import_template (N0) ────────────────────────
@@ -595,6 +638,7 @@ export function createFiscalImportVexTools(
               creditos: meta.totals.total_credit,
             },
             estado: 'Borrador',
+            ...(await readImported([...new Set(numberOf.values())], meta.totals.entries)),
             next_step:
               'Quedaron en borrador. Dile a la persona los números de asiento; para que afecten los informes hay que contabilizarlos en Contabilidad > Asientos.',
           });

@@ -159,6 +159,12 @@ export const ERROR_MESSAGES: Record<string, string> = {
   STORE_SLUG_INVALID:
     'El slug solo admite minúsculas, números y guiones, sin guion al inicio ni al final (ej. tienda-central).',
   AUTH_PERM_001: 'No tiene permisos para realizar esta acción.',
+  AUTH_PERM_ADJUSTMENTS_001:
+    'Solo el dueño o el contador pueden aprobar ajustes.',
+  AUTH_PERM_PAYMENT_METHODS_001:
+    'No tienes permiso para configurar Métodos de pago. Pídeselo al dueño de la tienda.',
+  PROD_TAX_APPROVE_001:
+    'Solo el dueño o el contador pueden aprobar cambios de impuestos de varios productos.',
   BANK_ACCOUNT_NOT_FOUND: 'No se encontró la cuenta bancaria.',
   BANK_ACCOUNT_DUPLICATE: 'Ya existe una cuenta bancaria con ese número.',
   BANK_ACCOUNT_ORG_MANAGED:
@@ -1904,6 +1910,14 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Este tipo de documento todavía no está disponible en la facturación de la plataforma.',
   INVOICING_FISCAL_COVERAGE_001:
     'Esta venta se cobró sin un documento fiscal emitido. Emite la factura o el documento equivalente.',
+  INVOICING_NOTE_REFUND_001:
+    'Los reembolsos de esta venta cambiaron. Vuelve a elegir cuáles incluye la nota.',
+  INVOICING_NOTE_REFUND_002:
+    'Esas unidades ya se devolvieron en un reembolso. Marca que la nota lo incluye o corrige las cantidades.',
+  INVOICING_NOTE_REFUND_003:
+    'Otra nota crédito ya incluye este reembolso. Si falta una parte, crea la nota desde la factura.',
+  INVOICING_NOTE_REFUND_004:
+    'La nota no tiene ningún producto de ese reembolso. Desmárcalo o agrega esos productos a la nota.',
   INVOICING_REFUND_UNCONFIRMED_001:
     'La pasarela todavía no confirma este reembolso, así que aún no se puede crear su nota crédito. Cuando lo confirme, o lo resuelvas en la orden, vuelve a intentarlo.',
   INVOICING_NOTE_LIMIT_001:
