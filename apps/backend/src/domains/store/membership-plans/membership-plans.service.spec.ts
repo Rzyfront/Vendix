@@ -38,6 +38,7 @@ function setup(plan: Record<string, unknown> = {}) {
   };
   const shippingTax = {
     assertCategoryAssignable: jest.fn(async () => undefined),
+    issuerContext: jest.fn(async () => ({ organization_id: 1 })),
     taxRowsForCategory: jest.fn(async (_client, { tax_is_inclusive }) => [
       {
         tax_rate_id: 5,
@@ -130,6 +131,23 @@ describe('MembershipPlansService · impuesto opcional', () => {
       tax_breakdown: { base: 100000, tax: 19000, total: 119000, name: 'IVA 19%' },
       product_taxes: [{ id: 9, name: 'IVA 5%' }],
     });
+  });
+
+  it('una lista lee la tienda una vez y cada impuesto una vez', async () => {
+    const t = setup();
+    const plans = await t.service.withTax([
+      { price: 100000, tax_category_id: 7 },
+      { price: 200000, tax_category_id: 7 },
+      { price: 50000 },
+      { price: 119000, tax_category_id: 7, tax_is_inclusive: true },
+    ]);
+    expect(plans.map((plan) => plan.tax_breakdown?.total)).toEqual([
+      119000, 238000, undefined, 119000,
+    ]);
+    expect(t.shippingTax.issuerContext).toHaveBeenCalledTimes(1);
+    expect(t.shippingTax.taxRowsForCategory).toHaveBeenCalledTimes(2);
+    for (const [, args] of t.shippingTax.taxRowsForCategory.mock.calls)
+      expect(args).toMatchObject({ store_id: STORE, issuer: { organization_id: 1 } });
   });
 
   it('si la tienda ya no puede cobrarlo, se cobra solo el precio', async () => {
