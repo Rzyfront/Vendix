@@ -3,6 +3,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Subject, of, throwError } from 'rxjs';
 
 import { PermissionTreeSelectorComponent } from '../../../private/modules/organization/roles/components/permission-tree-selector.component';
+import { PaginatedPermissionsResponse } from '../../../private/modules/organization/roles/interfaces/role.interface';
 import { OrgRolesService } from '../../../private/modules/organization/roles/services/org-roles.service';
 import { StoreRolePermissionsModalComponent } from '../../../private/modules/store/settings/roles/components/store-role-permissions-modal.component';
 import { StoreRolesService } from '../../../private/modules/store/settings/roles/services/store-roles.service';
@@ -17,6 +18,7 @@ const PERMISSIONS = [
   { id: 4, name: 'store:brands:read', status: 'active' },
   { id: 5, name: 'store:sin_clasificar', description: 'Permiso nuevo', status: 'active' },
 ];
+const page = (data: unknown[]) => of({ data } as unknown as PaginatedPermissionsResponse);
 const role = (scope: string, id = 7) => ({ id, name: 'Cajero', scope, _count: { user_roles: 4 } });
 
 describe('pantallas de permisos de un rol (QUI-1393)', () => {
@@ -41,7 +43,7 @@ describe('pantallas de permisos de un rol (QUI-1393)', () => {
     storeService.assignPermissions.and.returnValue(of({}));
     storeService.removePermissions.and.returnValue(of({}));
     orgService = jasmine.createSpyObj<OrgRolesService>(['getPermissions', 'getRolePermissions']);
-    orgService.getPermissions.and.returnValue(of({ data: PERMISSIONS } as never));
+    orgService.getPermissions.and.returnValue(page(PERMISSIONS));
     orgService.getRolePermissions.and.returnValue(of([1, 5, HIDDEN]));
 
     TestBed.configureTestingModule({
@@ -116,13 +118,11 @@ describe('pantallas de permisos de un rol (QUI-1393)', () => {
 
   it('organización: un permiso de la plataforma solo se ve si el rol lo tiene, y bloqueado', async () => {
     orgService.getPermissions.and.returnValue(
-      of({
-        data: [
-          ...PERMISSIONS,
-          { id: 6, name: 'system.test', is_system_permission: true },
-          { id: 8, name: 'system.health', is_system_permission: true },
-        ],
-      } as never),
+      page([
+        ...PERMISSIONS,
+        { id: 6, name: 'system.test', is_system_permission: true },
+        { id: 8, name: 'system.health', is_system_permission: true },
+      ]),
     );
     orgService.getRolePermissions.and.returnValue(of([1, 6]));
     await open(PermissionTreeSelectorComponent, role('organization'));

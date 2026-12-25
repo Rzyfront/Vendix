@@ -6,7 +6,7 @@ description: >
 license: MIT
 metadata:
   author: rzyfront
-  version: "2.0"
+  version: "2.1"
   scope: [root]
   auto_invoke:
     - "Adding backend permissions"
@@ -19,6 +19,7 @@ metadata:
     - "Fixing a 403 or a false «not configured» message for a base role"
     - "permission-role-coverage.guard.spec.ts failing in CI (Backend Guard Specs)"
     - "Editing PENDING_DECISION or the permission allowlists"
+    - "permission-catalog.guard.spec.ts failing, or classifying a permission for the roles screen"
 ---
 
 # Vendix Permissions
@@ -153,7 +154,24 @@ If a role can see the screen but lacks the permission, the button is hidden, or 
 - Cash register open modal: `loadError() === 'forbidden'` on 403 (`pos-session-open-modal.component.ts`) instead of an empty register list.
 - Frontend changes load `vendix-zoneless-signals`.
 
-### g. PR checklist (copy and paste)
+### g. Classify it in the catalog of the roles screen (QUI-1393)
+
+The store and organization role screens (`app-role-permissions-editor`) show permissions by module and theme from ONE hand-written catalog: `apps/frontend/src/app/shared/constants/permission-catalog/` (`store-permissions.ts` for `store:*`, `organization-permissions.ts`, `platform-permissions.ts`). It only describes: it never decides who may do what. Every new permission gets one line, inside the theme of its module, with the helper that says what it is:
+
+| Helper | «Solo ver» switches it on | Appears in «Delicados» |
+| --- | --- | --- |
+| `view(name, label, words)` | yes | no |
+| `viewSensitive(...)` | yes | yes (salaries, bank or legal data, security) |
+| `act(...)` | no | no |
+| `actSensitive(...)` | no | yes (money, deletes, settings, sensitive data) |
+
+- **«Solo ver» is a review, not a guess from the name or the verb.** List every handler it protects (step e). A read that exports in bulk, writes business data, or has no handler is `act`/`actSensitive`. **When in doubt, it is not «solo ver»**.
+- Label: plain Spanish, what the person can do («Devolver dinero», «Ver y descargar órdenes»), unique in its module. If one permission covers several actions, name them all. Words: everyday synonyms people would type.
+- Changing a handler (new verb, new export under an existing `*:read`) means reviewing its line again.
+- `apps/backend/src/domains/auth/permission-catalog.guard.spec.ts` (CI) fails when a seed permission is missing or repeated, or a «solo ver» protects something other than a GET/SSE. A POST that only calculates, or a GET that downloads one attachment, goes to `REVIEWED_POSTS` / `REVIEWED_DOWNLOADS` there after reading its code.
+- On screen, a permission the catalog does not know appears in «Otros» with its description and is kept on save.
+
+### h. PR checklist (copy and paste)
 
 ```markdown
 ### Permisos
@@ -164,7 +182,8 @@ If a role can see the screen but lacks the permission, the button is hidden, or 
 - [ ] Spec que fija la matriz y que seed = migración (patrón role-permission-gaps-f2.spec.ts)
 - [ ] Ningún GET concedido escribe, sube a S3, cambia estado ni exporta en masa (o va a PENDING_DECISION)
 - [ ] Front: sin permiso → botón oculto o aviso de permiso faltante, nunca «no configurado»/vacío
-- [ ] Guard verde: `permission-role-coverage.guard.spec.ts`
+- [ ] Catálogo de la pantalla de roles: módulo, tema, nombre claro, palabras, «solo ver» revisado a mano, delicado
+- [ ] Guards verdes: `permission-role-coverage.guard.spec.ts` y `permission-catalog.guard.spec.ts`
 ```
 
 ### Running the seed locally and pitfalls

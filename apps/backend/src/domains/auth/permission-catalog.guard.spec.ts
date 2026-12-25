@@ -30,7 +30,7 @@ interface Catalog {
 
 const CATALOG_PATH =
   'apps/frontend/src/app/shared/constants/permission-catalog';
-const SKILL = 'skills/vendix-permissions/SKILL.md, paso f';
+const SKILL = 'skills/vendix-permissions/SKILL.md, paso g';
 
 /** POST que solo calculan, validan o muestran un ejemplo: no guardan nada. */
 const REVIEWED_POSTS = new Set([
