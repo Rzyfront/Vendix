@@ -97,7 +97,8 @@ const TYPE_LABELS: Record<OrgAdjustmentType, string> = {
  *
  * 3 steps: UBICACIÓN → PRODUCTOS → CONFIRMAR. Mirrors the store-side
  * wizard pattern but emits a single `save` event carrying `auto_approve`
- * (true = aplicar inmediatamente, false = dejar pendiente).
+ * (true = queda aprobado, false = queda por aprobar). Las existencias cambian
+ * al guardar en los dos casos.
  */
 @Component({
   selector: 'app-org-adjustment-form-modal',
@@ -549,12 +550,11 @@ const TYPE_LABELS: Record<OrgAdjustmentType, string> = {
             />
             <div>
               <p class="text-sm font-medium text-text-primary">
-                Crear y aplicar inmediatamente
+                Aprobar de una vez
               </p>
               <p class="text-xs text-text-secondary mt-0.5">
-                Al activarlo, los movimientos de inventario se aplican al
-                guardar y no podrán revertirse. Si lo dejas desactivado, el
-                ajuste queda pendiente de aprobación.
+                Las existencias cambian de inmediato, marques o no esta casilla. Sin marcarla, solo
+                falta la aprobación. Un ajuste aprobado no se puede eliminar.
               </p>
             </div>
           </label>
@@ -596,7 +596,7 @@ const TYPE_LABELS: Record<OrgAdjustmentType, string> = {
               class="mr-2"
               slot="icon"
             />
-            Crear y aplicar
+            Cambiar existencias y aprobar
           </app-button>
         } @else {
           <app-button
@@ -608,7 +608,7 @@ const TYPE_LABELS: Record<OrgAdjustmentType, string> = {
             customClasses="!rounded-xl font-bold shadow-md shadow-primary-200 active:scale-95 transition-all !w-full !justify-center !py-3.5 !text-base"
           >
             <app-icon name="file-text" [size]="18" class="mr-2" slot="icon" />
-            Guardar pendiente
+            Cambiar existencias
           </app-button>
         }
 
@@ -637,7 +637,7 @@ const TYPE_LABELS: Record<OrgAdjustmentType, string> = {
                 (click)="onSubmit(false)"
                 [disabled]="isSubmitting() || hasMissingType()"
                 class="text-[var(--color-text-tertiary)] hover:text-[var(--color-text-secondary)] transition-colors p-1 disabled:opacity-40"
-                title="Guardar pendiente"
+                title="Cambiar existencias"
               >
                 <app-icon name="save" [size]="22" />
               </button>
@@ -647,7 +647,7 @@ const TYPE_LABELS: Record<OrgAdjustmentType, string> = {
                 (click)="onSubmit(true)"
                 [disabled]="isSubmitting() || hasMissingType()"
                 class="text-[var(--color-text-tertiary)] transition-colors p-1 disabled:opacity-40"
-                title="Crear y aplicar"
+                title="Cambiar existencias y aprobar"
               >
                 <app-icon name="check-circle" [size]="22" />
               </button>

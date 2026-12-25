@@ -131,7 +131,7 @@ export class AttendanceSessionService {
     return problem && NEEDS_HELP.includes(problem) ? 'help' : 'mark';
   });
 
-  /** Hay algo que hacer o que decir hoy: el acceso de la cabecera. */
+  /** Hay algo que hacer o que decir hoy: la opción del menú de la foto. */
   readonly hasAccess = computed(() => {
     const status = this.status();
     // Sin la primera respuesta, la ventana es donde está «Reintentar».
@@ -209,7 +209,7 @@ export class AttendanceSessionService {
     await this.consider();
   }
 
-  /** Desde el acceso de la cabecera o porque la persona ya está en el lugar. */
+  /** Desde el menú de la foto o porque la persona ya está en el lugar. */
   open(): void {
     this.clear('arrival', 'work');
     this.marked.set(null);

@@ -61,3 +61,25 @@ export function formatOrderLineQuantity(item: OrderLineQuantitySource): string {
   }
   return formatAmount(quantity);
 }
+
+/**
+ * Línea vendida por caja: «2 cajas ×6 (12 unidades)», o cadena vacía. Mismo
+ * texto que `formatTicketLinePackage` del backend (duplicada por la misma
+ * razón que la cascada de arriba).
+ */
+export function formatOrderLinePackage(item: OrderLineQuantitySource): string {
+  const quantity = toFiniteNumber(item.quantity) ?? 0;
+  const units = toFiniteNumber(item.stock_units_consumed) ?? 0;
+  // En una pesada `stock_units_consumed` son gramos, no el contenido de una caja.
+  const isWeighed = (toFiniteNumber(item.weight) ?? 0) > 0;
+  if (isWeighed || quantity <= 0 || units <= quantity) return '';
+
+  const stockUom = item.products?.stock_uom;
+  const measure = stockUom?.dimension === 'count' ? '' : stockUom?.code?.trim() || '';
+  const unit = ['', 'unit', 'und'].includes(measure.toLowerCase()) ? '' : measure;
+  const perBox = units / quantity;
+  const content = Number.isInteger(perBox)
+    ? ` ×${formatAmount(perBox)}${unit ? ` ${unit}` : ''}`
+    : '';
+  return `${formatAmount(quantity)} ${quantity === 1 ? 'caja' : 'cajas'}${content} (${formatAmount(units)} ${unit || 'unidades'})`;
+}

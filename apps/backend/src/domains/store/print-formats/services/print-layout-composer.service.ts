@@ -1349,6 +1349,63 @@ export class PrintLayoutComposerService {
     `;
   }
 
+  /**
+   * Tiquete de despacho en rollo: en 58 mm la columna de cantidad (15 %) partía
+   * «1.500 g» en «1.5 / 00 / g». Se ensancha lo justo para que ningún número ni
+   * unidad se parta, y el espacio sale de la descripción (mínimo 30 %). Si todo
+   * cabe, los anchos configurados quedan intactos.
+   */
+  private fitDispatchQuantityColumns(
+    columns: NonNullable<PrintFormatDefinition['columns']>,
+    section: any,
+    definition: PrintFormatDefinition,
+    items: StandardPrintDataModel['items'],
+  ): NonNullable<PrintFormatDefinition['columns']> {
+    const geometry = this.resolveDocumentGeometry(definition.paper);
+    const description = columns.find((c) => c.key === 'product_name');
+    if (!geometry.is_roll || !description || !columns.some((c) => c.key === 'dispatched_qty')) {
+      return columns;
+    }
+    const fontPt =
+      Number(this.resolveSectionStyle(section)?.fontSize) ||
+      definition.styles?.font_size_base_pt ||
+      9;
+    // Arial negrita (la del rollo): separador 0,28 em, dígito 0,56 em, letra hasta 0,89 em.
+    const wordMm = (word: string) =>
+      [...word].reduce((em, ch) => em + (/[.,]/.test(ch) ? 0.28 : /\d/.test(ch) ? 0.56 : 0.89), 0) *
+      fontPt *
+      0.3528;
+    const total = columns.reduce((sum, c) => sum + Number(c.width_percent || 0), 0);
+    const missing = (col: (typeof columns)[number]): number => {
+      const texts = items.map((item) =>
+        String(
+          col.key === 'quantity'
+            ? (item.quantity_formatted ?? item.quantity ?? '')
+            : (item.dispatched_qty_formatted ?? item.dispatched_qty ?? ''),
+        ),
+      );
+      const widest = Math.max(0, ...texts.flatMap((t) => t.split(/\s+/)).map(wordMm));
+      // 1,4 mm: relleno lateral de la celda (2 px por lado) más holgura.
+      const needed = Math.ceil(((widest + 1.4) / geometry.content_width_mm) * total);
+      return Math.max(0, needed - Number(col.width_percent || 0));
+    };
+    const extra = new Map(
+      columns
+        .filter((c) => c.key === 'quantity' || c.key === 'dispatched_qty')
+        .map((c) => [c.id, missing(c)] as const),
+    );
+    const wanted = [...extra.values()].reduce((sum, n) => sum + n, 0);
+    const available = Math.max(0, Number(description.width_percent || 0) - total * 0.3);
+    if (wanted === 0 || available === 0) return columns;
+    const share = Math.min(1, available / wanted);
+    const widen = (value: number) => Math.round(value * 100) / 100;
+    return columns.map((c) =>
+      c === description
+        ? { ...c, width_percent: widen(Number(c.width_percent) - wanted * share) }
+        : { ...c, width_percent: widen(Number(c.width_percent) + (extra.get(c.id) ?? 0) * share) },
+    );
+  }
+
   private renderItemsTableSection(
     section: any,
     definition: PrintFormatDefinition,
@@ -1356,7 +1413,12 @@ export class PrintLayoutComposerService {
     mode: 'dummy' | 'tokenized' = 'dummy',
   ): string {
     const items = data.items || [];
-    const columns = (definition.columns || []).filter((c) => c.enabled);
+    const columns = this.fitDispatchQuantityColumns(
+      (definition.columns || []).filter((c) => c.enabled),
+      section,
+      definition,
+      items,
+    );
 
     const theadThs = columns
       .map(
@@ -1428,6 +1490,9 @@ export class PrintLayoutComposerService {
                     if (showVariantAttr && item.variant_attributes) {
                       sublines += `<br><small class="item-sub item-variants">${this.compiler.escapeHtml(item.variant_attributes)}</small>`;
                     }
+                    if (item.package_label) {
+                      sublines += `<br><small class="item-sub item-package">${this.compiler.escapeHtml(item.package_label)}</small>`;
+                    }
                     if (isKitchen && item.packaging_label) {
                       sublines += `<br><strong class="item-packaging">${this.compiler.escapeHtml(String(item.packaging_label).toUpperCase())}</strong>`;
                     }
@@ -1467,6 +1532,9 @@ export class PrintLayoutComposerService {
                     break;
                   case 'quantity':
                     val = item.quantity_formatted ?? item.quantity;
+                    break;
+                  case 'dispatched_qty':
+                    val = item.dispatched_qty_formatted ?? item.dispatched_qty ?? '';
                     break;
                   case 'unit_price':
                     val = item.unit_price_formatted || `$${Number(item.unit_price).toLocaleString('es-CO')}`;
@@ -2298,6 +2366,29 @@ export class PrintLayoutComposerService {
     return `<div class="dt-dispatch-route" data-element-id="f_route" data-section-id="sec_footer" data-token="custom_variables.route_number">${parts.join(' · ')}</div>`;
   }
 
+  /**
+   * Variante, caja, adiciones y nota bajo el nombre, con las mismas banderas
+   * que la tabla genérica de productos. Sin datos devuelve '' (línea de hoy).
+   */
+  private renderDispatchItemDetails(
+    section: any,
+    item: StandardPrintDataModel['items'][number],
+  ): string {
+    const showNotes = section?.show_notes !== false;
+    const lines = [
+      section?.show_variant_attributes !== false ? item.variant_attributes : undefined,
+      item.package_label,
+      ...(item.addons ?? []).map(
+        (addon) => `+ ${addon.name}${showNotes && addon.note ? ` — ${addon.note}` : ''}`,
+      ),
+      showNotes && item.notes ? `Nota: ${item.notes}` : undefined,
+    ];
+    return lines
+      .filter((line): line is string => !!line)
+      .map((line) => `<div class="item-sub item-note">${this.compiler.escapeHtml(line)}</div>`)
+      .join('');
+  }
+
   private renderDispatchTicketSection(
     section: any,
     data: StandardPrintDataModel,
@@ -2359,10 +2450,10 @@ export class PrintLayoutComposerService {
                 <td class="col-idx">${this.compiler.escapeHtml(String(it.index ?? ''))}</td>
                 <td class="col-desc">
                   ${it.variant_sku && showSku ? `<div class="dt-sku">${this.compiler.escapeHtml(it.variant_sku)}</div>` : ''}
-                  <div>${this.compiler.escapeHtml(it.product_name || '')}</div>
+                  <div>${this.compiler.escapeHtml(it.product_name || '')}</div>${this.renderDispatchItemDetails(section, it)}
                 </td>
-                <td class="col-qty">${this.compiler.escapeHtml(String(it.quantity ?? 0))}</td>
-                <td class="col-qty">${this.compiler.escapeHtml(String(it.dispatched_qty ?? 0))}</td>
+                <td class="col-qty">${this.compiler.escapeHtml(String(it.quantity_formatted ?? it.quantity ?? 0))}</td>
+                <td class="col-qty">${this.compiler.escapeHtml(String(it.dispatched_qty_formatted ?? it.dispatched_qty ?? 0))}</td>
               </tr>`,
               )
               .join('')}

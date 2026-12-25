@@ -1072,6 +1072,14 @@ export class SessionsService {
     };
   }
 
+  /** Suma con signo de las diferencias de todos los cierres de la tienda. */
+  async getDifferenceTotal(): Promise<{ total: number }> {
+    const { _sum } = await this.prisma.cash_register_sessions.aggregate({
+      _sum: { difference: true },
+    });
+    return { total: Number(_sum.difference ?? 0) };
+  }
+
   async findOne(session_id: number) {
     const session = await this.prisma.cash_register_sessions.findFirst({
       where: { id: session_id },
