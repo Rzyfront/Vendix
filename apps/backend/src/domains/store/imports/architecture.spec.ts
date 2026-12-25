@@ -501,6 +501,10 @@ const SYSTEM_GENERATED =
 
 /** No es una carga de datos (§2.2 C10: avatar, logo, un adjunto…). */
 const NOT_BULK: Record<string, string> = {
+  'domains/auth/auth.controller.ts#AuthController.markPanelUiSeen':
+    SINGLE_RECORD,
+  'domains/auth/auth.controller.ts#AuthController.savePanelHidden':
+    SINGLE_RECORD,
   'domains/ecommerce/account/account.controller.ts#AccountController.uploadPaymentReceipt':
     PAYMENT_PROOF,
   'domains/ecommerce/checkout/checkout.controller.ts#CheckoutController.checkout':
