@@ -217,3 +217,69 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
     );
   });
 });
+
+describe('OrderDetailsPageComponent — «Registrar Pago» con un solo método', () => {
+  const pay = (response$: any, extra: Record<string, unknown> = {}) => {
+    const self = Object.create(OrderDetailsPageComponent.prototype) as any;
+    Object.assign(self, {
+      orderId: '5',
+      destroyRef: { onDestroy: () => () => undefined },
+      order: signal<any>({ id: 5 }),
+      isCreditOrder: signal(false),
+      isManualPayPending: signal(false),
+      isProcessingAction: signal(false),
+      showPayModal: signal(true),
+      payModalError: signal<unknown>(null),
+      settingsFacade: { tipPolicy: signal({ manualEnabled: false }) },
+      currencyService: { format: (n: number) => `$${n}` },
+      toastService: jasmine.createSpyObj('toast', ['success', 'error']),
+      loadData: jasmine.createSpy('loadData'),
+      maybeOfferCloseTableAfterPayment: jasmine.createSpy('cerrarMesa'),
+      ordersService: { flowPayOrder: jasmine.createSpy('flowPayOrder').and.returnValue(response$) },
+    });
+    self.onPaymentSubmitted({
+      storePaymentMethodId: 9,
+      methodType: 'cash_on_delivery',
+      mode: 'contado',
+      amount: 595,
+      ...extra,
+    });
+    return self;
+  };
+  const rejection = () =>
+    throwError(() =>
+      Object.assign(new Error('x'), {
+        errorCode: 'PAY_MULTI_TENDER_METHOD_NOT_ALLOWED',
+        cause: {
+          status: 400,
+          error: {
+            error_code: 'PAY_MULTI_TENDER_METHOD_NOT_ALLOWED',
+            message: 'Este método no sirve para registrar este cobro.',
+          },
+        },
+      }),
+    );
+
+  it('contra entrega no se anuncia como plata recibida', () => {
+    const self = pay(of({ order: {}, payment: {}, payment_recorded: false }));
+    expect(self.toastService.success).toHaveBeenCalledOnceWith('Queda por cobrar al entregar');
+    expect(self.maybeOfferCloseTableAfterPayment).not.toHaveBeenCalled();
+    expect(self.showPayModal()).toBeFalse();
+    expect(self.loadData).toHaveBeenCalled();
+  });
+
+  it('un cobro real se anuncia como siempre', () => {
+    const self = pay(of({ order: {}, payment: {} }));
+    expect(self.toastService.success).toHaveBeenCalledOnceWith('Pago registrado exitosamente');
+    expect(self.maybeOfferCloseTableAfterPayment).toHaveBeenCalled();
+  });
+
+  it('el rechazo solo habla de varios métodos si se eligieron varios', () => {
+    expect(pay(rejection()).toastService.error.calls.mostRecent().args[0]).not.toMatch(/varios/i);
+    const legs = [
+      { storePaymentMethodId: 1, methodType: 'cash', amount: 95 },
+      { storePaymentMethodId: 9, methodType: 'cash_on_delivery', amount: 500 },
+    ];
+    expect(pay(rejection(), { legs }).toastService.error.calls.mostRecent().args[0]).toMatch(/varios/i);
+  });
+});
