@@ -1,6 +1,6 @@
 import { InjectQueue } from '@nestjs/bullmq';
 import { Injectable, Optional } from '@nestjs/common';
-import type { Queue } from 'bullmq';
+import type { JobType, Queue } from 'bullmq';
 import { RequestContextService } from '@common/context/request-context.service';
 import { withJobOrigin } from '@common/queue/job-origin';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
@@ -20,7 +20,12 @@ import {
   importAnalyzeAiJobId,
   type ImportAnalyzeAiJobData,
 } from './import-analyze-ai.types';
-import { importAnalyzeJobId } from './import-analyze.types';
+import {
+  IMPORT_ANALYZE_JOB_NAME,
+  IMPORT_ANALYZE_JOB_RETENTION_SECONDS,
+  importAnalyzeJobId,
+  type ImportAnalyzeJobData,
+} from './import-analyze.types';
 
 /** Who enqueues: the request's user, or the run snapshot of a job (u4-05). */
 export interface ImportAiLaneActor {
@@ -62,13 +67,14 @@ export type ImportAiResumeQueueResult =
 /**
  * Who is behind an `analyzing` run according to BullMQ (u4-08):
  * - `alive`: some job of this reading runs or will run (either lane).
- * - `fast_lane`: the only jobs are finished ones of the fast lane at this
- *   revision; the AI lane does not own the run.
+ * - `after_ai`: the reading was handed back and that fast-lane pass will never
+ *   run again.
+ * - `fast_lane`: the analysis of this revision will never run again.
  * - `finished`: a job of the AI lane for this revision existed and will never
  *   run again.
  * - `none`: no job of this reading exists.
  */
-export type ImportAiLaneJobs = 'alive' | 'fast_lane' | 'finished' | 'none';
+export type ImportAiLaneJobs = 'alive' | 'after_ai' | 'fast_lane' | 'finished' | 'none';
 
 /** Row of `import_runs` the dispatcher reads. */
 interface DispatchRunRow {
@@ -87,6 +93,8 @@ interface DispatchRunRow {
 const SPENT_JOB_STATES = new Set(['completed', 'failed']);
 /** States of a job that has not started and can be removed. */
 const UNSTARTED_JOB_STATES = new Set(['waiting', 'delayed', 'prioritized']);
+/** Lists of the jobs that run or will run. */
+const LIVE_JOB_STATES: JobType[] = ['active', 'waiting', 'prioritized', 'delayed'];
 
 /**
  * The ONLY way into `import-analyze-ai` (§3.2, §7.2 «Regla de
@@ -106,7 +114,7 @@ export class ImportAiLaneDispatcher {
   constructor(
     private readonly prisma: StorePrismaService,
     @InjectQueue(IMPORT_ANALYZE_AI_QUEUE) private readonly queue: Queue,
-    /** Only read by {@link jobsOf}; nothing is queued here. */
+    /** Read by {@link jobsOf}; only {@link requeueAnalysis} queues here. */
     @Optional() @InjectQueue(IMPORT_ANALYZE_QUEUE) private readonly fastLane?: Queue,
   ) {}
 
@@ -284,32 +292,94 @@ export class ImportAiLaneDispatcher {
   }
 
   /**
-   * Jobs behind the reading of an `analyzing` run at its current revision,
-   * pause and acceptance (u4-08). Throws when BullMQ cannot be read: the
-   * caller must not guess.
+   * Jobs behind an `analyzing` run at its current revision, pause and
+   * acceptance (`accepted_at: null` = none registered; u4-08, u5-21). Throws
+   * when BullMQ cannot be read: the caller must not guess.
    */
   async jobsOf(run: {
+    id: number;
     public_id: string;
     revision: number;
     ai_pause_seq: number;
-    accepted_at: string;
+    accepted_at: string | null;
+    /** The barrier moved the run at this revision: its resume job owns it. */
+    resumed?: boolean;
   }): Promise<ImportAiLaneJobs> {
+    const { public_id, revision, ai_pause_seq: seq, accepted_at } = run;
+    const live = (job: { state: string }) => !SPENT_JOB_STATES.has(job.state);
     const ai = await this.statesOf(this.queue, [
-      importAnalyzeAiJobId(run.public_id, run.revision, run.ai_pause_seq, run.accepted_at),
-      importAiResumeJobId(run.public_id, run.ai_pause_seq),
-      importAiResumeNowJobId(run.public_id, run.ai_pause_seq),
+      ...(accepted_at === null ? [] : [importAnalyzeAiJobId(public_id, revision, seq, accepted_at)]),
+      importAiResumeJobId(public_id, seq),
+      importAiResumeNowJobId(public_id, seq),
     ]);
-    const fast = this.fastLane
-      ? await this.statesOf(this.fastLane, [
-          importAnalyzeJobId(run.public_id, run.revision),
-          importAnalyzeAfterAiJobId(run.public_id, run.revision, run.ai_pause_seq, run.accepted_at),
-        ])
-      : [];
-    if ([...ai, ...fast].some((job) => !SPENT_JOB_STATES.has(job.state))) return 'alive';
-    if (fast.length) return 'fast_lane';
-    // The resume ids do not say the revision: a finished one of an earlier
-    // analysis is not a job of this reading.
-    return ai.some((job) => job.revision === run.revision) ? 'finished' : 'none';
+    // The resume ids do not say the revision: one of an earlier analysis
+    // (still scheduled, or finished) is not a job of this reading.
+    if (ai.some((job) => live(job) && (run.resumed || job.revision === revision))) return 'alive';
+    if (this.fastLane) {
+      const first = await this.statesOf(this.fastLane, [importAnalyzeJobId(public_id, revision)]);
+      const back =
+        accepted_at === null
+          ? []
+          : await this.statesOf(this.fastLane, [importAnalyzeAfterAiJobId(public_id, revision, seq, accepted_at)]);
+      if ([...first, ...back].some(live)) return 'alive';
+      if (back.length) return 'after_ai';
+      if (first.length) return 'fast_lane';
+    }
+    if (ai.some((job) => job.revision === revision)) return 'finished';
+    return (await this.hasOtherLiveJob(run)) ? 'alive' : 'none';
+  }
+
+  /** A live job of this run and revision under any id, in either lane. */
+  private async hasOtherLiveJob(run: { id: number; revision: number }): Promise<boolean> {
+    for (const queue of [this.queue, this.fastLane]) {
+      const jobs = queue ? (await queue.getJobs(LIVE_JOB_STATES)).filter(Boolean) : [];
+      if (jobs.some(({ data }) => data?.run_id === run.id && data?.revision === run.revision)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Queues once more a fast-lane pass that has no live job (u5-21), with its
+   * own deterministic id: two sweeps make one job. `spent`: it was already
+   * the recovered one, so it is not tried again. `null`: nothing was queued.
+   */
+  async requeueAnalysis(
+    run: Omit<DispatchRunRow, 'status' | 'ai_consent'> & { user_id: number },
+    pass: { phase: 'initial' } | { phase: 'after_ai'; accepted_at: string },
+  ): Promise<'queued' | 'spent' | null> {
+    if (!this.fastLane) return null;
+    const jobId =
+      pass.phase === 'after_ai'
+        ? importAnalyzeAfterAiJobId(run.public_id, run.revision, run.ai_pause_seq, pass.accepted_at)
+        : importAnalyzeJobId(run.public_id, run.revision);
+    const existing = await this.fastLane.getJob(jobId);
+    const before = existing?.data as ImportAnalyzeJobData | undefined;
+    if (existing) {
+      if (!SPENT_JOB_STATES.has(await existing.getState())) return null;
+      if (before?.recovered) return 'spent';
+      await existing.remove();
+    }
+    const data: ImportAnalyzeJobData = {
+      run_id: run.id,
+      public_id: run.public_id,
+      store_id: run.store_id,
+      organization_id: run.organization_id,
+      user_id: run.user_id,
+      roles: before?.roles ?? [],
+      permissions: before?.permissions ?? [],
+      request_id: importRunRequestId(run.public_id),
+      revision: run.revision,
+      enqueued_at: new Date().toISOString(),
+      ...(pass.phase === 'after_ai' ? { phase: pass.phase } : {}),
+      recovered: true,
+    };
+    await this.fastLane.add(IMPORT_ANALYZE_JOB_NAME, withJobOrigin(data, 'job:importador/barrido', run.user_id), {
+      jobId,
+      attempts: 1,
+      removeOnComplete: { age: IMPORT_ANALYZE_JOB_RETENTION_SECONDS },
+      removeOnFail: { age: IMPORT_ANALYZE_JOB_RETENTION_SECONDS },
+    });
+    return 'queued';
   }
 
   /**

@@ -23,7 +23,7 @@ import { ImportAiLaneSlotsService } from './import-ai-lane-slots.service';
 import { ImportAiLaneReader } from './import-ai-lane-reader';
 import { ImportRereadRescueService } from './import-reread-rescue.service';
 import { ImportAnalysisRunWriter } from './import-analysis-run.writer';
-import { markRunningFailed } from './import-analysis-progress';
+import { IMPORT_AI_READING_FAILED_MESSAGE, markRunningFailed } from './import-analysis-progress';
 import {
   IMPORT_ANALYZE_AI_CHAIN_DELAY_MS,
   IMPORT_ANALYZE_AI_CONCURRENCY,
@@ -41,9 +41,6 @@ import {
   type ImportAnalyzeJobData,
 } from './import-analyze.types';
 
-const FAILED_MESSAGE =
-  'No pudimos terminar la lectura con IA por un problema técnico. Intenta de nuevo.';
-
 const NO_CONSENT_MESSAGE =
   'No encontramos tu permiso para leer con IA. Intenta de nuevo.';
 
@@ -52,13 +49,21 @@ const QUEUED_MESSAGE = 'En cola';
 
 /**
  * A failure of the database or Redis outside the reading itself repeats the
- * same job after 30 s, at most this many times (5 min in all; u4-08).
+ * same job after 30 s, at most this many times (5 min in all; u4-08) since
+ * the reading last saved a batch (u5-21).
  */
 export const IMPORT_ANALYZE_AI_INFRA_RETRIES = 10;
 export const IMPORT_ANALYZE_AI_INFRA_RETRY_MS = 30_000;
 
-/** Job data plus the retries of {@link IMPORT_ANALYZE_AI_INFRA_RETRIES} already used. */
-type AiLaneJobData = ImportAnalyzeAiJobData & { infra_retries?: number };
+type AiLaneJobData = ImportAnalyzeAiJobData & {
+  /** Retries of {@link IMPORT_ANALYZE_AI_INFRA_RETRIES} already used. */
+  infra_retries?: number;
+  /** The reader failed and the run could not be closed: this job only closes it. */
+  close_only?: true;
+};
+
+/** The reader failed and so did the write that closes the run (u5-21). */
+class ReadingNotClosedError extends Error {}
 
 /** The AI lane reads the run's consent and pause number too. */
 type AiLaneRunRow = ImportRunRow & {
@@ -97,7 +102,10 @@ type AiLaneRunRow = ImportRunRow & {
  *   that meets another change of the run being written waits 30 s (§7.6).
  * - Failures around the reading (u4-08): a database or Redis error before the
  *   barrier, or before / after the reader, repeats this same job (nothing is
- *   paid twice: it reads only `pages_pending`). When the retries or the job
+ *   paid twice: it reads only `pages_pending`). A reader that fails while the
+ *   run cannot be closed either is not repeated: the job only closes it, and
+ *   a batch in flight, which may be paid, asks for permission again (u5-21).
+ *   When the retries or the job
  *   itself cannot go on, a pause keeps `ai_consent.resume_error` and a run
  *   already `analyzing` ends `failed/analysis_infra`: never `analyzing`
  *   without a reader. A worker that dies is covered by
@@ -151,12 +159,17 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
         const deferred = data.resume === 'at_reset';
         const begun = await this.beginDeferredResume(job, token);
         if (typeof begun === 'string') return { outcome: begun };
+        if (begun.close_only) return { outcome: await this.closeReading(job, token, begun) };
+        const attempt = { advanced: false };
         try {
-          return { outcome: await this.read(job, token, begun, deferred) };
+          return { outcome: await this.read(job, token, begun, deferred, attempt) };
         } catch (error) {
           // The delay of this same job, or an end `read` already wrote.
           if (error instanceof DelayedError || error instanceof UnrecoverableError) throw error;
-          return this.retryRead(job, token, begun, error);
+          if (error instanceof ReadingNotClosedError) {
+            return this.retryClose(job, token, { ...begun, close_only: true, infra_retries: 0 }, error);
+          }
+          return this.retryRead(job, token, attempt.advanced ? { ...begun, infra_retries: 0 } : begun, error);
         }
       },
     );
@@ -171,7 +184,7 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
   private async beginDeferredResume(
     job: Job<ImportAnalyzeAiJobData>,
     token?: string,
-  ): Promise<ImportAnalyzeAiJobData | ImportAnalyzeAiOutcome> {
+  ): Promise<AiLaneJobData | ImportAnalyzeAiOutcome> {
     const { resume, infra_retries, ...rest } = job.data as AiLaneJobData;
     if (resume !== 'at_reset') return job.data;
     if (!this.pauses) {
@@ -292,12 +305,65 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
     return this.postpone(job, token, next, next, IMPORT_ANALYZE_AI_INFRA_RETRY_MS);
   }
 
+  /** Runs this job again in 30 s only to close the run. Never reads nor fails the run here. */
+  private async retryClose(
+    job: Job<ImportAnalyzeAiJobData>,
+    token: string | undefined,
+    data: AiLaneJobData,
+    error: unknown,
+  ): Promise<never> {
+    const retries = data.infra_retries ?? 0;
+    this.logger.warn(
+      `[ImportAnalyzeAi] run=${data.public_id} not closed (${retries}/${IMPORT_ANALYZE_AI_INFRA_RETRIES}): ${(error as Error)?.message ?? error}`,
+    );
+    let delayed = false;
+    if (retries < IMPORT_ANALYZE_AI_INFRA_RETRIES) {
+      try {
+        await job.updateData({ ...data, infra_retries: retries + 1 } as AiLaneJobData);
+        await job.moveToDelayed(Date.now() + IMPORT_ANALYZE_AI_INFRA_RETRY_MS, token);
+        delayed = true;
+      } catch (redisError) {
+        this.logger.error(
+          `[ImportAnalyzeAi] run=${data.public_id} close not delayed: ${(redisError as Error)?.message ?? redisError}`,
+        );
+      }
+    }
+    if (delayed) throw new DelayedError();
+    // The job ends `failed`: `AiPauseService.sweepOrphans` closes the run.
+    throw new UnrecoverableError('IMPORT_AI_LANE_NOT_CLOSED');
+  }
+
+  /**
+   * End of a reading whose reader failed (`close_only`): with a batch in
+   * flight the person is asked again for what is left, as the sweep does;
+   * otherwise `failed/analysis_infra`. The AI is not called.
+   */
+  private async closeReading(
+    job: Job<ImportAnalyzeAiJobData>,
+    token: string | undefined,
+    data: AiLaneJobData,
+  ): Promise<ImportAnalyzeAiOutcome> {
+    let failed: boolean;
+    try {
+      if (await this.pauses?.askAgain(data)) return 'paused';
+      failed = await this.closeFailed(data);
+    } catch (error) {
+      return this.retryClose(job, token, data, error);
+    }
+    if (failed) throw new UnrecoverableError('IMPORT_AI_LANE_FAILED');
+    // Someone else moved it, or an earlier close was saved without an answer.
+    await this.progress.publishPersisted({ public_id: data.public_id, store_id: data.store_id });
+    return 'cancelled';
+  }
+
   private async read(
     job: Job<ImportAnalyzeAiJobData>,
     token: string | undefined,
-    data: ImportAnalyzeAiJobData,
+    data: AiLaneJobData,
     /** This job just passed the barrier of a deferred resume. */
     resumed: boolean,
+    /** `advanced`: this pass saved at least one batch. */
+    attempt: { advanced: boolean },
   ): Promise<ImportAnalyzeAiOutcome> {
     const run = (await this.runs.findForWorker(data.run_id)) as AiLaneRunRow | null;
     if (
@@ -372,6 +438,8 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
     let lastProgress: StageProgress[] = Array.isArray(run.stage_progress)
       ? (run.stage_progress as StageProgress[])
       : initialImportStageProgress();
+    let reports = 0;
+    let answered = false;
     try {
       const result = await this.reader.read({
         run,
@@ -392,6 +460,9 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
         // are checked between batches (`isCancelled`) and, between writes,
         // at most every second.
         report: async (progress) => {
+          // The first report opens the stage; each later one follows a saved batch.
+          reports += 1;
+          if (reports > 1) attempt.advanced = true;
           const step = cadence.step(progress);
           lastProgress = step.progress;
           const saved = step.persist
@@ -402,6 +473,7 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
           return saved;
         },
       });
+      answered = true;
       if (result.outcome === 'paused' && deadlineReached) {
         // Stopped by the deadline, not by a pause: the run is still reading.
         const current = (await this.runs.findForWorker(run.id)) as AiLaneRunRow | null;
@@ -422,15 +494,21 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
         return 'paused';
       }
     } catch (error) {
-      this.logger.error(
-        `[ImportAnalyzeAi] run=${data.public_id} failed: ${(error as Error)?.message ?? error}`,
-      );
+      // The reader had finished: the error is around it (`retryRead`).
+      if (answered) throw error;
+      const reason = (error as Error)?.message ?? String(error);
+      this.logger.error(`[ImportAnalyzeAi] run=${data.public_id} failed: ${reason}`);
       if (data.reread) {
         if ((await this.rescueReread(data)) === false) return 'cancelled';
         throw new UnrecoverableError('IMPORT_AI_LANE_FAILED');
       }
-      const progress = markRunningFailed(lastProgress, FAILED_MESSAGE);
-      const failed = await this.writer.fail(run, 'analysis_infra', progress);
+      const progress = markRunningFailed(lastProgress, IMPORT_AI_READING_FAILED_MESSAGE);
+      let failed: boolean;
+      try {
+        failed = await this.writer.fail(run, 'analysis_infra', progress);
+      } catch {
+        throw new ReadingNotClosedError(reason);
+      }
       if (!failed) return 'cancelled';
       await this.publish(run, 'failed', progress);
       throw new UnrecoverableError('IMPORT_AI_LANE_FAILED');
@@ -458,7 +536,9 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
       this.logger.log(
         `[ImportAnalyzeAi] run=${data.public_id} reached ${IMPORT_LIMITS.aiJobChainAfterMs / 60_000} min: chained`,
       );
-      return this.postpone(job, token, data, resumed ? data : null, IMPORT_ANALYZE_AI_CHAIN_DELAY_MS);
+      const next: AiLaneJobData = attempt.advanced ? { ...data, infra_retries: 0 } : data;
+      const save = resumed || next.infra_retries !== data.infra_retries ? next : null;
+      return this.postpone(job, token, next, save, IMPORT_ANALYZE_AI_CHAIN_DELAY_MS);
     }
 
     // Cancelled or superseded while reading: nothing goes back to the fast
@@ -478,7 +558,7 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
       if ((await this.rescueReread(data)) === false) return 'cancelled';
       throw new UnrecoverableError('IMPORT_AI_LANE_HANDBACK_FAILED');
     }
-    const progress = markRunningFailed(lastProgress, FAILED_MESSAGE);
+    const progress = markRunningFailed(lastProgress, IMPORT_AI_READING_FAILED_MESSAGE);
     const failed = await this.writer.fail(run, 'analysis_infra', progress);
     if (!failed) return 'cancelled';
     await this.publish(run, 'failed', progress);
@@ -514,10 +594,9 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
   }
 
   /**
-   * `analyzing → failed/analysis_infra` of the reading this job owns (its
-   * revision, pause and acceptance). Never throws: a run that cannot be
-   * written now is left to `AiPauseService.sweepOrphans`. A reread is
-   * rescued: its preview was already usable.
+   * {@link closeFailed} that never throws: a run that cannot be written now
+   * is left to `AiPauseService.sweepOrphans`. A reread is rescued: its
+   * preview was already usable.
    */
   private async failInfra(data: ImportAnalyzeAiJobData): Promise<void> {
     if (data.reread) {
@@ -525,26 +604,7 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
       return;
     }
     try {
-      const run = (await this.runs.findForWorker(data.run_id)) as AiLaneRunRow | null;
-      if (
-        !run ||
-        run.status !== 'analyzing' ||
-        run.revision !== data.revision ||
-        (run.ai_pause_seq ?? 0) !== data.pause_seq ||
-        !hasRegisteredAiConsent(run.ai_consent) ||
-        run.ai_consent.accepted_at !== data.accepted_at
-      ) {
-        return;
-      }
-      const progress = markRunningFailed(
-        Array.isArray(run.stage_progress)
-          ? (run.stage_progress as StageProgress[])
-          : initialImportStageProgress(),
-        FAILED_MESSAGE,
-      );
-      if (await this.writer.fail(run, 'analysis_infra', progress)) {
-        await this.publish(run, 'failed', progress);
-      }
+      await this.closeFailed(data);
     } catch (error) {
       this.logger.error(
         `[ImportAnalyzeAi] run=${data.public_id} not closed: ${(error as Error)?.message ?? error}`,
@@ -578,6 +638,33 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
       );
       return null;
     }
+  }
+
+  /**
+   * `analyzing → failed/analysis_infra` of the reading this job owns (its
+   * revision, pause and acceptance). `false`: it is no longer its reading.
+   */
+  private async closeFailed(data: ImportAnalyzeAiJobData): Promise<boolean> {
+    const run = (await this.runs.findForWorker(data.run_id)) as AiLaneRunRow | null;
+    if (
+      !run ||
+      run.status !== 'analyzing' ||
+      run.revision !== data.revision ||
+      (run.ai_pause_seq ?? 0) !== data.pause_seq ||
+      !hasRegisteredAiConsent(run.ai_consent) ||
+      run.ai_consent.accepted_at !== data.accepted_at
+    ) {
+      return false;
+    }
+    const progress = markRunningFailed(
+      Array.isArray(run.stage_progress)
+        ? (run.stage_progress as StageProgress[])
+        : initialImportStageProgress(),
+      IMPORT_AI_READING_FAILED_MESSAGE,
+    );
+    if (!(await this.writer.fail(run, 'analysis_infra', progress))) return false;
+    await this.publish(run, 'failed', progress);
+    return true;
   }
 
   /** The last pages read may still be held back by the 5-second cadence. */

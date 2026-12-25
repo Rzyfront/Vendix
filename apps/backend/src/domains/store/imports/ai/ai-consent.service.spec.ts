@@ -11,6 +11,7 @@ jest.mock('@common/services/s3.service', () => ({
 }));
 
 import { randomUUID } from 'node:crypto';
+import { importAiAcceptedMark } from '../analysis/import-analyze-ai.types';
 import { ImportAiLaneDispatcher } from '../analysis/import-ai-lane.dispatcher';
 import { pdfTextLaneOutcome } from '../extract/document/pdf-text-table.extractor';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
@@ -268,6 +269,8 @@ describe('AiConsentService (u4-04, §7.2 E2e, §8.3, §8.4)', () => {
       expect(result).toEqual({ revision: 4, status: 'analyzing', needs_input_reason: null });
       const after = fresh(w, run);
       expect(after.status).toBe('analyzing');
+      // u5-21: the sweep knows this acceptance even if Redis loses its job.
+      expect(after.ai_resume_job_id).toBe(importAiAcceptedMark(4, after.ai_pause_seq ?? 0, after.ai_consent.accepted_at));
       expect(after.ai_consent).toMatchObject({
         mode: 'range',
         ranges: [{ source_id: pdf.id, from: 1, to: 10 }],
@@ -395,6 +398,7 @@ describe('AiConsentService (u4-04, §7.2 E2e, §8.3, §8.4)', () => {
         'IMPORT_RUN_ENQUEUE_FAILED',
       );
       const after = fresh(w, run);
+      expect(fresh(w, run).ai_resume_job_id).toBeNull();
       expect(after.status).toBe('needs_input');
       expect(after.needs_input_reason).toBe('ai_consent');
       expect(after.ai_consent).toEqual({ estimate });

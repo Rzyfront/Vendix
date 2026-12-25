@@ -138,7 +138,7 @@ function build(consent: unknown = null) {
   );
   const hooks = { afterMove: jest.fn(async () => undefined) };
   const rescue = new ImportRereadRescueService(prisma, staging, decisions, hooks as any);
-  const pause = new AiPauseService(prisma, dispatcher, {} as any, {} as any, undefined, hooks as any, undefined, rescue);
+  const pause = new AiPauseService(prisma, dispatcher, {} as any, {} as any, undefined, hooks as any, undefined, undefined, rescue);
   const ask = jest.fn(async () => ({
     data: {
       document_kind: 'list',

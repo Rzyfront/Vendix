@@ -17,7 +17,10 @@ export interface ApplyProgress {
   done: readonly ImportTargetKey[];
 }
 
-type LoadId = Pick<ImportRunView, 'public_id' | 'revision'>;
+/** An undo keeps the revision of its load: its `status` tells them apart. */
+type LoadId = Pick<ImportRunView, 'public_id' | 'revision'> & Partial<Pick<ImportRunView, 'status'>>;
+
+const stageOf = (view: LoadId): 'applying' | 'reverting' => (view.status === 'reverting' ? 'reverting' : 'applying');
 
 const NOTHING: ApplyProgress = { percent: 0, current: null, done: [] };
 
@@ -30,7 +33,7 @@ export function nextApplyProgress(
   view: LoadId,
   event: ImportProgressEvent | null,
 ): ApplyProgress {
-  if (!event || event.status !== 'applying' || event.public_id !== view.public_id) return before;
+  if (!event || event.status !== stageOf(view) || event.public_id !== view.public_id) return before;
   const current = event.target ?? before.current;
   const done = new Set(before.done);
   if (before.current && before.current !== current) done.add(before.current);
@@ -43,10 +46,19 @@ export function rememberApplyProgress(view: LoadId, progress: ApplyProgress): vo
   try {
     sessionStorage.setItem(
       STORAGE_KEY,
-      JSON.stringify({ public_id: view.public_id, revision: view.revision, ...progress }),
+      JSON.stringify({ public_id: view.public_id, revision: view.revision, stage: stageOf(view), ...progress }),
     );
   } catch {
     // Without storage the bar waits for the next event.
+  }
+}
+
+/** A new undo starts from zero, also after another one of the same import. */
+export function forgetApplyProgress(): void {
+  try {
+    sessionStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // Nothing was remembered.
   }
 }
 
@@ -54,6 +66,7 @@ export function recallApplyProgress(view: LoadId): ApplyProgress {
   try {
     const saved = JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? 'null') as Record<string, unknown> | null;
     if (saved?.['public_id'] !== view.public_id || saved['revision'] !== view.revision) return NOTHING;
+    if (saved['stage'] !== stageOf(view)) return NOTHING;
     const { percent, current, done } = saved;
     if (typeof percent !== 'number' || !(percent >= 0 && percent <= 100) || !Array.isArray(done)) return NOTHING;
     return {

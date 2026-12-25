@@ -27,7 +27,7 @@ import { AiEstimatePort } from './ai-estimate.port';
 import { hasRegisteredAiConsent, isAiConsentAcceptedBefore } from './ai-consent';
 import { ImportRereadRescueService, rereadMarkOf } from './import-reread-rescue.service';
 import { ImportAnalysisRunWriter } from './import-analysis-run.writer';
-import { markRunningFailed } from './import-analysis-progress';
+import { IMPORT_ANALYSIS_FAILED_MESSAGE, markRunningFailed } from './import-analysis-progress';
 import {
   IMPORT_ANALYZE_ESTIMATE_TIMEOUT_MS,
   IMPORT_ANALYZE_MAX_SLOT_WAIT_MS,
@@ -41,8 +41,6 @@ import { IMPORT_ANALYZE_LOCK_DURATION_MS } from '../extract/tabular/tabular-limi
 
 const TIMEOUT_MESSAGE =
   'El análisis superó el tiempo máximo de 10 minutos. Puedes ver lo que se alcanzó a leer o intentarlo con menos archivos.';
-const FAILED_MESSAGE =
-  'No pudimos terminar el análisis por un problema técnico. Intenta de nuevo.';
 const SLOT_WAIT_MESSAGE =
   'La tienda tiene otros análisis en curso desde hace demasiado tiempo. Intenta de nuevo en unos minutos.';
 
@@ -315,7 +313,7 @@ export class ImportAnalyzeProcessor extends WorkerHost {
       const failed = await this.fail(
         run,
         lastProgress,
-        FAILED_MESSAGE,
+        IMPORT_ANALYSIS_FAILED_MESSAGE,
         'analysis_infra',
       );
       if (!failed) return 'cancelled';

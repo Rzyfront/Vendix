@@ -10,15 +10,19 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
+import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
 import { AlertBannerComponent } from '../../../../../../../shared/components/alert-banner/alert-banner.component';
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { ModalComponent } from '../../../../../../../shared/components/modal/modal.component';
+import { importUndoUntil } from '../../../../../../../shared/constants/import-decisions';
 import type { ImportTargetKey } from '../../../../../../../shared/constants/imports-contract';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
+import { formatStoreDate } from '../../../../../../../shared/utils/date.util';
 import { IMPORT_CONFIRM_COPY } from '../../constants/copy/apply';
 import { IMPORT_TARGET_LABELS } from '../../constants/copy/common';
+import { importShortDate } from '../../constants/copy/history';
 import { IMPORT_REVIEW_COPY } from '../../constants/copy/review';
 import { IMPORT_TARGET_ICONS } from '../../constants/import-target-icons';
 import { importBlockedTables, importReviewSummary, importTableStaysOut } from '../../pages/run/review/review-model';
@@ -63,7 +67,7 @@ interface ConfirmLine {
               </li>
             }
           </ul>
-          <p class="text-xs text-text-secondary" data-testid="not-undone">{{ copy.notUndone }}</p>
+          <p class="text-xs text-text-secondary" data-testid="not-undone">{{ copy.notUndone(undoUntil()) }}</p>
         }
         @if (error()) {
           <div role="alert">
@@ -83,6 +87,7 @@ interface ConfirmLine {
 export class ImportConfirmModalComponent {
   private readonly api = inject(ImportApplyApi);
   private readonly currency = inject(CurrencyFormatService);
+  private readonly settings = inject(StoreSettingsFacade);
   private readonly destroyRef = inject(DestroyRef);
 
   /** The import exactly as «Revisar» shows it. */
@@ -106,6 +111,13 @@ export class ImportConfirmModalComponent {
   readonly saveOnly = computed(() => this.mode() === 'save_only');
   private readonly summary = computed(() => importReviewSummary(this.view()));
   readonly total = computed(() => this.summary().create + this.summary().update);
+
+  /** The 7 days count from the end of the load: at least until this day. */
+  readonly undoUntil = computed(() => {
+    const tz = this.settings.timezone();
+    const now = new Date();
+    return importShortDate(formatStoreDate(importUndoUntil(now), tz), formatStoreDate(now, tz));
+  });
 
   readonly lines = computed<ConfirmLine[]>(() => {
     const sum = this.summary();

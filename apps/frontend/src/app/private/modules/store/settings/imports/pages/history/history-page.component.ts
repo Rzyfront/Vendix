@@ -47,6 +47,7 @@ import {
   type ImportStatusBadgeInput,
   importStatusBadge,
 } from '../../components/import-status-badge/import-status-badge';
+import { ImportRevertDialogComponent } from '../../components/import-revert-dialog/import-revert-dialog.component';
 import { ImportStatusBadgeComponent } from '../../components/import-status-badge/import-status-badge.component';
 import {
   IMPORT_COMMON_COPY,
@@ -60,6 +61,7 @@ import {
   type ImportHistoryVia,
   importShortDate,
 } from '../../constants/copy/history';
+import { IMPORT_REVERT_COPY } from '../../constants/copy/revert';
 import { IMPORTS_BASE_ROUTE } from '../../constants/import-return';
 import {
   ImportHistoryApi,
@@ -157,6 +159,7 @@ export interface ImportHistoryItem {
     ConfirmationModalComponent,
     EmptyStateComponent,
     ImportOriginBadgeComponent,
+    ImportRevertDialogComponent,
     ImportStatusBadgeComponent,
     ListSearchBarComponent,
     LoadDetailModalComponent,
@@ -300,6 +303,15 @@ export interface ImportHistoryItem {
         (closed)="original.set(null)"
       />
     }
+    @if (toRevert(); as row) {
+      <app-import-revert-dialog
+        [publicId]="row.public_id ?? ''"
+        [number]="row.number ?? 0"
+        (closed)="toRevert.set(null)"
+        (started)="onRevertStarted(row)"
+        (refused)="load(true)"
+      />
+    }
     @if (loadId(); as id) {
       <app-import-load-detail-modal [loadId]="id" (closed)="loadId.set(null)" />
     }
@@ -331,6 +343,8 @@ export class ImportHistoryPageComponent {
   readonly toDiscard = signal<ImportHistoryRow | null>(null);
   /** The import whose original file is open. */
   readonly original = signal<ImportHistoryRow | null>(null);
+  /** The import whose «Deshacer» is open. */
+  readonly toRevert = signal<ImportHistoryRow | null>(null);
   /** The template or Vex load whose detail is open. */
   readonly loadId = signal<number | null>(null);
 
@@ -411,6 +425,14 @@ export class ImportHistoryPageComponent {
         WITH_ORIGINAL.includes(state.status) &&
         this.canSeeOriginal(),
       action: ({ row }: ImportHistoryItem) => this.original.set(row),
+    },
+    {
+      label: ({ row }: ImportHistoryItem) => IMPORT_REVERT_COPY.actionOf(row.number ?? 0),
+      tooltip: IMPORT_REVERT_COPY.action,
+      icon: 'rotate-ccw',
+      variant: 'danger',
+      show: ({ row }: ImportHistoryItem) => row.available_actions.includes('revert'),
+      action: ({ row }: ImportHistoryItem) => this.toRevert.set(row),
     },
     {
       label: ({ row }: ImportHistoryItem) => this.copy.discardImport(row.number ?? 0),
@@ -537,6 +559,12 @@ export class ImportHistoryPageComponent {
 
   startImport(): void {
     void this.router.navigate([IMPORTS_BASE_ROUTE, 'new']);
+  }
+
+  /** Its own screen follows the undo and tells how it ended. */
+  onRevertStarted(row: ImportHistoryRow): void {
+    this.toRevert.set(null);
+    void this.router.navigate([IMPORTS_BASE_ROUTE, row.public_id]);
   }
 
   onDiscardOpenChange(open: boolean): void {

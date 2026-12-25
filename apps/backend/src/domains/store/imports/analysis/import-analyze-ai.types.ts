@@ -68,6 +68,15 @@ export const importAnalyzeAiJobId = (
   `analyze-ai-${publicId}-r${revision}-p${pauseSeq}-a${importAiConsentKey(acceptedAt)}`;
 
 /**
+ * `import_runs.ai_resume_job_id` of a reading accepted with `ai-read`
+ * (u5-21), written in the statement that moves the run to `analyzing`: the
+ * sweep then knows that this revision belongs to the AI lane although BullMQ
+ * lost its job. Not the job id itself, which does not fit the column (64).
+ */
+export const importAiAcceptedMark = (revision: number, pauseSeq: number, acceptedAt: string): string =>
+  `ai-read-r${revision}-p${pauseSeq}-a${importAiConsentKey(acceptedAt)}`;
+
+/**
  * Fast-lane job that takes the AI lane's tables back (stages 4–7). Distinct
  * from `importAnalyzeJobId` so it is not deduplicated against the first pass,
  * and per acceptance so the hand-back of a re-acceptance is not swallowed by
