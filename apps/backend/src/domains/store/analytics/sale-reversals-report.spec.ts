@@ -67,6 +67,8 @@ const sale = (id: number, extra: Record<string, unknown> = {}) => ({
 });
 
 const ANSWERS: Array<[RegExp, unknown[]]> = [
+  // First: it also mentions the refunds.
+  [/AS origin/, []],
   [/AS in_cash/, []], // what refunds took out of the cash registers (QUI-1378)
   [/e\.event_type = \?/, []], // explanations (QUI-1378)
   [/AS revenue/, [{ revenue: '100000' }]],
@@ -169,7 +171,6 @@ const ANSWERS: Array<[RegExp, unknown[]]> = [
   }]],
   [/o\.order_number/, [sale(1), sale(2, { state: 'cancelled' }), sale(3), sale(4)]],
   // QUI-1378 — cash session: the sessions of the day and what ties each order to one.
-  [/AS origin/, []],
   [/s\.opened_by/, []],
   [/cash_register_movements/, []],
 ];
@@ -801,15 +802,15 @@ describe('QUI-1349 · «Devoluciones y cancelaciones»', () => {
         };
         prisma.cash_register_movements.findMany
           .mockResolvedValueOnce(movements as never)
-          .mockResolvedValueOnce([out] as never);
-        prisma.refunds.findMany.mockResolvedValueOnce([REFUND] as never);
+          .mockResolvedValueOnce([]);
+        prisma.refunds.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([REFUND] as never);
         let result!: Awaited<ReturnType<typeof service.forCashSession>>;
         await answering('FROM payments p', [paid], () =>
-          answering('FROM refunds r', [{ ...base, id: 51, order_id: 2, amount: '26600', created_at: at('18:00') }], () =>
+          answering('FROM refunds r', [{ ...base, id: 51, order_id: 2, amount: '26600', created_at: at('18:00'), notes: REFUND.notes }], () =>
             answering('s\\.opened_by', [window, later], () =>
               answering('AS origin', [
                 { ...link(2, 77), paid_out: false },
-                { order_id: 2, origin: 77, session_id: 79, collected: false, paid_out: true },
+                { order_id: 2, origin: 77, session_id: 79, collected: false, paid_out: true, cancelled_at: at('18:00') },
               ], async () => {
                 result = await service.forCashSession(scope as never);
               }),
@@ -818,7 +819,7 @@ describe('QUI-1349 · «Devoluciones y cancelaciones»', () => {
         );
         return result;
       };
-      const refundsRead = () => queries.find((q) => /FROM refunds r/.test(q.text))!.values;
+      const refundsRead = () => queries.find((q) => /FROM refunds r\s+JOIN orders/.test(q.text))!.values;
 
       it('el turno de donde salió el efectivo muestra la orden, su devolución y el dinero', async () => {
         const data = await read(later, [out]);
@@ -842,8 +843,77 @@ describe('QUI-1349 · «Devoluciones y cancelaciones»', () => {
 
       it('el turno donde se cobró ya no la muestra: sale una sola vez', async () => {
         const data = await read(window, []);
-        expect(data.rows.filter((r) => r.kind === 'cancellation' && r.order_id === 2)).toEqual([]);
-        expect(refundsRead()).not.toContainEqual([51]);
+        expect(data.rows.filter((r) => r.order_id === 2)).toEqual([]);
+      });
+    });
+
+    describe('cancelada por alguien sin caja, cobrada por transferencia', () => {
+      // Order 2 (26.600) comes from #77; support (99) cancels it at 18:00.
+      const NOTES = 'Cancelación ADR-13; pierna pago #1 (bank_transfer)';
+      const read = async (
+        scope: { id: number },
+        { own = [] as object[], elsewhere = [] as object[], created_at = at('18:00'), links = [link(2, 77)] as object[] } = {},
+      ) => {
+        const [base] = ANSWERS.find(([p]) => p.source === 'FROM refunds r')![1] as object[];
+        const candidate = { id: 52, cash_session_id: null, notes: NOTES };
+        prisma.cash_register_movements.findMany
+          .mockResolvedValueOnce([])
+          .mockResolvedValueOnce(elsewhere as never);
+        prisma.refunds.findMany
+          .mockResolvedValueOnce(own as never)
+          .mockResolvedValueOnce([candidate] as never);
+        const transfer = {
+          id: 1, order_id: 2, paid_at: at('17:00'), collector_id: 7, collector_name: 'Ana Ruiz',
+          method: 'Transferencia', amount: '26600', is_cash: false,
+        };
+        const leg = {
+          ...base, id: 52, order_id: 2, amount: '26600', created_at, notes: NOTES, person_id: 99,
+          refund_method: 'original_payment', payment_id: 1, payment_method: 'Transferencia', payment_is_cash: false,
+        };
+        let result!: Awaited<ReturnType<typeof service.forCashSession>>;
+        await answering('FROM payments p', [transfer], () =>
+          answering('FROM refunds r', [leg], () =>
+            answering('s\\.opened_by', [window, other], () =>
+              answering('AS origin', links, async () => {
+                result = await service.forCashSession(scope as never);
+              }),
+            ),
+          ),
+        );
+        return { ...result, rows: result.rows.filter((r) => r.order_id === 2) };
+      };
+
+      it('el cierre de su caja muestra la devolución, el medio y el dinero', async () => {
+        const data = await read({ ...window, store_id: 1 } as never);
+        expect(buildCloseReversals(data, [], true)).toMatchObject({
+          cancellations: { count: 1, total: 26600 }, refunds: { count: 1, total: 26600 },
+          money: { cash_out: 0, other_out: 26600, never_entered: 0 },
+        });
+        expect(data.rows.find((r) => r.kind === 'refund')!.refund_paid_by).toEqual(['Transferencia']);
+        const [{ where }] = prisma.refunds.findMany.mock.calls.at(-1) as any;
+        expect(where).toMatchObject({ cash_session_id: null, orders: { store_id: 1 } });
+        expect(JSON.stringify(where)).not.toContain('processed_by_user_id');
+      });
+
+      it('la otra caja abierta no la muestra, aunque la regla del cierre la reclame', async () => {
+        const own = [{ id: 52, cash_session_id: null, notes: NOTES }];
+        expect((await read({ ...window, ...other }, { own })).rows).toEqual([]);
+      });
+
+      it('pagada a mano desde otra caja, es de esa', async () => {
+        const elsewhere = [{ type: 'refund', reference: 'refund:52' }];
+        await read(window, { elsewhere });
+        const { values } = queries.find((q) => /FROM refunds r\s+JOIN orders/.test(q.text))!;
+        expect(values).toContainEqual([]);
+      });
+
+      it('la devolución de una cancelación anterior no sigue a la orden de ahora', async () => {
+        // Cancelled at 14:00, with cash from #78, and again at 18:00.
+        const first = { order_id: 2, origin: 77, session_id: 78, collected: false, paid_out: true, cancelled_at: at('14:00') };
+        const again = { created_at: at('14:00'), links: [link(2, 77), first] };
+        const kinds = async (scope: { id: number }) => (await read(scope, again)).rows.map((r) => r.kind);
+        expect(new Set(await kinds(window))).toEqual(new Set(['cancellation']));
+        expect(await kinds({ ...window, ...other })).toEqual(['refund']);
       });
     });
 

@@ -52,6 +52,10 @@ export const CANCELLATION_REFUND_NOTES = [
   'Cancelación ADR-13;',
 ] as const;
 
+/** The refund was left by cancelling its order, whatever the order is now. */
+export const isCancellationRefund = (notes: string | null | undefined): boolean =>
+  CANCELLATION_REFUND_NOTES.some((start) => notes?.startsWith(start));
+
 /** Cash movement of a cancelled order. Its refund does not say the session. */
 export const CANCELLATION_CASH_OUT = {
   reference: 'order_cancelled',

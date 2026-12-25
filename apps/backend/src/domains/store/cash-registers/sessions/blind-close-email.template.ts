@@ -216,8 +216,13 @@ export function buildBlindCloseEmail(
     ...productLines(r, money),
     ...discountLines(r, money),
     'DEVOLUCIONES Y CANCELACIONES',
-    `Devoluciones (${r.returns.refunds_count}): ${money(r.returns.refunds_total)}`,
-    `Impuesto reembolsado: ${money(r.returns.refunds_tax)}`,
+    // «Devueltas» ya las trae, con su impuesto: dos cifras se contradirían.
+    ...(r.reversals
+      ? []
+      : [
+          `Devoluciones (${r.returns.refunds_count}): ${money(r.returns.refunds_total)}`,
+          `Impuesto reembolsado: ${money(r.returns.refunds_tax)}`,
+        ]),
     `Pagos anulados (${r.returns.payments_cancelled_count}): ${money(r.returns.payments_cancelled_total)}`,
     `${r.reversals ? 'Cobradas y luego anuladas' : 'Órdenes canceladas'} (${r.sales_summary?.cancelled?.count ?? 0}): ${money(r.sales_summary?.cancelled?.total)}`,
     ...reversalLines(r, money),

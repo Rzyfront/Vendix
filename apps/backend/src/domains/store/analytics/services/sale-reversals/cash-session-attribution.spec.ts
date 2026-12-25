@@ -1,4 +1,4 @@
-import { type OrderSessions, sessionOfCancellation, type SessionWindow } from './cash-session-attribution';
+import { type CancellationPayout, type OrderSessions, sessionOfCancellation, type SessionWindow } from './cash-session-attribution';
 
 const t = (hhmm: string) => new Date(`2026-12-10T${hhmm}:00Z`);
 const ana = { id: 7, name: 'Ana' };
@@ -10,8 +10,11 @@ const session = (id: number, opened_by: number, from: string, to: string | null)
 const row = (extra: object = {}) => ({
   at: t('12:00'), order_id: 1, person: support, tags: [], whole_order: false, ...extra,
 });
+const paid = (session_id: number, extra: Partial<CancellationPayout> = {}): CancellationPayout => ({
+  session_id, in_cash: false, cancelled_at: null, ...extra,
+});
 const links = (extra: Partial<OrderSessions>) =>
-  new Map([[1, { origin: null, paid_out_in: null, cancelled_in: [], collected_in: [], ...extra }]]);
+  new Map([[1, { origin: null, paid_out: [], collected_in: [], ...extra }]]);
 const none = new Map<number, OrderSessions>();
 
 /** Two cashiers at the same time. */
@@ -19,17 +22,29 @@ const both = [session(1, 7, '08:00', '18:00'), session(2, 8, '09:00', null)];
 
 describe('QUI-1378 · a qué sesión de caja pertenece una cancelación', () => {
   it('una orden cobrada y cancelada va a la caja de donde salió el dinero', () => {
-    const paidOut = links({ origin: 1, collected_in: [1], cancelled_in: [2] });
+    const paidOut = links({ origin: 1, collected_in: [1], paid_out: [paid(2)] });
     expect(sessionOfCancellation(row({ whole_order: true, person: ana }), both, paidOut)).toBe(2);
   });
 
   it('si el efectivo salió en un turno que abrió después, la orden va a ese turno', () => {
     const shifts = [session(1, 7, '08:00', '18:00'), session(2, 99, '17:00', null)];
-    const order = links({ origin: 1, collected_in: [1], cancelled_in: [2], paid_out_in: 2 });
+    const order = links({ origin: 1, collected_in: [1], paid_out: [paid(2, { in_cash: true })] });
     expect(sessionOfCancellation(row({ whole_order: true }), shifts, order)).toBe(2);
     expect(sessionOfCancellation(row({ whole_order: true }), [shifts[0]], order)).toBe(2);
     // A product cancelled earlier, by itself, stays in the shift it happened in.
     expect(sessionOfCancellation(row(), shifts, order)).toBe(1);
+  });
+
+  it('cancelada, reactivada y cancelada otra vez: cada cancelación va con su propio dinero', () => {
+    const shifts = [session(1, 7, '08:00', '11:00'), session(2, 8, '11:30', null)];
+    const first = paid(1, { in_cash: true, cancelled_at: t('10:00') });
+    const again = paid(2, { in_cash: true, cancelled_at: t('12:00') });
+    const at = (hhmm: string, paid_out: CancellationPayout[]) =>
+      sessionOfCancellation(row({ whole_order: true, at: t(hhmm) }), shifts, links({ origin: 1, paid_out }));
+    expect(at('12:00', [first, again])).toBe(2);
+    expect(at('10:00', [first, again])).toBe(1);
+    // The second one gave no cash back: the cash of the first says nothing about it.
+    expect(at('12:00', [first])).toBe(2);
   });
 
   it('un producto cancelado va a la caja de quien lo canceló', () => {

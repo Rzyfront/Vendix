@@ -112,7 +112,10 @@ export interface CashCloseProductsSold {
 export interface CashCloseReversals {
   /** `count` = órdenes con algo cancelado; `total` = solo lo cancelado. */
   cancellations: { count: number; total: number; tax: number };
-  /** Los mismos reembolsos de `returns`. */
+  /**
+   * Pueden no ser los de `returns`: ahí el reembolso de una cancelación sin caja
+   * registrada va por horario y cajero; aquí, con su orden.
+   */
   refunds: { count: number; total: number; tax: number };
   money: {
     /** Efectivo que salió de la caja por las órdenes de este bloque. */

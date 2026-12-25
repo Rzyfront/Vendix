@@ -4,7 +4,7 @@ import type { SalePayment } from './sale-reversals.types';
 const at = (hhmm: string) => new Date(`2026-12-10T${hhmm}:00Z`);
 const CASH: SalePayment = { id: 1, at: at('10:00'), amount: 60000, method: 'Efectivo', is_cash: true };
 const CARD: SalePayment = { id: 2, at: at('10:00'), amount: 40000, method: 'Tarjeta', is_cash: false };
-const sale = (payments: SalePayment[], state = 'refunded') => ({ state, payments });
+const sale = (payments: SalePayment[]) => ({ payments });
 const refund = (partial: Partial<RefundToSplit> = {}): RefundToSplit => ({
   id: 9, created_at: at('12:00'), amount: 100000, withholding: 0, refund_method: 'original_payment',
   payment_id: 1, payment_method: 'Efectivo', payment_is_cash: true, ...partial,
@@ -53,9 +53,12 @@ describe('QUI-1378 · reparto de una devolución entre efectivo y otros medios',
 
   it('cancelar una venta mixta deja una devolución por medio: la de tarjeta es toda tarjeta', () => {
     const leg = refund({ amount: 40000, payment_id: 2, payment_method: 'Tarjeta', payment_is_cash: false });
-    expect(splitRefund(leg, sale([CASH, CARD], 'cancelled'), [])).toEqual({
+    // Its origin rules, not the state of the sale: it may have been reactivated.
+    expect(splitRefund({ ...leg, from_cancellation: true }, sale([CASH, CARD]), [])).toEqual({
       other: 40000, paid_by: ['Tarjeta'],
     });
+    // An ordinary refund still gives the cash back first.
+    expect(splitRefund(leg, sale([CASH, CARD]), [])).toEqual({ other: 0, paid_by: ['Efectivo'] });
   });
 
   it('un abono de Cartera se devuelve entero por el medio con que se recibió', () => {
@@ -63,7 +66,7 @@ describe('QUI-1378 · reparto de una devolución entre efectivo y otros medios',
     const leg = refund({
       amount: 40000, payment_id: null, ar_payment_id: 5, payment_method: 'Transferencia', payment_is_cash: false,
     });
-    const credit = sale([{ ...CASH, amount: 20000 }, abono], 'cancelled');
+    const credit = sale([{ ...CASH, amount: 20000 }, abono]);
     expect(splitRefund(leg, credit, [])).toEqual({ other: 40000, paid_by: ['Transferencia'] });
     expect(
       splitRefund({ ...leg, payment_method: 'Efectivo', payment_is_cash: true }, credit, []),

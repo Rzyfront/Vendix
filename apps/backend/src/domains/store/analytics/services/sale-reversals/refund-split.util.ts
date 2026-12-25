@@ -23,6 +23,8 @@ export interface RefundToSplit {
   ar_payment_id?: number | null;
   payment_method: string | null;
   payment_is_cash: boolean | null;
+  /** Left by cancelling the sale, even if the sale was reactivated later. */
+  from_cancellation?: boolean;
 }
 
 export interface RefundSplit {
@@ -50,7 +52,7 @@ const names = (values: ReadonlyArray<string | null>): string[] => [
  */
 export function splitRefund(
   refund: RefundToSplit,
-  sale: { state: string; payments: readonly SalePayment[] } | undefined,
+  sale: { payments: readonly SalePayment[] } | undefined,
   payouts: readonly RefundPayout[],
 ): RefundSplit {
   const money = Math.max(0, cents(refund.amount) - cents(refund.withholding));
@@ -84,7 +86,7 @@ export function splitRefund(
     cash = refund.payment_is_cash ? money : 0;
   } else if (!notInCash.length) {
     cash = refund.payment_is_cash === false ? 0 : money;
-  } else if (refund.payment_is_cash === false && sale?.state === 'cancelled') {
+  } else if (refund.payment_is_cash === false && refund.from_cancellation) {
     // Cancelling a paid order leaves one refund per method, each with its own.
     cash = 0;
   } else {

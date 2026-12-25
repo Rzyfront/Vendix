@@ -222,6 +222,9 @@ describe('buildBlindCloseEmail — canceladas y devueltas (QUI-1378)', () => {
     expect(body).not.toContain('Órdenes canceladas (');
     expect(body).toContain('- #POS-0008: $25.000 · Sin motivo · Sin explicación');
     expect(body).toContain('Devueltas (1): $10.000 · Impuesto: $1.597');
+    // Only one figure of what was given back.
+    expect(body).not.toContain('Devoluciones (');
+    expect(body).not.toContain('Impuesto reembolsado');
     expect(body).toContain('y 3 más');
     expect(body).toContain('2 órdenes están en los dos grupos: no las sumes dos veces');
     expect(body).toContain('Cancelado sin cobrar (nunca entró): $80.000');
@@ -244,6 +247,7 @@ describe('buildBlindCloseEmail — canceladas y devueltas (QUI-1378)', () => {
       report: { ...REPORT, reversals_failed: true }, storeName: 'T', openedAt: 'a', closedAt: 'b',
     }).text;
     expect(failed).toContain('No se pudieron cargar las canceladas y devueltas');
+    expect(failed).toContain('Devoluciones (1): $10.000');
     expect(text({ ...REVERSALS, unassigned: 1 })).toContain('1 cancelación de este turno no tiene caja identificada');
     expect(text(REVERSALS)).not.toContain('caja identificada');
   });

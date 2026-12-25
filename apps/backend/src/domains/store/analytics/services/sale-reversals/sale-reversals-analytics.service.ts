@@ -9,6 +9,7 @@ import {
   CANCELLATION_CASH_OUT,
   CANCELLATION_REFUND_NOTES,
   cashSessionRefundsWhere,
+  isCancellationRefund,
   linkedRefundIds,
 } from '../../../cash-registers/sessions/session-refunds.util';
 import { NIGHT_NOT_SOLD_REASON } from '../../../hospitality/reservations/folio/night-release-reasons';
@@ -36,7 +37,13 @@ import {
   normalizeReason,
   REVERSAL_REASON_LABELS,
 } from '../../utils/reversal-reason.util';
-import { type OrderSessions, sessionOfCancellation, type SessionWindow } from './cash-session-attribution';
+import {
+  CANCELLATION_SPREAD_MS,
+  type OrderSessions,
+  sameCancellation,
+  sessionOfCancellation,
+  type SessionWindow,
+} from './cash-session-attribution';
 import { cashMethodLabel } from '../../../cash-registers/sessions/sales-by-method.util';
 import { SURPLUS_ABONO_REFERENCE } from '../../../payments/utils/credit-payment-legs.util';
 import { paysOriginalMethod, type RefundPayout, splitRefund } from './refund-split.util';
@@ -151,6 +158,7 @@ interface RefundRow {
   tax_refund: Money;
   withholding_reversed: Money;
   reason: string | null;
+  notes: string | null;
   refund_method: string | null;
   person_id: number | null;
   person_name: string | null;
@@ -486,23 +494,27 @@ export class SaleReversalsAnalyticsService {
         m.reference === CANCELLATION_CASH_OUT.reference && m.order_id ? [m.order_id] : [],
       ),
     );
-    const refundIds = await this.sessionRefundIds(session, linkedRefundIds(movements), paidBack);
+    const refunds = await this.sessionRefunds(session, linkedRefundIds(movements), paidBack);
     const start = session.opened_at;
     const end = session.closed_at ?? new Date();
     const dataset = await this.load(session.store_id, start, end, {
-      refundIds,
+      refundIds: unique([...refunds.own, ...refunds.loose]),
       orderIds: paidBack,
     });
     const cancelled = dataset.rows.filter((r) => r.kind === 'cancellation');
-    if (!cancelled.length) return { ...dataset, unassigned: 0 };
+    const loose = dataset.rows.filter((r) => r.refund_id && refunds.loose.has(r.refund_id));
+    const toPlace = [...cancelled, ...loose];
+    if (!toPlace.length) return { ...dataset, unassigned: 0 };
 
-    const orderIds = unique(cancelled.map((r) => r.order_id));
+    const orderIds = unique(toPlace.map((r) => r.order_id));
+    // What was cancelled before this session needs the ones open back then.
+    const since = new Date(Math.min(start.getTime(), ...toPlace.map((r) => r.at.getTime())));
     const [sessions, links] = await Promise.all([
       this.read<SessionWindow>(Prisma.sql`
         SELECT s.id, s.opened_by, s.opened_at, s.closed_at
         FROM cash_register_sessions s
         WHERE s.store_id = ${session.store_id} AND s.opened_at <= ${end}
-          AND (s.closed_at IS NULL OR s.closed_at >= ${start})
+          AND (s.closed_at IS NULL OR s.closed_at >= ${since})
         ORDER BY s.opened_at, s.id`),
       this.read<{
         order_id: number;
@@ -510,11 +522,23 @@ export class SaleReversalsAnalyticsService {
         session_id: number | null;
         collected: boolean | null;
         paid_out: boolean | null;
+        cancelled_at: Date | null;
       }>(Prisma.sql`
         SELECT o.id AS order_id, o.origin_cash_session_id AS origin,
           m.session_id, (m.type::text = 'sale') AS collected,
           (m.type::text = 'refund' AND m.reference = ${CANCELLATION_CASH_OUT.reference}
-            AND m.payment_method = ${CANCELLATION_CASH_OUT.payment_method}) AS paid_out
+            AND m.payment_method = ${CANCELLATION_CASH_OUT.payment_method}) AS paid_out,
+          -- The cancellation it pays back: its refund names the same payment,
+          -- in its column or, with several, in its note.
+          (SELECT r.created_at FROM refunds r
+            WHERE r.order_id = m.order_id AND m.type::text = 'refund'
+              AND (${Prisma.join(
+                CANCELLATION_REFUND_NOTES.map((notes) => Prisma.sql`r.notes LIKE ${`${notes}%`}`),
+                ' OR ',
+              )})
+              AND (r.payment_id = m.payment_id OR (r.payment_id IS NULL
+                AND m.payment_id::text = ANY(string_to_array(split_part(r.notes, ': ', 2), ', '))))
+            ORDER BY r.id DESC LIMIT 1) AS cancelled_at
         FROM orders o
         LEFT JOIN cash_register_movements m ON m.order_id = o.id AND (
           m.type::text = 'sale'
@@ -529,19 +553,34 @@ export class SaleReversalsAnalyticsService {
     for (const link of links) {
       const order = orders.get(link.order_id) ?? {
         origin: link.origin,
-        paid_out_in: null,
-        cancelled_in: [],
+        paid_out: [],
         collected_in: [],
       };
       if (link.session_id !== null) {
-        (link.collected ? order.collected_in : order.cancelled_in).push(link.session_id);
-        if (link.paid_out) order.paid_out_in ??= link.session_id;
+        if (link.collected) order.collected_in.push(link.session_id);
+        else {
+          order.paid_out.push({
+            session_id: link.session_id,
+            in_cash: link.paid_out === true,
+            cancelled_at: link.cancelled_at,
+          });
+        }
       }
       orders.set(link.order_id, order);
     }
     const owner = new Map(
       cancelled.map((r) => [r.key, sessionOfCancellation(r, sessions, orders)]),
     );
+    // The refunds of a cancellation go wherever their order went.
+    for (const r of loose) {
+      const order = cancelled.find(
+        (c) => c.whole_order && c.order_id === r.order_id && sameCancellation(c.at, r.at),
+      );
+      const placed = order
+        ? owner.get(order.key)
+        : sessionOfCancellation({ ...r, whole_order: true }, sessions, orders);
+      owner.set(r.key, placed ?? (refunds.own.has(r.refund_id as number) ? session.id : null));
+    }
     const orphans = cancelled.filter(
       (r) =>
         r.at >= start &&
@@ -551,73 +590,74 @@ export class SaleReversalsAnalyticsService {
     );
     return {
       ...dataset,
-      rows: dataset.rows.filter((r) => r.kind === 'refund' || owner.get(r.key) === session.id),
+      rows: dataset.rows.filter((r) => !owner.has(r.key) || owner.get(r.key) === session.id),
       unassigned: unique(orphans.map((r) => r.order_id)).length,
     };
   }
 
   /**
-   * Refunds of a cash session: the rule of the closing, except for the ones a
-   * cancellation left without their session. Those go with the cash of their
-   * order, so they show up once and next to it.
+   * Refunds of a cash session. `own`: the rule of the closing. `loose`: the ones
+   * a cancellation left without their session, whoever cancelled; they are
+   * candidates until their order says where they belong.
    */
-  private async sessionRefundIds(
+  private async sessionRefunds(
     session: CashSessionScope,
     linked: number[],
     paidBack: number[],
-  ): Promise<number[]> {
-    const own = cashSessionRefundsWhere(session, linked);
-    const found = await this.prisma.refunds.findMany({
-      where: paidBack.length
-        ? {
-            OR: [
-              own,
-              {
-                state: own.state,
-                order_id: { in: paidBack },
-                cash_session_id: null,
-                OR: CANCELLATION_REFUND_NOTES.map((notes) => ({ notes: { startsWith: notes } })),
-              },
-            ],
-          }
-        : own,
-      select: { id: true, order_id: true, cash_session_id: true, notes: true },
-    });
-    const loose = found.filter(
-      (r) =>
-        r.cash_session_id === null &&
-        !linked.includes(r.id) &&
-        CANCELLATION_REFUND_NOTES.some((notes) => r.notes?.startsWith(notes)),
+  ): Promise<{ own: Set<number>; loose: Set<number> }> {
+    const rule = cashSessionRefundsWhere(session, linked);
+    const select = { id: true, cash_session_id: true, notes: true } as const;
+    const end = session.closed_at ?? new Date();
+    const [own, candidates] = await Promise.all([
+      this.prisma.refunds.findMany({ where: rule, select }),
+      this.prisma.refunds.findMany({
+        where: {
+          state: rule.state,
+          cash_session_id: null,
+          orders: { store_id: session.store_id },
+          AND: [
+            { OR: CANCELLATION_REFUND_NOTES.map((notes) => ({ notes: { startsWith: notes } })) },
+            {
+              OR: [
+                {
+                  created_at: {
+                    gte: new Date(session.opened_at.getTime() - CANCELLATION_SPREAD_MS),
+                    lte: new Date(end.getTime() + CANCELLATION_SPREAD_MS),
+                  },
+                },
+                ...(paidBack.length ? [{ order_id: { in: paidBack } }] : []),
+              ],
+            },
+          ],
+        },
+        select,
+      }),
+    ]);
+    const loose = new Set<number>(
+      [...own, ...candidates]
+        .filter(
+          (r) =>
+            r.cash_session_id === null && !linked.includes(r.id) && isCancellationRefund(r.notes),
+        )
+        .map((r) => r.id),
     );
-    if (!loose.length) return found.map((r) => r.id);
+    const ids = new Set<number>(own.map((r) => r.id));
+    if (!loose.size) return { own: ids, loose };
 
-    const paidOut = await this.prisma.cash_register_movements.findMany({
+    // Paid out by hand from another session: they are of that one.
+    const elsewhere = await this.prisma.cash_register_movements.findMany({
       where: {
         store_id: session.store_id,
         type: 'refund',
-        order_id: { in: unique(loose.map((r) => r.order_id)) },
-        OR: [
-          CANCELLATION_CASH_OUT,
-          { reference: { in: loose.map((r) => `refund:${r.id}`) } },
-        ],
+        reference: { in: [...loose].map((id) => `refund:${id}`) },
       },
-      select: { session_id: true, order_id: true, reference: true },
-      orderBy: { id: 'asc' },
+      select: { type: true, reference: true },
     });
-    const elsewhere = new Set(
-      loose
-        .filter((r) => {
-          const paid =
-            paidOut.find((m) => m.reference === `refund:${r.id}`) ??
-            paidOut.find(
-              (m) =>
-                m.order_id === r.order_id && m.reference === CANCELLATION_CASH_OUT.reference,
-            );
-          return paid !== undefined && paid.session_id !== session.id;
-        })
-        .map((r) => r.id),
-    );
-    return found.filter((r) => !elsewhere.has(r.id)).map((r) => r.id);
+    for (const id of linkedRefundIds(elsewhere)) {
+      loose.delete(id);
+      ids.delete(id);
+    }
+    return { own: ids, loose };
   }
 
   // ------------------------------------------------------------------- views
@@ -881,7 +921,7 @@ export class SaleReversalsAnalyticsService {
       // The same rows as «Reembolsos».
       this.read<RefundRow>(Prisma.sql`
         SELECT r.id, r.order_id, r.created_at, r.amount, r.tax_refund,
-          r.withholding_reversed, r.reason, r.payment_id, r.refund_method, u.id AS person_id, ${fullName('u')} AS person_name,
+          r.withholding_reversed, r.reason, r.notes, r.payment_id, r.refund_method, u.id AS person_id, ${fullName('u')} AS person_name,
           r.ar_payment_id, a.payment_method AS ar_method, a.reference AS ar_reference,
           COALESCE(p.paid_at, a.payment_date) AS payment_paid_at,
           COALESCE(spm.display_name, sys.display_name) AS payment_method,
@@ -1056,6 +1096,7 @@ export class SaleReversalsAnalyticsService {
           ...refund,
           amount: num(refund.amount),
           withholding: num(refund.withholding_reversed),
+          from_cancellation: isCancellationRefund(refund.notes),
           payment_method:
             refund.payment_method ?? receivableMethod(refund.ar_method, refund.ar_reference),
         },
