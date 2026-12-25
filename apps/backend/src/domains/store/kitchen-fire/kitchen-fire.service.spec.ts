@@ -1942,6 +1942,8 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
     expect(outcomes.filter((outcome) => outcome.status === 'rejected')).toHaveLength(1);
     const rejected = outcomes.find((outcome) => outcome.status === 'rejected') as PromiseRejectedResult;
     expect(rejected.reason).toMatchObject({ errorCode: 'KITCHEN_FIRE_ALL_ALREADY_CONSUMED' });
+    // M7: es lo que lee el mesero cuando otro equipo se le adelanta.
+    expect(rejected.reason.message).toBe('Este plato ya se envió a cocina');
     expect(claim).toHaveBeenCalledTimes(2);
     expect(stockLevelManager.updateStock).toHaveBeenCalledTimes(1);
     expect(ticketCreate).toHaveBeenCalledTimes(1);

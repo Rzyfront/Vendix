@@ -95,6 +95,7 @@ describe('TablesFloorPageComponent · «⋯» en el plano', () => {
             tablesLive: signal(new Map()), connectionState: signal('connected'), mode: signal('sse'),
             waiterCall: signal(null), lastEvent: signal(null), paidSessionIds: signal(new Set()),
             snapshotCount: signal(0), connect: () => undefined, disconnect: () => undefined,
+            currentSeq: () => 0, accountChangeSeq: () => 0,
           },
         },
         {

@@ -213,4 +213,45 @@ describe('AdminTablesSseService paid-session projection', () => {
       expect(getFloorMap.calls.mostRecent().args).toEqual([[3, 4]]);
     });
   });
+
+  // M4 — qué cuentas abiertas pueden haber cambiado en otro equipo.
+  describe('avisos que cambian los productos de una cuenta (M4)', () => {
+    const receive = (type: string, data: Record<string, unknown>) =>
+      (service as unknown as { handleMessage: (event: MessageEvent) => void }).handleMessage(
+        new MessageEvent('message', { data: JSON.stringify({ type, data }) }),
+      );
+
+    it('cuenta los de productos de esa orden, aunque otro aviso llegue pegado; no los demás', () => {
+      receive('snapshot', { sessions: [] });
+      expect(service.accountChangeSeq(30)).toBe(0);
+      receive('order.list_updated', { order_id: 30, reason: 'items' });
+      receive('order.list_updated', { order_id: 31, reason: 'payment' });
+      expect(service.currentSeq()).toBe(3);
+      expect(service.accountChangeSeq(30)).toBe(2);
+      expect(service.accountChangeSeq(31)).toBe(0);
+      receive('order.items.updated', { order_id: 30 });
+      expect(service.accountChangeSeq(30)).toBe(4);
+    });
+
+    it('al volver la conexión cualquier cuenta abierta puede haber cambiado; al abrirla, no', () => {
+      receive('snapshot', { sessions: [] });
+      expect(service.accountChangeSeq(30)).toBe(0);
+      receive('snapshot', { sessions: [] });
+      expect(service.accountChangeSeq(30)).toBe(service.currentSeq());
+      // Salir de la pantalla y volver a entrar no es un corte.
+      const before = service.accountChangeSeq(30);
+      service.disconnect();
+      receive('snapshot', { sessions: [] });
+      expect(service.accountChangeSeq(30)).toBe(before);
+    });
+
+    it('sin avisos en vivo, la cuenta se relee con cada consulta periódica', async () => {
+      service.mode.set('manual');
+      const poll = (service as unknown as { pollOnce: () => Promise<void> }).pollOnce();
+      answerFloor();
+      await poll;
+      expect(service.accountChangeSeq(30)).toBe(service.currentSeq());
+      expect(service.currentSeq()).toBeGreaterThan(0);
+    });
+  });
 });
