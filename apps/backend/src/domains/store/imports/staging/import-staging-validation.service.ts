@@ -95,9 +95,11 @@ interface ValidatingHandler {
   } & ImportValidationPass): Promise<readonly ImportTargetCard[]>;
   /**
    * Other tables of the run that make ONE record with this one (the pages of
-   * an invoice, u4-07): they are validated again when this one changes.
+   * an invoice, u4-07) or repeat it: they are validated again when this one
+   * changes. `regroup`: every table whose record could be another one if this
+   * table joined, left or changed its printed header.
    */
-  documentTables?(scope: { table_id: string; run_id: number }): Promise<readonly string[]>;
+  documentTables?(scope: { table_id: string; run_id: number; regroup?: boolean }): Promise<readonly string[]>;
 }
 
 interface TableValidationContext {
@@ -226,18 +228,47 @@ export class ImportStagingValidationService {
   /**
    * Whole table: after the analysis, a mapping or layout change, a move.
    * `checkpoint` (analysis only) runs before each page and stops the work by
-   * throwing; running it again starts the table over.
+   * throwing; running it again starts the table over. `regrouped`: the
+   * {@link documentTables} read before a change of module or of printed header.
    */
-  async revalidateTable(run: StagingRunRecord, tableId: bigint, checkpoint?: () => Promise<void>): Promise<void> {
+  async revalidateTable(
+    run: StagingRunRecord,
+    tableId: bigint,
+    checkpoint?: () => Promise<void>,
+    regrouped?: readonly bigint[],
+  ): Promise<void> {
     const table = await this.validateTable(run, tableId, checkpoint);
-    await this.revalidateDocument(run, table, checkpoint);
+    const pages = await this.documentTables(run, table, regrouped !== undefined);
+    await this.revalidateDocuments(run, [...(regrouped ?? []), ...pages].filter((id) => id !== table.id), checkpoint);
     await this.revalidateStockSheets(run, table, checkpoint);
   }
 
-  /** The other pages of the document of `table` (u4-07): what they say depends on this one. */
-  private async revalidateDocument(run: StagingRunRecord, table: StagingTableRecord, checkpoint?: () => Promise<void>): Promise<void> {
-    const pages = await this.handlerOf(table)?.documentTables?.({ table_id: table.id.toString(), run_id: run.id });
-    for (const id of pages ?? []) await this.validateTable(run, BigInt(id), checkpoint);
+  /**
+   * Tables whose document depends on `table` (u4-07). With `regroup`, the ones
+   * a change of its module or header can put in another document: read before
+   * the change and validated after it, because by then `table` may have left.
+   */
+  async documentTables(run: StagingRunRecord, table: StagingTableRecord, regroup = true): Promise<bigint[]> {
+    const ids = await this.handlerOf(table)?.documentTables?.({ table_id: table.id.toString(), run_id: run.id, regroup });
+    return (ids ?? []).map((id) => BigInt(id));
+  }
+
+  /** Validates again the tables of `ids` that are still part of a document. */
+  async revalidateDocuments(run: StagingRunRecord, ids: readonly bigint[], checkpoint?: () => Promise<void>): Promise<void> {
+    if (ids.length === 0) return;
+    const tables = (await this.prisma.import_tables.findMany({
+      where: { run_id: run.id, id: { in: [...new Set(ids)] } },
+      omit: { row_ledger: true },
+      orderBy: { id: 'asc' },
+    })) as StagingTableRecord[];
+    for (const table of tables) {
+      if (this.makesDocuments(table)) await this.validateTable(run, table.id, checkpoint);
+    }
+  }
+
+  /** Several tables may make one record of the module of `table`. */
+  makesDocuments(table: StagingTableRecord): boolean {
+    return !isStagingTableReplaced(table) && !!this.handlerOf(table)?.documentTables;
   }
 
   /** {@link revalidateTable} without the stock sheets that depend on the table. */
@@ -365,17 +396,20 @@ export class ImportStagingValidationService {
 
   /**
    * The warehouses of the store changed after the review: the cards of the
-   * «Cantidad» of its Products tables, and its stock sheets, whose rows may
-   * also name a warehouse.
+   * «Cantidad» of its Products tables, the tables whose module asks for a
+   * warehouse by itself (purchases, u4-07), and the stock sheets, whose rows
+   * may also name a warehouse.
    */
   async refreshLocations(run: StagingRunRecord): Promise<void> {
     const tables = (await this.prisma.import_tables.findMany({
-      where: { run_id: run.id, target_key: 'products' },
+      where: { run_id: run.id },
       omit: { row_ledger: true },
       orderBy: { id: 'asc' },
     })) as StagingTableRecord[];
     for (const table of tables) {
-      if (!isStagingTableReplaced(table)) await this.syncLocationCard(await this.contextOf(run, table.id));
+      if (isStagingTableReplaced(table)) continue;
+      if (table.target_key === 'products') await this.syncLocationCard(await this.contextOf(run, table.id));
+      else if (this.isTargetCard(table, 'location')) await this.validateTable(run, table.id);
     }
     await this.revalidateStockSheets(run, null);
   }
@@ -1020,8 +1054,8 @@ export class ImportStagingValidationService {
     if (!handler?.decisionCards) return;
     const cards = await handler.decisionCards(this.scopeOf(ctx));
     const reopened = new Set<string>();
-    for (const { kind, impact, options, message, details } of cards) {
-      const saved = await this.decisions.ensure(run, { kind, table_id: table.id, impact, options, details: { ...details, message } });
+    for (const { kind, impact, options, message, details, subject } of cards) {
+      const saved = await this.decisions.ensure(run, { kind, table_id: table.id, impact, options, details: { ...details, message }, subject });
       if (saved.status === 'open' && ctx.decisions[kind]) reopened.add(kind);
     }
     const open = new Set(cards.map((card) => card.kind));

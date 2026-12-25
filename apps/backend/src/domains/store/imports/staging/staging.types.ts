@@ -32,6 +32,8 @@ export interface ImportTargetCard {
   message: string;
   options: ImportDecisionOption[];
   details: Record<string, unknown>;
+  /** What the question is about: when it changes, the answer given before no longer holds. */
+  subject?: string;
 }
 
 // ─── import_staging_rows.raw ────────────────────────────────────────────────
