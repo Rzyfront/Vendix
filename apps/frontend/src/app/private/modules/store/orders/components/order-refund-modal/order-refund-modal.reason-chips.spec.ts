@@ -8,7 +8,7 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/c
 import type { Order, RefundRecord, ReturnOptions } from '../../interfaces/order.interface';
 
 /**
- * QUI-1317 — «Razón del reembolso» ofrece motivos rápidos propios del
+ * QUI-1317 — «Motivo de la devolución» ofrece motivos rápidos propios del
  * reembolso con el mismo componente de pastillas de la cancelación: tocar
  * uno llena el campo, que sigue siendo editable y obligatorio.
  */
@@ -113,9 +113,9 @@ describe('OrderRefundModalComponent — QUI-1317 motivos rápidos', () => {
 
     const chipsGroup = host().querySelector('app-reason-chips')!;
     const field = host().querySelector('app-textarea')!;
-    // Las pastillas van antes (encima) del campo «Razón del reembolso».
+    // Las pastillas van antes (encima) del campo «Motivo de la devolución».
     expect(chipsGroup.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(field.textContent).toContain('Razón del reembolso');
+    expect(field.textContent).toContain('Motivo de la devolución');
   });
 
   it('tocar un motivo llena el campo, sigue editable y viaja como motivo del reembolso', async () => {

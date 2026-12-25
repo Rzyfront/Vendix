@@ -374,12 +374,12 @@ interface ReturnSummaryRow {
                 (picked)="pickReason($event)"
               />
               <app-textarea
-                label="Razón del reembolso"
+                label="Motivo de la devolución"
                 [required]="true"
                 [ngModel]="reason()"
                 (ngModelChange)="reason.set($event)"
                 [rows]="2"
-                placeholder="Describe la razón del reembolso..."
+                placeholder="Describe el motivo..."
               ></app-textarea>
               @if (reasonIncomplete()) {
                 <p role="alert" class="text-xs text-error">{{ otherReasonHint }}</p>
