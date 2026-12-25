@@ -637,6 +637,69 @@ describe('QUI-1397 — devolución directa de un pago en línea', () => {
     });
   });
 
+  describe.each([['sin factura', false], ['con factura', true]])('mesa pagada de más en línea (%s)', (_n, invoiced) => {
+    /** Otro comensal pagó en línea: quedó por conciliar, sin asiento. */
+    const table = async (extra: number) => {
+      const h = build();
+      if (invoiced) h.invoice();
+      await h.charge();
+      h.rows('payments').push({
+        ...h.rows('payments')[0], id: 101, amount: extra, transaction_id: 'tx-101',
+        gateway_response: { reconciliation_required: true, reconciliation_reason: 'table_overpaid' },
+      });
+      return h;
+    };
+
+    it.each([['el asentado', 100, 101], ['el que sobra', 101, 100]])(
+      'pagada dos veces: devolver %s no resta la venta; devolver también el otro, sí',
+      async (_which, first, second) => {
+        const h = await table(119000);
+        const once = h.balance();
+        await h.directOf(first);
+        expect(h.rows('orders')[0].state).not.toBe('refunded');
+        expect(h.balance()).toEqual(once);
+        expect(reported(h)).toBe(0);
+        await h.directOf(second);
+        expect(h.rows('orders')[0].state).toBe('refunded');
+        expect(h.balance()).toEqual({});
+        expect(reported(h)).toBe(119000);
+      },
+    );
+
+    it('sobran 20.000: devolver el asentado deshace solo lo que el pedido vuelve a deber', async () => {
+      const h = await table(20000);
+      const once = h.balance();
+      await h.directOf(100);
+      expect(h.rows('refunds')[0].gateway_response).toMatchObject({
+        unbooked_amount: 20000, returned_charge: { amount: 99000, left_debt: true },
+      });
+      expect(h.balance('refund.completed').banco).toBe(-99000);
+      expect(reported(h)).toBe(0);
+      await h.pay(99000, 102);
+      expect(h.balance()).toEqual(once);
+    });
+
+    it('sobran 20.000: devolver los dos deja todo en cero', async () => {
+      const h = await table(20000);
+      await h.directOf(100);
+      await h.directOf(101);
+      expect(h.rows('orders')[0].state).toBe('refunded');
+      expect(h.balance()).toEqual({});
+      expect(reported(h)).toBe(119000);
+    });
+
+    it('devuelto el asentado, una parte del otro queda debiendo y el nuevo cobro la completa', async () => {
+      const h = await table(119000);
+      const once = h.balance();
+      await h.directOf(100);
+      await h.directOf(101, 20000);
+      expect(h.balance().banco).toBe(99000);
+      if (invoiced) expect(h.balance()).toMatchObject({ venta: once.venta, cartera: 20000 });
+      await h.pay(20000, 102);
+      expect(h.balance()).toEqual(once);
+    });
+  });
+
   it('dos devoluciones con sus dos cobros: sigue siendo un solo cobro', async () => {
     for (const invoiced of [false, true]) {
       const h = build(MIXED);

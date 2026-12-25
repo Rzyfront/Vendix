@@ -357,6 +357,15 @@ describe('orden sin ítems activos — reglas puras', () => {
       expect(left([online(10, 'refunded', 100, LATE), pay(11, 'refunded', 100)], refunds)).toEqual(expected);
     });
 
+    it('QUI-1397: si la devolución en línea ya gastó lo no asentado, el otro cobro reversa la venta', () => {
+      const payments = [online(10, 'refunded', 100), online(11, 'succeeded', 100, OVERPAID)];
+      for (const [id, other] of [[10, 11], [11, 10]]) {
+        const back = refund(id, 100, { refund_method: 'original_payment', gateway_response: { unbooked_amount: 100 } });
+        const rest = new Map(left(payments, [back]).map(([key, ...values]) => [key, values]));
+        expect([rest.get(id), rest.get(other)]).toEqual([[0, 0], [100, 0]]);
+      }
+    });
+
     it('un pago de más: primero su parte asentada, y el sobrante queda en ese pago', () => {
       const payments = [
         online(10, 'refunded', 50, { gateway_response: { reconciliation_required: true, overpaid_amount: 20 } }),

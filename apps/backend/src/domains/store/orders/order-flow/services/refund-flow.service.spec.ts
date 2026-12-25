@@ -1570,7 +1570,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
     });
 
     describe('QUI-1397: «Pago original» de un pago con billetera devuelve el saldo al cliente', () => {
-      const refundOriginal = async (payments: { id: number; amount: number; type: string }[]) => {
+      const refundOriginal = async (payments: { id: number; amount: number; type: string }[], walletDown = false) => {
         mockPrisma.orders.findFirst.mockResolvedValue({
           id: 5002, store_id: 10, state: 'finished', customer_id: 31,
           payments: payments.map(({ id, amount, type }) => ({
@@ -1590,6 +1590,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
         mockPrisma.$transaction.mockImplementation(async (cb: any) => cb(mockPrisma));
         mockPrisma.payments.update.mockResolvedValue({});
         const creditForRefund = jest.fn().mockResolvedValue({ wallet_id: 8 });
+        if (walletDown) creditForRefund.mockRejectedValue(new Error('sin billetera'));
         (service as any).walletService.creditForRefund = creditForRefund;
         eventEmitter.emit.mockClear();
         await service.createRefund(5002, {
@@ -1605,6 +1606,21 @@ describe('RefundFlowService — refund overhaul invariants', () => {
         expect(event).toMatchObject({ amount: 119000, effective_channel: 'store_credit' });
         expect(creditForRefund).toHaveBeenCalledTimes(1);
         expect(creditForRefund).toHaveBeenCalledWith(31, 119000, expect.objectContaining({ refund_id: 1501, order_id: 5002 }));
+      });
+
+      it('si no se puede acreditar, la devolución sigue hecha y queda constancia', async () => {
+        const create = jest.fn().mockResolvedValue({});
+        (mockPrisma as any).audit_logs = { create };
+        const { event } = await refundOriginal([{ id: 100, amount: 119000, type: 'wallet' }], true);
+        expect(event).toMatchObject({ amount: 119000 });
+        expect(create).toHaveBeenCalledWith({
+          data: expect.objectContaining({
+            resource_id: 5002,
+            metadata: expect.objectContaining({
+              cause: 'wallet_credit_failed', refund_id: 1501, payment_ids: [100], error: 'sin billetera',
+            }),
+          }),
+        });
       });
 
       it('no acredita un pago en efectivo ni un bono', async () => {

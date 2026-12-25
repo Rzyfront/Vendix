@@ -1542,9 +1542,10 @@ export class FinancialAnalyticsService {
     >`
       SELECT
         COALESCE(SUM(
-          COALESCE(r.subtotal_refund, 0) + COALESCE(r.shipping_refund, 0)
+          -- QUI-1397: a refund that returned no sale has no columns to lower.
+          GREATEST(COALESCE(r.subtotal_refund, 0) + COALESCE(r.shipping_refund, 0)
             * (1 - COALESCE(o.shipping_tax_amount / NULLIF(o.shipping_cost, 0), 0))
-            - COALESCE((r.gateway_response->>${UNBOOKED_REFUND_KEY}::text)::numeric, 0)
+            - COALESCE((r.gateway_response->>${UNBOOKED_REFUND_KEY}::text)::numeric, 0), 0)
         ), 0) AS cancelled_sales
       FROM refunds r
       INNER JOIN orders o ON o.id = r.order_id

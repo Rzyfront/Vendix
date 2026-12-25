@@ -2592,6 +2592,11 @@ export class RefundFlowService {
             this.logger.error(
               `Failed to credit wallet for refund #${completedRefund.id} (customer=${order.customer_id}): ${e?.message ?? e}`,
             );
+            // Como en la cancelación: queda constancia para acreditarlo a mano.
+            await this.auditCancellationRefundIssue(
+              { id: orderId, store_id: order.store_id }, completedRefund.id,
+              channelPayments.map((p) => p.id), 'wallet_credit_failed', e,
+            );
           }
         }
 
@@ -5320,6 +5325,10 @@ export class RefundFlowService {
         } catch (e) {
           this.logger.error(
             `Failed to credit wallet for manually resolved refund #${refundId} (customer=${order.customer_id}): ${e?.message ?? e}`,
+          );
+          await this.auditCancellationRefundIssue(
+            { id: orderId, store_id: order.store_id }, refundId,
+            refund.payment_id != null ? [refund.payment_id] : [], 'wallet_credit_failed', e,
           );
         }
       }

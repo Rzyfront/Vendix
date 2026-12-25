@@ -258,12 +258,47 @@ function leftToReturn(
   return left;
 }
 
+const RECEIVED_STATES = ['succeeded', 'captured', 'partially_refunded', 'refunded'];
+
+/**
+ * Dinero sin asentar que sigue en la tienda, en todos los pagos de la orden. En los
+ * libros es uno solo: si una devolución ya lo gastó, no lo gasta otra, salga del pago
+ * que salga. `lender`: el pago asentado que se devolvió gastando lo sin asentar de otro.
+ */
+function unbookedLeft(
+  order: SettledOrder,
+  others: readonly SettledRefund[],
+  payment_id: number,
+): { cents: number; lender: number | null } {
+  const unbooked = new Map(
+    order.payments
+      .filter((row) => row.id === payment_id || RECEIVED_STATES.includes(row.state))
+      .map((row) => [row.id, toCents(unbookedPaymentAmount(row))]),
+  );
+  let cents = [...unbooked.values()].reduce((sum, value) => sum + value, 0);
+  let lender: number | null = null;
+  for (const row of others) {
+    const own = row.payment_id == null ? undefined : unbooked.get(row.payment_id);
+    if (own === undefined) continue;
+    const noted = (row.gateway_response as Prisma.JsonObject | null)?.[UNBOOKED_REFUND_KEY];
+    if (noted != null) {
+      cents -= toCents(noted);
+      if (toCents(noted) > own) lender = row.payment_id;
+    } else if (!readReturnedCharge(row.gateway_response) && returnsChargeOnly(row)) {
+      cents -= Math.min(own, toCents(row.amount));
+    }
+  }
+  return { cents: Math.max(cents, 0), lender };
+}
+
 /**
  * QUI-1397 — desglosa un reembolso sin productos recién completado, en la misma
  * transacción. `before`: `readOwedSale` de antes de completarlo.
  *
  *  - Si el pedido vuelve a deber, solo guarda el desglose de su asiento: la venta
  *    sigue siendo la misma y los reportes no la restan.
+ *  - Si otro pago sin asentar la sigue pagando (una mesa pagada dos veces), ese dinero
+ *    ocupa el lugar del devuelto: ni los libros ni los reportes restan esa parte.
  *  - Si no, la venta se devolvió: escribe también las columnas del reembolso, como
  *    `flow/refund`, para que reportes e impuestos digan lo mismo que los libros.
  *
@@ -289,11 +324,10 @@ export async function settleReturnedCharge(
   // sobrante de un crédito solo sale con el pago completo y tiene su asiento.
   const surplus =
     payment && refunded >= toCents(payment.amount) ? toCents(customerCreditAmount(payment)) : 0;
-  const unbooked = payment
-    ? Math.max(toCents(unbookedPaymentAmount(payment)) - earlierHere, 0)
-    : 0;
-  const outside = Math.min(surplus + unbooked, refunded);
-  const value = refunded - outside;
+  const free = unbookedLeft(order, others, refund.payment_id);
+  const ownUnbooked = payment ? toCents(unbookedPaymentAmount(payment)) : 0;
+  const unbooked = Math.min(Math.max(ownUnbooked - earlierHere, 0), free.cents);
+  const ownOutside = Math.min(surplus + unbooked, refunded);
 
   const tipOnly = isTipOnlyRefund(
     { ...(refund as Parameters<typeof isTipOnlyRefund>[0]), subtotal_refund: 0, tax_refund: 0, shipping_refund: 0 },
@@ -304,6 +338,13 @@ export async function settleReturnedCharge(
   const after = await readOwedSale(tx, order.id);
   // Con centavos pagados de más, el pedido vuelve a deber un poco menos de lo devuelto.
   const owedAgain = after.cents - before.cents;
+  // Lo que el pedido no vuelve a deber porque lo paga el dinero sin asentar de otro pago.
+  const covered =
+    sells && !closed && !tipOnly
+      ? Math.min(Math.max(refunded - ownOutside - owedAgain, 0), free.cents - unbooked)
+      : 0;
+  const outside = ownOutside + covered;
+  const value = refunded - outside;
   const left_debt =
     sells && value > 0 && !closed && owedAgain > 0 && Math.abs(value - owedAgain) <= ROUNDING_CENTS;
 
@@ -379,7 +420,11 @@ export async function settleReturnedCharge(
   const sale: ReturnedChargeSale = {
     ...partsOf(cents),
     amount: fromCents(value),
-    payment_id: refund.payment_id,
+    // Un pago sin asiento propio que ya ocupó el lugar de otro se deshace como ese otro.
+    payment_id:
+      payment && free.lender != null && ownUnbooked >= toCents(payment.amount)
+        ? free.lender
+        : refund.payment_id,
     left_debt,
     ...(sells && closed && !before.closed && total(uncollected) > 0
       ? { uncollected: partsOf(uncollected) }
