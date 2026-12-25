@@ -131,6 +131,12 @@
     (saved)="onFormSaved()"
   />
 
+  <app-reorder-tables-modal
+    [isOpen]="isReorderOpen()"
+    (isOpenChange)="isReorderOpen.set($event)"
+    (saved)="load()"
+  />
+
   <app-table-qr-modal
     [isOpen]="isQrOpen()"
     [table]="qrTable()"

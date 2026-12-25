@@ -3,7 +3,10 @@
  * de cada mesa, «Alinear mesas», lugar libre más cercano y guías de arrastre.
  */
 
-/** Geometría base de cada mesa en coordenadas del lienzo (px). */
+/**
+ * Geometría base de cada mesa en medidas LÓGICAS, las que se guardan. El tamaño
+ * visible es `FLOOR_CARD` y la posición visible, la lógica por `FLOOR_DRAW_SCALE`.
+ */
 export const TABLE_W = 150;
 export const TABLE_H = 116;
 /** Espacio propio alrededor de cada mesa. */

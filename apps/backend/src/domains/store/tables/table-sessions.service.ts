@@ -66,7 +66,8 @@ import {
   rejectTableAlreadyCharged,
   rejectTableBalanceChanged,
 } from './utils/table-charge-guard.util';
-import { getSettledOrderAmount } from '../payments/services/payment-validator.service';
+import { getPaidTowardSale } from '../payments/services/payment-validator.service';
+import { COMPLETED_REFUNDS_NET_SELECT } from '../orders/shared/refund-cancelled-lines.util';
 import {
   applyOptionNotes,
   OptionPricingService,
@@ -107,20 +108,23 @@ const STAFF_CONFIRMED_METHODS: ReadonlySet<payment_methods_type_enum> = new Set(
   'card',
 ]);
 
-/** QUI-1343 — order total minus its settled payments, never negative. */
+/** Lo que `getPaidTowardSale` lee de la cuenta, además de sus pagos. */
+type TableOrderPaid = Omit<Parameters<typeof getPaidTowardSale>[0], 'payments'>;
+
+/** QUI-1343 — order total minus the money that pays it, never negative. */
 function orderBalanceDue(
-  grandTotal: Prisma.Decimal | number | null,
-  payments: Parameters<typeof getSettledOrderAmount>[0]['payments'],
+  order: TableOrderPaid & { grand_total: Prisma.Decimal | number | null },
+  payments: Parameters<typeof getPaidTowardSale>[0]['payments'],
 ): number {
-  const due = new Prisma.Decimal(grandTotal ?? 0).minus(
-    getSettledOrderAmount({ payments }),
+  const due = new Prisma.Decimal(order.grand_total ?? 0).minus(
+    getPaidTowardSale({ ...order, payments }),
   );
   return due.gt(0) ? due.toDecimalPlaces(2).toNumber() : 0;
 }
 
 /** QUI-1360 — same, but a credit sale also counts the abonos from Cartera. */
 function tableOrderBalanceDue(
-  order: {
+  order: TableOrderPaid & {
     grand_total: Prisma.Decimal | number | null;
     payment_form?: string | null;
     total_paid?: unknown;
@@ -131,7 +135,7 @@ function tableOrderBalanceDue(
 ): number {
   return order.payment_form === '2'
     ? creditOrderBalanceDue(order, payments)
-    : orderBalanceDue(order.grand_total, payments);
+    : orderBalanceDue(order, payments);
 }
 
 import { OpenTableSessionDto, AddItemsToTableSessionDto } from './dto';
@@ -1725,9 +1729,11 @@ export class TableSessionsService {
               where: { id: orderId },
               select: {
                 grand_total: true,
+                tip_amount: true,
                 payment_form: true,
                 active_financial_split_id: true,
-                payments: { select: { state: true, amount: true, withheld_amount: true } },
+                payments: { select: { id: true, state: true, amount: true, withheld_amount: true } },
+                refunds: COMPLETED_REFUNDS_NET_SELECT,
               },
             });
             if (
@@ -1735,7 +1741,7 @@ export class TableSessionsService {
               current.payment_form === '2' ||
               current.active_financial_split_id != null ||
               (hasSettledLinePayment(current.payments) &&
-                orderBalanceDue(current.grand_total, current.payments) <= 0.01)
+                orderBalanceDue(current, current.payments) <= 0.01)
             ) {
               return;
             }
@@ -3082,9 +3088,11 @@ export class TableSessionsService {
         id: true,
         store_id: true,
         grand_total: true,
+        tip_amount: true,
         payment_form: true,
         total_paid: true,
         remaining_balance: true,
+        refunds: COMPLETED_REFUNDS_NET_SELECT,
         stores: { select: { organization_id: true } },
       },
     });
@@ -3093,7 +3101,9 @@ export class TableSessionsService {
         order_id: orderId,
         state: { in: [...SETTLED_PAYMENT_STATES] as payments_state_enum[] },
       },
-      select: { state: true, amount: true, withheld_amount: true, paid_at: true, gateway_response: true },
+      select: {
+        id: true, state: true, amount: true, withheld_amount: true, paid_at: true, gateway_response: true,
+      },
     });
     if (!order || tableOrderBalanceDue(await withCreditReceivable(client, order), settled) > 0.01) {
       return 0;
@@ -3562,8 +3572,11 @@ export class TableSessionsService {
             total_paid: true,
             remaining_balance: true,
             payments: {
-              select: { state: true, amount: true, withheld_amount: true, paid_at: true, gateway_response: true },
+              select: {
+                id: true, state: true, amount: true, withheld_amount: true, paid_at: true, gateway_response: true,
+              },
             },
+            refunds: COMPLETED_REFUNDS_NET_SELECT,
             // QUI-737 (B.4 / FB-21) — alias de la venta sin cliente formal.
             customer_alias: true,
             // Customer of the draft order. orders.customer_id is Int?
@@ -4404,6 +4417,7 @@ export class TableSessionsService {
               remaining_balance: true,
               customer_id: true,
               active_financial_split_id: true,
+              refunds: COMPLETED_REFUNDS_NET_SELECT,
               stores: { select: { organization_id: true } },
             },
           },
@@ -4475,7 +4489,9 @@ export class TableSessionsService {
           order_id: payment.orders.id,
           state: { in: [...SETTLED_PAYMENT_STATES] as payments_state_enum[] },
         },
-        select: { state: true, amount: true, withheld_amount: true, paid_at: true, gateway_response: true },
+        select: {
+          id: true, state: true, amount: true, withheld_amount: true, paid_at: true, gateway_response: true,
+        },
       });
       const balanceDue = tableOrderBalanceDue(
         await withCreditReceivable(tx, payment.orders),

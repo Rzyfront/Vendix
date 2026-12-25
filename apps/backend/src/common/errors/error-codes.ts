@@ -10444,6 +10444,12 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Ya existe una mesa con ese nombre en la tienda',
   },
+  TABLES_CHANGED_001: {
+    code: 'TABLES_CHANGED_001',
+    httpStatus: 409,
+    devMessage:
+      'Las mesas de la tienda acaban de cambiar. Revisa y vuelve a intentarlo.',
+  },
   TABLE_INVALID_STATUS: {
     code: 'TABLE_INVALID_STATUS',
     httpStatus: 409,
@@ -11313,7 +11319,7 @@ export const ErrorCodes = {
     code: 'CRM_SMS_SPEND_LIMIT',
     httpStatus: 409,
     devMessage:
-      'La tienda alcanzó su tope mensual de SMS. Sube el tope en Integraciones → Canales o espera al próximo mes.',
+      'La tienda alcanzó su tope mensual de SMS. Sube el tope en Configuración → Conectores → Mensajes (SMS) o espera al próximo mes.',
   },
 
   // Correos enviados a clientes (QUI-1198). 404 tanto si el correo o el

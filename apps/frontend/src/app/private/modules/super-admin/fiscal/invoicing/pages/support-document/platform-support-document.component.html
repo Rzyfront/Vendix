@@ -192,8 +192,19 @@
   [(isOpen)]="detailOpen"
   [document]="selected()"
   [busy]="busy()"
+  [busyNote]="busyNote()"
+  [adjustments]="adjustments()"
   (action)="run($event, selected()!)"
+  (noteAction)="runNote($event.action, $event.note, selected()!)"
 ></app-vendor-support-document-detail-modal>
+
+<app-vendor-support-adjustment-modal
+  [(isOpen)]="adjustOpen"
+  [document]="selected()"
+  [adjustments]="adjustments()"
+  (sent)="onAdjusted($event)"
+  (outdated)="refreshDetail(selected()!.id)"
+></app-vendor-support-adjustment-modal>
 
 <app-vendor-support-document-form-modal
   [(isOpen)]="formOpen"

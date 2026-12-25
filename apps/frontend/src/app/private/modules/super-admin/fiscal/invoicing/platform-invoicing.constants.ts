@@ -54,6 +54,10 @@ export const RESOLUTION_DOCUMENT_TYPE_OPTIONS = [
   { value: 'support_document', label: 'Documento soporte' },
   { value: 'credit_note', label: 'Nota crédito' },
   { value: 'debit_note', label: 'Nota débito' },
+  {
+    value: 'support_adjustment_note',
+    label: 'Nota de ajuste al documento soporte',
+  },
 ];
 
 // ── Validadores ────────────────────────────────────────────────────────────
@@ -270,6 +274,7 @@ export function resolutionDocTypeLabel(type: string): string {
   if (type === 'support_document') return 'Doc. soporte';
   if (type === 'credit_note') return 'Nota crédito';
   if (type === 'debit_note') return 'Nota débito';
+  if (type === 'support_adjustment_note') return 'Nota de ajuste';
   return type;
 }
 

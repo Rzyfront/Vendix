@@ -275,9 +275,10 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
       where: { id: orderId },
       select: {
         grand_total: true,
+        tip_amount: true,
         remaining_balance: true,
         payment_form: true,
-        payments: { select: { state: true, amount: true, withheld_amount: true } },
+        payments: { select: { id: true, state: true, amount: true, withheld_amount: true } },
         refunds: COMPLETED_REFUNDS_NET_SELECT,
       },
     })) as UnpaidBalanceOrder | null;

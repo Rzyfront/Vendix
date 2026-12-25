@@ -1,10 +1,11 @@
-import { provideZonelessChangeDetection } from '@angular/core';
+import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Observable, Subject, of } from 'rxjs';
 import {
   DialogService,
   ToastService,
 } from '../../../../../../../shared/components/index';
+import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import type { Table, TablePosition } from '../../interfaces';
 import { TableQrPrintService } from '../../services/table-qr-print.service';
 import { TablesService } from '../../services/tables.service';
@@ -42,6 +43,7 @@ describe('TablesManagePageComponent posiciones del plano', () => {
         { provide: ToastService, useValue: toast },
         { provide: DialogService, useValue: {} },
         { provide: TableQrPrintService, useValue: {} },
+        { provide: AuthFacade, useValue: { userPermissions: signal<string[]>(['store:tables:update']) } },
       ],
     });
     page = TestBed.inject(TablesManagePageComponent);

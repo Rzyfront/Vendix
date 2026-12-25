@@ -6,19 +6,35 @@
       No tienes permiso para ver esta configuración.
     </p>
   } @else if (config(); as c) {
-    <section class="flex items-center gap-4 rounded-2xl border border-border bg-surface p-4 md:p-6" aria-label="Canal">
-      <div class="min-w-0 flex-1">
-        <p class="text-sm font-semibold text-text-primary">Enviar avisos a las tiendas</p>
-        <p class="text-xs text-text-secondary">
-          {{ c.configured ? 'Cada tienda decide si lo usa' : 'Completa los datos de Meta para encenderlo' }}
-        </p>
+    <section class="space-y-4 rounded-2xl border border-border bg-surface p-4 md:p-6" aria-label="Canal">
+      <div class="flex items-center gap-4">
+        <div class="min-w-0 flex-1">
+          <p class="text-sm font-semibold text-text-primary">Enviar avisos a las tiendas</p>
+          <p class="text-xs text-text-secondary">
+            {{ c.configured ? 'Cada tienda decide si lo usa' : 'Completa los datos de Meta para encenderlo' }}
+          </p>
+        </div>
+        <app-toggle
+          ariaLabel="Enviar avisos a las tiendas"
+          [checked]="c.enabled"
+          [disabled]="busy() || !canWrite() || (!c.configured && !c.enabled)"
+          (toggled)="toggle($event)"
+        />
       </div>
-      <app-toggle
-        ariaLabel="Enviar avisos a las tiendas"
-        [checked]="c.enabled"
-        [disabled]="busy() || !canWrite() || (!c.configured && !c.enabled)"
-        (toggled)="toggle($event)"
-      />
+      @for (option of chat; track option.key) {
+        <div class="flex items-center gap-4">
+          <div class="min-w-0 flex-1">
+            <p class="text-sm font-semibold text-text-primary">{{ option.label }}</p>
+            <p class="text-xs text-text-secondary">{{ option.hint }}</p>
+          </div>
+          <app-toggle
+            [ariaLabel]="option.label"
+            [checked]="c[option.key]"
+            [disabled]="busy() || !canWrite() || (!c[option.needs] && !c[option.key])"
+            (toggled)="toggleChat(option.key, $event)"
+          />
+        </div>
+      }
     </section>
 
     <section class="space-y-4 rounded-2xl border border-border bg-surface p-4 md:p-6" aria-labelledby="wa-number">

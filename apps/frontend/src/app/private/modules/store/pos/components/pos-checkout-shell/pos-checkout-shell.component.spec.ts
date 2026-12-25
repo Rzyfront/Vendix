@@ -4349,7 +4349,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       ...state,
       items: [
         { ...base, product: { id: '7', name: 'Cerveza' }, unitPrice: 30000, finalPrice: 30000, totalPrice: 30000,
-          applied_price_tier_id: 5, is_package_unit: true, units_per_package: 6 },
+          applied_price_tier_id: 5, scanned_barcode: '7700000000066', is_package_unit: true, units_per_package: 6 },
         { ...base, product: { id: '7', name: 'Cerveza' }, unitPrice: 6000, finalPrice: 6000, totalPrice: 6000 },
       ],
     });
@@ -4359,6 +4359,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
 
     const items = update.calls.mostRecent().args[1].items;
     expect(items.map((item: any) => item.applied_price_tier_id ?? null)).toEqual([5, null]);
+    expect(items.map((item: any) => item.scanned_barcode ?? null)).toEqual(['7700000000066', null]);
   });
 
   it('QUI-1357: el editor recibe el motivo solo en la línea con precio cambiado', () => {

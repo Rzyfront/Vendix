@@ -14,6 +14,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
+import { PickType } from '@nestjs/swagger';
 
 export const TABLE_STATUS_VALUES = [
   'available',
@@ -138,6 +139,42 @@ export class BulkCreateTablesDto {
   @IsInt({ each: true })
   @Type(() => Number)
   waiter_user_ids?: number[];
+
+  /**
+   * First name the person saw in the preview (QUI-1386). When the store
+   * changed meanwhile, nothing is created and the names are reviewed again;
+   * it also stops a repeated request from creating the batch twice.
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  expected_first_name?: string;
+}
+
+/** Names a bulk batch would create (`GET /store/tables/bulk/preview`). */
+export class BulkPreviewQueryDto extends PickType(BulkCreateTablesDto, [
+  'quantity',
+  'name_prefix',
+] as const) {}
+
+/**
+ * QUI-1386 — saved order of the tables of ONE zone. Tables of the zone left
+ * out (created meanwhile) fall into place by number.
+ */
+export class ReorderTablesDto {
+  /** `null` or empty = the tables without a zone. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  zone?: string | null;
+
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(1000)
+  @ArrayUnique()
+  @IsInt({ each: true })
+  @Type(() => Number)
+  table_ids!: number[];
 }
 
 /**

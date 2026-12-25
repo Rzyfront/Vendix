@@ -816,9 +816,9 @@ export const storeAdminRoutes: Routes = [
             children: LEGACY_EMAIL_TEMPLATES_REDIRECTS,
           },
           {
-            // Legacy URL: WhatsApp connection moved to Integraciones → Canales.
+            // Legacy URL: WhatsApp connection moved to Conectores.
             path: 'social-sales',
-            redirectTo: '/admin/integrations/channels',
+            redirectTo: '/admin/integrations/connectors',
             pathMatch: 'full',
           },
         ],
@@ -830,14 +830,20 @@ export const storeAdminRoutes: Routes = [
           {
             path: '',
             pathMatch: 'full',
-            redirectTo: 'channels',
+            redirectTo: 'connectors',
           },
           {
-            path: 'channels',
+            path: 'connectors',
             loadComponent: () =>
-              import('../../private/modules/store/integrations/channels/channels.component').then(
-                (c) => c.ChannelsComponent,
+              import('../../private/modules/store/integrations/connectors/connectors.component').then(
+                (c) => c.ConnectorsComponent,
               ),
+          },
+          {
+            // QUI-1384: «Canales» until then; relative, so it keeps the query params.
+            path: 'channels',
+            pathMatch: 'full',
+            redirectTo: 'connectors',
           },
         ],
       },

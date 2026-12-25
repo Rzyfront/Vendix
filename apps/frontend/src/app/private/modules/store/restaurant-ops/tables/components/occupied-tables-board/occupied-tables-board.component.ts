@@ -13,11 +13,11 @@ import {
 } from '../../../../../../../shared/components/index';
 import { CurrencyPipe } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { Table } from '../../interfaces';
-import { formatClockDuration } from '../../../../reservations/components/service-stations/station-clock.util';
 import {
   buildOccupiedCards,
   groupOccupiedCardsByZone,
   OCCUPIED_STATUS_META,
+  occupiedElapsed,
   OccupiedStatus,
   occupiedStatusFilters,
   searchOccupiedCards,
@@ -47,6 +47,8 @@ import { rememberInHomePanel } from '../../../../dashboard/home-panels/home-pane
 })
 export class OccupiedTablesBoardComponent {
   readonly tables = input.required<Table[]>();
+  /** Cuentas pagadas según el aviso en vivo, antes de releer el plano. */
+  readonly paidSessionIds = input<ReadonlySet<number>>(new Set());
   readonly loading = input(false);
   readonly failed = input(false);
   /** QUI-1328 — media pantalla: las columnas salen del ancho propio, no del viewport. */
@@ -67,7 +69,7 @@ export class OccupiedTablesBoardComponent {
   readonly statusFilter = signal<OccupiedStatus | 'all'>('all');
   readonly statusMeta = OCCUPIED_STATUS_META;
 
-  readonly cards = computed(() => buildOccupiedCards(this.tables()));
+  readonly cards = computed(() => buildOccupiedCards(this.tables(), this.paidSessionIds()));
   private readonly foundCards = computed(() =>
     searchOccupiedCards(this.cards(), this.search()),
   );
@@ -94,7 +96,7 @@ export class OccupiedTablesBoardComponent {
   }
 
   elapsed(openedAt: number): string {
-    return formatClockDuration(this.now() - openedAt);
+    return occupiedElapsed(openedAt, this.now());
   }
 
   /** Teclado sobre la tarjeta; sin `preventDefault`, Espacio desplaza la página. */

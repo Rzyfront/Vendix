@@ -32,6 +32,7 @@ import {
   isResidentVendor,
   vendorSupportLines,
 } from './vendor-support-document.rules';
+import { ADJUSTMENT_SOURCE_TYPE } from './vendor-support-adjustment.records';
 import {
   VENDOR_SUPPORT_UNCERTAIN_CODE,
   isInconclusiveDianResponse,
@@ -294,9 +295,28 @@ export class VendorSupportFiscalService {
     if ('skipped' in claim) return claim;
     const { transmission, provider_data, was_uncertain } = claim;
 
+    await this.deliver(transmission, was_uncertain, () =>
+      this.dianProvider.sendSupportDocument({ ...provider_data, control }),
+    );
+
+    return this.prisma.withoutScope().fiscal_transmissions.findUnique({
+      where: { id: transmission.id },
+    });
+  }
+
+  /**
+   * Envía algo ya reservado y guarda el resultado. Si el envío anterior no tuvo
+   * respuesta clara, primero consulta: lo que la DIAN ya aceptó no se repite.
+   * Lo usan el documento soporte y su nota de ajuste.
+   */
+  async deliver(
+    transmission: ClaimedTransmission['transmission'],
+    was_uncertain: boolean,
+    send: () => Promise<ProviderResponse>,
+  ): Promise<void> {
     await RequestContextService.run(
       {
-        organization_id: platform.organization_id,
+        organization_id: transmission.organization_id,
         store_id: undefined,
         user_id: RequestContextService.getUserId(),
         is_super_admin: true,
@@ -318,30 +338,23 @@ export class VendorSupportFiscalService {
                   cuds: transmission.cuds,
                   qr_code: transmission.qr_code ?? undefined,
                   xml_document: transmission.xml_document ?? undefined,
-                  message: 'Documento soporte aceptado por la DIAN',
+                  message: 'Aceptado por la DIAN',
                   provider_data: transmission.provider_response ?? {},
                 } as ProviderResponse)
-              : await this.dianProvider.sendSupportDocument({
-                  ...provider_data,
-                  control,
-                });
+              : await send();
         } catch (error) {
           // El proveedor solo lanza antes de enviar (XML, firma, certificado).
           await this.markError(transmission.id, error, was_uncertain);
           this.logger.warn(
-            `Vendor support fiscal transmit failed doc=${vendorSupportDocId} transmission=${transmission.id}: ${
+            `Vendor support fiscal transmit failed ${transmission.source_type}=${transmission.source_id} transmission=${transmission.id}: ${
               error instanceof Error ? error.message : String(error)
             }`,
           );
           return;
         }
-        await this.settleSafely(transmission.id, response);
+        await this.settleSafely(transmission, response);
       },
     );
-
-    return this.prisma.withoutScope().fiscal_transmissions.findUnique({
-      where: { id: transmission.id },
-    });
   }
 
   /**
@@ -351,41 +364,41 @@ export class VendorSupportFiscalService {
    * confirmar solo.
    */
   private async settleSafely(
-    transmission_id: number,
+    transmission: ClaimedTransmission['transmission'],
     response: ProviderResponse,
   ): Promise<void> {
     try {
-      await this.settle(transmission_id, response);
+      await this.settle(transmission, response);
     } catch (error) {
       this.logger.error(
-        `Vendor support transmission=${transmission_id}: DIAN answered but the result was not saved: ${
+        `Vendor support transmission=${transmission.id}: DIAN answered but the result was not saved: ${
           error instanceof Error ? error.message : String(error)
         }`,
       );
-      await this.markUncertain(transmission_id, response).catch(() => undefined);
+      await this.markUncertain(transmission, response).catch(() => undefined);
     }
   }
 
   /** Cierra el envío según lo que la DIAN haya dicho con certeza. */
   private async settle(
-    transmission_id: number,
+    transmission: ClaimedTransmission['transmission'],
     response: ProviderResponse,
   ): Promise<void> {
     if (response.success) {
-      await this.markAccepted(transmission_id, response);
+      await this.markAccepted(transmission.id, response);
       return;
     }
     if (!isInconclusiveDianResponse(response.provider_data)) {
-      await this.markRejected(transmission_id, response);
+      await this.markRejected(transmission.id, response);
       return;
     }
     // Sin respuesta, o «ya procesado» (regla 90): la DIAN puede tenerlo.
     const cuds = response.cuds ?? response.tracking_id;
     if (cuds && (await this.isAcceptedByDian(cuds))) {
-      await this.markAccepted(transmission_id, response);
+      await this.markAccepted(transmission.id, response);
       return;
     }
-    await this.markUncertain(transmission_id, response);
+    await this.markUncertain(transmission, response);
   }
 
   private async isAcceptedByDian(cuds: string): Promise<boolean> {
@@ -531,7 +544,7 @@ export class VendorSupportFiscalService {
     return docs.length ? [{ source_id: { in: docs.map((d) => d.id) } }] : [];
   }
 
-  private async getSettings(): Promise<VendorSupportFiscalSettings> {
+  async getSettings(): Promise<VendorSupportFiscalSettings> {
     const row = await this.prisma.withoutScope().platform_settings.findUnique({
       where: { key: SETTINGS_KEY },
     });
@@ -661,7 +674,7 @@ export class VendorSupportFiscalService {
     return cloned.id;
   }
 
-  private async getActiveConfig(settings: VendorSupportFiscalSettings) {
+  async getActiveConfig(settings: VendorSupportFiscalSettings) {
     if (!settings.dian_configuration_id) {
       throw new VendixHttpException(
         ErrorCodes.FISCAL_CONFIG_INCOMPLETE,
@@ -1315,11 +1328,11 @@ export class VendorSupportFiscalService {
 
   /** Guarda el CUDS y el XML enviados para poder consultar antes de reenviar. */
   private async markUncertain(
-    transmissionId: number,
+    transmission: ClaimedTransmission['transmission'],
     response: ProviderResponse,
   ): Promise<void> {
     await this.prisma.withoutScope().fiscal_transmissions.update({
-      where: { id: transmissionId },
+      where: { id: transmission.id },
       data: {
         transmission_status: 'error',
         dian_status: 'error',
@@ -1330,7 +1343,10 @@ export class VendorSupportFiscalService {
         xml_document: response.xml_document,
         provider_response: response.provider_data ?? response,
         error_code: VENDOR_SUPPORT_UNCERTAIN_CODE,
-        error_message: this.uncertainMessage(response),
+        error_message: this.uncertainMessage(
+          response,
+          transmission.source_type === ADJUSTMENT_SOURCE_TYPE,
+        ),
         updated_at: new Date(),
       },
     });
@@ -1340,17 +1356,22 @@ export class VendorSupportFiscalService {
    * Un certificado o una credencial con problemas llega como error del servicio
    * y no como rechazo: se muestra su motivo, o nadie sabría qué corregir.
    */
-  private uncertainMessage(response: ProviderResponse): string {
+  private uncertainMessage(
+    response: ProviderResponse,
+    is_note: boolean,
+  ): string {
     const { soap_fault, dian_status_code, dian_status_description } =
       response.provider_data ?? {};
     if (soap_fault) {
-      return `El servicio de la DIAN devolvió un error: ${soap_fault}. Revisa el certificado y las credenciales, y vuelve a enviarlo para confirmar el resultado.`;
+      return `El servicio de la DIAN devolvió un error: ${soap_fault}. Revisa el certificado y las credenciales, y ${is_note ? 'toca «Confirmar con la DIAN»' : 'vuelve a enviarlo para confirmar el resultado'}.`;
     }
     // Con un código de la DIAN hay una respuesta que mostrar («en proceso»…).
     if (/^\d+$/.test(dian_status_code ?? '') && dian_status_description) {
-      return `La DIAN todavía no da un resultado definitivo: ${String(dian_status_description).replace(/\.$/, '')}. Vuelve a enviarlo en unos minutos para confirmarlo.`;
+      return `La DIAN todavía no da un resultado definitivo: ${String(dian_status_description).replace(/\.$/, '')}. ${is_note ? 'Toca «Confirmar con la DIAN» en unos minutos' : 'Vuelve a enviarlo en unos minutos para confirmarlo'}.`;
     }
-    return 'La DIAN no respondió con claridad y pudo haber recibido el documento. Vuelve a enviarlo para confirmarlo.';
+    return is_note
+      ? 'La DIAN no respondió con claridad y pudo haber recibido la nota. Toca «Confirmar con la DIAN».'
+      : 'La DIAN no respondió con claridad y pudo haber recibido el documento. Vuelve a enviarlo para confirmarlo.';
   }
 
   private async createEvidences(transmission: any, response: ProviderResponse) {
