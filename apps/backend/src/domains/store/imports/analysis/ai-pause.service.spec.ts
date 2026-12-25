@@ -51,6 +51,7 @@ import { ImportAiLaneDispatcher } from './import-ai-lane.dispatcher';
 import { ImportAiLaneSlotsService } from './import-ai-lane-slots.service';
 import { ImportAnalysisRunWriter } from './import-analysis-run.writer';
 import { IMPORT_ANALYZE_AI_INFRA_RETRIES, ImportAnalyzeAiProcessor } from './import-analyze-ai.processor';
+import { importAiAcceptedMark } from './import-analyze-ai.types';
 
 /**
  * u4-05 · pausa y reanudación por agotamiento de la cuota de IA (§8.5, §8.5.1).
@@ -1386,7 +1387,9 @@ describe('AiPauseService · pausa y reanudación por cuota de IA (u4-05)', () =>
       w.poolOf(STORE_A).topup = 100_000;
       await asUser(AUTHOR_A, () => w.controller.aiRead(run.public_id, { mode: 'all', revision: runRow(w, run).revision } as any));
       expect(w.queue.jobs.has(deferred.id)).toBe(false);
-      expect(runRow(w, run).ai_resume_job_id).toBeNull();
+      // u5-21: the mark of this acceptance, no longer the scheduled resume.
+      const { revision, ai_consent, ai_resume_job_id } = runRow(w, run);
+      expect(ai_resume_job_id).toBe(importAiAcceptedMark(revision, 1, ai_consent.accepted_at));
     });
 
     it('la reanudación programada que ganó sigue leyendo tras esperar turno, aunque Redis fallara al guardar sus datos la primera vez', async () => {

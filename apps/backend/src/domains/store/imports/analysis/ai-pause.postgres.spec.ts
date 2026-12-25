@@ -200,7 +200,14 @@ describeDestructiveE2E('u4-08 · barrera y barrido de la lectura con IA (Postgre
     b = await createStore('b');
   });
 
-  beforeEach(() => jobs.clear());
+  beforeEach(async () => {
+    jobs.clear();
+    // Runs of earlier cases, now without their jobs, would be swept again.
+    await db().import_runs.updateMany({
+      where: { store_id: { in: stores.map((s) => s.store_id) }, status: 'analyzing' },
+      data: { status: 'cancelled' },
+    });
+  });
 
   afterAll(async () => {
     if (!prisma) return;
