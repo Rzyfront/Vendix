@@ -773,7 +773,7 @@ describe('FinancialAnalyticsService', () => {
 
     it('QUI-1402: lo repuesto suma al costo y lo que volvió lo baja; en caja, según lo pagado', async () => {
       mockSql(60000);
-      const sql = prisma.$queryRaw.getMockImplementation();
+      const sql = prisma.$queryRaw.getMockImplementation()!;
       // Volvieron 300 y el pedido está pagado a la mitad.
       prisma.$queryRaw.mockImplementation((...args: unknown[]) =>
         /AS returned_cogs/.test(sqlOf(args))
