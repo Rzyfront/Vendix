@@ -126,17 +126,22 @@ const loanWords = `(?: (?:${BANK_WORDS}|${MONTHS}|mora|moratorios|sobregiro|pres
 const SAFE_WORD = new RegExp(
   `^(?:${BANK_WORDS}|cargos?|cgo|descuentos?|dcto|db|nd|nc|notas?|reversion|reverso|devolucion|dev|ajustes?|abonos?|abn|cobros|comis(?:ion(?:es)?)?|com|costos?|gastos?|interes(?:es)?|int|rendimientos?|iva|ica|gmf|4x1000|4x|mil|gravamen|impuestos?|impto|imp|retenciones|retencion|ret|rte|rete|reteiva|reteica|retefuente|fte|fuente|sobregiro|prestamos?|cartera|obligacion|rotativo|comercial|consumo|hipotecario|libranza|vencid[ao]s?|serv|seguros?|polizas?|estudio|avaluo|mantenimiento|administracion|suscripcion|renovacion|plan|paquete|token|sms|mensajes?|alertas?|visa|mastercard|master|card|amex|tarj|deb|cred|nro|num|no|ref|valor|vr|total|saldo|tasa|usuario|clave|remesas?|talonarios?|fax|papeleria|correspondencia|garantia|fng|leasing|factoring|canje|sobre)$`,
 );
+const GMF_WORD = '4x1000';
 /** Son términos del banco, pero también apellidos o nombres. */
 const ALSO_A_NAME = /^(?:mora|fuente|oro|plata|popular|bogota)$/;
 
 /**
- * La descripción sin nada que pueda ser el nombre de alguien: solo quedan las
- * palabras que usa un banco. `null` si no queda ninguna.
+ * La descripción sin nada que pueda ser el nombre de alguien, su documento o un
+ * valor: solo quedan las palabras que usa un banco, y de los números, el 4x1000.
+ * `null` si no queda ninguna.
  */
 export function withoutNames(description: string): string | null {
-  const words = normalize(description).split(' ');
+  const words = normalize(description)
+    .replace(/\b4 ?(?:x|por) ?(?:1 ?000|mil)\b/g, GMF_WORD)
+    .split(' ');
   const safe = (word: string) =>
-    SAFE_WORD.test(word) && !/\d{5}/.test(word) && !ALSO_A_NAME.test(word);
+    word === GMF_WORD ||
+    (SAFE_WORD.test(word) && !/\d/.test(word) && !ALSO_A_NAME.test(word));
   const alone = words.every((word) => safe(word) || ALSO_A_NAME.test(word));
   const shown = words.map((word) => (alone || safe(word) ? word : '[oculto]'));
   return shown.some((word) => /^[a-z]{3}/.test(word)) ? shown.join(' ') : null;
@@ -393,7 +398,7 @@ export interface CauseInput {
   commissions?: {
     /** De cada venta, por la clave de su registro. */
     by_sale: ReadonlyMap<string, RecordedCost[]>;
-    /** Las de ventas con tarjeta o pasarela de estas fechas. */
+    /** Las de ventas con tarjeta o pasarela, desde el mes anterior. */
     card: RecordedCost[];
   };
   /** Registros sin pago del mismo valor que un abono, por movimiento. */
@@ -635,16 +640,28 @@ export function explainLines(input: CauseInput): {
   const proposeCost = (line: StatementLine, draft: AdjustmentDraft) => {
     const found = recorded.get(line.id);
     if (!found) {
-      const commissions = isAcquirerFee(line)
-        ? (input.commissions?.card ?? []).filter(
-            (item) => !settled.has(item.id) && isNear(line, item),
-          )
+      const unpaid = isAcquirerFee(line)
+        ? (input.commissions?.card ?? []).filter(({ id }) => !settled.has(id))
         : [];
+      const commissions = unpaid.filter((item) => isNear(line, item));
       if (commissions.length > 0) {
         return settleCommission(line, draft, commissions, {
           sales: 'las ventas con tarjeta de estas fechas',
           solution: 'registra el ajuste contra «Comisiones por pagar»',
         });
+      }
+      const before = unpaid.filter((item) => isMonthBefore(line, item));
+      const due = Math.abs(draft.cents);
+      if (
+        before.some((item) => toCents(item.amount) === due) ||
+        before.reduce((sum, item) => sum + toCents(item.amount), 0) === due
+      ) {
+        return explain(
+          line,
+          'already_recorded',
+          'Comisión posiblemente registrada',
+          `Vendix ya registró ${money(due)} de comisión por las ventas con tarjeta del mes anterior. Si es este cobro, registra el ajuste contra «Comisiones por pagar»; si es otro, contra la cuenta de comisiones`,
+        );
       }
       const alike = [
         ...(to_approve.get(line.id) ?? []),
@@ -653,7 +670,7 @@ export function explainLines(input: CauseInput): {
       // Si ya dijo que no era un gasto registrado, no se le insiste.
       const loose =
         draft.cents < 0 && !input.discarded.has(`recorded_expense|${line.id}`)
-          ? unrelated.filter((item) => isNear(line, item))
+          ? [...unrelated.filter((item) => isNear(line, item)), ...before]
           : [];
       return propose(line, {
         ...draft,
@@ -857,6 +874,13 @@ const shortDate = (date: string) => date.split('-').reverse().join('/');
 const isNear = (line: StatementLine, record: RecordedCost): boolean =>
   line.date.slice(0, 7) === record.date.slice(0, 7) ||
   Math.abs(daysBetween(line.date, record.date)) <= NEIGHBOR_DAYS;
+
+/** Del mes calendario anterior al del movimiento. */
+const isMonthBefore = (line: StatementLine, record: RecordedCost): boolean => {
+  const month = new Date(`${line.date.slice(0, 7)}-01`);
+  month.setUTCMonth(month.getUTCMonth() - 1);
+  return month.toISOString().slice(0, 7) === record.date.slice(0, 7);
+};
 
 /** `Gasto #12 · Taxi (06/11/2026) y 2 más`. */
 const recordName = (record: RecordedCost, total: number): string =>
