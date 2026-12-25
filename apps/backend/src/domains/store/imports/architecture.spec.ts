@@ -1159,6 +1159,8 @@ const ANALYSIS_ALLOWED_OUTSIDE: Record<string, string> = {
     'Transporte SSE del progreso (import.progress al usuario que inició); no escribe datos de negocio.',
   'domains/store/subscriptions/services/ai-pool.service.ts':
     'Cuota de IA: el carril rápido solo lee getStatus (ImportPlanCapabilitiesService); el cobro .consume está prohibido en el grafo (abajo).',
+  'domains/store/subscriptions/services/subscription-access.service.ts':
+    'Estado de la suscripción (u4-08): AiPauseService solo lee canUseModule para ofrecer y aceptar «Reanudar ahora» tras reactivarla; el cobro .consume sigue prohibido en el grafo.',
   'domains/store/bulk-uploads/bulk-file-fingerprint.util.ts':
     'Función pura de la huella C4 (paridad con la vía vieja); sin E/S.',
   // u3-14: el lector de extractos (extract/tabular/bank-statement.extractor.ts)

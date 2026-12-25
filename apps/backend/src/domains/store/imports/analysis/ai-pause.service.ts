@@ -1,9 +1,12 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Cron, CronExpression } from '@nestjs/schedule';
 import type { Prisma } from '@prisma/client';
+import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { S3Service } from '@common/services/s3.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { AiPoolService } from '../../subscriptions/services/ai-pool.service';
+import { SubscriptionAccessService } from '../../subscriptions/services/subscription-access.service';
 import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
 import {
   IMPORT_LIMITS,
@@ -14,7 +17,9 @@ import {
 } from '../contracts/import-decisions';
 import {
   checkImportRunTransition,
+  importAiResumeJobId,
   importAiResumeNowJobId,
+  importRunRequestId,
   type ImportAiBatch,
   type ImportAiConsent,
   type ImportAiEstimate,
@@ -35,6 +40,7 @@ import {
   ImportAiLaneDispatcher,
   type ImportAiLaneActor,
 } from './import-ai-lane.dispatcher';
+import { IMPORT_ANALYZE_AI_LOCK_DURATION_MS } from './import-analyze-ai.types';
 
 // ─── Resume errors (§8.5 d): the run keeps its pause and says why ───────────
 
@@ -46,12 +52,15 @@ import {
  * - `draft_expired`: the draft's life (`expires_at`, cap 72 h) is over.
  * - `nothing_pending`: no page is left to read with AI.
  * - `no_consent`: the run lost its registered acceptance.
+ * - `resume_failed`: the scheduled resume could not start because of a
+ *   technical failure (u4-08); the person can still resume by hand.
  */
 export const IMPORT_AI_RESUME_ERROR_CODES = [
   'source_deleted',
   'draft_expired',
   'nothing_pending',
   'no_consent',
+  'resume_failed',
 ] as const;
 export type ImportAiResumeErrorCode = (typeof IMPORT_AI_RESUME_ERROR_CODES)[number];
 
@@ -61,6 +70,7 @@ export const IMPORT_AI_RESUME_ERROR_MESSAGES: Record<ImportAiResumeErrorCode, st
   draft_expired: 'Este borrador ya venció: sube el archivo de nuevo para leerlo con IA.',
   nothing_pending: 'No quedan páginas por leer con IA.',
   no_consent: 'No encontramos tu permiso para leer con IA. Intenta de nuevo.',
+  resume_failed: 'No pudimos reanudar la lectura a la hora programada por un problema técnico. Intenta de nuevo.',
 };
 
 /** `resume_at_reset` / `read_at_reset` when the balance comes back after the draft ends. */
@@ -70,6 +80,10 @@ export const IMPORT_AI_RESET_AFTER_DRAFT_MESSAGE =
 /** `resume_at_reset` of a store whose plan lost its AI while the run waited (D20). */
 const IMPORT_AI_NO_PLAN_MESSAGE =
   'Tu plan no incluye saldo de IA: continúa con lo leído o escríbelo a mano.';
+
+/** `resume_now` while the subscription still blocks the store (§13.2). */
+const IMPORT_AI_SUBSCRIPTION_BLOCKED_MESSAGE =
+  'Tu suscripción no está activa: actívala para seguir leyendo con IA.';
 
 /** Result of `POST store/imports/:public_id/ai-resume` (§8.5.1). */
 export interface ImportAiResumeResult {
@@ -82,7 +96,7 @@ export interface ImportAiResumeResult {
 
 /** What `beginResume` did with the barrier (§8.5.1). */
 export type ImportAiResumeBegin =
-  | { outcome: 'resumed'; revision: number; accepted_at: string; accepted_tokens: number }
+  | { outcome: 'resumed'; revision: number; pause_seq: number; accepted_at: string; accepted_tokens: number }
   /** Another actor moved the run (or another resume won): the AI is not called. */
   | { outcome: 'lost' }
   /** The run cannot read now (§8.5 d): `ai_consent.resume_error` was written. */
@@ -97,6 +111,31 @@ export type ImportAiResumeBegin =
 /** `resume_now` while another change of the run is being written (§7.6). */
 const IMPORT_AI_RESUME_BUSY_MESSAGE =
   'Se está guardando otro cambio de esta importación; intenta de nuevo en un momento.';
+
+/** Pauses a resume can leave (§13.2). */
+type ResumableReason = 'ai_quota' | 'subscription_state';
+
+/**
+ * `import_runs.ai_usage.resume` (u4-08), written by the barrier in the same
+ * statement: which job resumed the run, at which revision. An analysis or a
+ * new acceptance bumps the revision, so it never speaks for them.
+ */
+interface ResumeMark {
+  job_id: string;
+  revision: number;
+  pause_seq: number;
+}
+
+/**
+ * Silence of an `analyzing` run before the sweep asks who reads it: the lock
+ * of an AI job, set above one model call, so a live reader has written in
+ * between.
+ */
+export const IMPORT_AI_ORPHAN_SILENCE_MS = IMPORT_ANALYZE_AI_LOCK_DURATION_MS;
+/** Runs per page of the sweep. */
+const ORPHAN_BATCH = 100;
+/** `ai-read` writes the acceptance and moves the run at once: closer than this. */
+const ACCEPTED_JUST_BEFORE_MS = 60_000;
 
 /** Row of `import_runs` the pause reads. */
 interface PauseRunRow {
@@ -119,6 +158,7 @@ interface PauseRunRow {
   context: unknown;
   /** `sources[]`: the ones the reader failed (§7.2). */
   error_detail?: unknown;
+  updated_at?: Date;
 }
 
 /** Row of `import_sources` a resume reads. */
@@ -156,6 +196,7 @@ const RUN_SELECT = {
   created_at: true,
   context: true,
   error_detail: true,
+  updated_at: true,
 } as const;
 
 /** Price of a PDF page without any breakdown (u4-02 `IMPORT_AI_TOKENS_PER_IMAGE_PAGE`). */
@@ -185,6 +226,14 @@ function effectiveExpiry(run: Pick<PauseRunRow, 'expires_at' | 'created_at'>): D
   );
 }
 
+/** The barrier of THIS revision and pause that moved the run, if any. */
+function resumeMarkOf(run: Pick<PauseRunRow, 'ai_usage' | 'revision' | 'ai_pause_seq'>): ResumeMark | null {
+  const mark = record(record(run.ai_usage).resume);
+  return typeof mark.job_id === 'string' && mark.revision === run.revision && mark.pause_seq === run.ai_pause_seq
+    ? (mark as unknown as ResumeMark)
+    : null;
+}
+
 /** Sources the reader will not plan again (HEIC, class not read). */
 function finalFailuresOf(errorDetail: unknown): Set<number> {
   const list = record(errorDetail).sources;
@@ -206,6 +255,41 @@ function assertEdge(from: ImportRunPosition, to: ImportRunPosition): void {
   }
 }
 
+/**
+ * `ai_usage` with the batches a dead reader left `in_flight` accounted as the
+ * reader does on its next job (§8.2 orphan: their estimate, once per
+ * `dedup_id`). Done before asking again: the reader then only drops them, and
+ * the new acceptance does not start with part of its cap already spent.
+ */
+function usageWithOrphans(aiUsage: unknown, sources: readonly Pick<PauseSourceRow, 'ai_batches'>[]): Record<string, unknown> {
+  const usage = record(aiUsage);
+  const entries = Array.isArray(usage.entries) ? (usage.entries as unknown[]) : [];
+  const known = new Set(entries.map((e) => record(e).dedup_id));
+  const orphans = sources
+    .flatMap((s) => (Array.isArray(s.ai_batches) ? (s.ai_batches as ImportAiBatch[]) : []))
+    .filter((b) => b?.status === 'in_flight' && !known.has(b.dedup_id));
+  if (orphans.length === 0) return usage;
+  const tokens = orphans.reduce((sum, b) => sum + (Number(b.estimate) || 0), 0);
+  return {
+    ...usage,
+    since_consent: (Number(usage.since_consent) || 0) + tokens,
+    estimated_tokens: (Number(usage.estimated_tokens) || 0) + tokens,
+    has_estimates: true,
+    entries: [
+      ...entries,
+      ...orphans.map((b) => ({
+        dedup_id: b.dedup_id,
+        call_id: 'orphan',
+        lane: 'llm',
+        tokens_in: 0,
+        tokens_out: 0,
+        total_tokens: Number(b.estimate) || 0,
+        estimated: true,
+      })),
+    ],
+  };
+}
+
 /** What a resume accepts over the pages still pending (§8.5.1). */
 export interface ImportAiResumeEstimate {
   /** `⌈Σ estimate(pending page) × 1,2⌉`: the new `accepted_estimate`. */
@@ -216,6 +300,23 @@ export interface ImportAiResumeEstimate {
    * same base as the new cap; pages already read keep their stored value.
    */
   by_source: ImportAiEstimate['by_source'];
+  /** `ai_consent.estimate` whole, its totals adding up to `by_source`. */
+  estimate: ImportAiEstimate;
+}
+
+/** `estimate` over `bySource`: totals and month share follow the breakdown. */
+function estimateFrom(previous: ImportAiEstimate | undefined, bySource: ImportAiEstimate['by_source']): ImportAiEstimate {
+  const tokens = bySource.reduce((sum, s) => sum + s.pages.reduce((n, p) => n + (Number(p.tokens) || 0), 0), 0);
+  const withMargin = Math.ceil(tokens * 1.2);
+  return {
+    tokens,
+    tokens_with_margin: withMargin,
+    plan_month_percent:
+      previous?.plan_month_percent != null && previous.tokens_with_margin > 0
+        ? Math.round(((previous.plan_month_percent * withMargin) / previous.tokens_with_margin) * 100) / 100
+        : null,
+    by_source: bySource,
+  };
 }
 
 /**
@@ -227,15 +328,17 @@ export interface ImportAiResumeEstimate {
  * stored breakdown of `ai_consent.estimate` (`by_source[].pages[].tokens`),
  * and a page missing there takes the breakdown's average (4 500 without
  * any). Photos (strips) and free text keep their breakdown: their batches
- * are strips or chunks of one page, not pages.
+ * are strips or chunks of one page, not pages. `observedIn` holds every
+ * source of the run: a PDF already read in full also tells the average.
  */
 export function resumeAcceptedEstimate(
   consent: Pick<ImportAiConsent, 'estimate'>,
   sources: readonly Pick<PauseSourceRow, 'id' | 'format_class' | 'pages_pending' | 'ai_batches'>[],
+  observedIn: readonly Pick<PauseSourceRow, 'format_class' | 'ai_batches'>[] = sources,
 ): ImportAiResumeEstimate {
   let seenTokens = 0;
   let seenPages = 0;
-  for (const source of sources) {
+  for (const source of observedIn) {
     if (source.format_class !== 'pdf') continue;
     const batches = Array.isArray(source.ai_batches) ? (source.ai_batches as ImportAiBatch[]) : [];
     for (const b of batches) {
@@ -274,9 +377,11 @@ export function resumeAcceptedEstimate(
     }
     if (pages.length) bySource.set(source.id, pages.sort((a, b) => a.n - b.n));
   }
+  const by_source = [...bySource].map(([source_id, pages]) => ({ source_id, pages }));
   return {
     tokens_with_margin: Math.ceil(total * 1.2),
-    by_source: [...bySource].map(([source_id, pages]) => ({ source_id, pages })),
+    by_source,
+    estimate: estimateFrom(consent.estimate, by_source),
   };
 }
 
@@ -298,6 +403,10 @@ export function resumeAcceptedEstimate(
  *   click and only when `AiPoolService.check` allows it (a top-up included);
  *   `resume_at_reset` schedules ONE delayed job per pause
  *   (`importAiResumeJobId`) only when the renewal fits the draft.
+ * - A subscription active again (§13.2, u4-08): `resume_now` also leaves
+ *   `subscription_state`, with the same barrier; never a top-up there.
+ * - Nobody reading (u4-08): {@link sweepOrphans} finds, every minute, the
+ *   readings whose process died and the scheduled resumes that vanished.
  * - Barrier: every resume moves the run with a compare-and-set on
  *   `needs_input/ai_quota` + `ai_pause_seq` + `revision`, so a deferred job
  *   and «Reanudar ahora» never both read, and never while another change of
@@ -322,6 +431,8 @@ export class AiPauseService implements ImportAiReadPause {
     @Optional() private readonly s3?: S3Service,
     /** u2-07: the bell `import_needs_review` to the author after a won move. */
     @Optional() private readonly hooks?: ImportRunTransitionHooks,
+    /** u4-08: the state gate the AI engine applies (`state_only`, §8.2). */
+    @Optional() private readonly subscription?: SubscriptionAccessService,
   ) {}
 
   // ─── Pause (the reader's port) ────────────────────────────────────────────
@@ -445,6 +556,9 @@ export class AiPauseService implements ImportAiReadPause {
    * `IMPORT_AI_QUOTA_STILL_PAUSED` with `resets_at` and the run unchanged.
    * The barrier moves the run to `analyzing` here, then the reading job
    * `…-now` is queued and the deferred job of this pause is removed.
+   * From `subscription_state` the question is the subscription, not the
+   * balance: with it active again the reading goes on, and a balance at 0
+   * then pauses it as `ai_quota`, with that pause's own options.
    * The caller checked authorship (`store:imports:use` + author).
    */
   async resumeNow(
@@ -452,28 +566,23 @@ export class AiPauseService implements ImportAiReadPause {
     revision: unknown,
     actor?: ImportAiLaneActor,
   ): Promise<ImportAiResumeResult> {
-    this.assertPaused(run, revision);
-    let allowed: boolean;
-    let resetsAt: string | null = run.ai_resets_at ? run.ai_resets_at.toISOString() : null;
-    try {
-      const decision = await this.pool.check(run.store_id);
-      allowed = decision.allowed;
-      resetsAt = decision.blockedBy?.resets_at ?? resetsAt;
-    } catch (error) {
-      // `check` is fail-open itself; an error here never blocks the resume.
-      this.logger.warn(`[AiPause] run=${run.public_id} pool unreadable: ${(error as Error)?.message ?? error}`);
-      allowed = true;
+    this.assertPaused(run, revision, ['ai_quota', 'subscription_state']);
+    const reason = run.needs_input_reason as ResumableReason;
+    if (reason === 'subscription_state') {
+      if (!(await this.subscriptionActive(run.store_id))) {
+        throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, IMPORT_AI_SUBSCRIPTION_BLOCKED_MESSAGE);
+      }
+    } else {
+      await this.assertBalance(run);
     }
-    if (!allowed) {
-      throw new VendixHttpException(ErrorCodes.IMPORT_AI_QUOTA_STILL_PAUSED, undefined, {
-        resets_at: resetsAt,
-      });
-    }
-    const pauseSeq = run.ai_pause_seq;
+    // The barrier numbers the resume of a `subscription_state` (that pause
+    // has no number of its own), so its job never collides with an earlier one.
+    const pauseSeq = reason === 'subscription_state' ? run.ai_pause_seq + 1 : run.ai_pause_seq;
     const begun = await this.beginResume({
       run_id: run.id,
-      pause_seq: pauseSeq,
+      pause_seq: run.ai_pause_seq,
       job_id: importAiResumeNowJobId(run.public_id, pauseSeq),
+      reason,
     });
     if (begun.outcome === 'refused') {
       throw new VendixHttpException(
@@ -527,6 +636,36 @@ export class AiPauseService implements ImportAiReadPause {
       ),
     );
     return { revision: begun.revision, status: 'analyzing', needs_input_reason: null };
+  }
+
+  /** 409 `IMPORT_AI_QUOTA_STILL_PAUSED` with `resets_at` while the pool blocks. */
+  private async assertBalance(run: PauseRunRow): Promise<void> {
+    let decision: Awaited<ReturnType<AiPoolService['check']>>;
+    try {
+      decision = await this.pool.check(run.store_id);
+    } catch (error) {
+      // `check` is fail-open itself; an error here never blocks the resume.
+      this.logger.warn(`[AiPause] run=${run.public_id} pool unreadable: ${(error as Error)?.message ?? error}`);
+      return;
+    }
+    if (decision.allowed) return;
+    throw new VendixHttpException(ErrorCodes.IMPORT_AI_QUOTA_STILL_PAUSED, undefined, {
+      resets_at: decision.blockedBy?.resets_at ?? run.ai_resets_at?.toISOString() ?? null,
+    });
+  }
+
+  /**
+   * The state gate of the AI engine (`canUseModule(store, 'imports')`, §8.2).
+   * Unreadable = still blocked: nothing is offered on a guess.
+   */
+  private async subscriptionActive(storeId: number): Promise<boolean> {
+    if (!this.subscription) return false;
+    try {
+      return (await this.subscription.canUseModule(storeId, 'imports')).mode !== 'block';
+    } catch (error) {
+      this.logger.warn(`[AiPause] store=${storeId} subscription unreadable: ${(error as Error)?.message ?? error}`);
+      return false;
+    }
   }
 
   /**
@@ -594,15 +733,31 @@ export class AiPauseService implements ImportAiReadPause {
    * continuations never come back here. Before moving it checks the run can read (§8.5 d); if not, it
    * writes `ai_consent.resume_error` and the AI is not called.
    * `accepted_by` / `accepted_at` do not change.
+   * `reason: 'subscription_state'` leaves that pause with this same barrier
+   * and gives the resume a number of its own (`ai_pause_seq + 1`).
+   * `retry`: an earlier try of this same job failed. If its statement did
+   * reach the database, the run carries this job's mark: it already won.
    */
   async beginResume(
-    target: { run_id: number; pause_seq: number; job_id: string },
+    target: { run_id: number; pause_seq: number; job_id: string; reason?: ResumableReason; retry?: boolean },
     now: Date = new Date(),
   ): Promise<ImportAiResumeBegin> {
+    const reason = target.reason ?? 'ai_quota';
+    const nextSeq = reason === 'subscription_state' ? target.pause_seq + 1 : target.pause_seq;
     for (let attempt = 0; attempt < RESUME_CAS_TRIES; attempt++) {
       const run = await this.load(target.run_id);
+      if (target.retry && run?.status === 'analyzing' && resumeMarkOf(run)?.job_id === target.job_id) {
+        const won = run.ai_consent as ImportAiConsent;
+        return {
+          outcome: 'resumed',
+          revision: run.revision,
+          pause_seq: run.ai_pause_seq,
+          accepted_at: won.accepted_at,
+          accepted_tokens: won.accepted_estimate.tokens_with_margin,
+        };
+      }
       if (!run || run.ai_pause_seq !== target.pause_seq) return { outcome: 'lost' };
-      if (run.status !== 'needs_input' || run.needs_input_reason !== 'ai_quota') return { outcome: 'lost' };
+      if (run.status !== 'needs_input' || run.needs_input_reason !== reason) return { outcome: 'lost' };
       // A change of the run being written (§7.6 lease: «Continuar con lo
       // leído», an edit of the staging) is never overtaken: that change
       // would answer with a pause the reading already left, and a reading
@@ -618,24 +773,25 @@ export class AiPauseService implements ImportAiReadPause {
         return { outcome: 'refused', code: refusal.code };
       }
       const consent = run.ai_consent as ImportAiConsent;
-      const resumed = resumeAcceptedEstimate(consent, refusal.sources);
+      const resumed = resumeAcceptedEstimate(consent, refusal.sources, refusal.all);
       const tokens = resumed.tokens_with_margin;
       const nextConsent: ImportAiConsent = {
         ...consent,
-        estimate: { ...consent.estimate, by_source: resumed.by_source },
+        estimate: resumed.estimate,
         accepted_estimate: { tokens_with_margin: tokens },
       };
       // A resume that reads clears the reason of an earlier refused one.
       delete nextConsent.resume_error;
       const usage = record(run.ai_usage);
       const life = importDraftExpiresAfterEdit(now, run.created_at);
-      assertEdge({ status: 'needs_input', needs_input_reason: 'ai_quota' }, { status: 'analyzing' });
+      const mark: ResumeMark = { job_id: target.job_id, revision: run.revision, pause_seq: nextSeq };
+      assertEdge({ status: 'needs_input', needs_input_reason: reason }, { status: 'analyzing' });
       const moved = await this.prisma.import_runs.updateMany({
         where: {
           id: run.id,
           store_id: run.store_id,
           status: 'needs_input',
-          needs_input_reason: 'ai_quota',
+          needs_input_reason: reason,
           ai_pause_seq: target.pause_seq,
           // The revision the job will read with: an edit that bumps it in
           // between makes this try lose and the next one reads it again.
@@ -648,8 +804,9 @@ export class AiPauseService implements ImportAiReadPause {
           status: 'analyzing',
           needs_input_reason: null,
           ai_consent: json(nextConsent),
-          ai_usage: json({ ...usage, since_consent: 0 }),
+          ai_usage: json({ ...usage, since_consent: 0, resume: mark }),
           ai_resume_job_id: target.job_id,
+          ai_pause_seq: nextSeq,
           ...(life.getTime() > effectiveExpiry(run).getTime() ? { expires_at: life } : {}),
         },
       });
@@ -657,18 +814,228 @@ export class AiPauseService implements ImportAiReadPause {
         this.logger.log(
           `[AiPause] run=${run.public_id} p${target.pause_seq} resumed by ${target.job_id}: accepted ${tokens} tokens over the pending pages`,
         );
-        return { outcome: 'resumed', revision: run.revision, accepted_at: consent.accepted_at, accepted_tokens: tokens };
+        return {
+          outcome: 'resumed',
+          revision: run.revision,
+          pause_seq: nextSeq,
+          accepted_at: consent.accepted_at,
+          accepted_tokens: tokens,
+        };
       }
     }
     return { outcome: 'lost' };
   }
 
+  /**
+   * The scheduled resume of that pause could not start (its retries ran out,
+   * or its job is gone): the pause stays and says why. `false` when the run
+   * already left it.
+   */
+  async failScheduledResume(target: { run_id: number; pause_seq: number }): Promise<boolean> {
+    const run = await this.load(target.run_id);
+    if (
+      !run ||
+      run.ai_pause_seq !== target.pause_seq ||
+      run.status !== 'needs_input' ||
+      run.needs_input_reason !== 'ai_quota'
+    ) {
+      return false;
+    }
+    return this.recordResumeError(run, hasRegisteredAiConsent(run.ai_consent) ? 'resume_failed' : 'no_consent');
+  }
+
+  // ─── Readings nobody reads (u4-08) ────────────────────────────────────────
+
+  private sweeping = false;
+
+  /** Every minute, only in the worker (the API unmounts crons, `main.ts`). */
+  @Cron(CronExpression.EVERY_MINUTE, { name: 'import-ai-orphan-sweep' })
+  async handleOrphans(): Promise<void> {
+    if (this.sweeping) return;
+    this.sweeping = true;
+    try {
+      await this.sweepOrphans();
+    } catch (error) {
+      this.logger.error(`[AiPause] orphan sweep failed: ${(error as Error)?.message ?? error}`);
+    } finally {
+      this.sweeping = false;
+    }
+  }
+
+  /**
+   * What a process that died leaves behind, silent for
+   * `IMPORT_AI_ORPHAN_SILENCE_MS` and without a live job in BullMQ:
+   *
+   * 1. Resumed by the barrier but never queued («Reanudar ahora» died in
+   *    between): its reading job is queued. The id is the one of that resume,
+   *    so two sweeps, or a late request, still make one job.
+   * 2. A reading that started and died: it is NOT read again by itself (the
+   *    batch in flight could be paid twice). Back to `needs_input/ai_consent`
+   *    with the estimate of what is left; the pages read stay. With nothing
+   *    left to read the job only hands the run back (no AI call).
+   * 3. `ai-read` that died before queueing: back to its card as in 2.
+   * 4. A scheduled resume whose hour passed and whose job is gone:
+   *    `resume_error = resume_failed` on the pause.
+   *
+   * An analysis of the fast lane is not touched. When BullMQ cannot be read
+   * nothing is decided. Each run is handled in `runIsolated` with ITS store.
+   */
+  async sweepOrphans(now: Date = new Date()): Promise<{ queued: number; asked: number; failed: number; flagged: number }> {
+    const done = { queued: 0, asked: 0, failed: 0, flagged: 0 };
+    const cutoff = new Date(now.getTime() - IMPORT_AI_ORPHAN_SILENCE_MS);
+    for await (const run of this.silentRuns({ status: 'analyzing' }, cutoff)) {
+      const outcome = await this.isolated(run, () => this.recoverReading(run, cutoff, now));
+      if (outcome) done[outcome] += 1;
+    }
+    const overdue = {
+      status: 'needs_input',
+      needs_input_reason: 'ai_quota',
+      ai_resume_job_id: { not: null },
+      ai_resets_at: { lt: cutoff },
+    };
+    for await (const run of this.silentRuns(overdue, cutoff)) {
+      const flagged = await this.isolated(run, async () => {
+        if (run.ai_resume_job_id !== importAiResumeJobId(run.public_id, run.ai_pause_seq)) return false;
+        if (await this.dispatcher.hasLiveResume(run.public_id, run.ai_pause_seq)) return false;
+        return this.failScheduledResume({ run_id: run.id, pause_seq: run.ai_pause_seq });
+      });
+      if (flagged) done.flagged += 1;
+    }
+    if (Object.values(done).some((n) => n > 0)) {
+      this.logger.warn(
+        `[AiPause] orphans queued=${done.queued} asked=${done.asked} failed=${done.failed} flagged=${done.flagged}`,
+      );
+    }
+    return done;
+  }
+
+  private async recoverReading(
+    run: PauseRunRow,
+    cutoff: Date,
+    now: Date,
+  ): Promise<'queued' | 'asked' | 'failed' | null> {
+    const consent = run.ai_consent;
+    if (!hasRegisteredAiConsent(consent)) return null;
+    const jobs = await this.dispatcher.jobsOf({ ...run, accepted_at: consent.accepted_at });
+    if (jobs === 'alive' || jobs === 'fast_lane') return null;
+    const marked = resumeMarkOf(run) !== null;
+    if (jobs === 'none' && !marked) {
+      // An analysis that lost its own job looks the same, except that the
+      // acceptance it carries is an old one: not of this lane.
+      const age = Math.abs((run.updated_at?.getTime() ?? 0) - Date.parse(consent.accepted_at));
+      if (!(age <= ACCEPTED_JUST_BEFORE_MS)) return null;
+    }
+    // Also the end of a recovery that never works: the draft's life.
+    if (now.getTime() >= effectiveExpiry(run).getTime()) {
+      return (await this.leaveAnalyzing(run, cutoff, { status: 'failed' }, { failure_code: 'analysis_infra' }))
+        ? 'failed'
+        : null;
+    }
+    const sources = await this.sourcesOf(run);
+    const unreadable = finalFailuresOf(run.error_detail);
+    const pending = sources.filter((s) => (s.pages_pending ?? []).length > 0 && !unreadable.has(s.id));
+    if ((jobs === 'none' && marked) || pending.length === 0) {
+      const queued = await this.dispatcher.enqueueResumeNow(run.id, run.ai_pause_seq, {
+        user_id: run.user_id,
+        roles: [],
+        permissions: [],
+      });
+      return queued.queued ? 'queued' : null;
+    }
+    const left = new Map(pending.map((s) => [s.id, new Set(s.pages_pending ?? [])]));
+    const bySource = resumeAcceptedEstimate(consent, pending, sources)
+      .by_source.map((s) => ({ ...s, pages: s.pages.filter((p) => left.get(s.source_id)?.has(p.n)) }))
+      .filter((s) => s.pages.length > 0);
+    return (await this.leaveAnalyzing(
+      run,
+      cutoff,
+      { status: 'needs_input', needs_input_reason: 'ai_consent' },
+      // Only the estimate: the person accepts again what is left (§7.2 E2e).
+      {
+        ai_consent: json({ estimate: estimateFrom(consent.estimate, bySource) }),
+        ai_usage: json(usageWithOrphans(run.ai_usage, sources)),
+        ai_resume_job_id: null,
+      },
+    ))
+      ? 'asked'
+      : null;
+  }
+
+  /** Compare-and-set out of `analyzing`, only if the run is still silent. */
+  private async leaveAnalyzing(
+    run: PauseRunRow,
+    cutoff: Date,
+    to: ImportRunPosition,
+    data: Prisma.import_runsUpdateManyMutationInput,
+  ): Promise<boolean> {
+    const check = checkImportRunTransition({ status: 'analyzing' }, to, {
+      pages_done: 0,
+      completed_at: null,
+      failure_code: to.status === 'failed' ? 'analysis_infra' : null,
+    });
+    if (!check.ok) throw new Error(`Transición fuera del contrato: analyzing → ${to.status} (${check.rejection})`);
+    const moved = await this.prisma.import_runs.updateMany({
+      where: {
+        id: run.id,
+        store_id: run.store_id,
+        status: 'analyzing',
+        revision: run.revision,
+        ai_pause_seq: run.ai_pause_seq,
+        updated_at: { lt: cutoff },
+      },
+      data: { ...data, status: to.status, needs_input_reason: to.needs_input_reason ?? null },
+    });
+    if ((moved?.count ?? 0) === 0) return false;
+    this.logger.warn(`[AiPause] run=${run.public_id} had no reader → ${to.status}/${to.needs_input_reason ?? '-'}`);
+    await this.afterMove(run, { status: 'analyzing' }, to);
+    return true;
+  }
+
+  /** Runs of every store that match and have been silent since `cutoff`. */
+  private async *silentRuns(where: Prisma.import_runsWhereInput, cutoff: Date): AsyncGenerator<PauseRunRow> {
+    for (let after = 0; ; ) {
+      const page = (await this.prisma.withoutScope().import_runs.findMany({
+        where: { ...where, updated_at: { lt: cutoff }, id: { gt: after } },
+        orderBy: { id: 'asc' },
+        take: ORPHAN_BATCH,
+        select: RUN_SELECT,
+      })) as PauseRunRow[];
+      yield* page;
+      if (page.length < ORPHAN_BATCH) return;
+      after = page[page.length - 1].id;
+    }
+  }
+
+  /** `fn` in the context of the run's store; one run never stops the sweep. */
+  private async isolated<T>(run: PauseRunRow, fn: () => Promise<T>): Promise<T | null> {
+    try {
+      return await RequestContextService.runIsolated(
+        {
+          is_super_admin: false,
+          is_owner: false,
+          store_id: run.store_id,
+          organization_id: run.organization_id,
+          user_id: run.user_id,
+          roles: [],
+          permissions: [],
+          request_id: importRunRequestId(run.public_id),
+        },
+        fn,
+      );
+    } catch (error) {
+      this.logger.error(`[AiPause] run=${run.public_id} not recovered: ${(error as Error)?.message ?? error}`);
+      return null;
+    }
+  }
+
   // ─── available_actions of the pause reasons (§8.5, §14.9) ─────────────────
 
   /**
-   * - `subscription_state`: `go_to_subscription`, `skip_ai` (never a top-up).
+   * - `subscription_state`: `go_to_subscription`, `skip_ai` (never a top-up);
+   *   with the subscription active again and pages left to read, first
+   *   `resume_now` (§13.2).
    * - `ai_quota` that can no longer read (original deleted, draft expired,
-   *   nothing pending): `continue_partial`, `manual_entry`.
+   *   acceptance lost, nothing pending): `continue_partial`, `manual_entry`.
    * - `ai_quota`: `resume_now` if `check` already allows it, otherwise
    *   `buy_topup` (only with a plan cap > 0); `resume_at_reset` only while the
    *   renewal is ahead and fits the draft; then `continue_partial`,
@@ -681,8 +1048,8 @@ export class AiPauseService implements ImportAiReadPause {
     now: Date = new Date(),
   ): Promise<ImportRunActionId[]> {
     if (run.status !== 'needs_input') return [];
-    if (run.needs_input_reason === 'subscription_state') return ['go_to_subscription', 'skip_ai'];
-    if (run.needs_input_reason !== 'ai_quota') return [];
+    const reason = run.needs_input_reason;
+    if (reason !== 'ai_quota' && reason !== 'subscription_state') return [];
     const resumeError = record(run.ai_consent).resume_error;
     const unreadable = finalFailuresOf(run.error_detail);
     const pending = sources.filter((s) => (s.pages_pending ?? []).length > 0 && !unreadable.has(s.id));
@@ -691,7 +1058,13 @@ export class AiPauseService implements ImportAiReadPause {
       pending.every((s) => s.storage_status === 'stored') &&
       resumeError !== 'source_deleted' &&
       resumeError !== 'draft_expired' &&
+      resumeError !== 'no_consent' &&
+      hasRegisteredAiConsent(run.ai_consent) &&
       now.getTime() < Math.min(effectiveExpiry(run).getTime(), importDraftHardCap(run.created_at).getTime());
+    if (reason === 'subscription_state') {
+      const resume = readable && (await this.subscriptionActive(run.store_id));
+      return [...(resume ? (['resume_now'] as const) : []), 'go_to_subscription', 'skip_ai'];
+    }
     if (!readable) return ['continue_partial', 'manual_entry'];
 
     const out: ImportRunActionId[] = [];
@@ -721,8 +1094,12 @@ export class AiPauseService implements ImportAiReadPause {
     })) as PauseRunRow | null;
   }
 
-  private assertPaused(run: PauseRunRow, revision: unknown): void {
-    if (run.status !== 'needs_input' || run.needs_input_reason !== 'ai_quota') {
+  private assertPaused(
+    run: PauseRunRow,
+    revision: unknown,
+    reasons: readonly ResumableReason[] = ['ai_quota'],
+  ): void {
+    if (run.status !== 'needs_input' || !(reasons as readonly (string | null)[]).includes(run.needs_input_reason)) {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
     }
     if (typeof revision !== 'number' || revision !== run.revision) {
@@ -788,39 +1165,43 @@ export class AiPauseService implements ImportAiReadPause {
 
   /**
    * §8.5 d: why this run cannot read now, or `null` with its sources that
-   * still have pages to read. A source not `stored` (or whose object is gone
+   * still have pages to read (`all`: every source of the run). A source not `stored` (or whose object is gone
    * from S3) is `source_deleted`; an S3 that cannot be reached is not a
    * refusal (the reader decides).
    */
   private async refusalOf(
     run: PauseRunRow,
     now: Date,
-  ): Promise<{ code: ImportAiResumeErrorCode; sources: [] } | { code: null; sources: PauseSourceRow[] }> {
-    if (!hasRegisteredAiConsent(run.ai_consent)) return { code: 'no_consent', sources: [] };
+  ): Promise<{ code: ImportAiResumeErrorCode } | { code: null; sources: PauseSourceRow[]; all: PauseSourceRow[] }> {
+    if (!hasRegisteredAiConsent(run.ai_consent)) return { code: 'no_consent' };
     const end = Math.min(effectiveExpiry(run).getTime(), importDraftHardCap(run.created_at).getTime());
-    if (now.getTime() >= end) return { code: 'draft_expired', sources: [] };
-    const sources = (await this.prisma.import_sources.findMany({
-      where: { run_id: run.id, store_id: run.store_id },
-      orderBy: { id: 'asc' },
-      select: { id: true, format_class: true, storage_status: true, s3_key: true, pages_pending: true, ai_batches: true },
-    })) as PauseSourceRow[];
+    if (now.getTime() >= end) return { code: 'draft_expired' };
+    const sources = await this.sourcesOf(run);
     // A source the reader will not plan again (HEIC, class not read) neither
     // stops the resume nor counts in its spend cap.
     const unreadable = finalFailuresOf(run.error_detail);
     const pending = sources.filter((s) => (s.pages_pending ?? []).length > 0 && !unreadable.has(s.id));
-    if (pending.length === 0) return { code: 'nothing_pending', sources: [] };
+    if (pending.length === 0) return { code: 'nothing_pending' };
     for (const source of pending) {
-      if (source.storage_status !== 'stored' || !source.s3_key) return { code: 'source_deleted', sources: [] };
+      if (source.storage_status !== 'stored' || !source.s3_key) return { code: 'source_deleted' };
       if (!this.s3) continue;
       try {
-        if (!(await this.s3.objectExistsStrict(source.s3_key))) return { code: 'source_deleted', sources: [] };
+        if (!(await this.s3.objectExistsStrict(source.s3_key))) return { code: 'source_deleted' };
       } catch (error) {
         this.logger.warn(
           `[AiPause] run=${run.public_id} source=${source.id} S3 unreachable before resuming (${(error as Error)?.message ?? error}); the reader decides`,
         );
       }
     }
-    return { code: null, sources: pending };
+    return { code: null, sources: pending, all: sources };
+  }
+
+  private async sourcesOf(run: Pick<PauseRunRow, 'id' | 'store_id'>): Promise<PauseSourceRow[]> {
+    return (await this.prisma.import_sources.findMany({
+      where: { run_id: run.id, store_id: run.store_id },
+      orderBy: { id: 'asc' },
+      select: { id: true, format_class: true, storage_status: true, s3_key: true, pages_pending: true, ai_batches: true },
+    })) as PauseSourceRow[];
   }
 
   /**
@@ -834,7 +1215,7 @@ export class AiPauseService implements ImportAiReadPause {
         id: run.id,
         store_id: run.store_id,
         status: 'needs_input',
-        needs_input_reason: 'ai_quota',
+        needs_input_reason: run.needs_input_reason,
         ai_pause_seq: run.ai_pause_seq,
         revision: run.revision,
       },
@@ -895,7 +1276,11 @@ export class AiPauseService implements ImportAiReadPause {
           revision: run.revision,
           ai_resume_job_id: importAiResumeNowJobId(run.public_id, pauseSeq),
         },
-        data: { status: 'needs_input', needs_input_reason: 'ai_quota', ai_resume_job_id: run.ai_resume_job_id },
+        data: {
+          status: 'needs_input',
+          needs_input_reason: run.needs_input_reason,
+          ai_resume_job_id: run.ai_resume_job_id,
+        },
       });
     } catch (error) {
       this.logger.error(`[AiPause] run=${run.public_id} resume rollback failed: ${(error as Error)?.message ?? error}`);

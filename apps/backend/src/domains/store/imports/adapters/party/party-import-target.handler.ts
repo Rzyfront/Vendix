@@ -49,6 +49,7 @@ import type { ImportExistingHooks, ImportHomonym, ImportMatchRow, ImportTogether
 import {
   CUSTOMER_DOCUMENT,
   type CustomersImportTargetAdapter,
+  withCustomerPerson,
 } from './customers-import-target.adapter';
 import {
   canonicalPartyDocument,
@@ -689,14 +690,16 @@ export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImp
   ): Promise<void> {
     // Canonical document: the form customers are stored in and matched by.
     const { ready } = await this.prepare(
-      rows.map((row) => withCanonicalDocument(row, CUSTOMER_DOCUMENT, 'by_person_type')),
+      rows.map((row) => withCustomerPerson(withCanonicalDocument(row, CUSTOMER_DOCUMENT, 'by_person_type'))),
       options,
       ctx,
       results,
     );
     if (ready.length === 0) return;
-    // The legacy dry run does not map the contact permissions the writer takes.
+    // The legacy dry run does not map the contact permissions the writer takes,
+    // and takes every NIT for a company, also the one of a natural person.
     for (const { row, prepared } of ready) {
+      if (row.data.person_type === 'NATURAL') prepared.data.person_type = 'NATURAL';
       for (const field of ['contact_consent', 'smart_ads_consent']) {
         if (!isEmptyValue(row.data[field])) {
           prepared.data[field] = cellText(row.data[field]);
