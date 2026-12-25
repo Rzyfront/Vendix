@@ -47,6 +47,16 @@ describe('returnLimits (QUI-1402)', () => {
     expect(returnLimits(line, [], rows, 2)).toMatchObject({ decidable: 3, held: 0, returnable: 2 });
   });
 
+  it('lo que volvió con una remisión hecha a mano tampoco entra al devolver su dinero', () => {
+    expect(returnLimits(line, [], [], 2, 2)).toMatchObject({ available: 5, returnable: 3, held: 3 });
+    const refund = (quantity: number, inventory_action: string) =>
+      [{ order_item_id: 1, quantity, inventory_action }];
+    // Se devolvió el dinero de esas 2: las otras 3 siguen con el cliente.
+    expect(returnLimits(line, refund(2, 'no_return'), [], 2, 2)).toMatchObject({ available: 3, returnable: 3, held: 3 });
+    // Volvieron las otras 3: solo quedan las 2 que ya están en la tienda.
+    expect(returnLimits(line, refund(3, 'restock'), [], 2, 2)).toMatchObject({ available: 2, returnable: 0, held: 0 });
+  });
+
   it('un reembolso sin producto es primero de lo que ya estaba en la tienda', () => {
     expect(decidedNotRefunded(3, [])).toBe(3);
     expect(decidedNotRefunded(3, [

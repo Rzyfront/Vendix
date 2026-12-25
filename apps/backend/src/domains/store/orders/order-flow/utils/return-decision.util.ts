@@ -36,7 +36,7 @@ export interface RefundedUnitsRow {
 export interface ReturnLimits {
   /** Vendidas menos reembolsadas menos pendientes por reponer. */
   available: number;
-  /** De esas, las que todavía pueden volver a la tienda. */
+  /** De esas, las que pueden volver al devolver su dinero (las de ruta las descuenta el reembolso). */
   returnable: number;
   /** De esas, las que admiten una decisión sin devolver su dinero. */
   decidable: number;
@@ -51,6 +51,8 @@ export function returnLimits(
   decided: ReadonlyArray<DecidedRow>,
   /** Unidades que ya volvieron con una remisión: su reposición sale de ella. */
   back_by_note = 0,
+  /** De esas, las de una remisión hecha a mano: el reembolso no sabe de ellas. */
+  back_by_hand = 0,
 ): ReturnLimits {
   const sold = Number(line.quantity);
   const refunds = refunded.filter((row) => row.order_item_id === line.id);
@@ -80,9 +82,12 @@ export function returnLimits(
   );
   const note_pending = Math.max(0, back_by_note - note_refunded);
   const available = Math.max(0, sold - refunded_units - pending);
-  const returnable = Math.max(0, Math.min(available, sold - refunded_back - back));
+  const returnable = Math.max(0, Math.min(available, sold - refunded_back - back - back_by_hand));
   const decidable = Math.max(0, available - note_pending);
-  const held = Math.max(0, Math.min(decidable, sold - refunded_back - back - note_pending));
+  const held = Math.max(
+    0,
+    Math.min(decidable, returnable, sold - refunded_back - back - note_pending),
+  );
   return { available, returnable, decidable, held, pending_replacement: pending };
 }
 

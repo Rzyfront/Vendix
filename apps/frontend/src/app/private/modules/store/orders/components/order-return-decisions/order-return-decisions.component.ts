@@ -64,12 +64,23 @@ const PRODUCT_LABELS: Record<ReturnDecisionRecord['inventory_action'], string> =
     NgClass, BadgeComponent, ButtonComponent, CardComponent, IconComponent, ModalComponent,
   ],
   template: `
-    @if (rows().length > 0) {
+    @if (rows().length > 0 || hasLoadError()) {
       <app-card shadow="sm" [responsivePadding]="true" data-testid="return-decisions-card">
         <h2 class="text-xs font-bold text-text-primary uppercase tracking-wider mb-3 flex items-center gap-2">
           <app-icon name="package-check" [size]="14" class="text-primary" />
           Devoluciones
         </h2>
+        @if (hasLoadError()) {
+          <div
+            role="alert"
+            data-testid="return-load-error"
+            class="flex flex-wrap items-center justify-between gap-2 text-sm text-text-secondary"
+            [class.mb-3]="rows().length > 0"
+          >
+            <span>{{ rows().length > 0 ? 'No se pudo actualizar.' : 'No se pudo cargar.' }}</span>
+            <app-button variant="outline" size="sm" data-testid="return-retry" (clicked)="retry()">Reintentar</app-button>
+          </div>
+        }
         <ul class="space-y-2">
           @for (row of rows(); track row.id) {
             <li class="p-3 bg-surface rounded-xl border border-border min-w-0">
@@ -169,6 +180,8 @@ export class OrderReturnDecisionsComponent {
   private readonly destroyRef = inject(DestroyRef);
 
   readonly rows = signal<ReturnDecisionRecord[]>([]);
+  /** La última lectura falló: se conserva lo ya leído. */
+  readonly hasLoadError = signal(false);
   readonly busyId = signal<number | null>(null);
   readonly picking = signal<{
     row: ReturnDecisionRecord;
@@ -178,6 +191,7 @@ export class OrderReturnDecisionsComponent {
   readonly picked = signal<number[]>([]);
   readonly label = returnDecisionLabel;
   private request: Subscription | null = null;
+  private loadedId: string | null = null;
 
   constructor() {
     effect(() => {
@@ -259,6 +273,10 @@ export class OrderReturnDecisionsComponent {
     );
   }
 
+  retry(): void {
+    this.load(String(this.orderId()));
+  }
+
   private send(
     row: ReturnDecisionRecord,
     request: Observable<ReturnDecisionRecord[]>,
@@ -270,6 +288,7 @@ export class OrderReturnDecisionsComponent {
       next: (rows) => {
         this.busyId.set(null);
         this.picking.set(null);
+        this.hasLoadError.set(false);
         this.rows.set(rows);
         this.toast.success(done);
         this.changed.emit();
@@ -286,9 +305,18 @@ export class OrderReturnDecisionsComponent {
 
   private load(orderId: string): void {
     this.request?.unsubscribe();
+    if (orderId !== this.loadedId) {
+      // Otro pedido: lo leído no es suyo.
+      this.loadedId = orderId;
+      this.rows.set([]);
+      this.hasLoadError.set(false);
+    }
     this.request = this.orders.getReturnDecisions(orderId).subscribe({
-      next: (rows) => this.rows.set(Array.isArray(rows) ? rows : []),
-      error: () => this.rows.set([]),
+      next: (rows) => {
+        this.hasLoadError.set(false);
+        this.rows.set(Array.isArray(rows) ? rows : []);
+      },
+      error: () => this.hasLoadError.set(true),
     });
   }
 }

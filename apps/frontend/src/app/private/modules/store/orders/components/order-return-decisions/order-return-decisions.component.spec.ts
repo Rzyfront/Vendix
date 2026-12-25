@@ -1,6 +1,6 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { DialogService, ToastService } from '../../../../../../shared/components';
 import type { ReturnDecisionRecord, ReturnOptions } from '../../interfaces/order.interface';
@@ -95,6 +95,25 @@ describe('Devoluciones del pedido (QUI-1402)', () => {
     confirm.and.resolveTo(true);
     await tap('return-cancel');
     expect(orders.cancelReplacement).toHaveBeenCalledOnceWith('3', 5);
+  });
+
+  it('si falla la lectura conserva lo pendiente, lo dice y deja reintentar', async () => {
+    await open([row()]);
+    orders.getReturnDecisions.and.returnValue(throwError(() => new Error('sin red')));
+    fixture.componentRef.setInput('tick', 1);
+    await fixture.whenStable();
+    expect(text()).toContain('No se pudo actualizar.');
+    expect(fixture.nativeElement.querySelector('[data-testid="return-deliver"]')).not.toBeNull();
+
+    // Otro pedido: no se muestra lo del anterior.
+    fixture.componentRef.setInput('orderId', 4);
+    await fixture.whenStable();
+    expect(text()).toContain('No se pudo cargar.');
+    expect(text()).not.toContain('Vaso');
+
+    orders.getReturnDecisions.and.returnValue(of([]));
+    await tap('return-retry');
+    expect(text().trim()).toBe('');
   });
 
   it('cada decisión tiene su nombre', () => {

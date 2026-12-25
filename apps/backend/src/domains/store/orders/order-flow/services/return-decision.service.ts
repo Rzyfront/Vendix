@@ -36,6 +36,7 @@ import { assertComboRestockSupported } from '../utils/combo-restock.util';
 import {
   limitsForLine,
   loadUnitsBackByNote,
+  type UnitsBackByNote,
 } from '../utils/return-decision-limits.util';
 import { isMoneyDecision, returnVersion } from '../utils/return-decision.util';
 import { REFUND_LEDGER_STATES } from './refund-calculation.service';
@@ -411,9 +412,7 @@ export class ReturnDecisionService {
     if (!REFUNDABLE_ORDER_STATES.includes(order.state)) {
       throw new VendixHttpException(ErrorCodes.REF_VALIDATE_001, 'Este pedido ya está cerrado.');
     }
-    const by_note = lines.some((line) => !isMoneyDecision(line.decision))
-      ? await loadUnitsBackByNote(tx, order)
-      : new Map<number, number>();
+    const by_note = await loadUnitsBackByNote(tx, order);
     const told: Prisma.InputJsonObject[] = [];
     let last_id = 0;
     for (const input of lines) {
@@ -421,6 +420,9 @@ export class ReturnDecisionService {
       // Un reembolso antes de la entrega ya sacó la línea del pedido.
       if (!line && !isMoneyDecision(input.decision)) {
         throw new VendixHttpException(ErrorCodes.RET_DECISION_QUANTITY_001);
+      }
+      if (line && isMoneyDecision(input.decision)) {
+        this.assertNotBackByHand(order, line, input, refund_id, by_note);
       }
       const moved = isMoneyDecision(input.decision)
         ? null
@@ -486,12 +488,31 @@ export class ReturnDecisionService {
     return last_id;
   }
 
+  /** Devolver el dinero no mete otra vez lo que ya volvió con una remisión hecha a mano. */
+  private assertNotBackByHand(
+    order: Order,
+    line: Line,
+    input: ReturnDecisionLineDto,
+    refund_id: number | null,
+    by_note: Map<number, UnitsBackByNote>,
+  ): void {
+    if (input.inventory_action === 'no_return' || !by_note.get(line.id)?.by_hand) return;
+    // El reembolso de esta devolución ya está guardado: se mide sin él.
+    const refunds = order.refunds.filter((row) => row.id !== refund_id);
+    const { returnable } = limitsForLine({ ...order, refunds }, line, by_note);
+    if (input.quantity > returnable) {
+      throw new VendixHttpException(ErrorCodes.RET_DECISION_ALREADY_BACK_001, undefined, {
+        order_item_id: line.id, returnable,
+      });
+    }
+  }
+
   private async moveGoods(
     tx: Tx,
     order: Order,
     line: Line,
     input: ReturnDecisionLineDto,
-    by_note: Map<number, number>,
+    by_note: Map<number, UnitsBackByNote>,
     reason: string,
     user_id: number,
     after: AfterCommit,
@@ -594,13 +615,15 @@ export class ReturnDecisionService {
         tx,
       );
       returned_cost = Math.abs(Number(moved?.cost_snapshot?.total_cost ?? 0));
-      await restockStockLineAddons(tx, this.stockLevels, {
+      // Las adiciones vuelven con el producto: su costo también.
+      returned_cost += await restockStockLineAddons(tx, this.stockLevels, {
         order_item_id: line.id,
         units: input.quantity,
         units_before,
         reason: text,
         source_module: 'return_decision',
         user_id,
+        afterCommit: after.stock,
       });
     } else if (line.inventory_committed === true) {
       await this.stockLevels.recordDamagedReturn(

@@ -60,6 +60,8 @@ export async function stockLineAddonConsumption(
  * pasan por aquí: su consumo queda escrito por línea y lo revierte la
  * disposición del plato. Una línea de producción tampoco: el producto ya se
  * fabricó con sus adiciones dentro.
+ *
+ * Devuelve el costo de lo que volvió.
  */
 export async function restockStockLineAddons(
   tx: Prisma.TransactionClient,
@@ -73,15 +75,18 @@ export async function restockStockLineAddons(
     reason: string;
     source_module: string;
     user_id?: number | null;
+    /** Avisos de existencias que esperan a que la transacción quede. */
+    afterCommit?: Array<() => void>;
   },
-): Promise<void> {
+): Promise<number> {
   const consumedBy = await stockLineAddonConsumption(tx, args.order_item_id);
-  if (!consumedBy) return;
+  if (!consumedBy) return 0;
   const { line } = consumedBy;
 
   const before = Math.max(0, Number(line.quantity) - (args.units_before ?? 0));
   const after = Math.max(0, before - args.units);
   const kept = await consumedBy.of(after);
+  let total_cost = 0;
   for (const component of await consumedBy.of(before)) {
     const stays =
       kept.find(
@@ -94,7 +99,7 @@ export async function restockStockLineAddons(
       component.variant_id ?? undefined,
       tx,
     );
-    await stockLevelManager.updateStock(
+    const moved = await stockLevelManager.updateStock(
       {
         product_id: component.product_id,
         ...(component.variant_id ? { variant_id: component.variant_id } : {}),
@@ -108,10 +113,13 @@ export async function restockStockLineAddons(
         validate_availability: false,
         // Vendido en negativo: se repone sobre el saldo real, sin inventar stock.
         allow_negative: true,
+        ...(args.afterCommit ? { afterCommit: args.afterCommit } : {}),
       },
       tx,
     );
+    total_cost += Math.abs(Number(moved?.cost_snapshot?.total_cost ?? 0));
   }
+  return total_cost;
 }
 
 /**

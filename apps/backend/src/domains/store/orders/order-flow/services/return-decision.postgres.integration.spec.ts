@@ -351,6 +351,33 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
       ]);
     });
 
+    it('con adiciones que vuelven a la venta la tienda tampoco asume nada', async () => {
+      const shop = await openShop();
+      const [product, addon] = [await addProduct(shop), await addProduct(shop)];
+      const order_item_options = {
+        create: [{
+          store_id: shop.storeId, group_name: 'Extras', option_name: 'Tapa', scope: 'per_unit',
+          price_delta: 0, component_type: 'product', component_product_id: addon, quantity: 1,
+        }],
+      };
+      const sale = await sell(shop, [
+        { product_id: product, quantity: 2, extra: { fulfillment_destination: 'stock', order_item_options } },
+      ]);
+      const stockNow = async () => [await onHand(shop, product), await onHand(shop, addon)];
+      expect(await stockNow()).toEqual([8, 8]);
+
+      await decide(sale, [line(sale.items[0], 'replace', 'restock')]);
+      expect(await stockNow()).toEqual([8, 8]);
+      expect(costs).toMatchObject([
+        { movement: 'returned', total_cost: 1200 }, { movement: 'delivered', total_cost: 1200 },
+      ]);
+
+      costs = [];
+      await decide(sale, [line(sale.items[0], 'customer_assumes', 'restock')]);
+      expect(await stockNow()).toEqual([9, 9]);
+      expect(costs).toMatchObject([{ movement: 'returned', total_cost: 1200 }]);
+    });
+
     it('lo repuesto se puede devolver después en dinero, y se devuelve una sola vez', async () => {
       const shop = await openShop();
       const product = await addProduct(shop);
@@ -582,6 +609,32 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
       const late = await returnNote(sale, product, 1, 'confirmed');
       const receive = () => prisma.$transaction((tx: any) => assertReturnNoteFits(tx, late));
       expect(await codeOf(as(shop, receive))).toBe('RET_DECISION_ALREADY_BACK_001');
+    });
+
+    it('devolver el dinero de lo que ya volvió con una remisión no lo mete otra vez', async () => {
+      const shop = await openShop();
+      const product = await addProduct(shop);
+      const sale = await sell(shop, [{ product_id: product, quantity: 3 }]);
+      await returnNote(sale, product, 1);
+      const before = await onHand(shop, product);
+      const { lines } = await as(shop, () => returns.getOptions(sale.id));
+      expect(lines[0]).toMatchObject({ available: 3, returnable: 2, held: 2 });
+      const back = (decision: 'refund' | 'store_credit', quantity: number, action: 'restock' | 'no_return') =>
+        decide(sale, [line(sale.items[0], decision, action, { quantity })], { money: cash });
+
+      for (const decision of ['refund', 'store_credit'] as const) {
+        expect(await codeOf(back(decision, 3, 'restock'))).toBe('RET_DECISION_ALREADY_BACK_001');
+      }
+      expect(await db.refunds.count({ where: { order_id: sale.id } })).toBe(0);
+      expect(await onHand(shop, product)).toBe(before);
+
+      // Las dos que tenía el cliente sí entran; de la otra solo sale el dinero.
+      await back('refund', 2, 'restock');
+      expect(await onHand(shop, product)).toBe(before + 2);
+      expect(await codeOf(back('refund', 1, 'restock'))).toBe('RET_DECISION_ALREADY_BACK_001');
+      const { refunds } = await back('refund', 1, 'no_return');
+      expect(refunds.map((row) => Number(row.amount))).toEqual([1000]);
+      expect(await onHand(shop, product)).toBe(before + 2);
     });
 
     it('una remisión de un pedido sin decisiones se recibe como siempre', async () => {

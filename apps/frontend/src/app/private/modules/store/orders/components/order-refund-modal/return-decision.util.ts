@@ -55,7 +55,7 @@ export const PRODUCT_ACTIONS: readonly { value: InventoryAction; icon: IconName 
   { value: 'no_return', icon: 'x' },
 ];
 
-/** Lo que volvió con una remisión solo lo cuenta el reembolso. */
+/** Lo que volvió con la ruta lo descuenta el reembolso; lo de una remisión a mano ya viene restado. */
 const returnableOf = ({ decision, limits, isPart }: ReturnItemState): number =>
   isPart || decision === 'replace' || decision === 'customer_assumes' ? limits.held : limits.returnable;
 

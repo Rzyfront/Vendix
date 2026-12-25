@@ -27,11 +27,17 @@ interface OrderLine {
   product_variant_id?: number | null;
 }
 
+/** Unidades que ya volvieron con una remisión; `by_hand`, las que no son de una ruta. */
+export interface UnitsBackByNote {
+  total: number;
+  by_hand: number;
+}
+
 /** Cuánto se puede decidir de una línea, con lo que ya se reembolsó, decidió o volvió. */
 export const limitsForLine = (
   order: OrderFacts,
   line: OrderLine,
-  by_note: ReadonlyMap<number, number>,
+  by_note: ReadonlyMap<number, UnitsBackByNote>,
 ): ReturnLimits =>
   returnLimits(
     line,
@@ -39,22 +45,25 @@ export const limitsForLine = (
       .filter((refund) => refund.state != null && REFUND_LEDGER_STATES.includes(refund.state))
       .flatMap((refund) => refund.refund_items),
     order.return_decisions,
-    by_note.get(line.id) ?? 0,
+    by_note.get(line.id)?.total,
+    by_note.get(line.id)?.by_hand,
   );
 
 /** Unidades que ya volvieron con una remisión, de ruta o hecha a mano, por línea. */
 export async function loadUnitsBackByNote(
   db: Prisma.TransactionClient,
   order: { id: number; store_id: number; order_items: ReadonlyArray<OrderLine> },
-): Promise<Map<number, number>> {
+): Promise<Map<number, UnitsBackByNote>> {
   const args = { order_id: order.id, store_id: order.store_id, lines: order.order_items };
-  const [route, units] = [
-    await loadRouteReturnedUnits(db, args),
-    await loadManualReturnedUnits(db, args),
-  ];
+  const route = await loadRouteReturnedUnits(db, args);
+  const units = new Map<number, UnitsBackByNote>();
+  for (const [id, by_hand] of await loadManualReturnedUnits(db, args)) {
+    units.set(id, { total: by_hand, by_hand });
+  }
   for (const [id, { paid, unpaid }] of route) {
     const back = [...paid, unpaid].reduce((sum, row) => sum + row.restocked + row.discarded, 0);
-    units.set(id, (units.get(id) ?? 0) + back);
+    const by_hand = units.get(id)?.by_hand ?? 0;
+    units.set(id, { total: by_hand + back, by_hand });
   }
   return units;
 }

@@ -53,6 +53,15 @@ describe('restockStockLineAddons', () => {
     expect(stock.updateStock).not.toHaveBeenCalled();
   });
 
+  it('dice cuánto costó lo que volvió y deja los avisos para después de guardar', async () => {
+    const { tx, stock } = build(line([option(), option({ option_id: 12, component_product_id: 600 })]));
+    stock.updateStock.mockResolvedValue({ cost_snapshot: { total_cost: 150 } });
+    const afterCommit: Array<() => void> = [];
+    const args = { order_item_id: 1, units: 3, reason: 'prueba', source_module: 'test', afterCommit };
+    expect(await restockStockLineAddons(tx, stock, args)).toBe(300);
+    expect(stock.updateStock.mock.calls[0][0].afterCommit).toBe(afterCommit);
+  });
+
   it('una línea sin adiciones no mueve nada', async () => {
     const { run, stock } = build(line([]));
     await run(3);
