@@ -134,11 +134,12 @@ export class AttendanceSessionService {
   /** Hay algo que hacer o que decir hoy: el acceso de la cabecera. */
   readonly hasAccess = computed(() => {
     const status = this.status();
+    // Sin la primera respuesta, la ventana es donde está «Reintentar».
+    if (!status) return this.failed() || this.isOpen();
     return (
-      !!status &&
-      (!!this.kind() ||
-        status.state === 'done' ||
-        (status.state === 'closed' && status.closed_reason === 'too_late'))
+      !!this.kind() ||
+      status.state === 'done' ||
+      (status.state === 'closed' && status.closed_reason === 'too_late')
     );
   });
 
