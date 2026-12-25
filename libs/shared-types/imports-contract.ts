@@ -1451,6 +1451,8 @@ export const IMPORT_DECISION_KINDS = [
   'movement',
   'column_movement',
   'location',
+  'supplier',
+  'purchase_lines',
   'segment',
   'duplicate',
   'price_change',

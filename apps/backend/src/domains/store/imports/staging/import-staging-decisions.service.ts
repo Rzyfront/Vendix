@@ -25,6 +25,8 @@ export interface StagingDecisionDraft {
   suggested?: string | null;
   suggested_by?: ImportDecisionSuggestedBy | null;
   details?: Record<string, unknown>;
+  /** What the question is about ({@link ImportTargetCard.subject}). */
+  subject?: string;
   /** Low-impact card with a suggestion: born `resolved` (§3.3). */
   resolve_with_suggestion?: boolean;
 }
@@ -134,7 +136,8 @@ export class ImportStagingDecisionsService {
   /**
    * Creates the card or refreshes its options/details, keeping what the
    * person already chose when the value is still offered. A typed confirmation
-   * only covers the accounts its card listed: with new ones it asks again.
+   * only covers the accounts its card listed: with new ones it asks again. So
+   * does a card whose `subject` changed (the invoice names another supplier).
    */
   async ensure(run: StagingRunRecord, draft: StagingDecisionDraft): Promise<StagingDecisionRecord> {
     const existing = await this.find(run.id, draft.table_id, draft.kind, draft.column);
@@ -142,12 +145,14 @@ export class ImportStagingDecisionsService {
       value: draft.suggested ?? null,
       column: draft.column ?? null,
       details: draft.details ?? null,
+      ...(draft.subject !== undefined ? { subject: draft.subject } : {}),
     });
     if (existing) {
       const chosen = valueOf(existing.chosen);
       const stillOffered =
         !!chosen &&
         draft.options.some((o) => o.value === chosen) &&
+        (draft.subject === undefined || fieldOf<string>(existing.suggested, 'subject') === draft.subject) &&
         !(this.requiresTypedConfirmation(draft.kind, chosen) && listsMore(existing.suggested, draft.details));
       await this.prisma.import_decisions.updateMany({
         where: { id: existing.id, run_id: run.id },
