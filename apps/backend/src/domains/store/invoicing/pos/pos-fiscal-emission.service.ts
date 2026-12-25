@@ -61,6 +61,10 @@ const ENQUEUE_GRACE_MS = 30_000;
 const STALLED_EMISSION_MESSAGE =
   'El envío a la DIAN no se completó y no quedó ningún reintento programado. Pulsa «Reintentar» para enviarlo de nuevo.';
 
+/** La DIAN aceptó, pero la factura no llegó a guardarse como aceptada. */
+const UNSAVED_ACCEPTANCE_MESSAGE =
+  'La DIAN ya aceptó este documento, pero la factura no quedó actualizada. No la emitas de nuevo: pide que la revisen.';
+
 /**
  * EL CARRIL DE EMISIÓN DEL POS.
  *
@@ -203,9 +207,9 @@ export class PosFiscalEmissionService {
   }
 
   /**
-   * La DIAN acaba de aceptar el envío de otro emisor y la factura aún no lo
-   * refleja. El mismo código sin ese estado significa «el contenido cambió» o
-   * «transmisión cancelada», y eso sí es un fallo.
+   * La DIAN ya aceptó el envío y la factura no lo refleja. El mismo código sin
+   * ese estado significa «el contenido cambió» o «transmisión cancelada», y eso
+   * sí es un fallo. Si la aceptación es vieja lo decide `stalledEmissionMessage`.
    */
   private alreadyAcceptedByDian(error: unknown): boolean {
     if (
@@ -988,6 +992,7 @@ export class PosFiscalEmissionService {
       transmission_status: string;
       error_message: string | null;
       sent_at: Date | null;
+      accepted_at: Date | null;
       updated_at: Date | null;
     } | null = null;
     try {
@@ -1000,6 +1005,7 @@ export class PosFiscalEmissionService {
             transmission_status: true,
             error_message: true,
             sent_at: true,
+            accepted_at: true,
             updated_at: true,
           },
         });
@@ -1024,8 +1030,17 @@ export class PosFiscalEmissionService {
     }
 
     const status = transmission.transmission_status;
-    if (status === 'accepted' || status === 'cancelled' || status === 'rejected') {
-      return null;
+    if (status === 'cancelled' || status === 'rejected') return null;
+
+    // Aceptada y la factura sin guardar: reciente es otro emisor terminando;
+    // vieja, un guardado que se cortó y que nadie va a completar.
+    if (status === 'accepted') {
+      const accepted = this.latestTime(
+        transmission.accepted_at ?? transmission.updated_at,
+      );
+      return older_than(accepted, IN_FLIGHT_WINDOW_MS)
+        ? UNSAVED_ACCEPTANCE_MESSAGE
+        : null;
     }
 
     if (status === 'submitted') {
