@@ -1056,6 +1056,7 @@ jobs:
           src/domains/store/payment-validation/services/payment-validation-actions.service.spec.ts
           src/domains/ecommerce/tables/ecommerce-tables.service.spec.ts
           src/domains/store/tables/table-sessions.service.spec.ts
+          src/domains/store/tables/tables.service.spec.ts
           src/domains/store/dispatch-notes/listeners/dispatch-fulfillment.listener.spec.ts
           src/common/access/home-panels.parity.spec.ts
           src/domains/store/orders/purchase-orders/purchase-orders.attachments.spec.ts
@@ -1585,6 +1586,8 @@ jobs:
           --include='**/restaurant-ops/tables/components/split-account-detail/split-account-detail.component.spec.ts'
           --include='**/restaurant-ops/tables/components/open-table-modal/open-table-modal.component.spec.ts'
           --include='**/restaurant-ops/tables/components/table-floor-map/table-floor-map.component.spec.ts'
+          --include='**/restaurant-ops/tables/components/table-floor-map/floor-map-motion.util.spec.ts'
+          --include='**/restaurant-ops/tables/utils/next-booking.util.spec.ts'
           --include='**/settings/general/components/restaurant-settings-form/restaurant-settings-form.component.spec.ts'
           --include='**/restaurant-ops/tables/components/table-form-modal/table-form-modal.component.spec.ts'
           --include='**/shared/components/store-user-multi-select/store-user-multi-select.component.spec.ts'

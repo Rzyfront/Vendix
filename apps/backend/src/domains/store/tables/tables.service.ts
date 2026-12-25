@@ -5,6 +5,7 @@ import { StorePrismaService } from '../../../prisma/services/store-prisma.servic
 import { RequestContextService } from '@common/context/request-context.service';
 import { QrService } from '@common/services/qr.service';
 import { S3Service } from '@common/services/s3.service';
+import { localDateString, resolveStoreTimezoneOrDefault } from '@common/utils/store-timezone.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { NotificationsSseService } from '../notifications/notifications-sse.service';
 import { SettingsService } from '../settings/settings.service';
@@ -1008,12 +1009,20 @@ export class TablesService {
       }
     }
 
-    // Próximas reservas por mesa (pending o confirmed).
+    // Próximas reservas por mesa (pending o confirmed). `bookings.date` es solo
+    // fecha, en el día de la tienda: con el día UTC, desde las 7 p. m. de
+    // Colombia se perdían las reservas de esa noche.
+    const timezone = await resolveStoreTimezoneOrDefault(this.prisma, storeId, (error) =>
+      this.logger.warn(
+        `No se pudo leer la zona horaria de la tienda ${storeId}: ${(error as Error)?.message}`,
+      ),
+    );
+    const storeToday = localDateString(new Date(), timezone);
     const bookings = await this.prisma.bookings.findMany({
       where: {
         table_id: { in: tableIds },
         status: { in: ['pending', 'confirmed'] },
-        date: { gte: new Date(new Date().toISOString().slice(0, 10)) },
+        date: { gte: new Date(storeToday) },
       },
       orderBy: [{ date: 'asc' }, { start_time: 'asc' }],
       include: {
