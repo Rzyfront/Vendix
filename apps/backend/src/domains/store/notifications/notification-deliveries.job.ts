@@ -294,7 +294,7 @@ export class NotificationDeliveriesJob {
     }));
   }
 
-  /** El recordatorio sigue sin hacer y a la misma hora, o queda alguna tarea abierta. */
+  /** El recordatorio sigue sin hacer y a la misma hora, o queda alguna tarea suya abierta. */
   private async stillPending(row: ClaimedDelivery, subject: NoticeSubject): Promise<boolean> {
     const { store_id, user_id } = row;
     const found =
@@ -308,10 +308,34 @@ export class NotificationDeliveriesJob {
               notified_at: new Date(subject.notified_at),
             },
           })
-        : await this.global_prisma.workflow_tasks.count({
-            where: { id: { in: subject.ids }, store_id, status: { in: ['open', 'claimed'] } },
-          });
+        : await this.openTasksOf(store_id, user_id, subject.ids);
     return found > 0;
+  }
+
+  /** De esas tareas, las abiertas que siguen siendo suyas: otro pudo tomarla o recibirla al vencer. */
+  private async openTasksOf(store_id: number, user_id: number, ids: number[]): Promise<number> {
+    const roles = await this.global_prisma.user_roles.findMany({
+      where: { user_id, OR: [{ store_id }, { store_id: null }] },
+      select: { role_id: true },
+    });
+    const role_ids = roles.flatMap(({ role_id }) => role_id ?? []);
+    return this.global_prisma.workflow_tasks.count({
+      where: {
+        id: { in: ids },
+        store_id,
+        status: { in: ['open', 'claimed'] },
+        OR: [
+          { assignee_user_id: user_id },
+          {
+            assignee_user_id: null,
+            OR: [
+              { group: { members: { some: { user_id } } } },
+              { assignee_role_id: { in: role_ids } },
+            ],
+          },
+        ],
+      },
+    });
   }
 
   private async finish(row: ClaimedDelivery, outcome: DeliveryOutcome): Promise<void> {

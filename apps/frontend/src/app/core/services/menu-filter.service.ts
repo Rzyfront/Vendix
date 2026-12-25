@@ -1214,8 +1214,8 @@ export class MenuFilterService {
       item = menuItem;
 
       // The permission checks above are its whole rule.
-      if (item.permissionOnly) {
-        filtered.push(item);
+      if (this.opensByPermissionOnly(item)) {
+        filtered.push(item.permissionOnly ? item : { ...item, permissionOnly: true });
         return filtered;
       }
 
@@ -1238,7 +1238,7 @@ export class MenuFilterService {
         if (!this.optOutPanelAllows(item)) {
           // Switched off, the group keeps only its `permissionOnly` entries.
           const children = this.filterItemsRecursive(
-            (item.children ?? []).filter((child) => child.permissionOnly),
+            (item.children ?? []).filter((child) => this.opensByPermissionOnly(child)),
             visibleModules,
             operatingScope,
             fiscalScope,
@@ -1689,7 +1689,8 @@ export class MenuFilterService {
       if (
         !this.authFacade.isOwner() &&
         !moduleKeys.some((key) => this.isUserModuleVisible(key)) &&
-        !rawSetupKeys.some((key) => rawUserPanel?.[key] === true)
+        !rawSetupKeys.some((key) => rawUserPanel?.[key] === true) &&
+        !this.grantedWithoutModule(menuItem)
       ) {
         return {
           visible: false,
@@ -2339,10 +2340,25 @@ export class MenuFilterService {
     return this.firstPermissionOnlyRoute(tree) ?? PANEL_UI_NO_ACCESS_ROUTE;
   }
 
+  /** Its module is off for this person, but they were given `permissionOpens`. */
+  private grantedWithoutModule(item: MenuItem): boolean {
+    return (
+      !!item.permissionOpens &&
+      this.authFacade.hasPermission(item.permissionOpens) &&
+      !this.authFacade.isOwner() &&
+      !this.authFacade.isAdmin() &&
+      !this.moduleKeysFor(item).some((key) => this.isUserModuleVisible(key))
+    );
+  }
+
+  private opensByPermissionOnly(item: MenuItem): boolean {
+    return !!item.permissionOnly || (this.grantedWithoutModule(item) && this.diagnose(item).visible);
+  }
+
   /** Primera pantalla `permissionOnly` que el usuario puede abrir, aunque su grupo esté apagado. */
   private firstPermissionOnlyRoute(items: MenuItem[]): string | null {
     for (const item of items) {
-      if (item.permissionOnly) {
+      if (this.opensByPermissionOnly(item)) {
         if (
           item.route &&
           this.passesAuthorizationGates(item) &&
@@ -2373,7 +2389,7 @@ export class MenuFilterService {
     for (const item of items) {
       // Una pantalla que solo se configura no compite como página de llegada:
       // es el último recurso antes de «sin acceso» (`firstPermissionOnlyRoute`).
-      if (item.permissionOnly) continue;
+      if (this.opensByPermissionOnly(item)) continue;
       if (
         item.fiscalReadFallback &&
         (!this.matchesFiscalScope(item, this.authFacade.fiscalScope()) ||
@@ -2567,7 +2583,8 @@ export class MenuFilterService {
       }
     };
     walk(tree, []);
-    if (best.chain.at(-1)?.permissionOnly) return false;
+    const target = best.chain.at(-1);
+    if (target && this.opensByPermissionOnly(target)) return false;
     return best.chain.some(
       (item) =>
         (!!item.panelUiOptOut && !this.optOutPanelAllows(item)) ||

@@ -26,6 +26,7 @@ import {
   canEditRoleScope,
   getRoleReadOnlyReason,
 } from '../../../../../shared/constants/role-scope.constant';
+import { PERMISSION_CATALOG } from '../../../../../shared/constants/permission-catalog/permission-catalog';
 import { Role } from '../interfaces/role.interface';
 import { OrgRolesService } from '../services/org-roles.service';
 
@@ -144,11 +145,15 @@ export class PermissionTreeSelectorComponent {
         next: ({ available, current }) => {
           const ids = new Set(current.permission_ids);
           this.people.set(current.people_count ?? null);
-          // The backend rejects the whole request if it carries a platform
-          // permission: only shown, locked, when the role already has it.
+          // Permissions of the platform only show when the role already has
+          // them; locked if the backend rejects any change to them.
           this.permissions.set(
             available.data
-              .filter((permission) => !permission.is_system_permission || ids.has(permission.id))
+              .filter(
+                ({ id, name, is_system_permission }) =>
+                  ids.has(id) ||
+                  (!is_system_permission && PERMISSION_CATALOG.get(name)?.module !== 'platform'),
+              )
               .map(({ id, name, description, is_system_permission }) => ({
                 id,
                 name,

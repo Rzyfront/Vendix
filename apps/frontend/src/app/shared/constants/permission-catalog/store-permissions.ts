@@ -17,7 +17,8 @@ export const STORE_PERMISSION_THEMES: readonly PermissionTheme[] = [
     module: 'pos',
     theme: 'Caja',
     permissions: [
-      viewSensitive('store:cash_registers:read', 'Ver y descargar cajas y turnos', 'arqueo efectivo sesión cierre'),
+      // Accepted exception: it also writes the AI summary of a closed shift.
+      viewSensitive('store:cash_registers:read', 'Ver y descargar cajas y turnos, con su resumen de IA', 'arqueo efectivo sesión cierre'),
       actSensitive('store:cash_registers:open_session', 'Abrir caja', 'turno base efectivo sesión apertura'),
       actSensitive('store:cash_registers:close_session', 'Cerrar caja', 'turno arqueo cuadre sesión cierre'),
       actSensitive('store:cash_registers:movements', 'Registrar entradas y salidas de efectivo', 'retiro sacar meter plata dinero movimientos caja'),
@@ -473,7 +474,7 @@ export const STORE_PERMISSION_THEMES: readonly PermissionTheme[] = [
       view('store:stock-transfers:read', 'Ver transferencias', 'traslado bodegas'),
       act('store:stock-transfers:create', 'Crear transferencias', 'traslado bodegas mover'),
       act('store:stock-transfers:cross-store', 'Transferir entre tiendas', 'traslado bodegas sucursales'),
-      act('store:stock-transfers:update', 'Despachar, recibir o cancelar transferencias', 'traslado bodegas modificar completar'),
+      actSensitive('store:stock-transfers:update', 'Aprobar, despachar, recibir o cancelar transferencias', 'traslado bodegas modificar completar autorizar'),
       actSensitive('store:stock-transfers:approve', 'Aprobar transferencias', 'traslado bodegas autorizar'),
       actSensitive('store:stock-transfers:delete', 'Eliminar transferencias', 'borrar traslado bodegas'),
     ],

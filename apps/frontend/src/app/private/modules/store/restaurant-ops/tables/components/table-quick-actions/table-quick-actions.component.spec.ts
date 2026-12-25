@@ -336,6 +336,31 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
     expect(api.closeSession).not.toHaveBeenCalled();
   });
 
+  it('si el cobro entró y la mesa no se pudo cerrar, dice las dos cosas', async () => {
+    await open();
+    host.choose('pay');
+    api.payTableSession.and.returnValue(of({} as PayTableSessionResult));
+    api.getSession.and.returnValue(of(PAID));
+    api.closeSession.and.returnValue(throwError(() => 'Hay platos en cocina'));
+    host.onPay(PAYMENT);
+    expect(toast.warning).toHaveBeenCalledOnceWith(
+      'Cobro realizado, pero la mesa no se pudo cerrar: Hay platos en cocina',
+    );
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(host.busy()).toBeFalse();
+  });
+
+  it('cerrar sin cobrar no habla de un cobro', async () => {
+    await open();
+    dialog.confirm.and.resolveTo(true);
+    api.closeSession.and.returnValue(throwError(() => 'Hay platos en cocina'));
+    host.choose('close');
+    await fixture.whenStable();
+    await Promise.resolve();
+    expect(toast.error).toHaveBeenCalledOnceWith('Hay platos en cocina');
+    expect(toast.warning).not.toHaveBeenCalled();
+  });
+
   it('«Ver orden» abre el detalle con regreso al plano', async () => {
     await open();
     host.choose('view-order');

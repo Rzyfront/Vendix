@@ -17,7 +17,7 @@ El número que se vigila es **cuántas veces va a la base cada acción**, contan
 ## Antes de tocar una de estas acciones
 
 1. **Mira si está en la lista:** `BUDGET` en `apps/backend/src/testing/query-budget/query-budget.postgres.integration.spec.ts`. Iniciar sesión no está: no se toca por velocidad.
-2. **Nada de consultas dentro de un `for`/`map` por línea.** Lee todo con `in` antes y guarda junto. Para existencias, usa lo que ya hay: `runStockBatch` / `stockBatchOf` (`inventory/shared/services`).
+2. **Nada de consultas dentro de un `for`/`map` por línea.** Lee todo con `in` antes y guarda junto. Para existencias, usa lo que ya hay: `runStockBatch` / `stockBatchOf` (`inventory/shared/helpers/stock-batch.helper.ts`).
 3. **Lecturas independientes a la vez:** `startRead` (`src/common/utils/start-read.util.ts`) o `Promise.all`, solo fuera de una transacción. Se esperan en el mismo orden de antes para que gane el mismo error.
 4. **No saques de la transacción** nada que deba quedar junto: dinero, existencias, numeración de factura.
 5. **Candados siempre en el mismo orden:** sesión de caja → orden → pagos → existencias; en cocina, ticket → plato. Uno nuevo en otro orden es un bloqueo mutuo. Un doble toque se corta con un candado o un `updateMany` con el estado esperado, no leyendo antes.

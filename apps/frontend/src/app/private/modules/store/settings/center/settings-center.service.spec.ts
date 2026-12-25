@@ -125,12 +125,13 @@ const routes = (items: readonly MenuItem[]): string[] =>
   items.flatMap((item) => [...(item.route ? [item.route] : []), ...routes(item.children ?? [])]);
 
 const PAYMENT_METHODS = 'store:payment_methods:manage';
+const CHANNELS = 'store:social_sales:read';
 
 const PEOPLE: Record<string, Person> = {
   dueño: { role: 'owner', panel: {}, industries: ['restaurant', 'hospitality'] },
-  administrador: { role: 'admin', panel: ADMIN, permissions: ['invoicing:read', 'store:payments:view', 'store:templates:read', PAYMENT_METHODS] },
+  administrador: { role: 'admin', panel: ADMIN, permissions: ['invoicing:read', 'store:payments:view', 'store:templates:read', PAYMENT_METHODS, CHANNELS] },
   'administrador sin panel de configuración': { role: 'admin', panel: { ...ADMIN, settings: false } },
-  gerente: { role: 'manager', panel: MANAGER, permissions: ['store:payments:view', PAYMENT_METHODS], industries: ['restaurant'] },
+  gerente: { role: 'manager', panel: MANAGER, permissions: ['store:payments:view', PAYMENT_METHODS, CHANNELS], industries: ['restaurant'] },
   supervisor: { role: 'supervisor', panel: SUPERVISOR, industries: ['restaurant'] },
   cajero: { role: 'cashier', panel: CASHIER },
   contador: { role: 'accountant', panel: ACCOUNTANT, permissions: ['invoicing:read'] },
@@ -443,6 +444,13 @@ describe('settingsCenterGuard', () => {
   it('quien solo tiene Impresoras entra a Plantillas y a ninguna otra sección', async () => {
     const person = { ...PEOPLE['administrador sin panel de configuración'], permissions: ['store:vendix_print:read'] };
     expect(await open(person, 'plantillas')).toBeTrue();
+    expect(await open(person, 'ventas')).toBe('/admin/configuracion');
+  });
+
+  it('quien solo puede conectar su IA entra a Conectores y a ninguna otra sección', async () => {
+    const person = { ...PEOPLE['cajero'], permissions: ['store:integrations:mcp'] };
+    expect(groupIds(await accessOf(person))).toEqual(['conexion-ia']);
+    expect(await open(person, 'conectores')).toBeTrue();
     expect(await open(person, 'ventas')).toBe('/admin/configuracion');
   });
 
