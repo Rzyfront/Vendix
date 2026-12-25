@@ -44,6 +44,6 @@ describe('B1 · base sin seed', () => {
       expect(res.status).toBe(200);
       await imp.asentar();
       await exigirCuadre(imp, { recibidas: 2, created: 2 });
-    } else expect([200, 403]).toContain(res.status);
+    } else expect([res.status, res.body?.error_code]).toEqual([403, 'SYS_FORBIDDEN_001']);
   });
 });

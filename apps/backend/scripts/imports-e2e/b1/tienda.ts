@@ -223,6 +223,23 @@ export class Importacion {
     return this.vista;
   }
 
+  /**
+   * Responde como el dueño las tarjetas que abre el análisis, por tipo, y
+   * devuelve cuáles salieron. Una tarjeta que no esté en `respuestas` falla.
+   */
+  async responder(respuestas: Record<string, (d: any) => string>): Promise<string[]> {
+    const vistas: string[] = [];
+    for (let i = 0; i < 20; i++) {
+      const carta = (await this.decisiones()).find((d) => d.status === 'open');
+      if (!carta) return vistas;
+      if (!respuestas[carta.kind]) throw new Error(`Tarjeta inesperada: ${JSON.stringify(carta).slice(0, 800)}`);
+      vistas.push(carta.kind);
+      await this.decidir(carta.kind, respuestas[carta.kind]);
+      await this.asentar();
+    }
+    throw new Error(`Las tarjetas no se cierran: ${vistas.join(', ')}`);
+  }
+
   async confirmar(extra: Record<string, unknown> = {}): Promise<Respuesta> {
     await this.ver();
     const res = await this.pedir('POST', '/confirm', { revision: this.vista.revision, ...extra });

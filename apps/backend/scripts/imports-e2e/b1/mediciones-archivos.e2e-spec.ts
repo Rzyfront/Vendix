@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { excel, excelGrande, filasProducto, hojaProductos } from './archivos';
 import { anotarEvidencia, levantar, medirMemoria, sha256, type EntornoB1 } from './entorno';
-import { crearTienda, exigirCuadre, Importacion } from './tienda';
+import { Base, crearTienda, exigirCuadre, Importacion } from './tienda';
 
 /** u6-qa1 · confirmar y descargar archivos pesados (u6-01), hojas ocultas muy largas (u6-21) y el HEAD que falta en S3. */
 const MIB = 1024 * 1024;
@@ -73,26 +73,20 @@ describe('B1 · mediciones de archivos', () => {
       { nombre: 'Productos', tipo: 'productos', filas: 3, prefijo: `OC${total}` },
       ...Array.from({ length: Math.ceil(total / 1_000_000) }, (_, i) => ({ nombre: `Vieja ${i + 1}`, tipo: 'minimas' as const, filas: 1_000_000, oculta: true })),
     ]);
-    if (archivo.contenido.length > 25 * MIB) {
-      anotarEvidencia('M8', { filas: total, mb: +(archivo.contenido.length / MIB).toFixed(1), nota: 'pasa de 25 MB: B1 no deja subirlo' });
-      return;
-    }
+    // B1 lo deja subir: si no, no mediría nada.
+    expect(archivo.contenido.length).toBeLessThanOrEqual(25 * MIB);
     await imp.subir(archivo);
     await imp.analizar(1_500_000);
-    let intento: string | null = null;
-    try {
-      await imp.cargar({}, 900_000);
-    } catch (error) {
-      intento = (error as Error).message;
-      await imp.ver();
-    }
-    anotarEvidencia('M8', { filas: total, mb: +(archivo.contenido.length / MIB).toFixed(1), estado: imp.vista.status, falla: imp.vista.failure_code, intento, tiempos_ms: imp.tiempos, recuento: imp.vista.tally?.total });
-    if (imp.vista.tally) await exigirCuadre(imp, { recibidas: 3 + total, created: 3, out_of_scope: total });
+    await imp.cargar({}, 900_000);
+    anotarEvidencia('M8', { filas: total, mb: +(archivo.contenido.length / MIB).toFixed(1), estado: imp.vista.status, falla: imp.vista.failure_code, tiempos_ms: imp.tiempos, recuento: imp.vista.tally?.total });
+    expect([imp.vista.status, imp.vista.failure_code]).toEqual(['completed', null]);
+    // «Cargar» entero, con el cierre adentro: el plazo del cierre es de 100 s.
+    expect(imp.tiempos.cargar).toBeLessThan(100_000);
+    await exigirCuadre(imp, { recibidas: 3 + total, created: 3, out_of_scope: total });
   }, 2_700_000);
 
-  it('M9 · una subida que nunca llegó: 404 deja quitarla; 403 se toma como caída de S3', async () => {
-    const visto: Record<string, unknown> = {};
-    for (const estado of [404, 403]) {
+  it('M9 · una subida que nunca llegó: con 404 se quita y se carga el otro archivo; con 403 falla toda la importación', async () => {
+    const analizarConPerdido = async (estado: number) => {
       const t = await crearTienda(e);
       const imp = await new Importacion(e, t).crear();
       await imp.subir(await excel('bien.xlsx', [hojaProductos(filasProducto(2, `HD${estado}`))]));
@@ -101,15 +95,32 @@ describe('B1 · mediciones de archivos', () => {
       await e.s3.control({ head_missing: estado });
       try {
         await imp.ver();
-        const res = await imp.pedir('POST', '/analyze', { revision: imp.vista.revision });
-        if (res.status === 200) await imp.asentar();
-        else await imp.ver();
-        visto[estado] = { analizar: res.status, codigo: res.body?.error_code, estado: imp.vista.status, falla: imp.vista.failure_code, archivos: imp.vista.sources.map((s: { file_name: string; status: string; error?: unknown }) => [s.file_name, s.status, s.error]) };
+        await imp.exigir('POST', '/analyze', { revision: imp.vista.revision });
+        await imp.asentar();
       } finally {
         await e.s3.control({ head_missing: 404 });
       }
-    }
-    anotarEvidencia('M9', visto);
-    expect(Object.keys(visto)).toEqual(['403', '404']);
+      const archivos = Object.fromEntries(imp.vista.sources.map((s: { file_name: string; status: string; error?: { code: string } | null }) => [s.file_name, [s.status, s.error?.code ?? null]]));
+      const visto = { estado: imp.vista.status, falla: imp.vista.failure_code, archivos };
+      anotarEvidencia(`M9-${estado}`, visto);
+      return { base: new Base(e, t), imp, visto };
+    };
+
+    const falta = await analizarConPerdido(404);
+    expect(falta.visto).toEqual({ estado: 'needs_input', falla: null, archivos: { 'bien.xlsx': ['stored', null], 'perdido.xlsx': ['failed', 'file_unreadable'] } });
+    const { imp, base } = falta;
+    const perdido = imp.vista.sources.find((s: { file_name: string }) => s.file_name === 'perdido.xlsx').source_id;
+    await imp.exigir('DELETE', `/sources/${perdido}?revision=${imp.vista.revision}`);
+    await imp.asentar();
+    await imp.responder({ column_movement: () => 'initial_stock' });
+    if (!imp.vista.can_confirm) await imp.analizar();
+    await imp.cargar();
+    await exigirCuadre(imp, { recibidas: 2, created: 2 });
+    expect([imp.vista.status, await base.productos(), await base.existencias()]).toEqual(['completed', 2, 10]);
+    anotarEvidencia('M9-404-sin-el-perdido', { estado: imp.vista.status, recuento: imp.vista.tally.total });
+
+    const caida = await analizarConPerdido(403);
+    expect(caida.visto).toMatchObject({ estado: 'failed', falla: 'analysis_infra' });
+    expect(await caida.base.productos()).toBe(0);
   }, 300_000);
 });

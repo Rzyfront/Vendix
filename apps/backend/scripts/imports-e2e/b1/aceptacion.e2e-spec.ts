@@ -1,8 +1,8 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { clientesAlegra, clientesPropios, excel, filasProducto, hojaProductos, hojaProveedores, hojaVentas, leerExcel, productosSiigo, ruido } from './archivos';
+import { clientesAlegra, clientesPropios, delimitado, excel, excelViejo, filasProducto, hojaProductos, hojaProveedores, hojaVentas, leerExcel, productosSiigo, ruido, type Celda } from './archivos';
 import { cortarCarga } from './corte';
 import { anotarEvidencia, espera, levantar, sha256, type EntornoB1 } from './entorno';
-import { Base, crearPersona, crearTienda, exigirCuadre, Importacion, type Tienda } from './tienda';
+import { Base, crearPersona, crearTienda, exigirCuadre, Importacion, type Archivo, type Tienda } from './tienda';
 
 /**
  * u6-qa1 · aceptación de la entrega básica (ODD §18.4; D21; S26, S27).
@@ -153,6 +153,73 @@ describe('B1 · archivos realistas', () => {
     expect(await base.existencias()).toBe(25);
     expect((await base.asientos()).n).toBe(5);
     anotar('C06', imp, { huella_igual: true });
+  });
+
+  it('C06b · clientes con su dirección y proveedores que ya están: el archivo trae otros datos y nada cambia', async () => {
+    const { t, base } = await nueva();
+    const cabeceraC = ['Nombre completo', 'Documento', 'Correo', 'Celular', 'Dirección', 'Ciudad', 'Departamento'];
+    const cabeceraP = ['Código', 'Nombre', 'NIT', 'Correo', 'Teléfono', 'Dirección', 'Ciudad', 'Departamento'];
+    const libro = (nombre: string, clientes: Celda[][], proveedores: Celda[][]) =>
+      excel(nombre, [{ nombre: 'Clientes', filas: [cabeceraC, ...clientes] }, { nombre: 'Proveedores', filas: [cabeceraP, ...proveedores] }]);
+    const correo = (n: number) => `ya${n}-${t.slug}@correo.test`;
+    const primera = await abrir(t, await libro(
+      'primero.xlsx',
+      [
+        ['Marta Ruiz', '1052000001', correo(1), '3101110001', 'Cl 1 # 2-3', 'Medellín', 'Antioquia'],
+        ['Jorge Peña', '1052000002', correo(2), '3101110002', 'Cl 4 # 5-6', 'Medellín', 'Antioquia'],
+        ['Lina Mora', '1052000003', correo(3), '3101110003', 'Cl 7 # 8-9', 'Medellín', 'Antioquia'],
+      ],
+      [
+        ['PV-1', 'Lácteos del Norte SAS', '811000001', 'ventas1@prov.test', '6044440001', 'Cr 1 # 1-1', 'Medellín', 'Antioquia'],
+        ['PV-2', 'Granos La Cima SAS', '811000002', 'ventas2@prov.test', '6044440002', 'Cr 2 # 2-2', 'Medellín', 'Antioquia'],
+      ],
+    ));
+    await primera.cargar();
+    await exigirCuadre(primera, { recibidas: 5, created: 5 });
+
+    const huellas = {
+      clientes: [
+        `SELECT u.*, to_jsonb(su) AS en_la_tienda, (SELECT array_agg(ur.role_id ORDER BY ur.id) FROM user_roles ur WHERE ur.user_id = u.id) AS roles
+         FROM users u JOIN store_users su ON su.user_id = u.id
+         WHERE su.store_id = $1 AND EXISTS (SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = u.id AND r.name = 'customer') ORDER BY u.id`,
+        3,
+      ],
+      direcciones_de_clientes: ['SELECT a.* FROM addresses a JOIN store_users su ON su.user_id = a.user_id WHERE su.store_id = $1 ORDER BY a.id', 3],
+      proveedores: ['SELECT * FROM suppliers WHERE store_id = $1 ORDER BY id', 2],
+      direcciones_de_proveedores: ['SELECT a.* FROM addresses a JOIN suppliers s ON s.address_id = a.id WHERE s.store_id = $1 ORDER BY a.id', 2],
+    } as const;
+    const total = 'SELECT (SELECT count(*) FROM addresses)::int AS direcciones, (SELECT count(*) FROM users)::int AS personas, (SELECT count(*) FROM suppliers)::int AS proveedores';
+    const foto = async () => {
+      const r: Record<string, unknown> = { total: (await e.sql.query(total)).rows[0] };
+      for (const [nombre, [consulta, cuantos]] of Object.entries(huellas)) {
+        // Con filas de verdad: la huella de una consulta vacía nunca cambiaría.
+        expect([nombre, (await e.sql.query(consulta, [t.store_id])).rows.length]).toEqual([nombre, cuantos]);
+        r[nombre] = await base.huella(consulta);
+      }
+      return r;
+    };
+    const antes = await foto();
+
+    const imp = await abrir(t, await libro(
+      'segundo.xlsx',
+      [
+        // Mismo documento con todo lo demás distinto; mismo documento con el correo de siempre; y solo el correo.
+        ['Marta Ruiz de Gómez', '1052000001', `nuevo-${t.slug}@correo.test`, '3209990001', 'Av 100 # 10-10', 'Cali', 'Valle del Cauca'],
+        ['Jorge Peña', '1052000002', correo(2), '3209990002', 'Av 200 # 20-20', 'Cali', 'Valle del Cauca'],
+        ['Lina Mora Díaz', null, correo(3), '3209990003', 'Av 300 # 30-30', 'Cali', 'Valle del Cauca'],
+      ],
+      [
+        // Por código y NIT, y solo por NIT (con otro código).
+        ['PV-1', 'Lácteos Nuevos SAS', '811000001', 'otro1@prov.test', '6029990001', 'Av 1 # 1-1', 'Cali', 'Valle del Cauca'],
+        ['PV-99', 'Granos Nuevos SAS', '811000002', 'otro2@prov.test', '6029990002', 'Av 2 # 2-2', 'Cali', 'Valle del Cauca'],
+      ],
+    ));
+    expect((await imp.filas(imp.tabla('customers').table_id, '&match=existing')).length).toBe(3);
+    expect((await imp.filas(imp.tabla('suppliers').table_id, '&match=existing')).length).toBe(2);
+    await imp.cargar();
+    await exigirCuadre(imp, { recibidas: 5, existing: 5 });
+    expect(await foto()).toEqual(antes);
+    anotar('C06b', imp, { iguales: Object.keys(antes) });
   });
 
   it('C07 · 500 productos y 12.000 ventas', async () => {
@@ -378,9 +445,8 @@ describe('B1 · archivos realistas', () => {
       asientos: (await base.asientos()).n,
     };
     anotar(`C17-${accion}`, imp, evidencia);
-    // O no cargó nada y pide elegir, o lo cargado y lo dicho coinciden: 5 unidades por producto con inventario.
-    if (res.status !== 200) expect([evidencia.productos, evidencia.existencias]).toEqual([0, 0]);
-    else expect(evidencia.existencias).toBe(5 * (3 - evidencia.sin_inventario));
+    // No carga nada y vuelve a preguntar la bodega.
+    expect(evidencia).toMatchObject({ confirmar: 409, abiertas: ['location'], productos: 0, existencias: 0, asientos: 0 });
   });
 
   it('C18 · quitar uno de dos archivos antes de analizar', async () => {
@@ -484,5 +550,91 @@ describe('B1 · archivos realistas', () => {
     await exigirCuadre(imp, { recibidas: 3, existing: 3 });
     expect(await base.clientes()).toBe(0);
     anotar('C23', imp);
+  });
+
+  it('C24 · CSV de Windows (`;`, tildes en Windows-1252, «4.500,50»): productos, existencias, clientes y proveedores', async () => {
+    const { t, base } = await nueva();
+    const archivos = [
+      delimitado('productos.csv', [
+        ['Código', 'Nombre', 'Categoría', 'Precio', 'Costo'],
+        ['CV-1', 'Café tostión media – 500 g', 'Cafés', '4.500,50', '3.100,25'],
+        ['CV-2', 'Piña en almíbar', 'Enlatados', '12.900,00', '8.250,75'],
+        ['CV-3', 'Jabón "Ñandú"; barra', 'Aseo', '1.234.567,89', '1.000.000,50'],
+      ]),
+      delimitado('existencias.csv', [['Código', 'Cantidad'], ['CV-1', '10'], ['CV-2', '4'], ['CV-3', '1']]),
+      delimitado('clientes.csv', [
+        ['Nombre completo', 'Documento', 'Correo', 'Celular'],
+        ['José Muñoz', '1053000001', `jose-${t.slug}@correo.test`, '3151110001'],
+        ['Begoña Ibáñez', '1053000002', `begona-${t.slug}@correo.test`, '3151110002'],
+      ]),
+      delimitado('proveedores.csv', [
+        ['Código', 'Proveedor', 'NIT', 'Condiciones de pago'],
+        ['PC-1', 'Distribuciones Ñuñoa SAS', '812000001', '30 días'],
+        ['PC-2', 'Cárnicos El Líbano SAS', '812000002', 'Contado'],
+      ]),
+    ];
+    // Los bytes son de Windows: en UTF-8 la «é» ocuparía dos.
+    expect(archivos[0].contenido.includes(Buffer.from([0x43, 0x61, 0x66, 0xe9]))).toBe(true);
+    const imp = await abrir(t, ...archivos);
+    const tarjetas = await imp.responder({ target: (d) => d.options.find((o: any) => o.value === 'suppliers').value, movement: () => 'initial_stock' });
+    anotar('C24-analisis', imp, { tarjetas, tablas: imp.vista.tables.map((x: any) => [x.locator, x.target, x.movement, x.counts]) });
+    // 10 × 3.100,25 + 4 × 8.250,75 + 1 × 1.000.000,50 = 31.002,50 + 33.003,00 + 1.000.000,50
+    expect(imp.vista.stock_entry).toMatchObject({ entries_count: 3, total: '1064006.00' });
+    await imp.cargar();
+    // 3 productos + 3 existencias + 2 clientes + 2 proveedores
+    await exigirCuadre(imp, { recibidas: 10, created: 10 });
+    expect(
+      (await e.sql.query(
+        `SELECT p.sku, p.name, p.base_price::float8 AS precio, p.cost_price::float8 AS costo,
+                (SELECT sum(s.quantity_on_hand)::int FROM stock_levels s WHERE s.product_id = p.id) AS hay
+         FROM products p WHERE p.store_id = $1 ORDER BY p.sku`,
+        [t.store_id],
+      )).rows,
+    ).toEqual([
+      { sku: 'CV-1', name: 'Café tostión media – 500 g', precio: 4500.5, costo: 3100.25, hay: 10 },
+      { sku: 'CV-2', name: 'Piña en almíbar', precio: 12900, costo: 8250.75, hay: 4 },
+      { sku: 'CV-3', name: 'Jabón "Ñandú"; barra', precio: 1234567.89, costo: 1000000.5, hay: 1 },
+    ]);
+    expect((await e.sql.query('SELECT name FROM categories WHERE store_id = $1 ORDER BY name', [t.store_id])).rows.map((r) => r.name)).toEqual(['Aseo', 'Cafés', 'Enlatados']);
+    expect(await base.asentados(3)).toEqual({ n: 3, total: 1_064_006, descuadrados: 0 });
+    expect(await base.clientes()).toBe(2);
+    expect(
+      (await e.sql.query(`SELECT u.first_name || ' ' || u.last_name AS n FROM users u JOIN store_users su ON su.user_id = u.id WHERE su.store_id = $1 AND u.document_number LIKE '105300000%' ORDER BY u.document_number`, [t.store_id])).rows.map((r) => r.n),
+    ).toEqual(['José Muñoz', 'Begoña Ibáñez']);
+    expect((await e.sql.query('SELECT code, name, payment_terms FROM suppliers WHERE store_id = $1 ORDER BY code', [t.store_id])).rows).toEqual([
+      { code: 'PC-1', name: 'Distribuciones Ñuñoa SAS', payment_terms: '30 días' },
+      { code: 'PC-2', name: 'Cárnicos El Líbano SAS', payment_terms: 'Contado' },
+    ]);
+    for (const a of archivos) {
+      const id = imp.vista.sources.find((s: any) => s.file_name === a.nombre).source_id;
+      const original = await imp.exigir('GET', `/sources/${id}/original`);
+      expect([a.nombre, sha256(original.raw)]).toEqual([a.nombre, sha256(a.contenido)]);
+    }
+    anotar('C24', imp, { asientos: await base.asientos(), originales_identicos: archivos.length });
+  });
+
+  const filasF = [['Código', 'Nombre', 'Precio', 'Costo', 'Cantidad'], ['FO-1', 'Azúcar morena', '4.500,50', '3.100,25', '2'], ['FO-2', 'Piñón', '900,00', '450,00', '3']];
+  const formatos: [string, () => Archivo][] = [
+    ['.xls', () => excelViejo('viejo.xls', 'Productos', [filasF[0], ['FO-1', 'Azúcar morena', 4500.5, 3100.25, 2], ['FO-2', 'Piñón', 900, 450, 3]])],
+    ['.tsv', () => delimitado('lista.tsv', filasF, '\t', 'utf8')],
+    ['.txt', () => delimitado('exporte.txt', filasF, '|')],
+    // «Pegar texto» lo manda la pantalla así: un `.txt` en UTF-8, con las tabulaciones que copia Excel.
+    ['texto pegado', () => delimitado('texto-pegado-1.txt', filasF, '\t', 'utf8')],
+  ];
+  it.each(formatos)('C25 · %s: de la subida al recuento y al original', async (formato, crear) => {
+    const { t, base } = await nueva();
+    const archivo = crear();
+    const imp = await abrir(t, archivo);
+    await imp.cargar();
+    await exigirCuadre(imp, { recibidas: 2, created: 2 });
+    expect((await e.sql.query('SELECT sku, name, base_price::float8 AS precio, cost_price::float8 AS costo FROM products WHERE store_id = $1 ORDER BY sku', [t.store_id])).rows).toEqual([
+      { sku: 'FO-1', name: 'Azúcar morena', precio: 4500.5, costo: 3100.25 },
+      { sku: 'FO-2', name: 'Piñón', precio: 900, costo: 450 },
+    ]);
+    expect(await base.existencias()).toBe(5);
+    // 2 × 3.100,25 + 3 × 450
+    expect(await base.asentados(2)).toEqual({ n: 2, total: 7_550.5, descuadrados: 0 });
+    expect(sha256((await imp.exigir('GET', `/sources/${imp.vista.sources[0].source_id}/original`)).raw)).toBe(sha256(archivo.contenido));
+    anotar(`C25 ${formato}`, imp, { original_identico: true });
   });
 });

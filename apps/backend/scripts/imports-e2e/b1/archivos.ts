@@ -1,4 +1,6 @@
 import * as ExcelJS from 'exceljs';
+import * as iconv from 'iconv-lite';
+import * as XLSX from 'xlsx';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -22,6 +24,19 @@ export async function excel(nombre: string, hojas: Hoja[]): Promise<Archivo> {
     for (const fila of h.filas) hoja.addRow(fila);
   }
   return { nombre, contenido: Buffer.from(await libro.xlsx.writeBuffer()) };
+}
+
+/** Texto con separador, como lo guarda Excel: en Windows, «;» y Windows-1252 (tildes, «ñ» y «–» de un solo byte). */
+export function delimitado(nombre: string, filas: string[][], separador = ';', codificacion: 'win1252' | 'utf8' = 'win1252'): Archivo {
+  const celda = (c: string): string => (c.includes(separador) || c.includes('"') ? `"${c.replace(/"/g, '""')}"` : c);
+  return { nombre, contenido: iconv.encode(filas.map((f) => f.map(celda).join(separador)).join('\r\n') + '\r\n', codificacion) };
+}
+
+/** Libro de Excel 97-2003 (BIFF8), que lee otro analizador que el del `.xlsx`. */
+export function excelViejo(nombre: string, hoja: string, filas: Celda[][]): Archivo {
+  const libro = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(libro, XLSX.utils.aoa_to_sheet(filas), hoja);
+  return { nombre, contenido: XLSX.write(libro, { type: 'buffer', bookType: 'biff8' }) as Buffer };
 }
 
 /** Lee un Excel descargado: hoja → filas de texto. */
@@ -124,7 +139,7 @@ export const ruido = (bytes: number): string => randomBytes(Math.ceil((bytes * 3
 
 export interface HojaGrande {
   nombre: string;
-  tipo: 'productos' | 'ventas' | 'clientes' | 'proveedores' | 'largas' | 'minimas';
+  tipo: 'productos' | 'catalogo' | 'existencias' | 'ventas' | 'clientes' | 'proveedores' | 'largas' | 'minimas';
   filas: number;
   prefijo?: string;
   oculta?: boolean;

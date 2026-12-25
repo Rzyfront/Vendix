@@ -8,7 +8,7 @@ import { Base, crearTienda, exigirCuadre, Importacion } from './tienda';
  * u6-qa1 · mediciones de la carga (criterio: ≤ 2,2 GiB). M1, M2 y M3 se corren
  * con `medir.sh` (Node a secas y el heap del worker de producción): dentro de
  * Jest el proceso ya parte de unos 2,5 GiB. Trae además la API y el cliente.
- * `B1_MEDIR` elige cuál: M1, M2, M3 o M4, cada una en su proceso.
+ * `B1_MEDIR` elige cuál: M1, M2, M3, M4 o M4E, cada una en su proceso.
  */
 const TOPE_MIB = 2.2 * 1024;
 const elegida = process.env.B1_MEDIR ?? '';
@@ -124,5 +124,40 @@ describe('B1 · mediciones de la carga', () => {
     anotarEvidencia('M4-clientes', { pagina_de_25_tx_ms: tx, tope_ms: 8_000, margen_ms: 8_000 - tx.max, tiempos_ms: clientes.tiempos });
     // 8 s es el presupuesto del escritor (se mira entre tandas de 10); 15 s, el corte de la transacción.
     expect(tx.max).toBeLessThan(15_000);
+  }, 1_800_000);
+
+  // Editar «Productos» vuelve a validar, dentro de la petición, la hoja «Existencias» entera (§18.4.2).
+  medir('M4E')('M4E · editar una celda con 5.000 productos y 5.000 existencias en hojas aparte', async () => {
+    const t = await crearTienda(e);
+    const imp = await new Importacion(e, t).crear();
+    await imp.subir(excelGrande('dos-hojas.xlsx', [
+      { nombre: 'Productos', tipo: 'catalogo', filas: 5_000, prefijo: 'ME' },
+      { nombre: 'Existencias', tipo: 'existencias', filas: 5_000, prefijo: 'ME' },
+    ]));
+    await imp.analizar(1_500_000);
+    const tarjetas = await imp.responder({ movement: () => 'initial_stock' });
+    expect(imp.vista.stock_entry).toMatchObject({ entries_count: 5_000, total: '50000000.00' });
+    const editar = async (destino: string, campo: string, valor: string, codigo: string): Promise<number> => {
+      const tabla = imp.tabla(destino).table_id;
+      const columnas = (await imp.exigir('GET', `/tables/${tabla}/columns`)).data;
+      const columna = (columnas.columns ?? columnas).find((c: { field: string }) => c.field === campo);
+      const { rows } = (await imp.exigir('GET', `/tables/${tabla}/rows?page=1&page_size=50`)).data;
+      const fila = rows.find((r: unknown) => JSON.stringify(r).includes(codigo));
+      await imp.ver();
+      const res = await imp.exigir('PATCH', `/tables/${tabla}/rows/${encodeURIComponent(fila.row_ref)}`, { revision: imp.vista.revision, cells: { [columna.ref ?? columna.column]: valor } });
+      await imp.ver();
+      return Math.round(res.ms);
+    };
+    const nombre: number[] = [];
+    for (let i = 0; i < 3; i++) nombre.push(await editar('products', 'name', `Editado ${i}`, 'ME-00007'));
+    // Prueba de que «Existencias» sí se revalida: sin su producto, esa fila ya no puede cargar.
+    const codigo = [await editar('products', 'sku', 'ME-OTRO', 'ME-00007')];
+    const errores = imp.tabla('inventory_adjustments').counts.error;
+    const sinProducto = imp.vista.stock_entry.entries_count;
+    codigo.push(await editar('products', 'sku', 'ME-00007', 'ME-OTRO'));
+    const deVuelta = imp.vista.stock_entry.entries_count;
+    const cantidad = [await editar('inventory_adjustments', 'quantity', '6', 'ME-00009')];
+    anotarEvidencia('M4E', { tarjetas, editar_nombre_ms: nombre, editar_codigo_ms: codigo, editar_cantidad_ms: cantidad, asientos: [5_000, sinProducto, deVuelta], filas_de_existencias_con_error: errores, limite_ms: 2_000, tiempos_ms: imp.tiempos });
+    expect([errores, sinProducto, deVuelta]).toEqual([1, 4_999, 5_000]);
   }, 1_800_000);
 });

@@ -4,7 +4,7 @@
 #   vendix_db_test  solo `migrate deploy`, sin seed (caso H1)
 #   vendix_e2e      lo mismo + el seed de producción (prisma/seed-production.ts)
 #
-# `migrate deploy` NO corre sobre una base vacía: cuatro migraciones de agosto
+# `migrate deploy` NO corre sobre una base vacía: tres migraciones de agosto
 # de 2026 esperan filas que en producción ya existían. Aquí se ponen esas filas
 # mínimas (organización 1, tiendas 1 y 2 y dos categorías de ayuda) justo antes
 # de cada una; ningún permiso, rol ni dato del importador se siembra a mano.

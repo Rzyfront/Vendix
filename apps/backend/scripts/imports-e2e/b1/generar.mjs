@@ -8,6 +8,8 @@ const hojas = JSON.parse(crudas);
 const p = (n, l) => String(n).padStart(l, '0');
 const TIPOS = {
   productos: [['Código', 'Nombre', 'Precio', 'Costo', 'Cantidad', 'Categoría'], (i, x) => [`${x}-${p(i, 5)}`, `Artículo ${x} ${i}`, 5000, 2000, 5, `Categoría ${i % 12}`]],
+  catalogo: [['Código', 'Nombre', 'Precio', 'Costo'], (i, x) => [`${x}-${p(i, 5)}`, `Artículo ${x} ${i}`, 5000, 2000]],
+  existencias: [['Código', 'Cantidad'], (i, x) => [`${x}-${p(i, 5)}`, 5]],
   ventas: [['Fecha', 'Número de factura', 'Cliente', 'NIT', 'Subtotal', 'IVA', 'Total factura', 'Forma de pago'], (i) => [`${p((i % 28) + 1, 2)}/03/2026`, `FV-${i}`, `Cliente ${i % 400}`, String(900100000 + (i % 400)), 100000 + i, 19000, 119000 + i, 'Contado']],
   clientes: [['Nombre completo', 'Documento', 'Correo', 'Celular'], (i, x) => [`Persona ${x} ${i}`, String(1_000_000_000 + i), `persona${i}@${x.toLowerCase()}.test`, `300${p(i, 7)}`]],
   proveedores: [['Nombre', 'NIT', 'Correo'], (i, x) => [`Distribuidora ${x} ${i}`, String(800_000_000 + i), `ventas${i}@${x.toLowerCase()}.test`]],

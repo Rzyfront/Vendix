@@ -1,7 +1,9 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { randomUUID } from 'node:crypto';
+import { IMPORT_ENABLED_SCOPE } from 'src/domains/store/imports/contracts/import-decisions';
 import { IMPORT_DEFERRED_KINDS, IMPORT_TARGET_KEYS } from 'src/domains/store/imports/contracts/imports-contract';
 import { DefaultPanelUIService } from 'src/common/services/default-panel-ui.service';
-import { excel, filasProducto, hojaProductos } from './archivos';
+import { excel, filasProducto, hojaProductos, hojaVentas } from './archivos';
 import { anotarEvidencia, levantar, sha256, type EntornoB1 } from './entorno';
 import { Base, crearTienda, exigirCuadre, Importacion, mimeDe, type Tienda } from './tienda';
 
@@ -103,7 +105,7 @@ describe('B1 · compuerta y vías viejas', () => {
     anotarEvidencia('G03', { acciones: imp.vista.available_actions });
   });
 
-  it('G04 · una hoja de otra entrega (platos, saldos) queda fuera de alcance, no se carga', async () => {
+  it('G04 · una hoja de otra entrega (balance de prueba, empleados) queda fuera de alcance, no se carga', async () => {
     const imp = await new Importacion(e, t).crear();
     await imp.subir(await excel('g4.xlsx', [
       hojaProductos(filasProducto(2, 'G4')),
@@ -118,6 +120,66 @@ describe('B1 · compuerta y vías viejas', () => {
     // Solo los dos del inventario de los productos.
     expect((await base.asentados(asientos + 2)).n).toBe(asientos + 2);
     anotarEvidencia('G04', { recuento: imp.vista.tally.total });
+  });
+
+  it('G07 · las demás rutas de otras entregas: cerradas con una importación lista para cargar', async () => {
+    const imp = await new Importacion(e, t).crear();
+    await imp.subir(await excel('g7.xlsx', [hojaProductos(filasProducto(2, 'G7')), hojaVentas(3)]));
+    await imp.analizar();
+    expect(imp.vista.status).toBe('ready');
+    const visto: Record<string, unknown> = {};
+    const exigir = async (metodo: string, ruta: string, json: unknown, estado: number, motivo?: string) => {
+      const res = await imp.pedir(metodo, ruta, json);
+      visto[`${metodo} ${ruta.replace(/\/tables\/\d+/, '/tables/:id')}`] = [res.status, res.body?.error_code, res.body?.details?.reason ?? null];
+      expect([ruta, res.status, res.body?.details?.reason]).toEqual([ruta, estado, motivo]);
+    };
+    const { revision } = imp.vista;
+    await exigir('POST', '/ai-resume', { revision }, 409, 'ai_off');
+    await exigir('POST', '/ai-resume', { revision, at_reset: true }, 409, 'ai_off');
+    await exigir('GET', `/reverts/${randomUUID()}`, undefined, 409, 'undo_off');
+    // Sin compuerta propia: dependen de que ninguna tabla de B1 tenga ese destino.
+    for (const { table_id } of imp.vista.tables) {
+      await exigir('GET', `/tables/${table_id}/document-lines`, undefined, 404);
+      await exigir('POST', `/tables/${table_id}/handed-off`, {}, 404);
+      await exigir('POST', `/tables/${table_id}/received-document`, {}, 404);
+    }
+    expect(imp.vista.tables).toHaveLength(2);
+    await imp.ver();
+    expect([imp.vista.status, imp.vista.revision, imp.vista.close_reason]).toEqual(['ready', revision, null]);
+    expect(await base.numero('SELECT count(*) FROM received_documents WHERE store_id = $1', [t.store_id])).toBe(0);
+    anotarEvidencia('G07', visto);
+  });
+
+  it('G08 · un Excel del chat de Vex no entra a una importación', async () => {
+    const { contenido } = await excel('del-chat.xlsx', [hojaProductos(filasProducto(2, 'G8'))]);
+    const clave = `vexi/${t.store_id}/${randomUUID()}.xlsx`;
+    const mime = mimeDe({ nombre: 'del-chat.xlsx', contenido });
+    expect((await fetch(`${e.s3.url}/aceptacion-b1/${clave}`, { method: 'PUT', headers: { 'content-type': mime }, body: new Uint8Array(contenido) })).status).toBe(200);
+    const { rows } = await e.sql.query(
+      `INSERT INTO ai_attachments (store_id, organization_id, user_id, s3_key, mime_type, size_bytes, original_name) VALUES ($1, $2, $3, $4, $5, $6, 'del-chat.xlsx') RETURNING id`,
+      [t.store_id, t.organization_id, t.dueno.id, clave, mime, contenido.length],
+    );
+    const pedir = (imp: Importacion) => imp.pedir('POST', '/sources/vex-attachment', { attachment_id: `att_${rows[0].id}` });
+    const imp = await new Importacion(e, t).crear();
+    const antes = await archivos();
+    const res = await pedir(imp);
+    expect([res.status, res.body?.details?.reason]).toEqual([409, 'vex_off']);
+    expect(await archivos()).toBe(antes);
+    await imp.ver();
+    expect(imp.vista.sources).toEqual([]);
+
+    // Control: el adjunto es bueno. Con el alcance de O5 encendido, la misma llamada lo deja entrar.
+    const alcance = IMPORT_ENABLED_SCOPE as { free_text: boolean };
+    alcance.free_text = true;
+    let control: number;
+    try {
+      control = (await pedir(imp)).status;
+    } finally {
+      alcance.free_text = false;
+    }
+    expect(control).toBe(201);
+    expect(await archivos()).toBe(antes + 1);
+    anotarEvidencia('G08', { b1: [res.status, res.body.details.reason], control_con_o5: control });
   });
 
   it('G05 · las vías viejas de productos y clientes siguen igual (D4)', async () => {
