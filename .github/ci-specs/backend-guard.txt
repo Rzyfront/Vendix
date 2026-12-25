@@ -93,6 +93,7 @@ src/domains/store/mcp/catalog/mcp-payroll-privacy.spec.ts
 src/domains/store/mcp/connections/mcp-connections.service.spec.ts
 src/domains/store/mcp/mcp-retired.spec.ts
 src/domains/store/mcp/mcp.protocol.spec.ts
+src/domains/store/mcp/oauth/mcp-oauth.flow.spec.ts
 src/domains/store/notifications/external/notice-deliveries.job.spec.ts
 src/domains/store/notifications/external/notice-deliveries.service.spec.ts
 src/domains/store/notifications/external/notice-delivery-status.spec.ts

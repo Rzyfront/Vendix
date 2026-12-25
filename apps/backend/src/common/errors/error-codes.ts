@@ -7434,7 +7434,7 @@ export const ErrorCodes = {
   MCP_CONNECTION_LIMIT_USER: {
     code: 'MCP_CONNECTION_LIMIT_USER',
     httpStatus: 409,
-    devMessage: 'Ya tienes 5 conexiones activas en esta tienda. Desconecta una para crear otra.',
+    devMessage: 'Ya tienes 5 conexiones activas en esta tienda. Desconecta una en Conectores › Inteligencia artificial (MCP) para crear otra.',
   },
   MCP_CONNECTION_LIMIT_STORE: {
     code: 'MCP_CONNECTION_LIMIT_STORE',
@@ -7450,6 +7450,11 @@ export const ErrorCodes = {
     code: 'MCP_TOO_MANY_ATTEMPTS',
     httpStatus: 429,
     devMessage: 'Demasiados intentos con la contraseña. Espera 15 minutos.',
+  },
+  MCP_AUTHORIZATION_EXPIRED: {
+    code: 'MCP_AUTHORIZATION_EXPIRED',
+    httpStatus: 410,
+    devMessage: 'Esta solicitud venció o ya se respondió. Vuelve al programa e intenta conectar de nuevo.',
   },
   // Bulk Image Upload
   BULK_IMG_ZIP_CORRUPT: {
