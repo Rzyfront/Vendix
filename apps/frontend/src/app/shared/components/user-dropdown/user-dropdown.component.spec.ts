@@ -8,6 +8,7 @@ import { AuthService } from '../../../core/services/auth.service';
 import { GlobalFacade } from '../../../core/store/global.facade';
 import { EnvironmentSwitchService } from '../../../core/services/environment-switch.service';
 import { EnvironmentContextService } from '../../../core/services/environment-context.service';
+import { StartMenuService } from '../../../core/services/start-menu.service';
 import { FullscreenService } from '../../services/fullscreen.service';
 import { UserUiService } from '../../services/user-ui.service';
 import { ReadingPreferencesService } from '../../../core/services/reading-preferences.service';
@@ -23,7 +24,7 @@ describe('QUI-1214 · desplegable del usuario', () => {
   let updateUserSettings: jasmine.Spy;
   let accountSettings: unknown;
   let syncReading: jasmine.Spy;
-  let startMenuSynced: jasmine.Spy;
+  let accountLoaded: jasmine.Spy;
   let performEnvironmentSwitch: jasmine.Spy;
   let logout: jasmine.Spy;
 
@@ -44,10 +45,10 @@ describe('QUI-1214 · desplegable del usuario', () => {
             logout,
             userSettings,
             updateUserSettings,
-            startMenuSynced,
           },
         },
         { provide: AuthService, useValue: { getSettings: () => of(accountSettings) } },
+        { provide: StartMenuService, useValue: { accountLoaded } },
         { provide: ReadingPreferencesService, useValue: { beginSync: () => syncReading } },
         {
           provide: GlobalFacade,
@@ -97,7 +98,7 @@ describe('QUI-1214 · desplegable del usuario', () => {
     updateUserSettings = jasmine.createSpy('updateUserSettings');
     accountSettings = {};
     syncReading = jasmine.createSpy('syncReading');
-    startMenuSynced = jasmine.createSpy('startMenuSynced');
+    accountLoaded = jasmine.createSpy('accountLoaded');
     localStorage.removeItem('vendix_auth_state');
   });
 
@@ -117,7 +118,7 @@ describe('QUI-1214 · desplegable del usuario', () => {
     accountSettings = { config: { reading, start_menu: { STORE_ADMIN: { home: '/admin/pos', favorites: [] } } } };
     await render();
     expect(syncReading).toHaveBeenCalledOnceWith(reading);
-    expect(startMenuSynced).toHaveBeenCalledOnceWith({ home: '/admin/pos', favorites: [] });
+    expect(accountLoaded).toHaveBeenCalledOnceWith({ home: '/admin/pos', favorites: [] });
   });
 
   it('QUI-1395: sin ajustes en la cuenta no toca los de este equipo', async () => {

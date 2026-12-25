@@ -603,6 +603,15 @@ describe('InvoiceFlowService — efectos de un documento soporte aceptado (QUI-1
     total_amount: 200,
     withholding_amount: 0,
   };
+  const ORIGINAL: InvoiceRow = {
+    ...NOTE,
+    id: 9,
+    related_invoice_id: null,
+    invoice_type: 'support_document',
+    invoice_number: 'DS9',
+    subtotal_amount: 1000,
+    total_amount: 1000,
+  };
   const REVERSAL = {
     role: 'practiced',
     reversal: true,
@@ -618,45 +627,82 @@ describe('InvoiceFlowService — efectos de un documento soporte aceptado (QUI-1
         id: 7, original_amount: 1000, paid_amount: 0, balance: 1000, status: 'open', notes: null,
       } as InvoiceRow,
       failure: null as InvoiceRow | null,
+      /** Lo que le falta a la compra que la nota corrige. */
+      original_failure: null as InvoiceRow | null,
+      practiced: [] as InvoiceRow[],
+      withheld: 0,
       lock_error: null as Error | null,
     };
     const accounting_entry_failures = {
-      findFirst: jest.fn(async () =>
-        db.failure && !db.failure.resolved_at ? db.failure : null,
-      ),
+      findFirst: jest.fn(async ({ where }: { where: InvoiceRow }) => {
+        const row = where.source_id === 9 ? db.original_failure : db.failure;
+        return row && !row.resolved_at ? row : null;
+      }),
       create: jest.fn(async ({ data }: { data: InvoiceRow }) => {
         db.failure = { id: 31, resolved_at: null, ...data };
         return db.failure;
       }),
-      update: jest.fn(async ({ data }: { data: InvoiceRow }) => Object.assign(db.failure!, data)),
+      update: jest.fn(async ({ where, data }: { where: InvoiceRow; data: InvoiceRow }) =>
+        Object.assign(where.id === 30 ? db.original_failure! : db.failure!, data),
+      ),
     };
     const tx = {
-      $queryRaw: jest.fn(async (sql: TemplateStringsArray) => {
-        if (sql.join('?').includes('accounting_entry_failures')) return [db.failure];
+      $queryRaw: jest.fn(async (sql: TemplateStringsArray, id?: number) => {
+        if (sql.join('?').includes('accounting_entry_failures')) {
+          return [id === 30 ? db.original_failure : db.failure];
+        }
         if (db.lock_error) throw db.lock_error;
-        return [db.payable];
+        return db.payable ? [db.payable] : [];
       }),
       accounting_entry_failures,
       accounts_payable: {
+        findFirst: jest.fn(async () => db.payable),
+        create: jest.fn(async ({ data }: { data: InvoiceRow }) => {
+          if (db.lock_error) throw db.lock_error;
+          db.payable = { id: 7, paid_amount: 0, ...data };
+          return db.payable;
+        }),
         update: jest.fn(async ({ data }: { data: InvoiceRow }) => Object.assign(db.payable, data)),
       },
       invoices: {
-        findFirst: jest.fn().mockResolvedValue({ withholding_amount: 0 }),
-        update: jest.fn(async ({ data }: { data: InvoiceRow }) => ({ ...NOTE, ...data })),
+        findFirst: jest.fn(async () => ({ ...ORIGINAL, withholding_amount: db.withheld })),
+        update: jest.fn(async ({ where, data }: { where: InvoiceRow; data: InvoiceRow }) => {
+          if (where.id === 9) db.withheld = Number(data.withholding_amount);
+          return { ...(where.id === 9 ? ORIGINAL : NOTE), ...data };
+        }),
       },
       withholding_calculations: {
         findMany: jest.fn(async ({ where }: { where: InvoiceRow }) =>
-          where.purchase_order_id ? late_rows : [],
+          where.purchase_order_id
+            ? late_rows
+            : where.organization_id
+              ? []
+              : db.practiced,
         ),
       },
     };
-    const persistWithholdingLines = jest.fn().mockResolvedValue(undefined);
+    const persistWithholdingLines = jest.fn(async (params: InvoiceRow) => {
+      if (params.invoice_id !== 9) return;
+      db.practiced = (params.lines as Array<Record<string, unknown>>).map((line) => ({
+        invoice_id: 9,
+        concept_id: line.concept_id,
+        withholding_type: line.withholding_type,
+        base_amount: line.base,
+        withholding_rate: line.rate,
+        withholding_amount: line.amount,
+        concept: { code: 'C', name: 'Compras', account_code: null },
+      }));
+    });
     const emit = jest.fn();
     const enqueueRetry = jest.fn().mockResolvedValue(undefined);
     const none = {} as never;
     const service = new InvoiceFlowService(
       {
-        invoices: { findFirst: jest.fn().mockResolvedValue(NOTE) },
+        invoices: {
+          findFirst: jest.fn(async ({ where }: { where: InvoiceRow }) =>
+            where.id === 9 ? ORIGINAL : NOTE,
+          ),
+        },
         withoutScope: () => ({
           accounting_entry_failures,
           $transaction: (run: (client: unknown) => unknown) => run(tx),
@@ -707,6 +753,63 @@ describe('InvoiceFlowService — efectos de un documento soporte aceptado (QUI-1
       'support_document.accepted',
       expect.objectContaining({ invoice_id: 20, total_amount: 200 }),
     );
+  });
+
+  describe('la compra que corrige aún no tiene sus efectos aplicados', () => {
+    const pending = () => {
+      const env = setup();
+      env.db.payable = null as never;
+      env.db.original_failure = {
+        id: 30,
+        resolved_at: null,
+        event_payload: {
+          batches: [
+            {
+              role: 'practiced',
+              chosen: true,
+              year: 2026,
+              resolution: {
+                lines: [
+                  {
+                    withholding_type: 'retefuente', concept_id: 3, concept_code: 'C',
+                    rate: 0.025, base: 1000, amount: 25, role: 'practiced',
+                  },
+                ],
+                uvt_value_used: 0,
+                counterparty_type: null,
+              },
+            },
+          ],
+        },
+      };
+      return env;
+    };
+
+    it('primero aplica la compra y después la nota, con su retención', async () => {
+      const { db, accept, emit } = pending();
+      await accept();
+      expect(db.original_failure!.resolved_at).toBeInstanceOf(Date);
+      expect(db.failure!.resolved_at).toBeInstanceOf(Date);
+      expect(emit.mock.calls.map(([, event]) => [event.invoice_id, event.withholding_amount]))
+        .toEqual([[9, 25], [20, 5]]);
+      // Compra 1.000 menos 25 retenidos; la nota baja 200 menos 5 devueltos.
+      expect(Number(db.payable.balance)).toBe(780);
+    });
+
+    it('si la compra sigue fallando, la nota queda pendiente y al reintentar cuadran las dos', async () => {
+      const { db, service, accept, run, emit, enqueueRetry } = pending();
+      db.lock_error = new Error('lock timeout');
+      await expect(accept()).resolves.toMatchObject({ id: 20 });
+      expect(db.failure!.resolved_at).toBeNull();
+      expect(enqueueRetry).toHaveBeenCalledWith(31);
+      expect(emit).not.toHaveBeenCalled();
+
+      db.lock_error = null;
+      await run(() => service.completeSupportSettlement(20));
+      await run(() => service.completeSupportSettlement(20));
+      expect(Number(db.payable.balance)).toBe(780);
+      expect(emit).toHaveBeenCalledTimes(2);
+    });
   });
 
   it('sin fallos no queda nada pendiente ni se encola', async () => {

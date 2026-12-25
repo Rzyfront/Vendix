@@ -8,8 +8,11 @@ import {
 import { assertAdjustmentFitsOriginal } from './support-documents/support-document-adjustment.util';
 import {
   PracticedWithholdingLine,
+  assertSupportWithholdingDeclared,
+  assertWithholdingHasConcept,
   buildPracticedWithholdingLines,
   practicedWithholdingProblem,
+  supportDocumentIva,
 } from '../withholding-tax/practiced-withholding-lines';
 import { packagingStockUnits } from '../products/services/weight-stock-units.util';
 import { assertNoActiveFinancialSplit } from '../orders/shared/financial-split-policy';
@@ -1902,6 +1905,8 @@ export class InvoicingService {
       tax_amount: Prisma.Decimal | number | string;
       total_amount: Prisma.Decimal | number | string;
     },
+    /** Impuestos del documento: la ReteIVA sale solo del IVA. */
+    taxes: Parameters<typeof supportDocumentIva>[1],
   ): Promise<PracticedWithholdingLine[]> {
     const ids = [...new Set(concept_ids)];
     if (!ids.length) return [];
@@ -1926,7 +1931,7 @@ export class InvoicingService {
       issue_date.toISOString().slice(0, 10),
       {
         subtotal: new Prisma.Decimal(totals.total_before_tax),
-        tax_amount: new Prisma.Decimal(totals.tax_amount),
+        iva_amount: supportDocumentIva(totals.tax_amount, taxes),
       },
     );
     const problem = practicedWithholdingProblem(
@@ -1937,18 +1942,6 @@ export class InvoicingService {
       throw new VendixHttpException(ErrorCodes.INVOICING_VALIDATE_001, problem);
     }
     return lines;
-  }
-
-  /**
-   * Un valor retenido sin concepto bajaba la cuenta por pagar y no llegaba a la
-   * declaración (QUI-1382).
-   */
-  private assertWithholdingHasConcept(amount?: number): void {
-    if (!(Number(amount) > 0)) return;
-    throw new VendixHttpException(
-      ErrorCodes.INVOICING_WITHHOLDING_002,
-      'Elige la retención por su concepto: un valor escrito a mano no llega a la declaración de retenciones.',
-    );
   }
 
   private withheldTotal(lines: PracticedWithholdingLine[]): Prisma.Decimal {
@@ -2445,13 +2438,7 @@ export class InvoicingService {
         });
 
     const is_support = dto.invoice_type === 'support_document';
-    if (
-      is_support &&
-      !dto.withholding_concept_ids &&
-      !dto.withholdings?.length
-    ) {
-      this.assertWithholdingHasConcept(dto.withholding_amount);
-    }
+    if (is_support) assertSupportWithholdingDeclared(dto);
     if (support_adjustment_original) {
       await assertAdjustmentFitsOriginal(
         this.prisma,
@@ -2468,6 +2455,7 @@ export class InvoicingService {
             dto.withholding_concept_ids,
             issue_date,
             calculated.totals,
+            calculated.header_taxes,
           )
         : null;
 
@@ -6236,7 +6224,12 @@ export class InvoicingService {
         );
       }
 
-      await this.applySupportDetails(update_data, invoice, dto);
+      await this.applySupportDetails(
+        update_data,
+        invoice,
+        dto,
+        calculated.header_taxes,
+      );
 
       // Mismo mapeo que `create()`, a propósito: ver la nota de
       // `buildInvoiceItemCreateInput`. Aquí se perdían `is_inclusive` y el
@@ -6392,6 +6385,7 @@ export class InvoicingService {
     update_data: any,
     invoice: any,
     dto: UpdateInvoiceDto,
+    taxes = invoice.invoice_taxes,
   ): Promise<void> {
     if (invoice.invoice_type !== 'support_document') return;
     const account = await assertChangedAccountCode(
@@ -6410,7 +6404,7 @@ export class InvoicingService {
         ? stored?.map((line) => line.concept_id!)
         : undefined);
     if (!concept_ids) {
-      this.assertWithholdingHasConcept(dto.withholding_amount);
+      assertWithholdingHasConcept(dto.withholding_amount);
       // Un valor escrito a mano (documentos anteriores) no sobrevive a la
       // edición: al aceptarse queda el de la configuración fiscal.
       if (dto.items?.length || dto.withholding_amount !== undefined) {
@@ -6426,6 +6420,7 @@ export class InvoicingService {
         tax_amount: update_data.tax_amount ?? invoice.tax_amount,
         total_amount: update_data.total_amount ?? invoice.total_amount,
       },
+      taxes,
     );
     update_data.supplier_withholdings = lines;
     update_data.withholding_amount = this.withheldTotal(lines);

@@ -30,11 +30,11 @@ Store panel UI is NOT intersected in the backend; it ships in `storeSettings` an
 ## "Nuevo" badge
 
 - `new_keys[app_type] = defaults[app_type] keys not in user.panel_ui_seen_keys[app_type]`; privileged roles only; returned in `user_settings.config.new_keys`.
-- Mark seen: `POST /auth/panel-ui/mark-seen` body `{ key, app_type }` (`auth.controller.ts`, `dto/mark-panel-ui-seen.dto.ts`); appends to `panel_ui_seen_keys[app_type]`. Any authenticated user.
-- Surfaces: user dropdown banner ("Tienes N módulos nuevos disponibles…"), count badge on «Mi perfil», Settings → General → "Módulos del Panel" rows. Toggle/save calls `authFacade.markPanelUiSeen(key, app_type)`.
+- Mark seen: `POST /auth/panel-ui/mark-seen` body `{ key, app_type }` or `{ keys, app_type }` (`auth.controller.ts`, `dto/mark-panel-ui-seen.dto.ts`); appends to `panel_ui_seen_keys[app_type]`. Any authenticated user.
+- Surfaces: user dropdown banner ("Tienes N módulos nuevos disponibles…"), count badge on «Mi perfil», cards of «Mi panel». Opening «Mi panel» calls `authFacade.markPanelUiSeen(keys, app_type)`; the badge stays for that visit.
 - Never in the sidebar (removed as intrusive). `MenuFilterService.isNewModule(label)` / `getNewKeyForLabel(label)` remain exported for opt-in surfaces.
 - Industry / store panel UI layers never contribute "Nuevo".
-- Users without `panel_ui_seen_keys` see all keys as new once; self-heals as they activate them.
+- Users without `panel_ui_seen_keys` see all keys as new once; self-heals as they open «Mi panel».
 - Badge missing? Check (a) merged template includes key, (b) user is privileged, (c) 5-min cache after redeploy.
 
 ## Persisted backfill (super_admin)
@@ -66,4 +66,10 @@ Some industry suites also have backend enforcement (e.g. `ConstructionIndustryGu
 
 ## Menu order (`panel_order`)
 
-`common/access/panel-order.ts` (recommended order, canonical copy), `common/utils/panel-order.util.ts` (validation, stored shape), `domains/auth/dto/save-panel-order.dto.ts` (one DTO for both endpoints). `AuthService.savePanelOrder` and `SettingsService.savePanelOrder` lock the row and write only that key; empty lists remove it. `StoresService.update` and `updateStoreSettings` replace the whole JSON, so they call `keepStoredPanelOrder`. These store writes take `lockStoreSettings` before reading the row. `panel_order` is not in `KNOWN_SECTIONS` on purpose: the settings form resends everything and an old order would overwrite the new one.
+`common/access/panel-order.ts` (recommended order, canonical copy), `common/utils/panel-order.util.ts` (validation, stored shape), `domains/auth/dto/save-panel-order.dto.ts` (one DTO for both endpoints). `AuthService.savePanelOrder` and `SettingsService.savePanelOrder` lock the row and write only that key; empty lists remove it. `StoresService.update` and `updateStoreSettings` replace the whole JSON, so they call `keepStoredPanelOrder`; the organization and super-admin merges (`mergeSettingsSections`, `mergeJsonbSettings`) call it too. These store writes take `lockStoreSettings` before reading the row. `panel_order` is not in `KNOWN_SECTIONS` on purpose: the settings form resends everything and an old order would overwrite the new one.
+
+## What each person hides (`panel_hidden`)
+
+`common/utils/panel-hidden.util.ts` (validators, `resolvePanelHidden`), `domains/auth/dto/save-panel-hidden.dto.ts`, `AuthService.savePanelHidden`.
+
+New writes of `user_settings.config` go through `common/utils/user-config.util.ts`: `changeUserConfig(prisma, userId, change)` locks the row, reads it and saves what `change` returns, so two saves of the same person (order, start menu, notices, an admin editing their modules) do not overwrite each other. A write that cannot use it calls `lockUserSettings(tx, userId)` before reading. Two older, infrequent writes still read and rewrite the whole `config` without the lock: `organizations.service.ts` and `onboarding-wizard.service.ts`.

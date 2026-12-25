@@ -600,6 +600,25 @@ describe('SupportDocumentCreateComponent — OC mode (QUI-684)', () => {
     expect(dto.items[0].taxes).toEqual([{ tax_name: 'IVA', tax_rate: 19, tax_type: 'iva' }]);
   });
 
+  it('la ReteIVA sale solo del IVA, no del impuesto al consumo', () => {
+    const draft = draftFixture();
+    draft.draft.items[0].taxes = [
+      { tax_name: 'IVA', tax_rate: 19, tax_type: 'iva', taxable_amount: 100000, tax_amount: 19000 },
+      { tax_name: 'INC', tax_rate: 8, tax_type: 'inc', taxable_amount: 100000, tax_amount: 8000 },
+    ];
+    const c = setup(draft, 9, {
+      options: {
+        withholding_concepts: [
+          { id: 8, name: 'ReteIVA', withholding_type: 'reteiva', rate: 0.15, min_base: 0 },
+        ],
+      },
+    }).componentInstance;
+    c.form.patchValue({ withholding_mode: 'choose' });
+    c.form.patchValue({ withholding_pick: 8 });
+    // 15 % de 19.000, no de 27.000.
+    expect(c.totals()).toEqual({ subtotal: 100000, tax: 27000, total: 127000, payable: 124150 });
+  });
+
   it('con el envío automático crea y envía en un paso', () => {
     const f = setup(null, null, { options: { auto_emit: true } });
     fill(f.componentInstance);

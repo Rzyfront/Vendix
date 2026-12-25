@@ -252,14 +252,14 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
       },
       {
         id: 'modulos',
-        label: 'Módulos visibles',
+        label: 'Módulos de la tienda',
         hosted: true,
         menu: GENERAL,
         route: NEGOCIO,
         fragment: 'section-identity',
-        former: ['Módulos de la Tienda', 'Módulos del Panel', 'General › Negocio'],
+        former: ['Módulos visibles', 'Módulos del Panel', 'General › Negocio'],
         settings: [
-          { id: 'modulos-tienda', name: 'Módulos de la tienda', hint: 'Lo que aparece en el menú', keywords: 'ocultar mostrar menú lateral' },
+          { id: 'modulos-tienda', name: 'Módulos de la tienda', hint: 'Lo que aparece en el menú y en qué orden', keywords: 'ocultar mostrar ordenar arrastrar menú lateral' },
         ],
       },
       {
@@ -1354,6 +1354,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         hosted: true,
         menu: '/admin/integrations/connectors',
         route: '/admin/integrations/connectors',
+        permissionAnyOf: ['store:social_sales:read'],
         former: ['Canales', 'Integraciones', 'Social Sales'],
         settings: [
           {
@@ -1380,6 +1381,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         menu: '/admin/integrations/connectors',
         route: '/admin/integrations/connectors',
         permissionAnyOf: ['store:integrations:mcp'],
+        standalone: true,
         settings: [
           {
             id: 'conector-ia', name: 'Inteligencia artificial (MCP)', hint: 'Consulta tu tienda desde Claude y otros programas',

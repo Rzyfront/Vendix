@@ -61,6 +61,7 @@ function build(opts: {
     notification_deliveries: { updateMany },
     user_reminders: { count: pending },
     workflow_tasks: { count: pending },
+    user_roles: { findMany: jest.fn().mockResolvedValue([{ role_id: 4 }, { role_id: null }]) },
     $queryRaw: queryRaw,
   } as any;
   const recipient =
@@ -237,11 +238,25 @@ describe('NotificationDeliveriesJob.dispatchBatch', () => {
       expect(done.sendReady).not.toHaveBeenCalled();
     });
 
-    it('el de un paso de Flujos sale solo si queda alguna de sus tareas abierta', async () => {
+    it('el de un paso de Flujos sale solo si queda alguna de sus tareas abierta y nadie más la tomó', async () => {
       const waiting = build({ rows: [tasks] });
       expect(await waiting.job.dispatchBatch(20, NOW)).toMatchObject({ sent: 1 });
       expect(waiting.pending).toHaveBeenCalledWith({
-        where: { id: { in: [31, 32] }, store_id: STORE_ID, status: { in: ['open', 'claimed'] } },
+        where: {
+          id: { in: [31, 32] },
+          store_id: STORE_ID,
+          status: { in: ['open', 'claimed'] },
+          OR: [
+            { assignee_user_id: 5 },
+            {
+              assignee_user_id: null,
+              OR: [
+                { group: { members: { some: { user_id: 5 } } } },
+                { assignee_role_id: { in: [4] } },
+              ],
+            },
+          ],
+        },
       });
       const closed = build({ rows: [tasks], pending: 0 });
       expect(await closed.job.dispatchBatch(20, NOW)).toMatchObject({ skipped: 1, sent: 0 });

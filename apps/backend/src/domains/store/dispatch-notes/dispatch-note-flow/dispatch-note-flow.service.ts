@@ -24,6 +24,7 @@ import {
 import { SerialNumberEnforcementService } from '../../inventory/serial-numbers/serial-number-enforcement.service';
 import { InventorySerialNumbersService } from '../../inventory/serial-numbers/inventory-serial-numbers.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { Turns } from 'src/common/utils/turns.util';
 import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
 import { DispatchNoteDeliveredEvent } from '../types/dispatch-note-delivered-event.type';
 import {
@@ -36,6 +37,13 @@ import { emitCarrierRouteUpdated } from '../../dispatch-routes/utils/carrier-rou
 const RECEIVE_LOCK_KEY = 1396;
 /** Tope de una recepción: el candado se suelta solo si el proceso se cae. */
 const RECEIVE_TIMEOUT_MS = 300_000;
+/**
+ * Recepciones a la vez por proceso. Cada una retiene una conexión para el candado
+ * y trabaja con otras del mismo grupo (20): con tantas como conexiones, ninguna
+ * avanza y se traban las demás pantallas.
+ */
+export const MAX_RECEIPTS_AT_ONCE = 5;
+const receiptTurns = new Turns(MAX_RECEIPTS_AT_ONCE);
 
 type DispatchNoteStatus = dispatch_note_status_enum;
 type DispatchNoteDirection = dispatch_note_direction_enum;
@@ -621,12 +629,14 @@ export class DispatchNoteFlowService {
    * se le dice que espere.
    */
   async receive(id: number) {
-    return this.prisma.$transaction(
-      async (tx: Prisma.TransactionClient) => {
-        await this.lockReceipt(tx, id);
-        return this.receiveLocked(id);
-      },
-      { timeout: RECEIVE_TIMEOUT_MS },
+    return receiptTurns.run(() =>
+      this.prisma.$transaction(
+        async (tx: Prisma.TransactionClient) => {
+          await this.lockReceipt(tx, id);
+          return this.receiveLocked(id);
+        },
+        { timeout: RECEIVE_TIMEOUT_MS },
+      ),
     );
   }
 

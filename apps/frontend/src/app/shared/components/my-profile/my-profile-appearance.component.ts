@@ -5,7 +5,6 @@ import {
   computed,
   inject,
   signal,
-  viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Actions, ofType } from '@ngrx/effects';
@@ -26,12 +25,18 @@ import { StoreSettingsFacade } from '../../../core/store/store-settings/store-se
 import { ButtonComponent } from '../button/button.component';
 import { IconComponent } from '../icon/icon.component';
 import { SpinnerComponent } from '../spinner/spinner.component';
-import {
-  MyProfileModulesComponent,
-  UserConfig,
-  UserSettingsView,
-} from './my-profile-modules.component';
 import { MyProfileVoiceComponent } from './my-profile-voice.component';
+
+/** `config` of `GET auth/settings`; it holds more keys than these. */
+interface UserConfig {
+  preferences?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+interface UserSettingsView {
+  config?: UserConfig | null;
+  default_panel_ui?: Record<string, Record<string, boolean>> | null;
+}
 
 type ThemeMode = 'light' | 'dark' | 'system';
 
@@ -62,8 +67,8 @@ function themeOf(config: UserConfig | null | undefined): Theme {
 }
 
 /**
- * «Apariencia»: theme, style, size of the interface, voice and, until «Mi
- * panel» exists (QUI-1392), the modules of the person's menu.
+ * «Apariencia»: theme, style, size of the interface and voice. The menu is in
+ * «Mi panel».
  *
  * Every choice shows at once as a preview; «Guardar cambios» stores it and
  * leaving without saving takes it back.
@@ -76,7 +81,6 @@ function themeOf(config: UserConfig | null | undefined): Theme {
     ButtonComponent,
     IconComponent,
     SpinnerComponent,
-    MyProfileModulesComponent,
     MyProfileVoiceComponent,
   ],
   template: `
@@ -88,7 +92,7 @@ function themeOf(config: UserConfig | null | undefined): Theme {
         <p class="min-w-0 flex-1 text-sm text-text-primary">No pudimos cargar tus preferencias.</p>
         <app-button variant="outline" size="sm" (clicked)="load()">Reintentar</app-button>
       </div>
-    } @else if (settings(); as loaded) {
+    } @else if (settings()) {
       <div class="space-y-4">
         <fieldset
           class="m-0 min-w-0 space-y-6 rounded-2xl border border-border bg-surface p-4 shadow-sm md:p-6"
@@ -174,14 +178,6 @@ function themeOf(config: UserConfig | null | undefined): Theme {
           }
         }
 
-        @if (hasModules()) {
-          <app-my-profile-modules
-            class="rounded-2xl border border-border bg-surface p-4 shadow-sm md:p-6"
-            [settings]="loaded"
-            [locked]="saving()"
-          />
-        }
-
         <div
           class="sticky bottom-0 z-10 flex flex-wrap items-center justify-end gap-2 rounded-2xl border border-border bg-surface p-3 shadow-sm"
         >
@@ -219,8 +215,6 @@ export class MyProfileAppearanceComponent {
   /** The stored level or the one in preview; the photo menu changes it too. */
   protected readonly uiScale = this.uiScaleService.level;
 
-  private readonly modules = viewChild(MyProfileModulesComponent);
-
   /** `null` until they are read. */
   protected readonly settings = signal<UserSettingsView | null>(null);
   protected readonly failed = signal(false);
@@ -247,10 +241,6 @@ export class MyProfileAppearanceComponent {
   );
 
   private readonly appType = computed(() => this.authFacade.userSettings()?.app_type);
-  /** Super admin and partners have no menu of their own to edit. */
-  protected readonly hasModules = computed(() =>
-    ['ORG_ADMIN', 'STORE_ADMIN'].includes(this.appType()),
-  );
   /** Only Vex speaks in the panel: for whoever can open it (`vexAccessGuard`). */
   protected readonly hasVoice = computed(
     () =>
@@ -259,12 +249,7 @@ export class MyProfileAppearanceComponent {
       this.storeSettings.vexEnabled(),
   );
 
-  protected readonly canSave = computed(
-    () =>
-      !this.saving() &&
-      !this.modules()?.none() &&
-      (this.hasUnsavedChanges() || !!this.modules()?.hasNew()),
-  );
+  protected readonly canSave = computed(() => !this.saving() && this.hasUnsavedChanges());
 
   constructor() {
     // The theme in use, before any preview.
@@ -296,7 +281,7 @@ export class MyProfileAppearanceComponent {
   }
 
   hasUnsavedChanges(): boolean {
-    return !this.sent() && (this.themeDirty() || this.scaleDirty() || !!this.modules()?.dirty());
+    return !this.sent() && (this.themeDirty() || this.scaleDirty());
   }
 
   /** The server answers HTTP 200 with `success: false` when it fails. */
@@ -346,8 +331,6 @@ export class MyProfileAppearanceComponent {
     this.pickedScale.set(null);
     this.theme.set(this.savedTheme());
     void this.themeService.restoreTheme().then(() => this.themeService.snapshotTheme());
-    // A new object: the modules start over from what is stored.
-    this.settings.update((settings) => settings && { ...settings });
   }
 
   save(): void {
@@ -370,9 +353,8 @@ export class MyProfileAppearanceComponent {
               : normalizeUiScale(config.preferences?.['ui_scale']),
           },
         };
-        const next = this.modules()?.mergeInto(merged) ?? merged;
         this.sent.set(true);
-        this.authFacade.updateUserSettings({ config: next });
+        this.authFacade.updateUserSettings({ config: merged });
       },
       error: () => {
         this.saving.set(false);
