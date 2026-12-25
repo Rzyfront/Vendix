@@ -82,6 +82,14 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
         findMany: jest.fn().mockResolvedValue(REPRO_MOVEMENTS),
         create: jest.fn().mockResolvedValue({}),
       },
+      users: {
+        findMany: jest.fn(async ({ where }: any) =>
+          [
+            { id: USER_ID, first_name: 'Luz', last_name: 'Gil' },
+            { id: 9, first_name: 'Ana', last_name: 'Paz' },
+          ].filter((u) => where.id.in.includes(u.id)),
+        ),
+      },
       stores: {
         findUnique: jest
           .fn()
@@ -1770,8 +1778,6 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
         opened_by: USER_ID,
         closed_by: null,
         register: null,
-        opened_by_user: null,
-        closed_by_user: null,
       });
       prismaMock.cash_register_movements.findMany.mockResolvedValue([
         { id: 1, type: 'sale', amount: 110000, payment_method: 'cash', order_id: ORDER_A, session_id: SESSION_ID, created_at: new Date('2026-09-28T14:00:00Z') },
@@ -1897,8 +1903,6 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
         opened_by: USER_ID,
         closed_by: USER_ID,
         register: null,
-        opened_by_user: null,
-        closed_by_user: null,
       });
 
       const report = await service.getCloseReport(SESSION_ID);
@@ -1921,14 +1925,12 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
       opened_by: USER_ID,
       closed_by: null,
       register: null,
-      opened_by_user: null,
-      closed_by_user: null,
     };
     const movs = [
       { id: 1, type: 'sale', amount: 100000, payment_method: 'cash', order_id: 1, session_id: SESSION_ID, created_at: T(14) },
       { id: 2, type: 'sale', amount: 60000, payment_method: 'card', order_id: 2, session_id: SESSION_ID, created_at: T(14) },
       { id: 3, type: 'sale', amount: 40000, payment_method: 'bank_transfer', order_id: 3, session_id: SESSION_ID, created_at: T(15) },
-      { id: 4, type: 'refund', amount: 5000, payment_method: 'cash', reference: 'refund:9', order_id: 1, notes: null, created_at: T(16), user: { first_name: 'Ana', last_name: 'Paz' } },
+      { id: 4, type: 'refund', amount: 5000, payment_method: 'cash', reference: 'refund:9', order_id: 1, notes: null, created_at: T(16), user_id: 9 },
       { id: 5, type: 'refund', amount: 60000, payment_method: 'card', reference: 'payment_cancelled', order_id: 2, created_at: T(17) },
       { id: 6, type: 'cash_out', amount: 7000, payment_method: 'cash', reference: 'Cancelación orden #X', notes: 'Devolución de efectivo por cancelación de la orden #X', order_id: 3, created_at: T(18) },
       { id: 7, type: 'cash_out', amount: 3000, payment_method: 'cash', reference: null, notes: 'Compra hielo', created_at: T(19) },
@@ -1993,6 +1995,8 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
         [7, 'withdrawal', 'cash', 3000],
       ]);
       expect(outflows[0]).toMatchObject({ reason: 'Producto dañado', user_name: 'Ana Paz', order_number: 'ORD-1' });
+      // Quien abrió y quien movió dinero salen de una sola lectura.
+      expect(prismaMock.users.findMany).toHaveBeenCalledTimes(1);
       expect(outflows[3].reason).toBe('Compra hielo');
     });
 
@@ -2057,7 +2061,7 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
     it('inflows lista los cash_in con reference/notes ordenados', async () => {
       wire(base, [ord(1, 100000)]);
       prismaMock.cash_register_movements.findMany.mockResolvedValue([
-        { id: 21, type: 'cash_in', amount: 500, payment_method: 'cash', reference: 'Cambio', notes: 'Billetes', created_at: T(22), user: { first_name: 'Ana', last_name: 'Paz' } },
+        { id: 21, type: 'cash_in', amount: 500, payment_method: 'cash', reference: 'Cambio', notes: 'Billetes', created_at: T(22), user_id: 9 },
         ...movs,
         { id: 20, type: 'cash_in', amount: 300.456, payment_method: 'cash', reference: 'refund:3', notes: null, created_at: T(20) },
       ]);

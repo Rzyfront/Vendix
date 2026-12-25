@@ -50,6 +50,11 @@ export interface ReturnDocument {
   refund_answers?: ReadonlyMap<number, boolean>;
   /** Credit notes only: it documents what came back with a delivery route. */
   is_route_return?: boolean;
+  /**
+   * Refunds only (QUI-1397): money given back without products, and somebody chose
+   * what happens to the order. It is never what came back with a route.
+   */
+  is_money_only?: boolean;
   /** Empty = the document does not say which products came back. */
   lines: readonly ReturnDocumentLine[];
   /** Only read when the document has no lines. */
@@ -262,7 +267,8 @@ function shareRouteReturns(
  *     `lineIdentityResolver` for the lines that have no product.
  *  4. A document without lines (cancellation refund, return order) does not
  *     say what came back: it is taken as the same return, up to its value, so
- *     that a sale is never reversed twice.
+ *     that a sale is never reversed twice. Except `is_money_only` against the
+ *     note of a route return, unless the person said it includes that refund.
  */
 export function sharedReturnValue(
   all_notes: readonly ReturnDocument[],
@@ -306,6 +312,7 @@ export function sharedReturnValue(
       .map((doc) => ({
         id: doc.id,
         answers: doc.refund_answers,
+        money_only: !!doc.is_money_only,
         by_route: !!doc.is_route_return,
         open: open(doc, keyOf),
       }));
@@ -315,7 +322,11 @@ export function sharedReturnValue(
   const pairs = [true, undefined].flatMap((answer) =>
     open_refunds.flatMap((refund) =>
       open_notes
-        .filter((note) => note.answers?.get(refund.id) === answer)
+        .filter(
+          (note) =>
+            note.answers?.get(refund.id) === answer &&
+            (answer || !(refund.money_only && note.by_route)),
+        )
         .map((note) => ({ refund, note, told: answer === true })),
     ),
   );

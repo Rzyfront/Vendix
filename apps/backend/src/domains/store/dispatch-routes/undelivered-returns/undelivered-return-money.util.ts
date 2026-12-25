@@ -99,6 +99,8 @@ export interface RefundOfOrder {
   state?: string;
   created_at: Date | null;
   amount: unknown;
+  /** QUI-1397: qué se eligió para el dinero devuelto sin producto; vacío = nadie eligió. */
+  order_effect?: string | null;
   /** Vacíos en un reembolso solo de propina. */
   subtotal_refund?: unknown;
   tax_refund?: unknown;
@@ -149,7 +151,9 @@ interface OpenReturn {
  * a la entrega cubre las que la persona dijo que habían vuelto con ella o, sin ese
  * dato, primero esas (la misma convención del inventario), y primero las de una
  * nota que ya bajó la deuda. Si tiene su propia nota
- * crédito, cubre unidades pero su dinero no es de estas devoluciones.
+ * crédito, cubre unidades pero su dinero no es de estas devoluciones. Tampoco lo es
+ * el dinero sin producto por el que se eligió (QUI-1397): debiendo, ya volvió a subir la
+ * deuda; como descuento, ya bajó la venta, salvo que esta misma nota lo documente.
  */
 function openReturns(
   refunds: readonly RefundOfOrder[],
@@ -199,6 +203,7 @@ function openReturns(
 
     if (refund.refund_items.length === 0) {
       if (has_other_note) continue;
+      if (refund.order_effect === 'owed' || (refund.order_effect && !own.length)) continue;
       let money =
         refund.subtotal_refund == null
           ? cents(refund.amount)
@@ -226,6 +231,15 @@ function openReturns(
     }
   }
   return open;
+}
+
+/** Dinero devuelto sin producto por el que alguien eligió (QUI-1397): ya no paga la venta. */
+export function chosenMoneyBack(refunds: readonly RefundOfOrder[]): number {
+  return (
+    refunds
+      .filter((refund) => refund.order_effect && refund.refund_items.length === 0)
+      .reduce((sum, refund) => sum + cents(refund.amount), 0) / 100
+  );
 }
 
 /** Cuánto se reembolsó de cada devolución y si ya se reembolsaron todas sus unidades. */
@@ -298,6 +312,7 @@ export const REFUND_OF_ORDER_SELECT = {
   state: true,
   created_at: true,
   amount: true,
+  order_effect: true,
   subtotal_refund: true,
   tax_refund: true,
   refund_items: {

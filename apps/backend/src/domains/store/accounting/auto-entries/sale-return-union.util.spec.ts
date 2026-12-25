@@ -46,6 +46,16 @@ describe('returnedUnionCents · valor devuelto de una venta', () => {
     expect(returnedUnionCents([note], [doc(31, 600), doc(32, 400)])).toBe(1000n);
   });
 
+  it('QUI-1397: dinero devuelto sin producto no es lo que volvió con la ruta, salvo que se diga', () => {
+    const route = { ...doc(20, 200, [[1, 200]]), is_route_return: true };
+    const money = { ...doc(31, 200), is_money_only: true };
+    expect(returnedUnionCents([route], [doc(31, 200)])).toBe(200n);
+    expect(returnedUnionCents([route], [money])).toBe(400n);
+    expect(returnedUnionCents([{ ...route, refund_answers: new Map([[31, true]]) }], [money])).toBe(200n);
+    // La nota que documenta ese descuento, hecha a mano, sigue contando una vez.
+    expect(returnedUnionCents([doc(20, 200, [[1, 200]])], [money])).toBe(200n);
+  });
+
   it('QUI-1370: lo que dijo la persona manda sobre el parecido de los productos', () => {
     const refunds = [doc(31, 200, [[1, 200]]), doc(32, 200, [[1, 200]])];
     const note = (answers: [number, boolean][]) => ({
