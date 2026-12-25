@@ -7,6 +7,7 @@ import { GlobalPrismaService } from '../../../../../prisma/services/global-prism
 import { RequestContextService } from '@common/context/request-context.service';
 import { OperatingScopeService } from '@common/services/operating-scope.service';
 import { VendixHttpException, ErrorCodes } from '@common/errors';
+import { stockBatchOf } from '../helpers/stock-batch.helper';
 
 /**
  * Universo de ubicaciones que un agregado de costo puede mirar.
@@ -172,6 +173,15 @@ export interface ConsumeCostParams {
   location_id: number;
   quantity: number;
   costing_method: 'weighted_average' | 'fifo' | 'lifo';
+  /**
+   * Saldo que el movimiento ya leyó con la fila bloqueada, con los costos de
+   * respaldo de su producto y variante. Sin él, se lee aquí.
+   */
+  stock_level?: {
+    cost_per_unit?: unknown;
+    products?: { cost_price: unknown } | null;
+    product_variants?: { cost_price: unknown } | null;
+  };
 }
 
 @Injectable()
@@ -639,6 +649,7 @@ export class CostingService {
         data: { cost_price: new Prisma.Decimal(scopedCostPerUnit) },
       });
     }
+    stockBatchOf(prisma)?.forget(params.product_id, params.variant_id);
 
     return {
       new_cost_per_unit: newCostPerUnit,
@@ -673,7 +684,7 @@ export class CostingService {
       // to more than the real stock and break a future FIFO switch or the
       // historical valuation. The COGS amount is unaffected by which layers we
       // touch: we always cost consumed units at the average cost_per_unit.
-      const stockLevel = await prisma.stock_levels.findFirst({
+      const stockLevel = params.stock_level ?? (await prisma.stock_levels.findFirst({
         where: {
           product_id: params.product_id,
           product_variant_id: params.variant_id || null,
@@ -683,7 +694,7 @@ export class CostingService {
           products: { select: { cost_price: true } },
           product_variants: { select: { cost_price: true } },
         },
-      });
+      }));
       // Fix colapso CPP: este costo alimenta el COGS de venta bajo CPP. Si el
       // cost_per_unit del stock quedó NULL/0, el COGS sería 0. Fallback
       // canónico (`||`, no `??`): cost_per_unit → variante → producto → 0.

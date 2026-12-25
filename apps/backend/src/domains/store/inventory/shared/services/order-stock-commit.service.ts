@@ -28,6 +28,7 @@ import {
 import { StockValidatorService } from './stock-validator.service';
 import { loadComboLeaves, type ComboLeaf } from '../helpers/combo-availability.helper';
 import { claimDeliveryRows, retryWhileStockBusy } from '../helpers/stock-lock.helper';
+import { runStockBatch, stockBatchOf } from '../helpers/stock-batch.helper';
 
 /**
  * Options that drive a single delivery-commit run. The same contract is shared
@@ -311,7 +312,18 @@ export class OrderStockCommitService {
    * in lockstep instead of duplicating the direct_delivery serial guard, the
    * per-line loop and the end-of-commit reservation sweep.
    */
-  private async runOrderCommit(
+  private runOrderCommit(
+    orderId: number,
+    opts: CommitOpts,
+    tx: Prisma.TransactionClient,
+    itemIdFilter: Set<number> | null,
+  ): Promise<CommitResult> {
+    return runStockBatch(tx, () =>
+      this.runOrderCommitInBatch(orderId, opts, tx, itemIdFilter),
+    );
+  }
+
+  private async runOrderCommitInBatch(
     orderId: number,
     opts: CommitOpts,
     tx: Prisma.TransactionClient,
@@ -369,6 +381,7 @@ export class OrderStockCommitService {
       return { totalCost: 0, committedItemCount: 0 };
     }
 
+    stockBatchOf(tx)?.hint(order.order_items ?? []);
     const isRestaurant = storeIsRestaurant((order as any).stores?.industries);
     const posMatcher = this.buildPosMatcher(opts.posSelection);
     const serialSelectionByLine = new Map<number, PosSelection>();
