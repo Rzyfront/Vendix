@@ -33,6 +33,7 @@ import {
   PrismaImportRevertTransactions,
   type ImportRevertJobData,
 } from '../revert/import-revert.service';
+import { ImportRunControlService } from '../runs/import-run-control.service';
 import { ImportRunViewService, type StagingRowView } from '../staging/import-run-view.service';
 import { ImportStagingService } from '../staging/import-staging.service';
 import { ImportStagingValidationService } from '../staging/import-staging-validation.service';
@@ -229,6 +230,27 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     const items: any[] = await db().import_run_items.findMany({ where: { run_id: p.run.id }, orderBy: { id: 'asc' } });
     const results: any[] = await db().import_row_outcomes.findMany({ where: { run_id: p.run.id }, orderBy: [{ table_key: 'asc' }, { row_number: 'asc' }] });
     return { outcome, run, counters: run.counters as Record<string, number>, items, results };
+  }
+  /** Another operation holds the rows of `table` while `work` runs. */
+  const held = async <T>(table: 'products' | 'users' | 'suppliers' | 'stock_levels', where: Record<string, unknown>, work: () => Promise<T>): Promise<T> => {
+    const ids = (await db()[table].findMany({ where, select: { id: true } })).map((r: any) => r.id);
+    return db().$transaction(
+      async (tx: any) => {
+        await tx.$queryRawUnsafe(`SELECT id FROM "${table}" WHERE id = ANY($1::int[]) FOR UPDATE`, ids);
+        return work();
+      },
+      { maxWait: 10_000, timeout: 60_000 },
+    );
+  };
+  /** «Reintentar filas con error», as the route does it. */
+  async function retry(store: SpecStore, p: Preview): Promise<Preview> {
+    const control = app.get(ImportRunControlService, { strict: false });
+    const { public_id } = await inStore(store, () => control.retryErrors(p.run.public_id));
+    await inStore(store, () => staging.reviewRetried(public_id));
+    const run = await db().import_runs.findUniqueOrThrow({ where: { public_id } });
+    const table = await db().import_tables.findFirstOrThrow({ where: { run_id: run.id } });
+    const rows = await db().import_staging_rows.findMany({ where: { run_id: run.id }, orderBy: { id: 'asc' } });
+    return { run, table_id: table.id, refs: rows.map((r: any) => r.row_ref) };
   }
   /** «Deshacer todo». */
   async function undo(store: SpecStore, p: Preview): Promise<string> {
@@ -502,7 +524,109 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     expect(Number((await db().products.findUnique({ where: { id: old.id } })).base_price)).toBe(1_000);
   });
 
+  it('en bloque: «Crear aparte» pide un código a cada fila, y el filtro «Posible repetido» solo elige esas', async () => {
+    const a = await createStore('A');
+    const name = `Té ${uid()}`;
+    const [exact, alike] = [await product(a), await product(a, { name })];
+    const p = await preview(a, 'products', ['sku', 'name', 'base_price'], [[exact.sku, exact.name, 2_000], ['', name, 3_000]]);
+    expect(await chooseAll(a, p, 'update', 'possible')).toMatchObject({ updated: 1, left: 0 });
+    expect((await rowsOf(a, p)).map((r) => [r.action, r.existing_choice])).toEqual([['skip', 'keep'], ['update', 'update']]);
+    expect(await chooseAll(a, p, 'create_separate')).toMatchObject({ updated: 2, left: 0 });
+    expect((await rowsOf(a, p)).map((r) => [r.action, r.existing_choice])).toEqual(Array(2).fill(['error', 'create_separate']));
+    expect((await rowsOf(a, p)).map((r) => codes(r)[0])).toEqual(expect.arrayContaining(['separate_key_in_use', 'separate_key_required']));
+    for (const row of [0, 1]) await edit(a, p, row, { sku: `AP-${uid()}` });
+    const before = await photo('products', [exact.id, alike.id]);
+    expect((await load(a, p)).counters).toMatchObject({ created: 2, updated: 0, errors: 0 });
+    expect(await photo('products', [exact.id, alike.id])).toEqual(before);
+  });
+
+  it.each([
+    {
+      target: 'products' as const, fields: ['sku', 'name', 'base_price'], key: 'sku', create: product,
+      cells: (r: any): Cells => [r.sku, r.name, 2_000], other: 'base_price', value: '2100',
+    },
+    {
+      target: 'customers' as const, fields: ['document_type', 'document_number', 'first_name', 'last_name'], key: 'document_number',
+      create: (s: SpecStore) => customer(s, { document_type: 'CC', document_number: nit() }), cells: (r: any): Cells => ['CC', r.document_number, 'Nueva', 'Persona'], other: 'first_name', value: 'Otra',
+    },
+    {
+      target: 'suppliers' as const, fields: ['code', 'name', 'phone'], key: 'code', create: supplier,
+      cells: (r: any): Cells => [r.code, r.name, '6011234567'], other: 'phone', value: '6017654321',
+    },
+  ])('$target: la elección es para ese registro: si la fila pasa a repetir otro vuelve a «Dejar como está»; si sigue en el mismo, se conserva', async ({ target, fields, key, create, cells, other, value }) => {
+    const a = await createStore('A');
+    const [first, second] = [await create(a), await create(a)];
+    const p = await preview(a, target, fields, [cells(first)]);
+    for (const choice of ['update', 'replace'] as const) {
+      await edit(a, p, 0, { [key]: first[key] });
+      expect(await choose(a, p, 0, choice)).toMatchObject({ action: 'update', existing_choice: choice, match: { existing_id: first.id } });
+      expect(await edit(a, p, 0, { [other]: value })).toMatchObject({ action: 'update', existing_choice: choice, match: { existing_id: first.id } });
+      expect(await edit(a, p, 0, { [key]: second[key] })).toMatchObject({ action: 'skip', existing_choice: 'keep', match: { existing_id: second.id } });
+    }
+    // Chosen again, now for that one.
+    expect(await choose(a, p, 0, 'update')).toMatchObject({ action: 'update', existing_choice: 'update', match: { existing_id: second.id } });
+    const { items } = await load(a, p);
+    expect(items.map((i) => i.entity_id)).toEqual([second.id]);
+  });
+
   // ─── Entre la vista previa y la carga ───────────────────────────────────
+
+  it('«Reintentar filas con error» conserva «Actualizar» y «Reemplazar», y la fila que encontró su registro ocupado se carga', async () => {
+    const a = await createStore('A');
+    const [one, two, free] = [await product(a, { description: 'Una' }), await product(a, { description: 'Dos' }), await product(a)];
+    const before = await photo('products', [one.id, two.id]);
+    const p = await preview(a, 'products', ['sku', 'name', 'base_price', 'description'], [
+      [one.sku, one.name, 2_000, ''],
+      [two.sku, two.name, 3_000, ''],
+      [free.sku, free.name, 4_000, 'Tres'],
+    ]);
+    await chooseAll(a, p, 'update');
+    await choose(a, p, 1, 'replace');
+    const first = await held('products', { id: { in: [one.id, two.id] } }, () => load(a, p));
+    expect(first.counters).toMatchObject({ updated: 1, errors: 2 });
+    expect(first.results.map((r) => [r.outcome, r.failure_code])).toEqual([['error', 'record_busy'], ['error', 'record_busy'], ['updated', null]]);
+    // What the retry shows is what the record has TODAY.
+    await db().products.update({ where: { id: one.id }, data: { base_price: 1_100 } });
+    const child = await retry(a, p);
+    const rows = await rowsOf(a, child);
+    expect(rows.map((r) => [r.action, r.existing_choice, (r.match as { existing_id?: number })?.existing_id])).toEqual([['update', 'update', one.id], ['update', 'replace', two.id]]);
+    expect(changed(rows[0])).toEqual({ base_price: ['1100', '2000'] });
+    expect(changed(rows[1])).toEqual({ base_price: ['1000', '3000'], description: ['Dos', null] });
+    expect((await runOf(child)).status).toBe('ready');
+    expect((await load(a, child)).counters).toMatchObject({ created: 0, updated: 2, errors: 0 });
+    const now = await db().products.findMany({ where: { id: { in: [one.id, two.id] } }, orderBy: { id: 'asc' } });
+    expect(now.map((r: any) => [Number(r.base_price), r.description])).toEqual([[2_000, 'Una'], [3_000, null]]);
+    expect(await undo(a, child)).toBe('reverted');
+    expect((await photo('products', [two.id]))[0]).toEqual(before[1]);
+  });
+
+  it('un reintento cuyo registro cambia después de verse se deja como está, como en cualquier carga', async () => {
+    const a = await createStore('A');
+    const old = await supplier(a, { phone: '6010000000' });
+    const p = await preview(a, 'suppliers', ['code', 'name', 'phone'], [[old.code, old.name, '6011111111'], [`N-${uid()}`, `Nuevo ${uid()}`, '']]);
+    await chooseAll(a, p, 'update');
+    expect((await held('suppliers', { id: old.id }, () => load(a, p))).counters).toMatchObject({ created: 1, updated: 0, errors: 1 });
+    const child = await retry(a, p);
+    await db().suppliers.update({ where: { id: old.id }, data: { phone: '6012222222' } });
+    expect((await load(a, child)).results.map((r) => [r.outcome, r.failure_code])).toEqual([['existing', 'changed_since_preview']]);
+    expect((await db().suppliers.findUnique({ where: { id: old.id } })).phone).toBe('6012222222');
+  });
+
+  it('al continuar solo cuentan los permisos de las filas que faltan: las elegidas ya cargadas no piden «Actualizar»', async () => {
+    const a = await createStore('A');
+    const old = await supplier(a);
+    const p = await preview(a, 'suppliers', ['code', 'name'], [[old.code, 'Cambiado'], [`N-${uid()}`, `Nuevo ${uid()}`]]);
+    await chooseAll(a, p, 'update');
+    const onlyCreate = ['store:imports:use', 'store:inventory:suppliers:create'];
+    const missing = () => inStore(a, async () => view.missingPermissionsOnContinue(await runOf(p)), onlyCreate);
+    expect(await missing()).toEqual([expect.objectContaining({ target: 'suppliers', movement: 'upsert' })]);
+    // The load stopped after the page of the first row.
+    const [loaded] = await db().import_staging_rows.findMany({ where: { run_id: p.run.id }, orderBy: { id: 'asc' } });
+    await db().import_tables.update({ where: { id: p.table_id }, data: { apply_cursor: { last_row_id: String(loaded.id), pages_done: 1, pages_seen: 1 } } });
+    expect(await missing()).toEqual([]);
+    granted.granted = onlyCreate;
+    expect((await load(a, p)).items.map((i) => [i.action, i.row_ref])).toEqual([['created', p.refs[1]]]);
+  });
 
   it('el registro que cambió después de la vista previa se deja como está, con su motivo; los demás se cargan', async () => {
     const a = await createStore('A');
@@ -711,6 +835,36 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
 
     expect(await undo(a, p)).toBe('reverted');
     expect([await stockOf(more.id), await stockOf(less.id)]).toEqual([7, 7]);
+  });
+
+  it('precio y cantidad del mismo producto en una fila: cambian los dos, y deshacer devuelve los dos', async () => {
+    const a = await createStore('A');
+    const old = await product(a);
+    await stocked(a, old.id, 7);
+    const p = await preview(a, 'products', ['sku', 'name', 'base_price', 'stock_quantity'], [[old.sku, old.name, 1_500, 12]]);
+    await chooseAll(a, p, 'update');
+    expect(changed((await rowsOf(a, p))[0])).toEqual({ base_price: ['1000', '1500'], stock_quantity: ['7', '12'] });
+    expect((await load(a, p)).counters).toMatchObject({ updated: 1, errors: 0 });
+    const price = async () => Number((await db().products.findUnique({ where: { id: old.id } })).base_price);
+    expect([await price(), await stockOf(old.id)]).toEqual([1_500, 12]);
+    expect(await undo(a, p)).toBe('reverted');
+    expect([await price(), await stockOf(old.id)]).toEqual([1_000, 7]);
+  });
+
+  it('si el conteo no entra, la fila que solo traía la cantidad queda «sin cambios» con su motivo; la que también traía precio queda actualizada', async () => {
+    const a = await createStore('A');
+    const [count, both] = [await product(a), await product(a)];
+    for (const r of [count, both]) await stocked(a, r.id, 7);
+    const p = await preview(a, 'products', ['sku', 'name', 'base_price', 'stock_quantity'], [[count.sku, count.name, 1_000, 12], [both.sku, both.name, 1_500, 12]]);
+    await chooseAll(a, p, 'update');
+    const { counters, results, items } = await held('stock_levels', { product_id: { in: [count.id, both.id] } }, () => load(a, p));
+    expect(results.map((r) => [r.outcome, r.failure_code])).toEqual([['unchanged', 'stock_not_loaded'], ['updated', 'stock_not_loaded']]);
+    expect(counters).toMatchObject({ updated: 1, skipped: 1, errors: 0 });
+    expect(items.map((i) => [i.entity, i.entity_id])).toEqual([['products', both.id]]);
+    const said = (await rowsOf(a, p)).map((r) => r.issues.find((i) => i.code === 'stock_not_loaded')?.message);
+    expect(said[0]).toMatch(/^El producto quedó como estaba/);
+    expect(said[1]).toMatch(/^Se guardó el producto, pero no su inventario/);
+    expect([await stockOf(count.id), await stockOf(both.id)]).toEqual([7, 7]);
   });
 
   it('una cuenta del conteo que no sirve bloquea la carga; sin conteos no se pregunta por ella', async () => {
@@ -983,6 +1137,63 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     expect({ ...now, store_users: null }).toEqual({ ...before[0], store_users: null });
     expect(await undo(a, p)).toBe('reverted');
     expect((await photo('users', [away.id]))[0].store_users.map((l: any) => l.store_id)).toEqual([b.store_id]);
+  });
+
+  // ─── Deshacer cuando otro ya tomó la llave ──────────────────────────────
+
+  const reverts = async (p: Preview) =>
+    (await db().import_run_items.findMany({ where: { run_id: p.run.id }, orderBy: { id: 'asc' } })).map((i: any) => [i.entity_id, i.revert_status, i.revert_reason]);
+
+  it('clientes: deshacer no repone el documento ni el correo que otro ya tomó; ese queda como está con su motivo y el resto se deshace', async () => {
+    const a = await createStore('A');
+    const make = () => customer(a, { document_type: 'CC', document_number: nit() });
+    const [byDocument, byEmail, free] = [await make(), await make(), await make()];
+    const p = await preview(a, 'customers', ['document_type', 'document_number', 'first_name', 'last_name', 'email'], [
+      ['CC', nit(), 'Nueva', 'Uno', byDocument.email],
+      ['CC', byEmail.document_number, 'Nueva', 'Dos', `otro-${uid()}@harness.test`],
+      ['CC', nit(), 'Nueva', 'Tres', free.email],
+    ]);
+    await chooseAll(a, p, 'update');
+    expect((await load(a, p)).counters).toMatchObject({ updated: 3, errors: 0 });
+    const tookDocument = await customer(a, { document_type: 'CC', document_number: byDocument.document_number });
+    await customer(a, { document_type: 'CC', document_number: nit(), email: byEmail.email.toUpperCase() });
+
+    const shown: any = await inStore(a, () => undoService.preview(p.run.public_id, { scope: 'all' }));
+    expect(JSON.stringify(shown)).toContain('key_taken');
+    expect(await undo(a, p)).toBe('partially_reverted');
+    expect(await reverts(p)).toEqual([[byDocument.id, 'blocked', 'key_taken'], [byEmail.id, 'blocked', 'key_taken'], [free.id, 'reverted', null]]);
+    const now = await photo('users', [byDocument.id, byEmail.id, free.id]);
+    expect(now.map((r) => r.first_name)).toEqual(['Nueva', 'Nueva', 'Cliente']);
+    expect(now[2].document_number).toBe(free.document_number);
+    expect(await db().users.count({ where: { organization_id: a.organization_id, document_number: byDocument.document_number } })).toBe(1);
+
+    // Free again: the same undo brings it back.
+    await db().users.update({ where: { id: tookDocument.id }, data: { document_number: nit() } });
+    await undo(a, p);
+    expect((await photo('users', [byDocument.id]))[0].document_number).toBe(byDocument.document_number);
+  });
+
+  it('productos: el SKU de antes de una variante que ya usa otro producto no se repone; el resto sí', async () => {
+    const a = await createStore('A');
+    const [parent, other] = [await shirt(a, ['S']), await shirt(a, ['S'])];
+    const variants = [(await variantsOf(parent.id))[0], (await variantsOf(other.id))[0]];
+    for (const v of variants) await db().product_variants.update({ where: { id: v.id }, data: { barcode: barcode() } });
+    const coded = [(await variantsOf(parent.id))[0], (await variantsOf(other.id))[0]];
+    const p = await preview(a, 'products', ['name', 'sku', 'barcode', 'base_price'], [
+      [parent.name, `V-${uid()}`, coded[0].barcode, 1_000],
+      [other.name, `V-${uid()}`, coded[1].barcode, 1_000],
+    ]);
+    await chooseAll(a, p, 'update');
+    expect((await rowsOf(a, p)).map((r) => [r.action, Object.keys(changed(r))])).toEqual(Array(2).fill(['update', ['sku']]));
+    expect((await load(a, p)).counters).toMatchObject({ updated: 2, errors: 0 });
+    expect((await variantsOf(parent.id))[0].sku).not.toBe(coded[0].sku);
+    const taker = await product(a, { sku: coded[0].sku });
+    expect(await undo(a, p)).toBe('partially_reverted');
+    const items = await db().import_run_items.findMany({ where: { run_id: p.run.id, entity: 'product_variants' }, orderBy: { id: 'asc' } });
+    expect(items.map((i: any) => [i.entity_id, i.revert_status, i.revert_reason])).toEqual([[coded[0].id, 'blocked', 'key_taken'], [coded[1].id, 'reverted', null]]);
+    expect(items[0].revert_ref).toEqual({ ref_table: 'products', ref_id: taker.id });
+    expect((await variantsOf(parent.id))[0].sku).not.toBe(coded[0].sku);
+    expect((await variantsOf(other.id))[0].sku).toBe(coded[1].sku);
   });
 
   it('dos tiendas con el mismo SKU: actualizar en una no toca la otra', async () => {
