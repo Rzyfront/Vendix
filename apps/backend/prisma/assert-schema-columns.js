@@ -671,6 +671,9 @@ const REQUIRED_TABLES = [
   'platform_whatsapp_store_settings',
   'platform_whatsapp_usage',
   'platform_whatsapp_templates',
+  // QUI-1385 — conexión de una IA externa (20270603110000).
+  'store_mcp_settings',
+  'mcp_activity',
 ];
 
 /** Tipos enum que el schema referencia y la base debe conocer. */

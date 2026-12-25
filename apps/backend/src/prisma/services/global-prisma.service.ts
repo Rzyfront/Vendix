@@ -445,6 +445,14 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.platform_whatsapp_store_settings;
   }
 
+  get store_mcp_settings() {
+    return this.baseClient.store_mcp_settings;
+  }
+
+  get mcp_activity() {
+    return this.baseClient.mcp_activity;
+  }
+
   get platform_whatsapp_usage() {
     return this.baseClient.platform_whatsapp_usage;
   }
