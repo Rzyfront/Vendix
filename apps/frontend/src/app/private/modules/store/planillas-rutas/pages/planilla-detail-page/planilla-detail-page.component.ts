@@ -6,6 +6,7 @@ import {
   inject,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { ActivatedRoute, Router } from '@angular/router';
@@ -48,9 +49,11 @@ import {
   dispatchByOtherWarning,
 } from '../../services/route-position-publisher.service';
 import { RouteTrackingService } from '../../services/route-tracking.service';
+import { RouteSerialsComponent } from '../../components/route-serials/route-serials.component';
 import { AddNotesModalComponent } from '../../components/add-notes-modal/add-notes-modal.component';
 import { DispatchNotesService } from '../../../dispatch-notes/services/dispatch-notes.service';
 import {
+  ConfirmDispatchNoteItemSerialsDto,
   DispatchNote,
   DispatchNoteStatus,
 } from '../../../dispatch-notes/interfaces/dispatch-note.interface';
@@ -102,6 +105,7 @@ type StopCollectionState = 'prepaid' | 'collected' | 'pending_cod' | 'pending_ca
     AddNotesModalComponent,
     EmptyStateComponent,
     UndeliveredReturnsComponent,
+    RouteSerialsComponent,
   ],
   template: `
     <div class="w-full">
@@ -487,9 +491,12 @@ type StopCollectionState = 'prepaid' | 'collected' | 'pending_cod' | 'pending_ca
         (added)="onNotesAdded()"
       ></app-add-notes-modal>
     }
+
+    <app-route-serials></app-route-serials>
   `,
 })
 export class PlanillaDetailPageComponent {
+  private readonly serials = viewChild(RouteSerialsComponent);
   private readonly service = inject(PlanillasRutasService);
   private readonly listUrl = inject(ListUrlStateService);
   private readonly toast = inject(ToastService);
@@ -1283,10 +1290,10 @@ export class PlanillaDetailPageComponent {
       });
   }
 
-  private runDispatch(): void {
+  private runDispatch(item_serials?: ConfirmDispatchNoteItemSerialsDto[]): void {
     this.actionLoading.set(true);
     this.service
-      .dispatch(this.routeId())
+      .dispatch(this.routeId(), item_serials)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (r) => {
@@ -1296,6 +1303,7 @@ export class PlanillaDetailPageComponent {
         },
         error: (e) => {
           this.actionLoading.set(false);
+          if (this.serials()?.ask(e, (s) => this.runDispatch(s))) return;
           // The service maps API errors to `Error(message)` and the backend
           // ships a Spanish, remisión-listing message for
           // DISPATCH_ROUTE_STOP_NO_ADDRESS, so surfacing `e.message` already
@@ -1556,6 +1564,7 @@ export class PlanillaDetailPageComponent {
         },
         error: (e) => {
           this.actionLoading.set(false);
+          if (this.serials()?.ask(e, (s) => this.onClose({ ...event, item_serials: s }))) return;
           this.toast.error(this.routeActionError(e, 'Error al cerrar la ruta'));
           if (parseApiError(e).errorCode === 'DISPATCH_ROUTE_ALREADY_CLOSED') {
             this.showCloseModal.set(false);

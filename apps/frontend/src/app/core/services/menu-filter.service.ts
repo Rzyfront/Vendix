@@ -9,6 +9,7 @@ import {
   INDUSTRY_METADATA,
   StoreIndustry,
   getModulesHiddenByIndustries,
+  industryGateCloses,
 } from '../../shared/constants/industry-modules.constant';
 import { STORE_TYPE_HIDDEN_MODULES, modulesHiddenByKitchen } from '../../shared/constants/store-type-modules.constant';
 import {
@@ -2196,11 +2197,11 @@ export class MenuFilterService {
     // sidebar and the Apps card keep them visible with a lock
     // (`isIndustryLocked`); a URL or a Vexi navigation is blocked and the
     // caller opens the industry paywall. Every other key follows the mode.
-    const alwaysEnforced =
-      industryDenied &&
-      verdicts.every((verdict) => isIndustryAlwaysEnforced(verdict.key));
-    const block =
-      industryDenied && (alwaysEnforced || this.accessGate.mode() === 'enforce');
+    const block = industryGateCloses(
+      keys,
+      verdicts[0].industries,
+      this.accessGate.mode() === 'enforce',
+    );
     const reported = industryDenied
       ? verdicts[0]
       : (verdicts.find((verdict) => verdict.layer !== 'industry') ?? verdicts[0]);

@@ -21,7 +21,7 @@ import { GlobalFacade } from '../../../core/store/global.facade';
 import { PanelHistoryService } from '../../services/panel-history.service';
 import { UserUiService } from '../../services/user-ui.service';
 import { userRoleDisplay } from '../../utils/user-role-display.util';
-import { DialogService } from '../dialog/dialog.service';
+import { DialogService, UNSAVED_CHANGES_DIALOG } from '../dialog/dialog.service';
 import { IconComponent } from '../icon/icon.component';
 import { SpinnerComponent } from '../spinner/spinner.component';
 import { UserAvatarComponent } from '../user-avatar/user-avatar.component';
@@ -309,7 +309,7 @@ export class MyProfilePageComponent {
       confirmText: 'Salir sin guardar',
       cancelText: 'Seguir editando',
       confirmVariant: 'danger',
-    });
+    }, UNSAVED_CHANGES_DIALOG);
   }
 
   /** Closing or reloading the tab: the browser asks with its own words. */
