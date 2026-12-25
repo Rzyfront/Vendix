@@ -36,6 +36,22 @@ describe('table-search.util (QUI-1390)', () => {
     expect(searchFloorTables(tables, 'barra 5').match?.id).toBe(2);
   });
 
+  it('zona y número van directo a esa mesa; una zona con número no se confunde con una mesa', () => {
+    const tables = [
+      item(15, 'Mesa 15', { zone: 'Terraza' }),
+      item(5, 'Mesa 5', { zone: 'Terraza' }),
+      item(6, 'Mesa 5', { zone: 'Salón' }),
+    ];
+    expect(searchFloorTables(tables, 'terraza 5').match?.id).toBe(5);
+    expect(searchFloorTables(tables, 'terraza 5').hits.map((hit) => hit.id)).toEqual([5, 15]);
+    const floors = [
+      item(1, 'Mesa 2', { zone: 'Piso 1' }),
+      item(2, 'Mesa 2B', { zone: 'Piso 2' }),
+      item(3, 'Mesa 7', { zone: 'Piso 2' }),
+    ];
+    expect(searchFloorTables(floors, 'piso 2').match).toBeNull();
+  });
+
   it('busca por cliente, mesero y zona sin tildes ni mayúsculas, en orden de número', () => {
     const tables = [
       item(10, 'Mesa 10', { waiter: 'Ana Rojas', zone: 'Terraza' }),

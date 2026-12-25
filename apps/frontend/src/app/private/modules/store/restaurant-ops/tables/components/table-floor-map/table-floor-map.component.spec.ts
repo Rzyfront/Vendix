@@ -919,6 +919,13 @@ describe('TableFloorMapComponent información y movimiento', () => {
       const area = viewport().getBoundingClientRect();
       return { x: box.left + box.width / 2 - area.left, y: box.top + box.height / 2 - area.top, box, area };
     };
+    /** Plano de ese tamaño, todo a la vista: no depende del alto de la ventana donde corre la prueba. */
+    const sized = (width: number, height: number) => {
+      spyOnProperty(VisualViewport.prototype, 'height', 'get').and.returnValue(5000);
+      const host = fixture.nativeElement as HTMLElement;
+      host.style.cssText = `display:block;width:${width}px;--floor-map-height:${height}px`;
+      return host;
+    };
     const salon = (count: number) =>
       Array.from({ length: count }, (_, i) => table(i + 1, (i % 10) * 174, Math.floor(i / 10) * 140));
 
@@ -983,8 +990,7 @@ describe('TableFloorMapComponent información y movimiento', () => {
 
     it('en celular la mesa enfocada queda completa debajo de la lista, también en la primera fila', () => {
       reduceMotion(true);
-      const host = fixture.nativeElement as HTMLElement;
-      host.style.cssText = 'display:block;width:340px;--floor-map-height:560px';
+      const host = sized(340, 560);
       render(salon(30), 0.6);
       for (const id of [2, 29]) {
         write(String(id));
@@ -995,6 +1001,91 @@ describe('TableFloorMapComponent información y movimiento', () => {
         expect(box.left).toBeGreaterThanOrEqual(area.left);
         expect(box.right).toBeLessThanOrEqual(area.right);
       }
+    });
+
+    it('en pantalla media la mesa de la esquina tampoco queda bajo la lista', () => {
+      reduceMotion(true);
+      const host = sized(740, 752);
+      render(salon(16), 0.6);
+      write('1');
+      expect(rows().length).toBe(8);
+      expect(focused()).toEqual(['1']);
+      const { box, area } = centerOf(1);
+      const panel = host.querySelector('app-table-floor-search')!.getBoundingClientRect();
+      expect(box.left >= panel.right || box.top >= panel.bottom).toBeTrue();
+      expect(box.right).toBeLessThanOrEqual(area.right);
+      expect(box.bottom).toBeLessThanOrEqual(area.bottom);
+    });
+
+    it('después de enfocar, arrastrar, acercar o actualizar las mesas no hace saltar el mapa', () => {
+      reduceMotion(true);
+      sized(340, 560);
+      const tables = salon(30);
+      render(tables, 0.6);
+      write('2');
+      const at = view();
+      // El enfoque la baja más que el límite normal (la mitad del plano).
+      expect(at.y).toBeGreaterThan(viewport().clientHeight / 2);
+      fire(viewport(), 'pointerdown', 100, 300, 0);
+      fire(viewport(), 'pointermove', 100, 290, 16);
+      expect(view().y).toBeCloseTo(at.y - 10, 3);
+      // Hacia afuera no se aleja más del límite.
+      fire(viewport(), 'pointermove', 100, 400, 32);
+      expect(view().y).toBeLessThanOrEqual(at.y);
+      fire(viewport(), 'pointerup', 100, 400, 500);
+
+      write('');
+      write('2');
+      const { x, y } = view();
+      const rect = viewport().getBoundingClientRect();
+      viewport().dispatchEvent(new WheelEvent('wheel', { deltaY: -10, clientX: rect.left + x, clientY: rect.top + y }));
+      expect(view().zoom).toBeGreaterThan(1);
+      expect(view().y).toBeCloseTo(y, 1);
+
+      write('');
+      write('2');
+      const held = view();
+      write('2x');
+      expect(focused()).toEqual([]);
+      fixture.componentRef.setInput('tables', tables.map((t) => ({ ...t })));
+      fixture.detectChanges();
+      expect(view()).toEqual(held);
+    });
+
+    it('la mesa enfocada conserva su «⋯», y Escape cierra primero el menú (QUI-1389)', () => {
+      reduceMotion(true);
+      fixture.componentRef.setInput('actionTableIds', new Set([4]));
+      render(salon(20), 0.6);
+      const actions = jasmine.createSpy('tableActions');
+      map().tableActions.subscribe(actions);
+      write('4');
+      const at = view();
+      const button = tiles().find((t) => t.classList.contains('is-focused'))!.querySelector('.cell-actions') as HTMLElement;
+      const box = button.getBoundingClientRect();
+      expect(button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))).toBeTrue();
+      button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 1 }));
+      button.click();
+      expect(actions).toHaveBeenCalledOnceWith({ table: jasmine.objectContaining({ id: 4 }), anchor: button });
+      const menu = document.createElement('div');
+      menu.setAttribute('role', 'menu');
+      document.body.appendChild(menu);
+      key(document, 'Escape');
+      menu.remove();
+      expect(focused()).toEqual(['4']);
+      expect(view()).toEqual(at);
+      key(document, 'Escape');
+      expect(focused()).toEqual([]);
+    });
+
+    it('«consumidor final» encuentra las cuentas sin cliente, como se lee en la mesa', () => {
+      reduceMotion(true);
+      render([
+        occupied(1, account(), {}, { customer_label: null }),
+        occupied(2, account(), {}, { customer_label: null }),
+        occupied(3, account()),
+      ]);
+      write('consumidor final');
+      expect(rows().map((row) => text(row.querySelector('b')))).toEqual(['Mesa 1', 'Mesa 2']);
     });
 
     it('la X y Escape devuelven la vista de antes', () => {

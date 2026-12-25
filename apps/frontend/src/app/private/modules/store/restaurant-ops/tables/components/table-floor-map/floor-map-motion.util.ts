@@ -123,3 +123,12 @@ export function clampPan(pan: number, from: number, to: number, view: number): n
   const max = Math.max(view / 2 - from, view - to);
   return Math.min(max, Math.max(min, pan));
 }
+
+/**
+ * Lo mismo cuando la vista de partida ya pasaba el límite por `excess` px (el
+ * buscador baja la mesa para que la lista no la tape): no salta al límite, solo
+ * deja de alejarse de él.
+ */
+export function easePan(pan: number, limited: number, excess: number): number {
+  return limited + Math.min(Math.max(excess, 0), Math.max(Math.min(excess, 0), pan - limited));
+}

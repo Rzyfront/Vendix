@@ -65,10 +65,17 @@ export function searchFloorTables(items: readonly FloorSearchItem[], term: strin
   const termKey = nameKey(term);
   if (!termKey) return { hits: [], match: null };
   const byWords = new Set(searchOccupiedCards(items, term));
+  // «Terraza 5» es la mesa 5 de la terraza, salvo que alguna mesa ya diga eso
+  // tal cual («Piso 2» también puede ser la zona).
+  const literal = items.some((item) => startsWord(nameKey(item.haystack), termKey));
+  const number = literal ? null : numberOf(termKey);
   const ranked = items
     .map((item) => ({ item, key: nameKey(item.name) }))
     .filter(({ item, key }) => byWords.has(item) || startsWord(key, termKey))
-    .map(({ item, key }) => ({ item, rank: rankOf(key, termKey) }))
+    .map(({ item, key }) => ({
+      item,
+      rank: number !== null && byWords.has(item) && numberOf(key) === number ? 0 : rankOf(key, termKey),
+    }))
     .sort((a, b) => a.rank - b.rank || compareTableNames(a.item, b.item));
   const hits = ranked.map(({ item }) => item);
   // Dos mesas con el mismo número (una por zona): elige la persona.

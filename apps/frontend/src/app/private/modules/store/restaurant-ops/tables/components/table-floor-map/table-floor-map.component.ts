@@ -44,6 +44,7 @@ import {
 } from '../../utils/occupied-tables.util';
 import {
   clampPan,
+  easePan,
   FLOOR_CARD,
   FLOOR_DETAIL,
   FLOOR_DRAW_SCALE,
@@ -56,6 +57,14 @@ import {
   releaseVelocity,
   wheelZoomFactor,
 } from './floor-map-motion.util';
+
+/** Lo que dice una cuenta sin cliente ni alias. */
+const NO_CUSTOMER = 'Consumidor final';
+
+/** El buscador encuentra lo que se lee en la mesa, también «Consumidor final». */
+function haystackOf(card: OccupiedTableCard): string {
+  return card.customer ? card.haystack : `${card.haystack} ${normalizeText(NO_CUSTOMER)}`;
+}
 
 /** Lo que se lee en la mesa; no depende de su posición. */
 interface TableCellInfo {
@@ -330,6 +339,8 @@ export class TableFloorMapComponent {
   private viewBeforeSearch: FloorView | null = null;
   /** La mesa enfocada sigue centrada (p. ej. al abrir el teclado) hasta que alguien mueva el mapa. */
   private followsFocus = false;
+  /** Límites de las mesas al enfocar: si no cambian, la vista tampoco se corrige. */
+  private focusBounds: FloorBounds | null = null;
   /** Parte del plano a la vista; el teclado del celular la reduce. */
   private area: FloorArea = { width: 0, top: 0, bottom: 0 };
   /** Alto máximo (px) de la lista de resultados. */
@@ -416,7 +427,7 @@ export class TableFloorMapComponent {
         if (!this.hasInitialFit && list.length > 0 && this.viewport()) {
           this.hasInitialFit = true;
           this.openView();
-        } else if (list.length > 0 && this.pointers.size === 0 && this.focusedId() === null) {
+        } else if (list.length > 0 && this.pointers.size === 0 && this.focusedId() === null && !this.holdsSearchView()) {
           // Al pasar a «Mis mesas» la vista no se queda en un lugar vacío.
           const view = this.clampView(this.view());
           if (!sameView(view, this.view())) {
@@ -568,7 +579,7 @@ export class TableFloorMapComponent {
       headlineKind: 'word',
       notes: card.zone ? [card.zone] : [],
       openedAt: null,
-      customer: card.customer ?? 'Consumidor final',
+      customer: card.customer ?? NO_CUSTOMER,
       waiter: card.waiter?.split(' ')[0] ?? null,
       people,
       action: null,
@@ -583,7 +594,7 @@ export class TableFloorMapComponent {
         .filter(Boolean)
         .join(' - '),
       live: null,
-      search: { customer: card.customer ?? 'Consumidor final', waiter: card.waiter, due: null, haystack: card.haystack },
+      search: { customer: card.customer ?? NO_CUSTOMER, waiter: card.waiter, due: null, haystack: haystackOf(card) },
     };
   }
 
@@ -612,7 +623,7 @@ export class TableFloorMapComponent {
       headlineKind: money ? 'amount' : 'word',
       notes: money?.notes ?? [],
       openedAt: card.openedAt,
-      customer: card.customer ?? 'Consumidor final',
+      customer: card.customer ?? NO_CUSTOMER,
       waiter: card.waiter?.split(' ')[0] ?? null,
       people,
       action: null,
@@ -630,11 +641,11 @@ export class TableFloorMapComponent {
         .join(' - '),
       live,
       search: {
-        customer: card.customer ?? 'Consumidor final',
+        customer: card.customer ?? NO_CUSTOMER,
         waiter: card.waiter,
         due:
           money && (card.status === 'paid' || card.status === 'credit') ? meta.label : (money?.amount ?? null),
-        haystack: card.haystack,
+        haystack: haystackOf(card),
       },
     };
   }
@@ -1192,30 +1203,43 @@ export class TableFloorMapComponent {
       y: spot.y - (cell.y * FLOOR_DRAW_SCALE + FLOOR_CARD.height / 2) * spot.zoom,
       zoom: spot.zoom,
     };
-    this.travelTo(this.clampView(target, area.bottom));
+    this.focusBounds = this.bounds();
+    // Sin `clampView`: la mesa ya queda a la vista, y el límite la metería bajo la lista.
+    this.travelTo(target);
   }
 
-  /**
-   * La misma vista, sin que las mesas se pierdan. `height` es el alto a la vista:
-   * con el teclado abierto las últimas mesas pueden subir más.
-   */
-  private clampView({ x, y, zoom }: FloorView, height?: number): FloorView {
+  /** Se sigue buscando sobre las mismas mesas: el mapa se queda donde lo dejó el enfoque. */
+  private holdsSearchView(): boolean {
+    const [a, b] = [this.focusBounds, this.bounds()];
+    return (
+      this.viewBeforeSearch !== null && !!a && !!b &&
+      a.left === b.left && a.top === b.top && a.right === b.right && a.bottom === b.bottom
+    );
+  }
+
+  /** La misma vista, sin que las mesas se pierdan. */
+  private clampView({ x, y, zoom }: FloorView): FloorView {
     const el = this.viewport()?.nativeElement;
     const bounds = this.bounds();
     if (!el || !bounds || el.clientWidth === 0 || el.clientHeight === 0) return { x, y, zoom };
-    const clampY = (view: number): number => clampPan(y, bounds.top * zoom, bounds.bottom * zoom, view);
-    const inside = clampY(el.clientHeight);
     return {
       x: clampPan(x, bounds.left * zoom, bounds.right * zoom, el.clientWidth),
-      y: height !== undefined && y < inside ? clampY(height) : inside,
+      y: clampPan(y, bounds.top * zoom, bounds.bottom * zoom, el.clientHeight),
       zoom,
     };
   }
 
   /** Mueve el mapa sin que las mesas se pierdan de vista. `false` si ya no avanza. */
-  private movePan(x: number, y: number): boolean {
-    const view = this.clampView({ x, y, zoom: this.zoom() });
-    if (view.x === this.panX() && view.y === this.panY()) return false;
+  private movePan(x: number, y: number, zoom = this.zoom()): boolean {
+    const from = this.view();
+    const inside = this.clampView(from);
+    const limited = this.clampView({ x, y, zoom });
+    const view: FloorView = {
+      x: easePan(x, limited.x, from.x - inside.x),
+      y: easePan(y, limited.y, from.y - inside.y),
+      zoom,
+    };
+    if (view.x === from.x && view.y === from.y && zoom === from.zoom) return false;
     this.setView(view);
     return true;
   }
@@ -1313,8 +1337,7 @@ export class TableFloorMapComponent {
       Math.abs(saved.width - rect.width) <= RESTORE_SIZE_TOLERANCE &&
       Math.abs(saved.height - rect.height) <= RESTORE_SIZE_TOLERANCE
     ) {
-      this.zoom.set(this.clampZoom(saved.zoom));
-      this.movePan(saved.panX, saved.panY);
+      this.setView(this.clampView({ x: saved.panX, y: saved.panY, zoom: this.clampZoom(saved.zoom) }));
       return;
     }
 
@@ -1391,8 +1414,7 @@ export class TableFloorMapComponent {
     const canvasX = (viewportX - px) / oldZoom;
     const canvasY = (viewportY - py) / oldZoom;
     // Ajustar pan para que ese punto siga bajo el cursor.
-    this.zoom.set(newZoom);
-    this.movePan(viewportX - canvasX * newZoom, viewportY - canvasY * newZoom);
+    this.movePan(viewportX - canvasX * newZoom, viewportY - canvasY * newZoom, newZoom);
   }
 
   private clampZoom(z: number): number {
