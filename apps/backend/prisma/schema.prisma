@@ -23,6 +23,7 @@ model users {
   workflow_public_links        workflow_public_links[]
   store_api_keys_created       store_api_keys[] @relation("store_api_keys_created_by")
   store_api_keys_acting        store_api_keys[] @relation("store_api_keys_acting_user")
+  mcp_activity                 mcp_activity[]
   workflow_webhook_endpoints   workflow_webhook_endpoints[]
   workflow_definitions_updated workflow_definitions[] @relation("workflow_definitions_updated_by")
   workflow_versions_published  workflow_versions[]
@@ -1186,6 +1187,8 @@ model stores {
   workflow_instance_comments workflow_instance_comments[]
   workflow_public_links      workflow_public_links[]
   store_api_keys             store_api_keys[]
+  store_mcp_settings         store_mcp_settings?
+  mcp_activity               mcp_activity[]
   api_partner_offboarding    api_partner_store_offboardings?
   api_v1_idempotency_keys    api_v1_idempotency_keys[]
   api_v1_payroll_documents   api_v1_payroll_documents[]
@@ -9604,6 +9607,14 @@ model invoices {
   /// mantenido en SQL (Prisma no expresa índices parciales).
   purchase_order_id                Int?
   related_invoice_id               Int?
+  /// QUI-1382 — solo documentos soporte. Cuenta de gasto elegida por la tienda;
+  /// NULL usa la del mapeo contable, como siempre.
+  expense_account_code             String?                         @db.VarChar(20)
+  /// QUI-1382 — retenciones elegidas en el documento soporte (`WithholdingLine[]`).
+  /// NULL: se calculan al enviar con la configuración fiscal. `[]`: sin retenciones.
+  supplier_withholdings            Json?
+  /// QUI-1382 — clave privada en S3 del soporte que entregó el proveedor.
+  supplier_attachment_key          String?                         @db.VarChar(500)
   /// CP-REFUND-FLOW-REDESIGN paso 7 — reembolso que esta NOTA CRÉDITO
   /// acredita. Sólo `invoice_type = 'credit_note'` lo puebla, vía
   /// `CreateCreditNoteDto.refund_id` (deriva ADR-03 en
@@ -20015,9 +20026,48 @@ model store_api_keys {
   store        stores        @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   created_by   users         @relation("store_api_keys_created_by", fields: [created_by_user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   acting_user  users         @relation("store_api_keys_acting_user", fields: [acting_user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  mcp_activity mcp_activity[]
 
   @@index([store_id])
   @@index([store_id, environment])
+}
+
+/// Conectar una IA externa (QUI-1385). Interruptor de la tienda: sin fila, apagado.
+model store_mcp_settings {
+  store_id   Int      @id
+  enabled    Boolean  @default(false)
+  /// Lo apaga el súper administrador para esta tienda.
+  blocked    Boolean  @default(false)
+  updated_by Int?
+  created_at DateTime @default(now()) @db.Timestamp(6)
+  updated_at DateTime @default(now()) @updatedAt @db.Timestamp(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+}
+
+/// Qué consultó cada conexión de IA. `params` nunca lleva secretos ni datos
+/// personales. Se borra a los 12 meses.
+model mcp_activity {
+  id          BigInt   @id @default(autoincrement())
+  store_id    Int
+  user_id     Int
+  api_key_id  Int
+  action      String   @db.VarChar(80)
+  /// ok | error | denied | limited
+  outcome     String   @db.VarChar(20)
+  error_code  String?  @db.VarChar(60)
+  duration_ms Int      @default(0)
+  params      Json     @default("{}")
+  created_at  DateTime @default(now()) @db.Timestamp(6)
+
+  store   stores         @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  user    users          @relation(fields: [user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  api_key store_api_keys @relation(fields: [api_key_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([store_id, created_at(sort: Desc)])
+  @@index([api_key_id, created_at(sort: Desc)])
+  @@index([user_id])
+  @@index([created_at])
 }
 
 /// Ambiente de una llave de API de tienda (I12).

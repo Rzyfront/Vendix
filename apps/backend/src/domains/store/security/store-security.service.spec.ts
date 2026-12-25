@@ -60,6 +60,7 @@ function build(
         Promise.resolve({ count: where.id.in.length }),
       ),
     },
+    store_api_keys: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
     audit_logs: {
       count: jest.fn().mockResolvedValue(rows.length),
       findMany: jest.fn().mockResolvedValue(rows),
@@ -263,6 +264,15 @@ describe('StoreSecurityService', () => {
       expect(
         prisma.refresh_tokens.findMany.mock.calls[0][0].where,
       ).toMatchObject({ user_id: 3, store_id: STORE });
+      // También sus conexiones de IA en esta tienda (QUI-1385).
+      expect(prisma.store_api_keys.updateMany).toHaveBeenCalledTimes(1);
+      expect(
+        prisma.store_api_keys.updateMany.mock.calls[0][0].where,
+      ).toMatchObject({
+        acting_user_id: 3,
+        store_id: STORE,
+        prefix: { startsWith: 'vdx_mcp_' },
+      });
     });
 
     it('todas menos la mía: conserva la actual y omite la del dueño', async () => {

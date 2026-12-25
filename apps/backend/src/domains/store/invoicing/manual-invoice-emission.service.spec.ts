@@ -186,6 +186,7 @@ describe('InvoicingController.create — emit_immediately', () => {
       {} as any,
       manual,
       {} as any,
+      {} as any,
     );
 
   it('sin el flag: no emite y la respuesta es idéntica a la de siempre', async () => {

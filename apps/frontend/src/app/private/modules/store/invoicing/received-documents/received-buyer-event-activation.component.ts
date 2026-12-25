@@ -11,6 +11,7 @@ import { DIAN_ENABLEMENT_STATUS_LABELS } from '../../../../../shared/components/
 import type { ReceivedDocumentsScope } from './received-documents.interface';
 import { ReceivedBuyerEventActivationService } from './received-buyer-event-activation.service';
 import type { BuyerEventActivationSnapshot, BuyerEventActivationStatusView, BuyerEventOptionsView, ReceivedBuyerEventCode } from './received-buyer-event-activation.interface';
+import { initialPageSize, panelHour } from '../../../../../shared/utils/panel-reading.util';
 
 const CODES: ReceivedBuyerEventCode[] = ['030', '031', '032', '033'];
 const CODE_LABELS: Record<ReceivedBuyerEventCode, string> = { '030': 'Acuse de recibo de factura', '031': 'Reclamo de la factura', '032': 'Recibo del bien o servicio', '033': 'Aceptación expresa' };
@@ -48,7 +49,7 @@ export class ReceivedBuyerEventActivationComponent {
   readonly selectedEvidence = signal<BuyerEventOptionsView['evidence'][number] | null>(null);
   readonly optionsLoading = signal(false);
   readonly optionsError = signal<string | null>(null);
-  readonly filters = signal({ page: 1, limit: 25 });
+  readonly filters = signal({ page: 1, limit: initialPageSize(25) });
   readonly page = computed(() => this.filters().page);
   readonly totalItems = computed(() => this.options()?.total ?? 0);
   readonly totalPages = computed(() => Math.ceil(this.totalItems() / this.filters().limit));
@@ -220,14 +221,14 @@ export class ReceivedBuyerEventActivationComponent {
     if (!value) return 'Fecha no disponible';
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return 'Fecha no disponible';
-    return new Intl.DateTimeFormat('es-CO', {
+    return new Intl.DateTimeFormat('es-CO', panelHour({
       day: '2-digit',
       month: '2-digit',
       year: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
       hourCycle: 'h23',
-    }).format(date);
+    })).format(date);
   }
   codeTooltip(code: ReceivedBuyerEventCode): string { return `${code} · ${this.codeLabel(code)}. Se incluirá en la solicitud de revisión; esta configuración nunca transmite el evento.`; }
   private resetForContext(scope: ReceivedDocumentsScope | null, storeId: number | null): void {

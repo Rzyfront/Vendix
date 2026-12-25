@@ -52,6 +52,7 @@ import {
   lastPageIfEmptied,
   urlOneOf,
 } from '../../../../../../../shared/services/list-url-state.service';
+import { initialPageSize } from '../../../../../../../shared/utils/panel-reading.util';
 
 interface MembersStats {
   total: number;
@@ -101,7 +102,7 @@ export class MembershipMembersListPageComponent implements OnInit {
   private readonly listUrl = inject(ListUrlStateService);
   private readonly restored = this.listUrl.read(LIST_URL);
 
-  readonly filters = signal({ page: this.restored.page, limit: 10 });
+  readonly filters = signal({ page: this.restored.page, limit: initialPageSize(10) });
   readonly totalItems = signal(0);
   readonly isLoading = signal(false);
 

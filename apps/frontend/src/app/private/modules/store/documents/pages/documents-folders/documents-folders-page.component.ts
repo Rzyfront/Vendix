@@ -27,6 +27,7 @@ import {
   libraryErrorMessage,
 } from '../../services/documents-library-api.service';
 import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 const LIMIT = 20;
 
@@ -200,7 +201,7 @@ export class DocumentsFoldersPageComponent {
   private readonly auth = inject(AuthFacade);
   private readonly destroyRef = inject(DestroyRef);
 
-  readonly limit = LIMIT;
+  readonly limit = initialPageSize(LIMIT);
   readonly canManage = this.auth.isOwner() || this.auth.hasPermission('store:workflows:manage');
 
   private readonly params = toSignal(this.route.paramMap, { initialValue: this.route.snapshot.paramMap });
@@ -222,7 +223,7 @@ export class DocumentsFoldersPageComponent {
   readonly loading = signal(false);
   readonly page = signal(1);
   readonly total = signal(0);
-  readonly totalPages = computed(() => Math.ceil(this.total() / LIMIT) || 1);
+  readonly totalPages = computed(() => Math.ceil(this.total() / this.limit) || 1);
   readonly groups = signal<FolderGroup[]>([]);
   readonly entities = signal<FolderEntity[]>([]);
   readonly detail = signal<FolderFilesResult | null>(null);
@@ -334,7 +335,7 @@ export class DocumentsFoldersPageComponent {
         .folderEntities(type, {
           collection: this.collection() ?? undefined,
           page: this.page(),
-          limit: LIMIT,
+          limit: this.limit,
         })
         .pipe(takeUntilDestroyed(this.destroyRef))
         .subscribe({
@@ -347,7 +348,7 @@ export class DocumentsFoldersPageComponent {
         });
     } else {
       this.inflight = this.api
-        .folderFiles(type, id, { page: this.page(), limit: LIMIT })
+        .folderFiles(type, id, { page: this.page(), limit: this.limit })
         .pipe(takeUntilDestroyed(this.destroyRef))
         .subscribe({
           next: (res) => {

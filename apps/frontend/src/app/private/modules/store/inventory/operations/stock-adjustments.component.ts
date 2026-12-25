@@ -26,6 +26,7 @@ import {
   InventoryAdjustment,
   AdjustmentType,
   BatchCreateAdjustmentsRequest} from '../interfaces';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-stock-adjustments',
@@ -153,7 +154,7 @@ export class StockAdjustmentsComponent implements OnInit {
   readonly stats = signal({ total: 0, losses: 0, damages: 0, corrections: 0 });
 
   // Pagination
-  readonly pagination = signal({ page: 1, limit: 10, total: 0, totalPages: 0 });
+  readonly pagination = signal({ page: 1, limit: initialPageSize(10), total: 0, totalPages: 0 });
 
   // Filters
   current_type: AdjustmentType | 'all' = 'all';

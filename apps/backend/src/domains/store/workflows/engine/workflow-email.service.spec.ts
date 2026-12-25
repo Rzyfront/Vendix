@@ -6,7 +6,8 @@ describe('WorkflowEmailService', () => {
   let svc: WorkflowEmailService;
   const email = { sendEmail: jest.fn() };
   const flowPolicy = { resolveEmission: jest.fn() };
-  const input = { storeId: 1, userId: 4, instanceId: 9, subject: 'FLU-000009 · Aprobación', message: 'Tienes una tarea <pendiente>' };
+  const silence = { holdEmail: jest.fn() };
+  const input = { storeId: 1, outboxId: 70, userId: 4, instanceId: 9, subject: 'FLU-000009 · Aprobación', message: 'Tienes una tarea <pendiente>' };
 
   beforeEach(() => {
     db = new FakeWorkflowDb();
@@ -15,7 +16,8 @@ describe('WorkflowEmailService', () => {
     db.insert('domain_settings', { id: 2, store_id: 1, app_type: 'STORE_ADMIN', status: 'active', hostname: 'admin.tienda.com', is_primary: false });
     email.sendEmail.mockReset().mockResolvedValue({ success: true });
     flowPolicy.resolveEmission.mockReset().mockResolvedValue({ email_enabled: true });
-    svc = new WorkflowEmailService(db.asStorePrisma(), email as any, flowPolicy as any);
+    silence.holdEmail.mockReset().mockResolvedValue(false);
+    svc = new WorkflowEmailService(db.asStorePrisma(), email as any, flowPolicy as any, silence as any);
   });
 
   it('envía asunto, texto corto y enlace al panel de la tienda', async () => {
@@ -49,6 +51,25 @@ describe('WorkflowEmailService', () => {
   it('si el proveedor falla devuelve failed (el outbox reintenta)', async () => {
     email.sendEmail.mockResolvedValue({ success: false, error: 'smtp' });
     expect(await svc.send(input)).toBe('failed');
+  });
+
+  it('QUI-1395: en silencio el correo espera ya armado y no sale ahora', async () => {
+    silence.holdEmail.mockResolvedValue(true);
+    expect(await svc.send(input)).toBe('held');
+    expect(email.sendEmail).not.toHaveBeenCalled();
+    expect(silence.holdEmail).toHaveBeenCalledWith(
+      { store_id: 1, user_id: 4, type: 'workflow_task', dedupe_key: 'workflow_outbox:70' },
+      {
+        subject: 'FLU-000009 · Aprobación',
+        html: expect.stringContaining('Tienes una tarea &lt;pendiente&gt;'),
+        text: expect.stringContaining('/admin/workflows/instances/9'),
+      },
+    );
+    await svc.send({ ...input, taskIds: [31] });
+    expect(silence.holdEmail).toHaveBeenLastCalledWith(
+      expect.objectContaining({ subject: { kind: 'workflow_tasks', ids: [31] } }),
+      expect.anything(),
+    );
   });
 
   it('QUI-1196: con el correo del flujo apagado en la tienda se omite para todos', async () => {

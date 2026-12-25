@@ -29,7 +29,7 @@ import { DateRangeFilter } from '../../../../../../shared/interfaces/date-range-
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import {
   formatDateOnlyUTC,
-  formatStoreDateTime,
+  formatPanelDateTime,
   rangeDay,
 } from '../../../../../../shared/utils/date.util';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
@@ -52,6 +52,7 @@ import { ReportDownloadService } from '../../../../../../shared/services/report-
 import { ExportButtonComponent } from '../../../analytics/components/export-button/export-button.component';
 import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
 import { getDefaultDateRange } from '../../state/reports.state';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 const PAGE_LIMIT = 25;
 
@@ -171,7 +172,7 @@ export class SupportDocumentsReportPageComponent {
   readonly types = signal<SupportReportDocumentType[]>([]);
   readonly supplierId = signal<number | null>(null);
   readonly page = signal(1);
-  readonly limit = PAGE_LIMIT;
+  readonly limit = initialPageSize(PAGE_LIMIT);
   readonly sortBy = signal<SupportDocumentsSortBy | null>(null);
   readonly sortOrder = signal<'asc' | 'desc'>('desc');
 
@@ -292,7 +293,7 @@ export class SupportDocumentsReportPageComponent {
   private readonly issueDate = (v: unknown): string =>
     v ? formatDateOnlyUTC(String(v)) : '—';
   private readonly acceptedAt = (v: unknown): string =>
-    v ? formatStoreDateTime(String(v), this.settingsFacade.timezone()) : '—';
+    v ? formatPanelDateTime(String(v), this.settingsFacade.timezone()) : '—';
   private readonly statusLabel = (v: unknown): string =>
     SUPPORT_STATUS_LABELS[v as SupportReportStatus] ?? String(v);
 

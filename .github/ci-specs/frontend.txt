@@ -44,6 +44,7 @@
 **/core/services/panel-voice-test.service.spec.ts
 **/core/services/plan-intent-redirect.service.spec.ts
 **/core/services/plan-paywall.service.spec.ts
+**/core/services/reading-preferences.service.spec.ts
 **/core/services/route-manager.service.title.spec.ts
 **/core/services/start-menu.service.spec.ts
 **/core/services/subscription-access.service.spec.ts
@@ -55,6 +56,7 @@
 **/core/services/vexi-voice-consent.service.spec.ts
 **/core/store/auth/auth.effects.ui-scale.spec.ts
 **/core/store/auth/auth.reducer.spec.ts
+**/core/store/notifications/notification-sound-choice.spec.ts
 **/core/store/notifications/notifications.effects.spec.ts
 **/core/store/vexi/vexi-voice.effects.spec.ts
 **/core/utils/ai-job-error.spec.ts
@@ -96,7 +98,9 @@
 **/customers/crm/inbox/inbox.component.spec.ts
 **/customers/crm/pipeline/opportunity-form-modal.component.spec.ts
 **/customers/crm/pipeline/pipeline.component.spec.ts
+**/customers/crm/segments/campaign-detail-modal.component.spec.ts
 **/customers/crm/segments/segment-members.utils.spec.ts
+**/customers/crm/segments/segments.component.spec.ts
 **/customers/crm/sent-emails/sent-emails.component.spec.ts
 **/customers/crm/shared/crm-compact-header.component.spec.ts
 **/customers/crm/shared/crm-tags-manager-modal.component.spec.ts
@@ -187,7 +191,6 @@
 **/general/components/general-settings-form/general-settings-form.component.spec.ts
 **/general/components/scheduled-orders-settings-form/scheduled-orders-settings-form.component.spec.ts
 **/general/services/general-settings.store.spec.ts
-**/global-user-modals/global-user-modals.component.spec.ts
 **/guides/sector-guide.component.spec.ts
 **/home-panel-settings-form/home-panel-settings-form.component.spec.ts
 **/hospitality/reservations/pages/front-desk-page/front-desk-page.component.spec.ts
@@ -235,9 +238,6 @@
 **/memberships/access/components/access-settings-forms.spec.ts
 **/memberships/members/components/renew-membership-modal/renew-membership-modal.component.spec.ts
 **/memberships/plans/pages/plan-form-page/plan-form-page.component.spec.ts
-**/my-profile/my-profile-modal.component.spec.ts
-**/my-profile/my-profile-sections.spec.ts
-**/my-profile/my-profile-start-menu.component.spec.ts
 **/orders/bulk/orders-bulk-confirm-modal.component.spec.ts
 **/orders/bulk/orders-bulk-invoice.util.spec.ts
 **/orders/components/credit-surplus-modal/credit-surplus-modal.component.spec.ts
@@ -524,7 +524,6 @@
 **/service-stations/session-page/utils/session-pre-bill.util.spec.ts
 **/session-items-panel/session-items-panel.component.spec.ts
 **/session-page/components/session-cancel-modal/session-cancel-modal.reason-chips.spec.ts
-**/settings-modal/settings-modal.ui-scale.spec.ts
 **/settings/center/**/*.spec.ts
 **/settings/general/components/hospitality-settings-form/hospitality-settings-form.component.spec.ts
 **/settings/general/components/kitchen-settings-form/kitchen-settings-form.component.spec.ts
@@ -564,6 +563,7 @@
 **/shared/components/modal/modal.component.spec.ts
 **/shared/components/module-card/module-card.component.spec.ts
 **/shared/components/multi-selector/multi-selector.search.spec.ts
+**/shared/components/my-profile/*.spec.ts
 **/shared/components/options-dropdown/options-dropdown.adaptive.spec.ts
 **/shared/components/options-dropdown/options-dropdown.component.panel-fit.ui.spec.ts
 **/shared/components/options-dropdown/options-dropdown.component.ui.spec.ts
@@ -618,6 +618,7 @@
 **/shared/utils/free-service.util.spec.ts
 **/shared/utils/home-delivery-location.util.spec.ts
 **/shared/utils/option-pricing.util.spec.ts
+**/shared/utils/panel-reading.util.spec.ts
 **/shared/utils/plan-itinerary.util.spec.ts
 **/shared/utils/production-site.util.spec.ts
 **/shared/utils/role-label.util.spec.ts
@@ -658,6 +659,7 @@
 **/store/invoicing/components/note-refund-question/note-refund-question.component.spec.ts
 **/store/invoicing/pages/invoice-create-page/invoice-create-page.component.spec.ts
 **/store/list-return-filters.spec.ts
+**/store/my-notifications/my-notice-rules.component.spec.ts
 **/store/my-notifications/my-notifications.component.spec.ts
 **/store/my-notifications/my-whatsapp.component.spec.ts
 **/store/orders/components/order-complete-modal.component.spec.ts

@@ -42,6 +42,7 @@ import {
   OrgLocationFormModalComponent,
   OrgLocationStoreOption,
 } from './components/org-location-form-modal.component';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 const LOCATION_TYPE_LABELS: Record<string, string> = {
   warehouse: 'Almacén',
@@ -256,7 +257,7 @@ export class OrgLocationsComponent implements OnInit {
 
   readonly pagination = signal({
     page: 1,
-    limit: 10,
+    limit: initialPageSize(10),
     total: 0,
     totalPages: 0,
   });

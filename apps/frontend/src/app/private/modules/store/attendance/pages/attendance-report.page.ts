@@ -32,7 +32,7 @@ import {
 } from '../../../../../shared/components/sticky-header/sticky-header.component';
 import type { DateRangeFilter } from '../../../../../shared/interfaces/date-range-filter.interface';
 import { ReportDownloadService } from '../../../../../shared/services/report-download.service';
-import { formatStoreDateTime, rangeDay, storeToday } from '../../../../../shared/utils/date.util';
+import { formatPanelDateTime, rangeDay, storeToday } from '../../../../../shared/utils/date.util';
 import { resolvePresetRange } from '../../../../../shared/utils/date-range-presets.util';
 import { ExportButtonComponent } from '../../analytics/components/export-button/export-button.component';
 import { FILTER_LABELS, day, duration } from '../attendance-format';
@@ -45,6 +45,7 @@ import {
 import { AttendanceLiveComponent } from '../components/attendance-live.component';
 import { AttendanceRecordModalComponent } from '../components/attendance-record-modal.component';
 import { AttendanceApiService } from '../services/attendance-api.service';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 const LIMIT = 25;
 const EMPTY = '—';
@@ -207,7 +208,7 @@ export class AttendanceReportPage {
   private readonly downloads = inject(ReportDownloadService);
   private readonly live = viewChild(AttendanceLiveComponent);
 
-  protected readonly limit = LIMIT;
+  protected readonly limit = initialPageSize(LIMIT);
   protected readonly tabs = [
     { id: 'reporte', label: 'Reporte' },
     { id: 'ahora', label: 'Quién está ahora' },
@@ -243,7 +244,7 @@ export class AttendanceReportPage {
 
   protected readonly page$ = rxResource({
     params: () =>
-      this.tab() === 'reporte' ? { ...this.query(), page: this.page(), limit: LIMIT } : undefined,
+      this.tab() === 'reporte' ? { ...this.query(), page: this.page(), limit: this.limit } : undefined,
     stream: ({ params }) => this.api.records(params),
   });
   private readonly people$ = rxResource({ stream: () => this.api.people() });
@@ -369,6 +370,6 @@ export class AttendanceReportPage {
   }
 
   private at(iso: string | null): string {
-    return iso ? formatStoreDateTime(iso, this.api.timezone()) : EMPTY;
+    return iso ? formatPanelDateTime(iso, this.api.timezone()) : EMPTY;
   }
 }

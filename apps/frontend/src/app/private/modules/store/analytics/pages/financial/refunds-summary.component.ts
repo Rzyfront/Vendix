@@ -37,7 +37,7 @@ import {
   getDefaultStartDate,
   getDefaultEndDate,
   formatChartPeriod,
-  formatStoreDateTime,
+  formatPanelDateTime,
 } from '../../../../../../shared/utils/date.util';
 import { queryParamsToDateRange } from '../../../shared/utils/date-range-params.util';
 import { truncateLabel } from '../../../../../../shared/utils/chart-labels.util';
@@ -55,6 +55,7 @@ import {
 import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
 import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
 import { ExportButtonComponent } from '../../components/export-button/export-button.component';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 /** Spanish labels for `refunds_state_enum`. */
 const REFUND_STATE_LABELS: Record<string, string> = {
@@ -411,7 +412,7 @@ export class RefundsSummaryComponent implements OnInit, Refreshable {
   private summarySub?: Subscription;
   private listSub?: Subscription;
 
-  readonly listLimit = LIST_LIMIT;
+  readonly listLimit = initialPageSize(LIST_LIMIT);
   readonly refunds = signal<RefundListRow[]>([]);
   readonly listLoading = signal(true);
   readonly listError = signal(false);
@@ -697,7 +698,7 @@ export class RefundsSummaryComponent implements OnInit, Refreshable {
   /** `created_at` is an instant: render it in the STORE timezone. */
   private formatDate(value: string | null): string {
     if (!value) return '-';
-    return formatStoreDateTime(value, this.settingsFacade.timezone());
+    return formatPanelDateTime(value, this.settingsFacade.timezone());
   }
 
   private formatPercent(value: number): string {

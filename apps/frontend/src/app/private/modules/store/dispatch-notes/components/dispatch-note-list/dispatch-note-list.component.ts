@@ -77,6 +77,7 @@ import {
   cardTerminalDue,
 } from '../../../planillas-rutas/utils/card-terminal-due.util';
 import { isActiveRouteStop } from '../../utils/active-route-stop.util';
+import { initialPageSize, pageSizeOptions } from '../../../../../../shared/utils/panel-reading.util';
 
 /** QUI-1331 — filtros que se conservan al abrir un detalle y volver. */
 const LIST_URL: ListUrlConfig = {
@@ -133,7 +134,8 @@ export class DispatchNoteListComponent {
   readonly collectTargetNote = signal<DispatchNote | null>(null);
 
   // Pagination
-  readonly filters = signal<{ page: number; limit: number }>({ page: 1, limit: 10 });
+  readonly filters = signal<{ page: number; limit: number }>({ page: 1, limit: initialPageSize(10) });
+  readonly limitOptions = pageSizeOptions([10, 20, 50, 100], this.filters().limit);
 
   // Filter state
   search_term = signal('');

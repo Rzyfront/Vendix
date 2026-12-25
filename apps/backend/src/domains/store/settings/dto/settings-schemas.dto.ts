@@ -2456,6 +2456,19 @@ export class EcommerceInvoicingSettingsDto {
   auto_emit?: boolean;
 }
 
+/** QUI-1382 — documentos soporte creados a mano por la tienda. */
+export class SupportDocumentInvoicingSettingsDto {
+  @ApiProperty({
+    example: false,
+    required: false,
+    description:
+      'Envía a la DIAN el documento soporte al crearlo. Default false: se guarda como borrador y se envía a mano.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  auto_emit?: boolean;
+}
+
 export class InvoicingSettingsDto {
   @ApiProperty({ type: AiuSettingsDto, required: false })
   @IsOptional()
@@ -2474,6 +2487,12 @@ export class InvoicingSettingsDto {
   @ValidateNested()
   @Type(() => EcommerceInvoicingSettingsDto)
   ecommerce?: EcommerceInvoicingSettingsDto;
+
+  @ApiProperty({ type: SupportDocumentInvoicingSettingsDto, required: false })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => SupportDocumentInvoicingSettingsDto)
+  support_document?: SupportDocumentInvoicingSettingsDto;
 }
 
 /**

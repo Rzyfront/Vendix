@@ -34,11 +34,13 @@ import { DialogService } from '../../../../../../shared/components/dialog/dialog
 
 // Import service
 import { OrganizationStoreSettingsService } from '../../services/organization-store-settings.service';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 @Component({
   selector: 'app-store-configuration-modal',
   standalone: true,
   imports: [
+    PanelDatePipe,
     CommonModule,
     ReactiveFormsModule,
     ModalComponent,
@@ -82,7 +84,7 @@ import { OrganizationStoreSettingsService } from '../../services/organization-st
           }
           @if (lastSaved()) {
             <span class="text-xs text-text-secondary italic">
-              Último guardado: {{ lastSaved() | date: 'HH:mm:ss' }}
+              Último guardado: {{ lastSaved() | panelDate: 'HH:mm:ss' }}
             </span>
           }
         </div>

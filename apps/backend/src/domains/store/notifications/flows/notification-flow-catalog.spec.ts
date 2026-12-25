@@ -86,6 +86,9 @@ const EMAIL_SENDERS_OUTSIDE_FLOWS: Record<string, string> = {
   'domains/store/customers/crm/conversations/crm-emails.service.ts': 'inbox resend of an email the store already sent, by hand (QUI-1198)',
   'domains/store/documents/signatures/signature-delivery.service.ts': 'signature link the store sends by hand',
   'domains/store/invoicing/delivery/invoice-delivery.service.ts': 'fiscal document delivery (DIAN), not a notice',
+  'domains/store/mcp/connections/mcp-connections.service.ts':
+    'mandatory account security email (an external AI key was created, QUI-1385): no store can turn it off',
+
   'domains/store/membership-access/membership-access.service.ts': 'membership_access_credentials is a locked mandatory flow',
   'domains/store/notifications/my-notifications.service.ts': 'test email the user asks for from My notifications',
   'domains/store/quotations/quotations.service.ts': 'quotation the store sends by hand',
@@ -127,6 +130,8 @@ const SENDS_GATED_BY_CALLER: Record<string, string> = {
     'asks fiscal_scope_changed of every store through emailAllowed before sending',
   'domains/store/notifications/flows/notification-flows.service.ts#sendEmailTest#send':
     '«Enviar prueba» of the flow (`test(flow_key)`): goes only to the person asking, by design even with the flow off',
+  'domains/store/notifications/notification-email.service.ts#sendReady#sendEmail':
+    'NotificationDeliveriesJob asks the flow (`email_enabled`) before sending an e-mail that waited for the quiet hours (QUI-1395)',
   'domains/store/notifications/notification-email.service.ts#send#sendEmail':
     'the hub sender itself: every caller passes the flow already resolved',
   'domains/store/service-sessions/service-sessions.service.ts#sendDefaultAccessEmail#sendEmail':

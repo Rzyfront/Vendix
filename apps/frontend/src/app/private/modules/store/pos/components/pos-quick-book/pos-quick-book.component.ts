@@ -9,6 +9,7 @@ import { SpinnerComponent } from '../../../../../../shared/components/spinner/sp
 import { toLocalDateString } from '../../../../../../shared/utils/date.util';
 import { PosCartService } from '../../services/pos-cart.service';
 import { environment } from '../../../../../../../environments/environment';
+import { panelClock } from '../../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-pos-quick-book',
@@ -236,7 +237,7 @@ export class PosQuickBookComponent {
     const minutes = parts[1] || '00';
     const ampm = hours >= 12 ? 'PM' : 'AM';
     const displayHours = hours % 12 || 12;
-    return `${displayHours}:${minutes} ${ampm}`;
+    return panelClock(time, `${displayHours}:${minutes} ${ampm}`);
   }
 
   customerDisplayName(customer: any): string {

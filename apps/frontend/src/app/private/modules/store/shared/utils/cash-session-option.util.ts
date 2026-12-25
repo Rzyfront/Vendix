@@ -1,4 +1,4 @@
-import { formatStoreDateTime } from '../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../shared/utils/date.util';
 
 /** QUI-1288 — sesión de caja tal como la devuelve `sales/cash-session-options`. */
 export interface CashSessionOptionRow {
@@ -16,7 +16,7 @@ export function cashSessionOptionLabel(s: CashSessionOptionRow, tz: string): str
   const parts = [
     s.register_name || 'Caja',
     `#${s.id}`,
-    formatStoreDateTime(s.opened_at, tz),
+    formatPanelDateTime(s.opened_at, tz),
   ];
   if (s.opened_by_name) parts.push(s.opened_by_name);
   if (s.status === 'open') parts.push('abierta');

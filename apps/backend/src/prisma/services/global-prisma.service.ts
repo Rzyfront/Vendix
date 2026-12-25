@@ -449,6 +449,14 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.platform_whatsapp_store_settings;
   }
 
+  get store_mcp_settings() {
+    return this.baseClient.store_mcp_settings;
+  }
+
+  get mcp_activity() {
+    return this.baseClient.mcp_activity;
+  }
+
   get platform_whatsapp_usage() {
     return this.baseClient.platform_whatsapp_usage;
   }
@@ -1037,6 +1045,12 @@ export class GlobalPrismaService extends BasePrismaService {
   // its store and user; the job only claims and notifies their owner.
   get user_reminders() {
     return this.baseClient.user_reminders;
+  }
+
+  // QUI-1395 — a held e-mail goes out only if its step is still open (cron
+  // without store context; filtered by store_id explicitly).
+  get workflow_tasks() {
+    return this.baseClient.workflow_tasks;
   }
 
   // Subscription / SaaS billing models — global access (no tenant scope)

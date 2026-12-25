@@ -1,11 +1,18 @@
 import { PANEL_ORDER_KEY, type PanelOrder } from '@common/access/panel-order';
 import { toStoredPanelOrder, type StoredPanelOrder } from '@common/utils/panel-order.util';
 import {
+  READING_CONFIG_KEY,
+  mergeReadingPreferences,
+  toStoredReading,
+  type ReadingPreferences,
+} from './utils/reading-preferences.util';
+import {
   BANNER_DISMISSALS_CONFIG_KEY,
   BannerDismissalInput,
   BannerDismissalRecord,
   mergeBannerDismissals,
 } from './utils/banner-dismissals.util';
+import { NOTICE_SILENCE_CONFIG_KEY } from '../store/notifications/silence/notice-silence.util';
 import {
   START_MENU_CONFIG_KEY,
   toStoredStartMenu,
@@ -28,6 +35,7 @@ import {
   resolveIntendedPlanCode,
 } from './services/intended-plan.service';
 import { JwtService } from '@nestjs/jwt';
+import { revokeMcpKeysOfUser } from '../store/integrations/api-keys/api-key.util';
 import { ConfigService } from '@nestjs/config';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import { EmailService } from '../../email/email.service';
@@ -93,6 +101,7 @@ import {
   ConcurrentSessionsService,
   SESSION_CLOSED_BY_OWNER_REASON,
   SESSION_CLOSED_FROM_SECURITY_REASON,
+  describeDevice,
   SESSION_LIMIT_REASON,
   SessionsDb,
   STORE_ADMIN_APP_TYPE,
@@ -651,8 +660,9 @@ export class AuthService {
 
     // QUI-1286 · `banner_dismissals` solo lo escribe `PUT /auth/banner-dismissals`
     // y las preferencias propias, cada una por su ruta: `panel_order` (QUI-1392)
-    // en `PUT /auth/panel-order` y `start_menu` (QUI-1395) en
-    // `PUT /auth/settings/start-menu`. El cliente manda aquí su `config`
+    // en `PUT /auth/panel-order`, `start_menu` (QUI-1395) en
+    // `PUT /auth/settings/start-menu`, y `notice_silence` y `reading`
+    // (QUI-1395), cada una en la suya. El cliente manda aquí su `config`
     // completo, que puede venir viejo de otra sesión: se
     // ignoran esas llaves y se conservan las del servidor.
     let nextConfig = config;
@@ -666,7 +676,13 @@ export class AuthService {
           ? (existing.config as Record<string, any>)
           : {};
       nextConfig = { ...config };
-      for (const key of [BANNER_DISMISSALS_CONFIG_KEY, PANEL_ORDER_KEY, START_MENU_CONFIG_KEY]) {
+      for (const key of [
+        BANNER_DISMISSALS_CONFIG_KEY,
+        PANEL_ORDER_KEY,
+        START_MENU_CONFIG_KEY,
+        NOTICE_SILENCE_CONFIG_KEY,
+        READING_CONFIG_KEY,
+      ]) {
         delete nextConfig[key];
         if (stored[key] !== undefined) nextConfig[key] = stored[key];
       }
@@ -724,6 +740,37 @@ export class AuthService {
       },
     });
     return dismissals;
+  }
+
+  /**
+   * QUI-1395 · Guarda «Lectura y listas» de quien inició sesión: solo los
+   * campos enviados y sin tocar el resto de su configuración. La fila se
+   * bloquea para que dos toques seguidos no se pisen.
+   */
+  async saveReadingPreferences(
+    userId: number,
+    changes: Partial<ReadingPreferences>,
+  ): Promise<ReadingPreferences> {
+    return this.prismaService.$transaction(async (tx: any) => {
+      await tx.$queryRaw`SELECT 1 FROM user_settings WHERE user_id = ${userId} FOR UPDATE`;
+      const existing = await tx.user_settings.findUnique({
+        where: { user_id: userId },
+        select: { config: true },
+      });
+      const { [READING_CONFIG_KEY]: previous, ...config } = (existing?.config ??
+        {}) as Record<string, any>;
+      const next = mergeReadingPreferences(previous, changes);
+      const stored = toStoredReading(next);
+      if (!stored && previous === undefined) return next;
+
+      const updated = stored ? { ...config, [READING_CONFIG_KEY]: stored } : config;
+      await tx.user_settings.upsert({
+        where: { user_id: userId },
+        update: { config: updated, updated_at: new Date() },
+        create: { user_id: userId, config: updated },
+      });
+      return next;
+    });
   }
 
   /**
@@ -1232,15 +1279,26 @@ export class AuthService {
     );
 
     // Generar tokens — registro de owner es ORG_ADMIN (consistente con user_settings.app_type)
+    // Con llave, como el ingreso: así Seguridad reconoce «Esta sesión» y cambiar
+    // de panel reutiliza la misma fila.
+    const session_scope = {
+      store_id: null,
+      app_type: 'ORG_ADMIN' as const,
+      session_key: this.concurrentSessions.newSessionKey(),
+    };
     const tokens = await this.generateTokens(userWithRoles, {
       organization_id: result.organization.id,
-      store_id: null,
-      app_type: 'ORG_ADMIN',
+      ...session_scope,
     });
-    await this.createUserSession(userWithRoles.id, tokens.refresh_token, {
-      ip_address: client_info?.ip_address || '127.0.0.1',
-      user_agent: client_info?.user_agent || 'Registration-Device',
-    });
+    await this.createUserSession(
+      userWithRoles.id,
+      tokens.refresh_token,
+      {
+        ip_address: client_info?.ip_address || '127.0.0.1',
+        user_agent: client_info?.user_agent || 'Registration-Device',
+      },
+      session_scope,
+    );
 
     // Registrar intento de login exitoso
     await this.logLoginAttempt(userWithRoles.id, true);
@@ -3954,6 +4012,7 @@ export class AuthService {
       await tx.refresh_tokens.deleteMany({
         where: { user_id: resetToken.user_id },
       });
+      await revokeMcpKeysOfUser(tx, resetToken.user_id);
       return true;
     });
   }
@@ -4004,6 +4063,7 @@ export class AuthService {
     await this.prismaService.refresh_tokens.deleteMany({
       where: { user_id: user_id },
     });
+    await revokeMcpKeysOfUser(this.prismaService, user_id);
 
     // Registrar auditoría de cambio de contraseña
     await this.auditService.logAuth(
@@ -4935,7 +4995,11 @@ export class AuthService {
     });
   }
 
-  async getUserSessions(user_id: number) {
+  /**
+   * Dispositivos con sesión abierta de la propia persona («Mi perfil ›
+   * Seguridad»). `session_key` es la llave de la sesión que pregunta.
+   */
+  async getUserSessions(user_id: number, session_key?: string | null) {
     const sessions = await this.prismaService.refresh_tokens.findMany({
       where: {
         user_id: user_id,
@@ -4950,6 +5014,7 @@ export class AuthService {
         user_agent: true,
         last_used: true,
         created_at: true,
+        session_key: true,
       },
     });
 
@@ -4957,10 +5022,11 @@ export class AuthService {
     return sessions.map((session) => ({
       id: session.id,
       device: this.parseDeviceInfo(session.user_agent || ''),
+      deviceName: describeDevice(session.user_agent),
       ipAddress: session.ip_address,
       lastUsed: session.last_used,
       created_at: session.created_at,
-      isCurrentSession: false, // TODO: Implementar lógica para identificar sesión actual
+      isCurrentSession: !!session_key && session.session_key === session_key,
     }));
   }
 
@@ -4980,10 +5046,15 @@ export class AuthService {
       );
     }
 
-    // Revocar la sesión
+    // Con motivo, el dispositivo cerrado sale en su siguiente petición en vez
+    // de seguir adentro hasta que venza su token (QUI-1228).
     await this.prismaService.refresh_tokens.update({
       where: { id: session_id },
-      data: { revoked: true },
+      data: {
+        revoked: true,
+        revoked_at: new Date(),
+        revoked_reason: SESSION_CLOSED_FROM_SECURITY_REASON,
+      },
     });
 
     // Registrar auditoría

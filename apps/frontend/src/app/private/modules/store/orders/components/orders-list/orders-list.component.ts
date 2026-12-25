@@ -51,7 +51,7 @@ import {
 } from '../../interfaces/order.interface';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { orderStateColor } from '../../../../../../shared/utils/status-tone.util';
-import { currentStoreDay, formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { currentStoreDay, formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { OrderPrintService } from '../../services/order-print.service';
 import { OrdersListSseService } from '../../services/orders-list-sse.service';
@@ -76,6 +76,7 @@ import { environment } from '../../../../../../../environments/environment';
 import { CANCEL_REASON_PRESETS } from '../../../../../../shared/constants/cancel-reasons.constant';
 import { PRINT_FORMATS_MENU_PATH } from '../../../../../../shared/constants/templates-module.constant';
 import { rememberInHomePanel } from '../../../dashboard/home-panels/home-panel-memory.service';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 /**
  * QUI-1328 — listado incrustado en otra vista («Mi restaurante»): barra
@@ -433,7 +434,7 @@ export class OrdersListComponent {
     payment_method_id: undefined,
     date_range: undefined,
     page: 1,
-    limit: 10,
+    limit: initialPageSize(10),
     sort_by: 'created_at',
     sort_order: 'desc',
   });
@@ -449,7 +450,7 @@ export class OrdersListComponent {
     dispatchable: undefined,
     pending_balance: undefined,
     page: 1,
-    limit: 10,
+    limit: initialPageSize(10),
     sort_by: 'created_at',
     sort_order: 'desc',
   };
@@ -2347,9 +2348,9 @@ export class OrdersListComponent {
   private formatEmbeddedDate(value: unknown): string {
     if (typeof value !== 'string' || !value) return '—';
     const timezone = this.storeSettings?.timezone() ?? 'America/Bogota';
-    const year = (date: string | Date) => formatStoreDateTime(date, timezone, { year: 'numeric' });
+    const year = (date: string | Date) => formatPanelDateTime(date, timezone, { year: 'numeric' });
     return (
-      formatStoreDateTime(value, timezone, {
+      formatPanelDateTime(value, timezone, {
         day: 'numeric',
         month: 'short',
         ...(year(value) === year(new Date()) ? {} : { year: '2-digit' as const }),

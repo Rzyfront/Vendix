@@ -13,7 +13,7 @@ import {
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import {
   BAND_LABELS,
   BAND_VARIANTS,
@@ -229,7 +229,7 @@ export class NoticeLinkModalComponent {
   }
 
   date(value: string | null | undefined): string {
-    return value ? formatStoreDateTime(value, this.storeSettings.timezone()) : 'Sin dato';
+    return value ? formatPanelDateTime(value, this.storeSettings.timezone()) : 'Sin dato';
   }
 
   origin(item: PaymentCenterItem): string {

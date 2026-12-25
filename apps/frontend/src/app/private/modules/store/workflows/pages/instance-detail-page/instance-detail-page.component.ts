@@ -21,7 +21,7 @@ import {
   TextareaComponent,
   ToastService,
 } from '../../../../../../shared/components/index';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { WorkflowInstanceCommentsComponent } from '../../components/instance-comments.component';
 import { DossierItemsListComponent } from '../../components/dossier-items-list.component';
@@ -840,7 +840,7 @@ export class InstanceDetailPageComponent implements OnInit {
   }
 
   dateText(value: string): string {
-    return formatStoreDateTime(value, this.settings.timezone());
+    return formatPanelDateTime(value, this.settings.timezone());
   }
 
   onCommentChange(value: string): void {

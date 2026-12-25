@@ -156,7 +156,10 @@ describe('AuthService - Owner Registration Flow', () => {
           useValue: new TestLoginLockoutService(),
         },
         { provide: GeoIpService, useValue: new GeoIpService() },
-        { provide: ConcurrentSessionsService, useValue: {} },
+        {
+          provide: ConcurrentSessionsService,
+          useValue: { newSessionKey: () => 'sid-test' },
+        },
         // The customer welcome asks its flow first; as a store without configuration.
         { provide: CustomerFlowSenderService, useValue: mockCustomerFlows },
       ],
@@ -303,6 +306,19 @@ describe('AuthService - Owner Registration Flow', () => {
         'test-organization',
       );
       expect(mockAuditService.logCreate).toHaveBeenCalledTimes(2);
+      // QUI-1394: the token and its row share the key, so «Seguridad» knows
+      // which session is this one from the first minute.
+      expect(mockJwtService.sign).toHaveBeenCalledWith(
+        expect.objectContaining({ sid: 'sid-test', app_type: 'ORG_ADMIN' }),
+        expect.anything(),
+      );
+      expect(mockPrismaService.refresh_tokens.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          session_key: 'sid-test',
+          app_type: 'ORG_ADMIN',
+          store_id: null,
+        }),
+      });
     });
 
     it('persists intended_plan in user_settings.config next to the panel config', async () => {

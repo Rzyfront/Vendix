@@ -8,7 +8,7 @@ import {
   output,
   signal,
 } from '@angular/core';
-import { roleLabel } from '../../utils/role-label.util';
+import { userRoleDisplay } from '../../utils/user-role-display.util';
 import { CommonModule } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
@@ -25,6 +25,7 @@ import { EnvironmentSwitchService } from '../../../core/services/environment-swi
 import { EnvironmentContextService } from '../../../core/services/environment-context.service';
 import { readStartMenu } from '../../../core/utils/start-menu.util';
 import { FullscreenService } from '../../services/fullscreen.service';
+import { ReadingPreferencesService } from '../../../core/services/reading-preferences.service';
 import {
   normalizeUiScale,
   stepUiScale,
@@ -136,8 +137,8 @@ export interface UserMenuOption {
                 count === 1
                   ? 'módulo nuevo disponible'
                   : 'módulos nuevos disponibles'
-              }}. Actívalos en <strong>Mi perfil</strong>, pestaña
-              <strong>Preferencias</strong>.
+              }}. Actívalos en <strong>Mi perfil</strong>, sección
+              <strong>Apariencia</strong>.
             </span>
           </div>
         }
@@ -224,6 +225,7 @@ export class UserDropdownComponent implements OnInit {
   private fullscreenService = inject(FullscreenService);
   private userUiService = inject(UserUiService);
   private uiScaleService = inject(UiScaleService);
+  private readingPreferences = inject(ReadingPreferencesService);
 
   /** Nivel visible (el guardado o el que está por guardarse). */
   private readonly uiScale = this.uiScaleService.level;
@@ -257,6 +259,7 @@ export class UserDropdownComponent implements OnInit {
 
     // Refresh default_panel_ui from API to detect new modules accurately
     // This ensures badges work even if localStorage has stale defaults
+    const syncReading = this.readingPreferences.beginSync();
     this.authService
       .getSettings()
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -266,9 +269,10 @@ export class UserDropdownComponent implements OnInit {
           if (settings.default_panel_ui) {
             this.authFacade.setDefaultPanelUi(settings.default_panel_ui);
           }
-          // QUI-1395: inicio y favoritos elegidos en otro equipo.
+          // QUI-1395: inicio, favoritos y lectura elegidos en otro equipo.
           if (settings.config) {
             this.authFacade.startMenuSynced(readStartMenu(settings.config));
+            syncReading(settings.config.reading);
           }
         },
       });
@@ -297,7 +301,7 @@ export class UserDropdownComponent implements OnInit {
     return {
       name,
       email,
-      role: this.getRoleDisplay(context),
+      role: userRoleDisplay(context),
       initials,
       avatarUrl: resolveAvatarSrc(user.avatar_url),
     };
@@ -317,9 +321,9 @@ export class UserDropdownComponent implements OnInit {
   }
 
   menuOptions: UserMenuOption[] = [
-    // «Mi perfil» is the only user-settings entry: profile, notifications and
-    // preferences are tabs inside it (see my-profile-sections.ts). New user
-    // settings become a section there, never a new option here. (The
+    // «Mi perfil» is the only user-settings entry: everything of the person is
+    // a section of that page (see my-profile-sections.ts). New user settings
+    // become a section there, never a new option here. (The
     // «Tamaño» − / + row above is a shortcut to an existing preference,
     // requested for QUI-1229.)
     {
@@ -461,8 +465,8 @@ export class UserDropdownComponent implements OnInit {
     this.closeDropdown.emit();
   }
 
-  private logout() {
-    this.authFacade.logout();
+  private async logout(): Promise<void> {
+    if (await this.userUiService.canLeave()) this.authFacade.logout();
     this.isOpen.set(false);
     // TODO: The 'emit' function requires a mandatory void argument
     this.closeDropdown.emit();
@@ -477,27 +481,6 @@ export class UserDropdownComponent implements OnInit {
       .join('');
   }
 
-  private getRoleDisplay(context: any): string {
-    if (!context?.user) return 'Administrador';
-
-    const { user, organization, store } = context;
-
-    // Lógica para mostrar el rol más relevante
-    if (user.roles?.includes('super_admin')) return 'Super Administrador';
-    if (user.roles?.includes('admin')) return 'Administrador';
-    if (user.roles?.includes('owner')) {
-      if (organization && store) return `Dueño de ${store.name}`;
-      if (organization) return `Dueño de ${organization.name}`;
-      return 'Dueño';
-    }
-    if (user.roles?.includes('manager')) {
-      if (store) return `Gerente de ${store.name}`;
-      return 'Gerente';
-    }
-
-    return roleLabel(user.roles?.[0]) || 'Usuario';
-  }
-
   private canSwitchToOrganization(): boolean {
     const canSwitch = this.environmentContextService.canSwitchToOrganization();
     return canSwitch;
@@ -505,6 +488,7 @@ export class UserDropdownComponent implements OnInit {
 
   private async switchToOrganization(): Promise<void> {
     try {
+      if (!(await this.userUiService.canLeave())) return;
       const success =
         await this.environmentSwitchService.performEnvironmentSwitch(
           'ORG_ADMIN',
@@ -526,6 +510,8 @@ export class UserDropdownComponent implements OnInit {
       if (availableStores.length === 0) {
         return;
       }
+
+      if (!(await this.userUiService.canLeave())) return;
 
       const firstStore = availableStores[0];
       const success =

@@ -4,6 +4,7 @@ import { AuditAction, AuditService } from '@common/audit/audit.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { emailEquals } from '@common/utils/email.util';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
+import { revokeMcpKeysOfUser } from '../../store/integrations/api-keys/api-key.util';
 import { LoginLockoutService } from './login-lockout.service';
 
 /** Columnas que se leen antes de cambiar la contraseña. */
@@ -70,12 +71,15 @@ export class AdminPasswordUnlockService {
    * cualquier organización, tiene un rol del panel con ese mismo correo. Si
    * no, se borra únicamente el bloqueo de la tienda en línea de su
    * organización.
+   *
+   * También desconecta las inteligencias artificiales de la persona (QUI-1385).
    */
   async afterPasswordSet(
     before: AdminUnlockAccount,
     source: AdminPasswordSource,
     after?: Pick<AdminUnlockAccount, 'email' | 'organization_id'>,
   ): Promise<void> {
+    await revokeMcpKeysOfUser(this.prisma.withoutScope(), before.id);
     let wasLocked = await this.loginLockout.clearAccount(before, {
       panel: await this.ownsPanelEmail(before, before.email),
     });

@@ -50,6 +50,7 @@ import type {
   KitchenTicketItemRefStatus,
 } from '../../../../../../restaurant-ops/tables/interfaces/table.interface';
 import { ServiceStationsService } from '../../../service-stations.service';
+import { panelHour } from '../../../../../../../../../shared/utils/panel-reading.util';
 
 /** A line of the attention account as `GET /service-sessions/:id` returns it (QUI-1192 fields included). */
 export interface StationServiceLine {
@@ -360,7 +361,7 @@ export class SessionItemsPanelComponent {
     if (!item.delivered_at) return null;
     const date = new Date(item.delivered_at);
     if (!Number.isFinite(date.getTime())) return null;
-    const options: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };
+    const options: Intl.DateTimeFormatOptions = panelHour({ hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
     let time: string;
     try {
       time = new Intl.DateTimeFormat('es-CO', { ...options, ...(this.timezone() ? { timeZone: this.timezone()! } : {}) }).format(date);

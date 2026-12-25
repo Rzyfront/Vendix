@@ -7,7 +7,7 @@ import {
   IconComponent,
   ToastService,
 } from '../../../../../shared/components/index';
-import { formatStoreDateTime } from '../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../shared/utils/date.util';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { WorkflowsApiService } from '../../workflows/services/workflows-api.service';
 import {
@@ -110,7 +110,7 @@ export class DocumentFileListComponent {
   }
 
   dateText(value: string): string {
-    return formatStoreDateTime(value, this.settings.timezone());
+    return formatPanelDateTime(value, this.settings.timezone());
   }
 
   sizeText(bytes: number | string): string {

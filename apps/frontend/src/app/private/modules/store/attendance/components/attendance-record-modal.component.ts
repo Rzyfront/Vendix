@@ -22,7 +22,7 @@ import { SelectorComponent } from '../../../../../shared/components/selector/sel
 import { SpinnerComponent } from '../../../../../shared/components/spinner/spinner.component';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import {
-  formatStoreDateTime,
+  formatPanelDateTime,
   storeToday,
   toStoreWallClock,
 } from '../../../../../shared/utils/date.util';
@@ -244,7 +244,7 @@ export class AttendanceRecordModalComponent {
   );
 
   protected at(iso: string): string {
-    return formatStoreDateTime(iso, this.api.timezone(), {
+    return formatPanelDateTime(iso, this.api.timezone(), {
       day: '2-digit',
       month: '2-digit',
       hour: 'numeric',

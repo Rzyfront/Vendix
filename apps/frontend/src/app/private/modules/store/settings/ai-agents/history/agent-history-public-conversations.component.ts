@@ -16,6 +16,7 @@ import {
   HistoryPublicMessage,
 } from './agent-history.service';
 import { formatHistoryDate } from './history-format';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 interface PublicConversationRow {
   id: string;
@@ -110,7 +111,7 @@ const APP_LABEL: Record<string, string> = {
 export class AgentHistoryPublicConversationsComponent {
   private readonly api = inject(AgentHistoryApiService);
 
-  readonly limit = 20;
+  readonly limit = initialPageSize(20, 50);
   readonly page = signal(1);
   readonly total = signal(0);
   readonly items = signal<HistoryPublicConversation[]>([]);

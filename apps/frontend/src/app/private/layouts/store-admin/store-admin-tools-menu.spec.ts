@@ -156,7 +156,9 @@ describe('Dirección vieja de Vendix Print', () => {
           ? { path: route.path, pathMatch: route.pathMatch, redirectTo: route.redirectTo }
           : route.path === 'configuracion'
             ? { path: 'configuracion/:section/:page', component: StubPageComponent }
-            : { path: route.path, component: StubPageComponent },
+            : route.matcher
+              ? { matcher: route.matcher, component: StubPageComponent }
+              : { path: route.path, component: StubPageComponent },
       ) as Route[];
       TestBed.configureTestingModule({ providers: [provideRouter([{ path: 'admin', children }])] });
       const router = TestBed.inject(Router);

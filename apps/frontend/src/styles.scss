@@ -2240,7 +2240,7 @@ html[data-theme="light"][data-theme-preset="monocromo"] {
    pelear especificidad con `:is()`, que adopta la de su miembro más específico
    (`.cdk-overlay-pane .tier-menu`, 0,2,0 → la regla del preset pesa 0,3,0).
    Ahora el swatch usa su propia clase `.default-preview` con los colores base
-   escritos a mano en settings-modal.component.scss: no hay colisión que
+   escritos a mano en my-profile-appearance.component.scss: no hay colisión que
    neutralizar y el swatch dice la verdad en cualquier preset. */
 
 /* Price tier selector menu (CDK overlay portal — lives outside Angular view encapsulation) */
@@ -2360,3 +2360,7 @@ html:has(body > .waybox-modal:not([hidden])) body {
 /* ── Volumen y contraste (QUI-1340) ──
    Quitar esta línea revierte el rediseño completo. */
 @include meta.load-css('styles/ui-volume');
+
+/* ── Contraste y movimiento por persona (QUI-1395) ──
+   Después del volumen: sus textos legibles son el piso y este los sube. */
+@include meta.load-css('styles/reading-preferences');

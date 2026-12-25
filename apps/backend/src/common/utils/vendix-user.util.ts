@@ -8,6 +8,12 @@ import { Prisma } from '@prisma/client';
 export const CUSTOMER_ROLE_NAME = 'customer';
 
 /**
+ * Roles que llegan a todas las tiendas de su organización sin fila en
+ * `store_users`: la misma regla del inicio de sesión (`hasHighPrivilege`).
+ */
+export const ORGANIZATION_WIDE_ROLES: readonly string[] = ['owner', 'admin'];
+
+/**
  * Regla de negocio: qué es un "usuario de Vendix".
  *
  * Un usuario de Vendix es el personal de las organizaciones y tiendas que

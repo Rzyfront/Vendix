@@ -27,6 +27,7 @@ import { timer } from 'rxjs';
 import { switchMap, filter } from 'rxjs/operators';
 import { toSignal, takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { UiScaleService } from '../../../core/services/ui-scale.service';
+import { ReadingPreferencesService } from '../../../core/services/reading-preferences.service';
 import { PanelHistoryService } from '../../../shared/services/panel-history.service';
 
 @Component({
@@ -526,6 +527,7 @@ export class SuperAdminLayoutComponent {
   constructor() {
     // QUI-1229: tamaño de la interfaz elegido por el usuario, solo en el panel.
     inject(UiScaleService).applyWhile(this.destroyRef);
+    inject(ReadingPreferencesService).applyWhile(this.destroyRef);
     // QUI-1374: el camino recorrido, para que «Atrás» vuelva a la pantalla anterior.
     inject(PanelHistoryService).attach('super-admin', this.destroyRef);
 
@@ -609,6 +611,9 @@ export class SuperAdminLayoutComponent {
     let title = this.routeTitles[path];
     if (!title && path.startsWith('/super-admin/video-library/') && path.endsWith('/edit')) {
       title = 'Editar Video';
+    }
+    if (!title && path.startsWith('/super-admin/mi-perfil')) {
+      title = 'Mi perfil';
     }
     if (title) {
       this.breadcrumb.set({ parent: 'Super Administrador', current: title });

@@ -15,12 +15,13 @@ import {
   ToastService,
 } from '../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency/currency.pipe';
-import { formatStoreDateTime } from '../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../shared/utils/date.util';
 import {
   ReceivedCertificateRow,
   ReceivedCertificatesQuery,
 } from '../interfaces/received-certificate.interface';
 import { WithholdingReceivedCertificatesService } from '../services/withholding-received-certificates.service';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 /**
  * Certificate status colors. The table looks the badge up by `String(value)`
@@ -118,7 +119,7 @@ export class WithholdingReceivedCertificatesComponent {
   readonly loading = signal(false);
   readonly totalItems = signal(0);
   readonly page = signal(1);
-  readonly limit = 10;
+  readonly limit = initialPageSize(10);
   readonly search = signal('');
   readonly filterValues = signal<FilterValues>({});
   private readonly downloading = signal<number | null>(null);
@@ -318,7 +319,7 @@ export class WithholdingReceivedCertificatesComponent {
   }
 
   private dateTimeText(value: string): string {
-    return formatStoreDateTime(value, this.timezone());
+    return formatPanelDateTime(value, this.timezone());
   }
 
   /** Store default currency format (with decimals), same as the order detail. */

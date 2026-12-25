@@ -10,6 +10,7 @@ import { EnvironmentSwitchService } from '../../../core/services/environment-swi
 import { EnvironmentContextService } from '../../../core/services/environment-context.service';
 import { FullscreenService } from '../../services/fullscreen.service';
 import { UserUiService } from '../../services/user-ui.service';
+import { ReadingPreferencesService } from '../../../core/services/reading-preferences.service';
 import { UiScaleService } from '../../../core/services/ui-scale.service';
 
 describe('QUI-1214 · desplegable del usuario', () => {
@@ -20,12 +21,15 @@ describe('QUI-1214 · desplegable del usuario', () => {
   const newModuleCount = signal(0);
   const userSettings = signal<any>(null);
   let updateUserSettings: jasmine.Spy;
+  let accountSettings: unknown;
+  let syncReading: jasmine.Spy;
+  let startMenuSynced: jasmine.Spy;
+  let performEnvironmentSwitch: jasmine.Spy;
+  let logout: jasmine.Spy;
 
   async function render(): Promise<HTMLElement> {
-    userUi = jasmine.createSpyObj<UserUiService>('UserUiService', [
-      'openProfile',
-      'openSettings',
-    ]);
+    userUi = jasmine.createSpyObj<UserUiService>('UserUiService', ['openProfile', 'canLeave']);
+    userUi.canLeave.and.resolveTo(true);
     await TestBed.configureTestingModule({
       imports: [UserDropdownComponent],
       providers: [
@@ -37,21 +41,23 @@ describe('QUI-1214 · desplegable del usuario', () => {
             getUserSettings: () => ({ app_type: 'STORE_ADMIN' }),
             setDefaultPanelUi: () => undefined,
             refreshUser: () => undefined,
-            logout: jasmine.createSpy('logout'),
+            logout,
             userSettings,
             updateUserSettings,
+            startMenuSynced,
           },
         },
-        { provide: AuthService, useValue: { getSettings: () => of({}) } },
+        { provide: AuthService, useValue: { getSettings: () => of(accountSettings) } },
+        { provide: ReadingPreferencesService, useValue: { beginSync: () => syncReading } },
         {
           provide: GlobalFacade,
           useValue: {
             getUserContext: () => ({
-              user: { first_name: 'Ana', last_name: 'Pérez', email: 'ana@x.co', roles: ['owner'] },
+              user: { first_name: 'Ana', last_name: 'Pérez', email: 'ana@x.co', roles: ['owner'], stores: [{ slug: 'centro' }] },
             }),
           },
         },
-        { provide: EnvironmentSwitchService, useValue: { performEnvironmentSwitch: async () => true } },
+        { provide: EnvironmentSwitchService, useValue: { performEnvironmentSwitch } },
         {
           provide: EnvironmentContextService,
           useValue: {
@@ -86,7 +92,12 @@ describe('QUI-1214 · desplegable del usuario', () => {
     canSwitchToStore = false;
     newModuleCount.set(0);
     userSettings.set(null);
+    performEnvironmentSwitch = jasmine.createSpy('performEnvironmentSwitch').and.resolveTo(true);
+    logout = jasmine.createSpy('logout');
     updateUserSettings = jasmine.createSpy('updateUserSettings');
+    accountSettings = {};
+    syncReading = jasmine.createSpy('syncReading');
+    startMenuSynced = jasmine.createSpy('startMenuSynced');
     localStorage.removeItem('vendix_auth_state');
   });
 
@@ -99,6 +110,19 @@ describe('QUI-1214 · desplegable del usuario', () => {
       'Administrar organización',
       'Cerrar sesión',
     ]);
+  });
+
+  it('QUI-1395: al cargar trae inicio y lectura elegidos en otro equipo', async () => {
+    const reading = { page_size: 50, time_format: '24h' };
+    accountSettings = { config: { reading, start_menu: { STORE_ADMIN: { home: '/admin/pos', favorites: [] } } } };
+    await render();
+    expect(syncReading).toHaveBeenCalledOnceWith(reading);
+    expect(startMenuSynced).toHaveBeenCalledOnceWith({ home: '/admin/pos', favorites: [] });
+  });
+
+  it('QUI-1395: sin ajustes en la cuenta no toca los de este equipo', async () => {
+    await render();
+    expect(syncReading).not.toHaveBeenCalled();
   });
 
   it('en la organización cambia a «Ir a tienda»', async () => {
@@ -119,7 +143,7 @@ describe('QUI-1214 · desplegable del usuario', () => {
     expect(text).not.toContain('Mis notificaciones');
   });
 
-  it('«Mi perfil» abre la vista única en la pestaña Perfil', async () => {
+  it('«Mi perfil» abre la vista de la persona', async () => {
     const host = await render();
     const item = Array.from(host.querySelectorAll<HTMLButtonElement>('.dropdown-item')).find(
       (b) => b.textContent?.includes('Mi perfil'),
@@ -128,14 +152,42 @@ describe('QUI-1214 · desplegable del usuario', () => {
     expect(userUi.openProfile).toHaveBeenCalledOnceWith();
   });
 
-  it('el contador de módulos nuevos va en «Mi perfil» y el aviso apunta a Preferencias', async () => {
+  it('cambiar de panel o cerrar sesión respeta «Seguir editando» de Mi perfil', async () => {
+    canSwitchToOrganization = true;
+    canSwitchToStore = true;
+    const host = await render();
+    const pick = async (label: string) => {
+      Array.from(host.querySelectorAll<HTMLButtonElement>('.dropdown-item'))
+        .find((b) => b.textContent?.includes(label))!
+        .click();
+      await fixture.whenStable();
+    };
+    const exits = async () => {
+      await pick('Administrar organización');
+      await pick('Ir a tienda');
+      await pick('Cerrar sesión');
+    };
+
+    userUi.canLeave.and.resolveTo(false);
+    await exits();
+    expect(userUi.canLeave).toHaveBeenCalledTimes(3);
+    expect(performEnvironmentSwitch).not.toHaveBeenCalled();
+    expect(logout).not.toHaveBeenCalled();
+
+    userUi.canLeave.and.resolveTo(true);
+    await exits();
+    expect(performEnvironmentSwitch.calls.allArgs()).toEqual([['ORG_ADMIN'], ['STORE_ADMIN', 'centro']]);
+    expect(logout).toHaveBeenCalledTimes(1);
+  });
+
+  it('el contador de módulos nuevos va en «Mi perfil» y el aviso apunta a Apariencia', async () => {
     newModuleCount.set(2);
     const host = await render();
     const profileItem = Array.from(host.querySelectorAll('.dropdown-item')).find((b) =>
       b.textContent?.includes('Mi perfil'),
     );
     expect(profileItem?.querySelector('.settings-sync-badge')?.textContent?.trim()).toBe('2');
-    expect(host.querySelector('.new-modules-banner')?.textContent).toContain('Preferencias');
+    expect(host.querySelector('.new-modules-banner')?.textContent).toContain('Apariencia');
   });
 
   describe('QUI-1229 · fila «Tamaño» (− / +)', () => {

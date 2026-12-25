@@ -8,7 +8,7 @@ import {
 } from '../../../../../../../shared/components';
 import { CurrencyPipe } from '../../../../../../../shared/pipes/currency';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
-import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../../shared/utils/date.util';
 import {
   CrmNoteKind,
   CrmTimelineItem,
@@ -279,11 +279,11 @@ export class CustomerProfileTimelineComponent {
    * never disagree for someone browsing from another zone.
    */
   protected readonly dateTime = (value: string) =>
-    formatStoreDateTime(value, this.settings.timezone(), CRM_SHORT_DATE_TIME);
+    formatPanelDateTime(value, this.settings.timezone(), CRM_SHORT_DATE_TIME);
   protected readonly timelineStatus = timelineStatusLabel;
   /** Store time zone (QUI-1221: due date of a task in the activity). */
   protected readonly storeDateTime = (value: string) =>
-    formatStoreDateTime(value, this.settings.timezone());
+    formatPanelDateTime(value, this.settings.timezone());
 
   protected meta(type: CrmTimelineFilter) {
     return CRM_TIMELINE_META[type];

@@ -132,3 +132,48 @@ describe.each(['STORE', 'ORGANIZATION'] as const)(
     });
   },
 );
+
+describe('AccountsPayableService — castigo con el saldo vigente (QUI-1382)', () => {
+  const setup = (current: { balance: number; status: string; notes: string | null }) => {
+    const emit = jest.fn();
+    const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([
+        { original_amount: 1_000_000, paid_amount: 0, ...current },
+      ]),
+      accounts_payable: { update: jest.fn().mockResolvedValue({ id: 1 }) },
+    };
+    const service = new AccountsPayableService(
+      {
+        // Lo que se leyó antes de que entrara la nota de ajuste.
+        accounts_payable: {
+          findFirst: jest.fn().mockResolvedValue({
+            id: 1, organization_id: 1, store_id: 70, status: 'open', balance: 1_000_000, notes: null,
+          }),
+        },
+        $transaction: (run: (client: unknown) => unknown) => run(tx),
+      } as any,
+      { emit } as any,
+    );
+    return { service, tx, emit };
+  };
+
+  it('castiga lo que queda tras la nota y conserva su anotación', async () => {
+    const { service, tx, emit } = setup({
+      balance: 800_000, status: 'open', notes: 'Nota de ajuste NA1: -200000.00',
+    });
+    await service.writeOff(1, 5);
+    expect(tx.$queryRaw.mock.calls[0][0].join('?')).toContain('FOR NO KEY UPDATE');
+    expect(emit).toHaveBeenCalledWith(
+      'ap.written_off',
+      expect.objectContaining({ amount: 800_000 }),
+    );
+    expect(tx.accounts_payable.update.mock.calls[0][0].data.notes).toContain('Nota de ajuste NA1');
+  });
+
+  it.each(['paid', 'written_off'])('si entretanto quedó «%s» no la castiga', async (status) => {
+    const { service, tx, emit } = setup({ balance: 0, status, notes: null });
+    await expect(service.writeOff(1, 5)).rejects.toThrow();
+    expect(tx.accounts_payable.update).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
+  });
+});

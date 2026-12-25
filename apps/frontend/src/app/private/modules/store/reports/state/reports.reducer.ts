@@ -1,6 +1,8 @@
 import { createReducer, on } from '@ngrx/store';
 import { ReportsActions } from './reports.actions';
 import { initialReportsState } from './reports.state';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
+import { pageSizeChanged } from '../../../../../core/store/auth/auth.actions';
 
 export const reportsReducer = createReducer(
   initialReportsState,
@@ -73,7 +75,7 @@ export const reportsReducer = createReducer(
 
     // If backend doesn't return pagination meta, calculate from data length
     const totalItems = metaTotalItems ?? (data ? data.length : 0);
-    const totalPages = metaTotalPages ?? (data && data.length > 0 ? Math.max(1, Math.ceil(totalItems / state.itemsPerPage)) : 1);
+    const totalPages = metaTotalPages ?? (data && data.length > 0 ? Math.max(1, Math.ceil(totalItems / initialPageSize(state.itemsPerPage))) : 1);
 
     return {
       ...state,
@@ -99,6 +101,9 @@ export const reportsReducer = createReducer(
     ...state,
     currentPage: page,
   })),
+
+  // QUI-1395: con otra cantidad por página, la guardada ya no apunta a lo mismo.
+  on(pageSizeChanged, (state) => ({ ...state, currentPage: 1 })),
 
   on(ReportsActions.setItemsPerPage, (state, { itemsPerPage }) => ({
     ...state,

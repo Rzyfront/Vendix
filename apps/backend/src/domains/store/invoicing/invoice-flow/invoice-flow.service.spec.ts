@@ -134,12 +134,30 @@ describe('InvoiceFlowService support documents', () => {
       withoutScope: () => configClient,
       ...overrides.prisma,
     };
+    (prisma.invoices as any).updateMany ??= jest.fn().mockResolvedValue({ count: 1 });
     // QUI-1261: una factura de orden se valida con la fila de la orden bloqueada.
+    // QUI-1382: los efectos de un documento soporte quedan antes en la bandeja.
+    let settlement: Record<string, any> | null = null;
+    const accounting_entry_failures = {
+      findFirst: jest.fn().mockResolvedValue(null),
+      create: jest.fn(async ({ data }: any) => {
+        settlement = { id: 1, resolved_at: null, ...data };
+        return settlement;
+      }),
+      update: jest.fn(async ({ data }: any) => Object.assign(settlement ?? {}, data)),
+    };
+    (configClient as any).accounting_entry_failures = accounting_entry_failures;
     (configClient as any).$transaction = (fn: (tx: unknown) => unknown) =>
       fn({
-        $queryRaw: jest.fn().mockResolvedValue([]),
+        $queryRaw: jest.fn(async (sql: TemplateStringsArray) =>
+          sql.join('?').includes('accounting_entry_failures') && settlement
+            ? [settlement]
+            : [],
+        ),
         order_items: { findMany: jest.fn().mockResolvedValue([]) },
         invoices: prisma.invoices,
+        accounts_payable: prisma.accounts_payable,
+        accounting_entry_failures,
       });
     const provider = {
       sendSupportDocument: jest.fn().mockResolvedValue({
@@ -170,6 +188,9 @@ describe('InvoiceFlowService support documents', () => {
       ensureInvoiceTransmission: jest.fn().mockResolvedValue({ id: 800 }),
       markSubmitted: jest.fn().mockResolvedValue(undefined),
       claimSubmission: jest.fn().mockResolvedValue(undefined),
+      releaseSubmission: jest.fn().mockResolvedValue(undefined),
+      markUnanswered: jest.fn().mockResolvedValue(undefined),
+      findInvoiceTransmission: jest.fn().mockResolvedValue(null),
       markAccepted: jest.fn().mockResolvedValue(undefined),
       markRejected: jest.fn(),
       markError: jest.fn(),
@@ -523,7 +544,12 @@ describe('InvoiceFlowService support documents', () => {
 
       expect(provider.checkStatus).toHaveBeenCalledWith('cuds-1');
       expect(declareContingency).not.toHaveBeenCalled();
-      expect(fiscalLedger.markError).toHaveBeenCalledTimes(1);
+      // Guarda la llave de este envío: con ella se le pregunta luego a la DIAN.
+      expect(fiscalLedger.markUnanswered).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.any(Error),
+        expect.objectContaining({ cuds: 'cuds-1' }),
+      );
       expect(enqueue).toHaveBeenCalledTimes(1);
       const updates = prisma.invoices.update.mock.calls.map(
         ([args]: any[]) => args.data,
@@ -672,12 +698,9 @@ describe('InvoiceFlowService support documents', () => {
     });
 
     // Un `rejected` con `issue_date` de otro día viola FAD09e al revalidar el
-    // reenvío. El mensaje genérico de `fiscal-document.validator.ts` manda a
-    // «actualizar la fecha de emisión» — instrucción imposible aquí: un
-    // `rejected` no vuelve a `draft` (`VALID_TRANSITIONS`) y `InvoicingService
-    // .update()` rechaza cualquier factura fuera de `draft`. El mensaje debe
-    // nombrar el camino que sí existe: anular y emitir de nuevo.
-    it('si la revalidación choca con FAD09e, el mensaje manda a anular y reemitir, no a editar la fecha', async () => {
+    // reenvío. Desde QUI-1382 un documento soporte rechazado se corrige y
+    // conserva su número, así que el mensaje manda ahí y no a anular.
+    it('si la revalidación choca con FAD09e, el mensaje manda a corregir la fecha y conservar el número', async () => {
       const rejectedInvoice = recentRejected();
       const fiscalDocumentValidate = jest.fn().mockReturnValue({
         emittable: false,
@@ -709,15 +732,14 @@ describe('InvoiceFlowService support documents', () => {
         RequestContextService.run(requestContext, () => service.send(100)),
       ).rejects.toMatchObject({
         errorCode: 'INVOICING_PREVALIDATION_004',
-        message: expect.stringMatching(/anúl|anula/i),
+        message: expect.stringMatching(/corrige.*conserva su número/i),
       });
 
       const rejection = await RequestContextService.run(
         requestContext,
         () => service.send(100),
       ).catch((error) => error);
-      // No debe sobrevivir la instrucción irrealizable del camino de `draft`.
-      expect(rejection.message).not.toMatch(/actualiza la fecha de emisión/i);
+      expect(rejection.message).not.toMatch(/anúl|anula/i);
       expect(fiscalLedger.ensureInvoiceTransmission).not.toHaveBeenCalled();
       expect(resolver.resolve).not.toHaveBeenCalled();
       expect(provider.sendSupportDocument).not.toHaveBeenCalled();
@@ -787,7 +809,7 @@ describe('InvoiceFlowService support documents', () => {
         expect(provider.sendSupportDocument).not.toHaveBeenCalled();
       });
 
-      it('el mensaje nombra el camino que sí existe: anular y reemitir', async () => {
+      it('el mensaje nombra el camino que sí existe: corregir y conservar el número', async () => {
         const { service } = createService({
           prisma: {
             invoices: {
@@ -801,7 +823,7 @@ describe('InvoiceFlowService support documents', () => {
           service.send(100),
         ).catch((e) => e);
 
-        expect(error.message).toMatch(/anúlalo y emite uno nuevo/i);
+        expect(error.message).toMatch(/corrígelo con la fecha de hoy.*conserva su número/i);
         // `VendixHttpException` guarda el contexto en el cuerpo de la respuesta,
         // no en una propiedad suelta.
         const body = error.getResponse();

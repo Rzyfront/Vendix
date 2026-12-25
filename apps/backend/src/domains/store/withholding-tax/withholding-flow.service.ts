@@ -130,6 +130,11 @@ export interface PersistWithholdingContext {
   year?: number;
   lines: WithholdingLine[];
   /**
+   * La nota de ajuste devuelve lo retenido: las filas van en negativo, así la
+   * declaración y el certificado del proveedor suman solo lo que quedó vigente.
+   */
+  reversal?: boolean;
+  /**
    * Cliente de la transacción en curso. Pasarlo cuando el llamador ya está dentro
    * de un `$transaction`: las filas deben nacer y morir con la operación que las
    * originó. Sin él la escritura queda fuera de la transacción y un rollback
@@ -1017,6 +1022,7 @@ export class WithholdingFlowService {
     const year =
       ctx.year ?? (await this.currentCivilYear(ctx.store_id, ctx.client));
 
+    const sign = ctx.reversal ? -1 : 1;
     const rows = persistable.map((line) => ({
       organization_id: ctx.organization_id,
       store_id: ctx.store_id ?? null,
@@ -1032,9 +1038,9 @@ export class WithholdingFlowService {
       role: ctx.role,
       counterparty_type: ctx.counterparty_type ?? null,
       withholding_type: line.withholding_type,
-      base_amount: new Prisma.Decimal(line.base),
+      base_amount: new Prisma.Decimal(line.base).times(sign),
       withholding_rate: new Prisma.Decimal(line.rate),
-      withholding_amount: new Prisma.Decimal(line.amount),
+      withholding_amount: new Prisma.Decimal(line.amount).times(sign),
       uvt_value_used: new Prisma.Decimal(ctx.uvt_value_used),
       year,
     }));

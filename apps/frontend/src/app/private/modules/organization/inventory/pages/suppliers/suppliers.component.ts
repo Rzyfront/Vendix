@@ -46,6 +46,7 @@ import {
   OrgSupplierFormModalComponent,
   OrgSupplierStoreOption,
 } from './components/org-supplier-form-modal.component';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 /**
  * ORG_ADMIN — Proveedores con CRUD a nivel organización (P4.3).
@@ -261,7 +262,7 @@ export class OrgSuppliersComponent {
     stores_associated: 0,
   });
 
-  readonly pagination = signal({ page: 1, limit: 10, total: 0, totalPages: 0 });
+  readonly pagination = signal({ page: 1, limit: initialPageSize(10), total: 0, totalPages: 0 });
 
   // ─── Filter state ────────────────────────────────────────────────────────
   search_term = signal('');
