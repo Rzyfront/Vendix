@@ -248,34 +248,37 @@ export class StoreSubscriptionsController {
       return this.responseService.success(null, 'No active subscription');
     }
 
-    const resolved = await this.resolver.resolveSubscription(storeId);
-
+    // QUI-1396 — tres lecturas que no dependen entre sí: van juntas. La
+    // suscripción se lee antes, igual que siempre.
+    //
     // DEFECTO 5 — los tres campos `auto_renew_*` que el panel ya leía y que el
     // backend nunca devolvía. Derivados en lectura desde `subscription_events` +
     // `billing_warning_logs` + `notifications`: NO hay columnas nuevas y los
     // nombres son exactamente los que espera `subscription.facade.ts`.
-    const autoRenewWarning =
-      await this.accessService.getAutoRenewWarningState(storeId);
-
-    // Factura pagable más antigua con saldo pendiente (issued u overdue).
-    // Permite que la UI detecte pagos pendientes en cualquier estado (active,
-    // grace_*, suspended) y ofrezca el camino de pago inmediato.
-    const payableInvoice = await this.prisma.subscription_invoices.findFirst({
-      where: {
-        store_subscription_id: sub.id,
-        state: { in: ['issued', 'overdue'] },
-      },
-      orderBy: { id: 'asc' },
-      select: {
-        id: true,
-        total: true,
-        currency: true,
-        due_at: true,
-        period_start: true,
-        period_end: true,
-        state: true,
-      },
-    });
+    //
+    // `payableInvoice`: factura pagable más antigua con saldo pendiente (issued
+    // u overdue). Permite que la UI detecte pagos pendientes en cualquier estado
+    // (active, grace_*, suspended) y ofrezca el camino de pago inmediato.
+    const [resolved, autoRenewWarning, payableInvoice] = await Promise.all([
+      this.resolver.resolveSubscription(storeId),
+      this.accessService.getAutoRenewWarningState(storeId, sub.id),
+      this.prisma.subscription_invoices.findFirst({
+        where: {
+          store_subscription_id: sub.id,
+          state: { in: ['issued', 'overdue'] },
+        },
+        orderBy: { id: 'asc' },
+        select: {
+          id: true,
+          total: true,
+          currency: true,
+          due_at: true,
+          period_start: true,
+          period_end: true,
+          state: true,
+        },
+      }),
+    ]);
 
     // RNC-39: stores in `no_plan` state have plan_id IS NULL (canonical), so
     // sub.plan naturally resolves to null via the relation. Always expose the
