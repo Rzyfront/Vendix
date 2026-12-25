@@ -94,6 +94,13 @@ export interface AccountingEntryRetryJob {
  *                              con un asiento manual. Sin reintento.
  * - `DETECTED_DEFAULT_ACCOUNT_NAME_MISMATCH` H1 r10 — histórico (filas viejas);
  *                              ya no se emite.
+ * - `SKIPPED_ORIGIN_UNPOSTED` u3-21 (Q23 = B) — abono registrado en Cartera
+ *                              sobre una CxC cuyo débito a la cartera no está
+ *                              en contabilidad (venta a crédito sin
+ *                              `credit_sale.created` ni factura, u origen que
+ *                              no se puede comprobar). El abono quedó
+ *                              registrado; asentarlo acreditaría una cartera
+ *                              nunca debitada. Sin reintento automático.
  */
 export type AutoEntrySkipCause =
   | 'SKIPPED_ZERO_AMOUNT'
@@ -102,6 +109,7 @@ export type AutoEntrySkipCause =
   | 'SKIPPED_MISSING_MAPPING'
   | 'SKIPPED_PARTIAL_COVERAGE_UNSCALABLE'
   | 'SKIPPED_SELF_WITHHOLDING_REVERSAL_FAILED'
+  | 'SKIPPED_ORIGIN_UNPOSTED'
   | 'DETECTED_TAX_MISMATCH'
   | 'DETECTED_ENTITY_ACCOUNT_FALLBACK'
   | 'DETECTED_DEFAULT_ACCOUNT_NAME_MISMATCH'
