@@ -281,7 +281,7 @@ export class ImportStagingValidationService {
   async revalidateRows(run: StagingRunRecord, tableId: bigint, rowIds: bigint[]): Promise<void> {
     if (rowIds.length === 0) return;
     const ctx = await this.contextOf(run, tableId);
-    if (ctx.handler?.decisionCards) return this.revalidateTable(run, tableId);
+    if (this.decidesWholeTable(ctx.table)) return this.revalidateTable(run, tableId);
     // What the rows said before the edit also decided the ones with their name.
     const before = ctx.existing?.homonymOf ? await this.rowsByIds(run.id, tableId, rowIds) : [];
     const touched = await this.validateSubset(ctx, rowIds);
