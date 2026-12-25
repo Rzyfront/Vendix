@@ -195,7 +195,12 @@ describe('Cuentas por pagar: qué cuotas cuentan en las tarjetas y en «Próximo
     return asStore(70, async () => {
       const { due_soon, total_scheduled } = await new AccountsPayableService(prisma, { emit: jest.fn() } as any).getDashboard();
       const upcoming = await new ApSchedulingService(prisma).getUpcomingSchedules(7);
-      return { due_soon, total_scheduled, upcoming: upcoming.map((r) => r.id) };
+      return {
+        due_soon,
+        total_scheduled,
+        upcoming: upcoming.map((r) => r.id),
+        pending: upcoming.map((r) => r.pending_amount),
+      };
     });
   };
 
@@ -215,6 +220,7 @@ describe('Cuentas por pagar: qué cuotas cuentan en las tarjetas y en «Próximo
       due_soon: { amount: 2000, count: 2 },
       total_scheduled: { amount: 2000, count: 2 },
       upcoming: [3, 4],
+      pending: [1000, 1000],
     });
   });
 
@@ -241,6 +247,79 @@ describe('Cuentas por pagar: qué cuotas cuentan en las tarjetas y en «Próximo
       [{ store_id: 70, settings: {}, stores: { timezone: 'Europe/Madrid' } }],
     );
     expect(out.upcoming).toEqual([2]);
+  });
+});
+
+/**
+ * Como dueño que recibió solo una parte de una compra, quiero que «Próximo a
+ * vencer» no diga más de lo que debo, para saber cuánto dinero tener listo.
+ */
+describe('Cuentas por pagar: las cuotas nunca suman más que el saldo de su cuenta', () => {
+  const day = (n: number) => new Date(`2027-01-${String(n).padStart(2, '0')}T00:00:00.000Z`);
+  // «Hoy» es 1 de enero: la ventana de 7 días llega hasta el 8.
+  beforeEach(() =>
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'setTimeout'], now: new Date('2027-01-01T15:00:00.000Z') }),
+  );
+  afterEach(() => jest.useRealTimers());
+
+  const read = async (
+    account: { balance: string; paid_amount?: string },
+    installments: Array<{ day: number; amount: string; paid_amount?: string; status?: string }>,
+    from_order = true,
+  ) => {
+    const ap = payable({
+      id: 1, supplier_id: 5, supplier: supplier(5, 'PW-Proveedor'), due_date: day(31), document_number: 'FV-1',
+      paid_amount: '0', ap_payment_schedules: [{ status: 'scheduled' }], ...account,
+    });
+    const prisma = await buildPrisma({
+      accounts_payable: [ap],
+      ap_payment_schedules: installments.map((s, i) => ({
+        id: i + 1, status: s.status ?? 'scheduled', scheduled_date: day(s.day), amount: s.amount,
+        paid_amount: s.paid_amount ?? '0', purchase_order_schedule: from_order ? { id: i + 1 } : null, accounts_payable: ap,
+      })),
+      ap_payments: [],
+    });
+    return asStore(70, async () => {
+      const { due_soon, total_scheduled } = await new AccountsPayableService(prisma, { emit: jest.fn() } as any).getDashboard();
+      const upcoming = await new ApSchedulingService(prisma).getUpcomingSchedules(7);
+      expect(sumOf(upcoming, 'pending_amount')).toBe(due_soon.amount);
+      return { due_soon: due_soon.amount, scheduled: total_scheduled.amount, upcoming: upcoming.map((r) => [r.id, r.pending_amount]) };
+    });
+  };
+
+  it('compra de $100.000 recibida por $40.000: vencen $40.000', async () => {
+    expect(await read({ balance: '40000' }, [{ day: 2, amount: '100000' }])).toEqual({
+      due_soon: 40000, scheduled: 40000, upcoming: [[1, 40000]],
+    });
+  });
+
+  it('lo que falta por recibir se quita de las últimas cuotas', async () => {
+    expect(
+      await read({ balance: '60000.50' }, [{ day: 2, amount: '50000' }, { day: 5, amount: '50000' }, { day: 7, amount: '50000' }]),
+    ).toEqual({ due_soon: 60000.5, scheduled: 60000.5, upcoming: [[1, 50000], [2, 10000.5]] });
+  });
+
+  it('el anticipo de una compra no quita su cuota más próxima', async () => {
+    // Anticipo de $50.000 (su cuota quedó pagada en la orden) y $60.000 recibidos.
+    expect(
+      await read({ balance: '10000', paid_amount: '50000' }, [{ day: 2, amount: '30000' }, { day: 5, amount: '20000' }]),
+    ).toEqual({ due_soon: 10000, scheduled: 10000, upcoming: [[1, 10000]] });
+  });
+
+  it('un pago que no se anotó en las cuotas cubre la más antigua', async () => {
+    expect(
+      await read({ balance: '50000', paid_amount: '50000' }, [{ day: 2, amount: '50000' }, { day: 20, amount: '50000' }], false),
+    ).toEqual({ due_soon: 0, scheduled: 50000, upcoming: [] });
+  });
+
+  it('si las cuotas no pasan del saldo, no cambia nada', async () => {
+    expect(
+      await read({ balance: '80000', paid_amount: '20000' }, [
+        { day: 1, amount: '15000', paid_amount: '15000', status: 'processed' },
+        { day: 2, amount: '30000', paid_amount: '5000' },
+        { day: 20, amount: '55000' },
+      ]),
+    ).toEqual({ due_soon: 25000, scheduled: 80000, upcoming: [[2, 25000]] });
   });
 });
 

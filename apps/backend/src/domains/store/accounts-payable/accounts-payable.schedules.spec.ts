@@ -376,8 +376,6 @@ describe('AccountsPayableService — cuotas de la OC con abonos (QUI-714)', () =
   });
 
   it('getDashboard: lo programado descuenta lo ya abonado a las cuotas', async () => {
-    const aggregate = (sum: Record<string, number>, count = 0) =>
-      jest.fn().mockResolvedValue({ _sum: sum, _count: count });
     const prisma = {
       accounts_payable: {
         aggregate: jest
@@ -385,9 +383,20 @@ describe('AccountsPayableService — cuotas de la OC con abonos (QUI-714)', () =
           .mockResolvedValue({ _sum: { balance: 0 }, _count: 0 }),
       },
       ap_payment_schedules: {
-        aggregate: aggregate({ amount: 500000, paid_amount: 100000 }, 2),
+        findMany: jest.fn().mockResolvedValue(
+          [100000, 0].map((paid_amount, i) => ({
+            id: i + 1,
+            scheduled_date: new Date('2026-09-20T00:00:00Z'),
+            status: 'scheduled',
+            amount: 250000,
+            paid_amount,
+            accounts_payable: { id: 60, balance: 400000, paid_amount: 100000 },
+          })),
+        ),
       },
-      ap_payments: { aggregate: aggregate({ amount: 0 }) },
+      ap_payments: {
+        aggregate: jest.fn().mockResolvedValue({ _sum: { amount: 0 } }),
+      },
     };
 
     const out = await build(prisma).getDashboard();

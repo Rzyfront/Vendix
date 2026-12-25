@@ -9,7 +9,8 @@ import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../common/context/request-context.service';
 import { withPurchaseOrderNumber } from './utils/ap-source-number.util';
-import { AP_OWED_STATUSES, apDueWindow } from './utils/ap-due-window.util';
+import { apDueWindow } from './utils/ap-due-window.util';
+import { pendingInstallments, sumInstallments } from './utils/ap-pending-installments.util';
 import { ApQueryDto } from './dto/ap-query.dto';
 import { RegisterApPaymentDto } from './dto/register-ap-payment.dto';
 import { recordTriggerEvent } from '../workflows/engine/workflow-trigger.outbox';
@@ -171,18 +172,13 @@ export class AccountsPayableService {
 
     // Mismo plazo que «Próximos vencimientos» (`getUpcomingSchedules`).
     const next_seven_days = await apDueWindow(this.prisma, 7);
-    const owed_schedule = {
-      status: 'scheduled',
-      accounts_payable: { status: { in: AP_OWED_STATUSES } },
-    };
 
     const [
       total_pending,
       total_overdue,
-      total_scheduled,
+      scheduled,
       paid_month,
       due_accounts,
-      due_schedules,
     ] = await Promise.all([
       this.prisma.accounts_payable.aggregate({
         where: { status: { in: ['open', 'partial'] } },
@@ -194,11 +190,7 @@ export class AccountsPayableService {
         _sum: { balance: true },
         _count: true,
       }),
-      this.prisma.ap_payment_schedules.aggregate({
-        where: owed_schedule,
-        _sum: { amount: true, paid_amount: true },
-        _count: true,
-      }),
+      pendingInstallments(this.prisma),
       this.prisma.ap_payments.aggregate({
         where: { payment_date: { gte: start_of_month } },
         _sum: { amount: true },
@@ -214,12 +206,12 @@ export class AccountsPayableService {
         _sum: { balance: true },
         _count: true,
       }),
-      this.prisma.ap_payment_schedules.aggregate({
-        where: { ...owed_schedule, scheduled_date: next_seven_days },
-        _sum: { amount: true, paid_amount: true },
-        _count: true,
-      }),
     ]);
+    const due_schedules = scheduled.filter(
+      (s) =>
+        s.scheduled_date >= next_seven_days.gte &&
+        s.scheduled_date <= next_seven_days.lte,
+    );
 
     return {
       total_pending: {
@@ -232,17 +224,13 @@ export class AccountsPayableService {
       },
       total_scheduled: {
         // QUI-714 — lo programado es lo que falta: se descuentan los abonos.
-        amount:
-          Number(total_scheduled._sum.amount || 0) -
-          Number(total_scheduled._sum.paid_amount || 0),
-        count: total_scheduled._count,
+        amount: sumInstallments(scheduled),
+        count: scheduled.length,
       },
       due_soon: {
         amount:
-          Number(due_accounts._sum.balance || 0) +
-          Number(due_schedules._sum.amount || 0) -
-          Number(due_schedules._sum.paid_amount || 0),
-        count: due_accounts._count + due_schedules._count,
+          Number(due_accounts._sum.balance || 0) + sumInstallments(due_schedules),
+        count: due_accounts._count + due_schedules.length,
       },
       paid_this_month: Number(paid_month._sum.amount || 0),
     };

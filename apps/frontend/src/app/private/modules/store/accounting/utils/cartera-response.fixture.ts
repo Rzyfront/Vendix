@@ -63,7 +63,7 @@ const payables = [
 ];
 const ap_upcoming = [
   {
-    id: 900, scheduled_date: '2026-12-28T00:00:00.000Z', amount: '15000', paid_amount: '3000', status: 'scheduled',
+    id: 900, scheduled_date: '2026-12-28T00:00:00.000Z', amount: '90000', paid_amount: '3000', pending_amount: 12000, status: 'scheduled',
     accounts_payable: { id: 165, document_number: null, source_number: 'PO-20261225-188', balance: '119000', supplier: { id: 5, name: 'PW-Proveedor' } },
   },
 ];

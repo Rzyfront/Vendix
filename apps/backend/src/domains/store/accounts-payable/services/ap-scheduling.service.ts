@@ -6,6 +6,7 @@ import {
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { ScheduleApPaymentDto } from '../dto/schedule-ap-payment.dto';
 import { AP_OWED_STATUSES, apDueWindow } from '../utils/ap-due-window.util';
+import { pendingInstallments } from '../utils/ap-pending-installments.util';
 import { withPurchaseOrderNumber } from '../utils/ap-source-number.util';
 
 @Injectable()
@@ -115,7 +116,11 @@ export class ApSchedulingService {
 
   // ─── UPCOMING SCHEDULES ────────────────────────────────────
   async getUpcomingSchedules(days: number = 7) {
-    const schedules = await this.prisma.ap_payment_schedules.findMany({
+    // Una cuota que ya no se debe (`pendingInstallments`) no es un vencimiento.
+    const pending = new Map(
+      (await pendingInstallments(this.prisma)).map((s) => [s.id, s.pending_amount]),
+    );
+    const found = await this.prisma.ap_payment_schedules.findMany({
       where: {
         status: 'scheduled',
         scheduled_date: await apDueWindow(this.prisma, days),
@@ -140,6 +145,7 @@ export class ApSchedulingService {
       },
       orderBy: { scheduled_date: 'asc' },
     });
+    const schedules = found.filter((s) => pending.has(s.id));
 
     const accounts = await withPurchaseOrderNumber<
       (typeof schedules)[number]['accounts_payable']
@@ -147,6 +153,10 @@ export class ApSchedulingService {
       this.prisma,
       schedules.map((s) => s.accounts_payable),
     );
-    return schedules.map((s, i) => ({ ...s, accounts_payable: accounts[i] }));
+    return schedules.map((s, i) => ({
+      ...s,
+      pending_amount: pending.get(s.id) as number,
+      accounts_payable: accounts[i],
+    }));
   }
 }

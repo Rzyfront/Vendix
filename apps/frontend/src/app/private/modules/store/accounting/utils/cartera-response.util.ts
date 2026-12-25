@@ -49,6 +49,8 @@ export interface UpcomingScheduleResponse {
   scheduled_date: string;
   amount: number | string;
   paid_amount?: number | string | null;
+  /** Lo que falta de la cuota, sin pasar del saldo de su cuenta. */
+  pending_amount?: number;
   accounts_payable: Pick<AccountPayable, 'supplier' | 'document_number' | 'source_number'>;
 }
 
@@ -121,6 +123,6 @@ export function toUpcomingPayable(schedule: UpcomingScheduleResponse): UpcomingP
     supplier: account.supplier,
     document_number: account.document_number || account.source_number || undefined,
     due_date: schedule.scheduled_date,
-    balance: Number(schedule.amount) - Number(schedule.paid_amount ?? 0),
+    balance: schedule.pending_amount ?? Number(schedule.amount) - Number(schedule.paid_amount ?? 0),
   };
 }
