@@ -4318,8 +4318,8 @@ export class InvoicingService {
 
     const invoice_args = {
       data: {
-        organization_id: context.organization_id,
-        store_id: context.store_id,
+        organization_id: context.organization_id!,
+        store_id: context.store_id!,
         accounting_entity_id,
         fiscal_document_type: 'sales_invoice',
         invoice_type: 'sales_invoice',
