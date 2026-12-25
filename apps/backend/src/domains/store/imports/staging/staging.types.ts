@@ -209,6 +209,7 @@ export interface StagingRunRecord {
   ai_usage?: unknown;
   expires_at: Date | null;
   confirmed_revision: number | null;
+  confirmed_at?: Date | null;
   completed_at: Date | null;
   undo_until: Date | null;
   close_reason: string | null;
