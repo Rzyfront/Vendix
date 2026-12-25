@@ -1,0 +1,39 @@
+# Documento soporte completo en las tiendas (QUI-1382)
+
+## Historia de usuario
+
+Como dueño o administrador de una tienda, quiero configurar, crear, enviar, corregir, ajustar y descargar
+documentos soporte con lo mismo que ya tiene Super Admin, para soportar mis compras a quienes no facturan
+sin salir de Vendix ni rehacer cuentas a mano.
+
+## Comparación Super Admin / tienda (leída en el código)
+
+| Función | Super Admin | Tienda antes | Resultado |
+| --- | --- | --- | --- |
+| Datos completos del proveedor | Se escriben en el documento y se valida qué falta | Viven en la ficha; el alta manual solo pedía el documento | **Se agrega**: lista de lo que falta y botón para completar la ficha |
+| Retenciones con concepto y tarifa | Conceptos, con base y tarifa guardadas | Un monto libre que solo tocaba la cuenta por pagar | **Se agrega**: conceptos de la tienda; el mismo valor va a cuenta por pagar, asiento y declaración |
+| Cuenta contable del gasto | Obligatoria, validada contra el plan de cuentas | La línea la guarda, pero no se pedía ni se usaba en el asiento | **Se agrega**: opcional; vacía usa la cuenta de siempre |
+| Adjuntar el soporte del proveedor | PDF en almacenamiento privado, enlace temporal | No existía | **Se agrega** |
+| Forma y medio de pago | Ambos | Forma solo desde orden de compra; medio en ninguna pantalla | **Se agrega** al alta manual |
+| Transmisión automática o manual | Configurable | Manual desde el alta; inmediata desde orden de compra | **Se agrega** el ajuste, apagado; la orden de compra no cambia |
+| Motivo del rechazo | Sí | Sí | **Ya estaba** |
+| Corregir y reenviar con el mismo número | Sí | El servidor lo permitía; la pantalla no | **Se agrega** |
+| PDF del documento | Sí | Sí | **Ya estaba** |
+| PDF de la nota de ajuste | No aplica (QUI-1381) | No | **Se agrega** |
+| Estado «en proceso» | «Por confirmar» | Quedaba como rechazado | **Se agrega**, con consulta antes de reenviar |
+| Aviso de declaración cerrada | Sí | No | **Se agrega** al crear la nota de ajuste |
+| Nota de ajuste | En QUI-1381 | Existía, pero sumaba gasto y deuda en vez de restar | **Se corrige** para las nuevas |
+| Evitar doble envío | Sí | Sí, reserva única de la transmisión | **Ya estaba** |
+| Crear desde orden de compra | No aplica | Sí | **Ya estaba**, sin cambios de pasos |
+| Permisos y separación entre tiendas | Solo plataforma | `invoicing:*` y consultas por tienda | **Ya estaba**; lo nuevo usa lo mismo |
+| Proveedor del exterior y otras monedas | Tiene campos de moneda | No | **No aplica**: solo pesos colombianos (T53) |
+| Aprobación y pago del gasto | Flujo propio de plataforma | Cuentas por pagar | **No aplica**: la tienda ya paga desde cuentas por pagar |
+
+## Tasks
+
+- [ ] T1 Servidor: retenciones declaradas, cuenta del gasto, adjunto, faltantes del proveedor
+- [ ] T2 Servidor: «en proceso», corregir, nota de ajuste que resta, PDF de la nota, aviso de declaración
+- [ ] T3 Pantallas: alta, detalle, corrección, ajuste
+- [ ] T4 Specs, PR y reporte
+
+## Log
