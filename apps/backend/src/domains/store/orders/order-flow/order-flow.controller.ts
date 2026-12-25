@@ -228,7 +228,7 @@ export class OrderFlowController {
 
       const result = dto?.seller_code
         ? await this.orderFlowService.payOrderWithSeller(orderId, dto, dto.seller_code)
-        : await this.orderFlowService.payOrder(orderId, dto);
+        : await this.orderFlowService.payOrder(orderId, dto, { allowCodPromise: true });
       await this.auditService.logCustom(
         ctxUser?.id,
         'payment.succeeded',

@@ -546,3 +546,61 @@ describe('OrderPaymentModalComponent — método acordado en el chat', () => {
     expect(await chosen({ agreedMethodId: 99, manualPaymentPending: true })).toEqual(['1']);
   });
 });
+
+describe('OrderPaymentModalComponent — cuándo se ofrece «Pago Contra Entrega»', () => {
+  const method = (id: string, type: string, processing_mode?: string) => ({
+    id,
+    display_name: type,
+    state: 'enabled',
+    system_payment_method: { type, processing_mode },
+  });
+  const offered = (order: Record<string, unknown>, credit = false) => {
+    const fixture = TestBed.createComponent(OrderPaymentModalComponent);
+    fixture.componentRef.setInput('order', { id: 5, grand_total: 595, payments: [], ...order });
+    fixture.componentRef.setInput('isCreditOrder', credit);
+    fixture.componentRef.setInput('paymentMethods', [
+      method('1', 'cash', 'DIRECT'),
+      method('2', 'bank_transfer', 'DIRECT'),
+      // El catálogo del Punto de Venta no trae `processing_mode`.
+      method('9', 'cash_on_delivery'),
+    ]);
+    fixture.detectChanges();
+    const ids = fixture.componentInstance.collectorMethods().map((m) => m.id);
+    fixture.destroy();
+    return ids;
+  };
+
+  beforeEach(async () => {
+    await TestBed.configureTestingModule({
+      imports: [OrderPaymentModalComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: StoreSettingsFacade, useValue: { tipPolicy: signal(null) } },
+      ],
+    })
+      .overrideComponent(OrderPaymentModalComponent, { set: { template: '', imports: [] } })
+      .compileComponents();
+  });
+
+  it('en un domicilio sin despachar, con o sin abono', () => {
+    const abono = { state: 'succeeded', amount: 100 };
+    expect(offered({ state: 'created', delivery_type: 'home_delivery' })).toEqual(['1', '2', '9']);
+    expect(
+      offered({ state: 'created', delivery_type: 'home_delivery', payments: [abono] }),
+    ).toEqual(['1', '2', '9']);
+  });
+
+  it('no donde el servidor lo rechaza: recoger, mostrador, ya enviada o con un pago por confirmar', () => {
+    const rejected = [
+      { state: 'created', delivery_type: 'pickup' },
+      { state: 'created', delivery_type: 'direct_delivery' },
+      { state: 'shipped', delivery_type: 'home_delivery' },
+      { state: 'pending_payment', delivery_type: 'home_delivery', payments: [{ state: 'pending' }] },
+    ];
+    for (const order of rejected) expect(offered(order)).toEqual(['1', '2']);
+  });
+
+  it('el abono a crédito conserva los métodos de siempre', () => {
+    expect(offered({ state: 'pending_payment', payment_form: '2' }, true)).toEqual(['1', '2', '9']);
+  });
+});

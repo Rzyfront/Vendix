@@ -3482,7 +3482,11 @@ export class PosComponent {
           // falla, le decimos qué pasó y dónde verlo.
           this.refreshReadyToPayOrder({
             onRefreshOk: () => {
-              this.toastService.success('Pago registrado correctamente');
+              this.toastService.success(
+                response?.payment_recorded === false
+                  ? 'Queda por cobrar al entregar'
+                  : 'Pago registrado correctamente',
+              );
             },
             onRefreshFail: () => {
               this.toastService.warning(
