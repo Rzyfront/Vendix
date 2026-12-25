@@ -8,6 +8,8 @@ import { ToastService } from '../../../../../../../shared/components/toast/toast
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { STORE_TIMEZONE } from '../../../../../../../shared/services/store-timezone.token';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
+import { NotificationsFacade } from '../../../../../../../core/store/notifications';
+import { NotificationsDropdownComponent } from '../../../../../../../shared/components/notifications-dropdown/notifications-dropdown.component';
 import { FLOOR_CARD, FLOOR_DRAW_SCALE } from './floor-map-motion.util';
 import { TableFloorMapComponent } from './table-floor-map.component';
 
@@ -511,6 +513,7 @@ describe('TableFloorMapComponent información y movimiento', () => {
       providers: [
         provideZonelessChangeDetection(),
         ...DATA_PROVIDERS,
+        { provide: NotificationsFacade, useValue: { notifications: signal([]), unreadCount: signal(0) } },
         { provide: AdminTablesSseService, useValue: { paidSessionIds: signal(new Set()) } },
         { provide: TablesService, useValue: jasmine.createSpyObj('TablesService', ['releaseTable']) },
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error']) },
@@ -1057,11 +1060,11 @@ describe('TableFloorMapComponent información y movimiento', () => {
       ignored(append('<input type="search">'));
       ignored(append('<select><option>1</option></select>'));
       ignored(append('<div contenteditable="true">x</div>'));
-      ignored(append('<button role="tab">x</button>'));
       ignored(document.body, { ctrlKey: true });
       const layers = [
         '<div data-vendix-modal-wrapper>x</div>',
         '<div role="menu">x</div>',
+        '<div class="user-dropdown-container open">x</div>',
         '<div style="position:fixed;inset:0;z-index:100000">x</div>',
       ];
       for (const html of layers) {
@@ -1073,6 +1076,57 @@ describe('TableFloorMapComponent información y movimiento', () => {
       append('<div role="menu" style="display:none">x</div>');
       expect(key('ArrowUp').defaultPrevented).toBeTrue();
       expect(view()).not.toEqual(start);
+    });
+
+    it('con el foco en una pestaña, ← y → son de ella; ↑, ↓ y Escape llegan al plano', () => {
+      reduceMotion(true);
+      const start = whole();
+      const tab = append('<button role="tab">x</button>');
+      for (const name of ['ArrowLeft', 'ArrowRight']) {
+        expect(key(name, tab).defaultPrevented).withContext(name).toBeFalse();
+      }
+      expect(view()).toEqual(start);
+      expect(key('ArrowUp', tab).defaultPrevented).toBeTrue();
+      expect(view()).not.toEqual(start);
+      key('Escape', tab);
+      expect(view()).toEqual(start);
+    });
+
+    it('tocar el plano, en el fondo o en una mesa, suelta el foco de lo que se usó antes', () => {
+      whole();
+      const tab = append('<button role="tab">x</button>');
+      for (const target of [viewport(), tiles()[0]]) {
+        tab.focus();
+        expect(document.activeElement).toBe(tab);
+        fire(target, 'pointerdown', 50, 50, 0);
+        fire(target, 'pointerup', 50, 50, 20);
+        expect(document.activeElement).toBe(document.body);
+      }
+    });
+
+    it('con las notificaciones abiertas no mueve el mapa, y Escape solo las cierra', () => {
+      reduceMotion(true);
+      key('ArrowUp');
+      const before = view();
+      const bell = TestBed.createComponent(NotificationsDropdownComponent);
+      // TestBed quita de la página el componente anterior al crear otro.
+      document.body.appendChild(fixture.nativeElement);
+      extra.push(fixture.nativeElement);
+      fixture.detectChanges();
+      bell.detectChanges();
+      const button = bell.nativeElement.querySelector('.notif-trigger') as HTMLElement;
+      button.click();
+      bell.detectChanges();
+      for (const name of ['ArrowDown', 'ArrowRight']) {
+        expect(key(name).defaultPrevented).withContext(name).toBeFalse();
+      }
+      key('Escape', button);
+      expect(bell.componentInstance.isOpen()).toBeFalse();
+      expect(view()).toEqual(before);
+      bell.detectChanges();
+      key('ArrowDown', button);
+      expect(view()).not.toEqual(before);
+      bell.destroy();
     });
 
     it('sin el plano a la vista, la página se desplaza como siempre', () => {

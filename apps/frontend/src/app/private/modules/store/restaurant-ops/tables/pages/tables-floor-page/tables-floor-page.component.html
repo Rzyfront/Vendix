@@ -37,6 +37,7 @@
     [activeTab]="view()"
     tabsAriaLabel="Mesas a mostrar"
     (tabChanged)="onTabChanged($event)"
+    (click)="releaseTabFocus($event)"
     (actionClicked)="onHeaderAction($event)"
   />
 

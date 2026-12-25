@@ -13,14 +13,18 @@ export const FLOOR_ARROWS: Readonly<Record<string, FloorDirection | undefined>> 
 const OWN_KEYS = [
   'input', 'textarea', 'select', 'audio', 'video', 'iframe',
   '[contenteditable]:not([contenteditable="false"])',
-  ...['textbox', 'searchbox', 'combobox', 'listbox', 'option', 'menu', 'menubar', 'menuitem', 'tab', 'radio',
+  ...['textbox', 'searchbox', 'combobox', 'listbox', 'option', 'menu', 'menubar', 'menuitem', 'radio',
     'slider', 'spinbutton', 'grid', 'tree', 'dialog', 'alertdialog', 'application'].map((role) => `[role="${role}"]`),
   '[aria-haspopup][aria-expanded="true"]',
 ].join(',');
 
 /** Ventanas, menús y listas abiertas aunque el foco no esté en ellas. */
-const OPEN_LAYERS =
-  '[data-vendix-modal-wrapper], [aria-modal="true"], dialog[open], .app-dialog-backdrop, [role="menu"], [role="listbox"]';
+const OPEN_LAYERS = [
+  '[data-vendix-modal-wrapper]', '[aria-modal="true"]', 'dialog[open]', '.app-dialog-backdrop',
+  '[role="menu"]', '[role="listbox"]',
+  // Menú de usuario y notificaciones de la cabecera: no declaran `role`.
+  '.user-dropdown-container.open', '.notif-dropdown-container.open',
+].join(',');
 
 /** El plano está a la vista (al menos la mitad) y nada lo tapa por completo. */
 function isInSight(viewport: HTMLElement): boolean {
@@ -38,7 +42,11 @@ function isInSight(viewport: HTMLElement): boolean {
 
 export function floorOwnsKey(ev: KeyboardEvent, viewport: HTMLElement): boolean {
   if (ev.defaultPrevented || ev.isComposing || ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey) return false;
-  if (ev.target instanceof Element && ev.target.closest(OWN_KEYS)) return false;
+  if (ev.target instanceof Element) {
+    if (ev.target.closest(OWN_KEYS)) return false;
+    // Una pestaña solo usa ← y →: con ↑, ↓ y Escape la página no se desplaza.
+    if ((ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') && ev.target.closest('[role="tab"]')) return false;
+  }
   const layers = Array.from(document.querySelectorAll<HTMLElement>(OPEN_LAYERS));
   if (layers.some((layer) => layer.checkVisibility({ visibilityProperty: true }))) return false;
   return isInSight(viewport);

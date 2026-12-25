@@ -119,6 +119,14 @@ export function focusFloorPart(
   const forward = direction === 'right' || direction === 'down';
   const middle = screenMiddle(size);
   const reach = (on: Axis, zoom: number): number => roomOf(size, on) / zoom;
+  // El mismo corte de todo el salón cuando también parte la franja: así la flecha
+  // contraria llega al otro borde aunque una fila esté algo torcida o incompleta.
+  const partsIn = (set: readonly FloorPoint[], limit: number): FloorPoint[][] => {
+    const shared = partsOf(tables, axis, limit)
+      .map((part) => part.filter((t) => set.includes(t)))
+      .filter((part) => part.length > 0);
+    return shared.length > 1 ? shared : partsOf(set, axis, limit);
+  };
   const last = (parts: FloorPoint[][]): FloorPoint[] => parts[forward ? parts.length - 1 : 0];
   const whole = wholeFloorZoom(tables, size);
   const closest = Math.max(FLOOR_FOCUS.maxZoom, whole * FLOOR_FOCUS.firstStep);
@@ -151,7 +159,7 @@ export function focusFloorPart(
   const isAhead = (part: readonly FloorPoint[]): boolean =>
     (middleOf(part, axis) - center[axis]) * (forward ? 1 : -1) > slack;
   const nextOf = (set: readonly FloorPoint[]): FloorPoint[] | undefined => {
-    const parts = partsOf(set, axis, reach(axis, view.zoom));
+    const parts = partsIn(set, reach(axis, view.zoom));
     return (forward ? parts : parts.reverse()).find(isAhead);
   };
 
@@ -165,7 +173,7 @@ export function focusFloorPart(
 
   const next = nextOf(band);
   if (next) {
-    const halves = partsOf(band, axis, Infinity);
+    const halves = partsIn(band, Infinity);
     const undecided =
       halves.length === 2 &&
       halves.every((half) => spanOf(half, axis) <= reach(axis, view.zoom) + EPSILON) &&
@@ -182,5 +190,5 @@ export function focusFloorPart(
   // Con una sola fila no hay otro lado que acercar: se queda donde está.
   const hasSides = partsOf(tables, axis, Infinity).length > 1;
   const zoom = hasSides ? Math.max(view.zoom, Math.min(closest, view.zoom * FLOOR_FOCUS.nextStep)) : view.zoom;
-  return lookAt(last(partsOf(band, axis, reach(axis, zoom))), zoom, center[cross]);
+  return lookAt(last(partsIn(band, reach(axis, zoom))), zoom, center[cross]);
 }

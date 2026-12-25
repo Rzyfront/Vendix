@@ -947,6 +947,17 @@ export class TableFloorMapComponent {
     if (this.pointers.size === 0) this.suppressClick = this.glideFrame != null || this.travel.active;
     this.panSamples = [];
     this.stopMotion();
+    this.releaseOutsideFocus();
+  }
+
+  /**
+   * El plano cancela el toque y el navegador no quita el foco de lo que se usó
+   * antes (una pestaña, un campo): se suelta aquí para que las flechas lleguen.
+   */
+  private releaseOutsideFocus(): void {
+    const focused = document.activeElement;
+    if (!(focused instanceof HTMLElement) || focused === document.body) return;
+    if (!this.viewport()?.nativeElement.contains(focused)) focused.blur();
   }
 
   private stopMotion(): void {

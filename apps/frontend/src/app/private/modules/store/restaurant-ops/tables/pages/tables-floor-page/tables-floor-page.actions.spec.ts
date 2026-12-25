@@ -5,6 +5,7 @@ import { provideRouter, Router } from '@angular/router';
 import { of, tap } from 'rxjs';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
+import { StickyHeaderComponent } from '../../../../../../../shared/components/sticky-header/sticky-header.component';
 import { DialogService, ToastService } from '../../../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { STORE_TIMEZONE } from '../../../../../../../shared/services/store-timezone.token';
@@ -109,7 +110,7 @@ describe('TablesFloorPageComponent · «⋯» en el plano', () => {
     })
       .overrideComponent(TablesFloorPageComponent, {
         set: {
-          imports: [TableFloorMapComponent, TableActionsMenuComponent, TableQuickActionsComponent],
+          imports: [StickyHeaderComponent, TableFloorMapComponent, TableActionsMenuComponent, TableQuickActionsComponent],
           schemas: [NO_ERRORS_SCHEMA],
         },
       })
@@ -170,5 +171,53 @@ describe('TablesFloorPageComponent · «⋯» en el plano', () => {
     expect(map.cells().find((cell) => cell.table.id === 3)!.displayStatus).toBe('available');
     expect([map.zoom(), map.panX()]).toEqual([1.7, -33]);
     expect(el().querySelector('app-table-floor-map')!.isConnected).toBeTrue();
+  });
+
+  /** QUI-1391 — las flechas tras elegir una pestaña de la cabecera real. */
+  describe('flechas tras elegir una pestaña', () => {
+    const map = () =>
+      fixture.debugElement.query((node) => node.name === 'app-table-floor-map').componentInstance as TableFloorMapComponent;
+    const view = () => [map().zoom(), map().panX(), map().panY()];
+    const tab = (id: string) => el().querySelector<HTMLElement>(`[role="tab"][data-tab-id="${id}"]`)!;
+    const choose = async (id: string, detail: number) => {
+      tab(id).focus();
+      tab(id).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail }));
+      await settle();
+    };
+    /** La tecla llega a donde está el foco, como en el navegador. */
+    const key = async (name: string) => {
+      const ev = new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true });
+      (document.activeElement ?? document.body).dispatchEvent(ev);
+      await settle();
+      return ev;
+    };
+
+    beforeEach(() => {
+      Object.assign(el().style, { position: 'fixed', top: '0', left: '0', width: '700px', zIndex: '99999' });
+      el().style.setProperty('--floor-map-height', '240px');
+    });
+
+    it('con el mouse, en «Mis mesas» y de vuelta en «Todas», mueven el mapa', async () => {
+      for (const id of ['mine', 'occupied', 'all']) {
+        await choose(id, 1);
+        if (id === 'occupied') continue;
+        for (const name of ['ArrowUp', 'ArrowRight']) {
+          map().resetView();
+          await new Promise((resolve) => setTimeout(resolve, 400));
+          const before = view();
+          expect((await key(name)).defaultPrevented).withContext(`${id} ${name}`).toBeTrue();
+          expect(view()).withContext(`${id} ${name}`).not.toEqual(before);
+          expect(fixture.componentInstance.view()).toBe(id as 'mine' | 'all');
+        }
+      }
+    });
+
+    it('con el teclado, la pestaña conserva el foco y ← y → cambian de pestaña', async () => {
+      await choose('mine', 0);
+      expect(document.activeElement).toBe(tab('mine'));
+      await key('ArrowLeft');
+      expect(fixture.componentInstance.view()).toBe('all');
+      expect(document.activeElement).toBe(tab('all'));
+    });
   });
 });

@@ -721,6 +721,15 @@ export class TablesFloorPageComponent implements OnInit {
     );
   }
 
+  /**
+   * Con el plano a la vista, una pestaña elegida con el mouse suelta el foco para
+   * que las flechas muevan el mapa. Con teclado (`detail` 0) lo conserva.
+   */
+  releaseTabFocus(ev: MouseEvent): void {
+    if (ev.detail === 0 || (this.view() !== 'all' && this.view() !== 'mine')) return;
+    if (ev.target instanceof Element) ev.target.closest<HTMLElement>('[role="tab"]')?.blur();
+  }
+
   onTabChanged(id: string): void {
     const view = toFloorView(id);
     const previous = this.view();

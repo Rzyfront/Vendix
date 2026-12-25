@@ -96,6 +96,26 @@ describe('floor-map-focus.util (QUI-1391)', () => {
     expect(press(tables, down, 'up').y).toBeCloseTo(up.y, 3);
   });
 
+  it('con una mesa corrida unos píxeles, la contraria llega al otro borde con el mismo acercamiento', () => {
+    for (const [cols, rows] of [[5, 3], [3, 5], [2, 3], [3, 3]]) {
+      for (let moved = 0; moved < cols * rows; moved++) {
+        for (const by of [-5, 5]) {
+          const straight = grid(cols, rows);
+          const tables = straight.map((t, i) => (i === moved ? { x: t.x + by, y: t.y + by } : t));
+          for (const [go, back] of [['down', 'up'], ['up', 'down'], ['right', 'left'], ['left', 'right']] as const) {
+            const there = press(tables, whole(tables), go);
+            const again = press(tables, there, back);
+            const direct = press(tables, whole(tables), back);
+            const axis = go === 'up' || go === 'down' ? 'y' : 'x';
+            const context = `${cols}x${rows}, mesa ${moved}, ${by} px, ${go}`;
+            expect(again.zoom).withContext(context).toBeCloseTo(there.zoom, 6);
+            expect(Math.abs(center(again)[axis] - center(direct)[axis])).withContext(context).toBeLessThan(10);
+          }
+        }
+      }
+    }
+  });
+
   it('arriba y luego derecha enfoca la esquina superior derecha', () => {
     const tables = grid(10, 10);
     const view = press(tables, whole(tables), 'up', 'right');
