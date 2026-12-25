@@ -12,7 +12,7 @@ import { ToastService } from '../toast/toast.service';
 
 const HIDDEN = 900;
 const PERMISSIONS = [
-  { id: 1, name: 'store:orders:payments:read', status: 'active' },
+  { id: 1, name: 'store:payments:view', status: 'active' },
   { id: 2, name: 'store:orders:order_flow:create', status: 'active' },
   { id: 3, name: 'store:orders:return_orders:create', status: 'active' },
   { id: 4, name: 'store:brands:read', status: 'active' },

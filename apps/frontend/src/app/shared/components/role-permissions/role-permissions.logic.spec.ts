@@ -60,7 +60,7 @@ describe('permisos de un rol por módulo (QUI-1393)', () => {
 
   it('un permiso bloqueado no cambia con ningún atajo', () => {
     const { rows } = buildPermissionCards([
-      { id: 1, name: 'store:orders:payments:read' },
+      { id: 1, name: 'store:payments:view' },
       { id: 2, name: 'store:orders:order_flow:create', locked: true },
     ])[0];
     expect([...applyShortcut(rows, 'none', new Set([1, 2]))]).toEqual([2]);
