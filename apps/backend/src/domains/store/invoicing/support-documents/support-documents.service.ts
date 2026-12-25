@@ -3,6 +3,21 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { S3Service } from '../../../../common/services/s3.service';
 import { S3PathHelper } from '../../../../common/helpers/s3-path.helper';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
+import { RequestContextService } from '../../../../common/context/request-context.service';
+import {
+  localDateString,
+  resolveStoreTimezone,
+} from '../../../../common/utils/store-timezone.util';
+import {
+  applyOfficialWithholding,
+  isCivilDate,
+} from '../../../../common/services/official-fiscal-resolver';
+import { resolveUvt } from '../../../../common/services/uvt-resolver';
+import {
+  VENDOR_SUPPORT_DOCUMENT_ACCOUNT_RULE,
+  matchesEntityRule,
+} from '../../accounting/shared/entity-account-code';
+import { resolveIdentificationType } from '../validators/customer-fiscal-identity.validator';
 import { findClosedDeclarationsOfInvoice } from '../../../fiscal-operations/services/store-support-declarations.util';
 import {
   computeSupportGaps,
@@ -28,6 +43,70 @@ export class SupportDocumentsService {
     private readonly flow: InvoiceFlowService,
   ) {}
 
+  /** Lo que el formulario ofrece: cuentas, retenciones vigentes y ajuste de envío. */
+  async formOptions(on_date?: string) {
+    const { store_id, organization_id } = RequestContextService.getContext()!;
+    const date =
+      on_date ||
+      localDateString(
+        new Date(),
+        await resolveStoreTimezone(this.prisma, Number(store_id)),
+      );
+    if (!isCivilDate(date)) {
+      throw new VendixHttpException(
+        ErrorCodes.OFFICIAL_FISCAL_INVALID,
+        'La fecha debe tener el formato AAAA-MM-DD.',
+      );
+    }
+    const [accounts, concepts, settings] = await Promise.all([
+      this.prisma.chart_of_accounts.findMany({
+        where: { is_active: true, accepts_entries: true },
+        select: { code: true, name: true },
+        orderBy: { code: 'asc' },
+      }),
+      this.prisma.withholding_concepts.findMany({
+        where: { is_active: true },
+        orderBy: [{ withholding_type: 'asc' }, { name: 'asc' }],
+      }),
+      this.prisma.store_settings.findFirst({
+        where: { store_id },
+        select: { settings: true },
+      }),
+    ]);
+    const effective = await applyOfficialWithholding(
+      this.prisma.withoutScope(),
+      concepts,
+      date,
+    );
+    const uvt = effective.some((row) => row.min_uvt_threshold > 0)
+      ? await resolveUvt(this.prisma.withoutScope(), {
+          organization_id: Number(organization_id),
+          year: Number(date.slice(0, 4)),
+        })
+      : null;
+    const codes = new Set<string>();
+    return {
+      auto_emit:
+        (settings?.settings as Record<string, any> | null)?.invoicing
+          ?.support_document?.auto_emit === true,
+      accounts: accounts.filter(
+        ({ code }) =>
+          matchesEntityRule(code, VENDOR_SUPPORT_DOCUMENT_ACCOUNT_RULE) &&
+          !codes.has(code) &&
+          codes.add(code),
+      ),
+      withholding_concepts: effective.map(
+        ({ concept, rate, min_uvt_threshold }) => ({
+          id: concept.id,
+          name: concept.name,
+          withholding_type: concept.withholding_type,
+          rate,
+          min_base: Math.round(min_uvt_threshold * (uvt?.value ?? 0)),
+        }),
+      ),
+    };
+  }
+
   /** Qué le falta a la ficha del proveedor para emitirle un documento soporte. */
   async supplierReadiness(
     supplier_id: number,
@@ -51,6 +130,17 @@ export class SupportDocumentsService {
       supplier,
       draft: {},
     }).filter((gap) => gap.target === 'supplier');
+    // Anexo del documento soporte (DSAJ25a): a un residente solo se le acepta
+    // el NIT del RUT; con cédula la DIAN rechaza y el número ya se gastó.
+    if (resolveIdentificationType(supplier.document_type)?.code === '13') {
+      missing.push({
+        code: 'SUPPLIER_DOCUMENT_TYPE_REQUIRED',
+        field: 'supplier.document_type',
+        label:
+          'La DIAN no acepta cédula en el documento soporte: usa el NIT del RUT del proveedor',
+        target: 'supplier',
+      });
+    }
     return { ready: missing.length === 0, missing };
   }
 

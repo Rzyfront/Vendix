@@ -236,6 +236,14 @@ export class InvoicingController {
     );
   }
 
+  @Get('support-documents/form-options')
+  @Permissions('invoicing:write')
+  async getSupportFormOptions(@Query('on_date') on_date?: string) {
+    return this.response_service.success(
+      await this.support_documents.formOptions(on_date),
+    );
+  }
+
   /** QUI-1382 — qué le falta al proveedor para emitirle un documento soporte. */
   @Get('support-documents/suppliers/:supplierId/readiness')
   @Permissions('invoicing:read')
