@@ -3205,7 +3205,7 @@ export const ErrorCodes = {
   REF_ORDER_EFFECT_PAID_001: {
     code: 'REF_ORDER_EFFECT_PAID_001',
     httpStatus: 409,
-    devMessage: 'El cliente ya volvió a pagar este valor. No se puede dejar como descuento.',
+    devMessage: 'Después de esta devolución entró otro pago, y ese pago cubre primero lo devuelto. Ya no se puede dejar como descuento.',
   },
   REF_ORDER_EFFECT_CHARGING_001: {
     code: 'REF_ORDER_EFFECT_CHARGING_001',

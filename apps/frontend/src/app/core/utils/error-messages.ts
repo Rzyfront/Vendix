@@ -655,7 +655,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   REF_ORDER_EFFECT_NO_DEBT_001:
     'Esta devolución no dejó nada por cobrar.',
   REF_ORDER_EFFECT_PAID_001:
-    'El cliente ya volvió a pagar este valor. No se puede dejar como descuento.',
+    'Después de esta devolución entró otro pago, y ese pago cubre primero lo devuelto. Ya no se puede dejar como descuento.',
   REF_ORDER_EFFECT_CHARGING_001:
     'Hay un pago en curso por este valor. Espera a que termine o anúlalo.',
   REF_ORDER_EFFECT_TABLE_001:
