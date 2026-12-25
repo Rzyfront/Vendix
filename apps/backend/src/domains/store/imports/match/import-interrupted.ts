@@ -289,7 +289,8 @@ async function createdInWindow(
     serial_numbers: {
       from: Prisma.sql`"inventory_serial_numbers" r JOIN "products" p ON p."id" = r."product_id"`,
       tenant: store,
-      and: Prisma.sql`r."status"::text = 'in_stock'`,
+      // In any state: it may have been sold or reserved before «Continuar».
+      and: Prisma.sql`true`,
     },
     product_images_zip: {
       from: Prisma.sql`"product_images" r JOIN "products" p ON p."id" = r."product_id"`,

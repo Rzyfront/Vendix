@@ -448,6 +448,21 @@ describeDestructiveE2E('u3-17 · seriales e imágenes por el Importador completo
     expect(await serialsOf(product)).toEqual([]);
   });
 
+  it('el servidor se cae y un cajero vende uno antes de «Continuar»: la carga reconoce los tres y deshacer solo deja el vendido', async () => {
+    const product = await createProduct(a, 3);
+    const run = await analyze(a, 'corte-venta.csv', csv(list(product.sku, Array.from({ length: 3 }, () => uid('S')))));
+    const goOn = await interrupt(a, run, 'serial_numbers');
+    const [sold, ...free] = (await serialsOf(product)).map((s) => s.id);
+    await db().inventory_serial_numbers.update({ where: { id: sold }, data: { status: 'sold', sold_date: new Date() } });
+    await db().stock_levels.updateMany({ where: { product_id: product.id }, data: { quantity_on_hand: 2, quantity_available: 2 } });
+    await goOn();
+    expect(await runOf(run)).toMatchObject({ status: 'completed' });
+    expect((await rowsOf(run)).flatMap((r) => r.errors ?? [])).toEqual([]);
+    expect((await itemsOf(run)).map((i) => i.entity_id)).toEqual([sold, ...free]);
+    expect(count(await undo(a, run))).toEqual({ reverted: 2, used_downstream: 1 });
+    expect((await serialsOf(product)).map((s) => s.id)).toEqual([sold]);
+  });
+
   it('foto de una lista de IMEI: tras «Leer con IA» se carga y se deshace igual', async () => {
     const product = await createProduct(a, 3);
     const imeis = [imei(), imei(), imei()].map(String);

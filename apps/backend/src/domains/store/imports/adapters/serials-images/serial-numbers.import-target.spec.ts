@@ -8,9 +8,10 @@ import {
 } from '../../../../../../test/imports/two-store.harness';
 import { InventorySerialNumbersService } from '../../../inventory/serial-numbers/inventory-serial-numbers.service';
 import { IMPORT_TARGET_PERMISSIONS, importHandlerPermissionProblems, type ImportRunItem, type ImportStagingRow } from '../../contracts/imports-contract';
+import { nextPageMark, reconcileInterrupted } from '../../match/import-interrupted';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
 import { SERIAL_PARITY_CODE, SerialNumbersImportTarget } from './serial-numbers.import-target';
-import { applyCtx, createProduct, forbidden, inStore, loadPage, revertCtx, setStock, stagingRow, stockUnits, unique } from './serials-images.fakes-spec';
+import { applyCtx, createProduct, forbidden, inStore, itemOf, loadPage, revertCtx, setStock, stagingRow, stockUnits, unique } from './serials-images.fakes-spec';
 
 /**
  * u3-17 · seriales (odd/tasks/importador-universal.md §5.3.1 «Seriales»;
@@ -193,15 +194,25 @@ describeTwoStores('SerialNumbersImportTarget · dos tiendas (Postgres)', () => {
       const run = await h.createRun(h.a);
       const handler = target(h);
       const rows = rowsOf(product.sku, imeis(2), run.table_id, { location: await locationName(h, h.a) });
-      const { items } = await loadPage(h, h.a, run, handler, rows);
-      const [sold, free] = items.map((i) => i.entity_id as number);
+      const startedAt = new Date(Date.now() - 1_000);
+      const { items: lost } = await loadPage(h, h.a, run, handler, rows);
+      const [sold, free] = lost.map((i) => i.entity_id as number);
+      // The page never committed: its serials are there and its items are not.
+      await h.tx.import_run_items.deleteMany({ where: { run_id: run.id } });
       await h.tx.inventory_serial_numbers.updateMany({ where: { id: sold }, data: { status: 'sold', sold_date: new Date() } });
-      const adopted = await inStore(h.a, () =>
-        handler.adoptCreated({ matched: [], unmatched: rows, createdByPage: async (_entity, ids) => new Set(ids) }, applyCtx(h, h.a, run)),
-      );
+
+      const ctx = applyCtx(h, h.a, run);
+      const goOn = (at: Date) => inStore(h.a, () => reconcileInterrupted(handler, rows, nextPageMark(null, rows, handler, null, at), ctx));
+      const { adopted, rejected } = await goOn(startedAt);
       expect(rows.map((row) => adopted.get(row.id)?.entity_id)).toEqual([sold, free]);
-      const later = await inStore(h.a, () => handler.laterActivity(items, revertCtx(h)));
-      expect(later.map((l) => [l.item_id, l.reason])).toEqual([[items[0].id, 'used_downstream']]);
+      expect([...rejected]).toEqual([]);
+      // A sold serial that was there before the page is not its own.
+      expect((await goOn(new Date(Date.now() + 60_000))).adopted.size).toBe(0);
+
+      const after = (await inStore(h.a, () => handler.captureAfter([sold], [], ctx)))[sold] as Record<string, unknown>;
+      const item = await itemOf(h, run, handler.key, rows[0].row_ref, sold, after);
+      const later = await inStore(h.a, () => handler.laterActivity([item], revertCtx(h)));
+      expect(later.map((l) => [l.item_id, l.reason])).toEqual([[item.id, 'used_downstream']]);
     });
   });
 
