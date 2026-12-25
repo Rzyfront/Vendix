@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
@@ -102,6 +102,8 @@ export interface StagingEditResult {
  */
 @Injectable()
 export class ImportStagingService {
+  private readonly logger = new Logger(ImportStagingService.name);
+
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly repo: ImportStagingRepository,
@@ -748,6 +750,29 @@ export class ImportStagingService {
     });
   }
 
+  /**
+   * After «Quitar archivo» (u6-27): the stock sheets of the other files are
+   * validated again, because what they load is what the run creates. The file
+   * is already gone: a failure here is not one of the removal, and the load
+   * rejects by itself the stock of a product nobody creates.
+   */
+  async refreshStockSheets(publicId: string, revision: number): Promise<StagingEditResult> {
+    const run = await this.access.authored(publicId);
+    if (run.revision !== revision || !this.access.isEditable(run)) return { revision };
+    const tables = await this.view.tables(run.id);
+    if (!tables.some((t) => t.target_key === 'inventory_adjustments' && t.movement === 'initial_stock')) return { revision };
+    try {
+      return await this.access.edit(run, revision, async (bumped) => {
+        await this.validation.revalidateStockSheets(bumped, null);
+        await this.decisions.settle(bumped);
+        return { revision: bumped.revision };
+      });
+    } catch (error) {
+      this.logger.warn(`Import run ${publicId}: stock sheets not validated after removing a file: ${(error as Error)?.message}`);
+      return { revision: (await this.access.reload(run)).revision };
+    }
+  }
+
   // ─── Decisions ──────────────────────────────────────────────────────────
 
   /**
@@ -839,7 +864,7 @@ export class ImportStagingService {
             table.id,
             columns.map((c) => (c.ref === column ? { ...c, relation: undefined, decided_by: 'user' } : c)),
           );
-        } else if (['duplicate', 'reactivate_inactive', 'price_change'].includes(card.kind) || this.validation.isTargetCard(table, card.kind)) {
+        } else if (['duplicate', 'location', 'reactivate_inactive', 'price_change'].includes(card.kind) || this.validation.isTargetCard(table, card.kind)) {
           await this.validation.revalidateTable(bumped, table.id);
         }
       }
@@ -1032,6 +1057,8 @@ export class ImportStagingService {
       }
       // The other sheets of its file were compared with its rows.
       await this.validation.revalidateHomonyms(run, table);
+      // …and the stock sheets of the run with what it was going to create.
+      await this.validation.revalidateStockSheets(run, table);
       return;
     }
     const handler = this.registry.require(plan.target);
