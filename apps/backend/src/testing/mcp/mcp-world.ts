@@ -109,13 +109,20 @@ export function mcpWorld() {
     })) as Row[],
     store_api_keys: [] as Row[],
     store_mcp_settings: [
-      { store_id: STORE_A, enabled: true, blocked: false },
-      { store_id: STORE_B, enabled: true, blocked: false },
+      { store_id: STORE_A, enabled: true, blocked: false, changes_enabled: false },
+      { store_id: STORE_B, enabled: true, blocked: false, changes_enabled: false },
     ] as Row[],
     platform_settings: [
       { key: 'mcp_connections', value: { enabled: true } },
     ] as Row[],
     mcp_activity: [] as Row[],
+    mcp_change_requests: [] as Row[],
+    currencies: [{ code: 'COP', symbol: '$', decimal_places: 0 }] as Row[],
+    domain_settings: [
+      { id: 1, store_id: STORE_A, app_type: 'STORE_ADMIN', status: 'active', hostname: 'tienda-a.vendix.com' },
+    ] as Row[],
+    platform_whatsapp_links: [] as Row[],
+    platform_whatsapp_messages: [] as Row[],
     mcp_oauth_clients: [] as Row[],
     mcp_oauth_records: [] as Row[],
   };
@@ -131,6 +138,15 @@ export function mcpWorld() {
     last_used_at: null,
     created_at: new Date(),
   }));
+  prisma.mcp_change_requests = table(
+    rows.mcp_change_requests,
+    (row) => ({
+      ...row,
+      store: rows.stores.find((s) => s.id === row.store_id),
+      api_key: rows.store_api_keys.find((k) => k.id === row.api_key_id),
+    }),
+    () => ({ status: 'pending', result: null, approved_via: null, approved_at: null, finished_at: null }),
+  );
   prisma.mcp_oauth_records = table(
     rows.mcp_oauth_records,
     (row) => ({ ...row, kind_id_hash: { kind: row.kind, id_hash: row.id_hash } }),
@@ -207,5 +223,24 @@ export class FakeCounterRedis {
       exec: async () => steps.map((step) => step()),
     };
     return chain;
+  }
+}
+
+/** Cupos y permisos de un solo uso, con la misma regla de comparar y borrar. */
+export class FakeRedis extends FakeCounterRedis {
+  readonly tokens = new Map<string, string>();
+
+  override async set(key: string, value: any, ...options: unknown[]) {
+    if (!key.startsWith('vexi:confirm')) return super.set(key, value, ...options);
+    this.tokens.set(key, String(value));
+    return 'OK';
+  }
+
+  async eval(_script: string, _keys: number, key: string, fingerprint: string) {
+    const stored = this.tokens.get(key);
+    if (!stored) return 0;
+    if (stored !== fingerprint) return -1;
+    this.tokens.delete(key);
+    return 1;
   }
 }

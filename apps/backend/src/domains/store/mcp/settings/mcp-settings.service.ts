@@ -13,6 +13,8 @@ export interface McpSwitches {
   enabled: boolean;
   /** Lo apaga Vendix solo para esta tienda. */
   blocked: boolean;
+  /** La tienda deja que una IA proponga cambios; nace apagado. */
+  changes_enabled: boolean;
 }
 
 export const isMcpOpen = (s: McpSwitches): boolean =>
@@ -36,13 +38,14 @@ export class McpSettingsService {
       this.platformEnabled(),
       this.prisma.store_mcp_settings.findUnique({
         where: { store_id },
-        select: { enabled: true, blocked: true },
+        select: { enabled: true, blocked: true, changes_enabled: true },
       }),
     ]);
     return {
       platform_enabled,
       enabled: row?.enabled ?? false,
       blocked: row?.blocked ?? false,
+      changes_enabled: row?.changes_enabled ?? false,
     };
   }
 
@@ -110,6 +113,23 @@ export class McpSettingsService {
     return this.switches(owner.store_id);
   }
 
+  /** Apagarlo también frena los cambios que esperan aprobación. */
+  async setChangesEnabled(
+    owner: { store_id: number; organization_id: number; user_id: number },
+    changes_enabled: boolean,
+  ): Promise<void> {
+    await this.saveStore(owner.store_id, { changes_enabled }, owner.user_id);
+    await this.audit.log({
+      userId: owner.user_id,
+      storeId: owner.store_id,
+      organizationId: owner.organization_id,
+      action: 'MCP_CHANGES_SETTING_UPDATED',
+      resource: AuditResource.SETTINGS,
+      resourceId: owner.store_id,
+      newValues: { changes_enabled },
+    });
+  }
+
   async setBlocked(store_id: number, blocked: boolean, user_id: number | null) {
     const store = await this.prisma.stores.findUnique({
       where: { id: store_id },
@@ -155,7 +175,7 @@ export class McpSettingsService {
 
   private async saveStore(
     store_id: number,
-    data: { enabled: boolean } | { blocked: boolean },
+    data: Partial<Omit<McpSwitches, 'platform_enabled'>>,
     updated_by: number | null,
   ): Promise<void> {
     await this.prisma.store_mcp_settings.upsert({

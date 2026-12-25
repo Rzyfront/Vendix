@@ -211,6 +211,7 @@ describe('la contabilidad que ve una IA externa', () => {
     {} as never,
     { takeDay: async () => true } as never,
     { record: async () => undefined } as never,
+    {} as never,
   );
   const ask = async (accion: string, datos: object, personal_data = false) => {
     const answer = await service.callTool(
@@ -220,6 +221,7 @@ describe('la contabilidad que ve una IA externa', () => {
         user_id: 3,
         expires_at: null,
         personal_data,
+        changes: 'not_in_key',
         context: {
           organization_id: 1,
           store_id: 7,

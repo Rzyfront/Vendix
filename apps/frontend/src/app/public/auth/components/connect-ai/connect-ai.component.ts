@@ -123,8 +123,21 @@ const EXPIRY_OPTIONS = [
 
                 <ul class="text-sm space-y-1 text-[var(--color-text-secondary)]">
                   <li>Podrá consultar lo que tú puedes ver en la tienda.</li>
-                  <li>No podrá cambiar nada ni ver contraseñas.</li>
+                  @if (canPropose()) {
+                    <li>Podrá proponer cambios. Tú apruebas cada uno.</li>
+                    <li>No podrá ver contraseñas.</li>
+                  } @else {
+                    <li>No podrá cambiar nada ni ver contraseñas.</li>
+                  }
                 </ul>
+
+                @if (changesEnabled()) {
+                  <app-setting-toggle
+                    formControlName="can_propose"
+                    label="También proponer cambios"
+                    description="Tú apruebas cada uno en Vendix"
+                  ></app-setting-toggle>
+                }
 
                 <app-setting-toggle
                   formControlName="personal_data"
@@ -215,6 +228,7 @@ export class ConnectAiComponent {
   readonly form = new FormGroup({
     store_id: new FormControl<number | null>(null, Validators.required),
     personal_data: new FormControl(false, { nonNullable: true }),
+    can_propose: new FormControl(false, { nonNullable: true }),
     expires_in_days: new FormControl(90, { nonNullable: true }),
     password: new FormControl('', {
       nonNullable: true,
@@ -229,6 +243,23 @@ export class ConnectAiComponent {
     initialValue: this.form.status,
   });
 
+  private readonly storeId = toSignal(this.form.controls.store_id.valueChanges, {
+    initialValue: this.form.controls.store_id.value,
+  });
+  private readonly wantsChanges = toSignal(
+    this.form.controls.can_propose.valueChanges,
+    { initialValue: this.form.controls.can_propose.value },
+  );
+
+  /** Cada tienda decide si deja proponer. */
+  readonly changesEnabled = computed(
+    () =>
+      this.request()?.stores.find(({ id }) => id === Number(this.storeId()))
+        ?.changes_enabled ?? false,
+  );
+  readonly canPropose = computed(
+    () => this.changesEnabled() && this.wantsChanges(),
+  );
   readonly ready = computed(() => this.status() === 'VALID');
   readonly title = computed(() => {
     const name = this.request()?.program.name;
@@ -280,6 +311,7 @@ export class ConnectAiComponent {
       this.service.approve(this.uid, {
         store_id,
         personal_data,
+        can_propose: this.canPropose(),
         expires_in_days: Number(expires_in_days),
         password,
         consent_version: request.consent.version,

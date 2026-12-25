@@ -12,13 +12,15 @@ export interface AiConnectRequest {
   };
   /** Persona de la sesión abierta: autoriza ella, con su contraseña. */
   user: { name: string; email: string };
-  stores: { id: number; name: string }[];
+  /** `changes_enabled`: la tienda deja que una IA proponga cambios. */
+  stores: { id: number; name: string; changes_enabled: boolean }[];
   consent: { version: string; text: string };
 }
 
 export interface AiConnectChoice {
   store_id: number;
   personal_data: boolean;
+  can_propose: boolean;
   expires_in_days: number;
   password: string;
   consent_version: string;

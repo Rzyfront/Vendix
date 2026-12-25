@@ -21,6 +21,7 @@ import {
   PaginationComponent,
 } from '../../../../../shared/components';
 import { formatStoreDateTime } from '../../../../../shared/utils/date.util';
+import { changeStatusView } from '../mcp-changes/mcp-changes.service';
 import { type McpActivity, type McpConnection, McpService } from './mcp.service';
 
 const PAGE_SIZE = 20;
@@ -58,9 +59,7 @@ const OUTCOME: Record<McpActivity['outcome'], { label: string; variant: BadgeVar
                 <p class="text-sm text-text-primary">{{ row.title }}</p>
                 <p class="text-xs text-text-secondary">{{ date(row.created_at) }}</p>
               </div>
-              <app-badge size="xs" [variant]="outcome[row.outcome].variant">
-                {{ outcome[row.outcome].label }}
-              </app-badge>
+              <app-badge size="xs" [variant]="row.badge.variant">{{ row.badge.label }}</app-badge>
             </li>
           } @empty {
             <li class="py-3 text-sm text-text-secondary">Aún no ha consultado nada.</li>
@@ -90,8 +89,14 @@ export class McpActivityModalComponent {
   readonly connection = model<McpConnection | null>(null);
 
   protected readonly pageSize = PAGE_SIZE;
-  protected readonly outcome = OUTCOME;
-  protected readonly rows = signal<McpActivity[] | null>(null);
+  private readonly activity = signal<McpActivity[] | null>(null);
+  /** A proposal shows how it ended up: being answered is not being applied. */
+  protected readonly rows = computed(() =>
+    this.activity()?.map((row) => ({
+      ...row,
+      badge: row.change_status ? changeStatusView(row.change_status) : OUTCOME[row.outcome],
+    })),
+  );
   protected readonly total = signal(0);
   protected readonly page = signal(1);
   protected readonly error = signal('');
@@ -116,14 +121,14 @@ export class McpActivityModalComponent {
     const run = ++this.run;
     this.page.set(page);
     this.error.set('');
-    this.rows.set(null);
+    this.activity.set(null);
     this.api
       .activity(id, page, PAGE_SIZE)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: ({ rows, total }) => {
           if (run !== this.run) return;
-          this.rows.set(rows);
+          this.activity.set(rows);
           this.total.set(total);
         },
         error: (error: unknown) => {

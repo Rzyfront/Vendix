@@ -1261,6 +1261,13 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
 
   // ── Integraciones ─────────────────────────────────────────────────────────
   admin(
+    'mcp_change_approval',
+    'integrations',
+    'Cambio propuesto por una IA',
+    'Cuando la inteligencia artificial que conectaste propone un cambio y espera tu aprobación. Le llega solo a quien creó la conexión.',
+    { keywords: ['ia', 'mcp', 'claude', 'aprobar', 'cambio'], delivery: 'targeted' },
+  ),
+  admin(
     'notification_flow_attention',
     'integrations',
     'Notificación que requiere atención',

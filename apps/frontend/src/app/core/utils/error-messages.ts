@@ -795,6 +795,11 @@ export const ERROR_MESSAGES: Record<string, string> = {
   MCP_UNAVAILABLE:
     'La conexión no está disponible en este momento. Intenta de nuevo.',
   MCP_CONNECTION_NOT_FOUND: 'No se encontró la conexión.',
+  MCP_CHANGE_NOT_FOUND: 'No se encontró ese cambio.',
+  MCP_CHANGE_OTHER_STORE:
+    'Ese cambio es de otra de tus tiendas. Entra a esa tienda para verlo.',
+  MCP_CHANGES_DISABLED:
+    'Esta tienda no permite que una inteligencia artificial proponga cambios.',
   MCP_CONNECTION_LIMIT_USER:
     'Ya tienes 5 conexiones activas en esta tienda. Desconecta una en Conectores › Inteligencia artificial (MCP) para crear otra.',
   MCP_CONNECTION_LIMIT_STORE:

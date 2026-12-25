@@ -11,6 +11,9 @@ export type AssistantCommand =
   | { kind: 'approve'; id: number }
   | { kind: 'discard'; id: number }
   | { kind: 'transfer'; id: number }
+  /** Cambio que propuso una IA externa (QUI-1385). */
+  | { kind: 'mcp_approve'; id: number }
+  | { kind: 'mcp_discard'; id: number }
   | { kind: 'ask'; question: string };
 
 export const CHOICE = {
@@ -22,6 +25,8 @@ export const CHOICE = {
   approve: (id: number) => `wa:approve:${id}`,
   discard: (id: number) => `wa:discard:${id}`,
   transfer: (id: number) => `wa:transfer:${id}`,
+  approveMcp: (id: number) => `wa:mcp-approve:${id}`,
+  discardMcp: (id: number) => `wa:mcp-discard:${id}`,
 };
 
 const QUERY_KEYS: FixedQueryKey[] = ['sales', 'low_stock', 'cash', 'payments', 'orders'];
@@ -89,7 +94,7 @@ export const looksLikeAmount = (text: string): boolean => /^\s*\$?[\s\d.,']*\d[\
 export function readChoice(id: string): AssistantCommand | null {
   if (id === CHOICE.menu) return { kind: 'menu' };
   if (id === CHOICE.support) return { kind: 'support' };
-  const [, scope, value] = /^wa:(stores|store|query|approve|discard|transfer):(\w+)$/.exec(id) ?? [];
+  const [, scope, value] = /^wa:(stores|store|query|approve|discard|transfer|mcp-approve|mcp-discard):(\w+)$/.exec(id) ?? [];
   if (scope === 'query') {
     const query = QUERY_KEYS.find((key) => key === value);
     return query ? { kind: 'query', query } : null;
@@ -98,5 +103,7 @@ export function readChoice(id: string): AssistantCommand | null {
   if (number < 1) return null;
   if (scope === 'stores') return { kind: 'stores', page: number };
   if (scope === 'approve' || scope === 'discard' || scope === 'transfer') return { kind: scope, id: number };
+  if (scope === 'mcp-approve') return { kind: 'mcp_approve', id: number };
+  if (scope === 'mcp-discard') return { kind: 'mcp_discard', id: number };
   return scope === 'store' ? { kind: 'choose_store', store_id: number } : null;
 }

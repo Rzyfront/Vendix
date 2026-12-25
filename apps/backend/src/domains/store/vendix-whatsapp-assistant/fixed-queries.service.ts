@@ -13,6 +13,7 @@ import { AssistantStore } from '../../../vendix-whatsapp/assistant/vendix-whatsa
 import { InventoryAnalyticsQueryDto, SalesAnalyticsQueryDto } from '../analytics/dto/analytics-query.dto';
 import { InventoryAnalyticsService } from '../analytics/services/inventory-analytics.service';
 import { SalesAnalyticsService } from '../analytics/services/sales-analytics.service';
+import { storeMoney } from '../change-approvals/store-money';
 import { QuerySessionDto } from '../cash-registers/dto/query-session.dto';
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import { SettingsService } from '../settings/settings.service';
@@ -164,21 +165,8 @@ export class FixedQueriesService {
     return this.moneyFormat(true);
   }
 
-  private async moneyFormat(exact = false): Promise<(value: number) => string> {
-    const code = await this.settings.getStoreCurrency();
-    const currency = await this.global_prisma.currencies.findUnique({
-      where: { code },
-      select: { symbol: true, decimal_places: true },
-    });
-    const symbol = currency?.symbol ?? '$';
-    const decimals = currency?.decimal_places ?? 2;
-    return (value) => {
-      const digits = exact && !Number.isInteger(value) ? Math.max(decimals, 2) : decimals;
-      return `${value < 0 ? '-' : ''}${symbol}${Math.abs(value).toLocaleString('es-CO', {
-        minimumFractionDigits: digits,
-        maximumFractionDigits: digits,
-      })}`;
-    };
+  private moneyFormat(exact = false): Promise<(value: number) => string> {
+    return storeMoney(this.settings, this.global_prisma, exact);
   }
 }
 

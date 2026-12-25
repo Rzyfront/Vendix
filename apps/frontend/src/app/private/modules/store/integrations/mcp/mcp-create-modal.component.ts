@@ -59,8 +59,23 @@ const EXPIRY: SelectorOption[] = [
         />
         <div>
           <p class="text-xs font-semibold text-text-primary">Qué permite</p>
-          <p class="mt-1 text-sm text-text-primary">Solo consultar lo que tú puedes ver.</p>
+          <p class="mt-1 text-sm text-text-primary">
+            {{ canPropose() ? 'Consultar lo que tú puedes ver y proponer cambios.' : 'Solo consultar lo que tú puedes ver.' }}
+          </p>
         </div>
+        @if (changesEnabled()) {
+          <div class="flex items-center gap-4">
+            <div class="min-w-0 flex-1">
+              <p class="text-sm font-semibold text-text-primary">También proponer cambios</p>
+              <p class="text-xs text-text-secondary">Tú apruebas cada uno en Vendix</p>
+            </div>
+            <app-toggle
+              ariaLabel="También proponer cambios"
+              [checked]="canPropose()"
+              (toggled)="canPropose.set($event)"
+            />
+          </div>
+        }
         <div class="flex items-center gap-4">
           <div class="min-w-0 flex-1">
             <p class="text-sm font-semibold text-text-primary">Mostrar datos personales</p>
@@ -114,11 +129,13 @@ export class McpCreateModalComponent {
 
   readonly isOpen = model(false);
   readonly consent = input<McpSettings['consent']>();
+  readonly changesEnabled = input(false);
   readonly created = output<McpConnectionCreated>();
 
   protected readonly expiry = EXPIRY;
   readonly name = signal('');
   readonly personalData = signal(false);
+  readonly canPropose = signal(false);
   readonly days = signal(DEFAULT_DAYS);
   readonly password = signal('');
   readonly accepted = signal(false);
@@ -145,6 +162,7 @@ export class McpCreateModalComponent {
       .create({
         name: this.name().trim(),
         personal_data: this.personalData(),
+        can_propose: this.changesEnabled() && this.canPropose(),
         expires_in_days: Number(this.days()),
         password: this.password(),
         consent_version: consent.version,
@@ -166,6 +184,7 @@ export class McpCreateModalComponent {
   private reset(): void {
     this.name.set('');
     this.personalData.set(false);
+    this.canPropose.set(false);
     this.days.set(DEFAULT_DAYS);
     this.password.set('');
     this.accepted.set(false);

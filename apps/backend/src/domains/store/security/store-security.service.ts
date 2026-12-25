@@ -349,7 +349,9 @@ export class StoreSecurityService {
       detail:
         row.action === AuditAction.SESSION_CLOSED
           ? this.closedDetail(row.metadata)
-          : null,
+          : row.action === 'MCP_CHANGE_APPROVED'
+            ? this.aiChangeDetail(row.metadata)
+            : null,
       ip_address: row.ip_address,
       created_at: row.created_at,
     }));
@@ -659,6 +661,22 @@ export class StoreSecurityService {
     return typeof metadata.closed === 'number'
       ? `${metadata.closed} ${metadata.closed === 1 ? 'sesión' : 'sesiones'}`
       : null;
+  }
+
+  /** Desde qué conexión de IA vino el cambio y si quedó. */
+  private aiChangeDetail(metadata: Prisma.JsonValue): string | null {
+    if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
+      return null;
+    }
+    const { connection_name, status } = metadata;
+    if (typeof connection_name !== 'string') return null;
+    const result =
+      status === 'applied'
+        ? 'Aplicado'
+        : status === 'unknown'
+          ? 'Por revisar'
+          : 'No se aplicó';
+    return `${connection_name} · ${result}`;
   }
 
   /** Días completos en la zona horaria de la tienda; un extremo puede faltar. */

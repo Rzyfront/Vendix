@@ -7443,6 +7443,21 @@ export const ErrorCodes = {
     httpStatus: 404,
     devMessage: 'No se encontró la conexión.',
   },
+  MCP_CHANGE_NOT_FOUND: {
+    code: 'MCP_CHANGE_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'No se encontró ese cambio.',
+  },
+  MCP_CHANGE_OTHER_STORE: {
+    code: 'MCP_CHANGE_OTHER_STORE',
+    httpStatus: 409,
+    devMessage: 'Ese cambio es de otra de tus tiendas. Entra a esa tienda para verlo.',
+  },
+  MCP_CHANGES_DISABLED: {
+    code: 'MCP_CHANGES_DISABLED',
+    httpStatus: 403,
+    devMessage: 'Esta tienda no permite que una inteligencia artificial proponga cambios.',
+  },
   MCP_CONNECTION_LIMIT_USER: {
     code: 'MCP_CONNECTION_LIMIT_USER',
     httpStatus: 409,

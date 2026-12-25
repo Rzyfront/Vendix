@@ -3,6 +3,7 @@ import { Injectable, inject } from '@angular/core';
 import { Observable, map } from 'rxjs';
 
 import { environment } from '../../../../../../environments/environment';
+import type { McpChangeStatus } from '../mcp-changes/mcp-changes.service';
 
 /** See and use this section. The server checks it again on every request. */
 export const MCP_CONNECT_PERMISSION = 'store:integrations:mcp';
@@ -16,6 +17,8 @@ export interface McpSettings {
   blocked: boolean;
   /** Turns it on, and sees and disconnects everybody's. */
   can_manage: boolean;
+  /** This store lets an AI propose changes. */
+  changes_enabled: boolean;
   consent: { version: string; text: string };
 }
 
@@ -25,6 +28,7 @@ export interface McpConnection {
   prefix: string;
   status: 'active' | 'expired' | 'revoked';
   personal_data: boolean;
+  can_propose: boolean;
   is_mine: boolean;
   user_name: string | null;
   last_used_at: string | null;
@@ -38,6 +42,7 @@ export type McpConnectionCreated = McpConnection & { secret: string };
 export interface CreateMcpConnection {
   name: string;
   personal_data: boolean;
+  can_propose: boolean;
   expires_in_days: number;
   password: string;
   consent_version: string;
@@ -47,6 +52,8 @@ export interface McpActivity {
   id: number;
   title: string;
   outcome: 'ok' | 'error' | 'denied' | 'limited';
+  /** How the change it proposed ended up; `null` when it left none. */
+  change_status: McpChangeStatus | null;
   created_at: string;
 }
 
