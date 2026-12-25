@@ -79,6 +79,8 @@
           <span class="text-xs text-text-muted">
             @if (!selectedTax()) {
               Precio base del plan, sin impuestos.
+            } @else if (taxNotCharged()) {
+              <!-- El aviso de abajo ya dice qué se cobra. -->
             } @else if (taxInclusive()) {
               Ya incluye el impuesto.
             } @else {
