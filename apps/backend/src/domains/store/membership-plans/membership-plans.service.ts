@@ -153,12 +153,31 @@ export class MembershipPlansService {
   async withTax<T extends PlanTaxFields>(
     plans: T[],
   ): Promise<Array<T & { tax_breakdown?: PlanTaxBreakdown | null }>> {
+    if (!plans.some((plan) => plan.tax_category_id)) return plans;
+    // Una lista entera lee la tienda una vez, y cada impuesto una vez.
+    const store_id = this.requireStoreId();
+    const issuer = await this.shippingTax.issuerContext(store_id);
+    const rows = new Map<string, ReturnType<ShippingTaxService['taxRowsForCategory']>>();
+    const rowFor = (tax_category_id: number, tax_is_inclusive: boolean) => {
+      const key = `${tax_category_id}:${tax_is_inclusive}`;
+      const known =
+        rows.get(key) ??
+        this.shippingTax.taxRowsForCategory(null, {
+          tax_category_id,
+          tax_is_inclusive,
+          store_id,
+          issuer,
+        });
+      rows.set(key, known);
+      return known;
+    };
     return Promise.all(
-      plans.map(async (plan) =>
-        plan.tax_category_id
-          ? { ...plan, tax_breakdown: toPlanTaxBreakdown(await this.chargeFor(plan)) }
-          : plan,
-      ),
+      plans.map(async (plan) => {
+        if (!plan.tax_category_id) return plan;
+        const [row] = await rowFor(plan.tax_category_id, plan.tax_is_inclusive ?? false);
+        const charge = row ? buildPlanCharge(Number(plan.price ?? 0), row) : null;
+        return { ...plan, tax_breakdown: toPlanTaxBreakdown(charge) };
+      }),
     );
   }
 

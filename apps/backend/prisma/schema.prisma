@@ -4347,6 +4347,9 @@ model refund_items {
   /// de 50 repone 50, no 1. `null` = la línea no vendió en presentación y se
   /// repone `quantity`.
   stock_units_consumed    Int?
+  /// QUI-1376 — de `quantity`, cuántas ya habían vuelto con la ruta de despacho.
+  /// `null` = reembolso anterior a la columna o línea que no volvió con una ruta.
+  route_returned_quantity Int?
   location_id             Int?
   reason                  String?
   // QUI-431 serial tracking — immutable CSV snapshot of serial numbers returned
