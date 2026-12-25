@@ -879,7 +879,7 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
       const panel = { panel_ui: { STORE_ADMIN: { pos: true } } };
       await db.user_settings.create({ data: { user_id: laura, config: panel } });
       const config = async () =>
-        (await db.user_settings.findUnique({ where: { user_id: laura } })).config;
+        (await db.user_settings.findUnique({ where: { user_id: laura } }))?.config;
 
       await silence.saveQuiet(laura, always_quiet);
       expect(await config()).toEqual({ ...panel, notice_silence: { quiet: always_quiet, paused_until: null } });
@@ -892,7 +892,7 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
 
       await silence.reset(laura);
       expect(await config()).toEqual(panel);
-      expect((await wa_hours()).quiet_enabled).toBe(false);
+      expect((await wa_hours())?.quiet_enabled).toBe(false);
       expect((await silence.view(laura, store)).quiet.enabled).toBe(false);
       expect(await code(silence.saveQuiet(laura, { ...always_quiet, end: '00:01' }))).toBe(
         'VENDIX_WHATSAPP_QUIET_INVALID',
