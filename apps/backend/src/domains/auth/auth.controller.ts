@@ -38,6 +38,7 @@ import { MarkPanelUiSeenDto } from './dto/mark-panel-ui-seen.dto';
 import { SaveBannerDismissalsDto } from './dto/save-banner-dismissals.dto';
 import { SaveReadingPreferencesDto } from './dto/save-reading-preferences.dto';
 import { SavePanelOrderDto } from './dto/save-panel-order.dto';
+import { SaveStartMenuDto } from './dto/save-start-menu.dto';
 import { Public } from './decorators/public.decorator';
 import { Roles } from './decorators/roles.decorator';
 import { RolesGuard } from './guards/roles.guard';
@@ -354,6 +355,21 @@ export class AuthController {
         error.status || 400,
       );
     }
+  }
+
+  /**
+   * QUI-1395 · Pantalla de inicio y favoritos de quien inició sesión. El usuario
+   * sale del token: nadie los cambia a otra persona.
+   */
+  @Put('settings/start-menu')
+  @ApiOperation({ summary: 'Guardar mi pantalla de inicio y mis favoritos' })
+  @ApiBearerAuth()
+  async saveStartMenu(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: SaveStartMenuDto,
+  ) {
+    const start_menu = await this.authService.saveStartMenu(req.user.id, body);
+    return this.responseService.success({ start_menu }, 'Inicio y menú guardados');
   }
 
   /**

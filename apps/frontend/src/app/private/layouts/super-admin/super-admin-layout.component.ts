@@ -20,6 +20,7 @@ import { ActiveTenantContextService } from '../../../core/services/active-tenant
 import { PaywallOutletComponent } from '../../../shared/components/ai-paywall-modal/paywall-outlet.component';
 import { FiscalGateOutletComponent } from '../../../core/components/fiscal-gate-outlet.component';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
+import { MenuCompactService } from '../../../core/services/menu-compact.service';
 import { PullToRefreshDirective } from '../../../shared/directives/pull-to-refresh.directive';
 import { SupportService } from '../../modules/super-admin/support/services/support.service';
 import { timer } from 'rxjs';
@@ -51,7 +52,8 @@ import { PanelHistoryService } from '../../../shared/services/panel-history.serv
         subtitle="Super Administrador"
         [vlink]="organizationSlug() || currentVlink"
         [collapsed]="sidebarCollapsed()"
-        (expandSidebar)="toggleSidebar()"
+        (expandSidebar)="menuCompact.expandForNow()"
+        (itemChosen)="menuCompact.restore()"
       >
       </app-sidebar>
 
@@ -181,7 +183,9 @@ export class SuperAdminLayoutComponent {
   });
 
   // --- Local state signals ---
-  readonly sidebarCollapsed = signal(false);
+  /** QUI-1395: amplio o compacto, recordado en este equipo. */
+  protected readonly menuCompact = inject(MenuCompactService);
+  readonly sidebarCollapsed = this.menuCompact.collapsed;
 
   // --- Support tickets open count ---
   private readonly openTicketsCount = signal(0);
@@ -594,7 +598,7 @@ export class SuperAdminLayoutComponent {
     if (this.sidebarRef?.isMobile()) {
       this.sidebarRef.toggleSidebarState();
     } else {
-      this.sidebarCollapsed.update((v) => !v);
+      this.menuCompact.toggle();
     }
   }
 

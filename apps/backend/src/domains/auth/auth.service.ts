@@ -13,6 +13,12 @@ import {
   mergeBannerDismissals,
 } from './utils/banner-dismissals.util';
 import {
+  START_MENU_CONFIG_KEY,
+  toStoredStartMenu,
+  type StartMenuPreference,
+  type StoredStartMenu,
+} from './utils/start-menu.util';
+import {
   Injectable,
   Logger,
   ConflictException,
@@ -649,10 +655,12 @@ export class AuthService {
   async updateSettings(userId: number, updateSettingsDto: any) {
     const { config } = updateSettingsDto;
 
-    // Cada una de estas llaves tiene su propia ruta de guardado:
-    // `banner_dismissals` (QUI-1286), `panel_order` (QUI-1392) y `reading`
-    // (QUI-1395). El cliente manda
-    // aquí su `config` completo, que puede venir viejo de otra sesión: se
+    // QUI-1286 · `banner_dismissals` solo lo escribe `PUT /auth/banner-dismissals`
+    // y las preferencias propias, cada una por su ruta: `panel_order` (QUI-1392)
+    // en `PUT /auth/panel-order`, `start_menu` (QUI-1395) en
+    // `PUT /auth/settings/start-menu` y `reading`
+    // (QUI-1395) en la suya. El cliente manda aquí su `config`
+    // completo, que puede venir viejo de otra sesión: se
     // ignoran esas llaves y se conservan las del servidor.
     let nextConfig = config;
     if (config && typeof config === 'object' && !Array.isArray(config)) {
@@ -668,6 +676,7 @@ export class AuthService {
       for (const key of [
         BANNER_DISMISSALS_CONFIG_KEY,
         PANEL_ORDER_KEY,
+        START_MENU_CONFIG_KEY,
         READING_CONFIG_KEY,
       ]) {
         delete nextConfig[key];
@@ -787,6 +796,37 @@ export class AuthService {
         where: { user_id: userId },
         update: { config: updated, updated_at: new Date() },
         create: { user_id: userId, config: updated },
+      });
+    });
+    return next;
+  }
+
+  /**
+   * QUI-1395 · Guarda la pantalla de inicio y los favoritos de quien inició
+   * sesión, sin tocar el resto de su configuración. Todo de fábrica quita la
+   * llave. La fila se bloquea para que dos guardados seguidos no se pisen.
+   */
+  async saveStartMenu(
+    userId: number,
+    preference: StartMenuPreference,
+  ): Promise<StoredStartMenu | null> {
+    const next = toStoredStartMenu(preference);
+
+    await this.prismaService.$transaction(async (tx: any) => {
+      await tx.$queryRaw`SELECT 1 FROM user_settings WHERE user_id = ${userId} FOR UPDATE`;
+      const existing = await tx.user_settings.findUnique({
+        where: { user_id: userId },
+        select: { config: true },
+      });
+      const { [START_MENU_CONFIG_KEY]: previous, ...rest } = (existing?.config ??
+        {}) as Record<string, any>;
+      if (!next && previous === undefined) return;
+
+      const config = next ? { ...rest, [START_MENU_CONFIG_KEY]: next } : rest;
+      await tx.user_settings.upsert({
+        where: { user_id: userId },
+        update: { config, updated_at: new Date() },
+        create: { user_id: userId, config },
       });
     });
     return next;

@@ -510,6 +510,21 @@ export const authReducer = createReducer(
 
   on(AuthActions.markPanelUiSeenFailure, (state) => state),
 
+  // QUI-1395: solo cambia inicio y favoritos; el resto de la config queda.
+  on(AuthActions.startMenuSynced, (state, { preference }) => {
+    if (!state.user) return state;
+    const currentSettings = state.user_settings || {};
+    const newState = {
+      ...state,
+      user_settings: {
+        ...currentSettings,
+        config: { ...(currentSettings.config || {}), start_menu: { STORE_ADMIN: preference } },
+      },
+    };
+    saveAuthState(newState);
+    return newState;
+  }),
+
   // QUI-1395: solo cambia «Lectura y listas»; el resto de la config queda.
   on(AuthActions.readingPreferencesSynced, (state, { reading }) => {
     const currentSettings = state.user_settings || {};

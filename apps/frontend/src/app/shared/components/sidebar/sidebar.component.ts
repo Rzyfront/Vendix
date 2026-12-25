@@ -275,6 +275,31 @@ export interface MenuItem {
 
       <!-- Menu Items -->
       <nav class="menu-wrapper">
+        @if (favorites().length) {
+          <section class="menu-favorites" aria-label="Favoritos" data-testid="sidebar-favorites">
+            <p class="menu-favorites-title" aria-hidden="true">
+              <app-icon name="star" [size]="12"></app-icon>
+              <span class="menu-text">Favoritos</span>
+            </p>
+            <ul class="menu-list">
+              @for (item of favorites(); track item.route) {
+                <li>
+                  <a
+                    [routerLink]="item.route"
+                    routerLinkActive="active"
+                    [routerLinkActiveOptions]="{ exact: !!item.exactActive }"
+                    class="menu-item"
+                    [attr.title]="compactTitle(item)"
+                    (click)="onMenuItemClick(item)"
+                  >
+                    <app-icon [name]="item.icon" [size]="18" class="flex-shrink-0"></app-icon>
+                    <span class="menu-text">{{ item.label }}</span>
+                  </a>
+                </li>
+              }
+            </ul>
+          </section>
+        }
         <ul class="menu-list">
           @for (item of menuItems(); track item.label) {
             <li>
@@ -302,6 +327,7 @@ export interface MenuItem {
                   type="button"
                   class="menu-item"
                   [class.active]="isSectionsActive(item)"
+                  [attr.title]="compactTitle(item)"
                   [attr.aria-haspopup]="isMobile() ? null : 'dialog'"
                   (click)="onSectionsItemClick(item)"
                 >
@@ -321,6 +347,7 @@ export interface MenuItem {
                   #rla="routerLinkActive"
                   [class.active]="rla.isActive"
                   class="menu-item"
+                  [attr.title]="compactTitle(item)"
                   (click)="onMenuItemClick(item)"
                 >
                   <app-icon
@@ -342,7 +369,11 @@ export interface MenuItem {
                   }
                 </a>
               } @else {
-                <button (click)="toggleSubmenu(item.label)" class="menu-item">
+                <button
+                  (click)="toggleSubmenu(item.label)"
+                  class="menu-item"
+                  [attr.title]="compactTitle(item)"
+                >
                   <app-icon
                     [name]="item.icon"
                     [size]="item.iconSize || 18"
@@ -438,6 +469,8 @@ export interface MenuItem {
 export class SidebarComponent implements AfterViewInit {
   // --- Inputs ---
   readonly menuItems = input<MenuItem[]>([]);
+  /** QUI-1395: atajos de la persona, tomados de `menuItems`. Van de primeros. */
+  readonly favorites = input<MenuItem[]>([]);
   readonly title = input<string>('Vendix Corp');
   readonly vlink = input<string>('vlink-slug');
   /** False hides the public-page link (apps without a public page). */
@@ -451,6 +484,8 @@ export class SidebarComponent implements AfterViewInit {
 
   // --- Outputs ---
   readonly expandSidebar = output<void>();
+  /** QUI-1395: se eligió una entrada; abrir un grupo no cuenta. */
+  readonly itemChosen = output<void>();
   /** An entry with `sectionsRoute` was chosen: the layout opens its modal. */
   readonly sectionsRequested = output<MenuItem>();
 
@@ -568,7 +603,8 @@ export class SidebarComponent implements AfterViewInit {
   getSidebarClasses(): string {
     const classes = ['sidebar'];
 
-    if (this.collapsed()) {
+    // En celular el menú siempre va completo, con su pie (QUI-1395).
+    if (this.collapsed() && !this.isMobile()) {
       classes.push('collapsed');
     }
 
@@ -710,6 +746,7 @@ export class SidebarComponent implements AfterViewInit {
     // desde la sección "Módulos del Panel" en Settings → General; un click
     // de sidebar ya no debe mermar silenciosamente ese contador.
     void item;
+    this.itemChosen.emit();
 
     // Close mobile sidebar when menu item is clicked
     if (this.isMobile()) {
@@ -727,6 +764,11 @@ export class SidebarComponent implements AfterViewInit {
       return;
     }
     this.sectionsRequested.emit(item);
+  }
+
+  /** Con el menú compacto solo se ve el ícono: el nombre va al pasar el cursor. */
+  protected compactTitle(item: MenuItem): string | null {
+    return this.collapsed() && !this.isMobile() ? item.label : null;
   }
 
   /** Lit on its sections page and on the screens of its children. */
