@@ -57,6 +57,8 @@ import {
 import {
   CARD_TERMINAL_DUE_ORDER_SELECT,
   resolveNoteCardTerminalDue,
+  withoutPaymentResponses,
+  withoutRoutePaymentResponses,
 } from './utils/card-terminal-due';
 import {
   STOP_NOTE_ITEMS_SELECT,
@@ -622,7 +624,7 @@ export class DispatchRoutesService {
             previous_driver: null,
           });
         }
-        return created;
+        return withoutRoutePaymentResponses(created);
       } catch (error) {
         if (
           error instanceof Prisma.PrismaClientKnownRequestError &&
@@ -807,6 +809,7 @@ export class DispatchRoutesService {
         card_due_amount,
         dispatch_note: {
           ...dn,
+          order: withoutPaymentResponses(dn.order),
           customer_name: resolveCustomerSnapshotName(
             dn.customer_name,
             dn.customer,
@@ -1088,7 +1091,7 @@ export class DispatchRoutesService {
     );
     this.routeFlow.emitConfirmedNotes(confirmedPayloads);
     emitCarrierRouteUpdated(this.eventEmitter, store_id, updated, 'stops_added');
-    return updated;
+    return withoutRoutePaymentResponses(updated);
   }
 
   async update(id: number, dto: UpdateDispatchRouteDto) {
@@ -1167,7 +1170,7 @@ export class DispatchRoutesService {
       emitCarrierRouteUpdated(this.eventEmitter, store_id, updated, 'edited');
     }
 
-    return updated;
+    return withoutRoutePaymentResponses(updated);
   }
 
   /**
@@ -1357,7 +1360,7 @@ export class DispatchRoutesService {
       previous_driver: effectiveDriverUserId(route),
     });
 
-    return updated;
+    return withoutRoutePaymentResponses(updated);
   }
 
   /**

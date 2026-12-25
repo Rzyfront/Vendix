@@ -1015,7 +1015,7 @@ describeDestructiveE2E('Cierre rápido de ruta contra Postgres real (QUI-1376)',
       ]);
     });
 
-    it('con datáfono pendiente dice cuánto cobrar de verdad y no toca ese pago', async () => {
+    it('con datáfono pendiente dice cuánto cobrar y baja ese pago por lo que volvió', async () => {
       const lines: Array<[number, number]> = [[5, 20_000]];
       const shop = await openRoute([
         { order: 'a', lines, terminal: true }, // vuelven 2 de 5
@@ -1056,20 +1056,125 @@ describeDestructiveE2E('Cierre rápido de ruta contra Postgres real (QUI-1376)',
           s.delivered_amount, s.card_due_amount, s.card_undiscounted, s.refund_due, s.already_paid,
         ]),
       ).toEqual([
-        [60_000, 60_000, 40_000, 0, 0],
+        [60_000, 60_000, 0, 0, 0],
         [100_000, 100_000, 0, 0, 0],
         [0, 0, 100_000, 0, 0],
-        [20_000, 0, 70_000, 10_000, 30_000],
+        [20_000, 0, 0, 10_000, 30_000],
         [0, 0, 60_000, 0, 0],
         [40_000, 10_000, 0, 0, 30_000],
-        [80_000, 80_000, 20_000, 0, 0],
+        [80_000, 80_000, 0, 0, 0],
       ]);
       expect(preview.summary.expected_total).toBe(0);
-      // El aviso es cierto: el pago de la orden sigue pendiente por el total.
-      const pending = await db.payments.findMany({
-        where: { order_id: shop.orderIds[0] },
+      const terminal = async (order: number) =>
+        (
+          await db.payments.findMany({
+            where: {
+              order_id: shop.orderIds[order],
+              store_payment_method_id: { not: null },
+            },
+          })
+        ).map((p) => [p.state, Number(p.amount)]);
+      expect(await terminal(0)).toEqual([['pending', 60_000]]);
+      expect(await terminal(1)).toEqual([['pending', 100_000]]);
+      // Rechazada: puede volver a salir, así que se sigue debiendo.
+      expect(await terminal(2)).toEqual([['pending', 100_000]]);
+      // El abono cubre lo entregado: no queda nada por cobrar.
+      expect(await terminal(3)).toEqual([['cancelled', 0]]);
+      expect(await terminal(5)).toEqual([['pending', 80_000]]);
+    });
+
+    /** «Registrar pago» de la orden con datáfono; sin monto, el que se debe. */
+    const chargeCard = async (shop: Shop, order_id: number, amount?: number) => {
+      const method = await db.store_payment_methods.findFirstOrThrow({
+        where: {
+          store_id: shop.storeId,
+          system_payment_method: { type: 'voucher' },
+        },
       });
-      expect(pending.map((p) => [p.state, Number(p.amount)])).toEqual([['pending', 100_000]]);
+      const shipping = await db.shipping_methods.create({
+        data: { store_id: shop.storeId, name: 'Propio', type: 'own_fleet' },
+      });
+      await db.orders.update({
+        where: { id: order_id },
+        data: { shipping_method_id: shipping.id },
+      });
+      return asStaff(shop, () =>
+        orderFlow.payOrder(order_id, {
+          store_payment_method_id: method.id,
+          payment_type: 'direct',
+          ...(amount === undefined ? {} : { amount }),
+        } as never),
+      );
+    };
+    const paidOf = async (order_id: number) => {
+      const order = await db.orders.findUniqueOrThrow({
+        where: { id: order_id },
+        include: { payments: true },
+      });
+      return {
+        paid: Number(order.total_paid),
+        balance: Number(order.remaining_balance),
+        payments: order.payments.map((p) => [p.state, Number(p.amount)]),
+      };
+    };
+
+    it.each(['rápido', 'detallado'])(
+      'cierre %s: con datáfono se cobra y se asienta solo lo entregado',
+      async (kind) => {
+        const shop = await openRoute([
+          { order: 'a', lines: [[5, 20_000]], terminal: true },
+        ]);
+        const back = { 0: { action: 'deliver' as const, back: [2] } };
+        if (kind === 'rápido') await closeFast(shop, back);
+        else {
+          await asStaff(shop, () =>
+            routes.settleStop(shop.routeId, shop.stopIds[0], {
+              result: 'partial',
+              collected_amount: 0,
+              change_amount: 0,
+              payment_method: 'prepaid',
+              partial_items: [
+                {
+                  dispatch_note_item_id: shop.itemIds[0][0],
+                  undelivered_quantity: 2,
+                  reason: 'rejected_by_customer',
+                  disposition: 'restock',
+                },
+              ],
+            }),
+          );
+        }
+        await drain();
+        emitted.length = 0;
+        await chargeCard(shop, shop.orderIds[0]);
+        await drain();
+        expect(await paidOf(shop.orderIds[0])).toEqual({
+          paid: 60_000,
+          balance: 0,
+          payments: [['succeeded', 60_000]],
+        });
+        const [sale] = emitted.filter((e) => e.name === 'payment.received');
+        expect(Number(sale.payload.amount)).toBe(60_000);
+        expect(Number(sale.payload.subtotal_amount)).toBe(60_000);
+        // Ya está pagada: no se le puede cobrar lo que volvió.
+        await expect(chargeCard(shop, shop.orderIds[0])).rejects.toThrow();
+      },
+    );
+
+    it('rechazada una de dos remisiones, se registra lo cobrado y queda debiendo la otra', async () => {
+      const shop = await openRoute([
+        { order: 'a', lines: [[1, 60_000]], terminal: true },
+        { order: 'a', lines: [[1, 40_000]], product: 1 },
+      ]);
+      await closeFast(shop, { 0: { action: 'reject' } });
+      await drain();
+      await chargeCard(shop, shop.orderIds[0], 40_000);
+      await drain();
+      expect(await paidOf(shop.orderIds[0])).toEqual({
+        paid: 40_000,
+        balance: 60_000,
+        payments: [['succeeded', 40_000]],
+      });
     });
 
     it('con abono y dos remisiones, rechazar una avisa lo que la otra cobra de más', async () => {

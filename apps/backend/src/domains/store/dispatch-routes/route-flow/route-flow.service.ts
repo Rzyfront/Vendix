@@ -98,6 +98,7 @@ import {
   CardTerminalDueOrder,
   resolveCardTerminalDue,
   resolveNoteCardTerminalDue,
+  withoutPaymentResponses,
 } from '../utils/card-terminal-due';
 import { isAnnexedReplacementNote } from '../../dispatch-notes/utils/return-replacement.util';
 import { DispatchNoteDeliveredEvent } from '../../dispatch-notes/types/dispatch-note-delivered-event.type';
@@ -220,6 +221,9 @@ interface PartialReturnLine {
 /** Validated partial-delivery data of a settle (QUI-1127). */
 interface PartialSettlePlan {
   collection_mode: dispatch_route_partial_collection_enum;
+  /** The order is still to be charged with the datáfono: what came back leaves
+   * that pending payment, like it leaves the balance of a contra entrega. */
+  from_card: boolean;
   /** Σ line total × undelivered / dispatched, cents-rounded per line. */
   undelivered_amount: number;
   lines: PartialReturnLine[];
@@ -677,6 +681,7 @@ export class RouteFlowService {
         dispatch_note: stop.dispatch_note
           ? {
               ...stop.dispatch_note,
+              order: withoutPaymentResponses(stop.dispatch_note.order),
               customer_name: resolveCustomerSnapshotName(
                 stop.dispatch_note.customer_name,
                 stop.dispatch_note.customer,
@@ -1516,9 +1521,15 @@ export class RouteFlowService {
     }
 
     // A prepaid stop owes nothing: the collection choice is moot ('full').
+    // Not so with a pending datáfono payment: nobody has paid yet, so what came
+    // back is not charged. A credit sale keeps its whole debt.
+    const from_card =
+      stopIsPrepaid &&
+      stop.dispatch_note?.order?.payment_form !== '2' &&
+      resolveNoteCardTerminalDue(stop.dispatch_note) > 0;
     let collection_mode = dto.partial_collection_mode;
     if (stopIsPrepaid) {
-      collection_mode = 'full';
+      collection_mode = from_card ? 'delivered_only' : 'full';
     } else if (!collection_mode) {
       throw this.partialInvalid(
         'Elige el recaudo de la entrega parcial: total de la orden o solo lo entregado.',
@@ -1547,6 +1558,7 @@ export class RouteFlowService {
 
     return {
       collection_mode: collection_mode as dispatch_route_partial_collection_enum,
+      from_card,
       undelivered_amount: undeliveredCents / 100,
       lines,
       return_reason,
@@ -1649,6 +1661,29 @@ export class RouteFlowService {
       ? await this.createPartialReturnNoteInTx(tx, plan, plan.partial)
       : null;
 
+    const orderId = (stop.dispatch_note as { order_id?: number | null })
+      .order_id;
+    if (plan.partial?.from_card && returnNote && orderId != null) {
+      const discounted =
+        await this.orderFlowService.discountPendingCardPaymentInTx(tx, {
+          orderId,
+          storeId: plan.store_id,
+          stopId: plan.stop_id,
+          dispatchNoteId: stop.dispatch_note_id,
+          amount: plan.partial.undelivered_amount,
+          userId: plan.user_id,
+          payload: {
+            return_dispatch_note_id: returnNote.id,
+            return_dispatch_number: returnNote.dispatch_number,
+            route_id: plan.route_id,
+          },
+        });
+      // Paid in the meantime: the goods that came back are already paid.
+      if (!(discounted > 0)) {
+        plan.partial = { ...plan.partial, collection_mode: 'full' };
+      }
+    }
+
     // Conditional write: only if the stop is STILL in the status validated by
     // `prepareSettle`. A concurrent settle (another tab, the manual flow, a
     // repeated stop_id in a batch) leaves count 0 → ALREADY_SETTLED, which
@@ -1694,8 +1729,6 @@ export class RouteFlowService {
     // undelivered value (it came back on the return), so it leaves the order
     // balance here, atomically with the stop. The route payment applied
     // post-commit then settles the rest and the order can reach `finished`.
-    const orderId = (stop.dispatch_note as { order_id?: number | null })
-      .order_id;
     if (
       plan.partial?.collection_mode === 'delivered_only' &&
       returnNote &&
@@ -2960,8 +2993,9 @@ export class RouteFlowService {
    * Sets `refund_due`, `credit_undiscounted` and the datáfono figures of every
    * row. Per ORDER, not per remisión: an advance belongs to the order, so
    * rejecting one remisión while another one collects its full value leaves money
-   * to give back. Only informs; the close neither refunds nor adjusts the
-   * receivable or the pending datáfono payment.
+   * to give back. The close neither refunds nor adjusts the receivable. It does
+   * take a partial delivery off the pending datáfono payment; a rejected
+   * remisión stays in it, because it may go out again.
    */
   private async assignReturnedMoney(
     stops: ReadonlyArray<SettleStopRecord>,
@@ -3045,7 +3079,13 @@ export class RouteFlowService {
         }
       });
       if (!(card_due > 0)) continue;
-      const returned = new Map(lines.map((l) => [l.row, l.returned]));
+      const returned = new Map(
+        lines.map((l) => [
+          l.row,
+          // Already out of the pending payment when it was registered.
+          fromCents(moneyToCents(l.returned) - moneyToCents(l.written_off)),
+        ]),
+      );
       cardDueAfterReturns(
         group.rows.map((row) => ({
           due: row.card_due_amount,
@@ -3056,7 +3096,9 @@ export class RouteFlowService {
       ).forEach(({ due, undiscounted, covered }, i) => {
         const row = group.rows[i];
         row.card_due_amount = due;
-        row.card_undiscounted = undiscounted;
+        const leaves_with_close =
+          row.source === 'quick' && row.action === 'deliver' && !is_credit;
+        row.card_undiscounted = leaves_with_close ? 0 : undiscounted;
         row.already_paid = fromCents(
           moneyToCents(row.already_paid) + moneyToCents(covered),
         );

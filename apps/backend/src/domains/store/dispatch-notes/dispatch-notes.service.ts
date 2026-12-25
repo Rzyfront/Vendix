@@ -3010,6 +3010,7 @@ export class DispatchNotesService {
       candidates.map((note) => [
         note.id,
         resolveNoteCardTerminalDue({
+          id: note.id,
           grand_total: note.grand_total,
           order: order_by_id.get(note.order_id as number),
         }),

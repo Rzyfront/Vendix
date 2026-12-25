@@ -647,7 +647,12 @@ export class RefundFlowService {
   /** QUI-1210 S4.5 — before delivery the refund needs the order fully paid. */
   private assertPreDeliveryRefundFullyPaid(order: {
     grand_total: Prisma.Decimal | number | string | null;
-    payments?: ReadonlyArray<{ state: string; amount?: unknown; withheld_amount?: unknown }>;
+    payments?: ReadonlyArray<{
+      state: string;
+      amount?: unknown;
+      withheld_amount?: unknown;
+      gateway_response?: unknown;
+    }>;
     refunds?: ReadonlyArray<{ state: string; amount?: unknown; refund_items?: unknown }>;
   }): void {
     const paid = isOrderFullyPaid({
@@ -656,6 +661,7 @@ export class RefundFlowService {
         state: p.state,
         amount: (p.amount ?? 0) as Prisma.Decimal,
         withheld_amount: (p.withheld_amount ?? 0) as Prisma.Decimal,
+        gateway_response: p.gateway_response,
       })),
       refunds: (order.refunds ?? []).map((r) => ({
         state: r.state,
