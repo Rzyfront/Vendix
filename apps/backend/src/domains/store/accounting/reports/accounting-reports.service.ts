@@ -29,6 +29,12 @@ import {
   thirdPartyExactLineWhere,
   thirdPartyKey,
 } from '../third-parties/third-party-search';
+import {
+  PAYROLL_EXCLUDED_NOTE,
+  groupPayrollLines,
+  hidesPayrollPeople,
+  nonPayrollLineWhere,
+} from '../shared/payroll-privacy';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import {
   UnpostedDocumentsService,
@@ -906,7 +912,7 @@ export class AccountingReportsService {
       };
     }
 
-    const lines = await this.prisma.accounting_entry_lines.findMany({
+    const found_lines = await this.prisma.accounting_entry_lines.findMany({
       where: {
         account_id: { in: account_ids },
         entry_id: { in: entry_ids },
@@ -920,6 +926,8 @@ export class AccountingReportsService {
             entry_date: true,
             description: true,
             entry_type: true,
+            source_type: true,
+            source_document_type: true,
             store: { select: { id: true, name: true } },
           },
         },
@@ -930,6 +938,13 @@ export class AccountingReportsService {
     const account_map = new Map(
       [parent_account, ...children].map((a: any) => [a.id, a]),
     );
+    const lines = hidesPayrollPeople()
+      ? groupPayrollLines<(typeof found_lines)[number]>(
+          found_lines,
+          (line) => line.entry,
+          (line) => account_map.get(line.account_id)?.code,
+        )
+      : found_lines;
 
     // Running balance independiente por cuenta (padre e hijas no se mezclan).
     const running_balance_by_account = new Map<number, number>();
@@ -1186,6 +1201,9 @@ export class AccountingReportsService {
     ];
     if (account_ids) line_conditions.push({ account_id: { in: account_ids } });
     if (third_party) line_conditions.push(thirdPartyExactLineWhere(third_party));
+    // Filtrar por una persona diría cuánto gana, aunque su nombre no salga.
+    const excludes_payroll = !!third_party && hidesPayrollPeople();
+    if (excludes_payroll) line_conditions.push(nonPayrollLineWhere());
     // FV6 fix1 (P-FV6.2 = A): solo las líneas de ese centro de costo.
     let cost_center_info: { code: string; name: string } | null = null;
     if (cost_center_code) {
@@ -1240,9 +1258,16 @@ export class AccountingReportsService {
     ]);
 
     const lines_truncated = movement_lines.length > AUXILIARY_LEDGER_LINE_LIMIT;
-    const shown_lines = lines_truncated
+    const read_lines = lines_truncated
       ? movement_lines.slice(0, AUXILIARY_LEDGER_LINE_LIMIT)
       : movement_lines;
+    const shown_lines = hidesPayrollPeople()
+      ? groupPayrollLines<(typeof read_lines)[number]>(
+          read_lines,
+          (line) => line.entry,
+          (line) => line.account.code,
+        )
+      : read_lines;
 
     // Accounts of the report: every account with an opening balance or movement.
     const group_account_ids = [
@@ -1354,6 +1379,7 @@ export class AccountingReportsService {
       },
       lines_truncated,
       line_limit: AUXILIARY_LEDGER_LINE_LIMIT,
+      ...(excludes_payroll && { privacy_note: PAYROLL_EXCLUDED_NOTE }),
     };
   }
 

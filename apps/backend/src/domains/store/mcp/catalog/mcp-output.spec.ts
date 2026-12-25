@@ -66,6 +66,12 @@ describe('lo que recibe una IA externa', () => {
     ['identificación 1032456789', `identificación ${HIDDEN}`],
     ['pasaporte AB123456', `pasaporte ${HIDDEN}`],
     ['Pasaporte No. 123456789', `Pasaporte No. ${HIDDEN}`],
+    ['cel 300 123 45 67', `cel ${HIDDEN}`],
+    ['cel 300 12 34 567', `cel ${HIDDEN}`],
+    ['cel 300-12-345-67', `cel ${HIDDEN}`],
+    ['fijo 601 456 78 90', `fijo ${HIDDEN}`],
+    ['Entregar en KR 7 # 12 34', `Entregar en ${HIDDEN}`],
+    ['Cl 45A No. 12B 34, apto 2', `${HIDDEN}, apto 2`],
   ])('limpia «%s»', (text, clean) => {
     expect(hide({ nota: text })).toEqual({ nota: clean });
     expect(show({ nota: text })).toEqual({ nota: text });
@@ -76,6 +82,9 @@ describe('lo que recibe una IA externa', () => {
     'Calle 80, talla 12-34',
     'Entrega en calle 80 2026-12-25',
     'Factura FV-120 por (300) unidades',
+    'Vendió 350 por 1.200.000',
+    'Salida 300 2026-12-25',
+    'Calle 80 12 34 unidades',
   ])('no toca «%s»', (nota) => {
     expect(hide({ nota })).toEqual({ nota });
   });
@@ -106,6 +115,33 @@ describe('lo que recibe una IA externa', () => {
     ]) {
       expect(JSON.stringify(hide(person))).not.toContain('1032456789');
     }
+  });
+
+  it('si hay varios documentos, se ve cuál escoger', () => {
+    const options = [
+      { document: 'Factura FV-120', date: '2026-12-01' },
+      { document: 'Factura FV-1201', date: null },
+    ];
+    expect(hide({ options })).toEqual({ options });
+    for (const person of [
+      { document: '1032456789', date: '2026-12-01' },
+      { document: 'CC 1032456789', date: '2026-12-01' },
+      { document: 'CC 1032456789', date: '2026-12-01', name: 'Ana' },
+    ]) {
+      expect(JSON.stringify(hide(person))).not.toContain('1032456789');
+    }
+  });
+
+  it('la retención de un empleado no deja ver la base, que es su salario', () => {
+    const row = { counterparty_type: 'employee', base_amount: 5000000, withholding_amount: 90000 };
+    expect(hide(row)).toEqual({
+      counterparty_type: 'employee',
+      base_amount: HIDDEN,
+      withholding_amount: HIDDEN,
+    });
+    expect(show(row)).toEqual(row);
+    const supplier = { ...row, counterparty_type: 'persona_juridica' };
+    expect(hide(supplier)).toEqual(supplier);
   });
 
   it('la suscripción de Vendix no sale, ni con datos personales', () => {

@@ -43,6 +43,7 @@ Antes de ponerla en `read` lee su handler y los servicios que llama:
 - ¿Escribe, cambia un estado, llama a otro servicio o gasta IA? → `held` o el grupo de cambios. Se tolera completar valores por defecto que el panel también completa al abrir la pantalla.
 - ¿Su alcance es la tienda? Una conexión es de una sola tienda: si la consulta trabaja a nivel de organización, o su servicio no filtra por tienda cuando el alcance fiscal es de organización (`withStoreVisibility`) → `held` (ver `vendix-prisma-scopes`).
 - ¿Trae empleados o salarios? → `people` (exige `mcp:personal_data`).
+- ¿Lee asientos contables? La nómina también viaja ahí, con el neto en `credit`. Usa `JournalEntriesService` o `AccountingReportsService`, que sin datos personales la juntan por cuenta (`accounting/shared/payroll-privacy.ts`, contexto `hide_payroll_people`); si lee `accounting_entry_lines` por su cuenta, aplica lo mismo. Caso nuevo en `mcp-payroll-privacy.spec.ts`.
 - ¿Trae configuración, cuentas o llaves? → `held`.
 - ¿Un campo personal o secreto nuevo? → agrégalo a `mcp-output.ts` con su caso en `mcp-output.spec.ts`.
 

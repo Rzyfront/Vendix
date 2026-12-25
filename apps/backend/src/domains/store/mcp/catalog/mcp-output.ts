@@ -53,15 +53,15 @@ const BUSINESS_DOCUMENT: Record<string, readonly string[]> = {
 };
 
 const EMAIL = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g;
-/** Celular colombiano, con o sin indicativo, paréntesis y separadores. */
+/**
+ * Celular (3xx) o fijo (60x) colombiano, con o sin indicativo y paréntesis. Los
+ * siete dígitos van juntos o en grupos: 123 4567, 123 45 67, 12 34 567, 12 345 67.
+ */
 const PHONE =
-  /(?<![\w.])(?:(?:\(\+?57\)|\+?57)[\s.-]?)?(?:\(3\d{2}\)|3\d{2})[\s.-]?\d{3}[\s.-]?\d{4}(?!\w|\.\d)/g;
-/** Fijo colombiano: 60 + indicativo + 7 dígitos. */
-const LANDLINE =
-  /(?<![\w.])(?:(?:\(\+?57\)|\+?57)[\s.-]?)?\(?60[1-8]\)?[\s.-]?\d{3}[\s.-]?\d{4}(?!\w|\.\d)/g;
-/** «Cra 7 # 12-34» o «Cra 7 12-34», siempre con la placa para no tapar otros textos. */
+  /(?<![\w.])(?:(?:\(\+?57\)|\+?57)[\s.-]?)?(?:\((?:3\d{2}|60[1-8])\)|(?:3\d{2}|60[1-8]))[\s.-]?(?:\d{3}[\s.-]?\d{4}|\d{3}[\s.-]\d{2}[\s.-]\d{2}|\d{2}[\s.-]\d{2}[\s.-]\d{3}|\d{2}[\s.-]\d{3}[\s.-]\d{2})(?!\w|\.\d)/g;
+/** «Cra 7 # 12-34», «KR 7 # 12 34» o «Cra 7 12-34»: sin «#», la placa exige guion. */
 const STREET =
-  /\b(?:carrera|cra|kra|cr|calle|cll|cl|avenida|av|ak|ac|diagonal|dg|transversal|tv)\.?\s*\d{1,3}\s?[a-z]?(?:\s*bis)?(?:\s*(?:sur|norte|este|oeste))?(?:\s*(?:#|n[°ºo]\.?)\s*|\s+)\d{1,3}\s?[a-z]?\s*-\s*\d{1,3}(?!\d)/gi;
+  /\b(?:carrera|cra|kra|kr|cr|calle|cll|cl|avenida|av|ak|ac|diagonal|dg|transversal|tv)\.?\s*\d{1,3}\s?[a-z]?(?:\s*bis)?(?:\s*(?:sur|norte|este|oeste))?(?:\s*(?:#|n[°ºo]\.?)\s*\d{1,3}\s?[a-z]?(?:\s*-\s*|\s+)|\s+\d{1,3}\s?[a-z]?\s*-\s*)\d{1,3}(?!\d)/gi;
 /** «cédula de Ana 1032456789»: hasta cinco palabras entre medio. */
 const NAMED_DOCUMENT =
   /\b(c[eé]dula|identificaci[oó]n|documento\s+de\s+identidad)((?:\s+\p{L}+){1,5}\s*[:#-]?\s*)(?:\d{1,3}(?:[.\s]\d{3}){2,3}|\d{6,10})(?!\d)/giu;
@@ -75,7 +75,7 @@ const PASSPORT =
 
 /** Campos cuyo número suelto es dinero o un código del negocio, no un celular. */
 const NUMBER_KEY =
-  /(^|_)(total|subtotal|amount|monto|price|precio|cost|costo|revenue|ingresos|balance|saldo|sku|barcode|order_number|invoice_number)($|_)/;
+  /(^|_)(total|subtotal|amount|monto|price|precio|cost|costo|revenue|ingresos|balance|saldo|debit|debito|credit|credito|sku|barcode|order_number|invoice_number)($|_)/;
 const PLAIN_NUMBER = /^-?\d+(\.\d+)?$/;
 
 const VENDIX_KEY = /vdx_(?:live|test|mcp)_[\w-]+/g;
@@ -117,7 +117,6 @@ function cleanText(text: string, personalData: boolean): string {
   return safe
     .replace(EMAIL, HIDDEN)
     .replace(PHONE, HIDDEN)
-    .replace(LANDLINE, HIDDEN)
     .replace(STREET, HIDDEN)
     .replace(DOCUMENT, `$1$2${HIDDEN}`)
     .replace(MINOR_DOCUMENT, `$1$2${HIDDEN}`)
@@ -143,6 +142,17 @@ function isBusinessDocument(
   );
 }
 
+/** Opción para escoger entre varios documentos: «Factura FV-120» y su fecha. */
+const isDocumentOption = (key: string, record: Record<string, unknown>) =>
+  key === 'document' &&
+  Object.keys(record).sort().join() === 'date,document' &&
+  !PLAIN_NUMBER.test(String(record.document));
+
+/** Retención de un empleado: su base es el salario, aunque no traiga nombre. */
+const isEmployeePay = (key: string, record: Record<string, unknown>) =>
+  record.counterparty_type === 'employee' &&
+  /_(amount|rate)$/.test(normalizeKey(key));
+
 const isEmpty = (value: unknown): boolean =>
   value === null ||
   value === undefined ||
@@ -163,15 +173,14 @@ export function cleanMcpData(value: unknown, personalData: boolean): unknown {
   const out: Record<string, unknown> = {};
   for (const [key, item] of Object.entries(value)) {
     if (isSecretKey(key) || key === LEFT_OUT_KEY) continue;
-    const businessDocument = isBusinessDocument(
-      key,
-      value as Record<string, unknown>,
-    );
+    const record = value as Record<string, unknown>;
+    const businessDocument =
+      isBusinessDocument(key, record) || isDocumentOption(key, record);
     // Una clave también puede ser un dato: `{ "ana@x.co": 3 }`.
     const name = cleanText(key, personalData);
     out[name] =
       !personalData &&
-      isPersonalKey(key) &&
+      (isPersonalKey(key) || isEmployeePay(key, record)) &&
       !businessDocument &&
       !isEmpty(item)
         ? HIDDEN

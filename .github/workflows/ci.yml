@@ -374,6 +374,7 @@ jobs:
           src/domains/store/mcp/mcp.protocol.spec.ts
           src/domains/store/mcp/catalog/mcp-catalog.spec.ts
           src/domains/store/mcp/catalog/mcp-output.spec.ts
+          src/domains/store/mcp/catalog/mcp-payroll-privacy.spec.ts
           src/domains/store/mcp/connections/mcp-connections.service.spec.ts
           src/domains/store/integrations/api-keys/store-api-keys.service.spec.ts
           src/domains/store/shipping/controllers/shipping-write-permissions.spec.ts

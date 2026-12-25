@@ -321,8 +321,9 @@ export class McpToolsService implements McpSurface<McpSession> {
     }
 
     const result = await withTimeout(
-      RequestContextService.runIsolated({ ...session.context }, () =>
-        this.registry.executeToolResult(action, args),
+      RequestContextService.runIsolated(
+        { ...session.context, hide_payroll_people: !session.personal_data },
+        () => this.registry.executeToolResult(action, args),
       ),
     );
     if (result.status !== 'ok') {
