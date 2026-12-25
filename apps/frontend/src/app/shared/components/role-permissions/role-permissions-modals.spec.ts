@@ -169,6 +169,24 @@ describe('pantallas de permisos de un rol (QUI-1393)', () => {
     expect(button(cardOf('Plataforma Vendix'), 'Nada').disabled).toBe(true);
   });
 
+  it('organización: uno de la plataforma sin marca de sistema tampoco se ofrece, pero se puede quitar', async () => {
+    orgService.getPermissions.and.returnValue(
+      page([
+        ...PERMISSIONS,
+        { id: 6, name: 'email.switch.provider', is_system_permission: false },
+        { id: 8, name: 'domains.create', is_system_permission: false },
+      ]),
+    );
+    await open(PermissionTreeSelectorComponent, role('organization'));
+    expect(cardOf('Plataforma Vendix')).toBeUndefined();
+
+    orgService.getRoleAccess.and.returnValue(access([1, 6]));
+    await open(PermissionTreeSelectorComponent, role('organization', 8));
+    expect(cardOf('Plataforma Vendix').querySelector('.pill')?.textContent).toBe('1 de 1');
+    await click(button(cardOf('Plataforma Vendix'), 'Nada'));
+    expect(button(element, 'Guardar (1 cambios)').disabled).toBe(false);
+  });
+
   it('si no se pudo cargar, avisa y no deja guardar', async () => {
     orgService.getRoleAccess.and.returnValue(throwError(() => new Error('sin red')));
     await open(PermissionTreeSelectorComponent, role('organization'));
