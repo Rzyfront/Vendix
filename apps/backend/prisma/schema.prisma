@@ -2516,6 +2516,7 @@ model product_categories {
   products    products   @relation(fields: [product_id], references: [id], onUpdate: NoAction)
 
   @@id([product_id, category_id])
+  @@index([category_id])
 }
 
 model product_images {
@@ -4618,6 +4619,8 @@ model tax_rates {
   purchase_order_item_taxes purchase_order_item_taxes[]
   // Copias congeladas del impuesto del envío en órdenes (FK RESTRICT).
   orders_shipping_tax orders[]           @relation("orders_shipping_tax_rate")
+
+  @@index([tax_category_id])
 }
 
 model api_keys {
