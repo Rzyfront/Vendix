@@ -8,6 +8,8 @@ datasource db {
 }
 
 model users {
+  order_return_decisions_decided  order_return_decisions[] @relation("order_return_decisions_decided_by")
+  order_return_decisions_replaced order_return_decisions[] @relation("order_return_decisions_replaced_by")
   attendance_exclusions     attendance_exclusions[] @relation("attendance_exclusions_user")
   attendance_records        attendance_records[]    @relation("attendance_records_user")
   attendance_marks_as_actor attendance_marks[]      @relation("attendance_marks_actor")
@@ -1161,6 +1163,7 @@ model organization_payment_policies {
 }
 
 model stores {
+  order_return_decisions order_return_decisions[]
   /// QUI-1375: único interruptor de Asistencia. Va en la fila de la tienda para
   /// que el arranque lo reciba sin una consulta extra.
   attendance_enabled         Boolean                 @default(false)
@@ -1975,6 +1978,7 @@ model order_item_taxes {
 }
 
 model order_items {
+  return_decisions order_return_decisions[]
   financial_lines order_financial_lines[]
   // H3.4 — hotel night this line charges (folio).
   lodging_room_night lodging_room_nights?
@@ -2194,6 +2198,7 @@ model order_items {
 }
 
 model orders {
+  return_decisions order_return_decisions[]
   // F-006: financial ownership only; this order remains the sole physical sale.
   active_financial_split_id Int? @unique
   service_reminder_logs_source_order service_reminder_logs[] @relation("service_reminder_logs_source_order_id_fkey")
@@ -4435,6 +4440,7 @@ model credit_note_refund_answers {
 }
 
 model refunds {
+  return_decisions order_return_decisions[]
   id                    Int                @id @default(autoincrement())
   order_id              Int
   payment_id            Int?
@@ -4494,6 +4500,52 @@ model refunds {
 
   @@index([order_id])
   @@index([cash_session_id])
+}
+
+/// QUI-1402 — qué decidió la persona con cada producto devuelto. El dinero y las
+/// unidades reembolsadas siguen en `refunds`/`refund_items`; aquí está la decisión y
+/// lo que costó reponer.
+model order_return_decisions {
+  id                     Int       @id @default(autoincrement())
+  store_id               Int
+  order_id               Int
+  order_item_id          Int
+  refund_id              Int?
+  /// Un envío de la pantalla: repetirlo no registra ni mueve nada otra vez.
+  request_key            String    @db.VarChar(64)
+  /// refund | partial_refund | store_credit | replace | customer_assumes
+  decision               String    @db.VarChar(20)
+  quantity               Int
+  reason                 String
+  notes                  String?
+  /// restock | write_off | no_return
+  inventory_action       String    @db.VarChar(20)
+  location_id            Int?
+  /// Costo de lo que volvió a la venta sin devolver su dinero.
+  returned_cost          Decimal   @default(0) @db.Decimal(18, 4)
+  returned_serials       String?
+  /// Solo `replace`: pending | delivered | cancelled
+  replacement_status     String?   @db.VarChar(12)
+  /// Costo de lo que se entregó de reposición: lo asume la tienda.
+  replacement_cost       Decimal   @default(0) @db.Decimal(18, 4)
+  replacement_serials    String?
+  replacement_at         DateTime? @db.Timestamp(6)
+  replacement_by_user_id Int?
+  decided_by_user_id     Int?
+  created_at             DateTime  @default(now()) @db.Timestamp(6)
+
+  stores              stores               @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  orders              orders               @relation(fields: [order_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  order_items         order_items          @relation(fields: [order_item_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  refunds             refunds?             @relation(fields: [refund_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  inventory_locations inventory_locations? @relation(fields: [location_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  replaced_by         users?               @relation("order_return_decisions_replaced_by", fields: [replacement_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  decided_by          users?               @relation("order_return_decisions_decided_by", fields: [decided_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@unique([order_id, request_key, order_item_id], map: "order_return_decisions_request_line_key")
+  @@index([order_item_id])
+  @@index([refund_id])
+  @@index([store_id, created_at], map: "order_return_decisions_store_created_idx")
 }
 
 model reviews {
@@ -4655,6 +4707,7 @@ model api_keys {
 }
 
 model inventory_locations {
+  order_return_decisions order_return_decisions[]
   id                            Int                             @id @default(autoincrement())
   organization_id               Int
   store_id                      Int?

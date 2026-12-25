@@ -311,6 +311,18 @@ describe('Unidades que volvieron por la ruta', () => {
       ).toMatchObject({ restocked, discarded: 0 });
     });
 
+    it('lo que ya volvió por una decisión obliga a que el resto sea de la ruta (QUI-1402)', () => {
+      const back = {
+        paid: [{ settled_at: null, restocked: 2, discarded: 0 }],
+        unpaid: { restocked: 0, discarded: 0 },
+      };
+      const ask = { sold: 5, before: [], quantity: 2, asked: 0 };
+      expect(unitsBackByRoute(back, ask)).toMatchObject({ min: 0, paid: 0 });
+      expect(unitsBackByRoute(back, { ...ask, decided_back: 3 })).toMatchObject({
+        min: 2, max: 2, paid: 2, restocked: 2,
+      });
+    });
+
     it('con dos entregas parciales, el excedente es de la última', async () => {
       // Quedan 2 entregadas (238). Pagó 300: sobran 62, de la segunda parada.
       const source = advance(300);

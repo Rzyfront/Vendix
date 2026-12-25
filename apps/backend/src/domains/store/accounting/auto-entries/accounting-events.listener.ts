@@ -1,3 +1,7 @@
+import {
+  RETURN_DECISION_COST_EVENT,
+  type ReturnDecisionCostEvent,
+} from '../../orders/shared/return-decision-cost.event';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { SUPPORT_ADJUSTMENT_ENTRY_SOURCE } from './support-document-entry';
@@ -2573,6 +2577,20 @@ export class AccountingEventsListener {
     } catch (error) {
       this.logger.error(
         `Failed to create auto-entry for dispatch_note.delivered #${event.dispatch_note_id}: ${error.message}`,
+        error.stack,
+      );
+    }
+  }
+
+  /** QUI-1402 — costo de reponer un producto y de lo que volvió sin devolver su dinero. */
+  @OnEvent(RETURN_DECISION_COST_EVENT)
+  async handleReturnDecisionCost(event: ReturnDecisionCostEvent) {
+    try {
+      if (!(await this.isFlowEnabled(event.store_id, 'inventory', event.organization_id))) return;
+      await this.auto_entry_service.onReturnDecisionCost(event);
+    } catch (error) {
+      this.logger.error(
+        `Failed to create auto-entry for return decision #${event.decision_id}: ${error.message}`,
         error.stack,
       );
     }

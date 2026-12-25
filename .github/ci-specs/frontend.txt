@@ -8,6 +8,7 @@
 **/analytics/config/analytics-registry.spec.ts
 **/analytics/pages/customers/state/customer-acquisition.effects.spec.ts
 **/analytics/pages/financial/profit-loss.component.spec.ts
+**/analytics/pages/financial/returns-without-refund.component.spec.ts
 **/analytics/pages/financial/sale-reversals.component.spec.ts
 **/analytics/pages/sales/sales-by-category.component.spec.ts
 **/analytics/pages/sales/sales-by-product.component.spec.ts
@@ -253,7 +254,9 @@
 **/orders/components/order-money-refund-modal/order-money-refund-modal.component.spec.ts
 **/orders/components/order-payment-modal/order-payment-modal.component.spec.ts
 **/orders/components/order-refund-modal/order-refund-modal.component.spec.ts
+**/orders/components/order-refund-modal/order-refund-modal.decision.spec.ts
 **/orders/components/order-refund-modal/order-refund-modal.reason-chips.spec.ts
+**/orders/components/order-return-decisions/order-return-decisions.component.spec.ts
 **/orders/components/orders-list/order-kitchen-summary.util.spec.ts
 **/orders/components/orders-list/orders-list.component.spec.ts
 **/orders/components/orders-list/orders-list.embedded.spec.ts

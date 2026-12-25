@@ -194,6 +194,25 @@ describe('RefundFlowService — gate de platos (paso 6, CP-REFUND-FLOW-REDESIGN)
     });
   });
 
+  it('QUI-1402 — lo que ya volvió por una decisión cuenta: cierra la línea y no reclasifica dos veces', async () => {
+    const t = tx({
+      inventory_transactions: { findMany: jest.fn().mockResolvedValue([consumedLeaf()]) },
+      refund_items: { findMany: jest.fn().mockResolvedValue([{ quantity: 1, inventory_action: 'restock' }]) },
+      order_return_decisions: { findMany: jest.fn().mockResolvedValue([{ quantity: 1 }]) },
+    });
+    const i = input({ fired: true, item: dishItem({ quantity: 1 }) });
+
+    await run(t, i);
+
+    expect(stockLevelManager.updateStock).toHaveBeenCalledTimes(1);
+    expect(stockLevelManager.updateStock).toHaveBeenCalledWith(
+      expect.objectContaining({ product_id: 7, quantity_change: 100 }), t,
+    );
+    expect(i.postCommit.reclassJobs).toEqual([
+      expect.objectContaining({ order_item_id: 11, disposition: 'reuse', total_cost: 5000 }),
+    ]);
+  });
+
   describe('QUI-1333 — reembolso tras cancelación parcial', () => {
     // Línea de 4 disparada (400 g, $20.000); antes se cancelaron 2 (reuso de
     // 200 g, $10.000 en el audit parcial). Quedan 2 vendidas y se reembolsan.

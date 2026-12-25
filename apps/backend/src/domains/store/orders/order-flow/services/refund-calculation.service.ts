@@ -26,6 +26,12 @@ import {
   refundableAfterNotes,
 } from '../../../dispatch-routes/undelivered-returns/undelivered-return-money.util';
 import type { RefundTipMode } from '../dto/create-refund.dto';
+import { returnLimits } from '../utils/return-decision.util';
+
+const DECIDED_ROW_SELECT = {
+  id: true, order_item_id: true, decision: true, quantity: true, inventory_action: true,
+  replacement_status: true,
+} satisfies Prisma.order_return_decisionsSelect;
 
 /** Step 1 (CP-REFUND-FLOW-REDESIGN): states that reserve ceiling once the
  * caller opts into a pending-aware ceiling. `failed` never reserves;
@@ -451,6 +457,7 @@ export class RefundCalculationService {
             : { state: 'completed' },
           include: { refund_items: true },
         },
+        return_decisions: { select: DECIDED_ROW_SELECT },
       },
     });
 
@@ -553,6 +560,29 @@ export class RefundCalculationService {
           `Cannot refund ${reqItem.quantity} units of "${orderItem.product_name}". ` +
             `Max refundable: ${maxRefundableQty} (original: ${orderItem.quantity}, already refunded: ${alreadyRefundedQty})`,
         );
+      }
+
+      // QUI-1402 — lo pendiente por reponer se entrega, no se paga; y lo que ya volvió
+      // a la tienda no entra al inventario otra vez.
+      const decided = order.return_decisions ?? [];
+      if (decided.length > 0) {
+        const { available, returnable } = returnLimits(
+          orderItem,
+          order.refunds.flatMap((refund) => refund.refund_items),
+          decided,
+        );
+        if (reqItem.quantity > available) {
+          throw new VendixHttpException(ErrorCodes.RET_DECISION_QUANTITY_001, undefined, {
+            order_item_id: orderItem.id,
+            available,
+          });
+        }
+        if (reqItem.inventory_action !== 'no_return' && reqItem.quantity > returnable) {
+          throw new VendixHttpException(ErrorCodes.RET_DECISION_ALREADY_BACK_001, undefined, {
+            order_item_id: orderItem.id,
+            returnable,
+          });
+        }
       }
 
       if (reqItem.inventory_action === 'restock' && !reqItem.location_id) {

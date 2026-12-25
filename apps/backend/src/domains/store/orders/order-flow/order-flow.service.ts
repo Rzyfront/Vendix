@@ -189,7 +189,7 @@ import type { StoreSettings } from '../../settings/interfaces/store-settings.int
 import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
 import { bookingMarkersOf, stripBookingMarker } from '@common/utils/booking-note-marker.util';
 import { OrderEtaService } from '../services/order-eta.service';
-import { restockStockLineAddons } from '../../kitchen-fire/addon-return';
+import { restockedDecisionUnits, restockStockLineAddons } from '../../kitchen-fire/addon-return';
 import { KitchenFireService } from '../../kitchen-fire/kitchen-fire.service';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
 import { kitchenTicketStatusTimes } from '../../kitchen-fire/kitchen-ticket-times.util';
@@ -893,15 +893,25 @@ export class OrderFlowService {
             quantity_change: true, unit_cost: true, total_cost: true,
           },
         });
+    // QUI-1402 — los insumos de lo que ya volvió en una devolución no vuelven otra vez.
+    const back = disposition === 'reuse' ? await restockedDecisionUnits(tx, orderItemId) : 0;
+    const sold = back > 0
+      ? (await tx.order_items.findUniqueOrThrow({
+          where: { id: orderItemId }, select: { quantity: true },
+        })).quantity
+      : 0;
+    const left = back > 0 ? Math.max(0, 1 - back / sold) : 1;
     const leaves: ConsumedLeafDisposition[] = [];
     for (const ct of consumed) {
-      const quantity = Math.abs(ct.quantity_change);
+      const consumedQuantity = Math.abs(ct.quantity_change);
+      const quantity = left === 1 ? consumedQuantity : Math.round(consumedQuantity * left);
+      if (left < 1 && quantity === 0) continue;
       const locationId = disposition === 'reuse'
         ? await this.stockLevelManager.getDefaultLocationForProduct(
             ct.product_id, ct.product_variant_id ?? undefined, tx,
           )
         : null;
-      const totalCost = Number(ct.total_cost ?? 0);
+      const totalCost = Number(ct.total_cost ?? 0) * (left === 1 ? 1 : quantity / consumedQuantity);
       const unitCost = Number(ct.unit_cost ?? (quantity > 0 ? totalCost / quantity : 0));
       const leaf: ConsumedLeafDisposition = {
         product_id: ct.product_id,
@@ -9174,6 +9184,26 @@ export class OrderFlowService {
         throw new VendixHttpException(
           ErrorCodes.ORD_ITEM_CANCEL_PAID_001,
           'Esta orden ya fue cobrada. Usa Reembolso para devolver un plato.',
+        );
+      }
+      // QUI-1402 — lo que ya volvió o está pendiente por reponer no se reversa otra vez.
+      const decided = await tx.order_return_decisions?.findFirst({
+        where: {
+          order_item_id: orderItemId,
+          OR: [
+            { replacement_status: 'pending' },
+            {
+              inventory_action: { not: 'no_return' },
+              OR: [{ replacement_status: null }, { replacement_status: 'cancelled' }],
+            },
+          ],
+        },
+        select: { id: true },
+      });
+      if (decided) {
+        throw new VendixHttpException(
+          ErrorCodes.RET_DECISION_CHANGED_001,
+          'Este producto ya tiene una devolución registrada. Revísala en el pedido.',
         );
       }
       if (preparedDish) {

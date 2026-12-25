@@ -3,6 +3,53 @@ import { StockLevelManager } from '../inventory/shared/services/stock-level-mana
 import { createAddonStockConverter, expandProduction } from './addon-consumption';
 
 /**
+ * Adiciones que salieron con una línea de mostrador, por cantidad de unidades. `null`
+ * si nunca se descontaron. La usan la devolución y la reposición (QUI-1402).
+ */
+export async function stockLineAddonConsumption(
+  tx: Prisma.TransactionClient,
+  order_item_id: number,
+) {
+  const line = await tx.order_items.findFirst({
+    where: {
+      id: order_item_id,
+      fulfillment_destination: 'stock',
+      addons_consumed_at: { not: null },
+    },
+    select: {
+      id: true,
+      product_id: true,
+      product_variant_id: true,
+      quantity: true,
+      order_item_options: true,
+    },
+  });
+  if (!line?.order_item_options?.length) return null;
+
+  const addonToStock = createAddonStockConverter(tx);
+  const of = async (quantity: number) => {
+    const { consumption } = await expandProduction(
+      [
+        {
+          id: line.id,
+          product_id: line.product_id,
+          product_variant_id: line.product_variant_id,
+          quantity,
+          product_type: null,
+          inventory_consumed: true,
+          options: line.order_item_options.map((o) => ({ ...o, quantity: Number(o.quantity) })),
+        },
+      ],
+      async () => null,
+      async () => [],
+      addonToStock,
+    );
+    return consumption;
+  };
+  return { line, of };
+}
+
+/**
  * QUI-1277 — devuelve al inventario las adiciones de una línea que se
  * descontaron junto con la venta (destino `stock`, `consumeStockLineAddons`).
  * Es el espejo exacto de ese descuento: usa la misma expansión
@@ -28,47 +75,14 @@ export async function restockStockLineAddons(
     user_id?: number | null;
   },
 ): Promise<void> {
-  const line = await tx.order_items.findFirst({
-    where: {
-      id: args.order_item_id,
-      fulfillment_destination: 'stock',
-      addons_consumed_at: { not: null },
-    },
-    select: {
-      id: true,
-      product_id: true,
-      product_variant_id: true,
-      quantity: true,
-      order_item_options: true,
-    },
-  });
-  if (!line?.order_item_options?.length) return;
-
-  const addonToStock = createAddonStockConverter(tx);
-  const consumedBy = async (quantity: number) => {
-    const { consumption } = await expandProduction(
-      [
-        {
-          id: line.id,
-          product_id: line.product_id,
-          product_variant_id: line.product_variant_id,
-          quantity,
-          product_type: null,
-          inventory_consumed: true,
-          options: line.order_item_options.map((o) => ({ ...o, quantity: Number(o.quantity) })),
-        },
-      ],
-      async () => null,
-      async () => [],
-      addonToStock,
-    );
-    return consumption;
-  };
+  const consumedBy = await stockLineAddonConsumption(tx, args.order_item_id);
+  if (!consumedBy) return;
+  const { line } = consumedBy;
 
   const before = Math.max(0, Number(line.quantity) - (args.units_before ?? 0));
   const after = Math.max(0, before - args.units);
-  const kept = await consumedBy(after);
-  for (const component of await consumedBy(before)) {
+  const kept = await consumedBy.of(after);
+  for (const component of await consumedBy.of(before)) {
     const stays =
       kept.find(
         (k) => k.product_id === component.product_id && k.variant_id === component.variant_id,
@@ -135,5 +149,28 @@ export async function restockedRefundUnitsBefore(
     },
     select: { quantity: true },
   });
-  return rows.reduce((sum, row) => sum + Number(row.quantity ?? 0), 0);
+  return (
+    rows.reduce((sum, row) => sum + Number(row.quantity ?? 0), 0) +
+    (await restockedDecisionUnits(tx, args.order_item_id))
+  );
+}
+
+/** QUI-1402 — unidades que volvieron a la venta sin devolver su dinero. */
+export async function restockedDecisionUnits(
+  tx: Prisma.TransactionClient,
+  order_item_id: number,
+): Promise<number> {
+  const rows = await tx.order_return_decisions?.findMany({
+    where: {
+      order_item_id,
+      inventory_action: 'restock',
+      // Una reposición entregada volvió a sacar lo que había entrado.
+      OR: [
+        { decision: { in: ['partial_refund', 'customer_assumes'] } },
+        { decision: 'replace', replacement_status: { not: 'delivered' } },
+      ],
+    },
+    select: { quantity: true },
+  });
+  return (rows ?? []).reduce((sum, row) => sum + row.quantity, 0);
 }
