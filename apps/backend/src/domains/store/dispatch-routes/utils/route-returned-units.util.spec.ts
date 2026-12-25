@@ -8,6 +8,7 @@ import {
   loadRouteReturnedUnits,
   undeliveredValue,
   unitsBackByRoute,
+  withoutReplaced,
 } from './route-returned-units.util';
 
 /**
@@ -345,6 +346,94 @@ describe('Unidades que volvieron por la ruta', () => {
         ],
         unpaid: { restocked: 2, discarded: 0 },
       });
+    });
+  });
+
+  describe('repuesta solo una parte', () => {
+    const item = (over: Record<string, unknown> = {}) => ({
+      sales_order_item_id: 1,
+      product_id: 7,
+      product_variant_id: null,
+      dispatched_quantity: 2,
+      ...over,
+    });
+    const sent = (quantity: number, over: Record<string, unknown> = {}) => ({
+      product_id: 7,
+      product_variant_id: null,
+      quantity,
+      ...over,
+    });
+    const left = (...args: Parameters<typeof withoutReplaced>) =>
+      withoutReplaced(...args).map((row) => row.dispatched_quantity);
+
+    it('descuenta solo las unidades repuestas del mismo producto y variante', () => {
+      expect(left([item()], undefined)).toEqual([2]);
+      expect(left([item()], [])).toEqual([2]);
+      expect(left([item()], [sent(1)])).toEqual([1]);
+      expect(left([item()], [sent(5)])).toEqual([0]);
+      expect(left([item()], [sent(1, { product_id: 8 })])).toEqual([2]);
+      expect(left([item({ product_variant_id: 4 })], [sent(1)])).toEqual([2]);
+      expect(left([item(), item({ product_id: 8 })], [sent(2)])).toEqual([0, 2]);
+    });
+
+    it('en varias líneas quita desde la última y no cambia lo recibido', () => {
+      const items = [item({ dispatched_quantity: 1 }), item()];
+      const units = [sent(1), sent(1)];
+      expect(left(items, units)).toEqual([1, 0]);
+      expect(left(items, [sent(3)])).toEqual([0, 0]);
+      expect(items.map((row) => row.dispatched_quantity)).toEqual([1, 2]);
+      expect(units.map((row) => row.quantity)).toEqual([1, 1]);
+    });
+
+    it.each([
+      ['en una remisión', 'note', 1],
+      ['en una orden nueva', 'order', 1],
+      ['completa', 'note', 2],
+    ] as const)('%s: la otra sigue siendo de la ruta', async (_name, by, quantity) => {
+      const line = { product_id: 7, product_variant_id: null };
+      const units = await loadRouteReturnedUnits(
+        {
+          orders: {
+            findFirst: async () => ({
+              dispatch_notes: [
+                {
+                  dispatch_route_stops: [
+                    {
+                      partial_collection_mode: 'full',
+                      settled_at: null,
+                      return_dispatch_note: { id: 9, status: 'received', dispatch_note_items: [item()] },
+                    },
+                  ],
+                },
+              ],
+            }),
+            findMany: async () =>
+              by === 'order'
+                ? [
+                    {
+                      internal_notes: '[reposicion-devolucion:9] Reposición',
+                      order_items: [{ ...line, quantity }],
+                    },
+                  ]
+                : [],
+          },
+          dispatch_notes: {
+            findMany: async () =>
+              by === 'note'
+                ? [
+                    {
+                      related_dispatch_id: 9,
+                      dispatch_note_items: [{ ...line, dispatched_quantity: quantity }],
+                    },
+                  ]
+                : [],
+          },
+        } as never,
+        { order_id: 5, store_id: 1, lines: [{ id: 1, ...line }] },
+      );
+      expect(units.get(1)?.paid).toEqual(
+        quantity === 2 ? undefined : [{ settled_at: null, restocked: 1, discarded: 0 }],
+      );
     });
   });
 });

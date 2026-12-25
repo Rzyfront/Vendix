@@ -283,6 +283,7 @@
 **/orders/pages/order-details/order-history-audit.util.spec.ts
 **/orders/pages/order-details/order-item-row-summary.util.spec.ts
 **/orders/pages/order-details/order-seller.util.spec.ts
+**/orders/purchase-orders/pages/detail/purchase-order-detail.receipt-serials.spec.ts
 **/orders/purchase-orders/pages/detail/purchase-order-detail.support-action.spec.ts
 **/orders/purchase-orders/pages/detail/purchase-order-support-document-card.component.spec.ts
 **/orders/services/order-detail-sse.service.spec.ts
