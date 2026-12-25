@@ -49,11 +49,14 @@ export function handwrittenPages(sourceId: number, tables: readonly HandwrittenT
 const batchesOf = (source: RereadSource): ImportAiBatch[] =>
   Array.isArray(source.ai_batches) ? (source.ai_batches as ImportAiBatch[]) : [];
 
-/** Pages the AI could not read, in order. */
-export function failedAiPages(source: Pick<RereadSource, 'pages_failed_ai'>): number[] {
+/**
+ * Pages the AI could not read and nobody solved yet, in order. One written by
+ * hand is solved while its table loads: leaving that table out brings it back.
+ */
+export function failedAiPages(source: Pick<RereadSource, 'pages_failed_ai' | 'handwritten'>): number[] {
   if (!Array.isArray(source.pages_failed_ai)) return [];
   const pages = (source.pages_failed_ai as { page?: unknown }[]).map((p) => p?.page);
-  return [...new Set(pages.filter((p): p is number => typeof p === 'number'))].sort((a, b) => a - b);
+  return [...new Set(pages.filter((p): p is number => typeof p === 'number' && !source.handwritten?.has(p)))].sort((a, b) => a - b);
 }
 
 /** Pages of the document: a photo or a text is one page. */
@@ -81,11 +84,11 @@ export function isExcludedPage(source: RereadSource, n: number): boolean {
 
 /**
  * Can the AI read page `n` again? Sheets never; a text only if the AI was its
- * reader. One written by hand only while it is failed: it blocks its file.
+ * reader. One written by hand never: its lines would load twice.
  */
 export function isRereadablePage(source: RereadSource, n: number): boolean {
   if (isExcludedPage(source, n)) return false;
-  if (source.handwritten?.has(n) && !failedAiPages(source).includes(n)) return false;
+  if (source.handwritten?.has(n)) return false;
   if (source.format_class === 'pdf' || source.format_class === 'image') return true;
   if (source.format_class !== 'text' && source.format_class !== 'json') return false;
   return batchesOf(source).length > 0 || failedAiPages(source).length > 0 || (source.pages_pending ?? []).length > 0;

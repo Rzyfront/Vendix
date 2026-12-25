@@ -180,6 +180,13 @@ function seedTable(w: World, run: any, source: any, page: number, rows: { edits?
   return table;
 }
 
+/** «Escribir a mano» a page: the table `createManualTable` leaves. */
+const seedManual = (w: World, run: any, source: any, page: number) =>
+  w.db.insert('import_tables', {
+    run_id: run.id, store_id: 1, organization_id: ORG, source_id: source.id,
+    table_key: `m${page}`, locator: manualPageLocator(page), is_manual: true, status: 'pending',
+  });
+
 const code = (promise: Promise<unknown>) =>
   promise.then(
     () => ({ code: 'OK', status: 200, details: undefined as any }),
@@ -309,6 +316,33 @@ describe('PageRereadService (u4-06, §7.6)', () => {
       expect(await code(ask({ pages: [{ source_id: source.id, n: 2 }] }))).toMatchObject({ status: 422, details: { reason: 'not_rereadable' } });
       manual.status = 'skipped';
       expect(await pages()).toEqual([1, 2]);
+    });
+
+    it('páginas 3 y 4 fallidas, la 3 escrita a mano → «Volver a intentar» pide, estima y lee solo la 4', async () => {
+      const w = build();
+      const run = seedRun(w);
+      const source = seedPdf(w, run, ['text', 'text', 'image', 'image'], { pages_failed_ai: failed([3, 4]) });
+      seedManual(w, run, source, 3);
+      const ask = (body: Record<string, unknown>) => asUser(AUTHOR, () => w.service.reread(run.public_id, { revision: 3, ...body }));
+
+      const dry = await ask({ selector: 'failed_ai' });
+      expect(dry.pages.map((p) => p.n)).toEqual([4]);
+      expect(dry.estimate.tokens).toBe(4_500);
+      expect(await code(ask({ pages: [{ source_id: source.id, n: 3 }] }))).toMatchObject({ status: 422, details: { reason: 'not_rereadable' } });
+      await ask({ selector: 'failed_ai', confirm_replace: true });
+      expect(source.ai_batches.map((b: any) => b.pages)).toEqual([[4]]);
+    });
+
+    it('las dos fallidas escritas a mano → no hay nada que volver a leer; sin una de las tablas, esa página vuelve', async () => {
+      const w = build();
+      const run = seedRun(w);
+      const source = seedPdf(w, run, ['image', 'image'], { pages_failed_ai: failed([1, 2]) });
+      const [first] = [1, 2].map((n) => seedManual(w, run, source, n));
+      const ask = () => asUser(AUTHOR, () => w.service.reread(run.public_id, { revision: 3, selector: 'failed_ai' }));
+
+      expect(await code(ask())).toMatchObject({ code: 'IMPORT_RUN_STATE_CONFLICT', status: 409 });
+      first.status = 'skipped';
+      expect((await ask()).pages.map((p) => p.n)).toEqual([1]);
     });
 
     it('un grupo de más de 50 páginas dice cuántas quedan', async () => {
@@ -454,10 +488,15 @@ describe('PageRereadService (u4-06, §7.6)', () => {
       const table = seedTable(w, run, source, 1, [{}]);
       expect(
         await asUser(AUTHOR, () => code(w.service.reread(run.public_id, { revision: 3, confirm_replace: true, selector: 'improvable' }))),
-      ).toMatchObject({ code: 'IMPORT_RUN_ENQUEUE_FAILED' });
-      expect(run).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions' });
+      ).toMatchObject({ code: 'IMPORT_RUN_ENQUEUE_FAILED', details: { revision: 4 } });
+      expect(run).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions', revision: 4 });
       expect(source.ai_batches).toEqual([]);
       expect(table.status).toBe('pending');
+      // With the revision of the error the next try goes through, without reloading.
+      w.queue.add.mockImplementation(async () => undefined);
+      expect(
+        await asUser(AUTHOR, () => w.service.reread(run.public_id, { revision: 4, confirm_replace: true, selector: 'improvable' })),
+      ).toMatchObject({ status: 'analyzing', revision: 5 });
     });
 
     it('solo el autor: un colega con lectura → 403; otra tienda → 404', async () => {
@@ -496,6 +535,24 @@ describe('PageRereadService (u4-06, §7.6)', () => {
         table_key: 'm1', locator: manualPageLocator(1), is_manual: true, status: 'pending',
       });
       expect(await actions(w, run)).not.toContain('improve_pages');
+    });
+
+    it('una página fallida escrita a mano deja de verse fallida, y vuelve si su tabla queda fuera', async () => {
+      const w = build();
+      const run = seedRun(w);
+      const source = seedPdf(w, run, ['image', 'image'], { pages_failed_ai: failed([1, 2]) });
+      const seen = async () => {
+        const view = await asUser(AUTHOR, () => w.view.view(run));
+        const ids = view.available_actions;
+        return [view.sources[0].pages_failed_ai.map((p) => p.page), ids.includes('retry_pages'), ids.includes('exclude_pages')];
+      };
+      seedManual(w, run, source, 1);
+      expect(await seen()).toEqual([[2], true, true]);
+      const second = seedManual(w, run, source, 2);
+      expect(await seen()).toEqual([[], false, false]);
+      second.status = 'skipped';
+      expect(await seen()).toEqual([[2], true, true]);
+      expect(source.pages_failed_ai).toHaveLength(2);
     });
 
     it('con la lectura con IA apagada no ofrece ninguna de las dos', async () => {

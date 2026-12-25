@@ -408,7 +408,8 @@ export class PageRereadService {
       if (error instanceof VendixHttpException) throw error;
       this.logger.error(`[PageReread] run=${run.public_id} not enqueued: ${(error as Error)?.message ?? error}`);
       await undo(bumped.revision);
-      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_ENQUEUE_FAILED);
+      // The revision stays taken: with it the person can try again at once.
+      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_ENQUEUE_FAILED, undefined, { revision: bumped.revision });
     }
     return { ...view, revision: bumped.revision, status: 'analyzing', needs_input_reason: null };
   }

@@ -1763,6 +1763,34 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       expect(h.db.rows('import_decisions', { table_id: now.id, kind: 'target', status: 'open' })).toEqual([]);
     });
 
+    it('la tabla vieja aún no tenía módulo y su tarjeta sigue abierta → una sola «¿A qué módulo va?»', async () => {
+      const { h, table, read } = rereading([batch([2])], ok());
+      const old = table('p2', 2, [['Arroz', '1.000']], { target_key: null, movement: null, column_map: unnamed(null, null) });
+      const card = h.db.insert('import_decisions', {
+        run_id: RUN_ID, store_id: STORE, organization_id: ORG, table_id: old.id, kind: 'target', status: 'open', suggested: { value: 'products' },
+      });
+      await read();
+
+      const now = h.tables().find((t) => t.table_key === 'ai-p2')!;
+      expect(now.target_key ?? null).toBeNull();
+      const open = h.db.rows('import_decisions', { kind: 'target', status: 'open' });
+      // The one that was there, with its suggestion.
+      expect(open.map((d) => [d.id, d.table_id, d.suggested])).toEqual([[card.id, now.id, { value: 'products' }]]);
+    });
+
+    it('un archivo que había fallado entero deja de verse fallido al releerlo bien, y sigue fallido si no se pudo', async () => {
+      for (const [script, left] of [[ok(), 0], [async () => { throw timeout(); }, 1]] as [Extract, number][]) {
+        const { h, read } = rereading([batch([1])], script);
+        h.source(11).pages_pending = [1];
+        h.run().error_detail = { sources: [{ source_id: 11, code: 'ai_config_error', message: 'x' }, { source_id: 99, code: 'ai_config_error', message: 'y' }] };
+        await read();
+        const sources = h.run().error_detail.sources as { source_id: number }[];
+        expect(sources.filter((s) => s.source_id === 11)).toHaveLength(left);
+        expect(sources.filter((s) => s.source_id === 99)).toHaveLength(1);
+        expect(previewOf(h).source(11).status === 'failed').toBe(left === 1);
+      }
+    });
+
     it('dos tablas viejas sin encabezado en la página → no hereda y pregunta a dónde va', async () => {
       const { h, table, read } = rereading([batch([2])], ok());
       for (const key of ['p2t1', 'p2t2']) table(key, 2, [['Arroz', '1.000']], { layout: 'grid', column_map: unnamed('name', null) });

@@ -814,10 +814,12 @@ export class ImportStagingService {
     // has a `saved` one behind its failed batch).
     const last = (p: number) => out.filter((b) => Array.isArray(b.pages) && (b.pages as number[]).includes(p) && b.split !== true).pop();
     const rest = [...set].filter((p) => last(p)?.status !== 'excluded').sort((a, b) => a - b);
-    if (rest.length && (source.format_class === 'pdf' || source.format_class === 'image')) {
+    // A text the AI never read cannot be read again: it needs no mark.
+    const isText = (source.format_class === 'text' || source.format_class === 'json') && batches.length > 0;
+    if (rest.length && (isText || source.format_class === 'pdf' || source.format_class === 'image')) {
       out.push({
         pages: rest,
-        mode: 'image',
+        mode: isText ? 'free_text' : 'image',
         estimate: 0,
         tokens_in: 0,
         tokens_out: 0,

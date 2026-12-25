@@ -1462,7 +1462,7 @@ class ReadJob {
    * ones (HEIC, class not read) are not planned again; `retryable` ones are,
    * and are cleared once the source reads well.
    */
-  private async sourceFailuresBefore(): Promise<{ final: Set<number>; retryable: Set<number> }> {
+  protected async sourceFailuresBefore(): Promise<{ final: Set<number>; retryable: Set<number> }> {
     const row = (await this.d.prisma.import_runs.findFirst({
       where: { id: this.runRow.id },
       select: { error_detail: true },
@@ -2530,7 +2530,7 @@ class ReadJob {
    * Rewrites `error_detail.sources` (CAS on the whole JSON): drops the entry
    * of `sourceId` and lets `next` add what it needs.
    */
-  private async updateSourceFailures(
+  protected async updateSourceFailures(
     next: (others: unknown[]) => unknown[],
     sourceId: number,
   ): Promise<void> {
@@ -2780,6 +2780,7 @@ class RereadJob extends ReadJob {
         ai_batches: true,
       },
     })) as (SourceRow & { storage_status: string })[];
+    const failures = await this.sourceFailuresBefore();
     const units: RereadUnit[] = [];
     const bySource: ImportAiEstimate['by_source'] = [];
     for (const row of rows) {
@@ -2796,7 +2797,7 @@ class RereadJob extends ReadJob {
         done: row.pages_done ?? 0,
         hasSaved: batches.some((b) => b.status === 'saved'),
         failedSource: row.storage_status !== 'stored' || kind === 'unsupported',
-        staleFailure: false,
+        staleFailure: failures.retryable.has(row.id) || failures.final.has(row.id),
       };
       this.sources.push(source);
       const open = mine.filter((b) => b.status === 'in_flight');
@@ -2884,7 +2885,10 @@ class RereadJob extends ReadJob {
 
     const first = answers[0];
     const cut = first && !failed.size && !source.hasSaved ? cutKindOf(first.data.document_kind) : null;
-    if (cut && !(await this.hasTables(source.row.id))) return this.cutSource(source, entry, first, cut);
+    if (cut && !(await this.hasTables(source.row.id))) {
+      await this.cutSource(source, entry, first, cut);
+      return this.clearReadFailure(source, entry);
+    }
 
     const swaps: PageSwap[] = [];
     let broken: { error: unknown } | null = null;
@@ -2908,9 +2912,20 @@ class RereadJob extends ReadJob {
     // The pages already in hand are kept; the reread stops here.
     if (broken) throw broken.error;
     if (this.unclosed) return;
+    await this.clearReadFailure(source, entry);
     // After the batch is recorded: a failure here never loses a paid answer.
     await this.prepareTouched();
     await this.reportProgress(source.row.id);
+  }
+
+  /** A file that had failed as a whole and now was read is no longer shown as failed. */
+  private async clearReadFailure(source: SourceState, entry: ImportAiBatch): Promise<void> {
+    if (!source.staleFailure || entry.status !== 'saved') return;
+    const cleared = await this.steady(`source=${source.row.id} failure`, async () => {
+      await this.updateSourceFailures((others) => others, source.row.id);
+      return true;
+    });
+    if (cleared) source.staleFailure = false;
   }
 
   /**
@@ -3303,7 +3318,8 @@ class RereadJob extends ReadJob {
   /**
    * What was answered about a replaced table goes to the one that continues
    * it. An open card about a column follows its column by name; an answered
-   * one is already in the inherited mapping. The rest no longer applies.
+   * one is already in the inherited mapping. The rest no longer applies. Its
+   * open «¿a qué módulo va?» replaces the one just asked: never two.
    */
   private async moveDecisions(
     old: StagedPageTable['table'],
@@ -3323,7 +3339,18 @@ class RereadJob extends ReadJob {
         select: { id: true, kind: true, status: true, suggested: true },
       })) as { id: bigint; kind: string; status: string; suggested: unknown }[];
       const columns = followedColumns(old);
+      const asked = {
+        run_id: this.runRow.id,
+        store_id: this.runRow.store_id,
+        table_id: to,
+        kind: 'target',
+        status: 'open',
+      };
       for (const card of cards) {
+        if (card.kind === 'target') {
+          if (card.status === 'open') await db.import_decisions.updateMany({ where: asked, data: { status: 'obsolete' } });
+          else if ((await db.import_decisions.count({ where: asked })) > 0) continue;
+        }
         let suggested: Record<string, unknown> | null = null;
         if (COLUMN_DECISION_KINDS.includes(card.kind)) {
           const ref = decisionColumn(card.suggested);
