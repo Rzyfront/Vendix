@@ -30,10 +30,16 @@ import { RETEFUENTE_ACCOUNT_BY_APPLIES_TO } from '../../../../common/services/da
 import { isLineClosed } from '../../orders/shared/emptied-order.util';
 import { projectOrderDiscountedTaxes } from '../../payments/utils/order-sale-tax-payload.util';
 import {
+  type Cents,
   type ReturnedChargeSale,
   type ReturnedSaleParts,
+  centsOfParts,
   closingSale,
+  partsOf,
+  plus,
   readReturnedCharge,
+  slice,
+  total as totalOf,
 } from '../../payments/utils/returned-charge-parts.util';
 import {
   COMPLETED_REFUNDS_NET_SELECT,
@@ -7622,8 +7628,9 @@ export class AutoEntryService {
    * itself is reversed (`refund.completed` as always): the charge was the sale, the
    * order was closed as returned, or it is a credit sale, whose debt does not grow.
    *
-   * `uncollected`: account of the receivable that earlier refunds reopened and that
-   * closing the sale leaves uncollected.
+   * `uncollected`: the receivable that earlier refunds reopened, nobody paid again and
+   * closing the sale leaves uncollected, however this charge was booked: its account and
+   * its part of the sale. What was never collected at all stays in the receivable.
    */
   private async returnedChargeLane(
     params: {
@@ -7633,11 +7640,14 @@ export class AutoEntryService {
       charge: ReturnedChargeSale;
     },
     db: ReturnReader,
-  ): Promise<{ receivable: AutoEntryLine | null; uncollected: string | null }> {
+  ): Promise<{
+    receivable: AutoEntryLine | null;
+    uncollected: { account_code: string; parts: ReturnedSaleParts } | null;
+  }> {
     const { organization_id, order_id, refund_id, charge } = params;
     const none = { receivable: null, uncollected: null };
     if (await this.isBookedAsCreditSale(order_id, organization_id, db)) return none;
-    const [invoices, refunds] = await Promise.all([
+    const [invoices, refunds, payments] = await Promise.all([
       db.invoices.findMany({
         where: {
           order_id,
@@ -7649,36 +7659,68 @@ export class AutoEntryService {
       }),
       db.refunds.findMany({
         where: { order_id, state: 'completed', id: { not: refund_id } },
-        select: { id: true },
+        select: { id: true, gateway_response: true },
       }),
+      db.payments.findMany({ where: { order_id }, select: { id: true } }),
     ]);
     const entries = await this.documentEntries(
       organization_id,
       [
-        { source_type: 'payment.received', ids: [charge.payment_id] },
+        { source_type: 'payment.received', ids: payments.map((row) => row.id) },
         { source_type: 'invoice.validated', ids: invoices.map((row) => row.id) },
         { source_type: 'refund.completed', ids: refunds.map((row) => row.id) },
       ],
       db,
     );
-    const collection = entries.find((entry) => entry.source_type === 'payment.received');
-    if (!collection?.description.startsWith(RECEIVABLE_COLLECTION_ENTRY)) return none;
-    const collected = collection.lines.find(
-      (line) => line.credit_amount > 0 && line.description.startsWith(RECEIVABLE_COLLECTION_LINE),
+    const collectedLine = (entry: DocumentEntry) =>
+      entry.source_type === 'payment.received' &&
+      entry.description.startsWith(RECEIVABLE_COLLECTION_ENTRY)
+        ? entry.lines.find(
+            (line) =>
+              line.credit_amount > 0 && line.description.startsWith(RECEIVABLE_COLLECTION_LINE),
+          )
+        : undefined;
+    const own = entries.find(
+      (entry) => entry.source_type === 'payment.received' && entry.source_id === charge.payment_id,
     );
-    if (!collected) return none;
-    if (charge.left_debt || !entries.some((entry) => entry.source_type === 'invoice.validated')) {
+    const collected = own && collectedLine(own);
+    const invoice_booked = entries.some((entry) => entry.source_type === 'invoice.validated');
+    if (collected && (charge.left_debt || !invoice_booked)) {
       return { receivable: collected, uncollected: null };
     }
-    const reopened = entries
-      .filter((entry) => entry.source_type === 'refund.completed')
-      .flatMap((entry) => entry.lines)
-      .filter((line) => line.description === RETURNED_COLLECTION_LINE);
-    const open = reopened.reduce((sum, line) => sum + toCents(line.debit_amount), 0n);
-    const uncollected = toCents(charge.uncollected?.amount ?? 0);
+    const owed = charge.uncollected;
+    if (!owed || !invoice_booked) return none;
+
+    // In the order they were booked: a refund reopens, a later collection pays it again.
+    let account_code: string | null = null;
+    let open: Cents = {};
+    for (const entry of [...entries].sort(
+      (a, b) => (a.entry_id ?? Infinity) - (b.entry_id ?? Infinity) || 0,
+    )) {
+      const paid = Number(toCents(collectedLine(entry)?.credit_amount ?? 0));
+      if (paid > 0) {
+        const left = Math.max(totalOf(open) - paid, 0);
+        open = left > 0 ? slice(open, paid, left) : {};
+      }
+      if (entry.source_type !== 'refund.completed') continue;
+      const line = entry.lines.find((row) => row.description === RETURNED_COLLECTION_LINE);
+      const saved = readReturnedCharge(
+        refunds.find((row) => row.id === entry.source_id)?.gateway_response,
+      );
+      if (!line || !saved) continue;
+      account_code = line.account_code;
+      const parts = { ...centsOfParts(saved), tip: 0 };
+      open = plus(open, slice(parts, 0, Number(toCents(line.debit_amount))));
+    }
+    const owed_cents = Number(toCents(owed.amount));
+    const cents = Math.min(totalOf(open), owed_cents);
+    if (!account_code || cents <= 0) return none;
     return {
       receivable: null,
-      uncollected: uncollected > 0n && open >= uncollected ? reopened[0].account_code : null,
+      uncollected: {
+        account_code,
+        parts: cents === owed_cents ? owed : partsOf(slice(open, 0, cents)),
+      },
     };
   }
 
@@ -10791,7 +10833,7 @@ export class AutoEntryService {
       return this.postReturnedCollection(data, charge_lane.receivable, transaction);
     }
     // Closing the sale also reverses the part earlier refunds left uncollected.
-    const uncollected = charge_lane?.uncollected ? returned?.uncollected : undefined;
+    const uncollected = charge_lane?.uncollected?.parts;
     let correction: ReturnedSaleParts | null = null;
     if (returned && (uncollected || returned.correction)) {
       const closing = closingSale(returned, uncollected);
@@ -10821,7 +10863,7 @@ export class AutoEntryService {
       ...(uncollected && charge_lane?.uncollected
         ? [
             {
-              account_code: charge_lane.uncollected,
+              account_code: charge_lane.uncollected.account_code,
               description: UNCOLLECTED_LINE,
               debit_amount: 0,
               credit_amount: uncollected.amount,

@@ -450,6 +450,30 @@ function build(sold: Sale = SIMPLE) {
         });
       }
     },
+    /**
+     * Se factura con saldo pendiente: los pagos `before` asentaron su parte de la venta
+     * (99, 100…), la factura asienta solo lo que falta y los `after` la recaudan.
+     */
+    async chargeAroundInvoice(before: number[], after: number[]): Promise<void> {
+      await this.chargeIn(...before);
+      const rest = (cents(total) - before.reduce((acc, amount) => acc + cents(amount), 0)) / 100;
+      const sale = await resolvePaymentReceivedSaleFields(prisma, { order_id: ORDER, payment_id: 0, amount: rest });
+      const typed = (type: string) =>
+        (sale.tax_breakdown ?? []).filter((r) => r.tax_type === type).reduce((acc, r) => acc + cents(r.tax_amount), 0) / 100;
+      this.invoice(false);
+      list('invoices')[0].accounting_status = 'posted';
+      post({
+        source_type: 'invoice.validated', source_id: list('invoices')[0].id, description: 'Factura',
+        lines: [
+          { account_code: '130505', description: 'Accounts Receivable', debit_amount: rest, credit_amount: 0 },
+          { account_code: '413505', description: 'Ingreso', debit_amount: 0, credit_amount: (cents(sale.subtotal_amount) - cents(sale.discount_amount)) / 100 },
+          { account_code: '240802', description: 'IVA', debit_amount: 0, credit_amount: typed('iva') },
+          { account_code: '243605', description: 'INC', debit_amount: 0, credit_amount: typed('inc') },
+          { account_code: '414505', description: 'Flete', debit_amount: 0, credit_amount: sale.shipping_amount ?? 0 },
+        ].filter((line) => line.debit_amount || line.credit_amount),
+      });
+      for (const [index, amount] of after.entries()) await this.pay(amount, 99 + before.length + index);
+    },
     /** Devolución de un producto desde la orden, en efectivo, con su asiento (`engine`: el real). */
     returnItem: async (index: number, state = 'partially_refunded', engine = false) => {
       const item = sold.items[index];
@@ -899,6 +923,91 @@ describe('QUI-1397 — devolución directa de un pago en línea', () => {
     });
   });
 
+  describe('facturada con saldo pendiente: devolver todo cierra también la cartera reabierta', () => {
+    const settle = async (h: Harness, ids: number[]) => {
+      for (const id of ids) {
+        await h.directOf(id);
+        h.rows('payments').find((row) => row.id === id)!.state = 'refunded';
+      }
+      expect(h.rows('orders')[0].state).toBe('refunded');
+    };
+    const permute = (ids: number[]): number[][] =>
+      ids.length < 2 ? [ids] : ids.flatMap((id) => permute(ids.filter((row) => row !== id)).map((rest) => [id, ...rest]));
+
+    it.each(permute([99, 100]))('dos pagos, uno antes y otro después de la factura: %s y luego %s', async (...ids) => {
+      const h = build();
+      await h.chargeAroundInvoice([59500], [59500]);
+      expect(h.balance()).toEqual({ banco: 119000, venta: -100000, iva: -19000 });
+      await settle(h, ids);
+      expect(h.balance()).toEqual({});
+      expect(reported(h)).toBe(119000);
+    });
+
+    describe.each([['un pago antes', [30000], [40000]], ['dos pagos antes', [30000, 40000], []]])(
+      'tres pagos con IVA, consumo y envío (%s)',
+      (_n, before, after) => {
+        it.each(permute([99, 100, 101]))('orden %s, %s, %s', async (...ids) => {
+          const h = build({ ...MIXED, tip: 0 });
+          await h.chargeAroundInvoice(before, [...after, (cents(h.total) - 7000000) / 100]);
+          await settle(h, ids);
+          expect(h.balance()).toEqual({});
+          expect(reported(h)).toBe(h.total);
+        });
+      },
+    );
+
+    it('si lo reabierto ya se volvió a pagar, no se cierra otra vez', async () => {
+      const h = build();
+      await h.chargeAroundInvoice([59500], [59500]);
+      await h.directOf(100);
+      h.rows('payments')[1].state = 'refunded';
+      await h.pay(59500, 101);
+      await settle(h, [99, 101]);
+      expect(h.balance()).toEqual({});
+    });
+
+    it('si falla el asiento de la primera, la que cierra la venta la espera', async () => {
+      const h = build();
+      await h.chargeAroundInvoice([59500], [59500]);
+      h.ledgerDown(900);
+      await settle(h, [100, 99]);
+      expect(h.entries()).toHaveLength(0);
+      h.ledgerDown(false);
+      await h.delivery.deliver(deliveries(h)[1].id);
+      expect(h.balance()).toEqual({});
+    });
+
+    it.each([
+      ['antes de devolver', 0, [100, 99]], ['entre las dos', 1, [100, 99]], ['al final', 2, [100, 99]],
+      ['antes de devolver', 0, [99, 100]], ['entre las dos', 1, [99, 100]], ['al final', 2, [99, 100]],
+    ])('con nota crédito total %s (orden %#): todo en cero', async (_n, at, ids) => {
+      const h = build();
+      await h.chargeAroundInvoice([59500], [59500]);
+      for (const [index, id] of ids.entries()) {
+        if (index === at) await h.creditNote();
+        await h.directOf(id);
+        h.rows('payments').find((row) => row.id === id)!.state = 'refunded';
+      }
+      if (at === 2) await h.creditNote();
+      expect(h.balance()).toEqual({});
+    });
+
+    // Factura de contado sin cobrar, de la que solo se pagaron 100.000: los 19.000 nunca entraron.
+    it.each([[[100000]], [[20000, 80000]], [[80000, 20000]], [[30000, 30000, 40000]]])(
+      'pagada en parte (%j): la cartera final no depende de cómo se pagó',
+      async (amounts) => {
+        const h = build();
+        await h.chargeAroundInvoice([], amounts);
+        await settle(h, amounts.map((_, index) => 99 + index));
+        const { banco, cartera, venta, iva } = h.balance();
+        expect(banco).toBeUndefined();
+        expect(cartera).toBe(19000);
+        expect(Math.abs(cents(iva) + 303361)).toBeLessThanOrEqual(1);
+        expect(cents(venta) + cents(iva)).toBe(-1900000);
+      },
+    );
+  });
+
   /** Lo que restan los reportes: las columnas de todas las devoluciones. */
   const reported = (h: Harness) =>
     h.rows('refunds').reduce(
@@ -1265,10 +1374,21 @@ describe('QUI-1397 — devolución directa de un pago en línea', () => {
     h.rows('payments')[0].state = 'refunded';
     await h.pay(20000);
     await h.directOf(100);
-    expect(h.rows('orders')[0].state).toBe('refunded');
+    // Los 20.000 siguen en la tienda.
+    expect(h.rows('orders')[0].state).toBe('finished');
     await h.directOf(101);
+    expect(h.rows('orders')[0].state).toBe('refunded');
     expect(h.balance()).toEqual({});
     expect(reported(h)).toBe(119000);
+  });
+
+  it('con dinero todavía en un pago devuelto en parte, la orden no pasa a «Reembolsada»', async () => {
+    const h = build({ items: WITH_SHIPPING.items });
+    await h.chargeIn(100000, 19000);
+    await h.returnItem(0);
+    await h.directOf(100);
+    expect(h.rows('orders')[0].state).toBe('finished');
+    expect(h.balance().banco).toBe(40500);
   });
 
   it('si los totales no dicen qué impuesto se devolvió, el asiento queda por revisar', async () => {

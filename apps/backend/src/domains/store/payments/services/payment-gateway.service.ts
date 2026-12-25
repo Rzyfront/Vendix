@@ -1708,9 +1708,17 @@ export class PaymentGatewayService {
       });
     }
 
-    const totalPaid = order.payments
-      .filter((p: any) => p.state === 'succeeded' || p.state === 'captured')
-      .reduce((sum: number, p: any) => sum + Number(p.amount), 0);
+    // Un pago devuelto en parte sigue contando entero: lo devuelto se resta abajo.
+    // Uno devuelto del todo ya no tiene dinero: cuenta lo mismo que sus reembolsos.
+    const totalPaid = order.payments.reduce((sum: number, p) => {
+      if (['succeeded', 'captured', 'partially_refunded'].includes(p.state)) {
+        return sum + Number(p.amount);
+      }
+      if (p.state !== 'refunded') return sum;
+      return order.refunds
+        .filter((r) => r.payment_id === p.id && r.state === refunds_state_enum.completed)
+        .reduce((own: number, r) => own + Number(r.amount), sum);
+    }, 0);
 
     // `refunds` no tiene columna `status`: el estado vive en `state`
     // (`refunds_state_enum`) y el éxito terminal es `completed`. Filtrar por
