@@ -10,6 +10,10 @@ export const TAX_REVIEW_SALES_DAYS = 90;
 export const NOT_VAT_RESPONSIBLE =
   'Tu tienda no figura como responsable de IVA, así que no puede cobrarlo.';
 
+/** La única duda que es del negocio entero y no de cada producto. */
+export const franchiseQuestion = (tax: string | null) =>
+  `¿Tu negocio opera bajo franquicia? Si es así, la comida y la bebida que preparas llevan ${tax ? `«${tax}»` : 'IVA'} y no impuesto al consumo.`;
+
 export type TaxReviewStatus =
   /** Ya tiene el impuesto que indica la tabla. */
   | 'correcto'
@@ -70,6 +74,8 @@ export interface TaxProposalInput {
   reason?: string | null;
   /** La persona confirmó la categoría y su condición para estos productos. */
   condition_ok?: boolean;
+  /** La persona respondió que su negocio NO opera bajo franquicia. */
+  not_franchise?: boolean;
 }
 
 export interface TaxReviewInput {
@@ -90,6 +96,8 @@ export interface TaxReviewResult {
   reviewed: number;
   /** Con valor: quedan productos; se sigue con `after_id`. */
   next_after_id: number | null;
+  /** La pregunta del negocio, con el impuesto que da la tabla a la franquicia. */
+  franchise_question: string;
   items: ProductTaxReviewItem[];
 }
 
@@ -125,12 +133,21 @@ export interface ProductTaxReviewItem {
   /** Quién resuelve la duda: el contador, o la persona desde su tienda. */
   doubt_for: 'contador' | 'tienda' | null;
   /**
-   * La duda es sobre el negocio («¿opera bajo franquicia?»), no sobre este
-   * producto: una sola respuesta sirve para todos los de su categoría.
+   * Falta saber si el negocio opera bajo franquicia: una sola respuesta sirve
+   * para toda la carta (platos, cafetería y bar).
    */
   asks_business: boolean;
+  /** La duda es de este producto, aunque además falte la del negocio. */
+  asks_product: boolean;
   /** La persona ya confirmó la categoría y su condición legal. */
   condition_ok: boolean;
+  /** La persona ya respondió que su negocio no es una franquicia. */
+  not_franchise: boolean;
+  /**
+   * Cobra IVA en una tienda que no figura como responsable: la venta se
+   * rechaza aunque el impuesto sea el que dice la tabla.
+   */
+  vat_not_allowed: boolean;
   /** El cambio le baja o le quita el impuesto que cobra hoy. */
   lowers: boolean;
   /** Palabras del nombre que la tabla no explica: «chocolatada». */

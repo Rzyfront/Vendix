@@ -34,6 +34,7 @@ import {
   toValidatedDto,
 } from './crm-tools.shared';
 import { readBack } from './read-back';
+import { confirmGone } from './read-back-existence';
 
 /**
  * CRM segments for Vex and Vexi (QUI-1042, S3 + S8). A CRM segment is a saved
@@ -924,14 +925,14 @@ export function createCrmSegmentTools(
             `Segmento #${segmentId} eliminado.`,
             { segment_id: segmentId },
             undefined,
-            await readBack(
+            confirmGone(await readBack(
               () => crmSegmentsService.list(),
               (all) => ({
                 segment_id: segmentId,
                 existe: (all as SegmentRow[]).some((row) => row.id === segmentId),
               }),
               'list_crm_segments',
-            ),
+            )),
           );
         } catch (error) {
           return crmToolFailure(

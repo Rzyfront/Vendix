@@ -38,6 +38,7 @@ import {
 } from '../../../domains/store/exogenous/exogenous-generator.service';
 import { toolErrorMessage, toolFailure } from '../tool-error-guide';
 import { pageArgs, pageInfo, pageParameters } from '../tool-page';
+import { readBack } from './read-back';
 
 /**
  * FV5 · TV5 (R1 · RV1.1) — Vex en formatos y exógena, sobre los servicios de
@@ -758,6 +759,25 @@ export function createExogenousVexTools(deps: ExogenousVexToolDeps): RegisteredT
         // Re-verifica: la configuración pudo cambiar desde la vista previa.
         const plan = await planMapping(args ?? {}, context);
         const t = tenant(context);
+        /** Las reglas y el tope como quedaron guardados, no los calculados. */
+        const readSaved = () =>
+          readBack(
+            () => deps.configService.getConfig(ctx, plan.year, plan.code) as Promise<any>,
+            (saved) => ({
+              version: saved.version ?? null,
+              ...(plan.concept_plan && {
+                reglas: (saved.rules ?? [])
+                  .filter((r: any) => r.concept_code === plan.concept_plan!.concept_code)
+                  .map((r: any) => describeRule(snapshot(r), plan.columns)),
+              }),
+              tope_cuantias_menores:
+                MINOR_AMOUNT_BASIS_LABELS[
+                  (saved.minor_amount_basis ??
+                    DEFAULT_MINOR_AMOUNT_BASIS) as ExogenousMinorAmountBasis
+                ],
+            }),
+            'list_exogenous_configs',
+          );
         const ctx = (await deps.scopeService.resolve({ caller: 'store', access: 'write', ...t }))!;
         let version: number | null = null;
         if (plan.concept_plan) {
@@ -784,7 +804,7 @@ export function createExogenousVexTools(deps: ExogenousVexToolDeps): RegisteredT
               partial: true,
               error: `Las cuentas del concepto ${plan.concept_plan.concept_code} sí quedaron guardadas, pero el tope de cuantías menores no cambió: ${toolErrorMessage(error)}`,
               config_version: version,
-              minor_amount_basis: MINOR_AMOUNT_BASIS_LABELS[plan.current_basis],
+              ...(await readSaved()),
             };
           }
         }
@@ -797,10 +817,9 @@ export function createExogenousVexTools(deps: ExogenousVexToolDeps): RegisteredT
           ...(plan.concept_plan
             ? {
                 concept: `${plan.concept_plan.concept_code} · ${plan.concept_plan.concept_name}`,
-                rules: plan.concept_plan.after.map((r) => describeRule(r, plan.columns)),
               }
             : {}),
-          minor_amount_basis: MINOR_AMOUNT_BASIS_LABELS[plan.target_basis ?? plan.current_basis],
+          ...(await readSaved()),
           next_step: 'Ofrece validate_exogenous_readiness para ver cómo queda el formato.',
         };
       }),
