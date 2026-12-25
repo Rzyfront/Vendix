@@ -560,6 +560,10 @@ export function expenseDocumentHeaderOf(table: {
  */
 export const EXPENSE_DOCUMENT_COVERED_FIELDS: readonly string[] = ['expense_date', 'amount'];
 
+/** «Continuar» of a receipt whose header retention already erased (§4.4). */
+export const EXPENSE_DOCUMENT_ERASED_MESSAGE =
+  'Esta importación ya no se puede continuar: la fecha y el total de la factura se borraron a los 7 días de crearla. Haz una importación nueva solo con los gastos que faltan.';
+
 /** Outcome of folding one document (header + lines) into one expense. */
 export interface ExpenseDocumentFold {
   /** Row that carries the expense: the first line, by id. */
@@ -754,6 +758,15 @@ export class ExpensesImportTarget implements ImportTargetHandler {
   /** A receipt (document mode) takes its date and total from its header. */
   headerCoveredFields(table: { document_header: unknown; column_map: unknown }): readonly string[] {
     return expenseDocumentHeaderOf(table) ? EXPENSE_DOCUMENT_COVERED_FIELDS : [];
+  }
+
+  /**
+   * A confirmed table without a date column can only be a receipt: a list
+   * without it never passes «Cargar». So, with no header left, it was erased.
+   */
+  documentHeaderErased(table: { document_header: unknown; column_map: unknown }): string | null {
+    const erased = table.document_header == null && !mapsField(table.column_map, 'expense_date');
+    return erased ? EXPENSE_DOCUMENT_ERASED_MESSAGE : null;
   }
 
   // ── Parsing and catalog ────────────────────────────────────────────────────

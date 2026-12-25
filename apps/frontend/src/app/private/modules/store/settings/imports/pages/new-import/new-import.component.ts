@@ -1,4 +1,5 @@
 import { ChangeDetectionStrategy, Component, ElementRef, computed, inject, signal, viewChild } from '@angular/core';
+import { RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 
 import { AlertBannerComponent } from '../../../../../../../shared/components/alert-banner/alert-banner.component';
@@ -20,6 +21,7 @@ import {
   importFileSize,
   importThousands,
 } from '../../constants/copy/common';
+import { IMPORTS_BASE_ROUTE } from '../../constants/import-return';
 import { IMPORT_TARGET_ICONS } from '../../constants/import-target-icons';
 import {
   IMPORT_TEMPLATE_LABELS,
@@ -29,7 +31,7 @@ import {
 } from '../../constants/import-templates';
 import { ImportRunApi } from '../../services/import-run.api';
 import { isForeignImport } from '../../state/import-run-screen';
-import { ImportRunStore, importFormatOf } from '../../state/import-run.store';
+import { type ImportLocalFile, ImportRunStore, importFormatOf } from '../../state/import-run.store';
 import { ImportPasteTextModalComponent } from './paste-text-modal.component';
 
 /** One line of the file list: a stored file or one still local. */
@@ -41,6 +43,8 @@ interface UploadLine {
   uploading: boolean;
   percent: number;
   error: string | null;
+  /** The other open import that already has this file. */
+  openImport: ImportLocalFile['open_import'];
   noAi: boolean;
   localId: number | null;
   sourceId: number | null;
@@ -90,6 +94,7 @@ const shortDate = (iso: string): string => {
     ImportDropzoneComponent,
     ImportProgressBarComponent,
     ImportPasteTextModalComponent,
+    RouterLink,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
@@ -231,6 +236,14 @@ const shortDate = (iso: string): string => {
               </div>
               @if (line.error) {
                 <p class="mt-1 pl-6 text-xs text-error">{{ line.error }}</p>
+                @if (line.openImport; as open) {
+                  <a
+                    class="ml-6 mt-1 inline-flex min-h-8 items-center gap-1 rounded text-xs font-medium text-text-primary underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+                    [routerLink]="[importsRoute, open.public_id]"
+                  >
+                    {{ copy.openImport(open.number) }}
+                  </a>
+                }
               }
               @if (line.noAi) {
                 <p class="mt-1 pl-6 text-xs text-text-secondary">
@@ -308,6 +321,7 @@ export class NewImportComponent {
   private readonly templateMenu = viewChild(DropdownComponent);
 
   readonly copy = IMPORT_UPLOAD_COPY;
+  readonly importsRoute = IMPORTS_BASE_ROUTE;
   readonly templates = importEnabledTemplates();
   readonly examples = IMPORT_UPLOAD_COPY.examples
     .filter((example) => importFormatEnabled(example.format))
@@ -348,6 +362,7 @@ export class NewImportComponent {
         uploading: file.status === 'uploading',
         percent: file.percent,
         error: file.error,
+        openImport: file.open_import,
         noAi: noAiPlan && !!file.format && AI_READ_FORMATS.includes(file.format),
         localId: file.id,
         sourceId: file.source_id,
@@ -437,6 +452,7 @@ export class NewImportComponent {
       uploading: false,
       percent: 100,
       error: source.error ? (IMPORT_SOURCE_ERROR_COPY[source.error.code] ?? IMPORT_SOURCE_ERROR_FALLBACK) : null,
+      openImport: null,
       noAi: noAiPlan && !!format && AI_READ_FORMATS.includes(format),
       localId: null,
       sourceId: source.source_id,

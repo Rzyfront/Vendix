@@ -1,3 +1,4 @@
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { provideHttpClient } from '@angular/common/http';
@@ -9,6 +10,7 @@ import { BankAccountFormModalComponent } from './bank-account-form-modal.compone
 import { ReconciliationListComponent } from './reconciliation-list.component';
 import { BankReconciliationService } from '../../services/bank-reconciliation.service';
 import { AccountingService } from '../../services/accounting.service';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { DialogService, ToastService } from '../../../../../../shared/components';
 import {
   BankAccount,
@@ -99,6 +101,7 @@ describe('BankAccountsComponent & BankAccountFormModalComponent (QUI-1061)', () 
         { provide: AccountingService, useValue: accountingStub },
         { provide: ToastService, useValue: toastStub },
         { provide: DialogService, useValue: dialogStub },
+        { provide: AuthFacade, useValue: { userPermissions: signal<string[]>([]) } },
       ],
     });
   };

@@ -5,6 +5,10 @@ import { Reflector } from '@nestjs/core';
 import { VendixHttpException } from '@common/errors';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
+import { useImportScope } from './contracts/testing/import-scope.testing';
+import { CreateImportRunDto } from './dto/create-import-run.dto';
 import { IMPORT_ENABLED_SCOPE } from './contracts/import-decisions';
 import { ImportsController } from './imports.controller';
 import { ImportRunAccessService } from './staging/import-run-access.service';
@@ -125,6 +129,50 @@ describe('ImportsController', () => {
       expect(error.getResponse().details.reason).toBe(reason);
     }
     expect(runs.create).not.toHaveBeenCalled();
+  });
+
+  describe('importación de la organización (SP33, u5-19)', () => {
+    useImportScope();
+    const ORG_CREATE = 'organization:inventory:adjustments:create';
+    const attempt = async (context: Record<string, unknown>, permissions: string[]) => {
+      const runs = { create: jest.fn(async () => ({ public_id: 'p' })) };
+      const response = { success: jest.fn() };
+      const access = new ImportRunAccessService({} as any);
+      const controller = new ImportsController(runs as any, response as any, access, {} as any, {} as any, {} as any, {} as any, {} as any);
+      const error = await asUser({ store_id: 1, organization_id: 10, user_id: 100, permissions }, () =>
+        controller.create({ context } as any),
+      ).then(() => null, (e) => e);
+      return { runs, status: error?.getStatus() ?? null };
+    };
+
+    it('con permiso de ajustes de la organización, el run guarda context.scope', async () => {
+      const { runs, status } = await attempt({ module: 'org_inventory_adjustments', scope: 'organization' }, ['store:imports:use', ORG_CREATE]);
+      expect(status).toBeNull();
+      expect(runs.create).toHaveBeenCalledWith({
+        context: { module: 'org_inventory_adjustments', movement: undefined, scope: 'organization' },
+        origin: 'ui',
+        analyze: false,
+      });
+    });
+
+    it('sin ese permiso responde 403, y otro módulo no puede pedirla (422); no se crea nada', async () => {
+      const denied = await attempt({ module: 'org_inventory_adjustments', scope: 'organization' }, ['store:imports:use']);
+      expect(denied.status).toBe(403);
+      expect(denied.runs.create).not.toHaveBeenCalled();
+      const other = await attempt({ module: 'products', scope: 'organization' }, ['store:imports:use', ORG_CREATE, 'store:products:create']);
+      expect(other.status).toBe(422);
+      expect(other.runs.create).not.toHaveBeenCalled();
+    });
+
+    it('el DTO solo acepta «store» u «organization»', async () => {
+      const errorsOf = (scope: string) =>
+        validate(plainToInstance(CreateImportRunDto, { context: { module: 'org_inventory_adjustments', scope } }), {
+          whitelist: true,
+          forbidNonWhitelisted: true,
+        });
+      expect(await errorsOf('organization')).toEqual([]);
+      expect(await errorsOf('platform')).toHaveLength(1);
+    });
   });
 
   it('retry-errors pasa por el alcance antes de crear el hijo (u6-00)', async () => {

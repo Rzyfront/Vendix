@@ -3,6 +3,8 @@ import {
   Component,
   DestroyRef,
   ElementRef,
+  Injector,
+  afterNextRender,
   computed,
   inject,
   input,
@@ -20,7 +22,7 @@ import { ButtonComponent } from '../../../../../../../shared/components/button/b
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { ModalComponent } from '../../../../../../../shared/components/modal/modal.component';
 import type { ImportRunView } from '../../../../../../../shared/constants/imports-contract';
-import { IMPORT_AI_CHIP_COPY } from './import-ai-usage-chip.copy';
+import { IMPORT_AI_CHIP_COPY } from '../../constants/copy/analyze';
 
 /** What the chip reads of the import; the store keeps it live with the stream. */
 export type ImportAiUsageRun = Pick<ImportRunView, 'counters' | 'needs_input_reason' | 'ai_plan_enabled'>;
@@ -66,18 +68,26 @@ export type ImportAiUsageRun = Pick<ImportRunView, 'counters' | 'needs_input_rea
             @if (percentText(); as percent) {
               <p class="text-sm font-medium text-text-primary" data-testid="used">{{ copy.used(percent) }}</p>
             }
-            @if (pool(); as status) {
+            @if (balance(); as status) {
               <app-ai-pool-meter [status]="status" (topupPurchased)="onTopup()" />
+            } @else if (failed()) {
+              <!-- The button stays and is not disabled while it tries again: the focus must not leave the dialog. -->
+              <div class="flex flex-col items-start gap-3">
+                <p class="text-sm text-text-primary" role="alert">{{ loading() ? copy.loading : copy.loadError }}</p>
+                <app-button variant="outline" size="sm" (clicked)="retry()">
+                  @if (loading()) {
+                    <app-icon slot="icon" name="loader-2" [size]="14" [spin]="true" aria-hidden="true" />
+                  }
+                  {{ copy.retry }}
+                </app-button>
+              </div>
             } @else if (loading()) {
               <p class="flex items-center gap-2 text-sm text-text-secondary" role="status">
                 <app-icon name="loader-2" [size]="16" [spin]="true" aria-hidden="true" />
                 {{ copy.loading }}
               </p>
             } @else {
-              <div class="flex flex-col items-start gap-3">
-                <p class="text-sm text-text-primary" role="alert">{{ copy.loadError }}</p>
-                <app-button variant="outline" size="sm" (clicked)="reload()">{{ copy.retry }}</app-button>
-              </div>
+              <p class="text-sm text-text-primary" data-testid="no-balance">{{ copy.noBalance }}</p>
             }
           }
         </div>
@@ -101,6 +111,7 @@ export type ImportAiUsageRun = Pick<ImportRunView, 'counters' | 'needs_input_rea
 })
 export class ImportAiUsageChipComponent {
   private readonly access = inject(SubscriptionAccessService);
+  private readonly injector = inject(Injector);
   private readonly chip = viewChild.required<ElementRef<HTMLButtonElement>>('chip');
   private readonly modal = viewChild.required<ModalComponent, ElementRef<HTMLElement>>(ModalComponent, { read: ElementRef });
 
@@ -111,13 +122,15 @@ export class ImportAiUsageChipComponent {
   readonly copy = IMPORT_AI_CHIP_COPY;
   readonly open = signal(false);
   readonly loading = signal(false);
-  readonly pool = signal<AiPoolStatusView | null>(null);
+  readonly balance = signal<AiPoolStatusView | null>(null);
+  /** The balance could not be read; `false` too when the store answered that it has none. */
+  readonly failed = signal(false);
   private request = 0;
   /** The dialog once moved to the page: Angular no longer removes it with the chip. */
   private movedDialog: HTMLElement | null = null;
 
   private readonly monthCap = computed(
-    () => this.pool()?.windows.find((window) => window.key === 'month')?.tokens_cap ?? null,
+    () => this.balance()?.windows.find((window) => window.key === 'month')?.tokens_cap ?? null,
   );
 
   /** Why this import cannot use AI; `null` when it can. */
@@ -172,13 +185,26 @@ export class ImportAiUsageChipComponent {
     this.topupPurchased.emit();
   }
 
+  /** «Reintentar»: once the button leaves with the error, the dialog keeps the focus. */
+  async retry(): Promise<void> {
+    if (this.loading()) return;
+    await this.reload();
+    if (this.failed() || !this.open()) return;
+    afterNextRender(
+      () => this.modal().nativeElement.querySelector<HTMLElement>('[role="dialog"]')?.focus(),
+      { injector: this.injector },
+    );
+  }
+
   /** Reads the balance; a failure keeps the last one on screen. */
   async reload(): Promise<void> {
     const request = ++this.request;
     this.loading.set(true);
     const report = await this.access.getAiUsageReport();
     if (request !== this.request) return;
-    if (report.ai_pool) this.pool.set(report.ai_pool);
+    if (report.ai_pool) this.balance.set(report.ai_pool);
+    // The service never throws: without the start of the period there was no answer at all.
+    this.failed.set(!report.ai_pool && report.periodStart === null);
     this.loading.set(false);
   }
 }

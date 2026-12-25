@@ -6,10 +6,16 @@ import {
   OnInit,
   signal,
 } from '@angular/core';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { takeUntilDestroyed, toObservable, toSignal } from '@angular/core/rxjs-interop';
 import { RouterLink } from '@angular/router';
+import { catchError, map, of, switchMap } from 'rxjs';
 
+import { EnvironmentSwitchService } from '../../../../../../core/services/environment-switch.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { IMPORT_MENU_ACTION, injectImportEntry } from '../../../../../../shared/services/import-entry';
+import { ImportLauncher } from '../../../../../../shared/services/import-launcher.service';
+import { IMPORTS_BASE_ROUTE } from '../../../../store/settings/imports/constants/import-return';
+import { OrganizationStoresService } from '../../../stores/services/organization-stores.service';
 import {
   AlertBannerComponent,
   DialogService,
@@ -32,6 +38,13 @@ import {
 import { OrgAdjustmentListComponent } from './components/adjustment-list.component';
 import { OrgAdjustmentFormModalComponent } from './components/adjustment-form-modal.component';
 import { OrgAdjustmentDetailModalComponent } from './components/adjustment-detail-modal.component';
+import {
+  ImportStoreChoice,
+  ImportStorePickerModalComponent,
+} from './components/import-store-picker-modal.component';
+
+/** Roles the server lets into the panel of any store of the organization (`auth/switch-environment`). */
+const ANY_STORE_ROLES = ['owner', 'admin', 'super_admin'];
 
 interface AdjustmentStats {
   total: number;
@@ -62,6 +75,7 @@ interface AdjustmentStats {
     OrgAdjustmentListComponent,
     OrgAdjustmentFormModalComponent,
     OrgAdjustmentDetailModalComponent,
+    ImportStorePickerModalComponent,
   ],
   template: `
     <div class="w-full">
@@ -127,6 +141,7 @@ interface AdjustmentStats {
         [isLoading]="loading()"
         [paginationData]="pagination()"
         [canCreate]="canCreate()"
+        [canImport]="canImport()"
         (search)="onSearch($event)"
         (filterChange)="onFilterChange($event)"
         (clearFilters)="onClearFilters()"
@@ -134,6 +149,16 @@ interface AdjustmentStats {
         (viewDetail)="onViewDetail($event)"
         (pageChange)="onPageChange($event)"
       />
+
+      @if (canImport()) {
+        <app-import-store-picker-modal
+          [isOpen]="showImportStores()"
+          [stores]="importStores()"
+          [opening]="openingStore()"
+          (isOpenChange)="showImportStores.set($event)"
+          (picked)="importFrom($event)"
+        />
+      }
 
       @defer (when showCreateModal()) {
         <app-org-adjustment-form-modal
@@ -169,6 +194,10 @@ export class OrgAdjustmentsComponent implements OnInit {
   private readonly orgAdjustments = inject(OrgAdjustmentsService);
   private readonly toast = inject(ToastService);
   private readonly dialog = inject(DialogService);
+  private readonly launcher = inject(ImportLauncher);
+  private readonly environmentSwitch = inject(EnvironmentSwitchService);
+  private readonly orgStores = inject(OrganizationStoresService);
+  private readonly importEntry = injectImportEntry('org_inventory_adjustments');
 
   readonly adjustments = signal<OrgAdjustment[]>([]);
   readonly loading = signal(false);
@@ -212,6 +241,29 @@ export class OrgAdjustmentsComponent implements OnInit {
       this.isOrgScope() &&
       this.authFacade.hasPermission('organization:inventory:adjustments:delete'),
   );
+
+  // ─── «Importar» (SP33) ──────────────────────────────────────────────────
+  /** The importer lives in the store panel: only who may enter a store gets it. */
+  private readonly mayImport = computed(
+    () => this.canCreate() && this.importEntry.visible() && this.authFacade.hasAnyRole(ANY_STORE_ROLES),
+  );
+  /** Active stores of the organization; empty while loading or if they cannot be read. */
+  readonly importStores = toSignal(
+    toObservable(this.mayImport).pipe(
+      switchMap((may) =>
+        may
+          ? this.orgStores.getAllStores({ is_active: true }).pipe(
+              map((stores): ImportStoreChoice[] => stores.map(({ slug, name }) => ({ slug, name }))),
+              catchError(() => of<ImportStoreChoice[]>([])),
+            )
+          : of<ImportStoreChoice[]>([]),
+      ),
+    ),
+    { initialValue: [] as ImportStoreChoice[] },
+  );
+  readonly canImport = computed(() => this.mayImport() && this.importStores().length > 0);
+  readonly showImportStores = signal(false);
+  readonly openingStore = signal(false);
 
   readonly stats = signal<AdjustmentStats>({
     total: 0,
@@ -311,6 +363,27 @@ export class OrgAdjustmentsComponent implements OnInit {
       this.showCreateModal.set(true);
     } else if (action === 'refresh') {
       this.refresh();
+    } else if (action === IMPORT_MENU_ACTION.action && this.canImport()) {
+      this.showImportStores.set(true);
+    }
+  }
+
+  /** Moves to the panel of the chosen store and opens its importer, for the whole organization. */
+  async importFrom(storeSlug: string): Promise<void> {
+    if (this.openingStore()) return;
+    this.openingStore.set(true);
+    try {
+      const entered = await this.environmentSwitch.performEnvironmentSwitch(
+        'STORE_ADMIN',
+        storeSlug,
+        `${IMPORTS_BASE_ROUTE}/new`,
+      );
+      // `false`: the session limit of the store, already explained to the person.
+      if (entered) await this.launcher.open({ target: 'org_inventory_adjustments', fromOrganization: true });
+    } catch {
+      this.toast.error('No se pudo entrar a la tienda. Inténtalo de nuevo o elige otra.');
+    } finally {
+      this.openingStore.set(false);
     }
   }
 

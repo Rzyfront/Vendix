@@ -31,8 +31,11 @@ export interface ImportEntry {
 /**
  * «Importar» of one module (ODD §2.4, §5.5). Call it in an injection context.
  * It only decides what the screen offers: the server checks every permission.
+ *
+ * `own` is the permission of this list when several share the target: POP and
+ * Remisiones both take document lines, each with its own (§5.5).
  */
-export function injectImportEntry(target: ImportTargetKey): ImportEntry {
+export function injectImportEntry(target: ImportTargetKey, own?: string): ImportEntry {
   const launcher = inject(ImportLauncher);
   const auth = inject(AuthFacade);
   return {
@@ -41,7 +44,8 @@ export function injectImportEntry(target: ImportTargetKey): ImportEntry {
       return (
         launcher.canOpen(target) &&
         granted.includes(IMPORT_PERMISSIONS.use) &&
-        importCanLoadTarget(target, granted)
+        importCanLoadTarget(target, granted) &&
+        (own === undefined || granted.includes(own))
       );
     }),
     open: () => void launcher.open({ target }),

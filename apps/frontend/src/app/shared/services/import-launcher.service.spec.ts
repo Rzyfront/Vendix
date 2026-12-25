@@ -56,6 +56,12 @@ describe('ImportLauncher (u5-01, §14.2)', () => {
     expect(back.queryParams).toEqual({ tab: 'active', page: '2', type: 'b2b' });
   });
 
+  it('desde la organización no guarda camino de vuelta: su lista no es una pantalla de la tienda (u5-19)', async () => {
+    await router.navigateByUrl('/admin/products');
+    await launcher.open({ target: 'products', fromOrganization: true });
+    expect(router.url).toBe('/admin/settings/imports/new?context=products');
+  });
+
   it('un módulo sin botón en esta fase no abre el importador', async () => {
     await router.navigateByUrl('/admin/products');
     expect(launcher.canOpen('products')).toBeTrue();

@@ -151,6 +151,8 @@ export const IMPORT_UPLOAD_COPY = {
   removeFile: (name: string): string => `Quitar ${name}`,
   uploading: (percent: number): string => `${percent} %, subiendo`,
   uploadFailed: 'No pudimos subir este archivo. Quítalo y vuelve a intentarlo',
+  /** Next to a file that is already in another open import. */
+  openImport: (n: number | null): string => (n === null ? 'Abrir esa importación' : `Abrir la importación #${n}`),
   noAiPlan: 'Tu plan no incluye saldo de IA: podrás escribir sus datos a mano.',
   otherSystemTitle: '¿Vienes de otro sistema?',
   otherSystemBody:

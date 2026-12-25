@@ -32,7 +32,9 @@ export function importEntryProviders(permissions: readonly string[]): (Provider 
         selectedAppType: signal('STORE_ADMIN'),
         userPermissions: signal([...permissions]),
         hasPermission: (permission: string) => permissions.includes(permission),
+        hasAnyPermission: (some: readonly string[]) => some.some((permission) => permissions.includes(permission)),
         isOwner: () => false,
+        ownerFlag: signal(false),
         isHospitality: signal(false),
       },
     },
@@ -76,6 +78,19 @@ export async function chooseAction(fixture: ComponentFixture<unknown>, label: st
   item.click();
   await settle(fixture);
 }
+
+/** «Importar» outside a menu (`app-import-button`, §14.2 rules 3 and 4). */
+export const importButton = (root: HTMLElement): HTMLButtonElement | null =>
+  root.querySelector<HTMLButtonElement>('app-import-button button');
+
+/** Accessible names of the buttons of the search bar, in the order they are seen. */
+export const barButtons = (root: HTMLElement): string[] =>
+  Array.from(root.querySelectorAll<HTMLButtonElement>('app-list-search-bar app-button button, app-list-search-bar .actions-trigger'))
+    .map((button) => button.getAttribute('aria-label') || button.textContent!.trim().replace(/\s+/g, ' '));
+
+/** Icon of a button, by its registered name. */
+export const iconOf = (button: Element): string | null =>
+  button.querySelector('app-icon')?.getAttribute('name') ?? null;
 
 /** Answers `GET store/imports/history?active=true`; returns how many requests there were. */
 export function answerActive(locks: readonly { lock_type: string; status: string; public_id?: string }[]): number {

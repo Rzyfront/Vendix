@@ -185,3 +185,119 @@ describe('ImportRunStore · respuestas viejas y quitar archivos (u5-03a, de u5-0
     expect(store.discardOpen()).toBeTrue();
   });
 });
+
+describe('ImportRunStore · la IA y los archivos (u5-02)', () => {
+  let http: HttpTestingController;
+  let store: ImportRunStore;
+  let toast: jasmine.SpyObj<ToastService>;
+  const waiting = importRunViewFixture({
+    status: 'needs_input',
+    needs_input_reason: 'ai_consent',
+    revision: 3,
+    available_actions: ['read_all', 'skip_ai'],
+    sources: [importSourceFixture({ pages_unread: [1, 2] })],
+  });
+  const url = `${BASE}/${waiting.public_id}`;
+  const settle = async (): Promise<void> => {
+    for (let i = 0; i < 8; i++) await new Promise((resolve) => setTimeout(resolve));
+  };
+
+  beforeEach(async () => {
+    toast = jasmine.createSpyObj<ToastService>('ToastService', ['error', 'info', 'success', 'warning']);
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        ImportRunStore,
+        { provide: ImportProgressSse, useValue: { watch: () => new Subject() } },
+        { provide: ToastService, useValue: toast },
+      ],
+    });
+    http = TestBed.inject(HttpTestingController);
+    store = TestBed.inject(ImportRunStore);
+    const loading = store.load(waiting.public_id);
+    http.expectOne(url).flush(ok(waiting));
+    await loading;
+  });
+
+  afterEach(() => {
+    store.reset();
+    http.verify({ ignoreCancelled: true });
+  });
+
+  it('la respuesta viaja con la revisión y la importación sigue analizando', async () => {
+    const answering = store.readWithAi({ mode: 'all' });
+    const request = http.expectOne(`${url}/ai-read`);
+    expect(request.request.body).toEqual({ mode: 'all', revision: 3 });
+    request.flush(ok({ revision: 4, status: 'analyzing', needs_input_reason: null }));
+    await answering;
+    expect(store.view()?.status).toBe('analyzing');
+    expect(store.view()?.revision).toBe(4);
+    http.expectOne(url).flush(ok({ ...waiting, status: 'analyzing', needs_input_reason: null, revision: 4 }));
+  });
+
+  it('al elegir páginas, las que quedan fuera ya no cuentan como pendientes', async () => {
+    const answering = store.readWithAi({ mode: 'range', ranges: [{ source_id: 1, from: 2, to: 2 }] });
+    http.expectOne(`${url}/ai-read`).flush(ok({ revision: 4, status: 'analyzing', needs_input_reason: null }));
+    await answering;
+    expect(store.view()?.sources[0].pages_unread).toEqual([2]);
+    http.expectOne(url).flush(ok({ ...waiting, status: 'analyzing', needs_input_reason: null, revision: 4 }));
+  });
+
+  const refusals: [string, string][] = [
+    ['IMPORT_RUN_REVISION_CONFLICT', 'La importación cambió mientras decidías. Ya ves lo último: elige otra vez'],
+    ['IMPORT_AI_RANGE_INVALID', 'Las páginas por leer cambiaron. Ya ves lo último: elige otra vez'],
+    ['IMPORT_AI_QUOTA_STILL_PAUSED', 'Tu saldo de IA todavía no alcanza para leer'],
+    ['IMPORT_RUN_STATE_CONFLICT', 'Tu plan no incluye saldo de IA: sigue sin IA o escríbelo a mano.'],
+    ['SYS_X', 'No pudimos guardar tu respuesta; intenta de nuevo'],
+  ];
+  for (const [error_code, text] of refusals) {
+    it(`si el servidor responde ${error_code}, vuelve a leer la importación y lo dice`, async () => {
+      const answering = store.readWithAi({ mode: 'all' });
+      http
+        .expectOne(`${url}/ai-read`)
+        .flush(
+          { error_code, message: 'Tu plan no incluye saldo de IA: sigue sin IA o escríbelo a mano.' },
+          { status: 409, statusText: 'x' },
+        );
+      await Promise.resolve();
+      await settle();
+      http.expectOne(url).flush(ok({ ...waiting, revision: 5 }));
+      expect(await answering).toBeNull();
+      expect(store.view()?.revision).toBe(5);
+      expect(store.busy()).toBeNull();
+      expect(toast.error).toHaveBeenCalledOnceWith(text);
+    });
+  }
+
+  it('agregar un archivo mientras espera el permiso lo suma y analiza solo', async () => {
+    void store.addFiles([new File(['a,b'], 'nuevo.csv', { type: 'text/csv' })]);
+    await settle();
+    http.expectOne(`${url}/sources`).flush(ok({ source_id: 2 }));
+    await settle();
+    const added = importSourceFixture({ source_id: 2, file_name: 'nuevo.csv', status: 'pending_analysis' });
+    http.expectOne(url).flush(ok({ ...waiting, revision: 4, sources: [...waiting.sources, added] }));
+    await settle();
+    const analyze = http.expectOne(`${url}/analyze`);
+    expect(analyze.request.body).toEqual({ revision: 4 });
+    analyze.flush(ok({ revision: 5, status: 'analyzing' }));
+    await settle();
+    http.expectOne(url).flush(ok({ ...waiting, status: 'analyzing', needs_input_reason: null, revision: 5 }));
+  });
+
+  it('un archivo agregado con aviso espera a la persona', async () => {
+    void store.addFiles([new File(['a,b'], 'nuevo.csv', { type: 'text/csv' })]);
+    await settle();
+    http.expectOne(`${url}/sources`).flush(ok({ source_id: 2 }));
+    await settle();
+    const added = importSourceFixture({
+      source_id: 2,
+      status: 'pending_analysis',
+      duplicate_of: { via: 'template', loaded_at: '2026-12-04T15:00:00Z' },
+    });
+    http.expectOne(url).flush(ok({ ...waiting, revision: 4, sources: [...waiting.sources, added] }));
+    await settle();
+    http.expectNone(`${url}/analyze`);
+  });
+});

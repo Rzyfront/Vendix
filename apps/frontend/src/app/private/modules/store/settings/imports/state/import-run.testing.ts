@@ -1,4 +1,6 @@
+import { IMPORT_ENABLED_SCOPE } from '../../../../../../shared/constants/import-decisions';
 import type {
+  ImportAiConsentView,
   ImportRunView,
   ImportSourceView,
 } from '../../../../../../shared/constants/imports-contract';
@@ -55,4 +57,38 @@ export function importSourceFixture(patch: Partial<ImportSourceView> = {}): Impo
     status: 'stored',
     ...patch,
   };
+}
+
+/** `ai_consent` as the server serves it: 1.000 tokens per page, the 20 % margin and a balance with room. */
+export function importConsentFixture(
+  bySource: Readonly<Record<number, readonly number[]>>,
+  patch: Partial<ImportAiConsentView> = {},
+): ImportAiConsentView {
+  const by_source = Object.entries(bySource).map(([id, pages]) => ({
+    source_id: Number(id),
+    pages: pages.map((n) => ({ n, mode: 'image', tokens: 1_000 })),
+  }));
+  const tokens = by_source.reduce((sum, source) => sum + source.pages.length * 1_000, 0);
+  const tokens_with_margin = Math.ceil(tokens * 1.2);
+  const available = 400_000;
+  return {
+    estimate: { tokens, tokens_with_margin, plan_month_percent: 1, by_source },
+    available_state: 'ok',
+    available,
+    percent_of_available: Math.ceil((tokens_with_margin / available) * 100),
+    provider_note: null,
+    read_range_pages: null,
+    ...patch,
+  } as ImportAiConsentView;
+}
+
+/** Pages `1..n`. */
+export const pagesTo = (n: number): number[] => Array.from({ length: n }, (_, index) => index + 1);
+
+/** Turns the reading with AI on for a case, as the phase that opens it will; returns how to turn it off. */
+export function openImportAiScope(): () => void {
+  const scope = IMPORT_ENABLED_SCOPE as { formats: readonly string[]; classifier: boolean };
+  const before = { formats: scope.formats, classifier: scope.classifier };
+  Object.assign(scope, { formats: [...before.formats, 'pdf', 'jpg'], classifier: true });
+  return () => void Object.assign(scope, before);
 }

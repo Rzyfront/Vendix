@@ -213,6 +213,13 @@ export class ImportRunLifecycleService {
     assertImportTablesInScope(await this.view.scopedTablesOf(run));
     // Said when it is pressed, not when the load ends: nothing moves.
     this.assertCanLoad(await this.view.missingPermissionsOnContinue(run));
+    const erased = await this.view.erasedDocument(run);
+    if (erased) {
+      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, erased.message, {
+        reason: 'document_header_erased',
+        table_id: erased.table_id,
+      });
+    }
     const { block, snapshot } = await this.view.stockEntryOnContinue(run);
     if (block) throw this.stockEntryRefusal(block);
     const context = record(run.context);
