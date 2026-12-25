@@ -12,7 +12,7 @@ import { settingLink, settingsTabOf } from '../settings-link';
 import { searchSettings } from '../settings-search';
 
 const MAX_RESULTS = 12;
-const WHATSAPP_NOTICES = 'avisos-whatsapp';
+const WHATSAPP_ENTRIES = ['avisos-whatsapp', 'vex-whatsapp'];
 
 /** Results of the settings search; each one opens the setting directly. */
 @Component({
@@ -55,18 +55,19 @@ export class SettingsSearchResultsComponent {
   private readonly center = inject(SettingsCenterService);
   private readonly router = inject(Router);
 
-  /** Its row only exists where Vendix offers the channel (QUI-1380). */
-  private readonly whatsappOffered = toSignal(
+  /** Rows that only exist where Vendix offers its WhatsApp (QUI-1380). */
+  private readonly hidden = toSignal(
     inject(VendixWhatsappService).store().pipe(
-      map(({ available, enabled }) => available || enabled),
-      catchError(() => of(false)),
+      map(({ available, enabled, assistant_enabled }) => [
+        ...(available || enabled ? [] : ['avisos-whatsapp']),
+        ...(available || assistant_enabled ? [] : ['vex-whatsapp']),
+      ]),
+      catchError(() => of(WHATSAPP_ENTRIES)),
     ),
-    { initialValue: false },
+    { initialValue: WHATSAPP_ENTRIES },
   );
   private readonly entries = computed(() =>
-    this.whatsappOffered()
-      ? this.center.entries()
-      : this.center.entries().filter(({ id }) => id !== WHATSAPP_NOTICES),
+    this.center.entries().filter(({ id }) => !this.hidden().includes(id)),
   );
 
   readonly query = input.required<string>();
