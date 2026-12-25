@@ -868,14 +868,23 @@ export class PosCashRegisterService {
       .pipe(map((res) => res.data));
   }
 
-  /** Stream AI closing summary via SSE */
-  streamClosingSummary(sessionId: number): Observable<AIStreamEvent> {
+  /**
+   * Stream AI closing summary via SSE. Si el cierre no cambió llega el resumen
+   * guardado, sin gastar IA; `regenerate` pide uno nuevo.
+   */
+  streamClosingSummary(
+    sessionId: number,
+    options: { regenerate?: boolean } = {},
+  ): Observable<AIStreamEvent> {
     return new Observable<AIStreamEvent>((subscriber) => {
       let closed = false;
       let eventSource: EventSource | null = null;
 
       void this.streamTicket
-        .streamUrl(`${this.baseUrl}/sessions/${sessionId}/ai-summary`)
+        .streamUrl(
+          `${this.baseUrl}/sessions/${sessionId}/ai-summary`,
+          options.regenerate ? { regenerate: 'true' } : undefined,
+        )
         .then(
           (url) => {
             if (closed) return;

@@ -78,6 +78,11 @@ import {
 
       <!-- Footer -->
       <div slot="footer" class="ai-summary-footer">
+        @if (status() === 'done') {
+          <app-button variant="ghost" size="md" (clicked)="regenerate()">
+            Generar de nuevo
+          </app-button>
+        }
         <app-button [variant]="'secondary'" [size]="'md'" (clicked)="onClose()">
           Cerrar
         </app-button>
@@ -282,6 +287,8 @@ import {
       .ai-summary-footer {
         display: flex;
         justify-content: flex-end;
+        flex-wrap: wrap;
+        gap: 8px;
       }
 
       @media (prefers-reduced-motion: reduce) {
@@ -336,6 +343,13 @@ export class PosAISummaryModalComponent implements AfterViewChecked {
     }
   }
 
+  regenerate(): void {
+    const sid = this.sessionId();
+    if (sid) {
+      this.startStream(sid, true);
+    }
+  }
+
   onClose(): void {
     this.isOpenChange.emit(false);
     this.cleanup();
@@ -344,14 +358,14 @@ export class PosAISummaryModalComponent implements AfterViewChecked {
     this.errorMessage.set(null);
   }
 
-  private startStream(sessionId: number): void {
+  private startStream(sessionId: number, regenerate = false): void {
     this.cleanup();
     this.status.set('loading');
     this.errorMessage.set(null);
     this.rawText.set('');
 
     this.subscription = this.cashRegisterService
-      .streamClosingSummary(sessionId)
+      .streamClosingSummary(sessionId, { regenerate })
       .pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
         next: (event: AIStreamEvent) => {
           if (event.type === 'text' && event.content) {
