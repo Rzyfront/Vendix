@@ -55,8 +55,12 @@ export interface ChannelTemplate {
 export interface ChannelStore {
   store_id: number;
   name: string;
-  /** The store turned it on. */
+  /** Two organizations can have stores with the same name. */
+  organization_name: string;
+  /** The store turned on its notices. */
   enabled: boolean;
+  /** The store turned on Vex by WhatsApp. */
+  assistant_enabled: boolean;
   /** Vendix turned it off for this store. */
   blocked: boolean;
   /** `null`: the general limit. */

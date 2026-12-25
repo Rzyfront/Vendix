@@ -3169,13 +3169,21 @@ describe('TaxDeclarationDraftService documentos soporte de la plataforma', () =>
         findMany: async ({ where }: any) =>
           docs.filter(
             (d) =>
-              d.organization_id === where.organization_id &&
-              where.status.in.includes(d.status) &&
-              d.issue_date >= where.issue_date.gte &&
-              d.issue_date < where.issue_date.lt,
+              // Los proveedores de las notas se piden por id.
+              where.id
+                ? where.id.in.includes(d.id)
+                : d.organization_id === where.organization_id &&
+                  where.status.in.includes(d.status) &&
+                  d.issue_date >= where.issue_date.gte &&
+                  d.issue_date < where.issue_date.lt,
           ),
       },
-      fiscal_transmissions: { findMany: async () => transmissions },
+      fiscal_transmissions: {
+        findMany: async ({ where }: any) =>
+          transmissions.filter(
+            (t) => (t.source_type ?? 'vendor_support_document') === where.source_type,
+          ),
+      },
     };
     const service = new TaxDeclarationDraftService(
       new Proxy({}, { get: (_t, key: string) => known[key] ?? none }) as any,
@@ -3262,5 +3270,93 @@ describe('TaxDeclarationDraftService documentos soporte de la plataforma', () =>
         vendor_support_document_id: 7,
       }),
     );
+  });
+
+  describe('con nota de ajuste aceptada (QUI-1381)', () => {
+    const note = (issue_date: string, environment = 'production') => ({
+      id: 91,
+      source_type: 'vendor_support_adjustment',
+      source_id: 7,
+      document_number: 'NASV1',
+      transmission_status: 'accepted',
+      dian_status: 'accepted',
+      provider_response: { environment },
+      evidences: [
+        {
+          id: 1,
+          metadata: {
+            kind: 'vendor_support_adjustment',
+            issue_date,
+            subtotal: '1000000.00',
+            tax_amount: '190000.00',
+            withholdings: [withholding('retefuente', 100000), withholding('reteica', 9660)],
+          },
+        },
+      ],
+    });
+    const voided = purchase({ status: 'void' });
+
+    it('anulado el mismo mes: la compra y la nota se cancelan', async () => {
+      const rows = [sent('production'), note('2026-04-20')];
+      const { totals, lines } = await preview('withholding', [voided], rows);
+      expect(totals.total_payable).toBe(0);
+      expect(lines.map((line: any) => [line.source_type, line.withholding_amount])).toEqual([
+        ['vendor_support_document', 100000],
+        ['vendor_support_adjustment', -100000],
+      ]);
+      expect((await preview('vat', [voided], rows)).totals.deductible_tax_amount).toBe(0);
+    });
+
+    it('anulado en otro mes: la compra sigue en el suyo', async () => {
+      const { totals } = await preview('withholding', [voided], [sent('production'), note('2026-05-03')]);
+      expect(totals.total_payable).toBe(100000);
+    });
+
+    it('la nota resta en su propio mes aunque la compra sea de otro', async () => {
+      const march = purchase({ status: 'void', issue_date: new Date('2026-03-10T00:00:00.000Z') });
+      const { totals, lines } = await preview('vat', [march], [sent('production'), note('2026-04-20')]);
+      expect(totals.deductible_tax_amount).toBe(-190000);
+      expect(lines).toEqual([
+        expect.objectContaining({
+          source_type: 'vendor_support_adjustment',
+          description: 'Nota de ajuste a documento soporte NASV1',
+          third_party_tax_id: '900123456',
+        }),
+      ]);
+    });
+
+    it('si resta más de lo retenido en el mes: total en cero, saldo a favor y aviso', async () => {
+      const march = purchase({ status: 'void', issue_date: new Date('2026-03-10T00:00:00.000Z') });
+      const rows = [sent('production'), note('2026-04-20')];
+      for (const [type, favor] of [['withholding', 100000], ['reteica', 9660]] as const) {
+        const { totals, validation_summary } = await preview(type, [march], rows);
+        expect(totals).toMatchObject({
+          withholding_amount: -favor,
+          balance_due: 0,
+          total_payable: 0,
+          balance_favor: favor,
+        });
+        expect(validation_summary.warnings).toEqual([
+          expect.objectContaining({
+            code: 'WITHHOLDING_BALANCE_IN_FAVOR',
+            amount: favor,
+            message: expect.stringContaining('a favor'),
+          }),
+        ]);
+      }
+    });
+
+    it('si el mes retuvo más que la nota, resta y no avisa', async () => {
+      const april = purchase({ id: 8, withholdings: [withholding('retefuente', 250000)] });
+      const march = purchase({ status: 'void', issue_date: new Date('2026-03-10T00:00:00.000Z') });
+      const { totals, validation_summary } = await preview('withholding', [march, april], [sent('production'), note('2026-04-20')]);
+      expect(totals).toMatchObject({ total_payable: 150000, balance_favor: 0 });
+      expect(validation_summary.warnings).toEqual([]);
+    });
+
+    it('una nota de prueba en Sandbox no cambia la declaración', async () => {
+      const { totals } = await preview('withholding', [purchase()], [sent('production'), note('2026-04-20', 'test')]);
+      expect(totals.total_payable).toBe(100000);
+    });
   });
 });

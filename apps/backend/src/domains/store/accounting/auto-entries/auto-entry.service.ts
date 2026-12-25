@@ -50,6 +50,7 @@ import { entryLineStoreId } from '../shared/entry-line-store';
 import {
   FiscalMonthPeriod,
   ensureFiscalMonthPeriodInTx,
+  findClosedPeriodCovering,
   findLockedYear,
   yearsOfRange,
 } from '../fiscal-periods/fiscal-period-lifecycle.service';
@@ -86,14 +87,22 @@ import {
   withholdingConceptAccountRule,
 } from '../shared/entity-account-code';
 import {
+  SUPPORT_ADJUSTMENT_ENTRY_SOURCE,
   SUPPORT_DOCUMENT_ENTRIES,
+  SUPPORT_DOCUMENT_LINE,
+  SupportAdjustmentAmounts,
   SupportDocumentStep,
   assignSupportDocumentVendor,
   findSupportDocumentEntries,
+  supportAdjustmentLines,
   supportDocumentEntryFilters,
   supportDocumentStep,
   supportDocumentThirdParty,
 } from './support-document-entry';
+import {
+  isAcceptedAdjustment,
+  loadAdjustments,
+} from '../../../superadmin/invoicing/vendor-support-documents/vendor-support-adjustment.records';
 
 /**
  * QUI-1092: entries posted in the Vendix platform organization's own books
@@ -570,6 +579,7 @@ const PLATFORM_BOOK_SOURCE_TYPES: ReadonlySet<string> = new Set([
   'vendor_support_document.paid',
   'vendor_support_document.voided',
   'vendor_support_document.payment_voided',
+  SUPPORT_ADJUSTMENT_ENTRY_SOURCE,
 ]);
 
 /**
@@ -4415,6 +4425,7 @@ export class AutoEntryService {
       'vendor_support_document.paid': 'auto_expense',
       'vendor_support_document.voided': 'auto_expense',
       'vendor_support_document.payment_voided': 'auto_expense',
+      [SUPPORT_ADJUSTMENT_ENTRY_SOURCE]: 'auto_expense',
       // F5 — Liquidación de IVA, su reversa y su corrección. Reutilizan el tipo
       // 'adjustment' del enum accounting_entry_type_enum (no es venta/compra/pago,
       // es un ajuste de cierre de las cuentas de IVA generado/descontable). La
@@ -8591,7 +8602,7 @@ export class AutoEntryService {
       this.resolveAccountLine(
         data.organization_id,
         'expense.approved.accounts_payable',
-        'Accounts Payable',
+        SUPPORT_DOCUMENT_LINE.payable,
         0,
         withheld > 0 ? roundCents(data.amount - withheld) : data.amount,
         data.store_id,
@@ -8603,7 +8614,7 @@ export class AutoEntryService {
         await this.resolveAccountLine(
           data.organization_id,
           'support_document.accepted.vat_deductible',
-          'Deductible VAT',
+          SUPPORT_DOCUMENT_LINE.vat,
           vat,
           0,
           data.store_id,
@@ -14366,6 +14377,13 @@ export class AutoEntryService {
       return current;
     });
     if (doc?.status !== 'void') return null;
+    // Anulado con nota de ajuste: la nota ya reversa lo suyo.
+    const notes = await loadAdjustments(
+      this.prisma.withoutScope(),
+      organization_id,
+      [source_id],
+    );
+    if (notes.some(isAcceptedAdjustment)) return null;
     return this.reverseSupportDocumentEntry(posted, step);
   }
 
@@ -14393,6 +14411,115 @@ export class AutoEntryService {
         await this.reverseSupportDocumentEntry(origin, 'paid');
       }
     }
+  }
+
+  /**
+   * QUI-1381 — la DIAN aceptó una nota de ajuste: baja la parte ajustada en las
+   * cuentas de la aprobación. Si el documento ya estaba pagado no se le debe
+   * nada al proveedor: el neto queda como saldo que debe devolver.
+   */
+  async onSupportDocumentAdjusted(
+    data: SupportAdjustmentAmounts & {
+      adjustment_id: number;
+      document_id: number;
+      organization_id: number;
+      note_number: string;
+      /** Fecha de la nota ante la DIAN (AAAA-MM-DD). */
+      issue_date: string;
+      paid: boolean;
+      user_id?: number;
+    },
+  ) {
+    const doc = await this.supportDocument({
+      source_id: data.document_id,
+      organization_id: data.organization_id,
+    });
+    if (!doc) return null;
+    const posted = await this.supportDocumentPostedLines(
+      data.organization_id,
+      doc,
+      'approved',
+    );
+    const lines: (AutoEntryLine | null)[] = [];
+    for (const { role, line, debit, credit } of supportAdjustmentLines(
+      posted,
+      data,
+    )) {
+      if (role === 'counterpart' && data.paid) {
+        lines.push(
+          await this.resolveAccountLine(
+            data.organization_id,
+            'purchase_order.payment.supplier_advance',
+            'Por cobrar al proveedor',
+            debit.toNumber(),
+            0,
+            undefined,
+            this.postedThirdParty(line),
+          ),
+        );
+        continue;
+      }
+      lines.push({
+        account_code: line.account.code,
+        description: `Nota de ajuste ${data.note_number}`,
+        debit_amount: debit.toNumber(),
+        credit_amount: credit.toNumber(),
+        posted_account: true as const,
+        third_party: this.postedThirdParty(line),
+      });
+    }
+    if (!lines.length) return null;
+    return this.createAutoEntry({
+      source_type: SUPPORT_ADJUSTMENT_ENTRY_SOURCE,
+      source_id: data.adjustment_id,
+      organization_id: data.organization_id,
+      description: `Nota de ajuste ${data.note_number} · Documento soporte #${data.document_id}`,
+      lines,
+      user_id: data.user_id,
+      entry_date: await this.supportAdjustmentEntryDate(data),
+    });
+  }
+
+  /**
+   * El mismo mes en que la nota resta en las declaraciones, aunque la DIAN la
+   * confirme después. Si ya se cerró, `undefined`: el asiento lleva la fecha de
+   * hoy y la pantalla lo avisa.
+   */
+  private async supportAdjustmentEntryDate(data: {
+    organization_id: number;
+    issue_date: string;
+  }): Promise<Date | undefined> {
+    const date = new Date(`${data.issue_date}T00:00:00.000Z`);
+    const entity =
+      await this.fiscal_scope_service.resolveAccountingEntityForFiscal({
+        organization_id: data.organization_id,
+      });
+    const closed = await findClosedPeriodCovering(this.prisma.withoutScope(), {
+      organization_id: data.organization_id,
+      accounting_entity_id: entity.id,
+      date,
+    });
+    return closed ? undefined : date;
+  }
+
+  /** El tercero con el que quedó una línea ya contabilizada. */
+  private postedThirdParty(line: {
+    third_party_id: number | null;
+    third_party_type: string | null;
+    third_party_name: string | null;
+    third_party_tax_id: string | null;
+    third_party_dv: string | null;
+    third_party_document_type: string | null;
+  }): AutoEntryThirdParty | undefined {
+    if (!line.third_party_type) return undefined;
+    return {
+      id: line.third_party_id,
+      type: line.third_party_type,
+      name: line.third_party_name ?? undefined,
+      tax_id: line.third_party_tax_id ?? undefined,
+      dv: line.third_party_dv,
+      document_type: line.third_party_document_type,
+    };
   }
 
   /** El asiento original invertido línea por línea; `null` si no existe. */
@@ -14424,14 +14551,7 @@ export class AutoEntryService {
           // El tercero del asiento original, no el actual del documento: así
           // el saldo vuelve a cero en quien lo tenía.
           ...(line.third_party_type && {
-            third_party: {
-              id: line.third_party_id,
-              type: line.third_party_type,
-              name: line.third_party_name ?? undefined,
-              tax_id: line.third_party_tax_id ?? undefined,
-              dv: line.third_party_dv,
-              document_type: line.third_party_document_type,
-            },
+            third_party: this.postedThirdParty(line),
           }),
         }))
         .sort((a, b) => Number(b.debit_amount > 0) - Number(a.debit_amount > 0)),
@@ -14452,6 +14572,7 @@ export class AutoEntryService {
             entry: { organization_id, status: { not: 'voided' }, ...origin },
           },
           select: {
+            description: true,
             debit_amount: true,
             credit_amount: true,
             third_party_id: true,
@@ -14664,6 +14785,10 @@ export class AutoEntryService {
    *   CR 240810  IVA por Pagar - Liquidación   (si generado > descontable)
    *   DR 135520  Saldo a Favor en IVA          (si descontable > generado)
    *
+   * Descontable NEGATIVO (QUI-1381): si las notas de ajuste del período restan
+   * más IVA que el de sus compras, 240804 va al débito por ese valor y el neto
+   * a pagar sube, igual que en la declaración.
+   *
    * Ejemplo (generado=1900, descontable=1140): DR 240802 1900 / CR 240804 1140
    * / CR 240810 760 → SUM(debit)=1900 = SUM(credit)=1140+760.
    *
@@ -14680,7 +14805,7 @@ export class AutoEntryService {
    * re-aprueba, la deduplicación por `declaration_id` conservaría el asiento con
    * los montos VIEJOS. Para evitar el desfase, al re-aprobar reconstruimos el
    * generado/descontable VIEJOS leyendo las líneas del asiento original
-   * (determinista: DR 240802 = generado, CR 240804 = descontable) y, si difieren
+   * (determinista: DR 240802 = generado, CR − DR 240804 = descontable) y, si difieren
    * de los actuales, posteamos un asiento de CORRECCIÓN append-only
    * (source_type='vat_declaration_correction') cuyo neto = reversa-viejo +
    * aplica-nuevo. No mutamos el asiento original (los asientos son inmutables);
@@ -14706,12 +14831,12 @@ export class AutoEntryService {
     user_id?: number;
   }) {
     const generated = Math.max(0, Number(data.generated_tax_amount || 0));
-    const deductible = Math.max(0, Number(data.deductible_tax_amount || 0));
+    const deductible = Number(data.deductible_tax_amount || 0);
 
     // Sin IVA que liquidar (período sin ventas ni compras gravadas): nada que
     // contabilizar. createAutoEntry igual descartaría (<2 líneas), pero salimos
     // temprano para no emitir un warning ruidoso.
-    if (generated <= 0 && deductible <= 0) {
+    if (generated <= 0 && deductible === 0) {
       this.logger.warn(
         `Skipping VAT settlement for declaration #${data.declaration_id}: generado=0 y descontable=0`,
       );
@@ -14774,7 +14899,10 @@ export class AutoEntryService {
             .filter((l) => l.description === description)
             .reduce((sum, l) => sum + Number(l[side] ?? 0), 0);
         const old_generated = sumByRole(VAT_SETTLEMENT_LINE.generated, 'debit_amount');
-        const old_deductible = sumByRole(VAT_SETTLEMENT_LINE.deductible, 'credit_amount');
+        // Net credit: a negative deductible was posted on the debit side.
+        const old_deductible =
+          sumByRole(VAT_SETTLEMENT_LINE.deductible, 'credit_amount') -
+          sumByRole(VAT_SETTLEMENT_LINE.deductible, 'debit_amount');
 
         const changed =
           Math.abs(old_generated - generated) > 0.001 ||
@@ -14941,7 +15069,7 @@ export class AutoEntryService {
     );
     if (lines.length === 0) {
       const generated = Math.max(0, Number(data.generated_tax_amount || 0));
-      const deductible = Math.max(0, Number(data.deductible_tax_amount || 0));
+      const deductible = Number(data.deductible_tax_amount || 0);
       lines = await this.buildVatSettlementLines({
         organization_id: data.organization_id,
         store_id: data.store_id,
@@ -15007,8 +15135,11 @@ export class AutoEntryService {
       );
     }
 
-    // IVA descontable: normal CR 240804; reversed DR 240804.
-    if (deductible > 0) {
+    // IVA descontable: normal CR 240804; reversed DR 240804. Si es negativo,
+    // los lados se invierten: un asiento no lleva valores negativos.
+    if (deductible !== 0) {
+      const amount = Math.abs(deductible);
+      const on_debit = reversed === (deductible > 0);
       lines.push(
         await this.resolveAccountLine(
           organization_id,
@@ -15016,8 +15147,8 @@ export class AutoEntryService {
           reversed
             ? `Reversa ${VAT_SETTLEMENT_LINE.deductible}`
             : VAT_SETTLEMENT_LINE.deductible,
-          reversed ? deductible : 0,
-          reversed ? 0 : deductible,
+          on_debit ? amount : 0,
+          on_debit ? 0 : amount,
           store_id,
         ),
       );

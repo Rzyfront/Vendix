@@ -1,6 +1,8 @@
 export {
   CreateTableDto,
   BulkCreateTablesDto,
+  BulkPreviewQueryDto,
+  ReorderTablesDto,
   UpdateTableDto,
   TableQueryDto,
   TABLE_STATUS_VALUES,

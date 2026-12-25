@@ -16268,6 +16268,8 @@ model tables {
   status       table_status_enum @default(available)
   pos_x        Int?
   pos_y        Int?
+  /// QUI-1386: lugar dentro de su zona tras «Reordenar mesas». NULL = manda el número.
+  sort_order   Int?
   public_token String            @unique @db.VarChar(64)
   created_at   DateTime?         @default(now()) @db.Timestamp(6)
   updated_at   DateTime?         @default(now()) @db.Timestamp(6)
