@@ -1161,6 +1161,8 @@ export interface CreateCreditNoteDto {
   shipping_source_invoice_item_id?: number;
   /** QUI-1370: qué se respondió por cada reembolso de la venta (nota manual). */
   refund_answers?: NoteRefundAnswer[];
+  /** QUI-1383: devolución de ruta que la nota corrige; las líneas las pone el servidor. */
+  return_dispatch_note_id?: number;
 }
 
 /** `GET :id/refund-options`: un reembolso que la venta ya tiene (QUI-1370). */
