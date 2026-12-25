@@ -261,6 +261,7 @@ export class OrderTicketService {
       subtotal: Number(order.subtotal_amount) || 0,
       tax: Number(order.tax_amount) || 0,
       discount: Number(order.discount_amount) || 0,
+      ...(Number(order.shipping_cost) > 0 ? { shipping: Number(order.shipping_cost) } : {}),
       total,
       paymentMethod,
       cashReceived: cashReceived ? Number(cashReceived) : undefined,

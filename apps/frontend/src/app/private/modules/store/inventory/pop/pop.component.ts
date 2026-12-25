@@ -63,6 +63,12 @@ import {
 } from './components/pop-product-config-modal.component';
 import { PopCheckoutShellComponent } from './components/pop-checkout-shell/pop-checkout-shell.component';
 import { PopOrderConfirmationModalComponent } from './components/pop-checkout-shell/pop-order-confirmation-modal/pop-order-confirmation-modal.component';
+import {
+  allocateSerialsToOrderItems,
+  buildReceiptSerialsBody,
+  missingSerialsMessage,
+  ReceiptSerialsMap,
+} from './utils/receipt-serials.util';
 import { PopPricingOverridesMap } from './components/pop-checkout-shell/steps/pop-receive-step.component';
 import {
   buildScanAttachment,
@@ -355,6 +361,7 @@ function isReadOnlyPurchaseOrder(status: PurchaseOrderStatus | undefined): boole
       (viewOrder)="onPartialViewOrder()"
       (pricingOverridesChange)="onPricingOverridesChange($event)"
       (ackReceiveChange)="ackReceive.set($event)"
+      (receiptSerialsChange)="receiptSerials.set($event)"
       (paymentPlanChange)="paymentPlan.set($event)"
       (configComplete)="loadCostPreview()"
       (configSupplierChange)="onShellSupplierChange($event)"
@@ -749,6 +756,15 @@ export class PopComponent implements OnInit, OnDestroy {
    * sobre ESTA orden en vez de crear una segunda OC para la misma compra.
    */
   readonly pendingReceptionOrder = signal<any>(null);
+
+  /**
+   * Remisión de entrada que un intento fallido ya dejó creada para
+   * `pendingReceptionOrder`. El reintento sigue sobre ella en vez de crear otra.
+   */
+  private pendingReceiptId: number | null = null;
+
+  /** Seriales capturados en el paso Recepción, por producto. */
+  readonly receiptSerials = signal<ReceiptSerialsMap>(new Map());
 
   /**
    * QUI-647 — ref legible de la OC pendiente de recepción para el banner de
@@ -1994,6 +2010,7 @@ export class PopComponent implements OnInit, OnDestroy {
       // Vaciar el carrito descarta el reintento pendiente: el próximo carrito ya
       // no corresponde a esa OC y reanudar su recepción ignoraría la compra nueva.
       this.pendingReceptionOrder.set(null);
+      this.pendingReceiptId = null;
       // QUI-1004 — la carga masiva vaciada no terminó en ninguna orden.
       this.pendingBulkUploads = [];
       this.popCartService.clearCart().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
@@ -2304,6 +2321,7 @@ export class PopComponent implements OnInit, OnDestroy {
     this.ackReceive.set(true);
     this.paymentPlan.set(null);
     this.pricingOverrides.set(new Map());
+    this.receiptSerials.set(new Map());
     // Sin bodega el preview de costeo no tiene dónde costear: el service lo
     // ignora y se recarga cuando el paso Configuración queda completo.
     this.loadCostPreview();
@@ -2470,12 +2488,17 @@ export class PopComponent implements OnInit, OnDestroy {
    * Limpiamos el resultado y el error, y navegamos al detalle de la OC
    * recién creada. Si el id no llegó (caso defensivo), no navegamos.
    */
-  onViewOrder(): void {
+  onViewOrder(pendingReceiptId: number | null = null): void {
     const id = this.orderResult()?.id;
     this.orderResult.set(null);
     this.orderError.set(null);
     if (typeof id === 'number' && id > 0) {
-      this.router.navigate(['/admin/orders/purchase-orders', id]);
+      const route = ['/admin/orders/purchase-orders', id];
+      if (pendingReceiptId) {
+        this.router.navigate(route, { state: { pendingReceiptId } });
+      } else {
+        this.router.navigate(route);
+      }
     }
   }
 
@@ -2500,9 +2523,11 @@ export class PopComponent implements OnInit, OnDestroy {
    */
   onPartialViewOrder(): void {
     const partial = this.orderResult();
+    // El detalle sigue sobre la remisión que ya quedó creada, si la hay.
+    const receiptId = this.pendingReceiptId;
     this.showOrderConfirmModal.set(false);
     if (partial?.failedStage === 'receive') this._finalizeAfterOrder();
-    this.onViewOrder();
+    this.onViewOrder(receiptId);
   }
 
   onNavigateToSettings(): void {
@@ -3638,6 +3663,10 @@ export class PopComponent implements OnInit, OnDestroy {
     pendingOnly = false,
   ): Observable<unknown> {
     let orderItems: any[] = order.purchase_order_items || [];
+    const serials = allocateSerialsToOrderItems(
+      orderItems,
+      this.receiptSerials(),
+    );
     if (pendingOnly) {
       // Reintento: solo lo pendiente (pedido - recibido). Una línea sin
       // pendiente se omite; si no queda ninguna, no hay nada que recibir y la
@@ -3700,11 +3729,46 @@ export class PopComponent implements OnInit, OnDestroy {
       items,
     } as any;
 
-    return this.dispatchNotesService.createPurchaseReceipt(dto).pipe(
-      switchMap((dn) =>
-        this.dispatchNotesService.confirm(dn.id).pipe(map(() => dn)),
-      ),
+    // Red final: el paso Recepción ya pide los seriales antes de crear la orden.
+    // Si aun así falta alguno se dice aquí, sin crear una remisión que el
+    // servidor no va a dejar confirmar.
+    const missing = missingSerialsMessage(
+      orderItems
+        .filter((item: any) => item.products?.requires_serial_numbers)
+        .map((item: any) => ({
+          name: item.products.name,
+          needed: Number(item.quantity_ordered) || 0,
+          captured: serials.get(item.id)?.length ?? 0,
+        })),
+    );
+
+    return this._resumePendingReceipt$(order).pipe(
+      switchMap((pending) => {
+        if (pending?.status === 'confirmed') return of(pending);
+        if (missing) {
+          return throwError(
+            () =>
+              `${missing} La orden ya quedó creada: ábrela y captura los seriales para recibirla.`,
+          );
+        }
+        const note$: Observable<any> = pending
+          ? of(pending)
+          : this.dispatchNotesService
+              .createPurchaseReceipt(dto)
+              .pipe(tap((dn) => (this.pendingReceiptId = dn.id)));
+        return note$.pipe(
+          switchMap((dn) =>
+            this.dispatchNotesService
+              .confirm(
+                dn.id,
+                buildReceiptSerialsBody(dn.dispatch_note_items, serials),
+              )
+              .pipe(map(() => dn)),
+          ),
+        );
+      }),
       switchMap((dn) => this.dispatchNotesService.receive(dn.id)),
+      tap(() => (this.pendingReceiptId = null)),
       // Más de 100 líneas: el backend recibe en segundo plano y devuelve el
       // job. Se espera con poll y barra; con 100 o menos no viene y todo sigue
       // igual que antes.
@@ -3713,6 +3777,27 @@ export class PopComponent implements OnInit, OnDestroy {
           ?.po_receive_job_id;
         return jobId ? this._waitReceiveJob$(jobId, order) : of(received);
       }),
+    );
+  }
+
+  /**
+   * La remisión que dejó un intento fallido, si todavía se puede continuar
+   * (borrador o confirmada, y de esta orden). `null` ⇒ hay que crear una. Un
+   * fallo al leerla no crea otra a ciegas: se propaga, salvo que ya no exista.
+   */
+  private _resumePendingReceipt$(order: any): Observable<any> {
+    const id = this.pendingReceiptId;
+    if (!id) return of(null);
+    return this.dispatchNotesService.getDispatchNote(id).pipe(
+      map((dn: any) =>
+        dn?.purchase_order_id === order.id &&
+        (dn.status === 'draft' || dn.status === 'confirmed')
+          ? dn
+          : null,
+      ),
+      catchError((err) =>
+        err?.status === 404 ? of(null) : throwError(() => err),
+      ),
     );
   }
 
@@ -3822,7 +3907,9 @@ export class PopComponent implements OnInit, OnDestroy {
   /** Cierre común tras crear/recibir/pagar: limpia overrides + carrito y navega. */
   private _finalizeAfterOrder(): void {
     this.pricingOverrides.set(new Map());
+    this.receiptSerials.set(new Map());
     this.pendingReceptionOrder.set(null);
+    this.pendingReceiptId = null;
     this.popCartService
       .clearCart()
       .pipe(takeUntilDestroyed(this.destroyRef))

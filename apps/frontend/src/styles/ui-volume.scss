@@ -643,21 +643,6 @@ $feet: '.modal-footer, .cart-footer, .cp-footer, .variant-modal__foot, .cfg-foot
   background: #b45309;
 }
 
-/* Mesas en pantalla táctil: el estado va relleno, con rótulo blanco. */
-@mixin floor-status {
-  background: color-mix(in srgb, var(--cell-color) 60%, #0f172a);
-}
-
-#{$on} .floor-canvas-wrapper .table-cell:is(:hover, :focus-within) .status {
-  @include floor-status;
-}
-
-@media (hover: none) {
-  #{$on} .floor-canvas-wrapper .status {
-    @include floor-status;
-  }
-}
-
 /* Detalle de los indicadores en el celular. */
 @media (max-width: 639px) {
   #{$on}#{$not-mono} app-stats .stat-small {

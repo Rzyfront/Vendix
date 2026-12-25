@@ -315,7 +315,7 @@ constructor() {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
-          this.toastService.success('Ajustes creados como borrador');
+          this.toastService.success('Existencias actualizadas. Solo falta la aprobación.');
           this.showCreateModal.set(false);
           this.isSubmitting.set(false);
           this.refresh();
@@ -334,7 +334,7 @@ constructor() {
       .subscribe({
         next: () => {
           this.toastService.success(
-            'Ajustes creados y aprobados. Movimientos de inventario aplicados.',
+            'Existencias actualizadas y ajuste aprobado.',
           );
           this.showCreateModal.set(false);
           this.isSubmitting.set(false);
@@ -353,7 +353,7 @@ constructor() {
   async onApprove(adjustment: InventoryAdjustment): Promise<void> {
     const confirmed = await this.dialogService.confirm({
       title: 'Aprobar ajuste',
-      message: `¿Aprobar el ajuste de ${adjustment.products?.name || 'producto'}? (${adjustment.quantity_change > 0 ? '+' : ''}${adjustment.quantity_change} unidades)`,
+      message: `¿Aprobar el ajuste de ${adjustment.products?.name || 'producto'}? (${adjustment.quantity_change > 0 ? '+' : ''}${adjustment.quantity_change} unidades). Las existencias ya cambiaron; aprobar no las mueve.`,
       confirmText: 'Aprobar',
       cancelText: 'Cancelar'});
     if (!confirmed) return;

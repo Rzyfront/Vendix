@@ -85,6 +85,8 @@ export interface PopCostPreviewItem extends CostPreviewItem {
   allocated_shipping_amount?: number;
   /** El mismo flete, por unidad — lo que sube el costo unitario. */
   shipping_per_unit?: number;
+  /** El producto lleva número de serie: se piden antes de recibir. */
+  requires_serial_numbers?: boolean;
 }
 
 /**
@@ -170,6 +172,10 @@ export interface NewItemConflict {
   product_name?: string;
   product_sku?: string;
   product_state?: 'active' | 'inactive';
+  /** Solo cuando el código es de una variante. */
+  product_variant_id?: number;
+  /** El producto existente lleva número de serie. */
+  requires_serial_numbers?: boolean;
   duplicate_of_line_index?: number;
 }
 

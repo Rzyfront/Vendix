@@ -1092,6 +1092,46 @@ describe('InventoryAdjustmentsService — u0-06 characterization', () => {
       ).toBe(44);
     });
 
+    // I8: lo que dicen las pantallas de ajustes depende de esto. Guardar mueve
+    // las existencias se apruebe o no; aprobar no las mueve; borrar las devuelve.
+    it('existencias: 68 → 100 al guardar con y sin aprobar, aprobar no mueve nada y borrar devuelve a 68', async () => {
+      let stock = 68;
+      let row: any = null;
+      const level = async () => ({ quantity_on_hand: stock, quantity_reserved: 0, quantity_available: stock });
+      tx.stock_levels.findFirst.mockImplementation(level);
+      scoped.stock_levels.findFirst.mockImplementation(level);
+      tx.products.findFirst.mockResolvedValue({ id: 1, cost_price: 0 });
+      stockManager.updateStock.mockImplementation(async ({ quantity_change }: any) => {
+        stock += quantity_change;
+        return { cost_snapshot: null };
+      });
+      tx.inventory_adjustments.create.mockImplementation(async ({ data }: any) => {
+        row = { id: 5, ...data, inventory_locations: { store_id: 3 } };
+        return row;
+      });
+      tx.inventory_adjustments.delete = jest.fn();
+      scoped.inventory_adjustments.findUnique.mockImplementation(async () => row);
+      const items = [{ product_id: 1, type: 'count_variance', quantity_after: 100 }];
+
+      await service.batchCreateAdjustments(2, items);
+      expect(stock).toBe(100);
+      expect(row.approved_at).toBeNull();
+
+      await service.deleteAdjustment(5);
+      expect(stock).toBe(68);
+
+      await service.batchCreateAdjustments(2, items);
+      scoped.inventory_adjustments.update.mockResolvedValue(row);
+      await service.approveAdjustment(5);
+      expect(stock).toBe(100);
+
+      stock = 68;
+      await service.batchCreateAndComplete(2, items);
+      expect(stock).toBe(100);
+      expect(row.approved_at).toEqual(expect.any(Date));
+      expect(stockManager.updateStock).toHaveBeenCalledTimes(4);
+    });
+
     it('approveAdjustment: unknown id is INV_ADJ_001; already approved is Conflict and writes nothing', async () => {
       scoped.inventory_adjustments.findUnique.mockResolvedValueOnce(null);
       await expect(service.approveAdjustment(5)).rejects.toMatchObject({

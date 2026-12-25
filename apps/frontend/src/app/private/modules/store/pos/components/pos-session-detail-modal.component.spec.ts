@@ -1,3 +1,5 @@
+import { registerLocaleData } from '@angular/common';
+import localeEsCO from '@angular/common/locales/es-CO';
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, convertToParamMap, provideRouter } from '@angular/router';
@@ -17,6 +19,8 @@ import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { NoticeRecipientsService } from '../../settings/general/services/notice-recipients.service';
 import { StoreSettingsService } from '../../settings/general/services/store-settings.service';
+
+registerLocaleData(localeEsCO, 'es-CO');
 
 /**
  * QUI-1171 — «Cierre de caja ciego». En el POS (`applyBlindClose`) el cajero
@@ -79,6 +83,9 @@ describe('PosSessionDetailModalComponent — Cierre de caja ciego (QUI-1171)', (
       status: opts.status ?? 'open',
       opening_amount: 10000,
       difference: -2500,
+      // Sin zona: hora local del equipo que corre la prueba.
+      opened_at: '2026-12-18T03:08:00',
+      closed_at: '2026-12-18T15:45:00',
     });
     if (opts.inPos) fixture.componentRef.setInput('applyBlindClose', true);
     fixture.componentRef.setInput('isOpen', true);
@@ -106,6 +113,16 @@ describe('PosSessionDetailModalComponent — Cierre de caja ciego (QUI-1171)', (
     expect(getSettings).toHaveBeenCalledWith({ forceRefresh: true });
     fixture.destroy();
   });
+
+  for (const inPos of [false, true]) {
+    it(`las fechas salen como en Colombia (${inPos ? 'Punto de Venta' : 'Finanzas'})`, async () => {
+      const fixture = await render({}, { inPos, status: 'closed' });
+      const text = pageText().replace(/\s/g, ' ');
+      expect(text).toContain('18/12/2026, 3:08 a. m.');
+      expect(text).toContain('18/12/2026, 3:45 p. m.');
+      fixture.destroy();
+    });
+  }
 
   it('Cajas registradoras con el flag activo: el detalle sigue completo', async () => {
     const fixture = await render(blind, { status: 'closed' });

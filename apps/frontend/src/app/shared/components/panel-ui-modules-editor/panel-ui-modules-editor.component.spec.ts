@@ -44,6 +44,17 @@ describe('PanelUiModulesEditorComponent (QUI-1392)', () => {
   const names = () =>
     [...el.querySelectorAll('.cards > app-module-card')].map((item) => item.querySelector('.name')!.textContent);
 
+  it('las tarjetas y la vista previa siguen el orden recomendado cuando nadie guardó otro (T99)', async () => {
+    const recommended = [
+      'Panel Principal', 'Punto de Venta', 'Órdenes', 'Productos', 'Clientes', 'Inventario', 'Despacho', 'Finanzas',
+      'Apps', 'Marketing', 'Zona Fit', 'Manufactura', 'Hotelería', 'Operaciones de Restaurante', 'Documentos', 'Flujos',
+      'Reportes', 'Analíticas', 'Ayuda', 'Configuración',
+    ];
+    await setup({ preview: true, order: resolvePanelOrder(null, null) });
+    expect(names()).toEqual(recommended);
+    expect([...el.querySelectorAll('.preview li')].map((item) => item.textContent!.trim())).toEqual(recommended);
+  });
+
   it('empieza con todas las tarjetas cerradas y cuenta los submódulos encendidos', async () => {
     await setup({ value: { orders_layaway: false } });
     expect(el.querySelectorAll('.children').length).toBe(0);

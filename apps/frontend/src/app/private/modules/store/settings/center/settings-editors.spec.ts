@@ -548,6 +548,9 @@ describe('Configuración · editores de General', () => {
     recommended().click();
     await settle(fixture);
     expect(first()).toBe('Panel Principal');
+    expect([...fixture.nativeElement.querySelectorAll('.cards > app-module-card')].map((item: Element) =>
+      item.getAttribute('data-testid')?.replace('panel-card-', ''),
+    )).toEqual(RECOMMENDED_KEYS);
     expect(drafts().dirty()).toBeTrue();
   });
 
