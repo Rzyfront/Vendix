@@ -12,6 +12,8 @@
  *
  * Adding a module: put its key here, where new stores should see it. Orders
  * already saved are not touched: the entry shows up next to its neighbor.
+ * It is only the menu: the screen each person starts in follows
+ * `LANDING_MODULES` (frontend, `panel-order.util.ts`).
  *
  * Pure data: no imports.
  */
@@ -44,42 +46,6 @@ export const RECOMMENDED_PANEL_ORDER: readonly PanelOrderNode[] = [
       'orders_agenda',
       'orders_payment_requests',
       'orders_service_stations',
-    ],
-  },
-  // Industry modules: a store only sees the ones of its industries.
-  {
-    key: 'restaurant_ops',
-    children: [
-      'restaurant_ops_tables',
-      'restaurant_ops_kds',
-      'restaurant_ops_production',
-      'restaurant_ops_recipes',
-      'restaurant_ops_menus',
-    ],
-  },
-  {
-    key: 'manufacturing',
-    children: [
-      'manufacturing_formulas',
-      'manufacturing_orders',
-      'manufacturing_settings',
-    ],
-  },
-  {
-    key: 'memberships',
-    children: ['memberships_access', 'memberships_members', 'memberships_plans'],
-  },
-  {
-    key: 'hospitality',
-    children: [
-      'hospitality_front_desk',
-      'hospitality_rack',
-      'hospitality_payment_requests',
-      'hospitality_rooms',
-      'hospitality_rates',
-      'hospitality_housekeeping',
-      'hospitality_night_audit',
-      'hospitality_compliance',
     ],
   },
   {
@@ -127,12 +93,6 @@ export const RECOMMENDED_PANEL_ORDER: readonly PanelOrderNode[] = [
       'dispatch_fleet',
     ],
   },
-  // «Tienda en línea», or the «Apps» group that takes its place when Apps is on.
-  { key: 'ecommerce', children: ['apps', 'ecommerce', 'customers_crm'] },
-  {
-    key: 'marketing',
-    children: ['marketing_promotions', 'marketing_coupons', 'marketing_anuncios'],
-  },
   {
     key: 'finance',
     children: [
@@ -145,6 +105,76 @@ export const RECOMMENDED_PANEL_ORDER: readonly PanelOrderNode[] = [
       'cartera_dashboard',
       'payroll',
       'fiscal_wizard',
+    ],
+  },
+  // «Tienda en línea», or the «Apps» group that takes its place when Apps is on.
+  { key: 'ecommerce', children: ['apps', 'ecommerce', 'customers_crm'] },
+  {
+    key: 'marketing',
+    children: ['marketing_promotions', 'marketing_coupons', 'marketing_anuncios'],
+  },
+  // Industry modules, together: a store only sees the ones of its industries.
+  {
+    key: 'memberships',
+    children: ['memberships_access', 'memberships_members', 'memberships_plans'],
+  },
+  {
+    key: 'manufacturing',
+    children: [
+      'manufacturing_formulas',
+      'manufacturing_orders',
+      'manufacturing_settings',
+    ],
+  },
+  {
+    key: 'hospitality',
+    children: [
+      'hospitality_front_desk',
+      'hospitality_rack',
+      'hospitality_payment_requests',
+      'hospitality_rooms',
+      'hospitality_rates',
+      'hospitality_housekeeping',
+      'hospitality_night_audit',
+      'hospitality_compliance',
+    ],
+  },
+  {
+    key: 'restaurant_ops',
+    children: [
+      'restaurant_ops_tables',
+      'restaurant_ops_kds',
+      'restaurant_ops_production',
+      'restaurant_ops_recipes',
+      'restaurant_ops_menus',
+    ],
+  },
+  {
+    key: 'documents',
+    children: [
+      'documents_dossiers',
+      'documents_search',
+      'documents_folders',
+      'documents_expiring',
+      'documents_retention',
+      'documents_templates',
+    ],
+  },
+  {
+    key: 'flows',
+    children: [
+      'flows_list',
+      'flows_inbox',
+      'flows_board',
+      'flows_insights',
+      'flows_templates',
+      'flows_records',
+      'flows_connectors',
+      'flows_integrations',
+      'flows_usage',
+      'flows_audit',
+      'flows_exports',
+      'flows_help',
     ],
   },
   {
@@ -179,34 +209,6 @@ export const RECOMMENDED_PANEL_ORDER: readonly PanelOrderNode[] = [
       'analytics_financial',
       'analytics_payments',
       'analytics_dispatch',
-    ],
-  },
-  {
-    key: 'documents',
-    children: [
-      'documents_dossiers',
-      'documents_search',
-      'documents_folders',
-      'documents_expiring',
-      'documents_retention',
-      'documents_templates',
-    ],
-  },
-  {
-    key: 'flows',
-    children: [
-      'flows_list',
-      'flows_inbox',
-      'flows_board',
-      'flows_insights',
-      'flows_templates',
-      'flows_records',
-      'flows_connectors',
-      'flows_integrations',
-      'flows_usage',
-      'flows_audit',
-      'flows_exports',
-      'flows_help',
     ],
   },
   {
