@@ -868,12 +868,12 @@ export class ImportRunViewService {
     return out;
   }
 
-  /** Same check on «Continuar», for the tables that still have something to load. */
+  /** Same check on «Continuar», only for the rows the load still has to write. */
   async missingPermissionsOnContinue(run: StagingRunRecord): Promise<StagingMissingPermission[]> {
     if (record(record(run.context).confirm).mode === 'save_only') return [];
     const [tables, counts] = await Promise.all([
       this.tables(run.id),
-      this.repo.tableCounts(this.access.tenantOf(run), run.id),
+      this.repo.tableCounts(this.access.tenantOf(run), run.id, { ahead: true }),
     ]);
     const pending = tables.filter((t) => t.status !== 'applied' && t.status !== 'failed');
     return this.missingLoadPermissions(pending, this.countsByTable(counts), this.access.context().permissions ?? []);

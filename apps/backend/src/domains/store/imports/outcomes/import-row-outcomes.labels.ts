@@ -1,4 +1,4 @@
-import { IMPORT_APPLY_INTERRUPTED } from '../apply/import-apply.types';
+import { IMPORT_APPLY_INTERRUPTED, IMPORT_STOCK_NOT_LOADED } from '../apply/import-apply.types';
 import { IMPORT_DEFERRED_LABELS, IMPORT_UNSUPPORTED_LABELS } from '../classify/cascade/target-labels';
 import type { ImportRowOutcome } from '../contracts/imports-contract';
 import { IMPORT_CHOICE_CODES } from '../match/import-existing-choice';
@@ -113,6 +113,7 @@ export function importOutcomeReasonText(outcome: ImportRowOutcome, code: string 
       (IMPORT_DEFERRED_LABELS as Readonly<Record<string, string>>)[code ?? ''];
     return kind ? `${kind}: todavía no se carga aquí.` : 'Todavía no se carga aquí.';
   }
+  if (outcome === 'unchanged' && code === IMPORT_STOCK_NOT_LOADED) return 'El producto quedó como estaba: su inventario no se pudo cambiar.';
   if (code && REASON_TEXTS[code]) return REASON_TEXTS[code];
   return outcome === 'error' ? 'La fila tenía un error y no se cargó.' : null;
 }

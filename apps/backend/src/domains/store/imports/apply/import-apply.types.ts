@@ -370,6 +370,8 @@ export interface ImportStockNotLoaded {
   /** `multi_variant_cell`, `variants_without_quantity` or the code of the stock target. */
   reason: string;
   message: string;
+  /** The row only brought its quantity: its product stays as it was. */
+  nothing_saved?: boolean;
 }
 
 /** Entity of the variant items of a product row. */

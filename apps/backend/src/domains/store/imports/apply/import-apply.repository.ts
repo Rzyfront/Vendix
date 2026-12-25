@@ -587,23 +587,24 @@ export class ImportApplyRepository {
     return new Set(rows.map((r) => r.id));
   }
 
-  /** Row actions present in a table (its movements when none was chosen). */
+  /**
+   * Row actions a table still has to load (its movements when none was
+   * chosen): the pages before `last_row_id` are done.
+   */
   async rowActions(
     db: ImportApplyDb,
     storeId: number,
     runId: number,
     tableId: bigint,
+    last_row_id: string | null,
   ): Promise<string[]> {
-    const rows = await db.import_staging_rows.findMany({
-      where: tenantWhere(store(storeId), {
-        run_id: runId,
-        table_id: tableId,
-        excluded: false,
-        status: { in: LOADABLE_ROW_STATUSES },
-      }),
-      distinct: ['action'],
-      select: { action: true },
-    });
+    const rows = await importScopedQueryRaw<{ action: string }[]>(
+      db,
+      importScopedSql`SELECT DISTINCT r."action" FROM "import_staging_rows" r
+        WHERE r."run_id" = ${runId} AND r."table_id" = ${tableId} AND r."excluded" = false
+          AND r."status" = ANY(${LOADABLE_ROW_STATUSES}::text[]) AND ${tenantSql(store(storeId), 'r')}
+          ${last_row_id ? Prisma.sql`AND NOT ${this.passedRows(storeId, runId, tableId, BigInt(last_row_id))}` : Prisma.empty}`,
+    );
     return rows.map((r) => r.action);
   }
 
@@ -787,12 +788,12 @@ export class ImportApplyRepository {
     notices: readonly ImportStockNotLoaded[],
   ): Promise<void> {
     if (notices.length === 0) return;
-    const issues = notices.map(({ reason, message }) =>
+    const issues = notices.map(({ reason, message, nothing_saved }) =>
       JSON.stringify([
         {
           code: IMPORT_STOCK_NOT_LOADED,
           reason,
-          message: `Se guardó el producto, pero no su inventario: ${message}`,
+          message: `${nothing_saved ? 'El producto quedó como estaba, sin cambiar su inventario' : 'Se guardó el producto, pero no su inventario'}: ${message}`,
           severity: 'warning',
           stage: 'apply',
           field: STOCK_QUANTITY_FIELD,

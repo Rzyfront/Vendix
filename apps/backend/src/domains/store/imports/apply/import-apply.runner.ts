@@ -688,10 +688,10 @@ export class ImportApplyRunner {
     const chosen =
       table.movement === 'create' &&
       IMPORT_CHOICE_TARGETS.includes(table.target_key) &&
-      (await this.repo.rowActions(db, run.store_id, run.id, table.id)).includes('update');
+      (await this.repo.rowActions(db, run.store_id, run.id, table.id, table.cursor.last_row_id)).includes('update');
     const movements: MovementKind[] = table.movement
       ? [table.movement, ...(chosen ? [IMPORT_CHOSEN_MOVEMENT] : [])]
-      : (await this.repo.rowActions(db, run.store_id, run.id, table.id))
+      : (await this.repo.rowActions(db, run.store_id, run.id, table.id, table.cursor.last_row_id))
           .map(rowMovement)
           .filter((m): m is MovementKind => m !== null);
     for (const movement of movements) {
@@ -1670,6 +1670,13 @@ export class ImportApplyRunner {
 
     const byId = new Map(rows.map((r) => [String(r.id), r]));
     const delta = emptyDelta();
+    // Rows that only bring a count: nothing of their record changed unless it goes in.
+    const countOnly = new Set(
+      changed.flatMap((r) => {
+        const row = r.status === 'updated' && r.items?.length === 0 ? byId.get(String(r.row_id)) : undefined;
+        return row && !shownChanges(row.raw)?.changes?.length ? [row.id] : [];
+      }),
+    );
     const errors = [...rejected].map(([row_id, error]) => ({ row_id: BigInt(row_id), error }));
     delta.errors += errors.length;
     const answered = new Set<string>();
@@ -1774,7 +1781,14 @@ export class ImportApplyRunner {
       unanswered.push({ row_id: BigInt(row.id), error: IMPORT_APPLY_NOT_WRITTEN });
     }
     errors.push(...unanswered);
-    const stock = await this.writeStock(tx, plan, rows, results, ctx, state, started + STOCK_BUDGET_MS);
+    const stock = await this.writeStock(tx, plan, rows, results, ctx, state, started + STOCK_BUDGET_MS, countOnly);
+    for (const id of countOnly) {
+      if (stock.rows.has(id) || !outcomes.has(id)) continue;
+      outcomes.set(id, { row_id: id, outcome: 'unchanged' });
+      delta.updated -= 1;
+      delta.skipped += 1;
+      written -= 1;
+    }
     for (const id of stock.not_loaded) {
       const outcome = outcomes.get(id);
       if (outcome) outcome.failure_code = IMPORT_STOCK_NOT_LOADED;
@@ -1793,7 +1807,7 @@ export class ImportApplyRunner {
       await this.repo.saveTable(tx, run.store_id, run.id, plan.table.id, { cursor: next, page_mark: remainingMark(plan.table.page_mark, page.rows) });
       await this.repo.addCounters(tx, run.store_id, run.id, delta);
     }
-    return { cursor: next, delta, errors, stock: stock.written };
+    return { cursor: next, delta, errors, stock: stock.rows.size > 0 };
   }
 
   /** Rows whose record the person chose to change; a target that cannot do it leaves them with an error. */
@@ -1812,8 +1826,8 @@ export class ImportApplyRunner {
    * rows go through the stock target inside this same transaction, with the
    * movement of the column, and each one leaves its item on the row of the
    * file. A row whose stock was not loaded keeps its product and gets the
-   * notice `stock_not_loaded`; it is never an error of the row. Returns
-   * whether any stock was written, and the rows left without theirs.
+   * notice `stock_not_loaded`; it is never an error of the row. Returns the
+   * rows whose stock was written, and the ones left without theirs.
    */
   private async writeStock(
     tx: ImportApplyDb,
@@ -1824,13 +1838,15 @@ export class ImportApplyRunner {
     state: LoadState,
     /** Instant (`clock.now()`) after which no more stock is tried. */
     deadline: number,
-  ): Promise<{ written: boolean; not_loaded: number[] }> {
+    /** Rows that bring nothing else: without their stock, nothing was saved. */
+    countOnly: ReadonlySet<number>,
+  ): Promise<{ rows: Set<number>; not_loaded: number[] }> {
     const source = plan.handler as ImportApplyHandler;
-    if (!source.stockRows) return { written: false, not_loaded: [] };
+    const written = new Set<number>();
+    if (!source.stockRows) return { rows: written, not_loaded: [] };
     const { run } = state;
     const derived: ImportDerivedRow[] = source.stockRows(rows, results);
     const notices: ImportStockNotLoaded[] = rowsWithoutStockOwner(rows, results, derived);
-    let written = false;
     if (derived.length > 0) {
       const handler = this.stockHandler();
       // The initial stock of what is new, then the count of what the store already had.
@@ -1866,7 +1882,7 @@ export class ImportApplyRunner {
         }
         const action = importItemActionOf(STOCK_TARGET, result);
         if (!action) continue;
-        written = true;
+        written.add(row.row_id);
         const itemId = await this.repo.upsertItem(tx, run, {
           table_id: plan.table.id,
           row_ref: row.row_ref,
@@ -1888,8 +1904,11 @@ export class ImportApplyRunner {
         if (result.effects?.length) await this.repo.insertEffects(tx, run, itemId, result.effects);
       }
     }
-    if (notices.length > 0) await this.repo.addStockNotices(tx, run.store_id, run.id, notices);
-    return { written, not_loaded: notices.map((notice) => Number(notice.row_id)) };
+    if (notices.length > 0) {
+      const told = notices.map((notice) => (countOnly.has(notice.row_id) ? { ...notice, nothing_saved: true } : notice));
+      await this.repo.addStockNotices(tx, run.store_id, run.id, told);
+    }
+    return { rows: written, not_loaded: notices.map((notice) => Number(notice.row_id)) };
   }
 
   /** The derived rows as the stock target reads them: its fields, the row of the file. */
