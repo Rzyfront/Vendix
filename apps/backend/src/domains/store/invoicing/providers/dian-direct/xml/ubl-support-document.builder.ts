@@ -10,6 +10,7 @@ import {
   DIAN_DOCUMENT_TYPES,
   DIAN_OPERATION_TYPES,
 } from '../constants/dian-document-types';
+import { dianCountryName } from '../constants/dian-country-names';
 import {
   DianCustomerData,
   DianIssuerData,
@@ -89,6 +90,14 @@ export class UblSupportDocumentBuilder {
       support_document_data.items,
       support_document_data.taxes,
       currency,
+      // DSFC01–DSFC04 (rechazo): cada ítem declara la fecha de compra y la forma
+      // de transmisión (tabla 16.1.6). «Por operación» exige que esa fecha sea la
+      // de la firma (DSFC02b), que `signXml` ya toma de `cbc:IssueDate`.
+      {
+        start_date: support_document_data.issue_date,
+        code: '1',
+        description: 'Por operación',
+      },
     );
 
     return doc.end({ prettyPrint: true });
@@ -297,6 +306,7 @@ export class UblSupportDocumentBuilder {
         {} as DianIssuerData,
       ),
       person_type: seller.person_type === 'NATURAL' ? '2' : '1',
+      country_name: dianCountryName(seller.country_code),
     };
   }
 

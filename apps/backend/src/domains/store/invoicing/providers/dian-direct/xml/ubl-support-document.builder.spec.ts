@@ -137,7 +137,19 @@ describe('UblSupportDocumentBuilder', () => {
       expect(xml).toContain('<cbc:CustomizationID>11</cbc:CustomizationID>');
       expect(xml).toContain('<cbc:IdentificationCode>US</cbc:IdentificationCode>');
       expect(xml).toContain('<cbc:CityName>Miami</cbc:CityName>');
+      // DSAJ17b (rechazo): el nombre es el de la tabla 16.4.1.
+      expect(xml).toMatch(
+        /<cbc:IdentificationCode>US<\/cbc:IdentificationCode>\s*<cbc:Name languageID="es">Estados Unidos<\/cbc:Name>/,
+      );
       expect(xml).not.toContain('Colombia</cbc:Name>');
+    });
+
+    it('un no residente con dirección en Colombia declara su municipio y Colombia', () => {
+      const xml = build({ document_type: '41' }, false);
+      expect(xml).toContain('<cbc:CustomizationID>11</cbc:CustomizationID>');
+      expect(xml).toContain('schemeName="41"');
+      expect(xml).toContain('<cbc:ID>11001</cbc:ID>');
+      expect(xml).toContain('<cbc:Name languageID="es">Colombia</cbc:Name>');
     });
 
     it('sin esos datos (tiendas) conserva el respaldo de siempre', () => {
@@ -152,6 +164,32 @@ describe('UblSupportDocumentBuilder', () => {
       expect(xml).toContain('<cbc:AdditionalAccountID>1</cbc:AdditionalAccountID>');
       expect(xml).toContain(buyer.email);
     });
+  });
+
+  /**
+   * DSFC01–DSFC04 son de RECHAZO: cada ítem declara fecha de compra y forma de
+   * transmisión. DSFC02b exige que esa fecha sea la de la firma, que sale de
+   * `cbc:IssueDate`.
+   */
+  it('cada ítem declara la fecha de compra y «Por operación»', () => {
+    const xml = UblSupportDocumentBuilder.buildDocument({
+      support_document_data: {
+        ...baseDocument,
+        items: [baseDocument.items[0], baseDocument.items[0]],
+      },
+      buyer,
+      seller,
+      software_security,
+      cuds: 'cuds-hash',
+      environment: 'test',
+    });
+    const lines = xml.split('<cac:InvoiceLine>').slice(1);
+    expect(lines).toHaveLength(2);
+    for (const line of lines) {
+      expect(line).toMatch(
+        /<\/cbc:LineExtensionAmount>\s*<cac:InvoicePeriod>\s*<cbc:StartDate>2026-03-10<\/cbc:StartDate>\s*<cbc:DescriptionCode>1<\/cbc:DescriptionCode>\s*<cbc:Description>Por operación<\/cbc:Description>\s*<\/cac:InvoicePeriod>/,
+      );
+    }
   });
 
   it('builds support adjustment note XML with DIAN type 95 and original CUDS reference', () => {
