@@ -93,6 +93,19 @@ describe('ZoneModalComponent', () => {
     expect(savedDto().cities).toEqual(['Medellín', 'Envigado']);
   });
 
+  it('con ciudades y sin departamento dice qué cubre y deja quitarlas', async () => {
+    const c = render({ mode: 'edit', zone: { ...zone, regions: [], cities: ['Medellín'] } });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const text = (fixture.nativeElement as HTMLElement).textContent!;
+    expect(text).toContain('Esta zona cubrirá Medellín.');
+    expect(text).not.toContain('Todo Colombia');
+    expect(c.cityOptions().map((o) => o.value)).toEqual(['Medellín']);
+
+    c.onCitiesChange([]);
+    expect(c.coverageSummary()).toContain('Esta zona cubrirá todo Colombia');
+  });
+
   it('al quitar un departamento quita sus ciudades', async () => {
     const c = render();
     await fixture.whenStable();

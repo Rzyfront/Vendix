@@ -169,6 +169,12 @@ const PLAN_NEEDS_BOOKING_MESSAGE =
 const WHATSAPP_NO_COVERAGE_MESSAGE =
   'Sin cobertura de envío a esa dirección: elige Recoger en tienda o cambia la dirección.';
 
+/** La tarifa elegida dejó de servir entre cotizar y confirmar. */
+const SHIPPING_CHANGED_CODES: readonly string[] = [
+  'ECOM_CHECKOUT_003',
+  'ORD_SHIP_RATE_MISMATCH_001',
+];
+
 /** Domicilio por distancia sin punto: «Continuar» y el pedido directo (r6 M1). */
 const LOCATION_REQUIRED_MESSAGE =
   'Necesitamos tu ubicación exacta para calcular el envío. Marca el punto en el mapa o usa tu ubicación automática.';
@@ -3120,13 +3126,7 @@ export class CheckoutComponent implements OnInit {
     this.selected_delivery.set(mode);
     this.error_message.set('');
     // Toda selección de envío anterior queda obsoleta al cambiar de modo.
-    this.shipping_quote_key.set(null);
-    this.shipping_quote_failed.set(false);
-    this.shipping_options.set([]);
-    this.selected_shipping_method_id = null;
-    this.selected_shipping_option_id = null;
-    this.selected_shipping_method_type = null;
-    this.shipping_cost.set(0);
+    this.clearShippingQuote();
     if (mode === 'pickup') {
       this.selected_address_id.set(null);
       // Se rastrea la promesa para que Continuar la espere si sigue en vuelo.
@@ -3139,6 +3139,51 @@ export class CheckoutComponent implements OnInit {
       }
       this.loadPaymentMethods('home');
     }
+  }
+
+  private clearShippingQuote(): void {
+    this.shipping_quote_key.set(null);
+    this.shipping_quote_failed.set(false);
+    this.shipping_options.set([]);
+    this.selected_shipping_method_id = null;
+    this.selected_shipping_option_id = null;
+    this.selected_shipping_method_type = null;
+    this.shipping_cost.set(0);
+  }
+
+  /**
+   * La tienda cambió la tarifa mientras el comprador pagaba: se recotiza sola y
+   * vuelve a mostrar el pago con el envío nuevo, para que lo revise y confirme.
+   */
+  private async requoteChangedShipping(): Promise<void> {
+    this.clearShippingQuote();
+    this.error_message.set('');
+    if (this.selected_delivery() === 'pickup') {
+      await this.preparePickupQuote();
+    } else {
+      const key = this.currentAddressKey();
+      if (key) await this.refreshShippingQuote(key);
+    }
+    if (this.selected_shipping_option_id == null) {
+      const message =
+        this.error_message() ||
+        (this.shipping_coverage() === 'none' || this.shipping_coverage() === 'pickup_only'
+          ? 'No hay envío a domicilio para esta dirección. Prueba con otra dirección o elige "Recoger en tienda".'
+          : 'No pudimos calcular el envío. Revisa tu conexión e intenta de nuevo.');
+      this.step.set(1);
+      this.error_message.set(message);
+      this.toast.warning(message, 'El envío cambió');
+      return;
+    }
+    if (this.step() > this.paymentStep) this.step.set(this.paymentStep);
+    const message = 'El envío cambió mientras pagabas. Revisa el nuevo valor y confirma.';
+    this.error_message.set(message);
+    this.toast.warning(message, 'El envío cambió');
+  }
+
+  private isShippingChange(err: unknown): boolean {
+    const code = parseApiError(err).errorCode;
+    return !!code && SHIPPING_CHANGED_CODES.includes(code) && !this.cartHasOnlyServices;
   }
 
   /**
@@ -4024,8 +4069,12 @@ export class CheckoutComponent implements OnInit {
           });
           this.finishDirectWhatsappOrder(response.data);
         },
-        error: (err) => {
+        error: async (err) => {
+          // Sigue ocupado mientras recotiza: un segundo toque no manda la tarifa vieja.
+          const changed = this.isShippingChange(err);
+          if (changed) await this.requoteChangedShipping();
           this.is_submitting.set(false);
+          if (changed) return;
           const msg = extractApiErrorMessage(err);
           this.error_message.set(msg);
           this.toast.error(msg, 'No se pudo procesar tu pedido');
@@ -5112,8 +5161,11 @@ export class CheckoutComponent implements OnInit {
                 });
             }
           },
-          error: (err) => {
+          error: async (err) => {
+            const changed = this.isShippingChange(err);
+            if (changed) await this.requoteChangedShipping();
             this.wompiWidgetLoading.set(false);
+            if (changed) return;
             const msg = extractApiErrorMessage(err);
             this.error_message.set(msg);
             this.toast.error(msg, 'Error al procesar el pedido');
@@ -5137,8 +5189,11 @@ export class CheckoutComponent implements OnInit {
             );
           }
         },
-        error: (err) => {
+        error: async (err) => {
+          const changed = this.isShippingChange(err);
+          if (changed) await this.requoteChangedShipping();
           this.is_submitting.set(false);
+          if (changed) return;
           const msg = extractApiErrorMessage(err);
           this.error_message.set(msg);
           this.toast.error(msg, 'Error al procesar el pedido');

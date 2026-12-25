@@ -124,7 +124,7 @@ const savedNames = (names: string[]): Map<string, string> =>
               label="Departamentos (opcional)"
               formControlName="departments"
               [options]="departmentOptions()"
-              [placeholder]="'Todo ' + countryLabel()"
+              [placeholder]="selectedCities().length ? 'Sin departamento' : 'Todo ' + countryLabel()"
               (valueChange)="onDepartmentsChange($event)"
             ></app-multi-selector>
           }
@@ -156,7 +156,7 @@ const savedNames = (names: string[]): Map<string, string> =>
               label="Ciudades específicas (opcional)"
               formControlName="cities"
               [options]="cityOptions()"
-              [disabled]="selectedDepartments().length === 0"
+              [disabled]="selectedDepartments().length === 0 && selectedCities().length === 0"
               placeholder="Todos los municipios de esos departamentos"
               (valueChange)="onCitiesChange($event)"
             ></app-multi-selector>
@@ -337,7 +337,8 @@ export class ZoneModalComponent implements OnInit {
     const deps = this.selectedDepartments();
     const cities = this.selectedCities();
 
-    if (deps.length === 0) {
+    // Una zona puede traer ciudades sin departamento: el cotizador solo cubre esas.
+    if (deps.length === 0 && cities.length === 0) {
       return `Esta zona cubrirá todo ${this.countryLabel()}. Sirve como cobertura de respaldo para las direcciones que ninguna otra zona alcance.`;
     }
     if (cities.length === 0) {

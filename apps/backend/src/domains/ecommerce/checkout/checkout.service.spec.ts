@@ -3665,6 +3665,51 @@ describe('CheckoutService - promotions and coupons', () => {
       expect(prisma.orders.create).toHaveBeenCalled();
     });
 
+    describe('compra mínima y máxima (la compra del ejemplo es de $10.000)', () => {
+      const priced = (over: Record<string, unknown>) =>
+        storePrisma.shipping_rates.findFirst.mockResolvedValue(
+          rate({
+            type: 'price_based',
+            shipping_zone_id: 3,
+            shipping_zone: { id: 3, store_id: STORE_ID, is_active: true },
+            ...over,
+          }),
+        );
+      const buyers = [['web', web], ['WhatsApp', whatsapp]] as const;
+      const outside = [
+        ['por debajo del mínimo', { min_val: 50000, max_val: null }],
+        ['por encima del máximo', { min_val: null, max_val: 5000 }],
+        ['gratis desde un monto mayor', { type: 'free', min_val: 50000 }],
+      ] as const;
+
+      for (const [channel, buy] of buyers) {
+        it.each(outside)(`${channel}: %s → pide volver a cotizar`, async (_name, over) => {
+          priced(over);
+          await expect(buy()).rejects.toMatchObject({
+            errorCode: ErrorCodes.ECOM_CHECKOUT_003.code,
+          });
+          expect(prisma.orders.create).not.toHaveBeenCalled();
+        });
+
+        it.each([
+          ['justo en el mínimo y el máximo', { min_val: 10000, max_val: 10000 }],
+          ['máximo 0 = sin tope', { min_val: 0, max_val: 0 }],
+          ['centavos de redondeo', { min_val: 10000.5, max_val: null }],
+          ['tarifa fija con un rango viejo', { type: 'flat', min_val: 50000 }],
+        ])(`${channel}: %s → confirma`, async (_name, over) => {
+          priced(over);
+          await buy();
+          expect(prisma.orders.create.mock.calls[0][0].data.shipping_cost).toBe(15000);
+        });
+      }
+
+      it('retiro en tienda no mira el rango', async () => {
+        priced({ min_val: 50000, shipping_method: { id: 4, type: 'pickup' } });
+        await web();
+        expect(prisma.orders.create).toHaveBeenCalled();
+      });
+    });
+
     it('dirección vieja con el ID de la ciudad: no se rechaza por no poder comparar', async () => {
       storePrisma.shipping_rates.findFirst.mockResolvedValue(rate());
       await web({ ...MEDELLIN, city: '694', state_province: '19' });
