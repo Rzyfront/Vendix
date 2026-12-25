@@ -1,0 +1,178 @@
+import { Component, output, provideZonelessChangeDetection, signal } from '@angular/core';
+import { DeferBlockState, TestBed } from '@angular/core/testing';
+import { NgTemplateOutlet } from '@angular/common';
+import { Router, RouterLink, provideRouter } from '@angular/router';
+import { RouterTestingHarness } from '@angular/router/testing';
+
+import { AuthFacade } from '../../../core/store/auth/auth.facade';
+import { GlobalFacade } from '../../../core/store/global.facade';
+import { PanelHistoryService } from '../../services/panel-history.service';
+import { DialogService } from '../dialog/dialog.service';
+import { MyProfilePageComponent } from './my-profile-page.component';
+import { MY_PROFILE_ROUTE } from './my-profile.routes';
+
+let unsaved = false;
+
+@Component({ selector: 'app-my-profile-data', template: 'DATOS' })
+class DataStub {
+  hasUnsavedChanges = () => unsaved;
+}
+@Component({ selector: 'app-my-profile-security', template: 'SEGURIDAD' })
+class SecurityStub {
+  hasUnsavedChanges = () => false;
+}
+@Component({ selector: 'app-my-profile-appearance', template: 'APARIENCIA' })
+class AppearanceStub {
+  hasUnsavedChanges = () => false;
+}
+@Component({ selector: 'app-my-notifications', template: 'NOTIFICACIONES' })
+class NotificationsStub {
+  hasUnsavedChanges = () => false;
+}
+@Component({ selector: 'app-my-attendance', template: 'ASISTENCIA' })
+class AttendanceStub {}
+@Component({ selector: 'app-icon', inputs: ['name', 'size'], template: '' })
+class IconStub {}
+@Component({ selector: 'app-spinner', inputs: ['size'], template: '' })
+class SpinnerStub {}
+@Component({ selector: 'app-user-avatar', inputs: ['src', 'initials', 'alt'], template: '' })
+class AvatarStub {
+  readonly loadError = output<string>();
+}
+
+describe('QUI-1394 · vista «Mi perfil»', () => {
+  let harness: RouterTestingHarness;
+  let router: Router;
+  let back: jasmine.Spy;
+  let confirm: jasmine.Spy;
+  let logout: jasmine.Spy;
+
+  async function open(url: string, { wide = true, appType = 'STORE_ADMIN', attendance = false } = {}) {
+    spyOn(window, 'matchMedia').and.returnValue({
+      matches: wide,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    } as unknown as MediaQueryList);
+    back = jasmine.createSpy('back');
+    confirm = jasmine.createSpy('confirm').and.resolveTo(false);
+    logout = jasmine.createSpy('logout');
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        provideRouter([
+          {
+            path: 'admin',
+            children: [{ ...MY_PROFILE_ROUTE, loadComponent: undefined, component: MyProfilePageComponent }],
+          },
+        ]),
+        {
+          provide: AuthFacade,
+          useValue: {
+            userSettings: signal({ app_type: appType }),
+            storeSettings: signal({ attendance: { enabled: attendance } }),
+            user: signal({ first_name: 'Ana', last_name: 'Gómez', email: 'ana@tienda.co' }),
+            isAuthenticated: signal(true),
+            refreshUser: () => undefined,
+            logout,
+          },
+        },
+        {
+          provide: GlobalFacade,
+          useValue: {
+            userContext: signal({ user: { roles: ['manager'] }, store: { name: 'Café Central' } }),
+          },
+        },
+        { provide: PanelHistoryService, useValue: { back } },
+        { provide: DialogService, useValue: { confirm } },
+      ],
+    }).overrideComponent(MyProfilePageComponent, {
+      set: {
+        imports: [
+          NgTemplateOutlet,
+          RouterLink,
+          IconStub,
+          SpinnerStub,
+          AvatarStub,
+          DataStub,
+          SecurityStub,
+          AppearanceStub,
+          NotificationsStub,
+          AttendanceStub,
+        ],
+      },
+    });
+    router = TestBed.inject(Router);
+    harness = await RouterTestingHarness.create(url);
+    await harness.fixture.whenStable();
+    return harness.routeNativeElement as HTMLElement;
+  }
+
+  const links = (host: HTMLElement) =>
+    Array.from(host.querySelectorAll('nav a')).map((a) => a.getAttribute('data-testid')?.replace('my-profile-link-', ''));
+  const body = (host: HTMLElement) => host.querySelector('section');
+
+  beforeEach(() => (unsaved = false));
+
+  it('en computador muestra quién es, sus secciones y abre Mis datos', async () => {
+    const host = await open('/admin/mi-perfil', { attendance: true });
+    expect(host.querySelector('nav')?.textContent).toContain('Ana Gómez');
+    expect(host.querySelector('nav')?.textContent).toContain('Gerente de Café Central');
+    expect(links(host)).toEqual(['datos', 'seguridad', 'notificaciones', 'apariencia', 'asistencia']);
+    expect(body(host)?.textContent).toContain('DATOS');
+    expect(body(host)?.textContent).toContain('Solo para ti');
+    expect(host.querySelector('[aria-current="page"]')?.textContent).toContain('Mis datos');
+  });
+
+  it('la organización y el súper administrador no ven Notificaciones ni Mi asistencia', async () => {
+    const host = await open('/admin/mi-perfil/notificaciones', { appType: 'ORG_ADMIN', attendance: true });
+    expect(links(host)).toEqual(['datos', 'seguridad', 'apariencia']);
+    expect(body(host)?.textContent).toContain('DATOS');
+  });
+
+  it('cada sección abre con su enlace', async () => {
+    const host = await open('/admin/mi-perfil/seguridad');
+    expect(body(host)?.textContent).toContain('SEGURIDAD');
+    await harness.navigateByUrl('/admin/mi-perfil/apariencia');
+    const [block] = await harness.fixture.getDeferBlocks();
+    await block?.render(DeferBlockState.Complete);
+    expect(body(harness.routeNativeElement as HTMLElement)?.textContent).toContain('APARIENCIA');
+  });
+
+  it('no enlaza a la configuración del negocio', async () => {
+    const host = await open('/admin/mi-perfil');
+    const hrefs = Array.from(host.querySelectorAll('a')).map((a) => a.getAttribute('href') ?? '');
+    expect(hrefs.length).toBeGreaterThan(0);
+    expect(hrefs.every((href) => href.startsWith('/admin/mi-perfil/'))).toBeTrue();
+  });
+
+  it('en celular es una lista; la sección abierta vuelve a ella', async () => {
+    const host = await open('/admin/mi-perfil', { wide: false });
+    expect(body(host)).toBeNull();
+    expect(host.querySelector('nav')?.textContent).toContain('Contraseña y dispositivos abiertos');
+    // «Atrás» trata lo que lleva role=tab como la misma pantalla: la lista no lo lleva.
+    expect(host.querySelector('nav [role="tab"], nav [data-tab-id]')).toBeNull();
+    host.querySelector<HTMLButtonElement>('[data-testid="my-profile-back"]')!.click();
+    expect(back).toHaveBeenCalledWith('/admin');
+
+    await harness.navigateByUrl('/admin/mi-perfil/seguridad');
+    expect(host.querySelector('nav')).toBeNull();
+    host.querySelector<HTMLButtonElement>('[data-testid="my-profile-back"]')!.click();
+    expect(back).toHaveBeenCalledWith('/admin/mi-perfil');
+  });
+
+  it('con cambios sin guardar pregunta antes de cambiar de sección o cerrar sesión', async () => {
+    const host = await open('/admin/mi-perfil/datos');
+    unsaved = true;
+    await router.navigateByUrl('/admin/mi-perfil/seguridad');
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(router.url).toBe('/admin/mi-perfil/datos');
+
+    host.querySelector<HTMLButtonElement>('[data-testid="my-profile-logout"]')!.click();
+    await harness.fixture.whenStable();
+    expect(logout).not.toHaveBeenCalled();
+
+    confirm.and.resolveTo(true);
+    await router.navigateByUrl('/admin/mi-perfil/seguridad');
+    expect(router.url).toBe('/admin/mi-perfil/seguridad');
+  });
+});

@@ -8,7 +8,7 @@ import {
   output,
   signal,
 } from '@angular/core';
-import { roleLabel } from '../../utils/role-label.util';
+import { userRoleDisplay } from '../../utils/user-role-display.util';
 import { CommonModule } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
@@ -135,8 +135,8 @@ export interface UserMenuOption {
                 count === 1
                   ? 'módulo nuevo disponible'
                   : 'módulos nuevos disponibles'
-              }}. Actívalos en <strong>Mi perfil</strong>, pestaña
-              <strong>Preferencias</strong>.
+              }}. Actívalos en <strong>Mi perfil</strong>, sección
+              <strong>Apariencia</strong>.
             </span>
           </div>
         }
@@ -292,7 +292,7 @@ export class UserDropdownComponent implements OnInit {
     return {
       name,
       email,
-      role: this.getRoleDisplay(context),
+      role: userRoleDisplay(context),
       initials,
       avatarUrl: resolveAvatarSrc(user.avatar_url),
     };
@@ -312,9 +312,9 @@ export class UserDropdownComponent implements OnInit {
   }
 
   menuOptions: UserMenuOption[] = [
-    // «Mi perfil» is the only user-settings entry: profile, notifications and
-    // preferences are tabs inside it (see my-profile-sections.ts). New user
-    // settings become a section there, never a new option here. (The
+    // «Mi perfil» is the only user-settings entry: everything of the person is
+    // a section of that page (see my-profile-sections.ts). New user settings
+    // become a section there, never a new option here. (The
     // «Tamaño» − / + row above is a shortcut to an existing preference,
     // requested for QUI-1229.)
     {
@@ -470,27 +470,6 @@ export class UserDropdownComponent implements OnInit {
       .map((word) => word[0].toUpperCase())
       .slice(0, 2)
       .join('');
-  }
-
-  private getRoleDisplay(context: any): string {
-    if (!context?.user) return 'Administrador';
-
-    const { user, organization, store } = context;
-
-    // Lógica para mostrar el rol más relevante
-    if (user.roles?.includes('super_admin')) return 'Super Administrador';
-    if (user.roles?.includes('admin')) return 'Administrador';
-    if (user.roles?.includes('owner')) {
-      if (organization && store) return `Dueño de ${store.name}`;
-      if (organization) return `Dueño de ${organization.name}`;
-      return 'Dueño';
-    }
-    if (user.roles?.includes('manager')) {
-      if (store) return `Gerente de ${store.name}`;
-      return 'Gerente';
-    }
-
-    return roleLabel(user.roles?.[0]) || 'Usuario';
   }
 
   private canSwitchToOrganization(): boolean {

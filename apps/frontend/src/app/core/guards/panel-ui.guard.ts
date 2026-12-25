@@ -260,8 +260,6 @@ export const firstActiveModuleRedirectGuard: CanActivateFn = (route) => {
   const router = inject(Router);
   const menuFilter = inject(MenuFilterService);
   const target = menuFilter.firstActiveModuleRoute(menuFilter.currentMenuTree());
-  // Keep the landing's query params: `/admin?mi-perfil=notificaciones` (the old
-  // «Mis notificaciones» link) must open «Mi perfil» on the first module.
   return router.createUrlTree([target], { queryParams: route.queryParams });
 };
 

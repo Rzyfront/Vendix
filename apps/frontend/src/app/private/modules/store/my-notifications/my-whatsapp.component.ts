@@ -67,6 +67,10 @@ export class MyWhatsappComponent {
 
   private polling?: Subscription;
 
+  hasUnsavedChanges(): boolean {
+    return this.hoursChanged();
+  }
+
   constructor() {
     this.load();
   }

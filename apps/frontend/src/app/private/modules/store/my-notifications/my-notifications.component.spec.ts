@@ -153,4 +153,19 @@ describe('MyNotificationsComponent', () => {
     expect(root.querySelector('[aria-label="Correo: Tarea asignada"]')).toBeNull();
     expect(root.querySelector('[title="Este aviso no se envía por correo"]')).not.toBeNull();
   });
+
+  it('con el correo apagado por la tienda lo dice sin mandar a la configuración', () => {
+    const fixture = TestBed.createComponent(MyNotificationsComponent);
+    fixture.detectChanges();
+    http.expectOne(`${BASE}/preferences`).flush({
+      success: true,
+      data: { ...PREFS, store_email_enabled: false },
+    });
+    fixture.detectChanges();
+    const root: HTMLElement = fixture.nativeElement;
+    expect(root.textContent).toContain('j***@correo.com');
+    expect(root.textContent).toContain('Tu tienda tiene apagados los correos de avisos.');
+    expect(root.textContent).not.toContain('Configuración');
+    expect(root.querySelector('a')).toBeNull();
+  });
 });

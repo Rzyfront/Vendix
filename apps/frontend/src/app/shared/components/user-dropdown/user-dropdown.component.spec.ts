@@ -22,10 +22,7 @@ describe('QUI-1214 · desplegable del usuario', () => {
   let updateUserSettings: jasmine.Spy;
 
   async function render(): Promise<HTMLElement> {
-    userUi = jasmine.createSpyObj<UserUiService>('UserUiService', [
-      'openProfile',
-      'openSettings',
-    ]);
+    userUi = jasmine.createSpyObj<UserUiService>('UserUiService', ['openProfile']);
     await TestBed.configureTestingModule({
       imports: [UserDropdownComponent],
       providers: [
@@ -119,7 +116,7 @@ describe('QUI-1214 · desplegable del usuario', () => {
     expect(text).not.toContain('Mis notificaciones');
   });
 
-  it('«Mi perfil» abre la vista única en la pestaña Perfil', async () => {
+  it('«Mi perfil» abre la vista de la persona', async () => {
     const host = await render();
     const item = Array.from(host.querySelectorAll<HTMLButtonElement>('.dropdown-item')).find(
       (b) => b.textContent?.includes('Mi perfil'),
@@ -128,14 +125,14 @@ describe('QUI-1214 · desplegable del usuario', () => {
     expect(userUi.openProfile).toHaveBeenCalledOnceWith();
   });
 
-  it('el contador de módulos nuevos va en «Mi perfil» y el aviso apunta a Preferencias', async () => {
+  it('el contador de módulos nuevos va en «Mi perfil» y el aviso apunta a Apariencia', async () => {
     newModuleCount.set(2);
     const host = await render();
     const profileItem = Array.from(host.querySelectorAll('.dropdown-item')).find((b) =>
       b.textContent?.includes('Mi perfil'),
     );
     expect(profileItem?.querySelector('.settings-sync-badge')?.textContent?.trim()).toBe('2');
-    expect(host.querySelector('.new-modules-banner')?.textContent).toContain('Preferencias');
+    expect(host.querySelector('.new-modules-banner')?.textContent).toContain('Apariencia');
   });
 
   describe('QUI-1229 · fila «Tamaño» (− / +)', () => {

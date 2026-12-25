@@ -6,12 +6,14 @@ import {
   computed,
   inject,
   signal,
+  viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { CardComponent } from '../../../../shared/components/card/card.component';
 import { ToggleComponent } from '../../../../shared/components/toggle/toggle.component';
 import { ButtonComponent } from '../../../../shared/components/button/button.component';
 import { AlertBannerComponent } from '../../../../shared/components/alert-banner/alert-banner.component';
+import { IconComponent } from '../../../../shared/components/icon/icon.component';
 import { ToastService } from '../../../../shared/components/toast/toast.service';
 import { PushSubscriptionService } from '../../../../core/services/push-subscription.service';
 import { MyWhatsappComponent } from './my-whatsapp.component';
@@ -31,6 +33,7 @@ import {
     ToggleComponent,
     ButtonComponent,
     AlertBannerComponent,
+    IconComponent,
     MyWhatsappComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -41,6 +44,8 @@ export class MyNotificationsComponent implements OnInit {
   private readonly service = inject(MyNotificationsService);
   private readonly toast = inject(ToastService);
   readonly push = inject(PushSubscriptionService);
+
+  private readonly whatsapp = viewChild(MyWhatsappComponent);
 
   readonly loading = signal(true);
   readonly loadFailed = signal(false);
@@ -54,6 +59,10 @@ export class MyNotificationsComponent implements OnInit {
   readonly permission = signal<NotificationPermission>('default');
   readonly deviceSubscribed = signal(false);
 
+  readonly deviceActive = computed(
+    () => this.push.isSupported && this.permission() === 'granted' && this.deviceSubscribed(),
+  );
+
   readonly deviceStatus = computed(() => {
     if (!this.push.isSupported) {
       return 'Este navegador no admite avisos en el dispositivo.';
@@ -61,7 +70,7 @@ export class MyNotificationsComponent implements OnInit {
     if (this.permission() === 'denied') {
       return 'Bloqueado. Habilita las notificaciones de este sitio en la configuración del navegador y recarga la página.';
     }
-    if (this.permission() === 'granted' && this.deviceSubscribed()) {
+    if (this.deviceActive()) {
       return 'Activo en este dispositivo.';
     }
     if (this.permission() === 'granted') {
@@ -71,15 +80,17 @@ export class MyNotificationsComponent implements OnInit {
   });
 
   readonly canActivateDevice = computed(
-    () =>
-      this.push.isSupported &&
-      this.permission() !== 'denied' &&
-      !(this.permission() === 'granted' && this.deviceSubscribed()),
+    () => this.push.isSupported && this.permission() !== 'denied' && !this.deviceActive(),
   );
 
   ngOnInit(): void {
     this.loadPreferences();
     void this.refreshDeviceState();
+  }
+
+  /** Every notice saves by itself; only the WhatsApp hours wait for a button. */
+  hasUnsavedChanges(): boolean {
+    return this.whatsapp()?.hasUnsavedChanges() ?? false;
   }
 
   private loadPreferences(): void {
