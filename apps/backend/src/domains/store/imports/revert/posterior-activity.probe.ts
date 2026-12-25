@@ -518,6 +518,29 @@ export function propagateRevertBlocks(
   effects: readonly ImportRunEffect[] = [],
   references: readonly RevertItemReference[] = [],
 ): LaterActivity[] {
+  const rule = revertBlockRule(items, effects, references);
+  rule.add(found);
+  return [...rule.held.values()].sort((a, b) => a.item_id - b.item_id);
+}
+
+/** The group rule over fixed items: each `add` only walks what it newly blocks. */
+export interface RevertBlockRule {
+  /** Block of each held item. */
+  readonly held: Map<number, LaterActivity>;
+  /** Adds direct signals and returns every block that is new, propagated ones included. */
+  add(found: readonly LaterActivity[]): LaterActivity[];
+}
+
+/**
+ * {@link propagateRevertBlocks} without starting over: the undo of a big run
+ * finds blocks one by one, and indexing its items again for each of them
+ * would cost blocks × items.
+ */
+export function revertBlockRule(
+  items: readonly ImportRunItem[],
+  effects: readonly ImportRunEffect[] = [],
+  references: readonly RevertItemReference[] = [],
+): RevertBlockRule {
   const live = [...items]
     .filter((item) => PROBED_STATUSES.has(item.revert_status))
     .sort((a, b) => a.id - b.id);
@@ -606,39 +629,44 @@ export function propagateRevertBlocks(
         ].map((o) => o.id)
       : [];
 
-  const result = new Map<number, LaterActivity>();
-  for (const signal of [...found].sort((a, b) => a.item_id - b.item_id)) {
-    if (byId.has(signal.item_id) && !result.has(signal.item_id)) {
-      result.set(signal.item_id, signal);
+  const held = new Map<number, LaterActivity>();
+  const add = (found: readonly LaterActivity[]): LaterActivity[] => {
+    const added: LaterActivity[] = [];
+    const hold = (block: LaterActivity) => {
+      held.set(block.item_id, block);
+      added.push(block);
+    };
+    for (const signal of [...found].sort((a, b) => a.item_id - b.item_id)) {
+      if (byId.has(signal.item_id) && !held.has(signal.item_id)) hold(signal);
     }
-  }
 
-  // Signals that do not keep the record alive are reported but never
-  // propagate: `already_reverted` counts as undone (§9.5) and `not_found`
-  // has no record left that could use its parents.
-  const queue = [...result.values()]
-    .filter((signal) => !NON_PROPAGATING_REASONS.has(signal.reason))
-    .map((signal) => signal.item_id)
-    .sort((a, b) => a - b);
-  // First in, first out from an order by id: the same result for any input
-  // order, and linear (a run has up to 50 000 items).
-  for (let next = 0; next < queue.length; next++) {
-    const blockedId = queue[next];
-    const blocked = byId.get(blockedId) as ImportRunItem;
-    const targets = [...parentsOf(blocked), ...treeOf(blocked)].sort(
-      (a, b) => a - b,
-    );
-    for (const target of targets) {
-      if (result.has(target)) continue;
-      result.set(target, {
-        item_id: target,
-        reason: 'used_downstream',
-        ref: { ref_table: 'import_run_items', ref_id: blockedId },
-      });
-      queue.push(target);
+    // Signals that do not keep the record alive are reported but never
+    // propagate: `already_reverted` counts as undone (§9.5) and `not_found`
+    // has no record left that could use its parents.
+    const queue = added
+      .filter((signal) => !NON_PROPAGATING_REASONS.has(signal.reason))
+      .map((signal) => signal.item_id);
+    // First in, first out from an order by id: the same result for any input
+    // order, and linear (a run has up to 50 000 items).
+    for (let next = 0; next < queue.length; next++) {
+      const blockedId = queue[next];
+      const blocked = byId.get(blockedId) as ImportRunItem;
+      const targets = [...parentsOf(blocked), ...treeOf(blocked)].sort(
+        (a, b) => a - b,
+      );
+      for (const target of targets) {
+        if (held.has(target)) continue;
+        hold({
+          item_id: target,
+          reason: 'used_downstream',
+          ref: { ref_table: 'import_run_items', ref_id: blockedId },
+        });
+        queue.push(target);
+      }
     }
-  }
-  return [...result.values()].sort((a, b) => a.item_id - b.item_id);
+    return added;
+  };
+  return { held, add };
 }
 
 /** First signal per item, in the order of `lists` (higher priority first). */
@@ -684,6 +712,16 @@ const toId = (value: unknown): number => Number(value);
 
 // ─── The probe ───────────────────────────────────────────────────────────────
 
+/** Context of the probe: the one of the handlers plus what a preview knows. */
+export type PosteriorProbeCtx = Pick<RevertCtx, 'tx' | 'now'> & {
+  /**
+   * Preview of a retry: the only `blocked` / `failed` items of the run that
+   * stay alive. The others are about to be tried again, and the preview says
+   * so without writing them back to `pending`. Absent = what the rows say.
+   */
+  kept_item_ids?: readonly number[];
+};
+
 /**
  * Probe bound to one run and one transaction. Every method returns the
  * blocks it found (at most one per item and method) and never writes.
@@ -693,6 +731,8 @@ export class PosteriorActivityProbe {
     private readonly tx: Prisma.TransactionClient,
     readonly run: PosteriorProbeRun,
     readonly now: Date,
+    /** See {@link PosteriorProbeCtx.kept_item_ids}. */
+    private readonly keptItemIds: readonly number[] | null = null,
   ) {}
 
   /** Columns of each probed table (catalog read, cached for this probe). */
@@ -705,7 +745,7 @@ export class PosteriorActivityProbe {
    */
   static async open(
     items: readonly ImportRunItem[],
-    ctx: Pick<RevertCtx, 'tx' | 'now'>,
+    ctx: PosteriorProbeCtx,
   ): Promise<PosteriorActivityProbe | null> {
     const first = items[0];
     if (!first) return null;
@@ -713,7 +753,7 @@ export class PosteriorActivityProbe {
       run_id: first.run_id,
       store_id: first.store_id,
     });
-    return run ? new PosteriorActivityProbe(ctx.tx, run, ctx.now) : null;
+    return run ? new PosteriorActivityProbe(ctx.tx, run, ctx.now, ctx.kept_item_ids ?? null) : null;
   }
 
   /**
@@ -755,6 +795,14 @@ export class PosteriorActivityProbe {
             AND sf."product_id" = ${ident('product_id', alias)}
             AND sf."variant_id" IS NOT DISTINCT FROM ${ident('product_variant_id', alias)}
             AND sf."location_id" IN (${ident('from_location_id', alias)}, ${ident('to_location_id', alias)})))))`;
+  }
+
+  /** Item `i` of this run is not `blocked` / `failed` for good: the undo takes it. */
+  private get ownItemFalls(): Prisma.Sql {
+    const falls = Prisma.sql`i."revert_status" <> ALL(${ALIVE_OWN_ITEM_STATUSES}::text[])`;
+    return this.keptItemIds === null
+      ? falls
+      : Prisma.sql`(${falls} OR i."id" <> ALL(${[...this.keptItemIds]}::bigint[]))`;
   }
 
   private get storeScope(): ImportTenantScope {
@@ -1009,7 +1057,7 @@ export class PosteriorActivityProbe {
         WHERE i."store_id" = ${this.run.store_id}
           AND i."entity" = ${dependent.own_items.entity}
           AND i."entity_id" = ${ident(dependent.own_items.column, 'd')}
-          AND ((i."run_id" = ${this.run.run_id} AND i."revert_status" <> ALL(${ALIVE_OWN_ITEM_STATUSES}::text[]))
+          AND ((i."run_id" = ${this.run.run_id} AND ${this.ownItemFalls})
             OR (i."run_id" = ANY(${[...this.run.settled_sibling_run_ids]}::int[])
               AND (i."revert_status" = 'reverted'
                 OR (i."revert_status" = 'blocked'
@@ -1437,7 +1485,8 @@ export class PosteriorActivityProbe {
         WHERE f."run_id" = ${this.run.run_id} AND ${tenantSql(this.storeScope, 'f')}
           AND f."kind" = 'cost_layer_consumed' AND f."compensated_by_ref_id" IS NULL
           AND f."ref_id" = ANY(${layered.map((e) => e.ref_id as number)}::int[])
-          AND i."revert_status" = 'pending'`,
+          AND (i."revert_status" = 'pending'
+            OR (i."revert_status" = ANY(${ALIVE_OWN_ITEM_STATUSES}::text[]) AND ${this.ownItemFalls}))`,
     );
     const ownBackOf = (layerId: number, itemId: number): number =>
       ownConsumed

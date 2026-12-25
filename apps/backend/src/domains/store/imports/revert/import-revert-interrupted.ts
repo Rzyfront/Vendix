@@ -11,7 +11,7 @@ import {
   type ImportApplyPageCtx,
   type ImportApplyRowResult,
 } from '../apply/import-apply.types';
-import { importScopedExecuteRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
+import { importScopedExecuteRaw, importScopedQueryRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import { importSourceModule, type ImportStagingRow } from '../contracts/imports-contract';
 import type { ImportJobSnapshot } from '../contracts/import-target-handler.types';
@@ -39,6 +39,8 @@ export interface ImportRevertAdoption {
   adopted: number;
   /** Rows whose record is there but cannot be told apart, is not whole or changed. */
   unrecognised: number;
+  /** Marked rows that are not in the file any more: nothing says what they left, «Continuar» neither. */
+  gone: number;
 }
 
 export abstract class ImportRevertInterruptedPages {
@@ -92,11 +94,12 @@ export class PrismaImportRevertInterruptedPages extends ImportRevertInterruptedP
     snapshot: ImportJobSnapshot,
     options: { settle: boolean; now: Date },
   ): Promise<ImportRevertAdoption> {
-    const total: ImportRevertAdoption = { adopted: 0, unrecognised: 0 };
+    const total: ImportRevertAdoption = { adopted: 0, unrecognised: 0, gone: 0 };
     for (const table of (await this.repo.loadTables(db, snapshot.store_id, snapshot.run_id)).filter(isCut)) {
       const part = await this.adoptTable(db, table, snapshot, options);
       total.adopted += part.adopted;
       total.unrecognised += part.unrecognised;
+      total.gone += part.gone;
     }
     if (options.settle && total.adopted + total.unrecognised > 0) {
       await settleRowOutcomes(db, { id: snapshot.run_id, store_id: snapshot.store_id });
@@ -112,8 +115,11 @@ export class PrismaImportRevertInterruptedPages extends ImportRevertInterruptedP
   ): Promise<ImportRevertAdoption> {
     const { store_id, run_id } = snapshot;
     const run = { id: run_id, store_id, organization_id: snapshot.organization_id };
-    const rows = await this.markedRows(tx, table, snapshot);
-    if (rows.length === 0) return { adopted: 0, unrecognised: 0 };
+    const { rows, gone } = await this.markedRows(tx, table, snapshot);
+    if (rows.length === 0) {
+      if (settle && gone.length > 0) await this.forget(tx, run, table, gone);
+      return { adopted: 0, unrecognised: 0, gone: gone.length };
+    }
     const target = table.target_key;
     const found = target && this.registry.has(target) ? this.registry.get(target) : null;
     const handler: ImportApplyHandler | null = isApplyCapableHandler(found) ? found : null;
@@ -131,16 +137,30 @@ export class PrismaImportRevertInterruptedPages extends ImportRevertInterruptedP
     const { adopted, rejected } = await reconcileInterrupted(handler, rows, table.page_mark, ctx);
     const results = [...adopted.values()] as ImportApplyRowResult[];
     if (handler && results.length > 0) await this.saveItems(tx, run, table, handler, rows, results, ctx, now);
-    if (settle) await this.settleRows(tx, run, table, handler, rows, results, [...rejected]);
-    return { adopted: adopted.size, unrecognised: rejected.size };
+    if (settle) await this.settleRows(tx, run, table, handler, rows, results, [...rejected], gone);
+    return { adopted: adopted.size, unrecognised: rejected.size, gone: gone.length };
   }
 
-  /** Rows of the mark still to load: a row with its result or its error is already explained. */
+  /** The undo already says how many there are (`gone`): the mark does not keep the run waiting for them. */
+  private async forget(
+    tx: ImportApplyDb,
+    run: { id: number; store_id: number },
+    table: ImportApplyTableRow & { page_mark: ImportPageMark },
+    done: readonly number[],
+  ): Promise<void> {
+    const page_mark = remainingMark(table.page_mark, done.map((id) => ({ id })));
+    await this.repo.saveTable(tx, run.store_id, run.id, table.id, { page_mark });
+  }
+
+  /**
+   * Rows of the mark still to load (a row with its result or its error is
+   * already explained), and the ids no row answers for any more.
+   */
   private async markedRows(
     tx: ImportApplyDb,
     { id, page_mark: mark }: ImportApplyTableRow & { page_mark: ImportPageMark },
     { store_id, run_id }: ImportJobSnapshot,
-  ): Promise<ImportMatchRow[]> {
+  ): Promise<{ rows: ImportMatchRow[]; gone: number[] }> {
     const ids = new Set(markedIds(mark));
     const last = Math.max(...ids);
     const out: ImportStagingRow[] = [];
@@ -149,9 +169,17 @@ export class PrismaImportRevertInterruptedPages extends ImportRevertInterruptedP
       const page = await this.repo.pageRows(tx, store_id, run_id, id, after, IMPORT_LIMITS.validatePageSize);
       out.push(...page.filter((row) => ids.has(row.id) && row.action !== 'skip'));
       const end = page[page.length - 1]?.id;
-      if (page.length < IMPORT_LIMITS.validatePageSize || end >= last) return out as ImportMatchRow[];
+      if (page.length < IMPORT_LIMITS.validatePageSize || end >= last) break;
       after = String(end);
     }
+    const there = await importScopedQueryRaw<{ id: unknown }[]>(
+      tx,
+      importScopedSql`SELECT s."id" FROM "import_staging_rows" s
+        WHERE s."run_id" = ${run_id} AND s."table_id" = ${id} AND ${tenantSql({ store_id }, 's')}
+          AND s."id" = ANY(${[...ids].map(BigInt)}::bigint[])`,
+    );
+    const found = new Set(there.map((row) => Number(row.id)));
+    return { rows: out as ImportMatchRow[], gone: [...ids].filter((rowId) => !found.has(rowId)) };
   }
 
   /** The items the load would have written for the adopted rows (`ImportApplyRunner.writePage`). */
@@ -221,6 +249,7 @@ export class PrismaImportRevertInterruptedPages extends ImportRevertInterruptedP
     rows: ImportMatchRow[],
     results: ImportApplyRowResult[],
     rejected: readonly number[],
+    gone: readonly number[],
   ): Promise<void> {
     const withoutStock = new Set(
       results.length > 0 && handler?.stockRows ? handler.stockRows(rows, results).map((row) => row.row_id) : [],
@@ -264,7 +293,6 @@ export class PrismaImportRevertInterruptedPages extends ImportRevertInterruptedP
       skipped: 0,
       errors: rejected.length,
     });
-    const done = [...loaded.map((row) => ({ id: row.row_id })), ...rejected.map((id) => ({ id }))];
-    await this.repo.saveTable(tx, run.store_id, run.id, table.id, { page_mark: remainingMark(table.page_mark, done) });
+    await this.forget(tx, run, table, [...loaded.map((row) => row.row_id), ...rejected, ...gone]);
   }
 }

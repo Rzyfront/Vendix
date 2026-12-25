@@ -32,6 +32,7 @@ import {
   ImportRevertQueuePort,
   ImportRevertStore,
   ImportRevertTransactions,
+  createdProductsOf,
   importRevertBlockMark,
   importRevertCanSeeRun,
   importRevertEffectiveNow,
@@ -41,6 +42,7 @@ import {
   importRevertPages,
   importRevertRunTarget,
   importRevertStage,
+  sizesToAsk,
   withImportRevertStage,
   withRevertPermissions,
   type ImportRevertCounts,
@@ -291,13 +293,16 @@ export class ImportRevertRunner {
     const decided: LaterActivity[] = scope
       .filter((i) => i.revert_id === revert.id)
       .map((i) => ({ item_id: i.id, reason: i.revert_status === 'blocked' && i.revert_reason ? i.revert_reason : 'used_downstream' }));
-    let found = [...signals, ...decided];
-    let held = indexOf(this.engine.blocks(plan, scope, found));
-    const leftIds = new Set(left.map((i) => i.id));
-    const preBlocks = [...held.values()].filter((b) => leftIds.has(b.item_id));
+    const blocks = this.engine.blocks(plan, scope, [...signals, ...decided]);
+    const { held } = blocks;
+    // Their adapter answers for them in their turn, once their stock is out.
+    const asked = sizesToAsk(blocks, signals);
+    const stays = (i: ImportRevertItem) => held.has(i.id) && !asked.has(i.id);
+    const preBlocks = left.filter(stays).map((i) => held.get(i.id) as LaterActivity);
     if (preBlocks.length > 0) await this.mark(state, preBlocks.map(importRevertBlockMark));
 
-    const todo = left.filter((i) => !held.has(i.id));
+    const todo = left.filter((i) => !stays(i));
+    const created_products = createdProductsOf(plan);
     const pages = importRevertPages(this.engine.units(todo, plan), IMPORT_LIMITS.revertPageSize);
     await this.progress(state, todo[0]?.target);
     for (const [index, page] of pages.entries()) {
@@ -307,13 +312,13 @@ export class ImportRevertRunner {
       }
       for (const unit of page) {
         // A block found in an earlier unit keeps the records it uses.
-        const kept = unit.items.filter((i) => held.has(i.id));
+        const kept = unit.items.filter(stays);
         if (kept.length > 0) await this.mark(state, kept.map((i) => importRevertBlockMark(held.get(i.id) as LaterActivity)));
-        const free = unit.items.filter((i) => !held.has(i.id));
+        const free = unit.items.filter((i) => !stays(i));
         if (free.length > 0) {
           const marks = await this.engine.revertUnit(
             { ...unit, items: free },
-            { run, revert, now: this.effectiveNow(state), owner_job_id: state.jobId },
+            { run, revert, now: this.effectiveNow(state), owner_job_id: state.jobId, created_products },
           );
           bump(state.counts, marks);
           const fresh = marks
@@ -322,10 +327,7 @@ export class ImportRevertRunner {
               item_id: m.item_id,
               reason: m.status === 'blocked' && m.reason && m.reason !== 'already_reverted' ? m.reason : 'used_downstream',
             }) as LaterActivity);
-          if (fresh.length > 0) {
-            found = [...found, ...fresh];
-            held = indexOf(this.engine.blocks(plan, scope, found));
-          }
+          blocks.add(fresh);
         }
         state.cursor = {
           last_item_id: Math.max(...unit.items.map((i) => i.id)),
@@ -572,9 +574,6 @@ function bump(counts: ImportRevertCounts, marks: readonly ImportRevertItemMark[]
   }
 }
 
-const indexOf = (list: readonly LaterActivity[]): Map<number, LaterActivity> =>
-  new Map(list.map((b) => [b.item_id, b]));
-
 /**
  * Recovery of undos whose job died (§13.2 «nunca reverting → failed»): a
  * `reverting` run with a stale heartbeat and no live job gets a new chained
@@ -646,7 +645,11 @@ export class ImportRevertRecovery {
     const revert = await this.store.latestRevert(this.tx.base(), run);
     const open = revert && (revert.status === 'queued' || revert.status === 'running');
     if (!revert || !open || revert.attempts >= IMPORT_REVERT_MAX_ATTEMPTS) {
-      if (!revert) return false;
+      if (!revert) {
+        // Should never happen: both are written in one transaction.
+        this.logger.warn(`[ImportRevert] run=${run.public_id}: reverting without an import_reverts row, it needs a manual look`);
+        return false;
+      }
       await this.runner.abandon(run, revert);
       return true;
     }

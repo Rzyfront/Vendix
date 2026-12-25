@@ -59,6 +59,7 @@ import {
   type ImportRevertRunRow,
   type ImportRevertStatus,
   type ImportRevertTableInfo,
+  type ImportRevertProbeCtx,
   type ImportRevertTxCtx,
 } from './import-revert.service';
 import { IMPORT_REVERT_MAX_ATTEMPTS, ImportRevertRecovery, ImportRevertRunner, type ImportRevertOutcome } from './import-revert.runner';
@@ -413,6 +414,8 @@ class MemoryInterrupted extends ImportRevertInterruptedPages {
   readonly calls: { settle: boolean }[] = [];
   /** Rows of a cut page whose table ended as `failed`. */
   left = 0;
+  /** Marked rows that are not in the file any more. */
+  gone = 0;
   async pending(): Promise<boolean> {
     return this.cut !== null;
   }
@@ -421,7 +424,7 @@ class MemoryInterrupted extends ImportRevertInterruptedPages {
   }
   async adopt(_db: ImportApplyDb, _snapshot: unknown, { settle }: { settle: boolean }): Promise<ImportRevertAdoption> {
     this.calls.push({ settle });
-    return { adopted: this.cut?.records() ?? 0, unrecognised: this.cut?.unrecognised ?? 0 };
+    return { adopted: this.cut?.records() ?? 0, unrecognised: this.cut?.unrecognised ?? 0, gone: this.gone };
   }
 }
 
@@ -441,6 +444,7 @@ class FakeHandler implements ImportRevertHandler {
   onRevert?: (ids: number[]) => void;
   /** Own items of the run that use the key item: like `own_items`, one left blocked or failed keeps it. */
   readonly usedBy = new Map<number, number[]>();
+  revertApprovalState?: ImportRevertHandler['revertApprovalState'];
   requestRevertApprovals?: (items: ImportRunItem[]) => Promise<{ required: number; approved: number; rejected: number; pending: number }>;
 
   constructor(
@@ -448,8 +452,10 @@ class FakeHandler implements ImportRevertHandler {
     private readonly h: Harness,
   ) {}
 
-  async laterActivity(items: ImportRunItem[], _ctx: RevertCtx): Promise<LaterActivity[]> {
-    const alive = (id: number) => ['blocked', 'failed'].includes(this.h.store.item(id).revert_status);
+  async laterActivity(items: ImportRunItem[], ctx: RevertCtx): Promise<LaterActivity[]> {
+    const kept = (ctx as ImportRevertProbeCtx).kept_item_ids;
+    const alive = (id: number) =>
+      ['blocked', 'failed'].includes(this.h.store.item(id).revert_status) && (!kept || kept.includes(id));
     return items.flatMap((i): LaterActivity[] => {
       const block = this.blocked.get(i.id);
       if (block) return [{ item_id: i.id, ...block }];
@@ -502,6 +508,7 @@ class Harness {
     this.clock,
     { notify: this.notify } as unknown as NotificationDispatcher,
     this.interrupted,
+    this.hooks as never,
   );
   readonly runner = new ImportRevertRunner(
     this.engine,
@@ -817,6 +824,13 @@ describe('preview (§9.5 «Vista previa», read mode)', () => {
     expect(await h.admin(() => h.service.requestApproval(RUN_UUID))).toEqual({ required: 1, approved: 0, rejected: 0, pending: 1 });
     const second = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }));
     expect(second.preview.approval).toEqual({ required: 1, requested: 1, approved: 0, rejected: 0, pending: 1 });
+
+    expect(second.preview.notices).toEqual([expect.stringContaining('La aprobación vale para quien la solicita')]);
+
+    // Somebody rejected it meanwhile: the preview reads the requests, not what was saved.
+    handler.revertApprovalState = async (items) => ({ required: items.length, approved: 1, rejected: 1, pending: 0 });
+    const third = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }));
+    expect(third.preview.approval).toEqual({ required: 1, requested: 2, approved: 1, rejected: 1, pending: 0 });
 
     // The job leaves it blocked with that reason and undoes the rest.
     expect(await h.undo({ scope: 'all' })).toBe('partially_reverted');
@@ -1135,7 +1149,7 @@ describe('D17 soft dependents (§9.5)', () => {
     const receivables = h.table('receivables_opening');
     h.addItem(opening, 1, 'opening_balances', 700);
     h.addItem(stock, 2, 'inventory_adjustments', 500);
-    h.effect(2, { kind: 'accounting_entry' as ImportRunEffect['kind'], ref_table: 'accounting_entries', ref_status: 'skipped_by_decision' });
+    h.effect(2, { kind: 'accounting_entry' as ImportRunEffect['kind'], ref_table: 'accounting_entries', ref_status: 'skipped_by_decision', amount: '120000000' });
     h.addItem(receivables, 3, 'receivables_opening', 900);
     h.effect(3, { kind: 'accounting_entry' as ImportRunEffect['kind'], ref_table: 'accounting_entries', ref_status: 'skipped_by_decision' });
   }
@@ -1176,13 +1190,13 @@ describe('D17 soft dependents (§9.5)', () => {
     );
     expect(preview.soft_dependencies).toEqual([{ target: 'opening_balances', count: 1, direction: 'subledger_only' }]);
     expect(preview.notices).toEqual([
-      'Tus saldos iniciales ya incluyen este inventario: si no los deshaces también, el balance quedará distinto.',
+      'El balance seguirá mostrando este inventario por $120.000.000 aunque lo deshagas: ajústalo con un asiento o deshaz también Saldos iniciales.',
     ]);
     const portfolio = await h.admin(() =>
       h.service.preview(RUN_UUID, { scope: 'modules', modules: ['receivables_opening'] }),
     );
     expect(portfolio.preview.notices).toEqual([
-      'Tus saldos iniciales ya incluyen esta cartera: si no los deshaces también, el balance quedará distinto.',
+      'El balance seguirá mostrando esta cartera aunque la deshagas: ajústalo con un asiento o deshaz también Saldos iniciales.',
     ]);
     const all = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }));
     expect(all.preview.notices).toEqual([]);
@@ -1606,6 +1620,30 @@ describe('revertItemsInTx («Reemplazar», u3-10)', () => {
   });
 });
 
+describe('post-move seam (`ImportRunTransitionHooks`)', () => {
+  const moves = (h: Harness) => h.hooks.afterMove.mock.calls.map(([m]) => `${m.from.status}→${m.to.status}`);
+
+  it('every move of an undo reaches it, also the way back of a queue that failed', async () => {
+    const h = new Harness();
+    h.addRun();
+    h.addItem(h.table('customers'), 1, 'customers', 1);
+    h.queue.failNext = true;
+    await failure(h.admin(() => h.service.start(RUN_UUID, { scope: 'all' })));
+    expect(moves(h)).toEqual(['completed→reverting', 'reverting→completed']);
+    await h.undo({ scope: 'all' });
+    expect(moves(h).slice(2)).toEqual(['completed→reverting', 'reverting→reverted']);
+  });
+
+  it('«Reemplazar» hands its move to the caller, who owns the transaction', async () => {
+    const h = new Harness();
+    h.addRun();
+    h.addItem(h.table('customers'), 1, 'customers', 1);
+    const { move } = await h.service.revertItemsInTx(DB, [h.store.item(1)], 'replaced', { granted: 'all', user_id: AUTHOR });
+    expect(move).toMatchObject({ run_id: 1, from: { status: 'completed' }, to: { status: 'reverted' } });
+    expect(h.hooks.afterMove).not.toHaveBeenCalled();
+  });
+});
+
 describe('recovery (never reverting → failed)', () => {
   it('a reverting run whose job is gone gets a new job that resumes it', async () => {
     const h = new Harness();
@@ -1749,6 +1787,25 @@ describe('D-1 notice: when, what it says and what happens if it is not delivered
     expect(h.notify).toHaveBeenCalledTimes(1);
   });
 
+  it('a run that was being undone at 9 a. m. gets it in a later pass of the day, and only that one', async () => {
+    const nine = Date.UTC(2026, 11, 14, 14); // 9 a. m. in Bogotá
+    const h = new Harness();
+    h.addRun({ status: 'reverting', undo_until: new Date(nine + 20 * HOUR) });
+    // Enters the 24 h at 11 a. m.: tomorrow's pass is its own.
+    h.addRun({ id: 2, public_id: 'b', number: 43, undo_until: new Date(nine + 26 * HOUR) });
+    const customers = h.table('customers');
+    for (const id of [1, 2]) h.addItem(customers, id, 'customers', id, { run_id: id });
+    h.clock.advance(nine - h.clock.now());
+    await h.service.handleUndoExpiring();
+    expect(h.notify).not.toHaveBeenCalled();
+
+    h.store.run().status = 'partially_reverted';
+    h.clock.advance(3 * HOUR);
+    await h.service.handleUndoExpiring();
+    await h.service.handleUndoExpiring();
+    expect(h.notify.mock.calls.map(([n]) => (n as { title: string }).title)).toEqual(['Te queda 1 día para deshacer la importación #42']);
+  });
+
   it('says «Hoy vence» when it ends the same day in the time zone of the store', () => {
     const now = new Date('2026-12-14T14:00:00Z'); // 9:00 a. m. in Bogotá
     const afternoon = new Date('2026-12-14T20:00:00Z');
@@ -1887,6 +1944,26 @@ describe('load cut in the middle of a page (§13.4, u6-26)', () => {
     expect(await h.admin(() => h.service.status(RUN_UUID, lastRevert(h).public_id))).toMatchObject({ unrecognised: 1, stop: null });
   });
 
+  it('marked rows that are gone from the file: «Continuar» could not solve them, so the undo goes on and says them', async () => {
+    const h = new Harness();
+    cut(h);
+    h.interrupted.gone = 3;
+    const { preview, summary } = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }));
+    expect([preview.unrecognised, summary]).toEqual([3, 'Se desharán 2 · 3 para revisar']);
+    expect(await h.admin(() => h.service.start(RUN_UUID, { scope: 'all' }))).toMatchObject({ unrecognised: 3 });
+  });
+
+  it('nothing left to undo, but rows to check: the answer says them', async () => {
+    const h = new Harness();
+    h.addRun({ status: 'partial' });
+    h.interrupted.left = 2;
+    const error = await failure(h.admin(() => h.service.start(RUN_UUID, { scope: 'all' })));
+    expect([error.getStatus(), detailsOf(error)]).toEqual([409, { reason: 'rows_to_check', rows: 2 }]);
+    expect(error.message).toBe(
+      'No hay nada que deshacer en esta selección. La carga se interrumpió y quedaron 2 filas para revisar a mano en la tienda.',
+    );
+  });
+
   it('rows of a table that already failed are said too, so nothing stays in silence', async () => {
     const h = new Harness();
     h.addRun({ status: 'partial' });
@@ -1972,6 +2049,87 @@ describe('a product that stays keeps its stock (§9.3)', () => {
   });
 });
 
+describe('a size added to a product that was already in the store (§5.3.1)', () => {
+  /** XL (301) of a product of the store (300), with 6 units; `sheet` = its stock came in another sheet. */
+  function size(h: Harness, sheet = false) {
+    h.addRun();
+    const products = h.table('products');
+    const stock = h.table('inventory_adjustments');
+    h.addItem(products, 1, 'product_variants', 301, { group_key: 'xl' });
+    h.ref(1, 'products', 300);
+    h.addItem(sheet ? stock : products, 2, 'inventory_adjustments', 600, sheet ? {} : { group_key: 'xl' });
+    h.effect(2, { product_id: 300, variant_id: 301 });
+    const handler = h.handler('products');
+    handler.blocked.set(1, { reason: 'used_downstream', ref: { ref_table: 'inventory_adjustments', ref_id: 600 } });
+    // Its adapter says it, once the stock is out.
+    handler.revert = async (items) => {
+      h.log.push(...items.map((i) => `products:${i.id}`));
+      const zeroed = !h.store.state.alive.has('inventory_adjustments:600');
+      return items.map((i) => ({
+        item_id: i.id,
+        status: 'blocked' as const,
+        reason: 'used_downstream' as const,
+        message_key: `imports.revert.products.${zeroed ? 'variant_zeroed' : 'variant_used'}`,
+      }));
+    };
+  }
+
+  it.each([['same row', false], ['another sheet', true]] as const)('its stock goes out and the size stays in 0, with its text (%s)', async (_name, sheet) => {
+    const h = new Harness();
+    size(h, sheet);
+    const { preview, summary } = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }));
+    expect([preview.to_revert, preview.blocked_total, summary]).toEqual([1, 1, 'Se desharán 1 · 1 bloqueado (en uso)']);
+    expect(await h.undo({ scope: 'all' })).toBe('partially_reverted');
+    expect(h.log).toEqual(['inventory_adjustments:2', 'products:1']);
+    expect(h.statuses([1, 2])).toEqual(['1:blocked/used_downstream', '2:reverted']);
+    expect(h.store.item(1).revert_message).toBe('imports.revert.products.variant_zeroed');
+    expect(lastRevert(h).counts).toMatchObject({ total: 2, reverted: 1, blocked: 1 });
+
+    // Trying again changes nothing and keeps the text.
+    await h.undo({ scope: 'all', retry: 'blocked' });
+    expect(h.store.item(1).revert_message).toBe('imports.revert.products.variant_zeroed');
+  });
+
+  it('its stock was sold: it stays, and the size says it is in use', async () => {
+    const h = new Harness();
+    size(h);
+    h.handler('inventory_adjustments').blocked.set(2, { reason: 'stock_moved_after' });
+    await h.undo({ scope: 'all' });
+    expect(h.statuses([1, 2])).toEqual(['1:blocked/used_downstream', '2:blocked/stock_moved_after']);
+    expect(h.store.item(1).revert_message).toBe('imports.revert.products.variant_used');
+  });
+
+  it('a size of a product the run CREATED still keeps its stock, also when the product is out of the scope', async () => {
+    const h = new Harness();
+    size(h, true);
+    h.addItem(h.table('products'), 3, 'products', 300);
+    const { preview } = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'items', item_ids: [1, 2] }));
+    expect([preview.to_revert, preview.blocked_total]).toEqual([0, 2]);
+    await h.undo({ scope: 'items', item_ids: [1, 2] });
+    expect(h.statuses([1, 2, 3])).toEqual(['1:blocked/used_downstream', '2:blocked/used_downstream', '3:pending']);
+  });
+});
+
+describe('blocks found one by one', () => {
+  it('a run where many records fail indexes its blocks once, with the same result', async () => {
+    const h = new Harness();
+    h.addRun();
+    const products = h.table('products');
+    const tiers = h.table('price_tier_overrides');
+    for (let n = 1; n <= 40; n++) {
+      h.addItem(products, n, 'products', 100 + n);
+      h.addItem(tiers, 100 + n, 'price_tier_overrides', 900 + n);
+      h.ref(100 + n, 'products', 100 + n);
+      if (n % 2 === 0) h.handler('price_tier_overrides').errors.set(100 + n, [new Error('boom')]);
+    }
+    const blocks = jest.spyOn(h.engine, 'blocks');
+    expect(await h.undo({ scope: 'all' })).toBe('partially_reverted');
+    expect(blocks).toHaveBeenCalledTimes(1);
+    expect(h.statuses([1, 101, 2, 102])).toEqual(['1:reverted', '101:reverted', '2:blocked/used_downstream', '102:failed']);
+    expect(counts(lastRevert(h).counts)).toEqual({ reverted: 40, blocked: 20, failed: 20 });
+  });
+});
+
 describe('what the undo writes and says', () => {
   it('stores message keys only, never the text of the adapter', () => {
     const mark = (over: object) =>
@@ -2046,13 +2204,16 @@ describe('what the undo writes and says', () => {
     expect(h.tx.timeouts.sort((a, b) => a - b)).toEqual([15_000, 75_000]);
   });
 
-  it('an aborted transaction (25P02) is retried', async () => {
+  it.each([
+    ['raw query', { code: 'P2010' }, 'current transaction is aborted, commands ignored'],
+    // Prisma 7 over `pg`: a model query on the aborted transaction.
+    ['model query', { code: 'P2039', meta: { driverAdapterError: { cause: { originalCode: '25P02' } } } }, 'Database error'],
+    ['model query, only the text', { code: 'P2039' }, 'Database error. Code: `25P02`'],
+  ])('an aborted transaction (25P02) is retried: %s', async (_name, fields, message) => {
     const h = new Harness();
     h.addRun();
     h.addItem(h.table('customers'), 1, 'customers', 1);
-    h.handler('customers').errors.set(1, [
-      Object.assign(new Error('current transaction is aborted, commands ignored'), { code: 'P2010' }),
-    ]);
+    h.handler('customers').errors.set(1, [Object.assign(new Error(message), fields)]);
     expect(await h.undo({ scope: 'all' })).toBe('reverted');
     expect(h.handler('customers').calls).toHaveLength(2);
   });
