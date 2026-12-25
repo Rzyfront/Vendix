@@ -1,0 +1,191 @@
+import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { type ComponentFixture, TestBed } from '@angular/core/testing';
+
+import { environment } from '../../../../../../../../environments/environment';
+import { ICON_REGISTRY } from '../../../../../../../shared/components/icon/icons.registry';
+import type { ImportStockEntryView } from '../../../../../../../shared/constants/imports-contract';
+import {
+  importCountsFixture,
+  importReviewFixture,
+  importReviewProviders,
+  importTableFixture,
+} from '../../pages/run/review/review.testing';
+import type { ImportReviewView } from '../../services/review.api';
+import { ImportConfirmModalComponent } from './import-confirm-modal.component';
+import { recallConfirmNotices } from './import-confirm-notices';
+
+const CONFIRM = `${environment.apiUrl}/store/imports/imp_test_1/confirm`;
+
+const stockEntry = (patch: Partial<ImportStockEntryView> = {}): ImportStockEntryView => ({
+  applies: true,
+  entries_count: 367,
+  total: '4200000.00',
+  debit_account: { code: 'D-1', name: 'Mercancías' },
+  credit_account: { code: 'C-1', name: 'Apertura' },
+  without_cost: 0,
+  without_location: 0,
+  block: null,
+  ...patch,
+});
+
+/** 412 filas: 369 nuevas, 40 que ya existen y 3 con error. */
+const file412 = (patch: Partial<ImportReviewView> = {}): ImportReviewView =>
+  importReviewFixture({
+    tables: [
+      importTableFixture({
+        counts: importCountsFixture({ total: 412, create: 369, skip: 40, error: 3 }),
+        existing: { existing: 40, possible: 0, other_store: 0 },
+      }),
+    ],
+    ...patch,
+  });
+
+/**
+ * Como dueño de una tienda, en Revisar, quiero ver qué se va a crear y qué se
+ * queda igual antes de cargar, para no llevarme sorpresas.
+ */
+describe('Confirmar (u5-04a, §14.4 · §14.9 «Entrega básica»)', () => {
+  let fixture: ComponentFixture<ImportConfirmModalComponent>;
+  let http: HttpTestingController;
+  let events: string[];
+
+  beforeEach(() => {
+    sessionStorage.clear();
+    TestBed.configureTestingModule({
+      imports: [ImportConfirmModalComponent],
+      providers: [provideHttpClient(), provideHttpClientTesting(), ...importReviewProviders()],
+    });
+    http = TestBed.inject(HttpTestingController);
+  });
+  afterEach(() => {
+    http.verify();
+    sessionStorage.clear();
+  });
+
+  const render = (view: ImportReviewView, mode: 'load' | 'save_only' = 'load'): void => {
+    fixture = TestBed.createComponent(ImportConfirmModalComponent);
+    fixture.componentRef.setInput('view', view);
+    fixture.componentRef.setInput('mode', mode);
+    events = [];
+    const modal = fixture.componentInstance;
+    modal.closed.subscribe(() => events.push('closed'));
+    modal.confirmed.subscribe(() => events.push('confirmed'));
+    modal.conflict.subscribe(() => events.push('conflict'));
+    modal.refused.subscribe(() => events.push('refused'));
+    fixture.detectChanges();
+  };
+  const el = (): HTMLElement => fixture.nativeElement;
+  const text = (): string => el().textContent!.replace(/\s+/g, ' ');
+  const line = (key: string): string =>
+    el().querySelector(`[data-line="${key}"]`)?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+  const button = (label: string): HTMLButtonElement =>
+    Array.from(el().querySelectorAll<HTMLButtonElement>('app-button button')).find((b) => b.textContent!.includes(label))!;
+
+  it('dice cuántos se crean, cuántos se quedan como están y cuántos no se cargan', () => {
+    render(file412());
+    expect(el().querySelector('h3')!.textContent!.trim()).toBe('Cargar 369 registros');
+    expect(line('products')).toBe('Productos: 369 se crean');
+    expect(line('existing')).toBe('40 ya existen y se dejan como están');
+    expect(line('errors')).toBe('3 filas con error no se cargarán');
+    expect(text()).toContain('Esta versión todavía no deshace la carga. Revisa antes de cargar: lo que ya existe no se toca');
+  });
+
+  it('una línea por módulo; lo que no se carga solo cuenta por fuera', () => {
+    render(
+      importReviewFixture({
+        tables: [
+          importTableFixture({ table_id: '1', counts: importCountsFixture({ total: 5, create: 5 }) }),
+          importTableFixture({ table_id: '2', counts: importCountsFixture({ total: 2, create: 2 }) }),
+          importTableFixture({ table_id: '3', target: 'customers', counts: importCountsFixture({ total: 1, create: 1 }) }),
+          importTableFixture({ table_id: '4', unsupported_kind: 'historical_sales', counts: importCountsFixture({ total: 100 }) }),
+        ],
+      }),
+    );
+    expect(line('products')).toBe('Productos: 7 se crean');
+    expect(line('customers')).toBe('Clientes: 1 se crea');
+    expect(line('left_out')).toContain('100 filas quedan por fuera');
+    expect(button('Cargar 8 registros')).toBeDefined();
+  });
+
+  it('con stock inicial: cambia el inventario, cuántos asientos, total y cuentas, y que todavía no se anulan en bloque', () => {
+    render(file412({ stock_entry: stockEntry({ without_cost: 2 }) }));
+    expect(line('stock:0')).toBe('Se cargan existencias: cambia tu inventario');
+    expect(line('stock:1')).toBe(
+      'Se registrarán 367 asientos, uno por producto o variante, por $4.200.000 en total: D-1 Mercancías contra C-1 Apertura. Esta versión todavía no los anula en bloque',
+    );
+    expect(line('stock:2')).toContain('Sin costo no se registra asiento');
+  });
+
+  it('una tienda que no lleva la contabilidad del inventario no promete asientos', () => {
+    render(file412({ stock_entry: stockEntry({ applies: false, entries_count: 0 }) }));
+    expect(line('stock:0')).toContain('cambia tu inventario');
+    expect(text()).not.toContain('asiento');
+  });
+
+  it('«Cargar» envía la revisión que se ve y guarda los avisos de la respuesta', () => {
+    render(file412());
+    button('Cargar 369 registros').click();
+    button('Cargar').click();
+    const request = http.expectOne(CONFIRM);
+    expect(request.request.method).toBe('POST');
+    expect(request.request.body).toEqual({ revision: 5, skip_invalid: true });
+    const notices = [{ code: 'original_deleted' as const, message: 'El archivo original ya se eliminó.' }];
+    request.flush({ success: true, data: { revision: 5, confirmed_revision: 5, status: 'queued', notices } });
+    expect(events).toEqual(['confirmed']);
+    expect(recallConfirmNotices('imp_test_1')).toEqual(notices);
+    expect(recallConfirmNotices('otra')).toEqual([]);
+  });
+
+  it('guardar sin cargar: su propio modal, sin líneas ni advertencia de la carga', () => {
+    render(file412(), 'save_only');
+    expect(text()).toContain('¿Guardar el archivo?');
+    expect(text()).toContain('No se crea ni se cambia ningún registro');
+    expect(el().querySelector('[data-line]')).toBeNull();
+    expect(text()).not.toContain('todavía no deshace');
+    button('Guardar archivo').click();
+    http.expectOne(CONFIRM).flush({ success: true, data: { revision: 5, confirmed_revision: 5, status: 'queued' } });
+    expect(events).toEqual(['confirmed']);
+  });
+
+  it('si los datos cambiaron, vuelve a Revisar para que lo diga', () => {
+    render(file412());
+    button('Cargar').click();
+    http
+      .expectOne(CONFIRM)
+      .flush({ error_code: 'IMPORT_RUN_REVISION_CONFLICT', message: 'x' }, { status: 409, statusText: 'Conflict' });
+    expect(events).toEqual(['conflict']);
+  });
+
+  it('un rechazo dice su motivo; una falla nuestra, qué hacer; y se puede intentar de nuevo', () => {
+    render(file412());
+    const notStored = 'No pudimos guardar tu archivo, así que no cargamos nada. Intenta de nuevo.';
+    button('Cargar').click();
+    http
+      .expectOne(CONFIRM)
+      .flush({ error_code: 'IMPORT_INFRA_UNAVAILABLE', message: notStored }, { status: 503, statusText: 'x' });
+    fixture.detectChanges();
+    expect(el().querySelector('[role="alert"]')!.textContent).toContain(notStored);
+    expect(events).toEqual([]);
+
+    button('Cargar').click();
+    http
+      .expectOne(CONFIRM)
+      .flush({ error_code: 'IMPORT_RUN_STATE_CONFLICT', message: 'La cuenta no sirve' }, { status: 409, statusText: 'x' });
+    fixture.detectChanges();
+    expect(el().querySelector('[role="alert"]')!.textContent).toContain('La cuenta no sirve');
+    expect(events).toEqual(['refused']);
+
+    button('Cargar').click();
+    http.expectOne(CONFIRM).flush(null, { status: 500, statusText: 'x' });
+    fixture.detectChanges();
+    expect(el().querySelector('[role="alert"]')!.textContent).toContain('No pudimos empezar la carga; intenta de nuevo');
+  });
+
+  it('«Volver a revisar» cierra sin enviar nada; todos los iconos existen', () => {
+    render(file412({ stock_entry: stockEntry() }));
+    for (const { icon } of fixture.componentInstance.lines()) expect(Object.keys(ICON_REGISTRY)).toContain(icon);
+    button('Volver a revisar').click();
+    expect(events).toEqual(['closed']);
+  });
+});

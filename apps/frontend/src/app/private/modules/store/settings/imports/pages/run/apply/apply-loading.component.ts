@@ -1,0 +1,314 @@
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  computed,
+  effect,
+  inject,
+  linkedSignal,
+  signal,
+  untracked,
+} from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+
+import { ButtonComponent } from '../../../../../../../../shared/components/button/button.component';
+import { ConfirmationModalComponent } from '../../../../../../../../shared/components/confirmation-modal/confirmation-modal.component';
+import { IconComponent } from '../../../../../../../../shared/components/icon/icon.component';
+import { ToastService } from '../../../../../../../../shared/components/toast/toast.service';
+import type { ImportTargetKey } from '../../../../../../../../shared/constants/imports-contract';
+import { recallConfirmNotices } from '../../../components/import-confirm-modal/import-confirm-notices';
+import { ImportProgressBarComponent } from '../../../components/import-progress-bar/import-progress-bar.component';
+import { IMPORT_ANALYZE_COPY } from '../../../constants/copy/analyze';
+import { IMPORT_APPLY_COPY } from '../../../constants/copy/apply';
+import { IMPORT_SCREEN_PRIMARY, IMPORT_TARGET_LABELS } from '../../../constants/copy/common';
+import { ImportRunApi } from '../../../services/import-run.api';
+import { isForeignImport } from '../../../state/import-run-screen';
+import { ImportRunStore } from '../../../state/import-run.store';
+import { importTableStaysOut } from '../review/review-model';
+import {
+  importApplySlow,
+  nextApplyProgress,
+  recallApplyProgress,
+  rememberApplyProgress,
+} from './apply-progress';
+
+type TableState = 'done' | 'current' | 'waiting';
+
+const STATE_ICONS: Readonly<Record<TableState, { name: string; css: string }>> = {
+  done: { name: 'check-circle', css: 'text-success' },
+  current: { name: 'loader-2', css: 'text-info' },
+  waiting: { name: 'circle', css: 'text-text-secondary' },
+};
+
+/** Wait before reading again an import the stream already took out of the load. */
+export const IMPORT_APPLY_RECHECK_MS = 4_000;
+
+/**
+ * «Cargando» (ODD §14.4, §13.1): waiting for its turn, loading and waiting for
+ * an approval. The server does the work: closing the tab changes nothing and
+ * the bell tells the end. It only reads the store, which follows the import.
+ */
+@Component({
+  selector: 'app-import-apply-loading',
+  standalone: true,
+  imports: [ButtonComponent, ConfirmationModalComponent, IconComponent, ImportProgressBarComponent],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { class: 'block' },
+  template: `
+    <div class="flex flex-col gap-3 md:gap-4">
+      <h1 tabindex="-1" class="text-lg font-bold text-text-primary focus:outline-none md:text-xl">{{ title() }}</h1>
+
+      @for (notice of notices(); track notice.code) {
+        <p class="flex items-start gap-1.5 text-sm text-text-primary" data-testid="notice">
+          <app-icon name="alert-triangle" [size]="16" class="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
+          <span class="min-w-0">{{ notice.message }}</span>
+        </p>
+      }
+
+      <section class="flex flex-col gap-4 rounded-2xl border border-border bg-surface p-4">
+        @switch (phase()) {
+          @case ('queued') {
+            <p class="flex items-center gap-2 text-sm text-text-primary" role="status">
+              <app-icon name="hourglass" [size]="16" class="shrink-0 text-text-secondary" aria-hidden="true" />
+              {{ copy.queued }}
+            </p>
+          }
+          @case ('approval') {
+            <p class="flex items-start gap-2 text-sm text-text-primary" role="status">
+              <app-icon name="shield-alert" [size]="16" class="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
+              {{ copy.approvalText }}
+            </p>
+            @if (!foreign()) {
+              <div>
+                <app-button variant="primary" (clicked)="store.refresh()">{{ approvalAction }}</app-button>
+              </div>
+            }
+          }
+          @default {
+            <div class="flex flex-col gap-2">
+              <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+                <span class="text-sm font-bold text-text-primary" aria-hidden="true">{{ time.percent(percent()) }}</span>
+                <span class="flex min-w-0 items-center gap-1.5 text-xs text-text-secondary" data-testid="time">
+                  <app-icon name="timer" [size]="14" aria-hidden="true" />
+                  {{ timeText() }}
+                </span>
+              </div>
+              <app-import-progress-bar [percent]="percent()" [valueText]="valueText()" [label]="copy.progressLabel" />
+            </div>
+
+            @if (tables().length > 0) {
+              <ul class="flex flex-col gap-2" [attr.aria-label]="copy.tablesLabel">
+                @for (table of tables(); track table.target) {
+                  <li
+                    class="flex items-center gap-2 text-sm"
+                    [class]="table.state === 'current' ? 'font-medium text-text-primary' : 'text-text-secondary'"
+                    [attr.data-state]="table.state"
+                  >
+                    <app-icon
+                      [name]="table.icon.name"
+                      [size]="16"
+                      [class]="table.icon.css"
+                      [spin]="table.state === 'current'"
+                      aria-hidden="true"
+                    />
+                    <span
+                      >{{ table.label }}@if (table.state !== 'waiting') {
+                        <span class="sr-only">, {{ copy.tableState[table.state] }}</span>
+                      }</span
+                    >
+                  </li>
+                }
+              </ul>
+              <p class="sr-only" aria-live="polite">{{ announcement() }}</p>
+            }
+
+            @if (counters().length > 0) {
+              <ul class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-text-secondary" data-testid="counters">
+                @for (counter of counters(); track counter.icon) {
+                  <li class="flex items-center gap-1.5">
+                    <app-icon [name]="counter.icon" [size]="14" aria-hidden="true" />
+                    {{ counter.text }}
+                  </li>
+                }
+              </ul>
+            }
+          }
+        }
+
+        @if (stopping()) {
+          <p class="text-xs text-text-secondary" role="status">{{ copy.stopping }}</p>
+        } @else if (canStop()) {
+          <div class="flex justify-end">
+            <app-button variant="outline" size="sm" data-testid="stop" (clicked)="stopOpen.set(true)">
+              <app-icon slot="icon" name="square" [size]="14" />
+              {{ copy.stop }}
+            </app-button>
+          </div>
+        }
+      </section>
+
+      <!-- «Está tardando…» already says the person can leave. -->
+      @if (!foreign() && !slow()) {
+        <p class="text-xs text-text-secondary">{{ copy.canLeave }}</p>
+      }
+    </div>
+
+    @if (stopOpen()) {
+      <app-confirmation-modal
+        [(isOpen)]="stopOpen"
+        [title]="copy.stopTitle"
+        [message]="copy.stopText"
+        [confirmText]="copy.stop"
+        [cancelText]="copy.stopBack"
+        (confirm)="stop()"
+        (cancel)="stopOpen.set(false)"
+      />
+    }
+  `,
+})
+export class ApplyLoadingComponent {
+  readonly store = inject(ImportRunStore);
+  private readonly api = inject(ImportRunApi);
+  private readonly toast = inject(ToastService);
+  private readonly destroyRef = inject(DestroyRef);
+
+  readonly copy = IMPORT_APPLY_COPY;
+  /** Same words for the time as «Analizando». */
+  readonly time = IMPORT_ANALYZE_COPY;
+  readonly approvalAction = IMPORT_SCREEN_PRIMARY.approval;
+  readonly stopOpen = signal(false);
+
+  private readonly view = this.store.view;
+  private readonly loadKey = computed(() => {
+    const view = this.view();
+    return view ? `${view.public_id}:${view.revision}` : '';
+  });
+  /** «Detener» was sent: the load ends after the page it is writing. */
+  readonly stopping = linkedSignal<string, boolean>({ source: this.loadKey, computation: () => false });
+
+  readonly foreign = computed(() => {
+    const view = this.view();
+    return !!view && isForeignImport(view);
+  });
+  readonly notices = computed(() => {
+    const id = this.view()?.public_id;
+    return id ? recallConfirmNotices(id) : [];
+  });
+  readonly phase = computed<'queued' | 'approval' | 'loading'>(() => {
+    const { status, confirm_mode } = this.view() ?? {};
+    // Keeping a file waits for nobody (§18.2).
+    if (confirm_mode === 'save_only') return 'loading';
+    return status === 'queued' ? 'queued' : status === 'needs_input' ? 'approval' : 'loading';
+  });
+  readonly title = computed(() => {
+    const view = this.view();
+    if (view?.status === 'reverting') return this.copy.reverting;
+    if (this.phase() === 'approval') return this.copy.approvalTitle;
+    return view?.confirm_mode === 'save_only' ? this.copy.savingTitle : this.copy.title;
+  });
+
+  readonly slow = computed(() => importApplySlow(this.view()?.message_key ?? ''));
+
+  private readonly progress = linkedSignal({
+    source: this.loadKey,
+    computation: () => {
+      const view = untracked(this.view);
+      return recallApplyProgress(view ?? { public_id: '', revision: -1 });
+    },
+  });
+  readonly percent = computed(() => this.progress().percent);
+
+  readonly timeText = computed(() => {
+    if (this.slow()) return this.foreign() ? this.time.slowForeign : this.time.slow;
+    const range = this.view()?.eta_range;
+    return range ? this.time.timeLeft(range) : this.time.timeUnknown;
+  });
+  readonly valueText = computed(() => {
+    const percent = this.time.percent(this.percent());
+    if (this.slow()) return `${percent}, ${this.time.slowSpoken}`;
+    const range = this.view()?.eta_range;
+    return range ? `${percent}, ${this.time.timeLeftSpoken(range)}` : percent;
+  });
+
+  /** One line per module: the stream says which one is being written, not which sheet. */
+  readonly tables = computed(() => {
+    const { current, done } = this.progress();
+    const targets = new Set<ImportTargetKey>();
+    for (const table of this.view()?.tables ?? []) {
+      if (table.target && !importTableStaysOut(table)) targets.add(table.target);
+    }
+    return [...targets].map((target) => {
+      const state: TableState = target === current ? 'current' : done.includes(target) ? 'done' : 'waiting';
+      return { target, state, label: IMPORT_TARGET_LABELS[target], icon: STATE_ICONS[state] };
+    });
+  });
+  /** Changes only with the module: never read out per percentage (P7). */
+  readonly announcement = computed(() => {
+    const current = this.progress().current;
+    return current ? this.copy.tableAnnouncement(IMPORT_TARGET_LABELS[current]) : '';
+  });
+
+  readonly counters = computed(() => {
+    const counters = this.view()?.counters;
+    if (!counters) return [];
+    return [
+      { icon: 'check-circle', count: counters.created, text: this.copy.created(counters.created) },
+      { icon: 'refresh-cw', count: counters.updated, text: this.copy.updated(counters.updated) },
+      { icon: 'ban', count: counters.skipped, text: this.copy.skipped(counters.skipped) },
+      { icon: 'x-circle', count: counters.errors, text: this.copy.errors(counters.errors) },
+    ].filter((counter) => counter.count > 0);
+  });
+
+  /** Before its first load, a queued import is discarded (the shell offers it), not stopped. */
+  readonly canStop = computed(() => {
+    const view = this.view();
+    if (!view || this.foreign()) return false;
+    return (
+      (view.status === 'applying' && view.confirm_mode !== 'save_only') ||
+      ((view.status === 'queued' || view.status === 'needs_input') && view.completed_at !== null)
+    );
+  });
+
+  constructor() {
+    effect(() => {
+      const event = this.store.progress();
+      untracked(() => {
+        const view = this.view();
+        if (!view) return;
+        const next = nextApplyProgress(this.progress(), view, event);
+        if (next === this.progress()) return;
+        this.progress.set(next);
+        rememberApplyProgress(view, next);
+      });
+    });
+
+    // The stream said the load ended but reading the import failed: with the
+    // stream open nobody polls, so the screen would stay here for good.
+    effect((onCleanup) => {
+      const event = this.store.progress();
+      const view = this.view();
+      if (!event || !view || event.public_id !== view.public_id || event.status === view.status) return;
+      const timer = setInterval(() => void this.store.refresh(), IMPORT_APPLY_RECHECK_MS);
+      onCleanup(() => clearInterval(timer));
+    });
+  }
+
+  stop(): void {
+    this.stopOpen.set(false);
+    const id = this.view()?.public_id;
+    if (!id || this.stopping()) return;
+    this.stopping.set(true);
+    this.api
+      .cancel(id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => void this.store.refresh(),
+        error: () => {
+          this.stopping.set(false);
+          this.toast.error(this.copy.stopError);
+          // It may have just ended.
+          void this.store.refresh();
+        },
+      });
+  }
+}
