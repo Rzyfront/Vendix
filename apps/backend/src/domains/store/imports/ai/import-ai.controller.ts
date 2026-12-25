@@ -145,6 +145,7 @@ export class ImportAiController {
   @Permissions(IMPORT_PERMISSIONS.use)
   @ApiOperation({ summary: 'Reanudar la lectura con IA pausada por saldo' })
   async aiResume(@Param('public_id') publicId: string, @Body() dto: AiResumeDto) {
+    assertImportAiReadOn();
     const authored = await this.access.authored(publicId);
     this.access.assertNoEditInFlight(authored);
     const run = await this.pauses.findRun(authored.id);

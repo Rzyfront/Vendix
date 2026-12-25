@@ -39,8 +39,8 @@ import {
 /**
  * `ai_consent.resume_error` of a resume that could not read (§8.5 d): the AI
  * is not called and the run stays in `needs_input/ai_quota`.
- * - `source_deleted`: a source with pages still to read is no longer stored
- *   (D5 already deleted the original).
+ * - `source_deleted`: a source with pages still to read is no longer in the
+ *   working copy (`imports/`, 72 h at most; §11.3).
  * - `draft_expired`: the draft's life (`expires_at`, cap 72 h) is over.
  * - `nothing_pending`: no page is left to read with AI.
  * - `no_consent`: the run lost its registered acceptance.

@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import type Redis from 'ioredis';
 import { REDIS_CLIENT } from '@common/redis/redis.module';
@@ -24,6 +24,7 @@ import {
   tenantSql,
 } from '../common/import-tenant-sql';
 import { renewImportDraftLife } from './import-run-draft-life';
+import { ImportAiLaneDispatcher } from '../analysis/import-ai-lane.dispatcher';
 import {
   IMPORT_RUN_LOAD_END_STATUSES,
   ImportRunTransitionHooks,
@@ -157,6 +158,9 @@ const counter = (counters: unknown, key: string): number => {
  * - A load that ends `cancelled` (nothing was ever applied) loses its
  *   staging at once (§13.3 «borra el staging»), whoever moved it: the
  *   cancel of `queued`/`needs_input(approval)`, the job or the reconciler.
+ * - An `ai_quota` pause that ends `cancelled` or `expired` loses its scheduled
+ *   resume (§13.3, u4-05). One that cannot be removed reads nothing: its
+ *   barrier no longer finds the pause (§8.5.1).
  *
  * Only the author ever gets the bell: `user_ids = [run.user_id]`, store of
  * the run. Never throws.
@@ -170,6 +174,8 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
     private readonly dispatcher: NotificationDispatcher,
     private readonly events: EventEmitter2,
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
+    /** u4-05: the scheduled resume of an `ai_quota` pause goes with its run. */
+    @Optional() private readonly aiLane?: ImportAiLaneDispatcher,
   ) {
     super();
   }
@@ -192,6 +198,13 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
     if (fromLoad) await this.step(move, 'cancel-key', () => this.clearCancelKey(facts.public_id));
     if ((fromLoad || fromApproval) && move.to.status === 'cancelled') {
       await this.step(move, 'staging', () => this.discardStaging(facts));
+    }
+    if (
+      move.from.status === 'needs_input' &&
+      move.from.needs_input_reason === 'ai_quota' &&
+      (move.to.status === 'cancelled' || move.to.status === 'expired')
+    ) {
+      await this.step(move, 'ai-resume', async () => this.aiLane?.removeResume(facts.public_id, facts.ai_pause_seq ?? 0));
     }
     if (fromLoad && move.to.status === 'ready') {
       await this.step(move, 'draft-life', () =>
