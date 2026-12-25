@@ -61,6 +61,7 @@ import {
   ImportDocumentLinesHandoff,
   clearDocumentLinesHandoff,
   documentLineKey,
+  documentLineLabel,
   documentLineName,
   documentLinesErrorMessage,
   documentLinesFractionNotice,
@@ -70,6 +71,7 @@ import {
   documentLinesUnpricedNotice,
   mergeDocumentLines,
   readDocumentLinesHandoff,
+  roundMoney,
   sumQuantities,
 } from '../../../settings/imports/services/document-lines.api';
 
@@ -707,7 +709,7 @@ export class ItemPickerStepComponent {
       .items()
       .filter((item) => keys.has(documentLineKey(item.product_id, item.product_variant_id)))
       .map((item) => ({
-        name: item.product_name,
+        name: documentLineLabel(item.product_name, item.product_variant_id, item.product_sku),
         quantity: item.dispatched_quantity,
         unit_cost: item.unit_price,
       }));
@@ -1111,13 +1113,13 @@ export class ItemPickerStepComponent {
         switchMap((view) => {
           const merged = mergeDocumentLines(placed ? [] : view.lines);
           return this.lookUpUnpriced(merged.lines).pipe(
-            map((products) => ({ view, merged, products })),
+            map((lookup) => ({ view, merged, ...lookup })),
           );
         }),
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe({
-        next: ({ view, merged, products }) => {
+        next: ({ view, merged, products, failed }) => {
           this.importLinesLoading.set(false);
           if (view.lines.length === 0 && view.unmatched.length === 0) {
             void clearDocumentLinesHandoff(this.router, this.route);
@@ -1132,6 +1134,7 @@ export class ItemPickerStepComponent {
                 DOCUMENT_LINES_COPY.loaded(view.lines.length, merged.merged + joined),
               );
             }
+            if (failed > 0) this.toast.warning(DOCUMENT_LINES_COPY.lookupError(failed));
           }
           this.importUnmatched.set(view.unmatched);
           this.importLineKeys.set(
@@ -1155,7 +1158,9 @@ export class ItemPickerStepComponent {
   /**
    * One item per line. A product that is already an item (added by hand while
    * the lines loaded) adds the quantity instead of dropping the line, and
-   * keeps its price when the line brings no cost. Returns how many joined.
+   * keeps its price when the line brings no cost (or 0). Costs enter in cents,
+   * like the column of the document: the server refuses more than 4 decimals.
+   * Returns how many joined.
    */
   private placeImportedLines(
     lines: readonly ImportDocumentLine[],
@@ -1167,11 +1172,12 @@ export class ItemPickerStepComponent {
     );
     let joined = 0;
     for (const line of lines) {
+      const cost = line.unit_cost == null ? undefined : roundMoney(line.unit_cost);
       const index = indexes.get(documentLineKey(line.product_id, line.product_variant_id));
       if (index !== undefined) {
         const item = items[index];
         const quantity = sumQuantities(item.dispatched_quantity, line.quantity);
-        const unitPrice = line.unit_cost ?? item.unit_price;
+        const unitPrice = cost || item.unit_price;
         items[index] = {
           ...item,
           ordered_quantity: quantity,
@@ -1195,7 +1201,7 @@ export class ItemPickerStepComponent {
         ordered_quantity: line.quantity,
         pending_quantity: 9999,
         dispatched_quantity: line.quantity,
-        unit_price: line.unit_cost ?? this.catalogPrice(product, line.product_variant_id),
+        unit_price: cost ?? roundMoney(this.catalogPrice(product, line.product_variant_id)),
         discount_amount: 0,
         tax_amount_unit: 0,
       });
@@ -1205,44 +1211,52 @@ export class ItemPickerStepComponent {
   }
 
   /**
-   * The value of a line without cost. A purchase receipt takes the catalog
-   * COST: its price becomes the inventory cost, so a sale price would inflate
-   * it (0 lets the server keep the current cost). The search does not bring
-   * the variants, and the cost of the base product is not theirs: a variant
-   * stays at 0. The other types take the sale price, like the Excel load of
-   * this step (`itemFromProduct`).
+   * The value of a line without cost. The search does not bring the variants,
+   * and the cost and price of the base product are not theirs: a variant stays
+   * at 0, with its notice. A purchase receipt takes the catalog COST: its price
+   * becomes the inventory cost, so a sale price would inflate it (0 lets the
+   * server keep the current cost). The other types take the sale price, like
+   * the Excel load of this step (`itemFromProduct`).
    */
   private catalogPrice(product: Product | undefined, variantId?: number): number {
-    if (!product) return 0;
-    if (this.wizardService.subtype() === 'purchase_receipt') {
-      return variantId == null ? Number(product.cost) || 0 : 0;
-    }
+    if (!product || variantId != null) return 0;
+    if (this.wizardService.subtype() === 'purchase_receipt') return Number(product.cost) || 0;
     return Number(product.final_price || product.price) || 0;
   }
 
   /**
    * The catalog product of each line without cost, looked up by its SKU a few
    * at a time (an import can bring thousands). It must be the product the
-   * server matched; else the line has none.
+   * server matched; else the line has none. `failed` counts the lines whose
+   * value could not be asked (a cut, a throttle): that is not «sin costo».
    */
   private lookUpUnpriced(
     lines: readonly ImportDocumentLine[],
-  ): Observable<Map<ImportDocumentLine, Product>> {
+  ): Observable<{ products: Map<ImportDocumentLine, Product>; failed: number }> {
     return from(lines.filter((line) => line.unit_cost == null && !!line.sku?.trim())).pipe(
       mergeMap(
         (line) =>
-          this.runSearch(line.sku!.trim()).pipe(
+          this.searchCatalog(line.sku!.trim()).pipe(
             map((products) => ({
               line,
               product: products.find((p) => Number(p.id) === line.product_id),
+              failed: false,
             })),
+            // A variant never takes its value from this search.
+            catchError(() =>
+              of({ line, product: undefined, failed: line.product_variant_id == null }),
+            ),
           ),
         IMPORT_PRICE_LOOKUPS,
       ),
-      reduce((found, { line, product }) => {
-        if (product) found.set(line, product);
-        return found;
-      }, new Map<ImportDocumentLine, Product>()),
+      reduce(
+        (found, { line, product, failed }) => {
+          if (product) found.products.set(line, product);
+          if (failed) found.failed++;
+          return found;
+        },
+        { products: new Map<ImportDocumentLine, Product>(), failed: 0 },
+      ),
     );
   }
 
@@ -1551,12 +1565,13 @@ export class ItemPickerStepComponent {
   // ==========================================================================
 
   private runSearch(query: string) {
+    return this.searchCatalog(query).pipe(catchError(() => of([] as Product[])));
+  }
+
+  private searchCatalog(query: string): Observable<Product[]> {
     return this.productService
       .searchProducts({ search: query, include_stock: true }, 1, 8)
-      .pipe(
-        map((result: any) => (result?.products ?? []) as Product[]),
-        catchError(() => of([] as Product[])),
-      );
+      .pipe(map((result: any) => (result?.products ?? []) as Product[]));
   }
 
   private itemFromProduct(

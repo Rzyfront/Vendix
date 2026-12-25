@@ -202,9 +202,74 @@ describe('ItemPickerStepComponent — líneas del Importador (u5-20)', () => {
           kind: 'unpriced',
           title: '2 líneas sin costo',
           hint: DOCUMENT_LINES_COPY.unpricedReceiptHint,
-          labels: ['Variante', 'Sin costo'],
+          labels: ['Variante (B-M)', 'Sin costo'],
         },
       ]);
+    });
+
+    it('un costo con más decimales de los que acepta el servidor entra en centavos (=4000/1,19)', () => {
+      const pending = new Subject<ImportDocumentLines>();
+      api.lines.and.returnValue(pending);
+      const step = create();
+      step.addProduct({ id: '7', name: 'Tornillo', price: 900, product_variants: [] } as unknown as Product);
+      pending.next({
+        lines: [
+          { product_id: 5, sku: 'CAB', name: 'Cable', quantity: 2, unit_cost: 3361.34453781513 },
+          { product_id: 7, sku: 'T-7', name: 'Tornillo', quantity: 1, unit_cost: 840.336134453782 },
+        ],
+        unmatched: [],
+      });
+      pending.complete();
+
+      expect(wizard.items().map((i) => [i.product_id, i.unit_price])).toEqual([
+        [7, 840.34],
+        [5, 3361.34],
+      ]);
+      expect(step.importLinesNotices()).toEqual([]);
+    });
+
+    it('un costo 0 en el archivo no toma el precio del catálogo ni borra el de un ítem', () => {
+      const pending = new Subject<ImportDocumentLines>();
+      api.lines.and.returnValue(pending);
+      const step = create();
+      step.addProduct({ id: '7', name: 'Tornillo', price: 900, product_variants: [] } as unknown as Product);
+      pending.next({
+        lines: [
+          { product_id: 7, sku: 'T-7', name: 'Tornillo', quantity: 1, unit_cost: 0 },
+          { product_id: 8, sku: 'T-8', name: 'Obsequio', quantity: 1, unit_cost: 0 },
+        ],
+        unmatched: [],
+      });
+      pending.complete();
+
+      expect(products.searchProducts).not.toHaveBeenCalled();
+      expect(wizard.items().map((i) => i.unit_price)).toEqual([900, 0]);
+      expect(step.importLinesNotices()[0].labels).toEqual(['Obsequio']);
+    });
+
+    it('en una devolución, una variante sin costo no toma el precio del producto base: queda en 0 y lo dice', () => {
+      wizard.setSubtype('customer_return');
+      api.lines.and.returnValue(
+        of({
+          lines: [{ product_id: 2, product_variant_id: 20, sku: 'CAM-XL', name: 'Camisa', quantity: 1 }],
+          unmatched: [],
+        }),
+      );
+      products.searchProducts.and.returnValue(of({ products: [{ id: 2, final_price: 45000, cost: 20000 }] }));
+      const step = create();
+
+      expect(wizard.items()[0].unit_price).toBe(0);
+      expect(step.importLinesNotices()[0]).toEqual(
+        jasmine.objectContaining({ kind: 'unpriced', labels: ['Camisa (CAM-XL)'] }),
+      );
+    });
+
+    it('si el catálogo no responde, lo dice: no es lo mismo que un producto sin costo', () => {
+      products.searchProducts.and.returnValue(throwError(() => new HttpErrorResponse({ status: 429 })));
+      create();
+
+      expect(wizard.items().length).toBe(28);
+      expect(toast.warning).toHaveBeenCalledOnceWith(DOCUMENT_LINES_COPY.lookupError(1));
     });
 
     it('una línea sin costo ni SKU en un traslado queda en 0 y lo dice', () => {
