@@ -344,7 +344,7 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
   }
 
   /** Última factura de la orden (ver `overrideWithInvoiceSnapshot`). */
-  private loadLastInvoice(storeId: number, orderId: number) {
+  private async loadLastInvoice(storeId: number, orderId: number) {
     return this.prisma.invoices.findFirst({
       where: { order_id: orderId, store_id: storeId },
       orderBy: { id: 'desc' },
@@ -477,7 +477,7 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
   }
 
   /** Reembolsos con dinero comprometido de la orden (ver `attachRefundsSection`). */
-  private loadRefundRows(orderId: number) {
+  private async loadRefundRows(orderId: number) {
     // `refunds` está registrado en `StorePrismaService` con scope relacional
     // (`orders.store_id`): el `findMany` ya viene anclado al tenant aunque se
     // pida a la vez que la orden.

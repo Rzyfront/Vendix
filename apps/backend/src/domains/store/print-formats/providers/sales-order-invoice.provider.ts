@@ -202,7 +202,7 @@ export class SalesOrderInvoiceDataProvider implements IDocumentDataProvider {
   }
 
   /** Reembolsos con dinero comprometido de la orden (ver `attachRefundsSection`). */
-  private loadRefundRows(orderId: number) {
+  private async loadRefundRows(orderId: number) {
     // `refunds` está registrado en `StorePrismaService` con scope relacional
     // (`orders.store_id`): el `findMany` ya viene anclado al tenant aunque se
     // pida a la vez que la orden.
