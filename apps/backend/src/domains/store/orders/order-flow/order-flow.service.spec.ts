@@ -3456,6 +3456,20 @@ describe('OrderFlowService.deliverOrderItem — sync orden→cocina (paso 2)', (
     expect(prismaMock.order_items.updateMany).not.toHaveBeenCalled();
   });
 
+  it('QUI-1396: entregar algo que no pasó por cocina avisa a las otras pantallas; repetirlo no', async () => {
+    const soda = readyItem({ item_type: 'physical', product_name: 'Gaseosa', kitchen_ticket_items: [] });
+    const first = buildService({ item: soda });
+    await first.service.deliverOrderItem(ORDER_ID, ITEM_ID);
+    expect(first.eventEmitter.emit).toHaveBeenCalledWith('order.items_changed', {
+      store_id: STORE_ID,
+      order_id: ORDER_ID,
+    });
+
+    const again = buildService({ item: { ...soda, delivered_at: new Date() } });
+    await again.service.deliverOrderItem(ORDER_ID, ITEM_ID);
+    expect(again.eventEmitter.emit).not.toHaveBeenCalledWith('order.items_changed', expect.anything());
+  });
+
   it('QUI-761 P2-1 (opción B): plato con última fila expired se entrega desde la orden; la fila KDS queda expired', async () => {
     // Antes (r2, opción A) este caso exigía el bloqueo ORDER_ITEM_EXPIRED.
     // Decisión de Rafael (1-dic): el mesero SÍ puede entregar un vencido.
@@ -3694,7 +3708,10 @@ describe('OrderFlowService.deliverOrderItem — sync orden→cocina (paso 2)', (
     expect(prismaMock.order_items.updateMany).toHaveBeenCalledTimes(1);
     expect(prismaMock.kitchen_ticket_items.update).not.toHaveBeenCalled();
     expect(prismaMock.kitchen_tickets.update).not.toHaveBeenCalled();
-    expect(eventEmitter.emit).not.toHaveBeenCalled();
+    // Sin ticket que avise, el único evento es el de la orden (QUI-1396).
+    expect(eventEmitter.emit.mock.calls).toEqual([
+      ['order.items_changed', { store_id: STORE_ID, order_id: ORDER_ID }],
+    ]);
     expect(result).toEqual(orderView);
   });
 

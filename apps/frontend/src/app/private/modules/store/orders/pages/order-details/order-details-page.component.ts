@@ -4234,6 +4234,14 @@ export class OrderDetailsPageComponent {
     this.isLoading.set(true);
     this.error.set(null);
 
+    // QUI-1396 — estas tres solo necesitan el número de la orden: salen junto
+    // con ella en vez de esperar a que llegue.
+    this.loadRefunds();
+    // Paso 8 — cobertura refund↔NC por línea (badges, guardas, banner FE→NC)
+    this.loadRefundCoverage();
+    // Bug 4 — load dispatch notes (remisiones) for traceability.
+    this.loadDispatchNotes();
+
     forkJoin({
       order: this.ordersService.getOrderById(this.orderId),
       // El historial es secundario: si falla, la orden se muestra igual
@@ -4290,17 +4298,8 @@ export class OrderDetailsPageComponent {
             this.loadPaymentMethods();
           }
 
-          // Load refund history
-          this.loadRefunds();
-
-          // Paso 8 — cobertura refund↔NC por línea (badges, guardas, banner FE→NC)
-          this.loadRefundCoverage();
-
           // B.2 — NC/ND de la factura para las cards (GET :id/notes).
           this.loadInvoiceNotes();
-
-          // Bug 4 — load dispatch notes (remisiones) for traceability.
-          this.loadDispatchNotes();
         },
         error: (err) => {
           console.error('Error loading order data:', err);

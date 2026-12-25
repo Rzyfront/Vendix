@@ -238,6 +238,25 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
     expect(changed).toBe(1);
   });
 
+  it('QUI-1396: los avisos seguidos se juntan, pero elegir «Cobrar» consulta la cuenta en el momento', async () => {
+    await open();
+    const notify = () => {
+      lastEvent.set({ type: 'payment.confirmed', data: { table_session_id: 7 } });
+      TestBed.tick();
+    };
+    api.getSession.calls.reset();
+    notify();
+    notify();
+    notify();
+    expect(api.getSession).toHaveBeenCalledTimes(1);
+
+    api.getSession.and.returnValue(of(PAID));
+    host.choose('pay');
+    expect(api.getSession).toHaveBeenCalledTimes(2);
+    expect(host.isPayOpen()).toBeFalse();
+    expect(toast.warning).toHaveBeenCalled();
+  });
+
   it('si otra persona cerró la mesa, avisa, refresca el plano y termina', async () => {
     await open();
     api.getSession.and.returnValue(of(session({ closed_at: '2026-12-24T12:00:00Z' })));

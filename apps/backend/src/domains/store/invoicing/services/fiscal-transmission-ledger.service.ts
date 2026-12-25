@@ -180,7 +180,10 @@ export class FiscalTransmissionLedgerService {
       throw new VendixHttpException(
         ErrorCodes.FISCAL_IDEMPOTENCY_CONFLICT,
         'The fiscal transmission cannot be submitted from its current terminal state.',
-        { fiscal_transmission_id: transmission_id },
+        {
+          fiscal_transmission_id: transmission_id,
+          transmission_status: current.transmission_status,
+        },
       );
     }
     throw new VendixHttpException(

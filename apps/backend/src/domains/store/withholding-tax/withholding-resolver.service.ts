@@ -6,6 +6,7 @@ import {
   applyOfficialWithholding,
   civilDateForYear,
 } from '@common/services/official-fiscal-resolver';
+import { startRead } from '@common/utils/start-read.util';
 import {
   WithholdingLine,
   WithholdingTypeValue,
@@ -147,6 +148,18 @@ export type EvaluateParams =
       appliesTo?: string | string[];
       tenant: TenantFiscalProfile;
     };
+
+/**
+ * Lecturas que comparten las operaciones de UN mismo cálculo (los bienes y los
+ * servicios de una venta o de una compra). La primera que las necesita las
+ * arranca y las demás esperan la misma. Vive lo que dura el cálculo: no es una
+ * memoria entre peticiones, y todas deben ser de la misma organización, año,
+ * fecha y cliente de base.
+ */
+export interface WithholdingSharedReads {
+  uvt?: Promise<number>;
+  concepts?: Promise<EvaluableConcept[]>;
+}
 
 @Injectable()
 export class WithholdingResolverService {
@@ -357,7 +370,7 @@ export class WithholdingResolverService {
    * `EvaluableConcept`, then delegates to the PURE `evaluate()` core.
    */
   async resolve(
-    context:
+    context: (
       | {
           role: 'practiced';
           organization_id: number;
@@ -402,7 +415,8 @@ export class WithholdingResolverService {
           appliesTo?: string | string[];
           tenant: TenantFiscalProfile;
           client?: ResolverDbClient;
-        },
+        }
+    ) & { shared?: WithholdingSharedReads },
   ): Promise<WithholdingLine[]> {
     // FQ5 R9 · P2-1: una tienda que no es agente de retención no practica
     // retenciones. Se corta ANTES de la UVT: sin UVT del año el lookup lanza
@@ -418,41 +432,22 @@ export class WithholdingResolverService {
     const year = context.year || new Date().getFullYear();
 
     // Reuse the calculator's UVT lookup (single source of UVT logic).
-    const uvtValue = await this.calculator.getUvtValue(
-      context.organization_id,
-      year,
-      context.client,
+    const shared = context.shared ?? {};
+    shared.uvt ??= startRead(() =>
+      this.calculator.getUvtValue(
+        context.organization_id,
+        year,
+        context.client,
+      ),
     );
-
-    // `context.client` = el `tx` del llamador, para no tomar una segunda conexión
-    // del pool. El `organization_id` explícito mantiene la lectura tenant-safe
-    // aunque el `tx` venga sin el scoping de la extensión.
-    const rows = await (
-      context.client ?? this.prisma
-    ).withholding_concepts.findMany({
-      where: { organization_id: context.organization_id, is_active: true },
-    });
-
-    // Los conceptos que la organización dejó siguiendo al oficial usan la
-    // versión vigente en la fecha del documento; los demás, sus valores.
-    const effective = await applyOfficialWithholding(
-      context.client ?? this.prisma,
-      rows as withholding_concepts[],
-      context.on_date ?? civilDateForYear(year),
-    );
-
-    const concepts: EvaluableConcept[] = effective.map(
-      ({ concept: c, rate, min_uvt_threshold }) => ({
-        id: c.id,
-        code: c.code,
-        rate,
-        min_uvt_threshold,
-        withholding_type: c.withholding_type as WithholdingTypeValue,
-        applies_to: c.applies_to as string,
-        supplier_type_filter: c.supplier_type_filter as CounterpartyType,
-        account_code: c.account_code ?? null,
-      }),
-    );
+    const readConcepts = () =>
+      (shared.concepts ??= startRead(() =>
+        this.loadConcepts(context, context.on_date ?? civilDateForYear(year)),
+      ));
+    // Con un `tx` van en fila (una sola conexión); sin él, a la vez.
+    if (!context.client) readConcepts();
+    const uvtValue = await shared.uvt;
+    const concepts = await readConcepts();
 
     if (context.role === 'practiced') {
       return this.evaluate({
@@ -493,6 +488,42 @@ export class WithholdingResolverService {
     });
   }
 
+  /** Conceptos activos de la organización con los valores que rigen ese día. */
+  private async loadConcepts(
+    context: { organization_id: number; client?: ResolverDbClient },
+    on_date: string,
+  ): Promise<EvaluableConcept[]> {
+    // `context.client` = el `tx` del llamador, para no tomar una segunda conexión
+    // del pool. El `organization_id` explícito mantiene la lectura tenant-safe
+    // aunque el `tx` venga sin el scoping de la extensión.
+    const rows = await (
+      context.client ?? this.prisma
+    ).withholding_concepts.findMany({
+      where: { organization_id: context.organization_id, is_active: true },
+    });
+
+    // Los conceptos que la organización dejó siguiendo al oficial usan la
+    // versión vigente en la fecha del documento; los demás, sus valores.
+    const effective = await applyOfficialWithholding(
+      context.client ?? this.prisma,
+      rows as withholding_concepts[],
+      on_date,
+    );
+
+    return effective.map(
+      ({ concept: c, rate, min_uvt_threshold }) => ({
+        id: c.id,
+        code: c.code,
+        rate,
+        min_uvt_threshold,
+        withholding_type: c.withholding_type as WithholdingTypeValue,
+        applies_to: c.applies_to as string,
+        supplier_type_filter: c.supplier_type_filter as CounterpartyType,
+        account_code: c.account_code ?? null,
+      }),
+    );
+  }
+
   /**
    * Atajo de `resolve({ role: 'self', ... })` para el flujo de emisión.
    *
@@ -510,6 +541,7 @@ export class WithholdingResolverService {
     appliesTo?: string | string[];
     tenant: TenantFiscalProfile;
     client?: ResolverDbClient;
+    shared?: WithholdingSharedReads;
   }): Promise<WithholdingLine[]> {
     return this.resolve({ role: 'self', ...context });
   }
