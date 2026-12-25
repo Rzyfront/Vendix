@@ -24,6 +24,7 @@ model users {
   store_api_keys_created       store_api_keys[] @relation("store_api_keys_created_by")
   store_api_keys_acting        store_api_keys[] @relation("store_api_keys_acting_user")
   mcp_activity                 mcp_activity[]
+  mcp_change_requests          mcp_change_requests[]
   workflow_webhook_endpoints   workflow_webhook_endpoints[]
   workflow_definitions_updated workflow_definitions[] @relation("workflow_definitions_updated_by")
   workflow_versions_published  workflow_versions[]
@@ -1189,6 +1190,7 @@ model stores {
   store_api_keys             store_api_keys[]
   store_mcp_settings         store_mcp_settings?
   mcp_activity               mcp_activity[]
+  mcp_change_requests        mcp_change_requests[]
   api_partner_offboarding    api_partner_store_offboardings?
   api_v1_idempotency_keys    api_v1_idempotency_keys[]
   api_v1_payroll_documents   api_v1_payroll_documents[]
@@ -6179,6 +6181,8 @@ enum notification_type_enum {
   /// report and mislead the person who is looking for it.
   vexi_task_completed
   vexi_task_failed
+  /// QUI-1385: una IA externa propuso un cambio y espera la aprobación.
+  mcp_change_approval
   /// CRM PR 6 — the store reached its monthly SMS spend limit; SMS stop until
   /// the owner raises it or the month changes.
   crm_sms_spend_limit_reached
@@ -20019,6 +20023,7 @@ model store_api_keys {
   created_by   users         @relation("store_api_keys_created_by", fields: [created_by_user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   acting_user  users         @relation("store_api_keys_acting_user", fields: [acting_user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   mcp_activity mcp_activity[]
+  mcp_change_requests mcp_change_requests[]
 
   @@index([store_id])
   @@index([store_id, environment])
@@ -20030,6 +20035,8 @@ model store_mcp_settings {
   enabled    Boolean  @default(false)
   /// Lo apaga el súper administrador para esta tienda.
   blocked    Boolean  @default(false)
+  /// La IA puede proponer cambios; cada uno lo aprueba la persona.
+  changes_enabled Boolean @default(false)
   updated_by Int?
   created_at DateTime @default(now()) @db.Timestamp(6)
   updated_at DateTime @default(now()) @updatedAt @db.Timestamp(6)
@@ -20060,6 +20067,42 @@ model mcp_activity {
   @@index([api_key_id, created_at(sort: Desc)])
   @@index([user_id])
   @@index([created_at])
+}
+
+/// Cambio que propuso una IA externa (QUI-1385). La fila es el permiso: vence,
+/// sirve una vez y solo para esa persona, conexión, tienda y datos exactos.
+model mcp_change_requests {
+  id           Int                                    @id @default(autoincrement())
+  api_key_id   Int
+  /// Dueño de la conexión: el único que puede aprobar.
+  user_id      Int
+  store_id     Int
+  action       String                                 @db.VarChar(80)
+  /// `json` y no `jsonb`: conserva el orden de los campos aprobados.
+  arguments    Json                                   @db.Json
+  /// Resumen que vio la persona.
+  summary      String                                 @db.Text
+  /// Huella de los datos que vio: si cambian, no se aplica.
+  preview_hash String                                 @db.Char(64)
+  /// Huella de lo pedido: repetirlo devuelve el mismo cambio.
+  request_hash String                                 @db.Char(64)
+  status       platform_whatsapp_approval_status_enum @default(pending)
+  result       String?                                @db.VarChar(500)
+  expires_at   DateTime                               @db.Timestamp(6)
+  approved_at  DateTime?                              @db.Timestamp(6)
+  /// vendix | whatsapp
+  approved_via String?                                @db.VarChar(20)
+  finished_at  DateTime?                              @db.Timestamp(6)
+  created_at   DateTime                               @default(now()) @db.Timestamp(6)
+  updated_at   DateTime                               @default(now()) @updatedAt @db.Timestamp(6)
+
+  api_key store_api_keys @relation(fields: [api_key_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  user    users          @relation(fields: [user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  store   stores         @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([api_key_id, status])
+  @@index([user_id, store_id, created_at(sort: Desc)])
+  @@index([store_id])
 }
 
 /// Ambiente de una llave de API de tienda (I12).
