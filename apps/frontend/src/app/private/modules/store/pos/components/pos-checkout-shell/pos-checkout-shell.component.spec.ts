@@ -3709,6 +3709,45 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
           expect(charge).toHaveBeenCalledTimes(1);
         });
 
+        it('modo edición: al terminar de guardar, «Actualizar» pasa a «Cobrar» y el clic pegado no cobra', async () => {
+          const saved = new Subject<{ id: number }>();
+          const update = jasmine.createSpy('updateOrderFromEditor').and.returnValue(saved);
+          Object.assign(TestBed.inject(StoreOrdersService), { updateOrderFromEditor: update });
+          Object.assign(TestBed.inject(ToastService), { success: () => {}, warning: () => {}, error: () => {} });
+          charge.and.callThrough();
+          const pay = spyOn(component, 'onConfirm');
+          fixture.componentRef.setInput('mode', 'edit');
+          fixture.componentRef.setInput('editingOrderId', 321);
+          openOnPedido({ customer: { id: 99, first_name: 'Ana' }, linkedOrderId: 321 });
+          component.onSectionInteraction('entrega');
+          fixture.detectChanges();
+          expect(component.currentStepKey()).toBe('cobro');
+          now += 5_000;
+          clickCta(); // «Actualizar»
+          expect(update).toHaveBeenCalledTimes(1);
+
+          now += 1_500; // lo que tarda el guardado
+          saved.next({ id: 321 });
+          saved.complete();
+          await Promise.resolve();
+          fixture.detectChanges();
+          wireStubs();
+          emitCta({ label: 'Cobrar $1000', disabled: false, hint: null, kind: 'pay' });
+          expect(component.currentStepKey()).toBe('cobro');
+          expect(footerButton('pos-primary-cta').textContent).toContain('Cobrar $1000');
+          expect(footerButton('pos-primary-cta').disabled).toBeFalse();
+
+          now += 350;
+          clickCta();
+          pressKey('Enter');
+          expect(pay).not.toHaveBeenCalled();
+
+          now += 400;
+          clickCta();
+          expect(pay).toHaveBeenCalledTimes(1);
+          expect(update).toHaveBeenCalledTimes(1);
+        });
+
         it('elegir el cliente avanza solo: el clic pegado no registra', () => {
           open({ customer: null });
           emitCta({ label: 'Cobrar $1000', disabled: false, hint: null, kind: 'pay' });
@@ -3776,6 +3815,24 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
           continueToCobro();
           now += 150;
           clickCta(1);
+          expect(charge).toHaveBeenCalledTimes(1);
+        });
+
+        it('teclado: Enter para continuar y otro Enter para cobrar no pierde ninguno; el sostenido no cobra', () => {
+          open({ customer: { id: 99, first_name: 'Ana' } });
+          component.saleMode.set('customer');
+          emitCta({ label: 'Cobrar $1000', disabled: false, hint: null, kind: 'pay' });
+          component.editSection(1);
+          component.clienteSubStep.set(1);
+          fixture.detectChanges();
+          now += 5_000;
+          pressKey('Enter');
+          expect(component.currentStepKey()).toBe('cobro');
+
+          now += 150;
+          component.onShellKeydown({ ...keyEvent('Enter'), detail: 0, repeat: true } as unknown as KeyboardEvent);
+          expect(charge).not.toHaveBeenCalled();
+          pressKey('Enter');
           expect(charge).toHaveBeenCalledTimes(1);
         });
 

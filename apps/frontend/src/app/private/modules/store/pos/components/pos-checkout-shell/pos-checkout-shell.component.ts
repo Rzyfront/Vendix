@@ -1718,8 +1718,8 @@ export class PosCheckoutShellComponent {
    * True while a click or key that would register the sale must be ignored
    * because the cashier has not had time to see the section that just opened.
    * After an automatic advance any input is held; after an explicit one, only
-   * the tail of the same gesture (second click of a double click, second Enter
-   * in a row): a separate click on «Cobrar» is a decision and is never lost.
+   * the second click of a double click: a separate click or Enter on «Cobrar»
+   * is a decision and is never lost (a held Enter is dropped by `event.repeat`).
    */
   private registerHeld(event?: UIEvent): boolean {
     const hold = this.registerHold;
@@ -1727,7 +1727,7 @@ export class PosCheckoutShellComponent {
     const elapsed = performance.now() - hold.since;
     if (hold.kind === 'auto') return elapsed < AUTO_ADVANCE_REGISTER_HOLD_MS;
     // `detail` is the click count; keys and keyboard clicks carry 0.
-    return (event?.detail ?? 1) !== 1 && elapsed < AUTO_ADVANCE_CLICK_GUARD_MS;
+    return (event?.detail ?? 1) > 1 && elapsed < AUTO_ADVANCE_CLICK_GUARD_MS;
   }
 
   private firstIncompleteIndex(): number {
@@ -3142,7 +3142,11 @@ export class PosCheckoutShellComponent {
           this.suppressAutoExecute.set(true);
           queueMicrotask(() => {
             const idx = this.stepKeys().indexOf('cobro');
-            if (idx >= 0) this.currentStep.set(idx);
+            if (idx < 0) return;
+            this.currentStep.set(idx);
+            // «Actualizar» just became «Cobrar» in the same place: a click
+            // that trails the save must not pay the order.
+            this.holdRegister('auto');
           });
         },
         error: (err: any) => {
