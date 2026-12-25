@@ -1468,8 +1468,8 @@ describe('TableFloorMapComponent información y movimiento', () => {
     it('las mitades salen de las mesas visibles, y al editar no mueve ninguna', () => {
       reduceMotion(true);
       fixture.componentRef.setInput('editable', true);
-      const moved = jasmine.createSpy('tableMoved');
-      map().tableMoved.subscribe(moved);
+      const moved = jasmine.createSpy('tablesRepositioned');
+      map().tablesRepositioned.subscribe(moved);
       render([table(7, 0, 0), table(8, 0, 140), table(9, 1000, 900)]);
       whole();
       key('ArrowDown');
