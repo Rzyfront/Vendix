@@ -16,7 +16,6 @@ import { CostingMethodResolverService } from '../../inventory/shared/services/co
 import { CostingService } from '../../inventory/shared/services/costing.service';
 import { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
 import { MenuItemsImportTargetAdapter } from '../adapters/menu-items-import-target.adapter';
-import { MembershipsImportTargetAdapter } from '../adapters/party/memberships-import-target.adapter';
 import { PriceTierOverridesImportTarget } from '../adapters/price-tier-overrides.import-target';
 import { RecipesImportTargetAdapter } from '../adapters/recipes-import-target.adapter';
 import { ServicesImportTargetAdapter } from '../adapters/services-import-target.adapter';
@@ -160,7 +159,8 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
     return out;
   }
 
-  async function createRun(who: SpecStore, target: ImportTargetKey, rows: Data[], movement = 'create'): Promise<ImportApplyJobData> {
+  /** `ahead` = products of another sheet of the same file, loaded first. */
+  async function createRun(who: SpecStore, target: ImportTargetKey, rows: Data[], movement = 'create', ahead: Data[] = []): Promise<ImportApplyJobData> {
     const tenant = { store_id: who.store_id, organization_id: who.organization_id };
     const run = await db().import_runs.create({
       data: { ...tenant, user_id: who.user_id, number: ++sequence, status: 'queued', apply_job_id: JOB, confirmed_revision: 0 },
@@ -168,32 +168,39 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
     const source = await db().import_sources.create({
       data: { ...tenant, run_id: run.id, file_name: 'carga.xlsx', sha256: 'a'.repeat(64), size_bytes: 1, storage_status: 'stored' },
     });
-    const table = await db().import_tables.create({
-      data: {
-        ...tenant,
-        run_id: run.id,
-        source_id: source.id,
-        table_key: 's1',
-        target_key: target,
-        movement,
-        status: 'ready',
-        column_map: target === 'products' ? [{ column_index: 0, header: 'Cantidad', field: 'stock_quantity', movement: 'initial_stock' }] : [],
-        row_ledger: { received: rows.length, first_row: 1, last_row: rows.length, discarded: [] },
-      },
-    });
-    await db().import_staging_rows.createMany({
-      data: rows.map((data, i) => ({
-        ...tenant,
-        run_id: run.id,
-        table_id: table.id,
-        row_ref: `${source.id}:s1:${i + 1}`,
-        row_number: i + 1,
-        group_key: `${source.id}:s1:${i + 1}`,
-        action: 'create',
-        status: 'valid',
-        data: data as Prisma.InputJsonValue,
-      })),
-    });
+    const sheets = [
+      ...(ahead.length > 0 ? [{ target: 'products' as ImportTargetKey, movement: 'create', rows: ahead }] : []),
+      { target, movement, rows },
+    ];
+    for (const [n, sheet] of sheets.entries()) {
+      const key = `s${n + 1}`;
+      const table = await db().import_tables.create({
+        data: {
+          ...tenant,
+          run_id: run.id,
+          source_id: source.id,
+          table_key: key,
+          target_key: sheet.target,
+          movement: sheet.movement,
+          status: 'ready',
+          column_map: sheet.target === 'products' ? [{ column_index: 0, header: 'Cantidad', field: 'stock_quantity', movement: 'initial_stock' }] : [],
+          row_ledger: { received: sheet.rows.length, first_row: 1, last_row: sheet.rows.length, discarded: [] },
+        },
+      });
+      await db().import_staging_rows.createMany({
+        data: sheet.rows.map((data, i) => ({
+          ...tenant,
+          run_id: run.id,
+          table_id: table.id,
+          row_ref: `${source.id}:${key}:${i + 1}`,
+          row_number: i + 1,
+          group_key: `${source.id}:${key}:${i + 1}`,
+          action: 'create',
+          status: 'valid',
+          data: data as Prisma.InputJsonValue,
+        })),
+      });
+    }
     return {
       run_id: run.id,
       public_id: run.public_id,
@@ -537,9 +544,7 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
       data: { organization_id: who.organization_id, store_id: who.store_id, name: `Norte ${tag}`, code: `N-${tag}`, type: 'store', is_active: true },
     });
     const first = await db().inventory_locations.findFirstOrThrow({ where: { store_id: who.store_id, is_default: true } });
-    const product = await db().products.create({
-      data: { store_id: who.store_id, name: `Base ${tag}`, slug: `base-${tag}`, sku: `B-${tag}`, base_price: 100, cost_price: 5, state: 'active', track_inventory: true },
-    });
+    // Initial stock only enters what the same import creates (u6-22).
     const job = await createRun(
       who,
       'inventory_adjustments',
@@ -548,12 +553,15 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
         { sku: `B-${tag}`, quantity: 10, unit_cost: 20, location: second.code },
       ],
       'initial_stock',
+      [{ name: `Base ${tag}`, sku: `B-${tag}`, base_price: 100, cost_price: 5 }],
     );
     realCosting();
     expect(await load(who, job)).toBe('completed');
+    const product = await db().products.findFirstOrThrow({ where: { store_id: who.store_id, sku: `B-${tag}` } });
     const cost = async () => Number((await db().products.findUniqueOrThrow({ where: { id: product.id } })).cost_price);
     expect(await cost()).not.toBe(5);
-    const items = await db().import_run_items.findMany({ where: { run_id: job.run_id }, orderBy: { id: 'asc' } });
+    const items = await db().import_run_items.findMany({ where: { run_id: job.run_id, entity: 'inventory_adjustments' }, orderBy: { id: 'asc' } });
+    expect(items).toHaveLength(2);
     const chosen: ImportRevertRequest = { scope: 'items', item_ids: [Number(items[0].id)] };
     // One item reads the costs of the columns it wrote, also what the others wrote on them, and of no more.
     await db().import_run_effects.create({
@@ -575,7 +583,10 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
     expect((await preview(who, job, chosen)).preview).toMatchObject({
       to_revert: 2, blocked_total: 0, dragged: [{ target: 'inventory_adjustments', count: 1 }],
     });
-    expect(await undo(who, job, chosen)).toBe('reverted');
+    expect(await undo(who, job, chosen)).toBe('partially_reverted');
+    expect((await itemsOf(job)).map((i) => [i.entity, i.revert_status])).toEqual([
+      ['products', 'pending'], ['inventory_adjustments', 'reverted'], ['inventory_adjustments', 'reverted'],
+    ]);
     expect(await cost()).toBe(5);
   });
 
@@ -586,7 +597,10 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
     const product = await db().products.create({
       data: { store_id: who.store_id, name: `Base ${tag}`, slug: `base-${tag}`, sku: `G-${tag}`, base_price: 100, cost_price: 5, state: 'active', track_inventory: true },
     });
-    const job = await createRun(who, 'inventory_adjustments', [{ sku: `G-${tag}`, quantity: 10, unit_cost: 10 }], 'initial_stock');
+    // A count of what the store already sells: initial stock only enters what the import creates (u6-22).
+    const { id: location_id } = await db().inventory_locations.findFirstOrThrow({ where: { store_id: who.store_id, is_default: true } });
+    await db().stock_levels.create({ data: { product_id: product.id, location_id, quantity_on_hand: 0, quantity_available: 0 } });
+    const job = await createRun(who, 'inventory_adjustments', [{ sku: `G-${tag}`, quantity: 10 }], 'stock_count');
     realCosting();
     expect(await load(who, job)).toBe('completed');
     const stock = async () => {
@@ -626,6 +640,70 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
     expect(await db().inventory_adjustments.count({ where: { product_id: product.id } })).toBe(2);
     expect((await gates()).map((g: any) => [g.status, g.consumed_at !== null])).toEqual([['approved', true]]);
     expect((await failure(undo(who, job))).getStatus()).toBe(409);
+  });
+
+  describe('members: a new one, and two who already were customers (§9.5)', () => {
+    async function roster() {
+      const [ana, beto, caro] = customers(uid());
+      expect(await load(a, await createRun(a, 'customers', [beto, caro]))).toBe('completed');
+      const [monthly, yearly] = [`Mensual ${uid()}`, `Anual ${uid()}`];
+      const member = (row: Data, plan_name: string): Data => ({
+        full_name: `${row.first_name} ${row.last_name}`,
+        document_type: row.document_type,
+        document_number: row.document_number,
+        email: row.email,
+        plan_name,
+        price: '80000',
+      });
+      const job = await createRun(a, 'memberships', [member(ana, monthly), member(beto, monthly), member(caro, yearly)]);
+      expect(await load(a, job)).toBe('completed');
+      const items = async (): Promise<any[]> => {
+        const found = await db().import_run_items.findMany({ where: { run_id: job.run_id }, orderBy: { id: 'asc' } });
+        const users = await db().users.findMany({ where: { email: { in: [ana, beto, caro].map((r) => r.email) } } });
+        const plans = await db().membership_plans.findMany({ where: { name: { in: [monthly, yearly] } } });
+        const members = await db().memberships.findMany({ where: { plan_id: { in: plans.map((p: any) => p.id) } } });
+        const person = (id: number) => ['Ana', 'Beto', 'Caro'][[ana, beto, caro].findIndex((r) => r.email === users.find((u: any) => u.id === id)?.email)];
+        return found.map((i: any) => ({
+          id: Number(i.id),
+          entity_id: i.entity_id,
+          status: i.revert_status,
+          name: i.entity === 'membership_plans'
+            ? `plan ${plans.find((p: any) => p.id === i.entity_id)?.name === monthly ? 'mensual' : 'anual'}`
+            : i.entity === 'memberships'
+              ? `socio ${person(members.find((m: any) => m.id === i.entity_id)?.customer_id)}`
+              : `cliente ${person(i.entity_id)}`,
+        }));
+      };
+      const pick = async (name: string) => (await items()).find((i) => i.name === name);
+      const undone = async () => (await items()).filter((i) => i.status === 'reverted').map((i) => i.name).sort();
+      expect((await items()).map((i) => i.name).sort()).toEqual(
+        ['cliente Ana', 'plan anual', 'plan mensual', 'socio Ana', 'socio Beto', 'socio Caro'],
+      );
+      return { job, items, pick, undone };
+    }
+
+    it('undoing the row of one leaves the others and their plan', async () => {
+      const { job, pick, undone } = await roster();
+      const request: ImportRevertRequest = { scope: 'items', item_ids: [(await pick('socio Ana')).id] };
+      expect((await preview(a, job, request)).preview).toMatchObject({ to_revert: 2, blocked_total: 0, dragged: [] });
+      expect(await undo(a, job, request)).toBe('partially_reverted');
+      expect(await undone()).toEqual(['cliente Ana', 'socio Ana']);
+    });
+
+    it('undoing one plan takes its members only', async () => {
+      const { job, pick, undone } = await roster();
+      await undo(a, job, { scope: 'items', item_ids: [(await pick('plan anual')).id] });
+      expect(await undone()).toEqual(['plan anual', 'socio Caro']);
+    });
+
+    it('a membership edited afterwards keeps its plan, not the other plan nor the other customer', async () => {
+      const { job, items, pick, undone } = await roster();
+      await db().memberships.update({ where: { id: (await pick('socio Beto')).entity_id }, data: { notes: 'Editada a mano' } });
+      expect((await preview(a, job)).preview).toMatchObject({ to_revert: 4, blocked_total: 2 });
+      expect(await undo(a, job)).toBe('partially_reverted');
+      expect(await undone()).toEqual(['cliente Ana', 'plan anual', 'socio Ana', 'socio Caro']);
+      expect((await items()).filter((i) => i.status === 'blocked').map((i) => i.name).sort()).toEqual(['plan mensual', 'socio Beto']);
+    });
   });
 
   it('another store neither sees nor undoes the run', async () => {
@@ -780,12 +858,13 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
           ['services', cheese, [['service_stations', 0]]],
         ];
         // Most of them live in modules out of this graph: the declaration only needs the key.
-        const adapters: Partial<Record<ImportTargetKey, { prototype: any }>> = {
-          price_tier_overrides: PriceTierOverridesImportTarget,
-          recipes: RecipesImportTargetAdapter,
-          menu_items: MenuItemsImportTargetAdapter,
-          memberships: MembershipsImportTargetAdapter,
-          services: ServicesImportTargetAdapter,
+        // Memberships are registered behind a wrapper: asked as the engine does.
+        const adapters: Partial<Record<ImportTargetKey, any>> = {
+          price_tier_overrides: PriceTierOverridesImportTarget.prototype,
+          recipes: RecipesImportTargetAdapter.prototype,
+          menu_items: MenuItemsImportTargetAdapter.prototype,
+          memberships: engine.handler('memberships'),
+          services: ServicesImportTargetAdapter.prototype,
         };
         const none: Partial<Record<ImportTargetKey, [string, number][]>> = {
           memberships: [['customers', 0], ['membership_plans', 0]],
@@ -797,7 +876,7 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
           const row = (await store.liveItems(h.tx, await rowOf(h, run), { ids: [id] }))[0];
           const read = async (items: unknown[]) =>
             text(
-              (await adapters[target]?.prototype.revertReferences.call({ key: target }, items, { tx: h.tx })).map((r: any) => [r.entity, r.entity_id]),
+              (await adapters[target].revertReferences.call(target === 'memberships' ? adapters[target] : { key: target }, items, { tx: h.tx })).map((r: any) => [r.entity, r.entity_id]),
             );
           expect([target, await read([row])]).toEqual([target, text(uses)]);
           expect([target, await read([{ ...row, store_id: h.b.store_id }])]).toEqual([target, text(none[target] ?? [['products', 0]])]);
