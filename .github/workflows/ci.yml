@@ -960,6 +960,9 @@ jobs:
           src/domains/store/orders/order-flow/order-flow.reactivate.spec.ts
           src/domains/store/orders/order-flow/order-flow.standalone-cod-cash.spec.ts
           src/domains/store/orders/order-flow/order-flow.kitchen-sync.spec.ts
+          src/domains/store/menus/menus.service.spec.ts
+          src/domains/store/promotions/open-order-promotion.service.spec.ts
+          src/domains/store/product-options/option-pricing.service.spec.ts
           src/domains/store/orders/order-flow/order-flow.service.spec.ts
           src/domains/store/orders/order-flow/order-flow.credit-payment-legs.spec.ts
           src/domains/store/orders/order-flow/order-flow.payment-validation.spec.ts
