@@ -106,7 +106,7 @@ export class VendorSupportAdjustmentsService {
             source_type: SUPPORT_ADJUSTMENT_ENTRY_SOURCE,
             source_id: { in: notes.map((note) => note.id) },
           },
-          select: { id: true, source_id: true, entry_number: true },
+          select: { id: true, source_id: true, entry_date: true },
         })
       : [];
     return {
@@ -460,6 +460,7 @@ export class VendorSupportAdjustmentsService {
         document_id,
         organization_id,
         note_number: note.row.document_number,
+        issue_date: note.snapshot.issue_date,
         paid: note.snapshot.applied?.paid ?? false,
         user_id: user_id ?? undefined,
       });
@@ -731,10 +732,14 @@ export class VendorSupportAdjustmentsService {
       }));
   }
 
-  private present(note: AdjustmentRecord, entry: { id: number } | null) {
+  private present(
+    note: AdjustmentRecord,
+    entry: { id: number; entry_date: Date } | null,
+  ) {
     const { row, snapshot, outcome } = note;
     const stale =
       Date.now() - (row.updated_at?.getTime() ?? 0) >= POSTING_STALE_MS;
+    const entry_date = entry?.entry_date.toISOString().slice(0, 10) ?? null;
     return {
       id: note.id,
       document_number: row.document_number,
@@ -751,6 +756,11 @@ export class VendorSupportAdjustmentsService {
       withholdings: this.withholdings(snapshot),
       refund_due: snapshot.applied?.paid ? snapshot.net_amount : null,
       can_post_entry: outcome === 'accepted' && !entry && stale,
+      /** Su mes ya estaba cerrado: el asiento quedó en otro. */
+      moved_entry_date:
+        entry_date?.slice(0, 7) === snapshot.issue_date.slice(0, 7)
+          ? null
+          : entry_date,
     };
   }
 

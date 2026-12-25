@@ -138,6 +138,11 @@
                     El proveedor debe devolver {{ +note.refund_due | currency }}
                   </p>
                 }
+                @if (note.moved_entry_date) {
+                  <p class="break-words text-warning">
+                    La contabilidad de {{ date(note.issue_date) }} ya estaba cerrada: el asiento quedó con fecha {{ date(note.moved_entry_date) }}.
+                  </p>
+                }
                 @if (missedWarning(note); as warning) {
                   <p class="break-words text-warning">{{ warning }}</p>
                 }

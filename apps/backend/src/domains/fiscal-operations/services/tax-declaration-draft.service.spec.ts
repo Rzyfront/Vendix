@@ -3170,11 +3170,12 @@ describe('TaxDeclarationDraftService documentos soporte de la plataforma', () =>
           docs.filter(
             (d) =>
               // Los proveedores de las notas se piden por id.
-              where.id?.in.includes(d.id) ||
-              (d.organization_id === where.organization_id &&
-              where.status.in.includes(d.status) &&
-              d.issue_date >= where.issue_date.gte &&
-              d.issue_date < where.issue_date.lt),
+              where.id
+                ? where.id.in.includes(d.id)
+                : d.organization_id === where.organization_id &&
+                  where.status.in.includes(d.status) &&
+                  d.issue_date >= where.issue_date.gte &&
+                  d.issue_date < where.issue_date.lt,
           ),
       },
       fiscal_transmissions: {
@@ -3322,6 +3323,35 @@ describe('TaxDeclarationDraftService documentos soporte de la plataforma', () =>
           third_party_tax_id: '900123456',
         }),
       ]);
+    });
+
+    it('si resta más de lo retenido en el mes: total en cero, saldo a favor y aviso', async () => {
+      const march = purchase({ status: 'void', issue_date: new Date('2026-03-10T00:00:00.000Z') });
+      const rows = [sent('production'), note('2026-04-20')];
+      for (const [type, favor] of [['withholding', 100000], ['reteica', 9660]] as const) {
+        const { totals, validation_summary } = await preview(type, [march], rows);
+        expect(totals).toMatchObject({
+          withholding_amount: -favor,
+          balance_due: 0,
+          total_payable: 0,
+          balance_favor: favor,
+        });
+        expect(validation_summary.warnings).toEqual([
+          expect.objectContaining({
+            code: 'WITHHOLDING_BALANCE_IN_FAVOR',
+            amount: favor,
+            message: expect.stringContaining('a favor'),
+          }),
+        ]);
+      }
+    });
+
+    it('si el mes retuvo más que la nota, resta y no avisa', async () => {
+      const april = purchase({ id: 8, withholdings: [withholding('retefuente', 250000)] });
+      const march = purchase({ status: 'void', issue_date: new Date('2026-03-10T00:00:00.000Z') });
+      const { totals, validation_summary } = await preview('withholding', [march, april], [sent('production'), note('2026-04-20')]);
+      expect(totals).toMatchObject({ total_payable: 150000, balance_favor: 0 });
+      expect(validation_summary.warnings).toEqual([]);
     });
 
     it('una nota de prueba en Sandbox no cambia la declaración', async () => {

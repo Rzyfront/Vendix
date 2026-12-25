@@ -69,6 +69,8 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
     };
     const tx_db = Object.assign(db, {
       $executeRaw: jest.fn(),
+      fiscal_periods: { findFirst: jest.fn().mockResolvedValue(null) },
+      fiscal_close_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
       $transaction: jest.fn((work: any) => work(db)),
       accounting_entries: { findMany: jest.fn().mockResolvedValue([{ id: 1 }]) },
     });
@@ -476,6 +478,7 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
           document_id: 7,
           organization_id: 2,
           note_number: 'NASV1',
+          issue_date: '2026-12-31',
           subtotal: 9000,
           tax_amount: 0,
           withholdings: [],
@@ -494,6 +497,30 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
           }),
           expect.objectContaining({ account_code: '513530', credit_amount: 9000 }),
         ]);
+      });
+
+      it.each([
+        ['abierto: la fecha de la nota', null, null, new Date('2026-12-31T00:00:00.000Z')],
+        ['cerrado: la fecha de hoy', { id: 3, name: '2026-12' }, null, undefined],
+        ['en un año cerrado: la fecha de hoy', null, { id: 4, period_year: 2026 }, undefined],
+      ])('QUI-1381: confirmada en otro mes, con el suyo %s', async (_name, period, year, expected) => {
+        const { service, create, db } = withStatus('approved');
+        Object.assign(db, {
+          fiscal_periods: { findFirst: jest.fn().mockResolvedValue(period) },
+          fiscal_close_sessions: { findFirst: jest.fn().mockResolvedValue(year) },
+        });
+        await service.onSupportDocumentAdjusted({
+          adjustment_id: 91,
+          document_id: 7,
+          organization_id: 2,
+          note_number: 'NASV1',
+          issue_date: '2026-12-31',
+          subtotal: 9000,
+          tax_amount: 0,
+          withholdings: [],
+          paid: false,
+        });
+        expect((create.mock.calls[0][0] as any).entry_date).toEqual(expected);
       });
 
       it('la compra, el pago y sus reversos llevan al proveedor', async () => {

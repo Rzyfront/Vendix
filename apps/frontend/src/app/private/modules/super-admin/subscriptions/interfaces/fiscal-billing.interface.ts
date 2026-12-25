@@ -597,6 +597,8 @@ export interface VendorSupportAdjustmentNote
   refund_due: string | null;
   /** Aceptada, pero falta su asiento: se puede repetir. */
   can_post_entry: boolean;
+  /** Fecha del asiento si quedó en otro mes que la nota. */
+  moved_entry_date: string | null;
   /** Declaraciones de su período que ya se cerraron sin ella. */
   missed_declarations: VendorSupportClosedDeclaration[];
 }

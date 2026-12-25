@@ -101,6 +101,8 @@ describe('VendorSupportAdjustmentsService (QUI-1381)', () => {
       config_environment?: string;
       original_environment?: string;
       enabled?: boolean;
+      /** Fecha del asiento cuando el mes de la nota ya se cerró. */
+      entry_date?: string;
     } = {},
   ) => {
     const env = over.original_environment ?? 'production';
@@ -235,7 +237,7 @@ describe('VendorSupportAdjustmentsService (QUI-1381)', () => {
     const books: any[] = [];
     const emitAsync = jest.fn(async (name: string, payload: any) => {
       if (name === 'vendor_support_document.adjusted') {
-        entries.push({ id: next_id++, source_type: name, source_id: payload.adjustment_id });
+        entries.push({ id: next_id++, source_type: name, source_id: payload.adjustment_id, entry_date: new Date(over.entry_date ?? payload.issue_date) });
         books.push(
           ...supportAdjustmentLines(approval_lines, payload).map((l) => ({
             code: l.role === 'counterpart' && payload.paid ? '133005' : l.line.account.code,
@@ -559,6 +561,55 @@ describe('VendorSupportAdjustmentsService (QUI-1381)', () => {
       expect(ctx.doc().status).toBe('approved');
       expect(ctx.emitAsync).not.toHaveBeenCalled();
     });
+  });
+
+  describe('anular un documento de prueba con notas (Sandbox)', () => {
+    const sandbox = () =>
+      build({ original_environment: 'test', config_environment: 'test' });
+
+    it.each([
+      ['rechazada', { ...rejected, provider_data: { ...rejected.provider_data, environment: 'test' } }],
+      ['por confirmar', { ...no_answer, provider_data: { environment: 'test', timed_out: true } }],
+    ])('la nota %s se cierra con él y no frena el mes', async (_name, answer) => {
+      const ctx = sandbox();
+      ctx.dian.sendSupportAdjustmentNote.mockResolvedValueOnce(answer);
+      await ctx.send();
+      await ctx.documents.void(7, 4);
+      expect(ctx.doc().status).toBe('void');
+      expect(ctx.transmissions[1]).toMatchObject({
+        transmission_status: 'cancelled',
+        dian_status: 'not_applicable',
+      });
+    });
+
+    it('la que ya se aceptó de prueba queda igual', async () => {
+      const ctx = sandbox();
+      await ctx.send(partial(500));
+      await ctx.documents.void(7, 4);
+      expect(ctx.doc().status).toBe('void');
+      expect(ctx.transmissions[1].transmission_status).toBe('accepted');
+    });
+
+    it('con una nota enviándose, espera el resultado', async () => {
+      const ctx = sandbox();
+      let finish!: (value: any) => void;
+      ctx.dian.sendSupportAdjustmentNote.mockReturnValueOnce(
+        new Promise((resolve) => (finish = resolve)),
+      );
+      const sending = ctx.send();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await expect(ctx.documents.void(7, 4)).rejects.toThrow(/enviándose/);
+      expect(ctx.doc().status).toBe('approved');
+      finish(accepted('test'));
+      await sending;
+    });
+  });
+
+  it('avisa si el asiento quedó en otro mes que la nota', async () => {
+    const moved = await build({ entry_date: '2099-01-03' }).send();
+    expect(moved.notes[0].moved_entry_date).toBe('2099-01-03');
+    const same = await build().send();
+    expect(same.notes[0].moved_entry_date).toBeNull();
   });
 
   it.each([

@@ -920,6 +920,7 @@ export class VendorSupportDocumentsService {
             data: { transmission_status: 'cancelled', updated_at: new Date() },
           });
         }
+        await this.cancelTestAdjustments(tx, doc);
         await tx.vendor_support_documents.update({
           where: { id },
           data: { status: 'void', updated_at: new Date() },
@@ -943,6 +944,39 @@ export class VendorSupportDocumentsService {
       await this.postMissingReversals(id, ctx.organization_id, userId);
     }
     return this.present(id, ctx.organization_id);
+  }
+
+  /**
+   * Aquí solo llega un documento que la DIAN no tiene, así que sus notas son
+   * pruebas de Sandbox. Las que quedaron abiertas se cierran con él: si no,
+   * frenarían el cierre del mes sin que se puedan ver.
+   */
+  private async cancelTestAdjustments(
+    tx: Prisma.TransactionClient,
+    doc: Pick<VendorSupportDocument, 'id' | 'organization_id'>,
+  ): Promise<void> {
+    const open = (
+      await loadAdjustments(tx, doc.organization_id, [doc.id])
+    ).filter(
+      ({ outcome }) =>
+        !['accepted', 'accepted_test', 'cancelled'].includes(outcome),
+    );
+    if (open.some(({ outcome }) => outcome === 'in_progress')) {
+      throw new VendixHttpException(
+        ErrorCodes.SYS_CONFLICT_001,
+        'Hay una nota de ajuste enviándose a la DIAN. Espera el resultado.',
+      );
+    }
+    for (const note of open) {
+      await tx.fiscal_transmissions.update({
+        where: { id: note.id },
+        data: {
+          transmission_status: 'cancelled',
+          dian_status: 'not_applicable',
+          updated_at: new Date(),
+        },
+      });
+    }
   }
 
   private emitVoided(

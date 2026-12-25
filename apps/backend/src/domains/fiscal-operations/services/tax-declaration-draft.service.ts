@@ -2449,14 +2449,17 @@ export class TaxDeclarationDraftService {
         new Prisma.Decimal(0),
       ),
     );
+    // Una nota de ajuste puede restar más de lo que se retuvo en su mes.
+    const favor = Math.max(withholding * -1, 0);
 
     return {
       totals: {
         gross_base_amount: base,
         taxable_base_amount: base,
         withholding_amount: withholding,
-        balance_due: withholding,
-        total_payable: withholding,
+        balance_due: Math.max(withholding, 0),
+        balance_favor: favor,
+        total_payable: Math.max(withholding, 0),
       },
       lines: filtered.map<Prisma.tax_declaration_linesCreateManyInput>((item) => {
         // Retención laboral (nómina): invoice_id=null y counterparty_type=
@@ -2505,18 +2508,29 @@ export class TaxDeclarationDraftService {
         ],
       },
       validation_summary: {
-        warnings: filtered
-          // Las filas laborales (nómina) no tienen proveedor por diseño:
-          // no deben generar la advertencia SUPPLIER_WITHOUT_TAX_ID.
-          .filter(
-            (item) =>
-              item.counterparty_type !== 'employee' && !item.supplier?.tax_id,
-          )
-          .map((item) => ({
-            code: 'SUPPLIER_WITHOUT_TAX_ID',
-            supplier_id: item.supplier_id,
-            supplier_name: item.supplier?.name ?? null,
-          })),
+        warnings: [
+          ...(favor > 0
+            ? [
+                {
+                  code: 'WITHHOLDING_BALANCE_IN_FAVOR',
+                  amount: favor,
+                  message: `Las notas de ajuste restan más de lo retenido en este período: quedan $${favor.toLocaleString('es-CO')} a favor. Vendix no los pasa al período siguiente: revisa con tu contador cómo descontarlos.`,
+                },
+              ]
+            : []),
+          ...filtered
+            // Las filas laborales (nómina) no tienen proveedor por diseño:
+            // no deben generar la advertencia SUPPLIER_WITHOUT_TAX_ID.
+            .filter(
+              (item) =>
+                item.counterparty_type !== 'employee' && !item.supplier?.tax_id,
+            )
+            .map((item) => ({
+              code: 'SUPPLIER_WITHOUT_TAX_ID',
+              supplier_id: item.supplier_id,
+              supplier_name: item.supplier?.name ?? null,
+            })),
+        ],
       },
     };
   }

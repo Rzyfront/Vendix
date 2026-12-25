@@ -91,6 +91,7 @@ const note = (over: Partial<VendorSupportAdjustmentNote> = {}) =>
     withholdings: [],
     refund_due: null,
     can_post_entry: false,
+    moved_entry_date: null,
     missed_declarations: [],
     ...over,
   }) as VendorSupportAdjustmentNote;
@@ -605,6 +606,41 @@ describe('Documento soporte de la plataforma', () => {
       const shown = document.body.textContent ?? '';
       expect(shown).toContain('ya se declaró sin ella');
       expect(shown).toContain('IVA del 01/11/2026 al 30/11/2026');
+    });
+
+    it('avisa que el asiento quedó en otro mes porque el de la nota estaba cerrado', async () => {
+      api.getVendorSupportAdjustments.and.returnValue(
+        of(
+          adjustments({
+            notes: [note({ issue_date: '2026-12-31', moved_entry_date: '2027-01-03' })],
+          }),
+        ),
+      );
+      const fixture = await render();
+      fixture.componentInstance.openDetail(accepted);
+      await fixture.whenStable();
+      expect(document.body.textContent).toContain(
+        'La contabilidad de 31/12/2026 ya estaba cerrada: el asiento quedó con fecha 03/01/2027.',
+      );
+    });
+
+    it('marcar pagado pregunta si hay una nota sin respuesta de la DIAN', async () => {
+      const { componentInstance: view } = await render();
+      api.getVendorSupportAdjustments.and.returnValue(
+        of(adjustments({ notes: [note({ outcome: 'uncertain' })] })),
+      );
+      dialog.confirm.and.resolveTo(false);
+      await view.run('mark-paid', accepted);
+      expect(dialog.confirm).toHaveBeenCalledTimes(1);
+      expect(api.runVendorSupportDocumentAction).not.toHaveBeenCalled();
+
+      dialog.confirm.calls.reset();
+      api.getVendorSupportAdjustments.and.returnValue(of(adjustments({ notes: [note()] })));
+      api.runVendorSupportDocumentAction.and.returnValue(of({} as never));
+      api.getVendorSupportDocument.and.returnValue(of(accepted));
+      await view.run('mark-paid', accepted);
+      expect(dialog.confirm).not.toHaveBeenCalled();
+      expect(api.runVendorSupportDocumentAction).toHaveBeenCalledOnceWith(7, 'mark-paid');
     });
 
     it('descartar una rechazada pregunta primero', async () => {

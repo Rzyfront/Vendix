@@ -674,6 +674,21 @@ export class PlatformSupportDocumentComponent {
         confirmVariant: 'danger',
       });
     }
+    if (action === 'mark-paid' && doc.fiscal_outcome === 'accepted') {
+      // Se lee de nuevo: si la DIAN acepta esa nota después, se pagó de más.
+      const { notes } = await firstValueFrom(
+        this.fiscal.getVendorSupportAdjustments(doc.id),
+      );
+      const open = notes.find((note) =>
+        ['in_progress', 'uncertain'].includes(note.outcome),
+      );
+      if (!open) return true;
+      return this.dialog.confirm({
+        title: 'Marcar como pagado',
+        message: `La nota de ajuste ${open.document_number} todavía no tiene respuesta de la DIAN. Si la acepta después del pago, el proveedor tendrá que devolver ese valor.`,
+        confirmText: 'Marcar pagado',
+      });
+    }
     if (action === 'transmit') {
       return this.confirmSend(`${doc.invoice_number} de ${doc.vendor_name}`);
     }

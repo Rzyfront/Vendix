@@ -50,6 +50,7 @@ import { entryLineStoreId } from '../shared/entry-line-store';
 import {
   FiscalMonthPeriod,
   ensureFiscalMonthPeriodInTx,
+  findClosedPeriodCovering,
   findLockedYear,
   yearsOfRange,
 } from '../fiscal-periods/fiscal-period-lifecycle.service';
@@ -14415,6 +14416,8 @@ export class AutoEntryService {
       document_id: number;
       organization_id: number;
       note_number: string;
+      /** Fecha de la nota ante la DIAN (AAAA-MM-DD). */
+      issue_date: string;
       paid: boolean;
       user_id?: number;
     },
@@ -14465,7 +14468,30 @@ export class AutoEntryService {
       description: `Nota de ajuste ${data.note_number} · Documento soporte #${data.document_id}`,
       lines,
       user_id: data.user_id,
+      entry_date: await this.supportAdjustmentEntryDate(data),
     });
+  }
+
+  /**
+   * El mismo mes en que la nota resta en las declaraciones, aunque la DIAN la
+   * confirme después. Si ya se cerró, `undefined`: el asiento lleva la fecha de
+   * hoy y la pantalla lo avisa.
+   */
+  private async supportAdjustmentEntryDate(data: {
+    organization_id: number;
+    issue_date: string;
+  }): Promise<Date | undefined> {
+    const date = new Date(`${data.issue_date}T00:00:00.000Z`);
+    const entity =
+      await this.fiscal_scope_service.resolveAccountingEntityForFiscal({
+        organization_id: data.organization_id,
+      });
+    const closed = await findClosedPeriodCovering(this.prisma.withoutScope(), {
+      organization_id: data.organization_id,
+      accounting_entity_id: entity.id,
+      date,
+    });
+    return closed ? undefined : date;
   }
 
   /** El tercero con el que quedó una línea ya contabilizada. */
