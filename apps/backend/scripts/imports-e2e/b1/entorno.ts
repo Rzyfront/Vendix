@@ -48,13 +48,6 @@ export interface EntornoB1 {
   s3: S3Simulado;
   llamar: (metodo: string, ruta: string, opciones?: OpcionesLlamada) => Promise<Respuesta>;
   servicio: <T>(clase: abstract new (...args: any[]) => T) => T;
-  /**
-   * DEFECTO D1 (INFORME.md): `POST store/imports` encola un análisis antes de que
-   * haya archivos, y el worker marca la importación como fallida. Con `true`
-   * (lo normal aquí) ese trabajo vacío no se encola, para poder probar lo demás;
-   * C00 lo pone en `false` y muestra lo que hace el producto.
-   */
-  sinAnalisisVacio: boolean;
   cerrar: () => Promise<void>;
 }
 
@@ -227,16 +220,9 @@ export async function levantar(): Promise<EntornoB1> {
     return { status: res.status, body, data: body?.data ?? null, ms, raw, headers: res.headers };
   };
 
-  const { ImportRunsService } = await import('src/domains/store/imports/runs/import-runs.service');
-  const cola = (app.get(ImportRunsService, { strict: false }) as any).queue;
-  const encolar = cola.add.bind(cola);
-  cola.add = (nombre: string, datos: any, opciones: any) =>
-    entorno.sinAnalisisVacio && datos?.revision === 0 && String(opciones?.jobId).endsWith('-r0') ? Promise.resolve(null) : encolar(nombre, datos, opciones);
-
-  const entorno: EntornoB1 = {
+  return {
     app,
     url,
-    sinAnalisisVacio: true,
     sql,
     registros,
     s3,
@@ -249,7 +235,6 @@ export async function levantar(): Promise<EntornoB1> {
       s3.cerrar();
     },
   };
-  return entorno;
 }
 
 /** Ganchos de arranque que aún no terminan, por nombre de proveedor. */

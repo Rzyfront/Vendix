@@ -57,17 +57,12 @@ describe('B1 · archivos realistas', () => {
   it('C00 · crear la importación y subir el archivo un momento después, como la pantalla (5 veces)', async () => {
     const { t } = await nueva();
     const visto: unknown[] = [];
-    e.sinAnalisisVacio = false;
-    try {
-      for (let i = 0; i < 5; i++) {
-        const imp = await new Importacion(e, t).crear();
-        await espera(500); // la pantalla navega a la importación antes de subir
-        const { rows } = await e.sql.query('SELECT status, failure_code FROM import_runs WHERE public_id = $1', [imp.id]);
-        const subida = await imp.subir(await excel(`c00-${i}.xlsx`, [hojaProductos(filasProducto(2, `PM${i}`))])).then(() => 201, (error) => Number(/→ (\d+)/.exec(String(error))?.[1]));
-        visto.push([rows[0].status, rows[0].failure_code, subida]);
-      }
-    } finally {
-      e.sinAnalisisVacio = true;
+    for (let i = 0; i < 5; i++) {
+      const imp = await new Importacion(e, t).crear();
+      await espera(500); // la pantalla navega a la importación antes de subir
+      const { rows } = await e.sql.query('SELECT status, failure_code FROM import_runs WHERE public_id = $1', [imp.id]);
+      const subida = await imp.subir(await excel(`c00-${i}.xlsx`, [hojaProductos(filasProducto(2, `PM${i}`))])).then(() => 201, (error) => Number(/→ (\d+)/.exec(String(error))?.[1]));
+      visto.push([rows[0].status, rows[0].failure_code, subida]);
     }
     anotarEvidencia('C00', { antes_de_subir_y_respuesta: visto });
     expect(visto).toEqual(Array(5).fill(['uploaded', null, 201]));
@@ -80,7 +75,7 @@ describe('B1 · archivos realistas', () => {
     const celular = imp.tabla('customers').columns.some((c: any) => c.column === '7' && c.field === 'phone');
     await imp.cargar();
     anotar('C02', imp, { prometido, celular_importado: celular, motivos: [...new Set((await imp.resultados()).map((r) => r.failure_code))] });
-    // La vista previa y la carga dicen lo mismo (DEFECTOS D2 y D3, INFORME.md).
+    // La vista previa y la carga dicen lo mismo (defectos D2 y D3, ya corregidos: INFORME.md).
     expect(prometido).toMatchObject({ create: 30, error: 0 });
     expect(celular).toBe(true);
     await exigirCuadre(imp, { recibidas: 30, created: 30 });

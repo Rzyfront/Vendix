@@ -2,6 +2,8 @@
 
 No frena el PR a `develop`. Aurora la revisa antes de publicar. Lo que ya quedó probado por API está en [`INFORME.md`](INFORME.md); aquí va solo lo que **necesita a una persona o a AWS**.
 
+Los tres defectos que frenaban la puerta (no se podía subir ningún archivo; las empresas de Alegra fallaban al cargar; se perdía el celular) ya están corregidos en `feat/importador-universal` y comprobados aquí (C00 y C02).
+
 ## 1. Lo que pide el ODD
 
 | ☐ | Requisito | Quién |
@@ -30,7 +32,7 @@ En un entorno ya levantado con `develop`. Cada fila se mira en **390×844 y 1440
 
 | ☐ | Qué mirar en cada lista |
 |---|---|
-| ☐ | El menú muestra «Importar» solo en Productos y Clientes; «Carga con plantilla» sigue en las cinco y abre el mismo modal de antes |
+| ☐ | El menú muestra «Importar» solo en Productos y Clientes; en las otras tres no sale. La carga de siempre («Carga con plantilla»; en Miembros, «Carga masiva (IA)») sigue y abre el mismo modal de antes |
 | ☐ | El aviso «Nuevo» sale una vez, se cierra, y al cerrarlo en una lista no vuelve en las demás |
 | ☐ | Con una importación en curso sale la línea «Hay una importación en curso» con «Ver», y desaparece al terminar |
 | ☐ | **«Ver» se toca bien en el teléfono.** Hoy es un enlace de texto `text-xs` sin alto mínimo (`import-module-notice.component.ts:52`), muy por debajo de 44 px |

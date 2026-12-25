@@ -1,0 +1,76 @@
+# Informe de la aceptación de la entrega básica (u6-qa1, B1)
+
+> Como dueño de una tienda que viene de otro sistema, quiero subir mis productos, clientes y proveedores en Excel y ver cuáles ya tengo, para empezar a trabajar en Vendix sin digitarlos y sin dañar lo que ya había.
+
+Corrido el 25 de diciembre de 2026 en un portátil, con otros agentes usándolo a la vez. App real (`main.ts`, guards, colas y workers), Postgres y Redis desechables y S3 simulado. Cómo repetirlo: [`README.md`](README.md). Lo que falta de personas y de AWS: [`PUERTA-B1.md`](PUERTA-B1.md).
+
+## Conclusión
+
+@@CONCLUSION@@
+
+## Casos
+
+En todos, el recuento de la pantalla suma lo recibido y la base tiene lo mismo, comprobado con SQL aparte.
+
+| Caso | Qué hace la persona | Qué pasó |
+|---|---|---|
+| C00 | Crea la importación y sube el archivo, 5 veces | 5 de 5 subidas aceptadas (antes de corregir D1 fallaban casi todas) |
+| C01 | Productos de Siigo, con títulos arriba | 7 creados, 3 categorías y la marca nuevas, precios con decimales exactos; el original se descarga idéntico |
+| C02 | Clientes de Alegra, empresas con NIT | 30 prometidos, 30 creados, con su celular (D2 y D3 corregidos) |
+| C02b | Clientes de un Excel propio, con cédula | 30 creados |
+| C03 | Proveedores y stock en un mismo Excel | 4 proveedores y 6 productos; 6 asientos por 60.000, igual a lo mostrado y a la cuenta a mano (6 × 5 × 2.000) |
+| C04 | Libro con Ventas y una hoja oculta | 17 filas = 3 creadas + 14 fuera de alcance |
+| C05 | Un archivo solo con Ventas | 25 filas fuera de alcance; el archivo queda guardado |
+| C06 | Todo repetido | 5 «ya existen»; ningún registro cambió |
+| C07 | 500 productos y 12.000 ventas | 12.500 = 500 + 12.000; 500 asientos por 5.000.000; carga de 32 s |
+| C08 | Código de barras y sin SKU | El código de barras queda de SKU |
+| C09 | Proveedores solo con Nombre y NIT | Pregunta a qué módulo van y sugiere Proveedores; 5 proveedores y 0 clientes |
+| C10 | Columna «Proveedor» sin NIT, categorías nuevas y «Cantidad» | 3 productos, 0 proveedores, 0 errores, con su aviso |
+| C11 | Corrige y reintenta filas con error | Las corregidas entran; las ya creadas no se repiten |
+| C12 | El servidor se cae a mitad de la segunda página | Queda «Incompleta» con 100 creados y 150 pendientes; «Continuar» termina en 250, sin duplicar |
+| C13 | Variantes en una celda, con una cantidad que no dice de cuál | El producto queda creado y sin inventario, con el motivo; el recuento y su descarga traen las cifras escritas a mano |
+| C14 | Hoja de existencias de productos ya cargados | 3 «ya existen» (`stock_of_existing`); existencias y asientos sin cambio |
+| C15 | Clientes homónimos sin documento | 3 creados y 1 «ya existe» |
+| C16 | Dos bodegas y «Cantidad» sin columna de bodega | Pregunta cuál y todo entra en esa |
+| C17 | Crear o desactivar una bodega entre Revisar y Cargar | No carga (409), vuelve a preguntar la bodega; 0 productos, 0 existencias, 0 asientos |
+| C18 | Quita uno de dos archivos antes de analizar | Solo carga el que queda |
+| C19 | Quita uno ya analizado que pasaba del máximo | Antes no dejaba cargar (409); al quitarlo, analiza y carga el otro |
+| C20 | `.xlsx` de más de 5 MB: enlace, subida directa y analizar | 900 creados; el original se descarga |
+| C21 | Gerente y cajero | El gerente importa y no descarga ni elimina el original; el cajero no entra |
+| C22 | Dos tiendas | Ni se ven ni se mezclan |
+| C23 | Cliente que ya está en otra tienda de la organización | Sale como repetido, sin datos ajenos ni enlace |
+| H1 | Base solo con migraciones, sin seed | El administrador y el gerente analizan. Al cargar productos responde 403: `store:products:create` solo lo crea el seed; en producción ya existe |
+
+**Lo que B1 no debe dejar usar, llamando la API directamente**
+
+| Caso | Resultado |
+|---|---|
+| G01 | PDF, foto, JSON, XML, ZIP, OFX, texto libre y dos disfrazados de Excel y CSV: 415 por el formulario y por el enlace directo |
+| G02 | 22 destinos y movimientos de O2 a O4: 422 al crear, mover y cambiar |
+| G03 | Deshacer: cerrado en la vista previa y al pedirlo; `available_actions` vacío |
+| G04 | Platos y saldos en un libro: 3 filas fuera de alcance, 2 productos creados |
+| G05 | La carga vieja de productos y de clientes responde igual que antes (D4) |
+| G06 | `settings_imports` viene encendida en el `panel_ui` por defecto y el historial responde |
+| Karma | 506 specs de la pantalla del importador, el menú y su filtro, en verde |
+
+**Retención (dos conexiones reales)**
+
+@@RETENCION@@
+
+## Mediciones
+
+@@MEDICIONES@@
+
+## Defectos
+
+| | Qué veía la persona | Estado |
+|---|---|---|
+| D1 | Elegía su Excel y la subida fallaba con «La importación cambió de estado». Crear la importación encolaba un análisis sin archivos y el worker la dejaba fallida. Era una carrera: falló en 11 de 12 intentos | Corregido en `f669b25e63`; C00 lo comprueba |
+| D2 | Las empresas de Alegra salían «30 nuevos, 0 errores» y al cargar fallaban las 30 (`missing_legal_name`) | Corregido en `72b94951ff`; C02 lo comprueba |
+| D3 | El celular de Alegra se perdía sin aviso cuando «Teléfono 1» venía vacío | Corregido en `72b94951ff`; C02 lo comprueba |
+
+Sin corregir, para decidir:
+
+- **Proveedor con Ciudad y sin Dirección:** toda la fila queda con error («indica tanto la dirección como la ciudad», `suppliers-import-target.adapter.ts:587`). Un Excel con Nombre, NIT y Ciudad es muy común y no entraría ninguna fila. Propuesta: crear el proveedor sin dirección y avisarlo.
+- **Contactos de Alegra:** clientes y proveedores vienen en la misma hoja y todos entran como clientes (decisión de u2-12).
+- **«Ver» de la importación en curso** es un enlace `text-xs` sin área táctil (`import-module-notice.component.ts:52`). Está en la lista de la puerta.
