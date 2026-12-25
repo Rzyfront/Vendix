@@ -3142,7 +3142,8 @@ export class PosCheckoutShellComponent {
           this.suppressAutoExecute.set(true);
           queueMicrotask(() => {
             const idx = this.stepKeys().indexOf('cobro');
-            if (idx < 0) return;
+            // The panel may have closed right after the save.
+            if (idx < 0 || this.destroyRef.destroyed) return;
             this.currentStep.set(idx);
             // «Actualizar» just became «Cobrar» in the same place: a click
             // that trails the save must not pay the order.
