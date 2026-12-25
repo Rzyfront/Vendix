@@ -162,7 +162,16 @@ export class AccountsPayableService {
     }
 
     const [with_number] = await withPurchaseOrderNumber<typeof ap>(this.prisma, [ap]);
-    return with_number;
+    const pending = new Map(
+      (await pendingInstallments(this.prisma, { id })).map((s) => [s.id, s.pending_amount]),
+    );
+    return {
+      ...with_number,
+      ap_payment_schedules: with_number.ap_payment_schedules.map((s) => ({
+        ...s,
+        pending_amount: pending.get(s.id) ?? 0,
+      })),
+    };
   }
 
   // ─── DASHBOARD ─────────────────────────────────────────────

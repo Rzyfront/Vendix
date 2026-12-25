@@ -4,6 +4,7 @@ import { CommonModule } from '@angular/common';
 
 import { CarteraService } from '../../services/cartera.service';
 import { carteraOriginLabel } from '../shared/cartera-origin.label';
+import { installmentRemaining } from '../../utils/cartera-response.util';
 import {
   AccountPayable,
   ApPayment,
@@ -232,6 +233,10 @@ import {
                             · Abonado:
                             {{ formatCurrency(schedulePaid(schedule)) }}
                           }
+                          @let remaining = installmentRemaining(schedule);
+                          @if (remaining !== null) {
+                            · Por pagar: {{ formatCurrency(remaining) }}
+                          }
                         </p>
                       </div>
                     </div>
@@ -289,6 +294,7 @@ import {
 export class PayableDetailModalComponent {
   /** QUI-1112: origen en lenguaje de negocio, sin ids internos. */
   readonly originLabel = carteraOriginLabel;
+  readonly installmentRemaining = installmentRemaining;
 
   private destroyRef = inject(DestroyRef);
   readonly isOpen = input(false);

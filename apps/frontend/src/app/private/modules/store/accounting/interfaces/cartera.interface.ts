@@ -186,6 +186,8 @@ export interface ApPaymentSchedule {
   amount: number;
   /** QUI-714 — lo ya abonado (una cuota con abono sigue `scheduled`). */
   paid_amount?: number | string | null;
+  /** Lo que falta de la cuota, sin pasar del saldo de su cuenta. Solo en el detalle. */
+  pending_amount?: number;
   status: 'scheduled' | 'processed' | 'cancelled';
   processed_at?: string;
 }

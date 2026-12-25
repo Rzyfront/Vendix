@@ -59,6 +59,12 @@ const payables = [
     source_id: 188, document_number: null, source_number: 'PO-20261225-188', original_amount: '119000',
     paid_amount: '0', balance: '119000', due_date: daysFromNow(20), days_overdue: 0, status: 'open',
     priority: 'normal', ap_payments: [{ id: 1, amount: '1', payment_date: '2026-12-24T00:00:00.000Z' }],
+    ap_payment_schedules: [
+      { id: 898, scheduled_date: '2026-12-20T00:00:00.000Z', amount: '1000', paid_amount: '1000', pending_amount: 0, status: 'processed' },
+      { id: 899, scheduled_date: '2026-12-26T00:00:00.000Z', amount: '52000', paid_amount: '0', pending_amount: 52000, status: 'scheduled' },
+      { id: 900, scheduled_date: '2026-12-28T00:00:00.000Z', amount: '90000', paid_amount: '3000', pending_amount: 12000, status: 'scheduled' },
+      { id: 901, scheduled_date: '2026-12-30T00:00:00.000Z', amount: '70000', paid_amount: '0', pending_amount: 0, status: 'scheduled' },
+    ],
   },
 ];
 const ap_upcoming = [

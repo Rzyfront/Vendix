@@ -2,6 +2,7 @@ import {
   AccountPayable,
   AccountReceivable,
   AgingReport,
+  ApPaymentSchedule,
   CarteraDashboard,
   UpcomingPayable,
 } from '../interfaces/cartera.interface';
@@ -113,6 +114,13 @@ export function toPayable(row: AccountPayable): AccountPayable {
     // El servidor envía los pagos del más reciente al más antiguo.
     last_payment_date: row.last_payment_date ?? row.ap_payments?.[0]?.payment_date,
   };
+}
+
+/** Lo que falta de una cuota programada, solo si no es la cuota completa. */
+export function installmentRemaining(schedule: ApPaymentSchedule): number | null {
+  const { status, pending_amount } = schedule;
+  if (status !== 'scheduled' || pending_amount === undefined) return null;
+  return pending_amount === Number(schedule.amount) ? null : pending_amount;
 }
 
 /** «Próximos vencimientos» de CxP llega como cuotas, con la cuenta adentro. */

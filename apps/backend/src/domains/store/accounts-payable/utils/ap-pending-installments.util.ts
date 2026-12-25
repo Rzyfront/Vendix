@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import type { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { AP_OWED_STATUSES } from './ap-due-window.util';
 
@@ -19,12 +20,16 @@ const cents = (value: unknown) => Math.round(Number(value ?? 0) * 100);
  *  - Un pago que no quedó anotado en ninguna cuota ya cubrió las más antiguas.
  *    Con el plan de una compra no aplica: sus pagos siempre se anotan allá.
  *  - El resto del exceso (mercancía sin recibir) se quita de las últimas.
+ *
+ * `accounts` limita las cuentas, nunca las cuotas de una cuenta: el recorte
+ * necesita verlas todas.
  */
 export async function pendingInstallments(
-  prisma: StorePrismaService,
+  prisma: Pick<StorePrismaService, 'ap_payment_schedules'>,
+  accounts: Prisma.accounts_payableWhereInput = {},
 ): Promise<PendingInstallment[]> {
   const rows = await prisma.ap_payment_schedules.findMany({
-    where: { accounts_payable: { status: { in: AP_OWED_STATUSES } } },
+    where: { accounts_payable: { ...accounts, status: { in: AP_OWED_STATUSES } } },
     select: {
       id: true,
       scheduled_date: true,

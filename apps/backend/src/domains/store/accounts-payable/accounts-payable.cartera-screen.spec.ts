@@ -2,6 +2,7 @@ import { Test } from '@nestjs/testing';
 import { AccountsPayableService } from './accounts-payable.service';
 import { ApAgingService } from './services/ap-aging.service';
 import { ApSchedulingService } from './services/ap-scheduling.service';
+import { ApDueNotificationsJob } from './jobs/ap-due-notifications.job';
 import { ArAgingService } from '../accounts-receivable/services/ar-aging.service';
 import { OrgAccountsReceivableService } from '../../organization/accounts-receivable/org-accounts-receivable.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
@@ -58,6 +59,7 @@ function matches(row: any, where: any = {}): boolean {
     if (value === null || typeof value !== 'object') return actual === value;
     if ('in' in value) return value.in.includes(actual);
     if ('contains' in value) return String(actual ?? '').toLowerCase().includes(value.contains.toLowerCase());
+    if ('some' in value) return actual.some((r: any) => matches(r, value.some));
     if ('none' in value) return !actual.some((r: any) => matches(r, value.none));
     if ('gte' in value || 'lte' in value) {
       return (!value.gte || actual >= value.gte) && (!value.lte || actual <= value.lte);
@@ -94,7 +96,16 @@ async function buildPrisma(tables: Record<string, any[]>) {
   };
   return {
     ...Object.fromEntries(Object.entries(tables).map(([name, rows]) => [name, table(name, rows)])),
-    withoutScope: () => ({ purchase_orders: orders }),
+    // Sin alcance: todas las tiendas, como lo leen los procesos nocturnos.
+    withoutScope: () => ({
+      ...Object.fromEntries(
+        Object.entries(tables).map(([name, rows]) => [
+          name,
+          { findMany: async ({ where }: any) => rows.filter((row) => matches(row, where)) },
+        ]),
+      ),
+      purchase_orders: orders,
+    }),
   } as any;
 }
 
@@ -320,6 +331,78 @@ describe('Cuentas por pagar: las cuotas nunca suman más que el saldo de su cuen
         { day: 20, amount: '55000' },
       ]),
     ).toEqual({ due_soon: 25000, scheduled: 80000, upcoming: [[2, 25000]] });
+  });
+});
+
+/**
+ * Como dueño que recibió solo una parte de una compra, quiero que el detalle de
+ * la cuenta y el aviso de vencimiento digan lo mismo que las tarjetas.
+ */
+describe('Cuentas por pagar: el detalle y el aviso dicen lo que falta de cada cuota', () => {
+  const day = (n: number) => new Date(`2027-01-${String(n).padStart(2, '0')}T00:00:00.000Z`);
+  beforeEach(() =>
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'setTimeout'], now: new Date('2027-01-10T12:00:00.000Z') }),
+  );
+  afterEach(() => jest.useRealTimers());
+
+  const account = (id: number, over: Record<string, unknown>, installments: Array<Record<string, unknown>>) => {
+    const ap: any = payable({
+      id, supplier_id: 5, supplier: supplier(5, 'PW-Proveedor'), due_date: day(31), document_number: `FV-${id}`, paid_amount: '0', ...over,
+    });
+    ap.ap_payment_schedules = installments.map((s, i) => ({
+      id: id * 10 + i, status: 'scheduled', paid_amount: '0', purchase_order_schedule: { id: id * 10 + i }, ...s,
+    }));
+    return ap;
+  };
+  const build = (accounts: any[]) =>
+    buildPrisma({
+      accounts_payable: accounts,
+      ap_payment_schedules: accounts.flatMap((ap) =>
+        ap.ap_payment_schedules.map((s: any) => ({ ...s, accounts_payable: ap })),
+      ),
+      store_settings: [],
+    });
+
+  it('el detalle trae lo que falta de cada cuota y conserva la del plan', async () => {
+    const prisma = await build([
+      account(1, { balance: '40000', paid_amount: '10000' }, [
+        { scheduled_date: day(5), amount: '10000', paid_amount: '10000', status: 'processed' },
+        { scheduled_date: day(11), amount: '30000' },
+        { scheduled_date: day(20), amount: '70000' },
+      ]),
+      account(2, { balance: '0', status: 'written_off' }, [{ scheduled_date: day(11), amount: '5000' }]),
+    ]);
+    const service = new AccountsPayableService(prisma, { emit: jest.fn() } as any);
+    const read = async (id: number) =>
+      (await asStore(70, () => service.findOne(id))).ap_payment_schedules.map((s: any) => [s.amount, s.pending_amount]);
+
+    expect(await read(1)).toEqual([['10000', 0], ['30000', 30000], ['70000', 10000]]);
+    expect(await read(2)).toEqual([['5000', 0]]);
+  });
+
+  it('el aviso dice lo que se debe, en cada tienda, y calla lo que ya no se debe', async () => {
+    const prisma = await build([
+      // Compra de $100.000 recibida por $40.000: vence mañana.
+      account(1, { balance: '40000' }, [{ scheduled_date: day(11), amount: '100000' }]),
+      account(2, { balance: '8000', store_id: 71, status: 'overdue' }, [
+        { scheduled_date: day(5), amount: '9000', paid_amount: '1000' },
+      ]),
+      account(3, { balance: '7000', status: 'written_off' }, [{ scheduled_date: day(5), amount: '7000' }]),
+      account(4, { balance: '0', status: 'paid' }, [{ scheduled_date: day(11), amount: '7000' }]),
+      // Lo que falta por recibir se quita de la última cuota, aunque esté lejos.
+      account(5, { balance: '60000' }, [
+        { scheduled_date: day(11), amount: '50000' },
+        { scheduled_date: new Date('2027-06-01T00:00:00.000Z'), amount: '50000' },
+      ]),
+    ]);
+    const emit = jest.fn();
+    await new ApDueNotificationsJob(prisma, { emit } as any).sweepDueSchedules();
+
+    expect(emit.mock.calls.map(([event, e]) => [event, e.store_id, e.accounts_payable_id, e.amount])).toEqual([
+      ['ap_installment.due_soon', 70, 1, 40000],
+      ['ap_installment.overdue', 71, 2, 8000],
+      ['ap_installment.due_soon', 70, 5, 50000],
+    ]);
   });
 });
 

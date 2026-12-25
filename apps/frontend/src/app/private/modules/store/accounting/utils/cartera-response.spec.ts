@@ -13,8 +13,10 @@ import { OrgPayablesComponent } from '../../../organization/accounting/pages/pay
 import { OrgReceivablesComponent } from '../../../organization/accounting/pages/receivables/receivables.component';
 import { AgingReportComponent } from '../components/aging-report/aging-report.component';
 import { CarteraDashboardComponent } from '../components/cartera-dashboard/cartera-dashboard.component';
+import { PayableDetailModalComponent } from '../components/payables/payable-detail-modal.component';
 import { PayablesComponent } from '../components/payables/payables.component';
 import { ReceivablesComponent } from '../components/receivables/receivables.component';
+import { AccountPayable } from '../interfaces/cartera.interface';
 import { CarteraService } from '../services/cartera.service';
 import { carteraServerResponse } from './cartera-response.fixture';
 
@@ -145,6 +147,35 @@ describe('Cartera: tarjetas, rangos y detalle', () => {
       expect(report.buckets.reduce((sum, b) => sum + b.total, 0)).toBe(report.totals.grand_total);
       expect(report.breakdown.reduce((sum, r) => sum + r.total, 0)).toBe(report.totals.grand_total);
     }
+  });
+
+  /** Si falta un monto distinto al programado, la cuota lo dice; las demás no. */
+  function expectInstallments(el: HTMLElement): void {
+    const shown = text(el);
+    expect(shown).toContain('$52000 Programado: 26/12/2026 Programado');
+    expect(shown).toContain('$90000 Programado: 28/12/2026 · Abonado: $3000 · Por pagar: $12000');
+    expect(shown).toContain('$70000 Programado: 30/12/2026 · Por pagar: $0');
+    expect(shown.match(/Por pagar:/g)?.length).toBe(2);
+  }
+
+  it('el detalle de la tienda dice lo que falta de cada cuota', async () => {
+    configure();
+    const fixture = TestBed.createComponent(PayableDetailModalComponent);
+    fixture.componentRef.setInput('payable', { id: 165 });
+    fixture.componentRef.setInput('isOpen', true);
+    await fixture.whenStable();
+    expectInstallments(fixture.nativeElement);
+  });
+
+  it('el detalle de la organización dice lo mismo', async () => {
+    configure();
+    const fixture = TestBed.createComponent(OrgPayablesComponent);
+    await fixture.whenStable();
+    await fixture.componentInstance.openDetailModal({ id: 165 } as AccountPayable);
+    await fixture.whenStable();
+    for (const block of await fixture.getDeferBlocks()) await block.render(DeferBlockState.Complete);
+    const dialogs = Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('app-modal'));
+    expectInstallments(dialogs.find((d) => text(d).includes('Programación de Pagos'))!);
   });
 
   it('el detalle por pagar trae el número de la orden y la fecha del último pago', async () => {

@@ -55,7 +55,7 @@ import type {
   DropdownAction,
 } from '../../../../../../shared/components/index';
 import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
-import { NO_SUPPLIER_NAME } from '../../../../store/accounting/utils/cartera-response.util';
+import { NO_SUPPLIER_NAME, installmentRemaining } from '../../../../store/accounting/utils/cartera-response.util';
 
 @Component({
   selector: 'vendix-org-payables',
@@ -282,6 +282,8 @@ import { NO_SUPPLIER_NAME } from '../../../../store/accounting/utils/cartera-res
                             Programado: {{ schedule.scheduled_date | date: 'dd/MM/yyyy':'UTC' }}
                             @if (schedule.processed_at) { · Procesado: {{ schedule.processed_at | date: 'dd/MM/yyyy' }} }
                             @if (schedulePaid(schedule) > 0 && schedule.status === 'scheduled') { · Abonado: {{ format(schedulePaid(schedule)) }} }
+                            @let remaining = installmentRemaining(schedule);
+                            @if (remaining !== null) { · Por pagar: {{ format(remaining) }} }
                           </p>
                         </div>
                       </div>
@@ -749,6 +751,8 @@ export class OrgPayablesComponent {
   format(value: number): string {
     return this.currencyService.format(Number(value) || 0);
   }
+
+  readonly installmentRemaining = installmentRemaining;
 
   /** QUI-714 — lo abonado a una cuota; con abono sigue programada. */
   schedulePaid(schedule: { paid_amount?: number | string | null }): number {
