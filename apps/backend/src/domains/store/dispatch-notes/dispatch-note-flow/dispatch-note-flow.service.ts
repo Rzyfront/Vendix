@@ -14,6 +14,7 @@ import {
   dispatch_note_direction_enum,
   serial_status_enum,
   sales_document_item_type_enum,
+  Prisma,
 } from '@prisma/client';
 import {
   ConfirmDispatchNoteDto,
@@ -30,6 +31,11 @@ import {
   releaseOpenStopsOfNoteInTx,
 } from '../../dispatch-routes/utils/release-note-stops';
 import { emitCarrierRouteUpdated } from '../../dispatch-routes/utils/carrier-route-guard';
+
+/** Espacio del candado por remisión: `pg_try_advisory_xact_lock(KEY, id)`. */
+const RECEIVE_LOCK_KEY = 1396;
+/** Tope de una recepción: el candado se suelta solo si el proceso se cae. */
+const RECEIVE_TIMEOUT_MS = 300_000;
 
 type DispatchNoteStatus = dispatch_note_status_enum;
 type DispatchNoteDirection = dispatch_note_direction_enum;
@@ -172,6 +178,29 @@ export class DispatchNoteFlowService {
         `Transición de estado inválida: no se puede cambiar de '${current_status}' a '${target_status}' (direction: ${direction}). ` +
           `Transiciones válidas desde '${current_status}': [${(valid_targets || []).join(', ') || 'ninguna'}]`,
       );
+    }
+  }
+
+  /**
+   * QUI-1396 — de dos toques simultáneos solo uno cambia el estado: el otro
+   * espera la fila, la encuentra cambiada y se rechaza como cualquier repetido.
+   * Antes pasaban los dos y las existencias salían dos veces.
+   */
+  private async claimTransition(
+    tx: Prisma.TransactionClient,
+    note: {
+      id: number;
+      status: DispatchNoteStatus;
+      direction: DispatchNoteDirection;
+    },
+    target: DispatchNoteStatus,
+  ): Promise<void> {
+    const claimed = await tx.dispatch_notes.updateMany({
+      where: { id: note.id, status: note.status },
+      data: { status: target },
+    });
+    if (claimed.count === 0) {
+      this.validateTransition(target, target, note.direction);
     }
   }
 
@@ -412,6 +441,7 @@ export class DispatchNoteFlowService {
     // planilla's close.
     const { updated, released_stops } = await this.prisma.$transaction(
       async (tx) => {
+        await this.claimTransition(tx, dispatch_note, 'delivered');
         const updated = await tx.dispatch_notes.update({
           where: { id },
           data: {
@@ -481,6 +511,7 @@ export class DispatchNoteFlowService {
     // its still-open stop is released in the same transaction.
     const { updated, released_stops } = await this.prisma.$transaction(
       async (tx) => {
+        await this.claimTransition(tx, dispatch_note, 'voided');
         const updated = await tx.dispatch_notes.update({
           where: { id },
           data: {
@@ -581,8 +612,27 @@ export class DispatchNoteFlowService {
    * listener uses to fire StockLevelManager.updateStock with the appropriate
    * movement_type per subtype (stock_in for purchase_receipt, transfer for
    * transfer_in, return for customer_return).
+   *
+   * QUI-1396 — el estado cambia al final, así que dos toques seguidos pasaban los
+   * dos y la mercancía entraba dos veces. El candado deja recibir a uno; al otro
+   * se le dice que espere.
    */
   async receive(id: number) {
+    return this.prisma.$transaction(
+      async (tx: Prisma.TransactionClient) => {
+        const [row] = await tx.$queryRaw<
+          Array<{ locked: boolean }>
+        >`SELECT pg_try_advisory_xact_lock(${RECEIVE_LOCK_KEY}::integer, ${id}::integer) AS locked`;
+        if (!row?.locked) {
+          throw new VendixHttpException(ErrorCodes.DSP_RECEIVE_IN_PROGRESS_001);
+        }
+        return this.receiveLocked(id);
+      },
+      { timeout: RECEIVE_TIMEOUT_MS },
+    );
+  }
+
+  private async receiveLocked(id: number) {
     // QUI-1396 — aquí solo se usan columnas de la remisión; el detalle completo
     // lo devuelve el `update` del final.
     const dispatch_note = await this.prisma.dispatch_notes.findFirst({

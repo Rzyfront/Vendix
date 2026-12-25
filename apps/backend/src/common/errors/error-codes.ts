@@ -7098,6 +7098,12 @@ export const ErrorCodes = {
   },
 
   // Dispatch Notes (Remisiones)
+  DSP_RECEIVE_IN_PROGRESS_001: {
+    code: 'DSP_RECEIVE_IN_PROGRESS_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta remisión ya se está recibiendo. Espera unos segundos y actualiza la pantalla.',
+  },
   DSP_FIND_001: {
     code: 'DSP_FIND_001',
     httpStatus: 404,

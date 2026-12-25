@@ -29,6 +29,7 @@ describe('DispatchNoteFlowService.void — releases the open planilla stop (QUI-
       dispatch_notes: {
         findFirst: jest.fn().mockResolvedValue(NOTE),
         update: jest.fn().mockResolvedValue({ ...NOTE, status: 'voided' }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       dispatch_route_stops: {
         findMany: jest.fn().mockResolvedValue([]),
