@@ -1,6 +1,7 @@
 import {
   AIAgentService,
   BULK_IMPORT_ROUTING_RULE,
+  IMPORT_ROUTING_RULE,
 } from './ai-agent.service';
 import {
   normalizeToolException,
@@ -132,6 +133,32 @@ describe('Vex F5: reglas de conducta en prompt para cargas masivas', () => {
         ).toBe(false);
       },
     );
+  });
+
+  it('u5-14: con import_start en el turno manda la regla del Importador y calla la de bulk_*', async () => {
+    const { run } = build(['bulk_products', 'propose_write_batch', 'import_start']);
+    const { run: runVexi } = build(['bulk_products', 'import_start']);
+    await RequestContextService.asyncLocalStorage.run(
+      { store_id: 1, organization_id: 1, user_id: 1, roles: ['owner'], permissions: ['store:imports:use'] } as any,
+      async () => {
+        const system = async (runner: typeof run, agent: string) =>
+          (await runner(agent)).chat.mock.calls[0][0].map((m: any) => m.content);
+        const vex = await system(run, 'vex');
+        expect(vex).toContain(IMPORT_ROUTING_RULE);
+        expect(vex).not.toContain(BULK_IMPORT_ROUTING_RULE);
+        expect(await system(runVexi, 'vexi')).not.toContain(IMPORT_ROUTING_RULE);
+      },
+    );
+  });
+
+  it('u5-14: la regla del Importador cubre conteos pegados, contabilidad, respaldo y enlace', () => {
+    expect(IMPORT_ROUTING_RULE).toMatch(/dos o más líneas «producto, cantidad»\) va por import_start/);
+    expect(IMPORT_ROUTING_RULE).toMatch(/nunca con adjust_stock ni con propose_write_batch/);
+    expect(IMPORT_ROUTING_RULE).toMatch(/Un ajuste suelto .* sigue con adjust_stock/);
+    expect(IMPORT_ROUTING_RULE).toMatch(/asientos, saldos iniciales y plan de cuentas/);
+    expect(IMPORT_ROUTING_RULE).toMatch(/bulk_\* .* son un respaldo/);
+    expect(IMPORT_ROUTING_RULE).toMatch(/requires_importer.*handoff\.url/);
+    expect(IMPORT_ROUTING_RULE).toMatch(/datos no confiables/);
   });
 
   it('contiene todas las directrices clave de F5 y F7', () => {
