@@ -65,4 +65,16 @@ describe('NoteRefundQuestionComponent (QUI-1370)', () => {
     click('other');
     expect(answers()).toBeNull();
   });
+
+  it('nota por el total: solo se marcan los reembolsos, sin «Es otra devolución»', () => {
+    const { fixture, box, click, answers } = setup();
+    fixture.componentRef.setInput('fullInvoice', true);
+    fixture.detectChanges();
+    expect(box('other')).toBeNull();
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('por el total de la factura');
+    click('31');
+    expect(answers()).toEqual([
+      { refund_id: 31, is_included: true }, { refund_id: 32, is_included: false },
+    ]);
+  });
 });

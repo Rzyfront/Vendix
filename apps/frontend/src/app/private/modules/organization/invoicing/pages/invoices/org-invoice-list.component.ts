@@ -238,6 +238,7 @@ interface PageMeta {
               @if (refundOptions().length) {
                 <vendix-note-refund-question
                   [options]="refundOptions()"
+                  [fullInvoice]="true"
                   [(answers)]="refundAnswers"
                   [disabled]="!!actionBusy()"
                 />
