@@ -2,7 +2,7 @@
 
 > Como dueño de una tienda que viene de otro sistema, quiero subir mis productos, clientes y proveedores en Excel y ver cuáles ya tengo, para empezar a trabajar en Vendix sin digitarlos y sin dañar lo que ya había.
 
-Corrido el 25 de diciembre de 2026 en un portátil, con otros agentes usándolo a la vez. Retención, la compuerta y el recorrido se corrieron de 13:35 a 13:50 sobre el commit `cf39ab021d`, que trae la integración hasta `30c34c853d` («Dividir», u2-10, incluida). H1, M4E, M8 y M9 son de las 11:00, sobre `60422118b5`. Karma y las demás mediciones son de esa misma mañana, anteriores a unir u4-08, u3-19, u4-03 y u2-10; M1 a M4 también son anteriores a `7434691f6f`, que cambió el adaptador de productos. La evidencia de cada caso está en [`EVIDENCIA.jsonl`](EVIDENCIA.jsonl). App real (`main.ts`, guards, colas y workers), Postgres y Redis desechables y S3 simulado. Cómo repetirlo: [`README.md`](README.md). Lo que falta de personas y de AWS: [`PUERTA-B1.md`](PUERTA-B1.md).
+Corrido el 25 de diciembre de 2026 en un portátil, con otros agentes usándolo a la vez. Retención, la compuerta y el recorrido se corrieron de 13:35 a 13:50 sobre el commit `cf39ab021d`, que trae la integración hasta `30c34c853d` («Dividir», u2-10, incluida). Retención se repitió de 15:29 a 15:33 sobre `ae9d9d619d` (u6-32). H1, M4E, M8 y M9 son de las 11:00, sobre `60422118b5`. Karma y las demás mediciones son de esa misma mañana, anteriores a unir u4-08, u3-19, u4-03 y u2-10; M1 a M4 también son anteriores a `7434691f6f`, que cambió el adaptador de productos. La evidencia de cada caso está en [`EVIDENCIA.jsonl`](EVIDENCIA.jsonl). App real (`main.ts`, guards, colas y workers), Postgres y Redis desechables y S3 simulado. Cómo repetirlo: [`README.md`](README.md). Lo que falta de personas y de AWS: [`PUERTA-B1.md`](PUERTA-B1.md).
 
 ## Conclusión
 
@@ -17,15 +17,15 @@ No se repitió: el rojo cuenta igual aunque otra corrida salga en verde.
 
 Las dos mediciones de memoria de criterio quedan bajo 2.253 MiB (2,2 GiB): **1.936 MiB** (M1) y **1.771 MiB** (M2). Se hallaron además tres defectos graves, ya corregidos y comprobados (D1 a D3).
 
-**Queda abierto un defecto conocido, D4:** si la carga se corta a mitad de una página y nadie pulsa «Continuar» en 7 días, la importación se cierra con un recuento menor que lo que hay en la base (100 creados en el recuento, 150 productos en el catálogo). No borra datos y es poco frecuente, así que no frena B1. Lo arregla u6-32.
+**D4 está corregido (u6-32, 25-dic).** Si la carga se corta a mitad de una página y nadie pulsa «Continuar» en 7 días, la importación se cierra diciendo todo lo que quedó creado: 150 en el recuento y 150 en el catálogo. Los 50 de la página cortada salen como creados sin existencias.
 
-**Queda abierto otro, D5, y pesa más de lo que parecía:** con el servidor lento, a una página de 100 productos se le acaban los 13 s que tiene para las existencias. Los productos quedan creados pero sin inventario, y la pantalla lo dice con un motivo que no es el verdadero. En la corrida de las 13:35, con la máquina cargada, pasó en 5 de las 6 cargas grandes: **834 de 2.300 productos quedaron sin inventario**. Con la máquina más libre no pasó en ninguna, ni con 10.000 productos. No daña ni duplica datos y el recuento es honesto, pero **B1 no se entrega a `develop` sin u6-33**, que lo arregla (decisión del 25-dic a las 14:00). u6-32 (D4) va antes de publicar en `main`.
+**Queda abierto D5, y pesa más de lo que parecía:** con el servidor lento, a una página de 100 productos se le acaban los 13 s que tiene para las existencias. Los productos quedan creados pero sin inventario, y la pantalla lo dice con un motivo que no es el verdadero. En la corrida de las 13:35, con la máquina cargada, pasó en 5 de las 6 cargas grandes: **834 de 2.300 productos quedaron sin inventario**. Con la máquina más libre no pasó en ninguna, ni con 10.000 productos. No daña ni duplica datos y el recuento es honesto, pero **B1 no se entrega a `develop` sin u6-33**, que lo arregla (decisión del 25-dic a las 14:00).
 
 Antes de publicar en `main` faltan las personas y AWS ([`PUERTA-B1.md`](PUERTA-B1.md)). Quedan dos propuestas que no frenan B1: la búsqueda de repetidos en tiendas con muchos terceros (M5) y los proveedores con Ciudad y sin Dirección.
 
 ## Casos
 
-En todos, cuando la importación termina, el recuento de la pantalla suma lo recibido y la base tiene lo mismo, comprobado con SQL aparte. Hay dos salvedades, las dos por una carga cortada: mientras espera «Continuar» (C12) y si se cierra sola a los 7 días (R02a, defecto D4), en la base hay más productos de los que dice el recuento. Con una página lenta (D5) el recuento de productos sí cuadra: lo que falta es el inventario, y lo dice.
+En todos, cuando la importación termina, el recuento de la pantalla suma lo recibido y la base tiene lo mismo, comprobado con SQL aparte. Hay una salvedad: mientras una carga cortada espera «Continuar» (C12), en la base hay más productos de los que dice el recuento. Con una página lenta (D5) el recuento de productos sí cuadra: lo que falta es el inventario, y lo dice.
 
 | Caso | Qué hace la persona | Qué pasó |
 |---|---|---|
@@ -78,13 +78,13 @@ En todos, cuando la importación termina, el recuento de la pantalla suma lo rec
 | Caso | Resultado |
 |---|---|
 | R01 | Tomada por otra conexión, el barrido la salta y no borra ninguna de sus 20 filas; al soltarla, la purga en la pasada siguiente. El recuento y el original siguen |
-| R02a | La purga y «Continuar» encuentran a la vez una importación cortada, y **entra primero la purga**. «Continuar» recibe 409 y la importación queda cerrada con 100 creados y 50 pendientes, pero en la base hay **150** productos. Los otros 50 quedan sin inventario, sin asiento y sin ítem de la importación. Es el defecto D4, y el caso falla si estas cifras cambian. La purga no tocó las existencias ni los asientos que ya estaban: 10 filas con inventario y 90 con su aviso, antes y después (esa página sufrió D5) |
-| R02b | Lo mismo, y **entra primero «Continuar»**: 200, termina con 150 creados, y el barrido no la cierra ni le quita nada. 59 filas con inventario y 91 con su aviso, por D5 |
-| R03 | 1.625 barridos durante una carga de 400 productos: terminan los 400 y ninguna fila pierde nada por la purga. 338 quedaron sin inventario por D5, cada una con su aviso |
-| R04 | Un nombre de persona en el encabezado, la hoja, las celdas y filas con error: 0 apariciones en las tablas `import_*` tras purgar (sin contar `import_archive*`); antes estaba en 4 columnas: `import_tables.locator`, `import_tables.column_map` y `data` y `raw` de `import_staging_rows`. El nombre **nunca llegó** a `import_decisions` ni a los mensajes de error, así que ahí el 0 no prueba que la purga los limpie |
+| R02a | La purga y «Continuar» encuentran a la vez una importación cortada, y **entra primero la purga**. «Continuar» recibe 409 y la importación queda cerrada con 150 creados y 0 pendientes; en la base hay 150 productos, cada uno con su ítem. Los 50 de la página cortada salen sin existencias, y la importación dice cuáles son. El cierre no escribió productos, existencias ni asientos: 100 filas con inventario antes y después |
+| R02b | Lo mismo, y **entra primero «Continuar»**: 200, termina con 150 creados y los 150 con inventario, y el barrido no la cierra ni le quita nada |
+| R03 | 1.587 barridos durante una carga de 400 productos: terminan los 400 con su inventario y ninguna fila pierde nada por la purga |
+| R04 | Un nombre de persona en la hoja, un encabezado y las celdas, también de una fila con error: 0 apariciones en las tablas `import_*` tras purgar (sin contar `import_archive*`); antes estaba en 4 columnas: `import_tables.locator`, `import_tables.column_map` y `data` y `raw` de `import_staging_rows`. El nombre **nunca llegó** a `import_decisions` ni a los mensajes de error, así que ahí el 0 no prueba que la purga los limpie |
 | R05 | Una importación cancelada pierde sus filas en la primera pasada |
 
-Pasaron los 6 en una sola corrida (13:35 a 13:41).
+Pasaron los 6 en una sola corrida, repetida para u6-32 (15:29 a 15:33, commit `ae9d9d619d`). La de las 13:35, sobre `cf39ab021d`, también pasó los 6, pero con D4 anotado como defecto conocido en R02a y con D5 en R02a, R02b y R03.
 
 **Cómo se fuerza el orden en R02.** Otra conexión toma la fila de la importación; la primera operación llega a esperarla, la segunda se pone detrás, y al soltarla Postgres las deja pasar en ese orden. No depende de retrasos. Las existencias y los asientos se comparan con las filas que sí recibieron su inventario, y a las demás se les exige el aviso `stock_not_loaded`: al corte, en la fila, antes de purgar; al final, en el recuento.
 
@@ -138,12 +138,12 @@ M1, M2 y M3 se midieron en Node sin Jest, con el heap del worker de producción 
 | D1 | Elegía su Excel y la subida fallaba con «La importación cambió de estado». Crear la importación encolaba un análisis sin archivos y el worker la dejaba fallida. Era una carrera: falló en 11 de 12 intentos | Corregido en `f669b25e63`; C00 lo comprueba |
 | D2 | Las empresas de Alegra salían «30 nuevos, 0 errores» y al cargar fallaban las 30 (`missing_legal_name`) | Corregido en `72b94951ff`; C02 lo comprueba |
 | D3 | El celular de Alegra se perdía sin aviso cuando «Teléfono 1» venía vacío | Corregido en `72b94951ff`; C02 lo comprueba |
-| D4 | Un gerente carga 150 productos y el servidor se cae a mitad de una página. Si nadie pulsa «Continuar» en 7 días, la importación queda terminada con «100 creados, 50 pendientes», y ya no se puede continuar. Pero en su catálogo hay **150**: esos 50 existen sin existencias, sin asiento y sin nada que los una a la importación | **Abierto, dueña u6-32 (O2).** R02a lo deja escrito como defecto conocido y falla si cambia |
+| D4 | Un gerente carga 150 productos y el servidor se cae a mitad de una página. Si nadie pulsa «Continuar» en 7 días, la importación queda terminada con «100 creados, 50 pendientes», y ya no se puede continuar. Pero en su catálogo hay **150**: esos 50 existen sin existencias, sin asiento y sin nada que los una a la importación | Corregido en `ae9d9d619d` (u6-32); R02a lo comprueba |
 | D5 | Carga productos con cantidad mientras el servidor va lento. Los productos quedan creados, pero hasta 100 por página sin inventario ni asiento. La pantalla dice cuántos son, con el motivo «Otra operación estaba usando el producto en ese momento», que no es cierto: se acabó el tiempo | **Abierto, dueña u6-33 (O2).** Visto el 25-dic a las 12:42 y, en 5 cargas, de las 13:36 a las 13:49 |
 
-**D4, causa.** Los productos de una página se guardan antes que la transacción que registra sus ítems, sus existencias y sus asientos. «Continuar» reconoce lo que quedó de la página cortada (`page_mark`), pero el cierre automático (`ImportRetentionService` → `ImportRunControlService.closePartial`) solo cambia el estado: no los reconoce ni avisa.
+**D4, causa y arreglo.** Los productos de una página se guardan antes que la transacción que registra sus ítems, sus existencias y sus asientos. «Continuar» reconocía lo que quedó de la página cortada (`page_mark`), pero el cierre automático solo cambiaba el estado. Ahora `ImportRunControlService.closePartial` los reconoce en la misma transacción, con la función que ya usaban «Continuar» y «Deshacer». Si eso falla, la importación no se cierra ni pierde sus filas, y la pasada siguiente lo intenta otra vez.
 
-**D4, alcance.** Exige las dos cosas: un corte a mitad de página y 7 días sin continuar. Afecta como mucho a una página por cada tabla cortada (hasta 100 productos). No borra ni duplica nada, y no toca lo que ya estaba cargado. Mientras no se arregle, la salida es pulsar «Continuar» antes de los 7 días; después, esos productos se ven en el catálogo y se les pone el inventario a mano. Volver a subir el archivo no se lo pone: B1 los toma como «ya existen».
+**D4, lo que sigue igual.** El cierre no carga existencias: a esos productos se les pone el inventario a mano, porque al volver a subir el archivo B1 los toma como «ya existen». Un registro que la persona cambió, o que no se distingue de otro, queda como error por revisar y no cuenta como creado.
 
 **D5, qué pasó.** Las dos veces, con otros procesos pesados en la máquina:
 
