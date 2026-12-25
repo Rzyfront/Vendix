@@ -148,6 +148,8 @@ export interface StandardPrintDataModel {
     amount_received_formatted?: string;
     change_due?: number;
     change_due_formatted?: string;
+    /** Con varios cobros en efectivo: de cuál son `amount_received` y `change_due`. */
+    cash_tender_note?: string;
     valid_until?: string;
     valid_until_formatted?: string;
     /**

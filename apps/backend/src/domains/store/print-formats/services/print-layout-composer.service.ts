@@ -175,6 +175,24 @@ export class PrintLayoutComposerService {
   constructor(private readonly compiler: PrintTemplateCompilerService) {}
 
   /**
+   * Con varios cobros en efectivo, el texto propio de la tienda imprime recibido
+   * y vuelto con la aclaración de cuál son. Con uno solo, los datos no cambian.
+   */
+  private withCashTenderNote(data: StandardPrintDataModel): StandardPrintDataModel {
+    const doc = data?.document;
+    if (!doc?.cash_tender_note) return data;
+    const noted = (value?: string) => (value ? `${value} (${doc.cash_tender_note})` : value);
+    return {
+      ...data,
+      document: {
+        ...doc,
+        amount_received_formatted: noted(doc.amount_received_formatted),
+        change_due_formatted: noted(doc.change_due_formatted),
+      },
+    };
+  }
+
+  /**
    * Genera el HTML completo con CSS para imprimir o mostrar en preview
    */
   compose(
@@ -186,7 +204,7 @@ export class PrintLayoutComposerService {
   ): string {
     // Si la definición incluye una plantilla custom completa, se compila directamente
     if (definition.custom_template && definition.custom_template.trim().length > 0) {
-      const compiledCustom = this.compiler.compile(definition.custom_template, data, mode, tz);
+      const compiledCustom = this.compiler.compile(definition.custom_template, this.withCashTenderNote(data), mode, tz);
       return this.wrapInHtmlDocument(definition, compiledCustom.compiled);
     }
 
@@ -412,7 +430,7 @@ export class PrintLayoutComposerService {
     images?: PrintImageRenderContext,
   ): string {
     if (section.custom_content) {
-      return `<div class="print-section section-${this.compiler.escapeHtml(section.type)}" data-section-id="${this.compiler.escapeHtml(section.id || section.type)}">${this.compiler.compile(section.custom_content, data, mode, tz).compiled}</div>`;
+      return `<div class="print-section section-${this.compiler.escapeHtml(section.type)}" data-section-id="${this.compiler.escapeHtml(section.id || section.type)}">${this.compiler.compile(section.custom_content, this.withCashTenderNote(data), mode, tz).compiled}</div>`;
     }
 
     switch (section.type) {
@@ -1436,7 +1454,7 @@ export class PrintLayoutComposerService {
                       }
                     }
                     if (showItemDiscounts && item.discount_amount && Number(item.discount_amount) > 0) {
-                      sublines += `<br><small class="item-sub item-discount">Desc: -${String(item.discount_formatted || `$${Number(item.discount_amount).toLocaleString('es-CO')}`).replace(/^-/, '')}</small>`;
+                      sublines += `<br><small class="item-sub item-discount">Desc: -${String(item.discount_formatted || `$${Number(item.discount_amount).toLocaleString('es-CO')}`).replace(/^[-−]/, '')}</small>`;
                     }
                     if (showItemTaxes && item.tax_rate !== undefined && Number(item.tax_rate) > 0) {
                       sublines += `<br><small class="item-sub item-tax">${this.resolveTaxCode(item.tax_type)}: ${item.tax_rate}%</small>`;
@@ -1572,6 +1590,9 @@ export class PrintLayoutComposerService {
         ? this.compiler.escapeHtml(doc.amount_paid_formatted)
         : recvVal;
 
+    const tenderNote =
+      mode !== 'tokenized' && doc.cash_tender_note ? ` (${doc.cash_tender_note})` : '';
+
     const chgVal = mode === 'tokenized'
       ? '<span class="vendix-token-pill" data-token="order.change_due">&#123;&#123; money order.change_due &#125;&#125;</span>'
       : this.compiler.escapeHtml(doc.change_due_formatted || `$${Number(doc.change_due).toLocaleString('es-CO')}`);
@@ -1675,12 +1696,12 @@ export class PrintLayoutComposerService {
             </tr>` : ''}
             ${showRecv && (mode === 'tokenized' || Number(doc.amount_received) > 0) ? `
             <tr class="payment-info-row" data-element-id="f_recv" data-section-id="sec_totals" data-token="order.amount_received">
-              <td class="total-label">${this.compiler.escapeHtml(this.getFieldCustomLabel(section, 'f_recv', 'Recibido'))}:</td>
+              <td class="total-label">${this.compiler.escapeHtml(`${this.getFieldCustomLabel(section, 'f_recv', 'Recibido')}${tenderNote}`)}:</td>
               <td class="total-val">${recvVal}</td>
             </tr>` : ''}
             ${showChg && (mode === 'tokenized' || Number(doc.change_due) > 0) ? `
             <tr class="change-info-row" data-element-id="f_chg" data-section-id="sec_totals" data-token="order.change_due">
-              <td class="total-label">${this.compiler.escapeHtml(this.getFieldCustomLabel(section, 'f_chg', 'Cambio'))}:</td>
+              <td class="total-label">${this.compiler.escapeHtml(`${this.getFieldCustomLabel(section, 'f_chg', 'Cambio')}${tenderNote}`)}:</td>
               <td class="total-val">${chgVal}</td>
             </tr>` : ''}
           </table>
