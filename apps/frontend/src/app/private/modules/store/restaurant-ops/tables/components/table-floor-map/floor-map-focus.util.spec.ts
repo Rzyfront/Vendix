@@ -156,6 +156,88 @@ describe('floor-map-focus.util (QUI-1391)', () => {
     expect(back.y).toBeLessThan(right.y - 50);
   });
 
+  describe('salones incompletos, como «Mis mesas»', () => {
+    const without = (cols: number, rows: number, ...missing: number[]) => grid(cols, rows).filter((_, i) => !missing.includes(i + 1));
+    const only = (cols: number, rows: number, ...kept: number[]) => grid(cols, rows).filter((_, i) => kept.includes(i + 1));
+    const GAPS: Record<string, FloorPoint[]> = {
+      '3x3 sin la mesa 6': without(3, 3, 6),
+      '3x3 sin la mesa 4': without(3, 3, 4),
+      '3x3 sin la mesa 2': without(3, 3, 2),
+      '4x4 sin la mesa 8': without(4, 4, 8),
+      '5x3 sin la mesa 10': without(5, 3, 10),
+      '3 salteadas': only(5, 4, 1, 9, 12),
+      '5 salteadas': only(5, 4, 5, 11, 12, 18, 19),
+      '7 salteadas': only(5, 4, 2, 4, 6, 10, 13, 17, 20),
+      '10 salteadas': only(5, 4, 1, 3, 4, 7, 8, 10, 11, 14, 17, 20),
+      // Mesas corridas a mano, sin filas ni columnas exactas.
+      'muy torcido': [
+        [111, 115], [383, 97], [607, 105], [884, 81], [1112, 73], [99, 264], [385, 292],
+        [584, 288], [1108, 311], [606, 512], [831, 461], [136, 664], [609, 669], [836, 697],
+      ].map(([x, y]) => ({ x, y })),
+    };
+    const SCREENS = [[360, 420], [560, 360], [700, 400], [1100, 560], [1500, 700]].map(([width, height]) => ({ width, height }));
+    const OPPOSITE: Record<FloorDirection, FloorDirection> = { up: 'down', down: 'up', left: 'right', right: 'left' };
+
+    /** Recorre las flechas como el plano: cada una sabe cuál fue la anterior. */
+    const walk = (tables: FloorPoint[], screen: typeof size, keys: FloorDirection[]): FloorView[] => {
+      const zoom = wholeFloorZoom(tables, screen);
+      const mid = (at: number[]) => (Math.min(...at) + Math.max(...at)) / 2;
+      const views: FloorView[] = [
+        { x: screen.width / 2 - mid(tables.map((t) => t.x)) * zoom, y: screen.height / 2 - mid(tables.map((t) => t.y)) * zoom, zoom },
+      ];
+      let previous: FloorStep | null = null;
+      for (const direction of keys) {
+        const from: FloorView = views[views.length - 1];
+        const to: FloorView = focusFloorPart(tables, from, screen, direction, previous)!;
+        previous = { direction, from, to };
+        views.push(to);
+      }
+      return views;
+    };
+
+    for (const [name, tables] of Object.entries(GAPS)) {
+      it(`${name}: repetir una flecha nunca devuelve el mapa, no aleja y termina quieta`, () => {
+        for (const screen of SCREENS) {
+          for (const key of DIRECTIONS) {
+            for (const before of [null, ...DIRECTIONS.filter((d) => d !== key)]) {
+              const axis = key === 'up' || key === 'down' ? 'y' : 'x';
+              const sign = key === 'down' || key === 'right' ? 1 : -1;
+              const at = (v: FloorView) => ((axis === 'x' ? screen.width : screen.height) / 2 - v[axis]) / v.zoom;
+              const views = walk(tables, screen, [...(before ? [before] : []), ...Array<FloorDirection>(14).fill(key)]);
+              const context = `${screen.width}x${screen.height}, ${before ?? 'plano completo'}, ${key}`;
+              for (let i = before ? 2 : 1; i < views.length; i++) {
+                expect((at(views[i]) - at(views[i - 1])) * sign).withContext(`${context}, ${i}`).toBeGreaterThan(-1.5);
+                expect(views[i].zoom).withContext(`${context}, ${i}`).toBeGreaterThanOrEqual(views[i - 1].zoom);
+              }
+              expect(views[views.length - 1]).withContext(context).toEqual(views[views.length - 2]);
+            }
+          }
+        }
+      });
+
+      it(`${name}: tras combinar dos flechas, la contraria de cualquiera conserva el acercamiento`, () => {
+        for (const screen of SCREENS) {
+          for (const a of DIRECTIONS) {
+            for (const b of DIRECTIONS.filter((d) => d !== a && d !== OPPOSITE[a])) {
+              for (const back of [OPPOSITE[a], OPPOSITE[b]]) {
+                const views = walk(tables, screen, [a, b, back]);
+                expect(views[3].zoom).withContext(`${screen.width}, ${a}, ${b}, ${back}`).toBeCloseTo(views[2].zoom, 6);
+              }
+            }
+          }
+        }
+      });
+    }
+
+    it('3x3 sin la mesa 6: → repetida va a una mesa de la derecha y no al hueco', () => {
+      const screen = { width: 700, height: 400 };
+      const last = walk(GAPS['3x3 sin la mesa 6'], screen, Array<FloorDirection>(6).fill('right')).pop()!;
+      expect((screen.width / 2 - last.x) / last.zoom).toBeCloseTo(608, 3);
+      const y = (screen.height / 2 - last.y) / last.zoom;
+      expect(Math.min(Math.abs(y - 86), Math.abs(y - 490))).toBeLessThan(1);
+    });
+  });
+
   it('arriba y luego derecha enfoca la esquina superior derecha', () => {
     const tables = grid(10, 10);
     const view = press(tables, whole(tables), 'up', 'right');

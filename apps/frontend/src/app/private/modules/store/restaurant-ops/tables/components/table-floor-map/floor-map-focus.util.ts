@@ -116,8 +116,9 @@ const visibleAround = (tables: readonly FloorPoint[], axis: Axis, center: number
  *
  * El otro eje conserva su centro, siempre sobre mesas. `null` si no hay mesas.
  *
- * `previous` es la flecha anterior: si por falta de mesas ya cambió de franja en
- * este eje (→ que salta a la fila de arriba), esta conserva el acercamiento.
+ * `previous` es la flecha anterior: si esta es su contraria, o si por falta de mesas
+ * aquella ya cambió de franja en este eje (→ que salta a la fila de arriba), se
+ * conserva el acercamiento. Repetir la misma nunca mueve el mapa hacia atrás.
  */
 export function focusFloorPart(
   tables: readonly FloorPoint[],
@@ -169,12 +170,16 @@ export function focusFloorPart(
     y: (middle.y - view.y) / view.zoom,
   };
   const slack = CARD[axis] * 0.4;
+  const follows = !!previous && sameView(previous.to, view);
   const strayed =
-    !!previous &&
+    follows &&
     axisOf(previous.direction) === cross &&
-    sameView(previous.to, view) &&
-    Math.abs(previous.from.zoom - view.zoom) < 0.001 &&
-    Math.abs(previous.to[axis] - previous.from[axis]) / view.zoom > slack;
+    previous.from.zoom > whole * FLOOR_FOCUS.wholeMargin &&
+    Math.abs(center[axis] - (middle[axis] - previous.from[axis]) / previous.from.zoom) > slack;
+  // La contraria inmediata siempre conserva el acercamiento.
+  const reversed = follows && axisOf(previous.direction) === axis && previous.direction !== direction;
+  const repeated = follows && previous.direction === direction;
+  const keepsZoom = strayed || reversed;
   const isAhead = (part: readonly FloorPoint[]): boolean =>
     (middleOf(part, axis) - center[axis]) * (forward ? 1 : -1) > slack;
   const nextOf = (set: readonly FloorPoint[]): FloorPoint[] | undefined => {
@@ -197,7 +202,7 @@ export function focusFloorPart(
     // sobre esa mitad ya es haber elegido lado, y la contraria no debe acercar.
     const onHalf = partsOf(tables, axis, Infinity).some((half) => Math.abs(middleOf(half, axis) - center[axis]) <= slack);
     const undecided =
-      !strayed &&
+      !keepsZoom &&
       !onHalf &&
       halves.length === 2 &&
       halves.every((half) => spanOf(half, axis) <= reach(axis, view.zoom) + EPSILON) &&
@@ -208,11 +213,30 @@ export function focusFloorPart(
     return lookAt(last(halves), Math.max(view.zoom, fit), center[cross]);
   }
 
-  const beyond = nextOf(tables);
-  if (beyond) return lookAt(beyond, view.zoom, center[cross]);
+  // En la franja no hay más mesas hacia ese lado, pero en otra sí: va a ellas y
+  // toma su altura, para no quedar mirando el hueco. Si ya se ven, es el borde.
+  const sign = forward ? 1 : -1;
+  const seen = visibleAround(visible, axis, center[axis], reach(axis, view.zoom));
+  const ahead = tables.filter((t) => (t[axis] - center[axis]) * sign > slack);
+  if (ahead.some((t) => !seen.includes(t))) {
+    // Con el corte de todo el salón: un grupo que cabe completo no se separa.
+    const groups = partsOf(tables, axis, reach(axis, view.zoom))
+      .map((part) => part.filter((t) => ahead.includes(t)))
+      .filter((part) => part.length > 0);
+    return lookAt(groups[forward ? 0 : groups.length - 1], view.zoom, center[cross]);
+  }
 
   // Con una sola fila no hay otro lado que acercar: se queda donde está.
   const hasSides = partsOf(tables, axis, Infinity).length > 1;
-  const zoom = hasSides && !strayed ? Math.max(view.zoom, Math.min(closest, view.zoom * FLOOR_FOCUS.nextStep)) : view.zoom;
-  return lookAt(last(partsIn(band, reach(axis, zoom))), zoom, center[cross]);
+  const zoom = hasSides && !keepsZoom ? Math.max(view.zoom, Math.min(closest, view.zoom * FLOOR_FOCUS.nextStep)) : view.zoom;
+  // Ya en el borde y en el tope: repetir la flecha no lo mueve ni un poco.
+  if (repeated && zoom === view.zoom) return view;
+  const edge = last(partsIn(band, reach(axis, zoom)));
+  if ((middleOf(edge, axis) - center[axis]) * sign >= -EPSILON) return lookAt(edge, zoom, center[cross]);
+  // Repetir la flecha nunca devuelve el mapa: acerca sin perder el lado ganado,
+  // o se queda si así no cabría ninguna mesa. Si a mano se dejó el mapa fuera de
+  // las mesas, vuelve a ellas.
+  const kept = visibleAround(band, axis, center[axis], reach(axis, zoom));
+  if (kept.length === 0) return seen.length > 0 || repeated ? view : lookAt(edge, zoom, center[cross]);
+  return { ...lookAt(kept, zoom, center[cross]), [axis]: middle[axis] - center[axis] * zoom };
 }
