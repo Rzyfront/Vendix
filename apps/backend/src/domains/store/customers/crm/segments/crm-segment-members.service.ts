@@ -66,6 +66,8 @@ export interface MatchIdentifiersResult {
   matched: Map<string, number>;
   /** Identifiers without a customer of this store. */
   not_found: string[];
+  /** Matched identifiers several customers share → all of them. */
+  shared: Map<string, number[]>;
 }
 
 /** Customers added or removed in one request. */
@@ -450,25 +452,34 @@ export class CrmSegmentMembersService {
               )`)
         : [];
 
-    const byEmail = new Map<string, number>();
-    const byDocument = new Map<string, number>();
-    const byPhone = new Map<string, number>();
+    const byEmail = new Map<string, number[]>();
+    const byDocument = new Map<string, number[]>();
+    const byPhone = new Map<string, number[]>();
+    const keep = (index: Map<string, number[]>, key: string | null, id: number): void => {
+      if (key) index.set(key, [...(index.get(key) ?? []), id]);
+    };
     for (const row of rows) {
       const id = Number(row.id);
-      if (row.email) byEmail.set(row.email, id);
-      if (row.document) byDocument.set(row.document, id);
-      if (row.phone) byPhone.set(row.phone, id);
+      keep(byEmail, row.email, id);
+      keep(byDocument, row.document, id);
+      keep(byPhone, row.phone, id);
     }
     const matched = new Map<string, number>();
+    const shared = new Map<string, number[]>();
     const notFound: string[] = [];
     for (const value of values) {
-      const id = value.includes('@')
+      const ids = value.includes('@')
         ? byEmail.get(value.toLowerCase())
         : (byDocument.get(digitsOf(value)) ?? byPhone.get(phoneKey(value)));
-      if (id === undefined) notFound.push(value);
-      else matched.set(value, id);
+      if (!ids) {
+        notFound.push(value);
+        continue;
+      }
+      // The last one, as always; who needs to tell them apart reads `shared`.
+      matched.set(value, ids[ids.length - 1]);
+      if (ids.length > 1) shared.set(value, ids);
     }
-    return { matched, not_found: notFound };
+    return { matched, not_found: notFound, shared };
   }
 
   /** Adds the customers of an imported file ({@link matchIdentifiers}). */

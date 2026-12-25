@@ -4,7 +4,7 @@ import {
   type RequestContext,
 } from '../../../../../common/context/request-context.service';
 import type { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
-import type { CrmSegmentMembersService } from '../../../customers/crm/segments/crm-segment-members.service';
+import type { CrmSegmentMembersService, MatchIdentifiersResult } from '../../../customers/crm/segments/crm-segment-members.service';
 import type { ImportApplyPageCtx } from '../../apply/import-apply.types';
 import {
   importScopedQueryRaw,
@@ -22,6 +22,8 @@ import type {
 import {
   IMPORT_TARGET_PERMISSIONS,
   type FieldSpec,
+  type ImportDecisionKind,
+  type ImportDecisionOption,
   type ImportRowIssue,
   type ImportRowValidation,
   type ImportRunEffect,
@@ -65,13 +67,10 @@ import { collateralEffect, contextStoreId, loadCollateralRefs } from '../import-
 // ─── Catalog ────────────────────────────────────────────────────────────────
 
 /**
- * Decision card of the table with the chosen segment id. PENDING OUTSIDE THIS
- * UNIT (parent: contract u0-03 + §14.5, producer u2-04): `segment` is not in
- * the closed `IMPORT_DECISION_KINDS` and nothing produces the card, so today
- * it is never set. Until then a store with several segments needs the
- * «Segmento» column; without it the row is an error (`decision_required`).
+ * Card of the table with the chosen segment id. The staging opens and closes
+ * it with {@link CrmSegmentMembersImportTarget.segmentOptions}.
  */
-export const CRM_SEGMENT_DECISION = 'segment';
+export const CRM_SEGMENT_DECISION = 'segment' satisfies ImportDecisionKind;
 
 function chosenSegmentOf(decisions: unknown): string | null {
   const chosen = (decisions as Partial<Record<string, string>> | undefined)?.[CRM_SEGMENT_DECISION];
@@ -173,10 +172,8 @@ const issue = (
   severity: 'error' | 'warning' = 'error',
 ): ImportRowIssue => ({ ...(field ? { field } : {}), code, message, severity });
 
-/** Codes of the rows this target leaves out by itself: they are decided again. */
-const OWN_SKIP_CODES: ReadonlySet<string> = new Set(['already_member', 'duplicate_in_file']);
-const isOwnSkip = (row: ImportStagingRow): boolean =>
-  row.action === 'skip' && (row.issues ?? []).some((i) => OWN_SKIP_CODES.has(i.code));
+/** Members the pages of one validation pass already found (`scope.pass`). */
+const SEEN_PASS_KEY = 'crm_segment_members.seen';
 
 /** Accent- and case-insensitive key of a segment name. */
 const looseKey = (value: string): string =>
@@ -258,19 +255,13 @@ export class CrmSegmentMembersImportTarget implements ImportTargetHandler {
   ): Promise<Map<number, Resolution>> {
     const out = new Map<number, Resolution>();
     if (rows.length === 0) return out;
-    const segments = (
-      await rowsOf<SegmentRef>(
-        db,
-        importScopedSql`SELECT s."id", s."name" FROM "crm_segments" s
-          WHERE ${tenantSql({ store_id: storeId }, 's')} ORDER BY s."id"`,
-      )
-    ).map((s) => ({ id: Number(s.id), name: s.name }));
-    const { matched } = await this.members.matchIdentifiers(
+    const segments = await this.segmentsOf(db, storeId);
+    const found = await this.members.matchIdentifiers(
       rows.flatMap((row) => this.identifiersOf(row).map((i) => i.value)),
     );
     const chosen = chosenSegmentOf(decisions);
     for (const row of rows) {
-      const customer = this.resolveCustomer(row, matched);
+      const customer = this.resolveCustomer(row, found);
       const segment = this.resolveSegment(row, segments, chosen);
       const issues = [...customer.issues, ...segment.issues];
       out.set(
@@ -285,7 +276,7 @@ export class CrmSegmentMembersImportTarget implements ImportTargetHandler {
 
   private resolveCustomer(
     row: ImportStagingRow,
-    matched: ReadonlyMap<string, number>,
+    { matched, shared }: MatchIdentifiersResult,
   ): { id: number | null; issues: ImportRowIssue[] } {
     const given = this.identifiersOf(row);
     if (given.length === 0) {
@@ -295,18 +286,33 @@ export class CrmSegmentMembersImportTarget implements ImportTargetHandler {
     if (found.length === 0) {
       return { id: null, issues: [issue(given[0].field, 'not_found', CRM_SEGMENT_MEMBER_TEXTS.notCustomer)] };
     }
-    const ids = new Set(found.map((i) => matched.get(i.value)));
-    if (ids.size > 1) {
+    // Customers every datum of the row agrees on.
+    const [id, another] = found
+      .map((i) => shared.get(i.value) ?? [matched.get(i.value) as number])
+      .reduce((all, ids) => all.filter((candidate) => ids.includes(candidate)));
+    if (id === undefined) {
       return {
         id: null,
         issues: [issue(found[0].field, 'match_conflict', 'Los datos de la fila son de clientes distintos; deja solo los del cliente correcto')],
+      };
+    }
+    if (another !== undefined) {
+      return {
+        id: null,
+        issues: [
+          issue(
+            found[0].field,
+            'ambiguous',
+            `Varios clientes de la tienda tienen ${FIELD_LABELS[found[0].field]} de la fila; usa otro dato del cliente o agrégalo desde el segmento`,
+          ),
+        ],
       };
     }
     // Matched by one datum while another is not on file: say it, because it
     // may be somebody else who shares, for example, the phone.
     const missing = given.filter((i) => !matched.has(i.value));
     return {
-      id: matched.get(found[0].value) as number,
+      id,
       issues: missing.map((i) =>
         issue(
           i.field,
@@ -355,9 +361,38 @@ export class CrmSegmentMembersImportTarget implements ImportTargetHandler {
       issues: [
         segments.length === 0
           ? issue('segment', 'segment_not_found', 'La tienda no tiene segmentos; crea uno en Segmentos y vuelve a revisar')
-          : issue('segment', 'decision_required', 'Indica el segmento: agrega una columna «Segmento» con su nombre'),
+          : issue('segment', 'decision_required', 'Elige el segmento de estas filas en la tarjeta de la tabla'),
       ],
     };
+  }
+
+  private async segmentsOf(db: unknown, storeId: number): Promise<SegmentRef[]> {
+    const rows = await rowsOf<SegmentRef>(
+      db,
+      importScopedSql`SELECT s."id", s."name" FROM "crm_segments" s
+        WHERE ${tenantSql({ store_id: storeId }, 's')} ORDER BY s."id"`,
+    );
+    return rows.map((s) => ({ id: Number(s.id), name: s.name }));
+  }
+
+  /**
+   * Segments of the store the person chooses from, or `null` when there is
+   * nothing to ask: fewer than two, or every row with a customer datum says
+   * its own.
+   */
+  async segmentOptions(storeId: number, runId: number, table: { id: bigint }): Promise<ImportDecisionOption[] | null> {
+    const db = this.prisma.withoutScope();
+    const segments = await this.segmentsOf(db, storeId);
+    if (segments.length < 2) return null;
+    const [found] = await rowsOf<{ asks: boolean }>(
+      db,
+      importScopedSql`SELECT EXISTS (SELECT 1 FROM "import_staging_rows" r
+        WHERE ${tenantSql({ store_id: storeId }, 'r')} AND r."run_id" = ${runId} AND r."table_id" = ${table.id}
+          AND r."excluded" = false
+          AND COALESCE(btrim(r."data" ->> 'segment'), '') = ''
+          AND btrim(concat(r."data" ->> 'document', r."data" ->> 'email', r."data" ->> 'phone', r."data" ->> 'identifier')) <> '') AS asks`,
+    );
+    return found?.asks ? segments.map((s) => ({ value: String(s.id), label: s.name })) : null;
   }
 
   /** Members added by hand, among the given customers (`segment:customer`). */
@@ -387,11 +422,13 @@ export class CrmSegmentMembersImportTarget implements ImportTargetHandler {
     const resolutions = await this.resolveRows(
       db,
       storeId,
-      subset.filter((row) => row.action !== 'skip' || isOwnSkip(row)),
+      subset.filter((row) => row.action !== 'skip'),
       scope.decisions,
     );
     const current = await this.currentMembers(db, storeId, [...resolutions.values()].flatMap((r) => (r.ok ? [r] : [])));
-    const seen = new Map<string, ImportStagingRow>();
+    // A customer repeated in another page of the table also enters once.
+    const seen = (scope.pass?.get(SEEN_PASS_KEY) as Map<string, string> | undefined) ?? new Map<string, string>();
+    scope.pass?.set(SEEN_PASS_KEY, seen);
 
     return subset.map((row): ImportRowValidation => {
       const resolution = resolutions.get(row.id);
@@ -409,10 +446,10 @@ export class CrmSegmentMembersImportTarget implements ImportTargetHandler {
           status: 'warning',
           action: 'skip',
           existing_id: null,
-          issues: [issue(undefined, 'duplicate_in_file', `El cliente se repite en otra fila del archivo (${first.row_ref}); entra una sola vez`, 'warning')],
+          issues: [issue(undefined, 'duplicate_in_file', `El cliente se repite en otra fila del archivo (${first}); entra una sola vez`, 'warning')],
         };
       }
-      seen.set(key, row);
+      seen.set(key, row.row_ref);
       if (current.has(key)) {
         return {
           row_id: row.id,

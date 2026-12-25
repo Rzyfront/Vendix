@@ -79,6 +79,7 @@ function unit(
   segments: { id: number; name: string }[],
   customers: Record<string, number>,
   current: { segment_id: number; customer_id: number; created_by_user_id: number | null }[] = [],
+  shared: Record<string, number[]> = {},
 ) {
   const db = {
     $queryRaw: jest.fn(async (query: Prisma.Sql) => (query.sql.includes('"crm_segment_members"') ? current : segments)),
@@ -87,6 +88,7 @@ function unit(
     matchIdentifiers: jest.fn(async (values: string[]) => ({
       matched: new Map(values.filter((v) => customers[v]).map((v) => [v, customers[v]])),
       not_found: values.filter((v) => !customers[v]),
+      shared: new Map(values.filter((v) => shared[v]).map((v) => [v, shared[v]])),
     })),
     addMany: jest.fn(async (_segment: number, ids: number[]) => ({ added: ids.length, already: 0, not_found: [] as number[], total: null })),
   };
@@ -160,6 +162,25 @@ describe('CrmSegmentMembersImportTarget · rules of a row', () => {
     const twins = [{ id: 1, name: 'Médicos' }, { id: 2, name: 'Medicos' }];
     expect((await validate(unit(twins, people), [staging(1, { email: 'ana@x.co', segment: 'Medicos' })]))[0].action).toBe('create');
     expect(codes((await validate(unit(twins, people), [staging(1, { email: 'ana@x.co', segment: 'MEDICOS' })]))[0].issues)).toEqual(['ambiguous']);
+  });
+
+  it('a phone two customers share: another datum of the row tells who; alone, or with none in common → error', async () => {
+    const u = unit([VIP], { '300': 12, 'ana@x.co': 11, 'eva@x.co': 13 }, [], { '300': [11, 12] });
+    const result = await validate(u, [
+      staging(1, { phone: '300', segment: 'VIP' }),
+      staging(2, { phone: '300', email: 'ana@x.co', segment: 'VIP' }),
+      staging(3, { phone: '300', email: 'eva@x.co', segment: 'VIP' }),
+    ]);
+    expect(result.map((r) => [r.action, codes(r.issues)])).toEqual([['error', ['ambiguous']], ['create', []], ['error', ['match_conflict']]]);
+  });
+
+  it('a customer repeated in another page of the same validation enters once', async () => {
+    const u = unit([VIP], { 'ana@x.co': 11, '300': 11 });
+    const pass = new Map<string, unknown>();
+    const page = (row: ImportStagingRow) => as(STORE, () => u.target.validateRows([row], { table_id: '1', pass }));
+    const [first] = await page(staging(1, { email: 'ana@x.co', segment: 'VIP' }));
+    const [again] = await page(staging(700, { phone: '300', segment: 'VIP' }));
+    expect([first.action, again.action, codes(again.issues)]).toEqual(['create', 'skip', ['duplicate_in_file']]);
   });
 
   it('fails closed without a store in the context, or with another store at load', async () => {
@@ -251,6 +272,14 @@ describe('CrmSegmentMembersImportTarget · classification without AI (competing 
     expect(alone.target.key).not.toBe('crm_segment_members');
   });
 
+  it('«Segmento» without a datum of the customer is not a list of members', async () => {
+    const rows = (...headers: string[]) => [headers, headers.map((h) => (h === 'Precio' ? '500' : `${h} uno`)), headers.map((h) => (h === 'Precio' ? '600' : `${h} dos`))];
+    expect((await classify(rows('Nombre', 'Precio', 'Segmento'), { name: 'Productos', ai: false })).target.key).toBe('products');
+    for (const headers of [['Segmento', 'Descripción'], ['Segmento']]) {
+      expect((await classify(rows(...headers), { name: 'Hoja1', ai: false })).target.key).not.toBe('crm_segment_members');
+    }
+  });
+
   it('zero regression: lists of customers and products classify as before', async () => {
     const PRODUCTS = [['Nombre', 'SKU', 'Precio'], ['Tuerca', 'A1', '500'], ['Perno', 'A2', '600']];
     const cases: [string, string[][], ImportTargetKey | null][] = [
@@ -260,6 +289,7 @@ describe('CrmSegmentMembersImportTarget · classification without AI (competing 
       ['Hoja1', CUSTOMERS, null],
       ['Hoja1', CUSTOMERS.map((r) => r.slice(0, 4)), null],
       ['Hoja1', PRODUCTS, 'products'],
+      ['Productos', [['Nombre', 'Precio', 'Segmento'], ['Tuerca', '500', 'Hogar'], ['Perno', '600', 'Obra']], 'products'],
     ];
     const outcome = (t: Awaited<ReturnType<typeof classify>>) => ({
       key: t.target.key,

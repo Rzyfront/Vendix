@@ -68,6 +68,15 @@ export const IMPORT_TARGET_YIELDS_TO: Partial<
 };
 
 /**
+ * Required groups no field of the target says by itself: a member of a
+ * segment is found by any one of these, and without one there is no customer
+ * (a products list with «Segmento» is not a list of members).
+ */
+const IMPORT_TARGET_REQUIRED_GROUPS: Partial<Record<ImportTargetKey, readonly (readonly string[])[]>> = {
+  crm_segment_members: [['document', 'email', 'phone', 'identifier']],
+};
+
+/**
  * Targets R only recognises when a header or the sheet names them. A list of
  * rooms is «Código · Tipo · Piso», words any catalogue has: without
  * «Habitación» / «Cuarto» (or the Rooms context) it never wins nor ties in R,
@@ -176,7 +185,7 @@ export class RegistryCascadeTargetCatalog extends CascadeTargetCatalog {
       specs.set(handler.key, {
         key: handler.key,
         fields,
-        required_groups: requiredGroupsOf(handler, fields),
+        required_groups: [...requiredGroupsOf(handler, fields), ...(IMPORT_TARGET_REQUIRED_GROUPS[handler.key] ?? [])],
         movements: [...handler.movements],
         impact: (movement) =>
           typeof impactOf === 'function'

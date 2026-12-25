@@ -113,6 +113,13 @@ interface AsksLocation {
   ): Promise<ImportDecisionOption[] | null>;
 }
 
+const SEGMENT_TARGET = 'crm_segment_members';
+
+/** The segments target says which ones a table has to choose from. */
+interface AsksSegment {
+  segmentOptions(storeId: number, runId: number, table: Pick<StagingTableRecord, 'id'>): Promise<ImportDecisionOption[] | null>;
+}
+
 const isInitialStockSheet = (table: Pick<StagingTableRecord, 'target_key' | 'movement'>): boolean =>
   table.target_key === STOCK_TARGET && table.movement === INITIAL_STOCK;
 
@@ -219,6 +226,8 @@ export class ImportStagingValidationService {
       await this.repo.updateRows(ctx.tenant, run.id, rows.map((row) => this.project(ctx, row)));
     });
 
+    await this.syncSegmentCard(ctx);
+
     // 2. In-file duplicates of the whole table (GROUP BY match_key).
     const groups = ctx.handler ? await this.repo.duplicateGroups(ctx.tenant, run.id, tableId) : [];
     await this.applyDuplicates(ctx, groups, groups.map((g) => g.match_key));
@@ -260,12 +269,26 @@ export class ImportStagingValidationService {
   async revalidateRows(run: StagingRunRecord, tableId: bigint, rowIds: bigint[]): Promise<void> {
     if (rowIds.length === 0) return;
     const ctx = await this.contextOf(run, tableId);
+    if (this.comparesWholeTable(ctx.table)) {
+      await this.validateTable(run, tableId);
+      return;
+    }
     // What the rows said before the edit also decided the ones with their name.
     const before = ctx.existing?.homonymOf ? await this.rowsByIds(run.id, tableId, rowIds) : [];
     const touched = await this.validateSubset(ctx, rowIds);
     if (ctx.existing?.homonymOf) await this.redecideHomonyms(ctx, before, touched);
     await this.syncLocationCard(ctx);
     if (ctx.table.target_key === 'products' || isInitialStockSheet(ctx.table)) await this.revalidateStockSheets(run, ctx.table);
+  }
+
+  /**
+   * Two rows are the same member when they find the same customer, whatever
+   * they say (his email in one, his phone in the other): no `match_key` tells
+   * it, so an edit validates the whole table again. Otherwise the row left out
+   * for repeating the edited one would stay out.
+   */
+  comparesWholeTable(table: Pick<StagingTableRecord, 'target_key'>): boolean {
+    return table.target_key === SEGMENT_TARGET;
   }
 
   /**
@@ -303,6 +326,20 @@ export class ImportStagingValidationService {
     const options = asks ? await target?.locationOptions?.(run.store_id, run.id, table) : null;
     if (options) await this.decisions.ensure(run, { kind: 'location', table_id: table.id, impact: 'high', options });
     else await this.decisions.obsolete(run.id, table.id, 'location');
+  }
+
+  /**
+   * Card `segment` (§2.3 M12): with several segments and rows that do not say
+   * theirs, the person chooses one for the table. It asks before the rows are
+   * validated, so a choice that is no longer offered never reaches them.
+   */
+  private async syncSegmentCard(ctx: TableValidationContext): Promise<void> {
+    const { run, table, handler } = ctx;
+    if (!handler || table.target_key !== SEGMENT_TARGET) return;
+    const options = await (handler as unknown as Partial<AsksSegment>).segmentOptions?.(run.store_id, run.id, table);
+    if (options) await this.decisions.ensure(run, { kind: 'segment', table_id: table.id, impact: 'low', options });
+    else await this.decisions.obsolete(run.id, table.id, 'segment');
+    ctx.decisions = await this.decisions.resolvedOf(run.id, table.id);
   }
 
   /** {@link revalidateRows} without the homonyms of the file; returns the ids it validated. */
