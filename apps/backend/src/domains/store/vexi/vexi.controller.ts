@@ -66,6 +66,7 @@ import {
   voiceNotInPlanMessage,
 } from '../subscriptions/services/agent-quota.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
+import { appliedSummary } from '../../../ai-engine/tools/domains/read-back';
 
 /**
  * Vexi's non-realtime surface.
@@ -231,7 +232,7 @@ export class VexiController {
     // gets told. Extracted here rather than in the browser so the text that is
     // spoken and the text that is shown are the same string by construction —
     // two renderings of one truth, never two truths.
-    const summary = this.applySummary(output);
+    const summary = appliedSummary(output);
 
     // Marcar el plan NUNCA puede hacer fallar una escritura ya aplicada: solo se
     // registra el error.
@@ -478,34 +479,6 @@ export class VexiController {
     return this.responseService.success(
       await this.voiceConfirmations!.cancel(dto.session_id),
     );
-  }
-
-  /**
-   * The human sentence inside a tool's applied output.
-   *
-   * Write tools answer with `JSON.stringify({ summary, data, note })`, so the
-   * sentence is already written — by the code that made the change, which is the
-   * only place that knows what actually happened. Anything reconstructed out here
-   * from the arguments would describe the *request*, and those differ: a price
-   * change re-computes against the value in force at confirm time, not the one the
-   * preview showed.
-   *
-   * Returns null rather than a fallback phrase when there is nothing quotable. The
-   * caller decides what to say when the tool said nothing, and a generic "listo"
-   * invented here would be indistinguishable from one the tool meant.
-   */
-  private applySummary(output: string): string | null {
-    try {
-      const parsed = JSON.parse(output) as { summary?: unknown };
-      return typeof parsed?.summary === 'string' && parsed.summary.trim()
-        ? parsed.summary.trim()
-        : null;
-    } catch {
-      // Not every tool answers with JSON, and a plain-string answer is already
-      // the sentence — as long as it is short enough to be one.
-      const text = output?.trim();
-      return text && text.length <= 400 ? text : null;
-    }
   }
 
   /**

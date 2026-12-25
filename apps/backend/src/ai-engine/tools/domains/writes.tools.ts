@@ -34,6 +34,8 @@ import {
   VALID_TRANSITIONS,
 } from '../../../domains/store/orders/order-flow/order-flow.service';
 import { orderBalanceDue } from '../../../domains/store/orders/shared/pending-balance.util';
+import { ORDER_STATE_LABELS } from '../../../domains/store/orders/utils/order-labels.util';
+import { getSettledOrderAmount } from '../../../domains/store/payments/services/payment-validator.service';
 import { isCancelledCreditSale } from '../../../domains/store/orders/order-flow/credit-sale-closed.util';
 import { DispatchNotesService } from '../../../domains/store/dispatch-notes/dispatch-notes.service';
 import { CreateFromOrderDto } from '../../../domains/store/dispatch-notes/dto/create-from-order.dto';
@@ -1827,6 +1829,8 @@ const STATE_EFFECTS: Partial<Record<order_state_enum, string>> = {
     'Finalizar descuenta definitivamente el inventario y cierra la orden; si no hay existencias suficientes, la operación falla.',
 };
 
+const stateLabel = (state: string) => ORDER_STATE_LABELS[state] ?? state;
+
 interface OrderTransition {
   orderId: number;
   orderNumber: string;
@@ -1835,6 +1839,7 @@ interface OrderTransition {
   to: order_state_enum;
   forced: boolean;
   remainingBalance: number;
+  hasCollectedMoney: boolean;
 }
 
 interface DispatchPlan {
@@ -1946,6 +1951,7 @@ export function createOrderWriteTools(
         to,
         forced: !(VALID_TRANSITIONS[from] ?? []).includes(to),
         remainingBalance: orderBalanceDue(order),
+        hasCollectedMoney: getSettledOrderAmount(order).gt(0),
       },
     };
   }
@@ -2131,7 +2137,11 @@ export function createOrderWriteTools(
             `El flujo normal no permite pasar de "${transition.from}" a "${transition.to}"; se registrará como transición forzada con tu nombre y el motivo.`,
           );
         }
-        if (transition.to === 'cancelled' && transition.remainingBalance > 0) {
+        if (
+          transition.to === 'cancelled' &&
+          transition.remainingBalance > 0 &&
+          transition.hasCollectedMoney
+        ) {
           notes.push(
             `La orden tiene un saldo pendiente de ${transition.remainingBalance}: cancelarla no devuelve dinero ya cobrado.`,
           );
@@ -2191,10 +2201,10 @@ export function createOrderWriteTools(
           return JSON.stringify({
             ...cautionSummary(
               !check.verificado
-                ? `${transition.label}: se pidió pasarla de ${transition.from} a ${transition.to}, sin confirmar.`
+                ? `${transition.label}: se pidió pasarla de «${stateLabel(transition.from)}» a «${stateLabel(transition.to)}», sin confirmar.`
                 : reached
-                  ? `${transition.label}: ${transition.from} → ${transition.to}.`
-                  : `${transition.label}: quedó en ${check.quedo.estado}, no en ${transition.to}.`,
+                  ? `${transition.label}: ${stateLabel(transition.from)} → ${stateLabel(transition.to)}.`
+                  : `${transition.label}: quedó en «${stateLabel(check.quedo.estado)}», no en «${stateLabel(transition.to)}».`,
               warningsLine(avisos),
             ),
             data: {

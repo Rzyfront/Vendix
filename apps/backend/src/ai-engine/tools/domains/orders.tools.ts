@@ -473,9 +473,8 @@ function stateNote(
  * de pago, de contado; en las demás cobra el saldo completo sin avisar. Un
  * abono que no se va a respetar se rechaza aquí, antes de mover dinero.
  */
-function partialPaymentBlock(order: any, dto: PayOrderDto) {
+function partialPaymentBlock(order: any, dto: PayOrderDto, balance: number) {
   const cents = (value: number) => Math.round(value * 100);
-  const balance = orderBalanceDue(order);
   if (dto.amount == null || cents(dto.amount) >= cents(balance)) return null;
   if (dto.payment_type === PaymentType.DIRECT && requiresPaymentRegistration(order)) {
     return null;
@@ -503,6 +502,18 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
   /** Relee la orden con la misma lectura de su pantalla. */
   const readOrderBack = <R>(orderId: number, project: (order: any) => R) =>
     readBack(() => ordersService.findOne(orderId), project, 'get_order');
+
+  /**
+   * Lo que `payOrder` va a cobrar: el saldo menos el anticipo retenido de la
+   * atención, con la misma lectura que usa el cobro (y sus mismos rechazos).
+   */
+  async function chargeableBalance(orderId: number, order: any) {
+    const deposit =
+      order.service_session_id != null
+        ? await orderFlowService.previewServiceSessionHeldDeposit(orderId)
+        : 0;
+    return { deposit, balance: num(Math.max(orderBalanceDue(order) - deposit, 0)) };
+  }
 
   /**
    * A code tells Vex "nothing was applied", so it needs two proofs: the service
@@ -1897,7 +1908,22 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             message: `La orden está en estado '${order.state}': ya no acepta cobros. Revisa sus pagos con get_order.`,
           };
         }
-        const partialBlock = partialPaymentBlock(order, validated.dto);
+        let charge: Awaited<ReturnType<typeof chargeableBalance>>;
+        try {
+          charge = await chargeableBalance(orderId, order);
+        } catch (error: any) {
+          const info = describeToolError(error);
+          return {
+            status: 'error',
+            target: `Cobrar orden ${order.order_number} de ${customerName(order)}`,
+            changes: [],
+            message: info.message,
+            ...(info.code && { errorCode: info.code }),
+            domain: 'orders',
+          };
+        }
+        const { balance, deposit } = charge;
+        const partialBlock = partialPaymentBlock(order, validated.dto, balance);
         if (partialBlock) {
           return {
             status: 'error',
@@ -1921,7 +1947,6 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             domain: 'orders',
           };
         }
-        const balance = orderBalanceDue(order);
         return {
           status: 'ok',
           target: `Cobrar orden ${order.order_number} de ${customerName(order)}`,
@@ -1942,6 +1967,9 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               to: `Método #${validated.dto.store_payment_method_id} (${validated.dto.payment_type})`,
             },
           ],
+          ...(deposit > 0 && {
+            message: `El saldo ya descuenta el anticipo de ${deposit}.`,
+          }),
           domain: 'orders',
         };
       },
@@ -1988,7 +2016,9 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
                 'Lee la orden con get_order para ver su estado actual.',
             });
           }
-          const partialBlock = partialPaymentBlock(fresh, validated.dto);
+          before = orderFootprint(fresh);
+          const { balance } = await chargeableBalance(orderId, fresh);
+          const partialBlock = partialPaymentBlock(fresh, validated.dto, balance);
           if (partialBlock) {
             return JSON.stringify({
               error: partialBlock.message,
@@ -1996,7 +2026,6 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               next_step: partialBlock.next_step,
             });
           }
-          before = orderFootprint(fresh);
           await orderFlowService.payOrder(orderId, validated.dto);
           const seen = new Set((fresh.payments ?? []).map((p: any) => p.id));
           const check = await readOrderBack(orderId, (order) => {

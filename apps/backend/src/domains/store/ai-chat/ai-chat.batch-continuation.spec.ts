@@ -436,6 +436,75 @@ describe('QUI-1295 · Write-batch continuation (pure helpers + AIChatService)', 
       });
     });
 
+    describe('tarjeta individual aprobada (QUI-1371)', () => {
+      const applied = (result: object) => ({
+        id: 12,
+        role: 'tool',
+        content: '',
+        created_at: new Date(),
+        metadata: null,
+        tool_calls: [
+          { name: 'pay_order', arguments: {}, result: JSON.stringify(result) },
+        ],
+      });
+      const proposal = (id: number) => ({
+        id,
+        role: 'assistant',
+        content: 'Revisa la tarjeta.',
+        created_at: new Date(),
+        metadata: { pending_confirmation: { tool: 'pay_order' } },
+        tool_calls: null,
+      });
+      const acknowledgement = {
+        id: 13,
+        role: 'assistant',
+        content: 'El cambio se envió, pero no pude confirmar cómo quedó.',
+        created_at: new Date(),
+        metadata: null,
+        tool_calls: null,
+      };
+      const goalFor = async (messages: any[]) => {
+        const h = buildHarness({ batch: null, messages });
+        return h.runInCtx(async () => {
+          const streamId = await h.service.createStreamIntent(445, {
+            continuation: 'approved',
+            skip_user_message: true,
+          });
+          await drain(h.service.sendMessageStream(445, streamId));
+          return h.runAgentStream.mock.calls[0][0].goal as string;
+        });
+      };
+
+      it('Vex recibe los valores guardados', async () => {
+        const goal = await goalFor([
+          proposal(11),
+          applied({ verificado: true, quedo: { saldo_pendiente: 0, pagado: 59500 } }),
+        ]);
+        expect(goal).toContain('"pagado":59500');
+        expect(goal).not.toContain('NO se pudo confirmar');
+      });
+
+      it('si no se pudo releer, Vex recibe que quedó sin confirmar, no solo «ya quedó aplicado»', async () => {
+        const goal = await goalFor([
+          proposal(11),
+          applied({ verificado: false, nota: 'Compruébalo con get_order.' }),
+          acknowledgement,
+        ]);
+        expect(goal).toContain('Compruébalo con get_order.');
+        expect(goal).toContain('NO se pudo confirmar');
+      });
+
+      it('no arrastra lo aplicado en un turno anterior', async () => {
+        const goal = await goalFor([
+          proposal(10),
+          applied({ verificado: false, nota: 'Vieja.' }),
+          acknowledgement,
+          proposal(14),
+        ]);
+        expect(goal).not.toContain('Vieja.');
+      });
+    });
+
     it('double trigger / second tab is a silent no-op and never invokes the model twice', async () => {
       const h = buildHarness();
       await h.runInCtx(async () => {

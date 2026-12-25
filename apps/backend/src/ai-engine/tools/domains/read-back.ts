@@ -49,6 +49,31 @@ export function cautionSummary(
   };
 }
 
+const UNCONFIRMED_SUMMARY =
+  'El cambio se envió, pero no pude confirmar cómo quedó. Revísalo antes de repetirlo.';
+
+/**
+ * La línea que se guarda en la conversación y se lee en voz alta al aplicar una
+ * tarjeta: el `summary` de la herramienta o, si no pudo releer, el aviso de que
+ * quedó sin confirmar. Sin nada que decir devuelve null; no se inventa un «listo».
+ */
+export function appliedSummary(output: string): string | null {
+  try {
+    const parsed = JSON.parse(output) as {
+      summary?: unknown;
+      verificado?: unknown;
+    } | null;
+    if (typeof parsed?.summary === 'string' && parsed.summary.trim()) {
+      return parsed.summary.trim();
+    }
+    return parsed?.verificado === false ? UNCONFIRMED_SUMMARY : null;
+  } catch {
+    // No toda herramienta responde JSON: un texto corto ya es la frase.
+    const text = output?.trim();
+    return text && text.length <= 400 ? text : null;
+  }
+}
+
 /** Los avisos de una operación en una línea; si son varios, lo dice antes. */
 export function warningsLine(avisos: readonly unknown[]): string | null {
   if (!avisos.length) return null;

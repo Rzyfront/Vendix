@@ -1466,6 +1466,57 @@ describe('orders.tools · contrato T4', () => {
         );
       });
 
+      describe('atención de estación con anticipo retenido', () => {
+        const withDeposit = () => {
+          const built = buildTools();
+          built.deps.ordersService.findOne.mockResolvedValue({
+            ...UNPAID,
+            state: 'created',
+            service_session_id: 77,
+          });
+          (built.deps.orderFlowService as any).previewServiceSessionHeldDeposit =
+            jest.fn().mockResolvedValue(20000);
+          built.deps.orderFlowService.payOrder.mockResolvedValue({});
+          return built;
+        };
+
+        it('el saldo menos el anticipo es el cobro completo, no un abono', async () => {
+          const { deps, tools } = withDeposit();
+          const args = { ...ABONO, amount: 80000 };
+          const card = await preview(tools, 'pay_order', args);
+          expect(card.status).toBe('ok');
+          expect(card.changes[0]).toMatchObject({ from: 80000, to: 0 });
+          expect(card.message).toContain('anticipo de 20000');
+          await run(tools, 'pay_order', args);
+          expect(deps.orderFlowService.payOrder).toHaveBeenCalledWith(
+            301,
+            expect.objectContaining({ amount: 80000 }),
+          );
+        });
+
+        it('un abono menor se rechaza y ofrece lo que falta de verdad', async () => {
+          const { deps, tools } = withDeposit();
+          const answer = await run(tools, 'pay_order', ABONO);
+          expect(answer.next_step).toContain('(80000)');
+          expect(deps.orderFlowService.payOrder).not.toHaveBeenCalled();
+        });
+
+        it('si el anticipo cubre la cuenta, no sale tarjeta ni se cobra', async () => {
+          const { deps, tools } = withDeposit();
+          (deps.orderFlowService as any).previewServiceSessionHeldDeposit.mockRejectedValue(
+            new VendixHttpException(
+              ErrorCodes.SERVICE_DEPOSIT_010,
+              'El anticipo cubre toda la cuenta: no hay saldo por cobrar.',
+            ),
+          );
+          const card = await preview(tools, 'pay_order', ABONO);
+          expect(card.status).toBe('error');
+          expect(card.errorCode).toBe('SERVICE_DEPOSIT_010');
+          expect((await run(tools, 'pay_order', ABONO)).error).toBeTruthy();
+          expect(deps.orderFlowService.payOrder).not.toHaveBeenCalled();
+        });
+      });
+
       it('el saldo completo escrito a mano se cobra en una orden recién creada', async () => {
         const { deps, tools } = buildTools();
         deps.ordersService.findOne.mockResolvedValue({ ...UNPAID, state: 'created' });

@@ -4,6 +4,7 @@ import { fullName, formatDocument } from '../_adapters/customer.adapter';
 import { toolErrorMessage } from '../tool-error-guide';
 import { withReadMany } from '../read-many';
 import { givenArg } from '../tool-args.validator';
+import { orderBalanceDue } from '../../../domains/store/orders/shared/pending-balance.util';
 
 export interface CustomerToolDeps {
   customersService: CustomersService;
@@ -575,9 +576,9 @@ export function createCustomerTools(deps: CustomerToolDeps): RegisteredTool[] {
             ),
           },
           open_balance: {
-            orders_with_balance: openBalance?._count?._all ?? 0,
-            amount_due: round2(toAmount(openBalance?._sum?.remaining_balance)),
-            note: 'Suma de remaining_balance de órdenes vivas (excluye canceladas, reembolsadas y borradores).',
+            orders_with_balance: openBalance.orders,
+            amount_due: round2(openBalance.amount),
+            note: 'Suma del saldo por cobrar de órdenes vivas (excluye canceladas, reembolsadas y borradores).',
           },
           bookings_count: bookingsCount,
           recent_orders: recentOrders.map((order) => ({
@@ -587,7 +588,7 @@ export function createCustomerTools(deps: CustomerToolDeps): RegisteredTool[] {
             channel: order.channel,
             total: round2(toAmount(order.grand_total)),
             paid: round2(toAmount(order.total_paid)),
-            balance: round2(toAmount(order.remaining_balance)),
+            balance: orderBalanceDue(order),
             created_at: isoDate(order.created_at),
             completed_at: isoDate(order.completed_at),
           })),

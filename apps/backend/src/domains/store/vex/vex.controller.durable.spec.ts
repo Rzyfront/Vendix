@@ -106,6 +106,37 @@ describe('Vex durable objective aliases', () => {
     );
   });
 
+  it.each([
+    [
+      'sin poder releer: avisa que quedó sin confirmar',
+      { verificado: false, nota: 'No lo repitas.' },
+      expect.stringContaining('no pude confirmar cómo quedó'),
+    ],
+    [
+      'la línea propia de la herramienta manda',
+      { verificado: false, summary: 'Orden 7: sin confirmar.' },
+      'Orden 7: sin confirmar.',
+    ],
+    ['confirmado y sin nada que advertir: no inventa un «listo»', { verificado: true, quedo: {} }, null],
+  ])('tarjeta individual aplicada, %s (QUI-1371)', async (_name, output, summary) => {
+    const c = fixture();
+    c.planState.applyDurableEffect.mockResolvedValue({
+      output: JSON.stringify(output),
+      result: { status: 'ok', effect_status: 'applied' },
+    });
+    const answer = await c.applyPlanStep({
+      conversation_id: 1,
+      plan_id: 'plan',
+      step_id: 's1',
+      plan_token: 'approved-token',
+    });
+    expect(answer.summary).toEqual(summary);
+    expect(c.activity.recordAppliedNarration).toHaveBeenCalledWith({
+      conversationId: 1,
+      summary,
+    });
+  });
+
   it('synthesizes message audio on demand via VexiSpeechService without depending on VexiEnabledGuard', async () => {
     const c = fixture();
     const segments = [
