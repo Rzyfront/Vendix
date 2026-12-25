@@ -2391,6 +2391,7 @@ export class RefundFlowService {
             // asiento). Sin retención `cash_refund === total_refund`.
             total: cashRefund,
             refundId: completedRefund.id,
+            orderId,
           },
           tx,
         );
@@ -4421,6 +4422,43 @@ export class RefundFlowService {
     }
   }
 
+  /**
+   * QUI-1397 — una tienda sin caja abierta, o que no registra los pagos que no son
+   * efectivo, no deja movimientos. Lo que un pago con billetera ya devolvió se lee
+   * entonces de los abonos: nunca vuelve a la billetera más de lo que se pagó con ella.
+   */
+  private async countWalletCredits(
+    db: Prisma.TransactionClient | StorePrismaService,
+    orderId: number,
+    payments: { id: number; type: string | null; amount: number }[],
+    alreadyRefunded: Map<number, number>,
+  ): Promise<void> {
+    const wallet = payments.filter((p) => p.type === 'wallet').sort((a, b) => a.id - b.id);
+    if (!wallet.length) return;
+    const client = db as Prisma.TransactionClient;
+    const refunds = await client.refunds.findMany({
+      where: { order_id: orderId, payment_id: { in: wallet.map((p) => p.id) } },
+      select: { id: true },
+    });
+    if (!refunds.length) return;
+    const credits = await client.wallet_transactions.findMany({
+      where: {
+        type: 'credit', state: 'completed', reference_type: 'refund',
+        reference_id: { in: refunds.map((row) => row.id) },
+      },
+      select: { amount: true },
+    });
+    let left = credits.reduce((sum, row) => sum + toCents(row.amount), 0);
+    for (const payment of wallet) {
+      const credited = Math.min(left, toCents(payment.amount));
+      left -= credited;
+      alreadyRefunded.set(
+        payment.id,
+        Math.max(alreadyRefunded.get(payment.id) ?? 0, fromCents(credited)),
+      );
+    }
+  }
+
   private async buildRefundMovementTramos(input: {
     refundMethod: string;
     effectiveChannel: EffectiveRefundChannel;
@@ -4429,6 +4467,7 @@ export class RefundFlowService {
     typeByPaymentId: Map<number, string | null>;
     total: number;
     refundId: number;
+    orderId: number;
   },
   db?: Prisma.TransactionClient,
   ): Promise<{ payment_id: number | null; amount: number; method: string }[]> {
@@ -4453,6 +4492,9 @@ export class RefundFlowService {
           rows
             .filter((r) => r.payment_id != null)
             .map((r) => [r.payment_id as number, Number(r._sum.amount ?? 0)]),
+        );
+        await this.countWalletCredits(
+          db ?? this.prisma, input.orderId, input.channelPayments, alreadyRefunded,
         );
       } catch (error) {
         this.logger.error(

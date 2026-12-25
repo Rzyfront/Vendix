@@ -1623,6 +1623,33 @@ describe('RefundFlowService — refund overhaul invariants', () => {
         });
       });
 
+      it.each([
+        ['acredita solo lo pagado con ella', 0, 69500],
+        ['si una devolución anterior ya acreditó una parte, solo el resto', 50000, 19500],
+        ['si ya se acreditó todo, nada más', 69500, 0],
+      ])('pago mezclado, sin movimientos de caja: %s', async (_name, before, credited) => {
+        const mock = mockPrisma as any;
+        const findMany = mock.refunds.findMany;
+        mock.cash_register_movements = { groupBy: jest.fn().mockResolvedValue([]) };
+        mock.refunds.findMany = jest.fn(async (args: any) =>
+          args?.where?.payment_id?.in?.includes(100) ? [{ id: 1500 }, { id: 1501 }] : []);
+        mock.wallet_transactions = {
+          findMany: jest.fn(async () => (before ? [{ amount: before }] : [])),
+        };
+        try {
+          const { creditForRefund, event } = await refundOriginal([
+            { id: 100, amount: 69500, type: 'wallet' }, { id: 101, amount: 119000, type: 'card' },
+          ]);
+          expect(event).toMatchObject({ amount: 119000 });
+          expect(creditForRefund.mock.calls.map(([, amount]) => amount)).toEqual(credited ? [credited] : []);
+          expect(mock.wallet_transactions.findMany).toHaveBeenCalledWith(expect.objectContaining({
+            where: expect.objectContaining({ reference_type: 'refund', reference_id: { in: [1500, 1501] } }),
+          }));
+        } finally {
+          mock.refunds.findMany = findMany;
+        }
+      });
+
       it('no acredita un pago en efectivo ni un bono', async () => {
         for (const type of ['cash', 'voucher']) {
           const { creditForRefund } = await refundOriginal([{ id: 100, amount: 119000, type }]);

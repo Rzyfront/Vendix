@@ -230,9 +230,9 @@ function build(sold: Sale = SIMPLE) {
     { isAreaEnabled: async () => true, isSubflowEnabled: async () => true } as any,
     { recordFailure: jest.fn(), recordSkip: jest.fn() } as any,
   );
-  let ledgerDown = false;
+  let ledgerDown: boolean | number = false;
   const post = (event: any) => {
-    if (ledgerDown) throw new Error('contabilidad caída');
+    if (ledgerDown === true || ledgerDown === event.source_id) throw new Error('contabilidad caída');
     const lines = (event.lines as any[]).filter(Boolean);
     const side = (key: string) => lines.reduce((acc, line) => acc + cents(line[key]), 0);
     if (side('debit_amount') !== side('credit_amount')) {
@@ -320,7 +320,8 @@ function build(sold: Sale = SIMPLE) {
   return {
     delivery, emitter, processor, retries, answer, total, tax, settled,
     rows: (name: string) => list(name),
-    ledgerDown: (down: boolean) => { ledgerDown = down; },
+    /** Con un número, solo falla el asiento de esa devolución. */
+    ledgerDown: (down: boolean | number) => { ledgerDown = down; },
     /** El cobro en línea y su asiento. */
     charge: async () => {
       if (withheld) {
@@ -832,6 +833,47 @@ describe('QUI-1397 — devolución directa de un pago en línea', () => {
     await h.delivery.deliver(h.retries[0]);
     expect(h.entries()).toHaveLength(1);
     expect(h.balance()).toEqual({});
+  });
+
+  describe.each([['sin factura', false], ['con factura', true]])('dos devoluciones cuyo asiento falló (%s)', (_n, invoiced) => {
+    const returnBoth = async (amounts: [number, number], down: boolean | number) => {
+      const h = build();
+      if (invoiced) h.invoice();
+      await h.chargeIn(...amounts);
+      h.ledgerDown(down);
+      await h.directOf(99);
+      h.rows('payments')[0].state = 'refunded';
+      await h.directOf(100);
+      expect(h.rows('orders')[0].state).toBe('refunded');
+      return h;
+    };
+    const pending = (h: Harness) => deliveries(h).filter((row) => !row.resolved_at).map((row) => row.source_id);
+
+    it.each([
+      ['la primera', [0, 1]],
+      ['la última', [1, 0]],
+    ])('reintentar antes %s deja todo en cero', async (_name, order) => {
+      const h = await returnBoth([59500, 59500], true);
+      expect(pending(h)).toEqual([900, 901]);
+      h.ledgerDown(false);
+      for (const index of order) await h.delivery.deliver(deliveries(h)[index].id);
+      expect(h.entries()).toHaveLength(2);
+      expect(pending(h)).toEqual([]);
+      expect(h.balance()).toEqual({});
+    });
+
+    it('si solo falla la primera, la última la espera y al reintentar salen las dos', async () => {
+      const h = await returnBoth([20000, 99000], 900);
+      expect(h.entries()).toHaveLength(0);
+      expect(pending(h)).toEqual([900, 901]);
+      expect(h.retries).toContain(deliveries(h)[1].id);
+      await expect(h.delivery.deliver(deliveries(h)[1].id)).rejects.toThrow('devolución anterior');
+      h.ledgerDown(false);
+      await h.delivery.deliver(deliveries(h)[1].id);
+      expect(h.entries()).toHaveLength(2);
+      expect(pending(h)).toEqual([]);
+      expect(h.balance()).toEqual({});
+    });
   });
 
   /** Lo que restan los reportes: las columnas de todas las devoluciones. */

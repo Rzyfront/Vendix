@@ -2258,11 +2258,11 @@ describe('Entrega del reembolso manual con un fallo dentro de su transacción (Q
       },
     };
     /** Like PostgreSQL: an error leaves nothing of the transaction. */
-    const $transaction = async (run: (client: any) => Promise<void>) => {
+    const $transaction = async (run: (client: any) => Promise<unknown>) => {
       const entries = [...t.accounting_entries];
       const failures = t.accounting_entry_failures.map((row) => ({ ...row }));
       try {
-        await run(tx);
+        return await run(tx);
       } catch (error) {
         t.accounting_entries = entries;
         t.accounting_entry_failures = failures;
