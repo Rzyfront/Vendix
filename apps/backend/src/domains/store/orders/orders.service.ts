@@ -6038,31 +6038,27 @@ export class OrdersService {
                 ? Number(address.longitude)
                 : undefined,
           };
-          itemsForShippingCalc = dto.items.flatMap((it, index) =>
-            typeof it.product_id !== 'number' ? [] : [{
+          itemsForShippingCalc = dto.items
+            .filter((it): it is typeof it & { product_id: number } =>
+              typeof it.product_id === 'number',
+            )
+            .map((it) => ({
               product_id: it.product_id,
               quantity: Number(it.quantity || 0),
               // Round 3 MAJOR #7 — server-owned price. Trusting the client
               // `total_price` (or anything the operator typed in the editor)
               // lets a manipulated row bias the shipping calculator; here we
               // derive the price the shipping calculator needs from
-              // `final_unit_price × line units` (weight, or quantity over the
-              // price scale; same multiplier as the POS cart) so the rate the server picks
+              // `final_unit_price × quantity` so the rate the server picks
               // never depends on a client-supplied total. The original
               // `total_price` is still accepted by the rest of the editor
               // (recomputed server-side in step 11).
-              price: roundMoney(
+              price:
                 Number(it.final_unit_price ?? it.unit_price ?? 0) *
-                  resolveLineUnits({
-                    quantity: it.quantity,
-                    weight: it.weight,
-                    price_unit_quantity: priceUnits.priceUnitByIndex[index],
-                  }),
-              ),
+                Number(it.quantity || 0),
               weight: it.weight ? Number(it.weight) : undefined,
               product_type: (it as any).product_type,
-            }],
-          );
+            }));
         }
       }
 
