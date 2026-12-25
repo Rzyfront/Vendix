@@ -1,3 +1,5 @@
+import { PANEL_ORDER_KEY, type PanelOrder } from '@common/access/panel-order';
+import { toStoredPanelOrder, type StoredPanelOrder } from '@common/utils/panel-order.util';
 import {
   READING_CONFIG_KEY,
   mergeReadingPreferences,
@@ -648,7 +650,8 @@ export class AuthService {
     const { config } = updateSettingsDto;
 
     // Cada una de estas llaves tiene su propia ruta de guardado:
-    // `banner_dismissals` (QUI-1286) y `reading` (QUI-1395). El cliente manda
+    // `banner_dismissals` (QUI-1286), `panel_order` (QUI-1392) y `reading`
+    // (QUI-1395). El cliente manda
     // aquí su `config` completo, que puede venir viejo de otra sesión: se
     // ignoran esas llaves y se conservan las del servidor.
     let nextConfig = config;
@@ -662,7 +665,11 @@ export class AuthService {
           ? (existing.config as Record<string, any>)
           : {};
       nextConfig = { ...config };
-      for (const key of [BANNER_DISMISSALS_CONFIG_KEY, READING_CONFIG_KEY]) {
+      for (const key of [
+        BANNER_DISMISSALS_CONFIG_KEY,
+        PANEL_ORDER_KEY,
+        READING_CONFIG_KEY,
+      ]) {
         delete nextConfig[key];
         if (stored[key] !== undefined) nextConfig[key] = stored[key];
       }
@@ -751,6 +758,38 @@ export class AuthService {
       });
       return next;
     });
+  }
+
+  /**
+   * QUI-1392 · Guarda el orden del panel de quien inició sesión, sin tocar el
+   * resto de su configuración (`panel_ui` incluido). Sin orden que guardar se
+   * quita la llave y vuelve a seguir el de la tienda. La fila se bloquea para
+   * que dos guardados seguidos no se pisen.
+   */
+  async savePanelOrder(
+    userId: number,
+    order: PanelOrder,
+  ): Promise<StoredPanelOrder | null> {
+    const next = toStoredPanelOrder(order);
+
+    await this.prismaService.$transaction(async (tx: any) => {
+      await tx.$queryRaw`SELECT 1 FROM user_settings WHERE user_id = ${userId} FOR UPDATE`;
+      const existing = await tx.user_settings.findUnique({
+        where: { user_id: userId },
+        select: { config: true },
+      });
+      const { [PANEL_ORDER_KEY]: previous, ...config } = (existing?.config ??
+        {}) as Record<string, any>;
+      if (!next && previous === undefined) return;
+
+      const updated = next ? { ...config, [PANEL_ORDER_KEY]: next } : config;
+      await tx.user_settings.upsert({
+        where: { user_id: userId },
+        update: { config: updated, updated_at: new Date() },
+        create: { user_id: userId, config: updated },
+      });
+    });
+    return next;
   }
 
   /**

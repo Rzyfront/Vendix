@@ -620,59 +620,7 @@
   </app-modal>
 
   <!-- Modals -->
-  <app-add-items-modal
-    [isOpen]="isAddItemsOpen()"
-    [loading]="isAddingItems()"
-    [accountLines]="accountLines()"
-    [searchByCategories]="searchByCategoriesEnabled()"
-    [tableLayout]="tableLayoutEnabled()"
-    (isOpenChange)="isAddItemsOpen.set($event)"
-    (addItems)="onAddItems($event)"
-  />
-
-  @if (checkoutEnabled()) {
-    <app-split-order-modal
-      [(isOpen)]="isSplitOpen"
-      [orderId]="session()?.order_id ?? null"
-      [items]="items()"
-      (splitCompleted)="onSplitCompleted($event)"
-    />
-  }
-
-  <app-transfer-table-modal
-    [isOpen]="isTransferOpen()"
-    [table]="transferSourceTable()"
-    [tables]="[]"
-    [mode]="tableMoveMode()"
-    [orderId]="session()?.order_id ?? null"
-    (isOpenChange)="isTransferOpen.set($event)"
-    (confirmed)="onTransferConfirmed($event)"
-    (reassigned)="onReassignmentConfirmed($event)"
-  />
-
-  @if (canChargeToRoom()) {
-    <app-room-charge-modal
-      [isOpen]="isRoomChargeOpen()"
-      [amount]="orderTotal()"
-      [busy]="isChargingRoom()"
-      (confirmed)="onRoomChargeConfirmed($event)"
-      (closed)="isRoomChargeOpen.set(false)"
-    />
-  }
-
-  @if (checkoutEnabled()) {
-    <app-table-payment-modal
-      [isOpen]="isPayOpen()"
-      [total]="amountToCharge()"
-      [tipBase]="tipBase()"
-      [replaceableTip]="voidedTip()"
-      [tableName]="session()?.table?.name ?? ''"
-      [orderId]="session()?.order_id ?? null"
-      [isProcessing]="isPaying()"
-      (isOpenChange)="isPayOpen.set($event)"
-      (pay)="onPay($event)"
-    />
-  }
+  <app-table-account-windows [account]="this" />
 
   <app-table-payment-modal
     [isOpen]="isConfirmOpen()"
@@ -683,24 +631,6 @@
     (isOpenChange)="isConfirmOpen.set($event)"
     (confirmPayment)="onConfirmPayment($event)"
     (receiptChanged)="onPaymentReceiptChanged()"
-  />
-
-  <app-assign-customer-modal
-    [isOpen]="isAssignCustomerOpen()"
-    [current]="customer()"
-    [isProcessing]="isAssigningCustomer()"
-    (isOpenChange)="isAssignCustomerOpen.set($event)"
-    (assign)="onAssignCustomer($event)"
-  />
-
-  <app-quick-status-modal
-    [isOpen]="isQuickStatusOpen()"
-    [table]="session()?.table ?? null"
-    [historySteps]="tableStatusSteps()"
-    [historyExpanded]="statusModalShowsHistory()"
-    subtitleText="Cambia el estado de la mesa o revisa su historial."
-    (isOpenChange)="isQuickStatusOpen.set($event)"
-    (changed)="onTableStatusChanged($event)"
   />
 
   <app-kitchen-confirm-modal

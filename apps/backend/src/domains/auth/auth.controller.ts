@@ -37,6 +37,7 @@ import { SwitchEnvironmentDto } from './dto/switch-environment.dto';
 import { MarkPanelUiSeenDto } from './dto/mark-panel-ui-seen.dto';
 import { SaveBannerDismissalsDto } from './dto/save-banner-dismissals.dto';
 import { SaveReadingPreferencesDto } from './dto/save-reading-preferences.dto';
+import { SavePanelOrderDto } from './dto/save-panel-order.dto';
 import { Public } from './decorators/public.decorator';
 import { Roles } from './decorators/roles.decorator';
 import { RolesGuard } from './guards/roles.guard';
@@ -401,6 +402,21 @@ export class AuthController {
   ) {
     const reading = await this.authService.saveReadingPreferences(req.user.id, body);
     return this.responseService.success({ reading }, 'Preferencias guardadas');
+  }
+
+  /**
+   * QUI-1392 · Orden del panel de quien inició sesión. El usuario sale del
+   * token: nadie ordena el panel de otro por aquí, ni enciende o apaga módulos.
+   */
+  @Put('panel-order')
+  @ApiOperation({ summary: 'Guardar el orden de mi panel' })
+  @ApiBearerAuth()
+  async savePanelOrder(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: SavePanelOrderDto,
+  ) {
+    const panel_order = await this.authService.savePanelOrder(req.user.id, body);
+    return this.responseService.success({ panel_order }, 'Orden del panel guardado');
   }
 
   @Put('intended-plan')

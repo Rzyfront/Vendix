@@ -50,7 +50,7 @@ export interface FiscalConfigChecklist {
 /**
  * Read-only fiscal configuration checklist for the Centro Fiscal.
  *
- * Re-uses {@link FiscalStatusService.buildWizardPrefill} as the single source
+ * Re-uses the wizard prefill ({@link FiscalStatusService.readChecklistSources}) as the single source
  * of truth for everything the activation wizard already verifies (identity,
  * DIAN, PUC, period, taxes, mappings, payroll) and only adds the read-only
  * counters the wizard does not cover: active withholding concepts, active
@@ -95,16 +95,21 @@ export class FiscalConfigChecklistService {
       ],
     };
 
+    // QUI-1396: one read of the wizard sources feeds the checklist, the areas'
+    // state and the pending list.
+    const sources = this.fiscalStatus.readChecklistSources({
+      organization_id,
+      store_id,
+    });
+
     const [
-      prefill,
-      status,
+      { prefill, emission_sources: status },
       withholdingCount,
       resolutionCount,
       uvt,
       emission_pending,
     ] = await Promise.all([
-        this.fiscalStatus.buildWizardPrefill({ organization_id, store_id }),
-        this.fiscalStatus.read(organization_id, store_id),
+        sources,
         client.withholding_concepts.count({
           where: { organization_id, is_active: true, ...entityScope },
         }),
@@ -116,7 +121,9 @@ export class FiscalConfigChecklistService {
           year: currentYear,
           accounting_entity_id,
         }),
-        this.pending.all({ organization_id, store_id }),
+        this.pending.all({ organization_id, store_id }, () =>
+          sources.then((s) => s.emission_sources),
+        ),
       ]);
 
     const uvtComplete = Boolean(uvt && !uvt.is_fallback);

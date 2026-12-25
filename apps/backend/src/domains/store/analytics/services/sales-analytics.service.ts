@@ -1069,15 +1069,17 @@ export class SalesAnalyticsService {
         COUNT(DISTINCT o.id) AS order_count,
         COALESCE(SUM(oi.units), 0) AS units_sold
       FROM orders o
-      LEFT JOIN (
-        SELECT order_id, SUM(quantity) AS units
-        FROM order_items
-        -- [resid-fiscal] — Excluir cancelados del trend de unidades
-        -- vendidas por período (los dos queries que comparten este
-        -- LEFT JOIN — trend bucketed y trend intradía).
-        WHERE cancelled_at IS NULL
-        GROUP BY order_id
-      ) oi ON oi.order_id = o.id
+      -- QUI-1396: LATERAL suma solo los artículos de las órdenes del período;
+      -- agrupar aparte recorría los de todas las tiendas.
+      LEFT JOIN LATERAL (
+        SELECT SUM(items.quantity) AS units
+        FROM order_items items
+        WHERE items.order_id = o.id
+          -- [resid-fiscal] — Excluir cancelados del trend de unidades
+          -- vendidas por período (los dos queries que comparten este
+          -- LEFT JOIN — trend bucketed y trend intradía).
+          AND items.cancelled_at IS NULL
+      ) oi ON TRUE
       WHERE o.store_id = ${storeId}
         AND o.state IN ('delivered', 'finished')
         AND o.created_at >= ${startDate}
@@ -1142,17 +1144,22 @@ export class SalesAnalyticsService {
         COUNT(DISTINCT o.id) AS order_count,
         COALESCE(SUM(oi.units), 0) AS units_sold
       FROM orders o
-      LEFT JOIN (
-        SELECT order_id, SUM(quantity) AS units
-        FROM order_items
-        -- [resid-fiscal] — Excluir cancelados del trend de unidades
-        -- vendidas por período (los dos queries que comparten este
-        -- LEFT JOIN — trend bucketed y trend intradía).
-        WHERE cancelled_at IS NULL
-        GROUP BY order_id
-      ) oi ON oi.order_id = o.id
+      -- QUI-1396: LATERAL suma solo los artículos de las órdenes del período;
+      -- agrupar aparte recorría los de todas las tiendas.
+      LEFT JOIN LATERAL (
+        SELECT SUM(items.quantity) AS units
+        FROM order_items items
+        WHERE items.order_id = o.id
+          -- [resid-fiscal] — Excluir cancelados del trend de unidades
+          -- vendidas por período (los dos queries que comparten este
+          -- LEFT JOIN — trend bucketed y trend intradía).
+          AND items.cancelled_at IS NULL
+      ) oi ON TRUE
       WHERE o.store_id = ${storeId}
         AND o.state IN ('delivered', 'finished')
+        -- QUI-1396: cota amplia (un día local dura 25 h como mucho) para poder
+        -- usar el índice; el día exacto lo decide la condición siguiente.
+        AND o.created_at >= (NOW() AT TIME ZONE 'UTC') - INTERVAL '26 hours'
         AND (o.created_at AT TIME ZONE 'UTC' AT TIME ZONE ${tzSql})::date
             = (NOW() AT TIME ZONE ${tzSql})::date
         ${channel ? Prisma.sql`AND o.channel = ${channel}::order_channel_enum` : Prisma.empty}

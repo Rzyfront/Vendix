@@ -203,15 +203,17 @@
                   >
                     <app-icon name="file-text" [size]="14" slot="icon" /> Ver cuenta
                   </app-button>
-                  <app-button
-                    variant="ghost"
-                    size="sm"
-                    class="shrink-0 [&_button]:min-h-10 [&_button]:min-w-10 sm:[&_button]:min-h-0 sm:[&_button]:min-w-0"
-                    [ariaLabel]="'Opciones de ' + card.name"
-                    (clicked)="tableOptions.emit(card.table)"
-                  >
-                    <app-icon name="settings" [size]="14" slot="icon" />
-                  </app-button>
+                  @if (actionTableIds().has(card.table.id)) {
+                    <app-button
+                      variant="ghost"
+                      size="sm"
+                      class="shrink-0 [&_button]:min-h-10 [&_button]:min-w-10 sm:[&_button]:min-h-0 sm:[&_button]:min-w-0"
+                      [ariaLabel]="'Opciones de ' + card.name"
+                      (clicked)="openOptions($event, card.table)"
+                    >
+                      <app-icon name="more-horizontal" [size]="16" slot="icon" />
+                    </app-button>
+                  }
                 </div>
               </li>
             }

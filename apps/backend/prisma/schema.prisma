@@ -4364,6 +4364,7 @@ model refund_items {
   // trail of historic refunds without blocking account deletion.
   bank_account_id         Int?
   created_at              DateTime?            @default(now()) @db.Timestamp(6)
+  @@index([order_item_id])
   order_items             order_items          @relation(fields: [order_item_id], references: [id], onUpdate: NoAction)
   refunds                 refunds              @relation(fields: [refund_id], references: [id], onUpdate: NoAction)
   credit_note_refund_items credit_note_refund_items[]
@@ -5018,6 +5019,7 @@ model stock_reservations {
   users               users?                  @relation(fields: [user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
   @@index([organization_id, reserved_for_type, reserved_for_id])
+  @@index([reserved_for_id, reserved_for_type])
   @@index([organization_id, location_id, status])
   @@index([organization_id, expires_at, status])
   @@index([product_id, status])

@@ -383,6 +383,12 @@
   --color-primary-on-tint: color-mix(in srgb, var(--color-primary) 50%, var(--color-text-primary));
   --color-success-dark: color-mix(in srgb, var(--color-success) 78%, #000);
 
+  /* Permisos (QUI-1392): índigo fijo, para no confundirlos con los módulos, que
+     usan el primario del comercio. Los tintes se adaptan al modo activo. */
+  --color-permission: #6366f1;
+  --color-permission-50: color-mix(in srgb, var(--color-permission) 12%, var(--color-surface));
+  --color-permission-on-tint: color-mix(in srgb, var(--color-permission) 60%, var(--color-text-primary));
+
   /* Texto: `--color-text` (≈100 usos) siempre quiso decir el texto primario, y
      `--color-text-tertiary` el más apagado de los tres. */
   --color-text: var(--color-text-primary);

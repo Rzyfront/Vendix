@@ -359,7 +359,13 @@ jobs:
           src/domains/store/data-collection/template-json/template-json.contract.parity.spec.ts
           src/common/constants/document-types.spec.ts
           src/domains/store/data-collection/template-json/template-json.contract.spec.ts
+          src/common/access/panel-order.parity.spec.ts
+          src/domains/auth/panel-order.spec.ts
+          src/domains/store/settings/settings.service.panel-order.spec.ts
+          src/domains/store/stores/stores.panel-order.spec.ts
           src/domains/auth/permission-role-coverage.guard.spec.ts
+          src/domains/auth/permission-catalog.guard.spec.ts
+          src/domains/store/roles/role-people-count.spec.ts
           src/domains/auth/store-security-permission.spec.ts
           src/domains/store/shipping/controllers/shipping-write-permissions.spec.ts
           src/domains/store/shipping/shipping-zone-management.spec.ts
@@ -968,6 +974,10 @@ jobs:
           src/domains/store/accounts-receivable/accounts-receivable.lifecycle.spec.ts
           src/domains/store/accounts-receivable/services/credit-surplus.service.spec.ts
           src/domains/store/analytics/services/financial-analytics.service.spec.ts
+          src/domains/store/analytics/services/sales-analytics.trends.spec.ts
+          src/domains/store/stores/stores.dashboard-stats.spec.ts
+          src/common/services/fiscal-status.checklist-sources.spec.ts
+          src/domains/fiscal-operations/services/fiscal-config-checklist.service.spec.ts
           src/domains/store/analytics/services/payments-analytics.service.spec.ts
           src/domains/store/orders/order-flow/order-flow.partial-cancel.spec.ts
           src/domains/store/orders/order-flow/order-flow.history.spec.ts
@@ -1371,6 +1381,7 @@ jobs:
           --progress=false
           --include='**/core/app-update/*.spec.ts'
           --include='**/shared/components/update-notice/update-notice.component.spec.ts'
+          --include='**/shared/components/role-permissions/*.spec.ts'
           --include='**/shared/components/list-search-bar/list-search-bar.component.spec.ts' --include='**/shared/components/table/table.component.spec.ts'
           --include='**/support-document/platform-support-document.component.spec.ts'
           --include='**/invoice-sections/invoice-section-aiu.component.spec.ts'
@@ -1378,6 +1389,9 @@ jobs:
           --include='**/interceptors/auth.interceptor.spec.ts'
           --include='**/store/settings/security/security-settings.component.spec.ts'
           --include='**/core/store/auth/auth.reducer.spec.ts'
+          --include='**/core/utils/panel-order.util.spec.ts'
+          --include='**/core/services/panel-order.service.spec.ts'
+          --include='**/shared/components/module-card/module-card.component.spec.ts'
           --include='**/core/store/notifications/notifications.effects.spec.ts'
           --include='**/core/services/environment-switch.service.spec.ts'
           --include='**/core/services/ui-scale.service.spec.ts'
@@ -1614,8 +1628,12 @@ jobs:
           --include='**/restaurant-ops/tables/services/admin-tables-sse.service.spec.ts'
           --include='**/shared/components/confirmation-modal/confirmation-modal.component.spec.ts'
           --include='**/restaurant-ops/tables/pages/tables-floor-page/tables-floor-page.component.spec.ts'
+          --include='**/restaurant-ops/tables/pages/tables-floor-page/tables-floor-page.actions.spec.ts'
           --include='**/restaurant-ops/tables/pages/tables-floor-page/tables-floor-page.embedded.spec.ts'
           --include='**/restaurant-ops/tables/components/occupied-tables-board/occupied-tables-board.component.spec.ts'
+          --include='**/restaurant-ops/tables/components/table-actions-menu/table-actions-menu.component.spec.ts'
+          --include='**/restaurant-ops/tables/components/table-quick-actions/table-quick-actions.component.spec.ts'
+          --include='**/restaurant-ops/tables/utils/table-actions.util.spec.ts'
           --include='**/restaurant-ops/tables/components/add-items-modal/add-items-modal.component.spec.ts'
           --include='**/restaurant-ops/tables/components/table-item-line/table-item-line.component.spec.ts'
           --include='**/restaurant-ops/tables/components/table-item-groups/table-item-groups.component.spec.ts'
