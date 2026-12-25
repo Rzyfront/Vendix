@@ -115,7 +115,7 @@
             [tables]="tables()"
             [editable]="true"
             (tableClicked)="openEdit($event)"
-            (tableMoved)="onTableMoved($event)"
+            (tablesRepositioned)="onTablesRepositioned($event)"
             (tableReleased)="load()"
           />
         }

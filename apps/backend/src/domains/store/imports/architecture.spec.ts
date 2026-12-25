@@ -737,6 +737,8 @@ const NOT_BULK: Record<string, string> = {
     SINGLE_RECORD,
   'domains/store/tables/tables.controller.ts#TablesController.update':
     SINGLE_RECORD,
+  'domains/store/tables/tables.controller.ts#TablesController.updatePositions':
+    SELECTION_ACTION,
   'domains/store/templates/variables/template-variables.controller.ts#TemplateVariablesController.validate':
     READ_ONLY,
   'domains/store/vex/vex.controller.ts#VexController.blockInteraction':
