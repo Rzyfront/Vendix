@@ -163,7 +163,7 @@ export const CODEMODE_ALLOWLIST: readonly CodeModeAllowlistEntry[] = Object.free
   { name: 'preview_withholding', domain: 'withholding', version: '1', permissions: ['withholding:read'], parameters_hash: '918c48f6bbe07990095cddad28bc7dbc95841228f7269ebe219afa0bed638534' },
   { name: 'propose_crm_segments', domain: 'customers', version: '1', permissions: ['store:customers:read'], parameters_hash: '0c4a053c4df110e906fe7f6f51655b32c5c62344cbdb8b93ca4aed709528f3f7' },
   { name: 'quote_lodging_availability', domain: 'lodging', version: '1', permissions: ['store:lodging:reservations:read'], parameters_hash: 'd7fcbf857cb4edcbe2e6e9127b2c22d489e5e8813ff61a6a685f62d6a75e55c3' },
-  { name: 'review_product_taxes', domain: 'products', version: '1', permissions: ['store:products:read'], parameters_hash: '710af5b87f3c37cc61df1877e25ac96ad38b329df52a3c6d4ca092df041d0fcf' },
+  { name: 'review_product_taxes', domain: 'products', version: '1', permissions: ['store:products:read'], parameters_hash: '82833c7d56bdc648602dfd066576dc98fbfa38b628ced39ca5e1e42484f9dec0' },
   { name: 'simulate_year_end_close', domain: 'fiscal', version: '1', permissions: ['store:fiscal:close:read'], parameters_hash: '94e1e1b3574ecfba4527029746f9f6d9d074ba12365d32fa58f67f887344d79c' },
   { name: 'validate_coupon', domain: 'marketing', version: '1', permissions: ['store:coupons:validate'], parameters_hash: 'a0f7444a8c784ccc86e5cf198a4b18f9a91ae3820e2d0174a9adfc30db6e2b4f' },
   { name: 'validate_exogenous_readiness', domain: 'withholding', version: '1', permissions: ['store:exogenous:preview'], parameters_hash: 'ef178294ac9566c5fe1bd99b5d82e6e4b60de56eb9dd6197720f973fc170aba6' },

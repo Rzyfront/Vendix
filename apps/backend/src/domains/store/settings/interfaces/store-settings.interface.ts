@@ -874,6 +874,11 @@ export interface CashRegisterSettings {
    * el cierre impreso no cambia.
    */
   include_products_in_close?: boolean;
+  /**
+   * QUI-1378 — «Canceladas y devueltas» del cierre impreso y del correo: listado
+   * corto o solo los totales. Ausente = `true` (con listado).
+   */
+  reversals_detail_in_close?: boolean;
 }
 
 export interface TipsSettings {

@@ -235,6 +235,66 @@ describe('CashSessionCloseDataProvider', () => {
       expect(html).toContain('$16.710');
     });
 
+    // QUI-1378 — canceladas y devueltas.
+    const reversals = () => ({
+      cancellations: { count: 17, total: 90000, tax: 4200 },
+      refunds: { count: 1, total: 10000, tax: 1597 },
+      money: { cash_out: 10000, other_out: 0, never_entered: 80000, unrecorded_cash: 0, to_return: 0, cash_due: 0 },
+      in_both: 1,
+      unassigned: 0,
+      unexplained: { count: 1, total: 25000 },
+      show_detail: true,
+      rows: [
+        { kind: 'cancellation', order_id: 8, order_number: 'POS-0008', at: '2026-12-06T18:00:00.000Z', total: 25000, reason: null, unexplained: 1 },
+        { kind: 'refund', order_id: 9, order_number: 'POS-0009', at: '2026-12-06T19:00:00.000Z', total: 10000, reason: '<b>Frío</b>', unexplained: 0 },
+      ],
+      more: 3,
+    });
+
+    it('sin reversals el cierre no cambia (sin «Canceladas y devueltas»)', async () => {
+      expect(await render(() => undefined)).not.toContain('Canceladas y devueltas');
+    });
+
+    it('dice si no se pudieron cargar y si alguna no tiene caja', async () => {
+      expect(await render((cr) => (cr.reversals_failed = true))).toContain(
+        'No se pudieron cargar las canceladas y devueltas',
+      );
+      expect(await render((cr) => (cr.reversals = { ...reversals(), unassigned: 2 }))).toContain(
+        '2 cancelaciones o devoluciones de este turno no tienen caja identificada',
+      );
+    });
+
+    it('con reversals pinta cantidad, valor, impuesto, listado, «y N más» y lo que falta explicar', async () => {
+      const html = await render((cr) => (cr.reversals = reversals()));
+      expect(html).toContain('Canceladas y devueltas');
+      expect(html).toContain('Canceladas (17)');
+      expect(html).toContain('$90.000');
+      expect(html).toContain('$4.200');
+      expect(html).toContain('(!) #POS-0008');
+      expect(html).toContain('Sin motivo · Sin explicación');
+      expect(html).toContain('&lt;b&gt;Frío&lt;/b&gt;');
+      expect(html).toContain('y 3 más');
+      expect(html).toContain('1 orden está en los dos grupos: no la sumes dos veces');
+      expect(html).toContain('Cancelado sin cobrar (nunca entró)');
+      expect(html).toContain('(!) 1 entregado sin explicación');
+    });
+
+    it('dice aparte lo que falta devolver y el efectivo que no ha salido de caja', async () => {
+      const money = { ...reversals().money, to_return: 100000, cash_due: 50000 };
+      const html = await render((cr) => (cr.reversals = { ...reversals(), money }));
+      expect(html).toMatch(/Pendiente por devolver[^$]*\$100\.000/);
+      expect(html).toMatch(/Efectivo por salir de caja[^$]*\$50\.000/);
+      expect(await render((cr) => (cr.reversals = reversals()))).not.toMatch(/Pendiente por devolver|Efectivo por salir de caja/);
+    });
+
+    it('solo totales: sin listado, con el total completo y lo que falta explicar', async () => {
+      const html = await render((cr) => (cr.reversals = { ...reversals(), show_detail: false }));
+      expect(html).toContain('Canceladas (17)');
+      expect(html).not.toContain('POS-0008');
+      expect(html).not.toContain('y 3 más');
+      expect(html).toContain('sin explicación');
+    });
+
     it('escapa el HTML del detalle', async () => {
       const html = await render((cr) => {
         cr.inflows = [

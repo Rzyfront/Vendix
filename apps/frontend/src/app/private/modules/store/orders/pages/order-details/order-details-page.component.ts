@@ -1407,6 +1407,7 @@ export function orderEventLabel(
     customer_changed: 'Cliente cambiado',
     item_delivered: 'Ítem entregado',
     item_cancelled: 'Ítem cancelado',
+    item_outcome_explained: 'Aclaró qué pasó con un producto entregado',
     item_delivery_reverted: 'Entrega de ítem revertida',
     shipping_assigned: 'Envío asignado',
   };

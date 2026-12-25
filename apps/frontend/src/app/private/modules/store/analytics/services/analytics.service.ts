@@ -1,10 +1,11 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable, throwError } from 'rxjs';
-import { catchError, shareReplay, tap } from 'rxjs/operators';
+import { catchError, map, shareReplay, tap } from 'rxjs/operators';
 import { environment } from '../../../../../../environments/environment';
 import { registerStoreSwitchReset } from '../../../../../core/utils/store-scoped-cache';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
+import type { CashSessionOptionRow } from '../../shared/utils/cash-session-option.util';
 import {
   ApiResponse,
   AnalyticsResponse,
@@ -477,6 +478,8 @@ export interface ReversalMovement {
   cost: number | null;
   refund_method: string | null;
   minutes_since_payment: number | null;
+  /** QUI-1378 — delivered, cancelled and nobody said what happened to it. */
+  unexplained?: boolean;
 }
 
 export interface ReversalSaleFields {
@@ -1389,6 +1392,19 @@ export class AnalyticsService {
         { params: this.buildParams(query) },
       ),
     );
+  }
+
+  /** QUI-1378 — cash sessions of the period, for the session filter. */
+  getCashSessionOptions(params: {
+    date_from: string;
+    date_to: string;
+  }): Observable<CashSessionOptionRow[]> {
+    return this.http
+      .get<ApiResponse<{ sessions: CashSessionOptionRow[] }>>(
+        this.getApiUrl('sales/cash-session-options'),
+        { params },
+      )
+      .pipe(map((response) => response.data?.sessions ?? []));
   }
 
   getSaleReversalsSummary(
