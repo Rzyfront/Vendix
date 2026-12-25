@@ -29,6 +29,15 @@ const LINES = {
   cap: { id: 4, product_name: 'Gorra', quantity: 3 },
 };
 
+/** Factores del catálogo `units_of_measure`. */
+const UNITS = new Map([
+  ['g', 1],
+  ['kg', 1000],
+  ['lb', 500],
+  ['unit', 1],
+  ['doc', 12],
+]);
+
 function modelOf(order_items: object[], dispatched: Record<number, number> = {}): any {
   return (new DispatchTicketDataProvider({} as any) as any).mapOrderToDispatchTicket({
     id: 1,
@@ -43,7 +52,7 @@ function modelOf(order_items: object[], dispatched: Record<number, number> = {})
         })),
       },
     ],
-  });
+  }, undefined, undefined, UNITS);
 }
 
 const composer = new PrintLayoutComposerService(new PrintTemplateCompilerService());
@@ -89,6 +98,61 @@ describe('tiquete de despacho · detalle de cada línea (V17)', () => {
       dispatched_qty: 500,
       dispatched_qty_formatted: '500 g',
     });
+  });
+
+  it.each([
+    ['gramos', { quantity: 500, sale_unit_code_snapshot: 'g', sale_quantity_snapshot: '750', products: GRAMS }, '500 g'],
+    ['libras', { quantity: 150, sale_unit_code_snapshot: 'lb', sale_quantity_snapshot: '0.5', products: GRAMS }, '150 g'],
+    ['docenas', { quantity: 12, sale_unit_code_snapshot: 'doc', sale_quantity_snapshot: '2', products: PIECES }, '12'],
+    ['docenas, quedan 2 piezas', { quantity: 2, sale_unit_code_snapshot: 'doc', sale_quantity_snapshot: '2', products: PIECES }, '2'],
+    ['balanza con el peso editado', { quantity: 1, weight: '0.500', weight_unit: 'kg', sale_unit_code_snapshot: 'g', sale_quantity_snapshot: '750', products: GRAMS }, '0,5 kg'],
+    ['unidad fuera del catálogo', { quantity: 12, sale_unit_code_snapshot: 'bulto', sale_quantity_snapshot: '2', products: PIECES }, '12'],
+  ])('línea reducida después de vender (%s): dice la cantidad actual', (_name, line, text) => {
+    const [item] = modelOf([{ ...LINES.cap, ...line }], { 4: line.quantity }).items;
+    expect(item).toMatchObject({ quantity_formatted: text, dispatched_qty_formatted: text });
+  });
+
+  it.each([
+    ['gramos', { quantity: 750, sale_unit_code_snapshot: 'g', sale_quantity_snapshot: '750', products: GRAMS }, '750 g'],
+    ['libras', { quantity: 250, sale_unit_code_snapshot: 'lb', sale_quantity_snapshot: '0.5', products: GRAMS }, '0,5 lb'],
+    ['docenas', { quantity: 24, sale_unit_code_snapshot: 'doc', sale_quantity_snapshot: '2', products: PIECES }, '2 doc'],
+    ['balanza', { quantity: 1, weight: '0.750', weight_unit: 'kg', sale_unit_code_snapshot: 'g', sale_quantity_snapshot: '750', products: GRAMS }, '750 g'],
+    ['producto que pasó de gramos a kilos', { quantity: 750, sale_unit_code_snapshot: 'g', sale_quantity_snapshot: '750', products: { stock_uom: { code: 'kg', dimension: 'mass' } } }, '750 g'],
+  ])('línea sin cambios (%s): conserva la unidad en que se vendió', (_name, line, text) => {
+    const [item] = modelOf([{ ...LINES.cap, ...line }], { 4: line.quantity }).items;
+    expect(item).toMatchObject({ quantity_formatted: text, dispatched_qty_formatted: text });
+  });
+
+  it('lee el catálogo de unidades solo si alguna línea anotó la suya', async () => {
+    const load = async (line: object) => {
+      const findMany = jest.fn().mockResolvedValue([{ code: 'doc', factor_to_base: '12' }]);
+      const prisma = {
+        orders: { findFirst: jest.fn().mockResolvedValue({ id: 1, stores: {}, order_items: [line] }) },
+        store_settings: { findFirst: jest.fn() },
+        units_of_measure: { findMany },
+      };
+      const model = await new DispatchTicketDataProvider(prisma as any).fetchDocumentData(10, 1);
+      return { findMany, text: model.items[0].quantity_formatted };
+    };
+    const dozens = { quantity: 24, sale_unit_code_snapshot: 'doc', sale_quantity_snapshot: '2' };
+    expect((await load(dozens)).text).toBe('2 doc');
+    expect((await load({ ...dozens, quantity: 12 })).text).toBe('12');
+    expect((await load(LINES.cap)).findMany).not.toHaveBeenCalled();
+  });
+
+  it('despacho parcial de cajas: dice también las que salieron', () => {
+    const soda = { ...LINES.soda, quantity: 3, stock_units_consumed: 18 };
+    const label = (sent: number) => modelOf([soda], { 1: sent }).items[0].package_label;
+    expect(label(1)).toBe('3 cajas ×6 (18 unidades). Despachado: 1 caja ×6 (6 unidades)');
+    expect(label(3)).toBe('3 cajas ×6 (18 unidades)');
+    expect(label(0)).toBe('3 cajas ×6 (18 unidades)');
+  });
+
+  it('la vista previa del editor muestra caja, variante, adición, nota y peso', async () => {
+    const html = compose(await new DispatchTicketDataProvider({} as any).getSampleData());
+    for (const text of ['2 cajas ×6', 'Talla: M', '+ Estampado', 'Nota: Empacar', '>750 g</td>']) {
+      expect(html).toContain(text);
+    }
   });
 
   it('la consulta pide unidad, variante y adiciones', async () => {

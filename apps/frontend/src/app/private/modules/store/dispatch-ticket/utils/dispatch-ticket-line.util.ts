@@ -31,11 +31,7 @@ function unquote(raw: unknown): unknown {
   }
 }
 
-/**
- * Lo que el respaldo local del tiquete dice de cada línea además del nombre:
- * los mismos textos que arma `dispatch-ticket.provider.ts` en el backend.
- */
-export function dispatchTicketLineTexts(
+function lineTexts(
   item: DispatchLineSource,
 ): Pick<DispatchTicketItem, 'quantityText' | 'details'> {
   const note = bookingNoteText(item.notes);
@@ -59,7 +55,23 @@ export function dispatchTicketLineTexts(
 }
 
 /**
- * Los mismos textos para una venta recién cobrada: el servidor no devuelve las
+ * Lo que el respaldo local del tiquete dice de cada línea GUARDADA además del
+ * nombre, como `dispatch-ticket.provider.ts` en el backend. La unidad anotada al
+ * vender puede estar vieja (cancelar unidades no la actualiza) y aquí no hay
+ * catálogo para comprobarla: se usa la cantidad actual con la unidad de stock.
+ */
+export function dispatchTicketLineTexts(
+  item: DispatchLineSource,
+): Pick<DispatchTicketItem, 'quantityText' | 'details'> {
+  return lineTexts({
+    ...item,
+    sale_unit_code_snapshot: null,
+    sale_quantity_snapshot: null,
+  });
+}
+
+/**
+ * Los mismos textos para una venta recién cobrada o guardada: el servidor no devuelve las
  * líneas y la confirmación las arma del carrito, que usa otros nombres. Se
  * calculan con lo mismo que el cobro envía a guardar.
  */
@@ -67,7 +79,7 @@ export function cartDispatchLineTexts(
   item: CartItem,
 ): Pick<DispatchTicketItem, 'quantityText' | 'details'> {
   const saleUnit = resolveSaleUnitSnapshot(item);
-  return dispatchTicketLineTexts({
+  return lineTexts({
     quantity: item.quantity,
     stock_units_consumed: resolveStockUnitsConsumed(item),
     sale_unit_code_snapshot: saleUnit.sale_unit_code,

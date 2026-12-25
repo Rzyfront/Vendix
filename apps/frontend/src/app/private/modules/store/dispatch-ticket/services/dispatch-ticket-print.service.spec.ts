@@ -440,6 +440,27 @@ describe('DispatchTicketPrintService POS auto-print policy', () => {
     expect(body).toContain('>750 g</td>');
   });
 
+  it('el respaldo local de una línea reducida dice la cantidad actual, no la vendida (V17)', () => {
+    const grams = { stock_uom: { code: 'g', dimension: 'mass' } };
+    const pieces = { stock_uom: { code: 'unit', dimension: 'count' } };
+    expect(
+      dispatchTicketLineTexts({
+        quantity: 500,
+        sale_unit_code_snapshot: 'g',
+        sale_quantity_snapshot: '750',
+        products: grams,
+      }).quantityText,
+    ).toBe('500 g');
+    expect(
+      dispatchTicketLineTexts({
+        quantity: 12,
+        sale_unit_code_snapshot: 'doc',
+        sale_quantity_snapshot: '2',
+        products: pieces,
+      }).quantityText,
+    ).toBeUndefined();
+  });
+
   it('el respaldo local de un producto simple sale como siempre (V17)', async () => {
     const simple = { sku: 'A-1', productName: 'Gorra', orderedQty: 1000, dispatchedQty: 1000 };
     await service.printDispatchTicket({ ...data, items: [simple] });

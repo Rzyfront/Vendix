@@ -15,9 +15,11 @@ import { stripBookingMarker } from '../../../../common/utils/booking-note-marker
 import { printedVariantAttributes } from '../lib/printed-variant-attributes';
 import { formatTicketLineAddOns } from './pos-sale-ticket.provider';
 import {
-  formatTicketLinePackage,
+  formatTicketDispatchPackage,
   formatTicketLineQuantity,
   formatTicketPortionQuantity,
+  withCurrentSaleUnit,
+  type UnitFactors,
 } from './ticket-line-quantity.util';
 import { signStoreLogoUrl } from '../lib/print-logo.util';
 import {
@@ -138,7 +140,21 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
     const signedLogoUrl = await signStoreLogoUrl(this.s3Service, order.stores?.logo_url, this.logger);
     // B17 — fecha/hora del documento en la zona de la tienda, no la del contenedor.
     const tz = await resolveStoreTimezone(this.prisma, storeId);
-    return this.mapOrderToDispatchTicket(order, signedLogoUrl, tz);
+    const unitFactors = await this.loadUnitFactors(order.order_items);
+    return this.mapOrderToDispatchTicket(order, signedLogoUrl, tz, unitFactors);
+  }
+
+  /** Catálogo global de unidades; solo se lee si alguna línea anotó la suya. */
+  private async loadUnitFactors(
+    lines: ReadonlyArray<{ sale_unit_code_snapshot?: string | null }> = [],
+  ): Promise<UnitFactors> {
+    if (!lines.some((line) => line.sale_unit_code_snapshot)) return new Map();
+    const units = await this.prisma.units_of_measure.findMany({
+      select: { code: true, factor_to_base: true },
+    });
+    return new Map(
+      units.map((unit) => [unit.code.toLowerCase(), Number(unit.factor_to_base)]),
+    );
   }
 
   async getSampleData(_storeId?: number): Promise<StandardPrintDataModel> {
@@ -184,6 +200,9 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
           index: 1,
           product_name: 'Producto A — Camiseta Polo Azul',
           variant_sku: 'SKU-001',
+          variant_attributes: 'Talla: M',
+          addons: [{ name: 'Estampado', note: 'en la espalda' }],
+          notes: 'Empacar para regalo',
           quantity: 2,
           dispatched_qty: 0,
           unit_price: 0,
@@ -213,6 +232,31 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
           total_price: 0,
           total_price_formatted: '',
         },
+        {
+          index: 4,
+          product_name: 'Producto D — Gaseosa',
+          variant_sku: 'SKU-004',
+          package_label: '2 cajas ×6 (12 unidades)',
+          quantity: 2,
+          dispatched_qty: 2,
+          unit_price: 0,
+          unit_price_formatted: '',
+          total_price: 0,
+          total_price_formatted: '',
+        },
+        {
+          index: 5,
+          product_name: 'Producto E — Queso',
+          variant_sku: 'SKU-005',
+          quantity: 750,
+          quantity_formatted: '750 g',
+          dispatched_qty: 750,
+          dispatched_qty_formatted: '750 g',
+          unit_price: 0,
+          unit_price_formatted: '',
+          total_price: 0,
+          total_price_formatted: '',
+        },
       ],
       taxes: [],
       totals: {
@@ -235,7 +279,13 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
         // `items[].dispatched_qty` — los campos reales del StandardPrintItem
         // que el propio sample ya rellena. Mantener los mapas en paralelo era
         // dos copias de la misma verdad que se desincronizan fácil.
-        ordered_qty_by_sku: { 'SKU-001': 2, 'SKU-002': 1, 'SKU-003': 3 },
+        ordered_qty_by_sku: {
+          'SKU-001': 2,
+          'SKU-002': 1,
+          'SKU-003': 3,
+          'SKU-004': 2,
+          'SKU-005': 750,
+        },
         // QUI-1022 — transportador de ejemplo para la vista previa del editor.
         courier_name: 'Carlos Gómez',
         driver_name: 'Carlos Gómez',
@@ -319,6 +369,7 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
     order: any,
     signedLogoUrl?: string,
     tz: string = DEFAULT_STORE_TIMEZONE,
+    unitFactors: UnitFactors = new Map(),
   ): StandardPrintDataModel {
     const store = order.stores || {};
     const org = store.organizations || {};
@@ -355,6 +406,7 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
         const dispatchedQty = matchingDispatchItem
           ? Number(matchingDispatchItem.dispatched_quantity || 0)
           : 0;
+        const line = withCurrentSaleUnit(it, unitFactors);
 
         return {
           index: idx + 1,
@@ -364,15 +416,15 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
             printedVariantAttributes(it.variant_attributes) ??
             printedVariantAttributes(it.product_variants?.attributes) ??
             (it.product_variants?.name?.trim() || undefined),
-          package_label: formatTicketLinePackage(it),
+          package_label: formatTicketDispatchPackage(it, dispatchedQty),
           addons: formatTicketLineAddOns(it.order_item_options),
           notes: stripBookingMarker(it.notes),
           quantity: orderedQty,
           quantity_formatted:
-            formatTicketLineQuantity(it) ?? String(orderedQty),
+            formatTicketLineQuantity(line) ?? String(orderedQty),
           dispatched_qty: dispatchedQty,
           dispatched_qty_formatted:
-            formatTicketPortionQuantity(it, dispatchedQty) ??
+            formatTicketPortionQuantity(line, dispatchedQty) ??
             String(dispatchedQty),
           unit_price: 0,
           unit_price_formatted: '',

@@ -2703,6 +2703,8 @@ export class PosComponent {
         option_ids: it.option_ids,
         option_labels: it.option_labels,
         option_notes: it.option_notes,
+        // Respaldo local del tiquete de despacho: caja, adiciones, nota y unidad.
+        dispatch_texts: cartDispatchLineTexts(it),
       })) ?? [],
     });
     this.showOrderConfirmation.set(true);

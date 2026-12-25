@@ -1,3 +1,4 @@
+import { toStockUnitsByFactor } from '@common/money-kernel/uom-conversion';
 import { packagingStockUnits } from '../../products/services/weight-stock-units.util';
 
 /**
@@ -73,6 +74,47 @@ export function formatTicketLineQuantity(
   return undefined;
 }
 
+/** Catálogo `units_of_measure`: código en minúsculas → `factor_to_base`. */
+export type UnitFactors = ReadonlyMap<string, number>;
+
+/**
+ * Quita la unidad anotada al vender cuando ya no equivale a la línea. Cancelar
+ * unidades o editar la orden baja `quantity` y deja la anotación vieja: «750 g»
+ * en una línea que quedó en 500. Sin ella la cascada usa la cantidad actual.
+ * Una unidad que no está en el catálogo no se puede comprobar y también se quita.
+ */
+export function withCurrentSaleUnit<T extends TicketLineQuantitySource>(
+  item: T,
+  unitFactors: UnitFactors,
+): T {
+  const factorOf = (code?: string | null) =>
+    unitFactors.get(code?.trim().toLowerCase() ?? '');
+  const saleFactor = factorOf(item.sale_unit_code_snapshot);
+  const saleQuantity = toFiniteNumber(item.sale_quantity_snapshot);
+  const weight = toFiniteNumber(item.weight) ?? 0;
+
+  let isCurrent = false;
+  if (saleFactor !== undefined && saleQuantity !== null) {
+    if (weight > 0) {
+      const inWeightUnit =
+        (saleQuantity * saleFactor) / (factorOf(item.weight_unit || 'kg') ?? NaN);
+      // `weight` se guarda con 3 decimales.
+      isCurrent = Math.abs(inWeightUnit - weight) < 0.001;
+    } else {
+      // Factor 1: la línea se vendió con stock en la unidad base y el producto
+      // cambió de unidad después, o no tiene unidad de stock.
+      const stockFactors = [factorOf(item.products?.stock_uom?.code) ?? 1, 1];
+      const quantity = toFiniteNumber(item.quantity);
+      isCurrent = stockFactors.some(
+        (factor) => toStockUnitsByFactor(saleQuantity, saleFactor, factor) === quantity,
+      );
+    }
+  }
+  return isCurrent
+    ? item
+    : { ...item, sale_unit_code_snapshot: null, sale_quantity_snapshot: null };
+}
+
 /**
  * La misma cascada para una PORCIÓN de la línea (lo despachado): conserva la
  * unidad en que se vendió, «0,25 lb» si salió la mitad de «0,5 lb».
@@ -121,6 +163,26 @@ export function formatTicketLinePackage(
     ? ` ×${formatAmount(perBox)}${isMeasure ? ` ${measure}` : ''}`
     : '';
   return `${formatAmount(quantity)} ${quantity === 1 ? 'caja' : 'cajas'}${content} (${formatAmount(units)} ${isMeasure ? measure : 'unidades'})`;
+}
+
+/**
+ * Las cajas del tiquete de despacho. Si solo salió una parte, dice también lo
+ * que salió: «3 cajas ×6 (18 unidades). Despachado: 1 caja ×6 (6 unidades)».
+ */
+export function formatTicketDispatchPackage(
+  item: TicketLineQuantitySource,
+  dispatched: number,
+): string | undefined {
+  const ordered = formatTicketLinePackage(item);
+  const quantity = toFiniteNumber(item.quantity) ?? 0;
+  if (!ordered || dispatched <= 0 || dispatched >= quantity) return ordered;
+  const units = toFiniteNumber(item.stock_units_consumed) ?? 0;
+  const sent = formatTicketLinePackage({
+    ...item,
+    quantity: dispatched,
+    stock_units_consumed: (units * dispatched) / quantity,
+  });
+  return sent ? `${ordered}. Despachado: ${sent}` : ordered;
 }
 
 /**
