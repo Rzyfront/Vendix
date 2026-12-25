@@ -2086,7 +2086,7 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportE
       return productId ? [{ group, productId }] : [];
     });
     const variants = await readVariants(ctx.tx, storeId, { productIds: [...new Set(owned.map((o) => o.productId))] });
-    const fresh = await createdByPage(PROBE_VARIANT_ENTITY, [...variants.keys()]);
+    const fresh = await createdByPage('product_variants', [...variants.keys()]);
     const heads = await readProducts(ctx.tx, storeId, owned.filter(({ group }) => !group.node.store_parent_id).map((o) => o.productId));
     const costs = await readCosts(ctx.tx, storeId, owned.map((o) => o.productId));
     for (const { group, productId } of owned) {
