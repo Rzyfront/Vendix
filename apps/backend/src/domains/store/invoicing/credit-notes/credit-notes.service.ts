@@ -808,7 +808,7 @@ export class CreditNotesService {
       'related_invoice_id', 'reason', 'notes', 'note_concept_code', 'issue_date',
       'currency', 'items', ...(type === 'credit_note'
         ? ['refund_id', 'refund_item_sources', 'shipping_source_invoice_item_id', 'refund_answers',
-            'return_dispatch_note_id']
+            'return_dispatch_note_id', 'confirm_repeated_units']
         : []),
     ]);
     assertOnlyKeys(dto, allowedFields, 'note_request_contains_forbidden_fields');

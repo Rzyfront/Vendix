@@ -635,7 +635,9 @@ export class ReturnReplacementService {
       replacement_order,
       original_order: original_order ? this.orderRef(original_order) : null,
       can_create,
-      owed_units: chain.settled.left && owedLines(chain).map((line) => line.dispatched_quantity),
+      ...(chain.settled.left
+        ? { owed_units: owedLines(chain).map((line) => line.dispatched_quantity) }
+        : {}),
       destinations,
       blocked_reason,
       message: blocked_reason ? RETURN_REPLACEMENT_MESSAGES[blocked_reason] : null,
