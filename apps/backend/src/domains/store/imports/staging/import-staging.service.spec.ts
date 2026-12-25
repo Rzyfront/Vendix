@@ -2761,6 +2761,8 @@ describe('«Continuar» una factura sin su encabezado (u5-19)', () => {
     { column_index: 0, header: 'Descripción', field: 'description', decided_by: 'rule' },
     { column_index: 1, header: 'Valor', field: 'amount', decided_by: 'rule' },
   ];
+  /** Whoever continues may still load Gastos: here only the erased header is on trial. */
+  const SPENDER = { ...AUTHOR, permissions: [...AUTHOR.permissions, ...IMPORT_TARGET_PERMISSIONS.expenses.load.create!] };
   /** The real adapter of Gastos: it is the one that says when a receipt lost its header. */
   const expenses = new ExpensesImportTarget({} as never, {} as never, {} as never);
 
@@ -2773,7 +2775,7 @@ describe('«Continuar» una factura sin su encabezado (u5-19)', () => {
       created_at: new Date(Date.now() - 8 * 86_400_000),
       undo_until: new Date(Date.now() + 2 * 86_400_000),
     });
-    return { w, run, go: () => asUser(AUTHOR, () => w.lifecycle.continuePartial(run.public_id)) };
+    return { w, run, go: () => asUser(SPENDER, () => w.lifecycle.continuePartial(run.public_id)) };
   }
   /** What retention leaves at `min(undo_until, created_at + 7 d)`. */
   const erased = { document_header: null, column_map: anonymousImportColumnMap(LINES, 'headers') };
