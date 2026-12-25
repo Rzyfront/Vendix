@@ -32,7 +32,7 @@ import {
   ManualSignals,
   SavepointTransactions,
 } from '../../apply/import-apply.fakes-spec';
-import { IMPORT_LIMITS } from '../../contracts/import-decisions';
+import { IMPORT_ENABLED_SCOPE, IMPORT_LIMITS } from '../../contracts/import-decisions';
 import {
   IMPORT_TARGET_PERMISSIONS,
   importHandlerPermissionProblems,
@@ -43,6 +43,14 @@ import {
   type MovementKind,
 } from '../../contracts/imports-contract';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
+import { PrismaImportRevertInterruptedPages } from '../../revert/import-revert-interrupted';
+import { ImportRevertRunner } from '../../revert/import-revert.runner';
+import {
+  ImportRevertEngine,
+  ImportRevertService,
+  PrismaImportRevertStore,
+  type ImportRevertJobData,
+} from '../../revert/import-revert.service';
 import { ENTRY_PENDING_GRACE_MS } from '../../revert/posterior-activity.probe';
 import { ImportStagingDecisionsService } from '../../staging/import-staging-decisions.service';
 import { ImportStagingRepository } from '../../staging/import-staging.repository';
@@ -130,6 +138,7 @@ interface World {
   legacyLocks: BulkUploadJobLockService;
   perms: FixedPermissions;
   runner: ImportApplyRunner;
+  registry: ImportTargetRegistry;
   /** Store of the context of each write of the shared writer. */
   writes: { store_id: number | undefined; location_id: number; organization_id: number | undefined }[];
   /** `inventory.adjusted` events, with the store of the context that emitted them. */
@@ -249,7 +258,7 @@ async function world(h: TwoStoreHarness, operating: 'ORGANIZATION' | 'STORE' = '
   const q = <T>(sql: Prisma.Sql) => tx.$queryRaw<T[]>(sql);
 
   const w: World = {
-    h, central, target, adjustments, redis, perms, runner, writes, events, reversal, accountsBlock, posts, as, q,
+    h, central, target, adjustments, redis, perms, runner, registry, writes, events, reversal, accountsBlock, posts, as, q,
     staging: new ImportStagingValidationService(
       prisma, new ImportStagingRepository(prisma), registry, new ImportStagingDecisionsService(prisma),
     ),
@@ -379,6 +388,38 @@ async function govern(w: World, store: HarnessStore): Promise<void> {
   await tx.$executeRaw(Prisma.sql`UPDATE workflow_definitions SET published_version_id = ${version} WHERE id = ${definition}`);
 }
 
+/** «Deshacer» from the history, with the real engine: starts it and gives its job. */
+function undoEngine(w: World) {
+  const clock = new FakeClock(AFTER_ENGINE().getTime());
+  const plain = new SavepointTransactions(w.h.tx);
+  const tx = {
+    base: () => plain.base(),
+    run: plain.run.bind(plain),
+    serializable: plain.run.bind(plain),
+  } as never;
+  const store = new PrismaImportRevertStore();
+  const engine = new ImportRevertEngine(w.registry, store, tx, clock);
+  const jobs: { data: ImportRevertJobData; id: string }[] = [];
+  const queue = { enqueue: async (data: ImportRevertJobData, id: string) => void jobs.push({ data, id }) };
+  const pages = new PrismaImportRevertInterruptedPages(new ImportApplyRepository(), w.registry);
+  const service = new ImportRevertService(engine, store, tx, queue as never, clock, { notify: async () => [] } as never, pages);
+  const runner = new ImportRevertRunner(
+    engine, store, tx, new ImportApplyLockService(w.redis as never), w.perms, new ManualSignals(), clock,
+  );
+  const inA = <T>(fn: () => Promise<T>) => {
+    const { organization_id, store_id, user_id } = w.h.a;
+    return RequestContextService.runIsolated(
+      { organization_id, store_id, user_id, is_super_admin: true, is_owner: true, roles: ['owner'], permissions: [] } as never,
+      fn,
+    );
+  };
+  const work = (attempt = 0) => {
+    const { data, id } = jobs[jobs.length - 1];
+    return inA(() => runner.execute({ ...data, queued_attempts: attempt }, id));
+  };
+  return { work, start: (run: HarnessRun) => inA(() => service.start(run.public_id, { scope: 'all' })) };
+}
+
 const codes = (rows: Awaited<ReturnType<Load['validate']>>) => rows.map((r) => r.issues.find((i) => i.severity === 'error')?.code ?? null);
 
 describeTwoStores('Ajustes de organización · Postgres (tiendas A, B y C)', () => {
@@ -446,6 +487,44 @@ describeTwoStores('Ajustes de organización · Postgres (tiendas A, B y C)', () 
       const again = await w.undo(load.run, items);
       expect(again.outcomes.map((o) => o.reason)).toEqual(Array(3).fill('already_reverted'));
       expect(await p.stock()).toEqual([10, 10, 10]);
+    });
+  });
+
+  describe('«Deshacer» con el motor real', () => {
+    const scope = IMPORT_ENABLED_SCOPE as { undo: boolean };
+    const before = scope.undo;
+    beforeEach(() => { scope.undo = true; });
+    afterEach(() => { scope.undo = before; });
+
+    it('espera a un job viejo de C, no escribe sin el permiso en C, y compensa en cada tienda y en la central', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const p = await threePlaces(w);
+        const load = await w.open('stock_count', p.rows);
+        expect(await load.execute()).toBe('completed');
+        w.writes.length = 0;
+        const { start, work } = undoEngine(w);
+
+        // Without the permission in C the undo ends as it started.
+        w.perms.byStore.set(h.c.store_id, ['store:imports:revert', 'store:inventory:adjustments:create']);
+        await start(load.run);
+        expect(await work()).toBe('completed');
+        expect(w.writes).toEqual([]);
+        w.perms.byStore.delete(h.c.store_id);
+
+        await w.legacyLocks.acquire(h.c.store_id, 'inventory_adjustments', 77);
+        await start(load.run);
+        expect(await work()).toBe('queued');
+        expect(await p.stock()).toEqual([7, 15, 4]);
+        await w.legacyLocks.release(h.c.store_id, 'inventory_adjustments', 77);
+        expect(await work(1)).toBe('reverted');
+        expect(await p.stock()).toEqual([10, 10, 10]);
+        expect(w.writes.map((x) => [x.store_id, x.location_id]).sort((x, y) => x[1]! - y[1]!)).toEqual(
+          [[h.a.store_id, h.a.location_id], [h.c.store_id, h.c.location_id], [undefined, w.central]].sort((x, y) => x[1]! - y[1]!),
+        );
+        // Every lock is free again.
+        await w.legacyLocks.acquire(h.c.store_id, 'inventory_adjustments', 78);
+      });
     });
   });
 
@@ -568,6 +647,8 @@ describeTwoStores('Ajustes de organización · Postgres (tiendas A, B y C)', () 
         expect(outcomes.map((o) => o.reason ?? o.status)).toEqual(['reverted', 'approval_required', 'reverted']);
         expect(await p.stock()).toEqual([10, 15, 10]);
         const items = await w.items(second.run);
+        const state = await w.as(h.a, () => w.target.revertApprovalState(items, h.tx));
+        expect(state).toEqual({ required: 1, approved: 0, rejected: 0, pending: 0 });
         const asked = await w.as(h.a, () => w.target.requestRevertApprovals(items)).catch((e) => e);
         expect(asked).toBeInstanceOf(ImportApprovalRequiredError);
         expect(asked).toMatchObject({ status: 'pending', required: 1, approved: 0 });

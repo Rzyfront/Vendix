@@ -3,7 +3,6 @@ import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import type { OperatingScopeService } from '@common/services/operating-scope.service';
 import type { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
-import type { CreateAdjustmentDto } from '../../../inventory/adjustments/dto/create-adjustment.dto';
 import type { InventoryAdjustmentsService } from '../../../inventory/adjustments/inventory-adjustments.service';
 import type { ImportEntryReversalAdapter } from '../../accounting/import-entry-reversal.adapter';
 import type { ImportStockEntryCheck } from '../../accounting/import-stock-entry.check';
@@ -250,7 +249,7 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
     probe: PosteriorActivityProbe,
     items: ImportRunItem[],
     costEffects: ImportRunEffect[],
-    ctx: RevertCtx,
+    ctx: Pick<RevertCtx, 'tx' | 'now'>,
   ): Promise<LaterActivity[]> {
     const { run } = probe;
     const productIds = [...new Set(costEffects.flatMap((e) => e.product_id ?? []))];
@@ -717,14 +716,13 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
     const db = this.prisma.withoutScope() as unknown as Db;
     const runStore = Number(RequestContextService.getStoreId());
     const own = items.filter((item) => item.store_id === runStore);
-    return this.askEachStore(await this.itemsByStore(db, own), async (group) => {
-      const dtos: CreateAdjustmentDto[] = [];
-      for (const item of group) {
-        const compensation = await this.compensationFor(item, db);
-        if (compensation && 'dto' in compensation) dtos.push(compensation.dto);
-      }
-      return this.requestGate(dtos, db, this.gateStoreId(runStore));
-    });
+    return this.askEachStore(await this.itemsByStore(db, own), (group) => this.askRevertApprovals(group, db));
+  }
+
+  override async revertApprovalState(items: ImportRunItem[], db: Db): Promise<InventoryApprovalCounts> {
+    const runStore = Number(RequestContextService.getStoreId());
+    const own = items.filter((item) => item.store_id === runStore);
+    return this.askEachStore(await this.itemsByStore(db, own), (group) => this.readRevertApprovals(group, db));
   }
 
   /** Every store opens its requests before the run waits for any of them. */

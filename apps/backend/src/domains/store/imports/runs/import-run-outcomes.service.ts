@@ -12,6 +12,8 @@ import {
   type NeedsInputReason,
 } from '../contracts/imports-contract';
 import { IMPORT_ENABLED_SCOPE } from '../contracts/import-decisions';
+import { IMPORT_EXISTING_CODES } from '../match/import-existing.types';
+import type { ImportOutcomeCounts, ImportRunTally } from '../outcomes/import-row-outcomes.types';
 import {
   IMPORT_RUN_FINISHED_EVENT,
   parseImportVexRowReservation,
@@ -76,6 +78,17 @@ export function importNeedsReviewText(
   };
 }
 
+/** A load that wrote nothing because its rows repeat what the store has; `null` when it was not that. */
+function nothingNewText(outcomes: Partial<ImportOutcomeCounts> | null, notSame: boolean): string | null {
+  const known = (outcomes?.existing ?? 0) + (outcomes?.unchanged ?? 0);
+  if (known === 0 || outcomes?.error || outcomes?.pending) return null;
+  if (notSame) return 'No se cargó nada: lo que trae el archivo ya existe, está en otra tienda tuya o es un posible repetido.';
+  // Rows left out by the person or of a sheet that does not load yet are not in the store.
+  return outcomes?.excluded || outcomes?.out_of_scope
+    ? `No había nada nuevo: ${known === 1 ? '1 fila ya estaba' : `${known} filas ya estaban`} en tu tienda.`
+    : 'No había nada nuevo: todo ya estaba en tu tienda.';
+}
+
 export function importCompletedText(
   number: number,
   status: ImportRunStatus,
@@ -84,12 +97,20 @@ export function importCompletedText(
   partial: { undo: boolean; until: string | null } = { undo: IMPORT_ENABLED_SCOPE.undo, until: null },
   /** «Guardar archivo» (§18.2): there was nothing to load. */
   saveOnly = false,
+  /** Rows by result, when the load ended with its count (§18.1). */
+  outcomes: Partial<ImportOutcomeCounts> | null = null,
+  /** Some of the repeated rows are only a possible repeat, or of another store: «todo ya estaba» would not be true. */
+  notSame = false,
 ): { title: string; body: string } {
   const title = `Importación #${number} terminada`;
   const written = counters.created + counters.updated;
   switch (status) {
     case 'completed':
       if (saveOnly) return { title, body: 'Tu archivo quedó guardado. No había filas para cargar.' };
+      if (written === 0 && counters.errors === 0) {
+        const nothingNew = nothingNewText(outcomes, notSame);
+        if (nothingNew) return { title, body: nothingNew };
+      }
       return {
         title,
         body:
@@ -128,10 +149,14 @@ interface RunFacts {
   apply_job_id: string | null;
   counters: unknown;
   context: unknown;
+  tally: unknown;
 }
 
 const isSaveOnly = (context: unknown): boolean =>
   (context as { confirm?: { mode?: unknown } } | null)?.confirm?.mode === 'save_only';
+
+const tallyOutcomes = (tally: unknown): Partial<ImportOutcomeCounts> | null =>
+  (tally as ImportRunTally | null)?.total?.outcomes ?? null;
 
 const counter = (counters: unknown, key: string): number => {
   if (!counters || typeof counters !== 'object') return 0;
@@ -240,6 +265,7 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
         apply_job_id: true,
         counters: true,
         context: true,
+        tally: true,
       },
     })) as RunFacts | null;
   }
@@ -302,7 +328,28 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
             await resolveStoreTimezoneOrDefault(this.prisma.withoutScope() as unknown as StorePrismaService, run.store_id),
           )
         : null;
-    const text = importCompletedText(run.number, status, counters, { undo: IMPORT_ENABLED_SCOPE.undo, until }, isSaveOnly(run.context));
+    const outcomes = tallyOutcomes(run.tally);
+    const notSame =
+      counters.created + counters.updated === 0 &&
+      !!outcomes?.existing &&
+      (await this.prisma.withoutScope().import_row_outcomes.findFirst({
+        where: {
+          run_id: run.id,
+          store_id: run.store_id,
+          outcome: 'existing',
+          failure_code: { in: [IMPORT_EXISTING_CODES.possible, IMPORT_EXISTING_CODES.otherStore] },
+        },
+        select: { run_id: true },
+      })) !== null;
+    const text = importCompletedText(
+      run.number,
+      status,
+      counters,
+      { undo: IMPORT_ENABLED_SCOPE.undo, until },
+      isSaveOnly(run.context),
+      outcomes,
+      notSame,
+    );
     const type: ImportNotificationType = 'import_completed';
     await this.dispatcher.notify({
       store_id: run.store_id,
@@ -344,7 +391,7 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
         context: true,
         status: true,
       },
-    })) as (RunFacts & { status: ImportRunStatus }) | null;
+    })) as (Omit<RunFacts, 'tally'> & { status: ImportRunStatus }) | null;
     if (!run) return false;
     return this.emitFinished(run, run.status, { onlyWithReservation: true });
   }
@@ -354,7 +401,7 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
    * second mover could only find `NULL` (the adjustment happens once).
    */
   private async emitFinished(
-    run: RunFacts,
+    run: Omit<RunFacts, 'tally'>,
     status: ImportRunStatus,
     options: { onlyWithReservation?: boolean } = {},
   ): Promise<boolean> {

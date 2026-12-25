@@ -23,6 +23,7 @@ import {
   widgetHandler,
   type Env,
 } from '../runs/import-run.pg-fixtures-spec';
+import { importRevertOutcomeMark } from '../revert/import-revert.service';
 import { ImportRunLifecycleService } from '../staging/import-run-lifecycle.service';
 import {
   ImportRetentionService,
@@ -100,6 +101,34 @@ describe('Anonimizar el rastro de una importación (u2-11)', () => {
       withoutImportMessages({ code: 'x', message: SHEET, sources: [{ source_id: 3, code: 'bad', message: NAME }], limit: 5 }),
     ).toEqual({ code: 'x', sources: [{ source_id: 3, code: 'bad' }], limit: 5 });
     expect(withoutImportMessages(null)).toBeNull();
+  });
+});
+
+describe('«Continuar» al final de la ventana (u2-11)', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it('«Continuar» un partial con 1 h o menos de ventana responde 409 y no lo mueve', async () => {
+    jest.spyOn(Date, 'now').mockReturnValue(NOW.getTime());
+    const lifecycleOf = (undo_until: Date) => {
+      const updateMany = jest.fn(async () => ({ count: 1 }));
+      const launch = jest.fn(async () => undefined);
+      const service: ImportRunLifecycleService = Object.assign(Object.create(ImportRunLifecycleService.prototype), {
+        prisma: { import_runs: { updateMany } },
+        access: { authored: async () => ({ id: 1, public_id: 'x', status: 'partial', undo_until }) },
+        view: { scopedTablesOf: async () => [], stockEntryOnContinue: async () => ({ block: null }) },
+        launcher: { launch },
+      });
+      return { service, updateMany, launch };
+    };
+    for (const left of [HOUR, 59 * 60_000, 0]) {
+      const { service, updateMany, launch } = lifecycleOf(ahead(left));
+      const error = await service.continuePartial('x').then(() => null, (e) => e);
+      expect(error?.getStatus()).toBe(409);
+      expect(updateMany).not.toHaveBeenCalled();
+      expect(launch).not.toHaveBeenCalled();
+    }
+    const open = lifecycleOf(ahead(HOUR + 60_000));
+    await expect(open.service.continuePartial('x')).resolves.toEqual({ status: 'queued' });
   });
 });
 
@@ -358,6 +387,26 @@ describeTwoStores('Retención del staging y del rastro · Postgres (u2-11)', () 
     });
   });
 
+  it('el resultado de deshacer guarda claves, nunca el texto del adaptador: tras la purga no queda ningún dato personal', async () => {
+    await withTwoStores(async (h) => {
+      const { retention } = await build(h);
+      const run = await seed(h, h.a, { status: 'partially_reverted' });
+      await h.createRevert(run, { status: 'partial', scope_detail: { item_ids: [1], nodes: ['suppliers'], targets: ['suppliers'], previous_status: 'completed' } });
+      const said = `${NAME} (${NIT}) tiene pagos en ${HEADER}`;
+      for (const outcome of [{ message: said }, { message_key: said }]) {
+        const mark = importRevertOutcomeMark({ item_id: 1, status: 'blocked', reason: 'payment_registered', ...outcome } as any);
+        expect(mark.message).toBe('imports.revert.blocked.payment_registered');
+        await h.tx.import_run_items.updateMany({
+          where: { run_id: run.id, store_id: run.store_id },
+          data: { revert_status: mark.status, revert_reason: mark.reason, revert_message: mark.message },
+        });
+      }
+      await retention.sweep(NOW);
+      expect(await leaks(h, PERSONAL)).toEqual([]);
+      expect(await itemOf(h, run)).toMatchObject({ revert_status: 'blocked', revert_message: 'imports.revert.blocked.payment_registered' });
+    });
+  });
+
   it('un run con una carga o un deshacer en cola o en curso no se toca; al soltarse, la siguiente pasada lo purga', async () => {
     await withTwoStores(async (h) => {
       const { retention } = await build(h);
@@ -463,39 +512,18 @@ describeTwoStores('Retención del staging y del rastro · Postgres (u2-11)', () 
       const old = [
         await seed(h, h.a, { ...failed, applied_at: ago(7 * DAY) }),
         await seed(h, h.b, { ...none, status: 'completed', completed_at: ago(7 * DAY) }),
+        // Duró tres horas: los 7 días corren desde su último latido.
+        await seed(h, h.a, { ...failed, applied_at: ago(7 * DAY + 3 * HOUR), heartbeat_at: ago(7 * DAY) }),
       ];
       const young = [
         await seed(h, h.b, { ...failed, applied_at: ago(7 * DAY - HOUR) }),
         await seed(h, h.a, { ...none, status: 'completed', completed_at: ago(7 * DAY - HOUR) }),
+        await seed(h, h.b, { ...failed, applied_at: ago(7 * DAY + 2 * HOUR), heartbeat_at: ago(7 * DAY - HOUR) }),
       ];
-      expect(await retention.sweep(NOW)).toMatchObject({ runs_purged: 2, errors: [] });
-      expect(await Promise.all(old.map((run) => stagingOf(h, run)))).toEqual([0, 0]);
-      expect(await Promise.all(young.map((run) => stagingOf(h, run)))).toEqual([4, 4]);
+      expect(await retention.sweep(NOW)).toMatchObject({ runs_purged: 3, errors: [] });
+      expect(await Promise.all(old.map((run) => stagingOf(h, run)))).toEqual([0, 0, 0]);
+      expect(await Promise.all(young.map((run) => stagingOf(h, run)))).toEqual([4, 4, 4]);
     });
-  });
-
-  it('«Continuar» un partial con 1 h o menos de ventana responde 409 y no lo mueve', async () => {
-    jest.spyOn(Date, 'now').mockReturnValue(NOW.getTime());
-    const lifecycleOf = (undo_until: Date) => {
-      const updateMany = jest.fn(async () => ({ count: 1 }));
-      const launch = jest.fn(async () => undefined);
-      const service: ImportRunLifecycleService = Object.assign(Object.create(ImportRunLifecycleService.prototype), {
-        prisma: { import_runs: { updateMany } },
-        access: { authored: async () => ({ id: 1, public_id: 'x', status: 'partial', undo_until }) },
-        view: { scopedTablesOf: async () => [] },
-        launcher: { launch },
-      });
-      return { service, updateMany, launch };
-    };
-    for (const left of [HOUR, 59 * 60_000, 0]) {
-      const { service, updateMany, launch } = lifecycleOf(ahead(left));
-      const error = await service.continuePartial('x').then(() => null, (e) => e);
-      expect(error?.getStatus()).toBe(409);
-      expect(updateMany).not.toHaveBeenCalled();
-      expect(launch).not.toHaveBeenCalled();
-    }
-    const open = lifecycleOf(ahead(HOUR + 60_000));
-    await expect(open.service.continuePartial('x')).resolves.toEqual({ status: 'queued' });
   });
 
   it('GET …/outcomes tras la purga: las mismas cifras y agrupaciones; solo la hoja pasa a «Hoja 1»', async () => {

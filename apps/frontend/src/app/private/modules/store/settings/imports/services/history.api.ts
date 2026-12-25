@@ -29,9 +29,9 @@ interface ImportHistoryRowBase {
   available_actions: 'discard'[];
 }
 
-/** One row of the importer. */
+/** One import: the row with `public_id`, whatever its «Vía». */
 export interface ImportHistoryImportRow extends ImportHistoryRowBase {
-  via: 'importer';
+  via: ImportHistoryVia;
   number: number;
   public_id: string;
   log_id: null;
@@ -40,9 +40,9 @@ export interface ImportHistoryImportRow extends ImportHistoryRowBase {
   close_reason: ImportRunCloseReason | null;
 }
 
-/** One load of the module's own template or of Vex (`store/bulk-uploads`). */
+/** One load of the module's own template or of Vex: the row with `log_id` (`store/bulk-uploads`). */
 export interface ImportHistoryLoadRow extends ImportHistoryRowBase {
-  via: Exclude<ImportHistoryVia, 'importer'>;
+  via: ImportHistoryVia;
   number: null;
   public_id: null;
   log_id: number;

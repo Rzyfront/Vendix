@@ -1470,6 +1470,7 @@ export const IMPORT_DECISION_KINDS = [
   'puc_seed',
   'puc_intermediate',
   'puc_existing_conflict',
+  'puc_nature_conflict',
   'puc_leaf_with_entries',
   'puc_leaf_mapped',
   'reactivate_inactive',
@@ -2033,6 +2034,8 @@ export interface ImportSourceView {
   /** §13.4; with any, the tables of the source cannot confirm. */
   pages_failed_ai: { page: number; code: ImportAiBatchReason }[];
   status: string;
+  /** The kept original (§18.2). `none`: there is no copy; a file only gets one when the load is confirmed. */
+  original?: 'kept' | 'deleted' | 'none';
   source_system?: string;
   error?: { code: ImportSourceErrorCode };
   duplicate_of?: {
@@ -2334,6 +2337,14 @@ export interface ImportRevertPreview {
     rejected: number;
     pending: number;
   };
+  /** Records of the scope whose module has no undo: they stay in the store. */
+  unavailable: number;
+  /** The same ones by module, to name what stays. */
+  unavailable_by_module: { target: ImportRevertNode; count: number }[];
+  /** Rows of a cut load whose record we cannot recognise: they stay, to check by hand. */
+  unrecognised: number;
+  /** Texts to show as they come: soft dependencies (D17, §9.5) and who may use an approval. */
+  notices: string[];
 }
 
 // ─── source_module marks and job ids (always public_id) ─────────────────────

@@ -26,8 +26,11 @@ export interface ImportRowOutcomeView {
   entity_id: number | null;
 }
 
-/** A retry nobody loaded: its rows are still the parent's to retry. */
-const DROPPED_RETRY_STATUSES = ['cancelled', 'expired'];
+/**
+ * A retry that left nothing in the store (`failed` = not one page applied):
+ * its rows are still the parent's to retry, as `retryErrors` allows.
+ */
+const DROPPED_RETRY_STATUSES = ['cancelled', 'expired', 'failed', 'reverted'];
 
 const rowsText = (rows: number): string => `${rows} ${rows === 1 ? 'reintentada' : 'reintentadas'}`;
 

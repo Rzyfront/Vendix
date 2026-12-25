@@ -42,6 +42,7 @@ import {
   IMPORT_ANALYZE_AI_QUEUE,
   IMPORT_ANALYZE_QUEUE,
   IMPORT_APPLY_QUEUE,
+  IMPORT_RUN_ACTIVE_STATUSES,
 } from '../contracts/imports-contract';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import { ImportsModule } from '../imports.module';
@@ -424,8 +425,13 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     downloads.length = 0;
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     jest.restoreAllMocks();
+    // Same files in every case: an import still open refuses them in the next one (§11.6, u5-10).
+    await db().import_runs.updateMany({
+      where: { store_id: { in: [a.store_id, b.store_id] }, status: { in: [...IMPORT_RUN_ACTIVE_STATUSES] } },
+      data: { status: 'cancelled' },
+    });
     // The cascade never asks the AI in this lane (`ai_disabled`).
     expect(aiCalls).toEqual([]);
   });

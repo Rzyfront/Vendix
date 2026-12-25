@@ -31,7 +31,9 @@ import type { MembershipsApplyRowResult } from '../../../bulk-import/handlers/me
 import type {
   CreatedDependentsSpec,
   PosteriorActivityProbe,
+  RevertItemReference,
 } from '../../revert/posterior-activity.probe';
+import { declareReferences } from '../import-adapter.helpers';
 import { isEmptyValue } from './import-party-document';
 import {
   PartyImportTargetAdapter,
@@ -108,7 +110,8 @@ export const MEMBERSHIP_PLAN_AFTER_COLUMNS = [
  * - the link of an existing customer to the store (`customer_linked`), a
  *   `linked` item of the customers target, whose undo removes it when the
  *   customer has no activity in the store. Also when its row failed.
- * They carry the row's `group_key` and go before its membership, so the undo
+ * They carry the row's `group_key` (the plan its own, `ref:membership_plans:
+ * <id>`: other rows use it too) and go before its membership, so the undo
  * (reverse order) withdraws the membership first. A member already of the
  * store or an existing plan gives nothing: the run did not create them.
  */
@@ -260,6 +263,24 @@ export class MembershipsImportTargetAdapter extends PartyImportTargetAdapter {
         },
       ],
     });
+  }
+
+  /** §9.5: a membership uses its customer and its plan, wherever they were loaded from. */
+  revertReferences(
+    items: ImportRunItemV2[],
+    ctx: Pick<RevertCtx, 'tx'>,
+  ): Promise<RevertItemReference[]> {
+    return declareReferences(
+      items,
+      this.key,
+      ['customers', 'membership_plans'],
+      ctx,
+      (ids, store) => importScopedSql`
+        SELECT m."id", l."entity", l."entity_id"
+        FROM "memberships" m
+        CROSS JOIN LATERAL (VALUES ('customers', m."customer_id"), ('membership_plans', m."plan_id")) AS l("entity", "entity_id")
+        WHERE m."id" = ANY(${ids}::int[]) AND ${tenantSql(store, 'm')}`,
+    );
   }
 
   /** A membership with an order (payment or renewal) was paid (§9.3). */

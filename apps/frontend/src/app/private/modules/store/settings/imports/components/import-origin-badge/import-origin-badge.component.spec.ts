@@ -7,7 +7,7 @@ import { IMPORT_VIA_ICONS, ImportOriginBadgeComponent } from './import-origin-ba
 describe('ImportOriginBadge (u5-05, §14.7)', () => {
   it('cada vía tiene su nombre y su icono registrado', () => {
     const cases: [ImportHistoryVia, string, string][] = [
-      ['importer', 'Importador', 'upload-cloud'],
+      ['importer', 'Importación inteligente', 'upload-cloud'],
       ['template', 'Carga con plantilla', 'file-spreadsheet'],
       ['vex', 'Vex', 'bot'],
     ];

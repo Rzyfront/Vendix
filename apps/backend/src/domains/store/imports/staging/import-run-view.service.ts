@@ -7,6 +7,7 @@ import { AiConsentService } from '../ai/ai-consent.service';
 import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
 import { maskClassifierCell } from '../classify/masker';
 import {
+  IMPORT_ALL_OR_NOTHING_TARGETS,
   IMPORT_LIMITS,
   importCanContinueUntil,
   importRunCanExtend,
@@ -67,6 +68,7 @@ import {
   type ImportMatchIssue,
 } from '../match/import-existing.types';
 import { receivedXmlView, type ReceivedXmlView } from '../extract/xml-ubl-derive/received-xml-delivery';
+import { ImportDuplicateFileCheck, type ImportDuplicateOf } from '../ingest/duplicate-file.check';
 import { ImportRowOutcomesService } from '../outcomes/import-row-outcomes.service';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { toImportRunStatus } from '../runs/import-run.view';
@@ -150,6 +152,9 @@ export interface StagingSourceRecord {
   file_name: string;
   mime?: string | null;
   size_bytes: bigint | number;
+  sha256?: string | null;
+  content_fingerprint?: string | null;
+  s3_key?: string | null;
   format_class: string | null;
   storage_status: string;
   pages_total: number | null;
@@ -159,6 +164,9 @@ export interface StagingSourceRecord {
   ai_batches: unknown;
   row_count_estimate: number | null;
   origin_ref: string | null;
+  archive_key: string | null;
+  archived_at: Date | null;
+  archive_deleted_at: Date | null;
 }
 
 export interface StagingRowsQuery {
@@ -308,6 +316,8 @@ export class ImportRunViewService {
     @Optional() private readonly outcomes?: ImportRowOutcomesService,
     /** u6-22: entries of the initial stock (absent in unit specs). */
     @Optional() private readonly stockEntry?: ImportStockEntryCheck,
+    /** u5-10: files already loaded (absent in unit specs). */
+    @Optional() private readonly duplicates?: ImportDuplicateFileCheck,
   ) {}
 
   // ─── Run view ───────────────────────────────────────────────────────────
@@ -330,6 +340,7 @@ export class ImportRunViewService {
       this.repo.tableCounts(tenant, run.id),
       this.capabilities.forStore(run.store_id),
     ]);
+    const duplicates = await this.duplicates?.duplicatesOf(run, sources);
     const isAuthor = this.access.isAuthor(run);
     const status = toImportRunStatus(run.status);
     const reason = isNeedsInputReason(run.needs_input_reason) ? run.needs_input_reason : null;
@@ -438,7 +449,7 @@ export class ImportRunViewService {
       // §14.12: the cards themselves (id, options…), so the UI can answer them
       // with `PATCH …/decisions/:id`. Obsolete ones are history, not cards.
       decisions: decisions.filter((d) => d.status !== 'obsolete').map((d) => this.decisions.toView(d)),
-      sources: this.sourceViews(run, sources, this.loadRowLimit(tables, countsByTable)),
+      sources: this.sourceViews(run, sources, this.loadRowLimit(tables, countsByTable), duplicates),
       tables: tableViews,
       relations: await this.relations(run, tenant, tables, decisions),
       stock_entry: stockEntry,
@@ -697,6 +708,10 @@ export class ImportRunViewService {
     // A file added or corrected after the analysis waits for «Analizar».
     if (importPendingAnalysis(run).length > 0) return false;
     if (open.some((d) => d.table_id === null)) return false;
+    // D9: an accounting table loads whole or not at all. A row with an error
+    // has to be fixed or excluded (or its table left out) first.
+    const wholeOrNothing = (t: StagingTableRecord): boolean => IMPORT_ALL_OR_NOTHING_TARGETS.includes(t.target_key ?? '');
+    if (tables.some((t) => this.isIncluded(t) && wholeOrNothing(t) && (counts.get(t.id.toString())?.error ?? 0) > 0)) return false;
     const failedSources = new Set(sources.filter((s) => failedPagesOf(s.pages_failed_ai).length > 0).map((s) => s.id));
     if (this.confirmMode(run, tables, open, counts) === 'save_only') {
       // Nothing to load: the file is kept whole, once it was read (§18.2).
@@ -1018,10 +1033,15 @@ export class ImportRunViewService {
    * The files with their `row_limit`: the one over the reading cap by itself,
    * or the biggest one when what is over the cap is the run as a whole.
    */
-  private sourceViews(run: StagingRunRecord, sources: StagingSourceRecord[], load?: ImportRowLimit): ImportSourceView[] {
+  private sourceViews(
+    run: StagingRunRecord,
+    sources: StagingSourceRecord[],
+    load?: ImportRowLimit,
+    duplicates?: ReadonlyMap<number, ImportDuplicateOf>,
+  ): ImportSourceView[] {
     const failures = sourceFailuresOf(run.error_detail);
     const pending = new Set(importPendingAnalysis(run));
-    const views = sources.map((s) => this.sourceView(s, failures, pending.has(s.id)));
+    const views = sources.map((s) => this.sourceView(s, failures, pending.has(s.id), duplicates?.get(s.id)));
     const stored = record(run.error_detail).row_limit as ImportRowLimit | undefined;
     const limit = stored ?? load;
     if (!limit || views.some((v) => v.row_limit)) return views;
@@ -1037,6 +1057,7 @@ export class ImportRunViewService {
     failures: Map<number, ImportSourceErrorCode>,
     /** Saved and waiting for «Analizar». */
     pending: boolean,
+    duplicate_of?: ImportDuplicateOf,
   ): ImportSourceView {
     const format = (IMPORT_FORMAT_CLASSES as readonly string[]).includes(s.format_class ?? '')
       ? (s.format_class as ImportFormatClass)
@@ -1056,6 +1077,8 @@ export class ImportRunViewService {
       ...(failures.has(s.id)
         ? { status: 'failed', error: { code: failures.get(s.id) as ImportSourceErrorCode } }
         : { status: pending && s.storage_status === 'stored' ? 'pending_analysis' : s.storage_status }),
+      original: s.archive_deleted_at ? 'deleted' : s.archive_key && s.archived_at ? 'kept' : 'none',
+      ...(duplicate_of ? { duplicate_of } : {}),
       ...(limit ? { row_limit: limit } : {}),
     };
   }
