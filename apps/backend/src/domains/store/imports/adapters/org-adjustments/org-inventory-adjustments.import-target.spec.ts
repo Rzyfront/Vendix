@@ -647,6 +647,10 @@ describeTwoStores('Ajustes de organización · Postgres (tiendas A, B y C)', () 
         expect(outcomes.map((o) => o.reason ?? o.status)).toEqual(['reverted', 'approval_required', 'reverted']);
         expect(await p.stock()).toEqual([10, 15, 10]);
         const items = await w.items(second.run);
+        // No accounting engine runs here, and an entry still on its way would keep the item: none is expected.
+        await h.tx.$executeRaw(
+          Prisma.sql`UPDATE import_run_effects SET ref_status = 'none' WHERE run_id = ${second.run.id} AND kind = 'accounting_entry'`,
+        );
         const state = await w.as(h.a, () => w.target.revertApprovalState(items, h.tx));
         expect(state).toEqual({ required: 1, approved: 0, rejected: 0, pending: 0 });
         const asked = await w.as(h.a, () => w.target.requestRevertApprovals(items)).catch((e) => e);
