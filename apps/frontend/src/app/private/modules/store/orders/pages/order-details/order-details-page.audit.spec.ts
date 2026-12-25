@@ -1,5 +1,5 @@
 import { signal } from '@angular/core';
-import { of, throwError } from 'rxjs';
+import { of, Subject, throwError } from 'rxjs';
 import { OrderDetailsPageComponent } from './order-details-page.component';
 import { bookingStatusLabel } from './order-item-row-summary.util';
 
@@ -50,6 +50,21 @@ describe('OrderDetailsPageComponent — auditoría de estados y acciones', () =>
       self.loadData();
       expect(self.error()).toBe('No se pudo cargar la orden.');
       expect(self.isLoading()).toBeFalse();
+    });
+
+    it('pide reembolsos, cobertura y remisiones sin esperar a la orden, una vez cada uno (QUI-1396)', () => {
+      const order$ = new Subject<any>();
+      const self = page(of([]), order$);
+      self.loadData();
+      const early = [self.loadRefunds, self.loadRefundCoverage, self.loadDispatchNotes];
+      for (const load of early) expect(load).toHaveBeenCalledTimes(1);
+      // Las notas sí necesitan la factura que trae la orden.
+      expect(self.loadInvoiceNotes).not.toHaveBeenCalled();
+
+      order$.next({ id: 5, state: 'processing' });
+      order$.complete();
+      for (const load of early) expect(load).toHaveBeenCalledTimes(1);
+      expect(self.loadInvoiceNotes).toHaveBeenCalledTimes(1);
     });
   });
 

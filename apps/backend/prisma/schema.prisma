@@ -9731,6 +9731,7 @@ model invoices {
   @@index([organization_id, issue_date])
   @@index([customer_id])
   @@index([refund_id])
+  @@index([order_id])
 }
 
 model invoice_items {
@@ -13882,6 +13883,7 @@ model accounts_receivable {
 
   @@index([store_id, customer_id])
   @@index([store_id, status])
+  @@index([store_id, source_type, source_id])
   @@index([due_date, status])
 }
 

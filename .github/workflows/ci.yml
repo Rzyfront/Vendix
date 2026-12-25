@@ -1015,6 +1015,8 @@ jobs:
           src/domains/store/orders/orders.editor-discount.spec.ts
           src/domains/store/orders/orders-bulk.service.spec.ts
           src/domains/store/orders/orders.service.spec.ts
+          src/domains/store/orders/orders.service.titular.spec.ts
+          src/domains/store/orders/orders.service.lodging-timeline.spec.ts
           src/domains/store/orders/orders.controller.spec.ts
           src/domains/organization/api-partner/documents/documents.service.spec.ts
           src/domains/organization/api-partner/documents/dto/documents.dto.spec.ts
