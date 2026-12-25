@@ -699,14 +699,13 @@ export class SettingsService {
         // (`inventory.low_stock_threshold`, `hospitality.guest_email_*`)
         // under this lock: the ones this PATCH did not send keep what is stored.
         keepNotificationFlowSettingsNotSent(settings, fresh?.settings, sent);
-        // Dos interruptores de asientos seguidos llegan casi a la vez: se parte
-        // de lo guardado ahora, no de lo leído antes del candado.
-        if (sent.module_flows !== undefined || sent.accounting_flows) {
-          settings.module_flows = mergeModuleFlows(
-            mergeModuleFlows(stored.module_flows, sent.module_flows),
-            { accounting: sent.accounting_flows ?? {} },
-          );
-        }
+        // Dos guardados casi a la vez: los interruptores de asientos parten de lo
+        // guardado ahora, no de lo leído antes del candado, aunque este guardado
+        // sea de otra sección. Si no, volvería a encender uno recién apagado.
+        settings.module_flows = mergeModuleFlows(
+          mergeModuleFlows(stored.module_flows, sent.module_flows),
+          { accounting: sent.accounting_flows ?? {} },
+        );
         if (change) {
           await assertStoreSlugAvailable(tx.stores, {
             organization_id: change.organization_id,
@@ -1606,31 +1605,8 @@ export class SettingsService {
       );
 
       // 4. Update store_settings.settings.branding.favicon_url (source of truth)
-      const storeSettings = await this.prisma.store_settings.findUnique({
-        where: { store_id: storeId },
-      });
-
-      const currentSettings = mergeStoreSettingsWithDefaults(
-        storeSettings?.settings,
-      );
-      const updatedSettings = {
-        ...currentSettings,
-        branding: {
-          ...currentSettings.branding,
-          favicon_url: result.faviconKey, // Store S3 key (not signed URL)
-        },
-      };
-
-      await this.prisma.store_settings.upsert({
-        where: { store_id: storeId },
-        update: {
-          settings: updatedSettings,
-          updated_at: new Date(),
-        },
-        create: {
-          store_id: storeId,
-          settings: updatedSettings,
-        },
+      await this.saveBranding(storeId, {
+        favicon_url: result.faviconKey, // Store S3 key (not signed URL)
       });
 
       this.emitSettingsUpdated(storeId);
@@ -1650,6 +1626,34 @@ export class SettingsService {
   }
 
   /**
+   * Writes `changes` into the branding section under the row lock, like
+   * `persistSettings`: it saves the whole JSON, so reading it before the lock would
+   * undo a save made meanwhile (an accounting entry just switched off).
+   */
+  private async saveBranding(
+    storeId: number,
+    changes: Partial<NonNullable<StoreSettings['branding']>>,
+  ): Promise<void> {
+    await this.prisma.$transaction(async (tx: any) => {
+      await tx.$queryRaw`SELECT 1 FROM store_settings WHERE store_id = ${storeId} FOR UPDATE`;
+      const row = await tx.store_settings.findUnique({ where: { store_id: storeId } });
+      const current = mergeStoreSettingsWithDefaults(row?.settings);
+      const settings = {
+        ...current,
+        branding: {
+          ...(current.branding || getPersistableDefaultStoreSettings().branding),
+          ...changes,
+        },
+      };
+      await tx.store_settings.upsert({
+        where: { store_id: storeId },
+        update: { settings, updated_at: new Date() },
+        create: { store_id: storeId, settings },
+      });
+    });
+  }
+
+  /**
    * Updates the branding configuration in store_settings.settings.branding (source of truth).
    *
    * @param storeId - Store ID
@@ -1659,20 +1663,8 @@ export class SettingsService {
     storeId: number,
     appSettings: AppSettingsDto,
   ): Promise<void> {
-    // Get current store_settings
-    const storeSettings = await this.prisma.store_settings.findUnique({
-      where: { store_id: storeId },
-    });
-
-    const currentSettings = mergeStoreSettingsWithDefaults(
-      storeSettings?.settings,
-    );
-    const existingBranding =
-      currentSettings.branding || getPersistableDefaultStoreSettings().branding;
-
-    // Build updated branding - only update fields that are provided
-    const updatedBranding = {
-      ...existingBranding,
+    // Only the fields that were provided
+    await this.saveBranding(storeId, {
       ...(appSettings.name !== undefined && { name: appSettings.name }),
       ...(appSettings.primary_color !== undefined && {
         primary_color: appSettings.primary_color,
@@ -1689,24 +1681,6 @@ export class SettingsService {
       ...(appSettings.favicon_url !== undefined && {
         favicon_url: appSettings.favicon_url,
       }),
-    };
-
-    const updatedSettings = {
-      ...currentSettings,
-      branding: updatedBranding,
-    };
-
-    // Upsert store_settings with updated branding
-    await this.prisma.store_settings.upsert({
-      where: { store_id: storeId },
-      update: {
-        settings: updatedSettings,
-        updated_at: new Date(),
-      },
-      create: {
-        store_id: storeId,
-        settings: updatedSettings,
-      },
     });
 
     this.emitSettingsUpdated(storeId);
