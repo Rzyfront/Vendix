@@ -511,6 +511,9 @@ export class DispatchNoteFlowService {
     // its still-open stop is released in the same transaction.
     const { updated, released_stops } = await this.prisma.$transaction(
       async (tx) => {
+        // Una entrada a medio recibir no se anula: quedaría «recibida» después
+        // de anulada, con la mercancía adentro.
+        if (dispatch_note.direction === 'inbound') await this.lockReceipt(tx, id);
         await this.claimTransition(tx, dispatch_note, 'voided');
         const updated = await tx.dispatch_notes.update({
           where: { id },
@@ -620,16 +623,24 @@ export class DispatchNoteFlowService {
   async receive(id: number) {
     return this.prisma.$transaction(
       async (tx: Prisma.TransactionClient) => {
-        const [row] = await tx.$queryRaw<
-          Array<{ locked: boolean }>
-        >`SELECT pg_try_advisory_xact_lock(${RECEIVE_LOCK_KEY}::integer, ${id}::integer) AS locked`;
-        if (!row?.locked) {
-          throw new VendixHttpException(ErrorCodes.DSP_RECEIVE_IN_PROGRESS_001);
-        }
+        await this.lockReceipt(tx, id);
         return this.receiveLocked(id);
       },
       { timeout: RECEIVE_TIMEOUT_MS },
     );
+  }
+
+  /** Candado de la recepción: no espera, avisa que ya la están recibiendo. */
+  private async lockReceipt(
+    tx: Prisma.TransactionClient,
+    id: number,
+  ): Promise<void> {
+    const [row] = await tx.$queryRaw<
+      Array<{ locked: boolean }>
+    >`SELECT pg_try_advisory_xact_lock(${RECEIVE_LOCK_KEY}::integer, ${id}::integer) AS locked`;
+    if (!row?.locked) {
+      throw new VendixHttpException(ErrorCodes.DSP_RECEIVE_IN_PROGRESS_001);
+    }
   }
 
   private async receiveLocked(id: number) {

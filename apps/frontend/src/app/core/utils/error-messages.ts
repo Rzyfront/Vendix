@@ -805,6 +805,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
 
   // Dispatch Notes (Remisiones)
   DSP_FIND_001: 'Remisión no encontrada',
+  DSP_RECEIVE_IN_PROGRESS_001:
+    'Esta remisión ya se está recibiendo. Espera unos segundos y actualiza la pantalla.',
   DSP_VALIDATE_001: 'Transición de estado no válida para esta remisión',
   DSP_VALIDATE_002: 'Stock insuficiente para confirmar la remisión',
   DSP_VALIDATE_003: 'El cliente no está activo',

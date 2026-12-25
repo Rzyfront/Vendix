@@ -337,6 +337,8 @@ src/domains/store/products/tax-review/product-taxes.controller.spec.ts
 src/domains/store/promotions/open-order-promotion.service.spec.ts
 src/domains/store/promotions/promotions.service.spec.ts
 src/domains/store/recipes/recipes.service.spec.ts
+src/domains/store/reservations/booking-confirmation.service.spec.ts
+src/domains/store/reservations/order-line-bookings.service.spec.ts
 src/domains/store/reservations/reservations.service.spec.ts
 src/domains/store/service-sessions/utils/session-order-lines.util.spec.ts
 src/domains/store/settings/rut-scanner.service.spec.ts

@@ -40,6 +40,7 @@ describe('DispatchNoteFlowService.void — releases the open planilla stop (QUI-
         findFirst: jest.fn().mockResolvedValue({ status: 'in_transit' }),
         update: jest.fn(),
       },
+      $queryRaw: jest.fn().mockResolvedValue([{ locked: true }]),
       $transaction: jest.fn(),
     };
     prisma.$transaction.mockImplementation((fn: (tx: unknown) => unknown) =>
@@ -135,5 +136,39 @@ describe('DispatchNoteFlowService.void — releases the open planilla stop (QUI-
     expect(prisma.dispatch_notes.update).toHaveBeenCalledTimes(1);
     expect(prisma.dispatch_route_stops.updateMany).not.toHaveBeenCalled();
     expect(prisma.dispatch_routes.update).not.toHaveBeenCalled();
+    // Una salida no pasa por el candado de la recepción.
+    expect(prisma.$queryRaw).not.toHaveBeenCalled();
+  });
+
+  /** QUI-1396 — anular una entrada que otra persona está recibiendo. */
+  describe('entrada', () => {
+    const inbound = { ...NOTE, direction: 'inbound' };
+
+    it('mientras se recibe, avisa y no cambia nada', async () => {
+      const { service, prisma, eventEmitter } = build();
+      prisma.dispatch_notes.findFirst.mockResolvedValue(inbound);
+      prisma.$queryRaw.mockResolvedValue([{ locked: false }]);
+
+      await expect(
+        service.void(901, { void_reason: 'Error' } as never),
+      ).rejects.toMatchObject({ errorCode: 'DSP_RECEIVE_IN_PROGRESS_001' });
+
+      expect(prisma.dispatch_notes.updateMany).not.toHaveBeenCalled();
+      expect(prisma.dispatch_notes.update).not.toHaveBeenCalled();
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
+    });
+
+    it('si nadie la recibe, se anula como siempre', async () => {
+      const { service, prisma, eventEmitter } = build();
+      prisma.dispatch_notes.findFirst.mockResolvedValue(inbound);
+
+      await service.void(901, { void_reason: 'Error' } as never);
+
+      expect(prisma.dispatch_notes.update).toHaveBeenCalledTimes(1);
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        'dispatch_note.voided',
+        expect.objectContaining({ dispatch_note_id: 901 }),
+      );
+    });
   });
 });
