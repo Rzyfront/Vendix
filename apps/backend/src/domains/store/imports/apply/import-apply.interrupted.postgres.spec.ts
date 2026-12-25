@@ -12,9 +12,12 @@ import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.s
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../testing/destructive-e2e.guard';
 import { InventoryAdjustmentsService } from '../../inventory/adjustments/inventory-adjustments.service';
+import { ImportRetentionService } from '../cleanup/import-retention.service';
 import type { ImportTransactionOptions } from '../contracts/import-decisions';
 import type { ImportTargetKey } from '../contracts/imports-contract';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
+import { PrismaImportRevertInterruptedPages } from '../revert/import-revert-interrupted';
+import { ImportRunControlService } from '../runs/import-run-control.service';
 import { FakeRedis, FixedPermissions, ManualSignals } from './import-apply.fakes-spec';
 import { bulkImportApp } from './import-apply.module.fakes-spec';
 import { ImportApplyLockService } from './import-apply-lock.service';
@@ -991,5 +994,183 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
     const notices = (await rowsOf(job)).flatMap((r) => ((r.errors as any[]) ?? []).map((e) => e.reason));
     expect(notices).toEqual(Array.from({ length: 12 - loaded.length }, () => 'stock_busy'));
     expect(notices.length).toBeGreaterThan(0);
+  });
+
+  // ─── Nobody presses «Continuar» (u6-32) ───────────────────────────────────
+
+  /**
+   * Como dueño de una tienda, quiero que una importación que se cortó y que
+   * nunca continué se cierre diciendo todo lo que sí se creó, para que su
+   * resumen coincida con mi catálogo.
+   *
+   * Pasos en pantalla: Importar → Cargar → el servidor se cae → la importación
+   * queda «Incompleta» → pasan 7 días → el resumen dice cuántos se crearon y
+   * cuáles quedaron sin existencias.
+   */
+  describe('nobody presses «Continuar» and the 7 days pass (u6-32)', () => {
+    const DAY = 24 * 3_600_000;
+    const at = (days: number) => new Date(Date.now() + days * DAY);
+
+    const control = () => {
+      const repo = new ImportApplyRepository();
+      const pages = new PrismaImportRevertInterruptedPages(repo, registry);
+      const none = {} as any;
+      return new ImportRunControlService(none, new PrismaImportApplyTransactions(prisma), repo, none, none, none, none, pages);
+    };
+    /** The hourly pass, `days` from now, over every store. */
+    const sweep = (days = 8) => {
+      const owned = { get: (token: unknown) => (token === ImportRunControlService ? control() : { purgeUnused: async () => 0 }) };
+      return new ImportRetentionService(prisma, owned as any).sweep(at(days));
+    };
+    const failuresOf = (summary: { errors: string[] }, job: ImportApplyJobData) => summary.errors.filter((e) => e.includes(job.public_id));
+
+    /** A load cut in `page`, left `partial`. */
+    async function abandoned(store: SpecStore, target: ImportTargetKey, rows: Data[], page = 1, written?: number) {
+      const job = await createRun(store, [{ target, rows }]);
+      await db().import_tables.updateMany({
+        where: { run_id: job.run_id },
+        data: { row_ledger: { received: rows.length, first_row: 1, last_row: rows.length, discarded: [] } },
+      });
+      await kill(store, job, target, 'writer', page, written);
+      expect(await reconcile(store, job)).toBe('partial');
+      return job;
+    }
+    const goods = (n: number, tag = uid()): Data[] =>
+      Array.from({ length: n }, (_, i) => ({ name: `Artículo ${tag} ${i + 1}`, sku: `A-${tag}-${i + 1}`, base_price: 9_000, cost_price: 4_000, stock_quantity: 5 }));
+
+    /** What the store has, counted apart from the import. */
+    const books = async ({ store_id }: SpecStore) => ({
+      products: await db().products.count({ where: { store_id } }),
+      levels: Number((await db().stock_levels.aggregate({ where: { products: { store_id } }, _sum: { quantity_on_hand: true } }))._sum.quantity_on_hand),
+      adjustments: await db().inventory_adjustments.count({ where: { products: { store_id } } }),
+      entries: await db().accounting_entries.count({ where: { store_id } }),
+    });
+    const outcomesOf = async (job: ImportApplyJobData): Promise<[number, string, string | null][]> =>
+      (await db().import_row_outcomes.findMany({ where: { run_id: job.run_id }, orderBy: { row_number: 'asc' } })).map((r: any) => [r.row_number, r.outcome, r.failure_code]);
+    /** Everything the importer keeps of a run. */
+    const kept = async (job: ImportApplyJobData): Promise<string> => {
+      const parts = [await runOf(job), await rowsOf(job), await itemsOf(job), await markOf(job), await outcomesOf(job)];
+      return JSON.stringify(parts, (_key, value) => (typeof value === 'bigint' ? String(value) : value));
+    };
+    const CLOSED = { status: 'completed', close_reason: 'auto_closed' };
+
+    it('the count ends equal to the catalogue, and nothing is written in the store', async () => {
+      pageSize('products', 10);
+      const rows = goods(15);
+      const job = await abandoned(a, 'products', rows, 2);
+      // The defect: 15 products in the store, 10 in the count.
+      expect(await productsOf(a, rows)).toHaveLength(15);
+      expect((await runOf(job)).tally.total).toMatchObject({ received: 15, outcomes: { created: 10, pending: 5 }, created_without_stock: 0 });
+      const other = await abandoned(b, 'products', goods(12), 2);
+      await db().import_runs.update({ where: { id: other.run_id }, data: { undo_until: at(20) } });
+      const before = { a: await books(a), b: await books(b), other: await kept(other) };
+
+      expect(failuresOf(await sweep(), job)).toEqual([]);
+
+      const run = await runOf(job);
+      expect(run).toMatchObject({ ...CLOSED, counters: { created: 15, errors: 0 } });
+      expect(run.tally.total).toMatchObject({ received: 15, outcomes: { created: 15, pending: 0, error: 0 }, created_without_stock: 5 });
+      expect(run.tally.tables[0].stock_reasons).toEqual({ IMPORT_ROW_INTERRUPTED: 5 });
+      expect(await outcomesOf(job)).toEqual(rows.map((_, i) => [i + 1, 'created', i < 10 ? null : 'stock_not_loaded']));
+      const saved = await productsOf(a, rows);
+      expect((await itemsOf(job, 'products')).map((i) => i.entity_id).sort()).toEqual(saved.map((p) => p.id).sort());
+      expect(await markOf(job)).toEqual([null]);
+      // The same pass deleted the rows once they had told what they left.
+      expect(await rowsOf(job)).toEqual([]);
+      // Neither the store nor the import of the other one changed.
+      expect({ a: await books(a), b: await books(b), other: await kept(other) }).toEqual(before);
+    });
+
+    it('what the writer never reached is still «sin cargar», not created', async () => {
+      const rows = goods(5);
+      const job = await abandoned(a, 'products', rows, 1, 2);
+      await sweep();
+      expect(await runOf(job)).toMatchObject({ ...CLOSED, counters: { created: 2 } });
+      expect((await outcomesOf(job)).map(([, outcome]) => outcome)).toEqual(['created', 'created', 'pending', 'pending', 'pending']);
+      expect(await productsOf(a, rows)).toHaveLength(2);
+    });
+
+    it('a record the person changed, or that cannot be told apart, is left to check and never counted as created', async () => {
+      const rows = goods(3);
+      const job = await abandoned(a, 'products', rows);
+      await db().products.updateMany({ where: { store_id: a.store_id, sku: rows[1].sku as string }, data: { base_price: 1 } });
+      const tag = `cierre${uid()}`;
+      const people = await abandoned(a, 'customers', [{ first_name: 'Gloria', last_name: tag, phone: '3009998877' }, { first_name: 'Hugo', last_name: tag }]);
+      await addCustomer(a, { first_name: 'Gloria', last_name: tag, phone: '300 999 8877' });
+
+      const summary = await sweep();
+
+      expect([...failuresOf(summary, job), ...failuresOf(summary, people)]).toEqual([]);
+      expect(await outcomesOf(job)).toEqual([[1, 'created', 'stock_not_loaded'], [2, 'error', 'IMPORT_ROW_INTERRUPTED'], [3, 'created', 'stock_not_loaded']]);
+      expect(await runOf(job)).toMatchObject({ ...CLOSED, counters: { created: 2, errors: 1 } });
+      expect(await itemsOf(job, 'products')).toHaveLength(2);
+      expect(await outcomesOf(people)).toEqual([[1, 'error', 'IMPORT_ROW_INTERRUPTED'], [2, 'created', null]]);
+      expect(await customersOf(a, tag)).toHaveLength(3);
+    });
+
+    it('if recognising fails nothing changes and the rows stay; the others go on and the next pass closes it', async () => {
+      const rows = goods(3);
+      const job = await abandoned(a, 'products', rows);
+      const next = await abandoned(b, 'products', goods(2));
+      const before = await kept(job);
+      // It fails at the end, with its items already written.
+      const real = ImportApplyRepository.prototype.addCounters;
+      const spy = jest.spyOn(ImportApplyRepository.prototype, 'addCounters').mockImplementation(async function (this: any, ...args: any[]) {
+        if (args[2] === job.run_id) throw new Error('sin conexión');
+        return (real as any).apply(this, args);
+      });
+
+      expect(failuresOf(await sweep(), job)).toEqual([`close run=${job.public_id}: sin conexión`]);
+      expect(await kept(job)).toBe(before);
+      expect((await runOf(job)).status).toBe('partial');
+      expect(await rowsOf(job)).toHaveLength(3);
+      expect(await runOf(next)).toMatchObject({ ...CLOSED, counters: { created: 2 } });
+
+      spy.mockRestore();
+      expect(failuresOf(await sweep(), job)).toEqual([]);
+      expect(await runOf(job)).toMatchObject({ ...CLOSED, counters: { created: 3 } });
+      expect(await rowsOf(job)).toEqual([]);
+    });
+
+    it('«Continuar» wins: the close that was waiting changes nothing, and the load ends whole with its stock', async () => {
+      const rows = goods(4);
+      const job = await abandoned(a, 'products', rows);
+      const store = { id: job.run_id, store_id: a.store_id };
+      let closing: Promise<boolean> = Promise.resolve(true);
+      await db().$transaction(
+        async (tx: any) => {
+          await tx.import_runs.update({ where: { id: job.run_id }, data: { status: 'queued', apply_job_id: JOB } });
+          closing = inStore(a, () => control().closePartial(store, 'auto_closed', at(8)));
+          closing.catch(() => undefined);
+          for (let i = 0; ; i++) {
+            const [{ n }] = await db().$queryRawUnsafe(
+              `SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query ILIKE '%UPDATE%import_runs%'`,
+            );
+            if (n > 0) break;
+            if (i === 200) throw new Error('the close never waited for the run');
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+        },
+        { timeout: 60_000 },
+      );
+      expect(await closing).toBe(false);
+      expect(await itemsOf(job)).toEqual([]);
+      expect(await markOf(job)).not.toEqual([null]);
+
+      expect(await execute(a, job)).toBe('completed');
+      expect(await runOf(job)).toMatchObject({ close_reason: null, counters: { created: 4 }, tally: { total: { created_without_stock: 0 } } });
+      expect((await productsOf(a, rows)).map((p) => Number(p.stock_levels[0].quantity_on_hand))).toEqual([5, 5, 5, 5]);
+    });
+
+    it('a table that ended as failed already left its rows to check: the close does not touch them', async () => {
+      const job = await abandoned(a, 'products', goods(2));
+      await db().import_tables.updateMany({ where: { run_id: job.run_id }, data: { status: 'failed' } });
+      const [mark, outcomes, { counters }] = [await markOf(job), await outcomesOf(job), await runOf(job)];
+      await sweep();
+      expect(await runOf(job)).toMatchObject({ ...CLOSED, counters });
+      expect(await outcomesOf(job)).toEqual(outcomes);
+      expect(await markOf(job)).toEqual(mark);
+      expect(await itemsOf(job)).toEqual([]);
+    });
   });
 });

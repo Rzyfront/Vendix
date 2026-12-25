@@ -867,6 +867,73 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       expect(fresh(w, run).status).toBe('ready');
     });
 
+    it('tarjeta con otro asunto: la respuesta anterior deja de valer (u4-07)', async () => {
+      let subject = '900123456';
+      const decisionCards = jest.fn(async () => [
+        { kind: 'supplier', impact: 'low', message: '¿Quién es el proveedor?', options: [{ value: '7', label: 'ABC' }], details: {}, subject },
+      ]);
+      const w = build({ handlers: [products, { ...accounts, decisionKinds: ['supplier'], decisionCards } as any] });
+      const { run, tableId } = await analyzed(w, AUTHOR, [['110505', 'Caja general']], {
+        target_key: 'chart_of_accounts',
+        movement: 'chart_upsert',
+        column_map: ACCOUNT_MAP,
+      });
+      const card = () => w.db.rows('import_decisions', { run_id: run.id })[0];
+      await asUser(AUTHOR, () => w.staging.decide(run.public_id, card().id, { revision: fresh(w, run).revision, value: '7' }));
+      expect(card()).toMatchObject({ status: 'resolved', chosen: { value: '7' } });
+      const again = () => asUser(AUTHOR, async () => w.validation.revalidateTable(await w.access.reload(run), tableId));
+      await again();
+      expect(card().status).toBe('resolved');
+      subject = '800999888';
+      await again();
+      expect(card()).toMatchObject({ status: 'open', suggested: { subject: '800999888' } });
+    });
+
+    describe('tablas que forman un solo documento (u4-07)', () => {
+      /** Two pages of one file; the module says which tables go together. */
+      async function pages() {
+        const documentTables = jest.fn(async (_scope: { table_id: string; regroup?: boolean }): Promise<string[]> => []);
+        const invoice = { ...fakeHandler({ key: 'suppliers', fields: suppliers.fields, matchKeys: [] }), documentTables };
+        const w = build({ handlers: [products, invoice as any] });
+        const first = await analyzed(w, AUTHOR, [['1', 'Uno']], { target_key: 'suppliers', column_map: SUPPLIER_MAP });
+        // The analysis writes both pages; the run is in review once it ends.
+        w.db.rows('import_runs', { id: first.run.id })[0].status = 'analyzing';
+        const second = await asUser(AUTHOR, async () => {
+          const id = (await w.writer.ensureTable(first.run, { source_id: first.source.id, table_key: 's2', locator: 'Hoja 2', layout: 'grid' }))!;
+          Object.assign(w.db.rows('import_tables', { id })[0], { target_key: 'suppliers', movement: 'upsert', column_map: SUPPLIER_MAP, status: 'ready' });
+          await w.writer.writeRows(first.run, { id, source_id: first.source.id, table_key: 's2' }, [{ row_number: 1, cells: ['2', 'Dos'] }]);
+          await w.writer.prepareTable(first.run, id);
+          return id;
+        });
+        w.db.rows('import_runs', { id: first.run.id })[0].status = 'ready';
+        documentTables.mockImplementation(async ({ table_id }) => [first.tableId, second].map(String).filter((id) => id !== table_id));
+        invoice.validateRows.mockClear();
+        const validated = () => (invoice.validateRows.mock.calls as any[]).map(([, scope]) => scope.table_id);
+        return { w, run: first.run, first: first.tableId, second, documentTables, validated };
+      }
+
+      it('validar una página valida las otras, una vez cada una', async () => {
+        const { w, run, first, second, validated } = await pages();
+        await asUser(AUTHOR, async () => w.validation.revalidateTable(await w.access.reload(run), first));
+        expect(validated()).toEqual([String(first), String(second)]);
+      });
+
+      it.each([null, 'products'])('sacar una página (a «%s») valida las que quedan, leídas antes de moverla', async (target_key) => {
+        const { w, run, first, second, documentTables, validated } = await pages();
+        await asUser(AUTHOR, () => w.staging.moveTable(run.public_id, second, { revision: fresh(w, run).revision, target_key }));
+        expect(documentTables).toHaveBeenCalledWith(expect.objectContaining({ table_id: String(second), regroup: true }));
+        expect(validated()).toEqual([String(first)]);
+      });
+
+      it('un módulo sin documentos no valida ninguna otra tabla', async () => {
+        const w = build();
+        const { run, tableId } = await analyzed(w, AUTHOR, [['A', 'Uno', '1', 'X']]);
+        products.validateRows.mockClear();
+        await asUser(AUTHOR, () => w.staging.moveTable(run.public_id, tableId, { revision: fresh(w, run).revision, target_key: null }));
+        expect(products.validateRows).not.toHaveBeenCalled();
+      });
+    });
+
     describe('plan de cuentas: cada fila depende de las demás (planificador real)', () => {
       const COLUMNS = [...ACCOUNT_MAP, { column_index: 2, header: 'Activa', field: 'is_active', decided_by: 'rule' }];
       const NATURE_COLUMNS = [...ACCOUNT_MAP, { column_index: 2, header: 'Naturaleza', field: 'nature', decided_by: 'rule' }];

@@ -18,6 +18,8 @@ import { importShortDate } from '../../constants/copy/history';
 import { IMPORTS_ROUTES } from '../../imports.routes';
 import type { ImportHistoryRow, ImportHistoryStats } from '../../services/history.api';
 import { ImportProgressSse } from '../../services/import-progress.sse';
+import { importRunViewFixture } from '../../state/import-run.testing';
+import { importRevertPreviewFixture } from '../../components/import-revert-dialog/import-revert.testing';
 import { ImportHistoryPageComponent, type ImportHistoryItem } from './history-page.component';
 
 const HISTORY = `${environment.apiUrl}/store/imports/history`;
@@ -179,6 +181,30 @@ describe('Historial (u5-05, §14.7 · fila u5-05 de §14.13)', () => {
     expect((view().data()[0] as ImportHistoryItem).ai).toBe('menos del 1 %');
   });
 
+  it('«Deshacer» sale solo si el servidor lo ofrece; al confirmar abre la importación, que muestra el avance', async () => {
+    await open([importRow({ available_actions: ['revert'] }), importRow({ key: 'import:run-9', public_id: 'run-9', number: 9 })]);
+    expect(labelled('Deshacer importación #9')).toBeNull();
+    const navigate = spyOn(router, 'navigate').and.resolveTo(true);
+    labelled('Deshacer importación #124')!.click();
+    harness.detectChanges();
+    const run = `${environment.apiUrl}/store/imports/run-124`;
+    http.expectOne(run).flush({
+      data: importRunViewFixture({ public_id: 'run-124', number: 124, status: 'completed', undo_until: '2099-12-11T20:00:00.000Z' }),
+    });
+    harness.detectChanges();
+    http.expectOne(`${run}/revert/preview`).flush({ data: importRevertPreviewFixture({ to_revert: 384 }) });
+    harness.detectChanges();
+    const dialog = root().querySelector('app-import-revert-dialog')!;
+    expect(dialog.textContent).toContain('Deshacer la importación #124');
+    expect(dialog.textContent).toContain('Se desharán 384 registros');
+    dialog.querySelector<HTMLButtonElement>('[data-testid="confirm"] button')!.click();
+    http.expectOne(`${run}/revert`).flush({ data: { public_id: 'rev-1', run_public_id: 'run-124' } });
+    harness.detectChanges();
+    expect(navigate).toHaveBeenCalledOnceWith(['/admin/settings/imports', 'run-124']);
+    expect(root().querySelector('app-import-revert-dialog')).toBeNull();
+    sessionStorage.clear();
+  });
+
   it('una importación abre su detalle; «Ver» hace lo mismo con el teclado', async () => {
     await open([importRow()]);
     const navigate = spyOn(router, 'navigate').and.resolveTo(true);
@@ -186,6 +212,16 @@ describe('Historial (u5-05, §14.7 · fila u5-05 de §14.13)', () => {
     expect(navigate).toHaveBeenCalledOnceWith(['/admin/settings/imports', 'run-124']);
     labelled('Ver importación #124')!.click();
     expect(navigate).toHaveBeenCalledTimes(2);
+  });
+
+  it('una importación hecha en Vex dice «Vex», lleva su número y su estado, y abre la importación', async () => {
+    await open([importRow({ via: 'vex', number: 31, public_id: 'run-31', status: 'ready' })]);
+    const item = view().data()[0] as ImportHistoryItem;
+    expect([item.number, item.via_label, item.state.status]).toEqual(['#31', 'Vex', 'ready']);
+    expect(cards()[0].textContent).toContain('#31 · Vex');
+    const navigate = spyOn(router, 'navigate').and.resolveTo(true);
+    labelled('Ver importación #31')!.click();
+    expect(navigate).toHaveBeenCalledOnceWith(['/admin/settings/imports', 'run-31']);
   });
 
   it('una carga vieja abre su detalle de hoy, y si falla se puede reintentar', async () => {

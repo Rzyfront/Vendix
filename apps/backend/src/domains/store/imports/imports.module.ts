@@ -86,6 +86,7 @@ import {
 import { ImportRevertRecovery, ImportRevertRunner } from './revert/import-revert.runner';
 import { AccountingModule } from '../accounting/accounting.module';
 import { ImportStockEntryCheck } from './accounting/import-stock-entry.check';
+import { ImportToolsRegistrar } from './vex/import-tools.registrar';
 
 /**
  * Universal importer (odd/tasks/importador-universal.md, S4 · S6 · S7).
@@ -139,6 +140,8 @@ import { ImportStockEntryCheck } from './accounting/import-stock-entry.check';
  * - u6-25: the stock target (`inventory_adjustments`) registers here; it also
  *   loads the «Cantidad» of a Products table. Products, customers, suppliers
  *   and members register from `BulkImportModule`, which owns their writers.
+ * - u5-11: the Vex tools (`vex/`). The playbook `importar-datos.md` names them,
+ *   so the backend does not boot without this provider; they stay hidden until O5.
  * - Progress (§5, S6): `ImportProgressPublisher` sends `import.progress`
  *   through `NotificationsSseService.pushToUser` (the starting user's subject
  *   only).
@@ -224,6 +227,7 @@ import { ImportStockEntryCheck } from './accounting/import-stock-entry.check';
     ImportHistoryService,
     ImportDuplicateFileCheck,
     InventoryAdjustmentsImportTargetsRegistrar,
+    ImportToolsRegistrar,
     ImportSplitService,
     { provide: ImportSplitStage, useExisting: ImportSplitService },
   ],

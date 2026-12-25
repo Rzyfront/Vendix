@@ -11,6 +11,7 @@ import {
   IMPORT_APPLY_QUEUE,
   checkImportRunTransition,
   importCancelKey,
+  importRunRequestId,
   isNeedsInputReason,
   type ImportRunCloseReason,
   type ImportRunStatus,
@@ -27,6 +28,7 @@ import {
 import { ImportApplyLockService } from '../apply/import-apply-lock.service';
 import { ImportApplyTransactions } from '../apply/import-apply.ports';
 import { ImportApplyRepository, type ImportApplyDb } from '../apply/import-apply.repository';
+import { ImportRevertInterruptedPages, type ImportRevertAdoption } from '../revert/import-revert-interrupted';
 import { STOCK_HISTORY_KEY } from '../staging/staging.types';
 import { nextImportRunNumber } from './import-run-number';
 import { ImportRunTransitionHooks } from './import-run-hooks';
@@ -119,7 +121,8 @@ function retryContext(value: unknown): Prisma.InputJsonValue | undefined {
  *   the key `import:cancel:{public_id}` makes the job stop at the end of the
  *   page in progress (an accounting table finishes or rolls back whole).
  * - `closePartial`: `partial → completed` with `close_reason`
- *   (`user_closed`, or `auto_closed` at `undo_until`, used by u2-06).
+ *   (`user_closed`, or `auto_closed` at `undo_until`, used by u2-06). What a
+ *   page cut in the middle left in the store is recognised first (u6-32).
  * - `retryErrors`: «Reintentar filas con error» creates a child run
  *   (`parent_run_id`) with the rows that failed, ready to review.
  */
@@ -135,6 +138,7 @@ export class ImportRunControlService {
     @InjectQueue(IMPORT_APPLY_QUEUE) private readonly applyQueue: Queue,
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
     private readonly audit: AuditService,
+    private readonly interrupted: ImportRevertInterruptedPages,
     @Optional() private readonly hooks?: ImportRunTransitionHooks,
   ) {}
 
@@ -230,6 +234,12 @@ export class ImportRunControlService {
    * `partial → completed` with its `close_reason` (§13.2). `auto_closed`
    * only once `undo_until` passed (u2-06 calls it then). Compare-and-set:
    * `false` when the run is no longer `partial` (a continuation started).
+   *
+   * Nobody can press «Continuar» on a closed run, so the records a page cut
+   * in the middle left in the store (§13.4) are recognised here, in the same
+   * transaction: the move holds the run row, and a failure to recognise them
+   * undoes it, so the run stays `partial` with its staging. It writes no row
+   * of the file, no stock and no entry.
    */
   async closePartial(
     run: { id: number; store_id: number },
@@ -243,18 +253,25 @@ export class ImportRunControlService {
       { pages_done: 1, completed_at: now, close_reason: reason },
     );
     if (!check.ok) return false;
-    const moved = await this.tx.base().import_runs.updateMany({
-      where: tenantWhere(
-        { store_id: run.store_id },
-        {
-          id: run.id,
-          status: 'partial',
-          ...(reason === 'auto_closed' ? { undo_until: { lte: now } } : {}),
-        },
-      ),
-      data: { status: 'completed', close_reason: reason },
-    });
-    if (moved.count === 0) return false;
+    const closed = await this.tx.run(async (tx) => {
+      const moved = await tx.import_runs.updateMany({
+        where: tenantWhere(
+          { store_id: run.store_id },
+          {
+            id: run.id,
+            status: 'partial',
+            ...(reason === 'auto_closed' ? { undo_until: { lte: now } } : {}),
+          },
+        ),
+        data: { status: 'completed', close_reason: reason },
+      });
+      return moved.count === 0 ? null : { adoption: await this.adoptInterrupted(tx, run, now) };
+    }, IMPORT_LIMITS.tx.accountingTable);
+    if (!closed) return false;
+    if (closed.adoption) {
+      const { adopted, unrecognised, gone } = closed.adoption;
+      this.logger.log(`[ImportRunControl] closed run=${run.id} with a cut page: adopted=${adopted} to_check=${unrecognised} gone=${gone}`);
+    }
     await this.hooks?.afterMove({
       run_id: run.id,
       store_id: run.store_id,
@@ -263,6 +280,34 @@ export class ImportRunControlService {
       sets_completion: false,
     });
     return true;
+  }
+
+  /** The records of the cut pages of a run that ends: their item, their result and the count. `null` = no cut page. */
+  private async adoptInterrupted(
+    tx: ImportApplyDb,
+    { id, store_id }: { id: number; store_id: number },
+    now: Date,
+  ): Promise<ImportRevertAdoption | null> {
+    if (!(await this.interrupted.pending(tx, store_id, id))) return null;
+    const run = await tx.import_runs.findFirstOrThrow({
+      where: tenantWhere({ store_id }, { id }),
+      select: { public_id: true, organization_id: true, user_id: true },
+    });
+    return this.interrupted.adopt(
+      tx,
+      {
+        run_id: id,
+        public_id: run.public_id,
+        store_id,
+        organization_id: run.organization_id,
+        user_id: run.user_id,
+        // Nobody asked for it: it reads and records, and no permission decides it.
+        roles: [],
+        permissions: [],
+        request_id: importRunRequestId(run.public_id),
+      },
+      { settle: true, now },
+    );
   }
 
   // ─── Retry rows with errors ─────────────────────────────────────────────

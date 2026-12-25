@@ -1010,6 +1010,7 @@ jobs:
           src/domains/store/bulk-import/bulk-import.module.spec.ts
           src/domains/store/imports/adapters/party/party-import-targets.postgres.spec.ts
           src/domains/store/imports/adapters/party/party-import-targets.runner.postgres.spec.ts
+          src/domains/store/imports/adapters/purchases/purchase-orders.import-target.spec.ts
           src/domains/store/imports/adapters/accounting/chart-of-accounts.import-target.spec.ts
           src/domains/store/imports/adapters/accounting/chart-of-accounts.runner.postgres.spec.ts
           src/domains/store/imports/analysis/import-table-analysis.postgres.spec.ts
@@ -1222,6 +1223,8 @@ jobs:
           --include='**/orders/pages/order-details/order-history-audit.util.spec.ts'
           --include='**/restaurant-ops/kds/components/kds-ticket-card/kds-ticket-card.cancelled-units.spec.ts'
           --include='**/dispatch-notes/components/wizard/route-step.component.spec.ts'
+          --include='**/dispatch-notes/components/wizard/item-picker-step.component.import-run.spec.ts'
+          --include='**/store/dispatch-notes/dispatch-notes.component.spec.ts'
           --include='**/orders/utils/fiscal-alert-dictionary.spec.ts'
           --include='**/orders/utils/cancel-credit-note.util.spec.ts'
           --include='**/pos/components/pos-checkout-shell/pos-checkout-shell.component.spec.ts'

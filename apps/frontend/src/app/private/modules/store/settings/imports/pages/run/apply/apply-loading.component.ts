@@ -21,6 +21,7 @@ import { ImportProgressBarComponent } from '../../../components/import-progress-
 import { IMPORT_ANALYZE_COPY } from '../../../constants/copy/analyze';
 import { IMPORT_APPLY_COPY } from '../../../constants/copy/apply';
 import { IMPORT_SCREEN_PRIMARY, IMPORT_TARGET_LABELS } from '../../../constants/copy/common';
+import { IMPORT_REVERT_COPY } from '../../../constants/copy/revert';
 import { ImportRunApi } from '../../../services/import-run.api';
 import { isForeignImport } from '../../../state/import-run-screen';
 import { ImportRunStore } from '../../../state/import-run.store';
@@ -85,16 +86,25 @@ export const IMPORT_APPLY_RECHECK_MS = 4_000;
             }
           }
           @default {
-            <div class="flex flex-col gap-2">
-              <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-                <span class="text-sm font-bold text-text-primary" aria-hidden="true">{{ time.percent(percent()) }}</span>
-                <span class="flex min-w-0 items-center gap-1.5 text-xs text-text-secondary" data-testid="time">
-                  <app-icon name="timer" [size]="14" aria-hidden="true" />
-                  {{ timeText() }}
-                </span>
+            @if (undoing(); as text) {
+              <p class="flex items-center gap-2 text-sm text-text-primary" aria-live="polite" data-testid="undoing">
+                <app-icon name="loader-2" [size]="16" [spin]="true" class="shrink-0 text-info" aria-hidden="true" />
+                {{ text }}
+              </p>
+            }
+            <!-- The stream is only of who loaded the file: another person has no percentage to follow. -->
+            @if (!(reverting() && foreign())) {
+              <div class="flex flex-col gap-2">
+                <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+                  <span class="text-sm font-bold text-text-primary" aria-hidden="true">{{ time.percent(percent()) }}</span>
+                  <span class="flex min-w-0 items-center gap-1.5 text-xs text-text-secondary" data-testid="time">
+                    <app-icon name="timer" [size]="14" aria-hidden="true" />
+                    {{ timeText() }}
+                  </span>
+                </div>
+                <app-import-progress-bar [percent]="percent()" [valueText]="valueText()" [label]="progressLabel()" />
               </div>
-              <app-import-progress-bar [percent]="percent()" [valueText]="valueText()" [label]="copy.progressLabel" />
-            </div>
+            }
 
             @if (tables().length > 0) {
               <ul class="flex flex-col gap-2" [attr.aria-label]="copy.tablesLabel">
@@ -148,7 +158,9 @@ export const IMPORT_APPLY_RECHECK_MS = 4_000;
       </section>
 
       <!-- «Está tardando…» already says the person can leave. -->
-      @if (!foreign() && !slow()) {
+      @if (reverting()) {
+        <p class="text-xs text-text-secondary">{{ revertCopy.canLeave }}</p>
+      } @else if (!foreign() && !slow()) {
         <p class="text-xs text-text-secondary">{{ copy.canLeave }}</p>
       }
     </div>
@@ -173,6 +185,7 @@ export class ApplyLoadingComponent {
   private readonly destroyRef = inject(DestroyRef);
 
   readonly copy = IMPORT_APPLY_COPY;
+  readonly revertCopy = IMPORT_REVERT_COPY;
   /** Same words for the time as «Analizando». */
   readonly time = IMPORT_ANALYZE_COPY;
   readonly approvalAction = IMPORT_SCREEN_PRIMARY.approval;
@@ -181,7 +194,7 @@ export class ApplyLoadingComponent {
   private readonly view = this.store.view;
   private readonly loadKey = computed(() => {
     const view = this.view();
-    return view ? `${view.public_id}:${view.revision}` : '';
+    return view ? `${view.public_id}:${view.revision}:${view.status === 'reverting'}` : '';
   });
   /** «Detener» was sent: the load ends after the page it is writing. */
   readonly stopping = linkedSignal<string, boolean>({ source: this.loadKey, computation: () => false });
@@ -203,6 +216,15 @@ export class ApplyLoadingComponent {
     if (this.phase() === 'approval') return this.copy.approvalTitle;
     return view?.confirm_mode === 'save_only' ? this.copy.savingTitle : this.copy.title;
   });
+
+  readonly reverting = computed(() => this.view()?.status === 'reverting');
+  /** Module being undone, in words: changes only with the module (P7). */
+  readonly undoing = computed(() => {
+    if (!this.reverting()) return '';
+    const current = this.progress().current;
+    return current ? this.revertCopy.undoing(IMPORT_TARGET_LABELS[current]) : this.copy.reverting;
+  });
+  readonly progressLabel = computed(() => (this.reverting() ? this.revertCopy.progressLabel : this.copy.progressLabel));
 
   readonly slow = computed(() => importApplySlow(this.view()?.message_key ?? ''));
 
@@ -229,6 +251,8 @@ export class ApplyLoadingComponent {
 
   /** One line per module: the stream says which one is being written, not which sheet. */
   readonly tables = computed(() => {
+    // An undo may be only of some modules, and its figures are not the ones of the load.
+    if (this.reverting()) return [];
     const { current, done } = this.progress();
     const targets = new Set<ImportTargetKey>();
     for (const table of this.view()?.tables ?? []) {
@@ -247,7 +271,7 @@ export class ApplyLoadingComponent {
 
   readonly counters = computed(() => {
     const counters = this.view()?.counters;
-    if (!counters) return [];
+    if (!counters || this.reverting()) return [];
     return [
       { icon: 'check-circle', count: counters.created, text: this.copy.created(counters.created) },
       { icon: 'refresh-cw', count: counters.updated, text: this.copy.updated(counters.updated) },

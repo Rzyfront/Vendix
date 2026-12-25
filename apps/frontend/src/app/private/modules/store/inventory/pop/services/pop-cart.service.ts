@@ -23,6 +23,7 @@ import {
   PopCartState,
   PopLineTax,
   PopScanAttachment,
+  PopImportHandoff,
   PopTaxGroup,
   AddToPopCartRequest,
   UpdatePopCartItemRequest,
@@ -659,6 +660,11 @@ export class PopCartService {
     this.updateState({ scan_attachment: attachment ?? undefined });
   }
 
+  /** u5-20 — anota qué trajo el Importador a este borrador (se guarda con él). */
+  setImportHandoff(handoff: PopImportHandoff): void {
+    this.updateState({ import_handoff: handoff });
+  }
+
   /**
    * Update internal notes
    */
@@ -1093,7 +1099,9 @@ export class PopCartService {
       summary: this.calculateSummary(updatedItems),
       // La factura escaneada pertenece a las líneas que trajo: sin líneas no
       // hay orden a la que adjuntarla (igual que `clearCart`).
-      ...(updatedItems.length === 0 ? { scan_attachment: undefined } : {}),
+      ...(updatedItems.length === 0
+        ? { scan_attachment: undefined, import_handoff: undefined }
+        : {}),
       updatedAt: new Date(),
     };
   }
@@ -1550,6 +1558,8 @@ export class PopCartService {
 
     const newState: PopCartState = {
       ...INITIAL_STATE,
+      // u5-20 — una orden guardada no hereda los avisos del borrador anterior.
+      import_handoff: undefined,
       orderId: order.id,
       prices_include_tax: headerInclude,
       has_vat: hasVat,

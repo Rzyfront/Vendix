@@ -9,6 +9,7 @@ import { AiTopupService } from '../../subscriptions/services/ai-topup.service';
 import { AiEstimatePort, type ImportAiWork } from '../analysis/ai-estimate.port';
 import { hasRegisteredAiConsent } from '../analysis/ai-consent';
 import { ImportAiLaneDispatcher } from '../analysis/import-ai-lane.dispatcher';
+import { importAiAcceptedMark } from '../analysis/import-analyze-ai.types';
 import { AiPauseService, IMPORT_AI_RESET_AFTER_DRAFT_MESSAGE } from '../analysis/ai-pause.service';
 import { IMPORT_LIMITS, importAiResetFitsDraft } from '../contracts/import-decisions';
 import {
@@ -499,12 +500,14 @@ export class AiConsentService {
         snapshot,
       });
     }
+    const pauseSeq = (run as StagingRunRecord & { ai_pause_seq?: number | null }).ai_pause_seq ?? 0;
     const bumped = await this.access.edit(run, body.revision, async (next) => {
       // The run moves FIRST: if the process dies before the sources are
       // written, the acceptance (with its ranges) is already the only thing
       // the AI lane reads (it filters `pages_pending` by `ai_consent.ranges`),
       // so no page outside it is read; a run left `analyzing` without a job
-      // is closed by the draft's life (cleanup). The opposite order could leave
+      // goes back to the card (`AiPauseService.sweepOrphans`, by the mark
+      // written here). The opposite order could leave
       // the card waiting with pages already moved to `excluded`.
       const moved = await this.prisma.import_runs.updateMany({
         where: { id: run.id, revision: next.revision, status: 'needs_input', needs_input_reason: 'ai_consent' },
@@ -512,8 +515,9 @@ export class AiConsentService {
           status: 'analyzing',
           needs_input_reason: null,
           ai_consent: consent as unknown as Prisma.InputJsonValue,
-          // A resume scheduled in an earlier pause belongs to no one now.
-          ai_resume_job_id: null,
+          // Replaces a resume scheduled in an earlier pause, which belongs
+          // to no one now.
+          ai_resume_job_id: importAiAcceptedMark(next.revision, pauseSeq, consent.accepted_at),
         },
       });
       if ((moved?.count ?? 0) === 0) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
@@ -546,7 +550,6 @@ export class AiConsentService {
     }
     // «Reanudar a las <hora>» of an earlier pause, left behind by a new
     // analysis: this acceptance replaces it (its barrier stops it anyway).
-    const pauseSeq = (run as StagingRunRecord & { ai_pause_seq?: number | null }).ai_pause_seq ?? 0;
     if (pauseSeq > 0) await this.dispatcher.removeResume(run.public_id, pauseSeq).catch(() => false);
     return { revision: bumped.revision, status: 'analyzing', needs_input_reason: null };
   }
@@ -576,6 +579,7 @@ export class AiConsentService {
       const seq = await pauses.enterFromConsent(
         {
           id: run.id,
+          public_id: run.public_id,
           store_id: run.store_id,
           created_at: run.created_at,
           // The life the edit just set: the extension never shortens it.
@@ -725,6 +729,7 @@ export class AiConsentService {
         data: {
           status: 'needs_input',
           needs_input_reason: 'ai_consent',
+          ai_resume_job_id: null,
           ai_consent:
             previousConsent == null ? Prisma.DbNull : (previousConsent as Prisma.InputJsonValue),
         },
@@ -732,7 +737,7 @@ export class AiConsentService {
       if ((moved?.count ?? 0) === 0) return;
       await this.restoreSources(run, snapshot);
     } catch (error) {
-      // The run stays `analyzing` without a job until the draft's life ends.
+      // The run stays `analyzing` without a job: the sweep finds its mark.
       this.logger.error(`[AiConsent] run=${run.public_id} rollback failed: ${(error as Error)?.message ?? error}`);
     }
   }

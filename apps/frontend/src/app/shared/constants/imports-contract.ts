@@ -1456,6 +1456,8 @@ export const IMPORT_DECISION_KINDS = [
   'movement',
   'column_movement',
   'location',
+  'supplier',
+  'purchase_lines',
   'segment',
   'duplicate',
   'price_change',
@@ -2408,6 +2410,56 @@ export interface RevertOutcome {
   compensation?: { ref_table: string; ref_id: number; effect_id?: number };
 }
 
+/** Statuses an undo starts from (§13.2). */
+export const IMPORT_UNDOABLE_STATUSES = ['completed', 'partial', 'partially_reverted'] as const satisfies readonly ImportRunStatus[];
+
+/**
+ * Whether a run offers «Deshacer importación» to who looks at it (§11.1,
+ * §14.4): the ONE rule of the history and of «Listo». Each side adds whether
+ * the delivery has the undo (`IMPORT_ENABLED_SCOPE.undo`); the server checks
+ * everything again, and also the permission of each module.
+ */
+export function importRunOffersUndo(
+  run: {
+    status: string;
+    undo_until: Date | string | null | undefined;
+    created: number;
+    updated: number;
+    is_author: boolean;
+    save_only?: boolean;
+  },
+  can: (permission: string) => boolean,
+  now: Date,
+): boolean {
+  if (!(IMPORT_UNDOABLE_STATUSES as readonly string[]).includes(run.status) || run.save_only || !run.undo_until) return false;
+  if (now.getTime() >= new Date(run.undo_until).getTime()) return false;
+  if (!can(IMPORT_PERMISSIONS.revert) || (!run.is_author && !can(IMPORT_PERMISSIONS.read))) return false;
+  // Only a finished load that wrote nothing is sure to have nothing to undo.
+  return run.status !== 'completed' || run.created + run.updated > 0;
+}
+
+/**
+ * How an undo leaves one module, counted as the person counts (u5-06a): a
+ * product is ONE record with its sizes and the stock the import loaded on it.
+ * That stock is only counted apart, in `inventory_adjustments`, when it does
+ * not go the way of its product.
+ */
+export interface ImportRevertRecords {
+  target: ImportRevertNode;
+  /** Sizes added to a product that was already in the store: not one more product. */
+  sizes?: true;
+  /** Undone, or about to be. */
+  reverted: number;
+  blocked: number;
+  /** They stay until somebody approves undoing their stock. */
+  approval: number;
+  failed: number;
+  /** They no longer existed. */
+  gone: number;
+  /** Of `reverted`, the ones whose stock goes with them. */
+  with_stock: number;
+}
+
 /** Undo preview (u3-13, §9.5). */
 export interface ImportRevertPreview {
   to_revert: number;
@@ -2433,7 +2485,17 @@ export interface ImportRevertPreview {
     approved: number;
     rejected: number;
     pending: number;
+    /** Adjustments nobody has asked for yet; absent when it cannot be told. */
+    unrequested?: number;
   };
+  /** What this selection does, by module and in records (`to_revert` and `blocked_total` count items). */
+  records?: ImportRevertRecords[];
+  /** The records that stay (the first ones), one line each; without the ones that wait for an approval. */
+  blocked_records?: ImportRevertPreview['blocked'];
+  /** Modules with something of this selection still in the store. */
+  nodes?: ImportRevertNode[];
+  /** How the undos so far left the whole import, in the same records; only after one. */
+  so_far?: ImportRevertRecords[];
   /** Records of the scope whose module has no undo: they stay in the store. */
   unavailable: number;
   /** The same ones by module, to name what stays. */

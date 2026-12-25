@@ -755,6 +755,7 @@ export class ImportStagingService {
     }
     if (problems.length) throw invalid('Algún dato del documento no es válido.', { problems });
     return this.access.edit(run, body.revision, async (bumped) => {
+      const regrouped = await this.validation.documentTables(run, table);
       await this.prisma.import_tables.updateMany({
         where: { id: tableId, run_id: run.id },
         data: { document_header: json({ detected, assigned }) },
@@ -768,7 +769,7 @@ export class ImportStagingService {
       const documentBefore = this.view.headerCovered(table).size > 0;
       const documentAfter = this.view.headerCovered({ ...table, document_header: { detected, assigned } }).size > 0;
       if (documentBefore || documentAfter) {
-        await this.validation.revalidateTable(bumped, tableId);
+        await this.validation.revalidateTable(bumped, tableId, undefined, { regrouped });
       } else if (isDocumentTable(table)) {
         // The total of the header is compared with the lines (§7.5).
         await this.validation.validateDocuments(bumped, table.source_id);
@@ -923,7 +924,8 @@ export class ImportStagingService {
 
   /**
    * After «Quitar archivo» (u6-27): the stock sheets of the other files are
-   * validated again, because what they load is what the run creates. The file
+   * validated again, because what they load is what the run creates, and so
+   * are the documents that said the removed file repeated them (u4-07). The file
    * is already gone: a failure here is not one of the removal, and the load
    * rejects by itself the stock of a product nobody creates.
    */
@@ -931,15 +933,17 @@ export class ImportStagingService {
     const run = await this.access.authored(publicId);
     if (run.revision !== revision || !this.access.isEditable(run)) return { revision };
     const tables = await this.view.tables(run.id);
-    if (!tables.some((t) => t.target_key === 'inventory_adjustments' && t.movement === 'initial_stock')) return { revision };
+    const documents = tables.filter((t) => this.validation.makesDocuments(t)).map((t) => t.id);
+    if (documents.length === 0 && !tables.some((t) => t.target_key === 'inventory_adjustments' && t.movement === 'initial_stock')) return { revision };
     try {
       return await this.access.edit(run, revision, async (bumped) => {
+        await this.validation.revalidateDocuments(bumped, documents);
         await this.validation.revalidateStockSheets(bumped, null);
         await this.decisions.settle(bumped);
         return { revision: bumped.revision };
       });
     } catch (error) {
-      this.logger.warn(`Import run ${publicId}: stock sheets not validated after removing a file: ${(error as Error)?.message}`);
+      this.logger.warn(`Import run ${publicId}: other tables not validated after removing a file: ${(error as Error)?.message}`);
       return { revision: (await this.access.reload(run)).revision };
     }
   }
@@ -1219,6 +1223,8 @@ export class ImportStagingService {
   }
 
   private async applyMove(run: StagingRunRecord, table: StagingTableRecord, plan: MovePlan, targetCardId?: bigint): Promise<void> {
+    // The other pages of its document, while the table still says which ones.
+    const regrouped = await this.validation.documentTables(run, table);
     if (plan.target === null) {
       await this.prisma.import_tables.updateMany({
         where: { id: table.id, run_id: run.id },
@@ -1231,6 +1237,7 @@ export class ImportStagingService {
       }
       // The other sheets of its file were compared with its rows.
       await this.validation.revalidateHomonyms(run, table);
+      await this.validation.revalidateDocuments(run, regrouped);
       await this.validation.syncFileRepeats(run, table);
       // …and the stock sheets of the run with what it was going to create.
       await this.validation.revalidateStockSheets(run, table);
@@ -1288,7 +1295,7 @@ export class ImportStagingService {
       // waits for «Analizar» (and `can_confirm` stays false until then).
       if (staged === 0) await this.markSourcePending(run, table.source_id);
     }
-    await this.validation.revalidateTable(run, table.id);
+    await this.validation.revalidateTable(run, table.id, undefined, { regrouped });
   }
 
   /**

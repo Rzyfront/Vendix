@@ -94,6 +94,17 @@ const check = (...tables: DocumentCheckTable[]) => {
 };
 
 describe('u4-03 · validateDocumentExtraction', () => {
+  it('el IVA de una factura de compra se toma del campo cuando el encabezado no lo dice (u4-07)', () => {
+    const t = table(
+      ['Ref.', 'Cant.', 'Costo', 'Gravamen', 'Total'],
+      [['CAM-1', '2', '25.000', '19', '50.000'], ['PAN-1', '1', '60.000', '19', '60.000']],
+      { header: header({ Total: '$ 130.900' }) },
+    );
+    expect(check(t).total()).toMatchObject({ balanced: false, difference: 20_900 });
+    t.columns = t.columns.map((c, i) => ({ ...c, field: ['sku', 'quantity', 'unit_cost', 'tax_rate', 'amount'][i] }));
+    expect(check(t).total()).toMatchObject({ balanced: true, expected: 130_900, difference: 0 });
+  });
+
   describe('números y fechas locales', () => {
     it('lee las cifras como las imprime un documento colombiano', () => {
       expect(documentAmount('$ 1.250.000')).toBe(1_250_000);

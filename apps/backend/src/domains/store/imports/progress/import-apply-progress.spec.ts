@@ -239,6 +239,10 @@ class MemoryApplyStore {
         return id;
       }),
       insertEffects: jest.fn(async () => undefined as never),
+      // No row of these runs repeats a record of the store.
+      markExistingRows: jest.fn(async (_db, _storeId, _runId, rows) => {
+        if (rows.length > 0) throw new Error('unexpected repeated rows');
+      }),
       addCounters: jest.fn(async (_db, storeId, runId, delta: ImportApplyCountersDelta) => {
         const r = findRun(storeId, runId);
         if (!r) return;
@@ -376,7 +380,9 @@ async function buildDiHarness(options: {
         provide: ImportApplyTransactions,
         useValue: {
           base: () => ({}),
-          run: async (fn: (tx: unknown) => Promise<unknown>) => fn({}),
+          // The result of each row (`import_row_outcomes`) is written with raw
+          // SQL; its content is covered by the Postgres specs of `outcomes/`.
+          run: async (fn: (tx: unknown) => Promise<unknown>) => fn({ $executeRaw: async () => 0 }),
         },
       },
       { provide: ImportApplyPermissionsReader, useValue: { current: async () => 'all' as const } },

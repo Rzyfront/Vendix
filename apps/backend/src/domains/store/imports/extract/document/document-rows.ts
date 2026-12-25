@@ -45,6 +45,7 @@ const ROLE_FIELDS: Readonly<Record<string, ColumnRole>> = {
   unit_price: 'price',
   amount: 'value',
   total: 'amount',
+  tax_rate: 'tax',
   sku: 'code',
   debit: 'debit',
   credit: 'credit',

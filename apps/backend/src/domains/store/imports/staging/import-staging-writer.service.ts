@@ -295,6 +295,7 @@ export class ImportStagingWriterService {
       });
     }
     const kept = await this.carryRows(run, oldTable, newTable);
+    const regrouped = await this.validation.documentTables(run, oldTable);
     await this.validation.revalidateTable(run, newTableId, checkpoint, { documents: false });
 
     // The old table leaves the run: its rows go (they would weigh twice in the
@@ -311,6 +312,8 @@ export class ImportStagingWriterService {
       },
     });
     await this.decisions.obsoleteTable(run.id, oldTableId);
+    // The document was validated with both versions of the table in the run.
+    await this.validation.revalidateDocuments(run, [newTableId, ...regrouped], checkpoint);
     return kept;
   }
 

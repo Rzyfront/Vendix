@@ -449,6 +449,40 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
     });
   });
 
+  it('products loaded with their quantity, one sold: the preview counts products and the result says the same (u5-06a)', async () => {
+    const who = await createStore('R');
+    const rows = products(uid());
+    const job = await createRun(who, 'products', rows);
+    realCosting();
+    expect(await load(who, job)).toBe('completed');
+    const sold = await db().products.findFirstOrThrow({ where: { store_id: who.store_id, sku: rows[3].sku } });
+    const { id: location } = await db().inventory_locations.findFirstOrThrow({ where: { store_id: who.store_id, is_default: true } });
+    await db().inventory_movements.create({
+      data: {
+        organization_id: who.organization_id, product_id: sold.id, from_location_id: location,
+        quantity: 1, movement_type: 'sale', created_at: new Date(Date.now() + 1000),
+      },
+    });
+
+    const { records, blocked_records, so_far } = (await preview(who, job)).preview;
+    const none = { reverted: 0, blocked: 0, approval: 0, failed: 0, gone: 0, with_stock: 0 };
+    // The size and the three adjustments are not records of their own.
+    expect(records).toHaveLength(3);
+    expect(records).toEqual(
+      expect.arrayContaining([
+        { ...none, target: 'products', reverted: 2, blocked: 1, with_stock: 2 },
+        { ...none, target: 'categories', blocked: 1 },
+        { ...none, target: 'brands', blocked: 1 },
+      ]),
+    );
+    expect(blocked_records?.[0]).toMatchObject({ label: expect.stringContaining(sold.name) });
+    expect(so_far).toBeUndefined();
+
+    expect(await undo(who, job)).toBe('partially_reverted');
+    expect(await shown(who, 'products', rows)).toBe(1);
+    expect((await preview(who, job)).preview.so_far).toEqual(records);
+  });
+
   it('a record of the cut page changed by hand: «Continuar» first; past that moment the undo leaves it to check', async () => {
     const rows = suppliers(uid());
     const job = await createRun(a, 'suppliers', rows);

@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { escapeLikePattern } from '../../../../common/utils/email.util';
 import {
   localCivil,
   resolveStoreTimezoneOrDefault,
@@ -16,6 +17,8 @@ import { IMPORT_ENABLED_SCOPE } from '../contracts/import-decisions';
 import {
   IMPORT_LEGACY_LOCK_TYPES,
   IMPORT_PERMISSIONS,
+  IMPORT_UNDOABLE_STATUSES,
+  importRunOffersUndo,
   type ImportRunStatus,
   type ImportTargetKey,
   isImportTargetKey,
@@ -37,6 +40,11 @@ export const BULK_UPLOADS_READ_PERMISSION = 'store:bulk_uploads:read';
 
 /** Vex writes its loads in `bulk_upload_logs` with this session prefix. */
 const VEX_SESSION_PREFIX = 'bi_';
+/** The same prefix in a filter: Prisma sends it as a LIKE, where `_` is any character. */
+const VEX_SESSION_FILTER = { startsWith: escapeLikePattern(VEX_SESSION_PREFIX) };
+
+/** `import_runs.origin` of the imports started in the chat; the rest come from the screen. */
+const VEX_ORIGIN = 'vex';
 
 const legacyVia = (sessionId: string | null): 'vex' | 'template' =>
   sessionId?.startsWith(VEX_SESSION_PREFIX) ? 'vex' : 'template';
@@ -124,8 +132,8 @@ export interface ImportLegacyLoad {
   loaded_at: Date;
 }
 
-/** What a row lets its viewer do. The undo joins with its own unit. */
-export type ImportHistoryActionId = 'discard';
+/** What a row lets its viewer do. */
+export type ImportHistoryActionId = 'discard' | 'revert';
 
 export interface ImportHistoryRow {
   /** Stable identity of the row across both sources. */
@@ -199,11 +207,13 @@ const RUN_SELECT = {
   id: true,
   public_id: true,
   number: true,
+  origin: true,
   user_id: true,
   status: true,
   needs_input_reason: true,
   close_reason: true,
   completed_at: true,
+  undo_until: true,
   counters: true,
   ai_usage: true,
   created_at: true,
@@ -397,8 +407,9 @@ export class ImportHistoryService {
 
   private runsWhere(query: QueryImportHistoryDto, viewer: Viewer): Prisma.import_runsWhereInput | null {
     const visible = this.visibleRuns(viewer);
-    if (!visible || (query.via && query.via !== 'importer')) return null;
+    if (!visible || query.via === 'template') return null;
     const and: Prisma.import_runsWhereInput[] = [visible];
+    if (query.via) and.push({ origin: query.via === 'vex' ? VEX_ORIGIN : { not: VEX_ORIGIN } });
     if (query.status) and.push(RUNS_BY_GROUP[query.status]);
     if (query.module) {
       and.push({
@@ -406,17 +417,17 @@ export class ImportHistoryService {
       });
     }
     const search = query.search?.trim();
-    if (search) and.push({ sources: { some: { file_name: { contains: search, mode: 'insensitive' } } } });
+    if (search) and.push({ sources: { some: { file_name: { contains: escapeLikePattern(search), mode: 'insensitive' } } } });
     return { AND: and };
   }
 
   private logsWhere(query: QueryImportHistoryDto, viewer: Viewer): Prisma.bulk_upload_logsWhereInput | null {
     if (!viewer.logs || query.via === 'importer') return null;
     const and: Prisma.bulk_upload_logsWhereInput[] = [];
-    if (query.via === 'vex') and.push({ session_id: { startsWith: VEX_SESSION_PREFIX } });
+    if (query.via === 'vex') and.push({ session_id: VEX_SESSION_FILTER });
     if (query.via === 'template') {
       // `NOT` alone drops the loads without a session (NULL).
-      and.push({ OR: [{ session_id: null }, { NOT: { session_id: { startsWith: VEX_SESSION_PREFIX } } }] });
+      and.push({ OR: [{ session_id: null }, { NOT: { session_id: VEX_SESSION_FILTER } }] });
     }
     if (query.status) {
       const statuses = LOGS_BY_GROUP[query.status];
@@ -431,7 +442,7 @@ export class ImportHistoryService {
       and.push({ upload_type: { in: types } });
     }
     const search = query.search?.trim();
-    if (search) and.push({ file_name: { contains: search, mode: 'insensitive' } });
+    if (search) and.push({ file_name: { contains: escapeLikePattern(search), mode: 'insensitive' } });
     return { AND: and };
   }
 
@@ -492,9 +503,10 @@ export class ImportHistoryService {
             _sum: { successful_rows: true },
           })
         : null,
-      IMPORT_ENABLED_SCOPE.undo && visible
-        ? this.prisma.import_runs.count({
-            where: { AND: [visible, { status: { in: ['completed', 'partial'] }, undo_until: { gt: now } }] },
+      IMPORT_ENABLED_SCOPE.undo && visible && viewer.can(IMPORT_PERMISSIONS.revert)
+        ? this.prisma.import_runs.findMany({
+            where: { AND: [visible, { status: { in: [...IMPORT_UNDOABLE_STATUSES] }, undo_until: { gt: now } }] },
+            select: { user_id: true, status: true, undo_until: true, counters: true, ai_usage: true },
           })
         : null,
     ]);
@@ -510,7 +522,8 @@ export class ImportHistoryService {
       imports: runs.length + (logs?._count._all ?? 0),
       records,
       ai_percent: aiEnabled() && visible ? this.percent(tokens, await this.monthCap(storeId)) : null,
-      undoable,
+      // The same ones that show the action on their row.
+      undoable: undoable && undoable.filter((run) => this.canUndo(run, viewer, run.user_id === viewer.ctx.user_id)).length,
     };
   }
 
@@ -540,7 +553,7 @@ export class ImportHistoryService {
       isMe && viewer.uses && run.completed_at === null && DISCARDABLE_STATUSES.includes(run.status);
     return {
       key: `import:${run.public_id}`,
-      via: 'importer',
+      via: run.origin === VEX_ORIGIN ? 'vex' : 'importer',
       number: run.number,
       public_id: run.public_id,
       log_id: null,
@@ -558,8 +571,26 @@ export class ImportHistoryService {
       needs_input_reason: run.needs_input_reason,
       close_reason: run.close_reason,
       can_open: true,
-      available_actions: canDiscard ? ['discard'] : [],
+      available_actions: [
+        ...(canDiscard ? (['discard'] as const) : []),
+        ...(this.canUndo(run, viewer, isMe) ? (['revert'] as const) : []),
+      ],
     };
+  }
+
+  /**
+   * Same rules as the door of `POST …/revert` (§11.1). The dialog then checks
+   * the permission of each module and whether something is left.
+   */
+  private canUndo(
+    run: Pick<RunRow, 'status' | 'undo_until' | 'counters' | 'ai_usage'>,
+    viewer: Viewer,
+    isMe: boolean,
+  ): boolean {
+    if (!IMPORT_ENABLED_SCOPE.undo) return false;
+    const { created, updated } = importRunCountersOf(run.counters, run.ai_usage);
+    const { status, undo_until } = run;
+    return importRunOffersUndo({ status, undo_until, created, updated, is_author: isMe }, viewer.can, new Date());
   }
 
   private logView(log: LogRow, viewer: Viewer): ImportHistoryRow {
