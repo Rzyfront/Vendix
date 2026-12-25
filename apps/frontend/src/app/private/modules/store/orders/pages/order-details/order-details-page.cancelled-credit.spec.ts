@@ -232,6 +232,16 @@ describe('OrderDetailsPageComponent — venta a crédito cancelada', () => {
     expect(summary).not.toContain('Reembolsado');
   });
 
+  it('QUI-1397: si ya volvió a pagar lo devuelto, la orden no dice que debe', async () => {
+    const paid = credit({ state: 'finished', payment_form: '1', order_installments: [], remaining_balance: 0 });
+    const owed = { id: 1, state: 'completed', amount: 2000, order_effect: 'owed', order_discount_amount: 0, refund_items: [] };
+    const { page, text } = await render(paid, [owed]);
+
+    expect(page.netTotal()).toBe(11900);
+    expect(text('[data-testid="refunded-owed"]')).toMatch(/ya está al día.*2[.,]000/);
+    expect(text('[data-testid="refunded-owed"]')).not.toContain('debiendo');
+  });
+
   it('displayInstallments no cambia las cuotas guardadas ni las de otros estados', () => {
     const rows = [installment(1, 'overdue'), installment(2, 'forgiven')] as never;
     expect(displayInstallments({ state: 'delivered', order_installments: rows })).toBe(rows);

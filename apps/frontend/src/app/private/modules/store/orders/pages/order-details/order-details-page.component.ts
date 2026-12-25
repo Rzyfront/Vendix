@@ -1918,6 +1918,14 @@ export class OrderDetailsPageComponent {
     refundedStillOwed(this.orderRefunds(), this.order()?.state),
   );
 
+  /** Lo que quedó debiendo ya no se debe: el pedido no tiene saldo. */
+  readonly refundedOwedSettled = computed(
+    () =>
+      this.refundedOwed() > 0 &&
+      this.order()?.remaining_balance != null &&
+      this.remainingBalance() <= 0,
+  );
+
   /** Lo devuelto que sí baja el neto. */
   readonly refundedOffSale = computed(
     () => Math.round((this.totalRefunded() - this.refundedOwed()) * 100) / 100,

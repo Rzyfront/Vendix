@@ -173,6 +173,15 @@ describeDestructiveE2E('«Ganancias» con dinero devuelto, contra Postgres real 
     expectBoth(sale, { cogs: 50_000, tax: TAX_AFTER_DISCOUNT, profit: 17_226.89 });
   });
 
+  it('se perdona el 100 %: el cliente se quedó con el producto y su costo sigue contando', async () => {
+    const sale = await sell({
+      total: 0, tax: 0,
+      payments: [{ day: 0, amount: 100_000 }],
+      refunds: [{ day: 1, amount: 100_000, effect: 'discount' }],
+    });
+    expectBoth(sale, { cogs: 50_000, tax: 0, profit: -50_000 });
+  });
+
   it('una integración que no elige tampoco pasa del 100 %', async () => {
     const sale = await sell({
       payments: [{ day: 0, amount: 100_000 }, { day: 1, amount: 20_000 }],
