@@ -8,7 +8,7 @@
  * un tope solo si la consulta nueva es necesaria, y explícalo en el PR. Guía:
  * `skills/vendix-query-budget/SKILL.md`.
  */
-import { AsyncLocalStorage } from 'node:async_hooks';
+import { AsyncLocalStorage, AsyncResource } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import * as http from 'node:http';
@@ -21,7 +21,7 @@ import { BullModule } from '@nestjs/bullmq';
 import { SchedulerRegistry } from '@nestjs/schedule';
 import { Worker } from 'bullmq';
 import * as forge from 'node-forge';
-import { Client } from 'pg';
+import { Client, Pool } from 'pg';
 import {
   assertDisposableDatabase,
   describeDestructiveE2E,
@@ -34,7 +34,7 @@ import {
  */
 const BUDGET = {
   'Suscripción actual': 11,
-  'Abrir una orden (× 20)': 45,
+  'Abrir una orden (× 20)': 59,
   'Historial de una orden': 8,
   'Cargar pantalla de cocina': 18,
   'Tablero súper admin': 17,
@@ -44,7 +44,7 @@ const BUDGET = {
   'Configuración de la tienda': 7,
   'Tendencia de ventas': 6,
   'Lista de órdenes': 19,
-  'Lista de requisitos fiscales': 36,
+  'Lista de requisitos fiscales': 34,
   'Lista de productos': 23,
   'Impuestos': 6,
   'Resumen de PQR': 10,
@@ -61,13 +61,13 @@ const BUDGET = {
   'Tope de UVT': 12,
   'Promociones activas': 9,
   'Movimientos de la caja': 8,
-  'Vista previa de retenciones': 15,
+  'Vista previa de retenciones': 14,
   'Elegir formato de impresión': 16,
   'Imprimir un formato (× 20)': 38,
   'Editar un producto': 33,
-  'Cobrar en POS (× 1)': 220,
+  'Cobrar en POS (× 1)': 219,
   'Cobrar en POS (× 20)': 542,
-  'Emitir factura de una venta (× 20)': 383,
+  'Emitir factura de una venta (× 20)': 351,
   'Cancelar un producto de una orden': 59,
   'Pagar una orden (× 19)': 514,
   'Entregar un producto de la orden': 74,
@@ -91,6 +91,8 @@ interface Trace {
   sql: string[];
   running: number;
   last: number;
+  /** La acción ya se midió: lo que llegue después no es suyo. */
+  closed: boolean;
 }
 interface Reply {
   status: number;
@@ -109,7 +111,7 @@ const PLATFORM: Who = { user: 1, app: 'VENDIX_ADMIN' };
 /** La primera vuelta llena memorias temporales y no cuenta. */
 const ROUNDS = 3;
 /** Sin consultas nuevas durante este tiempo, la acción ya terminó del todo. */
-const QUIET_MS = 150;
+const QUIET_MS = 300;
 const JWT_SECRET = 'topes-de-consultas';
 const FIXTURE = join(__dirname, 'query-budget.fixture.sql');
 
@@ -173,6 +175,7 @@ describeDestructiveE2E('Topes de consultas por acción (QUI-1396)', () => {
   const best = new Map<string, string[]>();
   const errors = new Map<string, string>();
   const originalQuery = Client.prototype.query;
+  const originalConnect = Pool.prototype.connect;
   const originalFetch = global.fetch;
   let app: INestApplication | undefined;
   let db: Client;
@@ -226,6 +229,7 @@ describeDestructiveE2E('Topes de consultas por acción (QUI-1396)', () => {
             while (trace && (trace.running || Date.now() - trace.last < QUIET_MS)) {
               await new Promise((wake) => setTimeout(wake, 25));
             }
+            if (trace) trace.closed = true;
             let json: Json;
             try {
               json = JSON.parse(text);
@@ -359,6 +363,9 @@ describeDestructiveE2E('Topes de consultas por acción (QUI-1396)', () => {
       '../../common/services/encryption.service'
     );
     const { S3Service } = await import('../../common/services/s3.service');
+    const { FiscalObligationDetectorJob } = await import(
+      '../../jobs/fiscal-obligation-detector.job'
+    );
     const { requestIdMiddleware } = await import(
       '../../common/middleware/request-id.middleware'
     );
@@ -369,6 +376,11 @@ describeDestructiveE2E('Topes de consultas por acción (QUI-1396)', () => {
     jest
       .spyOn(S3Service.prototype, 'uploadFile')
       .mockImplementation((_file, key) => Promise.resolve(key));
+    // Vender y facturar programan esta revisión fiscal para 5 s después: según la
+    // velocidad de la máquina caía dentro de una acción u otra. No se cuenta.
+    jest
+      .spyOn(FiscalObligationDetectorJob.prototype, 'detectOrganization')
+      .mockResolvedValue(undefined);
     // Nada sale a internet: solo contestan los dobles de la DIAN y de la IA.
     global.fetch = (async (input: string | URL | Request) => {
       const url = input instanceof Request ? input.url : String(input);
@@ -387,7 +399,7 @@ describeDestructiveE2E('Topes de consultas por acción (QUI-1396)', () => {
       const text = typeof args[0] === 'string' ? args[0] : String(args[0]?.text);
       const result = (originalQuery as any).apply(this, args);
       // Prisma a veces pregunta por una relación vacía (`IN (NULL)`) y a veces no.
-      if (!trace || text.includes('IN (NULL)')) return result;
+      if (!trace || trace.closed || text.includes('IN (NULL)')) return result;
       trace.sql.push(text);
       trace.running++;
       const finish = () => {
@@ -397,6 +409,15 @@ describeDestructiveE2E('Topes de consultas por acción (QUI-1396)', () => {
       Promise.resolve(result).then(finish, finish);
       return result;
     } as typeof Client.prototype.query;
+
+    // Una consulta que esperó conexión sale en el contexto de quien la soltó: sin
+    // esto no se anotaba en su acción y la cuenta cambiaba de una vez a otra.
+    Pool.prototype.connect = function (this: Pool, callback?: any) {
+      return (originalConnect as any).call(
+        this,
+        callback ? AsyncResource.bind(callback) : undefined,
+      );
+    } as typeof Pool.prototype.connect;
 
     // Igual que `VENDIX_PROCESS_ROLE=api` en main.ts: sin colas ni tareas
     // programadas, que consultarían la base en medio de la medida.
@@ -411,7 +432,7 @@ describeDestructiveE2E('Topes de consultas por acción (QUI-1396)', () => {
     app.use((req: http.IncomingMessage, res: http.ServerResponse, next: () => void) => {
       const key = req.headers['x-topes'];
       if (typeof key !== 'string') return next();
-      const trace: Trace = { sql: [], running: 0, last: Date.now() };
+      const trace: Trace = { sql: [], running: 0, last: Date.now(), closed: false };
       traces.set(key, trace);
       current.run(trace, next);
     });
@@ -746,6 +767,7 @@ describeDestructiveE2E('Topes de consultas por acción (QUI-1396)', () => {
 
   afterAll(async () => {
     Client.prototype.query = originalQuery;
+    Pool.prototype.connect = originalConnect;
     global.fetch = originalFetch;
     await app?.close();
     await db?.end();

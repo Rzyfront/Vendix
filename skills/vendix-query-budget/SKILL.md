@@ -12,7 +12,7 @@ metadata:
 # Acciones rápidas y topes de consultas (QUI-1396)
 
 Metas en producción: abrir o consultar < 200 ms promedio y < 400 ms en el 5 % más lento; cobrar o pagar < 350 y < 700; cocina y plano < 60 y < 150.
-El número que se vigila es **cuántas veces va a la base cada acción**, contando lo que sigue haciendo después de responder: cada ida cuesta red, y con carga hace fila por una de las 20 conexiones.
+El número que se vigila es **cuántas veces va a la base cada acción**, contando lo que sigue haciendo después de responder (menos la revisión fiscal que se programa para 5 s después, que se anula en la prueba): cada ida cuesta red, y con carga hace fila por una de las 20 conexiones.
 
 ## Antes de tocar una de estas acciones
 
