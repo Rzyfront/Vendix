@@ -7444,6 +7444,11 @@ export const ErrorCodes = {
     httpStatus: 429,
     devMessage: 'Demasiados intentos con la contraseña. Espera 15 minutos.',
   },
+  MCP_AUTHORIZATION_EXPIRED: {
+    code: 'MCP_AUTHORIZATION_EXPIRED',
+    httpStatus: 410,
+    devMessage: 'Esta solicitud venció o ya se respondió. Vuelve al programa e intenta conectar de nuevo.',
+  },
   // Bulk Image Upload
   BULK_IMG_ZIP_CORRUPT: {
     code: 'BULK_IMG_ZIP_CORRUPT',

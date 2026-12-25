@@ -23,6 +23,7 @@ import { AllExceptionsFilter } from '@common/filters/http-exception.filter';
 import { PlatformAlertService } from './common/platform-alerts/platform-alert.service';
 import { DomainConfigService } from '@common/config/domain.config';
 import { GlobalPrismaService } from './prisma/services/global-prisma.service';
+import { mountMcpOauth } from './domains/store/mcp/oauth/mcp-oauth.service';
 import { PublicSeoService } from './domains/public/seo/public-seo.service';
 import {
   PublicPwaService,
@@ -355,7 +356,13 @@ async function bootstrapApi(role: VendixProcessRole) {
         });
       },
     }),
-  ); // Build dynamic CORS origins based on base domain configuration
+  );
+
+  // Inicio de sesión de una IA externa (QUI-1385): rutas fijas en la raíz, con
+  // su propio CORS. Va antes de `enableCors`; lo demás sigue de largo.
+  mountMcpOauth(app);
+
+  // Build dynamic CORS origins based on base domain configuration
   const baseDomain = DomainConfigService.getBaseDomain();
 
   // Parse additional origins from env

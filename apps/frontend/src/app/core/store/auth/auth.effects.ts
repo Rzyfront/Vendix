@@ -28,6 +28,7 @@ import {
 import { TenantFacade } from '../tenant';
 import * as AuthActions from './auth.actions';
 import * as ConfigActions from '../config/config.actions';
+import { takeAiConnectRoute } from '../../utils/ai-connect-intent';
 import { isPresentableApiMessage } from '../../utils/parse-api-error';
 
 /** QUI-1044: shown when a password reset fails without a presentable backend message. */
@@ -165,6 +166,9 @@ export class AuthEffects {
             this.tokenRefreshTimer.startTimer(expires_in);
           }
 
+          // Estaba conectando una IA (QUI-1385): vuelve a esa pantalla.
+          const aiConnectRoute = isOwnerLogin ? takeAiConnectRoute() : null;
+
           // NOTA: El toast de bienvenida lo muestra el componente de login (contextual-login)
           // para dar un mensaje más personalizado según el contexto
           try {
@@ -175,6 +179,10 @@ export class AuthEffects {
             if (!currentConfig || !updated_environment) {
               // Normal flow if no environment update is needed (e.g. standard login)
               // But we should check if we are in ecommerce and user is customer
+              if (aiConnectRoute) {
+                await this.router.navigateByUrl(aiConnectRoute, { replaceUrl: true });
+                return;
+              }
               if (isOwnerLogin) void this.planIntentRedirect.openAfterLogin(user);
               return;
             }
@@ -192,6 +200,11 @@ export class AuthEffects {
 
             // 3. Esperar para que el router procese las nuevas rutas
             await new Promise((resolve) => setTimeout(resolve, 150));
+
+            if (aiConnectRoute) {
+              await this.router.navigateByUrl(aiConnectRoute, { replaceUrl: true });
+              return;
+            }
 
             // 4. Calcular la ruta de destino usando la NUEVA configuración
             const targetRoute = this.navigationService.redirectAfterLogin(

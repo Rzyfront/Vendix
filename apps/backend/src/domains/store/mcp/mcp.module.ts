@@ -10,6 +10,10 @@ import { McpConnectionsService } from './connections/mcp-connections.service';
 import { McpLimitsService } from './limits/mcp-limits.service';
 import { McpToolsService } from './mcp-tools.service';
 import { McpController } from './mcp.controller';
+import { McpAuthorizationController } from './oauth/mcp-authorization.controller';
+import { McpAuthorizationService } from './oauth/mcp-authorization.service';
+import { McpOauthService } from './oauth/mcp-oauth.service';
+import { McpOauthStore } from './oauth/mcp-oauth.store';
 import { McpAdminController } from './settings/mcp-admin.controller';
 import { McpSettingsService } from './settings/mcp-settings.service';
 
@@ -19,7 +23,12 @@ import { McpSettingsService } from './settings/mcp-settings.service';
  */
 @Module({
   imports: [PrismaModule, ResponseModule, EmailModule, ApiKeysModule],
-  controllers: [McpController, McpConnectionsController, McpAdminController],
+  controllers: [
+    McpController,
+    McpConnectionsController,
+    McpAdminController,
+    McpAuthorizationController,
+  ],
   providers: [
     McpPrincipalService,
     McpToolsService,
@@ -27,6 +36,9 @@ import { McpSettingsService } from './settings/mcp-settings.service';
     McpActivityService,
     McpSettingsService,
     McpConnectionsService,
+    McpOauthStore,
+    McpOauthService,
+    McpAuthorizationService,
   ],
 })
 export class McpModule {}

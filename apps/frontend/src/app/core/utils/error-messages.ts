@@ -800,6 +800,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   MCP_CONNECTION_LIMIT_STORE:
     'Esta tienda llegó al máximo de 50 conexiones activas.',
   MCP_PASSWORD_INVALID: 'La contraseña no es correcta.',
+  MCP_AUTHORIZATION_EXPIRED:
+    'Esta solicitud venció o ya se respondió. Vuelve al programa e intenta conectar de nuevo.',
   MCP_TOO_MANY_ATTEMPTS:
     'Demasiados intentos con la contraseña. Espera 15 minutos.',
 

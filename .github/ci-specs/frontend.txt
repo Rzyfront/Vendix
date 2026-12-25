@@ -20,6 +20,7 @@
 **/core/app-update/*.spec.ts
 **/core/app-update/unsaved-work.service.spec.ts
 **/core/guards/auth.guard.spec.ts
+**/core/guards/landing-only.guard.spec.ts
 **/core/guards/panel-ui.guard.spec.ts
 **/core/guards/store-dashboard.guard.spec.ts
 **/core/interceptors/image-sizes.interceptor.spec.ts
@@ -408,6 +409,7 @@
 **/products/utils/variant-stock-requirements.util.spec.ts
 **/provider-day-agenda/provider-day-agenda.component.spec.ts
 **/public/app-page/app-page-view.component.spec.ts
+**/public/auth/components/connect-ai/connect-ai.component.spec.ts
 **/public/booking-page/booking-page-home.component.spec.ts
 **/public/comparisons/comparison-page.component.spec.ts
 **/public/dynamic-landing/**/*.spec.ts

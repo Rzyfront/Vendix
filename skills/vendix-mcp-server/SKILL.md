@@ -1,17 +1,17 @@
 ---
 name: vendix-mcp-server
 description: >
-  Conexión de una IA externa (Claude y otros) por MCP: `/api/mcp`, llaves `vdx_mcp_`, catálogo cerrado de consultas, limpieza de datos, cupos y registro. Trigger: MCP server endpoints, McpController, clasificar una acción nueva para IA externa, conexiones de IA de la tienda.
+  Conexión de una IA externa (Claude y otros) por MCP: `/api/mcp`, llaves `vdx_mcp_`, inicio de sesión OAuth, catálogo cerrado de consultas, limpieza de datos, cupos y registro. Trigger: MCP server endpoints, McpController, clasificar una acción nueva para IA externa, conexiones de IA de la tienda, `/oauth/*` y `/auth/conectar-ia`.
 license: Apache-2.0
 metadata:
   author: rzyfront
-  version: "3.0"
+  version: "3.1"
   scope: [root]
 ---
 
 ## Qué es
 
-Una persona de la tienda crea una llave en Vendix y la pega en su programa de IA. La IA consulta **esa** tienda con los permisos que la persona tiene en ese momento. Solo consulta. Nace apagada por tienda y con el interruptor general apagado. Decisiones y tareas: `odd/tasks/mcp-conectores.md` (QUI-1385).
+Una persona de la tienda crea una llave en Vendix y la pega en su programa de IA, o inicia sesión desde el programa y lo autoriza. La IA consulta **esa** tienda con los permisos que la persona tiene en ese momento. Solo consulta. Nace apagada por tienda y con el interruptor general apagado. Decisiones y tareas: `odd/tasks/mcp-conectores.md` (QUI-1385).
 
 Todo vive en `apps/backend/src/domains/store/mcp/`:
 
@@ -19,7 +19,9 @@ Todo vive en `apps/backend/src/domains/store/mcp/`:
 |---|---|
 | `mcp.controller.ts` | `POST /api/mcp` sin sesiones; GET y DELETE → 405; `Origin`, tamaño y errores |
 | `protocol/mcp-sdk.adapter.ts` | **Único** archivo que importa la librería oficial (`@modelcontextprotocol/server` y `/node`) |
-| `auth/mcp-principal.service.ts` | Llave → persona → tienda → permisos → interruptores → plan, leído de la base en cada petición |
+| `protocol/oauth-engine.adapter.ts` | **Único** archivo que importa `oidc-provider` |
+| `oauth/` | Rutas `/oauth/*` y `/.well-known/*`, almacén y API donde la persona decide |
+| `auth/mcp-principal.service.ts` | Llave o acceso → persona → tienda → permisos → interruptores → plan, leído de la base en cada petición |
 | `catalog/mcp-catalog.ts` | Lista cerrada: cada acción del backend en un solo grupo |
 | `catalog/mcp-output.ts` | Quita secretos, oculta datos personales, corta y pagina |
 | `mcp-tools.service.ts` | Listar, buscar y ejecutar; registra antes de entregar |
@@ -35,6 +37,15 @@ Todo vive en `apps/backend/src/domains/store/mcp/`:
 6. **Llaves de IA, de Flujos y fiscales no se mezclan**: prefijo, alcances, topes, listados y revocación son por familia (`integrations/api-keys/api-key.util.ts`).
 7. **Lo que no se puede registrar no se entrega**, y sin Redis no se atiende.
 8. Cambiar la contraseña o cerrar todas las sesiones llama a `revokeMcpKeysOfUser`. Un camino nuevo que cambie contraseñas también debe hacerlo (los de administrador pasan por `AdminPasswordUnlockService`). Salir del panel no desconecta.
+
+## Inicio de sesión (OAuth 2.1)
+
+- **Una conexión por OAuth es una fila de `store_api_keys`** (`auth_method = 'oauth'`, `oauth_grant_id`) creada por el mismo `McpConnectionsService.connect`. El permiso de la librería (`Grant`) solo existe mientras esa fila esté viva: revocarla corta acceso y renovación. No agregues otra forma de revocar.
+- `mountMcpOauth` monta rutas fijas en la raíz, antes de `enableCors`. Una ruta nueva de la librería no queda publicada sola: se agrega a `STEPS`.
+- Los accesos son opacos (`vdx_mcpat_`, `vdx_mcprt_`) y en la base solo está su huella. Un prefijo nuevo va también en `redactSensitiveRoute`.
+- La persona decide **siempre** en `/auth/conectar-ia/:uid`, y solo en el navegador donde empezó (cookie de la API). `resource` debe ser exactamente `McpSettingsService.endpoint()`.
+- La ficha del programa se rehace en `sanitizeOauthClient`; una ficha publicada en su sitio se lee con `outboundHttpTransport`, nunca con `fetch`.
+- Nginx debe enviar `/oauth/*` y `/.well-known/oauth-*` de `api.` al backend.
 
 ## Clasificar una acción
 
@@ -54,6 +65,8 @@ Antes de ponerla en `read` lee su handler y los servicios que llama:
 ```bash
 npm run test:path -w apps/backend -- --config jest.isolated.config.js src/domains/store/mcp
 ```
+
+`oauth/mcp-oauth.flow.spec.ts` recorre el inicio de sesión completo con el cliente oficial y un navegador simulado. `oidc-provider` y `jose` solo publican ESM: Jest las convierte con `test/esm-to-cjs.transformer.js`.
 
 `mcp.protocol.spec.ts` levanta el servidor y usa el cliente oficial en 2026-07-28 y en 2025. Subir de versión la librería exige que siga verde.
 

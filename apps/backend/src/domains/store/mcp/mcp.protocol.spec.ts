@@ -34,6 +34,7 @@ import {
 } from './mcp.constants';
 import { McpController } from './mcp.controller';
 import { McpToolsService } from './mcp-tools.service';
+import { McpOauthStore } from './oauth/mcp-oauth.store';
 import { McpSettingsService } from './settings/mcp-settings.service';
 
 /**
@@ -154,6 +155,10 @@ describe('conexión de una IA externa', () => {
         McpLimitsService,
         McpActivityService,
         ApiKeyAuthService,
+        {
+          provide: McpOauthStore,
+          useValue: new McpOauthStore(world.prisma as never, { log: jest.fn() } as never),
+        },
         { provide: AIToolRegistry, useValue: registry },
         { provide: GlobalPrismaService, useValue: world.prisma },
         { provide: REDIS_CLIENT, useValue: redis },
@@ -282,7 +287,7 @@ describe('conexión de una IA externa', () => {
       const bodies = await Promise.all(responses.map((r) => r.text()));
       expect(responses.map((r) => r.status)).toEqual(responses.map(() => 401));
       expect(new Set(bodies).size).toBe(1);
-      expect(responses[0].headers.get('www-authenticate')).toBe('Bearer');
+      expect(responses[0].headers.get('www-authenticate')).toMatch(/^Bearer resource_metadata=/);
       expect((await post(bearer(good))).status).toBe(200);
       expect((await post({ 'x-api-key': good })).status).toBe(200);
     });

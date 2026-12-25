@@ -3,6 +3,7 @@ import type Redis from 'ioredis';
 import { REDIS_CLIENT } from '../../../../common/redis/redis.module';
 import {
   MCP_KEY_PER_MINUTE,
+  MCP_OAUTH_PER_MINUTE,
   MCP_STORE_PER_DAY,
   MCP_STORE_PER_MINUTE,
 } from '../mcp.constants';
@@ -30,6 +31,19 @@ export class McpLimitsService {
       (await this.add(`mcp:min:store:${store_id}:${minute}`, messages, 120)) >
         MCP_STORE_PER_MINUTE;
     return over ? Math.max(1, Math.ceil(((minute + 1) * 60_000 - now) / 1000)) : null;
+  }
+
+  /** Lo mismo para el inicio de sesión, donde todavía no hay llave: por IP. */
+  async takeOauth(
+    step: keyof typeof MCP_OAUTH_PER_MINUTE,
+    ip: string,
+    now = Date.now(),
+  ): Promise<number | null> {
+    const minute = Math.floor(now / 60_000);
+    const used = await this.add(`mcp:min:oauth:${step}:${ip}:${minute}`, 1, 120);
+    return used > MCP_OAUTH_PER_MINUTE[step]
+      ? Math.max(1, Math.ceil(((minute + 1) * 60_000 - now) / 1000))
+      : null;
   }
 
   /** `false` cuando la tienda ya usó las consultas de su día. */
