@@ -216,6 +216,31 @@ describe('ThemeService · tonos legibles (QUI-1340)', () => {
       });
     }
 
+    for (const mode of ['light', 'dark'] as const) {
+      it(`${mode}: con «Más contraste» encabezados y pies muestran su línea (QUI-1395)`, () => {
+        service.applyMode(mode, false);
+        host.innerHTML =
+          '<div class="border-b border-border">a</div><div class="border-t border-gray-200">b</div>' +
+          '<div class="modal-header" style="border-bottom: 1px solid var(--color-border)">c</div>' +
+          '<div class="modal-footer" style="border-top: 1px solid var(--color-border)">d</div>';
+        const lines = () =>
+          Array.from(host.children).map((e, i) => {
+            const { borderBottomColor, borderTopColor } = getComputedStyle(e);
+            return i % 2 ? borderTopColor : borderBottomColor;
+          });
+        const root = document.documentElement;
+        expect(lines()).toEqual(Array(4).fill('rgba(0, 0, 0, 0)'));
+        root.setAttribute('data-contrast', 'more');
+        try {
+          const [line, ...others] = lines();
+          expect(line).not.toBe('rgba(0, 0, 0, 0)');
+          expect(others).toEqual(Array(3).fill(line));
+        } finally {
+          root.removeAttribute('data-contrast');
+        }
+      });
+    }
+
     for (const brand of ['#2ECC71', '#7ED7A5', '#FACC15', '#3B82F6', '#1E1B4B']) {
       it(`monocromo claro: el foco en ${brand} se ve en el menú, el encabezado y el contenido`, async () => {
         service.applyMode('light', false);

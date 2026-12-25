@@ -27,6 +27,8 @@ html[data-motion="reduce"] {
     --color-text-muted: color-mix(in srgb, var(--color-text-primary) 80%, var(--color-surface)) !important;
     --color-text-muted-rgb: var(--color-text-primary-rgb) !important;
     --color-border: color-mix(in srgb, var(--color-text-primary) 50%, var(--color-surface)) !important;
+    /* La línea que ui-volume.scss borra en encabezados y pies. */
+    --vx-divide-line: var(--color-border);
   }
 
   /* Los campos llevan el borde transparente (ui-volume.scss): aquí se ve. El de
@@ -65,6 +67,7 @@ html[data-motion="reduce"] {
     --color-text-secondary: var(--color-text-primary) !important;
     --color-text-muted: color-mix(in srgb, var(--color-text-primary) 85%, transparent) !important;
     --color-border: color-mix(in srgb, var(--color-text-primary) 50%, transparent) !important;
+    --vx-divide-line: var(--color-border);
   }
 
   html[data-contrast="more"] :focus-visible {
