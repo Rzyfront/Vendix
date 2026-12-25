@@ -54,6 +54,7 @@
 **/core/services/vex-turn-activity.service.spec.ts
 **/core/services/vexi-stream-transport.spec.ts
 **/core/services/vexi-voice-consent.service.spec.ts
+**/core/store/auth/auth.effects.ai-connect.spec.ts
 **/core/store/auth/auth.effects.ui-scale.spec.ts
 **/core/store/auth/auth.reducer.spec.ts
 **/core/store/notifications/notifications.effects.spec.ts
