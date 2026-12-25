@@ -99,10 +99,64 @@ describe('discountedCartTotals (igual que la orden guardada)', () => {
   });
 });
 
+describe('tienda que acumula promociones', () => {
+  const auto = (amount: number, line_scope?: PromotionLineScope, extra: Partial<CartDiscount> = {}) =>
+    ({ ...promo(amount, line_scope), is_auto_applied: true, ...extra }) as CartDiscount;
+  const code = (amount: number, line_scope?: PromotionLineScope) =>
+    ({ ...promo(amount, line_scope), id: 'k', promotion_id: undefined, code_promotion_id: 8 }) as CartDiscount;
+  const scope = (ids: number[], priority = 0) => ({ product_ids: ids, priority });
+  const all = () => [soap(), cookie(), bread()];
+  // Con precio editado, la caja y el motor pesan la línea por el mismo precio.
+  const edited = (items: CartItem[]) => items.map((item) => ({ ...item, isPriceOverridden: true }));
+  const stacking = { stacking: true };
+
+  // [descuento, IVA] de la orden que guarda el servidor para el mismo carrito.
+  const cases: Array<[string, CartItem[], CartDiscount[], object, [number, number]]> = [
+    ['cada promoción baja solo el IVA de sus productos',
+      [soap(), cookie()], [auto(3570, scope([1])), code(1000, scope([2]))], stacking, [4000, 5130]],
+    ['con «Solo la mejor» el código reemplaza a la automática',
+      [soap(), cookie()], [auto(3570, scope([1])), code(1000, scope([2]))], {}, [4570, 5700]],
+    ['el código gana por prioridad la línea que comparten',
+      edited(all()), [auto(4000, scope([1, 2], 5)), code(4508.6, scope([2, 3], 1))], stacking, [7647.65, 6439.05]],
+    ['la automática conserva por prioridad la línea que comparten',
+      edited(all()), [auto(4000, scope([1, 2], 1)), code(4060.15, scope([2, 3], 5))], stacking, [7199.2, 6439.05]],
+    ['con la misma prioridad gana la que más descuenta',
+      edited([soap(), cookie()]), [auto(1000, scope([2])), code(11000, scope([1, 2]))], stacking, [10319.41, 4019.41]],
+    ['automática de toda la orden y código de un producto',
+      edited([soap(), cookie()]), [auto(4070, undefined, { type: 'percentage', value: 10 }), code(900, scope([2]))],
+      stacking, [4400, 5130]],
+    ['sin sumar la de toda la orden, el código de un producto la reemplaza',
+      [soap(), cookie()], [auto(1000), code(2000, scope([2]))],
+      { stacking: true, allowOrderStacking: false }, [3000, 5700]],
+  ];
+  for (const [name, items, discounts, rules, [discountAmount, taxAmount]] of cases) {
+    it(name, () => {
+      expect(discountedCartTotals(items, discounts, rules)).toEqual(
+        jasmine.objectContaining({ discountAmount, taxAmount }),
+      );
+    });
+  }
+
+  it('una sola promoción da lo mismo acumulando o no', () => {
+    for (const discounts of [[auto(3333, scope([1]))], [auto(5000)], [code(1000, scope([2])), coupon(500)]]) {
+      expect(discountedCartTotals(all(), discounts, stacking)).toEqual(discountedCartTotals(all(), discounts));
+    }
+  });
+
+  it('deja fuera las líneas con precio mayorista si la tienda las excluye', () => {
+    const items = [soap(), line(1, 11900, 10000, [0.19], 1, { variant_id: 3, applied_price_tier_id: 7 }), cookie()];
+    const discounts = [auto(1000, { product_ids: [1, 2] })];
+    const excluded = discountedCartTotals(items, discounts, { excludeTierPricedLines: true });
+    const same = discountedCartTotals([soap(), cookie()], discounts);
+    expect(excluded.taxAmount).toBeCloseTo(same.taxAmount + 1900, 2);
+    expect(excluded.discountAmount).toBeCloseTo(same.discountAmount, 2);
+  });
+});
+
 describe('promotionLineScope', () => {
   it('limita a productos o categorías, y nada si es de toda la orden', () => {
-    expect(promotionLineScope({ scope: 'product', promotion_products: [{ product_id: '2' }] })).toEqual({ product_ids: [2] });
-    expect(promotionLineScope({ scope: 'category', promotion_categories: [{ category_id: 4 }] })).toEqual({ category_ids: [4] });
+    expect(promotionLineScope({ scope: 'product', promotion_products: [{ product_id: '2' }] })).toEqual({ product_ids: [2], priority: 0 });
+    expect(promotionLineScope({ scope: 'category', priority: 3, promotion_categories: [{ category_id: 4 }] })).toEqual({ category_ids: [4], priority: 3 });
     expect(promotionLineScope({ scope: 'order' })).toBeUndefined();
   });
 });

@@ -82,7 +82,7 @@ import {
   resolvePromotionTierQuantity,
   WeighedAs,
 } from '../utils/line-units.util';
-import { discountedCartTotals, promotionLineScope } from '../utils/pos-discount-tax.util';
+import { discountedCartTotals, promotionLineScope, PromotionRules } from '../utils/pos-discount-tax.util';
 import { buildWithholdingPreviewItems } from '../utils/pos-withholding-preview.util';
 import { WithholdingTaxService } from '../../withholding-tax/services/withholding-tax.service';
 import { WithholdingPreviewResult } from '../../withholding-tax/interfaces/withholding.interface';
@@ -3129,10 +3129,29 @@ export class PosCartService {
       : scope;
   }
 
+  /** Reglas de promociones de la tienda, con los mismos valores por defecto del servidor. */
+  private promotionRules(): PromotionRules {
+    const settings = this.storeSettingsFacade.settings()?.promotions;
+    return {
+      stacking: settings?.evaluation_strategy === 'stacking_groups',
+      allowOrderStacking: settings?.allow_order_promo_stacking !== false,
+      excludeTierPricedLines: settings?.exclude_tier_priced_lines === true,
+    };
+  }
+
   /** Alcance de la promoción de un código escrito en la casilla de cupón. */
   private codePromotionScope(promotionId: number): PromotionLineScope | undefined {
     const promo = this.activePromotions.find((p) => Number(p.id) === promotionId);
-    return promo ? promotionLineScope(promo) : undefined;
+    if (!promo) return undefined;
+    if (promo.rule_type !== 'quantity_tiered') return promotionLineScope(promo);
+    const quantity = this.getPromotionApplicableItems(promo, this.cartState().items).reduce(
+      (sum, item) => sum + this.getEffectiveItemQuantity(item),
+      0,
+    );
+    const tier = [...(promo.promotion_quantity_tiers ?? [])]
+      .sort((a: any, b: any) => a.min_quantity - b.min_quantity)
+      .find((t: any) => t.min_quantity <= quantity && (t.max_quantity ?? Infinity) >= quantity);
+    return this.tieredLineScope(promo, tier);
   }
 
   /**
@@ -4501,7 +4520,7 @@ export class PosCartService {
     // impuesto de los demás. Cupón 100% => impuesto 0 y total 0.
     const totals =
       grossDiscount > 0
-        ? discountedCartTotals(items, discounts)
+        ? discountedCartTotals(items, discounts, this.promotionRules())
         : { subtotal, discountAmount: 0, taxAmount: this.roundMoney(preDiscountTax) };
 
     // Total = bruto − descuento en bruto (== subtotal − descuento base + impuesto).

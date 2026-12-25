@@ -200,6 +200,8 @@ export interface PromotionLineScope {
   category_ids?: number[];
   /** Escala en porcentaje: el descuento se redondea línea por línea. */
   tier_percentage?: number;
+  /** Prioridad de la promoción: la menor gana la línea que dos comparten. */
+  priority?: number;
 }
 
 export interface CartDiscount {

@@ -3714,6 +3714,31 @@ describe('PosCartService — loadFromOrder repone shippingContext (flete del bor
       expect(summary()).toEqual(jasmine.objectContaining({ discountAmount: 1000, taxAmount: 5700, total: 39700 }));
     });
 
+    it('con «Se acumulan», el código no le quita la suya a la automática', async () => {
+      const settings = TestBed.inject(StoreSettingsFacade);
+      spyOn(settings as any, 'settings').and.returnValue({ promotions: { evaluation_strategy: 'stacking_groups' } });
+      await firstValueFrom(service.applyPromotions([
+        { ...cookiePromo, id: 4, value: 3570, promotion_products: [{ product_id: 1 }] },
+        { ...cookiePromo, is_auto_apply: false },
+      ]));
+      await firstValueFrom(service.applyCouponDiscount({
+        kind: 'promotion', promotion_id: 5, code: 'GALLETA', discount_type: 'FIXED',
+        discount_value: 1000, discount_amount: 1000,
+      }));
+      expect(summary()).toEqual(jasmine.objectContaining({ discountAmount: 4000, taxAmount: 5130, total: 36130 }));
+    });
+
+    it('código con escala en porcentaje: usa el tramo que alcanzó', () => {
+      service.setActivePromotions([{
+        ...cookiePromo, rule_type: 'quantity_tiered', promotion_products: [{ product_id: 1 }],
+        promotion_quantity_tiers: [
+          { min_quantity: 6, max_quantity: null, type: 'percentage', value: 20 },
+          { min_quantity: 3, max_quantity: 5, type: 'percentage', value: 10 },
+        ],
+      }]);
+      expect((service as any).codePromotionScope(5)).toEqual({ product_ids: [1], priority: 0, tier_percentage: 10 });
+    });
+
     it('sin descuentos todo queda como siempre', async () => {
       await firstValueFrom(service.applyPromotions([]));
       expect(summary()).toEqual(jasmine.objectContaining({
