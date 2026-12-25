@@ -5,6 +5,7 @@ import { Observable, of, throwError } from 'rxjs';
 
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { ToastService } from '../../../../../shared/components';
+import { CurrencyFormatService } from '../../../../../shared/pipes/currency/currency.pipe';
 import { SETTINGS_ENTRIES } from '../../settings/center/settings-catalog';
 import type { MetaReadiness, WhatsappChannel } from '../channels/channels.interface';
 import { ChannelsService } from '../channels/channels.service';
@@ -55,6 +56,7 @@ describe('Conectores (QUI-1384)', () => {
         provideRouter([{ path: '**', children: [] }]),
         { provide: ChannelsService, useValue: whatsappApi },
         { provide: MessagingChannelsService, useValue: messagingApi },
+        { provide: CurrencyFormatService, useValue: { currencyFormatStyle: () => 'comma_dot', currencyDecimals: () => 2 } },
         { provide: FacebookSdkService, useValue: {} },
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']) },
         { provide: AuthFacade, useValue: { hasPermission: () => true, isOwner: () => true } },
@@ -62,8 +64,14 @@ describe('Conectores (QUI-1384)', () => {
     });
     await TestBed.inject(Router).navigateByUrl(url);
     const fixture = TestBed.createComponent(ConnectorsComponent);
-    await fixture.whenStable();
+    await settle(fixture);
     return fixture;
+  }
+
+  /** Lets the reads and the navigation finish, then the painting. */
+  async function settle(f: ComponentFixture<unknown>): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve));
+    await f.whenStable();
   }
 
   const find = (f: ComponentFixture<unknown>, id: string) =>
@@ -87,7 +95,7 @@ describe('Conectores (QUI-1384)', () => {
     const f = await mount();
     expect(find(f, 'panel-messaging').classList).toContain('hidden');
     find(f, 'connector-correo').click();
-    await f.whenStable();
+    await settle(f);
     expect(find(f, 'panel-whatsapp').classList).toContain('hidden');
     expect(find(f, 'panel-messaging').classList).not.toContain('hidden');
     expect(find(f, 'connector-correo').getAttribute('aria-current')).toBe('true');
