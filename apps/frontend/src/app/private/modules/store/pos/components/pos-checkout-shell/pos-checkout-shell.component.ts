@@ -4323,6 +4323,7 @@ export class PosCheckoutShellComponent {
         },
         error: (err: any) => {
           this.submittingDraft.set(false);
+          if (shipping) this.shippingStep()?.requoteRejectedShipping(err);
           this.toastService.error(this.toastError(err, 'Error al crear la orden'));
         },
       });

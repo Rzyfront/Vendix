@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { OnEvent } from '@nestjs/event-emitter';
+import { Prisma } from '@prisma/client';
 import { EmailService } from '../../../../email/email.service';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
@@ -91,7 +92,7 @@ export class CashSessionBlindCloseEmailListener {
       return;
     }
     const covered = await this.coveredByCloseNotice(event);
-    const owners = all_owners.filter((email) => !covered.has(email));
+    const owners = all_owners.filter((email) => !covered?.has(email));
     if (owners.length === 0) return;
 
     const sessions = this.moduleRef.get(SessionsService, { strict: false });
@@ -128,6 +129,7 @@ export class CashSessionBlindCloseEmailListener {
       html = blindCloseFallbackHtml(content.lines);
     }
 
+    if (!covered) await this.markOwnersEmailed(event);
     for (const to of owners) {
       const result = await this.email.sendEmail(
         to,
@@ -143,8 +145,25 @@ export class CashSessionBlindCloseEmailListener {
     }
   }
 
-  /** Si no se puede saber, no se omite a nadie: mejor un correo repetido que ninguno. */
-  private async coveredByCloseNotice(event: CashRegisterClosedEvent): Promise<Set<string>> {
+  /** El repaso de cierres sin avisar no les repite a los dueños lo que sale aquí. */
+  private async markOwnersEmailed(event: CashRegisterClosedEvent): Promise<void> {
+    try {
+      await this.globalPrisma.$executeRaw(Prisma.sql`
+        UPDATE cash_register_sessions
+        SET summary = jsonb_set(summary, '{close_notice,owners_emailed}', 'true'::jsonb)
+        WHERE id = ${event.session_id} AND store_id = ${event.store_id}`);
+    } catch (error) {
+      this.logger.warn(
+        `Cierre ciego de la sesión ${event.session_id}: no se pudo anotar el correo a los dueños (${(error as Error)?.message}).`,
+      );
+    }
+  }
+
+  /**
+   * Correos que ya cubre «Enviar cada cierre». `null` = no se pudo saber: no se
+   * omite a nadie, mejor un correo repetido que ninguno.
+   */
+  private async coveredByCloseNotice(event: CashRegisterClosedEvent): Promise<Set<string> | null> {
     try {
       return await this.moduleRef
         .get(NoticeDeliveriesService, { strict: false })
@@ -155,7 +174,7 @@ export class CashSessionBlindCloseEmailListener {
       this.logger.warn(
         `Cierre ciego de la sesión ${event.session_id}: no se pudo revisar «Enviar cada cierre» (${(error as Error)?.message}); se envía a todos los dueños.`,
       );
-      return new Set();
+      return null;
     }
   }
 }

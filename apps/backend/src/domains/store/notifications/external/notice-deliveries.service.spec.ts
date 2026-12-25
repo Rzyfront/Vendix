@@ -105,11 +105,30 @@ describe('NoticeDeliveriesService (QUI-1379)', () => {
     expect(created()[0].status).toBeUndefined();
   });
 
-  it('un reenvío a mano sale con su propia llave', async () => {
+  it('el primer envío a mano comparte la llave del automático: si coinciden, sale uno solo', async () => {
     const { service, created } = setup();
+    await service.enqueue('demo', STORE, 9, {});
+    await service.resend('demo', STORE, 9, 3);
+    const [automatic, manual] = created();
+    expect(manual.dedupe_key).toBe(automatic.dedupe_key);
+  });
+
+  it('un encolado tardío solo toma a quien ya estaba en la lista y no repite a quien ya recibió', async () => {
+    const { service, created, prisma } = setup({ recipients: [recipient(1), recipient(2)] });
+    const as_of = new Date('2027-05-03T23:00:00Z');
+    await service.enqueue('demo', STORE, 9, {}, { as_of, skip_emails: new Set(['r1@demo.co']) });
+    expect(prisma.notice_recipients.findMany.mock.calls[0][0].where.updated_at).toEqual({ lte: as_of });
+    expect(created().map((row) => row.recipient_id)).toEqual([2]);
+  });
+
+  it('un reenvío a mano sale con su propia llave', async () => {
+    const { service, created, prisma } = setup();
+    prisma.notice_recipient_deliveries.groupBy.mockResolvedValue([
+      { channel: 'email', address: 'r1@demo.co', _count: { _all: 1 } },
+    ]);
     await service.resend('demo', STORE, 9, 3);
     expect(created()[0]).toMatchObject({ requested_by_user_id: 3 });
-    expect(created()[0].dedupe_key).toMatch(/:r1$/);
+    expect(created()[0].dedupe_key).toMatch(/:r2$/);
   });
 
   it('dice qué correos ya tienen su envío guardado, sin contar los omitidos', async () => {
