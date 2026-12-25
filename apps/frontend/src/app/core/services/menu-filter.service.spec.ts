@@ -815,8 +815,8 @@ describe('MenuFilterService — QUI-1099 (carga en frío entra al primer módulo
 
   beforeEach(() => {
     storeSettings.set(null);
-    // Restaurante con Mesas y Órdenes activos. Sin orden guardado, el menú
-    // lateral pone «Órdenes» antes que «Operaciones de Restaurante» (QUI-1392).
+    // Restaurante con Mesas y Órdenes activos. Sin orden guardado, se
+    // entra a «Órdenes» antes que a «Operaciones de Restaurante» (`LANDING_MODULES`).
     const visible = new Set([
       'restaurant_ops',
       'restaurant_ops_tables',

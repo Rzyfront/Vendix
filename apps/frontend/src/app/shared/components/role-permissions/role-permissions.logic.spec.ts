@@ -1,4 +1,6 @@
 import { PERMISSION_CATALOG } from '../../constants/permission-catalog/permission-catalog';
+import { PERMISSION_MODULES } from '../../constants/permission-catalog/permission-modules';
+import { RECOMMENDED_PANEL_ORDER } from '../../constants/panel-order';
 import {
   type PermissionCard,
   type RolePermissionItem,
@@ -32,6 +34,12 @@ describe('permisos de un rol por módulo (QUI-1393)', () => {
     expect([...ids].sort((a, b) => a - b)).toEqual(ITEMS.map(({ id }) => id));
     expect(card('other')).toBeUndefined();
     expect(cards.slice(0, 2).map(({ label }) => label)).toEqual(['Punto de Venta', 'Órdenes']);
+  });
+
+  it('las tarjetas siguen el orden recomendado del menú (T99)', () => {
+    const menu = RECOMMENDED_PANEL_ORDER.map(({ key }) => key);
+    const shown = PERMISSION_MODULES.map(({ key }) => key as string).filter((key) => menu.includes(key));
+    expect(shown).toEqual(menu.filter((key) => shown.includes(key)));
   });
 
   it('uno desconocido sale en «Otros» con su descripción, delicado y nunca «solo ver»', () => {

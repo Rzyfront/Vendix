@@ -1,4 +1,4 @@
-<div class="w-full overflow-x-hidden">
+<div class="session-page">
   <app-sticky-header
     [title]="tableName() ?? ('Sesión #' + (session()?.id ?? ''))"
     [subtitle]="
@@ -28,25 +28,26 @@
             <app-icon name="more-horizontal" [size]="16"></app-icon>
             <span>Opciones</span>
           </span>
-          @for (action of secondaryActions(); track action.id) {
-            <button
-              dropdown-item
-              type="button"
-              class="header-more-item"
-              [class.is-danger]="action.danger"
-              [disabled]="action.disabled"
-              [attr.title]="action.disabledReason || null"
-              (click)="onSecondaryAction(action.id); headerMoreMenu.close()"
-            >
-              <app-icon [name]="action.icon" [size]="15"></app-icon>
-              <span>
-                {{ action.label }}
-                @if (action.disabledReason) {
-                  <small class="action-disabled-reason">{{ action.disabledReason }}</small>
-                }
-              </span>
-            </button>
-          }
+          <div dropdown-item class="header-more-list">
+            @for (action of secondaryActions(); track action.id) {
+              <button
+                type="button"
+                class="header-more-item"
+                [class.is-danger]="action.danger"
+                [disabled]="action.disabled"
+                [attr.title]="action.disabledReason || null"
+                (click)="onSecondaryAction(action.id); headerMoreMenu.close()"
+              >
+                <app-icon [name]="action.icon" [size]="15"></app-icon>
+                <span>
+                  {{ action.label }}
+                  @if (action.disabledReason) {
+                    <small class="action-disabled-reason">{{ action.disabledReason }}</small>
+                  }
+                </span>
+              </button>
+            }
+          </div>
         </app-dropdown>
       </div>
     }
@@ -540,7 +541,7 @@
           <div class="pending-payment-meta">
             <span class="time">
               <app-icon name="clock" [size]="11"></app-icon>
-              {{ payment.created_at | panelDate: 'short' }}
+              {{ payment.created_at | panelDate: 'd/MM/yy, h:mm a' : undefined : 'es-CO' }}
             </span>
             @if (payment.transaction_id) {
               <span class="ref">
@@ -598,7 +599,7 @@
             <div class="pending-payment-meta">
               <span class="time">
                 <app-icon name="clock" [size]="11"></app-icon>
-                {{ payment.created_at | panelDate: 'short' }}
+                {{ payment.created_at | panelDate: 'd/MM/yy, h:mm a' : undefined : 'es-CO' }}
               </span>
             </div>
             <app-payment-receipt-control
