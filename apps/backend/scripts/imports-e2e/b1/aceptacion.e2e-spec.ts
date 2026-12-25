@@ -2,7 +2,7 @@
 import { clientesAlegra, clientesPropios, delimitado, excel, excelViejo, filasProducto, hojaProductos, hojaProveedores, hojaVentas, leerExcel, productosSiigo, ruido, type Celda } from './archivos';
 import { cortarCarga } from './corte';
 import { anotarEvidencia, espera, levantar, sha256, type EntornoB1 } from './entorno';
-import { Base, crearPersona, crearTienda, exigirCuadre, Importacion, type Archivo, type Tienda } from './tienda';
+import { Base, crearPersona, crearTienda, exigirCuadre, exigirInventario, Importacion, type Archivo, type Tienda } from './tienda';
 
 /**
  * u6-qa1 · aceptación de la entrega básica (ODD §18.4; D21; S26, S27).
@@ -44,6 +44,7 @@ describe('B1 · archivos realistas', () => {
     await exigirCuadre(imp, { recibidas: 7, created: 7 });
     expect(await base.productos()).toBe(7);
     expect((await e.sql.query('SELECT name FROM categories WHERE store_id = $1 ORDER BY name', [t.store_id])).rows.map((r) => r.name)).toEqual(['Abarrotes', 'Aseo', 'Bebidas']);
+    expect((await e.sql.query('SELECT name FROM brands WHERE store_id = $1', [t.store_id])).rows.map((r) => r.name)).toEqual(['Granero']);
     const p = (await e.sql.query('SELECT base_price::float8 AS precio, cost_price::float8 AS costo FROM products WHERE store_id = $1 AND sku = $2', [t.store_id, 'SG-0001'])).rows[0];
     expect(p).toEqual({ precio: 4500.5, costo: 3100.25 });
 
@@ -228,6 +229,8 @@ describe('B1 · archivos realistas', () => {
     await imp.cargar();
     await exigirCuadre(imp, { recibidas: 12_500, created: 500, out_of_scope: 12_000 });
     expect(await base.productos()).toBe(500);
+    // Estricto a propósito: si una página se queda sin tiempo para su inventario
+    // (`stock_busy`, D5 del informe, u6-33), este caso debe avisarlo en rojo.
     expect(await base.existencias()).toBe(2_500);
     // 500 × 5 × 2.000
     expect(await base.asentados(500)).toEqual({ n: 500, total: 5_000_000, descuadrados: 0 });
@@ -340,16 +343,15 @@ describe('B1 · archivos realistas', () => {
     // Mientras nadie pulse «Continuar», la base va adelante del recuento: los 100
     // productos de la página cortada ya existen, sin inventario, y salen como pendientes.
     expect([alCorte, parcial.received, parcial.outcomes.created, parcial.outcomes.pending]).toEqual([200, 250, 100, 150]);
-    expect(await base.existencias()).toBe(500);
+    await exigirInventario(imp, base, { creados: 100, cantidad: 5, costo: 2_000, avisos: true });
 
     await imp.exigir('POST', '/continue', { revision: imp.vista.revision });
     await imp.asentar();
     expect(imp.vista.status).toBe('completed');
     await exigirCuadre(imp, { recibidas: 250, created: 250 });
     expect(await base.productos()).toBe(250);
-    expect(await base.existencias()).toBe(1_250);
-    expect(await base.asentados(250)).toEqual({ n: 250, total: 2_500_000, descuadrados: 0 });
-    anotar('C12', imp, { al_corte: alCorte, parcial });
+    const inventario = await exigirInventario(imp, base, { creados: 250, cantidad: 5, costo: 2_000 });
+    anotar('C12', imp, { al_corte: alCorte, parcial, inventario });
   });
 
   it('C13 · variantes en una celda: el producto queda creado y sin inventario', async () => {
@@ -574,13 +576,27 @@ describe('B1 · archivos realistas', () => {
     const { t: b, base } = await nueva({ organization_id: a.organization_id });
     const archivo = await clientesPropios(3);
     await (await abrir(a, archivo)).cargar();
+    // Lo que tiene la otra tienda y el archivo no trae: si aparece, es una fuga.
+    const ajenos = (
+      await e.sql.query(
+        `UPDATE users SET first_name = 'Secreta', last_name = 'Reservada', phone = '3209998877'
+         WHERE id IN (SELECT su.user_id FROM store_users su JOIN user_roles ur ON ur.user_id = su.user_id JOIN roles r ON r.id = ur.role_id WHERE su.store_id = $1 AND r.name = 'customer') RETURNING id`,
+        [a.store_id],
+      )
+    ).rows.map((r) => r.id);
+    expect(ajenos).toHaveLength(3);
     const imp = await abrir(b, archivo);
     const filas = await imp.filas(imp.tabla('customers').table_id, '&match=other_store');
-    expect(filas.length).toBe(3);
+    expect(filas.map((f) => f.match)).toEqual(Array(3).fill({ by: expect.any(String), other_store: true }));
+    for (const f of filas) expect([f.existing ?? null, f.changes ?? null]).toEqual([null, null]);
     await imp.cargar();
     await exigirCuadre(imp, { recibidas: 3, existing: 3 });
+    const resultados = await imp.resultados();
+    const respuestas = JSON.stringify([filas, resultados, imp.vista]);
+    for (const oculto of ['Secreta', 'Reservada', '3209998877']) expect(respuestas).not.toContain(oculto);
+    for (const id of ajenos) expect(respuestas).not.toMatch(new RegExp(`"(existing_id|entity_id)":"?${id}[",}]`));
     expect(await base.clientes()).toBe(0);
-    anotar('C23', imp);
+    anotar('C23', imp, { coincide_por: filas.map((f) => f.match.by), datos_ajenos: 0 });
   });
 
   it('C24 · CSV de Windows (`;`, tildes en Windows-1252, «4.500,50»): productos, existencias, clientes y proveedores', async () => {

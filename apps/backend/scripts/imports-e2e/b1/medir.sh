@@ -8,6 +8,5 @@ export B1_MEDIR=$1 B1_PRISMA_CLIENT=$W/client B1_CACHE=$W/jest-cache B1_REDIS_PO
 export DATABASE_URL=postgresql://vendix:vendix@localhost:${B1_PG_PORT:-55461}/${B1_DB:-vendix_e2e}
 export VENDIX_DESTRUCTIVE_E2E=1 HEAVY_LOCK_TIMEOUT=${HEAVY_LOCK_TIMEOUT:-7200}
 export B1_EVIDENCIA=${B1_EVIDENCIA:-$W/evidencia-$1-sin-jest.jsonl}
-: > $B1_EVIDENCIA
 cd $B
-exec zsh $LOCK run -- zsh -c 'docker exec b1_aceptacion_redis redis-cli flushall >/dev/null; node $1/sin-jest.cjs --precalentar && exec node --expose-gc --max-old-space-size=${B1_HEAP_MB:-2048} $1/sin-jest.cjs $1/mediciones-carga.e2e-spec.ts' medir $AQUI
+exec zsh $LOCK run -- zsh -c ': > $B1_EVIDENCIA; docker exec b1_aceptacion_redis redis-cli flushall >/dev/null; node $1/sin-jest.cjs --precalentar && exec node --expose-gc --max-old-space-size=${B1_HEAP_MB:-2048} $1/sin-jest.cjs $1/mediciones-carga.e2e-spec.ts' medir $AQUI

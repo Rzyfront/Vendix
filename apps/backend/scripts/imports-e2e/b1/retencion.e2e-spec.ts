@@ -2,9 +2,9 @@
 import { randomBytes } from 'node:crypto';
 import { ImportRetentionService } from 'src/domains/store/imports/cleanup/import-retention.service';
 import { excel, filasProducto, hojaProductos } from './archivos';
-import { cortarCarga } from './corte';
+import { cortarCarga, enOrden } from './corte';
 import { anotarEvidencia, espera, levantar, type EntornoB1 } from './entorno';
-import { Base, crearTienda, exigirCuadre, Importacion, type Tienda } from './tienda';
+import { Base, crearTienda, exigirCuadre, exigirInventario, Importacion, type Tienda } from './tienda';
 
 /**
  * u6-qa1 · retención (u2-11, ODD §4.4): dos conexiones de verdad compiten por
@@ -67,53 +67,54 @@ describe('B1 · retención', () => {
     anotarEvidencia('R01', { retenida: 20, despues: 0, pasada: siguiente });
   });
 
-  it('R02 · la purga compite con «Continuar»: gana una; si gana la purga, el recuento queda corto (D4, defecto conocido)', async () => {
-    const vistas: unknown[] = [];
-    // La petición tarda más en llegar que la purga: se retrasa la purga por pasos
-    // para que unas veces gane una y otras la otra.
-    for (const retraso of [0, 10, 25, 40, 60, 90, 150, 300]) {
-      const t = await crearTienda(e);
-      const base = new Base(e, t);
-      const imp = await abrir(t, `R2${retraso}`, 150);
-      await cortarCarga(e, imp, async () => (await base.productos()) >= 150);
-      expect(imp.vista.status).toBe('partial');
-      const purgar = () => espera(retraso).then(() => barrer(8));
-      const [res, pasada] = await Promise.all([imp.pedir('POST', '/continue', { revision: imp.vista.revision }), purgar()]);
-      await imp.asentar();
-      expect(pasada.errors).toEqual([]);
-      if (res.status === 200) {
-        expect(imp.vista.status).toBe('completed');
-        await exigirCuadre(imp, { recibidas: 150, created: 150 });
-        expect(await base.productos()).toBe(150);
-        expect(await base.existencias()).toBe(750);
-        expect(await base.asentados(150)).toEqual({ n: 150, total: 1_500_000, descuadrados: 0 });
-      } else {
-        expect(res.status).toBe(409);
-        expect([imp.vista.status, imp.vista.close_reason]).toEqual(['completed', 'auto_closed']);
-        // DEFECTO CONOCIDO (D4 del informe, lo arregla u6-32): los productos de la
-        // página cortada SÍ quedaron en el catálogo, pero el cierre automático no los
-        // reconoce. El recuento dice 100 creados y 50 pendientes; la base tiene 150,
-        // y esos 50 están sin existencias, sin asiento y sin ítem de la importación.
-        // Cuando u6-32 lo arregle, estas cifras deben fallar y corregirse aquí.
-        await exigirCuadre(imp, { recibidas: 150, created: 100, pending: 50 });
-        expect(await base.productos()).toBe(150);
-        expect(await base.existencias()).toBe(500);
-        expect(await base.asentados(100)).toEqual({ n: 100, total: 1_000_000, descuadrados: 0 });
-        expect(await sinRastro(t, imp)).toBe(50);
-      }
-      vistas.push({
-        retraso,
-        continuar: res.status,
-        codigo: res.body?.error_code,
-        estado: imp.vista.status,
-        cierre: imp.vista.close_reason,
-        recuento: imp.vista.tally?.total.outcomes,
-        base: { productos: await base.productos(), existencias: await base.existencias(), asientos: (await base.asientos()).n, productos_sin_rastro: await sinRastro(t, imp) },
-      });
-    }
-    anotarEvidencia('R02', { vistas });
-    expect(new Set(vistas.map((v: any) => v.continuar))).toEqual(new Set([200, 409]));
-  });
+  // La carga se corta con los 50 productos de la segunda página ya escritos. La
+  // purga y «Continuar» la encuentran «Incompleta» a la vez, y cada caso fija
+  // cuál entra primero: no depende de lo rápido que vaya la máquina.
+  const cortada = async (prefijo: string): Promise<{ t: Tienda; base: Base; imp: Importacion; alCorte: { con_inventario: number; sin_inventario: number } }> => {
+    const t = await crearTienda(e);
+    const base = new Base(e, t);
+    const imp = await abrir(t, prefijo, 150);
+    await cortarCarga(e, imp, async () => (await base.productos()) >= 150);
+    expect(imp.vista.status).toBe('partial');
+    await exigirCuadre(imp, { recibidas: 150, created: 100, pending: 50 });
+    const alCorte = await exigirInventario(imp, base, { creados: 100, cantidad: 5, costo: 2_000, avisos: true });
+    return { t, base, imp, alCorte };
+  };
+  const continuar = (imp: Importacion) => () => imp.pedir('POST', '/continue', { revision: imp.vista.revision });
+
+  it('R02a · la purga le gana a «Continuar»: 409, y el recuento queda corto (D4, defecto conocido)', async () => {
+    const { t, base, imp, alCorte } = await cortada('R2A');
+    const [pasada, res] = await enOrden(e, imp, () => barrer(8), continuar(imp));
+    await imp.asentar();
+    expect(pasada.errors).toEqual([]);
+    expect([res.status, res.body?.error_code]).toEqual([409, 'IMPORT_RUN_STATE_CONFLICT']);
+    expect([imp.vista.status, imp.vista.close_reason]).toEqual(['completed', 'auto_closed']);
+    // DEFECTO CONOCIDO (D4 del informe, lo arregla u6-32): los productos de la
+    // página cortada SÍ quedaron en el catálogo, pero el cierre automático no los
+    // reconoce. El recuento dice 100 creados y 50 pendientes; la base tiene 150,
+    // y esos 50 están sin existencias, sin asiento y sin ítem de la importación.
+    // Cuando u6-32 lo arregle, estas cifras deben fallar y corregirse aquí.
+    await exigirCuadre(imp, { recibidas: 150, created: 100, pending: 50 });
+    expect(await base.productos()).toBe(150);
+    expect(await sinRastro(t, imp)).toBe(50);
+    // La purga no toca las existencias ni los asientos que ya estaban.
+    expect(await exigirInventario(imp, base, { creados: 100, cantidad: 5, costo: 2_000 })).toEqual(alCorte);
+    anotarEvidencia('R02a', { continuar: res.status, cierre: imp.vista.close_reason, recuento: imp.vista.tally.total, productos: 150, productos_sin_rastro: 50, inventario: alCorte });
+  }, 600_000);
+
+  it('R02b · «Continuar» le gana a la purga: termina entera y el barrido no la cierra', async () => {
+    const { t, base, imp, alCorte } = await cortada('R2B');
+    const [res, pasada] = await enOrden(e, imp, continuar(imp), () => barrer(8));
+    expect(res.status).toBe(200);
+    expect(pasada.errors).toEqual([]);
+    await imp.asentar();
+    expect([imp.vista.status, imp.vista.close_reason]).toEqual(['completed', null]);
+    await exigirCuadre(imp, { recibidas: 150, created: 150 });
+    expect(await base.productos()).toBe(150);
+    expect(await sinRastro(t, imp)).toBe(0);
+    const inventario = await exigirInventario(imp, base, { creados: 150, cantidad: 5, costo: 2_000 });
+    anotarEvidencia('R02b', { continuar: res.status, cierre: imp.vista.close_reason, recuento: imp.vista.tally.total, productos: 150, productos_sin_rastro: 0, al_corte: alCorte, inventario });
+  }, 600_000);
 
   it('R03 · la purga barre durante una carga en curso y no le quita nada', async () => {
     const t = await crearTienda(e);
@@ -130,8 +131,8 @@ describe('B1 · retención', () => {
     await imp.asentar();
     expect(barridos).toBeGreaterThan(2);
     await exigirCuadre(imp, { recibidas: 400, created: 400 });
-    expect(await base.existencias()).toBe(2_000);
-    anotarEvidencia('R03', { barridos });
+    const inventario = await exigirInventario(imp, base, { creados: 400, cantidad: 5, costo: 2_000 });
+    anotarEvidencia('R03', { barridos, inventario });
   });
 
   it('R04 · un nombre de persona en un encabezado, una celda y un error no queda en ninguna tabla `import_*`', async () => {

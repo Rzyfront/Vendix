@@ -370,3 +370,48 @@ export class Base {
     return sha256(Buffer.from(JSON.stringify((await this.e.sql.query(sql, valores)).rows)));
   }
 }
+
+/**
+ * Las existencias y los asientos son los de las filas que SÍ recibieron su
+ * inventario, y cada producto creado sin él lo dice. Con la máquina cargada, a
+ * una página se le puede acabar el tiempo de las existencias (13 s de sus 15):
+ * el producto queda y su fila lleva `stock_not_loaded` (informe, D5; u6-33).
+ * Vale para archivos con la misma cantidad y el mismo costo en cada fila.
+ *
+ * `avisos` mira además el aviso guardado en la fila; se pide antes de purgar,
+ * que es cuando esas filas todavía existen.
+ */
+export async function exigirInventario(
+  imp: Importacion,
+  base: Base,
+  o: { creados: number; cantidad: number; costo: number; avisos?: boolean },
+): Promise<{ con_inventario: number; sin_inventario: number }> {
+  const { rows } = await imp.e.sql.query(
+    `SELECT o.failure_code AS motivo, count(*)::int AS filas, min(x.unidades)::float8 AS min, max(x.unidades)::float8 AS max
+     FROM import_row_outcomes o JOIN import_runs r ON r.id = o.run_id
+     CROSS JOIN LATERAL (SELECT COALESCE(sum(s.quantity_on_hand), 0) AS unidades FROM stock_levels s WHERE s.product_id = o.entity_id) x
+     WHERE r.public_id = $1 AND o.outcome = 'created' AND o.entity = 'products' GROUP BY 1`,
+    [imp.id],
+  );
+  const de = (motivo: string | null): { filas: number; min: number; max: number } | undefined => rows.find((r: any) => r.motivo === motivo);
+  const con = de(null)?.filas ?? 0;
+  const sin = de('stock_not_loaded')?.filas ?? 0;
+  expect(con + sin).toBe(o.creados);
+  if (con) expect(de(null)).toMatchObject({ min: o.cantidad, max: o.cantidad });
+  if (sin) expect(de('stock_not_loaded')).toMatchObject({ min: 0, max: 0 });
+  expect(await base.existencias()).toBe(con * o.cantidad);
+  expect(await base.asentados(con)).toEqual({ n: con, total: con * o.cantidad * o.costo, descuadrados: 0 });
+  // Lo que lee la persona: cuántos quedaron sin inventario, y por qué.
+  expect(imp.vista.tally.total.created_without_stock).toBe(sin);
+  const motivos = imp.vista.tally.tables.flatMap((t: any) => t.stock_reasons.map((m: any) => [m.code, m.count]));
+  expect(motivos).toEqual(sin ? [['stock_busy', sin]] : []);
+  if (o.avisos) {
+    const avisadas = await base.numero(
+      `SELECT count(*) FROM import_staging_rows s JOIN import_runs r ON r.id = s.run_id
+       WHERE r.public_id = $1 AND s.errors @> '[{"code": "stock_not_loaded", "reason": "stock_busy"}]'`,
+      [imp.id],
+    );
+    expect(avisadas).toBe(sin);
+  }
+  return { con_inventario: con, sin_inventario: sin };
+}

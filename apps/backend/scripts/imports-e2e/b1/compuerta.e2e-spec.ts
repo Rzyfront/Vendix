@@ -177,6 +177,7 @@ describe('B1 · compuerta y vías viejas', () => {
     await exigir('POST', '/ai-resume', { revision }, 409, 'ai_off');
     await exigir('POST', '/ai-resume', { revision, at_reset: true }, 409, 'ai_off');
     await exigir('GET', `/reverts/${randomUUID()}`, undefined, 409, 'undo_off');
+    await exigir('POST', '/split', {}, 409, 'split_off');
     // En B1 estas rutas no existen: sus controladores no están registrados en ningún módulo (404 sin `error_code`).
     // Cuando O3 los registre, el 404 vendrá de que ninguna tabla de B1 tiene ese destino.
     for (const { table_id } of imp.vista.tables) {
