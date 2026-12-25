@@ -137,7 +137,7 @@ export function closingSale(
   return { sale: partsOf(back), correction: partsOf(correction) };
 }
 
-const largest = (cents: Cents): string =>
+export const largest = (cents: Cents): string =>
   Object.keys(cents).reduce((a, b) => ((cents[b] ?? 0) > (cents[a] ?? 0) ? b : a), 'subtotal');
 
 /**

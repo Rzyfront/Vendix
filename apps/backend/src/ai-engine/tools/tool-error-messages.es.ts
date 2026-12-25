@@ -969,7 +969,7 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
   PAY_METHOD_MISCONFIGURED:
     'El método de pago está mal configurado. Revísalo en Configuración › Métodos de pago.',
   PAY_REFUND_USE_ORDER_FLOW:
-    'Los pagos de mostrador (efectivo, transferencia, datáfono) se devuelven desde la orden, no desde el pago.',
+    'Los pagos de mostrador (efectivo, transferencia, datáfono) y con billetera se devuelven desde la orden, no desde el pago.',
   PAY_MULTI_TENDER_SUM_MISMATCH:
     'La suma de los medios de pago no coincide con el total por cobrar.',
   PAY_MULTI_TENDER_METHOD_NOT_ALLOWED:

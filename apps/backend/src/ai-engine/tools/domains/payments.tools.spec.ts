@@ -630,6 +630,27 @@ describe('payments.tools · O-30 create_pos_payment / O-31 get_payment_status / 
       expect(preview.message).toContain('refund_order');
     });
 
+    it('QUI-1397: un pago con billetera se manda a su orden, con el saldo de vuelta a la billetera', async () => {
+      const { tools } = buildTools({
+        paymentsService: {
+          getPaymentStatus: jest.fn().mockResolvedValue(STATUS),
+          getRefundChannel: jest.fn().mockResolvedValue({
+            order_id: 40,
+            order_number: 'ORD-40',
+            method_type: 'wallet',
+            channel: 'order_flow',
+          }),
+        },
+      });
+      const tool = getTool(tools, 'refund_payment');
+      const preview = await tool.preview!({ payment_id: 'TX-100' }, CONTEXT);
+      expect(preview.status).toBe('error');
+      expect(preview.message).toContain('order_id 40');
+      expect(preview.message).toContain('store_credit');
+      expect(preview.message).not.toContain('mostrador');
+      expect(tool.description).not.toContain('Wompi, billetera');
+    });
+
     it('preview cita cobertura y destino (total vs parcial)', async () => {
       const { tools } = buildTools({
         paymentsService: {

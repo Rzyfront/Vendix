@@ -1569,6 +1569,52 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       expect(paymentGatewayService.reversePaymentWithProcessor).not.toHaveBeenCalled();
     });
 
+    describe('QUI-1397: «Pago original» de un pago con billetera devuelve el saldo al cliente', () => {
+      const refundOriginal = async (payments: { id: number; amount: number; type: string }[]) => {
+        mockPrisma.orders.findFirst.mockResolvedValue({
+          id: 5002, store_id: 10, state: 'finished', customer_id: 31,
+          payments: payments.map(({ id, amount, type }) => ({
+            id, amount, state: 'succeeded', store_payment_method: { system_payment_method: { type } },
+          })),
+          stores: { id: 10, organization_id: 1 },
+          order_items: [],
+        });
+        mockCalculationService.calculate.mockResolvedValue({
+          items: [], subtotal_refund: 100000, tax_refund: 19000, shipping_refund: 0,
+          total_refund: 119000, is_full_refund: true, already_refunded: 0, max_refundable: 119000,
+        });
+        mockPrisma.stores.findUnique.mockResolvedValue({ default_location_id: null, organization_id: 1 });
+        mockPrisma.refunds.create.mockResolvedValue({ id: 1501, state: 'processing' });
+        mockPrisma.refunds.update.mockResolvedValue({ id: 1501, state: 'completed', refund_items: [] });
+        mockPrisma.order_items.findMany.mockResolvedValue([]);
+        mockPrisma.$transaction.mockImplementation(async (cb: any) => cb(mockPrisma));
+        mockPrisma.payments.update.mockResolvedValue({});
+        const creditForRefund = jest.fn().mockResolvedValue({ wallet_id: 8 });
+        (service as any).walletService.creditForRefund = creditForRefund;
+        eventEmitter.emit.mockClear();
+        await service.createRefund(5002, {
+          items: [], include_shipping: false, refund_method: 'original_payment', reason: 'test',
+        } as any);
+        const [event] = eventEmitter.emit.mock.calls
+          .filter(([name]: any) => name === 'refund.completed').map(([, payload]: any) => payload);
+        return { creditForRefund, event };
+      };
+
+      it('acredita lo mismo que asienta como saldo a favor', async () => {
+        const { creditForRefund, event } = await refundOriginal([{ id: 100, amount: 119000, type: 'wallet' }]);
+        expect(event).toMatchObject({ amount: 119000, effective_channel: 'store_credit' });
+        expect(creditForRefund).toHaveBeenCalledTimes(1);
+        expect(creditForRefund).toHaveBeenCalledWith(31, 119000, expect.objectContaining({ refund_id: 1501, order_id: 5002 }));
+      });
+
+      it('no acredita un pago en efectivo ni un bono', async () => {
+        for (const type of ['cash', 'voucher']) {
+          const { creditForRefund } = await refundOriginal([{ id: 100, amount: 119000, type }]);
+          expect(creditForRefund).not.toHaveBeenCalled();
+        }
+      });
+    });
+
     it("original_payment sobre wompi → processor responded 'succeeded' → state='completed' y refund.completed con payload canónico", async () => {
       // refund-gateway-fix (W2-A): la rama llama al processor en proceso
       // y persiste el resultado. El round-trip async anterior dejaba

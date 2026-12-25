@@ -585,7 +585,7 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'payments',
       description:
-        'Devuelve el dinero de un pago hecho por pasarela (Wompi, billetera, Stripe o PayPal), total o parcial. Úsala para «devuélvele el pago en línea». No la uses para pagos de mostrador (efectivo, transferencia o tarjeta manual), que se devuelven con preview_refund y refund_order, ni para anular la orden completa (refund_order). Requiere un pago de pasarela que no esté devuelto ni fallido; míralo antes con get_payment_status. No cambia el estado de la orden. Devuelve el resultado; si la pasarela no confirma queda en proceso y no se pide otra vez. Ejemplo: {"payment_id":"TX-100","amount":20000,"reason":"Producto defectuoso"}',
+        'Devuelve el dinero de un pago hecho por pasarela (Wompi, Stripe o PayPal), total o parcial. Úsala para «devuélvele el pago en línea». No la uses para pagos de mostrador (efectivo, transferencia o tarjeta manual) ni con billetera, que se devuelven con preview_refund y refund_order, ni para anular la orden completa (refund_order). Requiere un pago de pasarela que no esté devuelto ni fallido; míralo antes con get_payment_status. No cambia el estado de la orden. Devuelve el resultado; si la pasarela no confirma queda en proceso y no se pide otra vez. Ejemplo: {"payment_id":"TX-100","amount":20000,"reason":"Producto defectuoso"}',
       parameters: {
         type: 'object',
         properties: {
@@ -633,7 +633,9 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
           if (refundChannel.channel === 'order_flow') {
             return previewError(
               `Reembolso de pago ${paymentId}`,
-              `Este pago es de mostrador (caja) y se devuelve desde su orden ${refundChannel.order_number} para que quede el movimiento de caja: usa preview_refund con order_id ${refundChannel.order_id} y luego refund_order.`,
+              refundChannel.method_type === 'wallet'
+                ? `Este pago se hizo con la billetera del cliente y se devuelve desde su orden ${refundChannel.order_number} para que el saldo vuelva a la billetera: usa preview_refund con order_id ${refundChannel.order_id} y luego refund_order con refund_method "store_credit".`
+                : `Este pago es de mostrador (caja) y se devuelve desde su orden ${refundChannel.order_number} para que quede el movimiento de caja: usa preview_refund con order_id ${refundChannel.order_id} y luego refund_order.`,
             );
           }
           const result = await paymentsService.getPaymentStatus(
@@ -761,7 +763,7 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
           return toolError(
             info.message,
             info.code === 'PAY_REFUND_USE_ORDER_FLOW'
-              ? 'Este pago es de mostrador (caja): usa refund_order para devolverlo con su movimiento de caja.'
+              ? 'Este pago es de mostrador (caja) o con billetera: usa refund_order para devolverlo desde su orden.'
               : 'Mira el pago con get_payment_status antes de pedir otra devolución.',
             info.code,
           );

@@ -32,6 +32,7 @@ import {
   centsOf,
   centsOfParts,
   isValid,
+  largest,
   minus,
   partsOf,
   plus,
@@ -301,7 +302,10 @@ export async function settleReturnedCharge(
   const sells = order.payment_form !== '2' && order.active_financial_split_id == null;
   const closed = isClosed(order);
   const after = await readOwedSale(tx, order.id);
-  const left_debt = sells && value > 0 && !closed && after.cents - before.cents === value;
+  // Con centavos pagados de más, el pedido vuelve a deber un poco menos de lo devuelto.
+  const owedAgain = after.cents - before.cents;
+  const left_debt =
+    sells && value > 0 && !closed && owedAgain > 0 && Math.abs(value - owedAgain) <= ROUNDING_CENTS;
 
   const whole = await orderSale(tx, order);
   let available: Cents | null = null;
@@ -324,6 +328,8 @@ export async function settleReturnedCharge(
   );
   if (left_debt && after.sale && before.sale && !itemized) {
     const difference = minus(after.sale, before.sale);
+    const biggest = largest(difference);
+    difference[biggest] = (difference[biggest] ?? 0) + value - owedAgain;
     if (isValid(difference, value)) cents = difference;
   }
   // La última se lleva exactamente lo que queda, aunque quepa en la propina.

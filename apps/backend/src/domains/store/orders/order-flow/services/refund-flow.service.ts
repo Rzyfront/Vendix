@@ -2562,11 +2562,23 @@ export class RefundFlowService {
         // means an operator alert via log; the sale refund is intact.
         // Paso 4: vía `creditForRefund` (fila durable con reference refund;
         // sin emisión `wallet.credited`: ver nota contable en WalletService).
-        if (dto.refund_method === 'store_credit' && order.customer_id) {
+        // QUI-1397 — «Pago original» de un pago con billetera asienta el mismo
+        // saldo (2805): se acredita la parte que se pagó con ella.
+        const walletRefund =
+          dto.refund_method === 'store_credit'
+            ? cashRefund
+            : effectiveChannel === 'store_credit'
+              ? fromCents(
+                  movementTramos
+                    .filter((tramo) => tramo.method === 'wallet')
+                    .reduce((sum, tramo) => sum + toCents(tramo.amount), 0),
+                )
+              : 0;
+        if ((dto.refund_method === 'store_credit' || walletRefund > 0) && order.customer_id) {
           try {
             await this.walletService.creditForRefund(
               order.customer_id,
-              cashRefund,
+              walletRefund,
               {
                 refund_id: completedRefund.id,
                 order_id: orderId,
@@ -2574,7 +2586,7 @@ export class RefundFlowService {
               },
             );
             this.logger.log(
-              `Wallet credited: customer=${order.customer_id} amount=${cashRefund} refund=#${completedRefund.id}`,
+              `Wallet credited: customer=${order.customer_id} amount=${walletRefund} refund=#${completedRefund.id}`,
             );
           } catch (e) {
             this.logger.error(

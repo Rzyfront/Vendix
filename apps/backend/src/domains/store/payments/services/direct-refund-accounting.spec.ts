@@ -5,6 +5,7 @@ import { RefundPayoutChannel } from '../../orders/order-flow/dto/resolve-refund.
 import { RefundCalculationService } from '../../orders/order-flow/services/refund-calculation.service';
 import { RefundFlowService } from '../../orders/order-flow/services/refund-flow.service';
 import { resolvePaymentReceivedSaleFields, withRecognizedSale } from '../utils/payment-sale-share.util';
+import { WalletPaymentProcessor } from '../../wallet/services/wallet-payment.processor';
 import { PaymentGatewayService } from './payment-gateway.service';
 import { WebhookHandlerService } from './webhook-handler.service';
 
@@ -152,7 +153,7 @@ function build(sold: Sale = SIMPLE) {
       return {
         ...row,
         orders: { ...list('orders')[0] },
-        store_payment_method: { system_payment_method: { type: 'card', display_name: 'Tarjeta' } },
+        store_payment_method: { system_payment_method: { type: row.method ?? 'card', display_name: 'Medio' } },
       };
     }
     return { ...row };
@@ -300,6 +301,7 @@ function build(sold: Sale = SIMPLE) {
     prisma, {} as any, {} as any, undefined, undefined, emitter as any,
   );
   gateway.registerProcessor('card', processor as any);
+  gateway.registerProcessor('wallet', new WalletPaymentProcessor({} as any));
   const flow = new RefundFlowService(
     prisma, emitter as any, new RefundCalculationService(prisma), {} as any, {} as any,
     { assertSessionForSales: jest.fn() } as any, { resolveSaleActor: jest.fn(async () => null) } as any,
@@ -594,6 +596,46 @@ describe('QUI-1397 — devolución directa de un pago en línea', () => {
       expect(h.balance()).toEqual({});
     },
   );
+
+  it('un pago con billetera no se devuelve por aquí: ni asiento ni reembolso hecho', async () => {
+    const h = build();
+    await h.charge();
+    h.rows('payments')[0].method = 'wallet';
+    const books = h.balance();
+    const result = await h.direct();
+    expect(result).toMatchObject({ success: false, status: 'failed' });
+    expect(result.message).toContain('desde su orden');
+    expect(h.rows('refunds')[0].state).toBe('failed');
+    expect(h.entries()).toHaveLength(0);
+    expect(deliveries(h)).toHaveLength(0);
+    expect(h.balance()).toEqual(books);
+  });
+
+  describe('con factura y centavos pagados de más', () => {
+    it.each([0.01, 0.05])('sobran %s: devolver un pago deja debiendo y el nuevo cobro lo completa', async (extra) => {
+      const h = build();
+      h.invoice();
+      await h.chargeIn(59500, 59500 + extra);
+      const once = h.balance();
+      await h.directOf(99);
+      expect(h.rows('refunds')[0].gateway_response.returned_charge).toMatchObject({ amount: 59500, left_debt: true });
+      // El pedido sigue vendido: los reportes no lo restan.
+      expect(reported(h)).toBe(0);
+      h.rows('payments')[0].state = 'refunded';
+      await h.pay(59500);
+      expect(h.balance()).toEqual(once);
+    });
+
+    it('devolver los dos pagos deja todo en cero', async () => {
+      const h = build();
+      h.invoice();
+      await h.chargeIn(59500, 59500.01);
+      await h.directOf(99);
+      h.rows('payments')[0].state = 'refunded';
+      await h.directOf(100);
+      expect(h.balance()).toEqual({});
+    });
+  });
 
   it('dos devoluciones con sus dos cobros: sigue siendo un solo cobro', async () => {
     for (const invoiced of [false, true]) {

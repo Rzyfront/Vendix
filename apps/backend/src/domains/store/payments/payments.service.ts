@@ -284,8 +284,11 @@ type DeclaredGrossTaxInfo = CalculatedTaxInfo & {
   resolved_from: 'declared_gross';
 };
 
-/** Métodos cuyo reembolso viaja por el proveedor y no por la caja. */
-const GATEWAY_REFUND_METHOD_TYPES = ['wompi', 'wallet', 'stripe', 'paypal'];
+/**
+ * Métodos cuyo reembolso viaja por el proveedor y no por la caja. La billetera no
+ * tiene proveedor: su devolución es desde la orden, que acredita el saldo (QUI-1397).
+ */
+const GATEWAY_REFUND_METHOD_TYPES = ['wompi', 'stripe', 'paypal'];
 
 /** QUI-1159 — medio de pago del abono inicial, resuelto en la tienda. */
 type CreditInitialPaymentMethod = Prisma.store_payment_methodsGetPayload<{
@@ -865,8 +868,8 @@ export class PaymentsService {
 
       await this.validateUserAccess(user, payment.orders.stores.id);
 
-      // B05: un pago de mostrador (efectivo, transferencia, tarjeta manual)
-      // solo se reembolsa por `flow/refund`, que descuenta la caja, escribe el
+      // B05: un pago de mostrador (efectivo, transferencia, tarjeta manual) o
+      // con billetera solo se reembolsa por `flow/refund`, que descuenta la caja, escribe el
       // ledger y respeta el tope. Este endpoint conserva únicamente las
       // pasarelas (el dinero vuelve por el proveedor, no por el cajón).
       const methodType = (payment as any).store_payment_method
@@ -874,7 +877,7 @@ export class PaymentsService {
       if (this.isCounterRefund(methodType)) {
         throw new VendixHttpException(
           ErrorCodes.PAY_REFUND_USE_ORDER_FLOW,
-          'Este pago es de mostrador: reembólsalo desde la orden (POST /store/orders/:id/flow/refund).',
+          'Este pago no pasó por una pasarela: reembólsalo desde la orden (POST /store/orders/:id/flow/refund).',
           { payment_id: payment.id, order_id: payment.order_id },
         );
       }
