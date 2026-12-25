@@ -42,6 +42,7 @@ import {
   type ImportRunActionId,
   type ImportRunCounters,
   type ImportRunFailureCode,
+  type ImportRunStatus,
   type ImportRunView,
   type ImportSourceErrorCode,
   type ImportSourceView,
@@ -75,6 +76,7 @@ import { ImportDuplicateFileCheck, type ImportDuplicateOf } from '../ingest/dupl
 import { ImportRowOutcomesService } from '../outcomes/import-row-outcomes.service';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { toImportRunStatus } from '../runs/import-run.view';
+import { IMPORT_SPLIT_PREVIOUS_DONE, importFilesRowLimit } from '../split/import-split.rules';
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
 import { ImportStagingDecisionsService, type StagingDecisionRecord } from './import-staging-decisions.service';
 import { IMPORT_LOOKUPS, ImportStagingRepository, importLookupBy, type StagingRowCount, type StagingTenant } from './import-staging.repository';
@@ -411,6 +413,7 @@ export class ImportRunViewService {
       );
     }
 
+    const split = run.split_group_id ? await this.splitOf(run) : undefined;
     return {
       public_id: run.public_id,
       number: run.number,
@@ -423,7 +426,9 @@ export class ImportRunViewService {
         : [],
       revision: run.revision,
       // While an edit is still writing its staging the preview is not whole (§7.6).
-      can_confirm: isAuthor && canConfirm && missingPermissions.length === 0 && !stagingEditLease(run),
+      // Part 2 of «Dividir» waits until part 1 ends (§12.1).
+      can_confirm:
+        isAuthor && canConfirm && missingPermissions.length === 0 && !stagingEditLease(run) && !split?.blocked_by_part,
       confirm_mode: confirmMode,
       missing_permissions: missingPermissions,
       close_reason: (run.close_reason as ImportRunView['close_reason']) ?? null,
@@ -441,7 +446,7 @@ export class ImportRunViewService {
       can_continue_until: toIso(canContinueUntil),
       detail_level: run.undo_until && run.undo_until.getTime() < now ? 'summary' : 'full',
       context_hint: isImportTargetKey(ctx.module) ? ctx.module : null,
-      ...(run.split_group_id ? { split: await this.splitOf(run) } : {}),
+      ...(split ? { split } : {}),
       ai_plan_enabled: plan.ai_plan_enabled,
       ai_consent: ai
         ? ai.ai_consent
@@ -1069,8 +1074,10 @@ export class ImportRunViewService {
   }
 
   /**
-   * The files with their `row_limit`: the one over the reading cap by itself,
-   * or the biggest one when what is over the cap is the run as a whole.
+   * The files with their `row_limit`. Until they are read, the cap counts them
+   * all together, as «Analizar» does, and the biggest one shows it. After that,
+   * the one over the reading cap by itself, or the biggest one when what is
+   * over is the run as a whole.
    */
   private sourceViews(
     run: StagingRunRecord,
@@ -1080,8 +1087,11 @@ export class ImportRunViewService {
   ): ImportSourceView[] {
     const failures = sourceFailuresOf(run.error_detail);
     const pending = new Set(importPendingAnalysis(run));
-    const views = sources.map((s) => this.sourceView(s, failures, pending.has(s.id), duplicates?.get(s.id)));
     const stored = record(run.error_detail).row_limit as ImportRowLimit | undefined;
+    const unread = run.status === 'uploaded' || (run.status === 'analyzing' && !stored) ? importFilesRowLimit(run, sources) : null;
+    const limitOf = (s: StagingSourceRecord): ImportRowLimit | undefined =>
+      unread ? (s.id === unread.source_id ? unread.limit : undefined) : this.readLimitOf(s, stored);
+    const views = sources.map((s) => this.sourceView(s, failures, pending.has(s.id), limitOf(s), duplicates?.get(s.id)));
     const limit = stored ?? load;
     if (!limit || views.some((v) => v.row_limit)) return views;
     const replaced = new Set(sources.map((s) => /^replaces_source:(\d+)$/.exec(s.origin_ref ?? '')?.[1]).filter(Boolean));
@@ -1091,17 +1101,30 @@ export class ImportRunViewService {
     return views.map((v) => (v.source_id === biggest?.id ? { ...v, row_limit: limit } : v));
   }
 
+  /**
+   * `row_limit` of one file already read, by its count (u2-10). Once divided it says so.
+   * An analysis asked to divide that ended without a limit found that what
+   * the file loads fits in one import: its count alone says nothing any more.
+   */
+  private readLimitOf(s: StagingSourceRecord, stored?: ImportRowLimit): ImportRowLimit | undefined {
+    const limit = importRowLimit(s.row_count_estimate ?? 0);
+    if (!limit || limit.can_split === false) return limit;
+    if (!stored) return undefined;
+    if (stored.can_split === null) return limit;
+    return { ...limit, can_split: stored.can_split, ...(stored.reason ? { reason: stored.reason } : {}) };
+  }
+
   private sourceView(
     s: StagingSourceRecord,
     failures: Map<number, ImportSourceErrorCode>,
     /** Saved and waiting for «Analizar». */
     pending: boolean,
+    limit: ImportRowLimit | undefined,
     duplicate_of?: ImportDuplicateOf,
   ): ImportSourceView {
     const format = (IMPORT_FORMAT_CLASSES as readonly string[]).includes(s.format_class ?? '')
       ? (s.format_class as ImportFormatClass)
       : ('sheet' as ImportFormatClass);
-    const limit = importRowLimit(s.row_count_estimate ?? 0);
     return {
       source_id: s.id,
       file_name: s.file_name,
@@ -1201,11 +1224,17 @@ export class ImportRunViewService {
       where: { split_group_id: run.split_group_id, id: { not: run.id } },
       select: { public_id: true, number: true, split_part: true, status: true },
     })) as { public_id: string; number: number; split_part: number | null; status: string }[];
+    const part = run.split_part === 2 ? 2 : 1;
+    const previous = part === 2 ? siblings.find((s) => s.split_part === 1) : undefined;
     return {
       group_id: run.split_group_id as string,
-      part: run.split_part === 2 ? 2 : 1,
+      part,
       total: 2,
       requested: true,
+      // «Carga primero la parte 1» (§12.1, the rule of `assertConfirmOrder`).
+      ...(previous && !IMPORT_SPLIT_PREVIOUS_DONE.includes(previous.status as ImportRunStatus)
+        ? { blocked_by_part: 1 as const }
+        : {}),
       siblings: siblings.map((s) => ({
         public_id: s.public_id,
         number: s.number,

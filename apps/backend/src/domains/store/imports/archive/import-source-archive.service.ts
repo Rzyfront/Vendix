@@ -219,7 +219,7 @@ export class ImportSourceArchiveService {
         `Escribe ${IMPORT_ORIGINAL_DELETE_WORD} para confirmar.`,
       );
     }
-    if (await this.stillLoading(run, source.archive_key)) {
+    if (await this.stillLoading(run, source)) {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, STILL_LOADING_TEXT);
     }
     try {
@@ -269,13 +269,38 @@ export class ImportSourceArchiveService {
     return source as KeptSource;
   }
 
+  /**
+   * Every file row that is this original: the ones that point at the copy,
+   * and the same file in every part of a «Dividir», loaded, waiting or
+   * discarded. A part that was never confirmed has no copy of its own, but
+   * its tables also say what the file holds (u2-10).
+   */
+  private async holdersOf(run: StagingRunRecord, source: KeptSource): Promise<{ id: number; run_id: number }[]> {
+    const kept = await this.prisma.import_sources.findMany({
+      where: { store_id: run.store_id, archive_key: source.archive_key },
+      select: { id: true, run_id: true },
+    });
+    const runs = await this.prisma.import_runs.findMany({
+      where: { store_id: run.store_id, id: { in: kept.map((s) => s.run_id) } },
+      select: { split_group_id: true },
+    });
+    const groups = [...new Set(runs.flatMap((r) => r.split_group_id ?? []))];
+    if (!groups.length) return kept;
+    const group = await this.prisma.import_runs.findMany({
+      where: { store_id: run.store_id, split_group_id: { in: groups } },
+      select: { id: true },
+    });
+    const parts = await this.prisma.import_sources.findMany({
+      where: { store_id: run.store_id, sha256: source.sha256, run_id: { in: group.map((r) => r.id) } },
+      select: { id: true, run_id: true },
+    });
+    return [...new Map([...kept, ...parts].map((s) => [s.id, s])).values()];
+  }
+
   private async assertPayroll(run: StagingRunRecord, source: KeptSource): Promise<void> {
     const ctx = this.access.context();
     if (ctx.is_super_admin) return;
-    const holders = await this.prisma.import_sources.findMany({
-      where: { store_id: run.store_id, archive_key: source.archive_key },
-      select: { id: true },
-    });
+    const holders = await this.holdersOf(run, source);
     const tables = (await this.prisma.import_tables.findMany({
       where: { store_id: run.store_id, source_id: { in: holders.map((h) => h.id) } },
       select: { id: true, source_id: true, target_key: true, deferred_kind: true, unsupported_kind: true, is_payroll: true, column_map: true, is_manual: true },
@@ -301,11 +326,9 @@ export class ImportSourceArchiveService {
   }
 
   /** Whether the import that made the copy (or a part of its «Dividir») has not ended. */
-  private async stillLoading(run: StagingRunRecord, key: string): Promise<boolean> {
-    const holders = await this.prisma.import_sources.findMany({
-      where: { store_id: run.store_id, archive_key: key },
-      select: { run_id: true },
-    });
+  private async stillLoading(run: StagingRunRecord, source: KeptSource): Promise<boolean> {
+    const key = source.archive_key;
+    const holders = await this.holdersOf(run, source);
     const runs = (await this.prisma.import_runs.findMany({
       where: { store_id: run.store_id, id: { in: holders.map((h) => h.run_id) } },
       select: { id: true, public_id: true, store_id: true, organization_id: true, status: true, failure_code: true, split_group_id: true },
