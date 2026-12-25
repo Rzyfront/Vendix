@@ -93,3 +93,66 @@ export function supportDocumentThirdParty(doc: {
     document_type: type ? (THIRD_PARTY_DOCUMENT_TYPES[type] ?? type) : null,
   };
 }
+
+type SupportDocumentVendor = Parameters<typeof supportDocumentThirdParty>[0];
+
+export function sameSupportDocumentVendor(
+  a: SupportDocumentVendor,
+  b: SupportDocumentVendor,
+): boolean {
+  return (
+    a.vendor_name === b.vendor_name &&
+    a.vendor_nit === b.vendor_nit &&
+    (a.vendor_nit_dv ?? null) === (b.vendor_nit_dv ?? null) &&
+    (a.vendor_document_type ?? null) === (b.vendor_document_type ?? null)
+  );
+}
+
+/** Asientos ya contabilizados del documento, por si hay que tocarlos juntos. */
+export async function findSupportDocumentEntries(
+  tx: Pick<Prisma.TransactionClient, 'accounting_entries'>,
+  organization_id: number,
+  doc: { id: number; total: Prisma.Decimal | number | string },
+  steps: SupportDocumentStep[] = ['approved', 'paid'],
+) {
+  const entries: {
+    id: number;
+    entry_date: Date;
+    accounting_entity_id: number | null;
+  }[] = [];
+  for (const step of steps) {
+    for (const origin of supportDocumentEntryFilters(doc, step)) {
+      const found = await tx.accounting_entries.findMany({
+        where: { organization_id, ...origin },
+        select: { id: true, entry_date: true, accounting_entity_id: true },
+      });
+      entries.push(...found);
+      if (found.length) break;
+    }
+  }
+  return entries;
+}
+
+/**
+ * Pone al proveedor en todas las líneas de esos asientos. Las cuentas y los
+ * valores no cambian: solo de quién es el saldo.
+ */
+export async function assignSupportDocumentVendor(
+  tx: Pick<Prisma.TransactionClient, 'accounting_entry_lines'>,
+  entry_ids: number[],
+  vendor: SupportDocumentVendor,
+): Promise<void> {
+  if (!entry_ids.length) return;
+  const party = supportDocumentThirdParty(vendor);
+  await tx.accounting_entry_lines.updateMany({
+    where: { entry_id: { in: entry_ids } },
+    data: {
+      third_party_id: party.id,
+      third_party_type: party.type,
+      third_party_name: party.name,
+      third_party_tax_id: party.tax_id,
+      third_party_dv: party.dv,
+      third_party_document_type: party.document_type,
+    },
+  });
+}

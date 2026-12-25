@@ -554,7 +554,7 @@ export interface VendorSupportDocument {
     can_edit: boolean;
     can_correct: boolean;
     can_transmit: boolean;
-    /** Aprobado o pagado, pero su asiento no entró: se puede repetir. */
+    /** Falta su asiento, o su reverso si está anulado: se puede repetir. */
     can_post_entry?: boolean;
     void_blocked_reason: string | null;
   };

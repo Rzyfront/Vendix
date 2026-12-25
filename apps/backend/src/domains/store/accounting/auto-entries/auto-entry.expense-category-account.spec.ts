@@ -66,7 +66,13 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
         ),
       },
     };
-    const prisma = { withoutScope: () => db };
+    const tx_db = Object.assign(db, {
+      $executeRaw: jest.fn(),
+      $transaction: jest.fn((work: any) => work(db)),
+      accounting_entries: { findMany: jest.fn().mockResolvedValue([{ id: 1 }]) },
+    });
+    Object.assign(db.accounting_entry_lines, { updateMany: jest.fn() });
+    const prisma = { withoutScope: () => tx_db };
     const mapping = {
       resolveForPosting: jest.fn(async (_o: number, key: string) => {
         const code = DEFAULT_ACCOUNT_MAPPINGS[key]?.code;
@@ -288,7 +294,7 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
     it('r9 H3: el documento soporte contabiliza el gasto en su propia cuenta', async () => {
       const { service, create, db } = build(null);
       scoped(db);
-      db.vendor_support_documents.findFirst.mockResolvedValue({ account_code: '513530' });
+      db.vendor_support_documents.findFirst.mockResolvedValue({ account_code: '513530', id: 7, total: 109000 });
       await service.onExpenseApproved({
         expense_id: 7,
         organization_id: 2,
@@ -306,7 +312,7 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
     it('QUI-1377: separa el IVA descontable y las retenciones, y cuadra', async () => {
       const { service, create, db } = build(null);
       scoped(db);
-      db.vendor_support_documents.findFirst.mockResolvedValue({ account_code: '513530' });
+      db.vendor_support_documents.findFirst.mockResolvedValue({ account_code: '513530', id: 7, total: 109000 });
       await service.onExpenseApproved({
         expense_id: 7,
         organization_id: 2,
@@ -341,16 +347,12 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
 
     it('QUI-1377: anular invierte el asiento de la aprobación', async () => {
       const { service, create, db } = build(null);
-      db.accounting_entry_lines.findMany.mockImplementation((async ({ where }: any) =>
-        where.debit_amount
-          ? [
-              { debit_amount: 100000, credit_amount: 0, account: { code: '513530' } },
-              { debit_amount: 19000, credit_amount: 0, account: { code: '240810' } },
-            ]
-          : [
-              { debit_amount: 0, credit_amount: 109000, account: { code: '220505' } },
-              { debit_amount: 0, credit_amount: 10000, account: { code: '236515' } },
-            ]) as any);
+      db.accounting_entry_lines.findMany.mockResolvedValue([
+        { debit_amount: 100000, credit_amount: 0, account: { code: '513530' } },
+        { debit_amount: 19000, credit_amount: 0, account: { code: '240810' } },
+        { debit_amount: 0, credit_amount: 109000, account: { code: '220505' } },
+        { debit_amount: 0, credit_amount: 10000, account: { code: '236515' } },
+      ] as any);
       db.vendor_support_documents.findFirst.mockResolvedValue({ id: 7, status: 'void', total: 119000 } as any);
       await service.onExpenseCancelled({
         expense_id: 7,
@@ -394,17 +396,22 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
           vendor_document_type: '31',
         } as any);
         context.db.accounting_entry_lines.findMany.mockImplementation((async ({ where }: any) => {
-          const side = where.debit_amount ? 'debit' : 'credit';
-          const found = ledger[where.entry.source_type]?.[side];
+          const found = ledger[where.entry.source_type];
           if (!found) return [];
-          const [code, amount] = found;
-          return [
-            {
+          return (['debit', 'credit'] as const).map((side) => {
+            const [code, amount] = found[side];
+            return {
               debit_amount: side === 'debit' ? amount : 0,
               credit_amount: side === 'credit' ? amount : 0,
+              third_party_id: null,
+              third_party_type: 'supplier',
+              third_party_name: 'Proveedor SAS',
+              third_party_tax_id: '900123456',
+              third_party_dv: '8',
+              third_party_document_type: 'NIT',
               account: { code },
-            },
-          ];
+            };
+          });
         }) as any);
         const posted = () =>
           context.create.mock.calls.map(([event]: any) => event.source_type);
@@ -460,6 +467,47 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
         }
       });
 
+      it('el reverso saca el saldo de quien lo tenía, no del proveedor actual', async () => {
+        const { service, create, db } = withStatus('void');
+        db.vendor_support_documents.findFirst.mockResolvedValue({
+          id: 7,
+          total: 109000,
+          status: 'void',
+          vendor_name: 'Proveedor B',
+          vendor_nit: '800197268',
+          vendor_nit_dv: '4',
+          vendor_document_type: '31',
+        } as any);
+        await service.onExpenseCancelled(doc_event);
+        const [event] = create.mock.calls[0] as any;
+        expect(event.lines).toHaveLength(2);
+        for (const line of event.lines) {
+          expect(line.third_party.tax_id).toBe('900123456');
+        }
+      });
+
+      it('si el proveedor se corrigió mientras se contabilizaba, el asiento queda en el nuevo', async () => {
+        const { service, db } = withStatus('approved');
+        const stored = await db.vendor_support_documents.findFirst();
+        db.vendor_support_documents.findFirst.mockImplementation(async () => ({
+          ...stored,
+          // El candado de la corrección ya pasó cuando se vuelve a leer.
+          ...((db as any).$executeRaw.mock.calls.length && {
+            vendor_name: 'Proveedor B',
+            vendor_nit: '800197268',
+            vendor_nit_dv: '4',
+          }),
+        }));
+        await service.onExpenseApproved(doc_event);
+        expect((db.accounting_entry_lines as any).updateMany).toHaveBeenCalledWith({
+          where: { entry_id: { in: [1] } },
+          data: expect.objectContaining({
+            third_party_name: 'Proveedor B',
+            third_party_tax_id: '800197268',
+          }),
+        });
+      });
+
       it('un gasto de tienda con el mismo id no se reversa', async () => {
         // Solo hay un asiento `expense.approved` con ese id y es de una tienda.
         const { service, posted, db } = withStatus('void', {});
@@ -494,7 +542,7 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
     it('r9 H3: cuenta del documento de agrupación → mapeo con aviso', async () => {
       const { service, create, db, failures } = build(null);
       scoped(db);
-      db.vendor_support_documents.findFirst.mockResolvedValue({ account_code: '5135' });
+      db.vendor_support_documents.findFirst.mockResolvedValue({ account_code: '5135', id: 7, total: 109000 });
       await service.onExpenseApproved({
         expense_id: 7,
         organization_id: 2,

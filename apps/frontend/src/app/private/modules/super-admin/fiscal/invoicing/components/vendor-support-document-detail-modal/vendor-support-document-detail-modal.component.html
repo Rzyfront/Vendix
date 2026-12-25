@@ -22,8 +22,13 @@
 
       @if (doc.actions.can_post_entry) {
         <app-alert-banner variant="warning" heading="Falta en la contabilidad">
-          El documento quedó {{ doc.status === 'paid' ? 'pagado' : 'aprobado' }},
-          pero su asiento no se registró. Toca «Contabilizar».
+          @if (doc.status === 'void') {
+            El documento quedó anulado, pero su asiento no se reversó.
+          } @else {
+            El documento quedó {{ doc.status === 'paid' ? 'pagado' : 'aprobado' }},
+            pero su asiento no se registró.
+          }
+          Toca «Contabilizar».
         </app-alert-banner>
       }
 

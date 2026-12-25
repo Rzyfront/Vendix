@@ -451,17 +451,22 @@ export class PlatformSupportDocumentComponent {
           this.toast.success('Documento soporte eliminado');
           break;
         case 'post-entry': {
-          // Aprobar de nuevo solo registra los asientos que falten.
+          // Aprobar o anular de nuevo solo registra los asientos que falten.
           await firstValueFrom(
-            this.fiscal.runVendorSupportDocumentAction(doc.id, 'approve'),
+            this.fiscal.runVendorSupportDocumentAction(
+              doc.id,
+              doc.status === 'void' ? 'void' : 'approve',
+            ),
           );
           const current = await firstValueFrom(
             this.fiscal.getVendorSupportDocument(doc.id),
           );
           if (this.selected()?.id === doc.id) this.selected.set(current);
+          // Si el reverso de un anulado no entra, el servidor responde con error.
           const posted =
-            current.approved_journal_entry_id &&
-            (current.status !== 'paid' || current.paid_journal_entry_id);
+            current.status === 'void' ||
+            (current.approved_journal_entry_id &&
+              (current.status !== 'paid' || current.paid_journal_entry_id));
           if (posted) {
             this.toast.success('Documento soporte contabilizado');
           } else {
@@ -485,9 +490,22 @@ export class PlatformSupportDocumentComponent {
       // Pudo cambiar en otra pestaña: se muestra el estado real.
       if (action !== 'pdf' && action !== 'attachment') {
         this.refreshAfterChange();
+        await this.refreshDetail(doc.id);
       }
     } finally {
       this.busy.set(null);
+    }
+  }
+
+  private async refreshDetail(id: number): Promise<void> {
+    if (!this.detailOpen() || this.selected()?.id !== id) return;
+    try {
+      const current = await firstValueFrom(
+        this.fiscal.getVendorSupportDocument(id),
+      );
+      if (this.selected()?.id === id) this.selected.set(current);
+    } catch {
+      // El aviso del error ya salió; la lista muestra el estado real.
     }
   }
 

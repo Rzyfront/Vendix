@@ -165,7 +165,7 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
             });
           }
           if (posted && payload.expense_kind === 'vendor_support_document') {
-            await this.auto_entry_service.reverseVoidedSupportDocument(payload);
+            await this.auto_entry_service.settleSupportDocumentEntry(payload);
           }
           return posted;
         },

@@ -103,7 +103,13 @@ describe('VendorSupportDocumentsService · flujo (QUI-1377)', () => {
         findFirst: jest.fn(async () => tx_row),
         update: jest.fn(),
       },
-      accounting_entries: { findFirst: jest.fn().mockResolvedValue(entry) },
+      accounting_entries: {
+        findFirst: jest.fn().mockResolvedValue(entry),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      accounting_entry_lines: { updateMany: jest.fn() },
+      fiscal_periods: { findFirst: jest.fn().mockResolvedValue(null) },
+      fiscal_close_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
     };
     db.$transaction = jest.fn((work: any) => work(db));
     const emitAsync = jest.fn().mockResolvedValue([]);
@@ -406,6 +412,72 @@ describe('VendorSupportDocumentsService · flujo (QUI-1377)', () => {
       ).toBe('Carrera 1 # 2-3');
     });
 
+    describe('proveedor equivocado', () => {
+      const other = { vendor_nit: '800197268', vendor_nit_dv: '4', vendor_name: 'Proveedor B' };
+      const posted = (db: any) =>
+        db.accounting_entries.findMany.mockImplementation(async ({ where }: any) =>
+          where.source_type === 'vendor_support_document.approved'
+            ? [{ id: 500, entry_date: new Date('2026-06-03T00:00:00Z'), accounting_entity_id: 5 }]
+            : [],
+        );
+
+      it('pasa sus asientos al proveedor nuevo', async () => {
+        const { service, db } = build({ status: 'approved' }, rejected);
+        posted(db);
+        await service.update(7, other as any, 9);
+        expect(db.accounting_entry_lines.updateMany).toHaveBeenCalledTimes(1);
+        expect(db.accounting_entry_lines.updateMany).toHaveBeenCalledWith({
+          where: { entry_id: { in: [500] } },
+          data: expect.objectContaining({
+            third_party_type: 'supplier',
+            third_party_name: 'Proveedor B',
+            third_party_tax_id: '800197268',
+            third_party_dv: '4',
+          }),
+        });
+      });
+
+      it('con el período cerrado no lo cambia y dice cómo seguir', async () => {
+        const { service, db } = build({ status: 'approved' }, rejected);
+        posted(db);
+        db.fiscal_periods.findFirst.mockResolvedValue({ id: 1, name: '2026-06' });
+        await expect(service.update(7, other as any, 9)).rejects.toThrow(
+          /período contable .* cerrado/,
+        );
+        expect(db.accounting_entry_lines.updateMany).not.toHaveBeenCalled();
+        expect(db.vendor_support_documents.update).not.toHaveBeenCalled();
+      });
+
+      it('completar el tipo de documento no toca un período cerrado', async () => {
+        const { service, db } = build(
+          { status: 'approved', vendor_document_type: null },
+          rejected,
+        );
+        posted(db);
+        db.fiscal_periods.findFirst.mockResolvedValue({ id: 1, name: '2026-06' });
+        await service.update(7, { vendor_document_type: '31' } as any, 9);
+        expect(db.accounting_entry_lines.updateMany).not.toHaveBeenCalled();
+        expect(db.vendor_support_documents.update).toHaveBeenCalled();
+      });
+
+      it('sin cambiar el proveedor no toca los asientos', async () => {
+        const { service, db } = build({ status: 'approved' }, rejected);
+        await service.update(7, { vendor_address: 'Carrera 1 # 2-3' } as any, 9);
+        expect(db.accounting_entries.findMany).not.toHaveBeenCalled();
+        expect(db.accounting_entry_lines.updateMany).not.toHaveBeenCalled();
+      });
+    });
+
+    it('la fecha solo se corrige dentro del mismo mes', async () => {
+      const { service, db } = build({ status: 'approved' }, rejected);
+      await expect(
+        service.update(7, { issue_date: '2026-05-31' } as any, 9),
+      ).rejects.toThrow(/mismo mes/);
+      expect(db.vendor_support_documents.update).not.toHaveBeenCalled();
+      await service.update(7, { issue_date: '2026-06-15' } as any, 9);
+      expect(db.vendor_support_documents.update).toHaveBeenCalledTimes(1);
+    });
+
     it('no deja cambiar valores ya contabilizados', async () => {
       const { service, db } = build({ status: 'approved' }, rejected);
       await expect(
@@ -499,6 +571,52 @@ describe('VendorSupportDocumentsService · flujo (QUI-1377)', () => {
       );
       await expect(service.void(7, 9)).rejects.toThrow(/nota de ajuste/);
       expect(emitAsync).not.toHaveBeenCalled();
+    });
+
+    describe('anulado sin reverso porque el servidor se reinició', () => {
+      const OLD = new Date(Date.now() - 10 * 60 * 1000);
+      const entries = (...types: string[]) =>
+        types.map((type) => ({
+          source_id: 7,
+          source_type: `vendor_support_document.${type}`,
+          status: 'posted',
+        }));
+
+      it('lo avisa y repetir la anulación registra el reverso una vez', async () => {
+        const { service, db, emitAsync } = build({ status: 'void', updated_at: OLD });
+        db.accounting_entries.findMany.mockResolvedValue(entries('approved', 'paid'));
+        expect((await service.findOne(7)).actions.can_post_entry).toBe(true);
+        emitAsync.mockImplementation(async () => {
+          db.accounting_entries.findMany.mockResolvedValue(
+            entries('approved', 'paid', 'voided', 'payment_voided'),
+          );
+          return [];
+        });
+        await Promise.all([service.void(7, 9), service.void(7, 9)]);
+        expect(emitAsync).toHaveBeenCalledTimes(1);
+        expect(emitAsync).toHaveBeenCalledWith(
+          'expense.cancelled',
+          expect.objectContaining({ expense_id: 7, support_document_paid: true }),
+        );
+        expect((await service.findOne(7)).actions.can_post_entry).toBe(false);
+      });
+
+      it('si no se pudo reversar, lo dice', async () => {
+        const { service, db } = build({ status: 'void', updated_at: OLD });
+        db.accounting_entries.findMany.mockResolvedValue(entries('approved'));
+        await expect(service.void(7, 9)).rejects.toThrow(/No se pudo reversar/);
+      });
+
+      it.each([
+        ['ya reversado', entries('approved', 'voided')],
+        ['que nunca se contabilizó', []],
+      ])('uno %s no ofrece ni repite nada', async (_name, found) => {
+        const { service, db, emitAsync } = build({ status: 'void', updated_at: OLD });
+        db.accounting_entries.findMany.mockResolvedValue(found);
+        expect((await service.findOne(7)).actions.can_post_entry).toBe(false);
+        await service.void(7, 9);
+        expect(emitAsync).not.toHaveBeenCalled();
+      });
     });
 
     it('la referencia de uno anulado se puede volver a usar', () => {

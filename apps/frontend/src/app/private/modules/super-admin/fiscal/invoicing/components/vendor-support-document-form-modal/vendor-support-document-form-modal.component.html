@@ -107,7 +107,8 @@
       <h4 class="text-sm font-semibold text-text-primary">Compra</h4>
       @if (correcting()) {
         <app-alert-banner variant="info">
-          Los valores ya están en la contabilidad y no se pueden cambiar.
+          Los valores ya están en la contabilidad y no se pueden cambiar. La
+          fecha solo se corrige dentro del mismo mes.
         </app-alert-banner>
       }
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">

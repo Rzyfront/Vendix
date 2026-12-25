@@ -88,6 +88,8 @@ import {
 import {
   SUPPORT_DOCUMENT_ENTRIES,
   SupportDocumentStep,
+  assignSupportDocumentVendor,
+  findSupportDocumentEntries,
   supportDocumentEntryFilters,
   supportDocumentStep,
   supportDocumentThirdParty,
@@ -14258,14 +14260,18 @@ export class AutoEntryService {
       expense_kind: data.expense_kind,
     };
     const entry = await this.createAutoEntry(own_event);
-    if (entry) await this.reverseVoidedSupportDocument(own_event);
+    if (entry) await this.settleSupportDocumentEntry(own_event);
     return entry;
   }
 
   private supportDocument(
     data: Pick<AutoEntryEventData, 'source_id' | 'organization_id'>,
+    db: Pick<
+      Prisma.TransactionClient,
+      'vendor_support_documents'
+    > = this.prisma.withoutScope(),
   ) {
-    return this.prisma.withoutScope().vendor_support_documents.findFirst({
+    return db.vendor_support_documents.findFirst({
       where: { id: data.source_id, organization_id: data.organization_id },
       select: {
         id: true,
@@ -14291,18 +14297,38 @@ export class AutoEntryService {
 
   /**
    * El asiento de un documento soporte acaba de entrar (aprobación, pago o
-   * reintento). El estado se lee después de contabilizar: si ya estaba anulado
-   * se reversa aquí, y una anulación posterior encuentra el asiento por sí sola.
+   * reintento). El documento se lee después de contabilizar: si mientras tanto se
+   * corrigió el proveedor, el asiento pasa al nuevo; si se anuló, se reversa.
+   * Una corrección o anulación posterior encuentra el asiento por sí sola.
    */
-  async reverseVoidedSupportDocument(
+  async settleSupportDocumentEntry(
     posted: Pick<
       AutoEntryEventData,
       'source_type' | 'source_id' | 'organization_id' | 'user_id'
     >,
   ) {
     const step = supportDocumentStep(posted.source_type);
-    if (!step) return null;
-    const doc = await this.supportDocument(posted);
+    if (!step || !posted.source_id) return null;
+    const { source_id, organization_id } = posted;
+    const doc = await this.prisma.withoutScope().$transaction(async (tx) => {
+      // El mismo candado de «Corregir»: uno de los dos ve lo que hizo el otro.
+      await tx.$executeRaw`SELECT id FROM vendor_support_documents WHERE id = ${source_id} FOR UPDATE`;
+      const current = await this.supportDocument(posted, tx);
+      if (current) {
+        const entries = await findSupportDocumentEntries(
+          tx,
+          organization_id,
+          current,
+          [step],
+        );
+        await assignSupportDocumentVendor(
+          tx,
+          entries.map((entry) => entry.id),
+          current,
+        );
+      }
+      return current;
+    });
     if (doc?.status !== 'void') return null;
     return this.reverseSupportDocumentEntry(posted, step);
   }
@@ -14341,41 +14367,70 @@ export class AutoEntryService {
     const doc = await this.supportDocument(data);
     if (!doc) return null;
     const { reversal } = SUPPORT_DOCUMENT_ENTRIES[step];
-    let debits = new Map<string, number>();
-    let credits = new Map<string, number>();
-    for (const origin of supportDocumentEntryFilters(doc, step)) {
-      [debits, credits] = await Promise.all([
-        this.postedLedger(data.organization_id, origin, 'debit'),
-        this.postedLedger(data.organization_id, origin, 'credit'),
-      ]);
-      if (debits.size && credits.size) break;
-    }
-    if (!debits.size || !credits.size) return null;
-    const line = (
-      account_code: string,
-      debit_amount: number,
-      credit_amount: number,
-    ): AutoEntryLine => ({
-      account_code,
-      description: reversal.label,
-      debit_amount,
-      credit_amount,
-      posted_account: true,
-    });
+    const posted = await this.supportDocumentPostedLines(
+      data.organization_id,
+      doc,
+      step,
+    );
+    if (!posted.length) return null;
     return this.createAutoEntry({
       source_type: reversal.source_type,
       source_id: data.source_id,
       organization_id: data.organization_id,
       description: `${reversal.label} #${data.source_id}`,
-      lines: this.withVendor(
-        [
-          ...[...credits].map(([code, amount]) => line(code, amount, 0)),
-          ...[...debits].map(([code, amount]) => line(code, 0, amount)),
-        ],
-        doc,
-      ),
+      lines: posted
+        .map((line) => ({
+          account_code: line.account.code,
+          description: reversal.label,
+          debit_amount: Number(line.credit_amount),
+          credit_amount: Number(line.debit_amount),
+          posted_account: true as const,
+          // El tercero del asiento original, no el actual del documento: así
+          // el saldo vuelve a cero en quien lo tenía.
+          ...(line.third_party_type && {
+            third_party: {
+              id: line.third_party_id,
+              type: line.third_party_type,
+              name: line.third_party_name ?? undefined,
+              tax_id: line.third_party_tax_id ?? undefined,
+              dv: line.third_party_dv,
+              document_type: line.third_party_document_type,
+            },
+          }),
+        }))
+        .sort((a, b) => Number(b.debit_amount > 0) - Number(a.debit_amount > 0)),
       user_id: data.user_id,
     });
+  }
+
+  private async supportDocumentPostedLines(
+    organization_id: number,
+    doc: Parameters<typeof supportDocumentEntryFilters>[0],
+    step: SupportDocumentStep,
+  ) {
+    for (const origin of supportDocumentEntryFilters(doc, step)) {
+      const lines = await this.prisma
+        .withoutScope()
+        .accounting_entry_lines.findMany({
+          where: {
+            entry: { organization_id, status: { not: 'voided' }, ...origin },
+          },
+          select: {
+            debit_amount: true,
+            credit_amount: true,
+            third_party_id: true,
+            third_party_type: true,
+            third_party_name: true,
+            third_party_tax_id: true,
+            third_party_dv: true,
+            third_party_document_type: true,
+            account: { select: { code: true } },
+          },
+          orderBy: { id: 'asc' },
+        });
+      if (lines.length) return lines;
+    }
+    return [];
   }
 
   async onExpenseCancelled(data: {

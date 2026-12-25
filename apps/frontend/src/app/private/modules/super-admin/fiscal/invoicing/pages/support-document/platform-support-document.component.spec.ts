@@ -292,6 +292,33 @@ describe('Documento soporte de la plataforma', () => {
     );
   });
 
+  it('«Contabilizar» en uno anulado repite la anulación, sin preguntar', async () => {
+    const voided = doc({ status: 'void' });
+    api.runVendorSupportDocumentAction.and.returnValue(of({}));
+    api.getVendorSupportDocument.and.returnValue(of(voided));
+    const { componentInstance: view } = await render();
+    await view.run('post-entry', voided);
+    expect(dialog.confirm).not.toHaveBeenCalled();
+    expect(api.runVendorSupportDocumentAction).toHaveBeenCalledOnceWith(
+      7,
+      'void',
+    );
+    expect(toast.success).toHaveBeenCalledOnceWith(
+      'Documento soporte contabilizado',
+    );
+  });
+
+  it('si una acción falla, el detalle abierto muestra el estado real', async () => {
+    api.runVendorSupportDocumentAction.and.returnValue(
+      throwError(() => ({ error: { message: 'Ya no se puede.' } })),
+    );
+    api.getVendorSupportDocument.and.returnValue(of(doc({ status: 'void' })));
+    const { componentInstance: view } = await render();
+    view.openDetail(doc());
+    await view.run('mark-paid', doc());
+    expect(view.selected()?.status).toBe('void');
+  });
+
   it('no anula ni elimina sin confirmar', async () => {
     dialog.confirm.and.resolveTo(false);
     const { componentInstance: view } = await render();

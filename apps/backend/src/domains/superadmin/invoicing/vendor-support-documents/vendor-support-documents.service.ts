@@ -19,8 +19,13 @@ import {
   buildWithholdingAccountRole,
 } from '../../../../common/interfaces/withholding-breakdown.interface';
 import { applyOfficialWithholding } from '../../../../common/services/official-fiscal-resolver';
+import { findClosedPeriodCovering } from '../../../store/accounting/fiscal-periods/fiscal-period-lifecycle.service';
 import {
+  SUPPORT_DOCUMENT_ENTRIES,
   SupportDocumentStep,
+  assignSupportDocumentVendor,
+  findSupportDocumentEntries,
+  sameSupportDocumentVendor,
   supportDocumentEntryFilters,
 } from '../../../store/accounting/auto-entries/support-document-entry';
 import {
@@ -255,11 +260,15 @@ export class VendorSupportDocumentsService {
         })
       : [];
     const by_doc = new Map(transmissions.map((t) => [t.source_id, t]));
-    const unposted = new Set<number>();
+    const stale = (doc: VendorSupportDocument) =>
+      Date.now() - (doc.updated_at?.getTime() ?? 0) >= POSTING_STALE_MS;
+    const unposted = new Set(
+      (await this.missingReversals(docs.filter(stale))).keys(),
+    );
     for (const doc of docs) {
       if (
         !this.stepsWithoutLink(doc).length ||
-        Date.now() - (doc.updated_at?.getTime() ?? 0) < POSTING_STALE_MS
+        !stale(doc)
       ) {
         continue;
       }
@@ -278,7 +287,7 @@ export class VendorSupportDocumentsService {
         fiscal_outcome: outcome,
         actions: {
           ...vendorSupportActions(doc.status, outcome),
-          /** Aprobado o pagado, pero su asiento no entró: se puede repetir. */
+          /** Falta su asiento, o su reverso si está anulado: se puede repetir. */
           can_post_entry: unposted.has(doc.id),
         },
       };
@@ -306,6 +315,48 @@ export class VendorSupportDocumentsService {
     const missing: SupportDocumentStep[] = [];
     for (const step of this.stepsWithoutLink(doc)) {
       if (!(await this.findEntry(doc, step))) missing.push(step);
+    }
+    return missing;
+  }
+
+  /**
+   * Anulados cuyo asiento sigue vivo: el servidor se reinició entre anular y
+   * reversar. Solo mira los asientos con tipo propio; lo contabilizado antes de
+   * QUI-1377 pudo ajustarse a mano.
+   */
+  private async missingReversals(
+    docs: Pick<VendorSupportDocument, 'id' | 'organization_id' | 'status'>[],
+  ): Promise<Map<number, SupportDocumentStep[]>> {
+    const missing = new Map<number, SupportDocumentStep[]>();
+    const voided = docs.filter((doc) => doc.status === 'void');
+    if (!voided.length) return missing;
+    const kinds = Object.entries(SUPPORT_DOCUMENT_ENTRIES) as [
+      SupportDocumentStep,
+      (typeof SUPPORT_DOCUMENT_ENTRIES)[SupportDocumentStep],
+    ][];
+    const entries = await this.prisma
+      .withoutScope()
+      .accounting_entries.findMany({
+        where: {
+          organization_id: voided[0].organization_id,
+          source_id: { in: voided.map((doc) => doc.id) },
+          source_type: {
+            in: kinds.flatMap(([, k]) => [k.source_type, k.reversal.source_type]),
+          },
+        },
+        select: { source_id: true, source_type: true, status: true },
+      });
+    for (const { id } of voided) {
+      const own = entries.filter((entry) => entry.source_id === id);
+      const steps = kinds
+        .filter(
+          ([, kind]) =>
+            own.some(
+              (e) => e.source_type === kind.source_type && e.status !== 'voided',
+            ) && !own.some((e) => e.source_type === kind.reversal.source_type),
+        )
+        .map(([step]) => step);
+      if (steps.length) missing.set(id, steps);
     }
     return missing;
   }
@@ -500,6 +551,7 @@ export class VendorSupportDocumentsService {
   /**
    * Pendiente: se edita todo. Aprobado y sin aceptar por la DIAN: se corrigen
    * los datos del proveedor y los textos; los valores ya están contabilizados.
+   * Si cambia el proveedor, sus asientos pasan al nuevo en la misma transacción.
    */
   async update(
     id: number,
@@ -564,6 +616,17 @@ export class VendorSupportDocumentsService {
             'Los valores, las retenciones y la cuenta ya están en la contabilidad. Para cambiarlos, anula este documento y crea otro.',
           );
         }
+        // Las declaraciones toman la retención y el IVA del mes de la compra.
+        const month = (date: Date) => date.toISOString().slice(0, 7);
+        if (month(columns.issue_date) !== month(doc.issue_date)) {
+          throw new VendixHttpException(
+            ErrorCodes.SYS_CONFLICT_001,
+            'La fecha solo se puede corregir dentro del mismo mes, porque de ella dependen las declaraciones. Para pasarla a otro mes, anula este documento y crea otro.',
+          );
+        }
+        if (!sameSupportDocumentVendor(doc, columns)) {
+          await this.moveEntriesToVendor(tx, doc, columns);
+        }
         await tx.vendor_support_documents.update({
           where: { id: doc.id },
           data: { ...columns, updated_at: new Date() },
@@ -572,6 +635,45 @@ export class VendorSupportDocumentsService {
     ).catch((error) => this.rethrowDuplicate(error));
 
     return this.present(id, ctx.organization_id);
+  }
+
+  /**
+   * El saldo por pagar y las retenciones van por tercero: al corregir el
+   * proveedor, lo ya contabilizado pasa al nuevo. Un período cerrado no se toca:
+   * ahí no se cambia de proveedor, solo se completa su tipo de documento o DV.
+   */
+  private async moveEntriesToVendor(
+    tx: Prisma.TransactionClient,
+    doc: Prisma.vendor_support_documentsGetPayload<object>,
+    vendor: Parameters<typeof assignSupportDocumentVendor>[2],
+  ): Promise<void> {
+    const entries = await findSupportDocumentEntries(
+      tx,
+      doc.organization_id,
+      doc,
+    );
+    const same_party =
+      doc.vendor_nit === vendor.vendor_nit &&
+      doc.vendor_name === vendor.vendor_name;
+    const open_ids: number[] = [];
+    for (const entry of entries) {
+      const closed =
+        entry.accounting_entity_id &&
+        (await findClosedPeriodCovering(tx, {
+          organization_id: doc.organization_id,
+          accounting_entity_id: entry.accounting_entity_id,
+          date: entry.entry_date,
+        }));
+      if (!closed) {
+        open_ids.push(entry.id);
+      } else if (!same_party) {
+        throw new VendixHttpException(
+          ErrorCodes.SYS_CONFLICT_001,
+          'El proveedor ya no se puede cambiar: el período contable de esta compra está cerrado. Anula este documento y crea otro con el proveedor correcto.',
+        );
+      }
+    }
+    await assignSupportDocumentVendor(tx, open_ids, vendor);
   }
 
   async approve(id: number, userId: number | null) {
@@ -637,21 +739,27 @@ export class VendorSupportDocumentsService {
   ): Promise<void> {
     const doc = await this.findDocOrThrow(id, organization_id);
     if (!(await this.missingSteps(doc)).length) return;
+    if (!(await this.claimPosting(doc))) return;
+    for (const step of await this.missingSteps(doc)) {
+      await this.postStep(doc, step, userId);
+    }
+  }
+
+  private async claimPosting(
+    doc: Pick<VendorSupportDocument, 'id' | 'organization_id' | 'status'>,
+  ): Promise<boolean> {
     const claimed = await this.prisma
       .withoutScope()
       .vendor_support_documents.updateMany({
         where: {
-          id,
-          organization_id,
+          id: doc.id,
+          organization_id: doc.organization_id,
           status: doc.status,
           updated_at: { lt: new Date(Date.now() - POSTING_STALE_MS) },
         },
         data: { updated_at: new Date() },
       });
-    if (claimed.count !== 1) return;
-    for (const step of await this.missingSteps(doc)) {
-      await this.postStep(doc, step, userId);
-    }
+    return claimed.count === 1;
   }
 
   /** Contabiliza la aprobación o el pago y enlaza su asiento. */
@@ -760,7 +868,7 @@ export class VendorSupportDocumentsService {
 
     // Solo se reversa lo que se alcanzó a contabilizar. Un asiento que entre
     // después (aprobación en curso o reintento) se reversa solo al registrarse:
-    // `AutoEntryService.reverseVoidedSupportDocument`.
+    // `AutoEntryService.settleSupportDocumentEntry`.
     const was_paid = voided?.status === 'paid';
     if (
       voided &&
@@ -768,17 +876,45 @@ export class VendorSupportDocumentsService {
       ((await this.findEntry(voided, 'approved')) ||
         (was_paid && (await this.findEntry(voided, 'paid'))))
     ) {
-      await this.emitAccounting('expense.cancelled', {
-        expense_id: id,
-        organization_id: ctx.organization_id,
-        store_id: undefined,
-        amount: Number(voided.total),
-        user_id: userId ?? undefined,
-        expense_kind: EXPENSE_KIND,
-        support_document_paid: was_paid,
-      });
+      await this.emitVoided(voided, was_paid, userId);
+    } else if (!voided) {
+      await this.postMissingReversals(id, ctx.organization_id, userId);
     }
     return this.present(id, ctx.organization_id);
+  }
+
+  private emitVoided(
+    doc: EntryOwner,
+    support_document_paid: boolean,
+    userId: number | null,
+  ): Promise<void> {
+    return this.emitAccounting('expense.cancelled', {
+      expense_id: doc.id,
+      organization_id: doc.organization_id,
+      store_id: undefined,
+      amount: Number(doc.total),
+      user_id: userId ?? undefined,
+      expense_kind: EXPENSE_KIND,
+      support_document_paid,
+    });
+  }
+
+  /** Anular de nuevo uno ya anulado solo registra los reversos que falten. */
+  private async postMissingReversals(
+    id: number,
+    organization_id: number,
+    userId: number | null,
+  ): Promise<void> {
+    const doc = await this.findDocOrThrow(id, organization_id);
+    const steps = (await this.missingReversals([doc])).get(id);
+    if (!steps || !(await this.claimPosting(doc))) return;
+    await this.emitVoided(doc, steps.includes('paid'), userId);
+    if ((await this.missingReversals([doc])).size) {
+      throw new VendixHttpException(
+        ErrorCodes.SYS_CONFLICT_001,
+        'No se pudo reversar en la contabilidad. Revisa que la contabilidad de Vendix esté activa y que el período actual esté abierto.',
+      );
+    }
   }
 
   async remove(id: number, userId: number | null) {
