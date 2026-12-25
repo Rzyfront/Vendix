@@ -252,6 +252,24 @@ describe('ImportRunOutcomesService (u2-07)', () => {
     expect(sent.body).toBe('Tu archivo quedó guardado. No había filas para cargar.');
   });
 
+  it('campana de una completada con todo repetido: no había nada nuevo, no «0 registros» (u5-04a)', async () => {
+    const tally = { total: { received: 40, outcomes: { created: 0, updated: 0, unchanged: 1, existing: 38, excluded: 0, error: 0, pending: 0, out_of_scope: 0, discarded: 1 } } };
+    const { service, dispatcher } = build({ counters: { created: 0, updated: 0, skipped: 39, errors: 0 }, tally });
+    await service.afterMove(move({ from: { status: 'applying' }, to: { status: 'completed' }, sets_completion: true }));
+    const [sent] = dispatcher.notify.mock.calls[0] as any[];
+    expect(sent.body).toBe('No había nada nuevo: todo ya estaba en tu tienda.');
+  });
+
+  it('con 0 cargados: «todo ya estaba» solo cuando de verdad estaba todo', () => {
+    const none = { created: 0, updated: 0, errors: 0 };
+    const body = (outcomes: any, counters = none) => importCompletedText(5, 'completed', counters, undefined, false, outcomes).body;
+    expect(body({ existing: 40, excluded: 3 })).toBe('No había nada nuevo: 40 filas ya estaban en tu tienda.');
+    expect(body({ existing: 1, out_of_scope: 9 })).toBe('No había nada nuevo: 1 fila ya estaba en tu tienda.');
+    expect(body({ existing: 0, excluded: 3 })).toBe('Se cargaron 0 registros.');
+    expect(body({ existing: 40, error: 2 }, { ...none, errors: 2 })).toBe('Se cargaron 0 registros; 2 filas con error.');
+    expect(body({ existing: 40 }, { ...none, created: 3 })).toBe('Se cargaron 3 registros.');
+  });
+
   it('textos del fin de la carga por estado', () => {
     const c = { created: 3, updated: 0, errors: 0 };
     expect(importCompletedText(5, 'completed', c).body).toBe('Se cargaron 3 registros.');

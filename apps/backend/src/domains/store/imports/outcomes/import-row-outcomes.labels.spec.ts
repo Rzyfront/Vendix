@@ -1,0 +1,34 @@
+import { IMPORT_APPLY_INTERRUPTED } from '../apply/import-apply.types';
+import { importOutcomeReasonText, importRowIssueText, importStockReasonText } from './import-row-outcomes.labels';
+
+/**
+ * Como dueño de una tienda, quiero leer por qué no se cargó cada fila, para
+ * corregirla sin pedir ayuda (u5-04a).
+ */
+describe('motivos de una fila (u5-04a)', () => {
+  const GENERIC = 'La fila tenía un error y no se cargó.';
+
+  it.each(['price_invalid', 'invalid_price', 'barcode_in_use', 'IMPORT_ROW_INTERRUPTED', 'required', 'email_in_use', 'not_found'])(
+    '%s tiene texto propio, no el genérico',
+    (code) => {
+      const text = importOutcomeReasonText('error', code);
+      expect(text).toEqual(expect.any(String));
+      expect(text).not.toBe(GENERIC);
+      expect(text).not.toContain(code);
+    },
+  );
+
+  it('un registro interrumpido dice lo mismo que su fila', () => {
+    expect(importOutcomeReasonText('error', 'IMPORT_ROW_INTERRUPTED')).toBe(IMPORT_APPLY_INTERRUPTED.message);
+  });
+
+  it('un código sin texto: el genérico en pantalla y nada en la descarga, nunca el código', () => {
+    expect(importOutcomeReasonText('error', 'algo_raro')).toBe(GENERIC);
+    expect(importRowIssueText('algo_raro')).toBeNull();
+    expect(importRowIssueText(undefined)).toBeNull();
+  });
+
+  it('existencia de un producto que ya estaba: dice dónde se carga su cantidad', () => {
+    expect(importStockReasonText('stock_of_existing')).toContain('Inventario → Ajustes');
+  });
+});

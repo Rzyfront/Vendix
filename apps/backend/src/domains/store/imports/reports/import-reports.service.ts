@@ -4,11 +4,12 @@ import { buildReportFilename } from '@common/reports/report-response.util';
 import { resolveStoreTimezone } from '@common/utils/store-timezone.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
-import { IMPORT_ERROR_CODES, type FieldSpec, type ImportTargetKey } from '../contracts/imports-contract';
+import type { FieldSpec, ImportTargetKey } from '../contracts/imports-contract';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
 import type { StagingRunRecord } from '../staging/staging.types';
 import { IMPORT_STOCK_NOT_LOADED } from '../apply/import-apply.types';
+import { importRowIssueText, importStockReasonText } from '../outcomes/import-row-outcomes.labels';
 import {
   importRowErrorCode,
   importRowLocation,
@@ -72,8 +73,6 @@ const CLOSED_DRAFT_STATUSES: readonly string[] = ['cancelled', 'expired'];
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 
-const isCatalogCode = (code: string): boolean => (IMPORT_ERROR_CODES as readonly string[]).includes(code);
-
 function targetLabel(targetKey: string | null): string {
   if (!targetKey) return 'Sin módulo';
   return IMPORT_TARGET_LABELS[targetKey as ImportTargetKey] ?? targetKey;
@@ -136,11 +135,6 @@ export class ImportReportsService {
     if (!targetKey) return new Map();
     const fields = (this.registry.get(targetKey as ImportTargetKey)?.fields ?? []) as readonly FieldSpec[];
     return new Map(fields.map((f) => [f.key, f]));
-  }
-
-  /** Declared type of each field of a target (`date`, `money`, …); empty for an unknown or missing target. */
-  private fieldTypes(targetKey: string | null): ReadonlyMap<string, string> {
-    return new Map([...this.fieldSpecs(targetKey)].map(([key, f]) => [key, f.type]));
   }
 
   async imported(publicId: string, now = new Date()): Promise<ImportReportFile> {
@@ -236,7 +230,7 @@ export class ImportReportsService {
     this.assertDraftAlive(run, now);
     const scope = await this.scope(run);
     const tableById = new Map(scope.allowed.map((t) => [String(t.id), t]));
-    const typesByTable = new Map(scope.allowed.map((t) => [String(t.id), this.fieldTypes(t.target_key)]));
+    const specsByTable = new Map(scope.allowed.map((t) => [String(t.id), this.fieldSpecs(t.target_key)]));
 
     const rows: ImportReportCell[][] = [];
     if (scope.allowed.length > 0) {
@@ -268,15 +262,17 @@ export class ImportReportsService {
             const withoutStock = issue.code === IMPORT_STOCK_NOT_LOADED;
             if (issue.severity === 'warning' && !withoutStock) continue;
             const field = typeof issue.field === 'string' ? issue.field : null;
-            // «Detalle» keeps the module's own code; a catalog code is already in «Código».
-            const code = withoutStock && typeof issue.reason === 'string' ? issue.reason : issue.code;
-            const detail = typeof code === 'string' && !isCatalogCode(code) ? code : null;
+            const spec = field ? specsByTable.get(String(staged.table_id))?.get(field) : undefined;
+            // «Detalle» explains the module's own code in words; a code without a text leaves it to «Mensaje».
+            const detail = withoutStock
+              ? importStockReasonText(typeof issue.reason === 'string' ? issue.reason : '')
+              : importRowIssueText(issue.code);
             rows.push([
               textCell(targetLabel(table.target_key)),
               textCell(location),
               textCell(staged.row_ref),
-              textCell(field),
-              field ? toImportReportCell(data[field], typesByTable.get(String(staged.table_id))?.get(field)) : { kind: 'empty' },
+              textCell(field ? spec?.label ?? field : null),
+              field ? toImportReportCell(data[field], spec?.type) : { kind: 'empty' },
               textCell(importRowErrorCode(issue.code)),
               textCell(detail),
               textCell(typeof issue.message === 'string' ? issue.message : null),
