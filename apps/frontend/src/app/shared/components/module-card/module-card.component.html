@@ -1,0 +1,65 @@
+<section class="card" [class.is-open]="isOpen()">
+  <div class="head">
+    @if (draggable()) {
+      <button
+        #grip
+        type="button"
+        class="grip"
+        cdkDragHandle
+        [attr.aria-label]="'Mover ' + label() + ' (flechas arriba y abajo)'"
+        (keydown)="onGripKey($event)"
+      >
+        <app-icon name="grip-vertical" [size]="18" />
+      </button>
+    }
+
+    @if (canExpand()) {
+      <button
+        type="button"
+        class="main"
+        [attr.aria-expanded]="isOpen()"
+        [attr.aria-controls]="isOpen() ? bodyId : null"
+        (click)="toggle()"
+      >
+        <ng-container [ngTemplateOutlet]="info" />
+      </button>
+    } @else {
+      <div class="main"><ng-container [ngTemplateOutlet]="info" /></div>
+    }
+
+    <div class="control"><ng-content select="[slot=control]" /></div>
+
+    @if (canExpand()) {
+      <!-- Same action as the name, for the pointer only: one stop with the keyboard. -->
+      <button type="button" class="chevron" tabindex="-1" aria-hidden="true" (click)="toggle()">
+        <app-icon name="chevron-down" [size]="17" />
+      </button>
+    } @else if (!compact()) {
+      <span class="chevron" aria-hidden="true"></span>
+    }
+  </div>
+
+  @if (isOpen()) {
+    <div class="body" [id]="bodyId"><ng-content /></div>
+  }
+</section>
+
+<ng-template #info>
+  @if (icon() && !compact()) {
+    <span class="tile"><app-icon [name]="icon()!" [size]="18" /></span>
+  }
+  <span class="text">
+    <span class="name">{{ label() }}</span>
+    @if (!compact() && (description() || pill())) {
+      <span class="description">
+        @if (pill()) {
+          <span class="pill-inline">{{ pill() }}</span>
+        }
+        <span class="description-text">{{ description() }}</span>
+      </span>
+    }
+  </span>
+  @if (pill()) {
+    <span class="pill">{{ pill() }}</span>
+  }
+</ng-template>

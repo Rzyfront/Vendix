@@ -358,6 +358,10 @@ jobs:
           src/domains/store/data-collection/template-json/template-json.contract.parity.spec.ts
           src/common/constants/document-types.spec.ts
           src/domains/store/data-collection/template-json/template-json.contract.spec.ts
+          src/common/access/panel-order.parity.spec.ts
+          src/domains/auth/panel-order.spec.ts
+          src/domains/store/settings/settings.service.panel-order.spec.ts
+          src/domains/store/stores/stores.panel-order.spec.ts
           src/domains/auth/permission-role-coverage.guard.spec.ts
           src/domains/auth/permission-catalog.guard.spec.ts
           src/domains/store/roles/role-people-count.spec.ts
@@ -1384,6 +1388,9 @@ jobs:
           --include='**/interceptors/auth.interceptor.spec.ts'
           --include='**/store/settings/security/security-settings.component.spec.ts'
           --include='**/core/store/auth/auth.reducer.spec.ts'
+          --include='**/core/utils/panel-order.util.spec.ts'
+          --include='**/core/services/panel-order.service.spec.ts'
+          --include='**/shared/components/module-card/module-card.component.spec.ts'
           --include='**/core/store/notifications/notifications.effects.spec.ts'
           --include='**/core/services/environment-switch.service.spec.ts'
           --include='**/core/services/ui-scale.service.spec.ts'
