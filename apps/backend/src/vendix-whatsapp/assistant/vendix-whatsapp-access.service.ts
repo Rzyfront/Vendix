@@ -47,12 +47,17 @@ export class VendixWhatsappAccessService {
         organization_id: user.organization_id,
         store_users: { some: { user_id } },
         platform_whatsapp_store_settings: {
-          is: { enabled: true, assistant_enabled: true, blocked: false },
+          is: { assistant_enabled: true, blocked: false },
         },
       },
       select: { id: true, name: true },
       orderBy: [{ name: 'asc' }, { id: 'asc' }],
     });
+  }
+
+  /** La persona puede hablar con Vex por WhatsApp sobre esta tienda. */
+  async canAsk(user_id: number, store_id: number): Promise<boolean> {
+    return (await this.storesFor(user_id)).some(({ id }) => id === store_id);
   }
 
   /**

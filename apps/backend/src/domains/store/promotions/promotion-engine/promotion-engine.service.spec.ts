@@ -65,6 +65,7 @@ describe('PromotionEngineService - quoteDiscounts', () => {
       findMany: jest.Mock;
     };
     products: { findMany: jest.Mock };
+    promotion_products?: { findMany: jest.Mock };
   };
 
   const REFERENCE_NOW = new Date('2026-06-01T12:00:00Z');
@@ -1364,7 +1365,7 @@ describe('PromotionEngineService - quoteDiscounts', () => {
 
       expect(direct.size).toBe(1);
       expect(result).toEqual(direct);
-      expect(prisma.promotion_products.findMany.mock.calls[0][0].where).toEqual({
+      expect(prisma.promotion_products!.findMany.mock.calls[0][0].where).toEqual({
         promotion_id: { in: [401] },
         product_id: { in: [10, 11] },
       });

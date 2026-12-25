@@ -1522,6 +1522,24 @@ describe('ProductsService', () => {
       expect(taxLogs()).toHaveLength(0);
     });
 
+    it('QUI-1396: reenviar el mismo SKU no lo vuelve a buscar, salvo en un archivado', async () => {
+      arrange([], []);
+      const current = await mockPrismaService.products.findFirst();
+      const reads = async (state: ProductState) => {
+        mockPrismaService.products.findFirst.mockClear();
+        mockPrismaService.products.findFirst.mockImplementation(
+          async ({ where }: any) =>
+            where.sku ? null : { ...current, sku: 'QSO-1', state },
+        );
+        await save({ name: 'Queso', sku: 'QSO-1' }).catch(() => undefined);
+        return mockPrismaService.products.findFirst.mock.calls.filter(
+          ([args]: any[]) => args.where.sku === 'QSO-1',
+        ).length;
+      };
+      expect(await reads(ProductState.ACTIVE)).toBe(0);
+      expect(await reads(ProductState.ARCHIVED)).toBe(1);
+    });
+
     it('marcar excluido de IVA también se registra', async () => {
       arrange([], []);
       await save({ iva_excluded: true });
