@@ -81,7 +81,8 @@ Order is separate from on/off: `panel_ui` never carries it and `panel_order` nev
 | Store | `store_settings.settings.panel_order.STORE_ADMIN` | `PUT /store/settings/panel-order`, `store:settings:update` |
 | Recommended | `RECOMMENDED_PANEL_ORDER` (`panel-order.ts`, two byte-identical copies) | Code |
 
-- Shape `{ modules: string[], submodules: { [module]: string[] } }`. Empty lists = back to the next layer. The generic settings writes (`PUT /auth/settings`, `PATCH /store/settings`) keep the stored order and ignore the one they receive.
+- Shape `{ modules: string[], submodules: { [module]: string[] } }`. Empty lists = back to the next layer. The generic settings writes (`PUT /auth/settings`, `PATCH /store/settings`, `PATCH /store/stores/:id` and `PATCH /store/stores/:id/settings`) keep the stored order and ignore the one they receive.
+- **A screen always sends every module**, also the ones that person does not see. The server accepts a partial list, but each missing module goes next to its recommended neighbor: `["products","orders"]` alone leaves Órdenes after Configuración.
 - Keys are the `orderKey` of the menu entry: unique in its group, **not** a `panel_ui` key (several entries can share one `panel_ui` key).
 - `MenuFilterService` sorts **after** filtering (`orderMenuItems`), and `firstActiveModuleRoute` lands on the first module of that order. Unknown keys are ignored; an entry missing from a saved order goes next to its recommended neighbor.
 - **Never move entries of the `STORE_ADMIN_MENU_ITEMS` literal to change the order**: `findItemByModuleKey` takes the first entry with the key, so moving a group changes what the URL guard and Vexi answer. Change `RECOMMENDED_PANEL_ORDER`.

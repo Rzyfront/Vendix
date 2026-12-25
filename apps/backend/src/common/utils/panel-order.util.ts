@@ -3,7 +3,11 @@ import {
   ValidatorConstraint,
   ValidatorConstraintInterface,
 } from 'class-validator';
-import { RECOMMENDED_PANEL_ORDER, type PanelOrder } from '../access/panel-order';
+import {
+  PANEL_ORDER_KEY,
+  RECOMMENDED_PANEL_ORDER,
+  type PanelOrder,
+} from '../access/panel-order';
 
 export const PANEL_MODULE_KEYS: string[] = RECOMMENDED_PANEL_ORDER.map(
   (node) => node.key,
@@ -23,6 +27,19 @@ export function toStoredPanelOrder(order: PanelOrder): StoredPanelOrder | null {
   );
   if (!order.modules.length && !Object.keys(submodules).length) return null;
   return { STORE_ADMIN: { modules: order.modules, submodules } };
+}
+
+/**
+ * Para las entradas que reemplazan los ajustes completos: `next` queda con el
+ * orden guardado, nunca con el que haya recibido.
+ */
+export function keepStoredPanelOrder(
+  next: Record<string, unknown>,
+  stored: unknown,
+): void {
+  const saved = (stored as Record<string, unknown> | null | undefined)?.[PANEL_ORDER_KEY];
+  if (saved) next[PANEL_ORDER_KEY] = saved;
+  else delete next[PANEL_ORDER_KEY];
 }
 
 /** Cada módulo existe y sus submódulos son suyos, sin repetir. */

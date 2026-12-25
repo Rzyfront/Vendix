@@ -361,6 +361,7 @@ jobs:
           src/common/access/panel-order.parity.spec.ts
           src/domains/auth/panel-order.spec.ts
           src/domains/store/settings/settings.service.panel-order.spec.ts
+          src/domains/store/stores/stores.panel-order.spec.ts
           src/domains/auth/permission-role-coverage.guard.spec.ts
           src/domains/auth/store-security-permission.spec.ts
           src/domains/store/shipping/controllers/shipping-write-permissions.spec.ts

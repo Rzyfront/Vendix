@@ -90,4 +90,11 @@ describe('SettingsService — orden del panel de la tienda', () => {
     await service.updateSettings({ inventory: { low_stock_threshold: 8 } } as any);
     expect(stored).not.toHaveProperty('panel_order');
   });
+
+  it('guardar la marca conserva el orden', async () => {
+    stored = { ...stored, panel_order };
+    await (service as any).saveBranding(10, { name: 'Nueva' });
+    expect(stored.branding.name).toBe('Nueva');
+    expect(stored.panel_order).toEqual(panel_order);
+  });
 });
