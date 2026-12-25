@@ -34,7 +34,6 @@ import type {
   FilterValues,
   DropdownAction} from '../../../../../../shared/components/index';
 import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
-import { NO_CUSTOMER_NAME } from '../../utils/cartera-response.util';
 
 @Component({
   selector: 'vendix-receivables',
@@ -104,10 +103,10 @@ private carteraService = inject(CarteraService);
       transform: (val: any) => val || '—',
     },
     {
-      key: 'customer.name',
+      key: 'customer_name',
       label: 'Cliente',
       priority: 1,
-      defaultValue: NO_CUSTOMER_NAME},
+      transform: (_val: any, row: any) => row?.customer?.name || '—'},
     {
       key: 'original_amount',
       label: 'Monto Original',
@@ -154,7 +153,7 @@ private carteraService = inject(CarteraService);
   // Card config for mobile
   card_config: ItemListCardConfig = {
     titleKey: 'document_number',
-    subtitleTransform: (item: any) => item?.customer?.name || NO_CUSTOMER_NAME,
+    subtitleTransform: (item: any) => item?.customer?.name || '—',
     badgeKey: 'status',
     badgeConfig: {
       type: 'status',

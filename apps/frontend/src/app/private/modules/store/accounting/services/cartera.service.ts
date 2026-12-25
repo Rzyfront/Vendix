@@ -1,6 +1,6 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
-import { Observable, map } from 'rxjs';
+import { Observable } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
 import {
   AccountReceivable,
@@ -15,20 +15,7 @@ import {
   AgingReport,
   PaginatedResponse,
   ApBankExportResult,
-  UpcomingPayable,
 } from '../interfaces/cartera.interface';
-import {
-  AgingReportResponse,
-  CarteraDashboardResponse,
-  NO_CUSTOMER_NAME,
-  NO_SUPPLIER_NAME,
-  UpcomingScheduleResponse,
-  toAgingReport,
-  toCarteraDashboard,
-  toPayable,
-  toReceivable,
-  toUpcomingPayable,
-} from '../utils/cartera-response.util';
 
 @Injectable({ providedIn: 'root' })
 export class CarteraService {
@@ -40,23 +27,19 @@ export class CarteraService {
 
   getReceivables(query: ArQueryParams = {}): Observable<PaginatedResponse<AccountReceivable>> {
     const params = this.buildParams(query);
-    return this.http.get<PaginatedResponse<AccountReceivable>>(this.ar_url, { params })
-      .pipe(map((res) => ({ ...res, data: res.data.map(toReceivable) })));
+    return this.http.get<PaginatedResponse<AccountReceivable>>(this.ar_url, { params });
   }
 
   getReceivable(id: number): Observable<{ data: AccountReceivable }> {
-    return this.http.get<{ data: AccountReceivable }>(`${this.ar_url}/${id}`)
-      .pipe(map((res) => ({ ...res, data: toReceivable(res.data) })));
+    return this.http.get<{ data: AccountReceivable }>(`${this.ar_url}/${id}`);
   }
 
   getArDashboard(): Observable<{ data: CarteraDashboard }> {
-    return this.http.get<{ data: CarteraDashboardResponse }>(`${this.ar_url}/dashboard`)
-      .pipe(map((res) => ({ ...res, data: toCarteraDashboard(res.data) })));
+    return this.http.get<{ data: CarteraDashboard }>(`${this.ar_url}/dashboard`);
   }
 
   getArAging(): Observable<{ data: AgingReport }> {
-    return this.http.get<{ data: AgingReportResponse }>(`${this.ar_url}/aging`)
-      .pipe(map((res) => ({ ...res, data: toAgingReport(res.data, NO_CUSTOMER_NAME) })));
+    return this.http.get<{ data: AgingReport }>(`${this.ar_url}/aging`);
   }
 
   getArUpcoming(days = 7): Observable<{ data: AccountReceivable[] }> {
@@ -81,30 +64,25 @@ export class CarteraService {
 
   getPayables(query: ApQueryParams = {}): Observable<PaginatedResponse<AccountPayable>> {
     const params = this.buildParams(query);
-    return this.http.get<PaginatedResponse<AccountPayable>>(this.ap_url, { params })
-      .pipe(map((res) => ({ ...res, data: res.data.map(toPayable) })));
+    return this.http.get<PaginatedResponse<AccountPayable>>(this.ap_url, { params });
   }
 
   getPayable(id: number): Observable<{ data: AccountPayable }> {
-    return this.http.get<{ data: AccountPayable }>(`${this.ap_url}/${id}`)
-      .pipe(map((res) => ({ ...res, data: toPayable(res.data) })));
+    return this.http.get<{ data: AccountPayable }>(`${this.ap_url}/${id}`);
   }
 
   getApDashboard(): Observable<{ data: CarteraDashboard }> {
-    return this.http.get<{ data: CarteraDashboardResponse }>(`${this.ap_url}/dashboard`)
-      .pipe(map((res) => ({ ...res, data: toCarteraDashboard(res.data) })));
+    return this.http.get<{ data: CarteraDashboard }>(`${this.ap_url}/dashboard`);
   }
 
   getApAging(): Observable<{ data: AgingReport }> {
-    return this.http.get<{ data: AgingReportResponse }>(`${this.ap_url}/aging`)
-      .pipe(map((res) => ({ ...res, data: toAgingReport(res.data, NO_SUPPLIER_NAME) })));
+    return this.http.get<{ data: AgingReport }>(`${this.ap_url}/aging`);
   }
 
-  getApUpcoming(days = 7): Observable<{ data: UpcomingPayable[] }> {
-    return this.http.get<{ data: UpcomingScheduleResponse[] }>(`${this.ap_url}/upcoming`, {
+  getApUpcoming(days = 7): Observable<{ data: AccountPayable[] }> {
+    return this.http.get<{ data: AccountPayable[] }>(`${this.ap_url}/upcoming`, {
       params: { days: days.toString() },
-    })
-      .pipe(map((res) => ({ ...res, data: res.data.map(toUpcomingPayable) })));
+    });
   }
 
   registerApPayment(id: number, dto: RegisterApPaymentDto): Observable<{ data: any }> {

@@ -51,7 +51,7 @@
           </app-button>
         </div>
       } @else if (!current_report()) {
-        <p class="text-sm text-text-secondary text-center py-12">No hay saldos pendientes</p>
+        <p class="text-sm text-text-secondary text-center py-12">No hay datos de aging disponibles</p>
       } @else if (current_report(); as current_report) {
         <!-- Totals Summary Bar -->
         @if (current_report.totals) {
@@ -156,7 +156,7 @@
             </table>
           </div>
         } @else {
-          <p class="text-sm text-text-secondary text-center py-8">No hay saldos pendientes</p>
+          <p class="text-sm text-text-secondary text-center py-8">No hay datos de aging para mostrar</p>
         }
       }
     </div>
