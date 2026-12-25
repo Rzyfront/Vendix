@@ -317,6 +317,8 @@ interface ChartPlan {
   flips: Array<{ account_id: number; code: string; row_id: number }>;
   /** Existing leaves that stay postable with a new subaccount: option B of a leaf card, or one born inactive. */
   keep_postable: Array<{ account_id: number; code: string }>;
+  /** Preview with the seed chosen: leaves of the template that will become group accounts. */
+  template_flips: string[];
   /** Inactive existing ancestors reactivated for a row (reversible items). */
   reactivations: Array<{ account_id: number; code: string; row_id: number }>;
   /** Intermediates by the row they are attached to. */
@@ -780,6 +782,7 @@ export function planChartImport(input: PlanInput): ChartPlan {
     updates: [],
     flips: [],
     keep_postable: [],
+    template_flips: [],
     reactivations: [],
     intermediates_by_row: new Map(),
   };
@@ -1753,8 +1756,12 @@ export function planChartImport(input: PlanInput): ChartPlan {
   const flipped = new Set<string>();
   for (const { parent: code, row_id } of activated) {
     const parent = code ? effective.get(code) : undefined;
-    if (!parent || parent.id === null || row_id === null || flipped.has(parent.code) || !isFreeLeaf(parent)) continue;
+    if (!parent || row_id === null || flipped.has(parent.code) || !isFreeLeaf(parent)) continue;
     flipped.add(parent.code);
+    if (parent.id === null) {
+      out.template_flips.push(parent.code);
+      continue;
+    }
     out.flips.push({ account_id: parent.id, code: parent.code, row_id });
   }
   const kept = new Set<string>();
@@ -1801,6 +1808,64 @@ export function planChartImport(input: PlanInput): ChartPlan {
     outcome.issues.push(issue('accepts_entries', 'leaf_again', `${u.code} vuelve sin subcuentas activas: recibirá movimientos.`, 'warning'));
   }
   return out;
+}
+
+/** An account a chart sheet of the import will add to the plan. */
+export interface ComingAccount extends TypeNature {
+  code: string;
+  name: string;
+  parent_code: string | null;
+  is_active: boolean;
+  accepts_entries: boolean;
+}
+
+/** What a chart sheet of the import will do to the plan, for the sheets that use its accounts. */
+export interface ComingChart {
+  creates: ComingAccount[];
+  changes: { code: string; set: { name?: string; is_active?: boolean; accepts_entries?: boolean } }[];
+}
+
+/**
+ * The plan after the sheet loads. A row left out by a card creates nothing; one
+ * that still waits on a card that would create it counts as coming, because
+ * its own card already says what is missing.
+ */
+export function comingChart(plan: ChartPlan, sheet: readonly ImportStagingRow[]): ComingChart {
+  const creates = plan.creates.map((a): ComingAccount => ({
+    code: a.code,
+    name: a.name,
+    account_type: a.account_type,
+    nature: a.nature,
+    parent_code: a.parent_code,
+    is_active: !a.inactive,
+    accepts_entries: a.leaf !== false,
+  }));
+  const known = new Set(creates.map((a) => a.code));
+  const names = new Map(sheet.map((r) => [r.id, r.data?.name]));
+  for (const [row_id, { action, data }] of plan.rows) {
+    const code = typeof data.code === 'string' ? data.code : null;
+    if (action !== 'create' || !code || known.has(code)) continue;
+    const kind = pucTemplate().get(code) ?? classTypeNature(code);
+    if (!kind) continue;
+    known.add(code);
+    creates.push({
+      code,
+      name: String(names.get(row_id) ?? code),
+      account_type: (data.account_type as AccountType | undefined) ?? kind.account_type,
+      nature: (data.nature as Nature | undefined) ?? kind.nature,
+      parent_code: (data.parent_code as string | null | undefined) ?? null,
+      is_active: true,
+      accepts_entries: true,
+    });
+  }
+  return {
+    creates,
+    changes: [
+      ...plan.reactivations.map((r) => ({ code: r.code, set: { is_active: true } })),
+      ...[...plan.flips.map((f) => f.code), ...plan.template_flips].map((code) => ({ code, set: { accepts_entries: false } })),
+      ...plan.updates.map((u) => ({ code: u.code, set: u.set as ComingChart['changes'][number]['set'] })),
+    ],
+  };
 }
 
 function statusOf(outcome: RowOutcome): 'valid' | 'warning' | 'error' {
@@ -2282,6 +2347,41 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
       undefined,
       await this.otherSheetCodes(db, store_id, scope.table_id),
     );
+  }
+
+  /**
+   * What the chart sheets of a run will leave in the plan, decided by the same
+   * rules as their load, for the preview of the tables that use the accounts
+   * (§6.7). `puc_seed` is the answer of the run: one sheet may carry it for all.
+   */
+  async comingChart(
+    db: Db,
+    tenant: { organization_id: number; store_id: number; accounting_entity_id: number | null },
+    run_id: number,
+    table_ids: string[],
+    puc_seed: string | null,
+  ): Promise<ComingChart[]> {
+    const { organization_id, store_id, accounting_entity_id } = tenant;
+    const out: ComingChart[] = [];
+    if (puc_seed === CHART_DECISION_VALUES.puc_seed.seed) {
+      const existing = await db.chart_of_accounts.count({
+        where: {
+          organization_id,
+          OR: [{ accounting_entity_id: null }, ...(accounting_entity_id === null ? [] : [{ accounting_entity_id }])],
+        },
+      });
+      if (existing === 0) {
+        out.push({ creates: [...pucTemplate().values()].map((t) => ({ ...t, parent_code: t.parent_code ?? null, is_active: true })), changes: [] });
+      }
+    }
+    const decisions = await this.decisionsOf(db, run_id, store_id, table_ids);
+    for (const table_id of table_ids) {
+      const answers = { ...(puc_seed ? { puc_seed } : {}), ...decisions.get(table_id)?.answers };
+      const sheet = await this.tableRows(db, store_id, table_id);
+      const codes = await this.otherSheetCodes(db, store_id, table_id);
+      out.push(comingChart(await this.evaluate(db, sheet, [], answers, tenant, undefined, codes), sheet));
+    }
+    return out;
   }
 
   async validateRows(

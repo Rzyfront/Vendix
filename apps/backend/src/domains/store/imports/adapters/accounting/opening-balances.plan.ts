@@ -12,9 +12,10 @@ import type {
   ImportDecisionOption,
   ImportRowIssue,
   ImportStagingRow,
+  ImportTableNotice,
 } from '../../contracts/imports-contract';
 import { parseNumberCell } from '../../normalize/value-parsers';
-import type { ImportTargetCard } from '../../staging/staging.types';
+import { IMPORT_TARGET_NOTICES, type ImportTargetCard } from '../../staging/staging.types';
 import { classTypeNature, normalizeChartCode, parseNature } from './chart-of-accounts.import-target';
 
 /**
@@ -145,6 +146,9 @@ export interface OpeningCard extends ImportTargetCard {
   impact: 'high';
 }
 
+/** Short mark of a list that is part of an answer. */
+const markOf = (list: readonly (string | number)[]): string => createHash('sha256').update(list.join()).digest('hex').slice(0, 8);
+
 export const OPENING_VALUES = {
   /** The one the staging already reads as «leave this out». */
   skip: 'skip',
@@ -153,7 +157,13 @@ export const OPENING_VALUES = {
   load_december: 'load_december',
   load_anyway: 'load_anyway',
   exclude: 'exclude',
-  replace: (entry_id: number) => `replace:${entry_id}`,
+  /**
+   * With older openings beside it, their ids are part of the answer: one that
+   * appears later asks again. The `+` also asks for the typed confirmation
+   * (`ImportStagingDecisionsService`): those balances will be there twice.
+   */
+  replace: (entry_id: number, beside: readonly number[] = []) =>
+    `replace:${entry_id}${beside.length > 0 ? `+${markOf([...beside].sort((a, b) => a - b))}` : ''}`,
   /** Account, amount and side: another difference asks again. */
   plug: (code: string, amount: Decimal, side: Side) => `plug:${code}:${amount.toFixed(2)}:${side}`,
 } as const;
@@ -217,6 +227,8 @@ export interface OpeningCutoffInput {
   /** Presented declarations. */
   declarations: readonly { start: string; end: string; label: string }[];
   today: string;
+  /** Whether this person may create periods (default: yes). */
+  may_create?: boolean;
 }
 
 export interface OpeningCutoff {
@@ -257,6 +269,9 @@ function dayState(date: string, input: OpeningCutoffInput): DayState {
       kind: 'error',
       message: `Ningún periodo contable cubre el ${formatDay(date)} y ${month.name} se cruza con «${clash.name}»: ajústalo en Contabilidad → Periodos`,
     };
+  }
+  if (input.may_create === false) {
+    return { kind: 'error', message: `No tienes permiso para crear el periodo ${month.name}: pide que lo creen en Contabilidad → Periodos` };
   }
   return { kind: 'create', period: month };
 }
@@ -387,6 +402,8 @@ export interface OpeningPlan {
   lines: OpeningLine[];
   debits: Decimal;
   credits: Decimal;
+  /** «Débitos · Créditos · Diferencia» and the balancing line, for the notices of the table (§6.3, D16). */
+  notices: ImportTableNotice[];
 }
 
 interface Parsed {
@@ -416,6 +433,9 @@ const issue = (field: string | undefined, code: string, message: string, severit
   message,
   severity,
 });
+
+/** Tells the side of a row whose file does not write it: it is not something to review. */
+export const OPENING_SIDE_ISSUE = 'opening_side';
 
 const TOTAL_LABEL = /^(sumas?|sub ?total(es)?|total(es)?|gran total)\b/i;
 
@@ -501,6 +521,7 @@ export function planOpeningBalance(input: OpeningPlanInput): OpeningPlan {
       lines,
       debits,
       credits,
+      notices: tableNotices(lines, debits, credits, accounts),
     };
   };
 
@@ -553,7 +574,7 @@ export function planOpeningBalance(input: OpeningPlanInput): OpeningPlan {
   const contrary = checkAccounts(withBalance, input);
   if (signed === 'by_nature_column' && contrary.length > 0) {
     // The list is part of the answer: another account on the wrong side asks again.
-    const mark = createHash('sha256').update(contrary.join()).digest('hex').slice(0, 8);
+    const mark = markOf(contrary);
     add('balance_sign', `Revisa el lado de ${contrary.length === 1 ? 'esta cuenta' : `estas ${contrary.length} cuentas`}: ${list(contrary)}`, [
       { value: `sides_ok:${mark}`, label: 'Los lados están bien', description: 'Se cargan como dice la naturaleza de tu archivo.' },
     ], { accounts: contrary.slice(0, 50), count: contrary.length });
@@ -570,6 +591,11 @@ export function planOpeningBalance(input: OpeningPlanInput): OpeningPlan {
     third_party_tax_id: p.tax_id,
     third_party_name: p.party,
   }));
+  if (columns.use !== 'debit_credit') {
+    for (const p of loading) {
+      p.outcome.issues.push(issue(undefined, OPENING_SIDE_ISSUE, `Se carga al ${SIDE_LABEL[p.net.isNegative() ? 'credit' : 'debit']}: $${formatAmount(p.net.abs())}`, 'warning'));
+    }
+  }
   if (live.length > 0 && lines.length === 0) table_errors.push('Tu balance no trae ningún saldo para cargar');
   plug(lines, input, add, table_errors);
   const { debits, credits } = totals(lines);
@@ -586,6 +612,29 @@ export function totals(lines: readonly Pick<OpeningLine, 'debit' | 'credit'>[]):
     debits: lines.reduce((sum, l) => sum.plus(l.debit), ZERO),
     credits: lines.reduce((sum, l) => sum.plus(l.credit), ZERO),
   };
+}
+
+/** What the review shows of the entry before it is posted: its totals and the line Vendix adds. */
+function tableNotices(lines: readonly OpeningLine[], debits: Decimal, credits: Decimal, accounts: OpeningPlanInput['accounts']): ImportTableNotice[] {
+  if (lines.length === 0) return [];
+  const added = lines.find((l) => l.row_id === null);
+  return [
+    {
+      key: IMPORT_TARGET_NOTICES.openingTotals,
+      params: { debits: formatAmount(debits), credits: formatAmount(credits), difference: formatAmount(debits.minus(credits).abs()) },
+    },
+    ...(added
+      ? [{
+          key: IMPORT_TARGET_NOTICES.openingPlug,
+          params: {
+            line: added.description ?? PLUG_DESCRIPTION,
+            account: [added.account_code, accounts.get(added.account_code)?.name].filter(Boolean).join(' '),
+            side: SIDE_LABEL[added.debit.isZero() ? 'credit' : 'debit'],
+            amount: formatAmount(added.debit.plus(added.credit)),
+          },
+        }]
+      : []),
+  ];
 }
 
 // ── Existing openings and entries ───────────────────────────────────────────
@@ -616,9 +665,9 @@ function existingCard(input: OpeningPlanInput, cutoff: string): OpeningCard | nu
     }
     return card(said, [
       {
-        value: OPENING_VALUES.replace(own.entry_id),
+        value: OPENING_VALUES.replace(own.entry_id, legacy.map((o) => o.entry_id)),
         label: 'Reemplazar',
-        description: `Los saldos de la importación #${own.run_number ?? ''} quedarán deshechos. Si después deshaces esta importación, la entidad quedará sin saldos iniciales: el anterior no se restaura.`,
+        description: `${legacy.length > 0 ? `${list(legacy.map((o) => o.entry_number), 3)} no se ${legacy.length === 1 ? 'toca: sus' : 'tocan: sus'} saldos y los de este archivo quedarán dos veces. ` : ''}Los saldos de la importación #${own.run_number ?? ''} quedarán deshechos. Si después deshaces esta importación, la entidad quedará sin saldos iniciales: el anterior no se restaura.`,
       },
       leave('Cancelar'),
     ], [own, ...legacy]);
@@ -713,7 +762,12 @@ function excludeRows(all: Parsed[], skip: (p: Parsed, code: string, message: str
  */
 function totalsByParty(all: readonly Parsed[]): Set<Parsed> {
   const byCode = new Map<string, Parsed[]>();
-  for (const p of all) if (p.code) byCode.set(p.code, [...(byCode.get(p.code) ?? []), p]);
+  for (const p of all) {
+    if (!p.code) continue;
+    const group = byCode.get(p.code);
+    if (group) group.push(p);
+    else byCode.set(p.code, [p]);
+  }
   const out = new Set<Parsed>();
   const figures = ['previous', 'debit', 'credit', 'final'] as const;
   for (const group of byCode.values()) {

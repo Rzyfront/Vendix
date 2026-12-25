@@ -82,6 +82,12 @@ const TYPED_CONFIRMATION_VALUES: Readonly<Partial<Record<ImportDecisionKind, rea
   puc_leaf_mapped: ['create'],
 };
 
+/** «Reemplazar» next to older openings (`replace:<entry>+<mark>`): their balances stay twice. */
+const REPLACE_BESIDE = /^replace:\d+\+/;
+
+const isTypedConfirmation = (kind: string, value: string): boolean =>
+  !!TYPED_CONFIRMATION_VALUES[kind as ImportDecisionKind]?.includes(value) || (kind === 'opening_exists' && REPLACE_BESIDE.test(value));
+
 /** The card is now about accounts it did not list (`details.accounts`, cut at a maximum, and their `count`). */
 function listsMore(suggested: unknown, details: Record<string, unknown> | undefined): boolean {
   const before = fieldOf<Record<string, unknown> | null>(suggested, 'details');
@@ -236,8 +242,7 @@ export class ImportStagingDecisionsService {
   }
 
   requiresTypedConfirmation(kind: string, value: string | null): boolean {
-    const values = TYPED_CONFIRMATION_VALUES[kind as ImportDecisionKind];
-    return !!values && (value === null || values.includes(value));
+    return value === null ? !!TYPED_CONFIRMATION_VALUES[kind as ImportDecisionKind] : isTypedConfirmation(kind, value);
   }
 
   toView(d: StagingDecisionRecord): ImportDecisionView {
@@ -256,7 +261,7 @@ export class ImportStagingDecisionsService {
       suggested: valueOf(d.suggested),
       suggested_by: (d.suggested_by as ImportDecisionView['suggested_by']) ?? null,
       options,
-      requires_typed_confirmation: options.some((o) => TYPED_CONFIRMATION_VALUES[d.kind as ImportDecisionKind]?.includes(o.value)),
+      requires_typed_confirmation: options.some((o) => isTypedConfirmation(d.kind, o.value)),
       ...(details ? { details } : {}),
     };
   }

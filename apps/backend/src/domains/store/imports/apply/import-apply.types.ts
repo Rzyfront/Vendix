@@ -178,6 +178,8 @@ export interface ImportApplyHandlerHooks {
   prepareTable?(
     snapshot: Pick<ImportJobSnapshot, 'store_id' | 'organization_id' | 'user_id' | 'run_id' | 'public_id'>,
     decisions: Partial<Record<string, string>>,
+    /** Permissions of the person who loads, read again when the job starts. */
+    granted?: readonly string[] | 'all',
   ): Promise<void>;
   requestApprovals?(
     rows: ImportStagingRow[],
@@ -241,6 +243,8 @@ export interface ImportApplyPageCtx extends ApplyCtx {
      * own and, in an organization run, the ones of `affectedStoreIds`.
      */
     store_ids?: readonly number[];
+    /** Permissions of the person who loads, read again when the job starts (never the ones the job was queued with). */
+    granted?: readonly string[] | 'all';
   };
 }
 

@@ -52,6 +52,7 @@ import {
   STAGING_IGNORED_TABLE_STATUSES,
   STOCK_HISTORY_KEY,
   importPendingAnalysis,
+  isTargetNotice,
   type StagingColumnMapEntry,
   type StagingLayoutOp,
   type StagingRaw,
@@ -1192,7 +1193,8 @@ export class ImportStagingService {
     const formats = (await this.decisions.list(runId, table.id)).filter((d) => d.kind === 'format');
     const settled = formats.length > 0 && formats.every((d) => d.status !== 'open');
     const rest = (Array.isArray(stored) ? (stored as unknown[]) : []).filter(
-      (n) => record(n).key !== key && !(settled && record(n).key === IMPORT_CASCADE_NOTICES.doubtfulFormat),
+      // What a target said of its table goes with it to no other module.
+      (n) => record(n).key !== key && !(target !== table.target_key && isTargetNotice(n)) && !(settled && record(n).key === IMPORT_CASCADE_NOTICES.doubtfulFormat),
     );
     const refs = target && isImportTargetKey(target) && isProductTarget(target) ? columns.filter((c) => !c.field && isSupplierDataHeader(c.header)).map((c) => c.ref) : [];
     if (!refs.length) return rest;

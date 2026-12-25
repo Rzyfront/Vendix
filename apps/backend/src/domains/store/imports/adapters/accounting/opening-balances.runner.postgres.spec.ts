@@ -15,10 +15,10 @@ import { AccountMappingService } from '../../../accounting/account-mappings/acco
 import { ChartOfAccountsService } from '../../../accounting/chart-of-accounts/chart-of-accounts.service';
 import { FiscalPeriodLifecycleService } from '../../../accounting/fiscal-periods/fiscal-period-lifecycle.service';
 import { FiscalPeriodsService } from '../../../accounting/fiscal-periods/fiscal-periods.service';
-import { JournalEntriesService } from '../../../accounting/journal-entries/journal-entries.service';
+import { JournalEntriesService, openingLockKey } from '../../../accounting/journal-entries/journal-entries.service';
 import { FakeRedis, FixedPermissions, ManualSignals } from '../../apply/import-apply.fakes-spec';
 import { ImportApplyLockService } from '../../apply/import-apply-lock.service';
-import { PrismaImportApplyTransactions, SystemImportApplyClock } from '../../apply/import-apply.providers';
+import { PrismaImportApplyPermissions, PrismaImportApplyTransactions, SystemImportApplyClock } from '../../apply/import-apply.providers';
 import { ImportApplyRepository } from '../../apply/import-apply.repository';
 import { ImportApplyRunner } from '../../apply/import-apply.runner';
 import type { ImportApplyJobData } from '../../apply/import-apply.types';
@@ -35,6 +35,7 @@ import {
   type ImportRevertJobData,
   type ImportRevertRequest,
 } from '../../revert/import-revert.service';
+import { ImportRowOutcomesService } from '../../outcomes/import-row-outcomes.service';
 import { ImportRunTransitionHooks } from '../../runs/import-run-hooks';
 import { ChartOfAccountsImportTargetsRegistrar } from './chart-of-accounts.import-target';
 import { OpeningBalancesImportTargetsRegistrar, type OpeningBalancesImportTarget } from './opening-balances.import-target';
@@ -61,12 +62,14 @@ import type { OpeningCard, OpeningPlan } from './opening-balances.plan';
 
 const JOB = 'import-apply-u310-l1';
 const VOID = 'store:accounting:journal_entries:void';
+const CREATE_PERIOD = 'store:accounting:fiscal_periods:create';
 const PERMISSIONS = [
   'store:imports:revert',
   'store:accounting:chart_of_accounts:create',
   'store:accounting:journal_entries:create',
   'store:accounting:journal_entries:post',
   VOID,
+  CREATE_PERIOD,
 ];
 const CUTOFF = '31/12/2026';
 
@@ -77,6 +80,7 @@ const INDEXES: string[] = [
   ...(migration('20270315090000_import_gateway_tables_v2').match(/CREATE (?:UNIQUE )?INDEX IF NOT EXISTS "import_[^"]+"[^;]*WHERE[^;]*;/g) ?? []),
   ...(migration('20260511170000_chart_of_accounts_per_entity_uniqueness').match(/CREATE UNIQUE INDEX IF NOT EXISTS[^;]*;/g) ?? []),
   ...(migration('20270306090100_drop_legacy_org_unique_indexes').match(/CREATE UNIQUE INDEX IF NOT EXISTS "accounting_entries_[^"]*number[^"]*"[^;]*;/g) ?? []),
+  ...(migration('20260517170000_add_invoice_accounting_entity_scope').match(/CREATE UNIQUE INDEX IF NOT EXISTS "accounting_entries_source_entity_uq"[^;]*;/g) ?? []),
 ];
 const COPY_MAPPING = migration('20270504090000_opening_equity_mapping_copy');
 
@@ -116,6 +120,10 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
   let module: TestingModule;
   let prisma: StorePrismaService;
   let runner: ImportApplyRunner;
+  /** Another worker, with its own Redis: only the locks of Postgres hold it. */
+  let otherRunner: ImportApplyRunner;
+  /** What the runner reads when a job starts. */
+  const current = new FixedPermissions('all');
   let registry: ImportTargetRegistry;
   let reverts: ImportRevertService;
   let revertRunner: ImportRevertRunner;
@@ -216,8 +224,15 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
   }
 
   const first: Choice = (card) => card.options[0].value;
-  const execute = (store: SpecStore, job: ImportApplyJobData, permissions = PERMISSIONS) =>
-    inStore(store, () => runner.execute({ ...job, permissions }, JOB), { permissions });
+  /** The job always carries every permission: only what the runner reads again (`now`) may decide. */
+  const execute = async (store: SpecStore, job: ImportApplyJobData, now: readonly string[] | 'all' = 'all', worker = runner) => {
+    current.granted = now;
+    try {
+      return await inStore(store, () => worker.execute(job, JOB), { user_id: job.user_id });
+    } finally {
+      current.granted = 'all';
+    }
+  };
 
   async function load(store: SpecStore, sheets: Sheet[], choices: Record<string, Choice> = {}, chartDecisions: Record<string, string> = {}): Promise<ImportApplyJobData> {
     const job = await createRun(store, sheets, chartDecisions);
@@ -318,9 +333,12 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
     expect(INDEXES.some((sql) => sql.includes('accounting_entries_entity_number_uidx'))).toBe(true);
     for (const sql of INDEXES) await db().$executeRawUnsafe(sql);
     const locks = () => new ImportApplyLockService(new FakeRedis() as never);
-    runner = new ImportApplyRunner(
-      new ImportApplyRepository(), locks(), registry, new PrismaImportApplyTransactions(prisma), new FixedPermissions('all'), new ManualSignals(), clock,
+    expect(INDEXES.some((sql) => sql.includes('accounting_entries_source_entity_uq'))).toBe(true);
+    const worker = () => new ImportApplyRunner(
+      new ImportApplyRepository(), locks(), registry, new PrismaImportApplyTransactions(prisma), current, new ManualSignals(), clock,
     );
+    runner = worker();
+    otherRunner = worker();
     revertRunner = new ImportRevertRunner(engine, revertStore, revertTx, locks(), new FixedPermissions('all'), new ManualSignals(), clock);
   });
 
@@ -476,11 +494,11 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
 
   // ── Numeración ───────────────────────────────────────────────────────────
 
-  const waitingOn = async (pattern: string): Promise<boolean> => {
+  const waitingOn = async (pattern: string, sessions = 1): Promise<boolean> => {
     const [r] = await db().$queryRawUnsafe(
       `SELECT count(*)::int AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query ILIKE $1 AND pid <> pg_backend_pid()`, pattern,
     );
-    return r.n > 0;
+    return r.n >= sessions;
   };
   const until = async (check: () => Promise<boolean>): Promise<void> => {
     for (let i = 0; i < 400 && !(await check()); i += 1) await new Promise((r) => setTimeout(r, 25));
@@ -562,6 +580,61 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
     expect((await errorsOf(late))[0]).toMatchObject({ code: 'IMPORT_TABLE_OPENING_EXISTS' });
   });
 
+  it('dos cargas a la vez de verdad: las dos esperan el candado de apertura, una publica y la otra se queda sin escribir', async () => {
+    const store = await createStore();
+    await december(store);
+    const jobs = [await createRun(store, [balance(SQUARE)]), await createRun(store, [balance(SQUARE)])];
+    for (const job of jobs) expect(await respond(store, job, {})).toEqual([]);
+    let loading: Promise<unknown> | undefined;
+    await db().$transaction(
+      async (tx: any) => {
+        await tx.$executeRawUnsafe(`SELECT pg_advisory_xact_lock(hashtext($1::text))`, openingLockKey(store.entity));
+        loading = Promise.all([execute(store, jobs[0]), execute(store, jobs[1], 'all', otherRunner)]);
+        await until(() => waitingOn('%pg_advisory_xact_lock%accounting_entities%', 2));
+      },
+      { timeout: 60_000 },
+    );
+    await loading;
+    expect(await entriesOf(store)).toHaveLength(1);
+    const failed = (await Promise.all(jobs.map(errorsOf))).filter((e) => e.length > 0);
+    expect(failed).toHaveLength(1);
+    expect(failed[0][0]).toMatchObject({ code: 'IMPORT_TABLE_OPENING_EXISTS' });
+  });
+
+  it('un balance de 150 filas entra completo en un solo asiento, aunque la página sea de 100', async () => {
+    const store = await createStore();
+    await december(store);
+    const file = Array.from({ length: 148 }, (_, i) => dc('130505', 100, null, { third_party_tax_id: String(70_000_000 + i), third_party_name: `Cliente ${i}` }));
+    const job = await load(store, [balance([...file, dc('220505', null, 4_800), dc('310505', null, 10_000)])]);
+    expect(await errorsOf(job)).toEqual([]);
+    const [entry, ...rest] = await entriesOf(store);
+    expect(rest).toEqual([]);
+    expect(entry.accounting_entry_lines).toHaveLength(150);
+    expect([Number(entry.total_debit), Number(entry.total_credit)]).toEqual([14_800, 14_800]);
+    expect(await itemsOf(job)).toHaveLength(1);
+    expect((await db().import_runs.findUniqueOrThrow({ where: { id: job.run_id } })).counters).toMatchObject({ created: 150, errors: 0 });
+  });
+
+  it('sin permiso para crear periodos: la vista previa lo dice y, si se lo quitan después, la carga tampoco lo crea', async () => {
+    const store = await createStore();
+    const without = PERMISSIONS.filter((p) => p !== CREATE_PERIOD);
+    const said = 'No tienes permiso para crear el periodo Diciembre 2026: pide que lo creen en Contabilidad → Periodos';
+    const job = await createRun(store, [balance(SQUARE)]);
+    const seen = await preview(store, job, {}, { permissions: without });
+    expect(seen.cards).toEqual([]);
+    expect(seen.messages).toContain(said);
+    // The system resumes the analysis without permissions: the ones of the author are read.
+    const read = jest.spyOn(PrismaImportApplyPermissions.prototype, 'current');
+    expect((await preview(store, job, {}, { permissions: [] })).messages).toContain(said);
+    read.mockResolvedValue(PERMISSIONS);
+    expect((await preview(store, job, {}, { permissions: [] })).cards.map((c) => c.kind)).toEqual(['period']);
+    expect(await respond(store, job, { period: first })).toEqual([]);
+    await execute(store, job, without);
+    expect((await errorsOf(job))[0].message).toContain(said);
+    expect(await entriesOf(store)).toEqual([]);
+    expect(await db().fiscal_periods.count({ where: { accounting_entity_id: store.entity } })).toBe(0);
+  });
+
   it('un saldo inicial de cartera a la fecha de corte no cuenta como balance de apertura ni se suma', async () => {
     const store = await createStore();
     await december(store);
@@ -611,7 +684,15 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
     expect(await errorsOf(after)).toEqual([]);
     expect(await statusOf(before)).toBe('reverted');
     expect(await itemsOf(before)).toEqual([expect.objectContaining({ revert_status: 'reverted' })]);
-    expect(await db().import_reverts.findMany({ where: { run_id: before.run_id } })).toEqual([expect.objectContaining({ status: 'completed' })]);
+    const { number } = await db().import_runs.findUniqueOrThrow({ where: { id: after.run_id } });
+    const replaced_by = { public_id: after.public_id, number };
+    const [undone, ...more] = await db().import_reverts.findMany({ where: { run_id: before.run_id } });
+    expect(more).toEqual([]);
+    expect(undone).toMatchObject({ status: 'completed', scope_detail: { reason: 'replaced', replaced_by } });
+    // What the undo and the replaced import answer to the screen.
+    expect(await inStore(store, () => reverts.status(before.public_id, undone.public_id))).toMatchObject({ run_status: 'reverted', replaced_by });
+    const old = await db().import_runs.findUniqueOrThrow({ where: { id: before.run_id } });
+    expect((await inStore(store, () => new ImportRowOutcomesService(prisma).count(old))).replaced_by).toEqual(replaced_by);
     const [live, ...others] = await openingsOf(store);
     expect(others).toEqual([]);
     expect([live.source_id, linesOf(live)]).toEqual([after.run_id, [['110505', 2_000_000, 0], ['310505', 0, 2_000_000]]]);
@@ -626,6 +707,8 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
     expect(await openingsOf(store)).toHaveLength(1);
     await load(store, [balance(NEW)], { opening_exists: first });
     expect(await statusOf(before)).toBe('partially_reverted');
+    const old = await db().import_runs.findUniqueOrThrow({ where: { id: before.run_id } });
+    expect((await inStore(store, () => new ImportRowOutcomesService(prisma).count(old))).replaced_by).toEqual({ public_id: expect.any(String), number: expect.any(Number) });
   });
 
   it('sin permiso para anular asientos: 403 y nada cambia', async () => {
@@ -640,6 +723,85 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
     expect(await statusOf(before)).toBe('completed');
     expect((await openingsOf(store)).map((e) => e.source_id)).toEqual([before.run_id]);
     expect(await entriesOf(store)).toHaveLength(1);
+  });
+
+  it('la relanza otra persona: vale lo que esa persona puede hoy, y lo que reemplaza queda a su nombre', async () => {
+    const store = await createStore();
+    const before = await load(store, [balance(SQUARE)]);
+    const other = await db().users.create({
+      data: { organization_id: store.organization_id, username: `o-${tag}-${++sequence}`, email: `o-${tag}-${sequence}@harness.test`, first_name: 'Otra', last_name: 'B', password: 'not-a-real-hash' },
+    });
+    // Without «ver las de todos», the import of someone else cannot be replaced, nor is it offered.
+    const blind = await createRun(store, [balance(NEW)]);
+    expect((await preview(store, blind, {}, { user_id: other.id })).cards[0]).toMatchObject({
+      options: [expect.objectContaining({ value: 'skip' })], message: expect.stringContaining('Anula el asiento'),
+    });
+    expect(await respond(store, blind, { opening_exists: first })).toEqual([]);
+    await execute(store, { ...blind, user_id: other.id }, PERMISSIONS);
+    expect((await errorsOf(blind))[0]).toMatchObject({ http_status: 403 });
+    expect(await statusOf(before)).toBe('completed');
+
+    const job = await createRun(store, [balance(NEW)]);
+    expect(await respond(store, job, { opening_exists: first })).toEqual([]);
+    await execute(store, { ...job, user_id: other.id }, [...PERMISSIONS, 'store:imports:read']);
+    expect(await errorsOf(job)).toEqual([]);
+    expect(await db().import_reverts.findFirst({ where: { run_id: before.run_id } })).toMatchObject({ user_id: other.id });
+    expect((await openingsOf(store)).map((e) => e.source_id)).toEqual([job.run_id]);
+  });
+
+  it('un saldo manual que aparece después de responder «Reemplazar» vuelve a preguntar y no se publica nada', async () => {
+    const store = await createStore();
+    const before = await load(store, [balance(SQUARE)]);
+    const job = await createRun(store, [balance(NEW)]);
+    expect(await respond(store, job, { opening_exists: first })).toEqual([]);
+    const later = await manual(store, await wideBalance(store, 10));
+    const { id } = await tableOf(job);
+    const [card] = await db().import_decisions.findMany({ where: { table_id: id, kind: 'opening_exists' } });
+    expect((await preview(store, job, { opening_exists: card.chosen.value })).plan.pending).toMatchObject({ kind: 'opening_exists', message: expect.stringContaining(later.entry_number) });
+    await execute(store, job);
+    expect((await errorsOf(job))[0]).toMatchObject({ code: 'IMPORT_TABLE_OPENING_EXISTS' });
+    expect(await statusOf(before)).toBe('completed');
+    expect((await openingsOf(store)).map((e) => e.source_id)).toEqual([before.run_id]);
+
+    // Seen and accepted, it loads.
+    const again = await load(store, [balance(NEW)], { opening_exists: first, opening_overlap: 'load_anyway' });
+    expect(await errorsOf(again)).toEqual([]);
+    expect((await openingsOf(store)).map((e) => e.source_id)).toEqual([again.run_id]);
+  });
+
+  it('si la carga que reemplazaba falla, no se avisa que la anterior se deshizo', async () => {
+    const store = await createStore();
+    const before = await load(store, [balance(SQUARE)]);
+    const job = await createRun(store, [balance(NEW)]);
+    expect(await respond(store, job, { opening_exists: first })).toEqual([]);
+    jest.spyOn(entries, 'renumberProvisionalEntries').mockRejectedValue(new Error('se cortó'));
+    await execute(store, job);
+    // The next job of the run starts by telling what the previous one left.
+    await target().afterCommit(job.public_id, { store_id: store.store_id });
+    expect(hooks.afterMove).not.toHaveBeenCalled();
+    expect(await statusOf(before)).toBe('completed');
+    expect(await entriesOf(store)).toHaveLength(1);
+  });
+
+  it('contabilidad por organización: el balance de una tienda cuenta para la otra, que no lo puede reemplazar', async () => {
+    const store = await createStore({ puc: false });
+    await db().organizations.update({ where: { id: store.organization_id }, data: { fiscal_scope: 'ORGANIZATION', tax_id: `8${Date.now() % 100_000_000}` } });
+    const shared = await module.get(FiscalScopeService).resolveAccountingEntityForFiscal({ organization_id: store.organization_id, store_id: store.store_id });
+    const one = { ...store, entity: shared.id };
+    await inStore(one, () => module.get(DefaultChartOfAccountsSeederService).seed({ organization_id: one.organization_id, store_id: one.store_id }));
+    const slug = `u310-${tag}-${++sequence}`;
+    const second = await db().stores.create({ data: { organization_id: one.organization_id, name: slug, slug: `s-${slug}` } });
+    const two = { ...one, store_id: second.id };
+
+    const before = await load(one, [balance(SQUARE)]);
+    expect(await openingsOf(one)).toHaveLength(1);
+    const job = await createRun(two, [balance(NEW)]);
+    const { cards } = await preview(two, job);
+    expect(cards).toEqual([expect.objectContaining({ kind: 'opening_exists', message: expect.stringContaining('Anula el asiento'), options: [expect.objectContaining({ value: 'skip' })] })]);
+    await execute(two, job);
+    expect((await errorsOf(job))[0]).toMatchObject({ code: 'IMPORT_TABLE_OPENING_EXISTS' });
+    expect(await entriesOf(one)).toHaveLength(1);
+    expect(await statusOf(before)).toBe('completed');
   });
 
   it('el anterior ya no se puede deshacer (declaración presentada): no se escribe nada', async () => {
@@ -682,6 +844,58 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
   });
 
   const OWN_CHART = [chart([{ code: '110598', name: 'Caja sede' }, { code: '310598', name: 'Aportes sede' }]), balance([dc('110598', 900), dc('310598', null, 900)])];
+
+  it('§6.7: PUC → deshacer → reimportar: las cuentas se reactivan y el saldo inicial se publica', async () => {
+    const store = await createStore();
+    const before = await load(store, OWN_CHART, {}, { puc_intermediate: 'create' });
+    await undo(store, before);
+    const codes = ['110598', '310598'];
+    const states = async () => (await db().chart_of_accounts.findMany({ where: { accounting_entity_id: store.entity, code: { in: codes } }, orderBy: { code: 'asc' } })).map((a: any) => a.is_active);
+    expect(await states()).toEqual([false, false]);
+    // The balance alone still stops: nobody brings its accounts back.
+    expect((await preview(store, await createRun(store, [OWN_CHART[1]]))).messages.join()).toContain('La cuenta 110598 está inactiva');
+
+    const job = await createRun(store, OWN_CHART, { puc_intermediate: 'create' });
+    expect((await preview(store, job)).messages).toEqual([]);
+    expect(await respond(store, job, { opening_overlap: 'load_anyway' })).toEqual([]);
+    await execute(store, job);
+    expect(await errorsOf(job)).toEqual([]);
+    expect(await states()).toEqual([true, true]);
+    expect(linesOf((await openingsOf(store))[0])).toEqual([['110598', 900, 0], ['310598', 0, 900]]);
+  });
+
+  it('cuentas que desactivó una persona: solo cuentan como activas si responde «Reactivarlas»', async () => {
+    const store = await createStore();
+    await execute(store, await createRun(store, [OWN_CHART[0]], { puc_intermediate: 'create' }));
+    await db().chart_of_accounts.updateMany({ where: { accounting_entity_id: store.entity, code: { in: ['110598', '310598'] } }, data: { is_active: false } });
+    await december(store);
+    const seen = async (choice?: string) =>
+      (await preview(store, await createRun(store, OWN_CHART, { puc_intermediate: 'create', ...(choice ? { reactivate_inactive: choice } : {}) }))).messages.join();
+    expect(await seen()).toContain('La cuenta 110598 está inactiva');
+    expect(await seen('omit')).toContain('La cuenta 110598 está inactiva');
+    expect(await seen('reactivate')).toBe('');
+  });
+
+  it('un auxiliar que la tarjeta del PUC deja por fuera no cuenta como cuenta que se crea', async () => {
+    const store = await createStore();
+    await december(store);
+    const seen = async (choice: string) =>
+      (await preview(store, await createRun(
+        store,
+        [chart([{ code: '37050501', name: 'Apertura sede' }]), balance([dc('110505', 700), dc('37050501', null, 700)])],
+        { puc_leaf_mapped: choice, puc_intermediate: 'create' },
+      ))).messages.join();
+    expect(await seen('omit')).toContain('37050501 no está en tu plan de cuentas');
+    expect(await seen('create')).toBe('');
+  });
+
+  it('una cuenta a la que el PUC de la importación le agrega auxiliares ya no recibe el saldo', async () => {
+    const store = await createStore();
+    await december(store);
+    await load(store, [chart([{ code: '110598', name: 'Caja sede' }]), balance(SQUARE)], {}, { puc_intermediate: 'create' });
+    const job = await createRun(store, [chart([{ code: '11059801', name: 'Caja sede norte' }]), balance([dc('110598', 700), dc('310505', null, 700)])], { puc_intermediate: 'create' });
+    expect((await preview(store, job)).messages.join()).toContain('110598 tiene auxiliares (11059801…)');
+  });
 
   it('§9.5: deshacer solo el PUC arrastra el balance que usa sus cuentas', async () => {
     const store = await createStore();

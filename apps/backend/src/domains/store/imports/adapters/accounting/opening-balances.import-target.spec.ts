@@ -2,6 +2,7 @@ import type { ImportStagingRow } from '../../contracts/imports-contract';
 import { openingHeaderDate, provisionalPrefix } from './opening-balances.import-target';
 import {
   OPENING_BALANCES_IMPORT_FIELDS,
+  OPENING_SIDE_ISSUE,
   OPENING_VALUES,
   decideOpeningCutoff,
   planOpeningBalance,
@@ -59,7 +60,9 @@ const plan = (data: Data[], extra: Partial<OpeningPlanInput> = {}): OpeningPlan 
 const dc = (account_code: string, debit: unknown, credit: unknown = null): Data => ({ account_code, debit, credit });
 const card = (p: OpeningPlan, kind: string): OpeningCard | undefined => p.cards.find((c) => c.kind === kind);
 const messages = (p: OpeningPlan, severity?: string): string[] =>
-  [...p.rows.values()].flatMap((r) => r.issues.filter((i) => !severity || i.severity === severity).map((i) => i.message));
+  [...p.rows.values()].flatMap((r) => r.issues.filter((i) => i.code !== OPENING_SIDE_ISSUE && (!severity || i.severity === severity)).map((i) => i.message));
+/** «Se carga al débito…» of each row, `null` when it says nothing. */
+const sides = (p: OpeningPlan) => [...p.rows.values()].map((r) => r.issues.find((i) => i.code === OPENING_SIDE_ISSUE)?.message ?? null);
 const lines = (p: OpeningPlan) => p.lines.map((l) => [l.account_code, l.debit.toNumber(), l.credit.toNumber()]);
 const actions = (p: OpeningPlan) => [...p.rows.values()].map((r) => r.action);
 
@@ -290,6 +293,39 @@ describe('u3-10 · saldos iniciales, reglas de §6.7', () => {
     });
   });
 
+  describe('lo que se ve antes de contabilizar (§6.3)', () => {
+    const TOTALS = (debits: string, credits: string, difference: string) => ({ key: 'imports.notice.opening_totals', params: { debits, credits, difference } });
+
+    it('cada fila dice de qué lado queda cuando el archivo no lo escribe; con débito y crédito no hace falta', () => {
+      const p = plan([
+        { account_code: '110505', final_balance: 1100.5 },
+        { account_code: '220505', final_balance: -40 },
+        { account_code: '310505', final_balance: '-1.060,50' },
+      ]);
+      expect(sides(p)).toEqual(['Se carga al débito: $1.100,5', 'Se carga al crédito: $40', 'Se carga al crédito: $1.060,5']);
+      expect(p.notices).toEqual([TOTALS('1.100,5', '1.100,5', '0')]);
+      const written = plan(SQUARE);
+      expect(sides(written)).toEqual([null, null, null]);
+      expect(written.notices).toEqual([TOTALS('1.000.000', '1.000.000', '0')]);
+    });
+
+    it('descuadrado: la diferencia; confirmado, la línea que agrega Vendix y diferencia 0', () => {
+      const file = [dc('110505', 5000), dc('310505', null, 4000)];
+      const open = plan(file);
+      expect(open.notices).toEqual([TOTALS('5.000', '4.000', '1.000')]);
+      const ok = plan(file, { decisions: { opening_plug: open.pending!.options[0].value } });
+      expect(ok.notices).toEqual([
+        TOTALS('5.000', '5.000', '0'),
+        { key: 'imports.notice.opening_plug', params: { line: 'Cuadre de apertura', account: expect.stringMatching(/^370505/), side: 'crédito', amount: '1.000' } },
+      ]);
+    });
+
+    it('sin saber todavía cómo leer el signo no se muestran totales inventados', () => {
+      const p = plan([{ account_code: '110505', final_balance: 100 }, { account_code: '220505', final_balance: 40 }]);
+      expect([p.pending?.kind, p.notices, sides(p)]).toEqual(['balance_sign', [], [null, null]]);
+    });
+  });
+
   describe('avisos de los otros módulos', () => {
     const FILE = [dc('143505', 10), dc('130505', 10), dc('152405', 10), dc('111005', 10), dc('220505', null, 20), dc('250505', null, 20)];
     const accounts = new Map(PLAN.map((a) => [a.code, a.code === '111005' ? { ...a, bank_linked: true } : a]));
@@ -352,6 +388,17 @@ describe('u3-10 · saldos iniciales, reglas de §6.7', () => {
       expect(p.pending!.details).toMatchObject({ entry_ids: [41, 5] });
     });
 
+    it('con uno manual al lado, la respuesta nombra lo que quedará dos veces y no sirve si aparece otro', () => {
+      const [replace] = plan(SQUARE, { openings: [found(), legacy] }).pending!.options;
+      expect(replace.value).toMatch(/^replace:41\+[0-9a-f]{8}$/);
+      expect(replace.description).toContain('AE-2026-000005 no se toca: sus saldos y los de este archivo quedarán dos veces');
+      const answer = { decisions: { opening_exists: replace.value } };
+      expect(plan(SQUARE, { openings: [found(), legacy], ...answer }).pending).toBeNull();
+      expect(plan(SQUARE, { openings: [found(), legacy, { ...legacy, entry_id: 6 }], ...answer }).pending?.kind).toBe('opening_exists');
+      // Answered with the importer's alone, and one appears later.
+      expect(plan(SQUARE, { openings: [found(), legacy], decisions: { opening_exists: 'replace:41' } }).pending?.kind).toBe('opening_exists');
+    });
+
     it('otros asientos hasta el corte: `opening_overlap`', () => {
       const p = plan(SQUARE, { overlap_count: 37 });
       expect(p.pending).toMatchObject({ kind: 'opening_overlap', message: 'Ya hay 37 asientos hasta el 31/12/2026; los saldos iniciales se sumarán a ellos' });
@@ -391,6 +438,14 @@ describe('u3-10 · saldos iniciales, reglas de §6.7', () => {
       expect(c.create).toEqual({ name: 'Diciembre 2026', start_date: '2026-12-01', end_date: '2026-12-31' });
       expect(c.card?.message).toBe('Se creará el periodo Diciembre 2026. Este periodo queda aunque deshagas la importación');
       expect(c.card?.options.map((o) => o.value)).toEqual(['2026-12-31']);
+    });
+
+    it('sin permiso para crear periodos: dice cuál falta y dónde se crea, y no lo ofrece', () => {
+      const c = cut({ detected: '2026-12-31', may_create: false });
+      expect([c.create, c.card, c.error]).toEqual([null, null, 'No tienes permiso para crear el periodo Diciembre 2026: pide que lo creen en Contabilidad → Periodos']);
+      expect(cut({ may_create: false }).card).toBeNull();
+      expect(cut({ detected: '2027-01-31', may_create: false })).toMatchObject({ period_id: 1, error: null });
+      expect(cut({ chosen: '2027-01-31', may_create: false }).card?.options.map((o) => o.value)).toEqual(['2027-01-31']);
     });
 
     it('cerrado, en cierre, declarado o de un año con cierre anual', () => {

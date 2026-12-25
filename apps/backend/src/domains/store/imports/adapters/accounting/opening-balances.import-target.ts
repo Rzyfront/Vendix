@@ -1,6 +1,7 @@
 import { ConflictException, HttpException, Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
+import { DEFAULT_STORE_TIMEZONE, localDateString } from '../../../../../common/utils/store-timezone.util';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { ErrorCodes } from '../../../../../common/errors/error-codes';
 import { VendixHttpException } from '../../../../../common/errors/vendix-http.exception';
@@ -8,7 +9,6 @@ import { FiscalProcessReadinessService } from '../../../../../common/services/fi
 import { FiscalScopeService } from '../../../../../common/services/fiscal-scope.service';
 import { AccountMappingService } from '../../../accounting/account-mappings/account-mapping.service';
 import { decideMappingAccount } from '../../../accounting/account-mappings/account-mapping-resolver';
-import { natureForAccount } from '../../../accounting/chart-of-accounts/dto/create-account.dto';
 import { FiscalPeriodsService } from '../../../accounting/fiscal-periods/fiscal-periods.service';
 import {
   presentedDeclarationLabel,
@@ -23,6 +23,7 @@ import {
 } from '../../../accounting/journal-entries/journal-entries.service';
 import { splitStoredTaxId } from '../../../accounting/third-parties/third-party-search';
 import { ImportEntryReversalAdapter, withEntryReversalRetry } from '../../accounting/import-entry-reversal.adapter';
+import { PrismaImportApplyPermissions } from '../../apply/import-apply.providers';
 import { ImportTableError, type ImportApplyHandlerHooks, type ImportApplyPageCtx, type ImportApplyRowResult } from '../../apply/import-apply.types';
 import { importScopedExecuteRaw, importScopedQueryRaw, importScopedSql, tenantSql, type ImportScopedSql } from '../../common/import-tenant-sql';
 import type {
@@ -37,11 +38,13 @@ import { IMPORT_ENABLED_SCOPE, importUndoWindowOpen } from '../../contracts/impo
 import {
   IMPORT_TARGET_PERMISSIONS,
   IMPORT_UNDOABLE_STATUSES,
+  type ImportReplacedBy,
   type ImportRowIssue,
   type ImportRowValidation,
   type ImportRunEffect,
   type ImportRunItem,
   type ImportStagingRow,
+  type ImportTableNotice,
   type LaterActivity,
   type MovementKind,
   type RelationSpec,
@@ -50,21 +53,20 @@ import {
 } from '../../contracts/imports-contract';
 import { parseDateCell } from '../../normalize/value-parsers';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
-import { ImportRevertService } from '../../revert/import-revert.service';
+import { ImportRevertService, importRevertCanSeeRun } from '../../revert/import-revert.service';
 import { PosteriorActivityProbe, mergeLaterActivity } from '../../revert/posterior-activity.probe';
 import { ImportRunTransitionHooks, type ImportRunMove } from '../../runs/import-run-hooks';
 import { STAGING_IGNORED_TABLE_STATUSES, type ImportValidationPass } from '../../staging/staging.types';
 import {
   CHART_DECISION_VALUES,
+  ChartOfAccountsImportTarget,
   chosenValue,
-  classTypeNature,
-  normalizeChartCode,
-  parseNature,
-  pucTemplate,
+  type ComingAccount,
 } from './chart-of-accounts.import-target';
 import {
   OPENING_BALANCES_IMPORT_FIELDS,
   OPENING_DECISION_KINDS,
+  OPENING_SIDE_ISSUE,
   OPENING_VALUES,
   decideOpeningCutoff,
   formatDay,
@@ -166,10 +168,25 @@ interface Evaluation {
   openings: OpeningFound[];
 }
 
+type Granted = readonly string[] | 'all';
+/** Who previews (the request) or loads (what the runner read again). */
+interface Person {
+  user_id: number;
+  granted: Granted;
+}
+type ComingChartReader = Pick<ChartOfAccountsImportTarget, 'comingChart'>;
+
+/** The permission `POST /store/accounting/fiscal-periods` asks for. */
+const CREATE_PERIOD = 'store:accounting:fiscal_periods:create';
+const mayCreatePeriod = (granted: Granted): boolean => granted === 'all' || granted.includes(CREATE_PERIOD);
+
+const pickAccount = ({ code, name, account_type, nature, parent_code, is_active, accepts_entries }: ComingAccount) =>
+  ({ code, name, account_type, nature, parent_code, is_active, accepts_entries });
+
 export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportApplyHandlerHooks {
   private readonly logger = new Logger(OpeningBalancesImportTarget.name);
   /** Moves of the runs a load replaced, told once it commits. */
-  private readonly replaced = new Map<string, ImportRunMove>();
+  private readonly replaced = new Map<string, { move: ImportRunMove; revert_public_id: string }>();
 
   readonly key = 'opening_balances' as const;
   readonly movements: readonly MovementKind[] = ['opening_balance'];
@@ -193,6 +210,8 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     private readonly readiness: Pick<FiscalProcessReadinessService, 'isProcessReady'>,
     private readonly reverts: Pick<ImportRevertService, 'revertItemsInTx'>,
     private readonly hooks?: Pick<ImportRunTransitionHooks, 'afterMove'>,
+    /** The chart target, once every module registered the one it has. */
+    private readonly chart: () => ComingChartReader | null = () => null,
     private readonly reversal: ImportEntryReversalAdapter = new ImportEntryReversalAdapter(),
   ) {}
 
@@ -295,56 +314,38 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
   }
 
   /**
-   * Preview only: the accounts the chart of this import will create (its file
-   * and, with an empty plan and «Sembrar», the Colombian template), with the
-   * type and nature of §6.2: template, parent, file, class.
+   * Preview only: the plan as the chart sheets of this import will leave it.
+   * The chart target decides it with the rules of its own load: what it
+   * creates, what it brings back (§6.7 «PUC → deshacer → reimportar») and the
+   * accounts that become groups. A row its cards leave out changes nothing.
    */
-  private async addComingAccounts(db: Db, tenant: Tenant, info: TableInfo, accounts: Map<string, OpeningAccount>): Promise<void> {
-    if (info.chart_tables.length === 0) return;
-    const template = pucTemplate();
-    const coming = new Map<string, { name: string; nature: OpeningAccount['nature'] | null }>();
-    if (accounts.size === 0 && info.puc_seed === CHART_DECISION_VALUES.puc_seed.seed) {
-      for (const a of template.values()) coming.set(a.code, { name: a.name, nature: null });
+  private async addComingAccounts(db: Db, tenant: Tenant, entity_id: number | null, info: TableInfo, accounts: Map<string, OpeningAccount>): Promise<void> {
+    const chart = info.chart_tables.length > 0 ? this.chart() : null;
+    if (!chart) return;
+    const sheets = await chart.comingChart(db, { ...tenant, accounting_entity_id: entity_id }, info.run_id, info.chart_tables, info.puc_seed);
+    // The seed goes first, before the sheets of the file.
+    const seed = sheets.length - info.chart_tables.length;
+    const added = new Map<string, number>();
+    for (const [sheet, { creates, changes }] of sheets.entries()) {
+      for (const account of creates) {
+        if (accounts.has(account.code)) continue;
+        added.set(account.code, sheet);
+        accounts.set(account.code, { id: null, ...pickAccount(account) });
+      }
+      for (const { code, set } of changes) {
+        const account = accounts.get(code);
+        if (account) accounts.set(code, { ...account, ...set });
+      }
     }
-    const found = await query<{ data: Record<string, unknown> | null }>(
-      db,
-      importScopedSql`SELECT s."data" FROM "import_staging_rows" s
-        WHERE s."table_id"::text = ANY(${info.chart_tables}::text[]) AND ${tenantSql({ store_id: tenant.store_id }, 's')}
-          AND s."excluded" = false AND s."status" NOT IN ('excluded', 'error')`,
-    );
-    for (const { data } of found) {
-      const code = normalizeChartCode(data?.code);
-      if (!code) continue;
-      const nature = parseNature(data?.nature);
-      coming.set(code, { name: String(data?.name ?? code), nature: nature === 'invalid' ? null : nature });
-    }
-    const added = [...coming.keys()].filter((code) => !accounts.has(code)).sort((a, b) => a.length - b.length);
-    for (const code of added) {
-      const { name, nature } = coming.get(code)!;
-      const known = template.get(code);
-      let parent: OpeningAccount | undefined;
-      for (let n = code.length - 1; n > 0 && !parent; n -= 1) parent = accounts.get(code.slice(0, n));
-      const account_type = known?.account_type ?? parent?.account_type ?? classTypeNature(code)?.account_type;
-      if (!account_type) continue;
-      accounts.set(code, {
-        id: null,
-        code,
-        name,
-        account_type,
-        nature: (known?.nature ?? (parent && nature === null
-          ? natureForAccount({ name, account_type, parent })
-          : (nature ?? natureForAccount({ name, account_type })))) as OpeningAccount['nature'],
-        accepts_entries: true,
-        is_active: true,
-        parent_code: parent?.code ?? null,
-      });
-    }
-    // Only the leaves receive entries.
-    const above = new Set<string>();
-    for (const code of accounts.keys()) for (let n = 1; n < code.length; n += 1) above.add(code.slice(0, n));
-    for (const code of added) {
-      const account = accounts.get(code);
-      if (account) account.accepts_entries = code.length >= 6 && !above.has(code);
+    // Another sheet may bring the subaccounts of an account this import creates.
+    for (const { code, is_active } of [...accounts.values()]) {
+      const own = added.get(code);
+      if (!is_active || own === undefined) continue;
+      for (let n = 1; n < code.length; n += 1) {
+        const above = accounts.get(code.slice(0, n));
+        const from = above && added.get(above.code);
+        if (above && from !== undefined && from >= seed && from !== own) above.accepts_entries = false;
+      }
     }
   }
 
@@ -354,11 +355,12 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     entity_id: number | null,
     header: unknown,
     chosen: string | null,
+    may_create: boolean,
   ): Promise<OpeningCutoff> {
     const { assigned, detected } = openingHeaderDate(header);
-    const today = isoDay(new Date());
+    const today = localDateString(new Date(), DEFAULT_STORE_TIMEZONE);
     if (entity_id === null) {
-      return decideOpeningCutoff({ assigned, detected, chosen, today, periods: [], locked_years: new Set(), declarations: [] });
+      return decideOpeningCutoff({ assigned, detected, chosen, today, may_create, periods: [], locked_years: new Set(), declarations: [] });
     }
     const where = { organization_id, accounting_entity_id: entity_id };
     const [periods, closes, declarations] = [
@@ -374,6 +376,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
       detected,
       chosen,
       today,
+      may_create,
       periods: periods.map((p) => ({ id: p.id, name: p.name, status: p.status, start: isoDay(p.start_date), end: isoDay(p.end_date) })),
       locked_years: new Set(closes.map((c) => c.period_year)),
       declarations: declarations.map((d) => ({ start: isoDay(d.period_start), end: isoDay(d.period_end), label: presentedDeclarationLabel(d) })),
@@ -396,11 +399,21 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     return { account: found ? { code: found.code, name: found.name } : null, configured_code: item.code };
   }
 
-  /** Undoing the other import needs its own permissions (§6.3). */
-  private mayReplace(): boolean {
+  /**
+   * Who previews. An analysis the system resumes by itself (the AI came back)
+   * carries the author without permissions: they are read as the load does.
+   */
+  private async personOf(store_id: number): Promise<Person> {
     const context = RequestContextService.getContext();
-    if (context?.is_super_admin) return true;
-    return [...this.revertPermission, 'store:imports:revert'].every((permission) => !!context?.permissions?.includes(permission));
+    const user_id = Number(context?.user_id);
+    if (context?.is_super_admin) return { user_id, granted: 'all' };
+    if (context?.permissions?.length || !Number.isInteger(user_id)) return { user_id, granted: context?.permissions ?? [] };
+    return { user_id, granted: await new PrismaImportApplyPermissions(this.prisma).current({ user_id, store_id } as ImportJobSnapshot) };
+  }
+
+  /** Undoing the other import needs its own permissions (§6.3). */
+  private mayReplace(granted: Granted): boolean {
+    return granted === 'all' || [...this.revertPermission, 'store:imports:revert'].every((permission) => granted.includes(permission));
   }
 
   /**
@@ -408,10 +421,10 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
    * another import. The load asks for the permission when it replaces, to
    * answer 403 instead of asking again.
    */
-  private async openingsOf(db: Db, tenant: Tenant, entity_id: number | null, loading: boolean): Promise<OpeningFound[]> {
+  private async openingsOf(db: Db, tenant: Tenant, entity_id: number | null, person: Person, loading: boolean): Promise<OpeningFound[]> {
     if (entity_id === null) return [];
     const found = await findExistingOpenings(db, { organization_id: tenant.organization_id, accounting_entity_id: entity_id });
-    const allowed = IMPORT_ENABLED_SCOPE.undo && (loading || this.mayReplace());
+    const allowed = IMPORT_ENABLED_SCOPE.undo && (loading || this.mayReplace(person.granted));
     const out: OpeningFound[] = [];
     for (const opening of found) {
       if (opening.kind !== 'import' || opening.source_id === null) {
@@ -420,12 +433,13 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
       }
       const run = await db.import_runs.findFirst({
         where: { id: opening.source_id, store_id: tenant.store_id },
-        select: { number: true, status: true, undo_until: true },
+        select: { number: true, status: true, undo_until: true, user_id: true },
       });
       out.push({
         ...opening,
         run_number: run?.number ?? null,
-        replaceable: allowed && !!run && (IMPORT_UNDOABLE_STATUSES as readonly string[]).includes(run.status) && importUndoWindowOpen(run.undo_until, new Date()),
+        // Whoever cannot see that import cannot undo it either (§11.1).
+        replaceable: allowed && !!run && (loading || importRevertCanSeeRun(run, person.user_id, person.granted)) && (IMPORT_UNDOABLE_STATUSES as readonly string[]).includes(run.status) && importUndoWindowOpen(run.undo_until, new Date()),
       });
     }
     return out;
@@ -495,13 +509,14 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     table_id: string,
     rows: ImportStagingRow[],
     decisions: Decisions,
+    person: Person,
     loading: boolean,
   ): Promise<Evaluation> {
     const info = await this.tableInfo(db, tenant, table_id);
     const accounts = await this.planAccounts(db, tenant.organization_id, entity_id);
-    if (!loading) await this.addComingAccounts(db, tenant, info, accounts);
-    const cutoff = await this.cutoffOf(db, tenant.organization_id, entity_id, info.document_header, decisions.period ?? null);
-    const openings = await this.openingsOf(db, tenant, entity_id, loading);
+    if (!loading) await this.addComingAccounts(db, tenant, entity_id, info, accounts);
+    const cutoff = await this.cutoffOf(db, tenant.organization_id, entity_id, info.document_header, decisions.period ?? null, mayCreatePeriod(person.granted));
+    const openings = await this.openingsOf(db, tenant, entity_id, person, loading);
     const plan = planOpeningBalance({
       rows,
       accounts,
@@ -533,8 +548,9 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     // The page carries what was just edited; the rest comes from the staging.
     const own = new Map(rows.map((r) => [r.id, r]));
     const stored = await this.tableRows(db, tenant.store_id, scope.table_id);
-    const all = [...stored.map((r) => own.get(r.id) ?? r), ...rows.filter((r) => !stored.some((s) => s.id === r.id))];
-    const { plan } = await this.evaluate(db, tenant, entity_id, scope.table_id, all, (scope.decisions ?? {}) as Decisions, false);
+    const known_ids = new Set(stored.map((r) => r.id));
+    const all = [...stored.map((r) => own.get(r.id) ?? r), ...rows.filter((r) => !known_ids.has(r.id))];
+    const { plan } = await this.evaluate(db, tenant, entity_id, scope.table_id, all, (scope.decisions ?? {}) as Decisions, await this.personOf(tenant.store_id), false);
     scope.pass?.set(this.key, plan);
     return plan;
   }
@@ -550,7 +566,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
       };
       return {
         row_id: row.id,
-        status: outcome.action === 'error' ? 'error' : outcome.issues.length > 0 ? 'warning' : 'valid',
+        status: outcome.action === 'error' ? 'error' : outcome.issues.some((i) => i.code !== OPENING_SIDE_ISSUE) ? 'warning' : 'valid',
         action: outcome.action,
         existing_id: null,
         // The load decides again from the stored row: the figures stay as the file wrote them.
@@ -565,6 +581,11 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     return (await this.preview([], scope)).cards;
   }
 
+  /** The totals of the entry and the balancing line, before anything is posted (§6.3, D16). */
+  async tableNotices(scope: ImportValidateScope & ImportValidationPass): Promise<ImportTableNotice[]> {
+    return (await this.preview([], scope)).notices;
+  }
+
   // ── Load ───────────────────────────────────────────────────────────────────
 
   /**
@@ -575,11 +596,14 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
   async prepareTable(
     snapshot: Pick<ImportJobSnapshot, 'store_id' | 'organization_id' | 'user_id' | 'run_id' | 'public_id'>,
     decisions: Decisions,
+    granted: Granted = [],
   ): Promise<void> {
     const date = decisions.period;
     if (!isIsoDay(date)) return;
     const left_out = [decisions.opening_exists, decisions.opening_overlap].includes(OPENING_VALUES.skip);
     if (left_out || (await this.periods.findOpenPeriodForDate(new Date(`${date}T00:00:00Z`)))) return;
+    // The permission may have been taken away since the person accepted.
+    if (!mayCreatePeriod(granted)) return;
     try {
       await this.periods.create(monthPeriodOf(date));
       this.logger.log(`opening import ${snapshot.public_id}: period ${monthPeriodOf(date).name} created`);
@@ -600,6 +624,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     try {
       return await this.write(rows, ctx as ImportApplyPageCtx);
     } catch (error) {
+      this.replaced.delete(ctx.run_public_id);
       if (isEntryNumberConflict(error)) throw numberConflict();
       throw refusal(error) ?? error;
     }
@@ -607,6 +632,9 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
 
   private async write(rows: ImportStagingRow[], ctx: ImportApplyPageCtx): Promise<ImportApplyRowResult[]> {
     const { tx, snapshot } = ctx;
+    // An earlier attempt that rolled back replaced nothing.
+    this.replaced.delete(ctx.run_public_id);
+    const person: Person = { user_id: snapshot.user_id, granted: ctx.options.granted ?? [] };
     const tenant = { organization_id: snapshot.organization_id, store_id: snapshot.store_id };
     const decisions = ctx.options.decisions;
     const table_id = String(rows[0].table_id);
@@ -618,7 +646,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
         WHERE "id" = ${entity_id} AND ${tenantSql({ organization_id: tenant.organization_id })}`,
     );
     const all = await this.tableRows(tx, tenant.store_id, table_id);
-    const { plan, cutoff, openings } = await this.evaluate(tx, tenant, entity_id, table_id, all, decisions, true);
+    const { plan, cutoff, openings } = await this.evaluate(tx, tenant, entity_id, table_id, all, decisions, person, true);
 
     const waiting = plan.pending;
     if (waiting?.kind === 'fiscal_not_ready') throw new ImportTableError('IMPORT_FISCAL_NOT_READY', waiting.message);
@@ -643,10 +671,10 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
 
     const run = await tx.import_runs.findFirstOrThrow({
       where: { public_id: ctx.run_public_id, store_id: tenant.store_id },
-      select: { id: true },
+      select: { id: true, public_id: true, number: true },
     });
     const own = openings.find((o) => o.kind === 'import');
-    if (own) await this.replace(own, ctx);
+    if (own) await this.replace(own, ctx, person, { public_id: run.public_id, number: run.number });
 
     const parties = await this.partiesOf(tx, tenant, plan.lines);
     const day = formatDay(cutoff.date);
@@ -706,8 +734,8 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
   }
 
   /** «Reemplazar»: undoes the opening of the other import in this transaction, or throws. */
-  private async replace(opening: OpeningFound, ctx: ImportApplyPageCtx): Promise<void> {
-    if (!this.mayReplace()) {
+  private async replace(opening: OpeningFound, ctx: ImportApplyPageCtx, person: Person, by: ImportReplacedBy): Promise<void> {
+    if (!this.mayReplace(person.granted)) {
       throw new VendixHttpException(ErrorCodes.AUTH_PERM_001, 'No tienes permiso para reemplazar los saldos iniciales de otra importación.');
     }
     const [item] = await query<ImportRunItem & { id: unknown; table_id: unknown; applied_at: unknown }>(
@@ -723,11 +751,11 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
       ctx.tx,
       [{ ...item, id: Number(item.id), table_id: String(item.table_id), applied_at: new Date(item.applied_at as string).toISOString() }],
       'replaced',
-      { now: new Date(), user_id: ctx.snapshot.user_id },
+      { now: new Date(), user_id: person.user_id, granted: person.granted, replaced_by: by },
     );
     const mark = result.marks.find((m) => m.item_id === Number(item.id));
     if (mark?.status !== 'reverted') throw blocked(REPLACE_BLOCKS[mark?.reason ?? ''] ?? 'ya no se pueden deshacer');
-    if (result.move) this.replaced.set(ctx.run_public_id, result.move);
+    if (result.move) this.replaced.set(ctx.run_public_id, { move: result.move, revert_public_id: result.revert_public_id });
   }
 
   /** The final number, last step before the commit (§6.1). */
@@ -737,16 +765,26 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     try {
       await this.entries.renumberProvisionalEntries(ctx.tx, id, provisionalPrefix(ctx.run_public_id));
     } catch (error) {
+      this.replaced.delete(ctx.run_public_id);
       if (isEntryNumberConflict(error)) throw numberConflict();
       throw error;
     }
   }
 
-  /** The replaced run moved: its author and the screen find out after the commit. */
-  async afterCommit(run_public_id: string): Promise<void> {
-    const move = this.replaced.get(run_public_id);
+  /**
+   * The replaced run moved: its author and the screen find out after the
+   * commit. The runner also calls this when a cut load resumes, so what the
+   * books do not have (a transaction that rolled back) is never announced.
+   */
+  async afterCommit(run_public_id: string, snapshot: Pick<ImportJobSnapshot, 'store_id'>): Promise<void> {
+    const done = this.replaced.get(run_public_id);
     this.replaced.delete(run_public_id);
-    if (move) await this.hooks?.afterMove(move);
+    if (!done) return;
+    const kept = await (this.prisma.withoutScope() as unknown as Db).import_reverts.findFirst({
+      where: { public_id: done.revert_public_id, store_id: snapshot.store_id },
+      select: { id: true },
+    });
+    if (kept) await this.hooks?.afterMove(done.move);
   }
 
   // ── Third parties: linked, never created ───────────────────────────────────
@@ -916,6 +954,10 @@ export class OpeningBalancesImportTargetsRegistrar implements OnModuleInit {
         this.readiness,
         this.reverts,
         this.hooks,
+        () => {
+          const chart = this.registry.get('chart_of_accounts');
+          return chart instanceof ChartOfAccountsImportTarget ? chart : null;
+        },
       ),
     );
   }

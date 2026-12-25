@@ -1062,6 +1062,46 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       }
     });
 
+    it('«Reemplazar» pide escribir CARGAR solo si quedan saldos viejos al lado, y uno nuevo vuelve a preguntar', async () => {
+      const w = build({ handlers: [products, balances] });
+      const { run, tableId } = await analyzed(w, AUTHOR, [['110505']], OPENING);
+      const ask = (value: string) =>
+        asUser(AUTHOR, async () =>
+          w.decisions.ensure(await w.access.reload(run), {
+            kind: 'opening_exists', table_id: tableId, impact: 'high', options: [{ value, label: 'Reemplazar' }, { value: 'skip', label: 'Cancelar' }],
+          }),
+        );
+      const card = await ask('replace:41');
+      expect(w.decisions.toView(card as any).requires_typed_confirmation).toBe(false);
+      expect(w.decisions.requiresTypedConfirmation('opening_exists', 'replace:41')).toBe(false);
+      await asUser(AUTHOR, () => w.decisions.choose(run.id, card.id, 'replace:41'));
+      expect(await ask('replace:41')).toMatchObject({ status: 'resolved' });
+
+      const beside = await ask('replace:41+0a1b2c3d');
+      expect(beside).toMatchObject({ status: 'open', chosen: null });
+      expect(w.decisions.toView(beside as any).requires_typed_confirmation).toBe(true);
+      expect(w.decisions.requiresTypedConfirmation('opening_exists', 'replace:41+0a1b2c3d')).toBe(true);
+      expect(w.decisions.requiresTypedConfirmation('opening_exists', 'skip')).toBe(false);
+    });
+
+    it('los totales del balance salen en la tabla, se reemplazan al validar otra vez y respetan los demás avisos', async () => {
+      let difference = '1.000';
+      const told = Object.assign(
+        fakeHandler({ key: 'opening_balances', fields: [field('account_code', 'Cuenta', true, ['cuenta'])], matchKeys: [], movements: ['opening_balance'] }),
+        { tableNotices: jest.fn(async () => [{ key: 'imports.notice.opening_totals', params: { debits: '5.000', credits: '4.000', difference } }]) },
+      );
+      const w = build({ handlers: [products, told] });
+      const other = { key: 'imports.notice.remembered', params: { date: '2026-12-04' } };
+      const { run, tableId } = await analyzed(w, AUTHOR, [['110505']], { ...OPENING, decided_by: { notices: [other] } });
+      const notices = async () => {
+        await asUser(AUTHOR, async () => w.validation.validateTable((await w.access.reload(run)) as any, tableId));
+        return (await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)))).tables[0].notices;
+      };
+      expect(await notices()).toEqual([other, { key: 'imports.notice.opening_totals', params: { debits: '5.000', credits: '4.000', difference: '1.000' } }]);
+      difference = '0';
+      expect(await notices()).toEqual([other, { key: 'imports.notice.opening_totals', params: { debits: '5.000', credits: '4.000', difference: '0' } }]);
+    });
+
     it('cuando cambia el PUC de la importación, el balance se valida otra vez; con productos no', async () => {
       const w = build({ handlers: [products, accounts, balances] });
       const { run } = await analyzed(w, AUTHOR, [['110505'], ['310505']], OPENING);

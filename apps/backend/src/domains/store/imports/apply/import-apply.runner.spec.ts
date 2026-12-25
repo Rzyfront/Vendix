@@ -435,7 +435,9 @@ describeTwoStores('ImportApplyRunner · Postgres', () => {
       const env = await makeEnv(h, (e) => [
         widgetHandler(e, 'chart_of_accounts', {
           atomicity: 'table',
-          prepareTable: async (snapshot) => {
+          prepareTable: async (snapshot, _decisions, granted) => {
+            // The permissions read when the job starts, never the ones it was queued with.
+            expect(granted).toBe('all');
             calls.push(`prepare:${snapshot.store_id}`);
             if (down) throw new Error('siembra caída');
           },

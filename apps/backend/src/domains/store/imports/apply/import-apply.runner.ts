@@ -327,6 +327,8 @@ const isSaveOnly = (run: ImportApplyRunRow): boolean =>
 interface LoadState {
   run: ImportApplyRunRow;
   data: ImportApplyJobData;
+  /** Permissions of the person, read again when this job started. */
+  granted: readonly string[] | 'all';
   jobId: string;
   keys: string[];
   started: number;
@@ -536,6 +538,7 @@ export class ImportApplyRunner {
       const state: LoadState = {
         run: current,
         data,
+        granted,
         jobId,
         keys,
         started,
@@ -963,7 +966,7 @@ export class ImportApplyRunner {
     const { run, jobId } = state;
     if (!(await this.repo.isOwner(this.tx.base(), run.store_id, run.id, jobId))) return { kind: 'lost' };
     try {
-      await this.retryTransient(IMPORT_RETRY_BACKOFF_MS, () => handler.prepareTable!(state.data, decisions));
+      await this.retryTransient(IMPORT_RETRY_BACKOFF_MS, () => handler.prepareTable!(state.data, decisions, state.granted));
       return null;
     } catch (error) {
       this.logger.error(`[ImportApply] run=${run.public_id} table=${plan.table.id} prepare: ${(error as Error)?.message}`, (error as Error)?.stack);
@@ -1110,6 +1113,7 @@ export class ImportApplyRunner {
         movement: plan.table.movement,
         decisions,
         store_ids: [state.run.store_id, ...plan.affected_store_ids],
+        granted: state.granted,
       },
     };
   }

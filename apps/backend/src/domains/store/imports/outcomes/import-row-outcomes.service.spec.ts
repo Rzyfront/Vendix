@@ -26,3 +26,29 @@ describe('reintentos que muestra el resultado (u5-04a)', () => {
     ]);
   });
 });
+
+/**
+ * Como contador que reemplazó sus saldos iniciales, quiero que la importación
+ * anterior diga cuál la reemplazó y no que yo la deshice (u3-10).
+ */
+describe('importación reemplazada por otra (u3-10)', () => {
+  const by = { public_id: 'imp_9', number: 131 };
+  const replacedBy = async (status: string, reverts: unknown[]) => {
+    const prisma = { import_runs: { findMany: jest.fn(async () => []) }, import_reverts: { findMany: jest.fn(async () => reverts) } };
+    const run = { id: 1, tally: null, parent_run_id: null, row_count: 10, status };
+    return (await new ImportRowOutcomesService(prisma as any).count(run as any)).replaced_by;
+  };
+  const replaced = { scope_detail: { reason: 'replaced', replaced_by: by }, counts: { reverted: 1 } };
+
+  it.each(['reverted', 'partially_reverted'])('%s: dice el número', async (status) => {
+    expect(await replacedBy(status, [replaced])).toEqual(by);
+    // A later try that undid nothing does not change who did it.
+    expect(await replacedBy(status, [{ scope_detail: {}, counts: { reverted: 0 } }, replaced])).toEqual(by);
+  });
+
+  it('deshecha a mano, guardada antes de este dato o viva: no dice nada', async () => {
+    expect(await replacedBy('reverted', [{ scope_detail: {}, counts: { reverted: 3 } }, replaced])).toBeUndefined();
+    expect(await replacedBy('reverted', [{ scope_detail: { reason: 'replaced' }, counts: { reverted: 1 } }])).toBeUndefined();
+    expect(await replacedBy('completed', [replaced])).toBeUndefined();
+  });
+});

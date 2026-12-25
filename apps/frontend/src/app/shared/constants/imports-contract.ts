@@ -1849,6 +1849,12 @@ export interface ImportRetryLink {
   text: string;
 }
 
+/** «Saldos iniciales reemplazados por la importación #N». */
+export interface ImportReplacedBy {
+  public_id: string;
+  number: number;
+}
+
 export interface ImportRunCountView {
   /** `null` until the load ends. */
   tally: ImportRunTallyView | null;
@@ -1856,6 +1862,8 @@ export interface ImportRunCountView {
   retry_of: ImportRetryLink | null;
   /** Runs that retried rows of this one. */
   retries: ImportRetryLink[];
+  /** Import whose «Reemplazar» undid this one; absent when the person undid it. */
+  replaced_by?: ImportReplacedBy;
 }
 
 export interface ImportStockEntryAccount {

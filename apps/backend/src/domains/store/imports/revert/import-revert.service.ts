@@ -27,6 +27,7 @@ import {
   type EffectKind,
   type ImportItemRevertStatus,
   type ImportNotificationType,
+  type ImportReplacedBy,
   type ImportRevertNode,
   type ImportRevertPreview,
   type ImportRevertRecords,
@@ -208,6 +209,8 @@ export interface ImportRevertScopeDetail {
   retry?: ImportRevertRetry;
   /** The atomic «Reemplazar» edge (u3-10). */
   reason?: 'replaced';
+  /** The import that took its place, with the number the person sees. */
+  replaced_by?: ImportReplacedBy;
   /** Why the undo stopped without finishing its scope. */
   stop?: ImportRevertStopCode;
   /** Rows of a cut load nobody could recognise when it started: they stay, to check by hand. */
@@ -1842,6 +1845,8 @@ export interface ImportRevertView {
   stop: ImportRevertStopCode | null;
   /** Rows of a cut load whose record we could not recognise: they stay, to check by hand. */
   unrecognised: number;
+  /** The import that replaced what this undo took out; absent when the person undid it. */
+  replaced_by?: ImportReplacedBy;
   /** How the undos so far left the whole import, in the records of its preview; only once this one ended. */
   so_far?: ImportRevertRecords[];
 }
@@ -2320,6 +2325,8 @@ export class ImportRevertService {
       granted?: readonly string[] | 'all';
       /** Proof of the caller's retry loop (u3-02): accounting handlers need it. */
       attempt?: EntryReversalAttempt;
+      /** Import that takes the place of these records, told on the undone one. */
+      replaced_by?: ImportReplacedBy;
     } = {},
   ): Promise<ImportRevertInTxResult> {
     assertImportUndoOn();
@@ -2367,6 +2374,7 @@ export class ImportRevertService {
         nodes: [...new Set(own.map((i) => i.node))],
         targets: [...new Set(own.map((i) => i.target))],
         reason,
+        ...(options.replaced_by ? { replaced_by: options.replaced_by } : {}),
       },
       status: 'running',
       counts: emptyCounts(own.length),
@@ -2658,6 +2666,7 @@ export class ImportRevertService {
       run_status: runStatus,
       stop: revert.scope_detail.stop ?? null,
       unrecognised: revert.scope_detail.unrecognised ?? 0,
+      ...(revert.scope_detail.replaced_by ? { replaced_by: revert.scope_detail.replaced_by } : {}),
     };
   }
 }
