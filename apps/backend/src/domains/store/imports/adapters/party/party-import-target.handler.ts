@@ -29,6 +29,7 @@ import type {
   ImportValidateScope,
   RevertCtx,
 } from '../../contracts/import-target-handler.types';
+import type { RevertItemReference } from '../../revert/posterior-activity.probe';
 import type {
   FieldSpec,
   ImportRowValidation,
@@ -839,6 +840,14 @@ export class SuppliersImportTarget extends MatchedPartyImportTarget<SuppliersImp
 /** Members (writer `MemberBulkScannerService.commitRoster`). */
 export class MembershipsImportTarget extends PartyImportTarget<MembershipsImportTargetAdapter> {
   override readonly maxRowsPerPage = PERSON_ROWS_PER_PAGE;
+
+  /**
+   * The undo engine asks THIS handler, the registered one: without the hook it
+   * takes every membership of the run as a user of every plan and customer.
+   */
+  revertReferences(items: ImportRunItem[], ctx: Pick<RevertCtx, 'tx'>): Promise<RevertItemReference[]> {
+    return this.adapter.revertReferences(items, ctx);
+  }
 
   protected async write(
     rows: ImportStagingRow[],
