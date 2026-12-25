@@ -1151,9 +1151,11 @@ export class WebhookHandlerService {
       const booked = bookedPaymentAmount(payment.gateway_response, Number(payment.amount));
       // QUI-1397 — paga otra vez una parte devuelta: asienta solo esa parte.
       const again =
-        recognized || reservedPos || booked >= Number(order.grand_total)
+        recognized || reservedPos
           ? null
-          : await this.returnedSaleShare(client, order.id, payment.id, booked);
+          : await this.returnedSaleShare(
+              client, order.id, payment.id, booked, booked >= Number(order.grand_total),
+            );
       const saleShare = recognized
         ? {
             ...recognized,
@@ -1252,20 +1254,27 @@ export class WebhookHandlerService {
 
   /**
    * QUI-1397 — parte de la venta que cobra un pago menor que la orden, cuando la
-   * orden devolvió antes un cobro sin productos y volvió a deberlo. `null` = el pago
-   * asienta lo de siempre.
+   * orden devolvió antes un cobro sin productos y volvió a deberlo o lo dejó como
+   * descuento. En ese último caso también aplica a un pago igual al total (`whole`): el
+   * cobro devuelto ya asentó su propina y su envío. `null` = asienta lo de siempre.
    */
   private async returnedSaleShare(
     client: Prisma.TransactionClient | ReturnType<StorePrismaService['withoutScope']>,
     order_id: number,
     payment_id: number,
     amount: number,
+    whole: boolean,
   ): Promise<PaymentReceivedSaleFields | null> {
     const refunds = await client.refunds?.findMany({
       where: { order_id, state: 'completed' },
-      select: { gateway_response: true },
+      select: { gateway_response: true, order_discount_amount: true },
     });
-    if (!refunds?.some((row) => readReturnedCharge(row.gateway_response)?.left_debt)) return null;
+    const applies = refunds?.some(
+      (row) =>
+        Number(row.order_discount_amount ?? 0) > 0 ||
+        (!whole && readReturnedCharge(row.gateway_response)?.left_debt),
+    );
+    if (!applies) return null;
     const sale = await resolvePaymentReceivedSaleFields(client, { order_id, payment_id, amount });
     return saleShareMatches(sale, amount) && (!sale.tax_amount || sale.tax_breakdown?.length)
       ? sale

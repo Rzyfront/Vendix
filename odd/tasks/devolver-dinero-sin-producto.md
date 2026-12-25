@@ -36,7 +36,10 @@ sin que el cliente devuelva el producto, para que no quede debiendo una plata qu
 
 - 2026-12-25: regla compartida, endpoints `refund/money` y `refunds/:id/discount`, contabilidad,
   reportes, caja, nota crédito, Vex y pantalla. Migraciones `20270605120000` y `20270605120100`.
-- Un cobro parcial que no guardó su porción de venta puede dejar 1 centavo de redondeo entre base
-  e IVA; el dinero y el total cuadran exactos.
+- Un cobro parcial que no guardó su porción de venta puede dejar unos centavos (hasta 5) de
+  redondeo entre cuentas; el dinero y el total cuadran exactos.
 - 2026-12-25: «Ganancias» reconoce costo e IVA por avance acumulado de lo pagado, así los días no
   suman más del 100 %. Cancelar un producto se lleva su parte del descuento por devolución.
+- 2026-12-25: un pago después de un descuento, con propina o envío, asienta lo que de verdad falta: se
+  reproduce lo que asentó cada cobro sobre el pedido antes de rebajarlo (`saleAfterDiscounts`).
+  Cartera respeta el acuerdo de pago y no da por vencido lo que vence hoy.

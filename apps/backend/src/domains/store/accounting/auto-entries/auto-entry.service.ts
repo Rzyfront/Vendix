@@ -7614,10 +7614,12 @@ export class AutoEntryService {
       ],
       db,
     );
+    // One that only gave back tip never touched the sale.
     const reversals = entries.filter(
       (entry) =>
         entry.source_type === 'refund.completed' &&
-        !entry.lines.some((line) => line.description === RETURNED_COLLECTION_LINE),
+        !entry.lines.some((line) => line.description === RETURNED_COLLECTION_LINE) &&
+        entry.lines.some((line) => saleReversalLine(line)),
     );
     if (!reversals.length) return false;
     const first = Math.min(...reversals.map((entry) => entry.entry_id ?? Infinity));

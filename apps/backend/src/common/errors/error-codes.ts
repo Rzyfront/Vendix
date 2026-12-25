@@ -3197,6 +3197,12 @@ export const ErrorCodes = {
     devMessage:
       'El descuento no puede pasar del valor de los productos. Baja el valor o deja que el cliente lo siga debiendo.',
   },
+  REF_ORDER_EFFECT_PRODUCTS_001: {
+    code: 'REF_ORDER_EFFECT_PRODUCTS_001',
+    httpStatus: 409,
+    devMessage:
+      'Lo devuelto pasa del valor de los productos, y el descuento no cubre el envío ni la propina. El cliente lo sigue debiendo.',
+  },
   REF_ORDER_EFFECT_NO_DEBT_001: {
     code: 'REF_ORDER_EFFECT_NO_DEBT_001',
     httpStatus: 409,

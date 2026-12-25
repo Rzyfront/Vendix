@@ -36,6 +36,7 @@ import {
   hasChargeInProgress,
   hasOpenTable,
   orderEffectData,
+  planReturnedMoneyDiscount,
   previewOrderEffects,
   readReturnedMoneyOrder,
   returnedMoneyDebt,
@@ -293,6 +294,8 @@ export class ReturnedMoneyService {
     if (hasOpenTable(sale)) return ErrorCodes.REF_ORDER_EFFECT_TABLE_001;
     if (debt.paid_again) return ErrorCodes.REF_ORDER_EFFECT_PAID_001;
     if (hasChargeInProgress(sale, debt.cents)) return ErrorCodes.REF_ORDER_EFFECT_CHARGING_001;
+    // El valor ya se devolvió: aquí no se puede bajar para que quepa en los productos.
+    if (!planReturnedMoneyDiscount(sale, debt.cents)) return ErrorCodes.REF_ORDER_EFFECT_PRODUCTS_001;
     return null;
   }
 
