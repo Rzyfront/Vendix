@@ -323,6 +323,7 @@ src/domains/store/service-sessions/utils/session-order-lines.util.spec.ts
 src/domains/store/settings/rut-scanner.service.spec.ts
 src/domains/store/stores/stores.dashboard-stats.spec.ts
 src/domains/store/tables/dto/bulk-create-tables.dto.spec.ts
+src/domains/store/tables/dto/update-table-positions.dto.spec.ts
 src/domains/store/tables/table-sessions.controller.spec.ts
 src/domains/store/tables/table-sessions.service.spec.ts
 src/domains/store/tables/tables.service.spec.ts

@@ -492,8 +492,10 @@
 **/restaurant-ops/tables/pages/tables-floor-page/tables-floor-page.actions.spec.ts
 **/restaurant-ops/tables/pages/tables-floor-page/tables-floor-page.component.spec.ts
 **/restaurant-ops/tables/pages/tables-floor-page/tables-floor-page.embedded.spec.ts
+**/restaurant-ops/tables/pages/tables-manage-page/tables-manage-page.positions.spec.ts
 **/restaurant-ops/tables/services/admin-tables-sse.service.spec.ts
 **/restaurant-ops/tables/services/tables-informal-notes.service.spec.ts
+**/restaurant-ops/tables/utils/floor-layout.util.spec.ts
 **/restaurant-ops/tables/utils/next-booking.util.spec.ts
 **/restaurant-ops/tables/utils/table-actions.util.spec.ts
 **/reviews/review-summary.component.spec.ts
