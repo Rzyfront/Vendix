@@ -538,6 +538,8 @@ export interface VendorSupportDocument {
   account_code: string;
   description: string | null;
   has_pdf: boolean;
+  approved_journal_entry_id?: number | null;
+  paid_journal_entry_id?: number | null;
   /** Solo al aprobar: por qué el envío automático no arrancó. */
   send_error?: string | null;
   fiscal_outcome: VendorSupportFiscalOutcome;
@@ -552,6 +554,8 @@ export interface VendorSupportDocument {
     can_edit: boolean;
     can_correct: boolean;
     can_transmit: boolean;
+    /** Aprobado o pagado, pero su asiento no entró: se puede repetir. */
+    can_post_entry?: boolean;
     void_blocked_reason: string | null;
   };
 }
@@ -570,6 +574,8 @@ export interface PlatformWithholdingConcept {
   /** Fracción (0.1 = 10 %). */
   rate: number;
   withholding_type: string;
+  /** Base mínima en pesos en el año de la compra; 0 si no hay. */
+  min_base?: number;
 }
 
 export interface VendorSupportFiscalQuery {

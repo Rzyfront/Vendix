@@ -450,6 +450,28 @@ export class PlatformSupportDocumentComponent {
           this.detailOpen.set(false);
           this.toast.success('Documento soporte eliminado');
           break;
+        case 'post-entry': {
+          // Aprobar de nuevo solo registra los asientos que falten.
+          await firstValueFrom(
+            this.fiscal.runVendorSupportDocumentAction(doc.id, 'approve'),
+          );
+          const current = await firstValueFrom(
+            this.fiscal.getVendorSupportDocument(doc.id),
+          );
+          if (this.selected()?.id === doc.id) this.selected.set(current);
+          const posted =
+            current.approved_journal_entry_id &&
+            (current.status !== 'paid' || current.paid_journal_entry_id);
+          if (posted) {
+            this.toast.success('Documento soporte contabilizado');
+          } else {
+            this.toast.warning(
+              'Revisa que la contabilidad de Vendix esté activa y tenga sus cuentas configuradas.',
+              'No se pudo contabilizar',
+            );
+          }
+          break;
+        }
         default: {
           const result = await firstValueFrom(
             this.fiscal.runVendorSupportDocumentAction(doc.id, action),

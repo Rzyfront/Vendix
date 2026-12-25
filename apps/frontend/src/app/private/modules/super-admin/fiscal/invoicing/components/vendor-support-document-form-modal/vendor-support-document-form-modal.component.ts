@@ -70,6 +70,14 @@ const NIT_PATTERN = Validators.pattern(/^[\d.\s]+$/);
 const FOREIGN_ID_PATTERN = Validators.pattern(/^[A-Za-z\d.\s-]+$/);
 const COLOMBIA_POSTAL_PATTERN = Validators.pattern(/^\s*\d{6}\s*$/);
 
+interface WithholdingPreview {
+  id: number;
+  name: string;
+  amount: number;
+  /** Base mínima del concepto, solo si la compra no llega a ella. */
+  min_base?: number;
+}
+
 /**
  * Crea, edita o corrige un documento soporte de Vendix. Los totales de la
  * pantalla son una vista previa: el servidor los vuelve a calcular al guardar.
@@ -201,7 +209,7 @@ export class VendorSupportDocumentFormModalComponent {
   });
 
   /** Retenciones elegidas, con la tarifa vigente en la fecha de la compra. */
-  readonly withholdings = computed(() => {
+  readonly withholdings = computed<WithholdingPreview[]>(() => {
     // Al corregir ya están contabilizadas: se muestran las guardadas.
     if (this.correcting()) {
       return (this.document()?.withholdings ?? []).map((line) => ({
@@ -232,6 +240,10 @@ export class VendorSupportDocumentFormModalComponent {
         id,
         name: concept.name,
         amount: base.times(concept.rate).toDecimalPlaces(2).toNumber(),
+        // Solo avisa: quien registra la compra decide si la retiene.
+        min_base: subtotal.lessThan(concept.min_base ?? 0)
+          ? concept.min_base
+          : undefined,
       };
     });
   });

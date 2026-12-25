@@ -20,6 +20,13 @@
         </app-alert-banner>
       }
 
+      @if (doc.actions.can_post_entry) {
+        <app-alert-banner variant="warning" heading="Falta en la contabilidad">
+          El documento quedó {{ doc.status === 'paid' ? 'pagado' : 'aprobado' }},
+          pero su asiento no se registró. Toca «Contabilizar».
+        </app-alert-banner>
+      }
+
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div>
           <p class="text-text-secondary">Proveedor</p>
@@ -133,6 +140,12 @@
         <app-button variant="outline" size="sm" [disabled]="!!busy()" (clicked)="action.emit('edit')">
           <app-icon slot="icon" name="pencil" [size]="14"></app-icon>
           {{ doc.actions.can_edit ? 'Editar' : 'Corregir' }}
+        </app-button>
+      }
+      @if (doc.actions.can_post_entry) {
+        <app-button variant="outline" size="sm" [disabled]="!!busy()" [loading]="busy() === 'post-entry'" (clicked)="action.emit('post-entry')">
+          <app-icon slot="icon" name="book-open" [size]="14"></app-icon>
+          Contabilizar
         </app-button>
       }
       @if (doc.status === 'approved') {

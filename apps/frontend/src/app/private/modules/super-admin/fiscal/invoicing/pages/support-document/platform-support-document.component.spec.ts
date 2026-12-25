@@ -267,6 +267,31 @@ describe('Documento soporte de la plataforma', () => {
     expect(toast.success).not.toHaveBeenCalled();
   });
 
+  it('«Contabilizar» registra lo que falta sin preguntar por el envío', async () => {
+    auto = true;
+    api.runVendorSupportDocumentAction.and.returnValue(of({}));
+    api.getVendorSupportDocument.and.returnValue(
+      of(doc({ approved_journal_entry_id: 5 })),
+    );
+    const { componentInstance: view } = await render();
+    await view.run('post-entry', doc());
+    expect(dialog.confirm).not.toHaveBeenCalled();
+    expect(api.runVendorSupportDocumentAction).toHaveBeenCalledOnceWith(
+      7,
+      'approve',
+    );
+    expect(toast.success).toHaveBeenCalledOnceWith(
+      'Documento soporte contabilizado',
+    );
+
+    api.getVendorSupportDocument.and.returnValue(of(doc()));
+    await view.run('post-entry', doc());
+    expect(toast.warning).toHaveBeenCalledWith(
+      jasmine.any(String),
+      'No se pudo contabilizar',
+    );
+  });
+
   it('no anula ni elimina sin confirmar', async () => {
     dialog.confirm.and.resolveTo(false);
     const { componentInstance: view } = await render();
@@ -446,6 +471,28 @@ describe('Documento soporte de la plataforma', () => {
         payable: 109000,
       });
       expect(form.withholdingPick.value).toBeNull();
+    });
+
+    it('avisa si la compra no llega a la base mínima, sin quitar la retención', async () => {
+      api.listWithholdingConcepts.and.returnValue(
+        of([
+          {
+            id: 9,
+            code: 'COM',
+            name: 'Compras',
+            rate: 0.025,
+            withholding_type: 'retefuente',
+            min_base: 500000,
+          },
+        ]),
+      );
+      const form = await openForm(doc({ status: 'pending' }));
+      form.withholdingPick.setValue(9);
+      expect(form.withholdings()[0]).toEqual(
+        jasmine.objectContaining({ amount: 2500, min_base: 500000 }),
+      );
+      form.items.at(0).controls.unit_price.setValue(250000);
+      expect(form.withholdings()[0].min_base).toBeUndefined();
     });
 
     it('al corregir un rechazado bloquea los valores y guarda los datos nuevos', async () => {

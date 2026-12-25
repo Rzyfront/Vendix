@@ -161,8 +161,9 @@ export class VendorSupportFiscalService {
         })
       : null;
 
-    const [accepted, errors, pending] = await Promise.all([
+    const [accepted, accepted_test, errors, pending] = await Promise.all([
       this.countTransmissions(['accepted']),
+      this.countTransmissions(['accepted'], 'test'),
       this.countTransmissions(['error', 'rejected']),
       this.countTransmissions(['queued', 'retrying', 'submitted', 'signing', 'signed']),
     ]);
@@ -193,7 +194,8 @@ export class VendorSupportFiscalService {
       accounting_entity_id: platform?.accounting_entity_id ?? null,
       dian_config: config ? this.maskConfig(config) : null,
       resolution,
-      stats: { accepted, errors, pending },
+      // Una prueba en Sandbox no es un documento aceptado.
+      stats: { accepted: accepted - accepted_test, errors, pending },
     };
   }
 
@@ -702,11 +704,17 @@ export class VendorSupportFiscalService {
     }
   }
 
-  private async countTransmissions(statuses: string[]): Promise<number> {
+  private async countTransmissions(
+    statuses: string[],
+    environment?: 'test',
+  ): Promise<number> {
     return this.prisma.withoutScope().fiscal_transmissions.count({
       where: {
         source_type: 'vendor_support_document',
         transmission_status: { in: statuses as any },
+        ...(environment && {
+          provider_response: { path: ['environment'], equals: environment },
+        }),
       },
     });
   }
@@ -1104,15 +1112,12 @@ export class VendorSupportFiscalService {
   /**
    * QUI-INC — el tributo del DOCUMENTO SOPORTE, que va FIRMADO a la DIAN.
    *
-   * ## Por qué no hay "fila fuente" que leer
+   * ## De dónde sale la tarifa
    *
-   * `vendor_support_documents` no tiene desglose de tributos: sus únicas
-   * columnas fiscales son los tres escalares de cabecera —`subtotal`,
-   * `tax_amount`, `total`— (ver `schema.prisma`). No hay `tax_rate`, no hay
-   * `tax_type`, no hay filas hijas ni FK hacia una compra que las tenga:
-   * `CreateVendorSupportDocumentDto` captura tres números y un `account_code`.
-   * Así que aquí NO existe la fila fuente contra la que
-   * `vendix-tax-typing` manda resolver el default.
+   * Desde QUI-1377 el documento guarda la tarifa elegida (`tax_rate`) y sus
+   * ítems: se usa esa. Lo que sigue aplica solo a los documentos anteriores,
+   * que no la tienen: apenas guardaron `subtotal`, `tax_amount` y `total`, sin
+   * fila fuente contra la que `vendix-tax-typing` manda resolver el default.
    *
    * Antes se escribía `IVA / 19.00 / iva` HARDCODEADO. La tarifa no salía de
    * ningún dato del documento: una compra al 5 % viajaba firmada declarando
@@ -1157,8 +1162,6 @@ export class VendorSupportFiscalService {
     const tax = new Prisma.Decimal(doc.tax_amount ?? 0);
     if (tax.lessThanOrEqualTo(DECIMAL_ZERO)) return [];
     const subtotal = new Prisma.Decimal(doc.subtotal ?? doc.total);
-    // Desde QUI-1377 la tarifa se elige en el formulario y se guarda; los
-    // documentos anteriores solo tienen el par capturado.
     const resolved = doc.tax_rate?.greaterThan(0)
       ? doc.tax_rate
       : this.resolveVatRateFromCapturedPair(subtotal, tax);
@@ -1327,11 +1330,21 @@ export class VendorSupportFiscalService {
         xml_document: response.xml_document,
         provider_response: response.provider_data ?? response,
         error_code: VENDOR_SUPPORT_UNCERTAIN_CODE,
-        error_message:
-          'La DIAN no respondió con claridad y pudo haber recibido el documento. Vuelve a enviarlo para confirmarlo.',
+        error_message: this.uncertainMessage(response),
         updated_at: new Date(),
       },
     });
+  }
+
+  /**
+   * Un certificado o una credencial con problemas llega como error del servicio
+   * y no como rechazo: se muestra su motivo, o nadie sabría qué corregir.
+   */
+  private uncertainMessage(response: ProviderResponse): string {
+    const fault = response.provider_data?.soap_fault;
+    return fault
+      ? `El servicio de la DIAN devolvió un error: ${fault}. Revisa el certificado y las credenciales, y vuelve a enviarlo para confirmar el resultado.`
+      : 'La DIAN no respondió con claridad y pudo haber recibido el documento. Vuelve a enviarlo para confirmarlo.';
   }
 
   private async createEvidences(transmission: any, response: ProviderResponse) {

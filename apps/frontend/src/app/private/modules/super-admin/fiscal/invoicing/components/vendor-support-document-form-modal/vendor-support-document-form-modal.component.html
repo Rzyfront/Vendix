@@ -247,6 +247,12 @@
             }
           </span>
         </div>
+        @if (line.min_base; as min_base) {
+          <p class="text-xs text-warning">
+            La compra no llega a la base mínima de {{ line.name }}
+            ({{ min_base | currency }}). Quítala si no corresponde.
+          </p>
+        }
       }
 
       <app-textarea

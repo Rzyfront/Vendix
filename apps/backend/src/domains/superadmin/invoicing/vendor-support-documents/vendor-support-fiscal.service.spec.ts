@@ -594,6 +594,23 @@ describe('VendorSupportFiscalService', () => {
       });
     });
 
+    it('un error de certificado queda por confirmar y muestra su motivo', async () => {
+      const { service, mocks } = createService({
+        sendResult: {
+          ...noAnswer,
+          provider_data: {
+            dian_status_code: 'unknown',
+            soap_fault: 'InvalidSecurity',
+          },
+        },
+      });
+      await service.transmit(42, { manual: true });
+      expect(lastUpdate(mocks)).toMatchObject({
+        error_code: 'VENDOR_SUPPORT_FISCAL_UNCERTAIN',
+        error_message: expect.stringMatching(/InvalidSecurity.*certificado/),
+      });
+    });
+
     it('regla 90 («ya procesado») se confirma y queda aceptado', async () => {
       const { service, mocks } = createService({
         sendResult: {

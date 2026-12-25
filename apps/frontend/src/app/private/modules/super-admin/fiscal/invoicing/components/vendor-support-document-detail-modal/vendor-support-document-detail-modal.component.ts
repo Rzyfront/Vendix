@@ -32,6 +32,7 @@ export type VendorSupportDetailAction =
   | 'edit'
   | 'delete'
   | 'approve'
+  | 'post-entry'
   | 'transmit'
   | 'mark-paid'
   | 'void'

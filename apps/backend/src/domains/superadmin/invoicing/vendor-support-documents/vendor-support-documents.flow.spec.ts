@@ -92,6 +92,8 @@ describe('VendorSupportDocumentsService · flujo (QUI-1377)', () => {
         update: jest.fn(async (args: any) => apply(args)),
         updateMany: jest.fn(async (args: any) => {
           if (args.where.status !== row.status) return { count: 0 };
+          const { updated_at } = args.where;
+          if (updated_at && !(row.updated_at < updated_at.lt)) return { count: 0 };
           apply(args);
           return { count: 1 };
         }),
@@ -295,6 +297,70 @@ describe('VendorSupportDocumentsService · flujo (QUI-1377)', () => {
       await expect(service.approve(7, 9)).rejects.toThrow(/Completa los datos/);
       expect(emitAsync).not.toHaveBeenCalled();
     });
+  });
+
+  describe('aprobado sin asiento porque el servidor se reinició', () => {
+    const OLD = new Date(Date.now() - 10 * 60 * 1000);
+
+    it('la pantalla lo avisa y contabilizar no repite el envío', async () => {
+      const { service, db, emitAsync } = build(
+        { status: 'approved', updated_at: OLD },
+        null,
+        null,
+      );
+      expect((await service.findOne(7)).actions.can_post_entry).toBe(true);
+      emitAsync.mockImplementation(async () => {
+        db.accounting_entries.findFirst.mockResolvedValue({ id: 501 });
+        return [];
+      });
+      const [first] = await Promise.all([
+        service.approve(7, 9),
+        service.approve(7, 9),
+      ]);
+      expect(events(emitAsync)).toEqual(['expense.approved']);
+      expect(first.approved_journal_entry_id).toBe(501);
+      expect((await service.findOne(7)).actions.can_post_entry).toBe(false);
+    });
+
+    it('uno pagado registra también el pago', async () => {
+      const { service, emitAsync, db } = build(
+        { status: 'paid', updated_at: OLD },
+        null,
+        null,
+      );
+      db.accounting_entries.findFirst.mockImplementation(
+        async ({ where }: any) =>
+          events(emitAsync).includes(
+            where.source_type.replace('vendor_support_document', 'expense'),
+          )
+            ? { id: 502 }
+            : null,
+      );
+      await service.approve(7, 9);
+      expect(events(emitAsync)).toEqual(['expense.approved', 'expense.paid']);
+    });
+
+    it('mientras se está contabilizando no ofrece repetirlo', async () => {
+      const { service, emitAsync } = build(
+        { status: 'approved', updated_at: new Date() },
+        null,
+        null,
+      );
+      expect((await service.findOne(7)).actions.can_post_entry).toBe(false);
+      await service.approve(7, 9);
+      expect(emitAsync).not.toHaveBeenCalled();
+    });
+  });
+
+  it('no toma como suyo el asiento de un gasto de tienda con el mismo id', async () => {
+    const { service, db } = build({ status: 'approved' }, null, null);
+    await service.void(7, 9);
+    const legacy = db.accounting_entries.findFirst.mock.calls
+      .map(([args]: any) => args.where)
+      .filter((where: any) => where.source_type === 'expense.approved');
+    expect(legacy).toHaveLength(1);
+    expect(legacy[0].store_id).toBeNull();
+    expect(Number(legacy[0].total_debit)).toBe(119000);
   });
 
   it('el envío automático no escucha los gastos de las tiendas', () => {

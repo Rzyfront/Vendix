@@ -20,6 +20,10 @@ import {
 } from '../../../../common/interfaces/withholding-breakdown.interface';
 import { applyOfficialWithholding } from '../../../../common/services/official-fiscal-resolver';
 import {
+  SupportDocumentStep,
+  supportDocumentEntryFilters,
+} from '../../../store/accounting/auto-entries/support-document-entry';
+import {
   buildVendorSupportColumns,
   hasCompleteVendorData,
   invalidDocument,
@@ -51,6 +55,9 @@ const CLEARABLE_FIELDS = new Set([
 ]);
 
 const EXPENSE_KIND = 'vendor_support_document' as const;
+
+/** Pasado este tiempo, un asiento que falta ya no se está contabilizando. */
+const POSTING_STALE_MS = 2 * 60 * 1000;
 
 const INCLUDE_FULL = {
   organization: { select: { id: true, name: true, legal_name: true } },
@@ -84,6 +91,11 @@ const TRANSMISSION_SELECT = {
 type VendorSupportDocument = Prisma.vendor_support_documentsGetPayload<{
   include: typeof INCLUDE_FULL;
 }>;
+
+type EntryOwner = Pick<
+  VendorSupportDocument,
+  'id' | 'organization_id' | 'total'
+>;
 
 const VENDOR_DOC_ACCEPTED_CONTENT_TYPES = new Set(['application/pdf']);
 
@@ -243,6 +255,16 @@ export class VendorSupportDocumentsService {
         })
       : [];
     const by_doc = new Map(transmissions.map((t) => [t.source_id, t]));
+    const unposted = new Set<number>();
+    for (const doc of docs) {
+      if (
+        !this.stepsWithoutLink(doc).length ||
+        Date.now() - (doc.updated_at?.getTime() ?? 0) < POSTING_STALE_MS
+      ) {
+        continue;
+      }
+      if ((await this.missingSteps(doc)).length) unposted.add(doc.id);
+    }
     return docs.map((doc) => {
       const transmission = by_doc.get(doc.id) ?? null;
       const outcome = vendorSupportTransmissionOutcome(transmission);
@@ -254,9 +276,38 @@ export class VendorSupportDocumentsService {
         has_pdf: Boolean(doc.pdf_s3_key),
         fiscal_transmission: transmission ? fiscal_transmission : null,
         fiscal_outcome: outcome,
-        actions: vendorSupportActions(doc.status, outcome),
+        actions: {
+          ...vendorSupportActions(doc.status, outcome),
+          /** Aprobado o pagado, pero su asiento no entró: se puede repetir. */
+          can_post_entry: unposted.has(doc.id),
+        },
       };
     });
+  }
+
+  /** Asientos que el documento debería tener y no están enlazados. */
+  private stepsWithoutLink(
+    doc: Pick<
+      VendorSupportDocument,
+      'status' | 'approved_journal_entry_id' | 'paid_journal_entry_id'
+    >,
+  ): SupportDocumentStep[] {
+    const steps: SupportDocumentStep[] = [];
+    if (doc.status !== 'approved' && doc.status !== 'paid') return steps;
+    if (!doc.approved_journal_entry_id) steps.push('approved');
+    if (doc.status === 'paid' && !doc.paid_journal_entry_id) steps.push('paid');
+    return steps;
+  }
+
+  /** Los que tampoco están en el libro (la bandeja pudo contabilizarlos). */
+  private async missingSteps(
+    doc: VendorSupportDocument,
+  ): Promise<SupportDocumentStep[]> {
+    const missing: SupportDocumentStep[] = [];
+    for (const step of this.stepsWithoutLink(doc)) {
+      if (!(await this.findEntry(doc, step))) missing.push(step);
+    }
+    return missing;
   }
 
   /**
@@ -547,30 +598,14 @@ export class VendorSupportDocumentsService {
         where: { id, organization_id: ctx.organization_id, status: 'pending' },
         data: { status: 'approved', updated_at: new Date() },
       });
-    if (claimed.count !== 1) return this.present(id, ctx.organization_id);
+    if (claimed.count !== 1) {
+      await this.postMissingEntries(id, ctx.organization_id, userId);
+      return this.present(id, ctx.organization_id);
+    }
 
     // Se relee: pudo editarse entre la lectura y la aprobación.
     const approved = await this.findDocOrThrow(id, ctx.organization_id);
-    const entry = await this.postEntry('expense.approved', {
-      expense_id: approved.id,
-      organization_id: ctx.organization_id,
-      store_id: undefined,
-      amount: Number(approved.total),
-      user_id: userId ?? undefined,
-      // r8 H3: `expense_id` is this document's id, not an `expenses` row.
-      expense_kind: EXPENSE_KIND,
-      support_document: {
-        tax_amount: Number(approved.tax_amount ?? 0),
-        withholding_breakdown: (approved.withholdings ??
-          []) as unknown as WithholdingLine[],
-      },
-    });
-    if (entry) {
-      await this.prisma.withoutScope().vendor_support_documents.update({
-        where: { id },
-        data: { approved_journal_entry_id: entry.id },
-      });
-    }
+    await this.postStep(approved, 'approved', userId);
 
     // Evento propio: un gasto aprobado en una tienda usa `expense.approved` y
     // no puede llegar al envío de la plataforma.
@@ -588,6 +623,84 @@ export class VendorSupportDocumentsService {
       );
     }
     return { ...(await this.present(id, ctx.organization_id)), send_error };
+  }
+
+  /**
+   * El estado se guarda antes que el asiento: si el servidor se reinicia en
+   * medio, el documento queda aprobado o pagado sin contabilizar. Repetirlo toma
+   * una reserva sobre `updated_at`, así dos clics no crean dos asientos.
+   */
+  private async postMissingEntries(
+    id: number,
+    organization_id: number,
+    userId: number | null,
+  ): Promise<void> {
+    const doc = await this.findDocOrThrow(id, organization_id);
+    if (!(await this.missingSteps(doc)).length) return;
+    const claimed = await this.prisma
+      .withoutScope()
+      .vendor_support_documents.updateMany({
+        where: {
+          id,
+          organization_id,
+          status: doc.status,
+          updated_at: { lt: new Date(Date.now() - POSTING_STALE_MS) },
+        },
+        data: { updated_at: new Date() },
+      });
+    if (claimed.count !== 1) return;
+    for (const step of await this.missingSteps(doc)) {
+      await this.postStep(doc, step, userId);
+    }
+  }
+
+  /** Contabiliza la aprobación o el pago y enlaza su asiento. */
+  private async postStep(
+    doc: VendorSupportDocument,
+    step: SupportDocumentStep,
+    userId: number | null,
+  ): Promise<void> {
+    const base = {
+      expense_id: doc.id,
+      organization_id: doc.organization_id,
+      store_id: undefined,
+      user_id: userId ?? undefined,
+      // r8 H3: `expense_id` is this document's id, not an `expenses` row.
+      expense_kind: EXPENSE_KIND,
+    };
+    if (step === 'approved') {
+      await this.emitAccounting('expense.approved', {
+        ...base,
+        amount: Number(doc.total),
+        support_document: {
+          tax_amount: Number(doc.tax_amount ?? 0),
+          withholding_breakdown: (doc.withholdings ??
+            []) as unknown as WithholdingLine[],
+        },
+      });
+    } else {
+      await this.emitAccounting('expense.paid', {
+        ...base,
+        // Al proveedor se le paga el total menos lo que se le retuvo.
+        amount: new Prisma.Decimal(doc.total)
+          .minus(doc.withholding_amount ?? 0)
+          .toNumber(),
+      });
+    }
+    const entry = await this.waitForEntry(doc, step);
+    if (!entry) {
+      this.logger.warn(
+        `Vendor support document #${doc.id}: no accounting entry for ${step}; the listener may have skipped it (fiscal gate disabled or mapping missing).`,
+      );
+      return;
+    }
+    await this.prisma.withoutScope().vendor_support_documents.update({
+      where: { id: doc.id },
+      data:
+        step === 'approved'
+          ? { approved_journal_entry_id: entry.id }
+          : { paid_journal_entry_id: entry.id },
+    });
   }
 
   async markPaid(id: number, userId: number | null) {
@@ -609,23 +722,7 @@ export class VendorSupportDocumentsService {
       );
     }
 
-    const entry = await this.postEntry('expense.paid', {
-      expense_id: id,
-      organization_id: ctx.organization_id,
-      store_id: undefined,
-      // Al proveedor se le paga el total menos lo que se le retuvo.
-      amount: new Prisma.Decimal(doc.total)
-        .minus(doc.withholding_amount ?? 0)
-        .toNumber(),
-      user_id: userId ?? undefined,
-      expense_kind: EXPENSE_KIND,
-    });
-    if (entry) {
-      await this.prisma.withoutScope().vendor_support_documents.update({
-        where: { id },
-        data: { paid_journal_entry_id: entry.id },
-      });
-    }
+    await this.postStep(doc, 'paid', userId);
     return this.present(id, ctx.organization_id);
   }
 
@@ -668,11 +765,10 @@ export class VendorSupportDocumentsService {
     if (
       voided &&
       voided.status !== 'pending' &&
-      ((await this.findEntry(ctx.organization_id, 'expense.approved', id)) ||
-        (was_paid &&
-          (await this.findEntry(ctx.organization_id, 'expense.paid', id))))
+      ((await this.findEntry(voided, 'approved')) ||
+        (was_paid && (await this.findEntry(voided, 'paid'))))
     ) {
-      await this.postEntry('expense.cancelled', {
+      await this.emitAccounting('expense.cancelled', {
         expense_id: id,
         organization_id: ctx.organization_id,
         store_id: undefined,
@@ -757,6 +853,12 @@ export class VendorSupportDocumentsService {
       contentType,
     );
 
+    await this.prisma.withoutScope().vendor_support_documents.update({
+      where: { id: doc.id },
+      data: { pdf_s3_key: storedKey, updated_at: new Date() },
+    });
+
+    // El anterior se borra solo cuando el nuevo ya quedó guardado.
     if (doc.pdf_s3_key && doc.pdf_s3_key !== storedKey) {
       try {
         await this.s3Service.deleteFile(doc.pdf_s3_key);
@@ -766,11 +868,6 @@ export class VendorSupportDocumentsService {
         );
       }
     }
-
-    await this.prisma.withoutScope().vendor_support_documents.update({
-      where: { id: doc.id },
-      data: { pdf_s3_key: storedKey, updated_at: new Date() },
-    });
     return this.present(id, ctx.organization_id);
   }
 
@@ -788,13 +885,13 @@ export class VendorSupportDocumentsService {
   }
 
   /** Contabiliza sin frenar la operación: un fallo queda en la bandeja contable. */
-  private async postEntry(
+  private async emitAccounting(
     event: 'expense.approved' | 'expense.paid' | 'expense.cancelled',
     payload: { expense_id: number; organization_id: number } & Record<
       string,
       unknown
     >,
-  ): Promise<{ id: number } | null> {
+  ): Promise<void> {
     try {
       await this.eventEmitter.emitAsync(event, payload);
     } catch (error: any) {
@@ -803,33 +900,17 @@ export class VendorSupportDocumentsService {
         error?.stack,
       );
     }
-    const entry = await this.waitForAutoEntry(
-      payload.organization_id,
-      event,
-      payload.expense_id,
-    );
-    if (!entry) {
-      this.logger.warn(
-        `Vendor support document #${payload.expense_id}: no accounting entry for ${event}; the listener may have skipped it (fiscal gate disabled or mapping missing).`,
-      );
-    }
-    return entry;
   }
 
-  private async waitForAutoEntry(
-    organization_id: number,
-    source_type: string,
-    source_id: number,
+  private async waitForEntry(
+    doc: EntryOwner,
+    step: SupportDocumentStep,
   ): Promise<{ id: number } | null> {
     const maxAttempts = 4;
     const delayMs = 250;
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      const entry = await this.findEntry(
-        organization_id,
-        source_type,
-        source_id,
-      );
+      const entry = await this.findEntry(doc, step);
       if (entry) return entry;
       if (attempt < maxAttempts - 1) {
         await new Promise((resolve) => setTimeout(resolve, delayMs));
@@ -838,15 +919,20 @@ export class VendorSupportDocumentsService {
     return null;
   }
 
-  private findEntry(
-    organization_id: number,
-    source_type: string,
-    source_id: number,
+  private async findEntry(
+    doc: EntryOwner,
+    step: SupportDocumentStep,
   ): Promise<{ id: number } | null> {
-    return this.prisma.withoutScope().accounting_entries.findFirst({
-      where: { organization_id, source_type, source_id },
-      select: { id: true },
-      orderBy: { id: 'desc' },
-    });
+    for (const origin of supportDocumentEntryFilters(doc, step)) {
+      const entry = await this.prisma
+        .withoutScope()
+        .accounting_entries.findFirst({
+          where: { organization_id: doc.organization_id, ...origin },
+          select: { id: true },
+          orderBy: { id: 'desc' },
+        });
+      if (entry) return entry;
+    }
+    return null;
   }
 }
