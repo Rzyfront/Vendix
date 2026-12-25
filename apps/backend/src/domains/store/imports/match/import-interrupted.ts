@@ -20,7 +20,7 @@ import { hasExistingHooks, type ImportExistingChange, type ImportExistingHooks, 
  * matches one of them was created by that page.
  */
 
-/** `import_tables.page_mark`: ids and times only, never values of the file. */
+/** `import_tables.page_mark`: ids, times and the originals; never values of the file. */
 export interface ImportPageMark {
   /** Cursor of the page (`apply_cursor.last_row_id` before it). */
   last_row_id: string | null;
@@ -30,7 +30,17 @@ export interface ImportPageMark {
   missing: number[];
   /** Rows without a strong key. */
   keyless: number[];
+  /** Rows that change a record, and what those records said before the first attempt. */
+  updates?: number[];
+  originals?: ImportOriginals;
 }
+
+/**
+ * Records as they were before the page, by entity and id. A writer that
+ * commits on its own may have changed them when the page is tried again: the
+ * undo gives back these values, never what the interrupted attempt left.
+ */
+export type ImportOriginals = Record<string, Record<number, Record<string, unknown>>>;
 
 /**
  * How long after its mark an attempt may still create records: the catalogue
@@ -51,7 +61,15 @@ export function readPageMark(value: unknown): ImportPageMark | null {
     at: Array.isArray(mark.at) ? mark.at.filter((at): at is string => typeof at === 'string' && Number.isFinite(Date.parse(at))) : [],
     missing: ids(mark.missing),
     keyless: ids(mark.keyless),
+    ...(ids(mark.updates).length > 0 ? { updates: ids(mark.updates), originals: (mark.originals ?? {}) as ImportOriginals } : {}),
   };
+}
+
+/** `now` under what an earlier attempt already kept: the first one is the original. */
+export function mergeOriginals(kept: ImportOriginals | undefined, now: ImportOriginals): ImportOriginals {
+  const out: ImportOriginals = {};
+  for (const entity of new Set([...Object.keys(kept ?? {}), ...Object.keys(now)])) out[entity] = { ...now[entity], ...kept?.[entity] };
+  return out;
 }
 
 /** `true` when an earlier attempt of the page may have created the record of `rowId`. */
@@ -65,6 +83,8 @@ export function nextPageMark(
   handler: unknown,
   lastRowId: string | null,
   now: Date,
+  /** Rows of the page that change a record, with those records as they are now. */
+  changed: { updates: readonly number[]; originals: ImportOriginals } = { updates: [], originals: {} },
 ): ImportPageMark {
   const homonymOf = hasExistingHooks(handler) ? handler.homonymOf?.bind(handler) : undefined;
   const keyless = rows.filter((row) => homonymOf && !homonymOf(row.data).strong).map((row) => row.id);
@@ -74,6 +94,9 @@ export function nextPageMark(
     at: [...(previous?.at ?? []), now.toISOString()],
     missing: union(previous?.missing, rows.filter((row) => !keyless.includes(row.id)).map((row) => row.id)),
     keyless: union(previous?.keyless, keyless),
+    ...(changed.updates.length > 0 || previous?.updates
+      ? { updates: union(previous?.updates, changed.updates), originals: mergeOriginals(previous?.originals, changed.originals) }
+      : {}),
   };
 }
 
@@ -83,7 +106,10 @@ export function remainingMark(mark: ImportPageMark | null, rows: readonly { id: 
   const done = new Set(rows.map((row) => row.id));
   const missing = mark.missing.filter((id) => !done.has(id));
   const keyless = mark.keyless.filter((id) => !done.has(id));
-  return missing.length + keyless.length > 0 ? { ...mark, missing, keyless } : null;
+  const updates = (mark.updates ?? []).filter((id) => !done.has(id));
+  if (missing.length + keyless.length + updates.length === 0) return null;
+  const { updates: _updates, originals, ...rest } = mark;
+  return { ...rest, missing, keyless, ...(updates.length > 0 ? { updates, originals } : {}) };
 }
 
 // ─── Adoption ───────────────────────────────────────────────────────────────

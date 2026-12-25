@@ -1,0 +1,74 @@
+import { Prisma } from '@prisma/client';
+import { importScopedQueryRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
+import type { ImportRowIssue } from '../contracts/imports-contract';
+import { documentForms, sameDocument, type TypedDocument } from './import-existing.core';
+import type { ExistingRawClient } from './import-existing.reader';
+
+/**
+ * Keys two rows of one file share although no rule makes them the same record
+ * (u6-17): a cédula and the NIT of that cédula, or one SKU in two sheets. Only
+ * a notice: nothing is joined nor left out.
+ */
+
+/** Sheets of one file compared with each other, in the order they are loaded. */
+export interface ImportFileScope {
+  run_id: number;
+  store_id: number;
+  table_ids: readonly string[];
+}
+
+export interface ImportFileRow {
+  id: number;
+  table_id: string;
+  sheet: string | null;
+  row_number: number;
+  data: Record<string, unknown>;
+}
+
+/** Hooks of a target whose rows are compared across the sheets of the file. */
+export interface ImportFileRepeatHooks {
+  /** Codes of the notices {@link fileRepeats} gives. */
+  readonly fileRepeatCodes: readonly string[];
+  fileRepeats(scope: ImportFileScope): Promise<Map<number, ImportRowIssue>>;
+}
+
+export const hasFileRepeats = <T>(handler: T): handler is T & ImportFileRepeatHooks =>
+  !!handler && typeof (handler as Partial<ImportFileRepeatHooks>).fileRepeats === 'function';
+
+/** Rows still in the load that are not a record of the store, with something in `field`; `only` narrows them. */
+export async function fileRowsWith(db: ExistingRawClient, scope: ImportFileScope, field: string, only: Prisma.Sql = Prisma.empty): Promise<ImportFileRow[]> {
+  const found = await importScopedQueryRaw<(Omit<ImportFileRow, 'id'> & { id: bigint | number })[]>(
+    db,
+    importScopedSql`
+      SELECT r."id", r."table_id"::text AS table_id, t."locator" AS sheet, r."row_number", r."data"
+      FROM "import_staging_rows" r JOIN "import_tables" t ON t."id" = r."table_id"
+      WHERE ${tenantSql({ store_id: scope.store_id }, 'r')} AND r."run_id" = ${scope.run_id}
+        AND r."table_id"::text = ANY(${[...scope.table_ids]}::text[])
+        AND r."excluded" = false AND r."action" <> 'skip' AND r."matched_by" IS NULL
+        AND btrim(coalesce(r."data" ->> ${field}::text, '')) <> '' ${only}
+      ORDER BY r."table_id", r."row_number", r."id"`,
+  );
+  return found.map((row) => ({ ...row, id: Number(row.id), row_number: Number(row.row_number), data: row.data ?? {} }));
+}
+
+/** «fila 5», and its sheet when it is another one. */
+export const fileRowOf = (other: ImportFileRow, row: ImportFileRow): string =>
+  other.table_id === row.table_id ? `fila ${other.row_number}` : `fila ${other.row_number} de ${other.sheet ? `«${other.sheet}»` : 'otra hoja'}`;
+
+/** For each row, the first other one with its same document. */
+export function sameDocumentRows(
+  rows: readonly ImportFileRow[],
+  documentOf: (data: Record<string, unknown>) => TypedDocument,
+  counts: (row: ImportFileRow, other: ImportFileRow) => boolean = () => true,
+): Map<number, { row: ImportFileRow; other: ImportFileRow }> {
+  const own = rows.map((row) => ({ row, document: documentOf(row.data) }));
+  const byForm = new Map<string, typeof own>();
+  for (const entry of own) for (const form of documentForms(entry.document)) byForm.set(form, [...(byForm.get(form) ?? []), entry]);
+  const out = new Map<number, { row: ImportFileRow; other: ImportFileRow }>();
+  for (const { row, document } of own) {
+    const near = documentForms(document).flatMap((form) => byForm.get(form) ?? []);
+    const other = near.find((entry) => entry.row.id !== row.id && sameDocument(document, entry.document) && counts(row, entry.row));
+    if (other) out.set(row.id, { row, other: other.row });
+  }
+  return out;
+}

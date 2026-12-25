@@ -192,4 +192,9 @@ describe('changeOf', () => {
     expect(changeOf('category_names', ['Ropa', 'Hogar'], 'hogar, ROPA', 'list')).toEqual([]);
     expect(changeOf('barcode', null, '770')).toEqual([{ field: 'barcode', before: null, after: '770' }]);
   });
+
+  it('«Reemplazar»: la celda vacía limpia el dato, y uno que ya estaba vacío no cambia', () => {
+    expect(changeOf('phone', '3001234567', null, 'phone', true)).toEqual([{ field: 'phone', before: '3001234567', after: null }]);
+    expect(changeOf('phone', null, null, 'phone', true)).toEqual([]);
+  });
 });
