@@ -321,6 +321,7 @@
 **/planillas-rutas/components/planilla-close-modal/planilla-close-modal.component.spec.ts
 **/planillas-rutas/components/planilla-quick-close/planilla-quick-close.component.spec.ts
 **/planillas-rutas/components/planilla-wizard/planilla-wizard.component.spec.ts
+**/planillas-rutas/components/planillas-list/planillas-list.pending-close.spec.ts
 **/planillas-rutas/components/route-sheet-scanner-modal/route-sheet-scanner-modal.component.spec.ts
 **/planillas-rutas/components/stop-release-modal/stop-release-modal.component.spec.ts
 **/planillas-rutas/components/stop-settle-modal/stop-settle-modal.component.spec.ts
@@ -507,6 +508,7 @@
 **/restaurant-ops/tables/components/open-table-modal/open-table-modal.component.spec.ts
 **/restaurant-ops/tables/components/reorder-tables-modal/reorder-tables-modal.component.spec.ts
 **/restaurant-ops/tables/components/split-account-detail/split-account-detail.component.spec.ts
+**/restaurant-ops/tables/components/table-account-windows/table-account-windows.component.spec.ts
 **/restaurant-ops/tables/components/table-actions-menu/table-actions-menu.component.spec.ts
 **/restaurant-ops/tables/components/table-floor-map/floor-map-focus.util.spec.ts
 **/restaurant-ops/tables/components/table-floor-map/floor-map-label.util.spec.ts

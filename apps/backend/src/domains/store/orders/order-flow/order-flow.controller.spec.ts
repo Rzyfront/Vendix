@@ -115,6 +115,37 @@ describe('OrderFlowController.payOrder — cobro anulado y devolución antes de 
   });
 });
 
+describe('OrderFlowController.payOrder — constancia en la auditoría', () => {
+  const pay = async (result: Record<string, unknown>) => {
+    const service = {
+      getAvailableActions: jest.fn().mockResolvedValue(['pay']),
+      getOrderForPayment: jest.fn().mockResolvedValue({
+        id: 700, state: 'created', grand_total: new Prisma.Decimal('100.00'), payments: [],
+      }),
+      payOrder: jest.fn().mockResolvedValue(result),
+    };
+    const audit = { logCustom: jest.fn().mockResolvedValue(undefined) };
+    const controller = new OrderFlowController(
+      service as any, {} as any, {} as any, {} as any, new ResponseService(), audit as any,
+      { orders: { findFirst: jest.fn().mockResolvedValue({ grand_total: 100, customer_id: 1, state: 'created' }) } } as any,
+    );
+    const response = await controller.payOrder(700, {} as any, { user: { id: 1 } } as any);
+    return { actions: audit.logCustom.mock.calls.map((call) => call[1]), message: response.message };
+  };
+
+  it('contra entrega queda por cobrar: no dice que el pago fue exitoso', async () => {
+    const { actions, message } = await pay({ payment: { transaction_id: 'TXN-1' }, payment_recorded: false });
+    expect(actions).toEqual(['payment.attempt', 'payment.pending']);
+    expect(message).toBe('Order left pending collection');
+  });
+
+  it.each([{}, { payment_recorded: true }])('un cobro real sigue como pago exitoso (%j)', async (flags) => {
+    const { actions, message } = await pay({ payment: { transaction_id: 'TXN-2' }, ...flags });
+    expect(actions).toEqual(['payment.attempt', 'payment.succeeded']);
+    expect(message).toBe('Order paid successfully');
+  });
+});
+
 describe('OrderFlowController.resolveRefund — payout contract', () => {
   const refundFlow = { manuallyResolveRefund: jest.fn(), retryCancellationGatewayRefund: jest.fn() };
   const controller = new OrderFlowController(

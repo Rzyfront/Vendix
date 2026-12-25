@@ -1368,7 +1368,7 @@ export interface PayOrderResponse {
   };
   /** QUI-1287 — tramo en línea del abono: no baja el saldo hasta confirmarse. */
   online_payment?: OnlineAbonoPayment;
-  /** `false` cuando el abono es solo en línea y aún no entra dinero. */
+  /** `false` si aún no entra dinero: abono solo en línea o contra entrega. */
   payment_recorded?: boolean;
 }
 

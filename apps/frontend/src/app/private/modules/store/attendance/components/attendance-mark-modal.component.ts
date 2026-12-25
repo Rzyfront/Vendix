@@ -13,13 +13,15 @@ import { IconComponent } from '../../../../../shared/components/icon/icon.compon
 import { ModalComponent } from '../../../../../shared/components/modal/modal.component';
 import { SpinnerComponent } from '../../../../../shared/components/spinner/spinner.component';
 import { UserUiService } from '../../../../../shared/services/user-ui.service';
-import { clock, distanceText, duration, longDay } from '../attendance-format';
+import { clock, distanceText, duration, longDay, resultText } from '../attendance-format';
 import { gpsHelp } from '../attendance-gps-help';
 import { AttendanceApiService } from '../services/attendance-api.service';
 import { AttendanceSessionService } from '../services/attendance-session.service';
 
 /** Tiempo para leer «Entrada registrada» antes de cerrarse sola. */
 const DONE_MS = 4_000;
+/** El motivo por el que hoy no cuenta es más largo. */
+const DONE_WITH_NOTE_MS = 12_000;
 
 /** QUI-1375 · La ventana de marcar: hora, estado y un solo botón. */
 @Component({
@@ -315,6 +317,7 @@ export class AttendanceMarkModalComponent {
   protected readonly markedTime = computed(() =>
     this.session.marked()?.kind === 'check_out' ? this.checkOut() : this.checkIn(),
   );
+  private readonly unscoredNote = computed(() => this.session.status()?.record?.unscored_note);
   protected readonly markedDetail = computed(() => {
     const status = this.session.status();
     if (this.session.marked()?.kind === 'check_out') {
@@ -323,9 +326,10 @@ export class AttendanceMarkModalComponent {
       const minutes = Math.floor((Date.parse(check_out_at) - Date.parse(check_in_at)) / 60_000);
       return `Tiempo total ${duration(minutes)} h`;
     }
-    const late = status?.record?.late_minutes ?? 0;
-    if (late > 0) return `${late} min tarde`;
-    return status?.workday?.expected_start_at ? 'A tiempo' : '';
+    // El servidor decide: tener hora de entrada no significa que se calificó.
+    const { status: result, late_minutes = 0, unscored_note } = status?.record ?? {};
+    if (!result) return '';
+    return unscored_note || resultText({ status: result, late_minutes });
   });
 
   protected readonly closedText = computed(() => {
@@ -345,7 +349,8 @@ export class AttendanceMarkModalComponent {
     inject(DestroyRef).onDestroy(() => clearInterval(tick));
     effect((onCleanup) => {
       if (this.view() !== 'marked') return;
-      const timer = setTimeout(() => this.session.close(), DONE_MS);
+      const note = this.session.marked()?.kind === 'check_in' && this.unscoredNote();
+      const timer = setTimeout(() => this.session.close(), note ? DONE_WITH_NOTE_MS : DONE_MS);
       onCleanup(() => clearTimeout(timer));
     });
   }
