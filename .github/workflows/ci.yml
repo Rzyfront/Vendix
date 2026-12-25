@@ -322,6 +322,13 @@ jobs:
           src/domains/ecommerce/checkout/checkout.service.spec.ts
           src/domains/ecommerce/checkout/dto/checkout.dto.spec.ts
           src/domains/ecommerce/wishlist/wishlist.service.spec.ts
+      # QUI-1385: la conexión MCP inicial sigue retirada (recorre AppModule).
+      - name: Jest — conexión MCP inicial retirada
+        working-directory: apps/backend
+        run: >-
+          npx jest --ci --runInBand --config jest.isolated.config.js
+          --runTestsByPath
+          src/domains/store/mcp/mcp-retired.spec.ts
       # Sin typecheck en ts-jest (jest.isolated.config.js, como el resto de
       # pasos de Jest): con el cliente Prisma generado, el typecheck por
       # archivo de ts-jest pasaba los ~4 GB de heap por defecto en CADA spec
@@ -1060,6 +1067,7 @@ jobs:
           src/domains/store/payment-validation/services/payment-validation-actions.service.spec.ts
           src/domains/ecommerce/tables/ecommerce-tables.service.spec.ts
           src/domains/store/tables/table-sessions.service.spec.ts
+          src/domains/store/tables/tables.service.spec.ts
           src/domains/store/dispatch-notes/listeners/dispatch-fulfillment.listener.spec.ts
           src/common/access/home-panels.parity.spec.ts
           src/domains/store/orders/purchase-orders/purchase-orders.attachments.spec.ts
@@ -1589,6 +1597,8 @@ jobs:
           --include='**/restaurant-ops/tables/components/split-account-detail/split-account-detail.component.spec.ts'
           --include='**/restaurant-ops/tables/components/open-table-modal/open-table-modal.component.spec.ts'
           --include='**/restaurant-ops/tables/components/table-floor-map/table-floor-map.component.spec.ts'
+          --include='**/restaurant-ops/tables/components/table-floor-map/floor-map-motion.util.spec.ts'
+          --include='**/restaurant-ops/tables/utils/next-booking.util.spec.ts'
           --include='**/settings/general/components/restaurant-settings-form/restaurant-settings-form.component.spec.ts'
           --include='**/restaurant-ops/tables/components/table-form-modal/table-form-modal.component.spec.ts'
           --include='**/shared/components/store-user-multi-select/store-user-multi-select.component.spec.ts'

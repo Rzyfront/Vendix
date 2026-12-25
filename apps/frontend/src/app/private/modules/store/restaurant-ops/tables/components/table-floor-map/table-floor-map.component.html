@@ -50,130 +50,99 @@
     } @else {
       <!-- Capa transformada (pan + zoom) -->
       <div
+        #layer
         class="floor-layer"
-        [style.transform]="
-          'translate(' + panX() + 'px, ' + panY() + 'px) scale(' + zoom() + ')'
-        "
+        [class.is-moving]="isMoving()"
+        [attr.data-detail]="detail()"
       >
         @for (cell of cells(); track trackByTableId($index, cell)) {
           <div
             class="table-cell"
+            [attr.data-tone]="cell.tone"
             [class.is-calling]="cell.isCalling"
-            [class.is-occupied]="cell.isOccupied"
-            [class.is-available]="cell.displayStatus === 'available'"
-            [class.is-reserved]="cell.displayStatus === 'reserved'"
-            [class.is-cleaning]="cell.displayStatus === 'cleaning'"
             [class.is-editable]="editable()"
-            [style.--cell-color]="cell.statusColor"
-            [style.left.px]="cell.x"
-            [style.top.px]="cell.y"
+            [style.left.px]="cell.x * drawScale"
+            [style.top.px]="cell.y * drawScale"
             (pointerdown)="onTablePointerDown($event, cell)"
+            (keydown.enter)="onTableKey($event, cell)"
+            (keydown.space)="onTableKey($event, cell)"
             [attr.role]="editable() ? null : 'button'"
             [attr.tabindex]="editable() ? null : 0"
             [attr.aria-label]="
-              'Mesa ' + cell.table.name + ' - ' + cell.statusLabel + (cell.isPaid ? ' - Pagada' : '') +
-              (cell.isOccupied && cell.customerLabel ? ' - Cuenta: ' + cell.customerLabel : '') +
-              (cell.table.active_session?.waiter ? ' - Mesero: ' + cell.table.active_session?.waiter?.first_name + ' ' + cell.table.active_session?.waiter?.last_name : '')
+              cell.ariaLabel + (cell.openedAt !== null ? ' - Abierta hace ' + elapsed(cell.openedAt) : '')
             "
           >
-            <span class="table-name" [title]="cell.table.name">{{ cell.table.name }}</span>
+            <div class="cell-head">
+              <span class="table-name" [title]="cell.table.name" [style.--len]="cell.table.name.length">{{ cell.table.name }}</span>
+              @if (cell.openedAt !== null) {
+                <span class="time" title="Tiempo abierta">{{ elapsed(cell.openedAt) }}</span>
+              }
+            </div>
 
-            <div class="cell-meta">
-              <!-- QUI-1316: a quién pertenece la cuenta (alias o cliente). -->
-              @if (cell.isOccupied && cell.customerLabel) {
-                <span class="meta account" [title]="'Cuenta: ' + cell.customerLabel">
-                  <app-icon name="user" [size]="13"></app-icon>
-                  <span class="meta-text">{{ cell.customerLabel }}</span>
+            <div class="cell-status">
+              <span class="status" [title]="cell.status" [style.--len]="cell.status.length">
+                <app-icon [name]="cell.icon" [size]="13"></app-icon>
+                <span class="status-text">{{ cell.statusLead }}@if (cell.statusRest) {<span class="status-sep">{{ cell.statusSep }}</span><span class="status-rest">{{ cell.statusRest }}</span>}</span>
+              </span>
+              @if (cell.live && cell.live.active_devices > 0) {
+                <span class="live" title="Comensales activos">
+                  <app-icon name="smartphone" [size]="12"></app-icon>{{ cell.live.active_devices }}
                 </span>
               }
-              <span class="meta location">
-                <app-icon name="map-pin" [size]="13"></app-icon>
-                <span class="meta-text">{{ cell.table.zone || 'Sin zona' }}</span>
-              </span>
-              <span class="meta occupancy">
-                <app-icon name="users" [size]="13"></app-icon>
-                <span class="meta-text">
-                  @if (cell.isOccupied && cell.guestCount != null) {
-                    {{ cell.guestCount }}<span class="cap-sep">/</span>{{ cell.table.capacity ?? '∞' }}
-                  } @else {
-                    {{ cell.table.capacity ?? '—' }}
+              @if (cell.live?.payment_state === 'pending' && !cell.isPaid) {
+                <span class="live" title="Pago pendiente">
+                  <app-icon name="wallet" [size]="12"></app-icon>
+                </span>
+              }
+            </div>
+
+            <div class="cell-main">
+              @if (cell.headline) {
+                <div class="headline" [attr.data-kind]="cell.headlineKind" [style.--len]="cell.headline.length">{{ cell.headline }}</div>
+              }
+              @if (cell.notes.length > 0) {
+                <div class="notes" [style.--len]="cell.notes.join(' · ').length">
+                  @for (note of cell.notes; track $index) {
+                    <span class="note" [title]="note">{{ note }}</span>
                   }
-                </span>
-              </span>
-            </div>
-
-            <div class="cell-footer">
-              <!-- Hotfix: en limpieza, la píldora deja la mesa disponible en un toque. -->
-              <span
-                class="status"
-                [class.is-action]="isCleaningActionable(cell)"
-                [class.is-busy]="releasingTableId() === cell.table.id"
-                [attr.title]="isCleaningActionable(cell) ? 'Marcar disponible' : cell.statusLabel"
-                [attr.role]="isCleaningActionable(cell) ? 'button' : null"
-                [attr.tabindex]="isCleaningActionable(cell) ? 0 : null"
-                [attr.aria-label]="isCleaningActionable(cell) ? 'Marcar disponible ' + cell.table.name : null"
-                [attr.aria-disabled]="isCleaningActionable(cell) ? releasingTableId() === cell.table.id : null"
-                (pointerdown)="onStatusPointerDown($event, cell)"
-                (click)="markCleaningAvailable($event, cell)"
-                (keydown.enter)="markCleaningAvailable($event, cell)"
-                (keydown.space)="markCleaningAvailable($event, cell)"
-              >
-                <span class="status-ico" aria-hidden="true">
-                  <app-icon [name]="cell.statusIcon" [size]="15"></app-icon>
-                </span>
-                <span class="status-label">{{ cell.statusLabel }}</span>
-              </span>
-              @if (cell.isOccupied && cell.table.active_session) {
-                @if (cell.table.active_session.waiter; as waiter) {
-                  <span class="footer-meta truncate max-w-[95px]" [title]="'Mesero: ' + waiter.first_name + ' ' + waiter.last_name">
-                    {{ waiter.first_name }} {{ waiter.last_name }}
-                  </span>
-                } @else {
-                  <span class="footer-meta">#{{ cell.table.active_session.id }}</span>
-                }
-              } @else if (
-                cell.displayStatus === 'reserved' &&
-                (cell.table.pending_bookings?.length ?? 0) > 0
-              ) {
-                <span class="reservation-tag" title="Reservas pendientes">
-                  <app-icon name="calendar" [size]="12"></app-icon>
-                  {{ cell.table.pending_bookings?.length }}
-                </span>
+                </div>
               }
             </div>
 
-            <!-- La marca persistida de pago se muestra incluso sin liveCounts. -->
-            @if (cell.isPaid || cell.live) {
-              <div class="live-strip" aria-live="polite">
-                @if (cell.live && cell.live.active_devices > 0) {
-                  <span class="live-chip live-chip--devices" title="Comensales activos">
-                    <app-icon name="smartphone" [size]="11"></app-icon>
-                    {{ cell.live.active_devices }}
+            <!-- A la derecha queda libre el espacio del botón de acciones (QUI-1389). -->
+            <div class="cell-footer">
+              @if (cell.customer) {
+                <div class="account">
+                  <span class="customer" [title]="cell.customer">{{ cell.customer }}</span>
+                  <span class="crew">
+                    @if (cell.waiter) {
+                      <span class="waiter" title="Mesero">{{ cell.waiter }}</span>
+                    }
+                    @if (cell.people) {
+                      <span class="people">{{ cell.people }}</span>
+                    }
                   </span>
-                }
-                @if (cell.live && cell.live.item_count > 0) {
-                  <span class="live-chip live-chip--items" title="Ítems en la cuenta">
-                    <app-icon name="utensils" [size]="11"></app-icon>
-                    {{ cell.live.item_count }}
-                  </span>
-                }
-                @if (cell.live && !cell.isPaid && cell.live.payment_state === 'pending') {
-                  <span class="live-chip live-chip--pay-pending" title="Pago pendiente">
-                    <app-icon name="clock" [size]="11"></app-icon>
-                  </span>
-                }
-                @if (cell.isPaid) {
-                  <span class="live-chip live-chip--pay-confirmed" title="Cuenta pagada">
-                    <app-icon name="check" [size]="11"></app-icon>
-                    Pagada
-                  </span>
-                } @else if (cell.live?.payment_state === 'confirmed') {
-                  <span class="live-chip live-chip--pay-confirmed" title="Pago confirmado">
-                    <app-icon name="check" [size]="11"></app-icon>
-                  </span>
-                }
-              </div>
-            }
+                </div>
+              } @else if (isCleaningActionable(cell)) {
+                <!-- Hotfix: en limpieza, la píldora deja la mesa disponible en un toque. -->
+                <span
+                  class="action is-action"
+                  [class.is-busy]="releasingTableId() === cell.table.id"
+                  title="Marcar disponible"
+                  role="button"
+                  tabindex="0"
+                  [attr.aria-label]="'Marcar disponible ' + cell.table.name"
+                  [attr.aria-disabled]="releasingTableId() === cell.table.id"
+                  (pointerdown)="onStatusPointerDown($event, cell)"
+                  (click)="markCleaningAvailable($event, cell)"
+                  (keydown.enter)="markCleaningAvailable($event, cell)"
+                  (keydown.space)="markCleaningAvailable($event, cell)"
+                >Dejar libre</span>
+              } @else if (cell.action) {
+                <!-- El toque lo recibe la mesa entera; aquí se dice qué hace. -->
+                <span class="action">{{ cell.action }}</span>
+              }
+            </div>
           </div>
         }
       </div>
