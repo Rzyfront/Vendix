@@ -245,6 +245,33 @@ describe('LateWithholdingService — retención tardía (R9 · DT-76)', () => {
       payment_amount: amount,
     });
 
+  describe('lo que descontaría un pago, antes de hacerlo (QUI-1380)', () => {
+    const quote = (payment_amount: number) =>
+      service.previewOnPayment({
+        organization_id: ORG,
+        purchase_order_id: 100,
+        supplier_id: SUPPLIER,
+        payment_amount,
+      });
+
+    it.each([1_190_000, 25_000, 24_999])('dice lo mismo que descuenta el pago de %d', async (amount) => {
+      await seedPending();
+      const quoted = await quote(amount);
+      // Preguntar no aplica nada.
+      expect(db.lates[0].status).toBe('pending');
+      expect(db.calculations).toHaveLength(0);
+      expect((await pay(100, 900, amount)).withholding_amount).toBe(quoted);
+      expect(quoted).toBe(amount >= 25_000 ? 25_000 : 0);
+    });
+
+    it('sin retención pendiente o sin la UVT del año no descuenta', async () => {
+      expect(await quote(500_000)).toBe(0);
+      await seedPending();
+      resolvePracticed.mockRejectedValue(uvtMissing());
+      expect(await quote(500_000)).toBe(0);
+    });
+  });
+
   describe('(a) pago de una compra con saldo → se aplica sola y una vez', () => {
     it('descuenta la retención del pago, la registra en la compra y la marca aplicada', async () => {
       await seedPending();

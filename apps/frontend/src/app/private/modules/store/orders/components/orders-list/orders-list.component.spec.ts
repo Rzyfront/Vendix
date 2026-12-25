@@ -222,6 +222,15 @@ describe('OrdersListComponent semantic mobile actions', () => {
     expect(service.updateOrderStatus).toHaveBeenCalledOnceWith('12', 'cancelled', 'Demora: esperó mucho'); expect(viewed).not.toHaveBeenCalled();
   });
 
+  it('QUI-1386: el filtro «Mesa» conserva el orden que manda el servidor', () => {
+    component.tables.set([
+      { id: 2, name: 'Mesa 2' }, { id: 10, name: 'Mesa 10' }, { id: 1, name: 'Mesa 1' },
+    ] as never);
+    const filter = component.filterConfigs().find((config) => config.key === 'table_id');
+    expect(filter?.options?.map((option) => option.label))
+      .toEqual(['Todas las Mesas', 'Mesa 2', 'Mesa 10', 'Mesa 1']);
+  });
+
   describe('QUI-1314 — «Sin pagar»', () => {
     const filters = () => (component as unknown as { _filters: { pending_balance?: boolean; page?: number } })._filters;
     const navigatedParams = (): Record<string, unknown> => {

@@ -420,6 +420,7 @@ export class PaymentValidationActionsService {
         id: true,
         store_id: true,
         grand_total: true,
+        tip_amount: true,
         total_paid: true,
         remaining_balance: true,
         payment_form: true,

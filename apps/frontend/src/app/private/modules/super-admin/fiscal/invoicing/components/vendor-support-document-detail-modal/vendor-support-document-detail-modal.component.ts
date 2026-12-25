@@ -15,6 +15,8 @@ import {
 } from '../../../../../../../shared/components';
 import { CurrencyPipe } from '../../../../../../../shared/pipes/currency';
 import type {
+  VendorSupportAdjustmentNote,
+  VendorSupportAdjustments,
   VendorSupportDocument,
   VendorSupportDocumentItem,
 } from '../../../../subscriptions/interfaces/fiscal-billing.interface';
@@ -25,6 +27,7 @@ import {
   FISCAL_OUTCOME_LABELS,
   VENDOR_DOCUMENT_TYPE_OPTIONS,
   countryName,
+  missedDeclarationsWarning,
   supportLineAmount,
 } from '../../vendor-support-document.constants';
 
@@ -37,7 +40,14 @@ export type VendorSupportDetailAction =
   | 'mark-paid'
   | 'void'
   | 'pdf'
-  | 'attachment';
+  | 'attachment'
+  | 'adjust';
+
+export type VendorSupportNoteAction =
+  | 'note-pdf'
+  | 'confirm'
+  | 'discard-note'
+  | 'post-note';
 
 @Component({
   selector: 'app-vendor-support-document-detail-modal',
@@ -56,8 +66,18 @@ export class VendorSupportDocumentDetailModalComponent {
   readonly isOpen = model<boolean>(false);
   readonly document = input<VendorSupportDocument | null>(null);
   /** Acción en curso: bloquea las demás para no repetir envíos. */
-  readonly busy = input<VendorSupportDetailAction | null>(null);
+  readonly busy = input<
+    VendorSupportDetailAction | VendorSupportNoteAction | null
+  >(null);
+  /** Nota sobre la que corre la acción. */
+  readonly busyNote = input<number | null>(null);
+  /** Notas de ajuste; `null` si aún no se conocen o no aplican. */
+  readonly adjustments = input<VendorSupportAdjustments | null>(null);
   readonly action = output<VendorSupportDetailAction>();
+  readonly noteAction = output<{
+    action: VendorSupportNoteAction;
+    note: VendorSupportAdjustmentNote;
+  }>();
 
   readonly date = formatDateOnly;
   readonly lineAmount = (item: VendorSupportDocumentItem): number =>
@@ -108,6 +128,22 @@ export class VendorSupportDocumentDetailModalComponent {
       this.document()?.fiscal_outcome ?? '',
     ),
   );
+
+  /** Lo que las notas aceptadas ya bajaron de lo que se le debe. */
+  readonly adjustedNet = computed(() =>
+    (this.adjustments()?.notes ?? [])
+      .filter((note) => note.outcome === 'accepted')
+      .reduce((total, note) => total + Number(note.net_amount), 0),
+  );
+
+  readonly noteRejected = (note: VendorSupportAdjustmentNote): boolean =>
+    ['rejected', 'failed', 'uncertain'].includes(note.outcome);
+
+  readonly missedWarning = (note: VendorSupportAdjustmentNote): string =>
+    missedDeclarationsWarning(note.issue_date, note.missed_declarations);
+
+  readonly noteAccepted = (note: VendorSupportAdjustmentNote): boolean =>
+    note.outcome === 'accepted' || note.outcome === 'accepted_test';
 
   readonly canVoid = computed(() => {
     const status = this.document()?.status;
