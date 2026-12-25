@@ -1,10 +1,12 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { provideHttpClient } from '@angular/common/http';
 import { TestBed } from '@angular/core/testing';
 import type { PaymentSubmit } from '../../../../../../shared/components';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { OrderPaymentModalComponent } from './order-payment-modal.component';
 import type { Payment } from '../../interfaces/order.interface';
 import { of, Subject } from 'rxjs';
+import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { ServiceStationsService } from '../../../reservations/components/service-stations/service-stations.service';
 
 describe('OrderPaymentModalComponent credit abonos', () => {
@@ -602,5 +604,74 @@ describe('OrderPaymentModalComponent — cuándo se ofrece «Pago Contra Entrega
 
   it('el abono a crédito conserva los métodos de siempre', () => {
     expect(offered({ state: 'pending_payment', payment_form: '2' }, true)).toEqual(['1', '2', '9']);
+  });
+});
+
+/** V5 — junto al botón apagado se dice qué falta; la exigencia de la referencia no cambia. */
+describe('OrderPaymentModalComponent — qué falta para registrar el pago', () => {
+  const methods = [
+    { id: 1, display_name: 'Efectivo', state: 'enabled', system_payment_method: { type: 'cash' } },
+    {
+      id: 7,
+      display_name: 'Transferencia Bancaria',
+      state: 'enabled',
+      system_payment_method: { type: 'bank_transfer' },
+      custom_config: {
+        accounts: [{ bank_account_id: 3, bank_name: 'Banco', account_number: '123' }],
+      },
+    },
+  ];
+
+  it('abono por transferencia: nombra la cuenta, luego la referencia, y se quita al completar', () => {
+    TestBed.configureTestingModule({
+      imports: [OrderPaymentModalComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        provideHttpClient(),
+        { provide: StoreSettingsFacade, useValue: { tipPolicy: signal(null) } },
+        {
+          provide: CurrencyFormatService,
+          useValue: {
+            currencySymbol: signal('$'),
+            currencyDecimals: signal(0),
+            currencyFormatStyle: signal('dot_comma'),
+            loadCurrency: () => undefined,
+            format: (v: number | null | undefined) => `$${Number(v ?? 0)}`,
+          },
+        },
+      ],
+    });
+    const fixture = TestBed.createComponent(OrderPaymentModalComponent);
+    const inputs = {
+      isOpen: true,
+      isCreditOrder: true,
+      remainingBalance: 13000,
+      paymentMethods: methods,
+      order: { id: 5, customer_id: 77, grand_total: 18000, payments: [] },
+    };
+    for (const [name, value] of Object.entries(inputs)) fixture.componentRef.setInput(name, value);
+    fixture.detectChanges();
+
+    const hint = () =>
+      document.querySelector('[data-testid="payment-missing"]')?.textContent?.trim() ?? null;
+    const collector = (
+      fixture.componentInstance as unknown as {
+        collector: () => import('../../../../../../shared/components').PaymentCollectorComponent;
+      }
+    ).collector();
+
+    expect(hint()).toBe('Elige un método de pago');
+    collector.selectMethod(collector.resolvedMethods().find((m) => m.type === 'bank_transfer')!);
+    fixture.detectChanges();
+    expect(hint()).toBe('Selecciona la cuenta bancaria de destino.');
+    collector.selectedBankAccountKey.set('id:3');
+    fixture.detectChanges();
+    expect(collector.canSubmit()).toBeFalse();
+    expect(hint()).toBe('Ingresa la referencia del pago');
+    collector.referenceControl.setValue('TRX-9');
+    fixture.detectChanges();
+    expect(collector.canSubmit()).toBeTrue();
+    expect(hint()).toBeNull();
+    fixture.destroy();
   });
 });
