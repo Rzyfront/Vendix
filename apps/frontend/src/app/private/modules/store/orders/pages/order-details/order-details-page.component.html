@@ -4333,14 +4333,6 @@
                   <p class="font-medium text-gray-900">{{ method.name }}</p>
                 </div>
               }
-              @if (orderData.shipping_rate?.shipping_zone; as zone) {
-                <div>
-                  <span class="text-gray-500">Zona</span>
-                  <p class="font-medium text-gray-900">
-                    {{ zone.display_name || zone.name }}
-                  </p>
-                </div>
-              }
               <div>
                 <span class="text-gray-500">Costo de envío</span>
                 <p class="font-medium text-gray-900">

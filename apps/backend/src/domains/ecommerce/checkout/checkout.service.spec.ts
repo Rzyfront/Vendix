@@ -30,6 +30,7 @@ import { CustomersService } from '../../store/customers/customers.service';
 import { PromotionEngineService } from '../../store/promotions/promotion-engine/promotion-engine.service';
 import { CouponsService } from '../../store/coupons/coupons.service';
 import { FiscalInvoiceThresholdService } from '@common/services/fiscal-invoice-threshold.service';
+import { ShippingCalculatorService } from '../../store/shipping/shipping-calculator.service';
 import { MenuAvailabilityCheckerService } from '../../store/menus/menu-availability-checker.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
@@ -3574,6 +3575,100 @@ describe('CheckoutService - promotions and coupons', () => {
       setupCombo({ industries: ['restaurant'], vasoStock: 0 });
       await checkoutCombo(1);
       expect((service as any).stockLevelManager.reserveStock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('QUI-1373: la tarifa debe seguir cubriendo la dirección al confirmar', () => {
+    const rate = (over: Record<string, unknown> = {}) => ({
+      id: 31,
+      is_active: true,
+      base_cost: 15000,
+      shipping_method_id: 4,
+      shipping_zone_id: 2,
+      shipping_method: { id: 4, type: 'delivery' },
+      shipping_zone: { id: 2, store_id: STORE_ID, is_active: true },
+      ...over,
+    });
+    const MEDELLIN = {
+      address_line1: 'Calle 1', city: 'Medellín', state_province: 'Antioquia', country_code: 'CO',
+    };
+    let findZones: jest.Mock;
+
+    beforeEach(() => {
+      // Cotizador real sobre las zonas de la tienda: la regla es la misma.
+      findZones = jest.fn().mockResolvedValue([
+        { id: 2, countries: ['CO'], regions: [], cities: ['Cali'], zip_codes: [] },
+        { id: 3, countries: ['CO'], regions: [], cities: ['Medellín'], zip_codes: [] },
+      ]);
+      (service as any).shippingCalculator = new ShippingCalculatorService(
+        { shipping_zones: { findMany: findZones } } as any,
+        {} as any,
+        {} as any,
+      );
+      jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(undefined);
+      mockOrderCreate(25000);
+    });
+
+    const web = (address: object = MEDELLIN) =>
+      service.checkout({
+        payment_method_id: 7,
+        items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+        guest_customer: { first_name: 'Invitado', phone: '3001234567' },
+        shipping_rate_id: 31,
+        shipping_address: address,
+      } as any);
+    const whatsapp = (address: object = MEDELLIN) =>
+      service.whatsappCheckout({
+        items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+        guest_customer: { first_name: 'Invitado', phone: '3001234567' },
+        shipping_rate_id: 31,
+        shipping_address: address,
+      } as any);
+
+    it.each([['web', web], ['WhatsApp', whatsapp]])(
+      '%s: tarifa movida a Cali → no se cobra a un cliente de Medellín',
+      async (_name, buy) => {
+        storePrisma.shipping_rates.findFirst.mockResolvedValue(rate());
+        await expect(buy()).rejects.toMatchObject({
+          errorCode: ErrorCodes.ECOM_CHECKOUT_003.code,
+        });
+        expect(prisma.orders.create).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([['web', web], ['WhatsApp', whatsapp]])(
+      '%s: la zona que sí cubre confirma como siempre',
+      async (_name, buy) => {
+        storePrisma.shipping_rates.findFirst.mockResolvedValue(
+          rate({ shipping_zone_id: 3, shipping_zone: { id: 3, store_id: STORE_ID, is_active: true } }),
+        );
+        await buy();
+        expect(prisma.orders.create.mock.calls[0][0].data.shipping_cost).toBe(15000);
+      },
+    );
+
+    it('zona apagada → se rechaza', async () => {
+      storePrisma.shipping_rates.findFirst.mockResolvedValue(
+        rate({ shipping_zone: { id: 2, store_id: STORE_ID, is_active: false } }),
+      );
+      await expect(web()).rejects.toMatchObject({
+        errorCode: ErrorCodes.ECOM_CHECKOUT_003.code,
+      });
+    });
+
+    it('retiro en tienda no exige cobertura', async () => {
+      storePrisma.shipping_rates.findFirst.mockResolvedValue(
+        rate({ shipping_method: { id: 4, type: 'pickup' } }),
+      );
+      await web();
+      expect(findZones).not.toHaveBeenCalled();
+      expect(prisma.orders.create).toHaveBeenCalled();
+    });
+
+    it('dirección vieja con el ID de la ciudad: no se rechaza por no poder comparar', async () => {
+      storePrisma.shipping_rates.findFirst.mockResolvedValue(rate());
+      await web({ ...MEDELLIN, city: '694', state_province: '19' });
+      expect(prisma.orders.create).toHaveBeenCalled();
     });
   });
 
