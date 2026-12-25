@@ -830,8 +830,27 @@ export class PosteriorActivityProbe {
     );
   }
 
-  /** Every `cost_price_change` of the run: the cost rule spans items (§9.3). */
-  async loadCostEffects(): Promise<ImportRunEffect[]> {
+  /**
+   * `cost_price_change` effects of the run. The cost rule spans items (§9.3):
+   * with `items`, every effect, of any item, over the cost columns those items
+   * wrote; without them, the whole run (as many rows as the import).
+   */
+  async loadCostEffects(items?: readonly ImportRunItem[]): Promise<ImportRunEffect[]> {
+    if (items) {
+      const ids = items.map((item) => item.id);
+      if (ids.length === 0) return [];
+      return this.readEffects(
+        importScopedSql`
+          SELECT ${effectColumns()} FROM "import_run_effects" f
+          WHERE f."run_id" = ${this.run.run_id} AND ${tenantSql(this.storeScope, 'f')}
+            AND f."kind" = 'cost_price_change'
+            AND (f."ref_table", f."ref_id") IN (
+              SELECT own."ref_table", own."ref_id" FROM "import_run_effects" own
+              WHERE own."run_id" = ${this.run.run_id} AND ${tenantSql(this.storeScope, 'own')}
+                AND own."kind" = 'cost_price_change' AND own."item_id" = ANY(${ids}::bigint[]))
+          ORDER BY f."id"`,
+      );
+    }
     return this.readEffects(
       importScopedSql`
         SELECT ${effectColumns()} FROM "import_run_effects" f

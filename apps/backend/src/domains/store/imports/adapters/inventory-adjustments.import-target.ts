@@ -1756,7 +1756,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     if (!probe) return items.map((item) => ({ item_id: item.id, reason: 'not_found' as const }));
     const probed = probe.probed(items);
     const effects = await probe.loadEffects(probed);
-    const costEffects = await probe.loadCostEffects();
+    const costEffects = await probe.loadCostEffects(probed);
     // An entry that was never announced (cost 0) is not «pending»: there is
     // nothing the listener could still write (§9.4 step 2, last row).
     const silent = new Set(
