@@ -17,6 +17,8 @@ export interface PanelCatalogEntry {
    * own switch (Finanzas) or a screen opened by permission alone has none.
    */
   panelKeys: readonly string[];
+  /** Another `panel_ui` key that also has to be on (`panelUiSectionKey`): «Cajas» needs `settings`. */
+  sectionKey?: string;
   children: readonly PanelCatalogEntry[];
 }
 
@@ -91,6 +93,7 @@ function toEntry(item: MenuItem, description: string): PanelCatalogEntry {
     icon: item.icon,
     description,
     panelKeys: item.panelUiAnyOf ?? (item.panelUiKey ? [item.panelUiKey] : ownKeys),
+    sectionKey: item.panelUiSectionKey,
     children: (item.children ?? []).map((child) =>
       toEntry(
         child,

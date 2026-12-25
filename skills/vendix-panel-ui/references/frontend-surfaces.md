@@ -16,6 +16,7 @@
 ## `PANEL_CATALOG` — what a sorting screen must know
 
 - `key` is the `orderKey`; the switches are in `panelKeys`. They can be shared: «Asistente fiscal» borrows `settings`, «Historial de cargas» borrows `settings_general`, several hotel entries share `hospitality_reservations`. Switching one off affects the others.
+- `sectionKey` (`panelUiSectionKey` in the menu) is a second key that must also be on: «Cajas» needs `settings`. With it off the card shows off, without switch, «Va con «Configuración»».
 - «Finanzas» has no switch of its own (`panelKeys: []`), nor do screens opened by permission alone.
 - The third level of `APP_MODULES` (tabs of invoicing, accounting, payroll) has a switch but no order.
 - `ecommerce` is «Tienda en línea» or the «Apps» group, depending on the store (`PANEL_CATALOG_WITH_APPS`).
@@ -63,7 +64,7 @@ Storage-agnostic. Turns `panel_ui` into cards (`panel-modules-tree.ts`: grouping
 | --- | --- |
 | `appType` (required) | Panel to render |
 | `value` (required) | Resolved `Record<string,boolean>`; absent / `true` = on |
-| `hiddenByIndustry` / `hiddenByStore` / `hiddenByStoreType` | Gated keys → off, disabled + badge "Industria"/"Tienda"/"Tipo de tienda" |
+| `hiddenByIndustry` / `hiddenByStore` / `hiddenByStoreType` / `hiddenByKitchen` | Gated keys → off, disabled + badge "Industria"/"Tienda"/"Tipo de tienda"/"Cocina física" |
 | `keptByOwner` | Entries that, when off, say «Visible para el dueño» |
 | `order` | Resolved `PanelOrder`; without it there is no grip |
 | `preview` | «Así se verá el menú», only on wide screens |

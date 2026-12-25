@@ -26,7 +26,10 @@ import {
   getModulesHiddenByIndustries,
 } from '../../../../../../shared/constants/industry-modules.constant';
 import { OWNER_KEPT_ENTRIES, type PanelOrder } from '../../../../../../shared/constants/panel-order';
-import { STORE_TYPE_HIDDEN_MODULES } from '../../../../../../shared/constants/store-type-modules.constant';
+import {
+  STORE_TYPE_HIDDEN_MODULES,
+  modulesHiddenByKitchen,
+} from '../../../../../../shared/constants/store-type-modules.constant';
 import { sameValue } from '../same-value';
 import { SettingsEditorComponent } from '../components/settings-editor.component';
 import { SettingsDraftService } from '../settings-draft.service';
@@ -63,6 +66,7 @@ const switchedOff = (modules: Modules): Modules =>
             [value]="value()"
             [hiddenByIndustry]="hiddenByIndustry()"
             [hiddenByStoreType]="hiddenByStoreType()"
+            [hiddenByKitchen]="hiddenByKitchen()"
             [keptByOwner]="keptByOwner"
             [order]="order()"
             (valueChange)="onChange($event)"
@@ -102,6 +106,9 @@ export class ModulesEditor {
   protected readonly hiddenByStoreType = computed(
     () =>
       STORE_TYPE_HIDDEN_MODULES[this.store.value<string>('general.store_type', '') || this.auth.userStoreType() || ''] ?? [],
+  );
+  protected readonly hiddenByKitchen = computed(() =>
+    modulesHiddenByKitchen(this.store.value<string>('restaurant.kitchen_mode', '')),
   );
   protected readonly keptByOwner = OWNER_KEPT_ENTRIES.STORE_ADMIN;
 

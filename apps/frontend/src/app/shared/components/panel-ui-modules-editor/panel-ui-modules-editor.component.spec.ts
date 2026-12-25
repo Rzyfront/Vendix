@@ -133,6 +133,38 @@ describe('PanelUiModulesEditorComponent (QUI-1392)', () => {
     expect(card('orders-orders_payment_requests').querySelector('app-toggle')).toBeNull();
   });
 
+  it('sin «Configuración», «Cajas» se ve apagada, lo explica y vuelve sola', async () => {
+    await setup({ preview: true });
+    await open('finance');
+    const box = () => card('finance-settings_cash_registers');
+    expect(box().textContent).not.toContain('Va con');
+    const [before, total] = card('finance').querySelector('.pill')!.textContent!.split(' de ').map(Number);
+
+    await click(toggleOf('settings'));
+    expect(box().textContent).toContain('Va con «Configuración»');
+    expect(box().querySelector('app-toggle')).toBeNull();
+    expect(card('finance').querySelector('.pill')!.textContent).toBe(`${before - 2} de ${total}`);
+    // Su propia llave no se toca.
+    expect(emitted.at(-1)!['settings_cash_registers']).toBeTrue();
+
+    await click(toggleOf('settings'));
+    expect(box().querySelector('app-toggle button')!.getAttribute('aria-pressed')).toBe('true');
+    expect(card('finance').querySelector('.pill')!.textContent).toBe(`${before} de ${total}`);
+  });
+
+  it('con solo «Cajas» encendida y sin «Configuración», Finanzas sale de la vista previa', async () => {
+    await setup({ preview: true });
+    const finance = panelModulesTree('STORE_ADMIN').find((node) => node.key === 'finance')!;
+    const off = Object.fromEntries(keysInside(finance).map((key) => [key, false]));
+    const inPreview = () => [...el.querySelectorAll('.preview li')].some((item) => item.textContent!.includes('Finanzas'));
+    fixture.componentRef.setInput('value', { ...off, settings_cash_registers: true });
+    await fixture.whenStable();
+    expect(inPreview()).toBeTrue();
+    fixture.componentRef.setInput('value', { ...off, settings_cash_registers: true, settings: false });
+    await fixture.whenStable();
+    expect(inPreview()).toBeFalse();
+  });
+
   it('lo que vive dentro de un submódulo conserva su interruptor', async () => {
     await setup();
     await open('finance');

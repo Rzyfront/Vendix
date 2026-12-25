@@ -20,6 +20,8 @@ export interface PanelModuleNode {
   owns: readonly string[];
   /** Name of the entry that owns the key it is shown by. */
   goesWith?: string;
+  /** A key of another entry without which this one never shows, whatever its own says. */
+  needs?: { key: string; label: string };
   children: readonly PanelModuleNode[];
 }
 
@@ -66,6 +68,9 @@ function storeTree(catalog: readonly PanelCatalogEntry[]): readonly PanelModuleN
       icon: entry.icon,
       description: entry.description,
       shownBy: entry.panelKeys,
+      needs: entry.sectionKey
+        ? { key: entry.sectionKey, label: owners.get(entry.sectionKey)?.label ?? entry.sectionKey }
+        : undefined,
     };
     if (isModule) {
       return { ...base, owns: owned, children: entry.children.map((child) => toNode(child, false)) };
@@ -133,6 +138,7 @@ export function keysInside(node: PanelModuleNode): string[] {
 
 /** The entry shows, as long as the ones it lives in do. */
 export function isNodeOn(node: PanelModuleNode, isOn: (key: string) => boolean): boolean {
+  if (node.needs && !isOn(node.needs.key)) return false;
   if (node.shownBy.length) return node.shownBy.some(isOn);
   // A group without a key shows for what it switches: «Asistente fiscal», that goes
   // with «Configuración», does not keep «Finanzas» on (nor in the menu, `leavesWithGroup`).

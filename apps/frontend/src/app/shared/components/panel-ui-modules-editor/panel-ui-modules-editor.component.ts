@@ -33,8 +33,8 @@ const RECOMMENDED = resolvePanelOrder(null, null);
  * agnostic: the consumer owns `panel_ui` and how it is saved.
  *
  * - `value` is the `panel_ui` map of the active `appType`; an absent key is on.
- * - `hiddenByIndustry`, `hiddenByStore` and `hiddenByStoreType` are shown off
- *   and locked. They are left out of `valueChange`, so the consumer keeps what they had stored.
+ * - `hiddenByIndustry`, `hiddenByStore`, `hiddenByStoreType` and `hiddenByKitchen`
+ *   are shown off and locked. They are left out of `valueChange`, so the consumer keeps what they had stored.
  * - `valueChange` emits the whole map, ready to merge.
  * - With `order` the cards can be sorted and `orderChange` emits the list that
  *   changed. Without it there is no grip: that screen saves no order.
@@ -64,6 +64,7 @@ export class PanelUiModulesEditorComponent {
   readonly hiddenByIndustry = input<string[]>([]);
   readonly hiddenByStore = input<string[]>([]);
   readonly hiddenByStoreType = input<readonly string[]>([]);
+  readonly hiddenByKitchen = input<readonly string[]>([]);
   /** Entries the owner keeps in their menu although they are off for the team. */
   readonly keptByOwner = input<readonly string[]>([]);
   readonly searchable = input(true, { transform: booleanAttribute });
@@ -80,7 +81,13 @@ export class PanelUiModulesEditorComponent {
   protected readonly sortable = computed(() => !!this.order() && !this.readOnly());
 
   private readonly gated = computed(
-    () => new Set([...this.hiddenByIndustry(), ...this.hiddenByStore(), ...this.hiddenByStoreType()]),
+    () =>
+      new Set([
+        ...this.hiddenByIndustry(),
+        ...this.hiddenByStore(),
+        ...this.hiddenByStoreType(),
+        ...this.hiddenByKitchen(),
+      ]),
   );
 
   /** Tree of the panel, in the order it shows. The organization has no order. */
@@ -106,6 +113,9 @@ export class PanelUiModulesEditorComponent {
     const keys = keysInside(node);
     const own = node.owns.length ? node.owns : keys;
     const reason = own.length && own.every((key) => this.gated().has(key)) ? this.reasonFor(own[0]) : undefined;
+    // Its own switch would change nothing until the other entry is on.
+    const missing = !reason && node.needs && !isOn(node.needs.key) ? node.needs.label : undefined;
+    const goesWith = node.goesWith ?? missing;
     const kept = !on && this.keptByOwner().includes(node.key) ? 'Visible para el dueño' : undefined;
     return {
       key: node.key,
@@ -113,16 +123,17 @@ export class PanelUiModulesEditorComponent {
       icon: node.icon,
       description: node.description,
       on,
-      hasSwitch: keys.length > 0,
+      hasSwitch: keys.length > 0 && !missing,
       locked: this.readOnly() || !!reason,
-      note: reason ?? (node.goesWith ? `Va con «${node.goesWith}»` : kept),
+      note: reason ?? (goesWith ? `Va con «${goesWith}»` : kept),
       children: node.children.map((child) => this.toCard(child, isOn, on)),
     };
   }
 
   private reasonFor(key: string): string {
     if (this.hiddenByIndustry().includes(key)) return 'Industria';
-    return this.hiddenByStore().includes(key) ? 'Tienda' : 'Tipo de tienda';
+    if (this.hiddenByStore().includes(key)) return 'Tienda';
+    return this.hiddenByStoreType().includes(key) ? 'Tipo de tienda' : 'Cocina física';
   }
 
   protected onToggle({ path, on }: PanelCardToggle): void {

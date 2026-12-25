@@ -10,7 +10,7 @@ import {
   StoreIndustry,
   getModulesHiddenByIndustries,
 } from '../../shared/constants/industry-modules.constant';
-import { STORE_TYPE_HIDDEN_MODULES } from '../../shared/constants/store-type-modules.constant';
+import { STORE_TYPE_HIDDEN_MODULES, modulesHiddenByKitchen } from '../../shared/constants/store-type-modules.constant';
 import {
   MODULE_INDUSTRIES,
   type ModuleIndustry,
@@ -592,16 +592,12 @@ export class MenuFilterService {
 
   /**
    * Module keys hidden by a store setting (not by panel_ui). Today only the
-   * physical kitchen mode: comandas are printed, so the virtual KDS screen
-   * ("Comandas") makes no sense. Absent / null / 'virtual' hides nothing.
-   * KDS station configuration is a different entry and stays visible.
+   * physical kitchen mode.
    */
   private hiddenBySettings(
     settings: { restaurant?: { kitchen_mode?: string | null } } | null | undefined,
   ): string[] {
-    return settings?.restaurant?.kitchen_mode === 'physical'
-      ? ['restaurant_ops_kds']
-      : [];
+    return modulesHiddenByKitchen(settings?.restaurant?.kitchen_mode);
   }
 
   /**

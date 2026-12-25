@@ -496,6 +496,22 @@ describe('Configuración · editores de General', () => {
     );
   });
 
+  it('con cocina física, «Comandas» se ve apagada y conserva lo guardado (QUI-1392)', async () => {
+    server = writePath(server, 'general.industries', ['restaurant']) as Record<string, unknown>;
+    server = writePath(server, 'restaurant.kitchen_mode', 'physical') as Record<string, unknown>;
+    const { fixture, store, el } = await open(ModulesEditor);
+    const card = (key: string) => el.querySelector<HTMLElement>(`[data-testid="panel-card-${key}"]`)!;
+    card('restaurant_ops').querySelector<HTMLButtonElement>('button.main')!.click();
+    await settle(fixture);
+    expect(card('restaurant_ops-restaurant_ops_kds').textContent).toContain('Cocina física');
+    expect(card('restaurant_ops-restaurant_ops_kds').querySelector<HTMLButtonElement>('app-toggle button')!.disabled).toBeTrue();
+    card('restaurant_ops').querySelector<HTMLButtonElement>('app-toggle button')!.click();
+    await settle(fixture);
+    const next = store.value<Record<string, boolean>>('panel_ui.STORE_ADMIN');
+    expect(next['restaurant_ops']).toBeFalse();
+    expect('restaurant_ops_kds' in next).toBeFalse();
+  });
+
   it('el orden de los módulos va en el mismo «Guardar cambios» y, si falla, no se pierde', async () => {
     const { fixture } = await open(ModulesEditor);
     const http = TestBed.inject(HttpTestingController);

@@ -53,6 +53,7 @@ import {
   ScrollableTab,
 } from '../../../../../../shared/components/scrollable-tabs/scrollable-tabs.component';
 import { getModulesHiddenByIndustries } from '../../../../../../shared/constants/industry-modules.constant';
+import { modulesHiddenByKitchen } from '../../../../../../shared/constants/store-type-modules.constant';
 import {
   RoleScope,
   ROLE_SCOPE_COLOR_MAP,
@@ -930,12 +931,12 @@ export class StoreUserEditModalComponent implements OnChanges {
 
   readonly hiddenByStore = computed<string[]>(() => {
     if (this.activePanelUITab() !== 'STORE_ADMIN') return [];
-    const storePanelMap: Record<string, boolean> | undefined =
-      this.authFacade.storeSettings()?.panel_ui?.STORE_ADMIN;
-    if (!storePanelMap) return [];
-    return Object.keys(storePanelMap).filter(
-      (k) => storePanelMap[k] === false,
-    );
+    const settings = this.authFacade.storeSettings();
+    const storePanelMap: Record<string, boolean> = settings?.panel_ui?.STORE_ADMIN ?? {};
+    return [
+      ...Object.keys(storePanelMap).filter((k) => storePanelMap[k] === false),
+      ...modulesHiddenByKitchen(settings?.restaurant?.kitchen_mode),
+    ];
   });
 
   /** Per-key gating helper used by `buildPanelUIDiff` to mirror the
