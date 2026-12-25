@@ -115,7 +115,7 @@ describe('«Continuar» al final de la ventana (u2-11)', () => {
       const service: ImportRunLifecycleService = Object.assign(Object.create(ImportRunLifecycleService.prototype), {
         prisma: { import_runs: { updateMany } },
         access: { authored: async () => ({ id: 1, public_id: 'x', status: 'partial', undo_until }) },
-        view: { scopedTablesOf: async () => [] },
+        view: { scopedTablesOf: async () => [], stockEntryOnContinue: async () => ({ block: null }) },
         launcher: { launch },
       });
       return { service, updateMany, launch };
