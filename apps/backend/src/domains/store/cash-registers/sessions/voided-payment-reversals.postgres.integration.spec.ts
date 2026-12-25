@@ -25,8 +25,10 @@ describeDestructiveE2E('Pagos anulados en «Canceladas y devueltas» contra Post
   beforeAll(() => assertDisposableDatabase());
   afterAll(() => prisma.$disconnect());
 
-  /** Una venta de $105.000 cancelada, con el pago como lo guarda el POS: sin `paid_at`. */
-  async function closing(payment: { amount: number; entered: boolean } | null) {
+  /** Una venta de $105.000 cancelada, con los pagos como los guarda el POS: sin `paid_at`. `at` y `voided`: hace cuántos minutos. */
+  async function closing(
+    ...payments: { amount: number; entered: boolean; at?: number; voided?: number | null }[]
+  ) {
     const tag = `anulado-${run}-${++sequence}`;
     const organization = await db.organizations.create({
       data: { name: tag, slug: tag, email: `${tag}@example.com` },
@@ -60,22 +62,27 @@ describeDestructiveE2E('Pagos anulados en «Canceladas y devueltas» contra Post
         },
       },
     });
-    if (payment) {
+    for (const payment of payments) {
+      const { amount, entered, at = 50, voided = 30 } = payment;
       const paid = await db.payments.create({
         data: {
-          order_id: order.id, amount: payment.amount, currency: 'COP', state: 'cancelled', created_at: ago(50),
-          collected_by_user_id: payment.entered ? user.id : null,
-          gateway_response: { cancelled_by: 'Ana', cancelled_at: ago(30).toISOString() },
+          order_id: order.id, amount, currency: 'COP', state: 'cancelled', created_at: ago(at),
+          collected_by_user_id: entered ? user.id : null,
+          // Cancelar la orden no escribe quién anuló el pago; anular el pago sí.
+          ...(voided && { gateway_response: { cancelled_by: 'Ana', cancelled_at: ago(voided).toISOString() } }),
         },
       });
-      if (payment.entered) {
+      if (entered) {
         const movement = {
           session_id: session.id, store_id: store.id, user_id: user.id, order_id: order.id,
-          payment_id: paid.id, amount: payment.amount, payment_method: 'cash',
+          payment_id: paid.id, amount, payment_method: 'cash',
         };
-        await db.cash_register_movements.create({ data: { ...movement, type: 'sale', created_at: ago(50) } });
+        await db.cash_register_movements.create({ data: { ...movement, type: 'sale', created_at: ago(at) } });
         await db.cash_register_movements.create({
-          data: { ...movement, type: 'refund', reference: 'payment_cancelled', created_at: ago(30) },
+          data: {
+            ...movement, type: 'refund', reference: voided ? 'payment_cancelled' : 'order_cancelled',
+            created_at: ago(voided || 20),
+          },
         });
       }
     }
@@ -102,13 +109,21 @@ describeDestructiveE2E('Pagos anulados en «Canceladas y devueltas» contra Post
   });
 
   it('cancelada sin cobrar: nunca entró', async () => {
-    expect(await closing(null)).toMatchObject({ total: 105000, cash_out: 0, never_entered: 105000 });
+    expect(await closing()).toMatchObject({ total: 105000, cash_out: 0, never_entered: 105000 });
   });
 
   it('pago parcial anulado: solo lo que faltaba nunca entró', async () => {
     expect(await closing({ amount: 40000, entered: true })).toMatchObject({
       total: 105000, cash_out: 40000, never_entered: 65000,
     });
+  });
+
+  it('abono anulado, abono nuevo y orden cancelada: no resta dos veces el mismo dinero', async () => {
+    const again = await closing(
+      { amount: 40000, entered: true },
+      { amount: 40000, entered: true, at: 25, voided: null },
+    );
+    expect(again).toMatchObject({ total: 105000, never_entered: 65000 });
   });
 
   it('contra entrega que nadie cobró: anularla no la vuelve dinero recibido', async () => {

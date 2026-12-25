@@ -4779,7 +4779,11 @@ export class PosComponent {
       });
 
       this.showOrderConfirmation.set(true);
-      this.toastService.success('Orden con envío creada correctamente');
+      this.toastService.success(
+        shippingData.deliveryType === 'pickup'
+          ? 'Pedido para recoger creado correctamente'
+          : 'Orden con envío creada correctamente',
+      );
       this.clearCartAfterCompletedSale();
       this.productRefreshCounter.update((v) => v + 1);
 

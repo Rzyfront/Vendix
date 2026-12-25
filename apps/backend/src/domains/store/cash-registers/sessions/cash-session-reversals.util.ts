@@ -78,15 +78,36 @@ export function countOrders(rows: readonly ReversalRow[]): number {
   return new Set(rows.map((r) => r.order_id)).size;
 }
 
+/**
+ * The most the sale held at once, in cents: a payment voided and collected again
+ * is the same money, not twice as much.
+ */
+function mostHeld(payments: SaleContext['payments'], until: number): number {
+  const moves = payments.flatMap(({ at, amount, voided_at }) => {
+    if (at === null || at.getTime() > until) return [];
+    const entered = { at: at.getTime(), value: cents(amount) };
+    return voided_at
+      ? [entered, { at: voided_at.getTime(), value: -cents(amount) }]
+      : [entered];
+  });
+  // Same instant: what goes out first, so its replacement does not pile up.
+  moves.sort((a, b) => a.at - b.at || a.value - b.value);
+  let held = 0;
+  let most = 0;
+  for (const move of moves) {
+    held += move.value;
+    most = Math.max(most, held);
+  }
+  return most;
+}
+
 /** Cents the sale had received, and had not given back, when it was cancelled. */
 function heldBefore(
   rows: readonly ReversalRow[],
   sale: SaleContext | undefined,
 ): { held: number; given_back: number } {
   const last = Math.max(...rows.map((r) => r.at.getTime()));
-  const paid = (sale?.payments ?? [])
-    .filter((p) => p.at !== null && p.at.getTime() <= last)
-    .reduce((sum, p) => sum + cents(p.amount), 0);
+  const paid = mostHeld(sale?.payments ?? [], last);
   // An earlier cancellation gave it back; this one's own refund does not count.
   const given_back = (sale?.given_back ?? [])
     .filter((g) => g.at.getTime() < last - CANCELLATION_SPREAD_MS)

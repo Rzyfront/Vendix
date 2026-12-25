@@ -116,6 +116,15 @@ describe('POS dispatch ticket after successful checkout callbacks', () => {
     expect(component.completedOrder().kitchenExpected).toBeTrue();
   });
 
+  it('una venta para recoger no avisa que va con envío', () => {
+    const { component } = createCallbackHarness();
+
+    component.onShippingCompleted({ success: true, order: settledOrder(), deliveryType: 'pickup' });
+
+    expect(component.completedOrder().isPickupSale).toBeTrue();
+    expect(component.toastService.success).toHaveBeenCalledOnceWith('Pedido para recoger creado correctamente');
+  });
+
   it('passes the raw successful shipping snapshot and rejects a successful response without an order', () => {
     const shipping = createCallbackHarness();
     const missingPaymentOrder = createCallbackHarness();
@@ -125,6 +134,7 @@ describe('POS dispatch ticket after successful checkout callbacks', () => {
     shipping.component.onShippingCompleted({ success: true, order });
     expect(shipping.component.completedOrder().kitchenExpected).toBeTrue();
     expect(shipping.component.completedOrder().isPickupSale).toBeFalse();
+    expect(shipping.component.toastService.success).toHaveBeenCalledWith('Orden con envío creada correctamente');
     missingPaymentOrder.component.onPaymentCompleted({ success: true });
     missingShippingOrder.component.onShippingCompleted({ success: true });
 

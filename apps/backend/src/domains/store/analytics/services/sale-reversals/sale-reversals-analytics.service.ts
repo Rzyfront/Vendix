@@ -527,8 +527,12 @@ export class SaleReversalsAnalyticsService {
     });
     // Voided in an earlier shift: this one never had that money.
     for (const sale of dataset.sales.values()) {
-      for (const { voided_at, amount } of sale.payments) {
-        if (voided_at && voided_at < start) sale.given_back.push({ at: voided_at, amount });
+      for (const payment of sale.payments) {
+        const { voided_at, amount } = payment;
+        if (!voided_at || voided_at >= start) continue;
+        sale.given_back.push({ at: voided_at, amount });
+        // Already given back: the closing must not take it out twice.
+        payment.voided_at = null;
       }
     }
     const cancelled = dataset.rows.filter((r) => r.kind === 'cancellation');
