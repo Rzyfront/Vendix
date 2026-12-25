@@ -427,12 +427,13 @@ export async function changeDetails(
   show_money: Money,
   orders: OrderQuoter,
   withholding: WithholdingQuoter,
+  rules: Readonly<Record<string, ArgRule>> | undefined = SHOWN_ARGS[action],
+  also_hides: readonly string[] = [],
 ): Promise<ChangeDetails | null> {
-  const rules = SHOWN_ARGS[action];
   if (!rules) return null;
   try {
     const own = (await DETAILS[action]?.(args, { preview, db, money: show_money, orders, withholding })) ?? {};
-    const hides = own.hides ?? [];
+    const hides = [...(own.hides ?? []), ...also_hides];
     const present = new Set(preview.changes.map(({ field }) => field).filter((field) => !hides.includes(field)));
     const lines = [...(own.lines ?? [])];
     for (const [path, value] of givenArgs(args, rules)) {
