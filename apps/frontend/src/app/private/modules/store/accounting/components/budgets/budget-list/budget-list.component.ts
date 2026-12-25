@@ -31,7 +31,6 @@ import {
   FilterValues,
   ToastService,
   ButtonComponent} from '../../../../../../../shared/components/index';
-import { initialPageSize } from '../../../../../../../shared/utils/panel-reading.util';
 
 interface BudgetStats {
   total: number;
@@ -65,7 +64,7 @@ private accounting_service = inject(AccountingService);
   filter_values = signal<FilterValues>({});
 
   // Pagination state — backend paginates; we mirror the current page slice.
-  readonly filters = signal({ page: 1, limit: initialPageSize(20) });
+  readonly filters = signal({ page: 1, limit: 20 });
   readonly totalItems = signal(0);
   readonly totalPages = computed(() =>
     Math.max(1, Math.ceil(this.totalItems() / this.filters().limit)),

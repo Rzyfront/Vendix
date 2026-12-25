@@ -45,7 +45,6 @@ import {
 import { ReconciliationAdjustmentsComponent } from './reconciliation-adjustments.component';
 import { ReconciliationManualAdjustmentModalComponent } from './reconciliation-manual-adjustment-modal.component';
 import { ReconciliationNoteModalComponent } from './reconciliation-note-modal.component';
-import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 /** Un cruce como lo ve la persona: uno a varios o varios a uno. */
 interface MatchGroup {
@@ -76,7 +75,6 @@ const dayLabel = (value: string): string =>
   selector: 'vendix-reconciliation-review',
   standalone: true,
   imports: [
-    PanelDatePipe,
     BadgeComponent,
     ButtonComponent,
     FormsModule,
@@ -408,7 +406,7 @@ const dayLabel = (value: string): string =>
                 >
                   <div class="min-w-0 text-sm text-text-primary">
                     <p>
-                      Cerrada {{ item.closed_at | panelDate: 'dd/MM/yyyy HH:mm' }}
+                      Cerrada {{ item.closed_at | date: 'dd/MM/yyyy HH:mm' }}
                       @if (item.closed_by) { · {{ item.closed_by }} }
                     </p>
                     @if (item.note) {
@@ -416,7 +414,7 @@ const dayLabel = (value: string): string =>
                     }
                     @if (item.reopened_at) {
                       <p class="mt-1">
-                        Reabierta {{ item.reopened_at | panelDate: 'dd/MM/yyyy HH:mm' }}
+                        Reabierta {{ item.reopened_at | date: 'dd/MM/yyyy HH:mm' }}
                         @if (item.reopened_by) { · {{ item.reopened_by }} }
                       </p>
                       <p class="whitespace-pre-line break-words text-xs text-text-secondary">{{ item.reopen_reason }}</p>
