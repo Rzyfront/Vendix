@@ -66,6 +66,7 @@ src/common/ai-ingest/images/image-prep.spec.ts
 src/common/ai-ingest/sheets/sheet-parser.service.spec.ts
 src/common/ai-scan-jobs/ai-sync-scan-endpoints.retired.spec.ts
 src/common/services/fiscal-invoice-threshold.service.spec.ts
+src/common/services/fiscal-status.checklist-sources.spec.ts
 src/common/services/s3.service.multipart.spec.ts
 src/common/workflows/contract/workflow-contract.parity.spec.ts
 src/common/workflows/contract/workflow-expression.spec.ts
@@ -81,6 +82,7 @@ src/domains/ecommerce/workflows-public/workflow-public-captcha.service.spec.ts
 src/domains/ecommerce/workflows-public/workflow-public-form.p3.spec.ts
 src/domains/ecommerce/workflows-public/workflow-public-form.service.spec.ts
 src/domains/ecommerce/workflows-public/workflow-tracking.spec.ts
+src/domains/fiscal-operations/services/fiscal-config-checklist.service.spec.ts
 src/domains/organization/api-partner/documents/documents.service.spec.ts
 src/domains/organization/api-partner/documents/dto/documents.dto.spec.ts
 src/domains/organization/inventory/adjustments/org-adjustments.service.spec.ts
@@ -118,6 +120,7 @@ src/domains/store/analytics/services/payments-analytics.service.spec.ts
 src/domains/store/analytics/services/sale-reversals/cash-session-attribution.spec.ts
 src/domains/store/analytics/services/sale-reversals/refund-split.util.spec.ts
 src/domains/store/analytics/services/sale-reversals/sale-reversals.signals.spec.ts
+src/domains/store/analytics/services/sales-analytics.trends.spec.ts
 src/domains/store/analytics/services/session-product-sales.calculator.spec.ts
 src/domains/store/analytics/utils/reversal-reason.util.spec.ts
 src/domains/store/brands/brands.service.spec.ts
@@ -310,6 +313,7 @@ src/domains/store/recipes/recipes.service.spec.ts
 src/domains/store/reservations/reservations.service.spec.ts
 src/domains/store/service-sessions/utils/session-order-lines.util.spec.ts
 src/domains/store/settings/rut-scanner.service.spec.ts
+src/domains/store/stores/stores.dashboard-stats.spec.ts
 src/domains/store/tables/dto/bulk-create-tables.dto.spec.ts
 src/domains/store/tables/table-sessions.controller.spec.ts
 src/domains/store/tables/table-sessions.service.spec.ts
