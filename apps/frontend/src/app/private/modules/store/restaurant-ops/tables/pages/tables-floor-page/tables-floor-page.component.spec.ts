@@ -1,7 +1,7 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter, Router } from '@angular/router';
-import { Observable, of, Subject, throwError } from 'rxjs';
+import { map, Observable, of, Subject, throwError, timer } from 'rxjs';
 
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { ToastService } from '../../../../../../../shared/components/index';
@@ -794,6 +794,16 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
       send('item_added', { session_id: 20 }, 4); // el 3 nunca se vio
       settle();
       expect(read.calls.mostRecent().args).toEqual([null]);
+      expect(read).toHaveBeenCalledTimes(2);
+
+      // El salto basta: el aviso visible no es de los que mueven cuentas.
+      send('table_call_waiter', { table_id: 1 }, 6);
+      settle();
+      expect(read).toHaveBeenCalledTimes(3);
+      expect(read.calls.mostRecent().args).toEqual([null]);
+      send('table_call_waiter', { table_id: 1 }, 7);
+      settle();
+      expect(read).toHaveBeenCalledTimes(3);
     });
 
     it('QUI-1396: si la lectura de una mesa falla, sale con la siguiente', () => {
@@ -835,6 +845,22 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
       expect(read).not.toHaveBeenCalled();
       jasmine.clock().tick(200);
       expect(read).toHaveBeenCalledOnceWith(null);
+    });
+
+    it('QUI-1396: aunque el servidor tarde en responder, la siguiente lectura completa también es al minuto', () => {
+      jasmine.clock().install();
+      jasmine.clock().mockDate(new Date('2026-12-20T12:00:00.000Z'));
+      localStorage.setItem(`vendix:tables-floor-view/v1:${USER_ID}`, 'occupied');
+      connectionState.set('open');
+      const read = spyOn(tablesService, 'getFloorMap').and.callFake(() =>
+        timer(60).pipe(map(() => FLOOR)),
+      );
+      TestBed.createComponent(TablesFloorPageComponent);
+      TestBed.tick();
+      jasmine.clock().tick(100);
+      read.calls.reset();
+      jasmine.clock().tick(3 * OCCUPIED_FULL_READ_MS);
+      expect(read).toHaveBeenCalledTimes(3);
     });
 
     it('sin eventos, se relee sola a intervalos y un fallo no avisa ni vacía la lista', () => {

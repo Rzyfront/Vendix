@@ -244,6 +244,8 @@ export class TablesFloorPageComponent implements OnInit {
   private readonly deliveryChanges = new FloorChanges();
   /** Último aviso visto de cada stream, para notar si se saltó alguno. */
   private readonly lastSeq = new WeakMap<object, number>();
+  /** Se notó un aviso perdido: hay que releer aunque el visible no lo pida. */
+  private readonly missedEvent$ = new Subject<void>();
   private fullFloorReadAt = Date.now();
   /** Relectura inmediata del plano al entrar a una vista que muestra cuentas. */
   private readonly refreshOccupied$ = new Subject<void>();
@@ -454,6 +456,7 @@ export class TablesFloorPageComponent implements OnInit {
         filter((e) => e.type.startsWith('ticket.') && this.ticketTouchesMine(e)),
         tap((e) => this.deliveryChanges.add('ticket' in e ? e.ticket : null)),
       ),
+      this.missedEvent$,
     )
       .pipe(
         filter(() => this.view() === 'deliveries'),
@@ -478,6 +481,7 @@ export class TablesFloorPageComponent implements OnInit {
         filter((e) => e.type.startsWith('ticket.')),
         tap((e) => this.floorChanges.add('ticket' in e ? e.ticket : null)),
       ),
+      this.missedEvent$,
     ).pipe(
       filter(() => this.showsAccounts()),
       auditTime(DELIVERIES_LIVE_WINDOW_MS),
@@ -529,6 +533,7 @@ export class TablesFloorPageComponent implements OnInit {
         if (e.seq > (this.lastSeq.get(source) ?? 0) + 1) {
           this.floorChanges.addAll();
           this.deliveryChanges.addAll();
+          this.missedEvent$.next();
         }
         this.lastSeq.set(source, e.seq);
       }),
@@ -542,7 +547,9 @@ export class TablesFloorPageComponent implements OnInit {
     const live = this.adminTablesSseService.connectionState() === 'open';
     if (accounts && !live && !this.embedded()) return true;
     const every = accounts ? OCCUPIED_FULL_READ_MS : FLOOR_FULL_READ_MS;
-    return Date.now() - this.fullFloorReadAt >= every;
+    // Se mira cada 15 s y la marca es de cuando llegó la respuesta: sin margen,
+    // siempre faltaría un instante y se esperaría una vuelta más.
+    return Date.now() - this.fullFloorReadAt >= every - OCCUPIED_REFRESH_MS / 2;
   }
 
   /** Relee en silencio las mesas tocadas; sin avisos pendientes, todo el plano. */

@@ -421,6 +421,15 @@ export class TablesService {
     });
   }
 
+  /**
+   * QUI-1396 — algo que el plano muestra de esta mesa cambió fuera de este
+   * servicio (su reserva, el cliente de su cuenta): las pantallas releen solo
+   * esa mesa. Siempre después de guardar; un fallo del aviso no rompe nada.
+   */
+  announceTableChanged(storeId: number, tableId: number): void {
+    this.emitTableEvent(storeId, 'table_status_changed', { table_id: tableId });
+  }
+
   private emitTableEvent(
     storeId: number,
     type:

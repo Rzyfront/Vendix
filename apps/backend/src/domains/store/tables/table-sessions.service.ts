@@ -4311,6 +4311,8 @@ export class TableSessionsService {
         payload: { from_customer_id: priorCustomerId, to_customer_id: customerId },
       });
     }
+    // El plano muestra el nombre del cliente en la mesa.
+    this.tablesService.announceTableChanged(storeId, session.table_id);
 
     this.logger.log(
       `Table session customer ${
