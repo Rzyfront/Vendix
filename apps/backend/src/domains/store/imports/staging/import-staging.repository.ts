@@ -359,6 +359,19 @@ export class ImportStagingRepository {
     }));
   }
 
+  /** Rows of those tables whose issues carry one of `codes`. */
+  async rowsWithIssue(tenant: StagingTenant, runId: number, tableIds: readonly string[], codes: readonly string[]): Promise<bigint[]> {
+    const rows = await importScopedQueryRaw<{ id: bigint | number }[]>(
+      this.client,
+      importScopedSql`
+      SELECT s.id FROM import_staging_rows s
+      WHERE ${tenantSql(storeScope(tenant), 's')} AND s.run_id = ${runId} AND s.table_id::text = ANY(${[...tableIds]}::text[])
+        AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(s.errors) = 'array' THEN s.errors ELSE '[]'::jsonb END) e
+          WHERE e ->> 'code' = ANY(${[...codes]}::text[]))`,
+    );
+    return rows.map((row) => BigInt(row.id));
+  }
+
   /**
    * Staging rows of the store's live runs (§4.3), other than `excludeRunId`:
    * only `analyzing`, `needs_input`, `ready`, `queued` and `applying` count.

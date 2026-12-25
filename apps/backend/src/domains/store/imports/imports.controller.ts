@@ -39,6 +39,8 @@ import {
   MoveTableDto,
   RevisionDto,
   SetColumnDto,
+  SetExistingChoiceDto,
+  SetExistingChoicesDto,
   SetHeaderDto,
   SetLayoutDto,
   SetMovementDto,
@@ -346,6 +348,29 @@ export class ImportsController {
   @Permissions(IMPORT_PERMISSIONS.use)
   async bulk(@Param('public_id') publicId: string, @Param('table_id') tableId: string, @Body() dto: BulkRowsDto) {
     return this.responseService.success(await this.staging.bulk(publicId, bigId(tableId), dto));
+  }
+
+  @ApiOperation({ summary: 'Elegir qué hacer con todos los repetidos de una tabla' })
+  @Patch(':public_id/tables/:table_id/rows/existing-choice')
+  @Permissions(IMPORT_PERMISSIONS.use)
+  async setExistingChoices(
+    @Param('public_id') publicId: string,
+    @Param('table_id') tableId: string,
+    @Body() dto: SetExistingChoicesDto,
+  ) {
+    return this.responseService.success(await this.staging.setExistingChoices(publicId, bigId(tableId), dto));
+  }
+
+  @ApiOperation({ summary: 'Elegir qué hacer con una fila repetida' })
+  @Patch(':public_id/tables/:table_id/rows/:row_ref/existing-choice')
+  @Permissions(IMPORT_PERMISSIONS.use)
+  async setExistingChoice(
+    @Param('public_id') publicId: string,
+    @Param('table_id') tableId: string,
+    @Param('row_ref') rowRef: string,
+    @Body() dto: SetExistingChoiceDto,
+  ) {
+    return this.responseService.success(await this.staging.setExistingChoice(publicId, bigId(tableId), rowRef, dto));
   }
 
   @ApiOperation({ summary: 'Editar celdas de una fila' })

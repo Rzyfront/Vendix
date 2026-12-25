@@ -20,7 +20,6 @@ import {
   IMPORT_SOURCE_ERROR_CODES,
   IMPORT_TARGET_MOVEMENTS,
   importCanLoad,
-  importRunRequestId,
   isImportMovementKind,
   isImportTargetKey,
   isImportDeferredKind,
@@ -30,11 +29,13 @@ import {
   type ImportAiBatchReason,
   type ImportDecisionView,
   type ImportDocumentHeaderField,
+  type ImportExistingFieldChange,
   type ImportExistingMatch,
   type ImportExtractedBy,
   type ImportFormatClass,
   type ImportRelationView,
   type ImportRowAction,
+  type ImportRowChoice,
   type ImportRowIssue,
   type ImportRowStatus,
   type ImportRunActionId,
@@ -61,12 +62,23 @@ import {
   IMPORT_MATCHED_OTHER_STORE,
   hasExistingHooks,
   importKeepsExisting,
-  type ImportExistingChange,
+  importMatchedByFilter,
   type ImportExistingDetail,
   type ImportExistingHooks,
   type ImportMatchFilter,
   type ImportMatchIssue,
 } from '../match/import-existing.types';
+import {
+  IMPORT_CHOICE_TARGETS,
+  IMPORT_CHOSEN_MOVEMENT,
+  IMPORT_CHOSEN_STOCK_MOVEMENT,
+  choicesFor,
+  importReadCtx,
+  isChosenRow,
+  isImportExistingChoice,
+  shownChanges,
+  shownFieldChanges,
+} from '../match/import-existing-choice';
 import { receivedXmlView, type ReceivedXmlView } from '../extract/xml-ubl-derive/received-xml-delivery';
 import { ImportDuplicateFileCheck, type ImportDuplicateOf } from '../ingest/duplicate-file.check';
 import { ImportRowOutcomesService } from '../outcomes/import-row-outcomes.service';
@@ -202,8 +214,11 @@ export interface StagingRowView {
   before?: Record<string, unknown>;
   /** Record an `update` row changes, or (`by`) what a repeated row matched. */
   match?: { id: number; label?: string; code?: string } | StagingExistingMatch;
-  /** What the file says different of the record a repeated row matched; it is not written. */
-  changes?: ImportExistingChange[];
+  /** What the person does with the record it repeats, and the answers it accepts. */
+  existing_choice?: ImportRowChoice;
+  existing_choices?: ImportRowChoice[];
+  /** What the file says different of the record it repeats; written only with «Actualizar» or «Reemplazar». */
+  changes?: ImportExistingFieldChange[];
 }
 
 /** `ImportExistingMatch` without its changes, which go next to it in the row. */
@@ -497,14 +512,7 @@ export class ImportRunViewService {
       where.excluded = false;
     }
     if (query.match) {
-      where.matched_by =
-        query.match === 'possible'
-          ? 'name'
-          : query.match === 'other_store'
-            ? IMPORT_MATCHED_OTHER_STORE
-            : query.match === 'none'
-              ? null
-              : { not: null, notIn: ['name', IMPORT_MATCHED_OTHER_STORE] };
+      where.matched_by = importMatchedByFilter(query.match);
       where.excluded = false;
     }
 
@@ -820,16 +828,30 @@ export class ImportRunViewService {
     for (const table of tables) {
       if (!this.isIncluded(table) || !isImportTargetKey(table.target_key)) continue;
       const target = table.target_key;
-      for (const movement of this.tableMovements(table, target, counts.get(table.id.toString()))) {
+      const movements = this.tableMovements(table, target, counts.get(table.id.toString()));
+      for (const movement of movements) {
         if (!importCanLoad(target, movement, granted)) deny(table, target, movement);
       }
+      // The quantity of the products the store already had goes in as a count (§18.4.3).
+      const counted: MovementKind[] = table.movement === 'create' && movements.includes(IMPORT_CHOSEN_MOVEMENT) ? [IMPORT_CHOSEN_STOCK_MOVEMENT] : [];
       for (const column of this.tableColumnsSummary(table)) {
-        if (column.movement && !importCanLoad('inventory_adjustments', column.movement, granted)) {
-          deny(table, 'inventory_adjustments', column.movement, column.column);
-        }
+        if (!column.movement) continue;
+        const denied = [column.movement, ...counted].find((movement) => !importCanLoad('inventory_adjustments', movement, granted));
+        if (denied) deny(table, 'inventory_adjustments', denied, column.column);
       }
     }
     return out;
+  }
+
+  /** Same check on «Continuar», for the tables that still have something to load. */
+  async missingPermissionsOnContinue(run: StagingRunRecord): Promise<StagingMissingPermission[]> {
+    if (record(record(run.context).confirm).mode === 'save_only') return [];
+    const [tables, counts] = await Promise.all([
+      this.tables(run.id),
+      this.repo.tableCounts(this.access.tenantOf(run), run.id),
+    ]);
+    const pending = tables.filter((t) => t.status !== 'applied' && t.status !== 'failed');
+    return this.missingLoadPermissions(pending, this.countsByTable(counts), this.access.context().permissions ?? []);
   }
 
   /** The movement of a table, or (none chosen) the ones its row actions imply. */
@@ -838,7 +860,11 @@ export class ImportRunViewService {
     target: ImportTargetKey,
     counts: ImportTableCounts | undefined,
   ): MovementKind[] {
-    if (isImportMovementKind(table.movement)) return [table.movement];
+    if (isImportMovementKind(table.movement)) {
+      // Rows of a table that only creates whose record the person chose to change (§18.4.3).
+      const chosen = table.movement === 'create' && IMPORT_CHOICE_TARGETS.includes(target) && (counts?.update ?? 0) > 0;
+      return chosen ? [table.movement, IMPORT_CHOSEN_MOVEMENT] : [table.movement];
+    }
     const allowed = IMPORT_TARGET_MOVEMENTS[target] ?? [];
     const implied: MovementKind[] = [];
     if (allowed.includes('create') && (counts?.create ?? 0) > 0) implied.push('create');
@@ -1253,7 +1279,8 @@ export class ImportRunViewService {
     const labels = new Map<number, { label: string; code: string }>();
     const before = new Map<number, Record<string, unknown>>();
     const existing = await this.existingOf(run, table, rows);
-    const updates = rows.filter((r) => r.action === 'update' && r.existing_id !== null);
+    // A chosen row shows its own «antes y después» (`raw.shown`).
+    const updates = rows.filter((r) => r.action === 'update' && r.existing_id !== null && !r.matched_by);
     if (updates.length === 0 || !table.target_key) return { labels, before, existing };
     const lookup = IMPORT_LOOKUPS[table.target_key];
     if (lookup) {
@@ -1313,21 +1340,7 @@ export class ImportRunViewService {
    * read `ctx.tx` and `ctx.snapshot.organization_id`).
    */
   private readCtx(run: StagingRunRecord): ApplyCtx {
-    const ctx = this.access.context();
-    return {
-      tx: this.prisma as unknown as ApplyCtx['tx'],
-      snapshot: {
-        run_id: run.id,
-        public_id: run.public_id,
-        store_id: run.store_id,
-        organization_id: run.organization_id,
-        user_id: ctx.user_id,
-        roles: ctx.roles ?? [],
-        permissions: ctx.permissions ?? [],
-        request_id: importRunRequestId(run.public_id),
-      },
-      run_public_id: run.public_id,
-    };
+    return importReadCtx(this.prisma, run, this.access.context());
   }
 
   private rowView(
@@ -1368,6 +1381,8 @@ export class ImportRunViewService {
       };
     });
     const detail = matches.existing.get(Number(row.id));
+    // What the load compares with, not what the record says while it is read.
+    const shown = isChosenRow({ action: row.action as ImportRowAction, matched_by: row.matched_by }) ? shownChanges(raw) : null;
     const match = row.matched_by
       ? {
           ...(stored.find((i) => i.match)?.match ?? { by: row.matched_by as StagingExistingMatch['by'] }),
@@ -1392,8 +1407,14 @@ export class ImportRunViewService {
       issues,
       ...(Object.keys(reactivated).length ? { before: reactivated } : {}),
       ...(match ? { match } : {}),
+      ...(row.matched_by
+        ? {
+            existing_choice: isImportExistingChoice(row.existing_choice) ? row.existing_choice : 'keep',
+            existing_choices: choicesFor(row),
+          }
+        : {}),
       // A key taken from another cell is not something the file says.
-      ...(detail ? { changes: detail.changes.filter((change) => !derivedFields.has(change.field)) } : {}),
+      ...(shown ? { changes: shownFieldChanges(shown) } : detail ? { changes: detail.changes.filter((change) => !derivedFields.has(change.field)) } : {}),
     };
   }
 }

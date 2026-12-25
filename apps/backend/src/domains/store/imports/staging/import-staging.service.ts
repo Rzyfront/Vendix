@@ -6,11 +6,12 @@ import { isProductTarget } from '../classify/cascade/rule-level';
 import { isSupplierDataHeader } from '../classify/cascade/signatures';
 import { IMPORT_CASCADE_NOTICES, IMPORT_IGNORE_COLUMN, IMPORT_IGNORE_COLUMN_LABEL, IMPORT_MOVEMENT_LABELS, IMPORT_STOCK_FIELDS } from '../classify/cascade/target-labels';
 import { assertImportMovementOn, assertImportTargetOn } from '../common/import-scope';
-import { IMPORT_LIMITS, importMovementEnabled } from '../contracts/import-decisions';
+import { IMPORT_ENABLED_SCOPE, IMPORT_LIMITS, importMovementEnabled } from '../contracts/import-decisions';
 import {
   IMPORT_LOOKUP_ENTITIES,
   IMPORT_MOVEMENT_CATALOG,
   IMPORT_TARGET_MOVEMENTS,
+  importCanLoad,
   isImportMovementKind,
   isImportTargetKey,
   type FieldSpec,
@@ -18,8 +19,15 @@ import {
   type ImportRunView,
   type ImportTargetKey,
   type MovementKind,
+  type ImportRowChoice,
+  type ImportSetExistingChoiceRequest,
+  type ImportSetExistingChoiceResult,
+  type ImportSetExistingChoicesRequest,
   type RelationSpec,
 } from '../contracts/imports-contract';
+import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
+import { IMPORT_CHOICE_TARGETS, IMPORT_CHOSEN_MOVEMENT, choicesFor, isChangingChoice } from '../match/import-existing-choice';
+import { IMPORT_MATCHED_OTHER_STORE, importKeepsExisting, importMatchedByFilter } from '../match/import-existing.types';
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
 import { parseDateCell, parseNumberCell } from '../normalize/value-parsers';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
@@ -318,6 +326,93 @@ export class ImportStagingService {
       await this.decisions.settle(bumped);
       return { updated, revision: bumped.revision };
     });
+  }
+
+  /**
+   * What to do with a repeated row (§18.4.3); in Products, with its whole
+   * product. The rows are validated again: what each one changes is worked
+   * out, and stored, with the choice.
+   */
+  async setExistingChoice(
+    publicId: string,
+    tableId: bigint,
+    rowRef: string,
+    body: ImportSetExistingChoiceRequest,
+  ): Promise<ImportSetExistingChoiceResult & { row: StagingRowView | null }> {
+    const { run, table } = await this.start(publicId, tableId, body.revision);
+    this.assertChoice(table, body.choice);
+    const row = await this.row(run.id, tableId, rowRef);
+    if (row.excluded || !row.matched_by) throw invalid('Esta fila no repite nada de tu tienda: no hay qué elegir.', { reason: 'not_repeated' });
+    if (!choicesFor(row).includes(body.choice)) throw this.choiceRefusal(row);
+    return this.access.edit(run, body.revision, async (bumped) => {
+      const ids = await this.validation.choiceGroup(bumped, tableId, [row]);
+      const updated = await this.storeChoice(run.id, tableId, body.choice, { id: { in: ids } });
+      await this.validation.revalidateRows(bumped, tableId, ids);
+      await this.decisions.settle(bumped);
+      const [view] = await this.rowViews(bumped, tableId, [rowRef]);
+      return { revision: bumped.revision, updated, left: 0, row: view ?? null };
+    });
+  }
+
+  /** The same for every repeated row of the table, or only the ones of a `match`. */
+  async setExistingChoices(publicId: string, tableId: bigint, body: ImportSetExistingChoicesRequest): Promise<ImportSetExistingChoiceResult> {
+    const { run, table } = await this.start(publicId, tableId, body.revision);
+    this.assertChoice(table, body.choice);
+    if (body.match === 'other_store' && !choicesFor({ matched_by: IMPORT_MATCHED_OTHER_STORE }).includes(body.choice)) {
+      throw this.choiceRefusal({ matched_by: IMPORT_MATCHED_OTHER_STORE });
+    }
+    const where: Prisma.import_staging_rowsWhereInput = { matched_by: importMatchedByFilter(body.match) };
+    const repeated = await this.prisma.import_staging_rows.count({ where: { ...where, run_id: run.id, table_id: tableId, excluded: false } });
+    if (repeated === 0) throw invalid('Ninguna fila de esta tabla repite algo de tu tienda.', { reason: 'not_repeated' });
+    return this.access.edit(run, body.revision, async (bumped) => {
+      const updated = await this.storeChoice(run.id, tableId, body.choice, where);
+      if (updated > 0) await this.validation.revalidateTable(bumped, tableId);
+      await this.decisions.settle(bumped);
+      return { revision: bumped.revision, updated, left: repeated - updated };
+    });
+  }
+
+  /** Stores the choice in the repeated rows of `where` that accept it. */
+  private async storeChoice(
+    runId: number,
+    tableId: bigint,
+    choice: ImportRowChoice,
+    where: Prisma.import_staging_rowsWhereInput,
+  ): Promise<number> {
+    const accepts: Prisma.import_staging_rowsWhereInput =
+      choice === 'replace'
+        ? { existing_id: { not: null } }
+        : choice === 'update'
+          ? { OR: [{ existing_id: { not: null } }, { matched_by: IMPORT_MATCHED_OTHER_STORE }] }
+          : {};
+    const done = await this.prisma.import_staging_rows.updateMany({
+      where: { AND: [where, accepts], run_id: runId, table_id: tableId, excluded: false, matched_by: { not: null } },
+      data: { existing_choice: choice, row_version: { increment: 1 } },
+    });
+    return done?.count ?? 0;
+  }
+
+  /** 422 while the phase does not offer the answer; 403 without the permission to update the module. */
+  private assertChoice(table: StagingTableRecord, choice: ImportRowChoice): void {
+    const target = table.target_key ?? '';
+    if (!IMPORT_CHOICE_TARGETS.includes(target) || !isImportTargetKey(target) || !importKeepsExisting(table.movement)) {
+      throw invalid('En esta tabla no se elige qué hacer con los repetidos.', { reason: 'choice_not_offered' });
+    }
+    if (!IMPORT_ENABLED_SCOPE.existing_choices.includes(choice)) {
+      throw invalid('Por ahora los registros que ya existen se dejan como están; cambiarlos llega en una próxima versión.', { reason: 'choice_off', choice });
+    }
+    if (isChangingChoice(choice) && !importCanLoad(target, IMPORT_CHOSEN_MOVEMENT, this.access.context().permissions ?? [])) {
+      throw new VendixHttpException(ErrorCodes.SYS_FORBIDDEN_001, `No tienes permiso para actualizar ${IMPORT_TARGET_LABELS[target] ?? target}.`, {
+        target,
+        movement: IMPORT_CHOSEN_MOVEMENT,
+      });
+    }
+  }
+
+  private choiceRefusal(row: Pick<StagingRowRecord, 'matched_by'>): VendixHttpException {
+    return row.matched_by === IMPORT_MATCHED_OTHER_STORE
+      ? invalid('Es un cliente de otra tienda de tu organización: solo puedes agregarlo a esta tienda, crear otro o dejarlo como está.', { reason: 'other_store' })
+      : invalid('Esta fila repite otra del mismo archivo: no hay un registro que cambiar.', { reason: 'same_file' });
   }
 
   /** «Agregar fila» (any table): `count` empty rows at the end. */
@@ -901,7 +996,7 @@ export class ImportStagingService {
             columns.map((c) => (c.ref === column ? { ...c, relation: undefined, decided_by: 'user' } : c)),
           );
         } else if (
-          ['duplicate', 'location', 'segment', 'reactivate_inactive', 'price_change'].includes(card.kind) ||
+          ['duplicate', 'location', 'segment', 'reactivate_inactive', 'price_change', 'approval'].includes(card.kind) ||
           this.validation.isTargetCard(table, card.kind)
         ) {
           await this.validation.revalidateTable(bumped, table.id);
@@ -1096,6 +1191,7 @@ export class ImportStagingService {
       }
       // The other sheets of its file were compared with its rows.
       await this.validation.revalidateHomonyms(run, table);
+      await this.validation.syncFileRepeats(run, table);
       // …and the stock sheets of the run with what it was going to create.
       await this.validation.revalidateStockSheets(run, table);
       return;

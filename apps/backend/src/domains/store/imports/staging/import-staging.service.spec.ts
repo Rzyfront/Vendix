@@ -749,6 +749,28 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     expect(w.launcher.launch).toHaveBeenCalledWith(expect.objectContaining({ public_id: partial.public_id }), 'continue');
   });
 
+  it('continuar sin el permiso de cargar responde 403 al pulsar y no cambia nada; lo ya cargado no lo pide', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)], { movement: 'create' });
+    Object.assign(fresh(w, run), { status: 'partial', undo_until: new Date(Date.now() + 48 * 3_600_000) });
+    const before = JSON.stringify([fresh(w, run), w.db.rows('import_tables', { id: tableId }), rowsOf(w, tableId)], (_, v) =>
+      typeof v === 'bigint' ? String(v) : v,
+    );
+    const without = { ...AUTHOR, permissions: ['store:imports:use'] };
+    const error: any = await expectHttp(asUser(without, () => w.lifecycle.continuePartial(run.public_id)), 403, 'SYS_FORBIDDEN_001');
+    expect(error.details ?? error.getResponse().details).toMatchObject({ missing_permissions: [{ target: 'products', movement: 'create' }] });
+    expect(
+      JSON.stringify([fresh(w, run), w.db.rows('import_tables', { id: tableId }), rowsOf(w, tableId)], (_, v) =>
+        typeof v === 'bigint' ? String(v) : v,
+      ),
+    ).toBe(before);
+    expect(w.launcher.launch).not.toHaveBeenCalled();
+
+    w.db.rows('import_tables', { id: tableId })[0].status = 'applied';
+    await asUser(without, () => w.lifecycle.continuePartial(run.public_id));
+    expect(fresh(w, run).status).toBe('queued');
+  });
+
   // ─── Reactivation (§9.4) ────────────────────────────────────────────────
 
   describe('reactivación de registros inactivos', () => {
