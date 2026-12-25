@@ -402,6 +402,13 @@ describe('conectar una IA iniciando sesión', () => {
       scopes_supported: ['mcp:read', 'mcp:personal_data'],
       client_id_metadata_document_supported: true,
     });
+    // Un encabezado ajeno no cambia a dónde se manda a la persona.
+    const forged: any = await (
+      await net(`${API}/.well-known/oauth-authorization-server`, {
+        headers: { 'x-forwarded-host': 'malo.co', 'x-forwarded-proto': 'http' },
+      })
+    ).json();
+    expect(forged).toEqual(meta);
     for (const path of ['', '/api/mcp']) {
       const response = await net(`${API}/.well-known/oauth-protected-resource${path}`);
       expect(response.headers.get('access-control-allow-origin')).toBe('*');

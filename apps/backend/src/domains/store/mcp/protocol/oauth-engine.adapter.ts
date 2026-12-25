@@ -102,7 +102,7 @@ export class OauthEngine {
   }
 
   handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    return this.callback(this.behindProxy(req), res);
+    return this.callback(this.asIssuer(req), res);
   }
 
   /** Solicitud que empezó ESTE navegador; `null` si venció o es de otro. */
@@ -112,7 +112,7 @@ export class OauthEngine {
   ): Promise<PendingRequest | null> {
     try {
       const request = await this.provider.interactionDetails(
-        this.behindProxy(req),
+        this.asIssuer(req),
         res,
       );
       const client_id = String(request.params.client_id);
@@ -156,7 +156,7 @@ export class OauthEngine {
     } as ConstructorParameters<Provider['Grant']>[0]);
     grant.addResourceScope(this.options.resource, approval.scopes.join(' '));
     await grant.save();
-    return this.provider.interactionResult(this.behindProxy(req), res, {
+    return this.provider.interactionResult(this.asIssuer(req), res, {
       login: { accountId, remember: false },
       select_account: {},
       consent: { grantId: approval.grant_id },
@@ -164,17 +164,21 @@ export class OauthEngine {
   }
 
   deny(req: IncomingMessage, res: ServerResponse): Promise<string> {
-    return this.provider.interactionResult(this.behindProxy(req), res, {
+    return this.provider.interactionResult(this.asIssuer(req), res, {
       error: 'access_denied',
       error_description: 'The user did not authorize the connection',
     });
   }
 
-  /** El proxy termina el TLS: sin esto no se podrían poner cookies `Secure`. */
-  private behindProxy(req: IncomingMessage): IncomingMessage {
-    if (this.options.issuer.startsWith('https:')) {
-      req.headers['x-forwarded-proto'] = 'https';
-    }
+  /**
+   * La librería arma sus direcciones con lo que dice la petición. Se fija la
+   * nuestra: el proxy termina el TLS, y nadie elige con un encabezado a dónde
+   * manda Vendix a la persona.
+   */
+  private asIssuer(req: IncomingMessage): IncomingMessage {
+    const { protocol, host } = new URL(this.options.issuer);
+    req.headers['x-forwarded-proto'] = protocol.slice(0, -1);
+    req.headers['x-forwarded-host'] = host;
     return req;
   }
 
@@ -366,7 +370,12 @@ function adapterOf(kind: string, storage: OauthStorage): Adapter {
       if (!stored) return Promise.resolve();
       return kind === 'Client'
         ? storage.saveClient(id, payload as OauthRecord)
-        : storage.save(kind, id, payload as OauthRecord, expiresIn);
+        : storage.save(
+            kind,
+            id,
+            payload as OauthRecord,
+            expiresIn ?? REQUEST_SECONDS,
+          );
     },
     find: async (id) => {
       if (!stored) return undefined;
