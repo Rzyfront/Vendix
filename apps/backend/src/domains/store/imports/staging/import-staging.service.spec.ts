@@ -819,6 +819,9 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     expect(rowsOf(w, tableId)[0].status).toBe('error'); // name is required
     const cols = await asUser(AUTHOR, async () => w.view.columns(await w.access.reload(run), tableId));
     expect(cols.required_missing).toEqual(['name']);
+    // D20: the fields to map by hand, with the name the person reads (u5-03a).
+    expect(cols.fields).toContainEqual({ key: 'name', label: 'Nombre', required: true });
+    expect(cols.fields).toContainEqual({ key: 'price', label: 'Precio', required: false });
     expect(cols.columns[0].samples).toEqual(['SKU-1', 'SKU-2']);
     await expectHttp(
       asUser(AUTHOR, () => w.staging.setColumn(run.public_id, tableId, '1', { revision: run.revision, field: 'name' })),

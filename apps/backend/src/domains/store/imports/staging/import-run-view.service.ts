@@ -226,6 +226,8 @@ export interface StagingColumnsView {
   derived_columns: { column: string; header: string; field: string }[];
   /** Required fields of the target without a column (§14.5 `column`). */
   required_missing: string[];
+  /** Fields a column can be mapped to by hand (D20), and the names of `rows[].changes`. Empty without a target. */
+  fields: { key: string; label: string; required: boolean }[];
 }
 
 interface StagingRowMatches {
@@ -553,6 +555,7 @@ export class ImportRunViewService {
       })),
       derived_columns: this.derivedColumnsOf(table).map((c) => ({ column: c.ref, header: c.header, field: c.field as string })),
       required_missing,
+      fields: fields.map(({ key, label, required }) => ({ key, label, required })),
     };
   }
 
