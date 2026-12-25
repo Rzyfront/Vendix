@@ -51,6 +51,8 @@ export interface TicketData {
   subtotal: number;
   tax: number;
   discount: number;
+  /** Envío cobrado, dentro de `total` y fuera de `subtotal`. */
+  shipping?: number;
   total: number;
   paymentMethod: string;
   /**

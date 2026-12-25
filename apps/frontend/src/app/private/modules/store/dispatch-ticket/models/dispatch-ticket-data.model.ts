@@ -3,6 +3,10 @@ export interface DispatchTicketItem {
   productName: string;
   orderedQty: number;
   dispatchedQty: number;
+  /** Cantidad con su unidad («750 g»); ausente = se imprime el número. */
+  quantityText?: string;
+  /** Variante, caja, adiciones y nota, una por renglón. */
+  details?: string[];
 }
 
 export interface DispatchTicketCustomer {

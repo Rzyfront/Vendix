@@ -22,7 +22,7 @@ const TYPE_LABELS: Record<OrgAdjustmentType, string> = {
 };
 
 const STATUS_LABELS: Record<OrgAdjustmentStatus, string> = {
-  pending: 'Pendiente',
+  pending: 'Por aprobar',
   approved: 'Aprobado',
   cancelled: 'Cancelado',
 };
@@ -55,6 +55,11 @@ const STATUS_LABELS: Record<OrgAdjustmentStatus, string> = {
               />
               {{ statusLabel() }}
             </span>
+            @if (statusValue() === 'pending') {
+              <p class="mt-2 text-sm text-text-secondary">
+                Las existencias ya cambiaron. Solo falta la aprobación.
+              </p>
+            }
           </div>
 
           <!-- Product / location -->

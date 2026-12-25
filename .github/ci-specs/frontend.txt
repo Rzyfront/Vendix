@@ -2,6 +2,7 @@
 # Una ruta por línea, en orden: node scripts/ci/specs.cjs ordenar
 **/accounting/components/accounting-flows/accounting-flows.component.spec.ts
 **/accounting/components/budgets/budget-links.spec.ts
+**/accounting/components/collection-activities/ar-collection-panel.component.spec.ts
 **/address-form-fields/address-form-fields.component.spec.ts
 **/address-map-picker/address-map-picker.component.spec.ts
 **/analytics/components/analytics-shell/analytics-shell.component.spec.ts
@@ -135,6 +136,7 @@
 **/dispatch-notes/components/undelivered-returns/undelivered-returns.component.spec.ts
 **/dispatch-notes/components/wizard/route-step.component.spec.ts
 **/dispatch-notes/utils/active-route-stop.util.spec.ts
+**/dispatch-ticket/services/dispatch-ticket-print.service.spec.ts
 **/documents/pages/templates-editor/templates-editor-page.component.spec.ts
 **/ecommerce/components/cart-bar/cart-bar.component.spec.ts
 **/ecommerce/components/checkout-cross-sell-panel/checkout-cross-sell-panel.component.spec.ts
@@ -279,6 +281,7 @@
 **/orders/pages/order-details/order-history-audit.util.spec.ts
 **/orders/pages/order-details/order-item-row-summary.util.spec.ts
 **/orders/pages/order-details/order-seller.util.spec.ts
+**/orders/purchase-orders/pages/detail/purchase-order-detail.receipt-serials.spec.ts
 **/orders/purchase-orders/pages/detail/purchase-order-detail.support-action.spec.ts
 **/orders/purchase-orders/pages/detail/purchase-order-support-document-card.component.spec.ts
 **/orders/services/order-detail-sse.service.spec.ts
@@ -294,6 +297,8 @@
 **/organization/accounting/accounting.component.spec.ts
 **/organization/accounting/fiscal/exogenous/exogenous.component.spec.ts
 **/organization/accounting/pages/fiscal-periods/fiscal-periods.component.spec.ts
+**/organization/accounting/pages/receivables/receivables.component.spec.ts
+**/organization/inventory/pages/adjustments/org-adjustment-stock-wording.spec.ts
 **/organization/inventory/pages/movements/movements.server-filters.spec.ts
 **/organization/inventory/services/org-adjustments.service.spec.ts
 **/organization/invoicing/pages/dian-config/org-dian-config.component.spec.ts
@@ -395,6 +400,7 @@
 **/private/layouts/store-admin/settings-menu.util.spec.ts
 **/private/layouts/store-admin/store-admin-accountant-menu.spec.ts
 **/private/layouts/store-admin/store-admin-employee-menu.spec.ts
+**/private/layouts/store-admin/store-admin-landing.spec.ts
 **/private/layouts/store-admin/store-admin-menu-items.spec.ts
 **/private/layouts/store-admin/store-admin-supervisor-menu.spec.ts
 **/private/layouts/store-admin/store-admin-tools-menu.spec.ts
@@ -486,6 +492,7 @@
 **/restaurant-ops/kds/utils/kds-voice.util.spec.ts
 **/restaurant-ops/kds/utils/order-item-service-state.util.spec.ts
 **/restaurant-ops/menus/pages/menu-builder-page/menu-builder-page.component.spec.ts
+**/restaurant-ops/menus/pages/menus-list-page/menus-list-page.component.spec.ts
 **/restaurant-ops/production/components/production-day-supplies/production-day-supplies.component.spec.ts
 **/restaurant-ops/production/components/production-order-detail/production-order-detail.component.spec.ts
 **/restaurant-ops/production/components/production-sale-lines/production-sale-lines.component.spec.ts
@@ -503,6 +510,7 @@
 **/restaurant-ops/tables/components/split-account-detail/split-account-detail.component.spec.ts
 **/restaurant-ops/tables/components/table-actions-menu/table-actions-menu.component.spec.ts
 **/restaurant-ops/tables/components/table-floor-map/floor-map-focus.util.spec.ts
+**/restaurant-ops/tables/components/table-floor-map/floor-map-label.util.spec.ts
 **/restaurant-ops/tables/components/table-floor-map/floor-map-motion.util.spec.ts
 **/restaurant-ops/tables/components/table-floor-map/floor-map-spot.util.spec.ts
 **/restaurant-ops/tables/components/table-floor-map/floor-map-travel.util.spec.ts
@@ -608,6 +616,7 @@
 **/shared/directives/app-image.directive.spec.ts
 **/shared/directives/background-image.directive.spec.ts
 **/shared/directives/currency-input.directive.spec.ts
+**/shared/directives/no-pull-refresh-zones.spec.ts
 **/shared/directives/pull-to-refresh.directive.spec.ts
 **/shared/official-fiscal/official-fiscal.model.spec.ts
 **/shared/pipes/currency/currency.pipe.spec.ts
@@ -647,6 +656,7 @@
 **/store/accounting/components/bank-reconciliation/bank-accounts.component.spec.ts
 **/store/accounting/components/bank-reconciliation/bank-reconciliation-v2.spec.ts
 **/store/accounting/components/fiscal-periods/fiscal-periods.component.spec.ts
+**/store/accounting/components/receivables/receivables.cancelled.spec.ts
 **/store/accounting/components/reports/vex-fiscal-log/vex-fiscal-log.component.spec.ts
 **/store/apps/**/*.spec.ts
 **/store/apps/page-builder/vex-design-chat-panel.component.spec.ts
@@ -663,6 +673,7 @@
 **/store/integrations/mcp-changes/*.spec.ts
 **/store/inventory/movements/**/*.spec.ts
 **/store/inventory/movements/movements.date-range.spec.ts
+**/store/inventory/operations/adjustment-stock-wording.spec.ts
 **/store/inventory/pop/**/*.spec.ts
 **/store/inventory/pop/services/pop-cart.service.spec.ts
 **/store/inventory/transfers/quick-move/transfer-advanced-page.component.spec.ts

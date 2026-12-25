@@ -76,6 +76,7 @@ import {
   wheelZoomFactor,
 } from './floor-map-motion.util';
 import { focusFloorPart, frameZoom, type FloorStep } from './floor-map-focus.util';
+import { type FloorLabel, floorIdentityOf, floorLabelOf } from './floor-map-label.util';
 import { FLOOR_ARROWS, floorOwnsKey } from './floor-map-keyboard.util';
 import { prefersReducedMotion } from '../../../../../../../shared/utils/panel-reading.util';
 
@@ -95,14 +96,13 @@ interface TableCellInfo {
   icon: IconName;
   /** Estado de la mesa o de su cuenta, con lo que falta atender. */
   status: string;
-  /** El mismo estado en dos partes: de lejos ocupa dos líneas. */
+  /** El mismo estado como sale en la mesa, en una o dos líneas. */
   statusLead: string;
-  statusSep: string;
   statusRest: string;
   /** Lo más visible: lo que debe, la hora de la reserva o cómo está la mesa. */
   headline: string | null;
   headlineKind: 'amount' | 'word';
-  /** Renglón bajo `headline`; de lejos y a media distancia sale solo el primero. */
+  /** Lo que va bajo `headline`; de lejos no sale. */
   notes: string[];
   /** Apertura de la cuenta (ms). */
   openedAt: number | null;
@@ -122,6 +122,10 @@ interface TableCellInfo {
 }
 
 interface TableCell extends TableCellInfo {
+  /** Lo que va en grande en la franja de color. */
+  label: FloorLabel;
+  /** Nombre completo o zona, si la franja no basta para saber qué mesa es. */
+  nameLine: string | null;
   table: Table;
   /**
    * True mientras dura el destello dorado del llamado al mesero
@@ -183,6 +187,9 @@ const EMPTY_ICON: Record<TableStatus, IconName> = {
 };
 /** Desde este valor por persona se redondea a la centena. */
 const PER_PERSON_ROUND_FROM = 10_000;
+
+/** «3/4», como se lee en la mesa; el nombre accesible sí dice «personas». */
+const shortPeople = (people: string | null): string | null => people?.replace(/(\/\d+) personas$/, '$1') ?? null;
 
 /** «3/4 personas»; sin personas registradas, los puestos de la mesa. */
 function peopleOf(guests: number | null, capacity: number | null): string | null {
@@ -604,10 +611,26 @@ export class TableFloorMapComponent {
   }
 
   /** Datos de cada mesa, en el orden de `tables`. Arrastrar no los recalcula. */
-  private readonly cellInfos = computed<TableCellInfo[]>(() => {
+  private readonly cellInfos = computed<Array<TableCellInfo & Pick<TableCell, 'label' | 'nameLine'>>>(() => {
     const liveMap = this.liveCounts();
     const paidSessionIds = this.adminTablesSse.paidSessionIds();
-    return (this.tables() ?? []).map((table) => this.describe(table, liveMap, paidSessionIds));
+    const list = this.tables() ?? [];
+    const identities = list.map((table) => normalizeText(floorIdentityOf(table.name)));
+    const uses = new Map<string, number>();
+    for (const identity of identities) uses.set(identity, (uses.get(identity) ?? 0) + 1);
+    return list.map((table, index) => {
+      const info = this.describe(table, liveMap, paidSessionIds);
+      const label = floorLabelOf(table.name);
+      // Dos mesas que se llaman igual se distinguen por su zona, si no la dicen ya.
+      const zone = (uses.get(identities[index]) ?? 0) > 1 ? table.zone?.trim() : null;
+      const extra = zone && !info.notes.includes(zone) ? zone : null;
+      return {
+        ...info,
+        label,
+        nameLine: [label.name, extra].filter(Boolean).join(' · ') || null,
+        ariaLabel: extra ? `${info.ariaLabel} - Zona: ${extra}` : info.ariaLabel,
+      };
+    });
   });
 
   readonly cells = computed<TableCell[]>(() => {
@@ -711,7 +734,6 @@ export class TableFloorMapComponent {
       icon: EMPTY_ICON.occupied,
       status,
       statusLead: status,
-      statusSep: '',
       statusRest: '',
       headline: 'Con cuenta',
       headlineKind: 'word',
@@ -719,7 +741,7 @@ export class TableFloorMapComponent {
       openedAt: null,
       customer: card.customer ?? NO_CUSTOMER,
       waiter: card.waiter?.split(' ')[0] ?? null,
-      people,
+      people: shortPeople(people),
       action: null,
       isPaid: false,
       ariaLabel: [
@@ -744,6 +766,7 @@ export class TableFloorMapComponent {
     const meta = OCCUPIED_STATUS_META[card.status];
     const { lead, sep, rest } = occupiedHeadlineOf(card);
     const status = lead + sep + rest;
+    const delivers = card.status === 'to_deliver';
     const money = this.describeMoney(card);
     const products =
       card.itemCount === null ? null : `${card.itemCount} ${card.itemCount === 1 ? 'producto' : 'productos'}`;
@@ -753,9 +776,8 @@ export class TableFloorMapComponent {
       tone: meta.tone,
       icon: meta.icon,
       status,
-      statusLead: lead,
-      statusSep: sep,
-      statusRest: rest,
+      statusLead: delivers ? `${card.toDeliver} por entregar` : lead,
+      statusRest: delivers ? '' : rest,
       // Sin permiso para ver montos, el espacio del dinero lo usan los productos.
       headline: money?.amount ?? products,
       headlineKind: money ? 'amount' : 'word',
@@ -763,13 +785,13 @@ export class TableFloorMapComponent {
       openedAt: card.openedAt,
       customer: card.customer ?? NO_CUSTOMER,
       waiter: card.waiter?.split(' ')[0] ?? null,
-      people,
+      people: shortPeople(people),
       action: null,
       isPaid: card.status === 'paid',
       ariaLabel: [
         `Mesa ${card.name}`,
         status,
-        money && [money.amount, ...money.notes].join(' '),
+        money && [money.label, money.amount, ...money.notes].join(' '),
         card.customer && `Cuenta: ${card.customer}`,
         card.waiter && `Mesero: ${card.waiter}`,
         people,
@@ -812,7 +834,6 @@ export class TableFloorMapComponent {
       icon: EMPTY_ICON[displayStatus],
       status,
       statusLead: lead,
-      statusSep: sep,
       statusRest: rest,
       headline,
       headlineKind: 'word',
@@ -836,25 +857,21 @@ export class TableFloorMapComponent {
     };
   }
 
-  /** Los mismos montos de «Ocupadas»; `null` si el usuario no los puede ver. */
-  private describeMoney(card: OccupiedTableCard): { amount: string; notes: string[] } | null {
+  /**
+   * Los mismos montos de «Ocupadas»; `null` si el usuario no los puede ver. En
+   * grande, lo que falta por pagar; a crédito, el total que quedó debiendo.
+   */
+  private describeMoney(card: OccupiedTableCard): { label: string; amount: string; notes: string[] } | null {
     if (!card.money) return null;
     const total = Number(card.money.grand_total);
     const balance = Number(card.money.balance_due);
     const share = card.guestCount && total > 0 ? total / card.guestCount : null;
-    const settled = card.status === 'paid' || card.status === 'credit';
-    const label =
-      card.status === 'paid'
-        ? 'pagados'
-        : card.status === 'credit'
-          ? 'a crédito'
-          : balance < total
-            ? `debe, de ${this.currency.format(total)}`
-            : 'debe';
+    const onCredit = card.status === 'credit';
     return {
-      amount: this.currency.format(settled ? total : balance),
+      label: onCredit ? 'A crédito' : 'Por pagar',
+      amount: this.currency.format(onCredit ? total : balance),
       notes: [
-        label,
+        `Consumo ${this.currency.format(total)}`,
         ...(share === null
           ? []
           : [`${this.currency.format(share >= PER_PERSON_ROUND_FROM ? Math.round(share / 100) * 100 : share)} c/u`]),

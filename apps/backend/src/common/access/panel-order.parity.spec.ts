@@ -21,26 +21,26 @@ describe('panel-order (QUI-1392)', () => {
     }
   });
 
-  it('sigue el orden acordado, con los módulos de industria después de Órdenes', () => {
+  it('sigue el orden que fijó Rafael (T99), con los módulos de industria después de Marketing', () => {
     expect(RECOMMENDED_PANEL_ORDER.map((node) => node.key)).toEqual([
       'dashboard',
       'pos',
       'orders',
-      'restaurant_ops',
-      'manufacturing',
-      'memberships',
-      'hospitality',
       'products',
       'customers',
       'inventory',
       'dispatch',
+      'finance',
       'ecommerce',
       'marketing',
-      'finance',
-      'reports',
-      'analytics',
+      'memberships',
+      'manufacturing',
+      'hospitality',
+      'restaurant_ops',
       'documents',
       'flows',
+      'reports',
+      'analytics',
       'help',
       'settings',
     ]);
