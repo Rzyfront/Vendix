@@ -27,6 +27,7 @@ import { SpinnerComponent } from '../spinner/spinner.component';
 import { UserAvatarComponent } from '../user-avatar/user-avatar.component';
 import { MyProfileAppearanceComponent } from './my-profile-appearance.component';
 import { MyProfileDataComponent } from './my-profile-data.component';
+import { MyProfileReadingComponent } from './my-profile-reading.component';
 import { MyProfileSecurityComponent } from './my-profile-security.component';
 import { MyProfileStartMenuComponent } from './my-profile-start-menu.component';
 import { MY_PROFILE_PATH, panelRootOf, resolveMyProfileSection, visibleMyProfileSections } from './my-profile-sections';
@@ -58,6 +59,7 @@ const WIDE_SCREEN = '(min-width: 1024px)';
     MyProfileSecurityComponent,
     MyProfileAppearanceComponent,
     MyProfileStartMenuComponent,
+    MyProfileReadingComponent,
     MyNotificationsComponent,
     MyAttendanceComponent,
   ],
@@ -183,8 +185,9 @@ const WIDE_SCREEN = '(min-width: 1024px)';
               }
               @case ('apariencia') {
                 @defer (on immediate) {
-                  <!-- Saves by itself, so it stays out of «Guardar cambios». -->
+                  <!-- These save by themselves, so they stay out of «Guardar cambios». -->
                   <app-my-profile-start-menu class="mb-4 block" />
+                  <app-my-profile-reading class="mb-4 block" />
                   <app-my-profile-appearance #body />
                 } @placeholder {
                   <ng-container [ngTemplateOutlet]="waiting" />

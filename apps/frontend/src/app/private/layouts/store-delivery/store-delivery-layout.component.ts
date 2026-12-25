@@ -18,6 +18,7 @@ import {
 import { ToastService } from '../../../shared/components/toast/toast.service';
 import { DeliveryBottomNavComponent } from './components/delivery-bottom-nav.component';
 import { UiScaleService } from '../../../core/services/ui-scale.service';
+import { ReadingPreferencesService } from '../../../core/services/reading-preferences.service';
 
 /**
  * Cáscara móvil dedicada de Vendix Repartos (app_type STORE_DELIVERY).
@@ -496,6 +497,9 @@ export class StoreDeliveryLayoutComponent {
   constructor() {
     // QUI-1229: tamaño de la interfaz elegido por el usuario, solo en el panel.
     inject(UiScaleService).applyWhile(this.destroyRef);
+    const reading = inject(ReadingPreferencesService);
+    reading.applyWhile(this.destroyRef);
+    reading.refresh();
 
     // Hidrata "mi ruta" al montar la cáscara (idempotente).
     this.activeRouteStore.resolve();

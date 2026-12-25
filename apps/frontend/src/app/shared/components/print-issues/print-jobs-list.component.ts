@@ -6,7 +6,7 @@ import { STORE_TIMEZONE } from '../../services/store-timezone.token';
 import { VendixPrintApiService } from '../../services/vendix-print/vendix-print-api.service';
 import { VendixPrintLiveService } from '../../services/vendix-print/vendix-print-live.service';
 import { PrintJob } from '../../services/vendix-print/vendix-print.models';
-import { formatStoreDateTime } from '../../utils/date.util';
+import { formatPanelDateTime } from '../../utils/date.util';
 import { BadgeComponent, BadgeVariant } from '../badge/badge.component';
 import { ButtonComponent } from '../button/button.component';
 import { DialogService } from '../dialog/dialog.service';
@@ -142,7 +142,7 @@ export class PrintJobsListComponent {
         job,
         label,
         tone,
-        when: formatStoreDateTime(job.created_at, tz),
+        when: formatPanelDateTime(job.created_at, tz),
         detail: waiting
           ? 'Saldrá sola si el equipo vuelve a conectarse antes de 30 minutos.'
           : failed

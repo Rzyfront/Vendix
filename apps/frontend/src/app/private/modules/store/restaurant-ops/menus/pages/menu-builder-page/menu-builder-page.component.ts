@@ -50,6 +50,7 @@ import {
 } from '../../components/menu-window-modal/menu-window-modal.component';
 import { AppImageDirective } from '../../../../../../../shared/directives/app-image.directive';
 import { ListUrlStateService } from '../../../../../../../shared/services/list-url-state.service';
+import { PanelClockPipe } from '../../../../../../../shared/pipes/panel-clock.pipe';
 
 const DAY_LABELS = [
   'Domingo',
@@ -79,6 +80,7 @@ interface ProductOption {
   // QUI-862: sin CommonModule. La plantilla solo usa control flow nativo y su
   // `currency` competía con el pipe de moneda de Vendix (NG0313).
   imports: [
+    PanelClockPipe,
     AppImageDirective,
     FormsModule,
     DragDropModule,

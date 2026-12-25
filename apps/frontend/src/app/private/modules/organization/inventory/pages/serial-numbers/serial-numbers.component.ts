@@ -32,6 +32,7 @@ import {
   OrgSerialNumberListQuery,
   OrgSerialNumbersService,
 } from '../../services/org-serial-numbers.service';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 interface SerialStats {
   total: number;
@@ -218,7 +219,7 @@ export class OrgSerialNumbersComponent {
   // the entire org-wide dataset rather than just the visible page.
   readonly statsRows = signal<OrgSerialNumberRow[]>([]);
 
-  readonly pageLimit = PAGE_LIMIT_DEFAULT;
+  readonly pageLimit = initialPageSize(PAGE_LIMIT_DEFAULT);
 
   // ─── Derived state ──────────────────────────────────────────────────────
   readonly stats = computed<SerialStats>(() => {

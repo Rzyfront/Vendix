@@ -25,6 +25,7 @@ import {
   PAY_TO_EMIT_NOTICE,
 } from './merchant-status.util';
 import { ListUrlConfig, ListUrlStateService, lastPageIfEmptied } from '../../../../shared/services/list-url-state.service';
+import { initialPageSize } from '../../../../shared/utils/panel-reading.util';
 
 type MerchantRow = MerchantListItem & {
   nit_label: string;
@@ -124,7 +125,7 @@ export class PartnerMerchantsPageComponent implements OnInit {
   readonly items = signal<MerchantListItem[]>([]);
   readonly loading = signal(false);
   readonly search = signal('');
-  readonly filters = signal({ page: 1, limit: 10 });
+  readonly filters = signal({ page: 1, limit: initialPageSize(10) });
   readonly totalItems = signal(0);
   readonly createOpen = signal(false);
 

@@ -3,7 +3,7 @@ import { ProviderNamePipe } from '../../../../../../shared/pipes/provider-name/p
 import {Component, input, output, signal, computed, inject, effect, DestroyRef, Injector} from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { DatePipe, NgClass } from '@angular/common';
+import { NgClass } from '@angular/common';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
@@ -38,6 +38,9 @@ import { MenuFilterService } from '../../../../../../core/services/menu-filter.s
 import { windowMinutes } from '../../../../../../shared/utils/schedule-window.util';
 import { formatItineraryDate, formatPlanEnd } from '../../../../../../shared/utils/plan-itinerary.util';
 import { AppImageDirective } from '../../../../../../shared/directives/app-image.directive';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
+import { panelClock } from '../../../../../../shared/utils/panel-reading.util';
+import { PanelClockPipe } from '../../../../../../shared/pipes/panel-clock.pipe';
 
 /** Reading the stations module (sessions) needs this permission; same one the sessions API asks for. */
 const STATIONS_ACCESS_PERMISSION = 'store:reservations:read';
@@ -62,9 +65,8 @@ export type RescheduleProviderIssue = 'inactive' | 'no_schedule' | 'no_slots';
 @Component({
   selector: 'app-booking-detail-modal',
   standalone: true,
-  imports: [AppImageDirective, ProviderNamePipe, FormsModule, ModalComponent, IconComponent, SpinnerComponent, TooltipComponent, BookingDepositDialogComponent, RegisterPrepayDialogComponent,
+  imports: [PanelClockPipe, PanelDatePipe, AppImageDirective, ProviderNamePipe, FormsModule, ModalComponent, IconComponent, SpinnerComponent, TooltipComponent, BookingDepositDialogComponent, RegisterPrepayDialogComponent,
     CurrencyPipe,
-    DatePipe,
     NgClass,
     StationDepositLegendComponent,
   ],
@@ -513,7 +515,9 @@ export class BookingDetailModalComponent {
   /** S15: group, return date and public itinerary of a plan booking; null hides the section. */
   readonly planItinerary = signal<PlanBookingItinerary | null>(null);
   protected readonly itineraryDate = formatItineraryDate;
-  protected readonly planEnd = formatPlanEnd;
+  protected planEnd(date: string | null | undefined, time: string | null | undefined): string {
+    return formatPlanEnd(date, time, panelClock);
+  }
   /** «4 adultos y 2 niños»; empty when the booking has no group. */
   readonly planPaxLabel = computed(() => {
     const b = this.booking();
@@ -1297,7 +1301,7 @@ export class BookingDetailModalComponent {
     const [hours, minutes] = time.split(':').map(Number);
     const ampm = hours >= 12 ? 'PM' : 'AM';
     const h = hours % 12 || 12;
-    return `${h}:${minutes.toString().padStart(2, '0')} ${ampm}`;
+    return panelClock(time, `${h}:${minutes.toString().padStart(2, '0')} ${ampm}`);
   }
 
   getDurationMinutes(): number {

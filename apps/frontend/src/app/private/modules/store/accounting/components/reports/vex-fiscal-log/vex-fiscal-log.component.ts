@@ -23,7 +23,7 @@ import type {
 } from '../../../../../../../shared/components/index';
 import { DateRangePickerComponent } from '../../../../../../../shared/components/date-range-picker/date-range-picker.component';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
-import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../../shared/utils/date.util';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
 import { ReportExportService } from '../../../../reports/services/report-export.service';
 
@@ -196,7 +196,7 @@ export class VexFiscalLogComponent {
       label: 'Fecha y hora',
       transform: (v: string | null) =>
         v
-          ? formatStoreDateTime(v, this.storeSettings.timezone())
+          ? formatPanelDateTime(v, this.storeSettings.timezone())
           : '—',
     },
     { key: 'user_name', label: 'Usuario' },

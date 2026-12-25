@@ -1,6 +1,6 @@
 import { providerDisplayName } from '../../../../../../shared/utils/provider-display-name';
 import { Component, Injector, input, output, signal, computed, inject, DestroyRef, effect, untracked } from '@angular/core';
-import { DatePipe, DecimalPipe } from '@angular/common';
+import { DecimalPipe } from '@angular/common';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
 import {
@@ -70,6 +70,9 @@ import {
   storePaymentMethodRows,
   toDepositMethodChoices,
 } from '../service-stations/open-session-deposit/deposit-payment-methods.util';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
+import { panelClock } from '../../../../../../shared/utils/panel-reading.util';
+import { PanelClockPipe } from '../../../../../../shared/pipes/panel-clock.pipe';
 
 /**
  * QUI-1123 — a service of a full day or more (mirror of the backend `MULTI_DAY_MIN_MINUTES`):
@@ -91,6 +94,8 @@ const occupiesAgenda = (b: Booking): boolean =>
   selector: 'app-reservation-form-modal',
   standalone: true,
   imports: [
+    PanelClockPipe,
+    PanelDatePipe,
     FormsModule,
     ModalComponent,
     ButtonComponent,
@@ -104,7 +109,6 @@ const occupiesAgenda = (b: Booking): boolean =>
     CalendarDayViewComponent,
     SeriesFormComponent,
     DecimalPipe,
-    DatePipe,
     CurrencyPipe,
     BookingPriceEditComponent,
     StationDepositLegendComponent,
@@ -1127,7 +1131,7 @@ export class ReservationFormModalComponent {
     const m = Number(mStr);
     const ampm = h >= 12 ? 'PM' : 'AM';
     const h12 = h % 12 || 12;
-    return `${h12}:${String(m).padStart(2, '0')} ${ampm}`;
+    return panelClock(time, `${h12}:${String(m).padStart(2, '0')} ${ampm}`);
   }
 
   readonly canGoNext = computed(() => {
@@ -2386,7 +2390,7 @@ export class ReservationFormModalComponent {
     if (isNaN(hours) || isNaN(minutes)) return '--:--';
     const ampm = hours >= 12 ? 'PM' : 'AM';
     const h = hours % 12 || 12;
-    return `${h}:${minutes.toString().padStart(2, '0')} ${ampm}`;
+    return panelClock(time, `${h}:${minutes.toString().padStart(2, '0')} ${ampm}`);
   }
 
   formatDate(date: string): string {

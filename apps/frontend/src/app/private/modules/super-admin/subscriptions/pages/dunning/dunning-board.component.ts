@@ -30,6 +30,7 @@ import { environment } from '../../../../../../../environments/environment';
 import { DunningPreviewModalComponent } from '../../components/dunning-preview-modal.component';
 import { DunningPreviewTargetState } from '../../interfaces/subscription-admin.interface';
 import { SubscriptionDetailModalComponent } from '../../components/subscription-detail-modal/subscription-detail-modal.component';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-dunning-board',
@@ -204,7 +205,7 @@ export class DunningBoardComponent {
 
   readonly pagination = signal({
     page: 1,
-    limit: 10,
+    limit: initialPageSize(10),
     total: 0,
     totalPages: 0,
   });

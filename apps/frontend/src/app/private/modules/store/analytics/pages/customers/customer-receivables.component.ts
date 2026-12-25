@@ -38,6 +38,7 @@ import { getViewsByCategory, AnalyticsView } from '../../config/analytics-regist
 import { AnalyticsCardComponent } from '../../components/analytics-card/analytics-card.component';
 import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
 import { ExportButtonComponent } from '../../components/export-button/export-button.component';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'vendix-customer-receivables',
@@ -69,7 +70,7 @@ export class CustomerReceivablesComponent implements OnInit {
   readonly rows = signal<CustomerReceivableRow[]>([]);
   readonly total = signal<number>(0);
   readonly page = signal<number>(1);
-  readonly limit = signal<number>(10);
+  readonly limit = signal<number>(initialPageSize(10));
   readonly loading = signal<boolean>(false);
   readonly exporting = signal<boolean>(false);
   readonly agingChartOptions = signal<EChartsOption>({});

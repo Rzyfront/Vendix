@@ -34,6 +34,7 @@ import {
   canOverrideBookingPrice,
   type BookingPriceEdit,
 } from '../../../../../../../shared/utils/booking-price-edit.util';
+import { panelClock } from '../../../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-quick-book-from-slot-modal',
@@ -473,7 +474,7 @@ export class QuickBookFromSlotModalComponent {
     if (isNaN(hours) || isNaN(minutes)) return '--:--';
     const ampm = hours >= 12 ? 'PM' : 'AM';
     const h = hours % 12 || 12;
-    return `${h}:${minutes.toString().padStart(2, '0')} ${ampm}`;
+    return panelClock(time, `${h}:${minutes.toString().padStart(2, '0')} ${ampm}`);
   }
 
   formatDate(date: string): string {

@@ -33,6 +33,7 @@ src/domains/auth/attendance-permissions.spec.ts
 src/domains/auth/auth.controller.session-limit.spec.ts
 src/domains/auth/auth.service.banner-dismissals.spec.ts
 src/domains/auth/auth.service.owner-registration.spec.ts
+src/domains/auth/auth.service.reading-preferences.spec.ts
 src/domains/auth/auth.service.spec.ts
 src/domains/auth/auth.service.start-menu.spec.ts
 src/domains/auth/bank-reconciliation-reopen-permission.spec.ts

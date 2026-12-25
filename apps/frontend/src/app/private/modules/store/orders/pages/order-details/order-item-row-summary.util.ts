@@ -1,6 +1,7 @@
 import type { BadgeVariant } from '../../../../../../shared/components/badge/badge.component';
 import type { OrderLineBreakdown } from '../../interfaces/order.interface';
 import { isTimelessBooking } from '../../../../../../shared/utils/booking-note.util';
+import { panelClock } from '../../../../../../shared/utils/panel-reading.util';
 
 /**
  * Datos visibles de la fila de ítem del detalle de orden (items-orden-stitch).
@@ -388,9 +389,9 @@ export function buildOrderItemFallbackChip(
     };
   }
   return {
-    label: `Cita · ${date} ${booking.start_time}`,
+    label: `Cita · ${date} ${panelClock(booking.start_time)}`,
     icon: 'calendar',
-    hint: `Servicio con cita el ${date}, de ${booking.start_time} a ${booking.end_time}. Estado: ${status}`,
+    hint: `Servicio con cita el ${date}, de ${panelClock(booking.start_time)} a ${panelClock(booking.end_time)}. Estado: ${status}`,
   };
 }
 
@@ -398,7 +399,7 @@ export function buildOrderItemFallbackChip(
 function bookingHours(booking: OrderItemFallbackBooking): string {
   return isTimelessBooking(booking.start_time, booking.end_time)
     ? ''
-    : ` de ${booking.start_time} a ${booking.end_time}`;
+    : ` de ${panelClock(booking.start_time)} a ${panelClock(booking.end_time)}`;
 }
 
 function isBookingList(

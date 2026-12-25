@@ -7,6 +7,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
+import { prefersReducedMotion } from '../../../../../../shared/utils/panel-reading.util';
 import { IconComponent } from '../../../../../../shared/components';
 
 /** Pill mínima: forma que expone `categories()` del POS (`id ''` = Todos). */
@@ -249,7 +250,7 @@ export class PosCategoryPillsComponent {
   scrollBy(deltaX: number): void {
     this.scrollContainer()?.nativeElement.scrollBy({
       left: deltaX,
-      behavior: 'smooth',
+      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
     });
   }
 

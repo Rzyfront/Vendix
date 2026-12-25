@@ -10,6 +10,7 @@ import {
   SpinnerComponent,
   ToastService,
 } from '../../../../../../shared/components';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
 import {
@@ -489,6 +490,8 @@ const MAX_LAUNCH_SEGMENTS = 10;
   `,
 })
 export class CampaignDetailModalComponent {
+  /** Fija mientras está abierta: «Cargar más» sigue con la misma cantidad. */
+  private readonly pageSize = initialPageSize(PAGE_SIZE);
   private readonly api = inject(CrmSegmentsService);
   private readonly toast = inject(ToastService);
 
@@ -810,7 +813,7 @@ export class CampaignDetailModalComponent {
       const page = reset ? 1 : this.page() + 1;
       const status = this.statusFilter();
       const result = await firstValueFrom(
-        this.api.campaignRecipients(id, { page, limit: PAGE_SIZE, ...(status ? { status } : {}) }),
+        this.api.campaignRecipients(id, { page, limit: this.pageSize, ...(status ? { status } : {}) }),
       );
       this.recipients.update((rows) => (reset ? result.data : [...rows, ...result.data]));
       this.page.set(result.page);

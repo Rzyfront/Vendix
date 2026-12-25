@@ -46,6 +46,7 @@ import {
 import { bookingDaySpan } from '../calendar/booking-day-span.util';
 import { agendaQueryParams, agendaUrl } from '../../../scheduling/scheduling-tabs';
 import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
+import { panelClock } from '../../../../../../shared/utils/panel-reading.util';
 
 /**
  * Provider availability dashboard.
@@ -496,7 +497,7 @@ export class ProviderAvailabilityComponent {
     const rangeText = blocks
       .map((r) => `${this.formatHm(r.start)} – ${this.formatHm(r.end)}`)
       .join(', ');
-    return `${rangeText} (${slotM} min por slot)`;
+    return `${this.readHours(rangeText)} (${slotM} min por slot)`;
   });
 
   /**
@@ -534,6 +535,13 @@ export class ProviderAvailabilityComponent {
     const period = h24 >= 12 ? 'PM' : 'AM';
     const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
     return `${h12}:${String(m).padStart(2, '0')} ${period}`;
+  }
+
+  /** Las horas de un texto de `formatHm` como las lee la persona (QUI-1395). */
+  readHours(text: string): string {
+    return text.replace(/(\d{1,2}):(\d{2}) (AM|PM)/g, (own, hour: string, minute: string, period: string) =>
+      panelClock(`${(Number(hour) % 12) + (period === 'PM' ? 12 : 0)}:${minute}`, own),
+    );
   }
 
   openDetail(provider: ProviderAvailabilityRow, date: string): void {
@@ -640,7 +648,7 @@ export class ProviderAvailabilityComponent {
     const h24 = (this.DAY_START / 60) + hourIndex;
     const period = h24 >= 12 ? 'PM' : 'AM';
     const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
-    return `${h12} ${period}`;
+    return panelClock(`${h24}:00`, `${h12} ${period}`);
   }
 
   /**

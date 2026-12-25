@@ -1,6 +1,7 @@
 import { createReducer, on } from '@ngrx/store';
 import { PromotionsState, initialPromotionsState } from '../promotions.state';
 import { PromotionsActions } from '../actions/promotions.actions';
+import { pageSizeChanged } from '../../../../../../../core/store/auth/auth.actions';
 
 export const promotionsReducer = createReducer(
   initialPromotionsState,
@@ -150,6 +151,8 @@ export const promotionsReducer = createReducer(
     search,
     page: 1,
   })),
+  // QUI-1395: con otra cantidad por página, la guardada ya no apunta a lo mismo.
+  on(pageSizeChanged, (state) => ({ ...state, page: 1 })),
   on(PromotionsActions.setPage, (state, { page }) => ({
     ...state,
     page,

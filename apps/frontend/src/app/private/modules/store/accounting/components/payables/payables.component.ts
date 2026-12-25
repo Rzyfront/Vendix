@@ -37,6 +37,7 @@ import type {
   FilterConfig,
   FilterValues,
   DropdownAction} from '../../../../../../shared/components/index';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'vendix-payables',
@@ -65,12 +66,12 @@ private carteraService = inject(CarteraService);
   readonly dashboard = signal<CarteraDashboard | null>(null);
 
   // Pagination
-  readonly meta = signal({ total: 0, page: 1, limit: 20, totalPages: 0 });
+  readonly meta = signal({ total: 0, page: 1, limit: initialPageSize(20), totalPages: 0 });
 
   // Filters
   readonly search_term = signal('');
   readonly filter_values = signal<FilterValues>({});
-  readonly query_params = signal<ApQueryParams>({ page: 1, limit: 20 });
+  readonly query_params = signal<ApQueryParams>({ page: 1, limit: initialPageSize(20) });
 
   // Modals
   readonly is_payment_modal_open = signal(false);
@@ -289,7 +290,7 @@ loadPayables(): void {
   onClearFilters(): void {
     this.search_term.set('');
     this.filter_values.set({});
-    this.query_params.set({ page: 1, limit: 20 });
+    this.query_params.set({ page: 1, limit: initialPageSize(20) });
     this.loadPayables();
   }
 

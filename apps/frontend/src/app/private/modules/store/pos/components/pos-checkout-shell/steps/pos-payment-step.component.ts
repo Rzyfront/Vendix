@@ -93,6 +93,7 @@ import {
 } from '../../../utils/cod-free-credit.util';
 import { MultiSelectorOption } from '../../../../../../../shared/components/multi-selector/multi-selector.component';
 import { randomUuid } from '../../../../../../../shared/utils/random-uuid.util';
+import { panelClock } from '../../../../../../../shared/utils/panel-reading.util';
 
 /**
  * Cobro multimétodo de contado: traduce los tramos del collector al DTO del
@@ -468,7 +469,7 @@ export class PosPaymentStepComponent implements OnInit {
     this.depositModalAmount.set(minimum);
     this.depositModalTitle.set(stationChargeLegend(item)?.title ?? 'Anticipo de la estación');
     this.depositModalSubtitle.set(
-      [booking?.station_name, booking?.date ? `${booking.date} ${String(booking.start_time ?? '').slice(0, 5)}`.trim() : null]
+      [booking?.station_name, booking?.date ? `${booking.date} ${panelClock(String(booking.start_time ?? '').slice(0, 5))}`.trim() : null]
         .filter((part): part is string => !!part)
         .join(' · ') || null,
     );

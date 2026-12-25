@@ -36,6 +36,7 @@ import {
   ReactiveFormsModule,
   FormBuilder,
   FormGroup} from '@angular/forms';
+import { initialPageSize, panelHour } from '../../../../shared/utils/panel-reading.util';
 
 interface StatItem {
   title: string;
@@ -188,7 +189,7 @@ export class UsersComponent implements OnInit {
   // Pagination
   readonly pagination = signal({
     page: 1,
-    limit: 10,
+    limit: initialPageSize(10),
     total: 0,
     totalPages: 0});
 
@@ -282,7 +283,7 @@ loadUsers(): void {
             // Si no hay paginación, mantener valores por defecto
             this.pagination.set({
               page: 1,
-              limit: 10,
+              limit: initialPageSize(10),
               total: this.users().length,
               totalPages: 1});
           }
@@ -293,7 +294,7 @@ loadUsers(): void {
           // Resetear paginación a valores seguros
           this.pagination.set({
             page: 1,
-            limit: 10,
+            limit: initialPageSize(10),
             total: 0,
             totalPages: 0});
           // Handle error - show toast or notification
@@ -568,12 +569,12 @@ loadUsers(): void {
 
   formatDate(dateString: string): string {
     const date = new Date(dateString);
-    return date.toLocaleDateString('es-ES', {
+    return date.toLocaleDateString('es-ES', panelHour({
       day: '2-digit',
       month: '2-digit',
       year: 'numeric',
       hour: '2-digit',
-      minute: '2-digit'});
+      minute: '2-digit'}));
   }
 
   getRelativeTime(dateString: string): string {

@@ -58,6 +58,7 @@ import {
   StoreIndustry,
   StoreUpdatePayload,
 } from '../contracts/store.contract';
+import { PanelDatePipe } from '../../../../../shared/pipes/panel-date.pipe';
 
 /**
  * At least one industry must be selected — mirrors the backend contract.
@@ -91,6 +92,7 @@ const nonEmptyArray: ValidatorFn = (control) => {
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    PanelDatePipe,
     CommonModule,
     ReactiveFormsModule,
     ModalComponent,

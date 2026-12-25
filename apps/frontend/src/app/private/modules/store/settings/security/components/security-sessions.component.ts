@@ -16,7 +16,7 @@ import {
   TableColumn,
 } from '../../../../../../shared/components/responsive-data-view/responsive-data-view.component';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import { roleLabel } from '../../../../../../shared/utils/role-label.util';
 import { StoreSecurityService } from '../services/store-security.service';
 import {
@@ -28,6 +28,7 @@ import {
   securityLoadError,
   withPlace,
 } from '../store-security.interface';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 /** La última actividad se guarda cada minuto: dentro de este margen es «Ahora». */
 const NOW_MARGIN_MS = 2 * 60_000;
@@ -119,7 +120,7 @@ export class SecuritySessionsComponent {
   private readonly toast = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
 
-  readonly limit = SECURITY_PAGE_LIMIT;
+  readonly limit = initialPageSize(SECURITY_PAGE_LIMIT);
   readonly rows = signal<WithPlace<StaffSession>[]>([]);
   readonly meta = signal<SecurityMeta>({});
   readonly loading = signal(false);
@@ -135,7 +136,7 @@ export class SecuritySessionsComponent {
     const elapsed = Date.now() - new Date(value).getTime();
     if (elapsed < NOW_MARGIN_MS) return 'Ahora';
     if (elapsed < HOUR_MS) return `Hace ${Math.floor(elapsed / 60_000)} min`;
-    return formatStoreDateTime(value, this.settings.timezone());
+    return formatPanelDateTime(value, this.settings.timezone());
   };
   private readonly state = (current: boolean): string =>
     current ? CURRENT_LABEL : OPEN_LABEL;

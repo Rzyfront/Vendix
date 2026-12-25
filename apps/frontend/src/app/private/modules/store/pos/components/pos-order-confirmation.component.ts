@@ -23,7 +23,7 @@ import {
 import { PosPaymentService } from '../services/pos-payment.service';
 import { PosTicketService } from '../services/pos-ticket.service';
 import { formatSaleAmount } from '../utils/line-units.util';
-import { formatPosDateTime } from '../utils/pos-date-time.util';
+import { POS_DATE_TIME_FORMAT, formatPosDateTime } from '../utils/pos-date-time.util';
 import { RepartosService } from '../../../store-delivery/services/repartos.service';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
@@ -73,6 +73,7 @@ import { KitchenTicketPrintService } from '../../restaurant-ops/kds/services/kit
 import { saleKitchenTicketIds } from '../utils/sale-kitchen-tickets.util';
 import { cartOptionLines } from '../models/cart.model';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
+import { panelHour } from '../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-pos-order-confirmation',
@@ -1002,6 +1003,7 @@ export class PosOrderConfirmationComponent {
     formatPosDateTime(
       this.orderData()?.created_at,
       this.settingsFacade.timezone(),
+      panelHour(POS_DATE_TIME_FORMAT),
     ),
   );
   readonly derivedCustomerName = computed(() => {
@@ -2727,7 +2729,10 @@ private authFacade = inject(AuthFacade);
     return {
       orderId: order?.id,
       orderNumber: this.derivedOrderNumber(),
-      dateFormatted: this.derivedCurrentDate(),
+      dateFormatted: formatPosDateTime(
+        this.orderData()?.created_at,
+        this.settingsFacade.timezone(),
+      ),
       storeName,
       customer: {
         name: this.derivedCustomerName(),

@@ -13,7 +13,7 @@ import { HttpErrorResponse } from '@angular/common/http';
 import { StoreSettingsFacade } from '../../../core/store/store-settings/store-settings.facade';
 import { LibraryFile } from '../../../private/modules/store/documents/interfaces/document-library.interfaces';
 import { formatFileSize } from '../../../private/modules/store/workflows/utils/workflow-labels.util';
-import { formatStoreDateTime } from '../../utils/date.util';
+import { formatPanelDateTime } from '../../utils/date.util';
 import { ButtonComponent } from '../button/button.component';
 import { IconComponent } from '../icon/icon.component';
 import { SpinnerComponent } from '../spinner/spinner.component';
@@ -182,7 +182,7 @@ export class RecordDocumentsComponent {
   }
 
   dateText(file: LibraryFile): string {
-    return formatStoreDateTime(file.created_at, this.timezone());
+    return formatPanelDateTime(file.created_at, this.timezone());
   }
 
   view(file: LibraryFile): void {

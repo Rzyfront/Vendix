@@ -4,6 +4,7 @@ import type {
     InvoiceProfileQuery,
     ProfilePreviewValidation,
 } from '../../interfaces/invoice-profile.interface';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 /**
  * Selectores de perfiles de facturación.
@@ -68,7 +69,7 @@ export const selectProfilesQuery = createSelector(
     (state): InvoiceProfileQuery => {
         const query: InvoiceProfileQuery = {
             page: state.profilesPage,
-            limit: state.profilesLimit,
+            limit: initialPageSize(state.profilesLimit),
         };
         if (state.profilesSearch.trim()) query.search = state.profilesSearch.trim();
         if (state.profilesStateFilter) query.state = state.profilesStateFilter;
@@ -86,7 +87,7 @@ export const selectProfilesFilters = createSelector(
         state: state.profilesStateFilter,
         operation_type: state.profilesOperationFilter,
         page: state.profilesPage,
-        limit: state.profilesLimit,
+        limit: initialPageSize(state.profilesLimit),
     }),
 );
 

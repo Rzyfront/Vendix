@@ -1,4 +1,5 @@
 import type { AttendancePlace, RowFilter, RowStatus } from './attendance.models';
+import { panelHour } from '../../../../shared/utils/panel-reading.util';
 
 export const STATUS_LABELS: Record<RowStatus, string> = {
   on_time: 'A tiempo',
@@ -19,12 +20,12 @@ export const FILTER_LABELS: Record<RowFilter, string> = {
 /** «8:05 a. m.» en la hora de la tienda. */
 export function clock(iso: string | number | null | undefined, tz: string): string {
   if (iso === null || iso === undefined || iso === '') return '';
-  return new Intl.DateTimeFormat('es-CO', {
+  return new Intl.DateTimeFormat('es-CO', panelHour({
     timeZone: tz,
     hour: 'numeric',
     minute: '2-digit',
     hour12: true,
-  }).format(new Date(iso));
+  })).format(new Date(iso));
 }
 
 /** `480` → «8:00», como la columna del Excel. */

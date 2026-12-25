@@ -27,6 +27,7 @@ import {
 } from '../../services/org-inventory.service';
 import { OrganizationStoresService } from '../../../stores/services/organization-stores.service';
 import { ApiErrorService } from '../../../../../../core/services/api-error.service';
+import { initialPageSize, panelHour } from '../../../../../../shared/utils/panel-reading.util';
 
 interface MovementStats {
   total: number;
@@ -247,7 +248,7 @@ export class OrgMovementsComponent {
   readonly currentPage = signal(1);
   readonly storeOptions = signal<StoreOption[]>([]);
 
-  readonly pageLimit = PAGE_LIMIT_DEFAULT;
+  readonly pageLimit = initialPageSize(PAGE_LIMIT_DEFAULT);
 
   // ─── Derived state ──────────────────────────────────────────────────────
   /** Sobre todo lo que cumple los filtros, no sólo la página visible. */
@@ -541,13 +542,13 @@ export class OrgMovementsComponent {
     if (!value) return '—';
     const d = new Date(value);
     if (Number.isNaN(d.getTime())) return '—';
-    return d.toLocaleString('es-CO', {
+    return d.toLocaleString('es-CO', panelHour({
       day: '2-digit',
       month: '2-digit',
       year: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
-    });
+    }));
   }
 
   private formatQuantity(value: any): string {
