@@ -2060,7 +2060,7 @@ export class FinancialAnalyticsService {
     const previousNetProfit =
       previousOperatingRevenue -
       previousCogsResult.cogs -
-      previousDecisionCogs -
+      (previousDecisionCosts.delivered - previousDecisionCosts.returned) -
       previousExpenseAggregates;
     const previousOrderCount = previousOrderAggregates._count.id || 0;
     // Previous-period balance mirrors the current one (total_invoiced −
