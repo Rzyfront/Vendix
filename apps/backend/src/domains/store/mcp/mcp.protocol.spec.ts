@@ -453,6 +453,35 @@ describe('conexión de una IA externa', () => {
       },
     );
 
+    it('una lista cortada adentro se sigue con `lista` y `desde`', async () => {
+      registry.register(
+        tool('get_subsidiary_ledger', {
+          handler: async () =>
+            JSON.stringify({
+              accounts: [
+                { account: '1305', movements: Array.from({ length: 130 }, (_, n) => ({ n })) },
+              ],
+            }),
+        }),
+      );
+      const client = await connect(world.key(STORE_A));
+      const call = (extra: object) =>
+        client
+          .callTool({
+            name: 'vendix_consultar',
+            arguments: { accion: 'get_subsidiary_ledger', datos: {}, ...extra },
+          })
+          .then((result: any) => ({ ...result, text: result.content[0].text }));
+      const [cut] = JSON.parse((await call({})).text).listas_recortadas;
+      expect(cut).toMatchObject({ mostradas: 100, total: 130 });
+      const rest = JSON.parse((await call({ lista: cut.lista, desde: cut.siguiente })).text);
+      expect(rest.datos).toHaveLength(30);
+      const wrong = await call({ lista: '/otra' });
+      expect(wrong.isError).toBe(true);
+      expect(wrong.text).toContain('Esa lista no está');
+      await client.close();
+    });
+
     it('nómina solo sale si la llave permite datos personales', async () => {
       const without = await connect(world.key(STORE_A));
       expect((await consult(without, 'get_payroll_run')).isError).toBe(true);

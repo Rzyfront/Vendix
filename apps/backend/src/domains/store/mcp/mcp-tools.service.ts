@@ -36,7 +36,7 @@ import {
   mcpActionGroup,
   mcpClassifiedActions,
 } from './catalog/mcp-catalog';
-import { renderMcpData } from './catalog/mcp-output';
+import { renderMcpData, UnknownMcpListError } from './catalog/mcp-output';
 import { McpLimitsService } from './limits/mcp-limits.service';
 import { MCP_STORE_PER_DAY, MCP_TOOL_TIMEOUT_MS } from './mcp.constants';
 import type {
@@ -58,7 +58,13 @@ const HAS_CREDENTIAL = /vdx_(?:live|test|mcp)_/;
 const FROM = {
   type: 'integer',
   minimum: 0,
-  description: 'Fila desde la que sigue una respuesta larga (`filas.siguiente`).',
+  description: 'Fila desde la que sigue una respuesta larga (`siguiente`).',
+} as const;
+const LIST = {
+  type: 'string',
+  maxLength: 300,
+  description:
+    'Lista que se quiere seguir, tal como viene en `listas_recortadas`. Se usa junto con `desde`.',
 } as const;
 
 const DATA_NOT_ORDERS =
@@ -103,6 +109,7 @@ const OWN_TOOLS: readonly McpToolDefinition[] = [
         accion: { type: 'string', description: 'Nombre de la consulta.' },
         datos: { type: 'object', description: 'Datos que pide esa consulta.' },
         desde: FROM,
+        lista: LIST,
       },
       required: ['accion'],
       additionalProperties: false,
@@ -444,7 +451,7 @@ export class McpToolsService implements McpSurface<McpSession> {
   }
 
   private async query(session: McpSession, call: Call): Promise<Answer> {
-    const { action, args, desde } = call;
+    const { action, args, desde, lista } = call;
     const group = mcpActionGroup(action);
     if (!group) {
       return refuse(
@@ -484,7 +491,11 @@ export class McpToolsService implements McpSurface<McpSession> {
 
     const result = await withTimeout(
       RequestContextService.runIsolated(
-        { ...session.context, hide_payroll_people: !session.personal_data },
+        {
+          ...session.context,
+          hide_payroll_people: !session.personal_data,
+          external_ai: true,
+        },
         () => this.registry.executeToolResult(action, args),
       ),
     );
@@ -502,10 +513,20 @@ export class McpToolsService implements McpSurface<McpSession> {
         result.error_code ?? 'QUERY_FAILED',
       );
     }
-    const text = renderMcpData(result.data, {
-      personalData: session.personal_data,
-      desde,
-    });
+    let text: string | null;
+    try {
+      text = renderMcpData(result.data, {
+        personalData: session.personal_data,
+        desde,
+        lista,
+      });
+    } catch (error) {
+      if (!(error instanceof UnknownMcpListError)) throw error;
+      return fail(
+        'Esa lista no está en la respuesta. Copia `lista` tal como viene en `listas_recortadas`.',
+        'INVALID_ARGS',
+      );
+    }
     return text === null
       ? fail(
           'La respuesta es demasiado grande. Pide un periodo más corto o un solo registro.',
@@ -557,16 +578,20 @@ interface Call {
   action: string;
   args: Record<string, unknown>;
   desde?: number;
+  lista?: string;
 }
 
 /** `vendix_consultar` y `vendix_proponer_cambio` llevan la acción adentro; las directas son la acción. */
 function unwrap(name: string, args: Record<string, unknown>): Call {
-  const { desde, ...rest } = args;
+  const { desde, lista, ...rest } = args;
   const from =
     typeof desde === 'number' && Number.isInteger(desde) && desde >= 0
       ? desde
       : undefined;
-  if (name !== QUERY && name !== PROPOSE) return { action: name, args: rest, desde: from };
+  const list = typeof lista === 'string' && lista.trim() ? lista.trim() : undefined;
+  if (name !== QUERY && name !== PROPOSE) {
+    return { action: name, args: rest, desde: from, lista: list };
+  }
   const datos = rest.datos;
   return {
     action: typeof rest.accion === 'string' ? rest.accion.trim() : '',
@@ -575,6 +600,7 @@ function unwrap(name: string, args: Record<string, unknown>): Call {
         ? (datos as Record<string, unknown>)
         : {},
     desde: from,
+    lista: list,
   };
 }
 
@@ -593,8 +619,20 @@ function withFrom(
   return {
     ...parameters,
     type: 'object',
-    properties: { ...properties, desde: properties.desde ?? FROM },
+    properties: {
+      ...properties,
+      desde: properties.desde ?? FROM,
+      lista: properties.lista ?? LIST,
+    },
   };
+}
+
+/** Lo que la persona lee en la actividad de su conexión. */
+export function mcpActionTitle(registry: AIToolRegistry, action: string): string {
+  const own = [...OWN_TOOLS, ...CHANGE_TOOLS].find(({ name }) => name === action);
+  if (own) return own.title;
+  const tool = mcpActionGroup(action) ? registry.get(action) : undefined;
+  return tool ? titleOf(tool) : 'Consulta que ya no existe';
 }
 
 function titleOf(tool: RegisteredTool): string {

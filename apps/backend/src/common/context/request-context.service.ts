@@ -39,6 +39,11 @@ export interface RequestContext {
    */
   hide_payroll_people?: boolean;
   /**
+   * Consulta una IA externa: no hay chat ni archivos, y las listas largas se
+   * siguen por páginas (`store/mcp/catalog/mcp-output.ts`).
+   */
+  external_ai?: boolean;
+  /**
    * The caller's raw bearer token.
    *
    * Carried so the AI api-bridge can replay a `GET` over internal HTTP as the

@@ -1,4 +1,5 @@
 import * as ExcelJS from 'exceljs';
+import { RequestContextService } from '../../../common/context/request-context.service';
 import type { RegisteredTool } from '../interfaces/tool.interface';
 import {
   JOURNAL_EXPORT_LINE_CAP,
@@ -507,6 +508,30 @@ describe('journal-vex.tools · FV2 (TV2)', () => {
       expect(answer.movements_shown).toBe(1);
       expect(answer.movements_total).toBe(2);
       expect(answer.next_step).toContain('export_subsidiary_ledger');
+    });
+
+    it('a una IA externa le entrega todo: el recorte y el aviso son de su página', async () => {
+      const { deps, tools } = build();
+      deps.reportsService.getAuxiliaryLedger.mockResolvedValue({
+        ...LEDGER,
+        accounts: [
+          { ...LEDGER.accounts[0], lines: Array(260).fill(LEDGER.accounts[0].lines[0]) },
+        ],
+      });
+      const ask = (args: Record<string, unknown> = {}) =>
+        RequestContextService.runIsolated(
+          { is_super_admin: false, is_owner: true, external_ai: true },
+          () => run(tools, 'get_subsidiary_ledger', { account_code: '1305', ...args }),
+        );
+
+      const answer = await ask();
+      expect(answer.accounts[0].movements).toHaveLength(260);
+      expect(answer.movements_total).toBe(260);
+      expect(answer).not.toHaveProperty('movements_shown');
+
+      const some = await ask({ max_lines: 10 });
+      expect(some).toMatchObject({ movements_shown: 10, movements_total: 260 });
+      expect(some.next_step).not.toContain('export_subsidiary_ledger');
     });
 
     it('con más de 50 cuentas, cuenta como mostrados solo los movimientos que envía', async () => {

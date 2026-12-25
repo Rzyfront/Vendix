@@ -51,6 +51,8 @@ export interface SecurityPerson {
 
 export interface CloseSessionsResult {
   closed: number;
+  /** AI connections cut. */
+  disconnected?: number;
   skipped: number;
 }
 

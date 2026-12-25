@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import { AuditResource, AuditService } from '@common/audit/audit.service';
 import { DomainConfigService } from '@common/config/domain.config';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
@@ -45,6 +46,42 @@ export class McpSettingsService {
       enabled: row?.enabled ?? false,
       blocked: row?.blocked ?? false,
       changes_enabled: row?.changes_enabled ?? false,
+    };
+  }
+
+  /** Sin búsqueda, solo las que la encendieron o están bloqueadas. */
+  async listStores(page: number, limit: number, search = '') {
+    const name = search.trim();
+    const where: Prisma.storesWhereInput = name
+      ? { name: { contains: name, mode: 'insensitive' } }
+      : {
+          store_mcp_settings: { is: { OR: [{ enabled: true }, { blocked: true }] } },
+        };
+    const [total, rows] = await Promise.all([
+      this.prisma.stores.count({ where }),
+      this.prisma.stores.findMany({
+        where,
+        orderBy: { id: 'asc' },
+        skip: (page - 1) * limit,
+        take: limit,
+        select: {
+          id: true,
+          name: true,
+          organizations: { select: { name: true } },
+          store_mcp_settings: { select: { enabled: true, blocked: true } },
+        },
+      }),
+    ]);
+    return {
+      total,
+      data: rows.map((row) => ({
+        store_id: row.id,
+        name: row.name,
+        /** Dos organizaciones pueden tener tiendas con el mismo nombre. */
+        organization_name: row.organizations.name,
+        enabled: row.store_mcp_settings?.enabled ?? false,
+        blocked: row.store_mcp_settings?.blocked ?? false,
+      })),
     };
   }
 

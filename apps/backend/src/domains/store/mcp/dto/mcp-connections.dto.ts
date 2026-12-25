@@ -72,3 +72,10 @@ export class McpActivityQueryDto {
   @Max(100)
   limit: number = 20;
 }
+
+export class McpStoresQueryDto extends McpActivityQueryDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  search?: string;
+}

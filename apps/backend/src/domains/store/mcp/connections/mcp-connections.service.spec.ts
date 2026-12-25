@@ -1,6 +1,7 @@
 import * as bcrypt from 'bcrypt';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
+import { AIToolRegistry } from '../../../../ai-engine/tools/ai-tool-registry';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import {
   CASHIER_PERMISSIONS,
@@ -18,6 +19,9 @@ import { McpActivityService } from '../activity/mcp-activity.service';
 import { CreateMcpConnectionDto } from '../dto/mcp-connections.dto';
 import { MCP_CONSENT_VERSION } from '../mcp.constants';
 import { McpSettingsService } from '../settings/mcp-settings.service';
+import { PERMISSIONS_KEY } from '../../../auth/decorators/permissions.decorator';
+import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
+import { McpConnectionsController } from './mcp-connections.controller';
 import { McpConnectionsService } from './mcp-connections.service';
 
 const PASSWORD = 'Clave#2026';
@@ -44,6 +48,7 @@ const codeOf = (work: Promise<unknown>) =>
 describe('conexiones de IA de la tienda', () => {
   let world: ReturnType<typeof mcpWorld>;
   let service: McpConnectionsService;
+  let registry: AIToolRegistry;
   let audit: { log: jest.Mock };
   let email: { sendEmail: jest.Mock };
   let changes: { cancelOf: jest.Mock };
@@ -60,6 +65,7 @@ describe('conexiones de IA de la tienda', () => {
 
   beforeEach(async () => {
     world = mcpWorld();
+    registry = new AIToolRegistry({} as never);
     world.rows.users[0].password = await bcrypt.hash(PASSWORD, 4);
     audit = { log: jest.fn() };
     email = { sendEmail: jest.fn() };
@@ -72,6 +78,7 @@ describe('conexiones de IA de la tienda', () => {
       audit as never,
       email as never,
       new FakeCounterRedis() as never,
+      registry,
       changes as never,
     );
     as(LAURA, OWNER_PERMISSIONS);
@@ -182,6 +189,41 @@ describe('conexiones de IA de la tienda', () => {
       }
     });
 
+    it('las activas van primero, aunque haya más nuevas desconectadas', async () => {
+      world.key(STORE_A, { revoked_at: new Date() });
+      expect((await service.list()).map(({ id, status }) => [id, status])).toEqual([
+        [1, 'active'],
+        [2, 'active'],
+        [5, 'revoked'],
+      ]);
+    });
+
+    it('la actividad se lee en palabras y solo trae la de esa conexión', async () => {
+      registry.register({
+        name: 'get_sales_report',
+        domain: 'sales',
+        description: 'Reporte de ventas: totales de un periodo.',
+        parameters: {},
+        readOnly: true,
+        requiredPermissions: ['store:analytics:read'],
+        handler: async () => '',
+      });
+      const entry = { store_id: STORE_A, outcome: 'ok', created_at: new Date() };
+      world.rows.mcp_activity.push(
+        { id: 1, api_key_id: 1, action: 'get_sales_report', ...entry },
+        { id: 2, api_key_id: 1, action: 'vendix_buscar_acciones', ...entry },
+        { id: 3, api_key_id: 1, action: 'desconocida', ...entry },
+        { id: 4, api_key_id: 2, action: 'get_sales_report', ...entry },
+      );
+      const { data, total } = await service.activityOf(1, 1, 20);
+      expect(total).toBe(3);
+      expect(data.map(({ title }) => title)).toEqual([
+        'Reporte de ventas',
+        'Buscar consultas',
+        'Consulta que ya no existe',
+      ]);
+    });
+
     it('desconectar dos veces conserva la primera hora', async () => {
       const at = new Date('2026-12-25T10:00:00Z');
       await expect(service.revoke(2, at)).resolves.toMatchObject({ status: 'revoked' });
@@ -201,6 +243,46 @@ describe('conexiones de IA de la tienda', () => {
       });
       await expect(codeOf(service.list())).resolves.toBe('MCP_CONNECTION_NOT_FOUND');
     });
+  });
+
+  it('la guía trae la dirección, solo programas que aceptan llave y ninguna llave', () => {
+    const guide = service.guide();
+    expect(guide.programs.map(({ id }) => id)).toEqual(['claude', 'claude-code']);
+    const text = JSON.stringify(guide);
+    expect(text).toContain(McpSettingsService.endpoint());
+    expect(text).not.toMatch(/vdx_|chatgpt/i);
+  });
+
+  it.each(['guide', 'list', 'create', 'settings', 'revoke', 'activity'] as const)(
+    '«%s» exige el permiso de conexión en el servidor',
+    (method) => {
+      expect(
+        Reflect.getMetadata(PERMISSIONS_KEY, McpConnectionsController.prototype[method]),
+      ).toEqual(['store:integrations:mcp']);
+      expect(Reflect.getMetadata('__guards__', McpConnectionsController)).toContain(
+        PermissionsGuard,
+      );
+    },
+  );
+
+  it('Vendix ve las tiendas que la encendieron o están bloqueadas; al buscar, cualquiera', async () => {
+    const stores = {
+      count: jest.fn().mockResolvedValue(1),
+      findMany: jest.fn().mockResolvedValue([
+        { id: 7, name: 'Sol', organizations: { name: 'Org' }, store_mcp_settings: null },
+      ]),
+    };
+    const settings = new McpSettingsService({ stores } as never, audit as never);
+    await expect(settings.listStores(2, 20, ' sol ')).resolves.toEqual({
+      total: 1,
+      data: [{ store_id: 7, name: 'Sol', organization_name: 'Org', enabled: false, blocked: false }],
+    });
+    expect(stores.findMany.mock.calls[0][0]).toMatchObject({
+      where: { name: { contains: 'sol' } },
+      skip: 20,
+    });
+    await settings.listStores(1, 20);
+    expect(stores.findMany.mock.calls[1][0].where).toHaveProperty('store_mcp_settings');
   });
 
   it('Vendix no puede apagar una tienda que no existe', async () => {

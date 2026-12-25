@@ -23,6 +23,7 @@ Todo vive en `apps/backend/src/domains/store/mcp/`:
 | `catalog/mcp-catalog.ts` | Lista cerrada: cada acción del backend en un solo grupo |
 | `catalog/mcp-output.ts` | Quita secretos, oculta datos personales, corta y pagina |
 | `mcp-tools.service.ts` | Listar, buscar y ejecutar; registra antes de entregar |
+| `guide/mcp-guide.ts` | Guía por programa. Solo entra uno que ya funciona con llave |
 | `changes/` | Proponer, aprobar y avisar un cambio. `mcp-change-rules.ts` es la lista cerrada |
 | `../change-approvals/change-engine.ts` | Preparar, resumir y aplicar una sola vez. Lo comparte el WhatsApp de Vendix |
 | `limits/`, `activity/`, `settings/`, `connections/` | Cupos en Redis, registro, interruptores y API del panel |
@@ -37,6 +38,9 @@ Todo vive en `apps/backend/src/domains/store/mcp/`:
 6. **Llaves de IA, de Flujos y fiscales no se mezclan**: prefijo, alcances, topes, listados y revocación son por familia (`integrations/api-keys/api-key.util.ts`).
 7. **Lo que no se puede registrar no se entrega**, y sin Redis no se atiende.
 8. Cambiar la contraseña o cerrar todas las sesiones llama a `revokeMcpKeysOfUser`. Un camino nuevo que cambie contraseñas también debe hacerlo (los de administrador pasan por `AdminPasswordUnlockService`). Salir del panel no desconecta.
+9. **Una lista recortada siempre lo dice.** `mcp-output.ts` anota total, mostradas y `siguiente` en `filas` (la principal) o `listas_recortadas` (las demás, con su ruta `lista`). Una acción que ya corta por su cuenta no debe hacerlo aquí: mira `external_ai` en el contexto (ejemplo: `get_subsidiary_ledger`).
+10. **La guía no se escribe en la web**, que es pública: la pantalla (`store/integrations/mcp/`) la pide a `GET store/integrations/mcp/guide`.
+11. `@hono/node-server` va fija en `overrides` de los dos `package.json`: producción corre Node 20 y la 2.2 pide Node 22.
 
 ## Cambios que propone la IA
 
