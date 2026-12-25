@@ -2,6 +2,7 @@ import { AIChatService } from './ai-chat.service';
 import { VexiStreamIntentService } from '../vexi/vexi-stream-intent.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import {
+  appliedReadBackNote,
   buildBatchContextNote,
   buildBatchContinuationGoal,
   findUnnarratedDecidedBatch,
@@ -268,6 +269,30 @@ async function drain(gen: AsyncGenerator<any>): Promise<any[]> {
 }
 
 describe('QUI-1295 · Write-batch continuation (pure helpers + AIChatService)', () => {
+  describe('appliedReadBackNote (QUI-1371)', () => {
+    const row = (name: string, readback?: string) => ({
+      role: 'tool',
+      tool_calls: [{ name, ...(readback && { readback }) }],
+    });
+
+    it('carries what the single writes read back since the last message of the person', () => {
+      const note = appliedReadBackNote([
+        row('viejo', 'guardado: {"precio":1}'),
+        { role: 'user' },
+        { role: 'assistant' },
+        row('update_product', 'guardado: {"precio":777}'),
+        row('create_crm_tag', 'sin confirmar. No lo repitas.'),
+      ]);
+      expect(note).toContain('update_product: aplicado [guardado: {"precio":777}]');
+      expect(note).toContain('create_crm_tag: aplicado [sin confirmar. No lo repitas.]');
+      expect(note).not.toContain('viejo');
+    });
+
+    it('is empty when nothing was read back', () => {
+      expect(appliedReadBackNote([{ role: 'user' }, row('x')])).toBe('');
+    });
+  });
+
   describe('buildBatchContinuationGoal', () => {
     it('approved batch includes real applied step results and forbids auto-approving next writes', () => {
       const goal = buildBatchContinuationGoal(makeBatch());
@@ -432,6 +457,34 @@ describe('QUI-1295 · Write-batch continuation (pure helpers + AIChatService)', 
             continuation_of: 11,
             continuation_batch_id: BATCH_UUID,
           }),
+        );
+      });
+    });
+
+    it('QUI-1371: after a single approved write, the goal carries that it could not be read back', async () => {
+      const h = buildHarness({
+        batch: null,
+        messages: [
+          { id: 1, role: 'user', content: 'crea la etiqueta', created_at: new Date() },
+          {
+            id: 2,
+            role: 'tool',
+            content: '',
+            created_at: new Date(),
+            tool_calls: [
+              { name: 'create_crm_tag', readback: 'sin confirmar. No lo repitas.' },
+            ],
+          },
+        ],
+      });
+      await h.runInCtx(async () => {
+        const streamId = await h.service.createStreamIntent(445, {
+          continuation: 'approved',
+          skip_user_message: true,
+        });
+        await drain(h.service.sendMessageStream(445, streamId));
+        expect(h.runAgentStream.mock.calls[0][0].goal).toContain(
+          'create_crm_tag: aplicado [sin confirmar. No lo repitas.]',
         );
       });
     });

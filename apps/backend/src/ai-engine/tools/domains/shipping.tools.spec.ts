@@ -1,3 +1,4 @@
+import { withoutReadBack } from '../../../testing/write-readback-cases/case';
 import {
   createShippingTools,
   ShippingToolDeps,
@@ -562,7 +563,7 @@ describe('shipping.tools · D-8 quote_shipping', () => {
           origin_latitude: 4.710989,
         }),
       );
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         resumen: 'Método "Moto mensajería": método actualizado.',
         method_id: 11,
       });
@@ -700,7 +701,7 @@ describe('shipping.tools · D-8 quote_shipping', () => {
           base_cost: 5000,
         }),
       );
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         resumen: 'Tarifa #77 creada en la zona #3 (base 5000).',
         rate_id: 77,
       });

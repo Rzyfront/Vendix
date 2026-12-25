@@ -8,6 +8,7 @@ import { CreateRecipeItemDto } from '../../../domains/store/recipes/dto/create-r
 import { UpdateRecipeItemDto } from '../../../domains/store/recipes/dto/update-recipe-item.dto';
 import { RecipeItemInputDto } from '../../../domains/store/recipes/dto/replace-recipe-items.dto';
 import { MenusService } from '../../../domains/store/menus/menus.service';
+import { readBack } from './read-back';
 import { MenuSectionsService } from '../../../domains/store/menus/menu-sections.service';
 import { MenuAvailabilityService } from '../../../domains/store/menus/menu-availability.service';
 import { MenuAvailabilityCheckerService } from '../../../domains/store/menus/menu-availability-checker.service';
@@ -173,6 +174,114 @@ function recipeLabel(recipe: any): string {
     ? ` (${recipe.product_variant.name})`
     : '';
   return `${name}${variant} [receta #${recipe?.id ?? '?'}]`;
+}
+
+const toNumber = (value: unknown): number | null =>
+  value === null || value === undefined ? null : Number(value);
+
+function readRecipeBack(recipesService: RecipesService, id: number) {
+  return readBack(
+    () => recipesService.findOne(id),
+    (recipe: any) => ({
+      plato: recipe.product?.name ?? recipe.product_id,
+      activa: recipe.is_active,
+      estado: recipe.status,
+      rendimiento: toNumber(recipe.yield_quantity),
+      unidad: recipe.yield_unit,
+      merma: toNumber(recipe.waste_percent),
+      notas: recipe.preparation_notes?.slice(0, 200) ?? null,
+      total_insumos: recipe.items?.length ?? 0,
+      insumos: (recipe.items ?? []).slice(0, 40).map((item: any) => ({
+        linea: item.id,
+        insumo: item.component_product?.name ?? item.component_product_id,
+        cantidad: toNumber(item.quantity),
+        merma: toNumber(item.waste_percent),
+      })),
+    }),
+    'la pantalla de Recetas',
+  );
+}
+
+/** `pick` deja solo lo que la acción tocó: la carta entera no cabe. */
+function readMenuBack(
+  menusService: MenusService,
+  id: number,
+  pick: (menu: any) => unknown = (menu) => ({
+    nombre: menu.name,
+    activo: menu.is_active,
+  }),
+) {
+  return readBack(
+    () => menusService.findFull(id),
+    pick,
+    'la pantalla de Cartas',
+  );
+}
+
+function pickSection(sectionId: number) {
+  return (menu: any) => {
+    const section = menu.sections.find((row: any) => row.id === sectionId);
+    return section
+      ? {
+          existe: true,
+          nombre: section.name,
+          orden: section.sort_order,
+          platos: section.items.length,
+        }
+      : { existe: false };
+  };
+}
+
+function pickDish(
+  sectionId: number,
+  matches: (item: any) => boolean,
+) {
+  return (menu: any) => {
+    const section = menu.sections.find((row: any) => row.id === sectionId);
+    const item = section?.items.find(matches);
+    return item
+      ? {
+          existe: true,
+          plato: item.id,
+          producto: item.product?.name ?? item.product_id,
+          orden: item.sort_order,
+        }
+      : { existe: false, platos_en_seccion: section?.items.length ?? null };
+  };
+}
+
+function pickWindow(windowId: number) {
+  return (menu: any) => {
+    const window = [
+      ...menu.availability_windows,
+      ...menu.sections.flatMap((row: any) => row.availability_windows),
+    ].find((row: any) => row.id === windowId);
+    return window
+      ? {
+          existe: true,
+          dia: window.day_of_week,
+          inicio: window.start_time,
+          fin: window.end_time,
+        }
+      : { existe: false };
+  };
+}
+
+function readProductionBack(
+  productionOrdersService: ProductionOrdersService,
+  id: number,
+) {
+  return readBack(
+    () => productionOrdersService.findOne(id),
+    (order: any) => ({
+      producto: order.product?.name ?? order.product_id,
+      estado: order.status,
+      planeado: toNumber(order.planned_qty),
+      producido: toNumber(order.produced_qty),
+      notas: order.notes?.slice(0, 200) ?? null,
+    }),
+    'el módulo de producción',
+  );
 }
 
 /**
@@ -533,6 +642,7 @@ export function createRecipeTools(deps: RecipeToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `Receta #${(created as any)?.id} creada para el producto #${args.product_id}. Agrega insumos con set-items o add-item.`,
               recipe_id: (created as any)?.id,
+              ...(await readRecipeBack(recipesService, (created as any)?.id)),
             });
           }
 
@@ -552,6 +662,7 @@ export function createRecipeTools(deps: RecipeToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `${label}: receta eliminada.`,
               recipe_id: recipeId,
+              ...(await readRecipeBack(recipesService, recipeId)),
             });
           }
 
@@ -578,6 +689,7 @@ export function createRecipeTools(deps: RecipeToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `${label}: receta actualizada.`,
               recipe_id: recipeId,
+              ...(await readRecipeBack(recipesService, recipeId)),
             });
           }
 
@@ -640,6 +752,7 @@ export function createRecipeTools(deps: RecipeToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `${label}: ${lines.length} insumo(s) en la receta (reemplazo total).`,
               recipe_id: recipeId,
+              ...(await readRecipeBack(recipesService, recipeId)),
             });
           }
 
@@ -678,6 +791,7 @@ export function createRecipeTools(deps: RecipeToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `${label}: insumo #${args.component_product_id} x${args.quantity} agregado.`,
               recipe_id: recipeId,
+              ...(await readRecipeBack(recipesService, recipeId)),
             });
           }
 
@@ -690,6 +804,7 @@ export function createRecipeTools(deps: RecipeToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `${label}: línea #${itemId} eliminada.`,
               recipe_id: recipeId,
+              ...(await readRecipeBack(recipesService, recipeId)),
             });
           }
           if (action === 'update-item') {
@@ -724,6 +839,7 @@ export function createRecipeTools(deps: RecipeToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `${label}: línea #${itemId} actualizada.`,
               recipe_id: recipeId,
+              ...(await readRecipeBack(recipesService, recipeId)),
             });
           }
 
@@ -1102,6 +1218,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `Carta "${(created as any)?.name}" creada (#${(created as any)?.id}). Agrega secciones con create-section.`,
               menu_id: (created as any)?.id,
+              ...(await readMenuBack(menusService, (created as any)?.id)),
             });
           }
 
@@ -1130,6 +1247,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `${label}: carta actualizada.`,
               menu_id: menuId,
+              ...(await readMenuBack(menusService, menuId)),
             });
           }
           if (action === 'delete-menu') {
@@ -1137,6 +1255,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `${label}: carta eliminada.`,
               menu_id: menuId,
+              ...(await readMenuBack(menusService, menuId)),
             });
           }
 
@@ -1156,6 +1275,11 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
               resumen: `${label}: sección "${(created as any)?.name}" creada (#${(created as any)?.id}).`,
               menu_id: menuId,
               section_id: (created as any)?.id,
+              ...(await readMenuBack(
+                menusService,
+                menuId,
+                pickSection((created as any)?.id),
+              )),
             });
           }
           if (action === 'update-section' || action === 'delete-section') {
@@ -1168,6 +1292,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
               return JSON.stringify({
                 resumen: `${label}: sección #${sectionId} eliminada.`,
                 menu_id: menuId,
+                ...(await readMenuBack(menusService, menuId, pickSection(sectionId))),
               });
             }
             const checked = toValidatedDto(UpdateMenuSectionDto, {
@@ -1187,6 +1312,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `${label}: sección #${sectionId} actualizada.`,
               menu_id: menuId,
+              ...(await readMenuBack(menusService, menuId, pickSection(sectionId))),
             });
           }
 
@@ -1204,6 +1330,11 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
               return JSON.stringify({
                 resumen: `${label}: plato #${itemId} quitado de la sección #${sectionId}.`,
                 menu_id: menuId,
+                ...(await readMenuBack(
+                  menusService,
+                  menuId,
+                  pickDish(sectionId, (item) => item.id === itemId),
+                )),
               });
             }
             const checked = toValidatedDto(AddMenuSectionItemDto, {
@@ -1223,6 +1354,14 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `${label}: producto #${args.product_id} agregado a la sección #${sectionId} (plato #${(added as any)?.id ?? '?'}).`,
               menu_id: menuId,
+              ...(await readMenuBack(
+                menusService,
+                menuId,
+                pickDish(
+                  sectionId,
+                  (item) => item.product_id === Number(args.product_id),
+                ),
+              )),
             });
           }
 
@@ -1235,6 +1374,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `${label}: ventana #${windowId} eliminada.`,
               menu_id: menuId,
+              ...(await readMenuBack(menusService, menuId, pickWindow(windowId))),
             });
           }
           if (action === 'update-window') {
@@ -1258,6 +1398,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `${label}: ventana #${windowId} actualizada (hora de tienda).`,
               menu_id: menuId,
+              ...(await readMenuBack(menusService, menuId, pickWindow(windowId))),
             });
           }
           if (action === 'add-window') {
@@ -1285,6 +1426,11 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
               resumen: `${label}: ventana ${DAY_NAMES[Number(args.day_of_week)]} ${args.start_time}–${args.end_time} creada (#${(created as any)?.id}, hora ${timezone}).`,
               menu_id: menuId,
               window_id: (created as any)?.id,
+              ...(await readMenuBack(
+                menusService,
+                menuId,
+                pickWindow((created as any)?.id),
+              )),
             });
           }
 
@@ -1660,6 +1806,10 @@ export function createProductionTools(
             return JSON.stringify({
               resumen: `Orden de producción #${(created as any)?.id} creada en borrador (producto #${args.product_id} x${args.planned_qty}). Iníciala con start.`,
               order_id: (created as any)?.id,
+              ...(await readProductionBack(
+                productionOrdersService,
+                (created as any)?.id,
+              )),
             });
           }
 
@@ -1686,6 +1836,7 @@ export function createProductionTools(
             return JSON.stringify({
               resumen: `${label}: notas actualizadas.`,
               order_id: orderId,
+              ...(await readProductionBack(productionOrdersService, orderId)),
             });
           }
           if (action === 'start') {
@@ -1699,6 +1850,7 @@ export function createProductionTools(
             return JSON.stringify({
               resumen: `${label}: iniciada (en proceso). Ciérrala con complete y su produced_qty.`,
               order_id: orderId,
+              ...(await readProductionBack(productionOrdersService, orderId)),
             });
           }
           if (action === 'cancel') {
@@ -1712,6 +1864,7 @@ export function createProductionTools(
             return JSON.stringify({
               resumen: `${label}: cancelada.`,
               order_id: orderId,
+              ...(await readProductionBack(productionOrdersService, orderId)),
             });
           }
           if (action === 'complete') {
@@ -1753,6 +1906,7 @@ export function createProductionTools(
                 : `${label}: completada con ${args.produced_qty} producidos (insumos consumidos + alta de terminado, asiento 1435/1435).`,
               order_id: orderId,
               produced_qty: (completed as any)?.produced_qty ?? null,
+              ...(await readProductionBack(productionOrdersService, orderId)),
               ...(adjustmentsService && stockControlResult(control)),
               ...(offNextStep(control.off) && {
                 next_step: offNextStep(control.off),

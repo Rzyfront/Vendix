@@ -1,4 +1,5 @@
 import { RequestContextService } from '../../../common/context/request-context.service';
+import { markInProcessWriteApplied } from '../../../ai-engine/tools/tool-result.normalizer';
 import { VexiActivityService } from './vexi-activity.service';
 import { VexActivityFeedService } from '../vex/services/vex-activity-feed.service';
 
@@ -67,6 +68,27 @@ describe('VexiActivityService.recordApplied live push (vexR3-C)', () => {
     const [entry] = await feed.list();
     expect(entry.id).toBe(event.id);
     expect(feed.toLiveEvent(entry)).toEqual(event);
+  });
+
+  it('QUI-1371: keeps a long applied write in the trail, with what was read back', async () => {
+    const { service, prisma, create } = build();
+    const output = markInProcessWriteApplied(
+      JSON.stringify({
+        summary: 'x'.repeat(1200),
+        verificado: true,
+        quedo: { precio: 777 },
+      }),
+    ) as string;
+    await service.recordApplied({ ...input, output });
+    const { tool_calls } = create.mock.calls[0][0].data;
+    expect(tool_calls[0].result).toHaveLength(1000);
+    expect(tool_calls[0].readback).toBe('guardado: {"precio":777}');
+
+    (prisma.ai_messages as any).findMany = jest.fn().mockResolvedValue([
+      { conversation_id: 9, created_at: createdAt, tool_calls },
+    ]);
+    (prisma as any).ai_attachments = { findMany: jest.fn().mockResolvedValue([]) };
+    expect(await service.list()).toHaveLength(1);
   });
 
   it('does not push when the row could not be persisted, and never throws', async () => {

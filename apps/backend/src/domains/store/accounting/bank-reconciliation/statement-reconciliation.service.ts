@@ -1469,7 +1469,7 @@ export class StatementReconciliationService {
         },
       }),
       closed
-        ? []
+        ? ([] as ReconciliationSupport[])
         : this.loadSupports(reconciliation, policy, basis, db, earlier),
       basis === 'ledger' && own_store_id === null && !completed
         ? this.loadBooks(reconciliation, policy, db)

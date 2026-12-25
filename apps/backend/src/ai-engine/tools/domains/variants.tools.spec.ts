@@ -1,3 +1,4 @@
+import { withoutReadBack } from '../../../testing/write-readback-cases/case';
 import { ConflictException } from '@nestjs/common';
 import { createVariantTools, VariantToolDeps } from './variants.tools';
 import { RegisteredTool } from '../interfaces/tool.interface';
@@ -180,7 +181,7 @@ describe('variants.tools · contrato canónico T4', () => {
         price_override: 5000,
         stock_quantity: 0,
       });
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         summary: 'Variante "Pet 1L (SKU COCA-1L)" creada en "Coca Cola".',
         data: {
           product_id: 101,
@@ -502,7 +503,7 @@ describe('variants.tools · contrato canónico T4', () => {
       expect(deps.productsService.updateVariant).toHaveBeenCalledWith(2, {
         price_override: 5500,
       });
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         summary: 'Coca Cola (COCA) — Pet 1L: 1 campo(s) actualizado(s).',
         data: {
           product_id: 101,
@@ -694,7 +695,7 @@ describe('variants.tools · contrato canónico T4', () => {
         deps.productsService.findVariantWriteTargetForAgent,
       ).toHaveBeenCalledWith(2);
       expect(deps.productsService.removeVariant).toHaveBeenCalledWith(2);
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         summary: 'Variante "Coca Cola (COCA) — Pet 1L" eliminada.',
         data: { product_id: 101, product_variant_id: 2, sku: 'COCA-1L' },
       });

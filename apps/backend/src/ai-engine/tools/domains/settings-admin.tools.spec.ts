@@ -1,3 +1,4 @@
+import { withoutReadBack } from '../../../testing/write-readback-cases/case';
 import {
   createSettingsAdminTools,
   FISCAL_SCOPE_MIGRATION_ORG_ONLY,
@@ -652,7 +653,7 @@ describe('settings-admin.tools · F-82..F-94', () => {
       expect(
         deps.settingsService.updateFiscalData.mock.calls[0][0],
       ).not.toHaveProperty('tax_regime');
-      expect(out).toEqual({
+      expect(withoutReadBack(out)).toEqual({
         updated: true,
         fiscal_data: {
           ...FISCAL_DATA,
@@ -870,7 +871,7 @@ describe('settings-admin.tools · F-82..F-94', () => {
       expect(deps.rolesService.assignPermissions).toHaveBeenCalledWith(2, {
         permission_ids: [12],
       });
-      expect(out).toEqual({
+      expect(withoutReadBack(out)).toEqual({
         assigned: true,
         role_id: 2,
         role_name: 'Cajero',
@@ -978,7 +979,7 @@ describe('settings-admin.tools · F-82..F-94', () => {
       expect(deps.rolesService.create).toHaveBeenCalledWith({
         name: 'Supervisor',
       });
-      expect(out).toEqual({
+      expect(withoutReadBack(out)).toEqual({
         created: true,
         role: {
           id: 9,

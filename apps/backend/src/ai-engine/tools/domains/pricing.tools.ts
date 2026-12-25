@@ -3,6 +3,7 @@ import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
 import { VendixHttpException } from '../../../common/errors';
+import { readBack } from './read-back';
 import { PriceTiersService } from '../../../domains/store/price-tiers/price-tiers.service';
 import { ProductsService } from '../../../domains/store/products/products.service';
 import { ProductsBulkEditService } from '../../../domains/store/products/products-bulk-edit.service';
@@ -222,6 +223,55 @@ export function createPricingTools(deps: PricingToolDeps): RegisteredTool[] {
     } catch {
       return null;
     }
+  }
+
+  function readTier(tierId: number) {
+    return readBack(
+      async () => (tierId ? priceTiersService.findOne(tierId) : null),
+      (tier: any) => ({
+        price_tier_id: tier.id,
+        nombre: tier.name,
+        tipo: tier.kind,
+        codigo: tier.code ?? null,
+        descuento_porcentaje: toWriteNumber(tier.discount_percentage),
+        unidades_por_paquete: tier.units_per_package ?? null,
+        por_defecto: tier.is_default,
+        activo: tier.is_active,
+        orden: tier.sort_order ?? null,
+      }),
+      'list_price_tiers',
+    );
+  }
+
+  function readOverride(change: {
+    productId: number;
+    tierId: number;
+    variantId: number | null;
+  }) {
+    return readBack(
+      () => priceTiersService.findOverridesByProduct(change.productId),
+      (rows: any[]) => {
+        const row = rows.find(
+          (entry) =>
+            Number(entry.price_tier_id) === change.tierId &&
+            (entry.variant_id ?? null) === change.variantId,
+        );
+        return {
+          product_id: change.productId,
+          price_tier_id: change.tierId,
+          variant_id: change.variantId,
+          existe: !!row,
+          ...(row && {
+            precio: toWriteNumber(row.override_price),
+            margen: toWriteNumber(row.override_profit_margin),
+            unidades_por_paquete: row.override_units_per_package ?? null,
+            por_defecto: row.is_default,
+            codigo_barras: row.barcode ?? null,
+          }),
+        };
+      },
+      'get_product_pricing',
+    );
   }
 
   async function resolveTierChange(
@@ -1113,6 +1163,9 @@ export function createPricingTools(deps: PricingToolDeps): RegisteredTool[] {
               name: item.name,
               reason: item.message ?? item.code ?? 'Error',
             }));
+          const appliedIds = result.results
+            .filter((item) => item.status !== 'error')
+            .map((item) => item.id);
           const verb = diff.action === 'assign' ? 'aplicados' : 'quitados';
           // Ninguno aplicado: es un fallo, no un éxito con cero cambios (el
           // lote lo marca fallido en vez de «aplicado»).
@@ -1135,6 +1188,33 @@ export function createPricingTools(deps: PricingToolDeps): RegisteredTool[] {
               already: diff.unchanged.length,
               failed_items: failedItems,
             },
+            // La misma vista previa sobre lo aplicado: lo que ya no tiene nada
+            // que cambiar quedó guardado.
+            ...(await readBack(
+              () =>
+                productsBulkEditService.preview(
+                  Object.assign(new BulkEditProductsDto(), checked.dto, {
+                    ids: appliedIds,
+                  }),
+                ),
+              (preview) => {
+                const done = preview.items.filter(
+                  (item) => item.status !== 'error' && !itemChangesTiers(item),
+                );
+                const doneIds = new Set(done.map((item) => item.id));
+                const pending = appliedIds.filter((id) => !doneIds.has(id));
+                return {
+                  price_tier_id: diff.tierId,
+                  [diff.action === 'assign' ? 'con_la_tarifa' : 'sin_la_tarifa']:
+                    done.length,
+                  ejemplos: done.slice(0, 10).map((item) => item.name),
+                  ...(pending.length && {
+                    sin_confirmar: pending.slice(0, 25),
+                  }),
+                };
+              },
+              'preview_product_price_tiers',
+            )),
           });
         } catch (error) {
           const { message } = describeWriteError(error);
@@ -1257,6 +1337,7 @@ export function createPricingTools(deps: PricingToolDeps): RegisteredTool[] {
                 price_tier_id: (created as any)?.id ?? null,
                 name: (created as any)?.name ?? null,
               },
+              ...(await readTier((created as any)?.id)),
             });
           }
 
@@ -1270,6 +1351,7 @@ export function createPricingTools(deps: PricingToolDeps): RegisteredTool[] {
                   (entry) => entry.field,
                 ),
               },
+              ...(await readTier(change.tierId!)),
             });
           }
 
@@ -1278,6 +1360,7 @@ export function createPricingTools(deps: PricingToolDeps): RegisteredTool[] {
             return JSON.stringify({
               summary: `${change.label}: desactivada.`,
               data: { price_tier_id: change.tierId, is_active: false },
+              ...(await readTier(change.tierId!)),
             });
           }
 
@@ -1400,6 +1483,7 @@ export function createPricingTools(deps: PricingToolDeps): RegisteredTool[] {
                 variant_id: change.variantId,
                 cleared: true,
               },
+              ...(await readOverride(change)),
             });
           }
 
@@ -1416,6 +1500,7 @@ export function createPricingTools(deps: PricingToolDeps): RegisteredTool[] {
               variant_id: change.variantId,
               updated_fields: change.changes.map((entry) => entry.field),
             },
+            ...(await readOverride(change)),
           });
         } catch (error) {
           const { message } = describeWriteError(error);

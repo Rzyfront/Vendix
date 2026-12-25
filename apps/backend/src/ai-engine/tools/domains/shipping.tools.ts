@@ -22,6 +22,8 @@ import {
 } from '../../../domains/store/shipping/dto/store-shipping-zones.dto';
 import { describeToolError } from '../tool-error-guide';
 import { pageParameters, pageRows } from '../tool-page';
+import { readBack } from './read-back';
+import { stillExists } from './read-back-existence';
 
 export interface ShippingToolDeps {
   shippingCalculatorService: ShippingCalculatorService;
@@ -97,6 +99,69 @@ function compactOption(o: any) {
     zone_id: o.zone_id ?? null,
     is_fallback: o.is_fallback ?? false,
   };
+}
+
+function amountOrNull(value: unknown): number | null {
+  return value === null || value === undefined ? null : Number(value);
+}
+
+function methodNow(
+  methodsService: StoreShippingMethodsService,
+  methodId: number,
+) {
+  return readBack(
+    () => methodsService.findOne(methodId),
+    (fresh: any) => ({
+      method_id: fresh.id,
+      nombre: fresh.name,
+      activo: fresh.is_active,
+      pedido_minimo: amountOrNull(fresh.min_order_amount),
+      pedido_maximo: amountOrNull(fresh.max_order_amount),
+      cobro_por_distancia: fresh.distance_pricing_enabled ?? null,
+      origen_latitud: amountOrNull(fresh.origin_latitude),
+      origen_longitud: amountOrNull(fresh.origin_longitude),
+    }),
+    'list_shipping_config',
+  );
+}
+
+function zoneNow(zonesService: StoreShippingZonesService, zoneId: number) {
+  return readBack(
+    async () =>
+      (await zonesService.getStoreZones()).find((z) => z.id === zoneId),
+    (fresh: any) => ({
+      zone_id: fresh.id,
+      nombre: fresh.name,
+      activo: fresh.is_active,
+      paises: fresh.countries,
+      regiones: fresh.regions?.slice(0, 20),
+      ciudades: fresh.cities?.slice(0, 20),
+    }),
+    'list_shipping_config',
+  );
+}
+
+function rateNow(
+  zonesService: StoreShippingZonesService,
+  zoneId: number,
+  rateId: number,
+) {
+  return readBack(
+    async () =>
+      (await zonesService.getStoreZoneRates(zoneId)).find(
+        (r: any) => r.id === rateId,
+      ),
+    (fresh: any) => ({
+      rate_id: fresh.id,
+      zone_id: fresh.shipping_zone_id,
+      nombre: fresh.name,
+      tipo: fresh.type,
+      costo_base: amountOrNull(fresh.base_cost),
+      activo: fresh.is_active,
+      tramos: fresh.distance_tiers ?? null,
+    }),
+    'list_shipping_config',
+  );
 }
 
 function guidedError(error: string, nextStep?: string): string {
@@ -704,6 +769,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `Método "${(enabled as any)?.name ?? `#${methodId}`}" activado en la tienda (#${(enabled as any)?.id ?? '?'}).`,
               method_id: (enabled as any)?.id ?? methodId,
+              ...(await methodNow(methodsService, Number((enabled as any)?.id))),
             });
           }
 
@@ -716,6 +782,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `${label}: desactivado (ya no cotiza).`,
               method_id: methodId,
+              ...(await methodNow(methodsService, methodId)),
             });
           }
           if (action === 're-enable') {
@@ -723,6 +790,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `${label}: reactivado.`,
               method_id: methodId,
+              ...(await methodNow(methodsService, methodId)),
             });
           }
           if (action === 'remove') {
@@ -730,6 +798,11 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `${label}: retirado de la tienda.`,
               method_id: methodId,
+              ...(await readBack(
+                () => stillExists(() => methodsService.findOne(methodId)),
+                (fresh) => fresh,
+                'list_shipping_config',
+              )),
             });
           }
           if (action === 'update') {
@@ -778,6 +851,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `${label}: método actualizado.`,
               method_id: methodId,
+              ...(await methodNow(methodsService, methodId)),
             });
           }
 
@@ -1110,6 +1184,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `Zona "${(created as any)?.name}" creada (#${(created as any)?.id}). Agrega tarifas con create-rate.`,
               zone_id: (created as any)?.id,
+              ...(await zoneNow(zonesService, Number((created as any)?.id))),
             });
           }
           if (action === 'update-zone' || action === 'delete-zone') {
@@ -1125,6 +1200,11 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
               return JSON.stringify({
                 resumen: `Zona #${zoneId} eliminada.`,
                 zone_id: zoneId,
+                ...(await readBack(
+                  () => zonesService.getStoreZones(),
+                  (zones) => ({ existe: zones.some((z) => z.id === zoneId) }),
+                  'list_shipping_config',
+                )),
               });
             }
             const checked = toValidatedDto(UpdateZoneDto, {
@@ -1149,6 +1229,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `Zona #${zoneId} actualizada.`,
               zone_id: zoneId,
+              ...(await zoneNow(zonesService, zoneId)),
             });
           }
 
@@ -1183,6 +1264,11 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `Tarifa #${(created as any)?.id} creada en la zona #${args.zone_id} (base ${args.base_cost}).`,
               rate_id: (created as any)?.id,
+              ...(await rateNow(
+                zonesService,
+                Number(args.zone_id),
+                Number((created as any)?.id),
+              )),
             });
           }
           if (action === 'update-rate') {
@@ -1214,10 +1300,18 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
                 : {}),
             });
             if (!checked.ok) return guidedError(checked.message);
-            await zonesService.updateStoreRate(rateId, checked.dto);
+            const updated = await zonesService.updateStoreRate(
+              rateId,
+              checked.dto,
+            );
             return JSON.stringify({
               resumen: `Tarifa #${rateId} actualizada.`,
               rate_id: rateId,
+              ...(await rateNow(
+                zonesService,
+                Number((updated as any)?.shipping_zone_id),
+                rateId,
+              )),
             });
           }
           if (action === 'delete-rate') {
@@ -1228,10 +1322,20 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
                 'Lee las tarifas con list_shipping_config y pasa su ID.',
               );
             }
-            await zonesService.deleteStoreRate(rateId);
+            const deleted = await zonesService.deleteStoreRate(rateId);
             return JSON.stringify({
               resumen: `Tarifa #${rateId} eliminada.`,
               rate_id: rateId,
+              ...(await readBack(
+                () =>
+                  zonesService.getStoreZoneRates(
+                    Number((deleted as any)?.shipping_zone_id),
+                  ),
+                (rates) => ({
+                  existe: rates.some((r: any) => r.id === rateId),
+                }),
+                'list_shipping_config',
+              )),
             });
           }
 

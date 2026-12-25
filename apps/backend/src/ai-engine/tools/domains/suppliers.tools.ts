@@ -9,6 +9,7 @@ import { UpdateSupplierDto } from '../../../domains/store/inventory/suppliers/dt
 import { describeToolError } from '../tool-error-guide';
 import { pageParameters, pageRows } from '../tool-page';
 import { withReadMany } from '../read-many';
+import { readBack } from './read-back';
 
 export interface SupplierToolDeps {
   suppliersService: SuppliersService;
@@ -113,6 +114,31 @@ function compactSupplier(s: any) {
       ? s.supplier_products.length
       : undefined,
   };
+}
+
+function readSupplierBack(suppliersService: SuppliersService, id: number) {
+  return readBack(
+    () => suppliersService.findOne(id),
+    (s: any) => ({
+      nombre: s.name,
+      codigo: s.code,
+      estado: s.state,
+      contacto: s.contact_person ?? null,
+      correo: s.email ?? null,
+      telefono: s.phone ?? null,
+      celular: s.mobile ?? null,
+      nit: s.tax_id ?? null,
+      condiciones_pago: s.payment_terms ?? null,
+      moneda: s.currency ?? null,
+      dias_entrega: s.lead_time_days ?? null,
+      categoria: s.supplier_category ?? null,
+      sitio_web: s.website ?? null,
+      regimen: s.tax_regime ?? null,
+      tipo_persona: s.person_type ?? null,
+      notas: s.notes?.slice(0, 200) ?? null,
+    }),
+    'get_supplier',
+  );
 }
 
 /**
@@ -704,6 +730,7 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `Proveedor ${created.name} (${created.code}) creado`,
               supplier_id: created.id,
+              ...(await readSupplierBack(suppliersService, created.id)),
               siguiente_paso:
                 'Créale su primera orden de compra con manage_purchase_orders.',
             });
@@ -748,6 +775,7 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
               resumen: `Proveedor ${updated.name} pasó a «${updated.state}»`,
               supplier_id: supplierId,
               state: updated.state,
+              ...(await readSupplierBack(suppliersService, supplierId)),
             });
           }
 
@@ -773,6 +801,7 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
                 resumen: `Proveedor ${archived.name} archivado (historia contable conservada)`,
                 supplier_id: supplierId,
                 state: archived.state,
+                ...(await readSupplierBack(suppliersService, supplierId)),
               });
             } catch (error) {
               const info = describeToolError(error);
@@ -808,6 +837,7 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `Proveedor ${updated.name} actualizado`,
               supplier_id: supplierId,
+              ...(await readSupplierBack(suppliersService, supplierId)),
             });
           }
 

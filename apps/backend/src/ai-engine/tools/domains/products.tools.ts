@@ -39,6 +39,7 @@ import {
 } from '../_adapters/product.adapter';
 import { withReadMany } from '../read-many';
 import { givenArg } from '../tool-args.validator';
+import { readBack } from './read-back';
 
 export interface ProductToolDeps {
   productsService: ProductsService;
@@ -124,6 +125,66 @@ const PRODUCT_STATE_LABELS: Record<string, string> = {
   archived: 'Eliminado',
 };
 const PRODUCT_TYPES = ['physical', 'service', 'prepared'] as const;
+
+/** Claves con las que `update_product` responde lo que releyó. */
+const UPDATED_FIELD_KEYS: Record<string, string> = {
+  name: 'nombre',
+  description: 'descripcion',
+  sku: 'sku',
+  barcode: 'codigo_barras',
+  base_price: 'precio_base',
+  cost_price: 'costo',
+  profit_margin: 'margen',
+  is_on_sale: 'en_oferta',
+  sale_price: 'precio_oferta',
+  track_inventory: 'controla_inventario',
+  is_sellable: 'vendible',
+  available_for_ecommerce: 'en_tienda_en_linea',
+  is_featured: 'destacado',
+  allow_pos_price_override: 'precio_editable_en_caja',
+  brand_id: 'marca_id',
+};
+const UPDATED_NUMERIC_FIELDS = [
+  'base_price',
+  'cost_price',
+  'profit_margin',
+  'sale_price',
+];
+
+/** Solo los campos que se cambiaron, con su valor guardado. */
+function updatedProductView(fresh: any, fields: string[]) {
+  const view: Record<string, unknown> = {
+    product_id: fresh.id,
+    nombre: fresh.name,
+    estado: fresh.state,
+  };
+  for (const field of fields) {
+    const raw = field === 'brand_id' ? fresh.brand?.id : fresh[field];
+    view[UPDATED_FIELD_KEYS[field] ?? field] = UPDATED_NUMERIC_FIELDS.includes(
+      field,
+    )
+      ? toNumberOrNull(raw)
+      : typeof raw === 'string'
+        ? raw.slice(0, 300)
+        : (raw ?? null);
+  }
+  return view;
+}
+
+/** El borrado es lógico: se confirma leyendo el estado archivado. */
+function archivedView(rows: any[], ids: number[]) {
+  const states = new Map(rows.map((row) => [row.id, row.state]));
+  const pending = ids.filter((id) => states.get(id) !== 'archived');
+  return {
+    comprobados: ids.length,
+    eliminados: ids.length - pending.length,
+    ...(pending.length && { sin_eliminar: pending }),
+    ...(ids.length === 1 && {
+      nombre: rows[0]?.name ?? null,
+      estado: states.get(ids[0]) ?? null,
+    }),
+  };
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Doctrina de escritura de O-1 `update_product` (misma que `writes.tools.ts`:
@@ -254,6 +315,43 @@ const PRODUCT_EDIT_FIELD_LABELS: Record<string, string> = {
 };
 
 export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
+  /** `findOne` oculta los archivados: se leen las fichas, que no filtran. */
+  const readArchived = (ids: number[]) =>
+    readBack(
+      async () => {
+        const rows: any[] =
+          await deps.productsService.findProductCardsForAgent(ids, 1);
+        return rows.length ? rows : null;
+      },
+      (rows) => archivedView(rows, ids),
+      'find_products',
+    );
+
+  const readImages = (
+    productId: number,
+    focus: { variantId?: number; imageId?: number },
+  ) =>
+    readBack(
+      () => deps.productsService.findProductImagesForAgent(productId),
+      (images) => ({
+        product_id: productId,
+        total_imagenes: images.length,
+        principal_id: images.find((image) => image.is_main)?.id ?? null,
+        ...(focus.variantId && {
+          product_variant_id: focus.variantId,
+          imagen_variante_id:
+            images.find((image) =>
+              image.variant_ids.includes(focus.variantId!),
+            )?.id ?? null,
+        }),
+        ...(focus.imageId && {
+          image_id: focus.imageId,
+          existe: images.some((image) => image.id === focus.imageId),
+        }),
+      }),
+      'get_product',
+    );
+
   const { productsService, priceResolver, settingsService } = deps;
 
   async function storeCurrency(): Promise<string | undefined> {
@@ -1121,6 +1219,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
       value: {
         action: imageAction,
         label: targetLabel,
+        productId: target.product_id,
         imageId,
         imageUrl: target.image_url,
         isMain: target.is_main,
@@ -2478,6 +2577,12 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
                 (change) => change.field,
               ),
             },
+            ...(await readBack(
+              () => productsService.findOne(resolved.value.productId),
+              (fresh: any) =>
+                updatedProductView(fresh, Object.keys(resolved.value.dto)),
+              'get_product',
+            )),
           });
         } catch (error) {
           const { message } = describeWriteError(error);
@@ -2556,6 +2661,15 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
               product_id: resolved.value.productId,
               state: 'inactive',
             },
+            ...(await readBack(
+              () => productsService.findOne(resolved.value.productId),
+              (fresh: any) => ({
+                product_id: fresh.id,
+                nombre: fresh.name,
+                estado: fresh.state,
+              }),
+              'get_product',
+            )),
           });
         } catch (error) {
           const { message } = describeWriteError(error);
@@ -2853,6 +2967,8 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
                 next_step:
                   'Cuéntale a la persona exactamente cuáles se eliminaron y cuál falló; para los restantes repite preview_archive_product con product_ids.',
                 data: { deleted },
+                ...(deleted.length > 0 &&
+                  (await readArchived(deleted.map((d) => d.product_id)))),
               });
             }
             deleted.push({
@@ -2874,6 +2990,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
               write_off_units: units,
               write_off_value: value,
             },
+            ...(await readArchived(deleted.map((d) => d.product_id))),
           });
         }
         try {
@@ -2901,6 +3018,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
               write_off_units: resolved.value.plan.total_units,
               write_off_value: round2(resolved.value.plan.total_value),
             },
+            ...(await readArchived([resolved.value.productId])),
           });
         } catch (error) {
           const { message } = describeWriteError(error);
@@ -3034,6 +3152,9 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
                 previous_image_id: saved.previous_image_id,
                 previous_image_deleted: saved.previous_image_deleted,
               },
+              ...(await readImages(change.productId!, {
+                variantId: change.variantId,
+              })),
               ...(change.imageUrl && {
                 next_step:
                   'En turnos Vex puedes mostrarla con vex_render_image pasando la misma clave S3.',
@@ -3058,6 +3179,9 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
                     ? (created as any).is_main
                     : change.isMain === true,
               },
+              ...(await readImages(change.productId!, {
+                imageId: (created as any)?.id,
+              })),
             });
           }
 
@@ -3068,6 +3192,9 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
               image_id: change.imageId,
               deleted: true,
             },
+            ...(await readImages(change.productId!, {
+              imageId: change.imageId,
+            })),
           });
         } catch (error) {
           const { message } = describeWriteError(error);
@@ -3220,6 +3347,21 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
               product_id: resolved.value.productId,
               promotion_ids: resolved.value.promotionIds,
             },
+            // El `updated` de arriba se lee antes de confirmar la transacción.
+            ...(await readBack(
+              () =>
+                productsService.getProductPromotions(resolved.value.productId),
+              (rows: any[]) => ({
+                product_id: resolved.value.productId,
+                total: rows.length,
+                promociones: rows.slice(0, 25).map((row) => ({
+                  id: row.id,
+                  nombre: row.name,
+                  estado: row.state,
+                })),
+              }),
+              'get_product_promotions',
+            )),
           });
         } catch (error) {
           const { message } = describeWriteError(error);
@@ -3305,6 +3447,21 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
                 (generated as any)?.online_purchase_generated_at ?? null,
               qr_available: true,
             },
+            ...(await readBack(
+              async () =>
+                (
+                  await productsService.findOnlinePurchaseContextForAgent(
+                    resolved.value.productId,
+                  )
+                )?.product,
+              (fresh: any) => ({
+                product_id: fresh.id,
+                nombre: fresh.name,
+                enlace_de_compra: fresh.online_purchase_url ?? null,
+                generado: fresh.online_purchase_generated_at ?? null,
+              }),
+              'get_product',
+            )),
             next_step:
               'El QR quedó guardado en la ficha del producto, listo para mostrar o imprimir.',
           });

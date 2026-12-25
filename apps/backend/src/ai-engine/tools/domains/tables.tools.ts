@@ -24,6 +24,7 @@ import { RequestBillDto } from '../../../domains/ecommerce/tables/dto/request-bi
 import { RequestSplitDto } from '../../../domains/ecommerce/tables/dto/request-split.dto';
 import { describeToolError } from '../tool-error-guide';
 import { pageInfo, pageParameters, pageRows } from '../tool-page';
+import { readBack } from './read-back';
 
 export interface TablesToolDeps {
   tablesService: TablesService;
@@ -82,6 +83,69 @@ function toValidatedDto<T extends object>(
 function sessionLabel(session: any): string {
   const table = session?.table?.name ?? `mesa #${session?.table_id ?? '?'}`;
   return `${table} (sesión #${session?.id ?? '?'})`;
+}
+
+const toNumber = (value: unknown): number | null =>
+  value === null || value === undefined ? null : Number(value);
+
+function readTableBack(tablesService: TablesService, id: number) {
+  return readBack(
+    () => tablesService.findOne(id),
+    (table: any) => ({
+      nombre: table.name,
+      zona: table.zone ?? null,
+      puestos: table.capacity ?? null,
+      estado: table.status,
+      pos_x: table.pos_x ?? null,
+      pos_y: table.pos_y ?? null,
+    }),
+    'list_tables',
+  );
+}
+
+function readSessionBack(
+  tableSessionsService: TableSessionsService,
+  id: number,
+) {
+  return readBack(
+    () => tableSessionsService.findOne(id, { signImages: false }),
+    (session: any) => {
+      const lines = (session.order?.order_items ?? []).filter(
+        (item: any) => !item.cancelled_at,
+      );
+      return {
+        sesion: session.id,
+        mesa: session.table?.name ?? null,
+        comensales: session.guest_count ?? null,
+        cerrada: !!session.closed_at,
+        orden: session.order?.id ?? null,
+        estado: session.order?.state ?? null,
+        total: toNumber(session.order?.grand_total),
+        total_lineas: lines.length,
+        // Las últimas: es donde caen los platos recién agregados.
+        platos: lines
+          .slice(-25)
+          .map((item: any) => `${Number(item.quantity)}× ${item.product_name}`),
+      };
+    },
+    'list_tables',
+  );
+}
+
+function readSplitBack(splitOrderService: SplitOrderService, orderId: number) {
+  return readBack(
+    () => splitOrderService.getSplit(orderId),
+    (split) => ({
+      split_group_id: split.split_group_id,
+      por_dividir: toNumber(split.pending_to_split),
+      cuentas: split.accounts.map((account) => ({
+        cuenta: account.label,
+        total: toNumber(account.grand_total),
+        estado: account.payment_state,
+      })),
+    }),
+    'get_order',
+  );
 }
 
 /**
@@ -463,6 +527,7 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `Mesa "${(created as any)?.name}" creada (#${(created as any)?.id})`,
               table_id: (created as any)?.id,
+              ...(await readTableBack(tablesService, (created as any)?.id)),
             });
           }
 
@@ -486,6 +551,18 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `Mesa "${(current as any)?.name ?? `#${tableId}`}" eliminada`,
               table_id: tableId,
+              // Borrado físico: se confirma contra la lista, no contra un error.
+              ...(await readBack(
+                () =>
+                  tablesService.findAll({
+                    search: (current as any)?.name,
+                    limit: 100,
+                  }),
+                (list) => ({
+                  existe: list.data.some((row) => row.id === tableId),
+                }),
+                'list_tables',
+              )),
             });
           }
 
@@ -518,6 +595,7 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `Mesa "${(updated as any)?.name ?? `#${tableId}`}" actualizada`,
               table_id: tableId,
+              ...(await readTableBack(tablesService, tableId)),
             });
           }
 
@@ -777,6 +855,10 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
               session_id: (session as any)?.id,
               table_id: tableId,
               order_id: (session as any)?.order_id ?? null,
+              ...(await readSessionBack(
+                tableSessionsService,
+                (session as any)?.id,
+              )),
             });
           }
 
@@ -832,6 +914,7 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
               ...((session as any)?.stock_warnings
                 ? { stock_warnings: (session as any).stock_warnings }
                 : {}),
+              ...(await readSessionBack(tableSessionsService, sessionId)),
             });
           }
 
@@ -857,6 +940,7 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `Sesión #${sessionId} cerrada (${sessionLabel(session)}). Pendiente de cobro por el flujo normal.`,
               session_id: sessionId,
+              ...(await readSessionBack(tableSessionsService, sessionId)),
             });
           }
 
@@ -1056,7 +1140,10 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
               orderId,
               checked.dto,
             );
-            return JSON.stringify(splitSummary(orderId, result));
+            return JSON.stringify({
+              ...splitSummary(orderId, result),
+              ...(await readSplitBack(splitOrderService, orderId)),
+            });
           }
 
           const checked = toValidatedDto(SplitByAmountDto, {
@@ -1069,7 +1156,10 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
             orderId,
             checked.dto,
           );
-          return JSON.stringify(splitSummary(orderId, result));
+          return JSON.stringify({
+            ...splitSummary(orderId, result),
+            ...(await readSplitBack(splitOrderService, orderId)),
+          });
         } catch (error) {
           const info = describeToolError(error);
           return guidedError(

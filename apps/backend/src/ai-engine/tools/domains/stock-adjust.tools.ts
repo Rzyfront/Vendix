@@ -10,6 +10,7 @@ import {
   toPositiveInt,
   toValidatedDto,
 } from './tool-write-helpers';
+import { readBack } from './read-back';
 import {
   buildDiscrepancySignal,
   DISCREPANCY_ACK_PARAMETERS,
@@ -1186,10 +1187,46 @@ export function createInventoryWriteTools(
     }
 
     const enabled = applied.filter((row) => row.line.enable).length;
+    // Una sola lectura para todo lo aplicado; cadenas cortas por el recorte.
+    const relectura = await readBack(
+      () =>
+        adjustmentsService.loadStockAdjustmentContextForAgent(
+          applied.map(({ line }) => line.product.id),
+        ),
+      (fresh) => {
+        const sinControl: string[] = [];
+        const existencias = applied.map(({ line }) => {
+          const variantId = line.variant?.id ?? null;
+          const id = variantId
+            ? `${line.product.id}/${variantId}`
+            : `${line.product.id}`;
+          const product = fresh.products.find(
+            (row) => row.id === line.product.id,
+          );
+          const variant =
+            product?.product_variants?.find((row) => row.id === variantId) ??
+            null;
+          if (!product || !managesInventory(product, variant)) {
+            sinControl.push(id);
+          }
+          const level = fresh.levels.find(
+            (row) =>
+              row.product_id === line.product.id &&
+              (row.product_variant_id ?? null) === variantId &&
+              row.location_id === line.location.id,
+          );
+          const quantity = level?.quantity_on_hand;
+          return `${id}: ${quantity === null || quantity === undefined ? null : Number(quantity)}`;
+        });
+        return { existencias, sin_control_de_inventario: sinControl };
+      },
+      'get_stock_levels',
+    );
     if (!plan.isList) {
       const [{ line, data }] = applied;
       return JSON.stringify({
         summary: `${line.label}: ${data.quantity_before} → ${data.quantity_after} unidades en ${line.location.name}.${enabled ? ' Se le encendió el control de inventario.' : ''}`,
+        ...relectura,
         data,
         note:
           line.delta === 0
@@ -1210,6 +1247,7 @@ export function createInventoryWriteTools(
         .filter(Boolean)
         .join('; ')
         .concat('.'),
+      ...relectura,
       data: {
         manages_inventory: true,
         inventory_control_enabled: enabled,
