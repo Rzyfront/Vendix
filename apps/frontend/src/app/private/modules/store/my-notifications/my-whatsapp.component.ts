@@ -29,7 +29,7 @@ export const LINK_CODE_MS = 10 * 60_000;
   selector: 'app-my-whatsapp',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { class: 'block' },
+  host: { class: 'block empty:hidden' },
   imports: [NgTemplateOutlet, FormsModule, ButtonComponent, CardComponent, InputComponent, ToggleComponent],
   templateUrl: './my-whatsapp.component.html',
 })

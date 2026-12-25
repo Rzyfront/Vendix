@@ -14,7 +14,7 @@ import { ConnectedPerson, VendixWhatsappService } from './vendix-whatsapp.servic
   selector: 'app-connected-phones',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { class: 'block' },
+  host: { class: 'block empty:hidden' },
   imports: [ButtonComponent],
   template: `
     @if (canSee()) {
