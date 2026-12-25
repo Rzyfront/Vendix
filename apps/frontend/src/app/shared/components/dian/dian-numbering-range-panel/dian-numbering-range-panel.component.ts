@@ -43,6 +43,7 @@ import {
 } from '../dian-environment.constants';
 import { formatDateOnlyUTC } from '../../../utils/date.util';
 import { isHabilitationNumbering } from '../../../utils/habilitation-numbering.util';
+import { panelHour } from '../../../../shared/utils/panel-reading.util';
 
 /**
  * Cómo se lee en español cada campo que el backend puede reportar divergente.
@@ -1059,7 +1060,7 @@ export class DianNumberingRangePanelComponent {
     const parsed = new Date(queriedAt);
     return Number.isNaN(parsed.getTime())
       ? queriedAt
-      : parsed.toLocaleString('es-CO');
+      : parsed.toLocaleString('es-CO', panelHour());
   });
 
   /**

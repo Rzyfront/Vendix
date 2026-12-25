@@ -75,6 +75,7 @@ import {
   releaseVelocity,
   wheelZoomFactor,
 } from './floor-map-motion.util';
+import { prefersReducedMotion } from '../../../../../../../shared/utils/panel-reading.util';
 
 /** Lo que dice una cuenta sin cliente ni alias. */
 const NO_CUSTOMER = 'Consumidor final';
@@ -1549,7 +1550,7 @@ export class TableFloorMapComponent {
   }
 
   private prefersReducedMotion(): boolean {
-    return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+    return prefersReducedMotion();
   }
 
   // ----------------------------------------------------------------

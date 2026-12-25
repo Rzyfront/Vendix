@@ -2,6 +2,7 @@ import {
   WorkflowAiPurpose,
   WorkflowSummary,
 } from '../interfaces/workflow-insights.interfaces';
+import { panelHour } from '../../../../../shared/utils/panel-reading.util';
 
 /** Spanish label of each AI use measured by the gateway. */
 export const AI_PURPOSE_LABELS: Readonly<Record<WorkflowAiPurpose, string>> = {
@@ -30,11 +31,11 @@ const MONTH_FORMAT = new Intl.DateTimeFormat('es-CO', {
   year: 'numeric',
   timeZone: 'UTC',
 });
-const TIME_FORMAT = new Intl.DateTimeFormat('es-CO', {
+const TIME_FORMAT: Intl.DateTimeFormatOptions = {
   hour: '2-digit',
   minute: '2-digit',
   hour12: false,
-});
+};
 
 /** Whole number in es-CO format (`1.234.567`). */
 export function formatTokens(value: number): string {
@@ -65,9 +66,9 @@ export function formatGeneratedDate(iso: string): string {
   );
 }
 
-/** Instant (ISO) as `HH:MM` (24 h). */
+/** Instant (ISO) as `HH:MM` (24 h, or the way the person reads the time). */
 export function formatClock(iso: string): string {
-  return TIME_FORMAT.format(new Date(iso));
+  return new Intl.DateTimeFormat('es-CO', panelHour(TIME_FORMAT)).format(new Date(iso));
 }
 
 export interface MonthOption {

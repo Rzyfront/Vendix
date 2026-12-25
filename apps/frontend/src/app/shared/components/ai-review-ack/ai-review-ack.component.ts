@@ -12,6 +12,7 @@ import {
 import {DOCUMENT} from '@angular/common';
 
 import {IconComponent} from '../icon/icon.component';
+import { panelReading } from '../../utils/panel-reading.util';
 
 /**
  * Contador de instancias para generar ids únicos de `aria-describedby`.
@@ -247,7 +248,7 @@ export class AiReviewAckComponent {
 
   private prefersReducedMotion(): boolean {
     const view = this.document.defaultView;
-    return !!view?.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    return panelReading().reduced_motion || !!view?.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
   }
 
   private clearAttentionTimer(): void {

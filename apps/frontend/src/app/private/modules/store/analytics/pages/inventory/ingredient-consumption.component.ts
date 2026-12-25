@@ -47,6 +47,7 @@ import { truncateLabel } from '../../../../../../shared/utils/chart-labels.util'
 import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
 import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
 import { ExportButtonComponent } from '../../components/export-button/export-button.component';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'vendix-ingredient-consumption',
@@ -322,7 +323,7 @@ export class IngredientConsumptionComponent implements OnInit, Refreshable {
 
   // Pagination
   readonly currentPage = signal(1);
-  readonly itemsPerPage = signal(15);
+  readonly itemsPerPage = signal(initialPageSize(15));
 
   readonly paginatedData = computed(() => {
     const all = this.rows();

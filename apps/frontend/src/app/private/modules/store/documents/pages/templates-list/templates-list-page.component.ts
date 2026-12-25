@@ -14,7 +14,7 @@ import {
   ToastService,
 } from '../../../../../../shared/components/index';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { apiErrorMessage } from '../../../workflows/utils/workflow-errors.util';
 import { TemplateRow } from '../../interfaces/document-template.interfaces';
@@ -148,7 +148,7 @@ export class TemplatesListPageComponent implements OnInit {
       kind_text: KIND_TEXT[t.kind],
       status_text: STATUS_TEXT[t.status],
       version_text: t.published_version ? `v${t.published_version.version}` : '—',
-      updated_text: formatStoreDateTime(t.updated_at, this.settings.timezone()),
+      updated_text: formatPanelDateTime(t.updated_at, this.settings.timezone()),
     })),
   );
 

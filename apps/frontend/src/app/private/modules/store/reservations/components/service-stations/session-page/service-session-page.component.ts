@@ -75,6 +75,7 @@ import { storeWallTimeToIso } from '../service-stations-time.util';
 import { LIVE_EVENT_DEBOUNCE_MS, serviceSessionProgress$ } from '../service-session-progress.util';
 import { Actions } from '@ngrx/effects';
 import { PanelHistoryService } from '../../../../../../../shared/services/panel-history.service';
+import { panelHour } from '../../../../../../../shared/utils/panel-reading.util';
 
 /** QUI-1192: the account line carries its service state (delivery, kitchen); see `StationServiceLine`. */
 type SessionOrderItem = StationServiceLine;
@@ -343,11 +344,11 @@ export class ServiceSessionPageComponent {
   private wallTimeLabel(iso: string | null | undefined): string | null {
     const date = iso ? new Date(iso) : null;
     if (!date || !Number.isFinite(date.getTime())) return null;
-    return new Intl.DateTimeFormat('es-CO', {
+    return new Intl.DateTimeFormat('es-CO', panelHour({
       timeZone: this.timezone() || 'America/Bogota',
       hour: '2-digit',
       minute: '2-digit',
-    }).format(date);
+    })).format(date);
   }
 
   readonly nextReservation = computed<NextReservation | null>(
@@ -1146,14 +1147,14 @@ export class ServiceSessionPageComponent {
   /** Every extension asks first, with the new end time and the price of the added time; cancel changes nothing. */
   private async confirmAndExtend(plannedEndAt: string, minutes: number): Promise<void> {
     if (this.extending()) return;
-    const endText = new Intl.DateTimeFormat('es-CO', {
+    const endText = new Intl.DateTimeFormat('es-CO', panelHour({
       timeZone: this.timezone() || 'America/Bogota',
       weekday: 'short',
       day: 'numeric',
       month: 'short',
       hour: '2-digit',
       minute: '2-digit',
-    }).format(new Date(plannedEndAt));
+    })).format(new Date(plannedEndAt));
     const price = this.extensionPrice(minutes);
     const priceText =
       price != null

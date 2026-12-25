@@ -7,7 +7,7 @@ import {
   signal,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { CommonModule, DatePipe } from '@angular/common';
+import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute } from '@angular/router';
 import { PqrAdminService } from '../../services/pqr-admin.service';
@@ -17,6 +17,7 @@ import { IconComponent } from '../../../../../../shared/components/icon/icon.com
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 import { ListUrlStateService } from '../../../../../../shared/services/list-url-state.service';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 /**
  * Admin detail view for a single PQR. Loads by `:id`, lets the operator
@@ -27,9 +28,9 @@ import { ListUrlStateService } from '../../../../../../shared/services/list-url-
   selector: 'app-pqr-detail-page',
   standalone: true,
   imports: [
+    PanelDatePipe,
     CommonModule,
     FormsModule,
-    DatePipe,
     PqrStatusPillComponent,
     IconComponent,
   ],

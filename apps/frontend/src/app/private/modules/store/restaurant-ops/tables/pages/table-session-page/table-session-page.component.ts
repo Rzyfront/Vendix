@@ -72,6 +72,7 @@ import {
   TablePaymentModalComponent,
   TablePaymentConfirmSubmit,
 } from '../../components/table-payment-modal/table-payment-modal.component';
+import { PanelDatePipe } from '../../../../../../../shared/pipes/panel-date.pipe';
 import { TableAccountActions } from '../../account/table-account-actions.base';
 import { TableAccountWindowsComponent } from '../../components/table-account-windows/table-account-windows.component';
 import type { TableAccountAction, TableAccountActionId } from '../../utils/table-actions.util';
@@ -118,6 +119,7 @@ const HEADER_MENU_ACTIONS: readonly TableAccountActionId[] = [
   selector: 'app-table-session-page',
   standalone: true,
   imports: [
+    PanelDatePipe,
     CommonModule,
     RouterLink,
     StickyHeaderComponent,

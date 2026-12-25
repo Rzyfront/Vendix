@@ -42,6 +42,7 @@ import {
 import { TraTokenModalComponent, TRA_TOKEN_URL } from '../../components/tra-token-modal/tra-token-modal.component';
 import { TraStatus, TraSubmission, TraSummary } from '../../interfaces/tra.interface';
 import { LodgingTraService } from '../../services/lodging-tra.service';
+import { initialPageSize } from '../../../../../../../shared/utils/panel-reading.util';
 
 const PAGE_SIZE = 20;
 const STATUS_BADGE = statusBadgeConfig(TRA_STATUS_CHIPS);
@@ -294,7 +295,7 @@ export class HospitalityTraPageComponent implements OnInit {
   private readonly destroyRef = inject(DestroyRef);
   private readonly router = inject(Router);
 
-  readonly pageSize = PAGE_SIZE;
+  readonly pageSize = initialPageSize(PAGE_SIZE);
   readonly tokenUrl = TRA_TOKEN_URL;
 
   readonly summary = signal<TraSummary | null>(null);
@@ -560,7 +561,7 @@ export class HospitalityTraPageComponent implements OnInit {
     this.traService
       .list({
         page: this.page(),
-        limit: PAGE_SIZE,
+        limit: this.pageSize,
         search: this.search() || undefined,
         status: this.status(),
       })

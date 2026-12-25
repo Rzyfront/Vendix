@@ -7,7 +7,6 @@ import {
   viewChild,
   TemplateRef,
 } from '@angular/core';
-import { DatePipe } from '@angular/common';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { FormControl, ReactiveFormsModule } from '@angular/forms';
 import { startWith } from 'rxjs/operators';
@@ -36,6 +35,7 @@ import {
   TableColumn,
   ItemListCardConfig,
 } from '../../../../../shared/components/responsive-data-view/responsive-data-view.component';
+import { PanelDatePipe } from '../../../../../shared/pipes/panel-date.pipe';
 
 const SUBMISSION_STATUS_LABELS: Record<string, string> = {
   generated: 'Generada',
@@ -82,8 +82,8 @@ const FLAG_VARIANTS: Record<string, BadgeVariant> = {
   selector: 'vendix-payroll-pila-page',
   standalone: true,
   imports: [
+    PanelDatePipe,
     ReactiveFormsModule,
-    DatePipe,
     StatsComponent,
     CardComponent,
     ButtonComponent,
@@ -277,7 +277,7 @@ const FLAG_VARIANTS: Record<string, BadgeVariant> = {
                       {{ formatCurrency(asNumber(submission.total_contributions)) }}
                     </span>
                     <span>
-                      {{ (submission.exported_at || submission.created_at) | date:'dd/MM/yyyy HH:mm' }}
+                      {{ (submission.exported_at || submission.created_at) | panelDate: 'dd/MM/yyyy HH:mm' }}
                     </span>
                   </div>
                 </li>

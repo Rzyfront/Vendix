@@ -24,6 +24,7 @@ import { HospitalityLoadErrorComponent } from '../../../shared/load-error.compon
 import { SIRE_STATUS_CHIPS } from '../../../shared/hospitality-status';
 import { SireRecord, SireSheet } from '../../interfaces/sire.interface';
 import { LodgingSireService } from '../../services/lodging-sire.service';
+import { panelHour } from '../../../../../../../shared/utils/panel-reading.util';
 
 /** Fields of the SIRE form, in the order the portal asks them. */
 const FIELDS: { key: keyof SireRecord; label: string }[] = [
@@ -197,7 +198,7 @@ export class SireSheetModalComponent {
   readonly reportedAt = computed(() => {
     const sent = this.sheet()?.sent_at;
     return sent
-      ? new Date(sent).toLocaleString('es-CO', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
+      ? new Date(sent).toLocaleString('es-CO', panelHour({ day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }))
       : '';
   });
 

@@ -15,7 +15,7 @@ enlaza a ella.
 | `seguridad` | `app-my-profile-security` (contraseña y `auth/sessions`) | Todos |
 | `notificaciones` | `app-my-notifications` + `app-my-notice-rules` («Avisos a mi manera») + `app-my-whatsapp` | Tienda |
 | `panel` | `app-my-profile-panel` («Mi panel»: ordenar y ocultar su menú) | Tienda y organización |
-| `apariencia` | `app-my-profile-start-menu` («Inicio y menú») y `app-my-profile-appearance` y `-voice` | Todos; inicio y favoritos, solo tienda |
+| `apariencia` | `app-my-profile-start-menu` («Inicio y menú»), `app-my-profile-reading` («Lectura y listas») y `app-my-profile-appearance` y `-voice` | Todos; inicio y favoritos, solo tienda |
 | `asistencia` | `app-my-attendance` | Tienda que la lleva |
 
 - **Agregar una sección:** una entrada en `MY_PROFILE_SECTIONS` y su `@case` en
@@ -33,5 +33,8 @@ enlaza a ella.
 - **Mi panel** (QUI-1392): solo muestra lo que la persona ya puede ver y guarda
   aparte lo que oculta (`PUT auth/panel-hidden`) y su orden. Nunca cambia
   `panel_ui` ni nombra la configuración de la tienda.
-- **Inicio y menú** (QUI-1395): cada elección se guarda sola; no pasa por
-  «Guardar cambios» ni cuenta como cambio sin guardar.
+- **Inicio y menú** y **Lectura y listas** (QUI-1395): cada elección se guarda
+  sola; no pasa por «Guardar cambios» ni cuenta como cambio sin guardar.
+- **Lectura y listas:** registros por página, lista compacta, hora de 12 o 24,
+  contraste y movimiento. Va en `config.reading` por
+  `PATCH /auth/reading-preferences`; `PUT auth/settings` no lo pisa.

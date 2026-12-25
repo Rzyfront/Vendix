@@ -6,6 +6,12 @@ import {
 } from '@common/access/panel-order';
 import { toStoredPanelOrder, type StoredPanelOrder } from '@common/utils/panel-order.util';
 import {
+  READING_CONFIG_KEY,
+  mergeReadingPreferences,
+  toStoredReading,
+  type ReadingPreferences,
+} from './utils/reading-preferences.util';
+import {
   BANNER_DISMISSALS_CONFIG_KEY,
   BannerDismissalInput,
   BannerDismissalRecord,
@@ -670,8 +676,8 @@ export class AuthService {
     // y las preferencias propias, cada una por su ruta: `panel_order` y
     // `panel_hidden` (QUI-1392) en `PUT /auth/panel-order` y
     // `PUT /auth/panel-hidden`; `start_menu` (QUI-1395) en
-    // `PUT /auth/settings/start-menu`, y `notice_silence` (QUI-1395) en la
-    // suya. El cliente manda aquí su `config`
+    // `PUT /auth/settings/start-menu`, y `notice_silence` y `reading`
+    // (QUI-1395), cada una en la suya. El cliente manda aquí su `config`
     // completo, que puede venir viejo de otra sesión: se
     // ignoran esas llaves y se conservan las del servidor.
     const isObject = config && typeof config === 'object' && !Array.isArray(config);
@@ -696,6 +702,7 @@ export class AuthService {
           PANEL_HIDDEN_KEY,
           START_MENU_CONFIG_KEY,
           NOTICE_SILENCE_CONFIG_KEY,
+          READING_CONFIG_KEY,
         ]) {
           delete nextConfig[key];
           if (stored[key] !== undefined) nextConfig[key] = stored[key];
@@ -733,6 +740,37 @@ export class AuthService {
       return { ...config, [BANNER_DISMISSALS_CONFIG_KEY]: dismissals };
     });
     return dismissals;
+  }
+
+  /**
+   * QUI-1395 · Guarda «Lectura y listas» de quien inició sesión: solo los
+   * campos enviados y sin tocar el resto de su configuración. La fila se
+   * bloquea para que dos toques seguidos no se pisen.
+   */
+  async saveReadingPreferences(
+    userId: number,
+    changes: Partial<ReadingPreferences>,
+  ): Promise<ReadingPreferences> {
+    return this.prismaService.$transaction(async (tx: any) => {
+      await tx.$queryRaw`SELECT 1 FROM user_settings WHERE user_id = ${userId} FOR UPDATE`;
+      const existing = await tx.user_settings.findUnique({
+        where: { user_id: userId },
+        select: { config: true },
+      });
+      const { [READING_CONFIG_KEY]: previous, ...config } = (existing?.config ??
+        {}) as Record<string, any>;
+      const next = mergeReadingPreferences(previous, changes);
+      const stored = toStoredReading(next);
+      if (!stored && previous === undefined) return next;
+
+      const updated = stored ? { ...config, [READING_CONFIG_KEY]: stored } : config;
+      await tx.user_settings.upsert({
+        where: { user_id: userId },
+        update: { config: updated, updated_at: new Date() },
+        create: { user_id: userId, config: updated },
+      });
+      return next;
+    });
   }
 
   /**

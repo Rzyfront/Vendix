@@ -72,6 +72,7 @@ import {
 
 // Import styles
 import './product-list.component.css';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-product-list',
@@ -98,7 +99,7 @@ export class ProductListComponent {
   readonly isLoading = input(false);
   readonly categories = input<ProductCategory[]>([]);
   readonly brands = input<Brand[]>([]);
-  readonly paginationData = input({ page: 1, limit: 10, total: 0, totalPages: 0 });
+  readonly paginationData = input({ page: 1, limit: initialPageSize(10), total: 0, totalPages: 0 });
 
   /**
    * QUI-1331 — búsqueda y filtros leídos de la URL. Al cambiar, el buscador, el

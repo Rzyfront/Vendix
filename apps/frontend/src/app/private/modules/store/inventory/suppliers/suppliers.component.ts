@@ -37,6 +37,7 @@ import {
   lastPageIfEmptied,
   urlOneOf,
 } from '../../../../../shared/services/list-url-state.service';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 /** QUI-1331 — filtros que se conservan al abrir un detalle y volver. */
 const LIST_URL: ListUrlConfig = {
@@ -160,7 +161,7 @@ export class SuppliersComponent implements OnInit {
   readonly initialSearch = this.restored.search;
   readonly initialState = (this.restored.values['state'] ?? '') as '' | SupplierState;
 
-  filters = signal({ page: this.restored.page, limit: 10 });
+  filters = signal({ page: this.restored.page, limit: initialPageSize(10) });
   totalItems = signal(0);
 
   stats = signal({

@@ -16,7 +16,7 @@ import {
   ResponsiveDataViewComponent,
   TableColumn,
 } from '../../../../../../shared/components/responsive-data-view/responsive-data-view.component';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import { StoreSecurityService } from '../services/store-security.service';
 import {
   AUDIT_FILTER_ACTIONS,
@@ -28,6 +28,7 @@ import {
   auditSubject,
   securityLoadError,
 } from '../store-security.interface';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 /** Quién cambió qué y cuándo en la tienda. */
 @Component({
@@ -93,7 +94,7 @@ export class SecurityAuditComponent {
   private readonly destroyRef = inject(DestroyRef);
   private request: Subscription | null = null;
 
-  readonly limit = SECURITY_PAGE_LIMIT;
+  readonly limit = initialPageSize(SECURITY_PAGE_LIMIT);
   readonly rows = signal<AuditEntry[]>([]);
   readonly people = signal<SecurityPerson[]>([]);
   readonly meta = signal<SecurityMeta>({});
@@ -139,7 +140,7 @@ export class SecurityAuditComponent {
   ]);
 
   private readonly when = (value: string): string =>
-    formatStoreDateTime(value, this.settings.timezone());
+    formatPanelDateTime(value, this.settings.timezone());
   private readonly subject = (_: unknown, row: AuditEntry): string =>
     auditSubject(row);
   private readonly orDash = (value: string | null): string => value || '—';

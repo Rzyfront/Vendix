@@ -1,3 +1,4 @@
+import { DEFAULT_READING_PREFERENCES } from '../../../shared/utils/panel-reading.util';
 import * as AuthActions from './auth.actions';
 import { authReducer, initialAuthState } from './auth.reducer';
 
@@ -30,6 +31,32 @@ describe('authReducer updateUserSettingsSuccess (QUI-998)', () => {
       AuthActions.updateUserSettingsSuccess({ user_settings: { app_type: 'ORG_ADMIN' } }),
     );
     expect(next.user_settings.app_type).toBe('ORG_ADMIN');
+  });
+});
+
+describe('authReducer readingPreferencesSynced (QUI-1395)', () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  const reading = { ...DEFAULT_READING_PREFERENCES, page_size: 50 as const };
+
+  it('cambia solo lectura y queda para la próxima recarga', () => {
+    const next = authReducer(
+      {
+        ...initialAuthState,
+        user: { id: 1 } as any,
+        tokens: { access_token: 'a', refresh_token: 'r' } as any,
+        user_settings: { app_type: 'STORE_ADMIN', config: { panel_ui: { x: 1 } } },
+      },
+      AuthActions.readingPreferencesSynced({ reading }),
+    );
+    const expected = { app_type: 'STORE_ADMIN', config: { panel_ui: { x: 1 }, reading } };
+    expect(next.user_settings).toEqual(expected);
+    expect(JSON.parse(localStorage.getItem('vendix_auth_state')!).user_settings).toEqual(expected);
+  });
+
+  it('sin sesión no hace nada', () => {
+    expect(authReducer(initialAuthState, AuthActions.readingPreferencesSynced({ reading }))).toBe(initialAuthState);
   });
 });
 

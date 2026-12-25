@@ -17,6 +17,7 @@ describe('QUI-1394 · «Apariencia» de Mi perfil', () => {
     app_type: 'STORE_ADMIN',
     config: {
       panel_ui: { STORE_ADMIN: { pos: true, orders: false } },
+      reading: { page_size: 50 },
       preferences: {
         language: 'es',
         theme_mode: 'dark',

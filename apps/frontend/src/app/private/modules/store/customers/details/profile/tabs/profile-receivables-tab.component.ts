@@ -26,6 +26,7 @@ import type {
 } from '../../../../accounting/interfaces/cartera.interface';
 import { CustomerProfileStore } from '../customer-profile.store';
 import { CustomerWalletComponent } from './customer-wallet.component';
+import { initialPageSize } from '../../../../../../../shared/utils/panel-reading.util';
 
 const RECEIVABLE_STATUS_LABELS: Record<string, string> = {
   open: 'Abierta',
@@ -125,7 +126,7 @@ export class ProfileReceivablesTabComponent {
 
   readonly customerId = input.required<number>();
 
-  readonly limit = 10;
+  readonly limit = initialPageSize(10);
   readonly receivables = signal<AccountReceivable[]>([]);
   readonly loading = signal(false);
   readonly error = signal<string | null>(null);

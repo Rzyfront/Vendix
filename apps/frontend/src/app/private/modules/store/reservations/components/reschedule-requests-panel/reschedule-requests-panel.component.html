@@ -47,7 +47,7 @@
             }
             <p class="meta">
               Reserva #{{ req.booking.booking_number }} ·
-              Solicitado {{ req.requested_at | date: 'short' }}
+              Solicitado {{ req.requested_at | panelDate: 'short' }}
             </p>
           </div>
           <div class="request-actions">

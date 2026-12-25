@@ -1,5 +1,6 @@
 import type { StartMenuPreference } from '../../utils/start-menu.util';
 import { createAction, props } from '@ngrx/store';
+import type { ReadingPreferences } from '../../../shared/utils/panel-reading.util';
 import { NormalizedApiPayload } from '../../utils/api-error-handler';
 import type { HideablePanel, PanelOrder } from '../../../shared/constants/panel-order';
 
@@ -364,6 +365,15 @@ export const bannerDismissalsSynced = createAction(
   '[Auth] Banner Dismissals Synced',
   props<{ banner_dismissals: Record<string, unknown> }>(),
 );
+
+/** QUI-1395 · «Lectura y listas» ya guardado en la cuenta (`user_settings.config.reading`). */
+export const readingPreferencesSynced = createAction(
+  '[Auth] Reading Preferences Synced',
+  props<{ reading: ReadingPreferences }>(),
+);
+
+/** QUI-1395 · Cambió la cantidad por página: las listas con estado propio vuelven a la 1. */
+export const pageSizeChanged = createAction('[Auth] Page Size Changed');
 
 /** QUI-1392 · Own panel order already saved in the account; `null` = follows the store. */
 export const panelOrderSynced = createAction(

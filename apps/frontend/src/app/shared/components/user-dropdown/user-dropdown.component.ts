@@ -25,6 +25,7 @@ import { EnvironmentSwitchService } from '../../../core/services/environment-swi
 import { EnvironmentContextService } from '../../../core/services/environment-context.service';
 import { readStartMenu } from '../../../core/utils/start-menu.util';
 import { FullscreenService } from '../../services/fullscreen.service';
+import { ReadingPreferencesService } from '../../../core/services/reading-preferences.service';
 import {
   normalizeUiScale,
   stepUiScale,
@@ -224,6 +225,7 @@ export class UserDropdownComponent implements OnInit {
   private fullscreenService = inject(FullscreenService);
   private userUiService = inject(UserUiService);
   private uiScaleService = inject(UiScaleService);
+  private readingPreferences = inject(ReadingPreferencesService);
 
   /** Nivel visible (el guardado o el que está por guardarse). */
   private readonly uiScale = this.uiScaleService.level;
@@ -257,6 +259,7 @@ export class UserDropdownComponent implements OnInit {
 
     // Refresh default_panel_ui from API to detect new modules accurately
     // This ensures badges work even if localStorage has stale defaults
+    const syncReading = this.readingPreferences.beginSync();
     this.authService
       .getSettings()
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -266,9 +269,10 @@ export class UserDropdownComponent implements OnInit {
           if (settings.default_panel_ui) {
             this.authFacade.setDefaultPanelUi(settings.default_panel_ui);
           }
-          // QUI-1395: inicio y favoritos elegidos en otro equipo.
+          // QUI-1395: inicio, favoritos y lectura elegidos en otro equipo.
           if (settings.config) {
             this.authFacade.startMenuSynced(readStartMenu(settings.config));
+            syncReading(settings.config.reading);
           }
         },
       });

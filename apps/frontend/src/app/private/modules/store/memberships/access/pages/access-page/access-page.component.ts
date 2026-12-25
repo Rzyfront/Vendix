@@ -71,6 +71,7 @@ import type {
   MembershipSettings,
   StoreSettings,
 } from '../../../../../../../core/models/store-settings.interface';
+import { initialPageSize, panelHour } from '../../../../../../../shared/utils/panel-reading.util';
 
 type AccessTab = 'aforo' | 'logs' | 'credentials' | 'configuracion';
 
@@ -323,7 +324,7 @@ export class MembershipAccessPageComponent implements OnInit {
   // ─── Logs state ──────────────────────────────────────────────────────────
   readonly logs = signal<GymAccessLog[]>([]);
   private readonly listUrl = inject(ListUrlStateService);
-  readonly logsFilters = signal({ page: 1, limit: 20 });
+  readonly logsFilters = signal({ page: 1, limit: initialPageSize(20) });
   readonly logsTotal = signal(0);
   readonly resultFilter = signal<GymAccessResult | 'all'>('all');
   readonly logsSearch = signal('');
@@ -334,7 +335,7 @@ export class MembershipAccessPageComponent implements OnInit {
 
   // ─── Credentials state ───────────────────────────────────────────────────
   readonly credentials = signal<GymAccessCredential[]>([]);
-  readonly credsFilters = signal({ page: 1, limit: 10 });
+  readonly credsFilters = signal({ page: 1, limit: initialPageSize(10) });
   readonly credsTotal = signal(0);
   readonly showCredentialModal = signal(false);
   readonly editingCredential = signal<GymAccessCredential | null>(null);
@@ -634,13 +635,13 @@ export class MembershipAccessPageComponent implements OnInit {
 
   formatDateTime(value: string | Date): string {
     try {
-      return new Date(value).toLocaleString('es-CO', {
+      return new Date(value).toLocaleString('es-CO', panelHour({
         year: 'numeric',
         month: 'short',
         day: '2-digit',
         hour: '2-digit',
         minute: '2-digit',
-      });
+      }));
     } catch {
       return String(value);
     }

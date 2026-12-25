@@ -799,8 +799,8 @@
                   </div>
                 </div>
                 <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
-                  <div><span class="text-text-secondary block">Ingreso</span><span class="font-semibold">{{ svc.opened_at | date: 'short' }}</span></div>
-                  <div><span class="text-text-secondary block">Cierre</span><span class="font-semibold">{{ svc.closed_at ? (svc.closed_at | date: 'short') : 'En curso' }}</span></div>
+                  <div><span class="text-text-secondary block">Ingreso</span><span class="font-semibold">{{ svc.opened_at | panelDate: 'short' }}</span></div>
+                  <div><span class="text-text-secondary block">Cierre</span><span class="font-semibold">{{ svc.closed_at ? (svc.closed_at | panelDate: 'short') : 'En curso' }}</span></div>
                   <div><span class="text-text-secondary block">Técnico</span><span class="font-semibold">{{ svc.provider_name || 'Sin asignar' }}</span></div>
                   <div><span class="text-text-secondary block">Saldo por pagar</span><span class="font-semibold" [class.text-red-600]="serviceSessionBalance() > 0">{{ serviceSessionBalance() | currency }}</span></div>
                   @if (svc.customer_name) {
@@ -992,7 +992,7 @@
                       @if (!isTimelessBooking(booking.start_time, booking.end_time)) {
                         <span class="flex items-center gap-1" data-test="booking-hours">
                           <app-icon name="clock" [size]="12"></app-icon>
-                          {{ booking.start_time }} – {{ booking.end_time }}
+                          {{ booking.start_time | panelClock }} – {{ booking.end_time | panelClock }}
                         </span>
                       }
                       @if (bookingPaxLabel(booking); as pax) {
@@ -1551,7 +1551,7 @@
                   <div class="oi-state" [class.oi-state--reason]="!!row.cancelReason" role="cell" data-testid="order-item-states">
                     @for (chip of row.chips; track chip.kind) {
                       <app-tooltip
-                        [content]="chip.hint + (chip.at ? (chip.at | date: 'short') : '') + (chip.hintEnd ?? '')"
+                        [content]="chip.hint + (chip.at ? (chip.at | panelDate: 'short') : '') + (chip.hintEnd ?? '')"
                         color="default"
                         size="sm"
                       >

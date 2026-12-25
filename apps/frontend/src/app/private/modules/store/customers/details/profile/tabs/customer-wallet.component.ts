@@ -32,6 +32,7 @@ import {
 import type { DateRange } from '../../../../../../../shared/components/date-range-picker/date-range-picker.component';
 import { CustomerSectionComponent } from '../../../components/customer-section/customer-section.component';
 import { translateCustomerError } from '../../../utils/customer-error.translator';
+import { initialPageSize, panelHour } from '../../../../../../../shared/utils/panel-reading.util';
 
 interface CustomerWallet {
   id?: number;
@@ -400,7 +401,7 @@ export class CustomerWalletComponent {
   ];
 
   readonly historyPage = signal(1);
-  readonly historyLimit = signal(20);
+  readonly historyLimit = signal(initialPageSize(20));
   readonly historyTotal = signal(0);
   readonly historyTotalPages = signal(0);
   readonly loadingHistory = signal(false);
@@ -621,13 +622,13 @@ export class CustomerWalletComponent {
   formatDateTime(value: string | Date | null | undefined): string {
     if (!value) return '';
     try {
-      return new Date(value).toLocaleString('es-CO', {
+      return new Date(value).toLocaleString('es-CO', panelHour({
         day: '2-digit',
         month: '2-digit',
         year: 'numeric',
         hour: '2-digit',
         minute: '2-digit',
-      });
+      }));
     } catch {
       return String(value);
     }

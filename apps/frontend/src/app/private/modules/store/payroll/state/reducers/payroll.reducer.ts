@@ -1,6 +1,7 @@
 import { createReducer, on } from '@ngrx/store';
 import { PayrollState, initialPayrollState } from '../payroll.state';
 import * as PayrollActions from '../actions/payroll.actions';
+import { pageSizeChanged } from '../../../../../../core/store/auth/auth.actions';
 
 export const payrollReducer = createReducer(
   initialPayrollState,
@@ -116,6 +117,8 @@ export const payrollReducer = createReducer(
     employeeSearch: search,
     employeePage: 1,
   })),
+  // QUI-1395: con otra cantidad por página, la guardada ya no apunta a lo mismo.
+  on(pageSizeChanged, (state) => ({ ...state, employeePage: 1, payrollRunPage: 1 })),
   on(PayrollActions.setEmployeePage, (state, { page }) => ({
     ...state,
     employeePage: page,

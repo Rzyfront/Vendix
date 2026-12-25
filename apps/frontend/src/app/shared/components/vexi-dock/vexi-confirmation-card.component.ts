@@ -19,6 +19,7 @@ import type {
   VoiceConsentApplied,
   VoiceConsentContext,
 } from '../../../core/services/vexi-voice-consent.model';
+import { panelHour } from '../../utils/panel-reading.util';
 
 /**
  * Fields whose value is money. Checked *after* the percentage test so that
@@ -496,7 +497,7 @@ export class VexiConfirmationCardComponent {
       if (DATE_FIELD.test(field)) {
         const parsed = new Date(value);
         if (!isNaN(parsed.getTime())) {
-          return parsed.toLocaleString('es-CO', {
+          return parsed.toLocaleString('es-CO', panelHour({
             timeZone: this.timezone(),
             // Without an explicit cycle the container's ICU renders midnight
             // as "24:00" of the previous day in es-CO.
@@ -506,14 +507,14 @@ export class VexiConfirmationCardComponent {
             year: 'numeric',
             hour: '2-digit',
             minute: '2-digit',
-          });
+          }));
         }
       }
       return value;
     }
 
     if (value instanceof Date) {
-      return value.toLocaleString('es-CO', {
+      return value.toLocaleString('es-CO', panelHour({
         timeZone: this.timezone(),
         hourCycle: 'h23',
         day: '2-digit',
@@ -521,7 +522,7 @@ export class VexiConfirmationCardComponent {
         year: 'numeric',
         hour: '2-digit',
         minute: '2-digit',
-      });
+      }));
     }
 
     try {

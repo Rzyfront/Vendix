@@ -2,6 +2,7 @@ import {
   Controller,
   Post,
   Put,
+  Patch,
   Get,
   Delete,
   Body,
@@ -35,6 +36,7 @@ import { UpdateProfileDto } from './dto/update-profile.dto';
 import { SwitchEnvironmentDto } from './dto/switch-environment.dto';
 import { MarkPanelUiSeenDto } from './dto/mark-panel-ui-seen.dto';
 import { SaveBannerDismissalsDto } from './dto/save-banner-dismissals.dto';
+import { SaveReadingPreferencesDto } from './dto/save-reading-preferences.dto';
 import { SavePanelOrderDto } from './dto/save-panel-order.dto';
 import { SavePanelHiddenDto } from './dto/save-panel-hidden.dto';
 import { SaveStartMenuDto } from './dto/save-start-menu.dto';
@@ -402,6 +404,21 @@ export class AuthController {
         error.status || 400,
       );
     }
+  }
+
+  /**
+   * QUI-1395 · Listas, formato de hora, contraste y movimiento de quien inició
+   * sesión. El usuario sale del token: nadie cambia los de otra persona.
+   */
+  @Patch('reading-preferences')
+  @ApiOperation({ summary: 'Guardar mis preferencias de lectura' })
+  @ApiBearerAuth()
+  async saveReadingPreferences(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: SaveReadingPreferencesDto,
+  ) {
+    const reading = await this.authService.saveReadingPreferences(req.user.id, body);
+    return this.responseService.success({ reading }, 'Preferencias guardadas');
   }
 
   /**

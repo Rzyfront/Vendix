@@ -44,6 +44,7 @@
 **/core/services/panel-voice-test.service.spec.ts
 **/core/services/plan-intent-redirect.service.spec.ts
 **/core/services/plan-paywall.service.spec.ts
+**/core/services/reading-preferences.service.spec.ts
 **/core/services/route-manager.service.title.spec.ts
 **/core/services/start-menu.service.spec.ts
 **/core/services/subscription-access.service.spec.ts
@@ -97,7 +98,9 @@
 **/customers/crm/inbox/inbox.component.spec.ts
 **/customers/crm/pipeline/opportunity-form-modal.component.spec.ts
 **/customers/crm/pipeline/pipeline.component.spec.ts
+**/customers/crm/segments/campaign-detail-modal.component.spec.ts
 **/customers/crm/segments/segment-members.utils.spec.ts
+**/customers/crm/segments/segments.component.spec.ts
 **/customers/crm/sent-emails/sent-emails.component.spec.ts
 **/customers/crm/shared/crm-compact-header.component.spec.ts
 **/customers/crm/shared/crm-tags-manager-modal.component.spec.ts
@@ -616,6 +619,7 @@
 **/shared/utils/free-service.util.spec.ts
 **/shared/utils/home-delivery-location.util.spec.ts
 **/shared/utils/option-pricing.util.spec.ts
+**/shared/utils/panel-reading.util.spec.ts
 **/shared/utils/plan-itinerary.util.spec.ts
 **/shared/utils/production-site.util.spec.ts
 **/shared/utils/role-label.util.spec.ts

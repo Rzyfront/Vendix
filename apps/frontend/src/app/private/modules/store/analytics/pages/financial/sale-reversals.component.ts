@@ -34,7 +34,7 @@ import {
 } from '../../../../../../shared/services/list-url-state.service';
 import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
 import {
-  formatStoreDateTime,
+  formatPanelDateTime,
   getDefaultEndDate,
   getDefaultStartDate,
 } from '../../../../../../shared/utils/date.util';
@@ -56,6 +56,7 @@ import {
 } from '../../services/analytics.service';
 import { comparisonLabelFor } from '../../utils/comparison-label.util';
 import { ReversalGroupsComponent } from './reversal-groups.component';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 type ReportTab = ReversalView | 'review';
 
@@ -194,7 +195,7 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
   readonly details = signal<ReversalDetailRow[]>([]);
   readonly listLoading = signal(true);
   readonly listError = signal(false);
-  readonly listLimit = 20;
+  readonly listLimit = initialPageSize(20);
   readonly listPage = signal(1);
   readonly listTotal = signal(0);
   readonly listTotalPages = computed(() =>
@@ -517,7 +518,7 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
 
   /** `at` and friends are instants: render them in the STORE timezone. */
   dateTime(value: string): string {
-    return formatStoreDateTime(value, this.settingsFacade.timezone());
+    return formatPanelDateTime(value, this.settingsFacade.timezone());
   }
 
   private money(value: number): string {

@@ -10,7 +10,7 @@ import {
   ResponsiveDataViewComponent,
   TableColumn,
 } from '../../../../../../shared/components/responsive-data-view/responsive-data-view.component';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import { StoreSecurityService } from '../services/store-security.service';
 import {
   AccessAttempt,
@@ -21,6 +21,7 @@ import {
   securityLoadError,
   withPlace,
 } from '../store-security.interface';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 const RESULT_COLORS: Record<string, string> = {
   LOGIN: '#22c55e',
@@ -101,7 +102,7 @@ export class SecurityAccessComponent {
   private readonly settings = inject(StoreSettingsFacade);
   private readonly destroyRef = inject(DestroyRef);
 
-  readonly limit = SECURITY_PAGE_LIMIT;
+  readonly limit = initialPageSize(SECURITY_PAGE_LIMIT);
   readonly rows = signal<WithPlace<AccessAttempt>[]>([]);
   readonly meta = signal<SecurityMeta>({});
   readonly loading = signal(false);
@@ -111,7 +112,7 @@ export class SecurityAccessComponent {
   readonly totalPages = computed(() => Math.ceil(this.totalItems() / this.limit));
 
   private readonly when = (value: string): string =>
-    formatStoreDateTime(value, this.settings.timezone());
+    formatPanelDateTime(value, this.settings.timezone());
 
   readonly columns: TableColumn[] = [
     { key: 'user_name', label: 'Persona' },

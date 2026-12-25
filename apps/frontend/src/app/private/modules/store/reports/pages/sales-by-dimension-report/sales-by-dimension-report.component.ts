@@ -49,6 +49,7 @@ import { ExportButtonComponent } from '../../../analytics/components/export-butt
 import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
 import { SuppliersService } from '../../../inventory/services/suppliers.service';
 import { BrandsService } from '../../../products/services/brands.service';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 const VIEW_VALUES: SalesDimensionView[] = ['product', 'user', 'customer'];
 const PAGE_SIZE = 20;
@@ -212,7 +213,7 @@ export class SalesByDimensionReportComponent implements OnInit {
   private readonly suppliersService = inject(SuppliersService);
   private readonly brandsService = inject(BrandsService);
 
-  readonly limit = PAGE_SIZE;
+  readonly limit = initialPageSize(PAGE_SIZE);
 
   readonly dimension = signal<SalesDimension>(
     (this.route.snapshot.data['dimension'] as SalesDimension) ?? 'supplier',
@@ -502,7 +503,7 @@ export class SalesByDimensionReportComponent implements OnInit {
       view: this.view(),
       date_range: this.dateRange(),
       page: this.page(),
-      limit: PAGE_SIZE,
+      limit: this.limit,
     };
   }
 
