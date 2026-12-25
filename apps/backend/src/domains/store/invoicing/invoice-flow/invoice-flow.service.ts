@@ -4922,13 +4922,15 @@ export class InvoiceFlowService {
     //
     // Lo que SÍ sigue siendo un riesgo real es transmitir un documento viejo:
     // por eso el plazo de la ventana reemplaza a la comparación de fechas.
+    let supplier_snapshot: Record<string, unknown> | null = null;
     if (
       invoice.status === 'rejected' &&
       this.isSupportDocumentType(invoice.invoice_type)
     ) {
       const settled = await this.settleUnconfirmedSupport(invoice);
       if (settled.status === 'accepted') return settled;
-      invoice = await this.refreshSupportSupplier(settled);
+      supplier_snapshot = this.currentSupplierSnapshot(settled);
+      invoice = { ...settled, ...supplier_snapshot };
     }
     if (invoice.status === 'rejected') {
       await this.assertResendWindowOpen(invoice);
@@ -4936,6 +4938,13 @@ export class InvoiceFlowService {
         action_label: 'reenviar',
         is_resend: true,
       });
+      // Solo se guarda si el reenvío sigue: un documento bloqueado no cambia.
+      if (supplier_snapshot) {
+        await this.prisma.invoices.update({
+          where: { id },
+          data: supplier_snapshot,
+        });
+      }
     }
 
     await this.assertFiscalPeriodOpen(
@@ -6162,9 +6171,9 @@ export class InvoiceFlowService {
   }
 
   /** El reenvío lleva los datos que el proveedor tiene hoy en su ficha. */
-  private async refreshSupportSupplier(invoice: any): Promise<any> {
+  private currentSupplierSnapshot(invoice: any): Record<string, unknown> | null {
     const { supplier } = invoice;
-    if (!supplier?.tax_id) return invoice;
+    if (!supplier?.tax_id) return null;
     // Un NIT puede venir con su dígito pegado; en el documento van aparte.
     const is_nit = ['31', 'NIT'].includes(
       String(supplier.document_type ?? '').trim().toUpperCase(),
@@ -6172,7 +6181,7 @@ export class InvoiceFlowService {
     const [number, digit] = is_nit
       ? String(supplier.tax_id).trim().split('-')
       : [String(supplier.tax_id).trim(), undefined];
-    const snapshot = {
+    return {
       customer_name: supplier.name,
       customer_tax_id: number,
       customer_document_type: supplier.document_type,
@@ -6180,11 +6189,6 @@ export class InvoiceFlowService {
         supplier.verification_digit || digit || null,
       customer_address: supplier.addresses ?? undefined,
     };
-    await this.prisma.invoices.update({
-      where: { id: invoice.id },
-      data: snapshot,
-    });
-    return { ...invoice, ...snapshot };
   }
 
   private async queryStatusSafely(
