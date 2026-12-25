@@ -166,7 +166,7 @@ describe('ZipExtractor (u1-04, §3.1 etapa 2, D19)', () => {
     expect(error).toBeInstanceOf(ImportExtractError);
     expect((error as ImportExtractError).reason).toBe('too_many_entries');
     expect((error as Error).message).toBe(
-      'Este archivo comprimido trae demasiados archivos (501; el máximo son 500). Descomprímelo y sube solo los archivos que necesitas.',
+      'Este archivo comprimido trae demasiados archivos (501; el máximo son 500), contando las carpetas. Divídelo en varios ZIP más pequeños o sube solo los archivos que necesitas.',
     );
     // 60.000 entries declared over a directory that is not there: refused by
     // the count (a parsed directory would fail as damaged instead).

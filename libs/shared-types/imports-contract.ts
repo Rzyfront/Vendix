@@ -1451,6 +1451,7 @@ export const IMPORT_DECISION_KINDS = [
   'movement',
   'column_movement',
   'location',
+  'segment',
   'duplicate',
   'price_change',
   'row_limit',
@@ -1485,6 +1486,7 @@ export const IMPORT_BLOCKING_DECISION_KINDS: readonly ImportDecisionKind[] = [
   'staging_capacity',
   'fiscal_not_ready',
   'approval',
+  'segment',
 ];
 
 export type ImportDecisionImpact = 'low' | 'high';
