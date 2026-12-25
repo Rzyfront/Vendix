@@ -2,7 +2,7 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
 import { UnsavedWorkService } from '../../../../../core/app-update/unsaved-work.service';
 import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
-import { Subject, firstValueFrom, of, throwError } from 'rxjs';
+import { Observable, Subject, firstValueFrom, of, throwError } from 'rxjs';
 import { switchMap } from 'rxjs/operators';
 
 import {
@@ -4012,8 +4012,12 @@ describe('PosCartService — orden guardada con cajas y unidades sueltas (QUI-12
   let permissions: string[];
   let activeTiers: any[];
   let stock: number;
+  /** Lo que responde el catálogo al leer el producto de la orden. */
+  let catalog: any;
+  let overrides$: Observable<any>;
 
   const TIER_PERMISSION = 'store:products:apply_pricing_tier';
+  const READ_PERMISSION = 'store:price-tiers:read';
   const boxTier = {
     id: 5,
     name: 'Six-pack',
@@ -4120,14 +4124,18 @@ describe('PosCartService — orden guardada con cajas y unidades sueltas (QUI-12
   beforeEach(() => {
     rows = [];
     sent = [];
-    permissions = [TIER_PERMISSION];
+    permissions = [TIER_PERMISSION, READ_PERMISSION];
     activeTiers = [boxTier, wholesaleTier];
     stock = 100;
+    catalog = catalogProduct();
+    overrides$ = of([
+      { variant_id: null, price_tier_id: 5, override_price: 30000, override_units_per_package: null },
+    ]);
     TestBed.configureTestingModule({
       providers: [
         PosCartService,
         PriceResolverService,
-        { provide: PosProductService, useValue: { getProductById: () => of(null) } },
+        { provide: PosProductService, useValue: { getProductById: () => of(null), getCatalogProductById: () => of(catalog) } },
         {
           provide: PosApiService,
           useValue: {
@@ -4150,8 +4158,8 @@ describe('PosCartService — orden guardada con cajas y unidades sueltas (QUI-12
           useValue: {
             getActiveTiers: () => of(activeTiers),
             invalidate: () => undefined,
-            getProductOverrides: () =>
-              of([{ variant_id: null, price_tier_id: 5, override_price: 30000, override_units_per_package: null }]),
+            getProductOverrides: () => overrides$,
+            readProductOverrides: () => overrides$,
           },
         },
         {
@@ -4281,6 +4289,23 @@ describe('PosCartService — orden guardada con cajas y unidades sueltas (QUI-12
       expect(service.loading()).toBeFalse();
     });
 
+    it('si solo fallan los precios propios de la caja, no la guarda por la regla general ($36.000)', async () => {
+      await openWithLoose();
+      overrides$ = throwError(() => 'Error del servidor');
+      await expectAsync(add(box)).toBeRejectedWithError(/No se pudo leer el precio/);
+      expect(sent).toEqual([]);
+      expect(lines(service.getCurrentState())).toEqual([[1, 6000]]);
+      expect(service.loading()).toBeFalse();
+    });
+
+    it('sin permiso para ver las listas, lo dice y no pide reintentar', async () => {
+      permissions = [TIER_PERMISSION];
+      await openWithLoose();
+      await expectAsync(add(box)).toBeRejectedWithError(/No tienes permiso/);
+      expect(sent).toEqual([]);
+      expect(service.loading()).toBeFalse();
+    });
+
     it('sin existencias para la caja, la rechaza y la orden queda igual', async () => {
       stock = 5;
       await openWithLoose();
@@ -4292,7 +4317,7 @@ describe('PosCartService — orden guardada con cajas y unidades sueltas (QUI-12
     it('si el cajero pasa a otra venta mientras carga el precio, no guarda en la orden anterior', async () => {
       await openWithLoose();
       const late = new Subject<any>();
-      TestBed.inject(PriceTierCacheService).getProductOverrides = () => late;
+      overrides$ = late;
       const reading = add(box);
       await firstValueFrom(service.clearCartAfterCompletedSale());
       late.next([]);
@@ -4341,6 +4366,81 @@ describe('PosCartService — orden guardada con cajas y unidades sueltas (QUI-12
       const again = await add();
       expect(lines(again)).toEqual([[2, 6000], [1, 5400]]);
       expect(again.summary.total).toBe(17400);
+    });
+
+    describe('restaurar el precio normal al cambiar o quitar el cliente', () => {
+      const vat = (inclusive: boolean) => [
+        { is_inclusive: inclusive, tax_categories: { tax_rates: [{ rate: '0.19' }] } },
+      ];
+      /** Dos unidades a precio de lista; se restauran todas. */
+      const restore = async (row: Record<string, unknown> = {}) => {
+        persist([
+          { product_id: 8001, quantity: 2, unit_price: 5400, final_unit_price: 5400, applied_price_tier_id: 6 },
+        ]);
+        rows = rows.map((saved) => ({ ...saved, ...row }));
+        const opened = await firstValueFrom(service.loadFromOrder(order()));
+        expect(opened.items[0].applied_price_tier_id).toBe(6);
+        return firstValueFrom(service.applyTierToCartItems(opened.items.map(({ id }) => id), null));
+      };
+
+      it('vuelve al precio de catálogo, no a $0', async () => {
+        const state = await restore();
+        expect(lines(state)).toEqual([[2, 6000]]);
+        expect(state.summary.total).toBe(12000);
+        expect(state.items[0].applied_price_tier_id).toBeNull();
+        expect(service.applyingTier()).toBeFalse();
+      });
+
+      it('el selector de una sola línea hace lo mismo', async () => {
+        const opened = await openWithList();
+        const state = await firstValueFrom(service.applyTierToCartItem(opened.items[0].id, null));
+        expect(lines(state)).toEqual([[1, 6000]]);
+      });
+
+      it('IVA agregado: $6.000 + 19 %', async () => {
+        catalog = { ...catalogProduct(), tax_assignments: vat(false) };
+        const [line] = (await restore()).items;
+        expect([line.unitPrice, line.finalPrice, line.taxAmount]).toEqual([6000, 7140, 2280]);
+      });
+
+      it('IVA incluido: el precio final sigue en $6.000', async () => {
+        catalog = { ...catalogProduct(), tax_assignments: vat(true) };
+        const [line] = (await restore()).items;
+        expect([line.unitPrice, line.finalPrice, line.totalPrice]).toEqual([5042.02, 6000, 12000]);
+      });
+
+      it('producto en oferta: vuelve al precio de oferta', async () => {
+        catalog = { ...catalogProduct(), is_on_sale: true, sale_price: 5000 };
+        expect(lines(await restore())).toEqual([[2, 5000]]);
+      });
+
+      it('variante: vuelve al precio de la variante', async () => {
+        catalog = {
+          ...catalogProduct(),
+          has_variants: true,
+          product_variants: [{ id: 71, price_override: 7000, stock: 0 }],
+        };
+        expect(lines(await restore({ product_variant_id: 71 }))).toEqual([[2, 7000]]);
+      });
+
+      it('las unidades ya apartadas no se recortan: con 1 disponible siguen siendo 2', async () => {
+        stock = 1;
+        expect(lines(await restore())).toEqual([[2, 6000]]);
+        stock = 0;
+        expect(lines(await restore())).toEqual([[2, 6000]]);
+      });
+
+      it('si no se puede leer el catálogo, avisa y la línea conserva su precio', async () => {
+        catalog = null;
+        await expectAsync(restore()).toBeRejectedWithError(/No se pudo leer el precio de catálogo/);
+        expect(lines(service.getCurrentState())).toEqual([[2, 5400]]);
+        expect(service.applyingTier()).toBeFalse();
+      });
+
+      it('si la variante ya no está en el catálogo, no toma el precio del producto', async () => {
+        await expectAsync(restore({ product_variant_id: 99 })).toBeRejected();
+        expect(lines(service.getCurrentState())).toEqual([[2, 5400]]);
+      });
     });
   });
 });

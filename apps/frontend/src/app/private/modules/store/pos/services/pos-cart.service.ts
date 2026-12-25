@@ -142,6 +142,10 @@ class PresentationStockError extends Error {
 
 const PRESENTATION_UNREADABLE_MESSAGE =
   'No se pudo leer el precio de esta presentación. Inténtalo de nuevo.';
+const PRESENTATION_FORBIDDEN_MESSAGE =
+  'No tienes permiso para ver los precios de las presentaciones. Pídele a un administrador que lo habilite en tu rol.';
+const CATALOG_PRICE_UNREADABLE_MESSAGE =
+  'No se pudo leer el precio de catálogo. La orden sigue igual. Inténtalo de nuevo.';
 
 export interface PromotionTierProgress {
   promotion_id: number;
@@ -681,14 +685,21 @@ export class PosCartService {
     });
   }
 
-  /** La presentación (o `null` si ya no está activa) y sus precios propios del producto. */
+  /**
+   * La presentación (o `null` si ya no está activa) y sus precios propios del
+   * producto. Con `strict`, si esos precios no se pueden leer, falla: seguir sin
+   * ellos calcularía la caja por la regla general.
+   */
   private loadPresentation(
     productId: number,
     tierId: number,
+    strict = false,
   ): Observable<{ tier: PriceTier | null; tierOverrides: ProductPriceTierOverride[] }> {
     return forkJoin({
       tiers: this.priceTierCache.getActiveTiers(),
-      overrides: this.priceTierCache.getProductOverrides(productId),
+      overrides: strict
+        ? this.priceTierCache.readProductOverrides(productId)
+        : this.priceTierCache.getProductOverrides(productId),
     }).pipe(
       map(({ tiers, overrides }) => ({
         tier: tiers.find((candidate) => candidate.id === tierId) ?? null,
@@ -761,10 +772,90 @@ export class PosCartService {
     tier: PriceTier | null,
     tierOverrides: ProductPriceTierOverride[] = [],
   ): Observable<CartState> {
-    return of({ itemId, tier, tierOverrides }).pipe(
-      map((args) => this.withUnsavedChanges(this.processApplyTierToCartItem(args))),
-      tap((newState) => this.cartState.set(newState)),
+    const before = this.cartState().items.filter((item) => item.id === itemId);
+    return this.withCatalogProducts(before, (products) => {
+      const args = { itemId, tier, tierOverrides };
+      const newState = this.withUnsavedChanges(
+        this.processApplyTierToCartItem(args, this.withCatalogProduct(itemId, products)),
+      );
+      this.cartState.set(newState);
+      return newState;
+    });
+  }
+
+  /**
+   * El producto de una orden guardada llega sin precio de catálogo, impuestos ni
+   * variantes. Antes de recalcular esas líneas se leen; si alguna no se puede
+   * leer no cambia ninguna, porque quedarían en $0. La lectura va en la fila de
+   * guardados: otro guardado recarga la orden. Sin líneas así, `apply` corre ya.
+   */
+  private withCatalogProducts(
+    items: CartItem[],
+    apply: (products: ReadonlyMap<string, Product>) => CartState,
+  ): Observable<CartState> {
+    const unpriced = items.filter(
+      (item) => item.itemType !== 'custom' && item.product.price == null,
     );
+    if (unpriced.length === 0) return defer(() => of(apply(new Map())));
+
+    const ids = [...new Set(unpriced.map((item) => String(item.product.id)))];
+    const applied$ = this.inSaveOrder(() =>
+      forkJoin(ids.map((id) => this.productService.getCatalogProductById(id))).pipe(
+        map((found) => {
+          const products = new Map<string, Product>();
+          found.forEach((product, index) => {
+            if (product) products.set(ids[index], product);
+          });
+          const current = this.cartState().items;
+          const readable = unpriced.every((item) => {
+            const product = products.get(String(item.product.id));
+            return (
+              !!product &&
+              current.some(({ id }) => id === item.id) &&
+              (item.variant_id == null ||
+                product.product_variants?.some(({ id }) => id === item.variant_id) === true)
+            );
+          });
+          if (!readable) throw new Error(CATALOG_PRICE_UNREADABLE_MESSAGE);
+          return apply(products);
+        }),
+      ),
+    );
+    return defer(() => {
+      this.pendingTiers.update((count) => count + 1);
+      return applied$.pipe(finalize(() => this.pendingTiers.update((count) => count - 1)));
+    });
+  }
+
+  /** El carrito con los datos de precio del catálogo en esa línea, si se leyeron. */
+  private withCatalogProduct(
+    itemId: string,
+    products: ReadonlyMap<string, Product>,
+  ): CartState {
+    const state = this.cartState();
+    if (products.size === 0) return state;
+    return {
+      ...state,
+      items: state.items.map((item) => {
+        const catalog = products.get(String(item.product.id));
+        if (item.id !== itemId || !catalog || item.product.price != null) return item;
+        return {
+          ...item,
+          product: {
+            ...item.product,
+            price: catalog.price,
+            final_price: catalog.final_price,
+            is_on_sale: catalog.is_on_sale,
+            sale_price: catalog.sale_price,
+            tax_assignments: catalog.tax_assignments,
+            has_multiple_price_tiers: catalog.has_multiple_price_tiers,
+            enabled_price_tier_ids: catalog.enabled_price_tier_ids,
+            has_variants: catalog.has_variants,
+            product_variants: catalog.product_variants,
+          },
+        };
+      }),
+    };
   }
 
   /**
@@ -805,7 +896,7 @@ export class PosCartService {
         : of([] as ProductPriceTierOverride[]);
 
     const applied$ = overrides$.pipe(
-      map((overrides) => {
+      switchMap((overrides) => this.withCatalogProducts(items, (products) => {
         for (const item of items) {
           const line = this.cartState().items.find(({ id }) => id === item.id);
           // La presentación leída con el código manda sobre la lista, aunque siga cargando.
@@ -813,18 +904,21 @@ export class PosCartService {
           const productId = Number(item.product.id);
           this.cartState.set(
             this.withUnsavedChanges(
-              this.processApplyTierToCartItem({
-                itemId: item.id,
-                tier,
-                tierOverrides: overrides.filter(
-                  (override) => override.product_id === productId,
-                ),
-              }),
+              this.processApplyTierToCartItem(
+                {
+                  itemId: item.id,
+                  tier,
+                  tierOverrides: overrides.filter(
+                    (override) => override.product_id === productId,
+                  ),
+                },
+                this.withCatalogProduct(item.id, products),
+              ),
             ),
           );
         }
         return this.cartState();
-      }),
+      })),
     );
     return defer(() => {
       this.pendingTiers.update((count) => count + 1);
@@ -1080,14 +1174,18 @@ export class PosCartService {
     const none: ReadonlyMap<number, PriceTier> = new Map<number, PriceTier>();
     const rows: any[] = order?.order_items ?? [];
     if (!rows.some((row) => row.applied_price_tier_id != null)) return of(none);
-    const canApply =
-      this.authFacade.hasPermission('store:products:apply_pricing_tier') ||
-      this.authFacade.isOwner() ||
-      this.authFacade.hasAnyRole(['super_admin', 'SUPER_ADMIN']);
-    if (!canApply) return of(none);
+    if (!this.can('store:products:apply_pricing_tier')) return of(none);
     return this.priceTierCache.getActiveTiers().pipe(
       take(1),
       map((tiers) => new Map(tiers.map((tier) => [Number(tier.id), tier]))),
+    );
+  }
+
+  private can(permission: string): boolean {
+    return (
+      this.authFacade.hasPermission(permission) ||
+      this.authFacade.isOwner() ||
+      this.authFacade.hasAnyRole(['super_admin', 'SUPER_ADMIN'])
     );
   }
 
@@ -1761,11 +1859,15 @@ export class PosCartService {
    * agrega nada, porque la caja quedaría guardada como unidad suelta.
    */
   private itemsWithPresentation(request: AddToCartRequest): Observable<CartItem[]> {
+    if (!this.can('store:price-tiers:read')) {
+      return throwError(() => new Error(PRESENTATION_FORBIDDEN_MESSAGE));
+    }
     const tierId = Number(request.scannedPriceTierId);
-    return this.loadPresentation(Number(request.product.id), tierId).pipe(
+    return this.loadPresentation(Number(request.product.id), tierId, true).pipe(
+      catchError(() => throwError(() => new Error(PRESENTATION_UNREADABLE_MESSAGE))),
       map(({ tier, tierOverrides }) => {
         if (!tier) {
-          // Una consulta fallida queda en la caché como lista vacía: se vuelve a pedir.
+          // Pudo activarse después de leer las listas: la próxima vez se vuelven a pedir.
           this.priceTierCache.invalidate();
           throw new Error(PRESENTATION_UNREADABLE_MESSAGE);
         }
@@ -3542,8 +3644,13 @@ export class PosCartService {
       this.assertPresentationFits(currentState, item, variant, desiredQuantity, nextPackSize);
     }
 
+    // Las unidades de una orden guardada ya están apartadas y no figuran como
+    // disponibles: si no se piden más, la cantidad no se recorta.
+    const alreadyReserved =
+      currentState.linkedOrderId != null &&
+      desiredQuantity * nextPackSize <= item.quantity * previousPackSize;
     const quantity =
-      this.doesLineTrackInventory(product, variant) && !item.is_weight_product
+      this.doesLineTrackInventory(product, variant) && !item.is_weight_product && !alreadyReserved
         ? Math.min(desiredQuantity, maxQuantity)
         : desiredQuantity;
     if (!item.is_weight_product && quantity <= 0) {
