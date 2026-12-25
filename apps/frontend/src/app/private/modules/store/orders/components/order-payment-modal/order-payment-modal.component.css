@@ -398,3 +398,11 @@
   font-family: var(--font-mono, monospace);
   white-space: nowrap;
 }
+
+/* Qué falta para registrar el pago, junto al botón apagado. */
+.payment-missing {
+  margin: 0;
+  font-size: 0.875rem;
+  text-align: center;
+  color: var(--color-text-secondary);
+}

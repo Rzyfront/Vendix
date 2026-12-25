@@ -261,6 +261,7 @@ interface PendingConnection {
               [attr.aria-label]="triggerLabel(trigger)"
               [attr.aria-pressed]="trigger.id === store.triggerSelection()"
               [attr.data-testid]="'canvas-trigger-' + trigger.id"
+              data-no-pull-refresh
               (pointerdown)="onNodeDown($event, trigger)"
               (pointermove)="onNodeMove($event)"
               (pointerup)="onNodeUp()"
@@ -304,6 +305,7 @@ interface PendingConnection {
               [attr.aria-label]="nodeLabel(node)"
               [attr.aria-pressed]="isStageSelected(node.key)"
               [attr.data-testid]="'canvas-node-' + node.key"
+              data-no-pull-refresh
               (pointerdown)="onNodeDown($event, node)"
               (pointermove)="onNodeMove($event)"
               (pointerup)="onNodeUp()"
