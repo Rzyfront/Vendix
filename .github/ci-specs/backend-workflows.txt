@@ -387,6 +387,7 @@ src/domains/store/workflows/engine/actions/http.actions.spec.ts
 src/domains/store/workflows/engine/actions/operations.actions.spec.ts
 src/domains/store/workflows/engine/actions/people.actions.spec.ts
 src/domains/store/workflows/engine/actions/purchasing.actions.spec.ts
+src/domains/store/workflows/engine/actions/sales.actions.spec.ts
 src/domains/store/workflows/engine/producers/finance.producers.spec.ts
 src/domains/store/workflows/engine/producers/inventory.producers.spec.ts
 src/domains/store/workflows/engine/producers/invoice-void.producers.spec.ts
