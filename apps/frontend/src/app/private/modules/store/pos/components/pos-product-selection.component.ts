@@ -3,6 +3,7 @@ import {
   Component,
   ElementRef,
   NO_ERRORS_SCHEMA,
+  OnInit,
   input,
   output,
   inject,
@@ -1089,7 +1090,7 @@ ${POS_PRODUCT_PICKER_MODALS}
     `,
   ],
 })
-export class PosProductSelectionComponent {
+export class PosProductSelectionComponent implements OnInit {
   protected readonly IMAGE_DISPLAY = IMAGE_DISPLAY;
 
   /** CP-pos-smart-search · E.1 — tamaño de página fijo de la grilla POS. */
@@ -1427,34 +1428,33 @@ export class PosProductSelectionComponent {
     this.initializeBrands();
     this.setupSearchSubscription();
     this.setupProductsStream();
-    this.loadProducts();
     this.loadOrderScopePromotions();
 
-    // E.1 review fix — `untracked()` en ambos: `filterProducts()` lee
+    // E.1 review fix — `untracked()`: `filterProducts()` lee
     // `filteredProducts()` (hasPrevious) y cada respuesta hace `.set()` con
     // array fresco. Sin `untracked`, el effect rastrea esa lectura y cada
     // respuesta lo re-dispara: tormenta de ~300 reqs hasta agotar el throttle
     // (medido en vivo: 301 llamadas en 17s). El effect debe reaccionar SOLO
-    // a su trigger (input/modo), jamás a su propio resultado.
+    // a su trigger, jamás a su propio resultado.
+    //
+    // QUI-1396 — la primera carga la hace `ngOnInit`; aquí solo cuenta un
+    // cambio. El contador ya viene en > 0 cuando la grilla se vuelve a montar.
+    let lastRefreshTrigger: number | undefined;
     effect(() => {
-      if (this.refreshTrigger() > 0) {
-        untracked(() => this.loadProducts());
-      }
-    });
-
-    effect(() => {
-      if (this.restaurantIntegration.isRestaurantMode()) {
-        untracked(() => this.filterProducts());
-      }
+      const trigger = this.refreshTrigger();
+      const changed =
+        lastRefreshTrigger !== undefined && trigger !== lastRefreshTrigger;
+      lastRefreshTrigger = trigger;
+      if (changed) untracked(() => this.loadProducts());
     });
 
     // "Bodega de la caja": the backend scopes the grid to the warehouse of the
     // operator's open register, so opening, switching or closing the register
     // must refetch. Keyed on the open session id so unrelated session updates
     // (totals, status polling) never retrigger; the first run is the initial
-    // load already issued above.
+    // load issued in `ngOnInit`.
     // Entering or leaving the order editor changes whether plans are listed:
-    // refetch on change only (the first run is the initial load above).
+    // refetch on change only (the first run is the initial load).
     let lastExcludePlans: boolean | undefined;
     effect(() => {
       const exclude = this.excludePlans();
@@ -1481,6 +1481,11 @@ export class PosProductSelectionComponent {
         untracked(() => this.loadProducts());
       }
     });
+  }
+
+  /** Una sola carga inicial, ya con los inputs (`excludePlans`) puestos. */
+  ngOnInit(): void {
+    this.loadProducts();
   }
 
   private initializeCategories(): void {

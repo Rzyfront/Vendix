@@ -313,3 +313,84 @@ describe('ProductOptionsService.onlineProductIds (QUI-1277)', () => {
     expect(await build({ enabled: true }, ['retail']).service.onlineProductIds(1)).toEqual([]);
   });
 });
+
+/** QUI-1396: el carrito lee las adiciones de todas sus líneas en un solo lote. */
+describe('ProductOptionsService.onlineGroupsForProducts', () => {
+  const s3 = { signUrl: jest.fn(async () => null) };
+  const links = [
+    { product_id: 5, category_id: 50 },
+    { product_id: 6, category_id: 50 },
+    { product_id: 6, category_id: 60 },
+  ];
+  // En el orden de la consulta: primero los del producto, luego por categoría.
+  const assignments = [
+    { group_id: 2, product_id: 5, category_id: null },
+    { group_id: 4, product_id: 7, category_id: null },
+    { group_id: 3, product_id: null, category_id: 60 },
+    { group_id: 1, product_id: null, category_id: 50 },
+    { group_id: 2, product_id: null, category_id: 50 },
+  ];
+  const groups = [1, 2, 3, 4].map((id) => ({
+    id,
+    name: `Grupo ${id}`,
+    options: id === 4 ? [] : [{ id: id * 10, component_product: { id: 1, product_images: [] } }],
+  }));
+  const pick = (cond: any, id: number | null) =>
+    id !== null && (cond?.in ? cond.in.includes(id) : cond === id);
+
+  function build(product_options: object) {
+    const raw = {
+      product_categories: {
+        findMany: jest.fn(async ({ where }: any) => links.filter((l) => pick(where.product_id, l.product_id))),
+      },
+      product_option_group_assignments: {
+        findMany: jest.fn(async ({ where }: any) =>
+          assignments.filter((a) =>
+            where.OR.some((o: any) => pick(o.product_id, a.product_id) || pick(o.category_id, a.category_id)),
+          ),
+        ),
+      },
+      product_option_groups: {
+        findMany: jest.fn(async ({ where }: any) => groups.filter((g) => where.id.in.includes(g.id))),
+      },
+    };
+    const prisma: any = {
+      store_settings: {
+        findFirst: jest.fn(async () => ({ settings: { product_options }, stores: { industries: ['restaurant'] } })),
+      },
+      withoutScope: () => raw,
+    };
+    return { service: new ProductOptionsService(prisma, s3 as any), prisma, raw };
+  }
+
+  it('da a cada producto los mismos grupos y en el mismo orden que applicableForProduct', async () => {
+    const { service } = build({ enabled: true });
+    const { enabled, allowed_online, groupsByProduct } = await service.onlineGroupsForProducts(1, [5, 6, 7, 8, 5]);
+    expect([enabled, allowed_online]).toEqual([true, true]);
+    for (const id of [5, 6, 7, 8]) {
+      const single = await service.applicableForProduct(1, id);
+      expect(groupsByProduct.get(id)!.map((g) => g.id)).toEqual(single.map((g) => g.id));
+    }
+    expect(groupsByProduct.get(5)!.map((g) => g.id)).toEqual([2, 1]);
+  });
+
+  it('consultas fijas con cualquier número de productos y atadas a la tienda', async () => {
+    const { service, prisma, raw } = build({ enabled: true });
+    await service.onlineGroupsForProducts(1, [5, 6, 7, 8]);
+    expect(prisma.store_settings.findFirst).toHaveBeenCalledTimes(1);
+    expect(raw.product_categories.findMany).toHaveBeenCalledTimes(1);
+    expect(raw.product_option_group_assignments.findMany).toHaveBeenCalledTimes(1);
+    expect(raw.product_option_groups.findMany).toHaveBeenCalledTimes(1);
+    expect(raw.product_option_group_assignments.findMany.mock.calls[0][0].where.store_id).toBe(1);
+    expect(raw.product_option_groups.findMany.mock.calls[0][0].where.store_id).toBe(1);
+  });
+
+  it('apagadas o no permitidas en línea: no se leen grupos', async () => {
+    for (const ajuste of [{ enabled: false }, { enabled: true, allow_online: false }]) {
+      const { service, raw } = build(ajuste);
+      const result = await service.onlineGroupsForProducts(1, [5]);
+      expect(result.enabled && result.allowed_online).toBe(false);
+      expect(raw.product_option_groups.findMany).not.toHaveBeenCalled();
+    }
+  });
+});
