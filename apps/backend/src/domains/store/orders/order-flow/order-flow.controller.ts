@@ -170,6 +170,10 @@ export class OrderFlowController {
           throw new VendixHttpException(ErrorCodes.ORD_PAY_ALREADY_PAID_001);
         }
       }
+      // Pantalla abierta desde antes de cerrar la ruta: la orden ya no debe nada.
+      if (payDecision.reason === ErrorCodes.ORD_PAY_ALREADY_PAID_001.code) {
+        throw new VendixHttpException(ErrorCodes.ORD_PAY_ALREADY_PAID_001);
+      }
       // Mirror the canonical error shape so the cashier sees the same code
       // the editor / order-detail pages already handle, AND the timeline is
       // left clean of `payment.attempt` rows for terminal states.

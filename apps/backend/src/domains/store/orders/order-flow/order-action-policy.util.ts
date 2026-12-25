@@ -242,6 +242,17 @@ export function canPay(order: OrderActionSnapshot): OrderActionResult {
   if (isOrderFullyPaid(toSettlementSnapshot(order))) {
     return { enabled: false, reason: ErrorCodes.ORD_PAY_ALREADY_PAID_001.code };
   }
+  // Espejo de la guarda de `payOrder` antes de reclamar la orden: con dinero
+  // recibido y sin saldo (la ruta condonó lo no entregado) no hay qué cobrar.
+  if (
+    (order.state === 'delivered' || order.state === 'finished') &&
+    order.payment_form !== '2' &&
+    order.remaining_balance != null &&
+    (order.payments ?? []).some((p) => p.state === 'succeeded' || p.state === 'captured') &&
+    !(getUnpaidBalanceForFinish(order) > 0.01)
+  ) {
+    return { enabled: false, reason: ErrorCodes.ORD_PAY_ALREADY_PAID_001.code };
+  }
   return { enabled: true };
 }
 
