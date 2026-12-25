@@ -144,7 +144,10 @@ describe('ImportsController', () => {
       };
       const response = { success: jest.fn((data: unknown) => ({ success: true, data })) };
       // The stock sheets left are validated again, on the revision of the removal.
-      const staging = { refreshStockSheets: jest.fn(async (_id: string, revision: number) => ({ revision: revision + 1 })) };
+      const staging = {
+        refreshStockSheets: jest.fn(async (_id: string, revision: number) => ({ revision: revision + 1 })),
+        open: jest.fn(async (run: any) => views.view(run)),
+      };
       const controller = new ImportsController(runs as any, response as any, access, views as any, staging as any, {} as any, control as any, removal as any);
       const run = db.insert('import_runs', {
         public_id: randomUUID(),

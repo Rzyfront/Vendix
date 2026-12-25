@@ -131,7 +131,7 @@ export class ImportsController {
   @Get(':public_id')
   @Permissions(IMPORT_PERMISSIONS.use, IMPORT_PERMISSIONS.read)
   async get(@Param('public_id') publicId: string) {
-    return this.responseService.success(await this.views.view(await this.access.visible(publicId)));
+    return this.responseService.success(await this.staging.open(await this.access.visible(publicId)));
   }
 
   @ApiOperation({
