@@ -14,19 +14,36 @@ import {
   viewChild,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { FormsModule } from '@angular/forms';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { interval } from 'rxjs';
 import type { IconName } from '../../../../../../../shared/components/icon/icons.registry';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
+import {
+  SelectorComponent,
+  type SelectorOption,
+} from '../../../../../../../shared/components/selector/selector.component';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { STORE_TIMEZONE } from '../../../../../../../shared/services/store-timezone.token';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
-import { Table, TableStatus } from '../../interfaces';
+import { Table, TablePosition, TableStatus } from '../../interfaces';
 import { FloorViewSnapshot, TablesService } from '../../services/tables.service';
 import type { TableActionsRequest } from '../../utils/table-actions.util';
 import { AdminTablesSseService, type AdminTablesLivePayload } from '../../services/admin-tables-sse.service';
+import {
+  AUTO_COLS,
+  STEP_X,
+  STEP_Y,
+  TABLE_H,
+  alignTables,
+  invadesSpace,
+  nearestFreeSpot,
+  snapToNeighbors,
+  type DragGuides,
+  type XY,
+} from '../../utils/floor-layout.util';
 import { isoToStoreLocalInput } from '../../../../reservations/components/service-stations/station-clock.util';
 import { nextBookingOf } from '../../utils/next-booking.util';
 import type { FloorSearchItem } from '../../utils/table-search.util';
@@ -112,11 +129,25 @@ interface TableCell extends TableCellInfo {
   y: number;
 }
 
-export interface TableMovedEvent {
-  id: number;
-  pos_x: number;
-  pos_y: number;
+/** Mesas que cambiaron de lugar y deben guardarse juntas (QUI-1387). */
+export interface TablesRepositionedEvent {
+  positions: TablePosition[];
+  source: 'drag' | 'align' | 'undo';
 }
+
+/** Ayudas visibles mientras se arrastra una mesa. */
+interface DragVisual {
+  id: number;
+  guides: DragGuides;
+  /** Hueco donde quedará, si donde está ahora no cabe. */
+  landing: XY | null;
+}
+
+const SCOPE_ALL = 'all';
+const SCOPE_PICKED = 'picked';
+const SCOPE_ZONE = 'zone:';
+/** Distancia en pantalla (px) a la que una guía atrae la mesa. */
+const SNAP_DISTANCE = 8;
 
 /** Estado interno del puntero activo durante un gesto. */
 interface ActivePointer {
@@ -127,15 +158,6 @@ interface ActivePointer {
   lastClientY: number;
 }
 
-/**
- * Geometría base de cada mesa en medidas LÓGICAS, las que se guardan. El
- * auto-layout y el clamp de drag usan estos valores; el tamaño visible es
- * `FLOOR_CARD` y la posición visible, la lógica por `FLOOR_DRAW_SCALE`.
- */
-const TABLE_W = 150;
-const TABLE_H = 116;
-const GRID_GAP = 24;
-const AUTO_COLS = 5;
 const MOVE_THRESHOLD = 5;
 const ZOOM_MIN = FLOOR_FIT.minZoom;
 const ZOOM_MAX = 2.5;
@@ -182,8 +204,11 @@ const RESTORE_SIZE_TOLERANCE = 24;
  * `scale` del viewport rompe las coordenadas de cdk):
  *  - Pan: arrastrar el fondo mueve `panX`/`panY`.
  *  - Drag de mesa (solo `editable()`): arrastrar una mesa actualiza su
- *    posición dividiendo el delta del puntero por `zoom` y la escala. Al soltar
- *    emite `tableMoved` con enteros.
+ *    posición dividiendo el delta del puntero por `zoom` y la escala. Cada mesa
+ *    tiene un espacio propio: al soltar queda ahí o en el hueco más cercano, y
+ *    emite `tablesRepositioned` con enteros.
+ *  - «Alinear mesas» (solo `editable()`): muestra el resultado antes de
+ *    guardar; el cálculo vive en `utils/floor-layout.util.ts`.
  *  - Pinch (dos punteros táctiles) y rueda del mouse: zoom centrado en
  *    el cursor (ajustando pan para mantener el punto bajo el cursor).
  *
@@ -199,14 +224,20 @@ const RESTORE_SIZE_TOLERANCE = 24;
  * distingue un click real de un arrastre; tras un drag/pan NO se emite
  * `tableClicked`.
  *
- * Contrato público preservado: inputs `tables` / `editable`, outputs
- * `tableClicked` / `tableMoved`. El output `tableMoved` mantiene la
- * forma `{ id, pos_x, pos_y }` con enteros.
+ * El plano no guarda: el padre persiste lo que emite `tablesRepositioned`.
+ * En solo lectura nada de lo anterior aplica.
  */
 @Component({
   selector: 'app-table-floor-map',
   standalone: true,
-  imports: [CommonModule, IconComponent, ButtonComponent, TableFloorSearchComponent],
+  imports: [
+    CommonModule,
+    FormsModule,
+    IconComponent,
+    ButtonComponent,
+    SelectorComponent,
+    TableFloorSearchComponent,
+  ],
   templateUrl: './table-floor-map.component.html',
   styleUrl: './table-floor-map.component.scss',
   host: { 'data-ui-dense': '', style: '--ui-scale: 1' },
@@ -255,7 +286,7 @@ export class TableFloorMapComponent {
   readonly openActionsTableId = input<number | null>(null);
   readonly tableActions = output<TableActionsRequest>();
   readonly tableClicked = output<Table>();
-  readonly tableMoved = output<TableMovedEvent>();
+  readonly tablesRepositioned = output<TablesRepositionedEvent>();
   /**
    * Hotfix «Limpieza → Disponible»: la mesa quedó disponible tras tocar su
    * píldora de limpieza. El padre recarga su fuente de mesas.
@@ -303,6 +334,90 @@ export class TableFloorMapComponent {
     new Map(),
   );
 
+  // ── Alinear mesas (QUI-1387) ─────────────────────────────────────
+
+  /** Tamaño visible de la mesa, para el hueco donde quedará. */
+  readonly cardSize = FLOOR_CARD;
+  /** La mesa se ve un poco más alta que su medida lógica: centra la guía. */
+  readonly rowGuideOffset = (FLOOR_CARD.height - TABLE_H * FLOOR_DRAW_SCALE) / 2;
+  readonly SCOPE_PICKED = SCOPE_PICKED;
+  private readonly requestedScope = signal<string>(SCOPE_ALL);
+  /** Mesas tocadas cuando se alinean solo algunas. */
+  private readonly pickedIds = signal<ReadonlySet<number>>(new Set());
+  /** Resultado de alinear, visible pero sin guardar. */
+  private readonly alignPreview = signal<Map<number, XY> | null>(null);
+  readonly isPreviewing = computed(() => this.alignPreview() != null);
+  /** Acercamiento y lugar de la vista antes de mostrar el resultado. */
+  private viewBeforeAlign: { zoom: number; x: number; y: number } | null = null;
+  private readonly lastAlign = signal<{
+    before: TablePosition[];
+    after: TablePosition[];
+  } | null>(null);
+  readonly dragVisual = signal<DragVisual | null>(null);
+
+  readonly canAlign = computed(
+    () =>
+      this.editable() &&
+      this.canMarkAvailable() &&
+      (this.tables() ?? []).length > 1,
+  );
+
+  readonly scopeOptions = computed<SelectorOption[]>(() => {
+    const zones = [
+      ...new Set((this.tables() ?? []).map((t) => t.zone?.trim() ?? '')),
+    ].sort((a, b) => a.localeCompare(b, 'es', { numeric: true }));
+    return [
+      { value: SCOPE_ALL, label: 'Todo el plano' },
+      ...(zones.length > 1
+        ? zones.map((zone) => ({
+            value: SCOPE_ZONE + zone,
+            label: zone || 'Sin zona',
+          }))
+        : []),
+      { value: SCOPE_PICKED, label: 'Elegir mesas' },
+    ];
+  });
+
+  /** La zona elegida puede desaparecer al editar las mesas. */
+  readonly scope = computed(() => {
+    const requested = this.requestedScope();
+    return this.scopeOptions().some((o) => o.value === requested)
+      ? requested
+      : SCOPE_ALL;
+  });
+
+  /** Mesas que se van a alinear. */
+  private readonly scopedIds = computed<ReadonlySet<number>>(() => {
+    const scope = this.scope();
+    return new Set(
+      (this.tables() ?? [])
+        .filter((t) =>
+          scope === SCOPE_ALL
+            ? true
+            : scope === SCOPE_PICKED
+              ? this.pickedIds().has(t.id)
+              : SCOPE_ZONE + (t.zone?.trim() ?? '') === scope,
+        )
+        .map((t) => t.id),
+    );
+  });
+  readonly scopedCount = computed(() => this.scopedIds().size);
+  /** Tocar una mesa la elige para alinear, en vez de abrirla. */
+  readonly isPicking = computed(
+    () => this.canAlign() && this.scope() === SCOPE_PICKED,
+  );
+
+  /** Solo mientras las mesas sigan donde las dejó la última alineación. */
+  readonly canUndo = computed(() => {
+    const last = this.lastAlign();
+    if (!last) return false;
+    const byId = new Map(this.cells().map((c) => [c.table.id, c]));
+    return last.after.every((p) => {
+      const cell = byId.get(p.id);
+      return cell != null && cell.x === p.pos_x && cell.y === p.pos_y;
+    });
+  });
+
   /** Punteros activos (por id) para pan / drag / pinch. */
   private readonly pointers = new Map<number, ActivePointer>();
 
@@ -314,6 +429,9 @@ export class TableFloorMapComponent {
   private draggingId: number | null = null;
   /** Origen del drag de mesa (posición de mesa al iniciar, px lienzo). */
   private dragTableOrigin: { x: number; y: number } | null = null;
+  /** Las demás mesas durante el arrastre y cómo volver si se interrumpe. */
+  private dragObstacles: XY[] = [];
+  private dragRestore: Map<number, XY> | null = null;
   /** True una vez que el gesto superó el umbral de movimiento. */
   private gestureMoved = false;
   /** El toque solo detuvo el mapa: al soltar no abre la mesa que quedó debajo. */
@@ -424,6 +542,13 @@ export class TableFloorMapComponent {
       const list = this.tables();
       untracked(() => {
         this.localPositions.set(new Map());
+        this.alignPreview.set(null);
+        if (this.dragRestore) {
+          // Llegaron mesas nuevas a mitad de un arrastre: se suelta el gesto.
+          this.endTableDrag();
+          this.draggingId = null;
+          this.dragTableOrigin = null;
+        }
         if (!this.hasInitialFit && list.length > 0 && this.viewport()) {
           this.hasInitialFit = true;
           this.openView();
@@ -469,7 +594,7 @@ export class TableFloorMapComponent {
 
   readonly cells = computed<TableCell[]>(() => {
     const list = this.tables() ?? [];
-    const overrides = this.localPositions();
+    const overrides = this.alignPreview() ?? this.localPositions();
     const infos = this.cellInfos();
     const callingId = this.callingVisibleId();
     let autoIndex = 0;
@@ -498,15 +623,10 @@ export class TableFloorMapComponent {
         while (true) {
           const col = autoIndex % AUTO_COLS;
           const row = Math.floor(autoIndex / AUTO_COLS);
-          x = col * (TABLE_W + GRID_GAP);
-          y = row * (TABLE_H + GRID_GAP);
+          x = col * STEP_X;
+          y = row * STEP_Y;
           autoIndex++;
-          if (occupied.every((pos) =>
-            x + TABLE_W + GRID_GAP <= pos.x ||
-            pos.x + TABLE_W + GRID_GAP <= x ||
-            y + TABLE_H + GRID_GAP <= pos.y ||
-            pos.y + TABLE_H + GRID_GAP <= y
-          )) break;
+          if (!occupied.some((pos) => invadesSpace({ x, y }, pos))) break;
         }
         occupied.push({ x, y });
       }
@@ -750,6 +870,7 @@ export class TableFloorMapComponent {
     if (ev.button !== 0) return;
     this.holdMap();
     this.registerPointer(ev);
+    this.abortDrag();
     this.draggingId = null;
     this.gestureMoved = false;
     if (this.pointers.size === 2) {
@@ -768,8 +889,12 @@ export class TableFloorMapComponent {
     this.gestureMoved = false;
     if (this.pointers.size === 2) {
       // Dos dedos = pinch aunque el primero haya tocado una mesa.
+      this.abortDrag();
       this.draggingId = null;
       this.beginPinch();
+    } else if (this.isPreviewing()) {
+      // Vista previa: se puede mover la vista, no las mesas.
+      this.draggingId = null;
     } else if (this.editable()) {
       this.draggingId = cell.table.id;
       this.dragTableOrigin = { x: cell.x, y: cell.y };
@@ -808,9 +933,17 @@ export class TableFloorMapComponent {
     this.tableActions.emit({ table: cell.table, anchor: ev.currentTarget as HTMLElement });
   }
 
-  /** True si la píldora de estado de esta celda marca la mesa disponible. */
+  /**
+   * True si la píldora de estado de esta celda marca la mesa disponible. Al
+   * elegir mesas o ver cómo quedarían, tocarla cuenta como tocar la mesa.
+   */
   isCleaningActionable(cell: TableCell): boolean {
-    return cell.displayStatus === 'cleaning' && this.canMarkAvailable();
+    return (
+      cell.displayStatus === 'cleaning' &&
+      this.canMarkAvailable() &&
+      !this.isPicking() &&
+      !this.isPreviewing()
+    );
   }
 
   /**
@@ -889,6 +1022,9 @@ export class TableFloorMapComponent {
     const z = this.zoom() * FLOOR_DRAW_SCALE;
 
     if (this.draggingId != null && this.dragTableOrigin && this.editable()) {
+      // Hasta superar el umbral es un toque: la mesa no se mueve.
+      if (!this.gestureMoved) return;
+      if (!this.dragRestore) this.beginTableDrag(this.draggingId);
       // Drag de mesa (solo editable): delta de puntero a medidas lógicas.
       const newX = Math.round(
         this.dragTableOrigin.x + totalDx / z,
@@ -896,14 +1032,17 @@ export class TableFloorMapComponent {
       const newY = Math.round(
         this.dragTableOrigin.y + totalDy / z,
       );
-      const clampedX = Math.max(0, newX);
-      const clampedY = Math.max(0, newY);
       const id = this.draggingId;
-      this.localPositions.update((m) => {
-        const next = new Map(m);
-        next.set(id, { x: clampedX, y: clampedY });
-        return next;
-      });
+      const guides = snapToNeighbors(
+        { x: Math.max(0, newX), y: Math.max(0, newY) },
+        this.dragObstacles,
+        SNAP_DISTANCE / z,
+      );
+      const position = { x: guides.x, y: guides.y };
+      const spot = nearestFreeSpot(position, this.dragObstacles);
+      const fits = spot.x === position.x && spot.y === position.y;
+      this.dragVisual.set({ id, guides, landing: fits ? null : spot });
+      this.localPositions.update((m) => new Map(m).set(id, position));
     } else {
       // Pan del fondo (o de una mesa en solo-lectura): delta crudo de
       // puntero — el lienzo ya está escalado, así que el pan es 1:1 en
@@ -932,24 +1071,9 @@ export class TableFloorMapComponent {
     const wasDragging = this.draggingId;
     const moved = this.gestureMoved;
 
-    // Persistir movimiento de mesa al soltar.
-    if (
-      this.pointers.size === 0 &&
-      wasDragging != null &&
-      this.editable() &&
-      moved &&
-      this.dragTableOrigin
-    ) {
-      const pos = this.localPositions().get(wasDragging);
-      const origin = this.dragTableOrigin;
-      // Moverla y devolverla a su lugar no guarda nada.
-      if (pos && (pos.x !== origin.x || pos.y !== origin.y)) {
-        this.tableMoved.emit({
-          id: wasDragging,
-          pos_x: Math.round(pos.x),
-          pos_y: Math.round(pos.y),
-        });
-      }
+    // Persistir movimiento de mesa al soltar, en su lugar libre.
+    if (this.pointers.size === 0 && wasDragging != null && this.dragRestore) {
+      this.dropTable(wasDragging);
     }
 
     // Click real (sin movimiento) sobre una mesa. Aplica en ambos modos:
@@ -959,7 +1083,11 @@ export class TableFloorMapComponent {
     // `moved`).
     if (this.pointers.size === 0 && wasDragging != null && !moved && !this.suppressClick) {
       const cell = this.cells().find((c) => c.table.id === wasDragging);
-      if (cell) this.tableClicked.emit(cell.table);
+      if (cell && this.isPicking()) {
+        this.togglePicked(wasDragging);
+      } else if (cell) {
+        this.tableClicked.emit(cell.table);
+      }
     }
 
     if (this.pointers.size === 0) {
@@ -976,6 +1104,7 @@ export class TableFloorMapComponent {
   }
 
   onPointerCancel(ev: PointerEvent): void {
+    this.abortDrag();
     this.pointers.delete(ev.pointerId);
     (ev.target as HTMLElement).releasePointerCapture?.(ev.pointerId);
     if (this.pointers.size === 0) {
@@ -986,6 +1115,174 @@ export class TableFloorMapComponent {
       this.panSamples = [];
       this.isMoving.set(false);
     }
+  }
+
+  // ----------------------------------------------------------------
+  // Arrastre de mesa
+  // ----------------------------------------------------------------
+
+  /**
+   * Fija el lugar de todas las mesas mientras dura el arrastre: las que aún no
+   * tienen lugar guardado se reacomodarían solas al paso de la que se mueve.
+   */
+  private beginTableDrag(id: number): void {
+    const cells = this.cells();
+    this.dragRestore = this.localPositions();
+    this.dragObstacles = cells
+      .filter((c) => c.table.id !== id)
+      .map(({ x, y }) => ({ x, y }));
+    this.localPositions.set(
+      new Map(cells.map((c) => [c.table.id, { x: c.x, y: c.y }])),
+    );
+  }
+
+  private dropTable(id: number): void {
+    const origin = this.dragTableOrigin;
+    const position = this.localPositions().get(id);
+    if (!origin || !position) {
+      this.abortDrag();
+      return;
+    }
+    const spot = nearestFreeSpot(position, this.dragObstacles);
+    if (spot.x === origin.x && spot.y === origin.y) {
+      this.abortDrag();
+      return;
+    }
+    this.localPositions.update((m) => new Map(m).set(id, spot));
+    this.endTableDrag();
+    this.lastAlign.set(null);
+    this.tablesRepositioned.emit({
+      positions: this.unsavedPositions(),
+      source: 'drag',
+    });
+  }
+
+  /** Gesto interrumpido (segundo dedo, llamada…): la mesa vuelve a su lugar. */
+  private abortDrag(): void {
+    if (!this.dragRestore) return;
+    this.localPositions.set(this.dragRestore);
+    this.endTableDrag();
+  }
+
+  private endTableDrag(): void {
+    this.dragRestore = null;
+    this.dragObstacles = [];
+    this.dragVisual.set(null);
+  }
+
+  /**
+   * Mesas que se ven en un lugar distinto al guardado. Incluye las que el plano
+   * ubicó solo: sin guardarlas se correrían al volver a cargar.
+   */
+  private unsavedPositions(): TablePosition[] {
+    return this.cells()
+      .filter((c) => c.table.pos_x !== c.x || c.table.pos_y !== c.y)
+      .map((c) => ({ id: c.table.id, pos_x: c.x, pos_y: c.y }));
+  }
+
+  // ----------------------------------------------------------------
+  // Alinear mesas
+  // ----------------------------------------------------------------
+
+  setScope(value: string | number | null): void {
+    this.requestedScope.set(String(value ?? SCOPE_ALL));
+    this.pickedIds.set(new Set());
+  }
+
+  private togglePicked(id: number): void {
+    this.pickedIds.update((ids) => {
+      const next = new Set(ids);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  }
+
+  /** La mesa entra en la alineación (se resalta si no es todo el plano). */
+  isScoped(id: number): boolean {
+    return (
+      this.canAlign() && this.scope() !== SCOPE_ALL && this.scopedIds().has(id)
+    );
+  }
+
+  /** Muestra cómo quedarían las mesas, sin guardar nada. */
+  previewAlign(): void {
+    const ids = this.scopedIds();
+    if (ids.size === 0) return;
+    const cells = this.cells();
+    const aligned = alignTables(
+      cells
+        .filter((c) => ids.has(c.table.id))
+        .map((c) => ({ id: c.table.id, x: c.x, y: c.y })),
+      cells.filter((c) => !ids.has(c.table.id)),
+    );
+    if (!aligned) {
+      this.toastService.warning(
+        'No hay espacio para alinear estas mesas sin mover las demás. Incluye las mesas vecinas o alinea todo el plano.',
+      );
+      return;
+    }
+    const next = new Map<number, XY>(
+      cells.map((c) => [c.table.id, { x: c.x, y: c.y }]),
+    );
+    let moved = false;
+    for (const { id, x, y } of aligned) {
+      const now = next.get(id)!;
+      moved ||= now.x !== x || now.y !== y;
+      next.set(id, { x, y });
+    }
+    if (!moved) {
+      this.toastService.info(
+        ids.size > 1
+          ? 'Las mesas ya están alineadas'
+          : 'Se necesitan al menos dos mesas para alinear',
+      );
+      return;
+    }
+    this.viewBeforeAlign = {
+      zoom: this.zoom(),
+      x: this.panX(),
+      y: this.panY(),
+    };
+    this.alignPreview.set(next);
+    this.resetView();
+  }
+
+  cancelAlign(): void {
+    this.alignPreview.set(null);
+    const view = this.viewBeforeAlign;
+    if (!view) return;
+    this.stopMotion();
+    this.zoom.set(view.zoom);
+    this.panX.set(view.x);
+    this.panY.set(view.y);
+  }
+
+  saveAlign(): void {
+    const preview = this.alignPreview();
+    if (!preview) return;
+    const after = this.unsavedPositions();
+    this.alignPreview.set(null);
+    const visible = new Map(this.cells().map((c) => [c.table.id, c]));
+    const before = after.map(({ id }) => {
+      const cell = visible.get(id)!;
+      return { id, pos_x: cell.x, pos_y: cell.y };
+    });
+    this.localPositions.set(preview);
+    this.lastAlign.set({ before, after });
+    this.tablesRepositioned.emit({ positions: after, source: 'align' });
+  }
+
+  undoAlign(): void {
+    const last = this.lastAlign();
+    if (!last || !this.canUndo()) return;
+    // `lastAlign` se conserva: si no se pudo guardar, las mesas vuelven a donde
+    // las dejó la alineación y «Deshacer» aparece otra vez.
+    this.localPositions.update((m) => {
+      const next = new Map(m);
+      for (const p of last.before) next.set(p.id, { x: p.pos_x, y: p.pos_y });
+      return next;
+    });
+    this.tablesRepositioned.emit({ positions: last.before, source: 'undo' });
   }
 
   /** Rueda del mouse o panel táctil → zoom centrado en el cursor. */
