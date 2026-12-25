@@ -170,6 +170,15 @@ export interface ImportApplyRowItem {
  * (SP21) and the emission of the after-commit events (`emit_pending`).
  */
 export interface ImportApplyHandlerHooks {
+  /**
+   * Committed step before the first page of a table (§6.1: the seed of the
+   * PUC), for a writer that takes no transaction. Idempotent: a load that
+   * resumes runs it again. The undo does not reach it.
+   */
+  prepareTable?(
+    snapshot: Pick<ImportJobSnapshot, 'store_id' | 'organization_id' | 'user_id' | 'run_id' | 'public_id'>,
+    decisions: Partial<Record<string, string>>,
+  ): Promise<void>;
   requestApprovals?(
     rows: ImportStagingRow[],
     scope: Pick<ImportValidateScope, 'movement' | 'decisions'>,
@@ -205,6 +214,11 @@ export interface ImportApplyPageCtx extends ApplyCtx {
     movement: MovementKind | null;
     /** Resolved decision cards of the table, by kind. */
     decisions: Partial<Record<string, string>>;
+    /**
+     * Stores whose locks and permissions the run holds for this table: its
+     * own and, in an organization run, the ones of `affectedStoreIds`.
+     */
+    store_ids?: readonly number[];
   };
 }
 
@@ -447,6 +461,9 @@ export const IMPORT_APPLY_TABLE_FAILED: ImportApplyRowError = {
   code: 'IMPORT_ROW_INVALID',
   message: 'No se pudo cargar esta tabla.',
 };
+
+/** `code` of what an all-or-nothing writer throws when someone else created one of its codes at the same time. */
+export const IMPORT_TABLE_CODE_CONFLICT = 'IMPORT_TABLE_CODE_CONFLICT';
 
 /** Rows the module gave no answer for: they were not written (`IMPORT_OUTCOME_CODES.notWritten`). */
 export const IMPORT_APPLY_NOT_WRITTEN: ImportApplyRowError = {

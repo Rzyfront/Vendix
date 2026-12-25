@@ -19,7 +19,13 @@ import {
   type NeedsInputReason,
   type ImportRunStatus,
 } from '../../../../../../../../shared/constants/imports-contract';
-import { importReviewProviders } from '../review/review.testing';
+import {
+  importColumnsFixture,
+  importReviewFixture,
+  importReviewProviders,
+  importRowFixture,
+  importRowsFixture,
+} from '../review/review.testing';
 import { environment } from '../../../../../../../../../environments/environment';
 
 const settle = async (rounds = 6): Promise<void> => {
@@ -75,15 +81,18 @@ describe('RunShell (u5-01, §14.3 · §14.6)', () => {
   let harness: RouterTestingHarness;
   let http: HttpTestingController;
   let router: Router;
+  let permissions: string[];
 
   beforeEach(async () => {
+    permissions = ['store:imports:use'];
+    sessionStorage.clear();
     TestBed.configureTestingModule({
       providers: [
         provideRouter([{ path: 'admin/settings/imports', children: IMPORTS_ROUTES }]),
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: ImportProgressSse, useValue: { watch: () => NEVER } },
-        ...importReviewProviders(),
+        ...importReviewProviders(() => permissions),
       ],
     });
     harness = await RouterTestingHarness.create();
@@ -174,6 +183,67 @@ describe('RunShell (u5-01, §14.3 · §14.6)', () => {
       expect(shell().querySelector('h1')!.classList).toContain('sr-only');
     });
   }
+
+  it('una carga que no escribió nada: «Tu archivo quedó guardado» y se puede descargar (u5-04a)', async () => {
+    permissions = ['store:imports:use', 'store:imports:archive:read'];
+    await open(importRunViewFixture({ status: 'failed', failure_code: 'apply_nothing_applied', sources: [importSourceFixture()] }));
+    expect(shell().textContent).toContain('La carga se detuvo y no se escribió nada. Tu archivo quedó guardado');
+    expect(buttonByText('Descargar archivo original', shell())).toBeDefined();
+    await open(importRunViewFixture({ public_id: 'imp_x', status: 'failed', failure_code: 'file_unreadable', sources: [importSourceFixture()] }));
+    expect(buttonByText('Descargar archivo original', shell())).toBeUndefined();
+  });
+
+  describe('Confirmar (u5-04a)', () => {
+    /** Responde lo que Revisar lee de la importación. */
+    const answerReview = async (view: ImportRunView): Promise<void> => {
+      for (let i = 0; i < 4; i++) {
+        await settle(2);
+        harness.detectChanges();
+        for (const request of http.match((req) => req.method === 'GET')) {
+          if (request.cancelled) continue;
+          const url = request.request.url;
+          if (url.endsWith('/columns')) request.flush({ success: true, data: importColumnsFixture() });
+          else if (url.endsWith('/rows')) request.flush({ success: true, data: importRowsFixture([importRowFixture(2)]) });
+          else request.flush({ success: true, data: view });
+        }
+      }
+      await settle();
+      harness.detectChanges();
+    };
+    const confirmButton = (): HTMLButtonElement =>
+      root().querySelector('app-import-confirm-modal [data-testid="confirm"] button')!;
+
+    it('Revisar → «Cargar» → confirmar → Cargando', async () => {
+      const view = importReviewFixture();
+      await open(view);
+      await answerReview(view);
+      root().querySelector<HTMLButtonElement>('app-import-review-step [data-testid="primary"] button')!.click();
+      harness.detectChanges();
+      expect(root().querySelector('app-import-confirm-modal')!.textContent).toContain('Cargar 3 registros');
+      confirmButton().click();
+      http.expectOne(`${BASE}/${view.public_id}/confirm`).flush({ success: true, data: { revision: 5, confirmed_revision: 5, status: 'queued' } });
+      await answerReview({ ...view, status: 'queued', can_confirm: false });
+      expect(root().querySelector('app-import-confirm-modal')).toBeNull();
+      expect(shell().querySelector('app-import-apply-step h1')!.textContent).toContain('Cargando tus datos');
+      expect(buttonByText('Descartar importación', shell())).toBeDefined();
+    });
+
+    it('si cambió mientras se revisaba, el modal se cierra y Revisar muestra la franja', async () => {
+      const view = importReviewFixture();
+      await open(view);
+      await answerReview(view);
+      root().querySelector<HTMLButtonElement>('app-import-review-step [data-testid="primary"] button')!.click();
+      harness.detectChanges();
+      confirmButton().click();
+      http
+        .expectOne(`${BASE}/${view.public_id}/confirm`)
+        .flush({ error_code: 'IMPORT_RUN_REVISION_CONFLICT', message: 'x' }, { status: 409, statusText: 'x' });
+      harness.detectChanges();
+      expect(root().querySelector('app-import-confirm-modal')).toBeNull();
+      expect(shell().textContent).toContain('Los datos cambiaron mientras revisabas');
+      await answerReview(view);
+    });
+  });
 
   it('«Subir de nuevo» abre new con el mismo contexto', async () => {
     await open(importRunViewFixture({ status: 'failed', failure_code: 'upload_unverified', context_hint: 'products' }));

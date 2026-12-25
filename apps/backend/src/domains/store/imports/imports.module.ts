@@ -39,8 +39,8 @@ import { ImportAiCostEstimator } from './ai/import-ai-cost-estimator';
 import {
   GenericDocumentExtractor,
   ImportAiReadPause,
-  StateImportAiReadPause,
 } from './extract/document/generic-document.extractor';
+import { AiPauseService } from './analysis/ai-pause.service';
 import { ImportAiLaneDispatcher } from './analysis/import-ai-lane.dispatcher';
 import { ImportAiLaneSlotsService } from './analysis/import-ai-lane-slots.service';
 import { ImportProgressPublisher } from './progress/import-progress.publisher';
@@ -98,7 +98,8 @@ import { ImportStockEntryCheck } from './accounting/import-stock-entry.check';
  *   `ImportAiLaneDispatcher` once `ai_consent` exists). `AiEstimatePort`
  *   is `ImportAiCostEstimator` (u4-04); `ImportAiLaneReader` is the
  *   generic document reader of u4-02 (`extract/document/`), and
- *   `ImportAiReadPause` only moves the run until u4-05 binds the full pause.
+ *   `ImportAiReadPause` is `AiPauseService` (u4-05: pause, `ai-resume`, the
+ *   resume barrier of the deferred jobs and the actions of the pauses).
  * - u6-24: stages 3–7 of the fast lane (`ImportTableAnalysisService`): the
  *   cascade (`IMPORT_CASCADE_PROVIDERS`, on the same registry the adapters
  *   fill) with the source-system profiles (`IMPORT_SOURCE_PROFILE_PROVIDERS`)
@@ -198,7 +199,8 @@ import { ImportStockEntryCheck } from './accounting/import-stock-entry.check';
     { provide: AiEstimatePort, useClass: ImportAiCostEstimator },
     AiConsentService,
     { provide: ImportAiLaneReader, useClass: GenericDocumentExtractor },
-    { provide: ImportAiReadPause, useClass: StateImportAiReadPause },
+    AiPauseService,
+    { provide: ImportAiReadPause, useExisting: AiPauseService },
     ...IMPORT_STAGING_PROVIDERS,
     ImportApplyRepository,
     ImportApplyLockService,

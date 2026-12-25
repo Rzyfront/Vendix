@@ -4,9 +4,11 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { ImportStockEntryCheck } from '../accounting/import-stock-entry.check';
 import { stockColumnMovement } from '../apply/import-apply.types';
 import { AiConsentService } from '../ai/ai-consent.service';
+import { AiPauseService } from '../analysis/ai-pause.service';
 import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
 import { maskClassifierCell } from '../classify/masker';
 import {
+  IMPORT_ALL_OR_NOTHING_TARGETS,
   IMPORT_LIMITS,
   importCanContinueUntil,
   importRunCanExtend,
@@ -165,6 +167,9 @@ export interface StagingSourceRecord {
   ai_batches: unknown;
   row_count_estimate: number | null;
   origin_ref: string | null;
+  archive_key: string | null;
+  archived_at: Date | null;
+  archive_deleted_at: Date | null;
 }
 
 export interface StagingRowsQuery {
@@ -316,6 +321,8 @@ export class ImportRunViewService {
     @Optional() private readonly stockEntry?: ImportStockEntryCheck,
     /** u5-10: files already loaded (absent in unit specs). */
     @Optional() private readonly duplicates?: ImportDuplicateFileCheck,
+    /** u4-05: actions of the AI pauses (`ai_quota`, `subscription_state`, §8.5). */
+    @Optional() private readonly aiPause?: AiPauseService,
   ) {}
 
   // ─── Run view ───────────────────────────────────────────────────────────
@@ -401,7 +408,9 @@ export class ImportRunViewService {
       status,
       needs_input_reason: status === 'needs_input' ? reason : null,
       failure_code: status === 'failed' ? ((run.failure_code as ImportRunFailureCode | null) ?? null) : null,
-      available_actions: isAuthor ? this.actionsOf(run, sources, plan.ai_plan_enabled, canContinueUntil, ai?.actions ?? null) : [],
+      available_actions: isAuthor
+        ? this.actionsOf(run, sources, plan.ai_plan_enabled, canContinueUntil, ai?.actions ?? null, await this.pauseActions(run, sources))
+        : [],
       revision: run.revision,
       // While an edit is still writing its staging the preview is not whole (§7.6).
       // Part 2 of «Dividir» waits until part 1 ends (§12.1).
@@ -709,6 +718,10 @@ export class ImportRunViewService {
     // A file added or corrected after the analysis waits for «Analizar».
     if (importPendingAnalysis(run).length > 0) return false;
     if (open.some((d) => d.table_id === null)) return false;
+    // D9: an accounting table loads whole or not at all. A row with an error
+    // has to be fixed or excluded (or its table left out) first.
+    const wholeOrNothing = (t: StagingTableRecord): boolean => IMPORT_ALL_OR_NOTHING_TARGETS.includes(t.target_key ?? '');
+    if (tables.some((t) => this.isIncluded(t) && wholeOrNothing(t) && (counts.get(t.id.toString())?.error ?? 0) > 0)) return false;
     const failedSources = new Set(sources.filter((s) => failedPagesOf(s.pages_failed_ai).length > 0).map((s) => s.id));
     if (this.confirmMode(run, tables, open, counts) === 'save_only') {
       // Nothing to load: the file is kept whole, once it was read (§18.2).
@@ -1087,9 +1100,25 @@ export class ImportRunViewService {
       ...(failures.has(s.id)
         ? { status: 'failed', error: { code: failures.get(s.id) as ImportSourceErrorCode } }
         : { status: pending && s.storage_status === 'stored' ? 'pending_analysis' : s.storage_status }),
+      original: s.archive_deleted_at ? 'deleted' : s.archive_key && s.archived_at ? 'kept' : 'none',
       ...(duplicate_of ? { duplicate_of } : {}),
       ...(limit ? { row_limit: limit } : {}),
     };
+  }
+
+  /** §8.5 actions of a run paused by the AI (live pool); `null` otherwise. */
+  private async pauseActions(
+    run: StagingRunRecord,
+    sources: StagingSourceRecord[],
+  ): Promise<ImportRunActionId[] | null> {
+    const reason = run.needs_input_reason;
+    if (!this.aiPause || run.status !== 'needs_input') return null;
+    if (reason !== 'ai_quota' && reason !== 'subscription_state') return null;
+    const resetsAt = (run as StagingRunRecord & { ai_resets_at?: Date | null }).ai_resets_at ?? null;
+    return this.aiPause.actionsFor(
+      { ...run, ai_resets_at: resetsAt },
+      sources.map((s) => ({ id: s.id, storage_status: s.storage_status, pages_pending: s.pages_pending ?? [] })),
+    );
   }
 
   /** Ids of §8.5 / §14.9 the author can act on now; others get `[]`. */
@@ -1100,6 +1129,8 @@ export class ImportRunViewService {
     canContinueUntil: Date | null,
     /** §8.4 actions of `ai_consent` computed with the live balance (u4-04). */
     consentActions: ImportRunActionId[] | null = null,
+    /** §8.5 actions of `ai_quota` / `subscription_state` with the live pool (u4-05). */
+    pauseActions: ImportRunActionId[] | null = null,
   ): ImportRunActionId[] {
     const out = new Set<ImportRunActionId>();
     const reason = run.needs_input_reason;
@@ -1113,17 +1144,18 @@ export class ImportRunViewService {
         }
         out.add('skip_ai');
         out.add('manual_entry');
+      } else if ((reason === 'ai_quota' || reason === 'subscription_state') && pauseActions) {
+        pauseActions.forEach((id) => out.add(id));
       } else if (reason === 'ai_quota') {
-        out.add('resume_now');
-        out.add('resume_at_reset');
-        out.add('buy_topup');
+        out.add('continue_partial');
         out.add('manual_entry');
       } else if (reason === 'ai_unavailable') {
         out.add('skip_ai');
         out.add('manual_entry');
       } else if (reason === 'subscription_state') {
+        // Never a top-up: the subscription blocks, not the balance (§8.5).
         out.add('go_to_subscription');
-        out.add('manual_entry');
+        out.add('skip_ai');
       }
     }
     if (this.access.isEditable(run) && sources.some((s) => failedPagesOf(s.pages_failed_ai).length > 0)) {

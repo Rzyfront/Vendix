@@ -461,6 +461,7 @@ jobs:
             src/domains/store/bulk-import/handlers/memberships-bulk-import.handler.spec.ts
             src/domains/store/bulk-import/handlers/menu-items-bulk-import.handler.spec.ts
             src/domains/store/accounting/journal-entries/journal-entries.import-entries.spec.ts
+            src/domains/store/accounting/chart-of-accounts/chart-of-accounts.import-for-entity.spec.ts
             src/domains/store/bulk-uploads/bulk-upload-jobs.service.spec.ts
           )
           missing=0
@@ -1009,7 +1010,10 @@ jobs:
           src/domains/store/bulk-import/bulk-import.module.spec.ts
           src/domains/store/imports/adapters/party/party-import-targets.postgres.spec.ts
           src/domains/store/imports/adapters/party/party-import-targets.runner.postgres.spec.ts
+          src/domains/store/imports/adapters/accounting/chart-of-accounts.import-target.spec.ts
+          src/domains/store/imports/adapters/accounting/chart-of-accounts.runner.postgres.spec.ts
           src/domains/store/imports/analysis/import-table-analysis.postgres.spec.ts
+          src/domains/store/imports/analysis/ai-pause.postgres.spec.ts
           src/domains/store/imports/match/import-existing.postgres.spec.ts
           src/domains/store/imports/cleanup/import-store-purge.spec.ts
           src/domains/store/imports/runs/import-run-control.service.spec.ts

@@ -151,15 +151,13 @@ export class ImportRevertRunner {
     if (!revert || revert.public_id !== data.revert_public_id || !['queued', 'running'].includes(revert.status)) {
       return 'skipped';
     }
+    const stores = await this.otherStores(run, revert);
     const state: RevertState = {
       data,
       jobId,
       run,
       revert,
-      keys: this.locks.keysFor(
-        [{ store_id: run.store_id, targets: revert.scope_detail.targets }],
-        run.org_scope ? run.organization_id : undefined,
-      ),
+      keys: this.keysOf(run, revert, stores),
       started: this.clock.now(),
       cadence: new ImportProgressCadence(() => this.clock.now()),
       stage: run.stage_progress.filter((s) => s.stage !== 'revert'),
@@ -180,6 +178,12 @@ export class ImportRevertRunner {
     const left = scope.filter((i) => i.revert_id !== revert.id);
     if (!importRevertCanSeeRun(run, data.user_id, granted) || importRevertMissingPermissions(left, granted).length > 0) {
       return this.finish(state, 'forbidden', revert.status === 'running');
+    }
+    // Like its load (§5.5): the permission is read in every store it writes.
+    for (const storeId of stores) {
+      if (importRevertMissingPermissions(left, await this.permissions.current(data, storeId)).length > 0) {
+        return this.finish(state, 'forbidden', revert.status === 'running');
+      }
     }
 
     if (revert.status === 'queued') {
@@ -230,6 +234,22 @@ export class ImportRevertRunner {
     } finally {
       clearInterval(heartbeat);
     }
+  }
+
+  /** Organization run (u3-19): the stores its undo writes besides the one of the run. */
+  private async otherStores(run: ImportRevertRunRow, revert: ImportRevertRow): Promise<number[]> {
+    if (!run.org_scope) return [];
+    const stores = await this.store.affectedStoreIds(this.tx.base(), run, revert.scope_detail.item_ids ?? null);
+    return stores.filter((id) => id !== run.store_id);
+  }
+
+  /** The same locks as a load: in every store it writes and, for the central warehouse, the organization. */
+  private keysOf(run: ImportRevertRunRow, revert: ImportRevertRow, stores: readonly number[]): string[] {
+    const { targets } = revert.scope_detail;
+    return this.locks.keysFor(
+      [run.store_id, ...stores].map((store_id) => ({ store_id, targets })),
+      run.org_scope ? run.organization_id : undefined,
+    );
   }
 
   /** Items of this undo: its expanded ids, or every live item for «Todo» (§4.6). */
@@ -488,10 +508,7 @@ export class ImportRevertRunner {
       jobId: run.apply_job_id ?? '',
       run,
       revert,
-      keys: this.locks.keysFor(
-        [{ store_id: run.store_id, targets: revert.scope_detail.targets }],
-        run.org_scope ? run.organization_id : undefined,
-      ),
+      keys: this.keysOf(run, revert, await this.otherStores(run, revert)),
       started: this.clock.now(),
       cadence: new ImportProgressCadence(() => this.clock.now()),
       stage: run.stage_progress.filter((s) => s.stage !== 'revert'),

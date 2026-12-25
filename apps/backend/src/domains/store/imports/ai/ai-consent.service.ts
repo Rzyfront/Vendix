@@ -9,7 +9,8 @@ import { AiTopupService } from '../../subscriptions/services/ai-topup.service';
 import { AiEstimatePort, type ImportAiWork } from '../analysis/ai-estimate.port';
 import { hasRegisteredAiConsent } from '../analysis/ai-consent';
 import { ImportAiLaneDispatcher } from '../analysis/import-ai-lane.dispatcher';
-import { IMPORT_LIMITS } from '../contracts/import-decisions';
+import { AiPauseService, IMPORT_AI_RESET_AFTER_DRAFT_MESSAGE } from '../analysis/ai-pause.service';
+import { IMPORT_LIMITS, importAiResetFitsDraft } from '../contracts/import-decisions';
 import {
   IMPORT_DEFERRED_KINDS,
   type AiReadMode,
@@ -131,6 +132,13 @@ export interface ImportAiReadRequest {
   mode: AiReadMode;
   ranges?: ImportAiRange[];
   revision: number;
+  /**
+   * `read_at_reset` («Leer cuando vuelva tu saldo», u4-05, §8.4 punto 2):
+   * with the balance at 0 the acceptance is recorded and the run waits in
+   * `needs_input/ai_quota` until the renewal, when one deferred job reads.
+   * With balance available it reads now, as without the flag.
+   */
+  at_reset?: boolean;
 }
 
 export interface ImportAiReadResult {
@@ -196,6 +204,8 @@ export class AiConsentService {
     private readonly estimator: AiEstimatePort,
     private readonly pool: AiPoolService,
     @Optional() private readonly topups?: AiTopupService,
+    /** u4-05: `read_at_reset` waits in `ai_quota` with a deferred resume. */
+    @Optional() private readonly pauses?: AiPauseService,
   ) {}
 
   // ─── Live balance ─────────────────────────────────────────────────────────
@@ -275,7 +285,10 @@ export class AiConsentService {
    * acceptance) is shown only while the run waits for the acceptance.
    */
   async forView(
-    run: Pick<StagingRunRecord, 'store_id' | 'status' | 'needs_input_reason' | 'ai_consent'>,
+    run: Pick<StagingRunRecord, 'store_id' | 'status' | 'needs_input_reason' | 'ai_consent' | 'created_at'> & {
+      /** `ai_quota`: the renewal the pause waits for (u4-05). */
+      ai_resets_at?: Date | null;
+    },
     sources: readonly (ProviderNoteSource & { id: number; pages_pending: number[] })[],
   ): Promise<{
     ai_consent: ImportAiConsentCardView | null;
@@ -290,6 +303,16 @@ export class AiConsentService {
     if (!waiting && !registered) return { ai_consent: null, actions: null, balance: null };
 
     const balance = await this.balance(run.store_id);
+    // A paused reading shows the date it waits for (the one its scheduled
+    // resume uses); once past, the live one.
+    const pausedUntil =
+      run.needs_input_reason === 'ai_quota' &&
+      balance.blocking_cap !== 0 &&
+      run.ai_resets_at &&
+      run.ai_resets_at.getTime() > Date.now()
+        ? run.ai_resets_at.toISOString()
+        : null;
+    const resetsAt = balance.state === 'ok' ? null : (pausedUntil ?? (balance.state === 'exhausted' ? balance.resets_at : null));
     let card: ImportAiConsentCardView | null = null;
     let fitsPages: number | null = null;
     if (stored && estimate) {
@@ -323,7 +346,7 @@ export class AiConsentService {
             : estimate.tokens_with_margin,
           balance,
         ),
-        ...(balance.state === 'exhausted' && balance.resets_at ? { resets_at: balance.resets_at } : {}),
+        ...(resetsAt ? { resets_at: resetsAt } : {}),
         read_range_pages: fitsPages,
       };
     }
@@ -333,7 +356,7 @@ export class AiConsentService {
     // still go out and `ai-read` estimates what is accepted.
     return {
       ai_consent: card,
-      actions: waiting ? this.consentActions(estimate, balance, fitsPages, sources) : null,
+      actions: waiting ? this.consentActions(estimate, balance, fitsPages, sources, run.created_at) : null,
       balance,
     };
   }
@@ -344,6 +367,7 @@ export class AiConsentService {
     balance: ImportAiBalance,
     fitsPages: number | null,
     sources: readonly (ProviderNoteSource & { pages_pending: number[] })[],
+    createdAt: Date,
   ): ImportRunActionId[] {
     const fits = !estimate || balance.state === 'unknown' || (balance.available ?? 0) >= estimate.tokens_with_margin;
     const out: ImportRunActionId[] = [];
@@ -354,10 +378,25 @@ export class AiConsentService {
       else out.push('read_all');
     } else {
       if ((fitsPages ?? 0) >= 1) out.push('read_range');
+      // u4-05: with the balance at 0, «Leer cuando vuelva tu saldo» only
+      // while that renewal fits the draft's life (§8.4 punto 2).
+      // It accepts everything pending, so over the per-run limits (7.4)
+      // `ai-read` would answer 422 `over_limit`: a range must be chosen.
+      if (!this.overLimits(sources) && AiConsentService.canReadAtReset(balance, createdAt)) out.push('read_at_reset');
       if ((balance.blocking_cap ?? 0) > 0) out.push('buy_topup');
     }
     out.push('skip_ai', 'manual_entry');
     return out;
+  }
+
+  /** Balance at 0 of a plan with AI whose renewal fits the draft (`read_at_reset`). */
+  private static canReadAtReset(balance: ImportAiBalance, createdAt: Date): boolean {
+    return (
+      balance.state === 'exhausted' &&
+      (balance.blocking_cap ?? 0) > 0 &&
+      !!balance.resets_at &&
+      importAiResetFitsDraft(createdAt, balance.resets_at)
+    );
   }
 
   private overLimits(sources: readonly (ProviderNoteSource & { pages_pending: number[] })[]): boolean {
@@ -376,7 +415,12 @@ export class AiConsentService {
     const run = await this.access.authored(publicId);
     const waitingConsent = run.status === 'needs_input' && run.needs_input_reason === 'ai_consent';
     const unavailable = run.status === 'needs_input' && run.needs_input_reason === 'ai_unavailable';
-    if (body.mode === 'skip' ? !(waitingConsent || unavailable) : !waitingConsent) {
+    // u4-05: «Continuar con lo leído» (`ai_quota`) and «Seguir sin IA»
+    // (`subscription_state`) are this same `skip` (§14.9).
+    const paused =
+      run.status === 'needs_input' &&
+      (run.needs_input_reason === 'ai_quota' || run.needs_input_reason === 'subscription_state');
+    if (body.mode === 'skip' ? !(waitingConsent || unavailable || paused) : !waitingConsent) {
       throw new VendixHttpException(
         ErrorCodes.IMPORT_RUN_STATE_CONFLICT,
         unavailable ? 'Tu plan no incluye saldo de IA: sigue sin IA o escríbelo a mano.' : undefined,
@@ -410,7 +454,11 @@ export class AiConsentService {
         'Tu plan no incluye saldo de IA: sigue sin IA o escríbelo a mano.',
       );
     }
-    if (balance.state === 'exhausted') {
+    const atReset = body.at_reset === true && balance.state === 'exhausted';
+    if (atReset && !AiConsentService.canReadAtReset(balance, run.created_at)) {
+      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, IMPORT_AI_RESET_AFTER_DRAFT_MESSAGE);
+    }
+    if (balance.state === 'exhausted' && !atReset) {
       throw new VendixHttpException(ErrorCodes.IMPORT_AI_QUOTA_STILL_PAUSED, undefined, {
         resets_at: balance.resets_at,
       });
@@ -443,12 +491,20 @@ export class AiConsentService {
     };
 
     const snapshot = sources.map((s) => ({ id: s.id, pages_pending: s.pages_pending, ai_batches: s.ai_batches }));
+    if (atReset) {
+      return this.readAtReset(run, body.revision, consent, new Date(balance.resets_at as string), {
+        sources,
+        pendingOf,
+        selection,
+        snapshot,
+      });
+    }
     const bumped = await this.access.edit(run, body.revision, async (next) => {
       // The run moves FIRST: if the process dies before the sources are
       // written, the acceptance (with its ranges) is already the only thing
       // the AI lane reads (it filters `pages_pending` by `ai_consent.ranges`),
-      // so no page outside it is read, and the reconciler (u2-07) recovers a
-      // run left `analyzing` without a job. The opposite order could leave
+      // so no page outside it is read; a run left `analyzing` without a job
+      // is closed by the draft's life (cleanup). The opposite order could leave
       // the card waiting with pages already moved to `excluded`.
       const moved = await this.prisma.import_runs.updateMany({
         where: { id: run.id, revision: next.revision, status: 'needs_input', needs_input_reason: 'ai_consent' },
@@ -456,6 +512,8 @@ export class AiConsentService {
           status: 'analyzing',
           needs_input_reason: null,
           ai_consent: consent as unknown as Prisma.InputJsonValue,
+          // A resume scheduled in an earlier pause belongs to no one now.
+          ai_resume_job_id: null,
         },
       });
       if ((moved?.count ?? 0) === 0) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
@@ -486,10 +544,105 @@ export class AiConsentService {
       await this.rollback(run, bumped.revision, run.ai_consent ?? null, snapshot);
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_ENQUEUE_FAILED);
     }
+    // «Reanudar a las <hora>» of an earlier pause, left behind by a new
+    // analysis: this acceptance replaces it (its barrier stops it anyway).
+    const pauseSeq = (run as StagingRunRecord & { ai_pause_seq?: number | null }).ai_pause_seq ?? 0;
+    if (pauseSeq > 0) await this.dispatcher.removeResume(run.public_id, pauseSeq).catch(() => false);
     return { revision: bumped.revision, status: 'analyzing', needs_input_reason: null };
   }
 
-  /** `skip`: pending AI pages → `excluded`; the E2 tables are not touched. */
+  /**
+   * `read_at_reset` (u4-05, §8.4 punto 2): the acceptance is recorded and the
+   * run waits in `needs_input/ai_quota` (new `ai_pause_seq`, `ai_resets_at`,
+   * automatic extension) with ONE deferred job at the renewal. Nothing is
+   * read nor charged now; a job that cannot be queued puts the card back.
+   */
+  private async readAtReset(
+    run: StagingRunRecord,
+    revision: number,
+    consent: ImportAiConsent,
+    resetsAt: Date,
+    work: {
+      sources: ConsentSourceRow[];
+      pendingOf: Map<number, number[]>;
+      selection: Map<number, number[]>;
+      snapshot: { id: number; pages_pending: number[]; ai_batches: unknown }[];
+    },
+  ): Promise<ImportAiReadResult> {
+    const pauses = this.pauses;
+    if (!pauses) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
+    const paused = run as StagingRunRecord & { ai_pause_seq?: number | null };
+    const entered = await this.access.edit(run, revision, async (next) => {
+      const seq = await pauses.enterFromConsent(
+        {
+          id: run.id,
+          store_id: run.store_id,
+          created_at: run.created_at,
+          // The life the edit just set: the extension never shortens it.
+          expires_at: next.expires_at,
+          ai_pause_seq: paused.ai_pause_seq ?? 0,
+        },
+        next.revision,
+        consent,
+        resetsAt,
+      );
+      if (seq === null) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
+      try {
+        await this.excludeNotAccepted(run, work.sources, work.pendingOf, work.selection, next.revision, consent);
+      } catch (error) {
+        await this.rollbackAtReset(run, next.revision, seq, work.snapshot);
+        throw error;
+      }
+      return { revision: next.revision, seq };
+    });
+    try {
+      await pauses.scheduleAfterConsent(run, entered.seq, resetsAt);
+    } catch (error) {
+      this.logger.error(
+        `[AiConsent] run=${run.public_id} read_at_reset not scheduled: ${(error as Error)?.message ?? error}`,
+      );
+      await this.rollbackAtReset(run, entered.revision, entered.seq, work.snapshot);
+      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_ENQUEUE_FAILED);
+    }
+    return { revision: entered.revision, status: 'needs_input', needs_input_reason: 'ai_quota' };
+  }
+
+  /** `read_at_reset` that could not be scheduled: back to the card as it was. */
+  private async rollbackAtReset(
+    run: StagingRunRecord,
+    revision: number,
+    pauseSeq: number,
+    snapshot: { id: number; pages_pending: number[]; ai_batches: unknown }[],
+  ): Promise<void> {
+    try {
+      const previous = run.ai_consent;
+      const moved = await this.prisma.import_runs.updateMany({
+        where: {
+          id: run.id,
+          revision,
+          status: 'needs_input',
+          needs_input_reason: 'ai_quota',
+          ai_pause_seq: pauseSeq,
+        },
+        data: {
+          needs_input_reason: 'ai_consent',
+          ai_resets_at: null,
+          ai_resume_job_id: null,
+          ai_consent: previous == null ? Prisma.DbNull : (previous as Prisma.InputJsonValue),
+        },
+      });
+      if ((moved?.count ?? 0) === 0) return;
+      await this.restoreSources(run, snapshot);
+    } catch (error) {
+      this.logger.error(`[AiConsent] run=${run.public_id} read_at_reset rollback failed: ${(error as Error)?.message ?? error}`);
+    }
+  }
+
+  /**
+   * `skip`: pending AI pages → `excluded`; the E2 tables are not touched. From
+   * `ai_quota` («Continuar con lo leído») the pages already read stay and the
+   * deferred resume of that pause is removed (its barrier would stop it anyway).
+   */
   private async skip(
     run: StagingRunRecord,
     sources: ConsentSourceRow[],
@@ -504,6 +657,10 @@ export class AiConsentService {
       });
       return this.decisions.settle(bumped, { leaveAiWait: true });
     });
+    const pauseSeq = (run as StagingRunRecord & { ai_pause_seq?: number | null }).ai_pause_seq;
+    if (run.needs_input_reason === 'ai_quota' && typeof pauseSeq === 'number') {
+      await this.dispatcher.removeResume(run.public_id, pauseSeq).catch(() => false);
+    }
     return {
       revision: settled.revision,
       status: settled.status as ImportAiReadResult['status'],
@@ -575,7 +732,7 @@ export class AiConsentService {
       if ((moved?.count ?? 0) === 0) return;
       await this.restoreSources(run, snapshot);
     } catch (error) {
-      // The reconciler (u2-07) recovers a run left `analyzing` without a job.
+      // The run stays `analyzing` without a job until the draft's life ends.
       this.logger.error(`[AiConsent] run=${run.public_id} rollback failed: ${(error as Error)?.message ?? error}`);
     }
   }

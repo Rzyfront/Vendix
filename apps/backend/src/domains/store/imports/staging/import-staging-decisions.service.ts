@@ -74,8 +74,17 @@ const TYPED_CONFIRMATION_VALUES: Readonly<Partial<Record<ImportDecisionKind, rea
   opening_exists: ['load_anyway'],
   opening_overlap: ['load_anyway'],
   auto_entries_overlap: ['import_anyway'],
+  puc_leaf_with_entries: ['create'],
   puc_leaf_mapped: ['create'],
 };
+
+/** The card is now about accounts it did not list (`details.accounts`, cut at a maximum, and their `count`). */
+function listsMore(suggested: unknown, details: Record<string, unknown> | undefined): boolean {
+  const before = fieldOf<Record<string, unknown> | null>(suggested, 'details');
+  const listed = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+  const known = new Set(listed(before?.accounts));
+  return listed(details?.accounts).some((a) => !known.has(a)) || Number(details?.count ?? 0) > Number(before?.count ?? 0);
+}
 
 /**
  * Decision cards of the staging and the «revisión» rule of §13.2: a run with
@@ -124,7 +133,8 @@ export class ImportStagingDecisionsService {
 
   /**
    * Creates the card or refreshes its options/details, keeping what the
-   * person already chose when the value is still offered.
+   * person already chose when the value is still offered. A typed confirmation
+   * only covers the accounts its card listed: with new ones it asks again.
    */
   async ensure(run: StagingRunRecord, draft: StagingDecisionDraft): Promise<StagingDecisionRecord> {
     const existing = await this.find(run.id, draft.table_id, draft.kind, draft.column);
@@ -135,7 +145,10 @@ export class ImportStagingDecisionsService {
     });
     if (existing) {
       const chosen = valueOf(existing.chosen);
-      const stillOffered = !!chosen && draft.options.some((o) => o.value === chosen);
+      const stillOffered =
+        !!chosen &&
+        draft.options.some((o) => o.value === chosen) &&
+        !(this.requiresTypedConfirmation(draft.kind, chosen) && listsMore(existing.suggested, draft.details));
       await this.prisma.import_decisions.updateMany({
         where: { id: existing.id, run_id: run.id },
         data: {
@@ -255,7 +268,7 @@ export class ImportStagingDecisionsService {
   /**
    * «revisión» after a change (§13.2): from `ready` / `needs_input(decisions)`
    * the run goes where its open cards say. From `needs_input(ai_unavailable |
-   * ai_consent | ai_quota)` it only moves when `leaveAiWait` (the person
+   * ai_consent | ai_quota | subscription_state)` it only moves when `leaveAiWait` (the person
    * removed the last page waiting for AI: «Escribir a mano», excluded pages).
    * Compare-and-set on status + reason; returns the run as it ended.
    */
@@ -264,7 +277,11 @@ export class ImportStagingDecisionsService {
     const inReview = run.status === 'ready' || (run.status === 'needs_input' && reason === 'decisions');
     const inAiWait =
       run.status === 'needs_input' &&
-      (reason === 'ai_unavailable' || reason === 'ai_consent' || reason === 'ai_quota');
+      (reason === 'ai_unavailable' ||
+        reason === 'ai_consent' ||
+        reason === 'ai_quota' ||
+        // u4-05: «Seguir sin IA» from a subscription blocked by state (§8.5).
+        reason === 'subscription_state');
     if (!inReview && !(inAiWait && opts.leaveAiWait)) return run;
 
     const blocking = await this.blockingOpen(run.id);

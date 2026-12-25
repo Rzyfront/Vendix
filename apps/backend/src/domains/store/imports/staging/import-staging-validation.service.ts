@@ -59,6 +59,8 @@ import {
   type StagingRowUpdate,
   type StagingRunRecord,
   type StagingTableRecord,
+  type ImportTargetCard,
+  type ImportValidationPass,
 } from './staging.types';
 
 /** Minimal handler surface the validation needs (registry entries, F0 or v2). */
@@ -75,6 +77,22 @@ interface ValidatingHandler {
       pass?: Map<string, unknown>;
     },
   ): Promise<ImportRowValidation[]>;
+  /** Key of a row in the file, when its `matchKeys` need normalizing to be compared; `null` = as written. */
+  matchKeyOf?(data: Record<string, unknown>): string | null;
+  /**
+   * Cards the target decides about its own table, and their kinds. Opened,
+   * refreshed or withdrawn with every validation. In such a table a row
+   * depends on the others (a PUC account on its parent), so it is always
+   * validated whole. A target that lists `reactivate_inactive` also decides
+   * its inactive records by itself.
+   */
+  decisionKinds?: readonly ImportDecisionKind[];
+  decisionCards?(scope: {
+    table_id: string;
+    run_id?: number;
+    movement?: MovementKind;
+    decisions?: Partial<Record<ImportDecisionKind, string>>;
+  } & ImportValidationPass): Promise<readonly ImportTargetCard[]>;
 }
 
 interface TableValidationContext {
@@ -109,6 +127,7 @@ const INITIAL_STOCK = 'initial_stock';
 type AsksLocation = Pick<InventoryAdjustmentsImportTarget, 'locationCard'>;
 
 const SEGMENT_TARGET = 'crm_segment_members';
+const ORG_STOCK_TARGET = 'org_inventory_adjustments';
 
 /** The segments target says which ones a table has to choose from. */
 type AsksSegment = Pick<CrmSegmentMembersImportTarget, 'segmentOptions'>;
@@ -233,7 +252,9 @@ export class ImportStagingValidationService {
       await this.resolvePage(ctx, rows);
     });
 
-    // 4. validateRows + reactivation, page by page.
+    // 4. Cards of the target, then validateRows + reactivation, page by page:
+    //    the rows are told with the answers that still hold.
+    await this.syncTargetCards(ctx);
     let personInactive = 0;
     await this.forEachPage(ctx, async (rows) => {
       personInactive += await this.validatePage(ctx, rows);
@@ -257,11 +278,13 @@ export class ImportStagingValidationService {
 
   /**
    * An edited subset and its siblings (rows that share an old or new match
-   * key): «editar una celda revalida la fila y sus hermanas».
+   * key): «editar una celda revalida la fila y sus hermanas». The whole
+   * table when its target decides it as one ({@link decidesWholeTable}).
    */
   async revalidateRows(run: StagingRunRecord, tableId: bigint, rowIds: bigint[]): Promise<void> {
     if (rowIds.length === 0) return;
     const ctx = await this.contextOf(run, tableId);
+    if (this.decidesWholeTable(ctx.table)) return this.revalidateTable(run, tableId);
     if (this.comparesWholeTable(ctx.table)) {
       await this.validateTable(run, tableId);
       return;
@@ -278,10 +301,11 @@ export class ImportStagingValidationService {
    * Two rows are the same member when they find the same customer, whatever
    * they say (his email in one, his phone in the other): no `match_key` tells
    * it, so an edit validates the whole table again. Otherwise the row left out
-   * for repeating the edited one would stay out.
+   * for repeating the edited one would stay out. The same with the warehouses
+   * of an organization, which a row names with or without its store (u3-19).
    */
   comparesWholeTable(table: Pick<StagingTableRecord, 'target_key'>): boolean {
-    return table.target_key === SEGMENT_TARGET;
+    return table.target_key === SEGMENT_TARGET || table.target_key === ORG_STOCK_TARGET;
   }
 
   /**
@@ -448,6 +472,16 @@ export class ImportStagingValidationService {
     await this.markHomonyms(run, tables, rows);
   }
 
+  /** A row of the table may change the verdict of any other (the hierarchy of the PUC). */
+  decidesWholeTable(table: StagingTableRecord): boolean {
+    return !!this.handlerOf(table)?.decisionCards;
+  }
+
+  /** The card is one the module of the table opens: its answer changes the rows. */
+  isTargetCard(table: StagingTableRecord, kind: string): boolean {
+    return (this.handlerOf(table)?.decisionKinds as readonly string[] | undefined)?.includes(kind) ?? false;
+  }
+
   // ─── Steps ──────────────────────────────────────────────────────────────
 
   private async contextOf(run: StagingRunRecord, tableId: bigint): Promise<TableValidationContext> {
@@ -460,6 +494,7 @@ export class ImportStagingValidationService {
     const target = table.target_key && isImportTargetKey(table.target_key) ? table.target_key : null;
     const handler = this.handlerOf(table);
     const existing = this.existingOf(table);
+    const decidesInactive = this.isTargetCard(table, 'reactivate_inactive');
     const mapped = readColumnMap(table.column_map)
       .filter((e) => !!e.field)
       .map((e) => ({ ref: entryRef(e), field: e.field as string }))
@@ -475,7 +510,7 @@ export class ImportStagingValidationService {
       handler,
       // With the rule of the repeated rows a record of the store, archived or
       // not, is never reactivated nor updated by the table.
-      lookup: !ignored && target && !existing ? (IMPORT_LOOKUPS[target] ?? null) : null,
+      lookup: !ignored && target && !existing && !decidesInactive ? (IMPORT_LOOKUPS[target] ?? null) : null,
       existing,
       notices: new Map(),
       decisions: await this.decisions.resolvedOf(run.id, tableId),
@@ -546,7 +581,7 @@ export class ImportStagingValidationService {
     // A missing SKU or supplier code comes from another cell of the row
     // before anything compares it (R21-4).
     const { data, issue: derived } = ctx.existing ? ctx.existing.deriveKeys(read) : { data: read, issue: undefined };
-    const match_key = ctx.handler ? matchKeyOf(data, ctx.handler.matchKeys) : null;
+    const match_key = ctx.handler ? (ctx.handler.matchKeyOf?.(data) ?? matchKeyOf(data, ctx.handler.matchKeys)) : null;
     if (row.excluded && !wasDropped) {
       return { id: row.id, data, match_key, status: 'excluded' };
     }
@@ -963,6 +998,30 @@ export class ImportStagingValidationService {
     if (!ctx.lookup) return row.existing_id;
     const hit = ctx.hits.get(Number(row.id));
     return hit && !hit.inactive ? hit.id : null;
+  }
+
+  /**
+   * Cards of the target over the whole table; the ones that no longer apply
+   * are withdrawn. A card that asks again takes its answer out of this pass,
+   * and what depended on it is worked out once more.
+   */
+  private async syncTargetCards(ctx: TableValidationContext): Promise<void> {
+    const { handler, run, table } = ctx;
+    if (!handler?.decisionCards) return;
+    const cards = await handler.decisionCards(this.scopeOf(ctx));
+    const reopened = new Set<string>();
+    for (const { kind, impact, options, message, details } of cards) {
+      const saved = await this.decisions.ensure(run, { kind, table_id: table.id, impact, options, details: { ...details, message } });
+      if (saved.status === 'open' && ctx.decisions[kind]) reopened.add(kind);
+    }
+    const open = new Set(cards.map((card) => card.kind));
+    for (const kind of handler.decisionKinds ?? []) {
+      if (!open.has(kind)) await this.decisions.obsolete(run.id, table.id, kind);
+    }
+    if (reopened.size === 0) return;
+    ctx.decisions = Object.fromEntries(Object.entries(ctx.decisions).filter(([kind]) => !reopened.has(kind)));
+    ctx.pass = new Map();
+    await this.syncTargetCards(ctx);
   }
 
   /**

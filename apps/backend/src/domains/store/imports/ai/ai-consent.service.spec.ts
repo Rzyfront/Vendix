@@ -577,10 +577,25 @@ describe('AiConsentService (u4-04, §7.2 E2e, §8.3, §8.4)', () => {
       expect(consent.available).toBe(0);
       expect(consent.percent_of_available).toBeNull();
       expect(consent.resets_at).toBe(resets);
-      expect(view.available_actions).toEqual(['buy_topup', 'skip_ai', 'manual_entry']);
+      // u4-05 (§8.4 punto 2): the renewal fits the draft → «Leer cuando vuelva tu saldo».
+      expect(view.available_actions).toEqual(['read_at_reset', 'buy_topup', 'skip_ai', 'manual_entry']);
       // all/range sin saldo → 409 y nada se encola.
       await expectError(asUser(AUTHOR, () => w.consent.read(run.public_id, { mode: 'all', revision: 3 })), 'IMPORT_AI_QUOTA_STILL_PAUSED');
       expect(w.queue.add).not.toHaveBeenCalled();
+    });
+
+    it('u4-08: saldo 0 con más de 50 páginas o más de 20 fotos → sin read_at_reset («todo» daría 422): hay que elegir', async () => {
+      const resets = new Date(Date.now() + 3_600_000).toISOString();
+      const empty = { windows: windows({ free: 0, resetsAt: resets }), topup: 0 };
+      const { view } = await viewWith(empty, 51);
+      expect(view.available_actions).toEqual(['buy_topup', 'skip_ai', 'manual_entry']);
+      expect((await viewWith(empty, 50)).view.available_actions).toContain('read_at_reset');
+
+      const w = build(empty);
+      const run = seedRun(w);
+      for (let i = 0; i < 21; i++) seedPhoto(w, run);
+      const photos = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+      expect(photos.available_actions).not.toContain('read_at_reset');
     });
 
     it('no alcanza → read_range con N precalculado, buy_topup y skip_ai', async () => {

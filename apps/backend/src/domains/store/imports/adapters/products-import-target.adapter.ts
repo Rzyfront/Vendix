@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import { RequestContextService } from '@common/context/request-context.service';
+import { generateSlug } from '@common/utils/slug.util';
 import type { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import type { BulkImportEntityHandler } from '../../bulk-import/bulk-import.types';
 import {
@@ -262,6 +263,9 @@ const WRITER_CHUNK = 100;
 
 /** Parent SKUs per query: a whole table may name more than the 32.767 parameters Postgres takes. */
 const PARENT_LOOKUP_CHUNK = 5_000;
+
+/** Length of `products.slug`. */
+const SLUG_MAX = 255;
 
 /** Variant axis columns (one variant per value; «S; M; L» splits on ; and |). */
 const VARIANT_AXIS_FIELDS = ['variant_size', 'variant_color', 'variant_diameter', 'variant_material'] as const;
@@ -3010,6 +3014,7 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportE
     });
     pending.length = 0;
     pending.push(...ready);
+    await this.giveFreeSlugs(pending, storeId, ctx.tx);
 
     const user = pending.length > 0 ? await this.writerUser(ctx) : null;
     for (let i = 0; i < pending.length; i += WRITER_CHUNK) {
@@ -3044,6 +3049,40 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportE
       if (out.get(group.head_row_id)?.status === 'error') await this.undoReactivation(ctx, item, productId);
     }
     return out;
+  }
+
+  /**
+   * The writer makes the web address (slug) from the name alone and rejects a
+   * repeated one, but a new SKU under a name already in use is a new product
+   * (§18.4.1), as «Revisar» says. The first one keeps the slug of the name;
+   * the others add their SKU to it.
+   */
+  private async giveFreeSlugs(
+    pending: readonly { group: ProductsPreviewGroup; payload: Record<string, unknown>; existingId: number | null }[],
+    storeId: number,
+    db: Db,
+  ): Promise<void> {
+    const ending = (base: string, end: string) => (end ? `${base.slice(0, SLUG_MAX - end.length - 1)}-${end}`.replace(/^-+/, '') : base);
+    const created = pending
+      .filter(({ existingId }) => existingId === null)
+      .map(({ group, payload }) => {
+        const base = generateSlug(String(payload.name ?? ''));
+        const withSku = ending(base, generateSlug(String(payload.sku ?? '')));
+        // The row id is the last resort: no other row has it.
+        return { payload, options: [base, withSku, ending(withSku, String(group.head_row_id))] };
+      });
+    if (created.length === 0) return;
+    const saved = (await db.products.findMany({
+      where: { store_id: storeId, state: { not: 'archived' }, slug: { in: [...new Set(created.flatMap((c) => c.options))] } },
+      select: { slug: true },
+    })) as { slug: string }[];
+    const taken = new Set(['', ...saved.map((p) => p.slug)]);
+    for (const { payload, options } of created) {
+      const free = options.find((slug) => !taken.has(slug));
+      if (free === undefined) continue;
+      taken.add(free);
+      if (free !== options[0]) payload.slug = free;
+    }
   }
 
   /**

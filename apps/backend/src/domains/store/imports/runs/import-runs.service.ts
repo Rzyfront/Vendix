@@ -65,6 +65,12 @@ export const IMPORT_AUDIT_ACTIONS = {
 export interface CreateImportRunInput {
   context?: ImportRunContext;
   origin: ImportRunOrigin;
+  /**
+   * `false` = the caller stores its files first and then asks for the analysis
+   * (`ImportRunLifecycleService.analyze`). An analysis enqueued before any
+   * file exists fails the run as soon as a worker takes it.
+   */
+  analyze?: boolean;
 }
 
 export interface ImportRunTransitionOptions {
@@ -129,7 +135,7 @@ export class ImportRunsService {
 
   // ─── HTTP flows ─────────────────────────────────────────────────────────
 
-  /** Creates the run (`uploaded`) and enqueues its analysis. */
+  /** Creates the run (`uploaded`) and enqueues its analysis, unless `analyze: false`. */
   async create(input: CreateImportRunInput): Promise<ImportRunView> {
     const ctx = this.requireTenant();
 
@@ -151,6 +157,31 @@ export class ImportRunsService {
       ),
     }));
 
+    if (input.analyze !== false) await this.enqueueFirstAnalysis(ctx, run, input.origin);
+
+    await this.audit.log({
+      userId: ctx.user_id,
+      storeId: ctx.store_id,
+      organizationId: ctx.organization_id,
+      action: IMPORT_AUDIT_ACTIONS.started,
+      resource: IMPORT_AUDIT_RESOURCE,
+      resourceId: run.id,
+      metadata: {
+        public_id: run.public_id,
+        origin: input.origin,
+        context: input.context ?? null,
+      },
+    });
+
+    return toImportRunView(run);
+  }
+
+  /** A queue failure leaves the run `failed` and answers `IMPORT_RUN_ENQUEUE_FAILED`. */
+  private async enqueueFirstAnalysis(
+    ctx: RequestContext & { store_id: number; organization_id: number; user_id: number },
+    run: ImportRunRow,
+    origin: ImportRunOrigin,
+  ): Promise<void> {
     const data: ImportAnalyzeJobData = {
       run_id: run.id,
       public_id: run.public_id,
@@ -167,7 +198,7 @@ export class ImportRunsService {
     try {
       await this.queue.add(
         IMPORT_ANALYZE_JOB_NAME,
-        withJobOrigin(data, `http:importador/${input.origin}`),
+        withJobOrigin(data, `http:importador/${origin}`),
         {
           jobId: importAnalyzeJobId(run.public_id, run.revision),
           attempts: 1,
@@ -185,22 +216,6 @@ export class ImportRunsService {
       });
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_ENQUEUE_FAILED);
     }
-
-    await this.audit.log({
-      userId: ctx.user_id,
-      storeId: ctx.store_id,
-      organizationId: ctx.organization_id,
-      action: IMPORT_AUDIT_ACTIONS.started,
-      resource: IMPORT_AUDIT_RESOURCE,
-      resourceId: run.id,
-      metadata: {
-        public_id: run.public_id,
-        origin: input.origin,
-        context: input.context ?? null,
-      },
-    });
-
-    return toImportRunView(run);
   }
 
   /** `GET store/imports/:public_id` (polling). */

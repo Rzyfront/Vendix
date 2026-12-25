@@ -7,7 +7,7 @@ import {
   importCanRevert,
   type ImportStagingRow,
 } from '../../contracts/imports-contract';
-import { CustomersImportTargetAdapter } from './customers-import-target.adapter';
+import { CustomersImportTargetAdapter, withCustomerPerson } from './customers-import-target.adapter';
 
 /**
  * T0.4 · f0-08 (odd/tasks/importador-universal.md, S4 · S7 · §4.2, §9.2).
@@ -304,6 +304,26 @@ describe('CustomersImportTargetAdapter — validateRows', () => {
     expect(codes(1)).toContain('missing_legal_name');
     expect(codes(2)).toContain('name_or_document_required');
     expect(codes(3)).toContain('missing_city');
+  });
+
+  it('takes the single name column of a company as its legal name, in the preview and in the load', async () => {
+    const { adapter } = setup();
+    const company = { document_type: 'NIT', document_number: '900123456', person_type: 'Persona jurídica' };
+    const rows = [
+      row(1, { ...company, full_name: 'Acme SAS' }),
+      row(2, company),
+      row(3, { document_type: 'NIT', document_number: '1020304050', person_type: 'Persona natural', full_name: 'Ana Torres' }),
+    ];
+    const out = await inStore(() => adapter.validateRows(rows, { table_id: '1', movement: 'create' }));
+    const codes = (id: number) => out.find((v) => v.row_id === id)?.issues.map((i) => i.code);
+    expect(codes(1)).not.toContain('missing_legal_name');
+    expect(codes(2)).toContain('missing_legal_name');
+    expect(codes(3)).not.toContain('missing_legal_name');
+
+    expect(withCustomerPerson(rows[0]).data).toMatchObject({ person_type: 'JURIDICA', legal_name: 'Acme SAS', full_name: 'Acme SAS' });
+    expect(withCustomerPerson(rows[2]).data).toMatchObject({ person_type: 'NATURAL', full_name: 'Ana Torres' });
+    expect(withCustomerPerson(rows[2]).data).not.toHaveProperty('legal_name');
+    expect(rows[0].data).toEqual({ ...company, full_name: 'Acme SAS' });
   });
 
   it('marks a repeated document or email as a duplicate even on rows with address, like the writer', async () => {
