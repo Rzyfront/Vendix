@@ -79,7 +79,8 @@ export const IMPORT_ANALYZE_RECHECK_MS = 4_000;
           <p class="sr-only" aria-live="polite">{{ announcement() }}</p>
         </section>
 
-        @if (!foreign()) {
+        <!-- «Está tardando…» already says the person can leave. -->
+        @if (!foreign() && !slow()) {
           <p class="text-xs text-text-secondary">{{ copy.canLeave }}</p>
         }
       }
@@ -99,6 +100,8 @@ export class AnalyzeStepComponent {
 
   /** The view carries the last stage, whether it came by stream or by polling. */
   private readonly position = computed(() => analyzePosition(this.store.view()?.message_key ?? ''));
+
+  readonly slow = computed(() => this.position().slow);
 
   readonly percent = computed(() => {
     const view = this.store.view();

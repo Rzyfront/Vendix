@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
@@ -15,6 +15,7 @@ import {
   isImportTargetKey,
   type FieldSpec,
   type ImportRelationTarget,
+  type ImportRunView,
   type ImportTargetKey,
   type MovementKind,
   type RelationSpec,
@@ -22,7 +23,7 @@ import {
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
 import { parseDateCell, parseNumberCell } from '../normalize/value-parsers';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
-import { ImportRunAccessService } from './import-run-access.service';
+import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
 import { ImportRunViewService, failedPagesOf, type StagingRowView, type StagingSourceRecord } from './import-run-view.service';
 import { ImportStagingDecisionsService, decisionColumn } from './import-staging-decisions.service';
 import { ImportStagingValidationService } from './import-staging-validation.service';
@@ -102,6 +103,8 @@ export interface StagingEditResult {
  */
 @Injectable()
 export class ImportStagingService {
+  private readonly logger = new Logger(ImportStagingService.name);
+
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly repo: ImportStagingRepository,
@@ -111,6 +114,41 @@ export class ImportStagingService {
     private readonly validation: ImportStagingValidationService,
     private readonly decisions: ImportStagingDecisionsService,
   ) {}
+
+  /**
+   * The run as whoever opens it sees it. The warehouses of the store can
+   * change after the review, with nobody touching the import: when its author
+   * comes back, the cards `location` (§5.3.2) follow the ones there are now.
+   * Nothing is written unless they changed, and a failure here leaves the
+   * preview as it was, still without «Cargar».
+   */
+  async open(run: StagingRunRecord): ReturnType<ImportRunViewService['view']> {
+    const seen = await this.view.view(run);
+    if (!this.access.isAuthor(run) || !this.access.isEditable(run) || stagingEditLease(run)) return seen;
+    try {
+      if (!(await this.locationsChanged(run, seen))) return seen;
+      await this.access.edit(run, run.revision, async (bumped) => {
+        await this.validation.refreshLocations(bumped);
+        await this.decisions.settle(bumped);
+      });
+    } catch (error) {
+      this.logger.warn(`Import run ${run.public_id}: warehouses not asked again: ${(error as Error)?.message}`);
+    }
+    return this.view.view(await this.access.reload(run));
+  }
+
+  /** Stock without a warehouse that no open card asks about, or an open card that offers other ones. */
+  private async locationsChanged(run: StagingRunRecord, seen: Pick<ImportRunView, 'decisions' | 'stock_entry'>): Promise<boolean> {
+    const cards = (seen.decisions ?? []).filter((d) => d.kind === 'location' && d.status === 'open');
+    if (cards.length === 0 && !seen.stock_entry?.without_location) return false;
+    const active = await this.prisma.inventory_locations.findMany({
+      where: { store_id: run.store_id, is_active: true },
+      select: { id: true },
+    });
+    if (cards.length === 0) return active.length > 0;
+    const ids = new Set(active.map((l) => String(l.id)));
+    return cards.some((card) => card.options.length !== ids.size || card.options.some((o) => !ids.has(o.value)));
+  }
 
   // ─── Rows ───────────────────────────────────────────────────────────────
 
@@ -745,6 +783,29 @@ export class ImportStagingService {
     });
   }
 
+  /**
+   * After «Quitar archivo» (u6-27): the stock sheets of the other files are
+   * validated again, because what they load is what the run creates. The file
+   * is already gone: a failure here is not one of the removal, and the load
+   * rejects by itself the stock of a product nobody creates.
+   */
+  async refreshStockSheets(publicId: string, revision: number): Promise<StagingEditResult> {
+    const run = await this.access.authored(publicId);
+    if (run.revision !== revision || !this.access.isEditable(run)) return { revision };
+    const tables = await this.view.tables(run.id);
+    if (!tables.some((t) => t.target_key === 'inventory_adjustments' && t.movement === 'initial_stock')) return { revision };
+    try {
+      return await this.access.edit(run, revision, async (bumped) => {
+        await this.validation.revalidateStockSheets(bumped, null);
+        await this.decisions.settle(bumped);
+        return { revision: bumped.revision };
+      });
+    } catch (error) {
+      this.logger.warn(`Import run ${publicId}: stock sheets not validated after removing a file: ${(error as Error)?.message}`);
+      return { revision: (await this.access.reload(run)).revision };
+    }
+  }
+
   // ─── Decisions ──────────────────────────────────────────────────────────
 
   /**
@@ -836,7 +897,7 @@ export class ImportStagingService {
             table.id,
             columns.map((c) => (c.ref === column ? { ...c, relation: undefined, decided_by: 'user' } : c)),
           );
-        } else if (['duplicate', 'reactivate_inactive', 'price_change'].includes(card.kind)) {
+        } else if (['duplicate', 'location', 'reactivate_inactive', 'price_change'].includes(card.kind)) {
           await this.validation.revalidateTable(bumped, table.id);
         }
       }
@@ -1029,6 +1090,8 @@ export class ImportStagingService {
       }
       // The other sheets of its file were compared with its rows.
       await this.validation.revalidateHomonyms(run, table);
+      // …and the stock sheets of the run with what it was going to create.
+      await this.validation.revalidateStockSheets(run, table);
       return;
     }
     const handler = this.registry.require(plan.target);

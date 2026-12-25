@@ -15,6 +15,7 @@ import type {
   MovementKind,
 } from '../contracts/imports-contract';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
+import type { ImportExistingVerdict } from '../match/import-existing.types';
 
 /**
  * Load job of the universal importer (odd/tasks/importador-universal.md §3.1
@@ -134,9 +135,14 @@ export interface ImportApplyRowResult extends ApplyRowResult {
   entity?: string;
   /** Item action; default from `status` (see `importItemActionOf`). */
   item_action?: ImportRunItemAction;
-  /** Movement really applied (`initial_stock` over stock → `stock_count`). */
+  /** Movement really applied. */
   movement?: MovementKind;
   warnings?: string[];
+  /**
+   * `skipped` over a record of the store (§18.4.2): the row stays in its table
+   * as «Ya existe», with the reason, as the preview would have left it.
+   */
+  existing?: Omit<Extract<ImportExistingVerdict, { kind: 'skip' }>, 'kind'>;
   /**
    * Every record the row wrote, already captured (`before`, `after`,
    * `after_hash`): the runner stores them as they come and builds no item of

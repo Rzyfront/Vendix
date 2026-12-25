@@ -411,6 +411,19 @@ export class ImportStagingRepository {
     return Number(rows[0]?.n ?? 0);
   }
 
+  /** `row_ledger.received` of the tables nobody loads, without bringing a ledger that may weigh several MB. */
+  async receivedRows(tenant: StagingTenant, runId: number): Promise<Map<string, number>> {
+    const ignored = [...STAGING_IGNORED_TABLE_STATUSES];
+    const rows = await importScopedQueryRaw<{ id: string; received: number }[]>(
+      this.client,
+      importScopedSql`
+      SELECT id::text AS id, (row_ledger ->> 'received')::int AS received FROM import_tables
+      WHERE ${tenantSql(storeScope(tenant))} AND run_id = ${runId}
+        AND status = ANY(${ignored}::text[]) AND row_ledger ->> 'received' IS NOT NULL`,
+    );
+    return new Map(rows.map((r) => [r.id, Number(r.received)]));
+  }
+
   /** Row counters of every table of a run in one `GROUP BY` (view counts). */
   async tableCounts(
     tenant: StagingTenant,

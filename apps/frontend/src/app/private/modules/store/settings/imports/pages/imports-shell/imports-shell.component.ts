@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, effect, inject } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { NavigationEnd, Router, RouterOutlet, type UrlTree } from '@angular/router';
 import { filter, map } from 'rxjs';
@@ -7,6 +7,8 @@ import {
   StickyHeaderComponent,
   type StickyHeaderTab,
 } from '../../../../../../../shared/components/sticky-header/sticky-header.component';
+import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
+import { IMPORT_PERMISSIONS } from '../../../../../../../shared/constants/imports-contract';
 import { importStatusBadge } from '../../components/import-status-badge/import-status-badge';
 import { IMPORT_COMMON_COPY } from '../../constants/copy/common';
 import {
@@ -38,6 +40,9 @@ export const IMPORTS_TABS: readonly StickyHeaderTab[] = [
     route: IMPORTS_HISTORY_ROUTE,
   },
 ];
+
+/** What opens «Historial» to someone who does not import. */
+const HISTORY_PERMISSIONS: readonly string[] = [IMPORT_PERMISSIONS.read, 'store:bulk_uploads:read'];
 
 /** First segment under the importer base (`new`, `history`, a `public_id` or none). */
 function importsChildOf(url: string, parseUrl: (url: string) => UrlTree): string | undefined {
@@ -77,7 +82,7 @@ export function importsSectionOf(url: string, parseUrl: (url: string) => UrlTree
         [showBackButton]="true"
         [backRoute]="back().route"
         [backQueryParams]="back().queryParams"
-        [tabs]="tabs"
+        [tabs]="tabs()"
         [activeTab]="activeTab()"
         [tabsAriaLabel]="copy.tabsAriaLabel"
         [badgeText]="badge()?.label ?? ''"
@@ -93,10 +98,22 @@ export function importsSectionOf(url: string, parseUrl: (url: string) => UrlTree
 })
 export class ImportsShellComponent {
   private readonly router = inject(Router);
+  private readonly auth = inject(AuthFacade);
   readonly store = inject(ImportRunStore);
 
   readonly copy = IMPORT_COMMON_COPY;
-  readonly tabs = [...IMPORTS_TABS];
+  /**
+   * Reads the history and cannot import (`store:imports:read` or
+   * `store:bulk_uploads:read` without `store:imports:use`): no «Nueva
+   * importación», which the server would refuse (§5.5).
+   */
+  readonly readOnly = computed(
+    () =>
+      !this.auth.isOwner() &&
+      !this.auth.hasPermission(IMPORT_PERMISSIONS.use) &&
+      HISTORY_PERMISSIONS.some((permission) => this.auth.hasPermission(permission)),
+  );
+  readonly tabs = computed(() => IMPORTS_TABS.filter((tab) => tab.id !== 'new' || !this.readOnly()));
 
   private readonly url = toSignal(
     this.router.events.pipe(
@@ -122,6 +139,7 @@ export class ImportsShellComponent {
   readonly activeTab = computed(() => {
     const section = this.section();
     if (section !== 'run') return section;
+    if (this.readOnly()) return 'history';
     const status = this.view()?.status;
     return status && IMPORT_CLOSING_STATUSES.includes(status) ? 'history' : 'new';
   });
@@ -145,4 +163,12 @@ export class ImportsShellComponent {
       parseImportReturn(this.store.returnTo(), parse) ?? { route: fallback, queryParams: {} }
     );
   });
+
+  constructor() {
+    effect(() => {
+      if (this.readOnly() && this.section() === 'new') {
+        void this.router.navigate([IMPORTS_HISTORY_ROUTE], { replaceUrl: true });
+      }
+    });
+  }
 }

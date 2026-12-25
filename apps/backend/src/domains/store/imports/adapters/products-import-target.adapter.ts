@@ -14,6 +14,7 @@ import {
 } from '../../bulk-import/handlers/product-tree.util';
 import { BULK_ENTITY_PROFILES } from '../../bulk-import/services/bulk-column-mapper.service';
 import type { ProductsBulkService } from '../../products/products-bulk.service';
+import { INITIAL_QUANTITY_NOT_FOR_PREPARED } from '../../products/services/product-kitchen-fields.util';
 import { parseProductTypeCell } from '../../products/services/product-type-cell.util';
 import { salesTaxTypeWhere } from '../../taxes/utils/sales-tax-type.util';
 import { cleanupVariantForeignKeys } from '../../products/services/product-variant.service';
@@ -89,6 +90,7 @@ import {
   VARIANT_REFERENCING_TABLES,
   type VariantReference,
 } from '../revert/variant-references';
+import { newProductTracks } from './import-run-stock.preview';
 import {
   BulkImportTargetAdapter,
   computeImportAfterHash,
@@ -910,6 +912,7 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
             ...this.variantIssues(validation),
             ...(references.get(row.id) ?? []),
             ...this.rowShapeIssues(row, role.group),
+            ...(inStore ? [] : this.untrackedStockIssues(row, role.group)),
             ...(variantsOfRow(role.group, row.id).some((variant) => !variant.sku) ? [VARIANT_KEY_REQUIRED] : []),
             ...(inStore
               ? [
@@ -933,6 +936,9 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
       if (barcode) extra.push(barcode);
       extra.push(...(references.get(row.id) ?? []));
       extra.push(...this.rowShapeIssues(row, role?.kind === 'product' ? role.group : undefined));
+      if (validation.existing_id == null && scope.movement !== 'price_update') {
+        extra.push(...this.untrackedStockIssues(row, role?.kind === 'product' ? role.group : undefined));
+      }
       const reactivation = reactivations.get(row.id);
       if (reactivation) {
         extra.push(reactivation.issue);
@@ -1063,6 +1069,22 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
       }
     }
     return out;
+  }
+
+  /** The quantity of a new product that keeps no inventory is not loaded (§18.4.2). */
+  private untrackedStockIssues(row: ImportStagingRow, group: ProductsPreviewGroup | undefined): ImportRowIssue[] {
+    if (!((this.parsers.parseInteger(row.data.stock_quantity) ?? 0) > 0)) return [];
+    const type = group ? group.node.product_type : row.data.product_type;
+    const track = group ? group.node.track_inventory : this.parsers.parseBoolean(row.data.track_inventory);
+    if (newProductTracks(type, track)) return [];
+    const kind = parseProductTypeCell(type);
+    const message =
+      kind === 'prepared' && track == null
+        ? INITIAL_QUANTITY_NOT_FOR_PREPARED
+        : kind === 'service'
+          ? 'La cantidad no se carga: un servicio no lleva inventario.'
+          : 'La cantidad no se carga: el archivo dice que este producto no controla inventario.';
+    return [issue('stock_quantity', 'stock_not_tracked', message, 'warning')];
   }
 
   private variantIssues(validation: ImportRowValidation): ImportRowIssue[] {

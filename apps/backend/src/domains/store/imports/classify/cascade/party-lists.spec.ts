@@ -5,6 +5,7 @@ import { ProductsImportTargetAdapter } from '../../adapters/products-import-targ
 import { TableNormalizer } from '../../normalize/table-normalizer';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
 import { ImportCascadeService } from './import-cascade.service';
+import { hasPayrollHeaders, hiddenSheetMayBePayroll } from './signatures';
 import { RegistryCascadeTargetCatalog } from './target-catalog';
 
 /**
@@ -119,5 +120,30 @@ describe('Clientes, Proveedores y Productos con pocas columnas (u6-21)', () => {
   it('productos con código de barras y sin SKU → Productos', async () => {
     const rows = [['Nombre', 'Código de barras', 'Precio'], ['Café 500 g', '7701234567897', '12000'], ['Té verde', '7709876543210', '8000']];
     expect(await targetOf('Hoja1', rows)).toEqual({ key: 'products', asks: false });
+  });
+});
+
+/**
+ * u5-03a (de u6-21) · como dueño que subió un libro con la hoja de empleados
+ * oculta, quiero que Vendix pida el permiso de nómina para abrir ese archivo,
+ * para que nadie más vea esos datos.
+ */
+describe('Cédula abreviada: hoja oculta de empleados y lista visible de clientes (u5-03a)', () => {
+  it.each(['CC', 'C.C.', 'C.C', 'cc', 'Doc', 'Doc.', 'Cédula'])('hoja oculta con Nombre, %s y Cargo → pide el permiso de nómina', (document) => {
+    expect(hiddenSheetMayBePayroll({ headers: ['Nombre', document, 'Cargo'], sheet: 'Hoja3' })).toBe(true);
+  });
+
+  it('hoja oculta de clientes con CC y sin cargo → no lo pide', () => {
+    expect(hiddenSheetMayBePayroll({ headers: ['Nombre', 'CC', 'Teléfono'], sheet: 'Hoja3' })).toBe(false);
+  });
+
+  it('lista visible de clientes con CC → es de Clientes y no pide el permiso de nómina', async () => {
+    const headers = ['Nombres', 'Apellidos', 'CC', 'Correo'];
+    expect(hasPayrollHeaders(headers)).toBe(false);
+    expect(hasPayrollHeaders(['Nombre', 'CC', 'Cargo'])).toBe(false);
+    expect(await targetOf('Clientes', [headers, ['Ana', 'Ruiz', '1020304050', 'ana@x.co'], ['Luis', 'Díaz', '1020304051', 'luis@x.co']])).toEqual({
+      key: 'customers',
+      asks: false,
+    });
   });
 });

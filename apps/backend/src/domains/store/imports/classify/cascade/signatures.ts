@@ -962,7 +962,8 @@ const STAFF_SHEET = [
   'nomina', 'nominas', 'payroll', 'salario', 'salarios', 'sueldo', 'sueldos', 'personal', 'staff',
   ...STAFF_SIGNS[0], 'empleada', 'empleadas', 'colaboradores', 'employees',
 ];
-const PERSON_DOCUMENT = ['cedula', 'documento', 'identificacion', 'document number', 'id number'];
+/** «CC», «C.C.» and «Doc.» too. Only read in hidden sheets: a visible list of customers has them as well. */
+const PERSON_DOCUMENT = ['cedula', 'cc', 'c c', 'documento', 'doc', 'identificacion', 'document number', 'id number'];
 
 /**
  * {@link hasPayrollHeaders} for a hidden sheet, which nobody sees: its name

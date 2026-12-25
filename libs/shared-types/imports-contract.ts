@@ -1851,6 +1851,61 @@ export interface ImportRunCountView {
   retries: ImportRetryLink[];
 }
 
+export interface ImportStockEntryAccount {
+  code: string;
+  name: string;
+}
+
+/** A product or variant whose stock was loaded and has no entry. */
+export interface ImportStockEntryProduct {
+  product_id: number;
+  variant_id: number | null;
+  sku: string | null;
+  name: string;
+  /** Value of the entry, in the currency of the store. */
+  amount: string;
+}
+
+/**
+ * Entries of the initial stock of a run (§18.4.2): the inventory account
+ * against the opening balance, one per product or variant with a cost and per
+ * warehouse. Before loading, the ones it will make; from «Cargar» on, also
+ * `created`, `in_process` and `missing`, read from the ledger.
+ */
+export interface ImportStockEntryView {
+  /** The store posts its inventory by itself; `false` = no entry and no block. */
+  applies: boolean;
+  entries_count: number;
+  /** Decimal string, two decimals. */
+  total: string;
+  debit_account: ImportStockEntryAccount | null;
+  credit_account: ImportStockEntryAccount | null;
+  /** Stock without a cost: it is loaded and makes no entry. */
+  without_cost: number;
+  /**
+   * Rows with stock that nobody said to which warehouse it goes (card
+   * `location`): it is not loaded nor counted above. Always 0 once loaded.
+   */
+  without_location: number;
+  /**
+   * The tables with stock cannot be loaded: an account does not work (`path`
+   * says where to fix it), they could not be checked now, or the store has no
+   * active warehouse (`path` null and no keys: `message` says what to do).
+   */
+  block: { message: string; mapping_keys: string[]; path: string | null } | null;
+  created?: number;
+  /** Still to be answered by the accounting engine. */
+  in_process?: number;
+  /** The engine could not make them; `missing_products` says of what (the first 200). */
+  missing?: number;
+  missing_products?: ImportStockEntryProduct[];
+  /**
+   * Of `created`, the ones the engine posted to «Partidas por clasificar»: an
+   * account stopped working after «Cargar». Absent when it could not be read.
+   */
+  unclassified?: number;
+}
+
 /** A non-blocking notice of a table: copy key and its parameters (§14.9). */
 export interface ImportTableNotice {
   key: string;
@@ -1961,6 +2016,8 @@ export interface ImportRunView extends Partial<ImportRunCountView> {
   sources: ImportSourceView[];
   tables: ImportTableView[];
   relations: ImportRelationView[];
+  /** `null` when the run loads no initial stock. */
+  stock_entry?: ImportStockEntryView | null;
 }
 
 export interface ImportSourceView {

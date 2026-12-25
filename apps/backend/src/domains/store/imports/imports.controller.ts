@@ -131,7 +131,7 @@ export class ImportsController {
   @Get(':public_id')
   @Permissions(IMPORT_PERMISSIONS.use, IMPORT_PERMISSIONS.read)
   async get(@Param('public_id') publicId: string) {
-    return this.responseService.success(await this.views.view(await this.access.visible(publicId)));
+    return this.responseService.success(await this.staging.open(await this.access.visible(publicId)));
   }
 
   @ApiOperation({
@@ -229,8 +229,9 @@ export class ImportsController {
     @Query('revision') revision?: string,
   ) {
     const run = await this.access.authored(publicId);
+    const removed = await this.sourceRemoval.remove(run, intId(sourceId), optionalRevision(revision));
     return this.responseService.success(
-      await this.sourceRemoval.remove(run, intId(sourceId), optionalRevision(revision)),
+      await this.staging.refreshStockSheets(publicId, removed.revision),
       'Archivo quitado',
     );
   }
