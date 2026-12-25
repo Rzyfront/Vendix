@@ -178,6 +178,8 @@ import {
   type InsufficientStockItem,
 } from '../../inventory/shared/services/stock-validator.service';
 import { SellableStockAllocator } from '../../inventory/shared/services/sellable-stock-allocator.service';
+import { runStockBatch, stockBatchOf } from '../../inventory/shared/helpers/stock-batch.helper';
+import type { StoreSettings } from '../../settings/interfaces/store-settings.interface';
 import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
 import { bookingMarkersOf, stripBookingMarker } from '@common/utils/booking-note-marker.util';
 import { OrderEtaService } from '../services/order-eta.service';
@@ -2297,7 +2299,7 @@ export class OrderFlowService {
     // window.
     const createdInTransaction: DraftReservationKey[] = [];
     const promoted = await this.prisma.$transaction(
-      async (tx) => {
+      (tx) => runStockBatch(tx, async () => {
         // 1) Lock the order row + read its state under the lock.
         const locked = await tx.$queryRaw<
           Array<{ id: number; state: OrderState }>
@@ -2373,6 +2375,12 @@ export class OrderFlowService {
         const groups = this.collectDraftReservationDemand(order, isRestaurant);
 
         if (groups.length > 0) {
+          stockBatchOf(tx)?.hint(
+            groups.map((g) => ({
+              product_id: g.product_id,
+              product_variant_id: g.product_variant_id,
+            })),
+          );
           // Strict guard (reverses QUI-557): a draft/table order is only
           // payable when the order's TOTAL demand per identity is covered by
           // sellable stock plus its own already-reserved quantity. Throws
@@ -2400,19 +2408,29 @@ export class OrderFlowService {
             { orderId, tx, allowOversell },
           );
 
+          // One read for the whole order: groups never share an identity, so
+          // what one of them reserves cannot change what another already had.
+          const alreadyReserved = new Map<string, number>();
+          for (const row of await tx.stock_reservations.findMany({
+            where: {
+              reserved_for_type: 'order',
+              reserved_for_id: orderId,
+              status: 'active',
+            },
+            select: { product_id: true, product_variant_id: true, quantity: true },
+          })) {
+            const key = `${row.product_id}:${row.product_variant_id ?? 'base'}`;
+            alreadyReserved.set(
+              key,
+              (alreadyReserved.get(key) ?? 0) + Number(row.quantity ?? 0),
+            );
+          }
           for (const group of groups) {
-            const alreadyReserved = await tx.stock_reservations.aggregate({
-              where: {
-                reserved_for_type: 'order',
-                reserved_for_id: orderId,
-                product_id: group.product_id,
-                product_variant_id: group.product_variant_id ?? null,
-                status: 'active',
-              },
-              _sum: { quantity: true },
-            });
             const toReserve =
-              group.demand - Number(alreadyReserved?._sum?.quantity ?? 0);
+              group.demand -
+              (alreadyReserved.get(
+                `${group.product_id}:${group.product_variant_id ?? 'base'}`,
+              ) ?? 0);
             if (toReserve <= 0) continue;
 
             const allocation = await this.sellableStockAllocator?.allocateForLine(
@@ -2494,7 +2512,7 @@ export class OrderFlowService {
           });
         }
         return true;
-      },
+      }),
       { timeout: 30_000 },
     );
 
@@ -2612,8 +2630,11 @@ export class OrderFlowService {
     // Gate único de caja: con el switch activo, quien cobra debe tener SU
     // sesión abierta. Primero que todo — antes del claim de estado — para no
     // dejar la orden varada en `processing` cuando se rechaza.
+    // Los ajustes de la tienda se leen una vez para todo este cobro.
+    const chargeSettings = await this.settingsService?.getSettings?.();
     await this.sessionsService.assertSessionForSales(
       RequestContextService.getUserId(),
+      chargeSettings,
     );
 
     // A.2 CP-facturacion-fixes — charge-time shipping gate (ADR-02). Creation stays
@@ -2982,7 +3003,14 @@ export class OrderFlowService {
         }
         throw this.wrapPaymentFailure('draft_promote_failed', err);
       }
-      order = await this.getOrder(orderId); // reload while the payment claim remains processing
+      // Reload while the payment claim remains processing. The promotion only
+      // reserves stock and touches the header: lines and payments are the ones
+      // read under the claim.
+      const promotedHeader = await this.prisma.orders.findFirst({
+        where: { id: orderId },
+      });
+      if (!promotedHeader) throw new NotFoundException(`Order #${orderId} not found`);
+      order = { ...order, ...promotedHeader };
     }
 
     const allowedPayStates: OrderState[] = ['created', 'shipped', 'processing'];
@@ -3092,7 +3120,7 @@ export class OrderFlowService {
         Number(order.subtotal_amount || 0) + Number(order.tax_amount || 0),
       );
       if (dto.tip_amount || dto.tip_value) {
-        const tipSettings = await this.settingsService.getSettings();
+        const tipSettings = chargeSettings;
         assertTipAllowed(
           dto,
           resolveTipPolicy(
@@ -3224,6 +3252,7 @@ export class OrderFlowService {
       settlementOrigin,
       settlementReceipt,
       confirmInPlacePayment: confirmInPlaceMarker,
+      settings: chargeSettings,
       deferCashMovementUntilFinish:
         !!confirmInPlaceMarker && order.delivery_type === 'direct_delivery',
       deferCashSignalRequired: false,
@@ -3450,7 +3479,7 @@ export class OrderFlowService {
     // deposit applied (its own transaction) and the order reloaded.
     if (heldDepositToApply > 0) {
       if (!confirmInPlaceMarker && legs.some((leg) => Number(leg.amount) > 0)) {
-        await this.resolveCashSessionForSale();
+        await this.resolveCashSessionForSale(chargeSettings);
       }
       const appliedDeposit = await this.applyServiceSessionHeldDeposit(orderId);
       if (Math.round(appliedDeposit * 100) !== Math.round(heldDepositToApply * 100)) {
@@ -3567,7 +3596,7 @@ export class OrderFlowService {
       // Record cash register movement per leg (non-blocking)
 
       // Compute and persist ETA
-      await this.computeAndPersistEta(orderId, new Date());
+      await this.computeAndPersistEta(orderId, new Date(), chargeSettings);
 
       // PLAN-pago-multimetodo-pendientes paso 2 — un `payment.received` por
       // tramo, SÓLO en el camino de éxito (el `updateOrderState` de arriba ya
@@ -3575,7 +3604,9 @@ export class OrderFlowService {
       await this.emitLegPaymentReceivedEvents(orderId, order, legPayments);
 
       // Contra entrega de una orden POS: el pago de este cobro la deja saldada.
-      await this.emitPosSaleCompletedIfFullyPaid(orderId, 'pay_order.shipped');
+      await this.emitPosSaleCompletedIfFullyPaid(
+        orderId, 'pay_order.shipped', 'presential', chargeSettings,
+      );
       // La proyección a mesa es first-wins e idempotente (`markSessionPaid`
       // reclama con `paid_at IS NULL`): un solo llamado con el primer tramo
       // basta y conserva el comportamiento escalar.
@@ -3726,6 +3757,8 @@ export class OrderFlowService {
       await this.emitPosSaleCompletedIfFullyPaid(
         orderId,
         `pay_order.${preClaimState}`,
+        'presential',
+        chargeSettings,
       );
       await this.projectPaidOrderToTable(orderId, legPayments[0].payment.id);
 
@@ -3780,7 +3813,7 @@ export class OrderFlowService {
         // Record cash register movement per leg (non-blocking)
 
         // Compute and persist ETA
-        await this.computeAndPersistEta(orderId, new Date());
+        await this.computeAndPersistEta(orderId, new Date(), chargeSettings);
 
         // PLAN-pago-multimetodo-pendientes paso 2 — un `payment.received`
         // por tramo, SÓLO en el camino de éxito.
@@ -3789,6 +3822,8 @@ export class OrderFlowService {
         await this.emitPosSaleCompletedIfFullyPaid(
           orderId,
           'pay_order.processing',
+          'presential',
+          chargeSettings,
         );
         await this.projectPaidOrderToTable(orderId, legPayments[0].payment.id);
 
@@ -3861,13 +3896,15 @@ export class OrderFlowService {
           `Order #${orderId} paid directly with pending kitchen items, moved to processing`,
         );
 
-        await this.computeAndPersistEta(orderId, new Date());
+        await this.computeAndPersistEta(orderId, new Date(), chargeSettings);
         // PLAN-pago-multimetodo-pendientes paso 2 — un `payment.received`
         // por tramo, SÓLO en el camino de éxito.
         await this.emitLegPaymentReceivedEvents(orderId, order, legPayments);
         await this.emitPosSaleCompletedIfFullyPaid(
           orderId,
           'pay_order.processing_kitchen_pending',
+          'presential',
+          chargeSettings,
         );
         await this.projectPaidOrderToTable(orderId, legPayments[0].payment.id);
 
@@ -4013,7 +4050,7 @@ export class OrderFlowService {
       // Record cash register movement per leg (non-blocking)
 
       // Compute and persist ETA
-      await this.computeAndPersistEta(orderId, new Date());
+      await this.computeAndPersistEta(orderId, new Date(), chargeSettings);
 
       // PLAN-pago-multimetodo-pendientes paso 2 — un `payment.received` por
       // tramo, SÓLO en el camino de éxito (el `updateOrderState` de arriba ya
@@ -4021,7 +4058,9 @@ export class OrderFlowService {
       // `kitchen_items_pending`) ya salieron por `throw` y nunca llegan acá).
       await this.emitLegPaymentReceivedEvents(orderId, order, legPayments);
 
-      await this.emitPosSaleCompletedIfFullyPaid(orderId, 'pay_order.finished');
+      await this.emitPosSaleCompletedIfFullyPaid(
+        orderId, 'pay_order.finished', 'presential', chargeSettings,
+      );
       await this.projectPaidOrderToTable(orderId, legPayments[0].payment.id);
 
       return {
@@ -7567,7 +7606,7 @@ export class OrderFlowService {
 
     // Explicit budget (repo convention): the 5 s Prisma default expired in
     // rush hour, when restaurant cancellations take 7-11 s.
-    const effects = await this.prisma.$transaction(async (tx) => {
+    const effects = await this.prisma.$transaction((tx) => runStockBatch(tx, async () => {
       await this.assertOrderItemsCancellableInTx(tx, orderId, order.store_id, {
         ignorePaid: allowPartialPayment,
       });
@@ -7611,7 +7650,7 @@ export class OrderFlowService {
         await this.assertNotOverpaidAfterItemCancelInTx(tx, orderId, result.partial != null);
       }
       return result;
-    }, { timeout: 20_000, maxWait: 5_000 });
+    }), { timeout: 20_000, maxWait: 5_000 });
 
     if (effects.alreadyCancelled) {
       // QUI-1333 — petición vieja (doble clic u otro equipo): el cliente
@@ -15275,6 +15314,8 @@ export class OrderFlowService {
        * comprobante y su `transaction_id`. Los tramos siguientes se crean.
        */
       confirmInPlacePayment?: any | null;
+      /** Ajustes que este cobro ya leyó; sin ellos se leen al registrar la caja. */
+      settings?: StoreSettings;
     },
   ): Promise<
     Array<{
@@ -15351,7 +15392,7 @@ export class OrderFlowService {
     // ninguna fila `succeeded` huérfana (antes corrían fuera de transacción,
     // uno por uno, con `this.prisma`).
     const deferredCashSession = historyCtx?.deferCashSignalRequired
-      ? await this.resolveCashSessionForSale()
+      ? await this.resolveCashSessionForSale(historyCtx.settings)
       : null;
     return this.prisma.$transaction(async (tx) => {
       const created: Array<{
@@ -15396,6 +15437,7 @@ export class OrderFlowService {
                 tx,
                 undefined,
                 historyCtx.paymentMethodModes?.[leg.store_payment_method_id],
+                historyCtx.settings,
               )
             : null,
         );
@@ -15550,6 +15592,7 @@ export class OrderFlowService {
             tx,
             undefined,
             historyCtx.paymentMethodModes?.[leg.store_payment_method_id],
+            historyCtx.settings,
           );
         }
         const movement = cashMovements[legIndex];
@@ -15783,11 +15826,13 @@ export class OrderFlowService {
     };
   }
 
-  private async resolveCashSessionForSale(): Promise<{ id: number } | null> {
+  private async resolveCashSessionForSale(
+    loaded?: StoreSettings,
+  ): Promise<{ id: number } | null> {
     // Constructor-only specs and optional integrations may omit settings; in
     // production this dependency is always registered.
     if (!this.settingsService?.getSettings) return null;
-    const settings = await this.settingsService.getSettings();
+    const settings = loaded ?? (await this.settingsService.getSettings());
     if (!(settings as any)?.pos?.cash_register?.enabled) return null;
     const userId = RequestContextService.getUserId();
     if (!userId) throw new VendixHttpException(ErrorCodes.CASH_SESSION_REQUIRED_001);
@@ -15806,12 +15851,13 @@ export class OrderFlowService {
     tx: Prisma.TransactionClient,
     sessionId?: number,
     processingMode?: string | null,
+    settings?: StoreSettings,
   ): Promise<any | null> {
     // Cupón 100 %: sin dinero no hay movimiento que insertar.
     if (!(Number(amount) > 0)) return null;
     const session = sessionId != null
       ? { id: sessionId }
-      : await this.resolveCashSessionForSale();
+      : await this.resolveCashSessionForSale(settings);
     if (!session) return null;
     // Same policy as the POS (B08/B26): gateway / on-delivery methods leave no
     // movement and a method without a type is rejected.
@@ -16086,6 +16132,7 @@ export class OrderFlowService {
   private async computeAndPersistEta(
     orderId: number,
     paidAt: Date,
+    loaded?: StoreSettings,
   ): Promise<void> {
     try {
       const orderWithItems = await this.prisma.orders.findUnique({
@@ -16111,7 +16158,7 @@ export class OrderFlowService {
 
       if (!orderWithItems) return;
 
-      const settings = await this.settingsService.getSettings();
+      const settings = loaded ?? (await this.settingsService.getSettings());
 
       const eta = this.orderEtaService.computeEta(
         orderWithItems.order_items.map((item) => ({
@@ -16841,6 +16888,7 @@ export class OrderFlowService {
     orderId: number,
     source: string,
     lane: 'presential' | 'booking_rental' = 'presential',
+    loaded?: StoreSettings,
   ): Promise<void> {
     try {
       const order = await this.prisma.orders.findFirst({
@@ -16902,7 +16950,7 @@ export class OrderFlowService {
 
       let autoEmit = presential ? DEFAULT_POS_AUTO_EMIT : DEFAULT_ECOMMERCE_AUTO_EMIT;
       try {
-        const settings = await this.settingsService.getSettings();
+        const settings = loaded ?? (await this.settingsService.getSettings());
         const invoicing = (settings as any)?.invoicing;
         const flag = presential ? invoicing?.pos?.auto_emit : invoicing?.ecommerce?.auto_emit;
         if (typeof flag === 'boolean') autoEmit = flag;

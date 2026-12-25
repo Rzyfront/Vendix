@@ -128,6 +128,42 @@ export class SellableStockAllocator {
   }
 
   /**
+   * {@link getSellableLevels} de varias identidades en una sola consulta. La
+   * llave del mapa es `producto-variante` (`null` = línea base).
+   */
+  async getSellableLevelsByIdentity(
+    storeId: number,
+    productIds: number[],
+    tx?: Prisma.TransactionClient,
+  ): Promise<Map<string, SellableStockLevel[]>> {
+    const db: any = tx ?? this.prisma;
+    const rows = await db.stock_levels.findMany({
+      where: {
+        product_id: { in: productIds },
+        ...sellableStockLevelsWhere(storeId),
+      },
+      select: {
+        product_id: true,
+        product_variant_id: true,
+        location_id: true,
+        quantity_available: true,
+      },
+      orderBy: [{ quantity_available: 'desc' }, { location_id: 'asc' }],
+    });
+    const byIdentity = new Map<string, SellableStockLevel[]>();
+    for (const row of rows) {
+      const key = `${row.product_id}-${row.product_variant_id ?? 'null'}`;
+      const levels = byIdentity.get(key) ?? [];
+      levels.push({
+        location_id: row.location_id,
+        quantity_available: Number(row.quantity_available ?? 0),
+      });
+      byIdentity.set(key, levels);
+    }
+    return byIdentity;
+  }
+
+  /**
    * Split `quantity` across `levels`, taking as much as possible from each.
    *
    * `preferredLocationIds` are consumed first regardless of how much they

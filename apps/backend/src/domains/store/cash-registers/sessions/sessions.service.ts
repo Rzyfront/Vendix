@@ -32,6 +32,7 @@ import {
 // F-222 — comparación de dinero en centavos enteros (no `Math.abs` en floats).
 import { differsByAtLeastCents } from '@common/money-kernel';
 import type { SettingsService } from '../../settings/settings.service';
+import type { StoreSettings } from '../../settings/interfaces/store-settings.interface';
 import type {
   CashSessionCloseReport,
   CashConsolidated,
@@ -360,10 +361,14 @@ export class SessionsService {
    * compatibilidad). Guardar un borrador POS no
    * pasa por aquí (guardar ≠ cobrar). Fail-closed: sin `userId` no hay sesión
    * propia que encontrar, así que se rechaza en vez de caer al lookup de
-   * tienda de `getActiveSession`.
+   * tienda de `getActiveSession`. `loaded`: ajustes que el cobro ya leyó en
+   * esta misma petición.
    */
-  async assertSessionForSales(userId?: number): Promise<void> {
-    const settings = await this.settingsService.getSettings();
+  async assertSessionForSales(
+    userId?: number,
+    loaded?: StoreSettings,
+  ): Promise<void> {
+    const settings = loaded ?? (await this.settingsService.getSettings());
     const cashRegister = (settings as any)?.pos?.cash_register;
     // "Bodega de la caja": the register IS the stock source, so a charge
     // without the operator's own session (on a register with a warehouse)
