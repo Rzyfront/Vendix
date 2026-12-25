@@ -605,6 +605,7 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
 
     it('QUI-1351: la lista de la mesa trae el comprobante de cada pago, con quién lo subió', async () => {
       const at = new Date('2026-12-22T15:00:00Z');
+      prismaMock.table_sessions.findFirst.mockResolvedValue({ id: sessionId, order_id: orderId, closed_at: null });
       prismaMock.payments.findMany.mockResolvedValue([
         { id: 1, order_id: orderId, amount: 60, state: 'succeeded', receipt_s3_key: 'k', receipt_uploaded_at: at },
         { id: 2, order_id: orderId, amount: 40, state: 'pending', receipt_s3_key: null, receipt_uploaded_at: null },

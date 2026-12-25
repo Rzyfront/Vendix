@@ -3391,6 +3391,7 @@ describe('OrderFlowService.deliverOrderItem — sync orden→cocina (paso 2)', (
     };
     const prismaMock: any = {
       invoices: { findFirst: jest.fn().mockResolvedValue(null) },
+      orders: { findFirst: jest.fn().mockResolvedValue(orderView) },
       $transaction: jest.fn(async (callback: any) => callback(prismaMock)),
       // QUI-1192 r8: the delivery takes the order lifecycle lock (order row + payments).
       $queryRaw: jest.fn().mockResolvedValue([{ id: ORDER_ID, state: orderView.state }]),

@@ -104,7 +104,7 @@ describe('retaxOpenOrderLines — solo escribe lo que cambia (QUI-1396)', () => 
   });
 
   it('con descuento: la primera vez escribe y la segunda, igual, no escribe nada', async () => {
-    const split = { promotionTotal: 119, couponTotal: 0, promotionByLine: new Map([[0, 119]]) } as any;
+    const split = { promotionTotal: 119, couponTotal: 0, promotionByLine: [119, 0] };
     const lines: any[] = [line(1), line(2)];
     const first = client();
     first.order_items.update.mockImplementation(({ where, data }: any) =>
