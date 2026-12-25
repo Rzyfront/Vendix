@@ -180,6 +180,7 @@ const transfer: ProviderFactory = async () => {
 
 const dispatchRoute: ProviderFactory = async () => {
   const prisma = {
+    dispatch_route_stops: { findMany: async () => [] },
     dispatch_routes: {
       findFirst: jest.fn().mockResolvedValue({
         id: 4,
@@ -391,7 +392,18 @@ const dispatchTicket: ProviderFactory = async () => {
         state: 'processing',
         notes: 'Frágil',
         customer_alias: 'Mesa de la ventana',
-        order_items: [{ id: 1, product_name: 'Camiseta', variant_sku: 'CAM-001', quantity: 3 }],
+        order_items: [
+          {
+            id: 1,
+            product_name: 'Camiseta',
+            variant_sku: 'CAM-001',
+            variant_attributes: '"Talla: M"',
+            quantity: 3,
+            stock_units_consumed: 18,
+            order_item_options: [{ option_name: 'Estampado', note: null }],
+            notes: 'Empacar por separado',
+          },
+        ],
         users: { id: 4, first_name: 'María', last_name: 'García', document_number: '1020304050', phone: '3001234567', email: 'maria@correo.com' },
         addresses_orders_shipping_address_idToaddresses: {
           address_line1: 'Carrera 15 # 88-64',

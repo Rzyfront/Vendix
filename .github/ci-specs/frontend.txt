@@ -136,6 +136,7 @@
 **/dispatch-notes/components/undelivered-returns/undelivered-returns.component.spec.ts
 **/dispatch-notes/components/wizard/route-step.component.spec.ts
 **/dispatch-notes/utils/active-route-stop.util.spec.ts
+**/dispatch-ticket/services/dispatch-ticket-print.service.spec.ts
 **/documents/pages/templates-editor/templates-editor-page.component.spec.ts
 **/ecommerce/components/cart-bar/cart-bar.component.spec.ts
 **/ecommerce/components/checkout-cross-sell-panel/checkout-cross-sell-panel.component.spec.ts
