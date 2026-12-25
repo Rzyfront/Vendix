@@ -180,6 +180,7 @@ describe('Memberships · only customers of the session store (QUI-1285)', () => 
       expect(t.payments.processPaymentWithOrder).toHaveBeenCalledWith(
         expect.objectContaining({ storeId: STORE, customerId: OWN, amount: 100000 }),
         { id: 1 },
+        { announcedByCaller: true },
       );
     });
   });
