@@ -6,7 +6,7 @@ import { Observable, of, throwError } from 'rxjs';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { ToastService } from '../../../../../shared/components';
 import { SETTINGS_ENTRIES } from '../../settings/center/settings-catalog';
-import type { WhatsappChannel } from '../channels/channels.interface';
+import type { MetaReadiness, WhatsappChannel } from '../channels/channels.interface';
 import { ChannelsService } from '../channels/channels.service';
 import { FacebookSdkService } from '../channels/facebook-sdk.service';
 import type { MessagingChannels } from '../channels/messaging-channels/messaging-channels.interface';
@@ -44,7 +44,7 @@ describe('Conectores (QUI-1384)', () => {
     whatsapp: Observable<WhatsappChannel> = of(WHATSAPP),
   ): Promise<ComponentFixture<ConnectorsComponent>> {
     whatsappApi = jasmine.createSpyObj<ChannelsService>('ChannelsService', ['getMetaReadiness', 'getWhatsappChannel']);
-    whatsappApi.getMetaReadiness.and.returnValue(of({ status: 'approved', can_start_signup: true } as never));
+    whatsappApi.getMetaReadiness.and.returnValue(of({ status: 'approved', can_start_signup: true } as MetaReadiness));
     whatsappApi.getWhatsappChannel.and.returnValue(whatsapp);
     messagingApi = jasmine.createSpyObj<MessagingChannelsService>('MessagingChannelsService', ['list']);
     messagingApi.list.and.returnValue(of(MESSAGING));
