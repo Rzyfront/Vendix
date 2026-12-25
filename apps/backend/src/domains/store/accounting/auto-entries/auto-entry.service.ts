@@ -28,6 +28,7 @@ import {
 import { structuralMismatch, meaningMismatchText } from '../../../../common/services/data/system-account-meanings.data';
 import { RETEFUENTE_ACCOUNT_BY_APPLIES_TO } from '../../../../common/services/data/default-account-mappings.data';
 import { isLineClosed } from '../../orders/shared/emptied-order.util';
+import { resolveOrderLineTaxTotal } from '../../taxes/utils/final-price.util';
 import { projectOrderDiscountedTaxes } from '../../payments/utils/order-sale-tax-payload.util';
 import {
   type Cents,
@@ -459,6 +460,7 @@ type ReturnReader = Pick<
   | 'order_events'
   | 'payments'
   | 'orders'
+  | 'order_items'
 >;
 
 /** `credit_sale.voided` / `credit_sale.reactivated` (QUI-1361). */
@@ -488,6 +490,36 @@ const CREDIT_SALE_VOID_REST_SOURCE = 'credit_sale.voided_rest';
  */
 const CREDIT_SALE_REDUCED_SOURCE = 'credit_sale.reduced';
 const CREDIT_DEBT_REDUCED_EVENT = 'credit_debt_reduced';
+
+/**
+ * Its id as a `ReturnDocument`: refunds use theirs and return orders the negative
+ * one, so this takes a range neither of them reaches.
+ */
+const reductionDocumentId = (event_id: number) => -1_000_000_000_000 - event_id;
+
+/** What the `credit_debt_reduced` event says left the sale. `null` = nothing to book. */
+function readCreditReduction(raw: unknown) {
+  const payload = (raw ?? {}) as {
+    order_item_ids?: number[];
+    sale_amount?: number;
+    tax_amount?: number;
+    tip_amount?: number;
+    tax_breakdown?: TaxBreakdownItem[];
+  };
+  const total = toCents(payload.sale_amount);
+  const tax = toCents(payload.tax_amount);
+  const tip = toCents(payload.tip_amount);
+  const base = total - tax - tip;
+  if (total <= 0n || base < 0n) return null;
+  return {
+    order_item_ids: payload.order_item_ids ?? [],
+    total,
+    tax,
+    tip,
+    base,
+    tax_breakdown: payload.tax_breakdown,
+  };
+}
 
 interface CreditSaleEntryLine {
   description: string | null;
@@ -532,8 +564,6 @@ const CREDIT_SALE_LINE = {
   shipping: 'Ingreso por flete',
 } as const;
 
-type UnsoldCollectionReader = ReturnReader & Pick<Prisma.TransactionClient, 'order_items'>;
-
 /** Entry of a document, posted (`entry_id`) or waiting in the tray. */
 interface DocumentEntry {
   entry_id: number | null;
@@ -549,9 +579,12 @@ interface DocumentEntry {
   }[];
 }
 
-/** Document being posted; `cents` = sale value a refund takes back. */
+/**
+ * Document being posted; `cents` = sale value a refund takes back. `reduction`: a
+ * cancelled product of a credit sale, by the id of its `credit_debt_reduced` event.
+ */
 interface CurrentReturn {
-  kind: 'note' | 'refund' | 'return_order';
+  kind: 'note' | 'refund' | 'return_order' | 'reduction';
   id: number;
   cents?: bigint;
 }
@@ -568,6 +601,8 @@ interface OrderReturns {
   notes: (ReturnDocument & { invoice_id: number | null; skipped: boolean })[];
   /** `billed_in`: first invoice that bills a line of the refund. */
   refunds: (ReturnDocument & { billed_in?: number | null })[];
+  /** Products of a credit sale cancelled after they were billed. */
+  reductions: (ReturnDocument & { event_id: number })[];
   /** What `invoices` billed, by product and units (QUI-1342). */
   sold: ReturnDocumentLine[];
   /** Does a return made on this date belong to `invoices`? */
@@ -2185,6 +2220,11 @@ export class AutoEntryService {
       }),
     ]);
 
+    const cancelled =
+      note_rows.length && (await this.isBookedAsCreditSale(order_id, organization_id, db))
+        ? await this.creditSaleReductions(order_id, db)
+        : { events: [], sold: [] };
+
     type SaleInvoice = (typeof sale_invoices)[number];
     /**
      * `null` = live. Replaced = its accepted notes cover its total and it was
@@ -2226,8 +2266,10 @@ export class AutoEntryService {
           note.refund_answers?.some((row) => row.is_included && row.refund_id === refund_id),
       );
     const current_date =
-      refund_rows.find((row) => current.kind === 'refund' && row.id === current.id)
-        ?.created_at ?? null;
+      (current.kind === 'reduction'
+        ? cancelled.events.find((event) => event.id === current.id)
+        : refund_rows.find((row) => current.kind === 'refund' && row.id === current.id)
+      )?.created_at ?? null;
     // The current document may belong to a replaced invoice: by its note, or
     // (its event arrived late) because the refund is older than the new one.
     const closed = replaced.find(({ invoice, until }) => {
@@ -2236,8 +2278,8 @@ export class AutoEntryService {
           (note) => note.id === current.id && note.related_invoice_id === invoice.id,
         );
       }
-      if (current.kind !== 'refund') return false;
-      const linked = notesOfRefund(current.id);
+      if (current.kind === 'return_order') return false;
+      const linked = current.kind === 'refund' ? notesOfRefund(current.id) : [];
       if (linked.length) return linked.some((note) => note.related_invoice_id === invoice.id);
       return (
         !!until &&
@@ -2300,6 +2342,7 @@ export class AutoEntryService {
     const identity = lineIdentityResolver(
       [
         ...(refund_rows[0]?.orders?.order_items ?? []),
+        ...cancelled.sold,
         ...refund_rows.flatMap((row) => row.refund_items.flatMap((item) => item.order_items ?? [])),
       ].filter((line, index, all) => all.findIndex((row) => row.id === line.id) === index),
       [...invoices, ...note_rows].flatMap((row) => row.invoice_items ?? []),
@@ -2389,9 +2432,37 @@ export class AutoEntryService {
     if (current.kind === 'refund' && !refunds.some((doc) => doc.id === current.id)) {
       refunds.push({ id: current.id, cents: current.cents ?? 0n, lines: [] });
     }
+    // Cancelled before the invoice: it was never billed, so no note takes it back.
+    const reductions: OrderReturns['reductions'] = cancelled.events
+      .filter((event) => covers(event.created_at))
+      .map(({ id, reduction }) => ({
+        id: reductionDocumentId(id),
+        event_id: id,
+        cents: reduction.total - reduction.tip,
+        components: valueComponents(
+          'base',
+          reduction.base + reduction.tax,
+          reduction.tax,
+          (reduction.tax_breakdown ?? []) as TaxRow[],
+        ),
+        lines: cancelled.sold
+          .filter((item) => reduction.order_item_ids.includes(item.id))
+          .map((item) => {
+            const tax = toCents(resolveOrderLineTaxTotal(item));
+            const cents = toCents(item.total_price) + tax;
+            return {
+              ...identity.ofRefundedItem(item),
+              // Only some units of a line that is still sold: nobody says how many.
+              units: item.cancelled_at ? unitsOf(item.quantity) : undefined,
+              cents,
+              components: valueComponents('base', cents, tax, item.order_item_taxes),
+            };
+          }),
+      }));
     return {
       invoices,
       repaid,
+      reductions,
       sold: invoices
         .filter((invoice) => invoice.status !== 'draft')
         .flatMap((invoice) => invoice.invoice_items ?? [])
@@ -2456,6 +2527,35 @@ export class AutoEntryService {
         return cents > RETURN_ROUNDING_CENTS ? [{ ...doc, cents }] : [];
       }),
     };
+  }
+
+  /** Products cancelled from a credit sale, and the lines of the order. */
+  private async creditSaleReductions(order_id: number, db: ReturnReader) {
+    const rows = await db.order_events.findMany({
+      where: { order_id, event_type: CREDIT_DEBT_REDUCED_EVENT },
+      orderBy: { id: 'asc' },
+      select: { id: true, payload: true, created_at: true },
+    });
+    const events = rows.flatMap((row) => {
+      const reduction = readCreditReduction(row.payload);
+      return reduction ? [{ id: row.id, created_at: row.created_at, reduction }] : [];
+    });
+    const sold = events.length
+      ? await db.order_items.findMany({
+          where: { order_id },
+          select: {
+            ...SOLD_LINE_SELECT,
+            cancelled_at: true,
+            quantity: true,
+            weight: true,
+            price_unit_quantity: true,
+            total_price: true,
+            tax_amount_item: true,
+            order_item_taxes: { select: { tax_type: true, tax_amount: true } },
+          },
+        })
+      : [];
+    return { events, sold };
   }
 
   /**
@@ -2919,7 +3019,8 @@ export class AutoEntryService {
    * invoice whose revenue `credit_sale.created` booked against the receivable.
    * The credit note and the refund of one return arrive in any order: each one
    * reverses the value returned so far minus what the ledger already reversed,
-   * up to its own value. `null` = nothing shared with the other lane: post the
+   * up to its own value. So does a product cancelled from a credit sale already
+   * billed (`credit_sale.reduced`), whose note may come before or after. `null` = nothing shared with the other lane: post the
    * whole entry.
    */
   private async ownSaleReversal(params: {
@@ -2952,6 +3053,11 @@ export class AutoEntryService {
 
     const returns =
       params.returns ?? (await this.orderReturns(organization_id, order_id, current, db));
+    if (
+      current.kind === 'reduction' &&
+      !returns.reductions.some((row) => row.event_id === current.id)
+    )
+      return null;
     const invoices = returns.invoices.filter(
       (invoice) => any_invoice || invoice.accounting_status !== 'not_applicable',
     );
@@ -2964,7 +3070,7 @@ export class AutoEntryService {
         note.invoice_id != null && invoice_ids.has(note.invoice_id) && !undone.includes(note.id),
     );
     const notes = credit_sale
-      ? separateReturns(live_notes, returns.refunds, returns.sold)
+      ? separateReturns(live_notes, [...returns.refunds, ...returns.reductions], returns.sold)
       : live_notes;
     const value_cents =
       current.kind === 'note'
@@ -2993,15 +3099,21 @@ export class AutoEntryService {
           source_type: AutoEntryService.RETURN_ORDER_RECLASSIFICATION_SOURCE,
           ids: return_ids,
         },
+        {
+          source_type: CREDIT_SALE_REDUCED_SOURCE,
+          ids: returns.reductions.map((row) => row.event_id),
+        },
       ],
       db,
     );
     const kindOf = (entry: SaleReversalEntry): CurrentReturn['kind'] =>
       entry.source_type === 'credit_note.accepted'
         ? 'note'
-        : entry.source_type.startsWith('return_order.')
-          ? 'return_order'
-          : 'refund';
+        : entry.source_type === CREDIT_SALE_REDUCED_SOURCE
+          ? 'reduction'
+          : entry.source_type.startsWith('return_order.')
+            ? 'return_order'
+            : 'refund';
     const isCurrent = (entry: SaleReversalEntry) =>
       kindOf(entry) === current.kind && entry.source_id === current.id;
     const posted = entries.find((entry) => isCurrent(entry) && entry.entry_id != null);
@@ -3048,7 +3160,25 @@ export class AutoEntryService {
         db,
         returns.covers,
       )),
+      ...returns.reductions.filter((row) => booked('reduction', row.event_id)),
     ];
+    // One a note already covered whole has no entry, but that note is spent on it.
+    const other_notes = processed_notes.filter(
+      (note) => current.kind !== 'note' || note.id !== current.id,
+    );
+    for (const row of returns.reductions) {
+      if (booked('reduction', row.event_id)) continue;
+      if (current.kind === 'reduction' && row.event_id === current.id) continue;
+      const added =
+        returnedUnionCents(other_notes, [...processed_refunds, row]) -
+        returnedUnionCents(other_notes, processed_refunds);
+      if (added <= RETURN_ROUNDING_CENTS) processed_refunds.push(row);
+    }
+    if (current.kind === 'reduction') {
+      processed_refunds.push(
+        ...returns.reductions.filter((row) => row.event_id === current.id),
+      );
+    }
     if (
       current.kind === 'note' ? !processed_refunds.length : !processed_notes.length
     )
@@ -3078,11 +3208,17 @@ export class AutoEntryService {
         note_entries[0]
       )?.counterpart_code ?? null;
     // Nothing to debit for the covered part: reverse the whole refund.
-    if (current.kind !== 'note' && !counterpart_code) return null;
+    // A cancelled product pays nothing out: it has no counterpart to look for.
+    if (current.kind !== 'note' && current.kind !== 'reduction' && !counterpart_code) return null;
 
     // What the current document adds to the value both lanes share.
     const shared = sharedReturnValue(processed_notes, processed_refunds).components;
-    const current_id = current.kind === 'return_order' ? -current.id : current.id;
+    const current_id =
+      current.kind === 'return_order'
+        ? -current.id
+        : current.kind === 'reduction'
+          ? reductionDocumentId(current.id)
+          : current.id;
     const before = sharedReturnValue(
       processed_notes.filter((doc) => current.kind !== 'note' || doc.id !== current_id),
       processed_refunds.filter((doc) => current.kind === 'note' || doc.id !== current_id),
@@ -3140,7 +3276,9 @@ export class AutoEntryService {
         ? await db.invoices.findFirst({ where, select })
         : current.kind === 'refund'
           ? await db.refunds.findFirst({ where, select })
-          : await db.return_orders.findFirst({ where, select });
+          : current.kind === 'reduction'
+            ? await db.order_events.findFirst({ where, select })
+            : await db.return_orders.findFirst({ where, select });
     const last = document?.created_at
       ? await this.lastReactivation(order_id, document.created_at)
       : null;
@@ -3169,7 +3307,7 @@ export class AutoEntryService {
       value_cents: bigint;
       returns?: OrderReturns;
     },
-    db: UnsoldCollectionReader,
+    db: ReturnReader,
   ): Promise<{ cents: bigint; lines: AutoEntryLine[] } | null> {
     const { organization_id, order_id, refund_id } = params;
     const sum = (values: bigint[]) => values.reduce((total, value) => total + value, 0n);
@@ -8358,7 +8496,7 @@ export class AutoEntryService {
       }),
       db.order_events.findMany({
         where: { order_id, event_type: CREDIT_DEBT_REDUCED_EVENT, ...created_at },
-        select: { id: true },
+        select: { id: true, payload: true },
       }),
     ]);
     const refund_ids = refunds.map((row) => row.id);
@@ -8384,6 +8522,7 @@ export class AutoEntryService {
     let note_cents = 0n;
     let covered_cents = 0n;
     const covered_refunds = new Map<number, bigint>();
+    const reduced = new Map<number | null, bigint>();
     for (const entry of entries) {
       const write_off = entry.source_type === 'ar_write_off';
       if (write_off && since && (entry.entry_id ?? Infinity) < since_entry_id) continue;
@@ -8400,6 +8539,9 @@ export class AutoEntryService {
         }
         booked_cents += debit;
         if (entry.source_type === 'credit_note.accepted') note_cents += debit;
+        if (entry.source_type === CREDIT_SALE_REDUCED_SOURCE) {
+          reduced.set(entry.source_id, (reduced.get(entry.source_id) ?? 0n) + debit);
+        }
         // A write-off credits the receivable against an expense: it takes
         // value from the sale, not from its taxes or withholdings.
         if (write_off) continue;
@@ -8456,6 +8598,20 @@ export class AutoEntryService {
       covered_cents -= covered;
       const tax = toCents(row.tax_refund);
       waiting_tax += parts > covered ? (tax * covered) / parts : tax;
+    }
+    // The same with a cancelled product: what its entry left out, a note took back.
+    for (const row of reductions) {
+      const reduction = readCreditReduction(row.payload);
+      if (!reduction) continue;
+      const goods = reduction.base + reduction.tax;
+      const covered = reduction.total - (reduced.get(row.id) ?? 0n);
+      if (covered <= 0n || goods <= 0n) continue;
+      if (!undone) {
+        covered_cents += covered;
+        continue;
+      }
+      waiting_cents += covered;
+      waiting_tax += (reduction.tax * covered) / goods;
     }
     // The part a credit note already reversed is not reversed by the refund.
     const by_note = note_cents > covered_cents ? note_cents - covered_cents : 0n;
@@ -8694,7 +8850,10 @@ export class AutoEntryService {
     });
   }
 
-  /** Posts every reduction of the live sale that has no entry yet. */
+  /**
+   * Posts every reduction of the live sale that has no entry yet, without the part
+   * a credit note of the same product already took back.
+   */
   private async postCreditSaleReductions(
     data: CreditSaleLifecycleEvent,
     standing: CreditSaleLive,
@@ -8726,17 +8885,42 @@ export class AutoEntryService {
       this.resolveAccountLine(organization_id, key, label, Number(formatCents(cents)), 0, store_id);
     for (const event of events) {
       if (booked.has(event.id)) continue;
-      const payload = (event.payload ?? {}) as {
-        sale_amount?: number;
-        tax_amount?: number;
-        tip_amount?: number;
-        tax_breakdown?: TaxBreakdownItem[];
-      };
-      const total = toCents(payload.sale_amount);
-      const tax = toCents(payload.tax_amount);
-      const tip = toCents(payload.tip_amount);
-      const base = total - tax - tip;
-      if (total <= 0n || base < 0n) continue;
+      const reduction = readCreditReduction(event.payload);
+      if (!reduction) continue;
+      const { tax, tip, base } = reduction;
+      const sale_lines = [
+        ...(base > 0n ? [await debit('refund.completed.revenue', REFUND_REVENUE_LINE, base)] : []),
+        ...(await this.resolveTaxLines({
+          organization_id,
+          store_id,
+          prefix: 'refund.completed',
+          suffix: 'payable',
+          side: 'debit',
+          total: Number(formatCents(tax)),
+          breakdown: reduction.tax_breakdown,
+          legacyKey: 'refund.completed.vat_payable',
+          label: REFUND_TAX_LINE,
+        })),
+      ];
+      const present = sale_lines.filter((line): line is AutoEntryLine => !!line);
+      // A credit note may have taken back this product already, whole or in part.
+      // Without one of its accounts it goes whole, so that its failure shows.
+      const lane =
+        present.length === sale_lines.length
+          ? await this.ownSaleReversal({
+              organization_id,
+              order_id,
+              current: { kind: 'reduction', id: event.id, cents: base + tax },
+            })
+          : null;
+      const total = (lane?.own_cents ?? base + tax) + tip;
+      if (total <= 0n) {
+        this.logger.log(
+          `credit_sale.reduced #${event.id}: una nota crédito ya reversó el producto cancelado; ` +
+            `sin segundo reverso [${lane?.covering_entry_ids.join(', ')}].`,
+        );
+        continue;
+      }
       await this.createAutoEntry({
         source_type: CREDIT_SALE_REDUCED_SOURCE,
         source_id: event.id,
@@ -8746,18 +8930,7 @@ export class AutoEntryService {
         accounting_entity_id: live.accounting_entity_id ?? undefined,
         description: `Producto cancelado de venta a crédito${data.order_number ? ` - Orden ${data.order_number}` : ` #${order_id}`}`,
         lines: [
-          ...(base > 0n ? [await debit('refund.completed.revenue', REFUND_REVENUE_LINE, base)] : []),
-          ...(await this.resolveTaxLines({
-            organization_id,
-            store_id,
-            prefix: 'refund.completed',
-            suffix: 'payable',
-            side: 'debit',
-            total: Number(formatCents(tax)),
-            breakdown: payload.tax_breakdown,
-            legacyKey: 'refund.completed.vat_payable',
-            label: REFUND_TAX_LINE,
-          })),
+          ...(lane ? AutoEntryService.keepOwnPart(present, lane) : sale_lines),
           ...(tip > 0n ? [await debit('payment.received.tip_payable', REFUND_TIP_LINE, tip)] : []),
           ...AutoEntryService.reducedCreditLines(live, total),
         ],
