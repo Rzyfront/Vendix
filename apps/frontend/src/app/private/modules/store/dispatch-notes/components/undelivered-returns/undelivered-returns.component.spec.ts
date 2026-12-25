@@ -82,10 +82,12 @@ describe('UndeliveredReturnsComponent', () => {
     invoicing = jasmine.createSpyObj('InvoicingService', [
       'createCreditNote',
       'issueNote',
+      'sendInvoice',
       'getRefundOptions',
     ]);
     invoicing.createCreditNote.and.returnValue(reply({}));
     invoicing.issueNote.and.returnValue(reply({}));
+    invoicing.sendInvoice.and.returnValue(reply({}));
     dialog = jasmine.createSpyObj('DialogService', ['confirm']);
     toast = jasmine.createSpyObj('ToastService', ['success', 'error']);
     TestBed.configureTestingModule({
@@ -206,6 +208,33 @@ describe('UndeliveredReturnsComponent', () => {
     expect(invoicing.issueNote).toHaveBeenCalledOnceWith(5);
   });
 
+  it('validada pero sin salir: el botón solo la envía', async () => {
+    await show({ ...noteOpen, credit_note: { ...noteOpen.credit_note!, status: 'validated' } });
+    dialog.confirm.and.resolveTo(true);
+    await press('undelivered-issue');
+    expect(invoicing.sendInvoice).toHaveBeenCalledOnceWith(5);
+    expect(invoicing.issueNote).not.toHaveBeenCalled();
+  });
+
+  it('si todavía no se puede hacer nada, «Resolver» dice por qué', async () => {
+    const reason = 'La nota crédito se puede hacer cuando la DIAN acepte la factura.';
+    await show(pending({ can_credit: false, can_replace: false, credit_blocked_reason: reason }));
+    expect(el('choice-credit-note')).toBeNull();
+    await press('undelivered-resolve');
+    expect(host().textContent).toContain(reason);
+    await press('undelivered-save');
+    expect(el('choice-credit-note')).toBeNull();
+  });
+
+  it('quien solo factura convierte la devolución en nota, pero no la deja por decidir', async () => {
+    permissions = ['invoicing:read', 'invoicing:write'];
+    await show(pending({ status: 'replacement_pending' }), { at: 'order' });
+    await press('undelivered-convert');
+    expect((el('choice-later') as HTMLInputElement).disabled).toBeTrue();
+    await press('undelivered-save');
+    expect(invoicing.createCreditNote).toHaveBeenCalledTimes(1);
+  });
+
   it('muestra cuánto devolver cuando la nota ya quedó aceptada', async () => {
     await show(pending({ status: 'refund_due', invoice: null }));
     expect(el('undelivered-refund-due')!.textContent).toContain('$238');
@@ -216,6 +245,7 @@ describe('UndeliveredReturnsComponent', () => {
     await show(pending());
     expect((el('choice-credit-note') as HTMLInputElement).disabled).toBeTrue();
     expect((el('choice-later') as HTMLInputElement).checked).toBeTrue();
+    expect(host().textContent).toContain('permiso de facturación');
   });
 
   it('si falla, avisa y vuelve a leer cómo quedó', async () => {

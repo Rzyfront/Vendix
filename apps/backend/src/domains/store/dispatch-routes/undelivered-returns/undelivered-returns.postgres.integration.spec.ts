@@ -40,12 +40,18 @@ describeDestructiveE2E('Entregas parciales facturadas contra Postgres real (QUI-
     hasPendingKitchenItems: async () => false,
     updateOrderState: jest.fn(async () => undefined),
   });
+  let numbered = 0;
   const creditNotes = new CreditNotesService(
     prisma,
-    {} as never,
+    {
+      generateNextNumber: async () => ({
+        invoice_number: `NC-F-${run}-${++numbered}`,
+        resolution_id: null,
+      }),
+    } as never,
     { emit: jest.fn() } as never,
-    {} as never,
-    {} as never,
+    { findFiscalAccountingEntityId: async () => entityId } as never,
+    { assertAreaActive: async () => undefined } as never,
     {} as never,
     new InvoiceCalculatorService(),
     new CreditNoteBalanceService(prisma),
@@ -275,6 +281,13 @@ describeDestructiveE2E('Entregas parciales facturadas contra Postgres real (QUI-
         sequence += 1;
         await tx.$queryRaw`SELECT id FROM dispatch_notes WHERE id = ${s.returnId} FOR UPDATE`;
         await tx.$queryRaw`SELECT id FROM orders WHERE id = ${s.orderId} FOR UPDATE`;
+        const steps = creditNotes as unknown as Record<
+          'assertReturnStillOpen' | 'linkUndeliveredReturn',
+          (...args: unknown[]) => Promise<void>
+        >;
+        await steps.assertReturnStillOpen(tx, s.returnId, s.storeId, s.invoiceId, [
+          { source_invoice_item_id: s.invoiceItemId, quantity: 2, unit_price: 100 },
+        ]);
         const note = await tx.invoices.create({
           data: {
             organization_id: organizationId,
@@ -306,14 +319,73 @@ describeDestructiveE2E('Entregas parciales facturadas contra Postgres real (QUI-
             },
           },
         });
-        await (
-          creditNotes as unknown as {
-            linkUndeliveredReturn: (...args: unknown[]) => Promise<void>;
-          }
-        ).linkUndeliveredReturn(tx, s.returnId, note.id, s.storeId, userId);
+        await steps.linkUndeliveredReturn(tx, s.returnId, note.id, s.storeId, userId);
         return note;
       }),
     );
+  /** Nota por 2 hecha por otro camino: desde la factura o la de un reembolso. */
+  const otherNote = async (s: Sale, refund_id: number | null = null) => {
+    sequence += 1;
+    return db.invoices.create({
+      data: {
+        organization_id: organizationId,
+        store_id: s.storeId,
+        accounting_entity_id: entityId,
+        order_id: s.orderId,
+        related_invoice_id: s.invoiceId,
+        refund_id,
+        invoice_number: `NC-${run}-${sequence}`,
+        invoice_type: 'credit_note',
+        fiscal_document_type: 'credit_note',
+        status: 'draft',
+        issue_date: new Date(),
+        subtotal_amount: 200,
+        tax_amount: 38,
+        total_amount: 238,
+        invoice_items: {
+          create: [
+            {
+              source_invoice_item_id: s.invoiceItemId,
+              product_id: s.productId,
+              description: 'Café',
+              quantity: 2,
+              unit_price: 100,
+              tax_amount: 38,
+              total_amount: 238,
+              unit_code: 'NIU',
+            },
+          ],
+        },
+      },
+    });
+  };
+  const refundTwo = async (s: Sale) => {
+    const item = await db.order_items.findFirstOrThrow({ where: { order_id: s.orderId } });
+    return db.refunds.create({
+      data: {
+        order_id: s.orderId,
+        amount: 238,
+        state: 'completed',
+        refund_items: { create: [{ order_item_id: item.id, quantity: 2, refund_amount: 238 }] },
+      },
+      include: { refund_items: true },
+    });
+  };
+  /** Abono desde Cuentas por cobrar: no deja fila en `payments`. */
+  const abono = async (s: Sale, amount: number) => {
+    const ar = await db.accounts_receivable.findFirstOrThrow({ where: { source_id: s.orderId } });
+    await db.ar_payments.create({
+      data: { accounts_receivable_id: ar.id, amount, payment_date: new Date() },
+    });
+    await db.accounts_receivable.update({
+      where: { id: ar.id },
+      data: { paid_amount: amount, balance: 595 - amount },
+    });
+    await db.orders.update({
+      where: { id: s.orderId },
+      data: { total_paid: amount, remaining_balance: 595 - amount },
+    });
+  };
   const accept = async (s: Sale, noteId: number) => {
     await db.invoices.update({ where: { id: noteId }, data: { status: 'accepted' } });
     await asStaff(s, () =>
@@ -518,6 +590,147 @@ describeDestructiveE2E('Entregas parciales facturadas contra Postgres real (QUI-
       },
     });
     expect(await list(s)).toEqual([]);
+  });
+
+  it.each(['manual', 'de un reembolso'])(
+    'una nota %s en borrador ya lleva esas unidades: no se hace otra',
+    async (kind) => {
+      const s = await sale();
+      const refund = kind === 'manual' ? null : await refundTwo(s);
+      const other = await otherNote(s, refund?.id);
+      expect((await list(s))[0]).toMatchObject({
+        status: 'note_open',
+        credit_note: { id: other.id, status: 'draft' },
+        can_credit: false,
+        can_replace: false,
+        refund_due: refund ? 0 : 238,
+      });
+      await expect(createNote(s)).rejects.toMatchObject({ errorCode: 'INVOICING_RETURN_NOTE_001' });
+      // Borrada, vuelve a quedar por decidir.
+      await db.invoices.delete({ where: { id: other.id } });
+      expect((await list(s))[0]).toMatchObject({ status: 'pending', can_credit: true });
+    },
+  );
+
+  it('la nota del reembolso guardada mientras se prepara la de la entrega gana', async () => {
+    const s = await sale();
+    const refund = await refundTwo(s);
+    let saved!: () => void;
+    const locked = new Promise<void>((resolve) => (saved = resolve));
+    const guided = db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${s.orderId} FOR UPDATE`;
+      saved();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await tx.invoices.create({
+        data: {
+          organization_id: organizationId,
+          store_id: s.storeId,
+          accounting_entity_id: entityId,
+          order_id: s.orderId,
+          related_invoice_id: s.invoiceId,
+          refund_id: refund.id,
+          invoice_number: `NC-R-${run}`,
+          invoice_type: 'credit_note',
+          fiscal_document_type: 'credit_note',
+          status: 'draft',
+          issue_date: new Date(),
+          total_amount: 238,
+          invoice_items: {
+            create: [
+              {
+                source_invoice_item_id: s.invoiceItemId,
+                description: 'Café',
+                quantity: 2,
+                unit_price: 100,
+                total_amount: 238,
+              },
+            ],
+          },
+        },
+      });
+    });
+    await locked;
+    await expect(createNote(s)).rejects.toMatchObject({ errorCode: 'INVOICING_RETURN_NOTE_001' });
+    await guided;
+    expect(
+      await db.invoices.count({ where: { related_invoice_id: s.invoiceId, invoice_type: 'credit_note' } }),
+    ).toBe(1);
+  });
+
+  it('con la nota de la entrega en borrador no se hace la del reembolso', async () => {
+    const s = await sale();
+    await createNote(s);
+    const refund = await refundTwo(s);
+    const check = creditNotes as unknown as {
+      assertRefundWithoutNote: (client: unknown, refund: unknown) => Promise<void>;
+    };
+    await expect(
+      asStaff(s, () => check.assertRefundWithoutNote(db, refund)),
+    ).rejects.toMatchObject({ errorCode: 'INVOICING_RETURN_NOTE_003' });
+  });
+
+  /** El cuerpo que manda Facturación al hacer la nota parcial desde la factura. */
+  const fromInvoice = (s: Sale) =>
+    asStaff(s, () =>
+      creditNotes.createCreditNote({
+        related_invoice_id: s.invoiceId,
+        note_concept_code: '1',
+        reason: 'No se entregaron 2',
+        items: [
+          {
+            source_invoice_item_id: s.invoiceItemId,
+            quantity: 2,
+            unit_price: 100,
+            unit_code: 'NIU',
+          },
+        ],
+      }),
+    );
+
+  it('hecha desde la factura por lo que volvió: también baja la deuda, una vez', async () => {
+    const s = await sale({ credit: true });
+    const note = await fromInvoice(s);
+    expect(Number(note.total_amount)).toBe(238);
+    expect((await list(s))[0]).toMatchObject({ status: 'note_open', credit_note: { id: note.id } });
+    await accept(s, note.id);
+    await accept(s, note.id);
+    expect(await debt(s)).toEqual({ order: 357, receivable: 357, installments: [357, 0] });
+    expect(await list(s)).toEqual([]);
+  });
+
+  it('una persona desde la factura y otra desde la entrega: queda una sola nota', async () => {
+    const s = await sale();
+    const results = await Promise.allSettled([
+      fromInvoice(s),
+      asStaff(s, () =>
+        creditNotes.createCreditNote({
+          related_invoice_id: s.invoiceId,
+          return_dispatch_note_id: s.returnId,
+        }),
+      ),
+    ]);
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(
+      results.flatMap((result) => (result.status === 'rejected' ? result.reason.errorCode : [])),
+    ).toEqual(['INVOICING_RETURN_NOTE_001']);
+  });
+
+  it('a crédito pagada desde Cuentas por cobrar: se ve lo que hay que devolver', async () => {
+    const s = await sale({ credit: true });
+    await abono(s, 595);
+    expect((await list(s))[0]).toMatchObject({ refund_due: 238, debt_reduction: 0 });
+    await accept(s, (await createNote(s)).id);
+    expect((await list(s))[0]).toMatchObject({ status: 'refund_due', refund_due: 238 });
+    await refundTwo(s);
+    expect(await list(s)).toEqual([]);
+  });
+
+  it('a crédito con abono parcial: baja la deuda y se devuelve el resto', async () => {
+    const s = await sale({ credit: true });
+    await abono(s, 400);
+    expect((await list(s))[0]).toMatchObject({ refund_due: 43, debt_reduction: 195 });
+    await accept(s, (await createNote(s)).id);
+    expect((await list(s))[0]).toMatchObject({ status: 'refund_due', refund_due: 43 });
   });
 
   it('borrar o anular la nota deja decidir otra vez; rechazada sigue respondiendo', async () => {

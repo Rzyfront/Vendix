@@ -1,6 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import {
-  assertWithinCreditBalance, creditBalanceDue, creditOrderBalanceDue, syncOrderBalanceFromPayments, withCreditReceivable,
+  assertWithinCreditBalance, creditBalanceDue, creditOrderBalanceDue, creditPaidAmount, syncOrderBalanceFromPayments, withCreditReceivable,
 } from './order-balance-sync.util';
 
 /** QUI-1360 — el saldo de una venta a crédito cuenta los abonos de Cuentas por cobrar. */
@@ -199,5 +199,31 @@ describe('saldo cero real y venta sin saldo guardado (QUI-1361)', () => {
     });
     await h.sync();
     expect(h.db.order).toMatchObject({ total_paid: 70000, remaining_balance: 30000 });
+  });
+});
+
+describe('creditPaidAmount (QUI-1383)', () => {
+  it('suma pagos, abonos de Cartera y la retención del recaudo de ruta', async () => {
+    const route = { payment_type: 'dispatch_route' };
+    const findMany = jest.fn(async ({ where }: any) =>
+      where.payment_id === null
+        ? [{ amount: 100 }]
+        : [
+            { payment_id: 7, amount: 215 },
+            { payment_id: 8, amount: 50 },
+          ],
+    );
+    const payments = [
+      { id: 7, ...paid(200), gateway_response: route },
+      { id: 8, ...paid(50), gateway_response: route },
+      { id: 9, ...paid(30) },
+      { id: 10, ...paid(500), state: 'cancelled', gateway_response: route },
+    ];
+    expect(
+      await creditPaidAmount({ ar_payments: { findMany } } as never, { id: 1, store_id: 4, payments } as never),
+    ).toBe(395);
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ payment_id: { in: [7, 8] } }) }),
+    );
   });
 });

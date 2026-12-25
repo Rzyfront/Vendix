@@ -43,6 +43,8 @@ const NOTE_STATUS: Record<string, string> = {
   rejected: 'Rechazada por la DIAN',
 };
 
+const NO_INVOICE_PERMISSION = 'La nota crédito la crea alguien con permiso de facturación.';
+
 /**
  * QUI-1383 — lo que volvió de una entrega parcial ya facturada. La persona elige
  * por orden: nota crédito, orden de devolución (se repone después) o decidir
@@ -148,7 +150,7 @@ const NOTE_STATUS: Record<string, string> = {
                       class="h-5 w-5 shrink-0 accent-[var(--color-primary)]"
                       [name]="'undelivered-' + row.id"
                       [checked]="row.choice === 'later'"
-                      [disabled]="busy()"
+                      [disabled]="busy() || !row.can_defer"
                       data-testid="choice-later"
                       (change)="choose(row, 'later')"
                     />
@@ -185,7 +187,7 @@ const NOTE_STATUS: Record<string, string> = {
                           · {{ row.total_amount | currency }}
                         }
                       </p>
-                      @if (row.credit_note?.status === 'draft' && canInvoice()) {
+                      @if (row.can_issue) {
                         <app-button
                           size="sm"
                           [disabled]="busy()"
@@ -230,7 +232,7 @@ const NOTE_STATUS: Record<string, string> = {
                         <app-button
                           variant="outline"
                           size="sm"
-                          [disabled]="busy() || !canDispatch()"
+                          [disabled]="busy() || (!row.can_credit && !canDispatch())"
                           data-testid="undelivered-convert"
                           (clicked)="open(row, 'credit_note')"
                         >
@@ -313,10 +315,13 @@ export class UndeliveredReturnsComponent {
       const can_replace = row.can_replace && this.canDispatch();
       const resolvable = row.status === 'pending' || row.status === 'replacement_pending';
       // Al cerrar la ruta la pregunta ya sale abierta; en la orden, al tocarla.
+      // Si no hay nada que elegir todavía, al tocarla se lee por qué.
       const is_open =
         resolvable &&
-        (can_credit || can_replace) &&
-        (this.opened().get(row.id) ?? (row.status === 'pending' && !!this.routeId()));
+        (this.opened().get(row.id) ??
+          (row.status === 'pending' && !!this.routeId() && (can_credit || can_replace)));
+      // Dejar de reponer es una decisión de despacho; lo que está por decidir sigue igual.
+      const can_defer = row.status === 'pending' || this.canDispatch();
       const choice = this.choices().get(row.id) ?? (can_credit ? 'credit_note' : 'later');
       const loaded = row.invoice ? this.refundOptions().get(row.invoice.id) : undefined;
       const refund_answers = this.refundAnswers().get(row.id) ?? null;
@@ -324,6 +329,11 @@ export class UndeliveredReturnsComponent {
         ...row,
         can_credit,
         can_replace,
+        can_defer,
+        can_issue:
+          this.canInvoice() && ['draft', 'validated'].includes(row.credit_note?.status ?? ''),
+        credit_blocked_reason:
+          row.can_credit && !this.canInvoice() ? NO_INVOICE_PERMISSION : row.credit_blocked_reason,
         is_open,
         choice,
         products: row.items.map((item) => `${item.quantity} × ${item.product_name}`).join(', '),
@@ -332,6 +342,7 @@ export class UndeliveredReturnsComponent {
         refund_answers,
         can_save:
           !this.busy() &&
+          (choice === 'later' ? can_defer : true) &&
           (choice !== 'credit_note' ||
             (can_credit && !!loaded && (loaded.length === 0 || refund_answers !== null))),
       };
@@ -399,7 +410,12 @@ export class UndeliveredReturnsComponent {
       cancelText: 'Cancelar',
     });
     if (!confirmed || this.busy()) return;
-    this.run(row.id, this.invoicing.issueNote(note.id), 'Nota crédito enviada a la DIAN');
+    // Validada pero sin salir: falta solo el envío; validarla otra vez falla.
+    const action: Observable<unknown> =
+      note.status === 'validated'
+        ? this.invoicing.sendInvoice(note.id)
+        : this.invoicing.issueNote(note.id);
+    this.run(row.id, action, 'Nota crédito enviada a la DIAN');
   }
 
   replace(destination: ReplacementDestination): void {

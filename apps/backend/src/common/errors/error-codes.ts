@@ -5144,6 +5144,12 @@ export const ErrorCodes = {
     devMessage:
       'La nota crédito de la entrega parcial ya incluye productos de este reembolso. No necesita otra nota.',
   },
+  INVOICING_RETURN_NOTE_004: {
+    code: 'INVOICING_RETURN_NOTE_004',
+    httpStatus: 409,
+    devMessage:
+      'La nota crédito de la entrega parcial ya incluye una parte de este reembolso. Para lo que falta, crea la nota desde la factura con esas unidades.',
+  },
   INVOICING_REFUND_UNCONFIRMED_001: {
     code: 'INVOICING_REFUND_UNCONFIRMED_001',
     httpStatus: 409,

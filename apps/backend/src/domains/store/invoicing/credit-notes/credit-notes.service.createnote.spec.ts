@@ -49,6 +49,7 @@ describe('CreditNotesService — createNote extremo a extremo (F-INC6)', () => {
       invoice_items: ['createMany', 'findMany'],
       invoice_taxes: ['createMany'],
       dian_document_events: ['findFirst'],
+      dispatch_route_stops: ['findMany'],
       products: ['findMany'],
       product_variants: ['findMany'],
       store_settings: ['findFirst'],
@@ -100,6 +101,7 @@ describe('CreditNotesService — createNote extremo a extremo (F-INC6)', () => {
     prisma.store_settings.findFirst.mockResolvedValue(null);
     prisma.tax_rates.findMany.mockResolvedValue([]);
     prisma.dian_document_events.findFirst.mockResolvedValue(null);
+    prisma.dispatch_route_stops.findMany.mockResolvedValue([]);
     prisma.products.findMany.mockImplementation(async ({ where }: any) =>
       ((where?.id?.in ?? []) as number[]).map((id) => ({ id })),
     );

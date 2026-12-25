@@ -74,18 +74,18 @@ describe('planUndeliveredReturns', () => {
   });
 
   it('una nota hecha a mano después de la entrega ya las descontó', () => {
-    const credits = [{ created_at: at(6), of_refund: false, lines: new Map([[71, 2]]) }];
+    const credits = [{ id: 20, is_open: false, created_at: at(6), of_refund: false, lines: new Map([[71, 2]]) }];
     expect(plan({ invoices: [invoice({ credits, items: [billed(71, 11, 3, 3)] })] }).size).toBe(0);
   });
 
   it('una nota anterior a la entrega es de otra cosa', () => {
-    const credits = [{ created_at: at(4), of_refund: false, lines: new Map([[71, 1]]) }];
+    const credits = [{ id: 20, is_open: false, created_at: at(4), of_refund: false, lines: new Map([[71, 1]]) }];
     const result = plan({ invoices: [invoice({ credits, items: [billed(71, 11, 3, 4)] })] });
     expect(result.get(50)?.lines[0].quantity).toBe(2);
   });
 
   it('un reembolso con nota cubre primero lo que volvió por la ruta', () => {
-    const credits = [{ created_at: at(7), of_refund: true, lines: new Map([[71, 1]]) }];
+    const credits = [{ id: 20, is_open: false, created_at: at(7), of_refund: true, lines: new Map([[71, 1]]) }];
     const result = plan({
       refunds: [refund(7, 1)],
       invoices: [invoice({ credits, items: [billed(71, 11, 3, 4)] })],
@@ -111,7 +111,7 @@ describe('planUndeliveredReturns', () => {
   });
 
   it('cobrada solo lo entregado: la nota de un reembolso es de ellas solo si estaban pagadas', () => {
-    const credits = [{ created_at: at(7), of_refund: true, lines: new Map([[71, 2]]) }];
+    const credits = [{ id: 20, is_open: false, created_at: at(7), of_refund: true, lines: new Map([[71, 2]]) }];
     const invoices = [invoice({ credits, items: [billed(71, 11, 3, 3)] })];
     const quantity = (paid: boolean) =>
       plan({ invoices, returns: [back(50, 2, { uncollected: true, paid })] }).get(50)?.lines[0]
@@ -131,6 +131,63 @@ describe('planUndeliveredReturns', () => {
       invoices: [invoice({ items: [billed(70, null, 3, 5), billed(71, null, 3, 5)] })],
     });
     expect(result.get(50)?.lines).toEqual([{ source_invoice_item_id: 71, quantity: 2 }]);
+  });
+
+  it.each([
+    ['manual', false],
+    ['de un reembolso', true],
+  ])('una nota %s en borrador ya lleva esas unidades: no propone otra', (_name, of_refund) => {
+    const credits = [
+      { id: 20, is_open: true, created_at: at(6), of_refund, lines: new Map([[71, 2]]) },
+    ];
+    expect(plan({ invoices: [invoice({ credits })] }).get(50)).toEqual({
+      invoice_id: 9,
+      lines: [],
+      open_note_id: 20,
+    });
+  });
+
+  it('un borrador por una parte deja proponer el resto', () => {
+    const credits = [
+      { id: 20, is_open: true, created_at: at(6), of_refund: false, lines: new Map([[71, 1]]) },
+    ];
+    expect(plan({ invoices: [invoice({ credits })] }).get(50)).toEqual({
+      invoice_id: 9,
+      lines: [{ source_invoice_item_id: 71, quantity: 1 }],
+    });
+  });
+
+  it('un borrador no cubre dos devoluciones a la vez', () => {
+    const credits = [
+      { id: 20, is_open: true, created_at: at(7), of_refund: false, lines: new Map([[71, 2]]) },
+    ];
+    const result = plan({
+      invoices: [invoice({ credits })],
+      returns: [back(50, 2), back(51, 1, { settled_at: at(6) })],
+    });
+    expect(result.get(50)?.open_note_id).toBe(20);
+    expect(result.get(51)?.lines[0].quantity).toBe(1);
+  });
+
+  it('volvió la unidad regalada: no propone acreditar la cobrada', () => {
+    const order_lines = [
+      { ...line(10, 3), total_price: 500 },
+      { ...line(11, 3), total_price: 0 },
+    ];
+    const invoices = [invoice({ items: [billed(70, null, 3, 5)] })];
+    expect(plan({ order_lines, invoices }).size).toBe(0);
+    const returned = (sales_order_item_id: number | null) => [
+      back(50, 1, {
+        items: [
+          { sales_order_item_id, product_id: 3, product_variant_id: null, dispatched_quantity: 1 },
+        ],
+      }),
+    ];
+    // La cobrada sí; una vieja que no dice cuál de las dos volvió, no.
+    expect(plan({ order_lines, invoices, returns: returned(10) }).get(50)?.lines).toEqual([
+      { source_invoice_item_id: 70, quantity: 1 },
+    ]);
+    expect(plan({ order_lines, invoices, returns: returned(null) }).size).toBe(0);
   });
 
   it('usa la factura propia de la remisión', () => {

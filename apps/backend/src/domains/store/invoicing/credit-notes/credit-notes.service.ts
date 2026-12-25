@@ -102,6 +102,24 @@ const NOTE_SOURCE_INCLUDE = {
   profile_snapshot: { select: { config: true } },
 } satisfies Prisma.invoicesInclude;
 
+/** Las mismas líneas de la factura, con las mismas unidades y el mismo precio. */
+function sameNoteLines(
+  a: readonly CreateInvoiceNoteItemDto[],
+  b: readonly CreateInvoiceNoteItemDto[],
+): boolean {
+  return (
+    a.length === b.length &&
+    a.every((line) =>
+      b.some(
+        (other) =>
+          other.source_invoice_item_id === line.source_invoice_item_id &&
+          Number(other.quantity) === Number(line.quantity) &&
+          Number(other.unit_price) === Number(line.unit_price),
+      ),
+    )
+  );
+}
+
 type CorrectableNoteSourceInvoiceType = 'sales_invoice' | 'export_invoice' | 'purchase_invoice';
 
 function isCorrectableNoteSourceInvoiceType(value: string): value is CorrectableNoteSourceInvoiceType {
@@ -259,7 +277,11 @@ export class CreditNotesService {
   async undeliveredReturns(order_ids: readonly number[]): Promise<UndeliveredReturn[]> {
     const { store_id } = this.getContext();
     if (typeof store_id !== 'number') throw new VendixHttpException(ErrorCodes.AUTH_CONTEXT_001);
-    return loadUndeliveredReturns(this.prisma, this.credit_note_balance, { store_id, order_ids });
+    return loadUndeliveredReturns(
+      this.prisma as unknown as Prisma.TransactionClient,
+      this.credit_note_balance,
+      { store_id, order_ids },
+    );
   }
 
   /**
@@ -302,6 +324,65 @@ export class CreditNotesService {
           500,
         ),
     };
+  }
+
+  /**
+   * QUI-1383 — nota parcial hecha desde la factura por justo lo que volvió de la
+   * ruta: es la nota de esa devolución. Sin ligarla, la deuda de la venta a crédito
+   * no bajaría y la devolución se daría por resuelta.
+   */
+  private async matchingReturn(
+    invoice: { id: number; order_id: number | null },
+    dto: CreateCreditNoteDto,
+  ): Promise<number | undefined> {
+    if (
+      invoice.order_id == null ||
+      !dto.items?.length ||
+      dto.refund_id !== undefined ||
+      dto.refund_answers?.some((answer) => answer.is_included) ||
+      (dto.note_concept_code ?? '1') !== '1'
+    ) {
+      return undefined;
+    }
+    return (await this.undeliveredReturns([invoice.order_id])).find(
+      (row) =>
+        !row.replaced &&
+        row.proposal?.invoice.id === invoice.id &&
+        sameNoteLines(row.proposal.items, dto.items!),
+    )?.id;
+  }
+
+  /**
+   * Con la devolución y la orden bloqueadas, y antes de guardar la nota: otra nota
+   * (de un reembolso o manual) pudo tomar esas unidades mientras se preparaba esta.
+   */
+  private async assertReturnStillOpen(
+    tx: Prisma.TransactionClient,
+    return_id: number,
+    store_id: number,
+    invoice_id: number,
+    items: readonly CreateInvoiceNoteItemDto[],
+  ): Promise<void> {
+    const stop = await tx.dispatch_route_stops.findFirst({
+      where: { return_dispatch_note_id: return_id, route: { store_id } },
+      select: { dispatch_note: { select: { order_id: true } } },
+    });
+    const order_id = stop?.dispatch_note?.order_id;
+    const rows = order_id
+      ? await loadUndeliveredReturns(
+          tx,
+          { credited: (id) => this.credit_note_balance.credited(id, tx) },
+          { store_id, order_ids: [order_id] },
+        )
+      : [];
+    const row = rows.find((item) => item.id === return_id);
+    if (row?.replaced) throw new VendixHttpException(ErrorCodes.INVOICING_RETURN_NOTE_002);
+    if (
+      row?.proposal?.invoice.id !== invoice_id ||
+      !sameNoteLines(row.proposal.items, items)
+    ) {
+      throw new VendixHttpException(ErrorCodes.INVOICING_RETURN_NOTE_001);
+    }
   }
 
   /**
@@ -912,6 +993,9 @@ export class CreditNotesService {
           )
         : [];
     await readAnswers(this.prisma as unknown as Prisma.TransactionClient);
+    const return_id =
+      creditDto.return_dispatch_note_id ??
+      (type === 'credit_note' ? await this.matchingReturn(related_invoice, creditDto) : undefined);
     const gate = await approve();
     // F2 (DT-4): plan → área → habilitación, con el texto de la nota.
     await this.emissionGate.assertAreaActive(
@@ -936,16 +1020,26 @@ export class CreditNotesService {
       const note = await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
         await consumeApproval(tx, gate);
         // QUI-1383: la devolución antes que la orden, igual que la reposición.
-        if (creditDto.return_dispatch_note_id !== undefined) {
-          await tx.$queryRaw`SELECT id FROM dispatch_notes WHERE id = ${creditDto.return_dispatch_note_id} AND store_id = ${note_store_id} FOR UPDATE`;
+        if (return_id !== undefined) {
+          await tx.$queryRaw`SELECT id FROM dispatch_notes WHERE id = ${return_id} AND store_id = ${note_store_id} FOR UPDATE`;
         }
         // Two notes (or a note and a refund) of the same order at once: checked
-        // again with the order locked, the same row every refund locks.
-        if (related_invoice.order_id != null && (refund_link || creditDto.refund_answers)) {
+        // again with the order locked, the same row every refund locks. Every
+        // credit note takes it: the one of a partial delivery reads the others.
+        if (related_invoice.order_id != null && type === 'credit_note') {
           await tx.$queryRaw`SELECT id FROM orders WHERE id = ${related_invoice.order_id} AND store_id = ${note_store_id} FOR UPDATE`;
           if (refund_link) await this.assertRefundWithoutNote(tx, refund_link.refund_snapshot);
         }
         const refund_answers = await readAnswers(tx);
+        if (return_id !== undefined) {
+          await this.assertReturnStillOpen(
+            tx,
+            return_id,
+            note_store_id,
+            related_invoice.id,
+            creditDto.items ?? [],
+          );
+        }
         const created = await tx.invoices.create({
           data: {
             organization_id: context.organization_id!,
@@ -1039,10 +1133,10 @@ export class CreditNotesService {
             data: refund_answers.map((answer) => ({ ...answer, credit_note_id: created.id })),
           });
         }
-        if (creditDto.return_dispatch_note_id !== undefined) {
+        if (return_id !== undefined) {
           await this.linkUndeliveredReturn(
             tx,
-            creditDto.return_dispatch_note_id,
+            return_id,
             created.id,
             context.store_id!,
             context.user_id,
@@ -1295,7 +1389,10 @@ export class CreditNotesService {
     // QUI-1383: nor the note of a partial delivery, for the units it noted.
     const return_note = await returnNoteOfRefund(client, refund);
     if (return_note) {
-      throw new VendixHttpException(ErrorCodes.INVOICING_RETURN_NOTE_003, undefined, {
+      const code = return_note.whole
+        ? ErrorCodes.INVOICING_RETURN_NOTE_003
+        : ErrorCodes.INVOICING_RETURN_NOTE_004;
+      throw new VendixHttpException(code, undefined, {
         refund_id,
         credit_note_id: return_note.id,
         credit_note_status: return_note.status,

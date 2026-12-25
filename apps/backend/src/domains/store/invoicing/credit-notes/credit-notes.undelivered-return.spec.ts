@@ -18,6 +18,7 @@ const row = (over: Partial<UndeliveredReturn> = {}): UndeliveredReturn => ({
   decision: null,
   debt_applied_amount: null,
   credit_note: null,
+  other_note: null,
   replaced: false,
   proposal: {
     invoice: { id: 9, invoice_number: 'FE-9', status: 'accepted', is_unreadable: false },
@@ -86,6 +87,37 @@ describe('CreditNotesService — nota de una entrega parcial (QUI-1383)', () => 
     await expect(build(row())(dto({ refund_id: 3 }))).rejects.toMatchObject({
       errorCode: 'INVOICING_NOTE_SOURCE_001',
     });
+  });
+});
+
+describe('nota hecha desde la factura por lo que volvió de la ruta', () => {
+  const items = [{ source_invoice_item_id: 71, quantity: 2, unit_price: 100 }];
+  const match = (found: UndeliveredReturn, over: Record<string, unknown> = {}) => {
+    const service = Object.create(CreditNotesService.prototype);
+    service.undeliveredReturns = async () => [found];
+    return service.matchingReturn(
+      { id: 9, order_id: 1 },
+      { related_invoice_id: 9, items, note_concept_code: '1', ...over },
+    );
+  };
+
+  it('es la nota de esa devolución', async () => {
+    await expect(match(row())).resolves.toBe(50);
+    await expect(
+      match(row(), { refund_answers: [{ refund_id: 3, is_included: false }] }),
+    ).resolves.toBe(50);
+  });
+
+  it.each([
+    ['otras unidades', row(), { items: [{ ...items[0], quantity: 3 }] }],
+    ['otro precio', row(), { items: [{ ...items[0], unit_price: 90 }] }],
+    ['la factura completa', row(), { items: undefined }],
+    ['otro concepto', row(), { note_concept_code: '3' }],
+    ['incluye un reembolso', row(), { refund_answers: [{ refund_id: 3, is_included: true }] }],
+    ['ya se repuso', row({ replaced: true }), {}],
+    ['ya no hay nada por descontar', row({ proposal: null }), {}],
+  ])('no se liga: %s', async (_name, found, over) => {
+    await expect(match(found, over)).resolves.toBeUndefined();
   });
 });
 
