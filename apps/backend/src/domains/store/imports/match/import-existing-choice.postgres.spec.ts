@@ -82,6 +82,7 @@ const INDEXES: string[] = [
 ];
 const PERMISSIONS = [
   'store:imports:use',
+  'store:imports:revert',
   ...['products', 'customers', 'inventory:suppliers', 'inventory:adjustments'].flatMap((m) => [`store:${m}:create`, `store:${m}:update`]),
 ];
 
@@ -168,6 +169,7 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
           movement: 'create',
           status: 'ready',
           layout: 'grid',
+          row_ledger: { first_row: 2, last_row: rows.length + 1, discarded: [] },
           column_map: fields.map((field, column_index) => ({ column_index, header: field, field, ...(field === 'stock_quantity' ? { movement: 'initial_stock' } : {}) })),
         },
       });
@@ -199,7 +201,9 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
   };
   const edit = async (store: SpecStore, p: Preview, row: number, cells: Record<string, string | null>) => {
     const { revision } = await runOf(p);
-    return (await inStore(store, () => staging.editRow(p.run.public_id, p.table_id, p.refs[row], { revision, cells }))).row as StagingRowView;
+    const { column_map } = await db().import_tables.findUniqueOrThrow({ where: { id: p.table_id } });
+    const byColumn = Object.fromEntries(Object.entries(cells).map(([field, value]) => [String(column_map.findIndex((c: any) => c.field === field)), value]));
+    return (await inStore(store, () => staging.editRow(p.run.public_id, p.table_id, p.refs[row], { revision, cells: byColumn }))).row as StagingRowView;
   };
   const codes = (row: StagingRowView) => row.issues.map((i) => i.code);
   const changed = (row: StagingRowView) => Object.fromEntries((row.changes ?? []).map((c) => [c.field, [c.before, c.after]]));
@@ -505,7 +509,7 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     await db().products.update({ where: { id: touched.id }, data: { base_price: 1_700 } });
     const { counters, items, results } = await load(a, p);
     expect(counters).toMatchObject({ updated: 1, skipped: 1, errors: 0 });
-    expect(results.map((r) => [r.outcome, r.code])).toEqual([['existing', 'changed_since_preview'], ['updated', null]]);
+    expect(results.map((r) => [r.outcome, r.failure_code])).toEqual([['existing', 'changed_since_preview'], ['updated', null]]);
     expect(items.map((i) => i.entity_id)).toEqual([other.id]);
     expect(Number((await db().products.findUnique({ where: { id: touched.id } })).base_price)).toBe(1_700);
   });
@@ -744,7 +748,7 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
   it('marca y categorías del archivo se cambian y se deshacen; la que falta se crea', async () => {
     const a = await createStore('A');
     const old = await product(a);
-    const brand = await db().brands.create({ data: { store_id: a.store_id, name: `Vieja ${uid()}`, state: 'active' } });
+    const brand = await db().brands.create({ data: { store_id: a.store_id, name: `Vieja ${uid()}`, slug: `vieja-${uid()}`, state: 'active' } });
     await db().products.update({ where: { id: old.id }, data: { brand_id: brand.id } });
     const before = await photo('products', [old.id]);
     const [marca, categoria] = [`Marca ${uid()}`, `Categoria ${uid()}`];
@@ -801,7 +805,7 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
 
   const CEDULA = '1020304050';
   it.each([
-    { target: 'customers' as const, fields: ['document_type', 'document_number', 'first_name', 'last_name'], one: ['CC', CEDULA, 'Ana', 'Uno'], two: ['NIT', `${CEDULA}-0`, 'Beto', 'Dos'], code: 'document_repeated_in_file' },
+    { target: 'customers' as const, fields: ['document_type', 'document_number', 'first_name', 'last_name', 'legal_name'], one: ['CC', CEDULA, 'Ana', 'Uno', ''], two: ['NIT', `${CEDULA}-0`, 'Beto', 'Dos', 'Beto Dos SAS'], code: 'document_repeated_in_file' },
     { target: 'suppliers' as const, fields: ['document_type', 'tax_id', 'name', 'code'], one: ['CC', CEDULA, 'Prov Uno', 'U-1'], two: ['NIT', `${CEDULA}-0`, 'Prov Dos', 'U-2'], code: 'tax_id_repeated_in_file' },
   ])('$target: una cédula y el NIT de esa cédula, en dos filas y en dos hojas, avisan en las dos y se crean las dos', async ({ target, fields, one, two, code }) => {
     const { computeNitDv } = jest.requireActual('@common/utils/nit.util');

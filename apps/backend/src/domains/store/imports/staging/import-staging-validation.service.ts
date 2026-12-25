@@ -1067,8 +1067,10 @@ export class ImportStagingValidationService {
       }
     }
     const answered = validations.filter((v) => {
-      const row = byId.get(v.row_id) ?? others.get(v.row_id);
-      return !(ctx.existing && row && v.action === 'skip' && (row.matched_by || !byId.has(v.row_id)));
+      const other = others.get(v.row_id);
+      // A repeated row out of this pass was decided by its choice: another row says nothing of it.
+      if (other?.matched_by) return false;
+      return !(ctx.existing && v.action === 'skip' && (other || byId.get(v.row_id)?.matched_by));
     });
 
     let personInactive = 0;
