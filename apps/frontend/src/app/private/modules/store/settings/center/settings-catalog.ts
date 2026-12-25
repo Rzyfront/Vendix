@@ -1462,6 +1462,11 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         former: ['Agentes IA'],
         settings: [
           { id: 'vex', name: 'Vex', hint: 'Tu asistente en el panel', keywords: 'avatar agente' },
+          {
+            id: 'vex-whatsapp', name: 'Vex por WhatsApp', hint: 'Pregúntale a Vex desde tu celular',
+            keywords: 'chat celular conectar QR número asistente',
+            labels: ['Preguntar por el chat', 'Aprobar cambios por el chat'],
+          },
           { id: 'vexi', name: 'Vexi', hint: 'Atiende a tus clientes', keywords: 'chat agente', labels: ['Vexi en tus apps públicas'] },
           { id: 'memoria-ia', name: 'Memoria', hint: 'Lo que recuerda de tu tienda' },
           { id: 'uso-ia', name: 'Uso e historial', hint: 'Consumo y conversaciones' },

@@ -170,8 +170,57 @@ export class FiscalStatusService {
       store_id,
       fiscal_scope,
     );
-    const satisfied = this.deriveSatisfiedSteps(sources);
+    return this.toWizardPrefill(
+      { organization_id, store_id, fiscal_scope },
+      sources,
+      this.deriveSatisfiedSteps(sources),
+    );
+  }
 
+  /**
+   * QUI-1396 — the wizard prefill and the input of the emission-pending list
+   * from ONE read of the sources. The fiscal checklist needs both and used to
+   * read everything twice.
+   */
+  async readChecklistSources(params: {
+    organization_id: number;
+    store_id?: number | null;
+  }) {
+    const emission_sources = await this.readEmissionPendingSources(params);
+    return {
+      prefill: this.toWizardPrefill(
+        {
+          organization_id: params.organization_id,
+          store_id: emission_sources.store_id,
+          fiscal_scope: emission_sources.fiscal_scope,
+        },
+        emission_sources,
+        emission_sources.satisfied,
+      ),
+      emission_sources,
+    };
+  }
+
+  private toWizardPrefill(
+    owner: Pick<
+      FiscalWizardPrefill,
+      'organization_id' | 'store_id' | 'fiscal_scope'
+    >,
+    sources: Pick<
+      FiscalWizardPrefill,
+      | 'legal_data'
+      | 'dian_config'
+      | 'resolution'
+      | 'puc'
+      | 'accounting_period'
+      | 'default_taxes'
+      | 'accounting_mappings'
+      | 'initial_inventory'
+      | 'payroll_config'
+    >,
+    satisfied: Set<FiscalWizardStepId>,
+  ): FiscalWizardPrefill {
+    const { organization_id, store_id, fiscal_scope } = owner;
     return {
       organization_id,
       store_id,
@@ -263,61 +312,54 @@ export class FiscalStatusService {
     // a STORE-scoped tenant whose own entity has zero accounts/periods, which
     // made the wizard skip seeding and left activation permanently blocked.
     // See vendix-fiscal-scope.
-    const accounting_entity_id =
-      await this.fiscalScope.findFiscalAccountingEntityId({
+    //
+    // QUI-1396: the reads do not depend on each other (only four need the
+    // entity), so they go together, and the settings row is read once.
+    const [
+      settings,
+      dian_config,
+      default_taxes,
+      [accounting_entity_id, resolution, puc, accounting_period, accounting_mappings],
+    ] = await Promise.all([
+      this.readScopeSettings(client, organization_id, store_id, fiscal_scope),
+      this.readDianConfig(client, organization_id, store_id),
+      this.readDefaultTaxes(client, organization_id, store_id),
+      this.fiscalScope
+        .findFiscalAccountingEntityId({ organization_id, store_id })
+        .then((entity_id) =>
+          Promise.all([
+            entity_id,
+            this.readResolution(client, organization_id, store_id, entity_id),
+            this.readPuc(client, entity_id),
+            this.readAccountingPeriod(client, entity_id),
+            this.readAccountingMappings(
+              client,
+              organization_id,
+              fiscal_scope === 'ORGANIZATION' ? null : store_id,
+              entity_id,
+            ),
+          ]),
+        ),
+    ]);
+    const [
+      {
+        prefill: legal_data,
+        missing: legal_data_missing,
+        withholding_agent: legal_data_withholding_agent,
+      },
+      initial_inventory,
+      payroll_config,
+    ] = await Promise.all([
+      this.readLegalData(
+        client,
         organization_id,
         store_id,
-      });
-
-    const {
-      prefill: legal_data,
-      missing: legal_data_missing,
-      withholding_agent: legal_data_withholding_agent,
-    } = await this.readLegalData(
-      client,
-      organization_id,
-      store_id,
-      fiscal_scope,
-    );
-    const dian_config = await this.readDianConfig(
-      client,
-      organization_id,
-      store_id,
-    );
-    const resolution = await this.readResolution(
-      client,
-      organization_id,
-      store_id,
-      accounting_entity_id,
-    );
-    const puc = await this.readPuc(client, accounting_entity_id);
-    const accounting_period = await this.readAccountingPeriod(
-      client,
-      accounting_entity_id,
-    );
-    const default_taxes = await this.readDefaultTaxes(
-      client,
-      organization_id,
-      store_id,
-    );
-    const accounting_mappings = await this.readAccountingMappings(
-      client,
-      organization_id,
-      fiscal_scope === 'ORGANIZATION' ? null : store_id,
-      accounting_entity_id,
-    );
-    const initial_inventory = await this.readInitialInventory(
-      client,
-      organization_id,
-      store_id,
-      fiscal_scope,
-    );
-    const payroll_config = await this.readPayrollConfig(
-      client,
-      organization_id,
-      store_id,
-      fiscal_scope,
-    );
+        fiscal_scope,
+        settings,
+      ),
+      this.readInitialInventory(client, organization_id, settings),
+      this.readPayrollConfig(client, settings),
+    ]);
 
     return {
       legal_data,
@@ -470,33 +512,17 @@ export class FiscalStatusService {
     return this.deriveSatisfiedSteps(sources);
   }
 
-  private async readLegalData(
+  /**
+   * Settings JSON of the fiscal owner: `organization_settings` when
+   * fiscal_scope is ORGANIZATION, `store_settings` (by store_id) when STORE.
+   */
+  private async readScopeSettings(
     client: Prisma.TransactionClient,
     organization_id: number,
     store_id: number | null,
     fiscal_scope: 'STORE' | 'ORGANIZATION',
-  ): Promise<{
-    prefill: FiscalWizardPrefill['legal_data'];
-    missing: MissingFiscalField[];
-    /** F5-R10: `fiscal_data.is_withholding_agent`, `null` while unanswered. */
-    withholding_agent?: boolean | null;
-  }> {
-    const organization = await client.organizations.findUnique({
-      where: { id: organization_id },
-      select: { id: true, legal_name: true, tax_id: true, ciiu_code: true },
-    });
-    if (!organization) {
-      // No organization row ⇒ the strict resolver would throw on `legal_name`,
-      // so the activation guard MUST see a non-empty `missing` for it to not
-      // satisfy the step. Empty `missing` would falsely mark the step complete.
-      return { prefill: null, missing: ['legal_name'] };
-    }
-
-    // Fiscal data (regime, CIIU, responsibilities, person type) lives in the
-    // settings JSON, scope-aware: organization_settings when fiscal_scope is
-    // ORGANIZATION, store_settings (by store_id) when STORE. Mirrors the
-    // pattern used by `readPayrollConfig`.
-    const settingsRow =
+  ): Promise<any> {
+    const row =
       fiscal_scope === 'ORGANIZATION'
         ? await client.organization_settings.findUnique({
             where: { organization_id },
@@ -508,8 +534,64 @@ export class FiscalStatusService {
               select: { settings: true },
             })
           : null;
+    return (row?.settings as any) || {};
+  }
 
-    const settings = (settingsRow?.settings as any) || {};
+  private async readLegalData(
+    client: Prisma.TransactionClient,
+    organization_id: number,
+    store_id: number | null,
+    fiscal_scope: 'STORE' | 'ORGANIZATION',
+    settings: any,
+  ): Promise<{
+    prefill: FiscalWizardPrefill['legal_data'];
+    missing: MissingFiscalField[];
+    /** F5-R10: `fiscal_data.is_withholding_agent`, `null` while unanswered. */
+    withholding_agent?: boolean | null;
+  }> {
+    const [organization, dian, address, store] = await Promise.all([
+      client.organizations.findUnique({
+        where: { id: organization_id },
+        select: { id: true, legal_name: true, tax_id: true, ciiu_code: true },
+      }),
+      // Fiscal NIT/DV are owned by DIAN configuration (per accounting entity).
+      client.dian_configurations.findFirst({
+        where: this.tenantWhere(organization_id, store_id),
+        orderBy: [{ is_default: 'desc' }, { id: 'asc' }],
+        select: { nit: true, nit_dv: true, nit_type: true },
+      }),
+      // Fiscal address: prefer a store address when scoped to a store, else org.
+      client.addresses.findFirst({
+        where: store_id
+          ? { store_id }
+          : { organization_id, store_id: null },
+        orderBy: [{ is_primary: 'desc' }, { id: 'asc' }],
+        select: {
+          address_line1: true,
+          address_line2: true,
+          city: true,
+          state_province: true,
+          country_code: true,
+          postal_code: true,
+        },
+      }),
+      // Column fallback of the CIIU; the organization's comes in its own row.
+      fiscal_scope !== 'ORGANIZATION' && store_id
+        ? client.stores.findUnique({
+            where: { id: store_id },
+            select: { ciiu_code: true },
+          })
+        : null,
+    ]);
+    if (!organization) {
+      // No organization row ⇒ the strict resolver would throw on `legal_name`,
+      // so the activation guard MUST see a non-empty `missing` for it to not
+      // satisfy the step. Empty `missing` would falsely mark the step complete.
+      return { prefill: null, missing: ['legal_name'] };
+    }
+
+    // Fiscal data (regime, CIIU, responsibilities, person type) lives in the
+    // settings JSON of the fiscal owner (`readScopeSettings`).
     const fiscalData =
       settings.fiscal_data && typeof settings.fiscal_data === 'object'
         ? (settings.fiscal_data as Record<string, unknown>)
@@ -523,12 +605,7 @@ export class FiscalStatusService {
       fiscal_scope === 'ORGANIZATION'
         ? organization.ciiu_code
         : store_id
-          ? (
-              await client.stores.findUnique({
-                where: { id: store_id },
-                select: { ciiu_code: true },
-              })
-            )?.ciiu_code
+          ? store?.ciiu_code
           : null;
     const ciiu = resolveCiiu({
       fiscal_data: fiscalData,
@@ -547,29 +624,6 @@ export class FiscalStatusService {
     // provider-wiring follow-up captures/consumes it.
     const tax_scheme =
       typeof fiscalData?.tax_scheme === 'string' ? fiscalData.tax_scheme : null;
-
-    // Fiscal NIT/DV are owned by DIAN configuration (per accounting entity).
-    const dian = await client.dian_configurations.findFirst({
-      where: this.tenantWhere(organization_id, store_id),
-      orderBy: [{ is_default: 'desc' }, { id: 'asc' }],
-      select: { nit: true, nit_dv: true, nit_type: true },
-    });
-
-    // Fiscal address: prefer a store address when scoped to a store, else org.
-    const address = await client.addresses.findFirst({
-      where: store_id
-        ? { store_id }
-        : { organization_id, store_id: null },
-      orderBy: [{ is_primary: 'desc' }, { id: 'asc' }],
-      select: {
-        address_line1: true,
-        address_line2: true,
-        city: true,
-        state_province: true,
-        country_code: true,
-        postal_code: true,
-      },
-    });
 
     // Identidad resuelta por el resolvedor único — la ÚNICA fuente — en su
     // variante PERMISIVA, y esto no es negociable aquí: el checklist existe para
@@ -953,28 +1007,32 @@ export class FiscalStatusService {
     store_id: number | null,
     accounting_entity_id: number | null,
   ): Promise<FiscalWizardPrefill['accounting_mappings']> {
-    const rows: Array<{
-      mapping_key: string;
-      origin: string | null;
-      account?: { code: string } | null;
-    }> = await client.accounting_account_mappings.findMany({
-      where: {
-        organization_id,
-        store_id: store_id ?? null,
-        is_active: true,
-      },
-      select: {
-        mapping_key: true,
-        origin: true,
-        account: { select: { code: true } },
-      },
-    });
-    const mappings = rows;
-    // L11: the platform's own `saas_*` keys only count for the platform org.
-    const organization = await client.organizations.findUnique({
-      where: { id: organization_id },
-      select: { is_platform: true },
-    });
+    const [mappings, organization]: [
+      Array<{
+        mapping_key: string;
+        origin: string | null;
+        account?: { code: string } | null;
+      }>,
+      { is_platform: boolean } | null,
+    ] = await Promise.all([
+      client.accounting_account_mappings.findMany({
+        where: {
+          organization_id,
+          store_id: store_id ?? null,
+          is_active: true,
+        },
+        select: {
+          mapping_key: true,
+          origin: true,
+          account: { select: { code: true } },
+        },
+      }),
+      // L11: the platform's own `saas_*` keys only count for the platform org.
+      client.organizations.findUnique({
+        where: { id: organization_id },
+        select: { is_platform: true },
+      }),
+    ]);
     const is_platform = organization?.is_platform === true;
     // Balance groups (receivables, payables): members take the canonical
     // key's row exactly as `AccountMappingService.getMappingRow` does.
@@ -1014,32 +1072,15 @@ export class FiscalStatusService {
   private async readInitialInventory(
     client: Prisma.TransactionClient,
     organization_id: number,
-    store_id: number | null,
-    fiscal_scope: 'STORE' | 'ORGANIZATION',
+    settings: any,
   ): Promise<FiscalWizardPrefill['initial_inventory']> {
     const initial_transactions = await client.inventory_transactions.count({
       where: { organization_id, type: 'initial' },
     });
 
-    // Costing method lives in the settings JSON, scope-aware:
-    // organization_settings when fiscal_scope is ORGANIZATION, store_settings
-    // (by store_id) when STORE. Mirrors the pattern used by
-    // `readPayrollConfig`. Returns the raw settings value
+    // Costing method lives in the settings JSON of the fiscal owner
+    // (`readScopeSettings`). Returns the raw settings value
     // (`weighted_average`/`cpp`/`fifo`) so the frontend maps it to its enum.
-    const settingsRow =
-      fiscal_scope === 'ORGANIZATION'
-        ? await client.organization_settings.findUnique({
-            where: { organization_id },
-            select: { settings: true },
-          })
-        : store_id
-          ? await client.store_settings.findUnique({
-              where: { store_id },
-              select: { settings: true },
-            })
-          : null;
-
-    const settings = (settingsRow?.settings as any) || {};
     const inventory =
       settings.inventory && typeof settings.inventory === 'object'
         ? (settings.inventory as Record<string, unknown>)
@@ -1066,24 +1107,8 @@ export class FiscalStatusService {
 
   private async readPayrollConfig(
     client: Prisma.TransactionClient,
-    organization_id: number,
-    store_id: number | null,
-    fiscal_scope: 'STORE' | 'ORGANIZATION',
+    settings: any,
   ): Promise<FiscalWizardPrefill['payroll_config']> {
-    const row =
-      fiscal_scope === 'ORGANIZATION'
-        ? await client.organization_settings.findUnique({
-            where: { organization_id },
-            select: { settings: true },
-          })
-        : store_id
-          ? await client.store_settings.findUnique({
-              where: { store_id },
-              select: { settings: true },
-            })
-          : null;
-
-    const settings = (row?.settings as any) || {};
     const payroll = settings.payroll;
     if (!payroll || typeof payroll !== 'object') {
       return null;

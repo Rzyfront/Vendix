@@ -5,6 +5,7 @@ import {
   CallHandler,
   Logger,
 } from '@nestjs/common';
+import { SSE_METADATA } from '@nestjs/common/constants';
 import { Observable } from 'rxjs';
 import { tap } from 'rxjs/operators';
 import { AuditService, AuditAction, AuditResource } from './audit.service';
@@ -66,8 +67,16 @@ export class AuditInterceptor implements NestInterceptor {
     const ip_address = Array.isArray(raw_ip) ? raw_ip[0] : String(raw_ip || '');
     const user_agent = request.headers['user-agent'] || '';
 
+    // QUI-1396: una respuesta en vivo es una sola consulta. Sin esto se
+    // guardaba una fila por cada mensaje (también por cada latido).
+    const isLive =
+      Reflect.getMetadata(SSE_METADATA, context.getHandler()) === true;
+    let audited = false;
+
     return next.handle().pipe(
       tap(async (data) => {
+        if (isLive && audited) return;
+        audited = true;
         try {
           // Obtener organization_id y store_id del contexto o del body/query
           const organizationId = this.getOrganizationId(request);

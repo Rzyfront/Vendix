@@ -44,6 +44,10 @@ export interface EmissionPendingContext {
   store_id?: number | null;
 }
 
+type EmissionPendingSources = Awaited<
+  ReturnType<FiscalStatusService['readEmissionPendingSources']>
+>;
+
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -82,13 +86,17 @@ export class FiscalEmissionPendingService {
   }
 
   /** Every family at once, as `config-checklist` returns it (F5-R2). */
-  async all(ctx: EmissionPendingContext): Promise<EmissionPendingByFamily> {
+  async all(
+    ctx: EmissionPendingContext,
+    /** QUI-1396: sources the caller already reads, so they are not read again. */
+    readSources?: () => Promise<EmissionPendingSources>,
+  ): Promise<EmissionPendingByFamily> {
     const key = await this.cacheKey(ctx);
     if (key) {
       const hit = await this.safeGet<EmissionPendingByFamily>(key);
       if (hit) return hit;
     }
-    const value = await this.compute(ctx);
+    const value = await this.compute(ctx, readSources);
     if (key) await this.safeSet(key, value);
     return value;
   }
@@ -147,8 +155,9 @@ export class FiscalEmissionPendingService {
 
   private async compute(
     ctx: EmissionPendingContext,
+    readSources = () => this.fiscalStatus.readEmissionPendingSources(ctx),
   ): Promise<EmissionPendingByFamily> {
-    const sources = await this.fiscalStatus.readEmissionPendingSources(ctx);
+    const sources = await readSources();
     const store_name = await this.storeName(sources.store_id);
     const invoicing: PendingItem[] = [];
     const accounting: PendingItem[] = [];
@@ -288,7 +297,7 @@ export class FiscalEmissionPendingService {
 
   private async resolutionPending(
     organization_id: number,
-    sources: Awaited<ReturnType<FiscalStatusService['readEmissionPendingSources']>>,
+    sources: EmissionPendingSources,
   ): Promise<PendingItem[]> {
     const client = this.prisma.withoutScope();
     const label = 'Resolución de facturación';
