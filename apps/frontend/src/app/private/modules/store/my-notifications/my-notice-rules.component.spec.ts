@@ -107,7 +107,7 @@ describe('MyNoticeRulesComponent (QUI-1395)', () => {
     click(labelled('Horario sin molestar'));
     expect(api.saveQuiet).toHaveBeenCalledOnceWith(ON);
     expect(component.quietOn()).toBeTrue();
-    expect(text()).toContain('Hasta (día siguiente)');
+    expect(text()).toContain('Termina al día siguiente.');
 
     click(labelled('Domingo'));
     expect(component.hasUnsavedChanges()).toBeTrue();
