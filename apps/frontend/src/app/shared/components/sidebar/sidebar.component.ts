@@ -39,6 +39,12 @@ export interface MenuItem {
    * a phone.
    */
   sectionsRoute?: string;
+  /**
+   * QUI-1392: identity of the entry inside its group for the panel order
+   * (`RECOMMENDED_PANEL_ORDER`). Unlike `panelUiKey`, no two siblings share it,
+   * and it never decides visibility.
+   */
+  orderKey?: string;
   badge?: string;
   action?: (item: MenuItem) => void;
   /**

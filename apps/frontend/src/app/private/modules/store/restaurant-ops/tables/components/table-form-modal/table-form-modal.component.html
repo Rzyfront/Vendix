@@ -18,11 +18,6 @@
         [placeholder]="isBulk() ? 'Mesa' : 'Ej. Mesa 1, Barra 3, VIP A'"
         [required]="!isBulk()"
         customWrapperClass="mt-0"
-        [helperText]="
-          isBulk()
-            ? 'Se numeran seguidas desde la última que ya existe (Mesa 5, Mesa 6…). Vacío = Mesa.'
-            : ''
-        "
       />
 
       <app-input
@@ -116,6 +111,21 @@
             '.'
           "
         />
+        @if (bulkPreview(); as preview) {
+          <p
+            class="md:col-span-2 text-sm text-text-secondary"
+            role="status"
+            data-testid="bulk-preview"
+          >
+            Se crearán
+            <strong class="text-text-primary"
+              >{{ preview.first_name }} a {{ preview.last_name }}</strong
+            >.
+            @if (preview.continues_after) {
+              Ya existe hasta {{ preview.continues_after }}.
+            }
+          </p>
+        }
       }
     </div>
   </form>

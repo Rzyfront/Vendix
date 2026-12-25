@@ -13,7 +13,9 @@ import {
   buildPromotionClock,
   isPromotionEnded,
   isPromotionActiveOnWeekday,
+  isPromotionInDateWindow,
   normalizeActiveWeekdays,
+  promotionCandidateWindowWhere,
   promotionDateWindowWhere,
 } from './promotion-schedule.util';
 import { normalizePromotionDate } from './utils/promotion-date.util';
@@ -43,16 +45,23 @@ export class PromotionsService {
    */
   private async getStoreClock(now: Date = new Date()): Promise<PromotionClock> {
     try {
-      const row = (await this.prisma.store_settings.findFirst({
-        select: { settings: true, stores: { select: { timezone: true } } },
-      } as any)) as any;
-      return buildPromotionClock(
-        now,
-        resolveTimezoneCascade(
-          row?.stores?.timezone,
-          row?.settings?.general?.timezone,
-        ),
-      );
+      const row = await this.prisma.store_settings.findFirst({
+        select: { stores: { select: { timezone: true } } },
+      });
+      const column = row?.stores?.timezone;
+      if (column && resolveTimezoneCascade(column) === column) {
+        return buildPromotionClock(now, column);
+      }
+      // Sin zona válida en la tienda: la del JSON, que es grande y casi nunca
+      // hace falta traer.
+      const legacy = await this.prisma.store_settings.findFirst({
+        select: { settings: true },
+      });
+      const settings = legacy?.settings as
+        | { general?: { timezone?: string | null } }
+        | null
+        | undefined;
+      return buildPromotionClock(now, settings?.general?.timezone);
     } catch {
       return buildPromotionClock(now, null);
     }
@@ -224,25 +233,30 @@ export class PromotionsService {
    * (menor `priority` gana, luego la más antigua).
    */
   async getActive() {
-    const clock = await this.getStoreClock();
-
-    const rows = await this.prisma.promotions.findMany({
-      where: {
-        state: { in: ['active', 'scheduled'] },
-        ...promotionDateWindowWhere(clock),
-      },
-      include: {
-        promotion_quantity_tiers: {
-          orderBy: { sort_order: 'asc' },
+    const now = new Date();
+    // QUI-1396 — el reloj de la tienda y las promociones se piden juntos: la
+    // consulta trae un margen de días y la vigencia exacta la decide el reloj.
+    const [clock, rows] = await Promise.all([
+      this.getStoreClock(now),
+      this.prisma.promotions.findMany({
+        where: {
+          state: { in: ['active', 'scheduled'] },
+          ...promotionCandidateWindowWhere(now),
         },
-        promotion_products: true,
-        promotion_categories: true,
-      },
-      orderBy: [{ priority: 'asc' }, { id: 'asc' }],
-    });
+        include: {
+          promotion_quantity_tiers: {
+            orderBy: { sort_order: 'asc' },
+          },
+          promotion_products: true,
+          promotion_categories: true,
+        },
+        orderBy: [{ priority: 'asc' }, { id: 'asc' }],
+      }),
+    ]);
 
     return rows.filter(
       (promo) =>
+        isPromotionInDateWindow(promo, clock) &&
         isPromotionActiveOnWeekday(promo, clock.weekday) &&
         !(promo.usage_limit && promo.usage_count >= promo.usage_limit),
     );

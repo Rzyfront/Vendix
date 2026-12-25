@@ -17,6 +17,7 @@ import {
   PASSWORD_ATTEMPTS,
   PASSWORD_WINDOW_SECONDS,
 } from '../vendix-whatsapp.constants';
+import { VendixWhatsappAccessService } from '../assistant/vendix-whatsapp-access.service';
 import { VendixWhatsappConfigService } from '../config/vendix-whatsapp-config.service';
 import { VendixWhatsappSenderService } from '../sender/vendix-whatsapp-sender.service';
 import { VendixWhatsappStoresService } from '../stores/vendix-whatsapp-stores.service';
@@ -76,12 +77,13 @@ export class VendixWhatsappLinksService {
     private readonly recipients: NotificationRecipientsService,
     private readonly email: EmailService,
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
+    private readonly access: VendixWhatsappAccessService,
   ) {}
 
   // ── Desde Vendix ──────────────────────────────────────────────────────────
 
   async view(user_id: number) {
-    const [link, pending] = await Promise.all([this.activeLink(user_id), this.pendingCode(user_id)]);
+    const [link, code] = await Promise.all([this.activeLink(user_id), this.openCode(user_id)]);
     return {
       link: link
         ? {
@@ -97,12 +99,17 @@ export class VendixWhatsappLinksService {
         : null,
       /** Celular que envió el código y espera el «Sí, es mío». */
       pending:
-        pending?.status === 'received'
+        code?.status === 'received'
           ? {
-              id: pending.id,
-              phone_ending: ending(pending.received_phone),
-              expires_at: pending.expires_at,
+              id: code.id,
+              phone_ending: ending(code.received_phone),
+              expires_at: code.expires_at,
             }
+          : null,
+      /** Código generado que ningún celular ha enviado todavía. */
+      waiting:
+        code?.status === 'issued'
+          ? { expires_in: Math.ceil((code.expires_at.getTime() - Date.now()) / 1000) }
           : null,
       consent: { version: CONSENT_VERSION, text: CONSENT_TEXT },
     };
@@ -115,7 +122,8 @@ export class VendixWhatsappLinksService {
     input: { password: string; consent_version: string },
     now = new Date(),
   ) {
-    if (!(await this.stores.isOn(store_id))) {
+    // Sirve para los avisos o para hablar con Vex; sin ninguno, no hay para qué.
+    if (!(await this.stores.isOn(store_id)) && !(await this.access.canAsk(user_id, store_id))) {
       throw new VendixHttpException(ErrorCodes.VENDIX_WHATSAPP_UNAVAILABLE);
     }
     await this.assertStaff(store_id, user_id);
@@ -235,6 +243,13 @@ export class VendixWhatsappLinksService {
         await this.mail(old.user_id, 'Tu WhatsApp se desconectó de Vendix', CLOSED_EMAIL.replaced);
       }
     }
+    const [notices, chat] = store_id
+      ? await Promise.all([this.stores.isOn(store_id), this.access.canAsk(user_id, store_id)])
+      : [true, false];
+    const next = [
+      ...(chat ? ['Escribe MENÚ para preguntarle a Vex por tu tienda.'] : []),
+      ...(notices || !chat ? ['Elige tus avisos en Vendix, en Mis notificaciones.'] : []),
+    ].join(' ');
     const first_name = await this.mail(
       user_id,
       'Conectaste un celular a Vendix',
@@ -244,7 +259,7 @@ export class VendixWhatsappLinksService {
       reference: `linked:${link.id}`,
       kind: 'linked',
       to: link.phone,
-      body: `Listo${first_name ? `, ${first_name}` : ''}. Quedaste conectado a ${store_name}. Elige tus avisos en Vendix, en Mis notificaciones. Escribe BAJA para no recibir más.`,
+      body: `Listo${first_name ? `, ${first_name}` : ''}. Quedaste conectado a ${store_name}. ${next} Escribe BAJA para no recibir más.`,
       link_id: link.id,
       user_id,
       store_id,
@@ -466,9 +481,10 @@ export class VendixWhatsappLinksService {
     });
   }
 
-  private pendingCode(user_id: number) {
+  /** El último código que aún sirve: generar otro cancela el anterior. */
+  private openCode(user_id: number) {
     return this.prisma.platform_whatsapp_link_codes.findFirst({
-      where: { user_id, status: 'received', expires_at: { gt: new Date() } },
+      where: { user_id, status: { in: ['issued', 'received'] }, expires_at: { gt: new Date() } },
       orderBy: { id: 'desc' },
     });
   }

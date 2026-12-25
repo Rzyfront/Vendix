@@ -110,6 +110,7 @@ model users {
   refresh_tokens             refresh_tokens[]
   refunds                    refunds[]
   refundsResolvedBy          refunds[]                    @relation("refunds_resolved_by")
+  dispatch_return_resolutions dispatch_return_resolutions[] @relation("dispatch_return_resolutions_decided_by")
   reviews                    reviews[]
   order_reviews              order_reviews[]            @relation("order_reviews_customer")
   // Review system
@@ -1788,6 +1789,8 @@ model addresses {
   bookings_service_address                     bookings[]            @relation("booking_service_address")
   quotations_customer_address                  quotations[]          @relation("quotations_customer_address")
   contracts_customer_address                   contracts[]           @relation("contracts_customer_address")
+
+  @@index([store_id, type])
 }
 
 model brands {
@@ -2382,6 +2385,7 @@ model orders {
   fulfillment_schedule order_fulfillment_schedules?
   // QUI-995: production orders created for this sale's `production` lines.
   production_orders production_orders[]
+  @@index([store_id, created_at])
 }
 
 model order_installments {
@@ -4361,11 +4365,14 @@ model refund_items {
   // trail of historic refunds without blocking account deletion.
   bank_account_id         Int?
   created_at              DateTime?            @default(now()) @db.Timestamp(6)
+  @@index([order_item_id])
   order_items             order_items          @relation(fields: [order_item_id], references: [id], onUpdate: NoAction)
   refunds                 refunds              @relation(fields: [refund_id], references: [id], onUpdate: NoAction)
   credit_note_refund_items credit_note_refund_items[]
   inventory_locations     inventory_locations? @relation(fields: [location_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   bank_accounts           bank_accounts?       @relation(fields: [bank_account_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([refund_id])
 }
 
 /// CP-REFUND-FLOW-REDESIGN paso 7 — puente estructural refund↔NC POR LÍNEA.
@@ -5013,8 +5020,10 @@ model stock_reservations {
   users               users?                  @relation(fields: [user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
   @@index([organization_id, reserved_for_type, reserved_for_id])
+  @@index([reserved_for_id, reserved_for_type])
   @@index([organization_id, location_id, status])
   @@index([organization_id, expires_at, status])
+  @@index([product_id, status])
 }
 
 model purchase_orders {
@@ -9693,6 +9702,8 @@ model invoices {
   invoice_items            invoice_items[]
   credit_note_refund_items credit_note_refund_items[]
   refund_answers           credit_note_refund_answers[]
+  /// QUI-1383 — devolución de ruta que esta nota crédito corrige.
+  return_resolution        dispatch_return_resolutions?
   invoice_taxes            invoice_taxes[]
   withholding_calculations withholding_calculations[]
   invoice_retry_queue      invoice_retry_queue[]
@@ -13738,6 +13749,7 @@ model dispatch_notes {
   return_orders        return_orders[]        @relation("return_orders_related_dispatch")
   dispatch_route_stops dispatch_route_stops[]
   dispatch_route_stops_as_return dispatch_route_stops[] @relation("dispatch_route_stops_return_note")
+  return_resolution    dispatch_return_resolutions?
   stock_transfers_dispatch stock_transfers[]  @relation("stock_transfers_dispatch_note")
   stock_transfers_receipt  stock_transfers[]  @relation("stock_transfers_receipt_note")
 
@@ -13753,6 +13765,25 @@ model dispatch_notes {
   @@index([related_dispatch_id])
   @@index([from_location_id])
   @@index([to_location_id])
+}
+
+/// QUI-1383 — qué se hizo con lo que volvió de una entrega parcial cuya orden ya
+/// estaba facturada. Sin fila, la decisión sigue pendiente.
+model dispatch_return_resolutions {
+  id                      Int       @id @default(autoincrement())
+  return_dispatch_note_id Int       @unique
+  /// `credit_note` | `replacement` (se repone después).
+  decision                String    @db.VarChar(20)
+  credit_note_id          Int?      @unique
+  /// Venta a crédito: cuánto bajó la deuda al aceptarse la nota. NULL = aún no.
+  debt_applied_amount     Decimal?  @db.Decimal(12, 2)
+  decided_by_user_id      Int?
+  created_at              DateTime? @default(now()) @db.Timestamp(6)
+  updated_at              DateTime? @default(now()) @db.Timestamp(6)
+
+  return_dispatch_note dispatch_notes @relation(fields: [return_dispatch_note_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  credit_note          invoices?      @relation(fields: [credit_note_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  decided_by           users?         @relation("dispatch_return_resolutions_decided_by", fields: [decided_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
 }
 
 model dispatch_note_items {
@@ -16247,6 +16278,8 @@ model tables {
   status       table_status_enum @default(available)
   pos_x        Int?
   pos_y        Int?
+  /// QUI-1386: lugar dentro de su zona tras «Reordenar mesas». NULL = manda el número.
+  sort_order   Int?
   public_token String            @unique @db.VarChar(64)
   created_at   DateTime?         @default(now()) @db.Timestamp(6)
   updated_at   DateTime?         @default(now()) @db.Timestamp(6)

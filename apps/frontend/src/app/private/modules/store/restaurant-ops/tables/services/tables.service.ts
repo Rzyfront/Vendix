@@ -15,6 +15,8 @@ import {
   Table,
   BulkCreateTablesDto,
   BulkCreateTablesResult,
+  BulkTablesPreview,
+  TableZoneOrder,
   CreateTableDto,
   UpdateTableDto,
   TableQuery,
@@ -100,6 +102,15 @@ interface PaginatedApiResponse<T> {
   };
 }
 
+/** Acercamiento y posición del plano, con el tamaño en que se veían. */
+export interface FloorViewSnapshot {
+  zoom: number;
+  panX: number;
+  panY: number;
+  width: number;
+  height: number;
+}
+
 /**
  * Store-scoped HTTP service for the Tables + Table Sessions + Split
  * domain (Restaurant Suite — Fase E). One service for the three
@@ -122,6 +133,12 @@ export class TablesService {
    */
   private floorReads = 0;
   readonly shownFloorRead = signal(0);
+
+  /**
+   * QUI-1389 — dónde estaba el plano al salir a «Ver orden» o a revisar un pago.
+   * Lo usa una sola vez el siguiente plano que se monte.
+   */
+  floorViewToRestore: FloorViewSnapshot | null = null;
 
   // ─── Tables ────────────────────────────────────────────────────────
 
@@ -187,6 +204,44 @@ export class TablesService {
       )
       .pipe(
         map((res) => res.data),
+        catchError(this.handleError),
+      );
+  }
+
+  /** QUI-1386 — names the batch would create, before creating it. */
+  previewBulk(quantity: number, namePrefix?: string): Observable<BulkTablesPreview> {
+    let params = new HttpParams().set('quantity', String(quantity));
+    if (namePrefix) params = params.set('name_prefix', namePrefix);
+    return this.http
+      .get<ApiResponse<BulkTablesPreview>>(
+        `${this.apiUrl}/store/tables/bulk/preview`,
+        { params },
+      )
+      .pipe(
+        map((res) => res.data),
+        catchError(this.handleError),
+      );
+  }
+
+  /** QUI-1386 — tables by zone, in their current order. */
+  getOrder(): Observable<TableZoneOrder[]> {
+    return this.http
+      .get<ApiResponse<TableZoneOrder[]>>(`${this.apiUrl}/store/tables/order`)
+      .pipe(
+        map((res) => res.data ?? []),
+        catchError(this.handleError),
+      );
+  }
+
+  /** QUI-1386 — saves the order of one zone for the whole team. */
+  saveOrder(zone: string | null, tableIds: number[]): Observable<TableZoneOrder[]> {
+    return this.http
+      .patch<ApiResponse<TableZoneOrder[]>>(`${this.apiUrl}/store/tables/order`, {
+        zone,
+        table_ids: tableIds,
+      })
+      .pipe(
+        map((res) => res.data ?? []),
         catchError(this.handleError),
       );
   }
