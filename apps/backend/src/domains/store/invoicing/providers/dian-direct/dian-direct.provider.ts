@@ -43,6 +43,7 @@ import {
 } from '../../utils/dian-money.util';
 import {
   dianPartyId,
+  dianSellerId,
   onlyDigits,
   normalizeNit,
 } from '../../../../../common/utils/nit.util';
@@ -198,6 +199,8 @@ interface DocumentKeyHashInputs {
   customer_nit: string;
   /** Tipo de identificación con el que se normalizó `NumAdq`. */
   customer_document_type: string;
+  /** Documento soporte y su nota: `NumAdq` es el vendedor y admite letras. */
+  customer_is_seller?: boolean;
 }
 
 interface DocumentKeyAssertionParams {
@@ -889,6 +892,7 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
         taxes,
         issuer: buyer,
         customer: seller,
+        customer_is_seller: true,
       });
 
       // 14º campo del CUDS = **Software-PIN**, SIEMPRE. El documento soporte tiene
@@ -1040,6 +1044,7 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
         taxes,
         issuer: buyer,
         customer: seller,
+        customer_is_seller: true,
       });
 
       // Misma fórmula del documento soporte (§14.1.1.2 cubre DS y NAS).
@@ -2298,8 +2303,10 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
     taxes: { iva: string; ica: string; inc: string };
     issuer: DianIssuerData;
     customer: DianCustomerData;
+    customer_is_seller?: boolean;
   }): DocumentKeyHashInputs {
-    const { document_data, issuer, customer } = params;
+    const { document_data, issuer, customer, customer_is_seller } = params;
+    const counterparty_id = customer_is_seller ? dianSellerId : dianPartyId;
     // Un OFE es siempre NIT (§11.2 lo llama NitOFE), pero se respeta el tipo que
     // resolvió la identidad fiscal si trae uno: recortarle un dígito a una parte
     // que NO es NIT produce la identificación de otra persona.
@@ -2317,9 +2324,10 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
       issuer_nit: dianPartyId(issuer.nit, issuer_document_type),
       issuer_document_type,
       customer_nit:
-        dianPartyId(customer.document_number, customer.document_type) ||
+        counterparty_id(customer.document_number, customer.document_type) ||
         DIAN_FINAL_CONSUMER_ID,
       customer_document_type: customer.document_type,
+      ...(customer_is_seller && { customer_is_seller }),
     };
   }
 
@@ -2463,7 +2471,10 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
       hashed.customer_nit,
       xml_acquirer_id === null
         ? null
-        : dianPartyId(xml_acquirer_id, hashed.customer_document_type),
+        : (hashed.customer_is_seller ? dianSellerId : dianPartyId)(
+            xml_acquirer_id,
+            hashed.customer_document_type,
+          ),
     );
 
     if (divergences.length === 0) return;
