@@ -385,7 +385,7 @@ export class KdsTicketDetailModalComponent {
   }
 
   onDeliverItem(item: KitchenTicketItem): void {
-    if (this.isMutating() || !this.canDeliverItem(item)) return;
+    if (this.isItemBusy(item) || !this.canDeliverItem(item)) return;
     this.deliverItemClicked.emit(item);
   }
 

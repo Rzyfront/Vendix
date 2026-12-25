@@ -1,7 +1,7 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter, Router } from '@angular/router';
-import { Observable, of, Subject, throwError } from 'rxjs';
+import { map, Observable, of, Subject, throwError, timer } from 'rxjs';
 
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { ToastService } from '../../../../../../../shared/components/index';
@@ -20,6 +20,7 @@ import {
 } from '../../utils/my-deliveries.util';
 import {
   DELIVERIES_LIVE_WINDOW_MS,
+  OCCUPIED_FULL_READ_MS,
   OCCUPIED_REFRESH_MS,
   TablesFloorPageComponent,
 } from './tables-floor-page.component';
@@ -270,7 +271,8 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
   const floorTables = signal<Table[]>([]);
   let tablesService: {
     floorTables: typeof floorTables;
-    getFloorMap: () => Observable<Table[]>;
+    getFloorMap: (ids?: number[] | null) => Observable<Table[]>;
+    isReadingFloor: () => boolean;
     getSession: jasmine.Spy;
     markItemDelivered: jasmine.Spy;
     openSession: () => Observable<TableSession>;
@@ -282,7 +284,12 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
   let toast: { success: jasmine.Spy; error: jasmine.Spy; warning: jasmine.Spy };
   let confirm: jasmine.Spy;
   // Eventos en vivo: stream de mesas y stream del KDS.
-  const tablesLastEvent = signal<{ type: string; data: Record<string, unknown> } | null>(null);
+  const tablesLastEvent = signal<{
+    type: string;
+    data: Record<string, unknown>;
+    seq?: number;
+  } | null>(null);
+  const connectionState = signal('connected');
   const kdsLastEvent = signal<{
     type: string;
     ts: number;
@@ -297,6 +304,7 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
     localStorage.clear();
     floorTables.set(FLOOR);
     tablesLastEvent.set(null);
+    connectionState.set('connected');
     kdsLastEvent.set(null);
     physicalKitchen.set(false);
     kdsConnect = jasmine.createSpy('kdsConnect');
@@ -304,6 +312,7 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
     tablesService = {
       floorTables,
       getFloorMap: () => of(floorTables()),
+      isReadingFloor: () => false,
       openSession: () => of(MY_SESSION),
       releaseTable,
       getSession: jasmine.createSpy('getSession').and.callFake(() => of(MY_SESSION)),
@@ -369,7 +378,7 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
           provide: AdminTablesSseService,
           useValue: {
             tablesLive: signal(new Map()),
-            connectionState: signal('connected'),
+            connectionState,
             mode: signal('sse'),
             waiterCall: signal(null),
             lastEvent: tablesLastEvent,
@@ -667,6 +676,22 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
       expect(tablesService.getSession).toHaveBeenCalledTimes(3);
     });
 
+    it('QUI-1396: con dos mesas mías, el aviso de una no vuelve a pedir la cuenta de la otra', async () => {
+      floorTables.set([table(2, USER_ID), table(5, USER_ID)]);
+      tablesService.getSession.and.callFake((id: number) => of(id === 20 ? MY_SESSION : session(50, [line(501)])));
+      const page = fixture.componentInstance;
+      page.onTabChanged('deliveries');
+      await flush();
+      expect(tablesService.getSession.calls.allArgs()).toEqual([[20], [50]]);
+      jasmine.clock().install();
+      jasmine.clock().mockDate(new Date('2026-12-19T12:40:00.000Z'));
+      tablesLastEvent.set({ type: 'item_added', data: { table_session_id: 50 } });
+      TestBed.tick();
+      jasmine.clock().tick(DELIVERIES_LIVE_WINDOW_MS + 100);
+      expect(tablesService.getSession.calls.allArgs()).toEqual([[20], [50], [50]]);
+      expect(page.deliverySessions().map((s) => s.id)).toEqual([20, 50]);
+    });
+
     it('con eventos seguidos relee en cada ventana, sin esperar a que haya silencio', async () => {
       const page = fixture.componentInstance;
       page.onTabChanged('deliveries');
@@ -743,6 +768,99 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
       settle();
       expect(read).toHaveBeenCalledTimes(3);
       expect(page.isLoading()).toBeFalse();
+    });
+
+    it('QUI-1396: cada aviso relee solo su mesa; una venta sin mesa, ninguna; si se saltó un aviso, todas', () => {
+      jasmine.clock().install();
+      jasmine.clock().mockDate(new Date('2026-12-20T12:00:00.000Z'));
+      fixture.componentInstance.onTabChanged('occupied');
+      const read = spyOn(tablesService, 'getFloorMap').and.callThrough();
+      const send = (type: string, data: Record<string, unknown>, seq?: number) => {
+        tablesLastEvent.set({ type, data, seq });
+        TestBed.tick();
+      };
+      const settle = () => jasmine.clock().tick(DELIVERIES_LIVE_WINDOW_MS + 100);
+
+      send('order.list_updated', { order_id: 200 }, 1);
+      kdsLastEvent.set({ type: 'ticket.ready', ts: 1, ticket: { id: 1, order_id: 300 } });
+      TestBed.tick();
+      settle();
+      expect(read).toHaveBeenCalledOnceWith([2, 3]);
+
+      send('order.list_updated', { order_id: 9999 }, 2);
+      settle();
+      expect(read).toHaveBeenCalledTimes(1);
+
+      send('item_added', { session_id: 20 }, 4); // el 3 nunca se vio
+      settle();
+      expect(read.calls.mostRecent().args).toEqual([null]);
+      expect(read).toHaveBeenCalledTimes(2);
+
+      // El salto basta: el aviso visible no es de los que mueven cuentas.
+      send('table_call_waiter', { table_id: 1 }, 6);
+      settle();
+      expect(read).toHaveBeenCalledTimes(3);
+      expect(read.calls.mostRecent().args).toEqual([null]);
+      send('table_call_waiter', { table_id: 1 }, 7);
+      settle();
+      expect(read).toHaveBeenCalledTimes(3);
+    });
+
+    it('QUI-1396: si la lectura de una mesa falla, sale con la siguiente', () => {
+      jasmine.clock().install();
+      jasmine.clock().mockDate(new Date('2026-12-20T12:00:00.000Z'));
+      fixture.componentInstance.onTabChanged('occupied');
+      const read = spyOn(tablesService, 'getFloorMap').and.returnValues(
+        throwError(() => 'sin red'),
+        of(FLOOR),
+      );
+      for (const session_id of [20, 30]) {
+        tablesLastEvent.set({ type: 'item_added', data: { session_id } });
+        TestBed.tick();
+        jasmine.clock().tick(DELIVERIES_LIVE_WINDOW_MS + 100);
+      }
+      expect(read.calls.allArgs()).toEqual([[[2]], [[2, 3]]]);
+    });
+
+    it('tras una acción del «⋯» relee todo el plano, aunque haya un aviso pendiente de otra mesa', () => {
+      jasmine.clock().install();
+      jasmine.clock().mockDate(new Date('2026-12-20T12:00:00.000Z'));
+      fixture.componentInstance.onTabChanged('occupied');
+      const read = spyOn(tablesService, 'getFloorMap').and.callThrough();
+      tablesLastEvent.set({ type: 'item_added', data: { session_id: 30 } });
+      TestBed.tick();
+      fixture.componentInstance.refreshFloor();
+      expect(read).toHaveBeenCalledOnceWith(null);
+    });
+
+    it('QUI-1396: con el stream conectado, el plano completo se relee una vez por minuto', () => {
+      jasmine.clock().install();
+      jasmine.clock().mockDate(new Date('2026-12-20T12:00:00.000Z'));
+      localStorage.setItem(`vendix:tables-floor-view/v1:${USER_ID}`, 'occupied');
+      connectionState.set('open');
+      TestBed.createComponent(TablesFloorPageComponent);
+      TestBed.tick();
+      const read = spyOn(tablesService, 'getFloorMap').and.callThrough();
+      jasmine.clock().tick(OCCUPIED_FULL_READ_MS - 100);
+      expect(read).not.toHaveBeenCalled();
+      jasmine.clock().tick(200);
+      expect(read).toHaveBeenCalledOnceWith(null);
+    });
+
+    it('QUI-1396: aunque el servidor tarde en responder, la siguiente lectura completa también es al minuto', () => {
+      jasmine.clock().install();
+      jasmine.clock().mockDate(new Date('2026-12-20T12:00:00.000Z'));
+      localStorage.setItem(`vendix:tables-floor-view/v1:${USER_ID}`, 'occupied');
+      connectionState.set('open');
+      const read = spyOn(tablesService, 'getFloorMap').and.callFake(() =>
+        timer(60).pipe(map(() => FLOOR)),
+      );
+      TestBed.createComponent(TablesFloorPageComponent);
+      TestBed.tick();
+      jasmine.clock().tick(100);
+      read.calls.reset();
+      jasmine.clock().tick(3 * OCCUPIED_FULL_READ_MS);
+      expect(read).toHaveBeenCalledTimes(3);
     });
 
     it('sin eventos, se relee sola a intervalos y un fallo no avisa ni vacía la lista', () => {

@@ -944,6 +944,7 @@ jobs:
           src/domains/store/invoicing/invoicing.service.spec.ts
           src/domains/store/invoicing/invoicing.service.unclosed-residual.spec.ts
           src/domains/store/invoicing/invoicing.service.remove-credit-note.spec.ts
+          src/domains/store/kds/sessions/kds-sessions.service.spec.ts
           src/domains/store/kitchen-fire/kitchen-fire.service.spec.ts
           src/domains/store/kitchen-fire/kitchen-fire-item-ready.spec.ts
           src/domains/store/kitchen-fire/kitchen-fire-kds-delivery.spec.ts
@@ -960,6 +961,7 @@ jobs:
           src/domains/store/kitchen-fire/partial-disposition.util.spec.ts
           src/domains/store/orders/item-changes/order-item-changes.service.spec.ts
           src/domains/store/orders/order-flow/order-action-policy.util.spec.ts
+          src/domains/store/orders/order-history/order-history.service.spec.ts
           src/domains/store/orders/order-flow/order-flow.controller.spec.ts
           src/domains/store/print-formats/services/print-fiscal-gate.service.spec.ts
           src/domains/store/orders/order-flow/order-flow.cancel-item-in-tx.spec.ts
@@ -1236,6 +1238,13 @@ jobs:
         run: >-
           npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
           src/domains/store/tables/table-charge-lock.postgres.integration.spec.ts
+      # QUI-1396: el plano suma las líneas de cada cuenta con SQL directo; solo la
+      # base real muestra que la suma cuadra y que no trae otra tienda.
+      - name: Jest — cuentas del plano de mesas contra Postgres
+        working-directory: apps/backend
+        run: >-
+          npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
+          src/domains/store/tables/floor-map-lines.postgres.integration.spec.ts
       # QUI-1386: dos personas crean o reordenan mesas a la vez; solo con el
       # bloqueo real se ve que no se repiten nombres ni quedan grupos a medias.
       - name: Jest — orden y creación simultánea de mesas contra Postgres
@@ -1634,6 +1643,7 @@ jobs:
           --include='**/restaurant-ops/kds/services/kitchen-ticket-print.service.spec.ts'
           --include='**/restaurant-ops/kds/services/kds-sse.service.spec.ts'
           --include='**/restaurant-ops/kds/utils/kds-ticket-times.util.spec.ts'
+          --include='**/restaurant-ops/kds/utils/kds-touch.util.spec.ts'
           --include='**/restaurant-ops/kds/utils/kds-closed-tickets.util.spec.ts'
           --include='**/restaurant-ops/kds/components/kds-elapsed/kds-elapsed.component.spec.ts'
           --include='**/restaurant-ops/kds/components/kds-ticket-list/kds-ticket-list.component.spec.ts'
@@ -1655,6 +1665,8 @@ jobs:
           --include='**/restaurant-ops/tables/pages/table-session-page/table-session-page.component.spec.ts'
           --include='**/restaurant-ops/tables/services/tables-informal-notes.service.spec.ts'
           --include='**/restaurant-ops/tables/services/admin-tables-sse.service.spec.ts'
+          --include='**/restaurant-ops/tables/services/tables-floor-read.service.spec.ts'
+          --include='**/restaurant-ops/tables/utils/floor-changes.util.spec.ts'
           --include='**/shared/components/confirmation-modal/confirmation-modal.component.spec.ts'
           --include='**/restaurant-ops/tables/pages/tables-floor-page/tables-floor-page.component.spec.ts'
           --include='**/restaurant-ops/tables/pages/tables-floor-page/tables-floor-page.actions.spec.ts'

@@ -1,7 +1,7 @@
 import { computed, DestroyRef, Directive, effect, inject, signal, untracked } from '@angular/core';
 import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { finalize, forkJoin, Observable, switchMap, tap } from 'rxjs';
+import { finalize, forkJoin, Observable, Subject, switchMap, tap, throttleTime } from 'rxjs';
 import { DialogService, ToastService } from '../../../../../../shared/components/index';
 import {
   TimelineStep,
@@ -53,6 +53,9 @@ import {
   TableAccountActionId,
 } from '../utils/table-actions.util';
 
+/** Ventana que junta las relecturas de la cuenta por avisos en vivo. */
+export const LIVE_RELOAD_WINDOW_MS = 700;
+
 /**
  * QUI-1389 — la cuenta abierta de una mesa y todo lo que se hace con ella:
  * cobrar, dividir, agregar, enviar a cocina, cambiar de mesa, cliente, estado,
@@ -78,6 +81,8 @@ export abstract class TableAccountActions {
   protected readonly router = inject(Router);
   protected readonly panelHistory = inject(PanelHistoryService);
   protected readonly destroyRef = inject(DestroyRef);
+  /** Relecturas de la cuenta pedidas por avisos en vivo. */
+  private readonly liveReload$ = new Subject<number>();
 
   readonly session = signal<TableSession | null>(null);
 
@@ -451,6 +456,16 @@ export abstract class TableAccountActions {
       untracked(() => this.mergeTicketsForOrder(orderId, tickets));
     });
 
+    // QUI-1396 — un solo cobro trae varios avisos seguidos: el primero relee ya y
+    // los demás se juntan en una lectura final, con todo guardado. Solo para
+    // avisos: lo que se lee para actuar o después de actuar va directo.
+    this.liveReload$
+      .pipe(
+        throttleTime(LIVE_RELOAD_WINDOW_MS, undefined, { leading: true, trailing: true }),
+        takeUntilDestroyed(),
+      )
+      .subscribe((sessionId) => this.loadSession(sessionId, { silent: true }));
+
     // The staff event carries the session identity, not its persisted paid_at.
     // Keep an optimistic flag while a silent detail read fetches the exact value.
     effect(() => {
@@ -467,7 +482,7 @@ export abstract class TableAccountActions {
             ? { ...s, order: { ...s.order, has_settled_payment: true, balance_due: 0 } }
             : s,
         );
-        this.loadSession(sessionId, { silent: true });
+        this.liveReload$.next(sessionId);
       });
     });
 
@@ -492,7 +507,7 @@ export abstract class TableAccountActions {
         return;
       }
       untracked(() => {
-        this.loadSession(sessionId, { silent: true });
+        this.liveReload$.next(sessionId);
         this.onAccountPaymentEvent(sessionId);
         // En cuentas divididas, cada cuenta muestra sus propios pagos.
         this.splitRefreshKey.update((value) => value + 1);

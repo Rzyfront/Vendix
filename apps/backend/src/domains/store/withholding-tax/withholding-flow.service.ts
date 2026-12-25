@@ -7,6 +7,7 @@ import {
   localYear,
   resolveStoreTimezoneOrDefault,
 } from '@common/utils/store-timezone.util';
+import { startRead } from '@common/utils/start-read.util';
 import { civilDateForYear } from '@common/services/official-fiscal-resolver';
 import { WithholdingResolverService } from './withholding-resolver.service';
 import { WithholdingCalculatorService } from './withholding-calculator.service';
@@ -17,6 +18,7 @@ import {
 import type {
   OperationFallback,
   TenantFiscalProfile,
+  WithholdingSharedReads,
 } from './withholding-resolver.service';
 import {
   WithholdingLine,
@@ -54,6 +56,20 @@ export interface WithholdingDbClient {
   withholding_concepts: { findMany: (args: any) => any };
   official_fiscal_versions: { findMany: (args: any) => any };
   withholding_calculations: { createMany: (args: any) => any };
+}
+
+/** Lo que comparten los grupos (bienes y servicios) de UNA venta. */
+interface SufferedSharedReads extends WithholdingSharedReads {
+  customer?: Promise<{
+    is_withholding_agent: boolean;
+    tax_regime: string | null;
+    person_type: string | null;
+  } | null>;
+  context?: Promise<{
+    year: number;
+    on_date: string;
+    tenant: TenantFiscalProfile;
+  }>;
 }
 
 /**
@@ -463,13 +479,38 @@ export class WithholdingFlowService {
     return { year: params.year ?? Number(on_date.slice(0, 4)), on_date };
   }
 
+  /**
+   * Fecha del documento y perfil fiscal de la tienda. Sin `client` se leen a la
+   * vez; con un `tx` van en fila, porque comparten su única conexión.
+   */
+  private async documentContext(params: {
+    organization_id: number;
+    store_id?: number | null;
+    year?: number;
+    on_date?: string;
+    client?: WithholdingDbClient;
+  }): Promise<{ year: number; on_date: string; tenant: TenantFiscalProfile }> {
+    const readTenant = () =>
+      this.getTenantFiscalProfile(
+        params.organization_id,
+        params.store_id ?? null,
+        params.client,
+      );
+    const early_tenant = params.client ? undefined : startRead(readTenant);
+    const period = await this.documentPeriod(params);
+    return { ...period, tenant: await (early_tenant ?? readTenant()) };
+  }
+
   /** Resolves the UVT for the year, swallowing WHT_UVT_NOT_FOUND → 0. */
   private async safeUvtValue(
     organization_id: number,
     year: number,
     client?: WithholdingDbClient,
+    /** La UVT que ya leyó el cálculo de estas mismas líneas. */
+    already_read?: Promise<number>,
   ): Promise<number> {
     try {
+      if (already_read) return await already_read;
       return await this.calculator.getUvtValue(organization_id, year, client);
     } catch {
       // No UVT configured for the year → withholding cannot be computed, but the
@@ -510,6 +551,9 @@ export class WithholdingFlowService {
       return { lines: [], uvt_value_used: 0, counterparty_type: null };
     }
 
+    const early_context = params.client
+      ? undefined
+      : startRead(() => this.documentContext(params));
     // Scoped read; explicit organization_id keeps the query tenant-safe even if
     // the scope context is not fully populated.
     // Sin filtro de `state` a propósito: la retención se calcula sobre la
@@ -528,13 +572,9 @@ export class WithholdingFlowService {
       return { lines: [], uvt_value_used: 0, counterparty_type: null };
     }
 
-    const { year, on_date } = await this.documentPeriod(params);
-
-    const tenant = await this.getTenantFiscalProfile(
-      params.organization_id,
-      params.store_id ?? null,
-      params.client,
-    );
+    const { year, on_date, tenant } = await (early_context ??
+      this.documentContext(params));
+    const shared: WithholdingSharedReads = {};
 
     const counterparty_type = deriveCounterpartyType(
       supplier.tax_regime,
@@ -566,6 +606,7 @@ export class WithholdingFlowService {
               is_self_withholder: supplier.is_self_withholder,
             },
             client: params.client,
+            shared,
           }),
         );
       }
@@ -600,6 +641,7 @@ export class WithholdingFlowService {
       params.organization_id,
       year,
       params.client,
+      shared.uvt,
     );
 
     if (!params.with_review) {
@@ -730,6 +772,8 @@ export class WithholdingFlowService {
     on_date?: string;
     /** Cliente de la transacción en curso; ver {@link WithholdingDbClient}. */
     client?: WithholdingDbClient;
+    /** Lecturas que comparten los grupos de una misma venta. */
+    shared?: SufferedSharedReads;
   }): Promise<WithholdingResolution> {
     if (!params.customer_id) {
       // Anonymous / counter B2C sale → a customer can never withhold us.
@@ -738,26 +782,30 @@ export class WithholdingFlowService {
 
     // `users` getter returns the unscoped base client, so filter explicitly by
     // organization to keep the lookup tenant-safe.
-    const customer = await (params.client ?? this.prisma).users.findFirst({
-      where: { id: params.customer_id, organization_id: params.organization_id },
-      select: {
-        is_withholding_agent: true,
-        tax_regime: true,
-        person_type: true,
-      },
-    });
+    const shared = params.shared ?? {};
+    const readContext = () =>
+      (shared.context ??= startRead(() => this.documentContext(params)));
+    if (!params.client) readContext();
+    shared.customer ??= startRead(() =>
+      (params.client ?? this.prisma).users.findFirst({
+        where: {
+          id: params.customer_id,
+          organization_id: params.organization_id,
+        },
+        select: {
+          is_withholding_agent: true,
+          tax_regime: true,
+          person_type: true,
+        },
+      }),
+    );
+    const customer = await shared.customer;
 
     if (!customer) {
       return { lines: [], uvt_value_used: 0, counterparty_type: null };
     }
 
-    const { year, on_date } = await this.documentPeriod(params);
-
-    const tenant = await this.getTenantFiscalProfile(
-      params.organization_id,
-      params.store_id ?? null,
-      params.client,
-    );
+    const { year, on_date, tenant } = await readContext();
 
     const counterparty_type = deriveCounterpartyType(
       customer.tax_regime,
@@ -779,12 +827,14 @@ export class WithholdingFlowService {
         person_type: customer.person_type,
       },
       client: params.client,
+      shared,
     });
 
     const uvt_value_used = await this.safeUvtValue(
       params.organization_id,
       year,
       params.client,
+      shared.uvt,
     );
 
     return { lines, uvt_value_used, counterparty_type };
@@ -847,7 +897,10 @@ export class WithholdingFlowService {
     }
 
     // Secuencial a propósito: `client` suele ser un `tx` interactivo de
-    // Prisma, que no admite consultas concurrentes sobre la misma conexión.
+    // Prisma, que no admite consultas concurrentes sobre la misma conexión. El
+    // segundo grupo reutiliza lo que leyó el primero (cliente, tienda, fecha,
+    // UVT y conceptos son los mismos), así que no vuelve a consultar.
+    const shared: SufferedSharedReads = {};
     const resolutions: WithholdingResolution[] = [];
     for (const [appliesTo, group] of groups.entries()) {
       resolutions.push(
@@ -861,6 +914,7 @@ export class WithholdingFlowService {
           year: params.year,
           on_date: params.on_date,
           client: params.client,
+          shared,
         }),
       );
     }
@@ -920,6 +974,7 @@ export class WithholdingFlowService {
     }
 
     const { year, on_date } = await this.documentPeriod(params);
+    const shared: WithholdingSharedReads = {};
 
     const lines = await this.resolver.resolveSelfWithholding({
       organization_id: params.organization_id,
@@ -929,12 +984,14 @@ export class WithholdingFlowService {
       appliesTo: params.appliesTo,
       tenant,
       client: params.client,
+      shared,
     });
 
     const uvt_value_used = await this.safeUvtValue(
       params.organization_id,
       year,
       params.client,
+      shared.uvt,
     );
 
     // `counterparty_type` queda en null a propósito: no hay contraparte cuya

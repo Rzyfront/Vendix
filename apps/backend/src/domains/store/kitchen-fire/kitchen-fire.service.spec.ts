@@ -2703,11 +2703,11 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
         cb({
           store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
           kitchen_tickets: {
-            update: jest.fn().mockResolvedValue({}),
+            updateMany: jest.fn().mockResolvedValue({ count: 1 }),
           },
           kitchen_ticket_items: {
-            // QUI-1366: `markReady` also looks for «Por entregar» lines.
-            findMany: jest.fn().mockResolvedValue([]),
+            // QUI-1366: `markReady` also claims «Por entregar» lines.
+            updateManyAndReturn: jest.fn().mockResolvedValue([]),
             updateMany: jest.fn().mockResolvedValue({}),
           },
         }),
