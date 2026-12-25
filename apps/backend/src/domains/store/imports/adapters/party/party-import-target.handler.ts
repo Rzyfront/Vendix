@@ -29,6 +29,7 @@ import type {
   ImportValidateScope,
   RevertCtx,
 } from '../../contracts/import-target-handler.types';
+import type { RevertItemReference } from '../../revert/posterior-activity.probe';
 import type {
   FieldSpec,
   ImportRowValidation,
@@ -840,6 +841,14 @@ export class SuppliersImportTarget extends MatchedPartyImportTarget<SuppliersImp
 export class MembershipsImportTarget extends PartyImportTarget<MembershipsImportTargetAdapter> {
   override readonly maxRowsPerPage = PERSON_ROWS_PER_PAGE;
 
+  /**
+   * The undo engine asks THIS handler, the registered one: without the hook it
+   * takes every membership of the run as a user of every plan and customer.
+   */
+  revertReferences(items: ImportRunItem[], ctx: Pick<RevertCtx, 'tx'>): Promise<RevertItemReference[]> {
+    return this.adapter.revertReferences(items, ctx);
+  }
+
   protected async write(
     rows: ImportStagingRow[],
     options: PageOptions,
@@ -929,6 +938,9 @@ export class MembershipsImportTarget extends PartyImportTarget<MembershipsImport
           entity: item.entity,
           entity_id: item.entity_id,
           item_action: item.action,
+          // Shared by every member of the plan: undoing one row must not take
+          // it, and with it the memberships of the others (§9.5).
+          ...(item.entity === 'membership_plans' ? { group_key: `ref:membership_plans:${item.entity_id}` } : {}),
           ...(after
             ? {
                 items: [

@@ -73,6 +73,13 @@ import { ImportHistoryController } from './history/import-history.controller';
 import { ImportHistoryService } from './history/import-history.service';
 import { ImportReportsController } from './reports/import-reports.controller';
 import { ImportReportsService } from './reports/import-reports.service';
+import { ImportRevertsController } from './revert/import-reverts.controller';
+import {
+  IMPORT_REVERT_PROVIDERS,
+  ImportRevertEngine,
+  ImportRevertService,
+} from './revert/import-revert.service';
+import { ImportRevertRecovery, ImportRevertRunner } from './revert/import-revert.runner';
 import { AccountingModule } from '../accounting/accounting.module';
 import { ImportStockEntryCheck } from './accounting/import-stock-entry.check';
 
@@ -110,6 +117,10 @@ import { ImportStockEntryCheck } from './accounting/import-stock-entry.check';
  *   child; `ImportApplyReconciler` (every minute, worker only) recovers dead
  *   loads, approvals past their life and expired drafts.
  * - u2-08: downloads «lo importado» and «filas con error» (`reports/`).
+ * - u3-13: the undo engine (`revert/`): preview, start, status and approval
+ *   request (`ImportRevertsController`), its job inside `import-apply`
+ *   (routed by name in `ImportApplyProcessor`, same locks), the recovery of
+ *   dead undos and the D-1 notice `import_undo_expiring` (worker crons).
  * - u6-21: the result of every row and the count of a run (`outcomes/`),
  *   written by the load and never purged with the staging.
  * - u6-22: the initial stock of what the run creates and its entries
@@ -156,6 +167,7 @@ import { ImportStockEntryCheck } from './accounting/import-stock-entry.check';
     ImportAiController,
     ImportSourceArchiveController,
     ImportRowOutcomesController,
+    ImportRevertsController,
   ],
   providers: [
     ImportTargetRegistry,
@@ -193,6 +205,11 @@ import { ImportStockEntryCheck } from './accounting/import-stock-entry.check';
     { provide: ImportApplyJobProbe, useClass: BullImportApplyJobProbe },
     ImportApplyReconciler,
     ImportReportsService,
+    ...IMPORT_REVERT_PROVIDERS,
+    ImportRevertEngine,
+    ImportRevertService,
+    ImportRevertRunner,
+    ImportRevertRecovery,
     ImportRowOutcomesService,
     ImportStockEntryCheck,
     ImportHistoryService,
