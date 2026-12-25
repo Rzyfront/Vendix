@@ -1,8 +1,13 @@
 import { searchTokens, normalizeText } from '../../../../../../shared/utils/highlight-parts';
+import type { IconName } from '../../../../../../shared/components/icon/icons.registry';
 import type { BadgeVariant } from '../../../../../../shared/components/badge/badge.component';
+import { formatClockDuration } from '../../../reservations/components/service-stations/station-clock.util';
 import { Table, TableAccountMoney, TableSessionSummary } from '../interfaces';
 
-/** QUI-1326 — «Ocupadas»: tarjetas de las mesas con cuenta abierta. */
+/**
+ * QUI-1326 — mesas con cuenta abierta. Fuente única del estado, los colores, los
+ * textos y el tiempo para «Ocupadas» y para la mesa del plano (QUI-1388).
+ */
 
 export type OccupiedStatus =
   | 'ordering'
@@ -20,16 +25,32 @@ export interface OccupiedStatusMeta {
   dot: string;
   /** Borde de la tarjeta, como los estados de las estaciones. */
   border: string;
+  /** Color e ícono de la mesa del plano; los colores están en su hoja de estilos. */
+  tone: FloorTone;
+  icon: IconName;
+  /** Texto para la mesa del plano, si el completo no cabe. */
+  shortLabel?: string;
 }
 
+/** Familias de color de la mesa del plano. */
+export type FloorTone =
+  | 'available'
+  | 'occupied'
+  | 'reserved'
+  | 'cleaning'
+  | 'deliver'
+  | 'charge'
+  | 'paid'
+  | 'credit';
+
 export const OCCUPIED_STATUS_META: Record<OccupiedStatus, OccupiedStatusMeta> = {
-  ordering: { label: 'Pidiendo', variant: 'primary', dot: 'bg-primary', border: 'border-primary/25 hover:border-primary' },
-  in_kitchen: { label: 'En cocina', variant: 'warning', dot: 'bg-warning', border: 'border-warning/25 hover:border-warning' },
-  to_deliver: { label: 'Por entregar', variant: 'service', dot: 'bg-purple-500', border: 'border-purple-500/25 hover:border-purple-500' },
-  to_charge: { label: 'Lista para cobrar', variant: 'success', dot: 'bg-success', border: 'border-success/25 hover:border-success' },
-  partial: { label: 'Pago parcial', variant: 'warning', dot: 'bg-warning', border: 'border-warning/25 hover:border-warning' },
-  paid: { label: 'Pagada', variant: 'neutral', dot: 'bg-text-secondary', border: 'border-border hover:border-primary' },
-  credit: { label: 'A crédito', variant: 'neutral', dot: 'bg-text-secondary', border: 'border-border hover:border-primary' },
+  ordering: { label: 'Pidiendo', variant: 'primary', dot: 'bg-primary', border: 'border-primary/25 hover:border-primary', tone: 'occupied', icon: 'pen-line' },
+  in_kitchen: { label: 'En cocina', variant: 'warning', dot: 'bg-warning', border: 'border-warning/25 hover:border-warning', tone: 'occupied', icon: 'chef-hat' },
+  to_deliver: { label: 'Por entregar', variant: 'service', dot: 'bg-purple-500', border: 'border-purple-500/25 hover:border-purple-500', tone: 'deliver', icon: 'bell' },
+  to_charge: { label: 'Lista para cobrar', variant: 'success', dot: 'bg-success', border: 'border-success/25 hover:border-success', tone: 'charge', icon: 'credit-card', shortLabel: 'Para cobrar' },
+  partial: { label: 'Pago parcial', variant: 'warning', dot: 'bg-warning', border: 'border-warning/25 hover:border-warning', tone: 'charge', icon: 'clock' },
+  paid: { label: 'Pagada', variant: 'neutral', dot: 'bg-text-secondary', border: 'border-border hover:border-primary', tone: 'paid', icon: 'check' },
+  credit: { label: 'A crédito', variant: 'neutral', dot: 'bg-text-secondary', border: 'border-border hover:border-primary', tone: 'credit', icon: 'file-text' },
 };
 
 const STATUS_ORDER = Object.keys(OCCUPIED_STATUS_META) as OccupiedStatus[];
@@ -75,14 +96,29 @@ export interface OccupiedStatusFilter {
 }
 
 /**
+ * QUI-1362 — `paid_at` puede ser de un cobro ya anulado: si la cuenta debe algo
+ * y no tiene pagos vigentes, no está pagada. Una cuenta de $0 nunca tiene fila
+ * de pago y cocina no recibe montos: ahí manda la marca.
+ */
+function isPaidByMark(session: TableSessionSummary): boolean {
+  const money = session.account?.money;
+  return !!session.paid_at && !(money && Number(money.grand_total) > 0);
+}
+
+/**
  * El dinero recibido manda sobre la cocina; después, lo que falta para servir.
  * Sin productos, o con platos sin enviar, la mesa sigue «Pidiendo».
+ * `paidLive`: llegó el aviso de cuenta pagada y el plano aún no se relee.
  */
-export function occupiedStatusOf(session: TableSessionSummary): OccupiedStatus {
+export function occupiedStatusOf(
+  session: TableSessionSummary,
+  paidLive = false,
+): OccupiedStatus {
   const account = session.account;
   const payment = account?.money?.payment_state;
+  // Va antes del aviso: si a una cuenta pagada le agregan productos, hay saldo.
   if (payment && payment !== 'unpaid') return payment;
-  if (!account?.money && session.paid_at) return 'paid';
+  if (paidLive || isPaidByMark(session)) return 'paid';
   if (!account || account.item_count === 0) return 'ordering';
   if (account.in_kitchen_count > 0) return 'in_kitchen';
   if (account.to_fire_count > 0) return 'ordering';
@@ -90,38 +126,76 @@ export function occupiedStatusOf(session: TableSessionSummary): OccupiedStatus {
   return 'to_charge';
 }
 
+const NO_PAID_SESSIONS: ReadonlySet<number> = new Set();
+
+/** La cuenta abierta de una mesa; `null` si no tiene. */
+export function occupiedCardOf(
+  table: Table,
+  paidSessionIds: ReadonlySet<number> = NO_PAID_SESSIONS,
+): OccupiedTableCard | null {
+  const session = table.active_session;
+  if (!session || session.closed_at) return null;
+  const waiter =
+    [session.waiter?.first_name, session.waiter?.last_name]
+      .filter(Boolean)
+      .join(' ')
+      .trim() || null;
+  const customer = session.customer_label?.trim() || null;
+  const openedAt = new Date(session.opened_at).getTime();
+  const status = occupiedStatusOf(session, paidSessionIds.has(session.id));
+  const money = session.account?.money ?? null;
+  return {
+    table,
+    sessionId: session.id,
+    name: table.name,
+    zone: table.zone?.trim() || null,
+    waiter,
+    customer,
+    guestCount: session.guest_count,
+    openedAt: Number.isNaN(openedAt) ? null : openedAt,
+    itemCount: session.account?.item_count ?? null,
+    toFire: session.account?.to_fire_count ?? 0,
+    inKitchen: session.account?.in_kitchen_count ?? 0,
+    toDeliver: session.account?.to_deliver_count ?? 0,
+    // Recién cobrada: el saldo ya es cero aunque el plano no se haya releído.
+    money: money && status === 'paid' ? { ...money, balance_due: 0 } : money,
+    status,
+    haystack: normalizeText([table.name, table.zone, waiter, customer].filter(Boolean).join(' ')),
+  };
+}
+
 /** Solo mesas con cuenta abierta, en el orden del plano (zona y nombre). */
-export function buildOccupiedCards(tables: readonly Table[]): OccupiedTableCard[] {
-  const cards: OccupiedTableCard[] = [];
-  for (const table of tables) {
-    const session = table.active_session;
-    if (!session || session.closed_at) continue;
-    const waiter =
-      [session.waiter?.first_name, session.waiter?.last_name]
-        .filter(Boolean)
-        .join(' ')
-        .trim() || null;
-    const customer = session.customer_label?.trim() || null;
-    const openedAt = new Date(session.opened_at).getTime();
-    cards.push({
-      table,
-      sessionId: session.id,
-      name: table.name,
-      zone: table.zone?.trim() || null,
-      waiter,
-      customer,
-      guestCount: session.guest_count,
-      openedAt: Number.isNaN(openedAt) ? null : openedAt,
-      itemCount: session.account?.item_count ?? null,
-      toFire: session.account?.to_fire_count ?? 0,
-      inKitchen: session.account?.in_kitchen_count ?? 0,
-      toDeliver: session.account?.to_deliver_count ?? 0,
-      money: session.account?.money ?? null,
-      status: occupiedStatusOf(session),
-      haystack: normalizeText([table.name, table.zone, waiter, customer].filter(Boolean).join(' ')),
-    });
-  }
-  return cards;
+export function buildOccupiedCards(
+  tables: readonly Table[],
+  paidSessionIds?: ReadonlySet<number>,
+): OccupiedTableCard[] {
+  return tables
+    .map((table) => occupiedCardOf(table, paidSessionIds))
+    .filter((card): card is OccupiedTableCard => card !== null);
+}
+
+/** Cuánto lleva abierta la cuenta, como «01:23:45». */
+export function occupiedElapsed(openedAt: number, now: number): string {
+  return formatClockDuration(now - openedAt);
+}
+
+/** El mismo tiempo en corto para la mesa del plano: «12 min», «1 h 05». */
+export function occupiedElapsedShort(openedAt: number, now: number): string {
+  const minutes = Math.max(0, Math.floor((now - openedAt) / 60_000));
+  if (minutes < 60) return `${minutes} min`;
+  return `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, '0')}`;
+}
+
+/**
+ * Cómo va la mesa y lo que falta atender, para el plano: «Pidiendo · 2 sin
+ * enviar», «3 listos por entregar». En dos partes, para poder usar dos líneas.
+ */
+export function occupiedHeadlineOf(card: OccupiedTableCard): { lead: string; sep: string; rest: string } {
+  const { label, shortLabel } = OCCUPIED_STATUS_META[card.status];
+  const ready = card.toDeliver === 1 ? '1 listo' : `${card.toDeliver} listos`;
+  if (card.status === 'to_deliver') return { lead: ready, sep: ' ', rest: 'por entregar' };
+  const rest = card.toDeliver > 0 ? ready : card.toFire > 0 ? `${card.toFire} sin enviar` : '';
+  return { lead: shortLabel ?? label, sep: rest && ' · ', rest };
 }
 
 /** Todas las palabras deben aparecer en mesa, zona, mesero, cliente o alias. */

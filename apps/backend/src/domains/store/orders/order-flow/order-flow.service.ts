@@ -218,9 +218,10 @@ import {
   type CancellationRefundOutcome,
 } from './services/refund-flow.service';
 import {
+  forgivenByRoute,
+  getPaidTowardSale,
   getSettledOrderAmount,
   isOrderFullyPaid,
-  refundedBeforeDelivery,
 } from '../../payments/services/payment-validator.service';
 import {
   paymentWithheldDecimal,
@@ -1080,21 +1081,25 @@ export class OrderFlowService {
   }
 
   /**
-   * QUI-1360 — `getOrder` for the pre-flight of `payOrder` and `fastTrackOrder`, with the refunds whose
-   * line left the order before being delivered: they already lowered the total, so
-   * that money does not pay the rest. Same exclusion `payOrder` does under its claim.
+   * QUI-1360 — `getOrder` for the pre-flight of `payOrder` and `fastTrackOrder`, with
+   * the refunds that tell how much of each charge still pays the sale
+   * (`getPaidTowardSale`). `payOrder` applies the same rule under its claim.
    */
   async getOrderForPayment(orderId: number) {
     const order = await this.getOrder(orderId);
-    const refunds = await this.prisma.refunds.findMany({
-      where: {
-        order_id: orderId,
-        state: 'completed',
-        refund_items: { some: { order_items: { cancelled_at: { not: null } } } },
-      },
-      select: { state: true, amount: true, refund_items: REFUND_ITEMS_NET_SELECT },
+    return { ...order, refunds: await this.completedRefundsOf(this.prisma, order) };
+  }
+
+  /** Completed refunds of the order for `getPaidTowardSale`; none without a settled payment. */
+  private async completedRefundsOf(
+    client: Pick<Prisma.TransactionClient, 'refunds'> | StorePrismaService,
+    order: { id: number; payments?: ReadonlyArray<{ state: string }> },
+  ) {
+    if (!(order.payments ?? []).some((payment) => SETTLED_PAYMENT_STATES.has(payment.state))) return [];
+    return (client as Prisma.TransactionClient).refunds.findMany({
+      ...COMPLETED_REFUNDS_NET_SELECT,
+      where: { ...COMPLETED_REFUNDS_NET_SELECT.where, order_id: order.id },
     });
-    return { ...order, refunds };
   }
 
   /**
@@ -1118,7 +1123,8 @@ export class OrderFlowService {
         payment_form: true,
         // QUI-1371 — `remaining_balance` solo no es el saldo (`orderBalanceDue`).
         grand_total: true,
-        payments: { select: { state: true, amount: true, withheld_amount: true } },
+        tip_amount: true,
+        payments: { select: { id: true, state: true, amount: true, withheld_amount: true } },
         refunds: COMPLETED_REFUNDS_NET_SELECT,
       },
     });
@@ -1722,10 +1728,12 @@ export class OrderFlowService {
         store_id: true,
         order_number: true,
         grand_total: true,
+        tip_amount: true,
         remaining_balance: true,
         payment_form: true,
+        active_financial_split_id: true,
         payments: {
-          select: { state: true, amount: true, withheld_amount: true, gateway_response: true },
+          select: { id: true, state: true, amount: true, withheld_amount: true, gateway_response: true },
         },
         refunds: COMPLETED_REFUNDS_NET_SELECT,
         order_items: { select: { cancelled_at: true, quantity: true, refunded_qty: true } },
@@ -2708,8 +2716,10 @@ export class OrderFlowService {
     const preClaimRow = await this.prisma.orders
       .findFirst({ where: { id: orderId }, select: { state: true, payment_form: true } });
     const preClaimState = (preClaimRow?.state as OrderState | undefined) ?? null;
-    // B8/B4 — `delivered`/`finished` sólo son cobrables SIN pago liquidado
-    // (COD huérfana o pago anulado por `cancelPayment`). Una orden ya pagada
+    // B8/B4 — `delivered`/`finished` sólo son cobrables si todavía deben (COD
+    // huérfana, pago anulado por `cancelPayment`, cobro devuelto): el mismo saldo
+    // que bloquea «Finalizar», así una ruta que condonó lo no entregado no se
+    // vuelve a cobrar. Una orden ya pagada
     // en esos estados conserva el contrato previo: 409 tipado sin tocar el
     // estado (doble submit, reintentos de red).
     if (preClaimState === 'delivered' || preClaimState === 'finished') {
@@ -2729,7 +2739,7 @@ export class OrderFlowService {
       const settledCount = await this.prisma.payments.count({
         where: { order_id: orderId, state: { in: ['succeeded', 'captured'] } },
       });
-      if (settledCount > 0) {
+      if (settledCount > 0 && !(getUnpaidBalanceForFinish(await this.getOrderForPayment(orderId)) > 0.01)) {
         throw this.wrapPaymentFailure('state_not_payable', {
           message: `Cannot pay order in state '${preClaimState}': it already has a settled payment.`,
           state: preClaimState,
@@ -2808,17 +2818,20 @@ export class OrderFlowService {
 
     // The winning state claim serializes flow/pay attempts. Re-read settled
     // payments AFTER it, before draft reservation or any new payment row.
-    // m3 invariant (CP-REFUND-FLOW-REDESIGN step 2): `getOrder` carries no
-    // `refunds`, so `isOrderFullyPaid` discounts zero here. QUI-1210: a
-    // pre-delivery refund cancels its undelivered lines and lowers
-    // `grand_total` by the same amount, so the gross settled amount still covers
-    // the new total and the order stays "already paid". QUI-1360: unless a charge
-    // was voided afterwards; then what that refund gave back does not pay the
-    // rest, and it is subtracted here.
-    const settledAmount = getSettledOrderAmount(order)
-      .plus(heldDepositToApply)
-      .minus(await this.refundedWithVoidedCharge(this.prisma, order));
-    if (isOrderFullyPaid(order, settledAmount)) {
+    // Same rule as `canPay`: what was returned no longer pays the sale.
+    const completedRefunds = await this.completedRefundsOf(this.prisma, order);
+    const settledAmount = getPaidTowardSale({ ...order, refunds: completedRefunds })
+      .plus(heldDepositToApply);
+    // Lo que la ruta condonó por no entregado no se cobra: se paga el mismo saldo
+    // que muestran el detalle y Vex.
+    const owedAmount = new Prisma.Decimal(order.grand_total).minus(settledAmount);
+    const forgivenAmount = ['shipped', 'delivered', 'finished'].includes(preClaimState ?? '')
+      ? await forgivenByRoute(this.prisma, { ...order, refunds: completedRefunds }, owedAmount)
+      : new Prisma.Decimal(0);
+    if (
+      isOrderFullyPaid({ ...order, refunds: completedRefunds }, settledAmount) ||
+      (forgivenAmount.gt(0) && owedAmount.minus(forgivenAmount).lte(0.01))
+    ) {
       if (preClaimState && preClaimState !== 'draft') {
         await this.prisma.orders.updateMany({
           where: { id: orderId, state: 'processing' },
@@ -3162,9 +3175,11 @@ export class OrderFlowService {
 
     // Existing partial abonos remain valid; charge only the outstanding
     // balance, including any tip just persisted above.
-    // QUI-1376 — lo que una ruta no entregó ya salió del pago pendiente.
+    // QUI-1376 — lo que una ruta no entregó ya salió del pago pendiente. También
+    // deja `balance_adjusted`, que `forgivenAmount` ya suma: se resta una sola vez.
     const routeUndelivered = routeUndeliveredAmount(order.payments);
-    const owedTotal = new Prisma.Decimal(order.grand_total).minus(routeUndelivered);
+    const owedTotal = new Prisma.Decimal(order.grand_total)
+      .minus(Prisma.Decimal.max(forgivenAmount, routeUndelivered));
     const amountToCharge = owedTotal.minus(settledAmount).toNumber();
     const paidBalance = owedTotal.toNumber();
     const settledBalanceMetadata = {
@@ -4622,10 +4637,7 @@ export class OrderFlowService {
         const otherManualPending = order.payments.some(
           (payment) => payment.id !== pendingPayment.id && isManualConfirmationPending(payment),
         );
-        const refunds = await tx.refunds.findMany({
-          ...COMPLETED_REFUNDS_NET_SELECT,
-          where: { ...COMPLETED_REFUNDS_NET_SELECT.where, order_id: orderId },
-        });
+        const refunds = await this.completedRefundsOf(tx, order);
         const unpaid = getUnpaidBalanceForFinish({ ...order, refunds });
         if (otherManualPending || Number(pendingPayment.amount) < unpaid - 0.01) {
           throw new VendixHttpException(ErrorCodes.PAYVAL_PARTIAL_PAYMENT, undefined, {
@@ -4678,14 +4690,8 @@ export class OrderFlowService {
       // personal debe REGISTRAR el cobro por `flow/pay`. Exentos: el webhook,
       // la orden ya saldada y la venta a crédito (`payment_form === '2'`).
       if (opts?.source !== 'webhook' && !pendingPayment && order.payment_form !== '2') {
-        const settledBeforeConfirm = order.payments.reduce(
-          (sum, payment) =>
-            ['succeeded', 'captured'].includes(payment.state)
-              ? sum.plus(settledPaymentDecimal(payment))
-              : sum,
-          new Prisma.Decimal(0),
-        );
-        if (settledBeforeConfirm.lessThan(new Prisma.Decimal(order.grand_total))) {
+        const refunds = await this.completedRefundsOf(tx, order);
+        if (!isOrderFullyPaid({ ...order, refunds })) {
           throw new VendixHttpException(ErrorCodes.ORD_CONFIRM_PAYMENT_NO_PAYMENT_001);
         }
       }
@@ -4749,14 +4755,15 @@ export class OrderFlowService {
         // QUI-1360: a crédito también cuentan los abonos de Cuentas por cobrar.
         await syncOrderBalanceFromPayments(tx, orderId);
       } else {
-        const settledAfterConfirm = order.payments.reduce((sum, payment) => {
-          const effectiveState =
-            payment.id === pendingPayment?.id ? 'succeeded' : payment.state;
-          // QUI-576: lo saldado incluye la retención sufrida del pago.
-          return ['succeeded', 'captured'].includes(effectiveState)
-            ? sum.plus(settledPaymentDecimal(payment))
-            : sum;
-        }, new Prisma.Decimal(0));
+        const settledAfterConfirm = getPaidTowardSale({
+          ...order,
+          payments: order.payments.map((payment) =>
+            payment.id === pendingPayment?.id
+              ? { ...payment, state: 'succeeded' as const }
+              : payment,
+          ),
+          refunds: await this.completedRefundsOf(tx, order),
+        });
         const remainingAfterConfirm = Prisma.Decimal.max(
           new Prisma.Decimal(order.grand_total).minus(settledAfterConfirm),
           new Prisma.Decimal(0),
@@ -5277,28 +5284,8 @@ export class OrderFlowService {
     const payments = order.payments.map((payment) =>
       voidedIds.includes(payment.id) ? { ...payment, state: 'cancelled' as const } : payment,
     );
-    const kept = getSettledOrderAmount({ payments }).minus(
-      await this.refundedWithVoidedCharge(tx, { ...order, payments }),
-    );
-    return Prisma.Decimal.max(kept, 0);
-  }
-
-  /**
-   * Lo devuelto por productos que salieron de la orden sin entregarse, cuando
-   * además se anuló otro cobro: el total ya bajó, así que ese dinero no paga lo
-   * que queda. Sin un cobro anulado la orden sigue saldada y no hay que mirarlo.
-   */
-  private async refundedWithVoidedCharge(
-    client: Pick<Prisma.TransactionClient, 'refunds'> | StorePrismaService,
-    order: { id: number; payments?: ReadonlyArray<{ state: string }> },
-  ): Promise<Prisma.Decimal> {
-    const states = new Set((order.payments ?? []).map((payment) => payment.state));
-    if (!states.has('partially_refunded') || !states.has('cancelled')) return new Prisma.Decimal(0);
-    const refunds = await (client as Prisma.TransactionClient).refunds.findMany({
-      where: { order_id: order.id, state: 'completed' },
-      select: { state: true, amount: true, refund_items: REFUND_ITEMS_NET_SELECT },
-    });
-    return refundedBeforeDelivery(refunds).refunded;
+    const refunds = await this.completedRefundsOf(tx, { id: order.id, payments });
+    return Prisma.Decimal.max(getPaidTowardSale({ ...order, payments, refunds }), 0);
   }
 
   /** Propina que se va con los pagos que «Anular pago» acaba de anular. */
@@ -5574,13 +5561,21 @@ export class OrderFlowService {
           ? new Prisma.Decimal(freshOrder.total_paid ?? 0).plus(
               freshOrder.remaining_balance,
             )
-          : new Prisma.Decimal(freshOrder.grand_total)
-              .minus(removedTip)
-              .minus(routeUndeliveredAmount(freshOrder.payments));
+          : new Prisma.Decimal(freshOrder.grand_total).minus(removedTip);
+      // Anular el cobro no vuelve a cobrar lo que la ruta condonó. Lo que salió de
+      // un pago con datáfono está en los dos registros: se resta una sola vez.
+      const forgiven = isCreditOrder
+        ? new Prisma.Decimal(0)
+        : Prisma.Decimal.max(
+            freshIsFulfilledCancel
+              ? await forgivenByRoute(tx, { ...freshOrder, payments: [] }, owed.minus(stillPaid))
+              : 0,
+            routeUndeliveredAmount(freshOrder.payments),
+          );
       const unpaidTotals = {
         ...tipTotals,
         total_paid: stillPaid,
-        remaining_balance: Prisma.Decimal.max(owed.minus(stillPaid), 0),
+        remaining_balance: Prisma.Decimal.max(owed.minus(stillPaid).minus(forgiven), 0),
       };
       if (creditPaid) {
         await this.restoreInstallmentsAfterVoid(
@@ -6102,8 +6097,7 @@ export class OrderFlowService {
       this.prisma.refunds.findMany({
         where: { order_id: orderId },
         select: {
-          state: true, amount: true, payment_id: true, notes: true,
-          refund_items: REFUND_ITEMS_NET_SELECT,
+          ...COMPLETED_REFUNDS_NET_SELECT.select, notes: true,
         },
       }),
       this.prisma.order_items.findMany({
@@ -8697,7 +8691,12 @@ export class OrderFlowService {
                 0,
                 new Prisma.Decimal(grandTotal)
                   .toDecimalPlaces(2)
-                  .minus(getSettledOrderAmount(order)),
+                  .minus(
+                    getPaidTowardSale({
+                      ...order,
+                      refunds: await this.completedRefundsOf(tx, { id: orderId, payments: order?.payments }),
+                    }),
+                  ),
               ).toDecimalPlaces(2),
             }
           : {}),
@@ -13213,9 +13212,11 @@ export class OrderFlowService {
         select: {
           id: true,
           grand_total: true,
+          tip_amount: true,
           remaining_balance: true,
           payment_form: true,
-          payments: { select: { state: true, amount: true, withheld_amount: true } },
+          active_financial_split_id: true,
+          payments: { select: { id: true, state: true, amount: true, withheld_amount: true } },
           refunds: COMPLETED_REFUNDS_NET_SELECT,
           state: true,
           order_items: {

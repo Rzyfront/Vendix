@@ -119,6 +119,12 @@ describe('Un cobro devuelto sin quitar productos no paga la venta (QUI-1360)', (
     expect(h.confirm).toHaveBeenCalledTimes(times);
   });
 
+  it('mesa de contado que debe 70.000: pagar 70.000 en línea no avisa que sobró dinero', async () => {
+    const h = build({ amount: 70000, abono: 0, order: sale(30000), others: [online(70, 30000), online(71, 30000)] });
+    await h.approve();
+    expect(h.events(GATEWAY_TABLE_PAYMENT_EVENT)).toEqual([expect.objectContaining({ overpaid: false })]);
+  });
+
   // Lo devuelto deja de deberse, o no salió de un cobro: el resto sí la paga.
   it.each([
     ['solo el envío', sale(5000, shippingOnly)],

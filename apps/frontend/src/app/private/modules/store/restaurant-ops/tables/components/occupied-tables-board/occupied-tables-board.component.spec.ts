@@ -132,6 +132,21 @@ describe('OccupiedTablesBoardComponent (QUI-1326)', () => {
     );
   });
 
+  it('el aviso de pago la muestra pagada y sin saldo; si agregan productos, manda el saldo', async () => {
+    const partial = account({ money: { grand_total: 90000, balance_due: 40000, payment_state: 'partial' } });
+    await show([table(1), table(2, {}, { account: partial })], { paidSessionIds: new Set([10, 20]) });
+    const [paid, reopened] = fixture.componentInstance.cards();
+    expect([paid.status, paid.money?.balance_due]).toEqual(['paid', 0]);
+    expect([reopened.status, reopened.money?.balance_due]).toEqual(['partial', 40000]);
+  });
+
+  it('una marca vieja de un cobro anulado no la muestra pagada; una cuenta de $0, sí', async () => {
+    const paid_at = '2026-12-20T17:00:00.000Z';
+    const free = account({ money: { grand_total: 0, balance_due: 0, payment_state: 'unpaid' } });
+    await show([table(1, {}, { paid_at }), table(2, {}, { paid_at, account: free })]);
+    expect(fixture.componentInstance.cards().map((card) => String(card.status))).toEqual(['to_charge', 'paid']);
+  });
+
   it('busca por mesa, zona, mesero, cliente o alias sin distinguir tildes ni mayúsculas', async () => {
     await show(TABLES);
     const page = fixture.componentInstance;

@@ -173,6 +173,7 @@
     } @else if (view() === 'occupied') {
       <app-occupied-tables-board
         [tables]="tables()"
+        [paidSessionIds]="paidSessionIds()"
         [loading]="isLoading()"
         [failed]="floorFailed()"
         [compact]="embedded()"
