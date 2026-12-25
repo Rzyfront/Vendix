@@ -27,6 +27,7 @@ src/domains/auth/auth.service.spec.ts
 src/domains/auth/bank-reconciliation-reopen-permission.spec.ts
 src/domains/auth/cashier-kitchen-print-mark.spec.ts
 src/domains/auth/fin-accesos-permissions.spec.ts
+src/domains/auth/permission-catalog.guard.spec.ts
 src/domains/auth/permission-role-coverage.guard.spec.ts
 src/domains/auth/services/concurrent-sessions.service.spec.ts
 src/domains/auth/store-security-permission.spec.ts
@@ -81,6 +82,7 @@ src/domains/store/print-formats/listeners/cash-session-blind-close-email.listene
 src/domains/store/products/products-bulk-image.service.spec.ts
 src/domains/store/products/products.service.variant-image.spec.ts
 src/domains/store/products/services/product-tax-combination.util.spec.ts
+src/domains/store/roles/role-people-count.spec.ts
 src/domains/store/security/store-security.service.spec.ts
 src/domains/store/settings/defaults/default-store-settings.spec.ts
 src/domains/store/settings/settings.service.ciiu.spec.ts

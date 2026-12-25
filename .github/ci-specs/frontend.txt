@@ -555,6 +555,7 @@
 **/shared/components/quantity-control/quantity-control.component.spec.ts
 **/shared/components/reason-chips/reason-chips.component.spec.ts
 **/shared/components/reopen-period-modal/reopen-period-modal.component.spec.ts
+**/shared/components/role-permissions/*.spec.ts
 **/shared/components/scrollable-tabs/scrollable-tabs.component.spec.ts
 **/shared/components/selector/selector.escape.spec.ts
 **/shared/components/selector/selector.remote-search.spec.ts
