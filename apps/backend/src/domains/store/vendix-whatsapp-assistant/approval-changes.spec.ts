@@ -11,7 +11,19 @@ import {
   describeChange,
   readAmount,
 } from './approval-changes';
+import {
+  type ArgRule,
+  changeDetails,
+  DETAIL,
+  type DetailReader,
+  mask,
+  SHOWN_ARGS,
+  TOLD,
+  withKnownMethod,
+} from './approval-details';
+import { looksLikeAmount } from './assistant-commands';
 import { CONSULT_TOOL_NAMES, consultTools } from './consult-tools';
+import { isHidden, safeReply } from './safe-reply';
 
 const preview = (extra: Partial<ToolPreview> = {}): ToolPreview => ({
   status: 'ok',
@@ -19,7 +31,19 @@ const preview = (extra: Partial<ToolPreview> = {}): ToolPreview => ({
   changes: [],
   ...extra,
 });
-const no_tool = () => false;
+const pesos = (value: number) => `$${value.toLocaleString('es-CO')}`;
+const writing = { isTool: () => false, money: pesos };
+const nothing = { hides: [], lines: [] };
+const change = (field: string, to: unknown, from: unknown = null) => ({ field, label: field, from, to });
+
+/** Todo lo que puede recibir una herramienta, con la misma forma que `SHOWN_ARGS`. */
+function argPaths(schema: any, prefix = ''): string[] {
+  return Object.entries<any>(schema?.properties ?? {}).flatMap(([key, value]) => {
+    const path = `${prefix}${key}`;
+    if (value.items?.properties) return argPaths(value.items, `${path}[].`);
+    return value.properties ? argPaths(value, `${path}.`) : [path];
+  });
+}
 
 describe('qué se aprueba por WhatsApp (T3.3)', () => {
   let catalog: Pick<AIToolRegistry, 'get'>;
@@ -31,6 +55,14 @@ describe('qué se aprueba por WhatsApp (T3.3)', () => {
 
   it('cada cambio de la lista existe en Vex, muestra su resumen y pide confirmar', () => {
     expect(approvableTools(catalog)).toEqual(Object.keys(APPROVABLE_CHANGES));
+  });
+
+  it('cada dato que reciben tiene dónde mostrarse: uno nuevo hace fallar esto', () => {
+    for (const action of Object.keys(APPROVABLE_CHANGES)) {
+      const paths = argPaths(catalog.get(action)?.parameters);
+      expect({ action, paths: Object.keys(SHOWN_ARGS[action] ?? {}).sort() }).toEqual({ action, paths: paths.sort() });
+    }
+    expect(Object.keys(SHOWN_ARGS).sort()).toEqual(Object.keys(APPROVABLE_CHANGES).sort());
   });
 
   it('cada lectura de la lista existe y solo lee', () => {
@@ -53,8 +85,16 @@ describe('de cuánto es el cambio', () => {
   } as unknown as AmountReader;
 
   it('sale de Vendix, no de lo que diga la IA', async () => {
-    expect(await changeAmount('cancel_order', { order_id: 1, amount: 1 }, preview(), db)).toEqual({ needed: true, value: 59500 });
-    expect(await changeAmount('create_expense', { amount: 45000 }, preview(), db)).toEqual({ needed: true, value: 45000 });
+    expect(await changeAmount('create_invoice_from_order', { order_id: 1, amount: 1 }, preview(), db)).toEqual({
+      needed: true,
+      value: 59500,
+      label: 'Valor',
+    });
+    expect(await changeAmount('create_expense', { amount: 45000 }, preview(), db)).toEqual({
+      needed: true,
+      value: 45000,
+      label: 'Valor',
+    });
     expect(await changeAmount('update_product', {}, preview(), db)).toEqual({ needed: false });
   });
 
@@ -65,8 +105,50 @@ describe('de cuánto es el cambio', () => {
       ['create_expense', { amount: -5 }],
       ['refund_order', {}],
     ] as const) {
-      expect(await changeAmount(action, args, preview(), db)).toEqual({ needed: true, value: null });
+      expect(await changeAmount(action, args, preview(), db)).toMatchObject({ needed: true, value: null });
     }
+  });
+
+  it('cancelar una orden pide lo pagado, no el total, y sin pagos no pide nada', async () => {
+    const paid = (total_paid: string | null) =>
+      ({ orders: { findFirst: async () => ({ total_paid }) } }) as unknown as AmountReader;
+    expect(await changeAmount('cancel_order', { order_id: 1 }, preview(), paid('30000.00'))).toEqual({
+      needed: true,
+      value: 30000,
+      label: 'Pagado en la orden',
+    });
+    expect(await changeAmount('cancel_order', { order_id: 1 }, preview(), paid('0'))).toEqual({ needed: false });
+    const missing = { orders: { findFirst: async () => null } } as unknown as AmountReader;
+    expect(await changeAmount('cancel_order', { order_id: 1 }, preview(), missing)).toMatchObject({ value: null });
+  });
+
+  it('recibir una compra pide lo que llega con impuestos; solo aprobarla, su total', async () => {
+    const purchase = {
+      purchase_orders: {
+        findFirst: async () => ({
+          total_amount: '5950000.00',
+          purchase_order_items: [
+            { id: 7, quantity_ordered: 100, unit_cost: '50000', tax_amount: '950000', tax_rate: '19' },
+          ],
+        }),
+      },
+    } as unknown as AmountReader;
+    const args = { purchase_order_id: 1, action: 'receive', items: [{ id: 7, quantity_received: 1 }] };
+    const receiving = preview({ changes: [change('reception', 'Café: 1u')] });
+    expect(await changeAmount('approve_receive_purchase_order', args, receiving, purchase)).toEqual({
+      needed: true,
+      value: 59500,
+      label: 'Valor de lo que recibes, con impuestos',
+    });
+    expect(await changeAmount('approve_receive_purchase_order', args, preview(), purchase)).toEqual({
+      needed: true,
+      value: 5950000,
+      label: 'Total de la orden',
+    });
+    const other_line = { ...args, items: [{ id: 8, quantity_received: 1 }] };
+    expect(await changeAmount('approve_receive_purchase_order', other_line, receiving, purchase)).toMatchObject({
+      value: null,
+    });
   });
 });
 
@@ -99,7 +181,8 @@ describe('el resumen', () => {
         message: 'Revisa el margen.',
         fiscalResponsibility: 'fiscal' as never,
       }),
-      no_tool,
+      nothing,
+      writing,
     );
     expect(text).toBe(
       'Café 500 g\n• Precio: 12.000 → 13.500\n• Estado: borrador → aprobado\n• En línea: sí\nRevisa el margen.\n' +
@@ -109,8 +192,233 @@ describe('el resumen', () => {
 
   it('si algún dato no se puede mostrar, no hay resumen', () => {
     const hidden = preview({ changes: [{ field: 'x', label: 'Datos', from: null, to: { a: 1 } }] });
-    expect(describeChange(hidden, no_tool)).toBeNull();
+    expect(describeChange(hidden, nothing, writing)).toBeNull();
   });
+});
+
+describe('lo que se ejecuta y la herramienta no dice (S21)', () => {
+  const named = (name: string) => ({ findMany: async ({ where }: any) => where.id.in.map((id: number) => ({ id, name })) });
+  const db = {
+    products: named('Café'),
+    product_variants: named('Talla M'),
+    brands: named('Marca'),
+    categories: named('Bebidas'),
+    inventory_locations: named('Bodega'),
+    shipping_methods: named('Moto'),
+    orders: {
+      findFirst: async () => ({
+        order_number: 'ORD-9',
+        grand_total: '100000',
+        total_paid: '30000',
+        order_items: [{ id: 4, product_name: 'Café' }],
+      }),
+    },
+    store_payment_methods: {
+      findFirst: async ({ where }: any) =>
+        where.id === 3
+          ? { display_name: 'Contado', system_payment_method: { display_name: 'Efectivo', type: 'cash' } }
+          : null,
+    },
+    purchase_orders: {
+      findFirst: async () => ({
+        total_amount: '5000000',
+        purchase_order_items: [
+          { id: 7, quantity_ordered: 100, products: { name: 'Café', base_price: '9000' }, product_variants: null },
+        ],
+      }),
+    },
+  } as unknown as DetailReader;
+  const lines = async (action: string, args: Record<string, unknown>, shown = preview()) =>
+    (await changeDetails(action, args, shown, db, pesos))?.lines ?? null;
+
+  // Los que llevan texto propio se prueban uno por uno más abajo.
+  const simple = Object.entries(SHOWN_ARGS).flatMap(([action, rules]) =>
+    Object.entries(rules)
+      .filter((entry): entry is [string, Exclude<ArgRule, string>] => typeof entry[1] !== 'string' && !entry[0].includes('.'))
+      .map(([path, rule]) => ({ action, path, rule })),
+  );
+  it.each(simple)('$action muestra «$path» aunque la herramienta lo calle', async ({ action, path, rule }) => {
+    const [value, expected] =
+      rule.as === 'money'
+        ? [87654, '$87.654']
+        : rule.as === 'percent'
+          ? [37, '37 %']
+          : rule.as === 'masked'
+            ? ['3001234567', 'termina en 4567']
+            : rule.as === 'text'
+              ? ['valor-visible', 'valor-visible']
+              : [[1], await db[rule.as].findMany({ where: { id: { in: [1] } } } as never).then(([row]: any) => row.name)];
+    // Lo mínimo para el detalle propio de esa herramienta.
+    const base = { order_id: 1, purchase_order_id: 1, promotion_id: 1, quotation_id: 1, store_payment_method_id: 3, mode: 'x' };
+    const known = Object.fromEntries(Object.entries(base).filter(([key]) => key in SHOWN_ARGS[action] && key !== path));
+    expect((await lines(action, { ...known, [path]: value }))?.join('\n')).toContain(`${rule.label}: ${expected}`);
+  });
+
+  it('la plata que solo confiamos al resumen de la herramienta es esta y ninguna más', () => {
+    const trusted = Object.entries(SHOWN_ARGS).flatMap(([action, rules]) =>
+      Object.entries(rules)
+        .filter(([path, rule]) => rule === TOLD && /price|cost|amount|value|total|rate|margin|method|percent/.test(path))
+        .map(([path]) => `${action}.${path}`),
+    );
+    expect(trusted).toEqual([
+      'set_prices.items[].new_price',
+      'set_prices.percent_change',
+      'set_prices.amount_change',
+      'create_purchase_orders.items[].unit_price',
+      'create_purchase_orders.items[].tax_rate',
+      'create_purchase_orders.tax_rate',
+    ]);
+  });
+
+  it('un dato que no conocemos impide pedir la aprobación', async () => {
+    expect(await lines('create_expense', { amount: 1, tip: 5000 })).toBeNull();
+    expect(await lines('create_order', { items: [{ product_name: 'x', quantity: 1, unit_price: 1, discount: 9 }] })).toBeNull();
+    expect(await lines('otra_herramienta', {})).toBeNull();
+    // Lo vacío y lo que Vendix firma no son datos por mostrar.
+    expect(await lines('create_expense', { tip: null, notes: ' ', _approved_state: { a: 1 } })).toEqual([]);
+  });
+
+  it('abono: el medio, con su nombre', async () => {
+    const shown = preview({ changes: [change('balance', 0, 50000), change('amount', 50000)] });
+    expect(await lines('collect_receivable', { receivable_id: 1, amount: 50000, payment_method: 'cash' }, shown)).toEqual([
+      'Medio de pago: efectivo',
+    ]);
+  });
+
+  it('cobro: el nombre del medio y si es efectivo, no su número', async () => {
+    const shown = preview({ changes: [change('metodo', 'Método #3 (direct)')] });
+    const args = { order_id: 1, store_payment_method_id: 3, amount_received: 60000 };
+    expect(await changeDetails('pay_order', args, shown, db, pesos)).toEqual({
+      hides: ['metodo'],
+      lines: ['Medio de pago: Contado (efectivo), presencial', 'Efectivo recibido: $60.000'],
+    });
+    // Un medio que no es de la tienda no se aprueba.
+    expect(await lines('pay_order', { ...args, store_payment_method_id: 8 }, shown)).toBeNull();
+  });
+
+  it('renglones: precio y total de cada uno, con el nombre del catálogo', async () => {
+    const shown = preview({ changes: [change('items', '2× Otro', '2× Café')] });
+    const items = [
+      { product_id: 1, product_variant_id: 2, product_name: 'Otro', quantity: 2, unit_price: 5000, tax_rate: 0.19 },
+      { product_name: 'Empaque', quantity: 1, unit_price: 500, notes: 'de regalo' },
+    ];
+    expect(await lines('manage_order_items', { order_id: 1, items }, shown)).toEqual([
+      'Hoy tiene: 2× Café',
+      'Total de la orden ORD-9: $100.000',
+      'Ya pagado: $30.000',
+      'Queda así:',
+      '2 × Café (Talla M) a $5.000 = $10.000 · impuesto 19 %',
+      '1 × Empaque (sin producto del catálogo) a $500 = $500 · de regalo',
+      'Suman: $10.500, más los impuestos y el envío que apliquen',
+    ]);
+  });
+
+  it('recepción: precio de venta nuevo, margen y factura del proveedor', async () => {
+    const args = {
+      purchase_order_id: 1,
+      action: 'receive',
+      items: [{ id: 7, quantity_received: 1, new_base_price: 12000, new_profit_margin: 30 }],
+      supplier_invoice_number: '900123456',
+      supplier_invoice_date: '2026-12-20',
+    };
+    const receiving = preview({ changes: [change('reception', 'Café: 1u')] });
+    const told = await lines('approve_receive_purchase_order', args, receiving);
+    expect(told).toEqual([
+      'Total de la orden: $5.000.000',
+      '⚠ Precio de venta de Café: $9.000 → $12.000',
+      '⚠ Margen de Café: 30 %',
+      'Factura del proveedor: 900123456',
+      'Fecha de la factura: 2026-12-20',
+    ]);
+    // El número de la factura no se confunde con un dato personal.
+    expect(isHidden(safeReply(told!.join('\n')))).toBe(false);
+  });
+
+  it('devolución: qué pasa con la mercancía', async () => {
+    const items = [{ order_item_id: 4, quantity: 1, inventory_action: 'write_off', location_id: 2 }];
+    expect(await lines('refund_order', { order_id: 1, items })).toEqual(['1 × Café: se da de baja, en Bodega']);
+  });
+
+  it('vender y cobrar a un cliente nuevo se puede aprobar: su correo sale recortado', async () => {
+    const args = {
+      mode: 'new_order',
+      amount: 10000,
+      store_payment_method_id: 3,
+      items: [{ product_id: 1, product_name: 'Café', quantity: 2, unit_price: 5000, total_price: 10000 }],
+      customer_name: 'Ana',
+      customer_email: 'ana@gmail.com',
+      customer_phone: '3001234567',
+    };
+    const shown = preview({
+      target: 'Cobro $10000 — nueva orden para Ana vía cash',
+      changes: [change('customer', 'Ana <ana@gmail.com>'), change('amount', '$10000 COP'), change('method', 'cash')],
+    });
+    const details = await changeDetails('create_pos_payment', args, shown, db, pesos);
+    const body = describeChange(shown, details!, writing)!;
+    expect(body).toBe(
+      'Cobro $10.000 — nueva orden para Ana vía efectivo\n• amount: $10.000 COP\n' +
+        '• 2 × Café a $5.000 = $10.000\n• Suman: $10.000, más los impuestos y el envío que apliquen\n' +
+        '• Medio de pago: Contado (efectivo)\n• Cliente: Ana\n• Correo: an…@gmail.com\n• Celular: termina en 4567',
+    );
+    expect(isHidden(safeReply(body))).toBe(false);
+  });
+
+  it('una devolución de $10.000.000 o más se muestra con su formato y no se rechaza', () => {
+    const body = describeChange(
+      preview({
+        target: 'Reembolsar 12000000 de la orden ORD-9 de Ana vía cash',
+        changes: [
+          change('cobertura', 'techo 12000000, ya reembolsado 0'),
+          change('renglones', '1× Nevera (12000000) + 1× Cable (500)'),
+        ],
+      }),
+      nothing,
+      writing,
+    )!;
+    expect(body).toBe(
+      'Reembolsar $12.000.000 de la orden ORD-9 de Ana vía efectivo\n' +
+        '• cobertura: techo $12.000.000, ya reembolsado 0\n• renglones: 1× Nevera ($12.000.000) + 1× Cable ($500)',
+    );
+    expect(isHidden(safeReply(body))).toBe(false);
+  });
+
+  it('un celular escrito en un nombre sigue oculto', () => {
+    const body = describeChange(preview({ target: 'Abonar $50000 a Juan 3001234567' }), nothing, writing)!;
+    expect(isHidden(safeReply(body))).toBe(true);
+  });
+
+  it('recorta correos, celulares e identificaciones', () => {
+    expect(mask('900.123.456-7')).toBe('termina en 4567');
+    expect(mask('a@b.co')).toBe('a…@b.co');
+    expect(SHOWN_ARGS.create_order.customer_id).toBe(DETAIL);
+  });
+});
+
+describe('el medio de pago de un abono', () => {
+  const method = (payment_method?: string, action = 'collect_receivable') =>
+    withKnownMethod(action, { amount: 1, payment_method })?.payment_method ?? null;
+
+  it('queda con el nombre que entra a la caja', () => {
+    for (const said of ['efectivo', 'Efectivo ', 'en efectivo', 'cash', 'de contado']) expect(method(said)).toBe('cash');
+    expect(method('Transferencia bancaria')).toBe('bank_transfer');
+    expect(method('cheque', 'pay_payable')).toBe('check');
+    expect(method('efectivo', 'record_po_payment')).toBe('cash');
+    expect(method('Nequi')).toBe('Nequi');
+  });
+
+  it('si falta o está mezclado, hay que preguntarlo', () => {
+    for (const said of [undefined, '', ' ', 'efectivo y Nequi']) expect(method(said)).toBeNull();
+  });
+
+  it('no toca otros cambios', () => {
+    const args = { amount: 1 };
+    expect(withKnownMethod('create_expense', args)).toBe(args);
+  });
+});
+
+it('reconoce cuándo un texto es solo un valor', () => {
+  for (const said of ['150.000', '$ 150.000 pesos', '99,5']) expect(looksLikeAmount(said)).toBe(true);
+  for (const said of ['', '$', 'sí', 'vendí 150.000', '¿150.000 de qué?']) expect(looksLikeAmount(said)).toBe(false);
 });
 
 describe('el botón «Cancelar»', () => {

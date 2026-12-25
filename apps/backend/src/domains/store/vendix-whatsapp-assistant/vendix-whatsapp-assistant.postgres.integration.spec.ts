@@ -18,6 +18,8 @@ import {
 } from '../../../vendix-whatsapp/vendix-whatsapp.constants';
 import { PaymentRequestsService } from '../payment-requests/payment-requests.service';
 import { ApprovalReply, VendixWhatsappApprovalsService } from './approvals.service';
+import { changeAmount } from './approval-changes';
+import { changeDetails } from './approval-details';
 import { CHOICE } from './assistant-commands';
 import { FixedQueriesService } from './fixed-queries.service';
 import { VendixWhatsappAssistantService } from './vendix-whatsapp-assistant.service';
@@ -114,6 +116,46 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
     handler: async ({ amount }: any) => {
       paid(amount, RequestContextService.getStoreId(), RequestContextService.getUserId());
       return JSON.stringify({ success: true, summary: 'Registré el gasto.' });
+    },
+  } as never);
+  tools.register({
+    name: 'collect_receivable',
+    domain: 'receivables-payables',
+    description: 'x',
+    requiredPermissions: ['store:expenses:create'],
+    requiresConfirmation: true,
+    parameters: {
+      type: 'object',
+      properties: { receivable_id: { type: 'number' }, amount: { type: 'number' }, payment_method: { type: 'string' } },
+    },
+    preview: async ({ amount }: any) => ({
+      status: 'ok',
+      target: 'Abonar a Juan',
+      changes: [{ field: 'amount', label: 'Abono', from: null, to: amount }],
+    }),
+    handler: async ({ amount, payment_method }: any) => {
+      paid(amount, payment_method);
+      return JSON.stringify({ success: true, summary: 'Registré el abono.' });
+    },
+  } as never);
+  tools.register({
+    name: 'pay_order',
+    domain: 'orders',
+    description: 'x',
+    requiredPermissions: ['store:expenses:create'],
+    requiresConfirmation: true,
+    parameters: {
+      type: 'object',
+      properties: { order_id: { type: 'number' }, store_payment_method_id: { type: 'number' } },
+    },
+    preview: async () => ({
+      status: 'ok',
+      target: 'Cobrar una orden',
+      changes: [{ field: 'saldo', label: 'Saldo', from: 30_000, to: 0 }],
+    }),
+    handler: async () => {
+      paid('orden');
+      return JSON.stringify({ success: true, summary: 'Cobré la orden.' });
     },
   } as never);
   const assertVexAccess = jest.fn();
@@ -664,6 +706,127 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
       expect(reply.mock.calls.at(-1)?.[0].body).toBe('Listo, no se aplicó nada.');
       expect((await last()).status).toBe('cancelled');
       expect(await db.platform_whatsapp_links.count({ where: { user_id: laura, status: 'active' } })).toBe(1);
+      expect(paid).not.toHaveBeenCalled();
+    });
+
+    const cancel = () =>
+      inbound.process(
+        {
+          type: 'message',
+          message_id: `wamid.w3.${run}.${++sequence}`,
+          from: { phone, meta_user_id: null },
+          intent: { kind: 'cancel' },
+        },
+        false,
+      );
+
+    // El cliente por tienda no tiene tipos: solo la base muestra una columna mal escrita.
+    it('cada consulta del resumen existe en la base y lo que no es de la tienda no se aprueba', async () => {
+      const mine = await sell(norte, 100_000);
+      const theirs = await sell(sur, 100_000);
+      const items = [{ product_id: 0, product_variant_id: 0, product_name: 'x', quantity: 1, unit_price: 1 }];
+      const received = { purchase_order_id: 0, action: 'receive', items: [{ id: 0, quantity_received: 1 }] };
+      const reception = [{ field: 'reception', label: 'Recepción', from: null, to: 'x' }];
+      const context = await access.context(laura, norte);
+      await RequestContextService.runIsolated(context!, async () => {
+        const details = (action: string, args: Record<string, unknown>) =>
+          changeDetails(action, args, { status: 'ok', target: 'x', changes: reception }, scoped, String);
+        expect((await details('cancel_order', { order_id: mine.id }))?.lines).toEqual([
+          `Total de la orden ${mine.order_number}: 100000`,
+          'Ya pagado: 0',
+        ]);
+        for (const [action, args] of [
+          ['cancel_order', { order_id: theirs.id }],
+          ['create_order', { items }],
+          ['create_order', { customer_id: laura + 1_000_000, items }],
+          ['create_product', { category_ids: [0] }],
+          ['update_product', { brand_id: 0 }],
+          ['ship_order', { shipping_method_id: 0 }],
+          ['ship_order', { shipping_rate_id: 0 }],
+          ['pay_order', { store_payment_method_id: 0 }],
+          ['activate_promotion', { promotion_id: 0 }],
+          ['convert_quotation_to_order', { quotation_id: 0 }],
+          ['refund_order', { order_id: mine.id, items: [{ order_item_id: 0, quantity: 1, location_id: 0 }] }],
+          ['approve_receive_purchase_order', received],
+        ] as [string, Record<string, unknown>][]) {
+          expect({ action, details: await details(action, args) }).toEqual({ action, details: null });
+        }
+        expect(
+          await changeAmount(
+            'approve_receive_purchase_order',
+            received,
+            { status: 'ok', target: 'x', changes: reception },
+            scoped,
+          ),
+        ).toMatchObject({ value: null });
+      });
+    });
+
+    it('CANCELAR con el cambio ya vencido no desconecta el celular', async () => {
+      await rename();
+      await db.platform_whatsapp_approvals.updateMany({
+        where: { user_id: laura },
+        data: { expires_at: new Date(Date.now() - 60_000) },
+      });
+      await cancel();
+      expect(reply.mock.calls.at(-1)?.[0].body).toBe(
+        'Ese cambio ya había vencido y no se aplicó nada. Este celular sigue conectado.',
+      );
+      expect(await db.platform_whatsapp_links.count({ where: { user_id: laura, status: 'active' } })).toBe(1);
+      expect(await name()).toBe('Café');
+    });
+
+    it('con el límite de preguntas gastado todavía se aprueba y se escribe el valor', async () => {
+      vexProposes('create_expense', { amount: 150_000 });
+      const asked = await say('registra un gasto de aseo');
+      const { sender_key } = await db.platform_whatsapp_messages.findFirstOrThrow({
+        where: { kind: 'in:ask' },
+        orderBy: { id: 'desc' },
+      });
+      await db.platform_whatsapp_messages.createMany({
+        data: Array.from({ length: ASSISTANT_QUESTIONS_PER_HOUR }, () => ({
+          direction: 'inbound' as const,
+          provider_message_id: `wamid.w3.fill.${run}.${++sequence}`,
+          sender_key,
+          kind: 'in:ask',
+          status: 'received' as const,
+        })),
+      });
+      await tap(button(asked, 'Aprobar'));
+      expect((await say('150.000')).body).toBe('✅ Registré el gasto.');
+      expect(paid).toHaveBeenCalledTimes(1);
+      // Sin cambio pendiente, el mismo texto vuelve a ser una pregunta.
+      expect((await say('150.000')).kind).toBe('ask_limit');
+    });
+
+    it('un abono muestra el medio y «efectivo» llega como entra a la caja', async () => {
+      vexProposes('collect_receivable', { receivable_id: 1, amount: 50_000, payment_method: 'Efectivo' });
+      const asked = await say('Juan me abonó 50 mil en efectivo');
+      expect(asked.body).toContain('• Medio de pago: efectivo\nValor: *$50.000*');
+      await tap(button(asked, 'Aprobar'));
+      await say('50.000');
+      expect(paid).toHaveBeenCalledWith(50_000, 'cash');
+    });
+
+    it('un abono sin medio no se puede aprobar', async () => {
+      vexProposes('collect_receivable', { receivable_id: 1, amount: 50_000 });
+      expect((await say('Juan me abonó 50 mil')).body).toContain('Falta el medio de pago.');
+      expect(await db.platform_whatsapp_approvals.count({ where: { user_id: laura } })).toBe(0);
+    });
+
+    it('si cambian el nombre del medio de pago después del resumen, no se aplica', async () => {
+      const system = await db.system_payment_methods.create({
+        data: { name: `wa3-${++sequence}-${run}`, display_name: 'Efectivo', type: 'cash', provider: 'x' } as never,
+      });
+      const method = await db.store_payment_methods.create({
+        data: { store_id: norte, system_payment_method_id: system.id, display_name: 'Efectivo' },
+      });
+      vexProposes('pay_order', { order_id: 1, store_payment_method_id: method.id });
+      const asked = await say('cobra esa orden');
+      expect(asked.body).toContain('• Medio de pago: Efectivo, presencial');
+      await db.store_payment_methods.update({ where: { id: method.id }, data: { display_name: 'Contado' } });
+      await tap(button(asked, 'Aprobar'));
+      expect((await say('30.000')).body).toContain('Los datos cambiaron después del resumen');
       expect(paid).not.toHaveBeenCalled();
     });
 

@@ -18,6 +18,7 @@ import { SubscriptionAccessService } from '../subscriptions/services/subscriptio
 import { VexiActivityService } from '../vexi/vexi-activity.service';
 import { VexiConfirmationService } from '../vexi/vexi-confirmation.service';
 import { changeAmount, describeChange, isApprovable, readAmount, toCents } from './approval-changes';
+import { changeDetails, withKnownMethod } from './approval-details';
 import { FixedQueriesService } from './fixed-queries.service';
 import { isHidden, safeReply } from './safe-reply';
 
@@ -91,11 +92,18 @@ export class VendixWhatsappApprovalsService {
     if (!isApprovable(this.tools, proposal.tool)) {
       return done('Ese cambio no se aprueba por WhatsApp. Hazlo en Vendix.', store.id);
     }
+    const known = withKnownMethod(proposal.tool, proposal.arguments);
+    if (!known) {
+      return done(
+        'Falta el medio de pago. Pídelo otra vez diciendo si fue en efectivo, por transferencia o con cheque.',
+        store.id,
+      );
+    }
     let preview: ToolPreview;
     let args: Record<string, unknown>;
     try {
       // Vuelve a calcular el resumen: no depende de lo que haya escrito la IA.
-      ({ preview, arguments: args } = await this.tools.previewForConsent(proposal.tool, proposal.arguments));
+      ({ preview, arguments: args } = await this.tools.previewForConsent(proposal.tool, known));
     } catch (error) {
       if (!(error instanceof VendixHttpException)) throw error;
       return done(
@@ -111,6 +119,7 @@ export class VendixWhatsappApprovalsService {
       args,
       preview,
       amount: amount.needed ? amount.value : undefined,
+      amount_label: amount.needed ? amount.label : undefined,
       conversation_id: proposal.conversation_id,
     });
   }
@@ -164,6 +173,7 @@ export class VendixWhatsappApprovalsService {
       preview: ToolPreview;
       /** `undefined`: no es dinero. `null`: lo es y no se supo cuánto. */
       amount: number | null | undefined;
+      amount_label?: string;
       conversation_id?: number;
     },
   ): Promise<ApprovalReply> {
@@ -171,16 +181,9 @@ export class VendixWhatsappApprovalsService {
     if (amount === null) {
       return done('No pude calcular el valor de ese cambio. Hazlo en Vendix para verlo completo.', store.id);
     }
-    const effect = describeChange(preview, (name) => this.tools.get(name) !== undefined);
-    const money = amount === undefined ? null : (await this.queries.exactMoney())(amount);
-    const body = [
-      `*${store.name}*`,
-      effect,
-      ...(money ? [`Valor: *${money}*`] : []),
-      `¿Lo aprobamos? Tienes ${APPROVAL_TTL_MINUTES} minutos.`,
-    ].join('\n');
+    const body = await this.summary(store, change);
     // Aprobar algo que no se ve completo no es aprobarlo.
-    if (!effect || body.length > MAX_BODY || isHidden(safeReply(body))) {
+    if (!body || body.length > MAX_BODY || isHidden(safeReply(body))) {
       return done('Ese cambio tiene datos que no se pueden mostrar completos por WhatsApp. Hazlo en Vendix.', store.id);
     }
     const row = await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
@@ -206,6 +209,34 @@ export class VendixWhatsappApprovalsService {
       });
     });
     return { step: 'ask', body, store_id: store.id, id: row.id };
+  }
+
+  /** Lo que la persona aprueba, palabra por palabra. `null`: no se puede mostrar completo. */
+  private async summary(
+    store: AssistantStore,
+    change: {
+      action: string;
+      args: Record<string, unknown>;
+      preview: ToolPreview;
+      amount: number | null | undefined;
+      amount_label?: string;
+    },
+  ): Promise<string | null> {
+    const { action, args, preview, amount, amount_label = 'Valor' } = change;
+    const money = await this.queries.exactMoney();
+    const details =
+      action === CONFIRM_TRANSFER
+        ? { hides: [], lines: [] }
+        : await changeDetails(action, args, preview, this.store_prisma, money);
+    const effect =
+      details && describeChange(preview, details, { isTool: (name) => this.tools.get(name) !== undefined, money });
+    if (!effect) return null;
+    return [
+      `*${store.name}*`,
+      effect,
+      ...(amount === undefined || amount === null ? [] : [`${amount_label}: *${money(amount)}*`]),
+      `¿Lo aprobamos? Tienes ${APPROVAL_TTL_MINUTES} minutos.`,
+    ].join('\n');
   }
 
   // ── Responder ─────────────────────────────────────────────────────────────
@@ -404,12 +435,21 @@ export class VendixWhatsappApprovalsService {
     const args = row.arguments as Record<string, unknown>;
     try {
       // Una copia: los datos aprobados no se tocan.
-      const { preview } = await this.tools.previewForConsent(row.action, structuredClone(args));
+      const { preview, arguments: fresh } = await this.tools.previewForConsent(row.action, structuredClone(args));
       const amount = await changeAmount(row.action, args, preview, this.store_prisma);
       const same_amount = amount.needed
         ? row.amount !== null && amount.value !== null && toCents(amount.value) === toCents(Number(row.amount))
         : row.amount === null;
       if (!same_amount || toolPreviewHash(preview) !== row.preview_hash) return CHANGED;
+      // Los datos que agrega este canal no están en esa huella: se compara lo que la persona leyó.
+      const shown = await this.summary(store, {
+        action: row.action,
+        args: fresh,
+        preview,
+        amount: amount.needed ? amount.value : undefined,
+        amount_label: amount.needed ? amount.label : undefined,
+      });
+      if (shown !== row.summary) return CHANGED;
     } catch (error) {
       if (!(error instanceof VendixHttpException)) throw error;
       if (error.errorCode === 'AI_AGENT_004') {

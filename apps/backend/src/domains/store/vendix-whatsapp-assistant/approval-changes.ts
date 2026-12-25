@@ -1,10 +1,13 @@
 import type { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
 import type { ToolPreview } from '../../../ai-engine/tools/interfaces/tool.interface';
 import type { StorePrismaService } from '../../../prisma/services/store-prisma.service';
+import { type ChangeDetails, type Money, receivedValue } from './approval-details';
 
 type Args = Record<string, unknown>;
 /** Lo que se lee de la tienda en contexto para saber de cuánto es el cambio. */
 export type AmountReader = Pick<StorePrismaService, 'orders' | 'invoices' | 'expenses' | 'purchase_orders'>;
+/** Un valor con otro nombre, o `NO_AMOUNT` si esta vez no mueve dinero. */
+type Labeled = { value: unknown; label: string };
 type AmountRule = (args: Args, preview: ToolPreview, db: AmountReader) => unknown;
 
 /** El cambio no mueve dinero ni toca una factura: basta «Aprobar». */
@@ -57,8 +60,13 @@ export const APPROVABLE_CHANGES: Readonly<Record<string, AmountRule | null>> = {
   ship_order: NO_AMOUNT,
   deliver_order_items: NO_AMOUNT,
   convert_quotation_to_order: NO_AMOUNT,
-  // Cancelar devuelve lo cobrado.
-  cancel_order: order_total,
+  // Cancelar devuelve lo cobrado; sin pagos no mueve dinero.
+  cancel_order: async ({ order_id }, _preview, db) => {
+    const order = await db.orders.findFirst({ where: { id: Number(order_id) }, select: { total_paid: true } });
+    if (!order) return undefined;
+    const paid = Number(order.total_paid ?? 0);
+    return paid > 0 ? { value: paid, label: 'Pagado en la orden' } : NO_AMOUNT;
+  },
   // Cobros y devoluciones.
   create_pos_payment: from_args('amount'),
   pay_order: (_args, preview) => {
@@ -69,9 +77,15 @@ export const APPROVABLE_CHANGES: Readonly<Record<string, AmountRule | null>> = {
   collect_receivable: from_args('amount'),
   // Compras, gastos y proveedores.
   create_purchase_orders: NO_AMOUNT,
-  approve_receive_purchase_order: async ({ purchase_order_id }, _preview, db) =>
-    (await db.purchase_orders.findFirst({ where: { id: Number(purchase_order_id) }, select: { total_amount: true } }))
-      ?.total_amount,
+  approve_receive_purchase_order: async (args, preview, db) => {
+    const received = await receivedValue(args, preview, db);
+    if (received !== null) return { value: received, label: 'Valor de lo que recibes, con impuestos' };
+    const order = await db.purchase_orders.findFirst({
+      where: { id: Number(args.purchase_order_id) },
+      select: { total_amount: true },
+    });
+    return { value: order?.total_amount, label: 'Total de la orden' };
+  },
   record_po_payment: from_args('amount'),
   pay_payable: from_args('amount'),
   create_expense: from_args('amount'),
@@ -135,7 +149,7 @@ export function isApprovable(registry: Pick<AIToolRegistry, 'get'>, name: string
   );
 }
 
-export type ChangeAmount = { needed: false } | { needed: true; value: number | null };
+export type ChangeAmount = { needed: false } | { needed: true; value: number | null; label: string };
 
 /** `value: null`: es dinero y no se supo cuánto. Quien llama no debe seguir. */
 export async function changeAmount(
@@ -146,10 +160,15 @@ export async function changeAmount(
 ): Promise<ChangeAmount> {
   const rule = APPROVABLE_CHANGES[action];
   if (!rule) return { needed: false };
-  const raw = await rule(args, preview, db);
+  const result = await rule(args, preview, db);
+  if (result === NO_AMOUNT) return { needed: false };
+  const { value: raw, label } = isLabeled(result) ? result : { value: result, label: 'Valor' };
   const value = raw === null || raw === undefined || raw === '' ? NaN : Number(raw);
-  return { needed: true, value: Number.isFinite(value) && value >= 0 ? toCents(value) / 100 : null };
+  return { needed: true, value: Number.isFinite(value) && value >= 0 ? toCents(value) / 100 : null, label };
 }
+
+const isLabeled = (result: unknown): result is Labeled =>
+  typeof result === 'object' && result !== null && 'label' in result && 'value' in result;
 
 export const toCents = (value: number): number => Math.round(value * 100);
 
@@ -204,11 +223,33 @@ const WORDS: Record<string, string> = {
   direct: 'presencial',
   original_payment: 'mismo medio de pago',
   store_credit: 'saldo a favor',
+  online: 'en línea',
+  resolved: 'ya se gestionaron',
+  override: 'cerrar aunque queden pendientes',
+  percentage: 'porcentaje',
+  fixed_amount: 'valor fijo',
 };
+const SINGLE_WORDS = Object.keys(WORDS).filter((word) => !word.includes('_')).join('|');
+/** «(direct)», «vía cash»: un estado suelto dentro de una frase. */
+const LOOSE_WORD = new RegExp(`(\\(|vía )(${SINGLE_WORDS})(?=\\)|[\\s.,]|$)`, 'g');
+/** Plata que las herramientas escriben sin formato: «$12000000», «Reembolsar 12000000 de la orden». */
+const RAW_MONEY =
+  /(\$\s?|^Reembolsar |\btecho |\bya reembolsado |\bya devolvió |\bya tiene |\banticipo de |\bprecio de venta \(|\bal costo \(|\bcon impuestos: )(\d{4,}(?:\.\d{1,2})?)(?![\d.,]*\d)/g;
+/** «2× Café (12000000)» en los renglones de una devolución. */
+const REFUNDED_LINE = /\((\d+(?:\.\d{1,2})?)\)(?= \+ \d+× |$)/g;
+
+interface Writing {
+  isTool: (name: string) => boolean;
+  money: Money;
+}
 
 /** Quita los nombres internos de herramientas que Vex usa entre sus pasos. */
-function plainText(text: string, isTool: (name: string) => boolean): string {
+function plainText(text: string, { isTool, money }: Writing): string {
   return text
+    .replace(RAW_MONEY, (_match, before: string, value: string) =>
+      `${before.startsWith('$') ? '' : before}${money(Number(value))}`,
+    )
+    .replace(LOOSE_WORD, (_match, before: string, word: string) => `${before}${WORDS[word]}`)
     .replace(/\s*(?:\b(?:con|usa|en|de|a)\s+)?[`«]?\b([a-z]+(?:_[a-z]+)+)\b[`»]?/g, (match, name: string) => {
       if (isTool(name)) return '';
       return WORDS[name] ? match.replace(name, WORDS[name]) : match;
@@ -216,13 +257,13 @@ function plainText(text: string, isTool: (name: string) => boolean): string {
     .trim();
 }
 
-function showValue(value: unknown, isTool: (name: string) => boolean): string | null {
+function showValue(value: unknown, writing: Writing): string | null {
   if (value === null || value === undefined || value === '') return '';
   if (typeof value === 'boolean') return value ? 'sí' : 'no';
   if (typeof value === 'number') return value.toLocaleString('es-CO', { maximumFractionDigits: 4 });
-  if (typeof value === 'string') return WORDS[value] ?? plainText(value, isTool);
+  if (typeof value === 'string') return WORDS[value] ?? plainText(value, writing);
   if (Array.isArray(value) && value.every((item) => ['string', 'number'].includes(typeof item))) {
-    return value.map((item) => showValue(item, isTool)).join(', ');
+    return value.map((item) => showValue(item, writing)).join(', ');
   }
   return null;
 }
@@ -231,15 +272,26 @@ function showValue(value: unknown, isTool: (name: string) => boolean): string | 
  * Efecto y datos del cambio, escritos por Vendix y no por la IA (S21). `null`:
  * hay algo que no se puede mostrar completo, y entonces no se pide aprobar.
  */
-export function describeChange(preview: ToolPreview, isTool: (name: string) => boolean): string | null {
-  const lines = [plainText(preview.target, isTool)];
+export function describeChange(
+  preview: ToolPreview,
+  { hides, lines: details }: ChangeDetails,
+  writing: Writing,
+): string | null {
+  const lines = [plainText(preview.target, writing)];
   for (const change of preview.changes) {
-    const before = showValue(change.from, isTool);
-    const after = showValue(change.to, isTool);
+    if (hides.includes(change.field)) continue;
+    const [from, to] = [change.from, change.to].map((value) =>
+      change.field === 'renglones' && typeof value === 'string'
+        ? value.replace(REFUNDED_LINE, (_match, amount: string) => `(${writing.money(Number(amount))})`)
+        : value,
+    );
+    const before = showValue(from, writing);
+    const after = showValue(to, writing);
     if (before === null || after === null) return null;
     lines.push(`• ${change.label}: ${before ? `${before} → ` : ''}${after || 'vacío'}`);
   }
-  if (preview.message) lines.push(plainText(preview.message, isTool));
+  lines.push(...details.map((detail) => `• ${detail}`));
+  if (preview.message) lines.push(plainText(preview.message, writing));
   if (preview.fiscalResponsibility) {
     lines.push('Es un cambio fiscal o contable: quien lo aprueba responde por él.');
   }

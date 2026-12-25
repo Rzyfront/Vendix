@@ -82,6 +82,9 @@ export function soundsLikeApproval(text: string): boolean {
   );
 }
 
+/** Solo un valor: «150.000», «$ 150.000 pesos». */
+export const looksLikeAmount = (text: string): boolean => /^\s*\$?[\s\d.,']*\d[\s.,']*(?:pesos|cop)?\.?\s*$/i.test(text);
+
 /** `null`: una opción que este chat no conoce. */
 export function readChoice(id: string): AssistantCommand | null {
   if (id === CHOICE.menu) return { kind: 'menu' };

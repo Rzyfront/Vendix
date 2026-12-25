@@ -2,9 +2,9 @@
 const MAX_REPLY = 3800;
 const HIDDEN = '[oculto]';
 
-/** Un código de producto se dicta con todos sus dígitos: no es un dato personal. */
+/** Un código, una referencia o una factura se dictan con todos sus dígitos: no son un dato personal. */
 const PRODUCT_CODE =
-  /(?:c[óo]digo(?: de barras| del? producto)?|sku|ean|referencia|ref\.?)(?: es)?\s*[:#]?\s*$/i;
+  /(?:c[óo]digo(?: de barras| del? producto)?|sku|ean|referencia|ref\.?|factura(?: del proveedor)?|gu[íi]a)(?: es)?\s*[:#]?\s*$/i;
 /** Plata que el modelo escribió sin «$». */
 const AMOUNT_BEFORE =
   /(?:vend(?:iste|ieron|imos|ido)|ventas?|total(?:es)?|ingresos?|recaudaste|ganaste|impuestos|monto|valor|precio|costo|saldo)(?: (?:hoy|ayer|en total|un total de|por|de|es|son|fue|fueron))*\s*:?\s*$/i;
