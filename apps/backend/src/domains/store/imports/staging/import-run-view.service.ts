@@ -669,6 +669,24 @@ export class ImportRunViewService {
     return new Set(handler?.headerCoveredFields?.(table) ?? []);
   }
 
+  /**
+   * «Continuar» of a document whose header was already erased (§4.4): the
+   * first table with rows left to load that its handler can no longer read.
+   */
+  async erasedDocument(run: StagingRunRecord): Promise<{ table_id: string; message: string } | null> {
+    const found = (await this.tables(run.id)).flatMap((table) => {
+      if (!this.isIncluded(table) || table.status === 'applied' || table.status === 'failed') return [];
+      if (!isImportTargetKey(table.target_key)) return [];
+      // Optional hook of the v2 handler; F0 handlers never declare it.
+      const handler = this.registry.get(table.target_key) as Partial<ImportTargetHandler> | undefined;
+      const message = handler?.documentHeaderErased?.(table);
+      return message ? [{ table_id: table.id.toString(), message }] : [];
+    });
+    if (found.length === 0) return null;
+    const counts = this.countsByTable(await this.repo.tableCounts(this.access.tenantOf(run), run.id));
+    return found.find(({ table_id }) => (counts.get(table_id)?.create ?? 0) + (counts.get(table_id)?.update ?? 0) > 0) ?? null;
+  }
+
   fieldsOf(table: Pick<StagingTableRecord, 'target_key'>): readonly FieldSpec[] {
     if (!table.target_key || !isImportTargetKey(table.target_key)) return [];
     return (this.registry.get(table.target_key)?.fields ?? []) as readonly FieldSpec[];
