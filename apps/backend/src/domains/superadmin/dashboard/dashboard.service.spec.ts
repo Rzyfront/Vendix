@@ -71,18 +71,19 @@ describe('Superadmin DashboardService — users are Vendix users only', () => {
   let prisma: ReturnType<typeof buildPrisma>;
   let service: DashboardService;
 
+  let queryRaw: jest.Mock;
+
   beforeEach(() => {
     prisma = buildPrisma();
-    prisma.$queryRaw = jest.fn(fakeTotals) as never;
+    queryRaw = jest.fn(fakeTotals);
+    prisma.$queryRaw = queryRaw as never;
     service = new DashboardService(prisma as never);
   });
 
   it('counts total, monthly, weekly and trend users without end customers', async () => {
-    prisma.$queryRaw.mockImplementation(fakeTotals);
-
     const result = await service.getDashboardStats();
 
-    const usersQuery = prisma.$queryRaw.mock.calls
+    const usersQuery = queryRaw.mock.calls
       .map(([sql]) => sql as Prisma.Sql)
       .filter((sql) => sql.sql.includes('FROM users'));
     // Una sola consulta para todos los periodos, con el criterio compartido.
