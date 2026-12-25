@@ -1608,6 +1608,7 @@ export class RefundFlowService {
       select: {
         id: true,
         state: true,
+        payment_form: true,
         grand_total: true,
         tip_amount: true,
         payments: {
@@ -4235,6 +4236,7 @@ export class RefundFlowService {
       // — el caché por línea se re-agrega sin él (best-effort post-commit:
       // el dinero ya se movió y el caché nunca revienta la respuesta).
       await this.refreshLineCacheBestEffort(order.id, completedRefund.id);
+      this.emitRefundFailed(order, completedRefund.id);
       return { status: 'failed', message };
     }
 
@@ -4278,6 +4280,7 @@ export class RefundFlowService {
     }
     if (newState === refunds_state_enum.failed) {
       await this.refreshLineCacheBestEffort(order.id, completedRefund.id);
+      this.emitRefundFailed(order, completedRefund.id);
     }
 
     this.logger.log(
@@ -4295,6 +4298,15 @@ export class RefundFlowService {
       status: terminal[result.status],
       message: result.message,
     };
+  }
+
+  /** QUI-1383 — libera lo que esperaba a este reembolso (la nota de una entrega parcial). */
+  private emitRefundFailed(order: { id: number; store_id: number }, refundId: number): void {
+    this.eventEmitter.emit('refund.failed', {
+      refund_id: refundId,
+      order_id: order.id,
+      store_id: order.store_id,
+    });
   }
 
   /**
@@ -5176,6 +5188,7 @@ export class RefundFlowService {
     await this.drainDishPostCommit(dishPostCommit, {
       orderId, storeId: order.store_id, refundId, userId,
     });
+    if (targetState === 'failed') this.emitRefundFailed(order, refundId);
     // QUI-1361 — al cancelar el crédito, la reversa dejó esta parte para el
     // asiento del reembolso, que ya no llegará: contabilidad la completa.
     if (voidsCreditSale) {

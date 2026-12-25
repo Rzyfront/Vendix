@@ -55,7 +55,7 @@ const NO_INVOICE_PERMISSION = 'La nota crédito la crea alguien con permiso de f
   selector: 'app-undelivered-returns',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { '[class.hidden]': '!rows().length' },
+  host: { '[class.hidden]': '!rows().length && !failed()' },
   imports: [
     BadgeComponent,
     ButtonComponent,
@@ -267,6 +267,13 @@ const NO_INVOICE_PERMISSION = 'La nota crédito la crea alguien con permiso de f
       </app-card>
     }
 
+    @if (failed()) {
+      <div class="flex flex-wrap items-center justify-between gap-2" data-testid="undelivered-failed">
+        <p class="text-sm text-text-secondary">No se pudo revisar si hay entregas parciales por resolver.</p>
+        <app-button variant="outline" size="sm" [disabled]="busy()" (clicked)="reload()">Reintentar</app-button>
+      </div>
+    }
+
     @if (replacing()?.replacement; as view) {
       <app-replacement-destination-modal
         [isOpen]="true"
@@ -295,6 +302,8 @@ export class UndeliveredReturnsComponent {
   readonly changed = output<void>();
 
   private readonly items = signal<UndeliveredReturn[]>([]);
+  /** No cargó: se avisa, porque vacío se lee como «no hay nada pendiente». */
+  readonly failed = signal(false);
   private readonly choices = signal<ReadonlyMap<number, UndeliveredReturnChoice>>(new Map());
   /** Lo que la persona abrió o cerró a mano. */
   private readonly opened = signal<ReadonlyMap<number, boolean>>(new Map());
@@ -431,7 +440,7 @@ export class UndeliveredReturnsComponent {
     const finish = () => {
       this.busyId.set(null);
       this.replacing.set(null);
-      this.load(this.orderId(), this.routeId());
+      this.reload();
       this.changed.emit();
     };
     action.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
@@ -456,6 +465,10 @@ export class UndeliveredReturnsComponent {
     });
   }
 
+  reload(): void {
+    this.load(this.orderId(), this.routeId());
+  }
+
   private load(order_id: number | null, route_id: number | null): void {
     this.loading?.unsubscribe();
     const allowed =
@@ -464,6 +477,7 @@ export class UndeliveredReturnsComponent {
       this.can('invoicing:read');
     if (!allowed || (!order_id && !route_id)) {
       this.items.set([]);
+      this.failed.set(false);
       return;
     }
     this.loading = this.api
@@ -473,9 +487,9 @@ export class UndeliveredReturnsComponent {
         next: (rows) => {
           this.refundOptions.set(new Map());
           this.items.set(rows);
+          this.failed.set(false);
         },
-        // Es un complemento de la pantalla: si no carga, no estorba.
-        error: () => undefined,
+        error: () => this.failed.set(true),
       });
   }
 

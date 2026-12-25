@@ -7,7 +7,7 @@ import { OrderFlowService } from '../order-flow.service';
  * QUI-1383 — la DIAN aceptó la nota crédito de una entrega parcial: la deuda de
  * la venta a crédito baja. Si falla, la aceptación sigue firme y la lista de
  * devoluciones por resolver lo vuelve a intentar. Si había un reembolso en trámite
- * de esas unidades, se aplica cuando el reembolso termina.
+ * de esas unidades, se aplica cuando el reembolso termina, bien o mal.
  */
 @Injectable()
 export class ReturnCreditNoteAcceptedListener {
@@ -39,6 +39,7 @@ export class ReturnCreditNoteAcceptedListener {
   }
 
   @OnEvent('refund.completed')
+  @OnEvent('refund.failed')
   async handleRefund(event: { order_id?: number; store_id?: number | null }): Promise<void> {
     const { order_id, store_id } = event;
     if (!order_id || !store_id) return;
@@ -48,7 +49,7 @@ export class ReturnCreditNoteAcceptedListener {
       );
     } catch (error) {
       this.logger.error(
-        `Refund completed but the waiting credit notes of order #${order_id} were not applied (store #${store_id}): ${(error as Error).message}`,
+        `Refund closed but the waiting credit notes of order #${order_id} were not applied (store #${store_id}): ${(error as Error).message}`,
         (error as Error).stack,
       );
     }

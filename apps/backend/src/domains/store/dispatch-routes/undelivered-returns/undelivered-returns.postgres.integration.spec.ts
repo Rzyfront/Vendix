@@ -12,6 +12,7 @@ import { InvoiceCalculatorService } from '../../invoicing/services/invoice-calcu
 import { ReturnCreditNoteAcceptedListener } from '../../orders/order-flow/listeners/return-credit-note-accepted.listener';
 import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
 import { RefundCalculationService } from '../../orders/order-flow/services/refund-calculation.service';
+import { RefundFlowService } from '../../orders/order-flow/services/refund-flow.service';
 import { OrderHistoryService } from '../../orders/order-history/order-history.service';
 import { UndeliveredReturnsService } from './undelivered-returns.service';
 
@@ -64,6 +65,10 @@ describeDestructiveE2E('Entregas parciales facturadas contra Postgres real (QUI-
     new CreditNoteBalanceService(prisma),
   );
   const refundMath = new RefundCalculationService(prisma);
+  const refundFlow: RefundFlowService = Object.assign(Object.create(RefundFlowService.prototype), {
+    prisma,
+    calculationService: refundMath,
+  });
   const service = new UndeliveredReturnsService(prisma, creditNotes, replacements, orderFlow);
   const listener = new ReturnCreditNoteAcceptedListener(orderFlow, {
     runInStoreContext: (_id: number, fn: () => Promise<unknown>) => fn(),
@@ -808,6 +813,27 @@ describeDestructiveE2E('Entregas parciales facturadas contra Postgres real (QUI-
     expect((await quote(s, 2, { route_returned_quantity: 0 })).total_refund).toBe(238);
   });
 
+  it('el resumen pregunta de cuáles son, aunque la nota ya bajara toda la deuda', async () => {
+    const s = await sale({ credit: true });
+    await abono(s, 300);
+    await accept(s, (await createNote(s)).id);
+    const item = await db.order_items.findFirstOrThrow({ where: { order_id: s.orderId } });
+    const summary = (route_returned_quantity?: number) =>
+      asStaff(s, () =>
+        refundFlow.previewRefund(s.orderId, {
+          items: [
+            { order_item_id: item.id, quantity: 1, route_returned_quantity, inventory_action: 'no_return' },
+          ],
+          include_shipping: false,
+        } as never),
+      );
+    const asked = await summary();
+    expect(asked.items[0].route_return).toEqual({ min: 0, max: 1 });
+    expect(asked.total_refund).toBe(0);
+    // La tenía el cliente: vale completa.
+    expect((await summary(0)).total_refund).toBe(119);
+  });
+
   it.each([
     ['antes de la nota', 'reembolso', 2, 195],
     ['con la nota en borrador', 'nota', 2, 195],
@@ -852,11 +878,8 @@ describeDestructiveE2E('Entregas parciales facturadas contra Postgres real (QUI-
       });
     expect((await resolution()).debt_applied_amount).toBeNull();
     await db.refunds.update({ where: { id: refund.id }, data: { state } });
-    if (state === 'completed') {
-      await asStaff(s, () => listener.handleRefund({ order_id: s.orderId, store_id: s.storeId }));
-    } else {
-      await list(s);
-    }
+    // El aviso llega igual si terminó o si falló: nadie tiene que abrir la orden.
+    await asStaff(s, () => listener.handleRefund({ order_id: s.orderId, store_id: s.storeId }));
     expect((await resolution()).debt_applied_amount).not.toBeNull();
     expect((await debt(s)).order).toBe(expected);
   });

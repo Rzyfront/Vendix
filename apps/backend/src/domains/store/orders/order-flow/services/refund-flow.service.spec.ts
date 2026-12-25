@@ -360,7 +360,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
     ['sin respuesta, primero las que volvieron', undefined, 2],
   ])('QUI-1383: a crédito, el dinero se calcula con %s', async (_name, answer, expected) => {
     const item = { sales_order_item_id: 11, product_id: 3, dispatched_quantity: 2 };
-    mockPrisma.orders.findFirst.mockResolvedValue({
+    const sold = {
       id: 1, store_id: 10, state: 'delivered', payment_form: '2', payments: [], refunds: [],
       stores: { id: 10, organization_id: 1 },
       order_items: [{ id: 11, quantity: 5, product_id: 3 }],
@@ -368,7 +368,11 @@ describe('RefundFlowService — refund overhaul invariants', () => {
         partial_collection_mode: 'full', settled_at: new Date('2026-12-05T15:00:00Z'),
         return_dispatch_note: { id: 50, status: 'received', dispatch_note_items: [item] },
       }] }],
-    });
+    };
+    // Como la base: solo vuelven los campos que pide la consulta.
+    mockPrisma.orders.findFirst.mockImplementation(async ({ select }: any) =>
+      Object.fromEntries(Object.entries(sold).filter(([key]) => !select || key in select)),
+    );
     mockPrisma.service_deposits.findMany.mockResolvedValue([]);
     mockPrisma.refunds.findMany.mockResolvedValue([]);
     const db = mockPrisma as Record<string, unknown>;

@@ -255,4 +255,19 @@ describe('UndeliveredReturnsComponent', () => {
     expect(toast.error).toHaveBeenCalledTimes(1);
     expect(api.list).toHaveBeenCalledTimes(2);
   });
+
+  it('si no carga lo dice, y al reintentar muestra lo pendiente', async () => {
+    api.list.and.returnValue(throwError(() => new Error('sin red')));
+    invoicing.getRefundOptions.and.returnValue(reply([]));
+    fixture = TestBed.createComponent(UndeliveredReturnsComponent);
+    fixture.componentRef.setInput('orderId', 7);
+    await fixture.whenStable();
+    expect(host().classList).not.toContain('hidden');
+    expect(el('undelivered-failed')).not.toBeNull();
+
+    api.list.and.returnValue(of([pending()]));
+    await press('undelivered-failed');
+    expect(el('undelivered-failed')).toBeNull();
+    expect(el('undelivered-return-50')).not.toBeNull();
+  });
 });

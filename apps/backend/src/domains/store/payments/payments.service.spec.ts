@@ -1092,6 +1092,8 @@ describe('PaymentsService', () => {
           errorCode: 'REFUND_GATEWAY_REJECTED_001',
           message: expect.stringContaining('Motivo: Transacción ya liquidada'),
         });
+        // QUI-1383: libera la nota de una entrega parcial que esperaba este reembolso.
+        expect(emitMock).toHaveBeenCalledWith('refund.failed', expect.objectContaining({ store_id: 1 }));
       });
 
       // Wompi puede contestar `pending` con `success` en true o en false.
