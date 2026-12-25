@@ -36,7 +36,7 @@
        wrapper (`hintPosition() === 'top'`) without the overlays sliding up to
        cover it instead of the map. -->
   <div class="amp-map-wrap">
-    <div class="amp-map" #mapContainer></div>
+    <div class="amp-map" data-no-pull-refresh #mapContainer></div>
 
     @if (loading()) {
       <!-- Skeleton reserves the exact map space (shimmer) while tiles load. -->
