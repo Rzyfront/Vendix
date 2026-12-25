@@ -632,7 +632,7 @@ interface EditableCountRow extends MatchedCountProduct {
       }
 
       <!-- Footer Actions -->
-      <div slot="footer" class="flex justify-between gap-3">
+      <div slot="footer" class="flex flex-wrap justify-between gap-3">
         <div>
           @if (currentStep() === 2) {
             <app-button variant="outline" type="button" (clicked)="resetWizard()">
@@ -640,7 +640,7 @@ interface EditableCountRow extends MatchedCountProduct {
             </app-button>
           }
         </div>
-        <div class="flex gap-3">
+        <div class="flex flex-wrap justify-end gap-3">
           <app-button variant="outline" type="button" (clicked)="onCancel()">
             Cancelar
           </app-button>
@@ -662,7 +662,7 @@ interface EditableCountRow extends MatchedCountProduct {
               [loading]="submitting()"
               (clicked)="onSubmit('draft')"
             >
-              Crear Borrador
+              Cambiar existencias
             </app-button>
             <app-button
               variant="primary"
@@ -671,7 +671,7 @@ interface EditableCountRow extends MatchedCountProduct {
               [loading]="submitting()"
               (clicked)="onSubmit('apply')"
             >
-              Crear y Aplicar
+              Cambiar existencias y aprobar
             </app-button>
           }
         </div>
@@ -1254,8 +1254,8 @@ export class InventoryScannerModalComponent {
         this.submitting.set(false);
         this.toastService.success(
           mode === 'apply'
-            ? 'Reconteo aplicado correctamente'
-            : 'Borrador de reconteo creado correctamente',
+            ? 'Existencias actualizadas y reconteo aprobado.'
+            : 'Existencias actualizadas. Solo falta la aprobación.',
         );
         this.created.emit();
         this.closeAndReset();

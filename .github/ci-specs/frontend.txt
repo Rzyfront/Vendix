@@ -301,6 +301,7 @@
 **/organization/accounting/fiscal/exogenous/exogenous.component.spec.ts
 **/organization/accounting/pages/fiscal-periods/fiscal-periods.component.spec.ts
 **/organization/accounting/pages/receivables/receivables.component.spec.ts
+**/organization/inventory/pages/adjustments/org-adjustment-stock-wording.spec.ts
 **/organization/inventory/pages/movements/movements.server-filters.spec.ts
 **/organization/inventory/services/org-adjustments.service.spec.ts
 **/organization/invoicing/pages/dian-config/org-dian-config.component.spec.ts
@@ -675,6 +676,7 @@
 **/store/integrations/mcp-changes/*.spec.ts
 **/store/inventory/movements/**/*.spec.ts
 **/store/inventory/movements/movements.date-range.spec.ts
+**/store/inventory/operations/adjustment-stock-wording.spec.ts
 **/store/inventory/pop/**/*.spec.ts
 **/store/inventory/pop/services/pop-cart.service.spec.ts
 **/store/inventory/transfers/quick-move/transfer-advanced-page.component.spec.ts
