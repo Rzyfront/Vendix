@@ -37,6 +37,9 @@ import {
   UpsertSubscriptionFiscalConfigDto,
   PlatformWithholdingConcept,
   VendorSupportDocument,
+  VendorSupportAdjustmentPayload,
+  VendorSupportAdjustmentPreview,
+  VendorSupportAdjustments,
   VendorSupportDocumentPayload,
   VendorSupportDocumentQuery,
   VendorSupportFiscalConfig,
@@ -457,6 +460,63 @@ export class FiscalBillingAdminService {
     return this.http.get(`${this.inboundBase}/${id}/pdf`, {
       responseType: 'blob',
     });
+  }
+
+  // ── Notas de ajuste al documento soporte (QUI-1381) ──────
+
+  getVendorSupportAdjustments(
+    document_id: number,
+  ): Observable<VendorSupportAdjustments> {
+    return this.http
+      .get<
+        ApiEnvelope<VendorSupportAdjustments>
+      >(`${this.inboundBase}/${document_id}/adjustment-notes`)
+      .pipe(map((res) => res.data));
+  }
+
+  previewVendorSupportAdjustment(
+    document_id: number,
+    payload: VendorSupportAdjustmentPayload,
+  ): Observable<VendorSupportAdjustmentPreview> {
+    return this.http
+      .post<
+        ApiEnvelope<VendorSupportAdjustmentPreview>
+      >(`${this.inboundBase}/${document_id}/adjustment-notes/preview`, payload)
+      .pipe(map((res) => res.data));
+  }
+
+  /** `version`: la de la vista previa que la persona confirmó. */
+  sendVendorSupportAdjustment(
+    document_id: number,
+    payload: VendorSupportAdjustmentPayload & { version: string },
+  ): Observable<VendorSupportAdjustments> {
+    return this.http
+      .post<
+        ApiEnvelope<VendorSupportAdjustments>
+      >(`${this.inboundBase}/${document_id}/adjustment-notes`, payload)
+      .pipe(map((res) => res.data));
+  }
+
+  runVendorSupportAdjustmentAction(
+    document_id: number,
+    note_id: number,
+    action: 'confirm' | 'discard' | 'post-entry',
+  ): Observable<VendorSupportAdjustments> {
+    return this.http
+      .post<
+        ApiEnvelope<VendorSupportAdjustments>
+      >(`${this.inboundBase}/${document_id}/adjustment-notes/${note_id}/${action}`, {})
+      .pipe(map((res) => res.data));
+  }
+
+  downloadVendorSupportAdjustmentPdf(
+    document_id: number,
+    note_id: number,
+  ): Observable<Blob> {
+    return this.http.get(
+      `${this.inboundBase}/${document_id}/adjustment-notes/${note_id}/pdf`,
+      { responseType: 'blob' },
+    );
   }
 
   listWithholdingConcepts(

@@ -268,6 +268,7 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   'vendor_support_document.paid': doc('Pago de documento soporte', null),
   'vendor_support_document.voided': doc('Documento soporte anulado', null),
   'vendor_support_document.payment_voided': doc('Pago de documento soporte anulado', null),
+  'vendor_support_document.adjusted': doc('Nota de ajuste a documento soporte', null),
   saas_refund: doc('Plataforma', null),
   saas_bad_debt: doc('Plataforma', null),
   saas_partner_payout: doc('Plataforma', null),
