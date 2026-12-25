@@ -280,10 +280,19 @@ import type { OrderEventSource } from '../order-history/order-history.types';
 import {
   prorateWithholdingLines,
   resolvePaymentReceivedSaleFields,
+  readRecognizedSale,
   withRecognizedSale,
   type PaymentReceivedSaleFields,
 } from '../../payments/utils/payment-sale-share.util';
 import { resolveDispatchPaymentSale } from './utils/dispatch-payment-sale.util';
+import {
+  routeUndeliveredAmount,
+  routeUndeliveredEntries,
+} from '../../payments/utils/route-undelivered-payment.util';
+import {
+  CARD_TERMINAL_DUE_ORDER_SELECT,
+  resolveCardTerminalDue,
+} from '../../dispatch-routes/utils/card-terminal-due';
 import {
   chargedTipField,
   resolveChargedTips,
@@ -3153,9 +3162,11 @@ export class OrderFlowService {
 
     // Existing partial abonos remain valid; charge only the outstanding
     // balance, including any tip just persisted above.
-    const amountToCharge = new Prisma.Decimal(order.grand_total)
-      .minus(settledAmount).toNumber();
-    const paidBalance = new Prisma.Decimal(order.grand_total).toNumber();
+    // QUI-1376 — lo que una ruta no entregó ya salió del pago pendiente.
+    const routeUndelivered = routeUndeliveredAmount(order.payments);
+    const owedTotal = new Prisma.Decimal(order.grand_total).minus(routeUndelivered);
+    const amountToCharge = owedTotal.minus(settledAmount).toNumber();
+    const paidBalance = owedTotal.toNumber();
     const settledBalanceMetadata = {
       total_paid: paidBalance,
       remaining_balance: 0,
@@ -3222,6 +3233,7 @@ export class OrderFlowService {
       deferredCashCompensationState: preClaimState,
       paymentMethodTypes: {} as Record<number, string>,
       paymentMethodModes: {} as Record<number, string | null>,
+      routeUndelivered: routeUndelivered.gt(0),
       financialIdempotencyKey: this.buildPayIdempotencyKey(orderId, dto.idempotency_key),
     };
     // Fase 2 paso 5 — carril "registrar pago": SÓLO aquí `dto.amount` define lo
@@ -3273,14 +3285,23 @@ export class OrderFlowService {
         );
       }
     }
-    // Parcial = monto explícito menor al saldo. Sólo vive en `pending_payment`
-    // (la orden "permanece" ahí); en cualquier otro estado se rechaza en voz
-    // alta en vez de cobrar de más en silencio.
+    // Parcial = monto explícito menor al saldo. Vive en `pending_payment` (la
+    // orden "permanece" ahí) y en una orden ya enviada que se paga con datáfono
+    // al entregar: una remisión rechazada no se cobra, y su valor queda de saldo
+    // para cuando vuelva a salir (QUI-1376). En cualquier otro estado se rechaza
+    // en voz alta en vez de cobrar de más en silencio.
+    const allowsPartialAmount =
+      preClaimState === 'pending_payment' ||
+      (preClaimState === 'shipped' &&
+        !isCodSettlement &&
+        order.payment_form !== '2' &&
+        firstManualMarker?.store_payment_method?.system_payment_method?.type ===
+          'voucher');
     const wantsPartialAmount =
       isChargeAmountLane &&
       dto.amount != null &&
       toChargeCents(chargeAmount) < toChargeCents(amountToCharge);
-    if (wantsPartialAmount && preClaimState !== 'pending_payment') {
+    if (wantsPartialAmount && !allowsPartialAmount) {
       throw new VendixHttpException(
         ErrorCodes.PAY_PARTIAL_NOT_ALLOWED_001,
         undefined,
@@ -5553,7 +5574,9 @@ export class OrderFlowService {
           ? new Prisma.Decimal(freshOrder.total_paid ?? 0).plus(
               freshOrder.remaining_balance,
             )
-          : new Prisma.Decimal(freshOrder.grand_total).minus(removedTip);
+          : new Prisma.Decimal(freshOrder.grand_total)
+              .minus(removedTip)
+              .minus(routeUndeliveredAmount(freshOrder.payments));
       const unpaidTotals = {
         ...tipTotals,
         total_paid: stillPaid,
@@ -9722,6 +9745,13 @@ export class OrderFlowService {
      * Lo que ellas devolvieron no cambia la venta que asienta este pago.
      */
     laterPartialStopIds?: number[];
+    /** Recibe los listeners en curso, para saber cuándo terminaron. */
+    track?: (work: unknown) => void;
+    /**
+     * QUI-1376 — el servidor se reinició antes de terminar: si el pago ya está,
+     * se repite lo que sigue a guardarlo y se devuelve completo.
+     */
+    resume?: boolean;
   }): Promise<DispatchCodPaymentResult | null> {
     // 1. Resolve the REAL COD order id from the dispatch note (store-scoped).
     const dispatchNote = await this.prisma.dispatch_notes.findFirst({
@@ -9743,6 +9773,9 @@ export class OrderFlowService {
       where: { gateway_reference: input.correlationKey },
       select: { id: true },
     });
+    if (existing && input.resume) {
+      return this.resumeDispatchCodPayment(existing.id, orderId, input);
+    }
     if (existing) {
       this.logger.debug(
         `[applyDispatchCodPayment] Payment already registered for ${input.correlationKey} (payment #${existing.id}) — NO-OP`,
@@ -9871,6 +9904,10 @@ export class OrderFlowService {
         stop_id: input.stopId ?? null,
         payment_method: paymentMethod,
         collected_amount: input.amount,
+        // De contado va en `withheld_amount`; a crédito solo queda aquí.
+        ...(isCreditSale && withholdingApplied > 0
+          ? { withholding_applied: withholdingApplied }
+          : {}),
       };
       const storePaymentMethodId =
         input.stopId != null
@@ -9977,50 +10014,11 @@ export class OrderFlowService {
     }
     const { applied, withholdingApplied, newRemaining, sale } = settled;
 
-    // Post-commit: the AR listener applies the payment to the order's
-    // receivable (same event `registerCreditPayment` emits). Idempotent per
-    // correlation key because we returned early above on a retry.
-    if (isCreditOrder) {
-      this.eventEmitter.emit('installment_payment.received', {
-        credit_id: order.id,
-        installment_id: 0,
-        payment_id: settled.paymentId,
-        amount: applied,
-        store_id: input.storeId,
-        organization_id: order.stores?.organization_id ?? null,
-        credit_number: order.order_number,
-        installment_number: 0,
-        customer_id: order.customer_id,
-        order_id: order.id,
-        user_id: RequestContextService.getUserId(),
-        // Withholding settled with this collection (route stop). Consumed by
-        // the AR listener (AR drops by amount + W) and the accounting listener
-        // (extra DR retención / CR CxC entry). Omitted when W = 0.
-        ...(withholdingApplied > 0
-          ? {
-              withholding_amount: withholdingApplied,
-              withholding_breakdown: this.scaleWithholdingBreakdown(
-                input.withholdingBreakdown,
-                withholdingApplied,
-              ),
-            }
-          : {}),
-      });
-    }
-
-    // QUI-1328 — de contado nadie más avisa que bajó el saldo: el listado de
-    // órdenes lo relee. A crédito ya salió `installment_payment.received`.
-    if (!isCreditOrder) {
-      this.eventEmitter?.emit?.(ORDER_BALANCE_CHANGED_EVENT, {
-        store_id: input.storeId,
-        order_id: order.id,
-      });
-    }
-
-    // cod-auto-invoicing S2 — recaudo de contado de una orden ya entregada.
-    if (!isCreditOrder && newRemaining <= 0) {
-      await this.emitDeliveredOrderInvoiceIfReady(order.id, 'dispatch_cod_payment');
-    }
+    await this.announceDispatchCodPayment(
+      order,
+      { id: settled.paymentId, applied, withholdingApplied, newRemaining },
+      input,
+    );
 
     this.logger.log(
       `[applyDispatchCodPayment] COD order #${order.id} settled via ${input.correlationKey}: applied=${applied} remaining=${
@@ -10035,6 +10033,148 @@ export class OrderFlowService {
       amount: applied,
       withheld: withholdingApplied,
       sale,
+    };
+  }
+
+  /** Lo que sigue a guardar un recaudo de despacho: cartera, saldo y factura. */
+  private async announceDispatchCodPayment(
+    order: {
+      id: number;
+      order_number: string;
+      customer_id: number | null;
+      payment_form: string | null;
+      stores: { organization_id: number } | null;
+    },
+    payment: {
+      id: number;
+      applied: number;
+      withholdingApplied: number;
+      newRemaining: number;
+    },
+    input: {
+      storeId: number;
+      withholdingBreakdown?: {
+        retefuente?: number;
+        reteiva?: number;
+        reteica?: number;
+      };
+      track?: (work: unknown) => void;
+      resume?: boolean;
+    },
+  ): Promise<void> {
+    // Post-commit: the AR listener applies the payment to the order's
+    // receivable (same event `registerCreditPayment` emits). A repeated notice
+    // carries `replayed`: each listener first looks for what it already did.
+    if (order.payment_form === '2') {
+      const payload = {
+        credit_id: order.id,
+        installment_id: 0,
+        payment_id: payment.id,
+        amount: payment.applied,
+        store_id: input.storeId,
+        organization_id: order.stores?.organization_id ?? null,
+        credit_number: order.order_number,
+        installment_number: 0,
+        customer_id: order.customer_id,
+        order_id: order.id,
+        user_id: RequestContextService.getUserId(),
+        // Withholding settled with this collection (route stop). Consumed by
+        // the AR listener (AR drops by amount + W) and the accounting listener
+        // (extra DR retención / CR CxC entry). Omitted when W = 0.
+        ...(payment.withholdingApplied > 0
+          ? {
+              withholding_amount: payment.withholdingApplied,
+              withholding_breakdown: this.scaleWithholdingBreakdown(
+                input.withholdingBreakdown,
+                payment.withholdingApplied,
+              ),
+            }
+          : {}),
+        ...(input.resume ? { replayed: true } : {}),
+      };
+      if (input.track && typeof this.eventEmitter.emitAsync === 'function') {
+        input.track(
+          this.eventEmitter.emitAsync('installment_payment.received', payload),
+        );
+      } else {
+        this.eventEmitter.emit('installment_payment.received', payload);
+      }
+      return;
+    }
+
+    // QUI-1328 — de contado nadie más avisa que bajó el saldo: el listado de
+    // órdenes lo relee. A crédito ya salió `installment_payment.received`.
+    this.eventEmitter?.emit?.(ORDER_BALANCE_CHANGED_EVENT, {
+      store_id: input.storeId,
+      order_id: order.id,
+    });
+    // cod-auto-invoicing S2 — recaudo de contado de una orden ya entregada.
+    if (payment.newRemaining <= 0) {
+      await this.emitDeliveredOrderInvoiceIfReady(order.id, 'dispatch_cod_payment');
+    }
+  }
+
+  /** El recaudo ya guardado, leído de su pago, con sus avisos repetidos. */
+  private async resumeDispatchCodPayment(
+    paymentId: number,
+    orderId: number,
+    input: Parameters<OrderFlowService['applyDispatchCodPayment']>[0],
+  ): Promise<DispatchCodPaymentResult> {
+    const [payment, order] = await Promise.all([
+      this.prisma.payments.findFirst({
+        where: { id: paymentId },
+        select: {
+          state: true,
+          amount: true,
+          withheld_amount: true,
+          gateway_response: true,
+        },
+      }),
+      this.prisma.orders.findFirst({
+        where: { id: orderId, store_id: input.storeId },
+        select: {
+          id: true,
+          customer_id: true,
+          order_number: true,
+          payment_form: true,
+          remaining_balance: true,
+          stores: { select: { organization_id: true } },
+        },
+      }),
+    ]);
+    // Anulado mientras tanto: ya no hay recaudo que avisar.
+    if (!payment || !order || payment.state === 'cancelled') {
+      return { payment_id: paymentId, already_registered: true };
+    }
+    const applied = Number(payment.amount);
+    const withheld =
+      order.payment_form === '2'
+        ? Number(
+            (payment.gateway_response as { withholding_applied?: number } | null)
+              ?.withholding_applied ?? 0,
+          )
+        : Number(payment.withheld_amount ?? 0);
+    await this.announceDispatchCodPayment(
+      order,
+      {
+        id: paymentId,
+        applied,
+        withholdingApplied: withheld,
+        newRemaining: Number(order.remaining_balance ?? 0),
+      },
+      input,
+    );
+    return {
+      payment_id: paymentId,
+      already_registered: false,
+      order_id: order.id,
+      order_number: order.order_number,
+      amount: applied,
+      withheld,
+      sale: readRecognizedSale(
+        payment.gateway_response,
+        Math.round((applied + withheld) * 100) / 100,
+      ),
     };
   }
 
@@ -10127,6 +10267,103 @@ export class OrderFlowService {
       `[writeOffUndeliveredBalanceInTx] order #${order.id}: undelivered ${applied} removed from balance (${remainingCents / 100} → ${newRemaining})`,
     );
     return applied;
+  }
+
+  /**
+   * QUI-1376 — what a route did not deliver leaves the pending datáfono payment
+   * of the order, in the SAME settle transaction: «Registrar pago» then charges
+   * only what the customer received. The payment keeps, per stop, what left it.
+   * Returns what was discounted; 0 when nothing is pending anymore (it was paid
+   * meanwhile) or the sale is on credit.
+   */
+  async discountPendingCardPaymentInTx(
+    tx: Prisma.TransactionClient,
+    input: {
+      orderId: number;
+      storeId: number;
+      stopId: number;
+      dispatchNoteId: number;
+      amount: number;
+      userId?: number | null;
+      payload: Prisma.InputJsonObject;
+    },
+  ): Promise<number> {
+    await lockOrderLifecycle(tx, input.orderId, input.storeId);
+    const order = await tx.orders.findFirst({
+      where: { id: input.orderId, store_id: input.storeId },
+      select: {
+        ...CARD_TERMINAL_DUE_ORDER_SELECT,
+        payment_form: true,
+        payments: {
+          orderBy: { id: 'asc' },
+          select: { id: true, ...CARD_TERMINAL_DUE_ORDER_SELECT.payments.select },
+        },
+        stores: { select: { organization_id: true } },
+      },
+    });
+    if (!order || order.payment_form === '2') return 0;
+    const dueCents = Math.round(resolveCardTerminalDue(order) * 100);
+    const discountCents = Math.min(Math.round(input.amount * 100), dueCents);
+    if (discountCents <= 0) return 0;
+    const leftCents = dueCents - discountCents;
+    const discounted = discountCents / 100;
+
+    const pending = order.payments.filter(
+      (payment) =>
+        payment.state === 'pending' &&
+        payment.store_payment_method?.system_payment_method?.type === 'voucher',
+    );
+    let toTake = discountCents;
+    for (const [index, payment] of pending.entries()) {
+      const cents = Math.round(Number(payment.amount) * 100);
+      const take = Math.min(cents, toTake);
+      toTake -= take;
+      if (index > 0 && take === 0 && leftCents > 0) continue;
+      const response = (payment.gateway_response ?? {}) as Prisma.JsonObject;
+      await tx.payments.update({
+        where: { id: payment.id },
+        data: {
+          amount: (cents - take) / 100,
+          // An advance already covers what was delivered: nothing to charge.
+          ...(leftCents === 0 ? { state: 'cancelled' as const } : {}),
+          ...(index === 0
+            ? {
+                gateway_response: {
+                  ...response,
+                  route_undelivered: [
+                    ...routeUndeliveredEntries(response),
+                    {
+                      stop_id: input.stopId,
+                      dispatch_note_id: input.dispatchNoteId,
+                      amount: discounted,
+                    },
+                  ],
+                } as unknown as Prisma.InputJsonObject,
+              }
+            : {}),
+          updated_at: new Date(),
+        },
+      });
+    }
+    await this.orderHistoryService?.record(tx, {
+      orderId: input.orderId,
+      storeId: input.storeId,
+      organizationId: order.stores?.organization_id ?? null,
+      type: 'balance_adjusted',
+      paymentId: pending[0].id,
+      amount: discounted,
+      source: 'http',
+      actorUserId: input.userId ?? null,
+      payload: {
+        reason: 'partial_delivery_undelivered_card',
+        stop_id: input.stopId,
+        dispatch_note_id: input.dispatchNoteId,
+        from_card_due: dueCents / 100,
+        to_card_due: leftCents / 100,
+        ...input.payload,
+      },
+    });
+    return discounted;
   }
 
   /**
@@ -15021,6 +15258,8 @@ export class OrderFlowService {
       } | null;
       paymentMethodTypes?: Record<number, string>;
       paymentMethodModes?: Record<number, string | null>;
+      /** Una ruta devolvió parte de la venta: no la asienta este cobro. */
+      routeUndelivered?: boolean;
       deferCashMovementUntilFinish?: boolean;
       deferCashSignalRequired?: boolean;
       deferredCashSessionId?: number | null;
@@ -15193,7 +15432,16 @@ export class OrderFlowService {
             inPlace.store_payment_method_id == null ||
             inPlace.store_payment_method_id === leg.store_payment_method_id;
           const confirmed = await tx.payments.updateMany({
-            where: { id: inPlace.id, state: 'pending' },
+            where: {
+              id: inPlace.id,
+              state: 'pending',
+              // Datáfono al entregar: si una ruta bajó el monto mientras tanto,
+              // no se cobra lo que volvió (QUI-1376).
+              ...(inPlace.store_payment_method?.system_payment_method?.type ===
+              'voucher'
+                ? { amount: inPlace.amount }
+                : {}),
+            },
             data: {
               store_payment_method_id: leg.store_payment_method_id,
               bank_account_id:
@@ -15358,10 +15606,31 @@ export class OrderFlowService {
         // de la orden (mismo contrato que el pago escalar) — pero JAMÁS debe
         // abortar la transacción que ya está creando la fila `succeeded`.
         try {
-          (payment as any).sale_share = await resolvePaymentReceivedSaleFields(
-            tx,
-            { order_id: orderId, payment_id: payment.id, amount: Number(leg.amount) },
-          );
+          const routeSale = historyCtx?.routeUndelivered
+            ? await resolveDispatchPaymentSale(tx, {
+                order_id: orderId,
+                payment_id: payment.id,
+                settled: Number(leg.amount),
+              })
+            : null;
+          if (routeSale) {
+            await tx.payments.update({
+              where: { id: payment.id },
+              data: {
+                gateway_response: withRecognizedSale(
+                  payment.gateway_response ?? {},
+                  routeSale,
+                ),
+              },
+            });
+          }
+          (payment as any).sale_share =
+            routeSale ??
+            (await resolvePaymentReceivedSaleFields(tx, {
+              order_id: orderId,
+              payment_id: payment.id,
+              amount: Number(leg.amount),
+            }));
         } catch (error) {
           this.logger.warn(
             `resolvePaymentReceivedSaleFields failed for order ${orderId} payment ${payment.id}; payment.received usará los totales de la orden: ${
@@ -16584,7 +16853,14 @@ export class OrderFlowService {
           delivery_type: true,
           grand_total: true,
           active_financial_split_id: true,
-          payments: { select: { state: true, amount: true, withheld_amount: true } },
+          payments: {
+            select: {
+              state: true,
+              amount: true,
+              withheld_amount: true,
+              gateway_response: true,
+            },
+          },
         },
       });
       // cod-auto-invoicing S2 — un domicilio se factura al ENTREGARSE y
@@ -16602,7 +16878,15 @@ export class OrderFlowService {
         .filter((p) => p.state === 'succeeded' || p.state === 'captured')
         // QUI-576 — lo SALDADO (neto + retención sufrida), no sólo el neto.
         .reduce((sum, p) => sum.plus(settledPaymentDecimal(p)), new Prisma.Decimal(0));
-      if (paid.lt(new Prisma.Decimal(order.grand_total ?? 0))) return;
+      if (
+        paid.lt(
+          new Prisma.Decimal(order.grand_total ?? 0).minus(
+            routeUndeliveredAmount(order.payments),
+          ),
+        )
+      ) {
+        return;
+      }
 
       const latestInvoice = await this.prisma.invoices.findFirst({
         where: { order_id: orderId, invoice_type: 'sales_invoice', financial_account_id: null },
@@ -16758,7 +17042,15 @@ export class OrderFlowService {
         (sum, p) => sum.plus(settledPaymentDecimal(p)),
         new Prisma.Decimal(0),
       );
-      if (paid.lt(new Prisma.Decimal(order.grand_total ?? 0))) return;
+      if (
+        paid.lt(
+          new Prisma.Decimal(order.grand_total ?? 0).minus(
+            routeUndeliveredAmount(order.payments),
+          ),
+        )
+      ) {
+        return;
+      }
 
       const latestInvoice = await this.prisma.invoices.findFirst({
         where: { order_id: orderId, invoice_type: 'sales_invoice', financial_account_id: null },

@@ -25,6 +25,9 @@ export const KEPT_LINE_REFUNDS = {
     refund_amount: true,
     tax_amount: true,
     serial_numbers_snapshot: true,
+    // De cuáles unidades es: de las que volvieron con la ruta o del cliente.
+    route_returned_quantity: true,
+    created_at: true,
   },
 } satisfies Prisma.order_items$refund_itemsArgs;
 
@@ -47,6 +50,8 @@ interface KeptLineSource extends OrderInvoiceLineSource {
     refund_amount?: unknown;
     tax_amount?: unknown;
     serial_numbers_snapshot?: string | null;
+    route_returned_quantity?: number | null;
+    created_at?: Date | null;
   }> | null;
 }
 

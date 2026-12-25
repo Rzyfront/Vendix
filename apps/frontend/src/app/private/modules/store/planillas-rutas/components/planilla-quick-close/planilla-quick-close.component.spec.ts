@@ -210,6 +210,46 @@ describe('PlanillaQuickCloseComponent (QUI-1376)', () => {
     expect(lastStops()).toEqual([{ stop_id: 1, action: 'reject' }]);
   });
 
+  it('una venta a cuotas se abre sola, con «A cuotas» y el valor pagado a la vista', async () => {
+    const owed = { is_installments: true, credit_undiscounted: 0 };
+    await open(
+      previewOf([row(1, owed), row(2), row(3, { ...owed, is_prepaid: true })], 20_000),
+    );
+    expect(el('row-1')!.textContent).toContain('A cuotas');
+    expect(el('row-1')!.textContent).toContain('Cuánto pagó el cliente');
+    expect(el('expand-1')!.getAttribute('aria-expanded')).toBe('true');
+    expect(el('expand-2')!.getAttribute('aria-expanded')).toBe('false');
+    expect(el('row-2')!.textContent).not.toContain('A cuotas');
+    // La que ya está pagada no pide nada.
+    expect(el('row-3')!.textContent).not.toContain('A cuotas');
+    expect(el('expand-3')!.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('si vuelve parte de una línea con seriales, pregunta cuáles y los manda', async () => {
+    const serials = [801, 802].map((id) => ({ id, serial_number: `SN-${id}` }));
+    const line = { ...row(1).items[0], dispatched_quantity: 2, delivered_quantity: 2, serials };
+    const one = row(1, { items: [line] });
+    await open(previewOf([one, row(2)], 20_000));
+    click('expand-1');
+    await paint();
+    expect(el('serials-10')).toBeNull();
+
+    fixture.componentInstance.setDelivered(one, line, 1);
+    await paint();
+    expect(el('serials-10')!.textContent).toContain('SN-802');
+    (el('serials-10')!.querySelectorAll('input')[1] as HTMLInputElement).click();
+    await settle();
+    expect(lastStops()).toEqual([
+      {
+        stop_id: 1,
+        action: 'deliver',
+        items: [
+          { dispatch_note_item_id: 10, undelivered_quantity: 1, serial_number_ids: [802] },
+        ],
+      },
+    ]);
+  });
+
   it('cambia el medio de pago de varias a la vez, sin tocar las pagadas', async () => {
     await open();
     click('group-start');

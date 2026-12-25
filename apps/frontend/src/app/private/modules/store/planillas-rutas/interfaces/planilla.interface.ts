@@ -426,7 +426,12 @@ export interface QuickCloseStopDto {
   stop_id: number;
   action: QuickCloseAction;
   payment_method?: QuickCloseMethod;
-  items?: Array<{ dispatch_note_item_id: number; undelivered_quantity: number }>;
+  items?: Array<{
+    dispatch_note_item_id: number;
+    undelivered_quantity: number;
+    /** Which units come back, when only part of a line with serials does. */
+    serial_number_ids?: number[];
+  }>;
   withholding_breakdown?: QuickCloseWithholding;
   /** Installments credit only: what the customer paid. */
   collected_amount?: number;
@@ -441,6 +446,8 @@ export interface QuickCloseItemRow {
   delivered_quantity: number;
   total: number;
   undelivered_amount: number;
+  /** Only lines dispatched with serials. */
+  serials?: Array<{ id: number; serial_number: string }>;
 }
 
 export interface QuickCloseRow {

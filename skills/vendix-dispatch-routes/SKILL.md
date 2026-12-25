@@ -7,7 +7,7 @@ description: >
 license: Apache-2.0
 metadata:
   author: rzyfront
-  version: "1.6"
+  version: "1.7"
   scope: [root]
   auto_invoke:
     - "Editing dispatch_routes or dispatch_route_stops schema or service"
@@ -75,6 +75,11 @@ Sin asientos con el gate fiscal inactivo es comportamiento correcto (activación
 11. **Bloqueo:** liquidar, liberar, cerrar y anular toman primero la fila de la planilla (`FOR UPDATE`). Una planilla `closed`/`voided` no recibe cobros.
 12. **`total_to_collect`** es lo que el conductor debe traer (`deriveExpectedCollection`): 0 en rechazadas y liberadas, sin lo abonado antes de la ruta ni lo retenido. Varias paradas de una orden comparten su saldo (`deriveRouteExpected`), desde que se crea la ruta. Con la ruta abierta se lee con el saldo vivo (`withLiveRouteTotals`: lista, PDF e impresión), nunca la columna guardada.
 13. Vehículos referenciados por rutas no anuladas se desactivan, no se borran.
+14. **Datáfono pendiente:** lo que vuelve baja el pago `voucher` pendiente en la misma transacción (`discountPendingCardPaymentInTx`) y queda por parada en `payments.gateway_response.route_undelivered`. Todo cálculo de «pagado» o «por cobrar» lo resta con `routeUndeliveredAmount`. Una parada rechazada no lo baja: puede volver a salir.
+15. **Faltante o sobrante en caja:** `recordRouteCloseMovements` lo registra como movimiento (`source_type='dispatch_route_variance'`); el cierre de la caja no lo vuelve a contar.
+16. **Reembolso y ruta:** `refund_items.route_returned_quantity` dice cuántas de las unidades reembolsadas ya habían vuelto con la ruta; esas no reingresan a bodega.
+17. **Seriales en el cierre rápido:** si vuelve parte de una línea con seriales, hay que elegir cuáles (`serial_ids`); sin eso no cierra.
+18. **Efectos retomables (`utils/route-effects.util.ts`, `route-effects.job.ts`):** liquidar y cerrar anotan en la MISMA transacción lo que falta hacer después (`dispatch_route_stop_history.metadata.effects`) y lo dan por hecho al terminar. Si el servidor se reinicia, el worker lo retoma (cada 10 min, tras 15 de gracia, 5 intentos) con `replayed: true` en los eventos. Un listener nuevo de `payment.received`, `installment_payment.received`, `dispatch_note.delivered` o `dispatch_route.settlement` debe reconocer lo que ya hizo cuando llega `replayed`. Un efecto nuevo de la liquidación va dentro de `emitSettleSideEffects` / `emitCloseSideEffects` y sus datos en `SettleEffectsInput` / `CloseEffectsInput`.
 
 ## Trampas
 

@@ -5,6 +5,7 @@ import { OrderValidationResult } from '../interfaces';
 import { ErrorCodes } from '../../../../common/errors/error-codes';
 import { REFUND_ITEMS_NET_SELECT, refundedOnCancelledLines } from '../../orders/shared/refund-cancelled-lines.util';
 import { settledPaymentDecimal } from '../utils/payment-settled-amount.util';
+import { routeUndeliveredAmount } from '../utils/route-undelivered-payment.util';
 
 type TypedOrderValidationResult = OrderValidationResult & { errorCode?: string };
 
@@ -93,9 +94,9 @@ export function isOrderFullyPaid(
   order: OrderSettlementSnapshot,
   settledAmount = getSettledOrderAmount(order),
 ): boolean {
-  const owed = new Prisma.Decimal(order.grand_total ?? 0).minus(
-    getCompletedRefundAmount(order),
-  );
+  const owed = new Prisma.Decimal(order.grand_total ?? 0)
+    .minus(getCompletedRefundAmount(order))
+    .minus(routeUndeliveredAmount(order.payments));
   const { refunded, tolerance } = refundedBeforeDelivery(order.refunds);
   // Out of the money received, and not again out of the total.
   return settledAmount.minus(refunded).gte(owed.plus(refunded).minus(tolerance));
