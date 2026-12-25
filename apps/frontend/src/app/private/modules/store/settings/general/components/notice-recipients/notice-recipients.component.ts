@@ -37,6 +37,7 @@ import {
 } from '../../services/notice-recipients.service';
 
 type NewKind = 'person' | 'email' | 'whatsapp';
+type PersonChannel = 'email' | 'whatsapp';
 
 const KINDS: { value: NewKind; label: string }[] = [
   { value: 'person', label: 'Persona de la tienda' },
@@ -83,7 +84,7 @@ const KINDS: { value: NewKind; label: string }[] = [
                       {{ recipient.name || recipient.address }}
                     </p>
                     @if (recipient.name) {
-                      <p class="truncate text-xs text-text-secondary">{{ recipient.address }}</p>
+                      <p class="truncate text-xs text-text-secondary">{{ destination(recipient) }}</p>
                     }
                   </div>
                   @if (status(recipient); as badge) {
@@ -196,6 +197,17 @@ const KINDS: { value: NewKind; label: string }[] = [
                       [disabled]="blocked()"
                       (ngModelChange)="newUser.set($event)"
                     />
+                    @if (v.vendix_whatsapp?.available) {
+                      <app-selector
+                        class="mt-2 block"
+                        label="Le llega por"
+                        size="sm"
+                        [options]="personChannels"
+                        [value]="personChannel()"
+                        [disabled]="blocked()"
+                        (valueChange)="personChannel.set($event === 'whatsapp' ? 'whatsapp' : 'email')"
+                      />
+                    }
                   } @else {
                     <app-input
                       size="sm"
@@ -243,11 +255,17 @@ export class NoticeRecipientsComponent {
     { value: 'difference', label: 'Solo con diferencia' },
   ];
 
+  protected readonly personChannels = [
+    { value: 'email', label: 'Correo' },
+    { value: 'whatsapp', label: 'WhatsApp de Vendix' },
+  ];
+
   readonly view = signal<NoticeRecipientsView | null>(null);
   readonly error = signal('');
   readonly busy = signal(false);
   readonly newKind = signal<NewKind>('person');
   readonly newUser = signal<number | null>(null);
+  readonly personChannel = signal<PersonChannel>('email');
   readonly newAddress = signal('');
   /** Filters changed on screen and not saved yet, by recipient. */
   private readonly drafts = signal<Record<number, Required<NoticeFilters>>>({});
@@ -319,6 +337,7 @@ export class NoticeRecipientsComponent {
     this.newKind.set(kind);
     this.newAddress.set('');
     this.newUser.set(null);
+    this.personChannel.set('email');
   }
 
   add(): void {
@@ -326,9 +345,13 @@ export class NoticeRecipientsComponent {
     const user_id = this.newUser();
     const address = this.newAddress().trim();
     let recipient: NewNoticeRecipient;
-    if (kind !== 'person') recipient = { channel: kind, address };
-    else if (user_id !== null) recipient = { user_id };
-    else return;
+    if (kind !== 'person') {
+      recipient = { channel: kind, address };
+    } else if (user_id !== null) {
+      recipient = this.personChannel() === 'whatsapp' ? { user_id, channel: 'whatsapp' } : { user_id };
+    } else {
+      return;
+    }
     this.run(this.api.create(this.flowKey(), recipient), (added) => {
       this.view.update(
         (view) =>
@@ -396,6 +419,12 @@ export class NoticeRecipientsComponent {
       this.replace(saved);
       this.drafts.update(({ [saved.id]: _saved, ...rest }) => rest);
     });
+  }
+
+  /** A person of the store with WhatsApp receives it from the number of Vendix. */
+  protected destination({ channel, user_id, address }: NoticeRecipient): string {
+    if (channel !== 'whatsapp' || user_id === null) return address;
+    return ['WhatsApp de Vendix', address].filter(Boolean).join(' · ');
   }
 
   protected status(recipient: NoticeRecipient) {

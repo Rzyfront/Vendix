@@ -23,10 +23,13 @@ import { NotificationsService } from '../notifications.service';
 import { quietUntil } from './quiet-hours.util';
 import { VendixWhatsappContentService } from './vendix-whatsapp-content.service';
 import { VendixWhatsappEligibilityService } from './vendix-whatsapp-eligibility.service';
-import { VendixWhatsappNotice, digestText, noticeOfFlow } from './vendix-whatsapp-notices';
+import { CASH_CLOSE_FLOW, VendixWhatsappNotice, digestText, noticeOfFlow } from './vendix-whatsapp-notices';
 
 /** Marca (`error`) de una fila que esperó el fin del horario sin mensajes. */
 export const HELD_BY_QUIET_HOURS = 'Horario sin mensajes';
+/** Marca de la diferencia de caja que espera saber si el cierre completo sale. */
+export const WAITING_FOR_CLOSE = 'Espera el cierre completo';
+const WAITING_FOR_CLOSE_MS = 2 * 60_000;
 /** Un aviso más viejo ya no informa: se descarta en vez de llegar tarde. */
 export const DELIVERY_MAX_AGE_MS = 24 * 3_600_000;
 
@@ -185,17 +188,14 @@ export class VendixWhatsappDeliveriesJob {
     const until = quietUntil(eligible.link, resolveTimezoneCascade(store?.timezone), now);
     // «Enviar siempre» en su horario sin mensajes sale ya: el cierre espera al final.
     const urgent = eligible.always && until !== null;
-    if (notice.key === 'cash_discrepancy' && !urgent && (await this.receivesClose(row, payload.data))) {
-      return this.skip(row, 'Ya recibe el cierre completo por aquí');
-    }
+    const close =
+      notice.key === 'cash_discrepancy' && !urgent ? await this.closeStatus(row, payload.data) : null;
+    if (close === 'sent') return this.skip(row, 'Ya recibe el cierre completo por aquí');
 
-    if (until && !eligible.always) {
-      await this.prisma.notification_deliveries.updateMany({
-        where: { id: row.id, status: 'pending' },
-        // Esperar no gasta un intento.
-        data: { next_attempt_at: until, error: HELD_BY_QUIET_HOURS, attempts: { decrement: 1 } },
-      });
-      return { status: 'closed' };
+    if (until && !eligible.always) return this.hold(row, until, HELD_BY_QUIET_HOURS);
+    // Aún puede fallar: si el cierre no sale, la diferencia sí.
+    if (close === 'pending') {
+      return this.hold(row, new Date(now.getTime() + WAITING_FOR_CLOSE_MS), WAITING_FOR_CLOSE);
     }
 
     const content = await this.content.build(
@@ -211,21 +211,38 @@ export class VendixWhatsappDeliveriesJob {
     };
   }
 
-  /** El cierre de QUI-1379 por este canal ya dice la diferencia: no van dos mensajes. */
-  private async receivesClose(row: ClaimedRow, data: Record<string, unknown>): Promise<boolean> {
+  /** Esperar no gasta un intento. */
+  private async hold(row: ClaimedRow, until: Date, reason: string): Promise<Prepared> {
+    await this.prisma.notification_deliveries.updateMany({
+      where: { id: row.id, status: 'pending' },
+      data: { next_attempt_at: until, error: reason, attempts: { decrement: 1 } },
+    });
+    return { status: 'closed' };
+  }
+
+  /**
+   * El cierre de QUI-1379 por este canal ya dice la diferencia: no van dos
+   * mensajes. `null` = no le toca, falló o se omitió.
+   */
+  private async closeStatus(
+    row: ClaimedRow,
+    data: Record<string, unknown>,
+  ): Promise<'sent' | 'pending' | null> {
     const session_id = Number(data.session_id) || 0;
-    if (!session_id) return false;
-    const count = await this.prisma.notice_recipient_deliveries.count({
+    if (!session_id) return null;
+    const closes = await this.prisma.notice_recipient_deliveries.findMany({
       where: {
         store_id: row.store_id,
-        flow_key: 'cash_close_report',
+        flow_key: CASH_CLOSE_FLOW,
         source_id: session_id,
         channel: 'whatsapp',
         status: { in: ['pending', 'sent'] },
         recipient: { address: `user:${row.user_id}` },
       },
+      select: { status: true },
     });
-    return count > 0;
+    if (closes.length === 0) return null;
+    return closes.some(({ status }) => status === 'sent') ? 'sent' : 'pending';
   }
 
   private async send(ready: ReadyRow[]): Promise<VendixWhatsappSendOutcome> {

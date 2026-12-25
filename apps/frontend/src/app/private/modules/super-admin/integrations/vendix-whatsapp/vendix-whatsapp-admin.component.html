@@ -1,0 +1,143 @@
+<div class="max-w-4xl space-y-4 p-4 md:space-y-6 md:p-6">
+  <h1 class="text-lg font-bold text-text-primary">WhatsApp de Vendix</h1>
+
+  @if (!canRead()) {
+    <p class="rounded-2xl border border-error/25 bg-error/10 p-4 text-sm text-error">
+      No tienes permiso para ver esta configuración.
+    </p>
+  } @else if (config(); as c) {
+    <section class="flex items-center gap-4 rounded-2xl border border-border bg-surface p-4 md:p-6" aria-label="Canal">
+      <div class="min-w-0 flex-1">
+        <p class="text-sm font-semibold text-text-primary">Enviar avisos a las tiendas</p>
+        <p class="text-xs text-text-secondary">
+          {{ c.configured ? 'Cada tienda decide si lo usa' : 'Completa los datos de Meta para encenderlo' }}
+        </p>
+      </div>
+      <app-toggle
+        ariaLabel="Enviar avisos a las tiendas"
+        [checked]="c.enabled"
+        [disabled]="busy() || !canWrite() || (!c.configured && !c.enabled)"
+        (toggled)="toggle($event)"
+      />
+    </section>
+
+    <section class="space-y-4 rounded-2xl border border-border bg-surface p-4 md:p-6" aria-labelledby="wa-number">
+      <h2 id="wa-number" class="text-sm font-bold text-text-primary">Número y topes</h2>
+      <div class="space-y-1">
+        <p class="text-sm text-text-primary">Dirección para el webhook de Meta</p>
+        <div class="flex items-center gap-2">
+          <code class="min-w-0 flex-1 truncate rounded-xl border border-border bg-background px-3 py-2 text-sm">{{ webhookUrl }}</code>
+          <app-button variant="outline" size="sm" ariaLabel="Copiar la dirección" (clicked)="copy(webhookUrl)">
+            <app-icon name="copy" [size]="14" slot="icon" />
+            Copiar
+          </app-button>
+        </div>
+      </div>
+      <form class="space-y-4" autocomplete="off" (ngSubmit)="save()">
+        <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+          @for (field of plain; track field.key) {
+            <app-input
+              [name]="field.key"
+              [label]="field.label"
+              [helperText]="field.hint ?? ''"
+              [error]="errors()[field.key]"
+              [readonly]="!canWrite()"
+              [ngModel]="value(field.key)"
+              (ngModelChange)="type(field.key, $event)"
+            />
+          }
+          @for (field of secrets; track field.key) {
+            <app-input
+              type="password"
+              [name]="field.key"
+              [label]="field.label"
+              [placeholder]="savedSecret(field.key)"
+              [readonly]="!canWrite()"
+              [ngModel]="value(field.key)"
+              (ngModelChange)="type(field.key, $event)"
+            />
+          }
+          @for (field of numbers; track field.key) {
+            <app-input
+              inputMode="decimal"
+              [name]="field.key"
+              [label]="field.label"
+              [helperText]="field.hint ?? ''"
+              [error]="errors()[field.key]"
+              [readonly]="!canWrite()"
+              [ngModel]="value(field.key)"
+              (ngModelChange)="type(field.key, $event)"
+            />
+          }
+        </div>
+        @if (newToken(); as token) {
+          <div class="flex flex-wrap items-center gap-2 rounded-xl border border-warning/25 bg-warning/10 p-3">
+            <div class="min-w-0 flex-1">
+              <p class="text-xs text-text-primary">Guarda y pégalo en Meta. No se vuelve a mostrar.</p>
+              <code class="block break-all text-sm">{{ token }}</code>
+            </div>
+            <app-button variant="outline" size="sm" ariaLabel="Copiar el verify token" (clicked)="copy(token)">
+              Copiar
+            </app-button>
+          </div>
+        }
+        @if (canWrite()) {
+          <div class="flex flex-wrap justify-end gap-2">
+            <app-button variant="outline" [disabled]="busy()" (clicked)="newVerifyToken()">Generar verify token</app-button>
+            <app-button type="submit" [disabled]="!canSave()">Guardar</app-button>
+          </div>
+        }
+      </form>
+    </section>
+
+    <section class="rounded-2xl border border-border bg-surface" aria-labelledby="wa-templates">
+      <div class="flex flex-wrap items-center gap-2 border-b border-border p-4">
+        <h2 id="wa-templates" class="min-w-0 flex-1 text-sm font-bold text-text-primary">Plantillas</h2>
+        @if (canWrite()) {
+          <app-button variant="outline" size="sm" [disabled]="busy() || !c.configured" (clicked)="syncTemplates()">
+            Actualizar
+          </app-button>
+          @if (missingTemplates()) {
+            <app-button size="sm" [disabled]="busy() || !c.configured" (clicked)="submitTemplates()">
+              Enviar a Meta
+            </app-button>
+          }
+        }
+      </div>
+      @if (templates(); as list) {
+        <ul class="divide-y divide-border">
+          @for (template of list; track template.key) {
+            <li class="flex flex-col gap-2 p-4 md:flex-row md:items-start" data-testid="whatsapp-template">
+              <div class="min-w-0 flex-1">
+                <p class="whitespace-pre-line text-sm text-text-primary">{{ template.body }}</p>
+                <p class="break-all text-xs text-text-secondary">{{ template.name }}</p>
+                @if (template.rejection_reason) {
+                  <p class="text-xs text-error">{{ template.rejection_reason }}</p>
+                }
+              </div>
+              <app-badge size="xs" [variant]="templateStatus(template).variant">
+                {{ templateStatus(template).label }}
+              </app-badge>
+            </li>
+          }
+        </ul>
+      } @else if (templatesError()) {
+        <div class="flex flex-wrap items-center gap-3 p-4" role="alert">
+          <p class="min-w-0 flex-1 text-sm text-text-primary">{{ templatesError() }}</p>
+          <app-button variant="outline" size="sm" (clicked)="loadTemplates()">Reintentar</app-button>
+        </div>
+      } @else {
+        <p class="p-4 text-sm text-text-secondary" role="status">Cargando…</p>
+      }
+    </section>
+
+    <app-vendix-whatsapp-stores [readOnly]="!canWrite()" />
+  } @else if (error()) {
+    <div class="flex flex-wrap items-center gap-3 rounded-2xl border border-border bg-surface p-4" role="alert">
+      <p class="min-w-0 flex-1 text-sm text-text-primary">{{ error() }}</p>
+      <app-button variant="outline" size="sm" (clicked)="load()">Reintentar</app-button>
+    </div>
+  } @else {
+    <p class="text-sm text-text-secondary" role="status">Cargando…</p>
+  }
+</div>

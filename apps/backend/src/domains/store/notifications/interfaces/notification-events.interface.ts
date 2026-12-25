@@ -9,6 +9,8 @@ export interface OrderCreatedEvent {
   currency: string;
   /** Sales channel of the order (QUI-1196: picks the «Nueva orden» flow of that channel). */
   channel?: order_channel_enum | null;
+  /** La creó Vexi, aunque su canal guardado sea el de mostrador. */
+  created_by_agent?: boolean;
 }
 
 export interface OrderStatusChangedEvent {

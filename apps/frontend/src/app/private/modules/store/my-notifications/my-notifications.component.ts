@@ -14,6 +14,7 @@ import { ButtonComponent } from '../../../../shared/components/button/button.com
 import { AlertBannerComponent } from '../../../../shared/components/alert-banner/alert-banner.component';
 import { ToastService } from '../../../../shared/components/toast/toast.service';
 import { PushSubscriptionService } from '../../../../core/services/push-subscription.service';
+import { MyWhatsappComponent } from './my-whatsapp.component';
 import {
   MyNotificationsService,
   NotificationPreferenceGroup,
@@ -30,6 +31,7 @@ import {
     ToggleComponent,
     ButtonComponent,
     AlertBannerComponent,
+    MyWhatsappComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './my-notifications.component.html',

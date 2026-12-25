@@ -34,7 +34,7 @@ export const VENDIX_WHATSAPP_NOTICES: readonly VendixWhatsappNotice[] = [
   {
     key: 'payment_pending',
     label: 'Pagos por confirmar',
-    description: 'Cuando un cliente sube un comprobante.',
+    description: 'Cuando un cliente sube un comprobante en un enlace de pago.',
     flow_keys: ['payment_receipt_submitted'],
     permission: 'store:payment_requests:read',
     template: 'payment_pending',
@@ -59,6 +59,14 @@ export const VENDIX_WHATSAPP_NOTICES: readonly VendixWhatsappNotice[] = [
     noun: ['diferencia de caja', 'diferencias de caja'],
   },
 ];
+
+/**
+ * El cierre completo no se enciende aquí: la tienda elige quién lo recibe
+ * (S10). Quien lo recibe solo decide si llega también en su horario sin
+ * mensajes; nace apagado.
+ */
+export const CASH_CLOSE_PREFERENCE = 'cash_close';
+export const CASH_CLOSE_FLOW = 'cash_close_report';
 
 /** Quien además puede ver los montos de una caja (S11). */
 export const CASH_AMOUNTS_PERMISSION = 'store:cash_registers:reports';

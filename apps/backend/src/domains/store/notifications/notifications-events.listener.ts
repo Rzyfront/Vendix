@@ -217,7 +217,8 @@ export class NotificationsEventsListener {
       {
         order_id: event.order_id,
         order_number: event.order_number,
-        ...(event.channel ? NEW_ORDER_CHANNEL_VARIANTS[event.channel] : undefined),
+        ...((event.channel && NEW_ORDER_CHANNEL_VARIANTS[event.channel]) ??
+          (event.created_by_agent ? NEW_ORDER_CHANNEL_VARIANTS.agent : undefined)),
       },
     );
   }
