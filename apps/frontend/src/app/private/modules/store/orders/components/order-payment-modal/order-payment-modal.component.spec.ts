@@ -297,6 +297,22 @@ describe('OrderPaymentModalComponent Fase 2 (paso 8) — cobro manual', () => {
     fixture.destroy();
   });
 
+  it('un cobro devuelto sin quitar productos se vuelve a cobrar', () => {
+    const fixture = TestBed.createComponent(OrderPaymentModalComponent);
+    fixture.componentRef.setInput('remainingBalance', 70000);
+    fixture.componentRef.setInput('order', {
+      grand_total: 100000,
+      payments: [{ id: 1, state: 'succeeded', amount: 30000 }, { id: 2, state: 'succeeded', amount: 30000 }],
+      refunds: [{ state: 'completed', amount: 30000, payment_id: 1, refund_items: [] }],
+    } as never);
+    for (const manual of [false, true]) {
+      fixture.componentRef.setInput('manualPaymentPending', manual);
+      fixture.detectChanges();
+      expect(fixture.componentInstance.chargeAmount()).toBe(70000);
+    }
+    fixture.destroy();
+  });
+
   it('no aplica el tope manual fuera del contexto manual', () => {
     const fixture = TestBed.createComponent(OrderPaymentModalComponent);
     fixture.componentRef.setInput('isCreditOrder', false);

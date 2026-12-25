@@ -302,7 +302,10 @@ export interface Order {
     subtotal_refund?: number | string | null;
     tax_refund?: number | string | null;
     shipping_refund?: number | string | null;
-    refund_items?: { refund_amount: number | string | null }[];
+    refund_items?: {
+      refund_amount: number | string | null;
+      order_items?: { cancelled_at?: string | null } | null;
+    }[];
   }[];
   payments?: Payment[];
   /** QUI-1311 — orden vaciada con dinero: la que siguió y la anterior. */
