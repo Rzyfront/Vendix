@@ -612,6 +612,9 @@ export class SuperAdminLayoutComponent {
     if (!title && path.startsWith('/super-admin/video-library/') && path.endsWith('/edit')) {
       title = 'Editar Video';
     }
+    if (!title && path.startsWith('/super-admin/mi-perfil')) {
+      title = 'Mi perfil';
+    }
     if (title) {
       this.breadcrumb.set({ parent: 'Super Administrador', current: title });
     }

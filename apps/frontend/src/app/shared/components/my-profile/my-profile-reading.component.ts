@@ -10,7 +10,7 @@ import {
   ReadingPreferences,
   TimeFormat,
 } from '../../utils/panel-reading.util';
-import { IconComponent } from '../icon/icon.component';
+import { ButtonComponent } from '../button/button.component';
 import { ToastService } from '../toast/toast.service';
 import { ToggleComponent } from '../toggle/toggle.component';
 
@@ -30,23 +30,15 @@ interface Choice<T> {
   selector: 'app-my-profile-reading',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [IconComponent, ToggleComponent],
+  imports: [ButtonComponent, ToggleComponent],
   template: `
     <section
       class="rounded-2xl border border-border bg-surface p-4 shadow-sm md:p-6"
       aria-labelledby="reading-title"
     >
-      <div class="mb-2 flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <h2 id="reading-title" class="text-base font-semibold text-text-primary">Lectura y listas</h2>
-          <p class="text-sm text-text-secondary">Se guarda al elegir, en todos tus equipos.</p>
-        </div>
-        <span
-          class="reading-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold text-primary-on-tint"
-        >
-          <app-icon name="user" [size]="14"></app-icon>
-          Solo para ti
-        </span>
+      <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <h2 id="reading-title" class="text-base font-semibold text-text-primary">Lectura y listas</h2>
+        <span class="text-xs text-text-secondary">En todos tus equipos</span>
       </div>
 
       <div class="divide-y divide-border">
@@ -136,24 +128,22 @@ interface Choice<T> {
         </div>
       </div>
 
-      <button
-        type="button"
-        class="mt-2 min-h-11 text-sm font-semibold text-primary-on-tint disabled:opacity-40"
-        data-testid="reading-reset"
-        [disabled]="isFactory()"
-        (click)="restore()"
-      >
-        Volver a los ajustes de fábrica
-      </button>
+      <div class="mt-2 flex justify-end">
+        <app-button
+          variant="outline"
+          size="sm"
+          data-testid="reading-reset"
+          [disabled]="isFactory()"
+          (clicked)="restore()"
+        >
+          Volver a los ajustes de fábrica
+        </app-button>
+      </div>
     </section>
   `,
   styles: `
     :host {
       display: block;
-    }
-
-    .reading-pill {
-      background: var(--color-primary-light);
     }
 
     .reading-row {

@@ -10,7 +10,6 @@ import {
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
-import { MY_PROFILE_QUERY_PARAM } from '../../../../../../shared/components/my-profile/my-profile-sections';
 import { SettingFieldsComponent } from '../components/setting-fields.component';
 import { SettingRowComponent } from '../components/setting-row.component';
 import { SettingsEditorComponent } from '../components/settings-editor.component';
@@ -54,9 +53,7 @@ const VOLUME = 'notifications.sound_volume';
         <app-setting-row settingId="avisos-dispositivo" name="Mis avisos" hint="Los que te llegan a ti">
           <a
             class="inline-flex h-10 items-center gap-1 rounded-xl px-3 text-sm font-semibold text-primary-on-tint transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-            [routerLink]="[]"
-            [queryParams]="myNotices"
-            queryParamsHandling="merge"
+            routerLink="/admin/mi-perfil/notificaciones"
           >
             Mi perfil
             <app-icon name="chevron-right" [size]="16" />
@@ -75,7 +72,6 @@ export class NoticePreferencesEditor {
     initialValue: [] as NotificationSoundCatalogItem[],
   });
 
-  protected readonly myNotices = { [MY_PROFILE_QUERY_PARAM]: 'notificaciones' };
   /** Same rule as in General. */
   private readonly readOnly = computed(
     () => !this.auth.isOwner() && !this.auth.hasAnyPermission(['store:settings:update']),

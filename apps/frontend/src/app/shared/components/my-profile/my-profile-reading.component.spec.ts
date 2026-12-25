@@ -30,14 +30,13 @@ describe('MyProfileReadingComponent (QUI-1395)', () => {
     return { fixture, save, error, get };
   }
 
-  it('de fábrica: todo como hoy, y lo dice de la persona', async () => {
+  it('de fábrica: todo como hoy, y dice que va en todos los equipos', async () => {
     const { fixture, get } = await setup();
     for (const id of ['page-size-own', 'density-comfortable', 'time-own']) {
       expect(get(id).getAttribute('aria-pressed')).toBe('true');
     }
-    expect(get('reset').disabled).toBeTrue();
-    expect(fixture.nativeElement.textContent).toContain('Solo para ti');
-    expect(fixture.nativeElement.textContent).toContain('en todos tus equipos');
+    expect(get('reset').querySelector('button')!.disabled).toBeTrue();
+    expect(fixture.nativeElement.textContent).toContain('En todos tus equipos');
   });
 
   it('cada elección guarda solo lo suyo; repetir la misma no guarda', async () => {
@@ -57,7 +56,7 @@ describe('MyProfileReadingComponent (QUI-1395)', () => {
 
   it('«Volver a los ajustes de fábrica» los devuelve todos', async () => {
     const { save, get } = await setup({ page_size: 100, reduced_motion: true });
-    get('reset').click();
+    get('reset').querySelector('button')!.click();
     expect(save).toHaveBeenCalledOnceWith({ ...DEFAULT_READING_PREFERENCES });
   });
 

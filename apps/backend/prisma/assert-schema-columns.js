@@ -675,6 +675,9 @@ const REQUIRED_TABLES = [
   'platform_whatsapp_store_settings',
   'platform_whatsapp_usage',
   'platform_whatsapp_templates',
+  // QUI-1385 — conexión de una IA externa (20270604110000).
+  'store_mcp_settings',
+  'mcp_activity',
   // QUI-1380 — cambios aprobados por WhatsApp (20270602110000).
   'platform_whatsapp_approvals',
 ];

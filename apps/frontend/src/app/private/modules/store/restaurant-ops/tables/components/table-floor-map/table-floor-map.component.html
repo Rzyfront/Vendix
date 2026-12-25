@@ -39,10 +39,22 @@
   </div>
 }
 <div class="floor-canvas-wrapper">
+  @if (cells().length > 0) {
+    <app-table-floor-search
+      [items]="searchItems()"
+      [focusedId]="focusedId()"
+      [listRoom]="listRoom()"
+      (areaNeeded)="measureArea()"
+      (focusTable)="onFocusTable($event)"
+      (focusLost)="onFocusLost()"
+      (closed)="onSearchClosed()"
+    />
+  }
+
   <!-- Controles de zoom -->
   <div class="canvas-controls">
     <app-button
-      variant="outline"
+      variant="ghost"
       size="sm"
       customClasses="!px-2 !py-1.5"
       (clicked)="zoomOut()"
@@ -52,7 +64,7 @@
     </app-button>
     <span class="zoom-indicator" aria-live="polite">{{ zoomPercent() }}%</span>
     <app-button
-      variant="outline"
+      variant="ghost"
       size="sm"
       customClasses="!px-2 !py-1.5"
       (clicked)="zoomIn()"
@@ -93,6 +105,7 @@
         #layer
         class="floor-layer"
         [class.is-moving]="isMoving()"
+        [class.has-focus]="focusedId() !== null"
         [attr.data-detail]="detail()"
       >
         @if (dragVisual(); as drag) {
@@ -126,6 +139,8 @@
           <div
             class="table-cell"
             [attr.data-tone]="cell.tone"
+            [attr.data-table-id]="cell.table.id"
+            [class.is-focused]="focusedId() === cell.table.id"
             [class.is-calling]="cell.isCalling"
             [class.is-editable]="editable()"
             [class.is-scoped]="isScoped(cell.table.id)"
