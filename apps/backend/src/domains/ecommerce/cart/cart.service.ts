@@ -27,7 +27,10 @@ import { resolveStockUnitsConsumed } from '../../store/products/services/packagi
 import { PromotionEngineService } from '../../store/promotions/promotion-engine/promotion-engine.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
-import { OptionPricingService } from '../../store/product-options/option-pricing.service';
+import {
+  OptionPricingService,
+  type OnlineOptions,
+} from '../../store/product-options/option-pricing.service';
 import { MenuAvailabilityCheckerService } from '../../store/menus/menu-availability-checker.service';
 import { resolveComboAvailability } from '../../store/inventory/shared/helpers/combo-availability.helper';
 
@@ -54,6 +57,17 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** Línea del carrito tal como la cotiza el motor de promociones. */
+interface CartSummaryItem {
+  product_id: number;
+  product_name: string;
+  product_variant_id: number | null;
+  quantity: number;
+  unit_price: number;
+  applied_price_tier_id: number | null;
+  stock_units_consumed: number | null;
+}
+
 @Injectable()
 export class CartService {
   private readonly logger = new Logger(CartService.name);
@@ -74,6 +88,15 @@ export class CartService {
     cart_items: {
       include: {
         product: {
+          // Textos largos que la respuesta del carrito no usa.
+          omit: {
+            description: true,
+            online_purchase_url: true,
+            online_purchase_qr_code: true,
+            plan_includes: true,
+            plan_excludes: true,
+            plan_recommendations: true,
+          },
           include: {
             product_images: {
               where: { is_main: true },
@@ -97,12 +120,14 @@ export class CartService {
 
   async getCart() {
     // store_id y user_id se aplican automáticamente por EcommercePrismaService
+    // Los ajustes (vencimiento del carrito) no dependen de él: van en paralelo.
+    const settingsPromise = this.getEcommerceCartSettings();
     let cart = await this.prisma.carts.findFirst({
       include: this.cartInclude,
     });
 
     if (cart) {
-      cart = await this.clearCartIfExpired(cart);
+      cart = await this.clearCartIfExpired(cart, await settingsPromise);
     }
 
     if (!cart) {
@@ -123,7 +148,19 @@ export class CartService {
       });
     }
 
-    const mapped = await this.mapCartToResponse(cart);
+    // Una sola lectura de presentaciones para las líneas y para la cotización
+    // (nunca rechaza). La cotización corre mientras se arman las líneas y usa
+    // las filas del carrito ya leídas.
+    const saleUnits = this.listSaleUnitsForProducts(
+      (cart.cart_items ?? []).map((ci: any) => ci.product_id),
+    );
+    const [mapped, promotions] = await Promise.all([
+      this.mapCartToResponse(cart, saleUnits),
+      this.loadCartPromotionsSummaryWithRetry(cart, saleUnits).then(
+        (summary) => ({ summary, error: null }),
+        (error: unknown) => ({ summary: null, error }),
+      ),
+    ]);
 
     // Surface the automatic promotional discount alongside the existing cart
     // shape (additive: never removes fields). Degrade silently on any failure
@@ -163,20 +200,20 @@ export class CartService {
         }>
       | undefined;
     let promotions_load_state: 'ok' | 'degraded' = 'ok';
-    try {
-      const summary = await this.loadCartPromotionsSummaryWithRetry();
+    if (promotions.summary) {
+      const { summary } = promotions;
       promotion_discount = summary.promotion_discount;
       promotional_subtotal = summary.promotional_subtotal;
       applied_promotions = summary.applied_promotions;
       per_product_tier_ladder = summary.per_product_tier_ladder;
-    } catch (error) {
+    } else {
       // Every retry exhausted (or a non-retryable error surfaced on attempt
       // 1). The cart still returns 200 with zeros for the promo fields — the
       // customer can keep shopping — and the frontend shows the degraded
       // banner so the failure is visible.
       promotions_load_state = 'degraded';
       this.logger.warn(
-        `Cart promotions summary degraded after retries: ${error?.message ?? error}`,
+        `Cart promotions summary degraded after retries: ${(promotions.error as Error)?.message ?? promotions.error}`,
       );
     }
 
@@ -208,9 +245,15 @@ export class CartService {
    * Non-retryable errors fail fast on attempt 1 — the catch in `getCart`
    * still degrades, so the UX is identical regardless of cause.
    */
-  private async loadCartPromotionsSummaryWithRetry(): Promise<Awaited<
-    ReturnType<CartService['getCartSummary']>
-  >> {
+  private async loadCartPromotionsSummaryWithRetry(
+    cart: any,
+    saleUnits: Promise<Map<number, DefaultSaleUnit[]>>,
+  ): Promise<Awaited<ReturnType<CartService['getCartSummary']>>> {
+    const items = this.toSummaryItems(
+      cart.cart_items ?? [],
+      await saleUnits,
+      (item) => item.product?.name,
+    );
     let lastError: unknown;
     for (
       let attempt = 0;
@@ -218,7 +261,7 @@ export class CartService {
       attempt++
     ) {
       try {
-        return await this.getCartSummary();
+        return await this.quoteSummaryItems(items);
       } catch (error) {
         lastError = error;
         // Non-retryable: bail out on the first failure and let the caller
@@ -681,8 +724,11 @@ export class CartService {
     });
   }
 
-  private async clearCartIfExpired(cart: any) {
-    const settings = await this.getEcommerceCartSettings();
+  private async clearCartIfExpired(
+    cart: any,
+    loaded?: { cart_expiration_hours?: number },
+  ) {
+    const settings = loaded ?? (await this.getEcommerceCartSettings());
     const expirationHours = Number(settings.cart_expiration_hours || 0);
 
     if (expirationHours <= 0 || !cart.updated_at) return cart;
@@ -726,7 +772,10 @@ export class CartService {
     }
   }
 
-  private async mapCartToResponse(cart: any) {
+  private async mapCartToResponse(
+    cart: any,
+    saleUnits?: Promise<Map<number, DefaultSaleUnit[]>>,
+  ) {
     // `stock_units` es aditivo y solo alimenta el cálculo de peso de envío del
     // frontend; el PRECIO no depende de esta lectura (viaja persistido en
     // `cart_items.unit_price`, resuelto al agregar). Por eso acá sí se degrada
@@ -737,9 +786,13 @@ export class CartService {
     // selector, dos líneas del mismo producto pueden estar en presentaciones
     // distintas y un mapa `product_id -> default` las pintaría a ambas con el
     // empaque equivocado.
-    const saleUnitsByProduct = await this.listSaleUnitsForProducts(
-      (cart.cart_items ?? []).map((ci: any) => ci.product_id),
+    const productIds: number[] = (cart.cart_items ?? []).map(
+      (ci: any) => ci.product_id,
     );
+    const [saleUnitsByProduct, onlineOptions] = await Promise.all([
+      saleUnits ?? this.listSaleUnitsForProducts(productIds),
+      this.loadOnlineOptions(productIds),
+    ]);
 
     const items = await Promise.all(
       cart.cart_items.map(async (item: any) => {
@@ -795,7 +848,7 @@ export class CartService {
           // Adiciones de la línea. `unit_price` sigue siendo el del producto
           // solo: el cliente suma el valor de las adiciones al pintar y el
           // checkout lo vuelve a calcular.
-          options: await this.describeLineOptions(item),
+          options: await this.describeLineOptions(item, onlineOptions),
           unit_price: item.unit_price,
           total_price: Number(item.unit_price) * item.quantity,
           // QUI-1227: suma de tasas del producto (0.19 = 19 %). Solo
@@ -856,6 +909,15 @@ export class CartService {
     };
   }
 
+  /** Ajustes y grupos de adiciones de todo el carrito en una sola lectura. */
+  private async loadOnlineOptions(
+    product_ids: number[],
+  ): Promise<OnlineOptions | undefined> {
+    const store_id = RequestContextService.getStoreId();
+    if (!this.optionPricing || !store_id || !product_ids.length) return undefined;
+    return this.optionPricing.loadOnline(store_id, product_ids);
+  }
+
   /**
    * Adiciones de una línea para pintar el carrito. Si la tienda las quitó o las
    * apagó después de agregarlas, la línea conserva sus ids y lo dice: cobrarla
@@ -863,22 +925,25 @@ export class CartService {
    * adiciones de un producto que ahora tiene un grupo obligatorio también lo
    * dice: al pagar se rechazaría.
    */
-  private async describeLineOptions(item: {
-    product_id: number;
-    quantity: number;
-    option_ids?: number[] | null;
-  }) {
+  private async describeLineOptions(
+    item: {
+      product_id: number;
+      quantity: number;
+      option_ids?: number[] | null;
+    },
+    preloaded?: OnlineOptions,
+  ) {
     const option_ids = item.option_ids ?? [];
     const store_id = RequestContextService.getStoreId();
     if (!this.optionPricing || !store_id) return null;
-    if (!option_ids.length) return this.describeMissingRequired(item, store_id);
+    if (!option_ids.length) return this.describeMissingRequired(item, store_id, preloaded);
     try {
       const { snapshots } = await this.optionPricing.resolve(
         store_id,
         item.product_id,
         option_ids,
         item.quantity,
-        { channel: 'ecommerce' },
+        { channel: 'ecommerce', preloaded },
       );
       const delta_parts = { per_unit: 0, per_line: 0 };
       for (const s of snapshots) delta_parts[s.scope] += Number(s.price_delta);
@@ -934,10 +999,12 @@ export class CartService {
   private async describeMissingRequired(
     item: { product_id: number; quantity: number },
     store_id: number,
+    preloaded?: OnlineOptions,
   ) {
     try {
       await this.optionPricing!.resolve(store_id, item.product_id, [], item.quantity, {
         channel: 'ecommerce',
+        preloaded,
       });
       return null;
     } catch (error) {
@@ -1348,15 +1415,7 @@ export class CartService {
     // cotizaba dos subtotales según hubiera sesión o no, y el descuento
     // promocional salía calculado sobre bases distintas. Se unifica en CON
     // IMPUESTO porque es lo que muestra `subtotal` en la vista del carrito.
-    let resolvedItems: Array<{
-      product_id: number;
-      product_name: string;
-      product_variant_id: number | null;
-      quantity: number;
-      unit_price: number;
-      applied_price_tier_id: number | null;
-      stock_units_consumed: number | null;
-    }> = [];
+    let resolvedItems: CartSummaryItem[] = [];
 
     if (items && items.length > 0) {
       const saleUnits = await this.resolveSaleUnitsForProducts(
@@ -1470,29 +1529,44 @@ export class CartService {
       // precio CON impuesto que se resolvió al agregar, y ese es el número que
       // el cliente vio.
       const cartSaleUnits = await this.listSaleUnitsForProducts(cartProductIds);
-      resolvedItems = cart.cart_items.map((ci) => {
-        const saleUnit = this.pickSaleUnitForLine(
-          cartSaleUnits,
-          ci.product_id,
-          (ci as any).applied_price_tier_id ?? null,
-        );
-        const packSize =
-          this.storefrontPrice.resolvePackSizeForSaleUnit(saleUnit);
-        return {
-          product_id: ci.product_id,
-          product_name: cartProductName.get(ci.product_id) ?? '',
-          product_variant_id: ci.product_variant_id,
-          quantity: ci.quantity,
-          unit_price: Number(ci.unit_price),
-          applied_price_tier_id: saleUnit?.tier.id ?? null,
-          stock_units_consumed: resolveStockUnitsConsumed(
-            ci.quantity,
-            packSize,
-          ),
-        };
-      });
+      resolvedItems = this.toSummaryItems(
+        cart.cart_items,
+        cartSaleUnits,
+        (ci) => cartProductName.get(ci.product_id),
+      );
     }
 
+    return this.quoteSummaryItems(resolvedItems);
+  }
+
+  /** Filas del carrito guardado → líneas que cotiza el motor de promociones. */
+  private toSummaryItems(
+    cart_items: any[],
+    saleUnits: Map<number, DefaultSaleUnit[]>,
+    nameOf: (item: any) => string | undefined,
+  ): CartSummaryItem[] {
+    return cart_items.map((ci) => {
+      const saleUnit = this.pickSaleUnitForLine(
+        saleUnits,
+        ci.product_id,
+        ci.applied_price_tier_id ?? null,
+      );
+      const packSize = this.storefrontPrice.resolvePackSizeForSaleUnit(saleUnit);
+      return {
+        product_id: ci.product_id,
+        product_name: nameOf(ci) ?? '',
+        product_variant_id: ci.product_variant_id,
+        quantity: ci.quantity,
+        unit_price: Number(ci.unit_price),
+        applied_price_tier_id: saleUnit?.tier.id ?? null,
+        stock_units_consumed: resolveStockUnitsConsumed(ci.quantity, packSize),
+      };
+    });
+  }
+
+  private async quoteSummaryItems(
+    resolvedItems: CartSummaryItem[],
+  ): Promise<Awaited<ReturnType<CartService['getCartSummary']>>> {
     if (resolvedItems.length === 0) {
       return {
         subtotal: 0,

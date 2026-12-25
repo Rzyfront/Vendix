@@ -403,6 +403,7 @@ const SESSIONS_PAGE_SIZE = 50;
         [isOpen]="show_detail_modal()"
         [session]="selected_session"
         (isOpenChange)="show_detail_modal.set($event)"
+        (aiSummaryChange)="onAiSummaryChange($event)"
       ></app-pos-session-detail-modal>
 
       <!--
@@ -1275,6 +1276,17 @@ export class CashRegistersComponent {
   onViewDetail(session: CashRegisterSession): void {
     this.selected_session = session;
     this.show_detail_modal.set(true);
+  }
+
+  /** Las filas ya cargadas guardan el resumen nuevo, sin volver a pedirlas. */
+  onAiSummaryChange(change: { sessionId: number; summary: string }): void {
+    const update = (rows: CashRegisterSession[]) =>
+      rows.map((row) =>
+        row.id === change.sessionId ? { ...row, ai_summary: change.summary } : row,
+      );
+    this.sessions.update(update);
+    this.sessions_in_range.update((rows) => rows && update(rows));
+    this.closings.update(update);
   }
 
   // ========== SESSION CLOSE (QUI-560) ==========

@@ -145,9 +145,18 @@ export function applyOptionNotes(
   };
 }
 
+export type OnlineOptions = Awaited<
+  ReturnType<ProductOptionsService['onlineGroupsForProducts']>
+>;
+
 @Injectable()
 export class OptionPricingService {
   constructor(private readonly productOptions: ProductOptionsService) {}
+
+  /** Una sola lectura de adiciones para todas las líneas de un carrito en línea. */
+  loadOnline(store_id: number, product_ids: number[]): Promise<OnlineOptions> {
+    return this.productOptions.onlineGroupsForProducts(store_id, product_ids);
+  }
 
   /**
    * Única validación de adiciones para todos los canales (caja, mesa, QR de
@@ -181,30 +190,40 @@ export class OptionPricingService {
       scheduled?: boolean;
       /** Same object for every line of one request: the store switch is read once. */
       memo?: OptionResolveMemo;
+      /** Ajustes y grupos ya leídos para todo el carrito (`loadOnline`). */
+      preloaded?: OnlineOptions;
     } = {},
   ): Promise<ResolvedOptions> {
     const ids = option_ids ?? [];
-    const { client, channel, scheduled, memo = {} } = options;
+    const { client, channel, scheduled, memo = {}, preloaded } = options;
     if (!product_id) {
       if (ids.length) throw new VendixHttpException(ErrorCodes.OPT_SELECTION_INVALID);
       return EMPTY;
     }
     // Cliente sin selector: nada que validar ni cobrar.
     if (option_ids === undefined && !scheduled) return EMPTY;
-    memo.enabled ??= this.productOptions.isEnabled(store_id);
-    const enabled = await memo.enabled;
+    const enabled = preloaded
+      ? preloaded.enabled
+      : await (memo.enabled ??= this.productOptions.isEnabled(store_id));
     if (!enabled) {
       if (ids.length) throw new VendixHttpException(ErrorCodes.OPT_DISABLED);
       return EMPTY;
     }
-    if (channel === 'ecommerce' && !(await this.productOptions.isAllowedOnline(store_id))) {
+    if (
+      channel === 'ecommerce' &&
+      !(preloaded
+        ? preloaded.allowed_online
+        : await this.productOptions.isAllowedOnline(store_id))
+    ) {
       if (ids.length) throw new VendixHttpException(ErrorCodes.OPT_ONLINE_DISABLED);
       return EMPTY;
     }
-    const groups = (await this.productOptions.applicableForProduct(store_id, product_id, {
-      withCost: false,
-      client,
-    })) as unknown as GroupRules[];
+    const groups = (preloaded
+      ? (preloaded.groupsByProduct.get(product_id) ?? [])
+      : await this.productOptions.applicableForProduct(store_id, product_id, {
+          withCost: false,
+          client,
+        })) as unknown as GroupRules[];
     if (!groups.length && !ids.length) return EMPTY;
     return resolveOptionSelection(groups, ids, line_quantity);
   }

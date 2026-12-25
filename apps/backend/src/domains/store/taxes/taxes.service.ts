@@ -502,15 +502,22 @@ export class TaxesService {
       };
     }
 
-    const [taxCategories, total] = await Promise.all([
-      this.prisma.tax_categories.findMany({
-        where,
-        skip,
-        take: limit,
-        include: { tax_rates: true },
-      }),
-      this.prisma.tax_categories.count({ where }),
-    ]);
+    const rows = this.prisma.tax_categories.findMany({
+      where,
+      skip,
+      take: limit,
+      include: { tax_rates: true },
+    });
+    // Los selectores piden la lista completa (100 o más por página): si cabe en
+    // la primera página, contarla aparte repite la misma lectura.
+    const wholeList = skip === 0 && limit >= 100 ? await rows : null;
+    const [taxCategories, total] =
+      wholeList && wholeList.length < limit
+        ? [wholeList, wholeList.length]
+        : await Promise.all([
+            wholeList ?? rows,
+            this.prisma.tax_categories.count({ where }),
+          ]);
 
     return {
       data: taxCategories,

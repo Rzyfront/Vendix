@@ -5021,7 +5021,7 @@ export class OrderFlowService {
   /**
    * B4 (release-855) — the same "does this order have an electronic sales
    * invoice already on its way to/accepted by DIAN" question `orders.service
-   * .ts:findActiveSalesInvoice` answers, duplicated here (not imported)
+   * .ts:loadOrderInvoiceFacts` (`activeSalesInvoice`) answers, duplicated here (not imported)
    * because `OrdersService` already depends on `OrderFlowService`
    * (`forceOrderState`) — importing it back would create a circular
    * provider dependency. `draft` is the only status that still allows a

@@ -1539,6 +1539,199 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
     });
   });
 
+  describe('QUI-1396 — resumen con IA: reutilizar, regenerar y reconectar', () => {
+    type Chunk = { type: string; content?: string; error?: string };
+    let row: Record<string, unknown>;
+    let runStream: jest.Mock;
+
+    /** IA de mentira: un texto distinto por llamada, con pausa opcional. */
+    const aiAnswering = (gate: Promise<void> = Promise.resolve()) => {
+      let calls = 0;
+      runStream = jest.fn(async function* () {
+        const n = ++calls;
+        yield { type: 'text', content: `Resumen ${n} ` };
+        await gate;
+        yield { type: 'text', content: 'listo.' };
+        yield { type: 'done' };
+      });
+      (service as any).aiEngine = { runStream, run: jest.fn() };
+    };
+    const collect = (options?: { regenerate?: boolean }): Promise<Chunk[]> =>
+      new Promise((resolve) => {
+        const acc: Chunk[] = [];
+        service.streamClosingSummary(SESSION_ID, options).subscribe({
+          next: (e) => acc.push(JSON.parse(e.data as string)),
+          complete: () => resolve(acc),
+        });
+      });
+    const text = (chunks: Chunk[]) => chunks.map((c) => c.content ?? '').join('');
+    const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+    beforeEach(() => {
+      row = {
+        ...OPEN_SESSION,
+        status: 'closed',
+        actual_closing_amount: 127000,
+        movements: REPRO_MOVEMENTS,
+        ai_summary: null,
+        ai_summary_fingerprint: null,
+      };
+      // La fila «vive»: lo que se guarda es lo que lee la siguiente apertura.
+      prismaMock.cash_register_sessions.findFirst.mockImplementation(async () => ({ ...row }));
+      prismaMock.cash_register_sessions.updateMany.mockImplementation(async ({ data }: any) => {
+        Object.assign(row, data);
+        return { count: 1 };
+      });
+      aiAnswering();
+    });
+
+    it('volver a abrirlo muestra el guardado, idéntico, sin llamar a la IA', async () => {
+      const first = await collect();
+      const second = await collect();
+
+      expect(runStream).toHaveBeenCalledTimes(1);
+      expect(text(first)).toBe('Resumen 1 listo.');
+      expect(second).toEqual([
+        { type: 'text', content: 'Resumen 1 listo.' },
+        { type: 'done' },
+      ]);
+    });
+
+    it('«Generar de nuevo» llama a la IA y reemplaza el guardado', async () => {
+      await collect();
+      const again = await collect({ regenerate: true });
+
+      expect(runStream).toHaveBeenCalledTimes(2);
+      expect(text(again)).toBe('Resumen 2 listo.');
+      expect(row.ai_summary).toBe('Resumen 2 listo.');
+    });
+
+    it('si el cierre cambió (o el resumen es anterior a la huella) se genera otro', async () => {
+      await collect();
+      row.movements = [
+        ...REPRO_MOVEMENTS,
+        { type: 'refund', amount: 5000, payment_method: 'cash' },
+      ];
+      expect(text(await collect())).toBe('Resumen 2 listo.');
+
+      row.ai_summary_fingerprint = null;
+      expect(text(await collect())).toBe('Resumen 3 listo.');
+    });
+
+    it('una conexión que se corta y vuelve se une a la misma generación, que igual se guarda', async () => {
+      let release!: () => void;
+      aiAnswering(new Promise<void>((resolve) => (release = resolve)));
+
+      const cut = service.streamClosingSummary(SESSION_ID).subscribe();
+      await settle();
+      cut.unsubscribe();
+      const back = collect();
+      await settle();
+      release();
+
+      expect(text(await back)).toBe('Resumen 1 listo.');
+      expect(runStream).toHaveBeenCalledTimes(1);
+      expect(row.ai_summary).toBe('Resumen 1 listo.');
+    });
+
+    it('un resumen sin texto de la IA no se reutiliza', async () => {
+      row.summary = { pending_orders_snapshot: { status: 'tracked', rows: [] } };
+      runStream = jest.fn(async function* () {
+        yield { type: 'done' };
+      });
+      (service as any).aiEngine = { runStream, run: jest.fn() };
+
+      await collect();
+      expect(row.ai_summary).toContain('No quedaron órdenes pendientes.');
+      expect(row.ai_summary_fingerprint).toBeNull();
+      await collect();
+      expect(runStream).toHaveBeenCalledTimes(2);
+    });
+
+    it('un error de la IA llega a la pantalla y no se guarda', async () => {
+      runStream = jest.fn(async function* () {
+        yield { type: 'error', error: 'Sin cupo' };
+      });
+      (service as any).aiEngine = { runStream, run: jest.fn() };
+
+      expect(await collect()).toEqual([{ type: 'error', error: 'Sin cupo' }]);
+      expect(row.ai_summary).toBeNull();
+    });
+
+    it('reconectar mientras se regenera sigue el nuevo, no el guardado', async () => {
+      await collect();
+      let release!: () => void;
+      aiAnswering(new Promise<void>((resolve) => (release = resolve)));
+
+      const cut = service.streamClosingSummary(SESSION_ID, { regenerate: true }).subscribe();
+      await settle();
+      cut.unsubscribe();
+      row.ai_summary = 'Resumen viejo';
+      const back = collect();
+      await settle();
+      release();
+
+      expect(text(await back)).toBe('Resumen 1 listo.');
+      expect(runStream).toHaveBeenCalledTimes(1);
+    });
+
+    describe('IA colgada', () => {
+      const STALLED = expect.stringContaining('tardó demasiado');
+      beforeEach(() => jest.useFakeTimers({ doNotFake: ['setImmediate'] }));
+      afterEach(() => jest.useRealTimers());
+
+      it('avisa al minuto, cancela la llamada y reintentar empieza de nuevo', async () => {
+        aiAnswering(new Promise<void>(() => undefined));
+        const run = (service as any).aiEngine.run;
+
+        const hung = collect();
+        await settle();
+        await jest.advanceTimersByTimeAsync(60_000);
+
+        expect((await hung).at(-1)).toEqual({ type: 'error', error: STALLED });
+        expect((runStream.mock.calls[0] as any[])[3].signal.aborted).toBe(true);
+        expect(run).not.toHaveBeenCalled();
+        expect(row.ai_summary).toBeNull();
+
+        aiAnswering();
+        expect(text(await collect())).toBe('Resumen 1 listo.');
+        expect(runStream).toHaveBeenCalledTimes(1);
+      });
+
+      it('el plazo vuelve a empezar con cada texto: uno lento pero vivo termina', async () => {
+        runStream = jest.fn(async function* () {
+          for (const content of ['a', 'b', 'c']) {
+            await new Promise((resolve) => setTimeout(resolve, 45_000));
+            yield { type: 'text', content };
+          }
+          yield { type: 'done' };
+        });
+        (service as any).aiEngine = { runStream, run: jest.fn() };
+
+        const slow = collect();
+        await settle();
+        await jest.advanceTimersByTimeAsync(135_000);
+
+        expect(text(await slow)).toBe('abc');
+      });
+
+      it('el intento sin streaming tiene el mismo plazo', async () => {
+        runStream = jest.fn(async function* () {
+          throw new Error('sin streaming');
+        });
+        const run = jest.fn(() => new Promise(() => undefined));
+        (service as any).aiEngine = { runStream, run };
+
+        const hung = collect();
+        await settle();
+        await jest.advanceTimersByTimeAsync(60_000);
+
+        expect(await hung).toEqual([{ type: 'error', error: STALLED }]);
+        expect(run).toHaveBeenCalledTimes(1);
+      });
+    });
+  });
+
   describe('getCloseReport — cierre consolidado', () => {
     const ORDER_A = 501; // con domicilio con impuesto
     const ORDER_B = 502; // reembolsada

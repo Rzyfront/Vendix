@@ -7,6 +7,27 @@
   width: 100%;
 }
 
+// QUI-1387 — «Alinear mesas», solo al editar el plano.
+.align-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+
+.align-scope {
+  flex: 1 1 10rem;
+  max-width: 16rem;
+}
+
+.align-status {
+  flex: 1 1 10rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
 .canvas-controls {
   position: absolute;
   top: 0.5rem;
@@ -186,6 +207,36 @@
   }
 
   > * { flex-shrink: 0; }
+
+  &.is-scoped {
+    outline: 3px solid var(--color-primary);
+    outline-offset: 2px;
+  }
+
+  &.is-dragging {
+    z-index: 3;
+    opacity: 0.85;
+    transition: none;
+  }
+}
+
+// Ayudas del arrastre: guías con las vecinas y hueco donde quedará la mesa.
+.guide {
+  position: absolute;
+  z-index: 4;
+  pointer-events: none;
+  background: var(--color-primary);
+}
+.guide--vertical { width: 2px; margin-left: -1px; }
+.guide--horizontal { height: 2px; margin-top: -1px; }
+
+.drop-spot {
+  position: absolute;
+  box-sizing: border-box;
+  pointer-events: none;
+  border: 2px dashed var(--color-primary);
+  border-radius: 30px;
+  background: rgba(var(--color-primary-rgb), 0.1);
 }
 
 // Misma idea sobre fondo oscuro: menos color, para que la letra clara se lea.
