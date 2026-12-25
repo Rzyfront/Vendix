@@ -317,7 +317,7 @@ function previewOf(h: ReturnType<typeof setup>) {
     actions: (sourceIds: number[]) => view.actionsOf(run, sourceIds.map((id) => h.source(id)), true, null),
     source: (id: number) => view.sourceView(h.source(id), sourceFailuresOf(h.run().error_detail)),
     issues: (row: Record<string, unknown>) =>
-      view.rowView(row, { layout_ops: null }, [], { labels: new Map(), before: new Map() }).issues,
+      view.rowView(row, { layout_ops: null }, [], { labels: new Map(), before: new Map(), existing: new Map() }).issues,
   };
 }
 

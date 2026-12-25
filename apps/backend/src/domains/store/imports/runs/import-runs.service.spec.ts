@@ -168,7 +168,6 @@ describe('ImportRunsService', () => {
   let redis: FakeRedis;
   let moves: ImportRunMove[];
   let service: ImportRunsService;
-  let aiLane: { removeResume: jest.Mock };
 
   const seedRun = (over: Row = {}): Row => {
     const row = {
@@ -199,7 +198,6 @@ describe('ImportRunsService', () => {
     audit = { log: jest.fn(async () => undefined) };
     redis = new FakeRedis();
     moves = [];
-    aiLane = { removeResume: jest.fn(async () => true) };
     service = new ImportRunsService(
       prisma as any,
       queue as any,
@@ -207,7 +205,6 @@ describe('ImportRunsService', () => {
       audit as any,
       redis as any,
       { afterMove: jest.fn(async (m: ImportRunMove) => void moves.push(m)) } as never,
-      aiLane as never,
     );
   });
 
@@ -487,25 +484,6 @@ describe('ImportRunsService', () => {
       }
       // Each won move is reported once (bell / finished event, u2-07).
       expect(moves.map((m) => `${m.from.status}→${m.to.status}`)).toEqual(['ready→cancelled', 'needs_input→cancelled']);
-    });
-
-    it('en pausa por saldo de IA quita el job de reanudación programada de esa pausa (§13.3); en otros motivos no lo busca', async () => {
-      seedRun({ status: 'needs_input', needs_input_reason: 'ai_quota', ai_pause_seq: 2 });
-      expect((await as({}, () => service.cancel(PUBLIC_ID))).status).toBe('cancelled');
-      expect(aiLane.removeResume.mock.calls).toEqual([[PUBLIC_ID, 2]]);
-
-      aiLane.removeResume.mockClear();
-      state.runs.length = 0;
-      seedRun({ status: 'needs_input', needs_input_reason: 'decisions', ai_pause_seq: 2 });
-      await as({}, () => service.cancel(PUBLIC_ID));
-      expect(aiLane.removeResume).not.toHaveBeenCalled();
-    });
-
-    it('si Redis no deja quitar ese job, la importación queda descartada igual (la barrera del job lo detiene)', async () => {
-      seedRun({ status: 'needs_input', needs_input_reason: 'ai_quota', ai_pause_seq: 1 });
-      aiLane.removeResume.mockRejectedValue(new Error('redis'));
-      expect((await as({}, () => service.cancel(PUBLIC_ID))).status).toBe('cancelled');
-      expect(audit.log).toHaveBeenCalledTimes(1);
     });
 
     it('needs_input(approval) no se cancela aquí: es de la carga (ImportRunControlService)', async () => {
