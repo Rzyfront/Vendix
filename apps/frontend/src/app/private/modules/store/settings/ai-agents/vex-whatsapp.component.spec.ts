@@ -3,7 +3,7 @@ import { provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { provideRouter } from '@angular/router';
-import { Subject, of, throwError } from 'rxjs';
+import { Subject, of } from 'rxjs';
 
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { DialogService } from '../../../../../shared/components/dialog/dialog.service';
@@ -106,8 +106,11 @@ describe('Vex por WhatsApp en la configuración de Vex (QUI-1380)', () => {
 
   it('si no se guarda, vuelve a como estaba', () => {
     render(ON);
-    api.setChat.and.returnValue(throwError(() => new HttpErrorResponse({ status: 500 })));
+    const answer = new Subject<StoreWhatsappView>();
+    api.setChat.and.returnValue(answer);
     toggle('Aprobar cambios por el chat')!.click();
+    fixture.detectChanges();
+    answer.error(new HttpErrorResponse({ status: 500 }));
     fixture.detectChanges();
     expect(api.setChat).toHaveBeenCalledOnceWith('approvals', true);
     expect(toggle('Aprobar cambios por el chat')!.getAttribute('aria-pressed')).toBe('false');

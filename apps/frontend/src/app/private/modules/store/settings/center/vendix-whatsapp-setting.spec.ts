@@ -3,7 +3,7 @@ import { WritableSignal, provideZonelessChangeDetection, signal } from '@angular
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { provideRouter } from '@angular/router';
-import { of, throwError } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { DialogService } from '../../../../../shared/components/dialog/dialog.service';
@@ -102,8 +102,12 @@ describe('Avisos por WhatsApp en Configuración (QUI-1380)', () => {
 
   it('si no se guarda, vuelve a como estaba', () => {
     const fixture = render(store());
-    api.setStore.and.returnValue(throwError(() => new HttpErrorResponse({ status: 500 })));
+    const answer = new Subject<StoreWhatsappView>();
+    api.setStore.and.returnValue(answer);
     toggle(fixture).click();
+    fixture.detectChanges();
+    expect(toggle(fixture).getAttribute('aria-pressed')).toBe('false');
+    answer.error(new HttpErrorResponse({ status: 500 }));
     fixture.detectChanges();
     expect(toggle(fixture).getAttribute('aria-pressed')).toBe('true');
     expect(toast.error).toHaveBeenCalledTimes(1);
