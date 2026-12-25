@@ -498,6 +498,9 @@ describeDestructiveE2E('u3-04 · party targets through the real runner (Postgres
     const linked = items.find((i) => i.action === 'linked');
     expect(linked?.entity_id).toBe(sisterId);
     const planId = items.find((i) => i.entity === 'membership_plans')?.entity_id as number;
+    // The plan is of both members: undoing the row of one does not take it (§9.5).
+    const shared = items.filter((i) => i.group_key === `ref:membership_plans:${planId}`);
+    expect(shared.map((i) => i.entity)).toEqual(['membership_plans']);
     const createdId = items.find((i) => i.entity === 'customers' && i.action === 'created')
       ?.entity_id as number;
     expect(

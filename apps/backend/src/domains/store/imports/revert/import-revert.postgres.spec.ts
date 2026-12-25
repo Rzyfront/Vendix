@@ -1,0 +1,1059 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+jest.mock('bullmq', () => jest.requireActual('../apply/import-apply.fakes-spec').bullmqDouble());
+
+import * as fs from 'fs';
+import * as path from 'path';
+import type { TestingModule } from '@nestjs/testing';
+import type { Prisma } from '@prisma/client';
+import { RequestContextService } from '@common/context/request-context.service';
+import { DefaultChartOfAccountsSeederService } from '@common/services/default-chart-of-accounts-seeder.service';
+import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import { closeTwoStoreHarness, withTwoStores, type HarnessRun, type TwoStoreHarness } from '../../../../../test/imports/two-store.harness';
+import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../testing/destructive-e2e.guard';
+import { CostingMethodResolverService } from '../../inventory/shared/services/costing-method-resolver.service';
+import { CostingService } from '../../inventory/shared/services/costing.service';
+import { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
+import { MenuItemsImportTargetAdapter } from '../adapters/menu-items-import-target.adapter';
+import { PriceTierOverridesImportTarget } from '../adapters/price-tier-overrides.import-target';
+import { RecipesImportTargetAdapter } from '../adapters/recipes-import-target.adapter';
+import { ServicesImportTargetAdapter } from '../adapters/services-import-target.adapter';
+import { FakeRedis, FixedPermissions, ManualSignals } from '../apply/import-apply.fakes-spec';
+import { ImportApplyLockService } from '../apply/import-apply-lock.service';
+import { bulkImportApp } from '../apply/import-apply.module.fakes-spec';
+import { PrismaImportApplyTransactions, SystemImportApplyClock } from '../apply/import-apply.providers';
+import { ImportApplyReconciler } from '../apply/import-apply.reconciler';
+import { ImportApplyRepository, type ImportApplyDb } from '../apply/import-apply.repository';
+import { ImportApplyRunner } from '../apply/import-apply.runner';
+import type { ImportApplyHandler, ImportApplyJobData } from '../apply/import-apply.types';
+import { IMPORT_ENABLED_SCOPE, type ImportTransactionOptions } from '../contracts/import-decisions';
+import type { ImportTargetKey } from '../contracts/imports-contract';
+import { ImportTargetRegistry } from '../registry/import-target-registry';
+import { PrismaImportRevertInterruptedPages } from './import-revert-interrupted';
+import { ImportRevertRunner } from './import-revert.runner';
+import { PosteriorActivityProbe } from './posterior-activity.probe';
+import {
+  ImportRevertEngine,
+  ImportRevertQueuePort,
+  ImportRevertService,
+  PrismaImportRevertStore,
+  PrismaImportRevertTransactions,
+  isRevertSerializationFailure,
+  type ImportRevertJobData,
+  type ImportRevertRequest,
+  type ImportRevertRunRow,
+} from './import-revert.service';
+
+/**
+ * u3-13 · deshacer una importación, contra Postgres real (odd/tasks/
+ * importador-universal.md §9.1–§9.5, §13.4; D2, S6, S7).
+ *
+ * Como dueño de una tienda, quiero deshacer una importación —también la que
+ * se cortó a la mitad— y que la tienda quede como estaba, para no buscar a
+ * mano lo que se alcanzó a crear.
+ *
+ * Pasos en pantalla: Importar → Cargar → el servidor se cae → la importación
+ * queda «Incompleta» → «Deshacer» → la vista previa cuenta todo lo que se
+ * creó → «Deshacer» → ya no hay nada de ese archivo en la tienda.
+ *
+ * The REAL `BulkImportModule` graph, load and undo. Its writers commit on
+ * their own, so rows stay, with unique tags, in the disposable database; the
+ * SQL of the store runs in the two-store harness, which rolls back.
+ *
+ *   VENDIX_DESTRUCTIVE_E2E=1 DATABASE_URL=postgresql://…/vendix_db_test \
+ *     npx jest --config jest.isolated.config.js --runInBand --runTestsByPath \
+ *     src/domains/store/imports/revert/import-revert.postgres.spec.ts
+ */
+
+type Data = Record<string, unknown>;
+interface SpecStore {
+  organization_id: number;
+  store_id: number;
+  user_id: number;
+}
+
+const JOB = 'import-apply-u313';
+const HOUR = 3_600_000;
+const migration = (name: string): string =>
+  fs.readFileSync(path.resolve(__dirname, `../../../../../prisma/migrations/${name}/migration.sql`), 'utf8');
+const INDEXES: string[] = [
+  ...(migration('20270315090000_import_gateway_tables_v2').match(/CREATE (?:UNIQUE )?INDEX IF NOT EXISTS "import_[^"]+"[^;]*WHERE[^;]*;/g) ?? []),
+  ...(migration('20270306090100_drop_legacy_org_unique_indexes').match(/CREATE UNIQUE INDEX IF NOT EXISTS "accounting_entries_[^"]*number[^"]*"[^;]*;/g) ?? []),
+];
+const TAG = `${process.pid}${Date.now().toString(36)}`;
+let sequence = 0;
+const uid = (): string => `${TAG}${++sequence}`;
+const digits = (): string => `${Date.now() % 10_000_000}${String(++sequence).padStart(3, '0')}`;
+
+/** The connection of a worker that dies right before its page commits. */
+class DyingTransactions extends PrismaImportApplyTransactions {
+  written = false;
+  private dead = false;
+
+  override base(): ImportApplyDb {
+    if (this.dead) throw new Error('worker killed');
+    return super.base();
+  }
+
+  override run<T>(fn: (tx: ImportApplyDb) => Promise<T>, options: ImportTransactionOptions): Promise<T> {
+    if (this.dead) throw new Error('worker killed');
+    return super.run(async (tx) => {
+      const out = await fn(tx);
+      if (this.written) {
+        this.dead = true;
+        throw new Error('worker killed');
+      }
+      return out;
+    }, options);
+  }
+}
+
+class MemoryQueue extends ImportRevertQueuePort {
+  readonly jobs: { data: ImportRevertJobData; id: string }[] = [];
+  async enqueue(data: ImportRevertJobData, id: string): Promise<void> {
+    this.jobs.push({ data, id });
+  }
+}
+
+const undoScope = IMPORT_ENABLED_SCOPE as { undo: boolean };
+const undoByDefault = undoScope.undo;
+
+describeDestructiveE2E('u3-13 · undo against Postgres', () => {
+  jest.setTimeout(180_000);
+
+  let app: TestingModule;
+  let prisma: StorePrismaService;
+  let registry: ImportTargetRegistry;
+  let a: SpecStore;
+  let b: SpecStore;
+  let service: ImportRevertService;
+  let runner: ImportRevertRunner;
+  let engine: ImportRevertEngine;
+  let queue: MemoryQueue;
+  const store = new PrismaImportRevertStore();
+
+  const db = () => prisma.withoutScope() as any;
+  const inStore = <T>(who: SpecStore, fn: () => Promise<T>): Promise<T> =>
+    RequestContextService.runIsolated({ ...who, is_super_admin: true, is_owner: true, roles: ['owner'], permissions: [], request_id: 'u313' } as any, fn);
+
+  async function createStore(label: string): Promise<SpecStore> {
+    const tag = `${label}-${uid()}`.toLowerCase();
+    const org = await db().organizations.create({ data: { name: `Org ${tag}`, slug: `org-${tag}`, email: `org-${tag}@harness.test` } });
+    const row = await db().stores.create({
+      data: { organization_id: org.id, name: `Store ${tag}`, slug: `store-${tag}`, tax_id: `9${Date.now()}`.slice(0, 9) },
+    });
+    const user = await db().users.create({
+      data: { organization_id: org.id, username: `owner-${tag}`, email: `owner-${tag}@harness.test`, first_name: 'Dueño', last_name: label, password: 'not-a-real-hash' },
+    });
+    await db().store_users.create({ data: { store_id: row.id, user_id: user.id } });
+    await db().inventory_locations.create({
+      data: { organization_id: org.id, store_id: row.id, name: `Bodega ${tag}`, code: `B-${tag}`, type: 'store', is_active: true, is_default: true },
+    });
+    const out = { organization_id: org.id, store_id: row.id, user_id: user.id };
+    await inStore(out, () =>
+      new DefaultChartOfAccountsSeederService(app.get(GlobalPrismaService, { strict: false }), app.get(FiscalScopeService, { strict: false })).seed({
+        organization_id: org.id,
+        store_id: row.id,
+      }),
+    );
+    return out;
+  }
+
+  /** `ahead` = products of another sheet of the same file, loaded first. */
+  async function createRun(who: SpecStore, target: ImportTargetKey, rows: Data[], movement = 'create', ahead: Data[] = [], aheadOf: ImportTargetKey = 'products'): Promise<ImportApplyJobData> {
+    const tenant = { store_id: who.store_id, organization_id: who.organization_id };
+    const run = await db().import_runs.create({
+      data: { ...tenant, user_id: who.user_id, number: ++sequence, status: 'queued', apply_job_id: JOB, confirmed_revision: 0 },
+    });
+    const source = await db().import_sources.create({
+      data: { ...tenant, run_id: run.id, file_name: 'carga.xlsx', sha256: 'a'.repeat(64), size_bytes: 1, storage_status: 'stored' },
+    });
+    const sheets = [
+      ...(ahead.length > 0 ? [{ target: aheadOf, movement: aheadOf === 'products' ? 'create' : movement, rows: ahead }] : []),
+      { target, movement, rows },
+    ];
+    for (const [n, sheet] of sheets.entries()) {
+      const key = `s${n + 1}`;
+      const table = await db().import_tables.create({
+        data: {
+          ...tenant,
+          run_id: run.id,
+          source_id: source.id,
+          table_key: key,
+          target_key: sheet.target,
+          movement: sheet.movement,
+          status: 'ready',
+          column_map: sheet.target === 'products' ? [{ column_index: 0, header: 'Cantidad', field: 'stock_quantity', movement: 'initial_stock' }] : [],
+          row_ledger: { received: sheet.rows.length, first_row: 1, last_row: sheet.rows.length, discarded: [] },
+        },
+      });
+      await db().import_staging_rows.createMany({
+        data: sheet.rows.map((data, i) => ({
+          ...tenant,
+          run_id: run.id,
+          table_id: table.id,
+          row_ref: `${source.id}:${key}:${i + 1}`,
+          row_number: i + 1,
+          group_key: `${source.id}:${key}:${i + 1}`,
+          action: 'create',
+          status: 'valid',
+          data: data as Prisma.InputJsonValue,
+        })),
+      });
+    }
+    return {
+      run_id: run.id,
+      public_id: run.public_id,
+      ...tenant,
+      user_id: who.user_id,
+      roles: ['owner'],
+      permissions: [],
+      request_id: `import-run-${run.public_id}`,
+      kind: 'confirm',
+      queued_attempts: 0,
+      enqueued_at: new Date().toISOString(),
+    } as ImportApplyJobData;
+  }
+
+  const load = (who: SpecStore, job: ImportApplyJobData, tx = new PrismaImportApplyTransactions(prisma)) =>
+    inStore(who, () =>
+      new ImportApplyRunner(
+        new ImportApplyRepository(),
+        new ImportApplyLockService(new FakeRedis() as any),
+        registry,
+        tx,
+        new FixedPermissions('all'),
+        new ManualSignals(),
+        new SystemImportApplyClock(),
+      ).execute(job, JOB),
+    );
+
+  /** The server dies with the page written and not committed; the minute pass leaves the run `partial`. */
+  async function cut(who: SpecStore, job: ImportApplyJobData, target: ImportTargetKey): Promise<void> {
+    const tx = new DyingTransactions(prisma);
+    const handler = registry.require(target) as unknown as ImportApplyHandler;
+    const write = handler.applyPage.bind(handler);
+    const spy = jest.spyOn(handler, 'applyPage').mockImplementation(async (rows, ctx) => {
+      const out = await write(rows, ctx);
+      tx.written = true;
+      return out;
+    });
+    await expect(load(who, job, tx)).rejects.toThrow('worker killed');
+    spy.mockRestore();
+    const reconciler = new ImportApplyReconciler(
+      new PrismaImportApplyTransactions(prisma),
+      new ImportApplyRepository(),
+      new ImportApplyLockService(new FakeRedis() as any),
+      { state: async () => null, deadlineAt: async () => null } as any,
+      new FakeRedis() as any,
+      registry,
+      {} as any,
+    );
+    await inStore(who, async () => reconciler.reconcileLoad((await runOf(job)) as any, new Date()));
+    expect(await runOf(job)).toMatchObject({ status: 'partial' });
+    // Only what was committed before the page (categories and brands) has its item.
+    expect((await itemsOf(job)).filter((i) => i.entity === target)).toEqual([]);
+  }
+
+  const runOf = (job: { run_id: number }): Promise<any> => db().import_runs.findUniqueOrThrow({ where: { id: job.run_id } });
+  /** Without the `bigint` ids: jest cannot send them from a worker when an assertion fails. */
+  const itemsOf = (job: { run_id: number }): Promise<any[]> =>
+    db().import_run_items.findMany({
+      where: { run_id: job.run_id },
+      select: { entity: true, entity_id: true, action: true, revert_status: true, revert_reason: true, revert_message: true },
+      orderBy: { id: 'asc' },
+    });
+  const rowsOf = (job: { run_id: number }): Promise<any[]> =>
+    db().import_staging_rows.findMany({ where: { run_id: job.run_id }, orderBy: { id: 'asc' } });
+  const outcomesOf = async (job: { run_id: number }): Promise<string[]> =>
+    (await db().import_row_outcomes.findMany({ where: { run_id: job.run_id }, orderBy: { row_number: 'asc' } })).map((r: any) => r.outcome);
+
+  const preview = (who: SpecStore, job: ImportApplyJobData, request: ImportRevertRequest = { scope: 'all' }) =>
+    inStore(who, () => service.preview(job.public_id, request));
+  async function undo(who: SpecStore, job: ImportApplyJobData, request: ImportRevertRequest = { scope: 'all' }) {
+    await inStore(who, () => service.start(job.public_id, request));
+    const { data, id } = queue.jobs[queue.jobs.length - 1];
+    return inStore(who, () => runner.execute(data, id));
+  }
+  /** Doubles in this graph, like the costing method above: the real ones write the cost of the product. */
+  function realCosting(): void {
+    const global = app.get(GlobalPrismaService, { strict: false });
+    const scope = { getOperatingScope: async () => 'STORE' };
+    const adjustments = (registry.require('inventory_adjustments') as any).adjustments;
+    const costing = new CostingService(prisma, global, scope as any);
+    jest.replaceProperty(adjustments, 'costingService', costing);
+    jest.replaceProperty(adjustments, 'costingMethodResolver', new CostingMethodResolverService(global));
+    jest.replaceProperty(adjustments.stockLevelManager, 'costingService', costing);
+  }
+  /** A published flow governs the adjustments of the store from now on. */
+  async function govern(who: SpecStore, tag: string): Promise<void> {
+    await db().stores.update({ where: { id: who.store_id }, data: { industries: ['administration'] } });
+    const definition = await db().workflow_definitions.create({
+      data: {
+        organization_id: who.organization_id, store_id: who.store_id, key: `govern-${tag}`,
+        created_by_user_id: who.user_id, name: 'Aprobar ajustes', status: 'active',
+      },
+    });
+    const version = await db().workflow_versions.create({
+      data: {
+        store_id: who.store_id, definition_id: definition.id, version: 1, published_by_user_id: who.user_id,
+        schema_version: 'vendix.workflow/v1', definition_hash: 'b'.repeat(64),
+        definition: { governs: { operation: 'inventory_adjustment.create', min_amount: 0 } },
+      },
+    });
+    await db().workflow_definitions.update({ where: { id: definition.id }, data: { published_version_id: version.id } });
+  }
+  const failure = async (promise: Promise<unknown>): Promise<any> =>
+    promise.then(
+      () => {
+        throw new Error('expected a failure');
+      },
+      (error) => error,
+    );
+
+  const detailsOf = (error: any) => error.getResponse().details;
+
+  const products = (tag: string): Data[] => {
+    const product = (n: number, extra: Data = {}): Data => ({
+      name: `PRODUCTO ${tag} n.º ${n}`,
+      sku: `P-${tag}-${n}`,
+      barcode: `77${digits()}`,
+      base_price: 12_500,
+      cost_price: 4_000 + n,
+      stock_quantity: 5 + n,
+      category_names: `Categoría ${tag}`,
+      brand_name: `Marca ${tag}`,
+      ...extra,
+    });
+    return [
+      product(1),
+      product(2, { stock_quantity: null }),
+      { parent_sku: `P-${tag}-2`, sku: `P-${tag}-2-S`, variant_size: 'S', base_price: 13_000, cost_price: 4_100, stock_quantity: 3 },
+      product(3),
+    ];
+  };
+  const suppliers = (tag: string): Data[] =>
+    [1, 2, 3].map((n) => ({ name: `Proveedor ${tag} ${n}`, code: `PR-${tag}-${n}`, tax_id: `8${digits()}`, email: `p${n}-${tag}@harness.test`.toLowerCase() }));
+  const customers = (tag: string): Data[] =>
+    [1, 2, 3].map((n) => ({
+      first_name: `Ana ${n}`,
+      last_name: `Prueba${tag}`,
+      email: `c${n}-${tag}@harness.test`.toLowerCase(),
+      document_type: 'CC',
+      document_number: `1${digits().slice(-9)}`,
+      phone: `3${digits().slice(-9)}`,
+    }));
+  const makers = { products, suppliers, customers };
+
+  /** Records of the file the store still shows. */
+  async function shown(who: SpecStore, target: keyof typeof makers, rows: Data[]): Promise<number> {
+    if (target === 'products') {
+      return db().products.count({
+        where: { store_id: who.store_id, sku: { in: rows.filter((r) => !r.parent_sku).map((r) => r.sku) }, state: { not: 'archived' } },
+      });
+    }
+    if (target === 'suppliers') {
+      return db().suppliers.count({
+        where: { organization_id: who.organization_id, code: { in: rows.map((r) => r.code) }, state: { not: 'archived' }, is_active: true },
+      });
+    }
+    return db().users.count({
+      where: { email: { in: rows.map((r) => r.email) }, state: { not: 'archived' }, store_users: { some: { store_id: who.store_id } } },
+    });
+  }
+
+  beforeAll(async () => {
+    assertDisposableDatabase();
+    ({ app } = await bulkImportApp());
+    prisma = app.get(StorePrismaService, { strict: false });
+    registry = app.get(ImportTargetRegistry, { strict: false });
+    for (const sql of INDEXES) await db().$executeRawUnsafe(sql);
+    const role = { name: 'customer', organization_id: null, is_system_role: true };
+    if (!(await db().roles.findFirst({ where: role }))) await db().roles.create({ data: role });
+    a = await createStore('A');
+    b = await createStore('B');
+    const clock = new SystemImportApplyClock();
+    const tx = new PrismaImportRevertTransactions(prisma);
+    queue = new MemoryQueue();
+    engine = new ImportRevertEngine(registry, store, tx, clock);
+    const pages = new PrismaImportRevertInterruptedPages(new ImportApplyRepository(), registry);
+    service = new ImportRevertService(engine, store, tx, queue, clock, { notify: async () => [] } as any, pages);
+    runner = new ImportRevertRunner(
+      engine,
+      store,
+      tx,
+      new ImportApplyLockService(new FakeRedis() as any),
+      new FixedPermissions('all'),
+      new ManualSignals(),
+      clock,
+    );
+  });
+  beforeEach(() => {
+    undoScope.undo = true;
+    // Global in the application, a double in this graph: the real one, for the stock the undo takes out.
+    const costing = new CostingMethodResolverService(app.get(GlobalPrismaService, { strict: false }));
+    jest
+      .spyOn(StockLevelManager.prototype as any, 'resolveCostingMethodForStockUpdate')
+      .mockImplementation((tx: any) => costing.resolveCostingMethod(a.organization_id, a.store_id, tx));
+  });
+  afterEach(() => {
+    undoScope.undo = undoByDefault;
+    jest.restoreAllMocks();
+  });
+  afterAll(async () => {
+    await closeTwoStoreHarness();
+    await prisma?.$disconnect();
+    await app?.close();
+  });
+
+  // ─── The whole way ────────────────────────────────────────────────────────
+
+  describe.each(['products', 'suppliers', 'customers'] as const)('%s', (target) => {
+    it('a finished load is undone whole; undoing it again answers 409', async () => {
+      const rows = makers[target](uid());
+      const heads = rows.filter((r) => !r.parent_sku).length;
+      const job = await createRun(a, target, rows);
+      expect(await load(a, job)).toBe('completed');
+      expect(await shown(a, target, rows)).toBe(heads);
+      const items = await itemsOf(job);
+
+      const seen = await preview(a, job);
+      expect(seen.preview).toMatchObject({ to_revert: items.length, blocked_total: 0, unavailable: 0, unrecognised: 0 });
+      expect(await undo(a, job)).toBe('reverted');
+
+      expect(await shown(a, target, rows)).toBe(0);
+      expect((await itemsOf(job)).map((i) => i.revert_status)).toEqual(items.map(() => 'reverted'));
+      expect((await failure(preview(a, job))).getStatus()).toBe(409);
+    });
+
+    it('a load cut before its page committed is undone without «Continuar»: no record stays unexplained', async () => {
+      const rows = makers[target](uid());
+      const heads = rows.filter((r) => !r.parent_sku).length;
+      const job = await createRun(a, target, rows);
+      await cut(a, job, target);
+      expect(await shown(a, target, rows)).toBe(heads);
+
+      const before = await itemsOf(job);
+      const seen = await preview(a, job);
+      expect(seen.preview.to_revert).toBeGreaterThanOrEqual(rows.length);
+      expect(seen.preview).toMatchObject({ blocked_total: 0, unrecognised: 0 });
+      // Read only: neither an item nor a result.
+      expect(await itemsOf(job)).toEqual(before);
+      expect((await rowsOf(job)).every((r) => r.action === 'create')).toBe(true);
+
+      expect(await undo(a, job)).toBe('reverted');
+      expect(await shown(a, target, rows)).toBe(0);
+      expect(await outcomesOf(job)).toEqual(rows.map(() => 'created'));
+      expect((await itemsOf(job)).every((i) => i.revert_status === 'reverted')).toBe(true);
+    });
+  });
+
+  it('a record of the cut page changed by hand: «Continuar» first; past that moment the undo leaves it to check', async () => {
+    const rows = suppliers(uid());
+    const job = await createRun(a, 'suppliers', rows);
+    await cut(a, job, 'suppliers');
+    await db().suppliers.updateMany({ where: { code: rows[0].code as string, organization_id: a.organization_id }, data: { tax_id: `7${digits()}` , name: 'Otro nombre' } });
+
+    const error = await failure(inStore(a, () => service.start(job.public_id, { scope: 'all' })));
+    expect([error.getStatus(), detailsOf(error)]).toEqual([409, { reason: 'continue_first', rows: 1 }]);
+    expect(await itemsOf(job)).toEqual([]);
+
+    await db().import_runs.update({ where: { id: job.run_id }, data: { undo_until: new Date(Date.now() + HOUR / 2) } });
+    const seen = await preview(a, job);
+    expect(seen.summary).toBe('Se desharán 2 · 1 para revisar');
+    expect(await undo(a, job)).toBe('reverted');
+    expect(await shown(a, 'suppliers', rows)).toBe(1);
+    expect((await rowsOf(job))[0].errors.at(-1).code).toBe('IMPORT_ROW_INTERRUPTED');
+    expect(await outcomesOf(job)).toEqual(['error', 'created', 'created']);
+  });
+
+  it('marked rows that are not in the file any more: said, never in silence, and the undo does not wait for them', async () => {
+    const rows = suppliers(uid());
+    const job = await createRun(a, 'suppliers', rows);
+    await cut(a, job, 'suppliers');
+    const [first] = await rowsOf(job);
+    await db().import_staging_rows.delete({ where: { id: first.id } });
+    expect((await preview(a, job)).summary).toBe('Se desharán 2 · 1 para revisar');
+    expect(await inStore(a, () => service.start(job.public_id, { scope: 'all' }))).toMatchObject({ unrecognised: 1 });
+    const { data, id } = queue.jobs[queue.jobs.length - 1];
+    expect(await inStore(a, () => runner.execute(data, id))).toBe('reverted');
+    expect((await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id } })).page_mark).toBeNull();
+  });
+
+  it('a product knows its categories and its brand; undoing only the category drags it with its stock', async () => {
+    const tag = uid();
+    const job = await createRun(a, 'products', products(tag));
+    expect(await load(a, job)).toBe('completed');
+    const run = (await store.loadRun(db(), a.store_id, job.run_id)) as ImportRevertRunRow;
+    const items = await store.liveItems(db(), run);
+    const category = items.find((i) => i.entity === 'categories');
+    const brand = items.find((i) => i.entity === 'brands');
+    const heads = items.filter((i) => i.entity === 'products');
+    const refs = await store.references(db(), run, heads);
+    for (const head of heads) {
+      expect(refs.filter((r) => r.item_id === head.id)).toEqual(
+        expect.arrayContaining([
+          { item_id: head.id, entity: 'categories', entity_id: category?.entity_id },
+          { item_id: head.id, entity: 'brands', entity_id: brand?.entity_id },
+        ]),
+      );
+    }
+    const seen = await preview(a, job, { scope: 'modules', modules: ['categories'] });
+    expect(seen.preview.dragged.map((d) => d.target)).toEqual(expect.arrayContaining(['products', 'inventory_adjustments']));
+  });
+
+  it('undoing only a category leaves the products, sizes and stock of the others exactly as they were', async () => {
+    const tag = uid();
+    const all = products(tag);
+    // Product 1 uses another category; product 2 (with its size) and 3 stay in the first one.
+    all[0].category_names = `Otra ${tag}`;
+    const size: Data = { parent_sku: `P-${tag}-1`, sku: `P-${tag}-1-M`, variant_size: 'M', base_price: 13_000, cost_price: 4_100, stock_quantity: 7 };
+    all[0].stock_quantity = null;
+    const rows = [all[0], size, ...all.slice(1)];
+    const job = await createRun(a, 'products', rows);
+    expect(await load(a, job)).toBe('completed');
+    // A size the run added to a product that was already in the store.
+    const old = await db().products.create({ data: { store_id: a.store_id, name: `Viejo ${tag}`, slug: `viejo-${tag}`, base_price: 1 } });
+    const added = await db().product_variants.create({ data: { product_id: old.id, sku: `V-${tag}`, name: 'L' } });
+    const table = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id } });
+    await db().import_run_items.create({
+      data: {
+        run_id: job.run_id, store_id: a.store_id, organization_id: a.organization_id, table_id: table.id, row_ref: 'x:s1:99',
+        entity: 'product_variants', entity_id: added.id, action: 'created', movement: 'create', applied_at: new Date(),
+      },
+    });
+    const idOf = async (sku: string) => (await db().products.findFirstOrThrow({ where: { store_id: a.store_id, sku } })).id;
+    const kept = await db().product_variants.findFirstOrThrow({ where: { sku: `P-${tag}-1-M` } });
+    const category = await db().categories.findFirstOrThrow({ where: { store_id: a.store_id, name: `Categoría ${tag}` } });
+    const chosen = await db().import_run_items.findFirstOrThrow({ where: { run_id: job.run_id, entity: 'categories', entity_id: category.id } });
+
+    expect(await undo(a, job, { scope: 'items', item_ids: [Number(chosen.id)] })).toBe('partially_reverted');
+
+    const after = await itemsOf(job);
+    const undone = (entity: string) => after.filter((i) => i.entity === entity && i.revert_status === 'reverted').map((i) => i.entity_id);
+    expect(undone('categories')).toEqual([category.id]);
+    expect(undone('products').sort()).toEqual([await idOf(`P-${tag}-2`), await idOf(`P-${tag}-3`)].sort());
+    expect(undone('product_variants')).toHaveLength(1);
+    expect(undone('product_variants')).not.toContain(kept.id);
+    expect(after.every((i) => ['reverted', 'pending'].includes(i.revert_status))).toBe(true);
+    expect(await db().products.findUnique({ where: { id: await idOf(`P-${tag}-1`) } })).toMatchObject({ state: 'active' });
+    expect(await db().product_variants.count({ where: { id: { in: [kept.id, added.id] } } })).toBe(2);
+    const stock = await db().stock_levels.aggregate({ where: { product_variant_id: kept.id }, _sum: { quantity_on_hand: true } });
+    expect(Number(stock._sum.quantity_on_hand)).toBe(7);
+  });
+
+  it('what kept a product is solved: ONE retry takes it with its category and its brand', async () => {
+    const rows = products(uid());
+    const job = await createRun(a, 'products', rows);
+    expect(await load(a, job)).toBe('completed');
+    const where = { store_id: a.store_id, sku: rows[0].sku as string };
+    await db().products.updateMany({ where, data: { name: 'Nombre cambiado a mano' } });
+    expect(await undo(a, job)).toBe('partially_reverted');
+    const reasons = async () =>
+      Object.fromEntries((await itemsOf(job)).filter((i) => i.revert_status !== 'reverted').map((i) => [i.entity, i.revert_reason]));
+    expect(await reasons()).toMatchObject({ products: 'changed_after_import', categories: 'used_downstream', brands: 'used_downstream' });
+
+    await db().products.updateMany({ where, data: { name: rows[0].name as string } });
+    const before = await itemsOf(job);
+    const seen = await preview(a, job, { scope: 'all', retry: 'blocked' });
+    expect(seen.preview).toMatchObject({ to_revert: before.filter((i) => i.revert_status === 'blocked').length, blocked_total: 0 });
+    expect(await itemsOf(job)).toEqual(before);
+    expect(await undo(a, job, { scope: 'all', retry: 'blocked' })).toBe('reverted');
+    expect(await reasons()).toEqual({});
+    // The end of the undo stays written: the bar and its counts (§13.1).
+    const { stage_progress } = await runOf(job);
+    expect(stage_progress.filter((s: any) => s.stage === 'revert')).toEqual([
+      expect.objectContaining({ status: 'done', message: 'Deshecho', done: seen.preview.to_revert, total: seen.preview.to_revert }),
+    ]);
+    expect(await shown(a, 'products', rows)).toBe(0);
+  });
+
+  it('the same product loaded in two warehouses: choosing the first row takes the second, and the cost goes back', async () => {
+    const who = await createStore('C');
+    const tag = uid();
+    const second = await db().inventory_locations.create({
+      data: { organization_id: who.organization_id, store_id: who.store_id, name: `Norte ${tag}`, code: `N-${tag}`, type: 'store', is_active: true },
+    });
+    const first = await db().inventory_locations.findFirstOrThrow({ where: { store_id: who.store_id, is_default: true } });
+    // Initial stock only enters what the same import creates (u6-22).
+    const job = await createRun(
+      who,
+      'inventory_adjustments',
+      [
+        { sku: `B-${tag}`, quantity: 10, unit_cost: 10, location: first.code },
+        { sku: `B-${tag}`, quantity: 10, unit_cost: 20, location: second.code },
+      ],
+      'initial_stock',
+      [{ name: `Base ${tag}`, sku: `B-${tag}`, base_price: 100, cost_price: 5 }],
+    );
+    realCosting();
+    expect(await load(who, job)).toBe('completed');
+    const product = await db().products.findFirstOrThrow({ where: { store_id: who.store_id, sku: `B-${tag}` } });
+    const cost = async () => Number((await db().products.findUniqueOrThrow({ where: { id: product.id } })).cost_price);
+    expect(await cost()).not.toBe(5);
+    const items = await db().import_run_items.findMany({ where: { run_id: job.run_id, entity: 'inventory_adjustments' }, orderBy: { id: 'asc' } });
+    expect(items).toHaveLength(2);
+    const chosen: ImportRevertRequest = { scope: 'items', item_ids: [Number(items[0].id)] };
+    // One item reads the costs of the columns it wrote, also what the others wrote on them, and of no more.
+    await db().import_run_effects.create({
+      data: {
+        run_id: job.run_id, store_id: who.store_id, organization_id: who.organization_id, item_id: items[1].id,
+        kind: 'cost_price_change', ref_table: 'products', ref_id: 2_000_000_000, value_before: 1, value_after: 1, compensated_by_ref_id: 1,
+      },
+    });
+    const probe = await PosteriorActivityProbe.open([{ ...items[0], id: Number(items[0].id) } as any], { tx: db(), now: new Date() });
+    const read = async (list?: number[]) =>
+      (await probe!.loadCostEffects(list?.map((i) => ({ id: Number(items[i].id) }) as any)))
+        .filter((e) => e.ref_table === 'products')
+        .map((e) => [e.item_id, e.ref_id]);
+    const chain = items.map((i: any) => [Number(i.id), product.id]);
+    expect(await read([0])).toEqual(chain);
+    expect(await read([1])).toEqual([...chain, [Number(items[1].id), 2_000_000_000]]);
+    expect(await read()).toEqual(await read([1]));
+    expect(await read([])).toEqual([]);
+    expect((await preview(who, job, chosen)).preview).toMatchObject({
+      to_revert: 2, blocked_total: 0, dragged: [{ target: 'inventory_adjustments', count: 1 }],
+    });
+    expect(await undo(who, job, chosen)).toBe('partially_reverted');
+    expect((await itemsOf(job)).map((i) => [i.entity, i.revert_status])).toEqual([
+      ['products', 'pending'], ['inventory_adjustments', 'reverted'], ['inventory_adjustments', 'reverted'],
+    ]);
+    expect(await cost()).toBe(5);
+  });
+
+  describe('a size added to a product that was already in the store (§5.3.1)', () => {
+    async function added(who: SpecStore) {
+      const tag = uid();
+      const old = await db().products.create({
+        data: { store_id: who.store_id, name: `Camiseta ${tag}`, slug: `camiseta-${tag}`, sku: `T-${tag}`, base_price: 100, cost_price: 5, state: 'active', track_inventory: true },
+      });
+      const job = await createRun(
+        who,
+        'products',
+        [{ parent_sku: `T-${tag}`, sku: `T-${tag}-XL`, variant_size: 'XL', base_price: 13_000, cost_price: 4_100, stock_quantity: 6 }],
+        'upsert',
+      );
+      realCosting();
+      expect(await load(who, job)).toBe('completed');
+      const size = await db().product_variants.findFirstOrThrow({ where: { sku: `T-${tag}-XL` } });
+      expect(size.product_id).toBe(old.id);
+      const stock = async () =>
+        Number((await db().stock_levels.aggregate({ where: { product_variant_id: size.id }, _sum: { quantity_on_hand: true } }))._sum.quantity_on_hand ?? 0);
+      expect(await stock()).toBe(6);
+      const sizeItem = async () => (await itemsOf(job)).find((i) => i.entity === 'product_variants');
+      return { job, old, size, stock, sizeItem };
+    }
+    const ZEROED = { revert_status: 'blocked', revert_reason: 'used_downstream', revert_message: 'imports.revert.products.variant_zeroed' };
+
+    it('the undo leaves it in 0 and says «XL quedó en 0»', async () => {
+      const who = await createStore('T');
+      const { job, old, size, stock, sizeItem } = await added(who);
+      expect((await preview(who, job)).preview).toMatchObject({
+        to_revert: 1, blocked_total: 1, blocked: [expect.objectContaining({ revert_reason: 'used_downstream' })],
+      });
+      expect(await undo(who, job)).toBe('partially_reverted');
+      expect(await stock()).toBe(0);
+      expect(await db().product_variants.count({ where: { id: size.id } })).toBe(1);
+      expect(await db().products.findUnique({ where: { id: old.id } })).toMatchObject({ state: 'active' });
+      expect(await sizeItem()).toMatchObject(ZEROED);
+      // Trying again neither moves stock nor loses the text.
+      await undo(who, job, { scope: 'all', retry: 'blocked' });
+      expect(await stock()).toBe(0);
+      expect(await sizeItem()).toMatchObject(ZEROED);
+    });
+
+    it('sold afterwards: neither its stock nor the size are touched', async () => {
+      const who = await createStore('V');
+      const { job, old, size, stock, sizeItem } = await added(who);
+      const { id: location } = await db().inventory_locations.findFirstOrThrow({ where: { store_id: who.store_id, is_default: true } });
+      await db().stock_levels.updateMany({ where: { product_variant_id: size.id }, data: { quantity_on_hand: 5, quantity_available: 5 } });
+      await db().inventory_movements.create({
+        data: {
+          organization_id: who.organization_id, product_id: old.id, product_variant_id: size.id, from_location_id: location,
+          quantity: 1, movement_type: 'sale', created_at: new Date(Date.now() + 1000),
+        },
+      });
+      await undo(who, job);
+      expect(await stock()).toBe(5);
+      expect(await sizeItem()).toMatchObject({ ...ZEROED, revert_message: 'imports.revert.products.variant_used' });
+      expect((await itemsOf(job)).find((i) => i.entity === 'inventory_adjustments')).toMatchObject({ revert_reason: 'stock_moved_after' });
+    });
+  });
+
+  it('a store that asks for approval: requested, approved and tried again, the stock goes out once (SP21)', async () => {
+    const who = await createStore('G');
+    const tag = uid();
+    const product = await db().products.create({
+      data: { store_id: who.store_id, name: `Base ${tag}`, slug: `base-${tag}`, sku: `G-${tag}`, base_price: 100, cost_price: 5, state: 'active', track_inventory: true },
+    });
+    // A count of what the store already sells: initial stock only enters what the import creates (u6-22).
+    const { id: location_id } = await db().inventory_locations.findFirstOrThrow({ where: { store_id: who.store_id, is_default: true } });
+    await db().stock_levels.create({ data: { product_id: product.id, location_id, quantity_on_hand: 0, quantity_available: 0 } });
+    const job = await createRun(who, 'inventory_adjustments', [{ sku: `G-${tag}`, quantity: 10 }], 'stock_count');
+    realCosting();
+    expect(await load(who, job)).toBe('completed');
+    const stock = async () => {
+      const levels = await db().stock_levels.findMany({ where: { product_id: product.id } });
+      return levels.reduce((sum: number, l: any) => sum + Number(l.quantity_on_hand), 0);
+    };
+    expect(await stock()).toBe(10);
+
+    await govern(who, tag);
+
+    expect((await preview(who, job)).preview).toMatchObject({ to_revert: 0, blocked_total: 1, approval: { required: 1, requested: 0 } });
+    expect(await undo(who, job)).toBe('completed');
+    expect((await itemsOf(job)).map((i) => i.revert_reason)).toEqual(['approval_required']);
+    expect(await inStore(who, () => service.requestApproval(job.public_id))).toMatchObject({ required: 1, pending: 1 });
+    // Asked, not approved yet: still nothing goes out.
+    expect(await undo(who, job, { scope: 'all', retry: 'blocked' })).toBe('completed');
+    expect(await stock()).toBe(10);
+
+    const gates = () => db().workflow_approval_gates.findMany({ where: { store_id: who.store_id } });
+    expect(await gates()).toHaveLength(1);
+    await db().workflow_approval_gates.updateMany({ where: { store_id: who.store_id }, data: { status: 'approved' } });
+    expect((await preview(who, job, { scope: 'all', retry: 'blocked' })).preview).toMatchObject({ to_revert: 1, blocked_total: 0 });
+    expect(await undo(who, job, { scope: 'all', retry: 'blocked' })).toBe('reverted');
+    expect(await stock()).toBe(0);
+    expect(await db().inventory_adjustments.count({ where: { product_id: product.id } })).toBe(2);
+    expect((await gates()).map((g: any) => [g.status, g.consumed_at !== null])).toEqual([['approved', true]]);
+    expect((await failure(undo(who, job))).getStatus()).toBe(409);
+  });
+
+  it('two adjustments of one product and warehouse: one round of approvals is enough to undo both', async () => {
+    const who = await createStore('H');
+    const tag = uid();
+    const product = await db().products.create({
+      data: { store_id: who.store_id, name: `Doble ${tag}`, slug: `doble-${tag}`, sku: `D-${tag}`, base_price: 100, cost_price: 5, state: 'active', track_inventory: true },
+    });
+    const { id: location_id } = await db().inventory_locations.findFirstOrThrow({ where: { store_id: who.store_id, is_default: true } });
+    await db().stock_levels.create({ data: { product_id: product.id, location_id, quantity_on_hand: 0, quantity_available: 0 } });
+    // Two sheets: inside one, the repeated SKU is rejected.
+    const job = await createRun(who, 'inventory_adjustments', [{ sku: `D-${tag}`, quantity: 15 }], 'stock_count', [{ sku: `D-${tag}`, quantity: 10 }], 'inventory_adjustments');
+    realCosting();
+    expect(await load(who, job)).toBe('completed');
+    const stock = async () => Number((await db().stock_levels.findFirstOrThrow({ where: { product_id: product.id } })).quantity_on_hand);
+    expect([await stock(), (await itemsOf(job)).length]).toEqual([15, 2]);
+    await govern(who, tag);
+
+    expect((await preview(who, job)).preview).toMatchObject({ to_revert: 0, blocked_total: 2, approval: { required: 2, requested: 0 } });
+    await inStore(who, () => service.requestApproval(job.public_id));
+    const gates = () => db().workflow_approval_gates.findMany({ where: { store_id: who.store_id }, orderBy: { id: 'asc' } });
+    expect(await gates()).toHaveLength(2);
+    // Only one is approved: the preview says it without asking again.
+    await db().workflow_approval_gates.update({ where: { id: (await gates())[0].id }, data: { status: 'approved' } });
+    expect((await preview(who, job)).preview.approval).toMatchObject({ requested: 2, approved: 1, pending: 1 });
+    await db().workflow_approval_gates.updateMany({ where: { store_id: who.store_id }, data: { status: 'approved' } });
+    expect((await preview(who, job)).preview).toMatchObject({ to_revert: 2, blocked_total: 0 });
+    expect(await undo(who, job)).toBe('reverted');
+    expect(await stock()).toBe(0);
+    expect(await gates()).toHaveLength(2);
+  });
+
+  describe('members: a new one, and two who already were customers (§9.5)', () => {
+    async function roster() {
+      const [ana, beto, caro] = customers(uid());
+      expect(await load(a, await createRun(a, 'customers', [beto, caro]))).toBe('completed');
+      const [monthly, yearly] = [`Mensual ${uid()}`, `Anual ${uid()}`];
+      const member = (row: Data, plan_name: string): Data => ({
+        full_name: `${row.first_name} ${row.last_name}`,
+        document_type: row.document_type,
+        document_number: row.document_number,
+        email: row.email,
+        plan_name,
+        price: '80000',
+      });
+      const job = await createRun(a, 'memberships', [member(ana, monthly), member(beto, monthly), member(caro, yearly)]);
+      expect(await load(a, job)).toBe('completed');
+      const items = async (): Promise<any[]> => {
+        const found = await db().import_run_items.findMany({ where: { run_id: job.run_id }, orderBy: { id: 'asc' } });
+        const users = await db().users.findMany({ where: { email: { in: [ana, beto, caro].map((r) => r.email) } } });
+        const plans = await db().membership_plans.findMany({ where: { name: { in: [monthly, yearly] } } });
+        const members = await db().memberships.findMany({ where: { plan_id: { in: plans.map((p: any) => p.id) } } });
+        const person = (id: number) => ['Ana', 'Beto', 'Caro'][[ana, beto, caro].findIndex((r) => r.email === users.find((u: any) => u.id === id)?.email)];
+        return found.map((i: any) => ({
+          id: Number(i.id),
+          entity_id: i.entity_id,
+          status: i.revert_status,
+          name: i.entity === 'membership_plans'
+            ? `plan ${plans.find((p: any) => p.id === i.entity_id)?.name === monthly ? 'mensual' : 'anual'}`
+            : i.entity === 'memberships'
+              ? `socio ${person(members.find((m: any) => m.id === i.entity_id)?.customer_id)}`
+              : `cliente ${person(i.entity_id)}`,
+        }));
+      };
+      const pick = async (name: string) => (await items()).find((i) => i.name === name);
+      const undone = async () => (await items()).filter((i) => i.status === 'reverted').map((i) => i.name).sort();
+      expect((await items()).map((i) => i.name).sort()).toEqual(
+        ['cliente Ana', 'plan anual', 'plan mensual', 'socio Ana', 'socio Beto', 'socio Caro'],
+      );
+      return { job, items, pick, undone };
+    }
+
+    it('undoing the row of one leaves the others and their plan', async () => {
+      const { job, pick, undone } = await roster();
+      const request: ImportRevertRequest = { scope: 'items', item_ids: [(await pick('socio Ana')).id] };
+      expect((await preview(a, job, request)).preview).toMatchObject({ to_revert: 2, blocked_total: 0, dragged: [] });
+      expect(await undo(a, job, request)).toBe('partially_reverted');
+      expect(await undone()).toEqual(['cliente Ana', 'socio Ana']);
+    });
+
+    it('undoing one plan takes its members only', async () => {
+      const { job, pick, undone } = await roster();
+      await undo(a, job, { scope: 'items', item_ids: [(await pick('plan anual')).id] });
+      expect(await undone()).toEqual(['plan anual', 'socio Caro']);
+    });
+
+    it('a membership edited afterwards keeps its plan, not the other plan nor the other customer', async () => {
+      const { job, items, pick, undone } = await roster();
+      await db().memberships.update({ where: { id: (await pick('socio Beto')).entity_id }, data: { notes: 'Editada a mano' } });
+      expect((await preview(a, job)).preview).toMatchObject({ to_revert: 4, blocked_total: 2 });
+      expect(await undo(a, job)).toBe('partially_reverted');
+      expect(await undone()).toEqual(['cliente Ana', 'plan anual', 'socio Ana', 'socio Caro']);
+      expect((await items()).filter((i) => i.status === 'blocked').map((i) => i.name).sort()).toEqual(['plan mensual', 'socio Beto']);
+    });
+  });
+
+  it('another store neither sees nor undoes the run', async () => {
+    const rows = suppliers(uid());
+    const job = await createRun(a, 'suppliers', rows);
+    expect(await load(a, job)).toBe('completed');
+    for (const call of [() => service.preview(job.public_id, { scope: 'all' }), () => service.start(job.public_id, { scope: 'all' })]) {
+      expect((await failure(inStore<unknown>(b, call))).getStatus()).toBe(404);
+    }
+    expect(await runOf(job)).toMatchObject({ status: 'completed' });
+    expect(await shown(a, 'suppliers', rows)).toBe(3);
+  });
+
+  it('«Continuar» after an undo that stopped: the bar of the load is not hidden by the failed one of the undo', async () => {
+    const job = await createRun(a, 'suppliers', suppliers(uid()));
+    const bar = (stage: string, status: string) => ({ stage, phase: stage, status, unit: 'rows', done: 0, total: 3 }) as any;
+    await db().import_runs.update({ where: { id: job.run_id }, data: { status: 'applying' } });
+    const saved = await new ImportApplyRepository().saveProgress(
+      db(), a.store_id, job.run_id, 'applying', [bar('reading', 'done'), bar('revert', 'failed')], bar('apply', 'running'),
+    );
+    expect(saved.map((s) => s.stage)).toEqual(['reading', 'apply']);
+    expect((await runOf(job)).stage_progress).toEqual(saved);
+  });
+
+  it('a serialization conflict with another connection retries the item and undoes it once', async () => {
+    const rows = suppliers(uid()).slice(0, 1);
+    const job = await createRun(a, 'suppliers', rows);
+    expect(await load(a, job)).toBe('completed');
+    const handler = registry.require('suppliers') as any;
+    const revert = handler.revert.bind(handler);
+    const calls: number[] = [];
+    jest.spyOn(handler, 'revert').mockImplementation(async (...args: any[]) => {
+      calls.push(calls.length + 1);
+      // Someone saves the supplier while its undo is open.
+      if (calls.length === 1) {
+        await db().$executeRawUnsafe(`UPDATE suppliers SET updated_at = now() WHERE code = $1`, rows[0].code);
+      }
+      return revert(...args);
+    });
+    expect(await undo(a, job)).toBe('reverted');
+    expect(calls).toEqual([1, 2]);
+    expect(await shown(a, 'suppliers', rows)).toBe(0);
+  });
+
+  it('the query after a conflict somebody caught is recognised as retryable (25P02 in a model query)', async () => {
+    const { store_id } = a;
+    const seen = await failure(
+      new PrismaImportRevertTransactions(prisma).serializable(async (tx) => {
+        await tx.$executeRawUnsafe('SELECT 1/0').catch(() => undefined);
+        await tx.products.findFirst({ where: { store_id } });
+      }, { timeout: 5_000, maxWait: 5_000 }),
+    );
+    expect(isRevertSerializationFailure(seen)).toBe(true);
+  });
+
+  // ─── The SQL of the store ─────────────────────────────────────────────────
+
+  describe('store, over two stores in one transaction that rolls back', () => {
+    const rowOf = async (h: TwoStoreHarness, run: HarnessRun) =>
+      (await store.loadRun(h.tx, run.store_id, run.id)) as ImportRevertRunRow;
+    const item = (h: TwoStoreHarness, run: HarnessRun, values: Record<string, any> = {}) =>
+      h.insert('import_run_items', {
+        run_id: run.id,
+        store_id: run.store_id,
+        organization_id: run.organization_id,
+        table_id: run.table_id,
+        row_ref: '1:s1:1',
+        entity: 'customers',
+        action: 'created',
+        movement: 'create',
+        applied_at: new Date(),
+        ...values,
+      }) as Promise<number>;
+
+    it('marks only its own live items, and a reverted one never again', async () => {
+      await withTwoStores(async (h) => {
+        const run = await h.createRun(h.a);
+        const other = await h.createRun(h.b);
+        const [one, two] = [await item(h, run, { entity_id: 1 }), await item(h, run, { entity_id: 2 })];
+        const foreign = await item(h, other, { entity_id: 3 });
+        const revertId = (await h.insert('import_reverts', {
+          run_id: run.id, store_id: run.store_id, organization_id: run.organization_id, user_id: h.a.user_id, scope: 'all',
+        })) as number;
+        const row = await rowOf(h, run);
+        const marks = [one, two, foreign].map((id) => ({ item_id: id, status: 'reverted' as const, reason: null, message: 'imports.revert.reverted', ref: null }));
+        expect(await store.markItems(h.tx, { ...row, store_id: h.b.store_id }, revertId, marks, new Date())).toBe(0);
+        expect(await store.markItems(h.tx, row, revertId, marks.slice(1), new Date())).toBe(1);
+        expect(await store.markItems(h.tx, row, revertId, marks, new Date())).toBe(1);
+        expect(await store.markItems(h.tx, row, revertId, marks, new Date())).toBe(0);
+        expect(await store.tally(h.tx, row)).toEqual({ live: 0, reverted: 2, blocked: 0 });
+        expect(await store.revertTally(h.tx, row, revertId)).toMatchObject({ reverted: 2, blocked: 0, failed: 0 });
+        expect(await store.liveItems(h.tx, await rowOf(h, other))).toHaveLength(1);
+        expect(await store.loadRun(h.tx, h.b.store_id, run.id)).toBeNull();
+      });
+    });
+
+    it('only the owner job moves the run, and a run that changed cannot be locked', async () => {
+      await withTwoStores(async (h) => {
+        const row = await rowOf(h, await h.createRun(h.a));
+        const now = new Date();
+        expect(await store.lockRun(h.tx, { ...row, store_id: h.b.store_id })).toBe(false);
+        expect(await store.lockRun(h.tx, row)).toBe(true);
+        expect(await store.moveRun(h.tx, row, { status: 'completed', job_id: null }, { status: 'reverting', job_id: 'j1' }, now)).not.toBeNull();
+        expect(await store.moveRun(h.tx, row, { status: 'completed', job_id: null }, { status: 'reverting', job_id: 'j2' }, now)).toBeNull();
+        expect(await store.lockRun(h.tx, row)).toBe(false);
+        expect([await store.isOwner(h.tx, row, 'j1'), await store.isOwner(h.tx, row, 'j2')]).toEqual([true, false]);
+        expect(await store.moveRun(h.tx, row, { status: 'reverting', job_id: 'j2' }, { status: 'reverted' }, now)).toBeNull();
+      });
+    });
+
+    it('D-1: only runs with something left to undo, once', async () => {
+      await withTwoStores(async (h) => {
+        const now = new Date();
+        const until = new Date(now.getTime() + 24 * HOUR);
+        const soon = { undo_until: new Date(now.getTime() + 20 * HOUR) };
+        const live = await h.createRun(h.a, soon);
+        await item(h, live);
+        const saved = await h.createRun(h.a, { ...soon, context: { confirm: { mode: 'save_only' } } });
+        const undone = await h.createRun(h.b, { ...soon, status: 'partially_reverted' });
+        await item(h, undone, { revert_status: 'reverted', reverted_at: now });
+        const interrupted = await h.createRun(h.b, { ...soon, status: 'partial' });
+        await h.tx.$executeRawUnsafe(
+          `UPDATE import_tables SET page_mark = '{"last_row_id":null,"at":[],"missing":[1],"keyless":[]}'::jsonb WHERE id = $1`,
+          interrupted.table_id,
+        );
+        const later = await h.createRun(h.a, { undo_until: new Date(now.getTime() + 25 * HOUR) });
+        await item(h, later);
+        const mine = new Set([live, saved, undone, interrupted, later].map((r) => r.id));
+        const due = async () => (await store.expiringRuns(h.tx, now, until, 0, 1000)).map((r) => r.id).filter((id) => mine.has(id));
+
+        expect(await due()).toEqual([live.id, interrupted.id]);
+        expect((await rowOf(h, saved)).save_only).toBe(true);
+        expect(await store.markUndoExpiringNotified(h.tx, await rowOf(h, saved), now, until)).toBe(false);
+        expect(await store.markUndoExpiringNotified(h.tx, await rowOf(h, live), now, until)).toBe(true);
+        expect(await store.markUndoExpiringNotified(h.tx, await rowOf(h, live), now, until)).toBe(false);
+        expect(await due()).toEqual([interrupted.id]);
+      });
+    });
+
+    it('each adapter says what its records use, and never reads another store (§9.5)', async () => {
+      await withTwoStores(async (h) => {
+        const { store_id } = h.a;
+        const run = await h.createRun(h.a);
+        const add = async (table: string, values: Record<string, any>) => (await h.insert(table, values)) as number;
+        const dish = await add('products', { store_id, name: 'Plato' });
+        const cheese = await add('products', { store_id, name: 'Queso' });
+        const size = await add('product_variants', { product_id: dish, sku: `S-${uid()}` });
+        const tier = await add('price_tiers', { store_id, name: 'Mayorista' });
+        const recipe = await add('recipes', { store_id, product_id: dish, product_variant_id: size });
+        await add('recipe_items', { recipe_id: recipe, component_product_id: cheese, quantity: 1 });
+        const menu = await add('menus', { store_id, name: 'Carta' });
+        const section = await add('menu_sections', { store_id, menu_id: menu, name: 'Entradas' });
+        const plan = await add('membership_plans', { store_id, code: `P-${uid()}`, name: 'Mensual' });
+        const station = await add('service_stations', { store_id, name: 'Silla 1' });
+        await h.insert('service_station_services', { store_id, station_id: station, product_id: dish });
+        const records: [ImportTargetKey, number, [string, number][]][] = [
+          ['price_tier_overrides', await add('product_price_tier_overrides', { product_id: dish, variant_id: size, price_tier_id: tier }), [['products', dish], ['product_variants', size]]],
+          ['price_tier_overrides', await add('product_price_tier_overrides', { product_id: cheese, price_tier_id: tier }), [['products', cheese]]],
+          ['recipes', recipe, [['products', dish], ['products', cheese], ['product_variants', size]]],
+          ['menu_items', await add('menu_section_items', { menu_section_id: section, product_id: dish }), [['products', dish]]],
+          ['memberships', await add('memberships', { store_id, customer_id: h.a.user_id, plan_id: plan }), [['customers', h.a.user_id], ['membership_plans', plan]]],
+          ['services', dish, [['service_stations', station]]],
+          ['services', cheese, [['service_stations', 0]]],
+        ];
+        // Most of them live in modules out of this graph: the declaration only needs the key.
+        // Memberships are registered behind a wrapper: asked as the engine does.
+        const adapters: Partial<Record<ImportTargetKey, any>> = {
+          price_tier_overrides: PriceTierOverridesImportTarget.prototype,
+          recipes: RecipesImportTargetAdapter.prototype,
+          menu_items: MenuItemsImportTargetAdapter.prototype,
+          memberships: engine.handler('memberships'),
+          services: ServicesImportTargetAdapter.prototype,
+        };
+        const none: Partial<Record<ImportTargetKey, [string, number][]>> = {
+          memberships: [['customers', 0], ['membership_plans', 0]],
+          services: [['service_stations', 0]],
+        };
+        const text = (list: [string, number][]) => list.map(([entity, id]) => `${entity}:${id}`).sort();
+        for (const [target, entity_id, uses] of records) {
+          const id = await item(h, run, { entity: target, entity_id });
+          const row = (await store.liveItems(h.tx, await rowOf(h, run), { ids: [id] }))[0];
+          const read = async (items: unknown[]) =>
+            text(
+              (await adapters[target].revertReferences.call(target === 'memberships' ? adapters[target] : { key: target }, items, { tx: h.tx })).map((r: any) => [r.entity, r.entity_id]),
+            );
+          expect([target, await read([row])]).toEqual([target, text(uses)]);
+          expect([target, await read([{ ...row, store_id: h.b.store_id }])]).toEqual([target, text(none[target] ?? [['products', 0]])]);
+        }
+      });
+    });
+
+    it('a variant points to its product; what an earlier undo blocked goes back to pending, what this one decided does not', async () => {
+      await withTwoStores(async (h) => {
+        const run = await h.createRun(h.a);
+        const product = (await h.insert('products', { store_id: h.a.store_id, name: 'Camisa' })) as number;
+        const variant = (await h.insert('product_variants', { product_id: product, sku: `V-${uid()}` })) as number;
+        const undoOf = () =>
+          h.insert('import_reverts', { run_id: run.id, store_id: run.store_id, organization_id: run.organization_id, user_id: h.a.user_id, scope: 'all' }) as Promise<number>;
+        const [earlier, current] = [await undoOf(), await undoOf()];
+        const held = { revert_status: 'blocked', revert_reason: 'used_downstream', revert_message: 'imports.revert.blocked.used_downstream' };
+        const ids = [
+          await item(h, run, { entity: 'product_variants', entity_id: variant, ...held, revert_id: earlier }),
+          await item(h, run, { entity_id: 1, ...held, revert_id: current }),
+          await item(h, run, { entity_id: 2, revert_status: 'reverted', reverted_at: new Date(), revert_id: earlier }),
+        ];
+        const row = await rowOf(h, run);
+        const [first] = await store.liveItems(h.tx, row, { ids: [ids[0]] });
+        expect(await store.references(h.tx, row, [first])).toEqual([{ item_id: ids[0], entity: 'products', entity_id: product }]);
+        const states = async () =>
+          (await h.tx.$queryRawUnsafe<{ s: string }[]>(`SELECT revert_status || ':' || COALESCE(revert_reason, '-') AS s FROM import_run_items WHERE run_id = $1 ORDER BY id`, run.id)).map((r) => r.s);
+        await store.reopenItems(h.tx, { ...row, store_id: h.b.store_id }, ids, null);
+        expect((await states())[0]).toBe('blocked:used_downstream');
+        await store.reopenItems(h.tx, row, ids, current);
+        expect(await states()).toEqual(['pending:-', 'blocked:used_downstream', 'reverted:-']);
+      });
+    });
+
+    it('an entry points to the accounts of its lines, and an opening receivable to its customer', async () => {
+      await withTwoStores(async (h) => {
+        const tenant = { store_id: h.a.store_id, organization_id: h.a.organization_id };
+        const run = await h.createRun(h.a);
+        const account = await h.insert('chart_of_accounts', { organization_id: tenant.organization_id, code: 'SPEC', name: 'Cuenta de prueba', level: 1 });
+        const period = await h.insert('fiscal_periods', { organization_id: tenant.organization_id, name: 'Periodo', start_date: new Date(), end_date: new Date() });
+        const entry = await h.insert('accounting_entries', { ...tenant, fiscal_period_id: period });
+        await h.insert('accounting_entry_lines', { entry_id: entry, account_id: account });
+        const ar = await h.insert('accounts_receivable', { ...tenant, customer_id: h.a.user_id });
+        const opening = await item(h, run, { entity: 'receivables_opening', entity_id: entry, receipt: { ar_id: ar } });
+        const none = await item(h, run, { entity: 'journal_entries', entity_id: 77 });
+        await h.insert('import_run_effects', {
+          ...tenant, run_id: run.id, item_id: opening, kind: 'accounting_entry', ref_table: 'accounting_entries', ref_id: entry,
+        });
+        const row = await rowOf(h, run);
+        const refs = await store.references(h.tx, row, await store.liveItems(h.tx, row));
+        expect(refs).toEqual(
+          expect.arrayContaining([
+            { item_id: opening, entity: 'chart_of_accounts', entity_id: account },
+            { item_id: opening, entity: 'customers', entity_id: h.a.user_id },
+            { item_id: none, entity: 'chart_of_accounts', entity_id: 0 },
+          ]),
+        );
+        expect(refs).toHaveLength(3);
+      });
+    });
+  });
+});

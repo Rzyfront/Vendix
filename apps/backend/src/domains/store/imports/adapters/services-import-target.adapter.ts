@@ -37,12 +37,15 @@ import {
 import {
   collateralEffect,
   contextStoreId,
+  declareReferences,
   fieldsFromProfile,
   loadCollateralRefs,
   isEmptyValue,
   rowError,
   toNumberOrNull,
 } from './import-adapter.helpers';
+import { importScopedSql, tenantSql } from '../common/import-tenant-sql';
+import type { RevertItemReference } from '../revert/posterior-activity.probe';
 
 /** Movements of the service-plans target (§3.1, `IMPORT_TARGET_MOVEMENTS`). */
 export const SERVICES_IMPORT_MOVEMENTS: readonly MovementKind[] =
@@ -289,6 +292,23 @@ export class ServicesImportTargetAdapter extends BulkImportTargetAdapter {
   }
 
   // ─── Undo (§9.2, §9.3) ────────────────────────────────────────────────────
+
+  /** §9.5: a service uses the stations it is attended at. */
+  revertReferences(
+    items: ImportRunItemV2[],
+    ctx: Pick<RevertCtx, 'tx'>,
+  ): Promise<RevertItemReference[]> {
+    return declareReferences(
+      items,
+      this.key,
+      ['service_stations'],
+      ctx,
+      (ids, store) => importScopedSql`
+        SELECT s."product_id" AS id, 'service_stations' AS entity, s."station_id" AS entity_id
+        FROM "service_station_services" s
+        WHERE s."product_id" = ANY(${ids}::int[]) AND ${tenantSql(store, 's')}`,
+    );
+  }
 
   /**
    * Base probe (the plan), plus the departures the row created: a booking or

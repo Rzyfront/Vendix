@@ -403,7 +403,7 @@ function build() {
     topups as any,
     pause,
   );
-  const view = new ImportRunViewService(prisma, repo as any, fakeRegistry([]), decisions, access, capabilities, consent, undefined, undefined, pause);
+  const view = new ImportRunViewService(prisma, repo as any, fakeRegistry([]), decisions, access, capabilities, consent, undefined, undefined, undefined, pause);
   const analyzeQueue = { add: jest.fn(async () => undefined) };
   const lifecycle = new ImportRunLifecycleService(prisma, analyzeQueue as any, access, view, decisions, {} as any, {} as any, {} as any);
   const response = { success: (data: unknown, message: string) => ({ success: true, data, message }) };
