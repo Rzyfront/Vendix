@@ -1,7 +1,12 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import type { notice_recipients } from '@prisma/client';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { normalizeE164 } from '../../../../messaging/utils/sms.util';
+import {
+  VENDIX_NOTICE_BLOCKED,
+  VendixWhatsappNoticeChannel,
+  type VendixNoticeDestination,
+} from './vendix-whatsapp-notice.channel';
 import { NotificationRecipientsService } from '../notification-recipients.service';
 
 export type NoticeRecipientRow = Pick<notice_recipients, 'id' | 'channel' | 'address' | 'user_id'>;
@@ -11,6 +16,10 @@ export interface NoticeTarget {
   address: string;
   /** Por qué no recibe; `null` = puede recibir. */
   blocked: string | null;
+  /** Sale por el WhatsApp de Vendix al celular que la persona conectó. */
+  vendix?: VendixNoticeDestination;
+  /** Horario sin mensajes de la persona: el envío automático espera. */
+  wait_until?: Date | null;
 }
 
 export const NOTICE_BLOCKED = {
@@ -25,12 +34,15 @@ export class NoticeTargetsService {
   constructor(
     private readonly prisma: GlobalPrismaService,
     private readonly staff: NotificationRecipientsService,
+    @Optional() private readonly vendix?: VendixWhatsappNoticeChannel,
   ) {}
 
   async resolve(
     store_id: number,
     recipients: readonly NoticeRecipientRow[],
     admins_only: boolean,
+    /** Permiso que pide el aviso para salir por el WhatsApp de Vendix. */
+    vendix_permission?: string,
   ): Promise<Map<number, NoticeTarget>> {
     const user_ids = recipients.flatMap((r) => (r.user_id ? [r.user_id] : []));
     const [people, hidden] = await Promise.all([
@@ -41,6 +53,20 @@ export class NoticeTargetsService {
     for (const recipient of recipients) {
       if (isUserAddress(recipient.address)) {
         const person = recipient.user_id ? people.get(recipient.user_id) : undefined;
+        if (recipient.channel === 'whatsapp') {
+          targets.set(
+            recipient.id,
+            !person
+              ? { address: '', blocked: NOTICE_BLOCKED.staff }
+              : hidden?.user_ids.has(person.user_id)
+                ? { address: '', blocked: NOTICE_BLOCKED.admins_only }
+                : ((await this.vendix?.target(store_id, person.user_id, vendix_permission)) ?? {
+                    address: '',
+                    blocked: VENDIX_NOTICE_BLOCKED.off,
+                  }),
+          );
+          continue;
+        }
         const address = person?.email?.toLowerCase() ?? '';
         targets.set(recipient.id, {
           address,

@@ -8,6 +8,7 @@ import {
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
 import { computeCashCollected } from '../../../domains/store/analytics/analytics-metrics.contract';
 import { readBack } from './read-back';
+import { stillExists } from './read-back-existence';
 import { DispatchRoutesService } from '../../../domains/store/dispatch-routes/dispatch-routes.service';
 import { RouteFlowService } from '../../../domains/store/dispatch-routes/route-flow/route-flow.service';
 import { DispatchNotesService } from '../../../domains/store/dispatch-notes/dispatch-notes.service';
@@ -237,11 +238,44 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
         const stop = stopId === undefined ? null : findStop(fresh, stopId);
         return {
           planilla: compactRoute(fresh),
+          ...(fresh.notes ? { notas: fresh.notes } : {}),
           ...(stop ? { parada: compactStop(stop) } : {}),
           paradas_sin_liquidar: nonTerminalStops(fresh).length,
         };
       },
       `list_dispatch_routes con route_id ${routeId}`,
+    );
+  }
+
+  function noteNow(noteId: number) {
+    return readBack(
+      () => dispatchNotesService.findOne(noteId),
+      (fresh: any) => ({
+        ...compactNote(fresh),
+        notas: fresh.notes ?? null,
+        notas_internas: fresh.internal_notes ?? null,
+        dispatch_location_id: fresh.dispatch_location_id ?? null,
+      }),
+      `list_dispatch_notes`,
+    );
+  }
+
+  function vehicleNow(vehicleId: number) {
+    return readBack(
+      () => vehiclesService.findOne(vehicleId),
+      (fresh: any) => ({
+        vehicle_id: fresh.id,
+        placa: fresh.plate,
+        tipo: fresh.type,
+        marca: fresh.brand ?? null,
+        modelo: fresh.model_name ?? null,
+        capacidad_kg: toNumberOrNull(fresh.capacity_kg),
+        capacidad_unidades: toNumberOrNull(fresh.capacity_units),
+        conductor_id: fresh.primary_driver_id ?? null,
+        activo: fresh.is_active,
+        notas: fresh.notes ?? null,
+      }),
+      'list_dispatch_routes',
     );
   }
 
@@ -734,6 +768,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `Planilla ${(created as any)?.route_number ?? `#${(created as any)?.id}`} creada en borrador con ${((created as any)?.stops ?? []).length} parada(s). Despáchala con transition_route_stop(dispatch).`,
               route_id: (created as any)?.id,
+              ...(await routeNow(Number((created as any)?.id))),
             });
           }
 
@@ -759,6 +794,11 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `${label}: planilla eliminada.`,
               route_id: routeId,
+              ...(await readBack(
+                () => stillExists(() => dispatchRoutesService.findOne(routeId)),
+                (fresh) => fresh,
+                'list_dispatch_routes',
+              )),
             });
           }
           if (action === 'add-stops') {
@@ -790,6 +830,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `${label}: ${stops.length} parada(s) agregada(s) (${((updated as any)?.stops ?? []).length} en total).`,
               route_id: routeId,
+              ...(await routeNow(routeId)),
             });
           }
           if (action === 'update') {
@@ -832,6 +873,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `${label}: cabecera actualizada (sigue en borrador).`,
               route_id: routeId,
+              ...(await routeNow(routeId)),
             });
           }
 
@@ -2010,6 +2052,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                 remision: compactNote(created),
                 next_step:
                   'La remisión quedó disponible para asignarla a una planilla en borrador.',
+                ...(await noteNow(Number((created as any)?.id))),
               });
             }
             case 'create_from_orders_batch': {
@@ -2044,7 +2087,31 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
               const failed = batch.results.filter(
                 (r) => r.status === 'failed',
               );
+              const createdIds = batch.results.flatMap((r) =>
+                r.status === 'created' ? [r.dispatch_note_id] : [],
+              );
+              const checkedIds = createdIds.slice(0, 25);
               return JSON.stringify({
+                ...(checkedIds.length
+                  ? await readBack(
+                      () =>
+                        Promise.all(
+                          checkedIds.map((id) =>
+                            dispatchNotesService.findOne(id),
+                          ),
+                        ),
+                      (notes: any[]) => ({
+                        comprobadas: notes.length,
+                        de: createdIds.length,
+                        remisiones: notes.map((n) => ({
+                          dispatch_note_id: n.id,
+                          numero: n.dispatch_number,
+                          estado: n.status,
+                        })),
+                      }),
+                      'list_dispatch_notes',
+                    )
+                  : {}),
                 creadas: created,
                 de: batch.results.length,
                 parcial: batch.partial,
@@ -2087,6 +2154,12 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                 return JSON.stringify({
                   remision: note.dispatch_number ?? noteId,
                   eliminada: true,
+                  ...(await readBack(
+                    () =>
+                      stillExists(() => dispatchNotesService.findOne(noteId)),
+                    (fresh) => fresh,
+                    'list_dispatch_notes',
+                  )),
                 });
               }
               const validated = toValidatedDto(UpdateDispatchNoteDto, {
@@ -2113,7 +2186,10 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                 noteId,
                 validated.dto,
               );
-              return JSON.stringify({ remision: compactNote(updated) });
+              return JSON.stringify({
+                remision: compactNote(updated),
+                ...(await noteNow(noteId)),
+              });
             }
             default:
               return toolError(`action "${action}" no soportada.`);
@@ -2588,6 +2664,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `Vehículo placa ${(created as any)?.plate} dado de alta (#${(created as any)?.id}).`,
               vehicle_id: (created as any)?.id,
+              ...(await vehicleNow(Number((created as any)?.id))),
             });
           }
 
@@ -2607,6 +2684,11 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `${label}: vehículo retirado de la flota.`,
               vehicle_id: vehicleId,
+              ...(await readBack(
+                () => stillExists(() => vehiclesService.findOne(vehicleId)),
+                (fresh) => fresh,
+                'list_dispatch_routes',
+              )),
             });
           }
           if (action === 'update') {
@@ -2649,6 +2731,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `${label}: vehículo actualizado.`,
               vehicle_id: vehicleId,
+              ...(await vehicleNow(vehicleId)),
             });
           }
 

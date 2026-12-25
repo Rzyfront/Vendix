@@ -9,7 +9,12 @@ import {
   canApproveTaxesInContext,
   TAX_APPROVE_PERMISSION,
 } from '../../../domains/store/products/tax-review/product-tax-approval';
-import { taxFingerprint } from '../../../domains/store/products/tax-review/product-tax-plan.util';
+import {
+  taxFingerprint,
+  taxStateOf,
+} from '../../../domains/store/products/tax-review/product-tax-plan.util';
+import { describeProductTaxState } from '../../../domains/store/products/services/product-tax-change.util';
+import { readBack } from './read-back';
 import {
   isTaxBatchId,
   type ProductTaxReviewService,
@@ -427,6 +432,7 @@ export function createProductTaxTools({
                 message: row.message,
               })),
             },
+            ...(await readTaxes(result.results)),
             note: `${PAST_SALES_NOTE} Se puede deshacer con revert_product_tax_changes.`,
           });
         } catch (error) {
@@ -584,6 +590,7 @@ export function createProductTaxTools({
           return JSON.stringify({
             summary: revertSummary(result.applied, result.failed),
             data: { applied: result.applied, not_changed: result.failed },
+            ...(await readTaxes(result.results)),
           });
         } catch (error) {
           return toolError(describeError(error).message);
@@ -591,6 +598,33 @@ export function createProductTaxTools({
       },
     },
   ];
+
+  /** El impuesto guardado de los productos a los que sí se les aplicó. */
+  function readTaxes(results: Array<{ product_id: number; status: string }>) {
+    const ids = results
+      .filter((row) => row.status === 'applied')
+      .map((row) => row.product_id);
+    return readBack(
+      () => taxReview.loadProducts({ id: { in: ids } }),
+      (products) => {
+        const rows = products.map((product) => ({
+          product_id: product.id,
+          nombre: product.name,
+          impuesto: describeProductTaxState(taxStateOf(product)),
+        }));
+        const counts: Record<string, number> = {};
+        for (const row of rows) {
+          counts[row.impuesto] = (counts[row.impuesto] ?? 0) + 1;
+        }
+        return {
+          comprobados: rows.length,
+          por_impuesto: counts,
+          ejemplos: rows.slice(0, 10),
+        };
+      },
+      'list_product_tax_changes',
+    );
+  }
 
   /** Lo que se puede cambiar y lo que se aparta; texto si no hay nada. */
   async function planAssign(

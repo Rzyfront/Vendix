@@ -12,6 +12,7 @@ import {
 import { AssignProductsDto as AssignBrandProductsDto } from '../../../domains/store/brands/dto';
 import { describeToolError } from '../tool-error-guide';
 import { pageInfo } from '../tool-page';
+import { readBack } from './read-back';
 
 /**
  * Tools de taxonomía del catálogo (categorías y marcas): dos lecturas y dos
@@ -408,6 +409,34 @@ async function runList(
   }
 }
 
+/** Cuántos de los pedidos están (o ya no) en la categoría o marca. */
+function readMembership(
+  read: () => Promise<{ product_ids: number[]; total: number }>,
+  target: { id: number; name: string; key: 'category_id' | 'brand_id' },
+  { mode, productIds }: { mode: 'add' | 'remove'; productIds: number[] },
+  howToCheck: string,
+) {
+  return readBack(
+    read,
+    (current) => {
+      const inside = new Set(current.product_ids);
+      const pending = productIds.filter(
+        (id) => inside.has(id) !== (mode === 'add'),
+      );
+      return {
+        [target.key]: target.id,
+        nombre: target.name,
+        total_productos: current.total,
+        comprobados: productIds.length,
+        [mode === 'add' ? 'dentro' : 'fuera']:
+          productIds.length - pending.length,
+        ...(pending.length && { no_quedaron: pending.slice(0, 25) }),
+      };
+    },
+    howToCheck,
+  );
+}
+
 export function createCategoryTools(deps: CategoryToolDeps): RegisteredTool[] {
   const { categoriesService } = deps;
   const kind: TaxonomyKind = {
@@ -540,6 +569,12 @@ export function createCategoryTools(deps: CategoryToolDeps): RegisteredTool[] {
               removed: result.removed,
               unchanged: result.unchanged,
             },
+            ...(await readMembership(
+              () => categoriesService.getProductIds(target.id),
+              { id: target.id, name: target.name, key: 'category_id' },
+              { mode, productIds },
+              'list_categories',
+            )),
           });
         } catch (error) {
           const { code, message } = describeError(error);
@@ -775,6 +810,12 @@ export function createBrandTools(deps: BrandToolDeps): RegisteredTool[] {
               unchanged: result.unchanged,
               moved_from_brands: moved,
             },
+            ...(await readMembership(
+              () => brandsService.getProductIds(target.id),
+              { id: target.id, name: target.name, key: 'brand_id' },
+              { mode, productIds },
+              'list_brands',
+            )),
           });
         } catch (error) {
           const { code, message } = describeError(error);

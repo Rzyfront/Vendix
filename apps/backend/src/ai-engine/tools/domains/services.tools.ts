@@ -36,6 +36,7 @@ import {
 } from '../../../common/utils/service-rules.util';
 import { toolErrorMessage } from '../tool-error-guide';
 import { pageParameters, pageRows } from '../tool-page';
+import { readBack } from './read-back';
 
 /**
  * Configuración de servicios reservables y del modo Plan de varios días desde
@@ -173,6 +174,10 @@ function toValidatedDto<T extends object>(
 }
 
 const has = (value: unknown) => value !== undefined && value !== null;
+
+/** Un valor numérico guardado, o `null`. */
+const amount = (value: unknown): number | null =>
+  has(value) ? Number(value) : null;
 
 /**
  * Responsable de una actividad: interno (provider_id) XOR tercero (supplier_*).
@@ -1198,6 +1203,89 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
     };
   }
 
+  /** La ficha guardada del servicio y, si se tocaron, sus prestadores. */
+  function readService(productId: number, withProviders: boolean) {
+    return readBack(
+      async () => ({
+        product: (await productsService.findOne(productId)) as any,
+        providers: withProviders
+          ? ((await providersService.getProvidersForService(productId, {
+              includeInactive: true,
+            })) as any[])
+          : null,
+      }),
+      ({ product, providers }) => ({
+        product_id: product.id,
+        nombre: product.name,
+        estado: product.state,
+        tipo_de_cobro: product.service_pricing_type ?? null,
+        precio_base: amount(product.base_price),
+        en_oferta: product.is_on_sale ?? null,
+        precio_oferta: amount(product.sale_price),
+        duracion_minutos: amount(product.service_duration_minutes),
+        hora_de_llegada: product.service_arrival_time ?? null,
+        modalidad: product.service_modality ?? null,
+        modo_de_reserva: product.booking_mode ?? null,
+        requiere_reserva: product.requires_booking ?? null,
+        ...(providers && {
+          prestadores: providers.map((provider) => provider.id),
+        }),
+      }),
+      'get_service_plan',
+    );
+  }
+
+  /** Lo que un `apply` del plan dejó escrito; `null` si no escribió nada. */
+  function touchedByPlan(applied: Record<string, any>) {
+    const departures: number[] = [
+      ...(applied.eventos_creados ?? []),
+      ...(applied.evento ? [applied.evento] : []),
+    ].map((row) => row.id);
+    const activities: number[] = [
+      ...(applied.itinerario ?? []),
+      ...(applied.actividad ? [applied.actividad] : []),
+    ].map((row) => row.id ?? row.eliminada);
+    const plan = !!applied.plan_actualizado;
+    return plan || departures.length || activities.length
+      ? { departures, activities }
+      : null;
+  }
+
+  function readPlan(
+    productId: number,
+    touched: { departures: number[]; activities: number[] },
+  ) {
+    const pick = (rows: any[], ids: number[], fields: readonly string[]) =>
+      ids.slice(0, 25).map((id) => {
+        const row = rows.find((entry) => entry.id === id);
+        return row ? briefRow(row, fields) : { id, existe: false };
+      });
+    return readBack(
+      () => servicePlansService.getPlan(productId, true),
+      (plan: any) => ({
+        product_id: plan.product_id,
+        es_plan: plan.is_plan,
+        como_se_cobra: plan.plan_price_mode,
+        dias: plan.plan_duration_days ?? null,
+        noches: plan.plan_duration_nights ?? null,
+        salidas: plan.plan_departure_mode ?? null,
+        grupo_minimo: plan.plan_min_pax ?? null,
+        grupo_maximo: plan.plan_max_pax ?? null,
+        ...(touched.departures.length && {
+          eventos: pick(plan.departures, touched.departures, DEPARTURE_FIELDS),
+        }),
+        ...(touched.activities.length && {
+          actividades: pick(
+            plan.activities,
+            touched.activities,
+            ACTIVITY_READ_FIELDS,
+          ),
+        }),
+      }),
+      'get_service_plan',
+    );
+  }
+
   return [
     // ─── manage_service ───────────────────────────────────────────────────
     {
@@ -1322,6 +1410,7 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
               ),
             }),
           },
+          ...(await readService(productId, write.providerIds.length > 0)),
           ...(write.warnings.length ? { advertencias: write.warnings } : {}),
           next_step: write.dto.service_pricing_type === 'package' || write.current?.service_pricing_type === 'package'
             ? 'Carga eventos (add_departure) e itinerario (set_itinerary) con manage_service_plan.'
@@ -1394,7 +1483,14 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
         const resolved = await resolvePlanAction(args);
         if (!resolved.ok) return toolError(resolved.message, resolved.nextStep);
         try {
-          return JSON.stringify(await resolved.value.apply());
+          const applied: Record<string, any> = await resolved.value.apply();
+          const touched = touchedByPlan(applied);
+          // Si no quedó nada aplicado no hay qué releer.
+          if (!touched) return JSON.stringify(applied);
+          return JSON.stringify({
+            ...applied,
+            ...(await readPlan(Number(args.product_id), touched)),
+          });
         } catch (error) {
           return toolError(
             `No se pudo aplicar el cambio al plan: ${toolErrorMessage(error)}`,

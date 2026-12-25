@@ -96,6 +96,8 @@ export class NoticeDeliveriesJob {
         error: null,
         provider_message_id: outcome.provider_message_id ?? null,
       };
+    } else if (outcome.status === 'wait') {
+      data = { next_attempt_at: outcome.until, attempts: { decrement: 1 } };
     } else if (outcome.status === 'skipped') {
       data = { status: 'skipped', error: outcome.reason };
     } else if (!outcome.retryable || row.attempts >= DELIVERY_MAX_ATTEMPTS) {

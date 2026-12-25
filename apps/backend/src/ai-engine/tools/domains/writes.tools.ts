@@ -18,6 +18,7 @@ import {
   toPositiveInt,
   toValidatedDto,
 } from './tool-write-helpers';
+import { readBack } from './read-back';
 import { ProductsService } from '../../../domains/store/products/products.service';
 import {
   CreateProductDto,
@@ -881,6 +882,37 @@ export function createProductWriteTools(
               new_price: target.newPrice,
               public_price_with_tax: publicPriceOf(target),
             },
+            ...(await readBack(
+              () =>
+                productsService.findProductForPriceChangeForAgent(
+                  target.productId,
+                ),
+              (product: any) => {
+                const variant = target.variantId
+                  ? product.product_variants.find(
+                      (row: any) => row.id === target.variantId,
+                    )
+                  : null;
+                return {
+                  product_id: product.id,
+                  nombre: product.name,
+                  estado: product.state,
+                  precio_base: toNumberOrNull(product.base_price),
+                  precio_oferta: toNumberOrNull(product.sale_price),
+                  en_oferta: product.is_on_sale,
+                  // Si la variante no aparece, lanza y queda «sin comprobar».
+                  ...(target.variantId && {
+                    variante: {
+                      product_variant_id: variant.id,
+                      precio_propio: toNumberOrNull(variant.price_override),
+                      precio_oferta: toNumberOrNull(variant.sale_price),
+                      en_oferta: variant.is_on_sale,
+                    },
+                  }),
+                };
+              },
+              'get_product_pricing',
+            )),
             note: 'El precio se aplicó sobre el valor vigente en el momento de confirmar.',
           });
         } catch (error) {
@@ -1198,6 +1230,21 @@ export function createProductWriteTools(
                 (resolved.value.dto.product_type !== ProductType.SERVICE &&
                   resolved.value.dto.track_inventory !== false),
             },
+            ...(await readBack(
+              async () =>
+                created?.id ? productsService.findOne(created.id) : null,
+              (product: any) => ({
+                product_id: product.id,
+                nombre: product.name,
+                estado: product.state,
+                sku: product.sku ?? null,
+                precio_base: toNumberOrNull(product.base_price),
+                costo: toNumberOrNull(product.cost_price),
+                tipo: product.product_type,
+                existencias: toNumberOrNull(product.stock_quantity),
+              }),
+              'get_product',
+            )),
             next_step:
               'Si el producto lleva impuestos, variantes o tarifas por empaque, configúralos en el módulo de productos. Para ajustar existencias más adelante usa adjust_stock.',
           });
@@ -1286,6 +1333,27 @@ export function createCustomerWriteTools(
   ): Promise<number | null> {
     if (contextOrgId) return contextOrgId;
     return customersService.findOrganizationIdByStoreForAgent(storeId);
+  }
+
+  function readCustomer(storeId: number, customerId: number) {
+    return readBack(
+      async () =>
+        customerId ? customersService.findOne(storeId, customerId) : null,
+      (customer: any) => ({
+        customer_id: customer.id,
+        nombre: fullName(customer) || null,
+        razon_social: customer.legal_name ?? null,
+        tipo_documento: customer.document_type ?? null,
+        documento: customer.document_number ?? null,
+        telefono: customer.phone ?? null,
+        correo: customer.email ?? null,
+        tipo_persona: customer.person_type ?? null,
+        regimen: customer.tax_regime ?? null,
+        agente_retencion: customer.is_withholding_agent ?? null,
+        estado: customer.state ?? null,
+      }),
+      'find_customer',
+    );
   }
 
   async function resolveUpsert(
@@ -1755,6 +1823,7 @@ export function createCustomerWriteTools(
                 phone: created?.phone ?? null,
                 email: created?.email ?? null,
               },
+              ...(await readCustomer(storeId, created?.id)),
               next_step:
                 'Ya puedes usar este customer_id para consultar su historial con get_customer_history.',
             });
@@ -1771,6 +1840,7 @@ export function createCustomerWriteTools(
               customer_id: upsert.customerId,
               updated_fields: upsert.changes.map((change) => change.field),
             },
+            ...(await readCustomer(storeId, upsert.customerId!)),
           });
         } catch (error) {
           const { message } = describeError(error);
@@ -2315,6 +2385,23 @@ export function createOrderWriteTools(
               order_id: plan.orderId,
               units: plan.pendingUnits,
             },
+            ...(await readBack(
+              async () =>
+                note?.id ? dispatchNotesService.findOne(note.id) : null,
+              (saved: any) => ({
+                dispatch_note_id: saved.id,
+                numero: saved.dispatch_number,
+                estado: saved.status,
+                order_id: saved.order_id,
+                renglones: saved.dispatch_note_items.length,
+                unidades: saved.dispatch_note_items.reduce(
+                  (sum: number, item: any) =>
+                    sum + Number(item.dispatched_quantity),
+                  0,
+                ),
+              }),
+              'get_dispatch_status',
+            )),
             next_step:
               'Usa get_dispatch_status para ver cómo quedó el cumplimiento de la orden. La asignación a una ruta de reparto se hace desde el módulo de despachos.',
           });

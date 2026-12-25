@@ -682,7 +682,7 @@ function summarizeInterrupted(
 
 /**
  * Pure projection row → client view. Strips `compensation_snapshot`,
- * `compensation_output`, `args_hash` and `preview_hash`. A step offers undo only when it is applied,
+ * `compensation_output`, `result_readback`, `args_hash` and `preview_hash`. A step offers undo only when it is applied,
  * its tool is compensable, a snapshot was captured and the window is open.
  */
 export function toWriteBatchView(
@@ -699,6 +699,7 @@ export function toWriteBatchView(
     const {
       compensation_snapshot,
       compensation_output: _compensationOutput,
+      result_readback: _resultReadback,
       args_hash: _argsHash,
       preview_hash: _previewHash,
       ...safe

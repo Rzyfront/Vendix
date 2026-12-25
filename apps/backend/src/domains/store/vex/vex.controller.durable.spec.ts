@@ -106,6 +106,35 @@ describe('Vex durable objective aliases', () => {
     );
   });
 
+  it.each([
+    [
+      { summary: 'Etiqueta "VIP" creada.' },
+      'Sin confirmar, no lo repitas antes de revisarlo: Etiqueta "VIP" creada.',
+    ],
+    [
+      {},
+      'El cambio se envió, pero quedó sin confirmar. No lo repitas: revísalo antes.',
+    ],
+  ])('QUI-1371: tells an applied write that could not be read back (%j)', async (answer, summary) => {
+    const c = fixture();
+    c.planState.applyDurableEffect.mockResolvedValue({
+      output: JSON.stringify({ ...answer, verificado: false, nota: 'No lo repitas.' }),
+      result: { status: 'ok', effect_status: 'applied' },
+    });
+    const result = await c.applyPlanStep({
+      conversation_id: 1,
+      plan_id: 'plan',
+      step_id: 's1',
+      plan_token: 'approved-token',
+    });
+    expect(result.step_status).toBe('applied');
+    expect(result.summary).toBe(summary);
+    expect(c.activity.recordAppliedNarration).toHaveBeenCalledWith({
+      conversationId: 1,
+      summary,
+    });
+  });
+
   it('synthesizes message audio on demand via VexiSpeechService without depending on VexiEnabledGuard', async () => {
     const c = fixture();
     const segments = [

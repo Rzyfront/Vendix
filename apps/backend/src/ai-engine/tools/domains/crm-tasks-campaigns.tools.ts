@@ -26,6 +26,7 @@ import {
   toPositiveInt,
   toValidatedDto,
 } from './crm-tools.shared';
+import { readBack } from './read-back';
 
 /**
  * CRM tasks and campaigns for Vex and Vexi (QUI-1042, S6 tasks + S7).
@@ -156,6 +157,42 @@ export function createCrmTaskCampaignTools(
     crmSegmentsService,
     customersService,
   } = deps;
+
+  function readSavedTask(id: number) {
+    return readBack(
+      () => crmTasksService.findOne(id),
+      (saved) => ({
+        task_id: saved.id,
+        titulo: saved.title,
+        estado: saved.status,
+        vence: isoOrNull(saved.due_at),
+        cliente: personName(saved.customer),
+        responsable: personName(saved.assigned_user),
+      }),
+      'list_crm_tasks',
+    );
+  }
+
+  function readSavedCampaign(id: number) {
+    return readBack(
+      () => crmCampaignsService.get(id),
+      (row) => {
+        const saved = row as CampaignView;
+        return {
+          campaign_id: saved.id,
+          nombre: saved.name,
+          estado: saved.status,
+          canal: saved.channel,
+          segmento: saved.segment?.name ?? null,
+          programada_para: isoOrNull(saved.scheduled_at),
+          destinatarios: saved.recipients_total ?? null,
+          costo_estimado:
+            saved.estimated_cost == null ? null : Number(saved.estimated_cost),
+        };
+      },
+      'list_crm_campaigns',
+    );
+  }
 
   // ─── Tasks ──────────────────────────────────────────────────────────
 
@@ -388,6 +425,8 @@ export function createCrmTaskCampaignTools(
         return crmToolSuccess(
           `Tarea «${task.title}» creada${customer.label ? ` para ${customer.label}` : ''}.`,
           { task: compactTask(task) },
+          undefined,
+          await readSavedTask(task.id),
         );
       } catch (error) {
         return crmToolFailure(
@@ -481,9 +520,12 @@ export function createCrmTaskCampaignTools(
           );
         }
         const task = await crmTasksService.complete(taskId);
-        return crmToolSuccess(`Tarea «${task.title}» marcada como hecha.`, {
-          task: compactTask(task),
-        });
+        return crmToolSuccess(
+          `Tarea «${task.title}» marcada como hecha.`,
+          { task: compactTask(task) },
+          undefined,
+          await readSavedTask(taskId),
+        );
       } catch (error) {
         return crmToolFailure(
           'completar la tarea',
@@ -751,6 +793,7 @@ export function createCrmTaskCampaignTools(
             currency: estimate.currency,
           },
           `Para enviarla, pide aprobación y llama send_crm_campaign con campaign_id=${created.id} y confirm_estimated_cost=${estimate.estimated_cost}.`,
+          await readSavedCampaign(created.id),
         );
       } catch (error) {
         return crmToolFailure(
@@ -923,6 +966,7 @@ export function createCrmTaskCampaignTools(
           scheduled
             ? undefined
             : 'Consulta el avance con list_crm_campaigns (campaign_id).',
+          await readSavedCampaign(parsed.id),
         );
       } catch (error) {
         const code = (error as { errorCode?: string })?.errorCode;

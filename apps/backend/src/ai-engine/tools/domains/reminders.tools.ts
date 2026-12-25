@@ -17,6 +17,8 @@ import {
   UpdateReminderDto,
 } from '../../../domains/store/reminders/dto/reminders.dto';
 import { toolErrorMessage } from '../tool-error-guide';
+import { readBack } from './read-back';
+import { stillExists } from './read-back-existence';
 
 export interface ReminderToolDeps {
   remindersService: RemindersService;
@@ -153,6 +155,20 @@ const UPDATE_KEYS = [...CREATE_KEYS, 'status'];
 export function createReminderTools(deps: ReminderToolDeps): RegisteredTool[] {
   const { remindersService } = deps;
 
+  const reminderNow = (actor: ReminderActor, id: number) =>
+    readBack(
+      () => remindersService.findOne(actor, id),
+      (fresh) => ({
+        reminder_id: fresh.id,
+        titulo: fresh.title,
+        nota: fresh.note,
+        fecha: fresh.remind_at_local,
+        estado: fresh.status,
+        vinculo: fresh.link?.label ?? null,
+      }),
+      'list_reminders',
+    );
+
   return [
     {
       name: 'list_reminders',
@@ -240,6 +256,7 @@ export function createReminderTools(deps: ReminderToolDeps): RegisteredTool[] {
           return JSON.stringify({
             created: compact(created),
             display: displayLine(created),
+            ...(await reminderNow(actor, created.id)),
           });
         } catch (error) {
           return guidedError(
@@ -280,7 +297,11 @@ export function createReminderTools(deps: ReminderToolDeps): RegisteredTool[] {
         if (!parsed.ok) return guidedError(parsed.message, 'Corrige esos campos; remind_at va como YYYY-MM-DDTHH:mm.');
         try {
           const updated = await remindersService.update(actor, id, parsed.dto);
-          return JSON.stringify({ updated: compact(updated), display: displayLine(updated) });
+          return JSON.stringify({
+            updated: compact(updated),
+            display: displayLine(updated),
+            ...(await reminderNow(actor, id)),
+          });
         } catch (error) {
           return guidedError(
             `No pude editar el recordatorio: ${toolErrorMessage(error)}`,
@@ -316,7 +337,11 @@ export function createReminderTools(deps: ReminderToolDeps): RegisteredTool[] {
           const updated = await remindersService.update(actor, id, {
             status: args.done === false ? 'pending' : 'done',
           });
-          return JSON.stringify({ updated: compact(updated), display: displayLine(updated) });
+          return JSON.stringify({
+            updated: compact(updated),
+            display: displayLine(updated),
+            ...(await reminderNow(actor, id)),
+          });
         } catch (error) {
           return guidedError(
             `No pude actualizar el recordatorio: ${toolErrorMessage(error)}`,
@@ -383,7 +408,15 @@ export function createReminderTools(deps: ReminderToolDeps): RegisteredTool[] {
         if (!id) return guidedError('reminder_id es obligatorio.', 'Búscalo con list_reminders.');
         try {
           const removed = await remindersService.remove(actor, id);
-          return JSON.stringify({ deleted: removed, display: `🗑️ Eliminado: ${removed.title}` });
+          return JSON.stringify({
+            deleted: removed,
+            display: `🗑️ Eliminado: ${removed.title}`,
+            ...(await readBack(
+              () => stillExists(() => remindersService.findOne(actor, id)),
+              (fresh) => fresh,
+              'list_reminders',
+            )),
+          });
         } catch (error) {
           return guidedError(
             `No pude eliminar el recordatorio: ${toolErrorMessage(error)}`,

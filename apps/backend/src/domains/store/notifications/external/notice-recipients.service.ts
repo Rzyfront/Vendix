@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma, notice_recipients } from '@prisma/client';
 import { isEmail } from 'class-validator';
 import type Redis from 'ioredis';
@@ -27,6 +27,7 @@ import { NOTICE_CONFIRMATION_TEMPLATE } from './notice-messages';
 import type { ExternalNoticeProvider } from './notice-provider.registry';
 import { NoticeSenderService } from './notice-sender.service';
 import { NoticeTargetsService, isUserAddress, userAddress } from './notice-targets.service';
+import { VendixWhatsappNoticeChannel } from './vendix-whatsapp-notice.channel';
 import {
   NOTICE_WHATSAPP_CHANNEL,
   type NoticeWhatsappChannel,
@@ -64,9 +65,20 @@ export interface NoticeRecipientsView {
   max_recipients: number;
   filter_options: Record<string, unknown>;
   whatsapp: NoticeWhatsappStatus;
+  /** Se puede elegir el WhatsApp de Vendix para el personal (QUI-1380). */
+  vendix_whatsapp: { available: boolean };
 }
 
-const withUser = { user: { select: { first_name: true, last_name: true, email: true } } } as const;
+const withUser = {
+  user: {
+    select: {
+      first_name: true,
+      last_name: true,
+      email: true,
+      platform_whatsapp_links: { where: { status: 'active' }, select: { phone: true } },
+    },
+  },
+} as const;
 type RecipientRow = Prisma.notice_recipientsGetPayload<{ include: typeof withUser }>;
 
 /** Destinatarios que la tienda elige para un aviso: alta, confirmación, prueba y baja. */
@@ -84,12 +96,13 @@ export class NoticeRecipientsService {
     @Inject(NOTICE_WHATSAPP_CHANNEL) private readonly whatsapp: NoticeWhatsappChannel,
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
     private readonly audit: AuditService,
+    @Optional() private readonly vendix?: VendixWhatsappNoticeChannel,
   ) {}
 
   async list(flow_key: string): Promise<NoticeRecipientsView> {
     const { store_id } = this.context();
     const provider = this.deliveries.provider(flow_key);
-    const [rows, filter_options, whatsapp] = await Promise.all([
+    const [rows, filter_options, whatsapp, vendix_available] = await Promise.all([
       this.prisma.notice_recipients.findMany({
         where: { store_id, flow_key, status: { not: 'removed' } },
         orderBy: { id: 'asc' },
@@ -97,6 +110,7 @@ export class NoticeRecipientsService {
       }),
       provider.filterOptions(store_id),
       this.whatsapp.status(store_id, this.templates(provider)),
+      this.vendix?.available(store_id, provider),
     ]);
     const [last, blocked] = await Promise.all([
       this.lastDeliveries(store_id, rows.map((row) => row.id)),
@@ -108,6 +122,7 @@ export class NoticeRecipientsService {
       max_recipients: NOTICE_MAX_RECIPIENTS,
       filter_options,
       whatsapp,
+      vendix_whatsapp: { available: vendix_available === true },
     };
   }
 
@@ -202,7 +217,9 @@ export class NoticeRecipientsService {
     const row = await this.findOrFail(store_id, id);
     if (row.status !== 'active') throw new VendixHttpException(ErrorCodes.NOTICE_RECIPIENT_NOT_CONFIRMED);
     const provider = this.deliveries.provider(row.flow_key);
-    const target = (await this.targets.resolve(store_id, [row], false)).get(row.id)!;
+    const target = (
+      await this.targets.resolve(store_id, [row], false, provider.vendix_whatsapp?.permission)
+    ).get(row.id)!;
     if (target.blocked) return { sent: false, error: target.blocked };
 
     const now = Date.now();
@@ -222,7 +239,13 @@ export class NoticeRecipientsService {
     try {
       result = await this.sender.sendNotice(
         provider,
-        { store_id, recipient_id: row.id, channel: row.channel, address: target.address },
+        {
+          store_id,
+          recipient_id: row.id,
+          channel: row.channel,
+          address: target.address,
+          vendix: target.vendix,
+        },
         await this.deliveries.content(provider, store_id, null),
         { kind: 'sample', store_id, id: row.id },
         { test: true },
@@ -317,6 +340,15 @@ export class NoticeRecipientsService {
     if (dto.user_id) {
       const person = await this.targets.staffMember(store_id, dto.user_id);
       if (!person?.email) throw new VendixHttpException(ErrorCodes.NOTICE_RECIPIENT_USER_INVALID);
+      if (dto.channel === 'whatsapp') {
+        if (!(await this.vendix?.available(store_id, provider))) {
+          throw new VendixHttpException(ErrorCodes.VENDIX_WHATSAPP_UNAVAILABLE);
+        }
+        if (!(await this.vendix?.isLinked(person.user_id))) {
+          throw new VendixHttpException(ErrorCodes.VENDIX_WHATSAPP_NOT_LINKED);
+        }
+        return { channel: 'whatsapp', address: userAddress(person.user_id), user_id: person.user_id };
+      }
       return { channel: 'email', address: userAddress(person.user_id), user_id: person.user_id };
     }
     if (dto.channel === 'whatsapp') {
@@ -374,15 +406,20 @@ export class NoticeRecipientsService {
   private async sendConfirmation(provider: ExternalNoticeProvider, row: notice_recipients): Promise<void> {
     let result: NoticeWhatsappResult;
     try {
-      const target = (await this.targets.resolve(row.store_id, [row], false)).get(row.id)!;
+      // El personal que se dio de baja vuelve a aceptar desde su correo.
+      const by_whatsapp = row.channel === 'whatsapp' && isUserAddress(row.address);
+      const channel = by_whatsapp ? ('email' as const) : row.channel;
+      const target = (
+        await this.targets.resolve(row.store_id, [{ ...row, channel }], false)
+      ).get(row.id)!;
       result = target.blocked
         ? { sent: false, retryable: false, error: target.blocked }
         : await this.sender.sendConfirmation(provider, {
             store_id: row.store_id,
             recipient_id: row.id,
-            channel: row.channel,
+            channel,
             address: target.address,
-          });
+          }, { by_whatsapp });
     } catch (error) {
       this.logger.error(`Notice confirmation ${row.id} failed: ${(error as Error)?.message}`);
       result = { sent: false, retryable: true };
@@ -438,7 +475,12 @@ export class NoticeRecipientsService {
     const active = rows.filter((row) => row.status === 'active');
     if (active.length === 0) return new Map();
     const payload = await provider.resendPayload(store_id, null);
-    const targets = await this.targets.resolve(store_id, active, provider.adminsOnly(payload));
+    const targets = await this.targets.resolve(
+      store_id,
+      active,
+      provider.adminsOnly(payload),
+      provider.vendix_whatsapp?.permission,
+    );
     return new Map([...targets].map(([id, target]) => [id, target.blocked]));
   }
 
@@ -452,10 +494,13 @@ export class NoticeRecipientsService {
       channel: row.channel,
       user_id: row.user_id,
       name: recipientName(row),
-      address: visibleNoticeAddress(
-        row.channel,
-        isUserAddress(row.address) ? (row.user?.email ?? '') : row.address,
-      ),
+      address:
+        row.channel === 'whatsapp' && isUserAddress(row.address)
+          ? maskNoticeAddress('whatsapp', row.user?.platform_whatsapp_links?.[0]?.phone ?? '')
+          : visibleNoticeAddress(
+              row.channel,
+              isUserAddress(row.address) ? (row.user?.email ?? '') : row.address,
+            ),
       status: row.status as NoticeRecipientView['status'],
       confirmation_sent_at: row.confirmation_sent_at,
       confirmation_error: row.confirmation_error,

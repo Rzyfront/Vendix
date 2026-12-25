@@ -1,3 +1,4 @@
+import { readBack } from './read-back';
 import {
   RegisteredTool,
   ToolExecutionContext,
@@ -759,7 +760,19 @@ export function createSettingsAdminTools(
           };
         }
         const fiscal_data = await deps.settingsService.updateFiscalData(patch);
-        return { updated: true, fiscal_data: fiscal_data ?? null };
+        return {
+          updated: true,
+          fiscal_data: fiscal_data ?? null,
+          ...(await readBack(
+            () => deps.settingsService.getFiscalData(),
+            (fresh: any) => ({
+              datos_fiscales: Object.fromEntries(
+                Object.keys(patch).map((key) => [key, fresh[key] ?? null]),
+              ),
+            }),
+            'get_fiscal_data',
+          )),
+        };
       }),
     },
 
@@ -891,6 +904,22 @@ export function createSettingsAdminTools(
         return {
           started: true,
           fiscal_status: compactWizardResult(result, args.selected_areas),
+          ...(await readBack(
+            () =>
+              deps.fiscalStatusService.read(
+                context.organization_id!,
+                context.store_id ?? null,
+              ),
+            (fresh: any) => ({
+              areas: [...new Set(areas as FiscalArea[])].map((area) => ({
+                area,
+                estado: fresh.fiscal_status[area]?.state ?? null,
+                paso_actual:
+                  fresh.fiscal_status[area]?.wizard?.current_step ?? null,
+              })),
+            }),
+            'get_fiscal_status',
+          )),
         };
       }),
     },
@@ -1090,6 +1119,19 @@ export function createSettingsAdminTools(
           role_id,
           role_name: (updated as any)?.name ?? null,
           permission_ids,
+          ...(await readBack(
+            () => deps.rolesService.getRolePermissions(role_id),
+            (fresh: any) => {
+              const saved = new Set<number>(fresh.permission_ids.map(Number));
+              const faltantes = permission_ids.filter((id) => !saved.has(id));
+              return {
+                total_permisos: saved.size,
+                confirmados: permission_ids.length - faltantes.length,
+                faltantes: faltantes.slice(0, 50),
+              };
+            },
+            'get_role_permissions',
+          )),
         };
       }),
     },
@@ -1206,6 +1248,16 @@ export function createSettingsAdminTools(
             description: (created as any)?.description ?? null,
             scope: (created as any)?.scope ?? null,
           },
+          ...(await readBack(
+            () => deps.rolesService.findOne(Number((created as any)?.id)),
+            (fresh: any) => ({
+              id: fresh.id,
+              nombre: fresh.name,
+              descripcion: fresh.description ?? null,
+              alcance: fresh.scope ?? null,
+            }),
+            'list_store_roles',
+          )),
         };
       }),
     },

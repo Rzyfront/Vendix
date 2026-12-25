@@ -11826,6 +11826,78 @@ export const ErrorCodes = {
     devMessage: 'Elige al menos un segmento para la campaña.',
   },
 
+  // WhatsApp propio de Vendix (QUI-1380).
+  VENDIX_WHATSAPP_NOT_CONFIGURED: {
+    code: 'VENDIX_WHATSAPP_NOT_CONFIGURED',
+    httpStatus: 422,
+    devMessage: 'Faltan datos de Meta para encender el WhatsApp de Vendix.',
+  },
+  VENDIX_WHATSAPP_ENCRYPTION_REQUIRED: {
+    code: 'VENDIX_WHATSAPP_ENCRYPTION_REQUIRED',
+    httpStatus: 422,
+    devMessage: 'Falta SOCIAL_CHANNEL_ENCRYPTION_KEY para guardar las llaves de Meta.',
+  },
+  VENDIX_WHATSAPP_NUMBER_IN_USE: {
+    code: 'VENDIX_WHATSAPP_NUMBER_IN_USE',
+    httpStatus: 409,
+    devMessage: 'Ese número ya es el WhatsApp de una tienda. El canal de Vendix usa uno propio.',
+  },
+  VENDIX_WHATSAPP_NUMBER_RESERVED: {
+    code: 'VENDIX_WHATSAPP_NUMBER_RESERVED',
+    httpStatus: 409,
+    devMessage: 'Ese número es de Vendix y no se puede conectar a una tienda.',
+  },
+  VENDIX_WHATSAPP_META_ERROR: {
+    code: 'VENDIX_WHATSAPP_META_ERROR',
+    httpStatus: 502,
+    devMessage: 'Meta rechazó la solicitud.',
+  },
+  VENDIX_WHATSAPP_UNAVAILABLE: {
+    code: 'VENDIX_WHATSAPP_UNAVAILABLE',
+    httpStatus: 409,
+    devMessage: 'El WhatsApp de Vendix no está disponible en esta tienda.',
+  },
+  VENDIX_WHATSAPP_NOT_STAFF: {
+    code: 'VENDIX_WHATSAPP_NOT_STAFF',
+    httpStatus: 403,
+    devMessage: 'Solo el personal activo de la tienda puede conectar su WhatsApp.',
+  },
+  VENDIX_WHATSAPP_CONSENT_REQUIRED: {
+    code: 'VENDIX_WHATSAPP_CONSENT_REQUIRED',
+    httpStatus: 422,
+    devMessage: 'Lee y acepta el permiso para recibir avisos por WhatsApp.',
+  },
+  VENDIX_WHATSAPP_PASSWORD_INVALID: {
+    code: 'VENDIX_WHATSAPP_PASSWORD_INVALID',
+    httpStatus: 422,
+    devMessage: 'La contraseña no es correcta.',
+  },
+  VENDIX_WHATSAPP_TOO_MANY_ATTEMPTS: {
+    code: 'VENDIX_WHATSAPP_TOO_MANY_ATTEMPTS',
+    httpStatus: 429,
+    devMessage: 'Demasiados intentos. Espera un rato y vuelve a intentarlo.',
+  },
+  VENDIX_WHATSAPP_CODE_INVALID: {
+    code: 'VENDIX_WHATSAPP_CODE_INVALID',
+    httpStatus: 409,
+    devMessage: 'El código venció o ya se usó. Genera uno nuevo.',
+  },
+  VENDIX_WHATSAPP_NOT_LINKED: {
+    code: 'VENDIX_WHATSAPP_NOT_LINKED',
+    httpStatus: 409,
+    devMessage: 'No hay un celular conectado.',
+  },
+  VENDIX_WHATSAPP_QUIET_INVALID: {
+    code: 'VENDIX_WHATSAPP_QUIET_INVALID',
+    httpStatus: 422,
+    devMessage: 'El horario sin mensajes debe empezar y terminar a horas distintas.',
+  },
+  VENDIX_WHATSAPP_NOTICE_INVALID: {
+    code: 'VENDIX_WHATSAPP_NOTICE_INVALID',
+    httpStatus: 422,
+    devMessage: 'Ese aviso no se puede recibir por WhatsApp en esta tienda.',
+  },
+
   // Plantillas de WhatsApp (QUI-1132).
   CRM_WA_TEMPLATE_001: {
     code: 'CRM_WA_TEMPLATE_001',

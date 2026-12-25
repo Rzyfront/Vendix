@@ -1,3 +1,4 @@
+import { readBack } from './read-back';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { notification_type_enum } from '@prisma/client';
@@ -436,6 +437,11 @@ export function createNotificationTools(
             const result = await notificationsService.markAllRead();
             return JSON.stringify({
               resumen: `Campana al día: ${(result as any)?.count ?? 0} marcada(s) como leídas.`,
+              ...(await readBack(
+                () => notificationsService.getUnreadCount(userId),
+                (fresh) => ({ sin_leer: Number(fresh.count) }),
+                'list_notifications',
+              )),
             });
           }
           if (action === 'mark-read') {
@@ -452,6 +458,23 @@ export function createNotificationTools(
             return JSON.stringify({
               resumen: `Notificación #${notificationId} marcada como leída.`,
               notification_id: notificationId,
+              ...(await readBack(
+                async () => {
+                  const unread = await notificationsService.findAll(userId, {
+                    is_read: false,
+                    limit: 100,
+                  });
+                  const pending = unread.data.some(
+                    (n: any) => Number(n.id) === notificationId,
+                  );
+                  // Con más de una página, no verla no prueba que esté leída.
+                  return !pending && unread.meta.total > unread.data.length
+                    ? null
+                    : { leida: !pending, sin_leer: unread.unread_count };
+                },
+                (fresh) => fresh,
+                'list_notifications',
+              )),
             });
           }
           if (action === 'update-subscription') {
@@ -475,6 +498,18 @@ export function createNotificationTools(
             await notificationsService.updateSubscription(userId, checked.dto);
             return JSON.stringify({
               resumen: `Preferencias de "${type}" actualizadas${args.in_app !== undefined ? ` (campana ${args.in_app ? 'encendida' : 'apagada'})` : ''}${args.email !== undefined ? ` (correo ${args.email ? 'encendido' : 'apagado'})` : ''}.`,
+              ...(await readBack(
+                async () =>
+                  (await notificationsService.getSubscriptions(userId)).find(
+                    (s: any) => s.type === type,
+                  ),
+                (fresh: any) => ({
+                  tipo: fresh.type,
+                  campana: fresh.in_app,
+                  correo: fresh.email,
+                }),
+                'list_notifications',
+              )),
             });
           }
           if (action === 'push-subscribe') {
@@ -501,6 +536,16 @@ export function createNotificationTools(
             );
             return JSON.stringify({
               resumen: 'Navegador suscrito a push web.',
+              ...(await readBack(
+                () =>
+                  pushService.hasSubscription(
+                    storeId,
+                    userId,
+                    (checked.dto as any).subscription.endpoint,
+                  ),
+                (suscrito) => ({ suscrito }),
+                'list_notifications',
+              )),
             });
           }
           if (action === 'push-unsubscribe') {
@@ -517,6 +562,16 @@ export function createNotificationTools(
             );
             return JSON.stringify({
               resumen: 'Navegador dado de baja de push web.',
+              ...(await readBack(
+                () =>
+                  pushService.hasSubscription(
+                    storeId,
+                    userId,
+                    checked.dto.endpoint,
+                  ),
+                (suscrito) => ({ suscrito }),
+                'list_notifications',
+              )),
             });
           }
 

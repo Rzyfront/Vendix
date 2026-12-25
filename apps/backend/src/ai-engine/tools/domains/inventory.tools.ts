@@ -1,4 +1,5 @@
 import { plainToInstance } from 'class-transformer';
+import { readBack } from './read-back';
 import { validateSync } from 'class-validator';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
 import { StockLevelsService } from '../../../domains/store/inventory/stock-levels/stock-levels.service';
@@ -146,6 +147,65 @@ const LOCATION_TYPES = [
   'quarantine',
   'damaged_goods',
 ] as const;
+
+const toNumber = (value: unknown): number | null =>
+  value === null || value === undefined ? null : Number(value);
+
+function readTransferBack(services: InventoryToolServices, id: number) {
+  return readBack(
+    () => services.transfersService.findOne(id),
+    (transfer: any) => ({
+      numero: transfer.transfer_number ?? null,
+      estado: transfer.status,
+      origen: transfer.from_location?.name ?? null,
+      destino: transfer.to_location?.name ?? null,
+      total_lineas: transfer.stock_transfer_items?.length ?? 0,
+      lineas: (transfer.stock_transfer_items ?? []).slice(0, 25).map((line: any) => ({
+        linea: line.id,
+        producto: line.products?.name ?? line.product_id,
+        cantidad: toNumber(line.quantity),
+        recibida: toNumber(line.quantity_received),
+      })),
+    }),
+    'la pantalla de Transferencias',
+  );
+}
+
+function readLocationBack(services: InventoryToolServices, id: number) {
+  return readBack(
+    () => services.locationsService.findOne(id),
+    (location: any) => ({
+      nombre: location.name,
+      codigo: location.code,
+      tipo: location.type,
+      activo: location.is_active,
+      por_defecto: location.is_default,
+    }),
+    'get_inventory_locations',
+  );
+}
+
+/** Cuántos ajustes aprobados se releen (en paralelo). */
+const APPROVALS_READ_MAX = 25;
+
+function readApprovalsBack(services: InventoryToolServices, ids: number[]) {
+  const checked = ids.slice(0, APPROVALS_READ_MAX);
+  return readBack(
+    () =>
+      Promise.all(
+        checked.map((id) =>
+          services.adjustmentsService.getAdjustmentById(id),
+        ),
+      ),
+    (rows: any[]) => ({
+      comprobados: rows.length,
+      de: ids.length,
+      aprobados: rows.filter((row) => row.approved_at).map((row) => row.id),
+      sin_aprobar: rows.filter((row) => !row.approved_at).map((row) => row.id),
+    }),
+    'get_stock_adjustments',
+  );
+}
 
 export function createInventoryTools(
   services: InventoryToolServices,
@@ -1076,6 +1136,7 @@ export function createInventoryTools(
               transfer_id: created.id,
               transfer_number: created.transfer_number ?? null,
               status: created.status ?? 'pending',
+              ...(await readTransferBack(services, created.id)),
               ...stockControlResult(control),
               siguiente_paso:
                 'Apruébala con manage_stock_transfers (approve) para reservar en origen.',
@@ -1123,6 +1184,7 @@ export function createInventoryTools(
               resumen: `Transferencia ${updated.transfer_number ?? `#${transferId}`} actualizada (sigue en ${updated.status ?? fresh.status})`,
               transfer_id: transferId,
               status: updated.status ?? fresh.status,
+              ...(await readTransferBack(services, transferId)),
             });
           }
 
@@ -1138,6 +1200,7 @@ export function createInventoryTools(
               resumen: `Transferencia ${approved.transfer_number ?? `#${transferId}`} aprobada: en tránsito con reserva en origen`,
               transfer_id: transferId,
               status: approved.status ?? 'in_transit',
+              ...(await readTransferBack(services, transferId)),
               siguiente_paso:
                 'Complétala con manage_stock_transfers (complete) cuando la mercancía llegue a destino.',
             });
@@ -1176,6 +1239,7 @@ export function createInventoryTools(
               transfer_id: transferId,
               ...stockControlResult(control),
               status: (completed as any)?.status ?? 'received',
+              ...(await readTransferBack(services, transferId)),
             });
           }
 
@@ -1193,6 +1257,7 @@ export function createInventoryTools(
               resumen: `Transferencia ${(cancelled as any)?.transfer_number ?? `#${transferId}`} cancelada (reservas liberadas)`,
               transfer_id: transferId,
               status: (cancelled as any)?.status ?? 'cancelled',
+              ...(await readTransferBack(services, transferId)),
             });
           }
 
@@ -1308,20 +1373,34 @@ export function createInventoryTools(
           return toolError('adjustment_ids vacío: nada que aprobar.');
         }
 
+        const approved: number[] = [];
+        // Lo ya aprobado queda aplicado aunque uno posterior falle.
+        const fail = async (answer: string) =>
+          approved.length
+            ? JSON.stringify({
+                ...JSON.parse(answer),
+                adjustment_ids: approved,
+                ...(await readApprovalsBack(services, approved)),
+              })
+            : answer;
+
         try {
-          const approved: number[] = [];
           for (const id of ids) {
             // Re-verificación por ajuste: sigue existiendo y sigue pendiente.
             const fresh =
               await services.adjustmentsService.getAdjustmentById(id);
             if (!fresh) {
-              return toolError(
-                `El ajuste ${id} ya no existe en esta tienda. Se aprobaron ${approved.length} antes de este.`,
+              return fail(
+                toolError(
+                  `El ajuste ${id} ya no existe en esta tienda. Se aprobaron ${approved.length} antes de este.`,
+                ),
               );
             }
             if ((fresh as any).approved_by_user_id || (fresh as any).approved_at) {
-              return toolError(
-                `El ajuste ${id} ya fue aprobado por otra persona. Se aprobaron ${approved.length} antes de este.`,
+              return fail(
+                toolError(
+                  `El ajuste ${id} ya fue aprobado por otra persona. Se aprobaron ${approved.length} antes de este.`,
+                ),
               );
             }
             await services.adjustmentsService.approveAdjustment(
@@ -1336,13 +1415,16 @@ export function createInventoryTools(
                 ? `Ajuste #${approved[0]} aprobado`
                 : `${approved.length} ajustes aprobados: ${approved.join(', ')}`,
             adjustment_ids: approved,
+            ...(await readApprovalsBack(services, approved)),
           });
         } catch (error) {
           const info = describeToolError(error);
-          return toolError(
-            info.message,
-            'Lee los pendientes con get_stock_adjustments para ver su estado actual.',
-            info.code,
+          return fail(
+            toolError(
+              info.message,
+              'Lee los pendientes con get_stock_adjustments para ver su estado actual.',
+              info.code,
+            ),
           );
         }
       },
@@ -1606,6 +1688,7 @@ export function createInventoryTools(
             return JSON.stringify({
               resumen: `Ubicación ${created.name} (${created.code}) creada`,
               location_id: created.id,
+              ...(await readLocationBack(services, created.id)),
               siguiente_paso:
                 'Úsala como origen/destino en manage_stock_transfers.',
             });
@@ -1641,6 +1724,7 @@ export function createInventoryTools(
             return JSON.stringify({
               resumen: `Ubicación ${updated.name} (${updated.code}) actualizada`,
               location_id: locationId,
+              ...(await readLocationBack(services, locationId)),
             });
           }
 
@@ -1654,6 +1738,7 @@ export function createInventoryTools(
             return JSON.stringify({
               resumen: `Ubicación ${fresh.name} desactivada (soft-delete, el stock queda intacto)`,
               location_id: locationId,
+              ...(await readLocationBack(services, locationId)),
             });
           }
 
@@ -1673,6 +1758,7 @@ export function createInventoryTools(
             return JSON.stringify({
               resumen: `Ubicación ${(updated as any)?.name ?? fresh.name} marcada como bodega por defecto de la tienda`,
               location_id: locationId,
+              ...(await readLocationBack(services, locationId)),
             });
           }
 
@@ -1899,6 +1985,21 @@ export function createInventoryTools(
                 : `Liberadas ${result.released_count} reservas de ventas del producto ${productId} (${result.total_quantity}u devueltas a disponible)`,
             released_count: result.released_count,
             total_quantity: result.total_quantity,
+            ...(await readBack(
+              () =>
+                services.adjustmentsService.getActiveReservationsSummary(
+                  productId ?? undefined,
+                  variantId ?? undefined,
+                  scope === 'by_product'
+                    ? PRODUCT_RELEASABLE_RESERVATION_TYPE
+                    : undefined,
+                ),
+              (left) => ({
+                reservas_activas: Number(left.active_count),
+                cantidad_apartada: Number(left.total_quantity),
+              }),
+              'get_stock_levels',
+            )),
             siguiente_paso:
               'Verifica el disponible resultante con get_stock_levels.',
           });

@@ -967,6 +967,7 @@ jobs:
           src/domains/organization/api-partner/documents/documents.service.spec.ts
           src/domains/organization/api-partner/documents/dto/documents.dto.spec.ts
           src/ai-engine/tools/domains/writes.tools.spec.ts
+          src/ai-engine/tools/domains/write-readback.spec.ts
           src/ai-engine/tools/domains/stock-adjust.tools.spec.ts
           src/ai-engine/tools/domains/store-list.factory.spec.ts
           src/ai-engine/tools/domains/store-lists.tools.spec.ts
@@ -1190,6 +1191,14 @@ jobs:
         run: >-
           npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
           src/domains/store/dispatch-routes/route-flow/detailed-close.postgres.integration.spec.ts
+
+      # QUI-1380: código de un solo uso, un celular por persona, tope con envíos
+      # simultáneos y avisos sin repetir; Meta es un doble, no sale ningún mensaje.
+      - name: Jest — WhatsApp propio de Vendix contra Postgres
+        working-directory: apps/backend
+        run: >-
+          npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
+          src/vendix-whatsapp/vendix-whatsapp.postgres.integration.spec.ts
       # Limpieza de fotos sin guardar: la consulta que decide qué se borra recorre
       # unas 50 columnas; solo la base real muestra si alguna da error.
       - name: Jest — limpieza de fotos sin guardar contra Postgres

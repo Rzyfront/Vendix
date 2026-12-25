@@ -167,7 +167,8 @@ export function markInProcessWriteApplied(raw: unknown): unknown {
     ['pending_confirmation', 'needs_user_input'].includes(String(record.status))
   )
     return raw;
-  const stamped = { ...record, applied: true };
+  // Al inicio: la actividad guarda la salida recortada y busca esta marca.
+  const stamped = { applied: true, ...record };
   return typeof raw === 'string' ? JSON.stringify(stamped) : stamped;
 }
 
