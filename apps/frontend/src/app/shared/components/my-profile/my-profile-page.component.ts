@@ -89,13 +89,13 @@ const WIDE_SCREEN = '(min-width: 1024px)';
               </p>
               <p class="max-w-full text-xs text-text-secondary">{{ person().role }}</p>
             </div>
-            <ul
-              class="divide-y divide-border overflow-hidden rounded-2xl border border-border bg-surface lg:divide-y-0 lg:space-y-1 lg:overflow-visible lg:rounded-none lg:border-0 lg:bg-transparent"
-            >
+            <ul class="space-y-3 lg:space-y-1">
               @for (item of sections(); track item.id) {
-                <li>
+                <li
+                  class="rounded-2xl border border-border bg-surface shadow-sm lg:rounded-none lg:border-0 lg:bg-transparent lg:shadow-none"
+                >
                   <a
-                    class="flex min-h-14 items-center gap-3 px-4 py-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary lg:min-h-11 lg:rounded-xl lg:px-3"
+                    class="flex min-h-14 items-center gap-3 rounded-2xl px-4 py-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary lg:min-h-11 lg:rounded-xl lg:px-3"
                     [class]="
                       item.id === section()
                         ? 'bg-primary/10 text-primary-on-tint'
@@ -122,9 +122,10 @@ const WIDE_SCREEN = '(min-width: 1024px)';
                 </li>
               }
             </ul>
+            <hr class="mx-1 my-3 hidden border-border lg:block" />
             <button
               type="button"
-              class="flex min-h-14 items-center gap-3 rounded-2xl border border-border bg-surface px-4 text-sm font-semibold text-text-secondary transition-colors hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary lg:mt-2 lg:min-h-11 lg:rounded-xl lg:border-0 lg:bg-transparent lg:px-3 lg:hover:bg-primary/5"
+              class="flex min-h-14 items-center gap-3 rounded-2xl border border-border bg-surface px-4 text-sm font-semibold text-text-secondary shadow-sm transition-colors hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary lg:min-h-11 lg:rounded-xl lg:border-0 lg:shadow-none lg:bg-transparent lg:px-3 lg:hover:bg-primary/5"
               data-testid="my-profile-logout"
               (click)="logout()"
             >
