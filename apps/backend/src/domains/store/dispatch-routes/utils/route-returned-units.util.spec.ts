@@ -1,7 +1,14 @@
 import { computeOrderUnpaidBalance } from '../../invoicing/invoice-flow/invoice-flow.service';
 import { keepUnrefundedOrderUnits } from '../../invoicing/utils/order-kept-lines.util';
-import { assertDraftLinesStillSold } from '../../invoicing/utils/order-refunded-lines.util';
-import { undeliveredValue, unitsBackByRoute } from './route-returned-units.util';
+import {
+  assertDraftLinesStillSold,
+  assertRefundBilledInInvoice,
+} from '../../invoicing/utils/order-refunded-lines.util';
+import {
+  loadRouteReturnedUnits,
+  undeliveredValue,
+  unitsBackByRoute,
+} from './route-returned-units.util';
 
 /**
  * QUI-1376 — como dueño de la tienda, quiero que una entrega parcial se facture
@@ -129,6 +136,152 @@ describe('Unidades que volvieron por la ruta', () => {
       expect(unitsBackByRoute(discarded, { sold: 5, before: 0, quantity: 2 })).toEqual({
         restocked: 0,
         discarded: 2,
+      });
+    });
+  });
+
+  /**
+   * Abono de 500 sobre 595; vuelven 2 (238) y lo entregado vale 357: hay 143
+   * por devolver. La tienda reembolsa por unidades.
+   */
+  describe('el abono supera lo entregado', () => {
+    const refundOf = (quantity: number, id = 1) => ({
+      quantity,
+      refund_id: id,
+      refund_amount: 119 * quantity,
+      tax_amount: 19 * quantity,
+      serial_numbers_snapshot: null,
+    });
+    const advance = (paid: number, refunds: ReturnType<typeof refundOf>[] = []) => {
+      const source: any = order('delivered_only');
+      source.payments = [{ state: 'succeeded', amount: paid }];
+      source.dispatch_notes[0].order = { grand_total: 595, payments: [{ amount: paid }] };
+      source.order_items[0].refund_items = refunds;
+      return source;
+    };
+    const clientOf = (source: any) => ({
+      order_items: {
+        findMany: async () =>
+          source.order_items.map((line: any) => ({
+            ...line,
+            cancelled_at: null,
+            orders: { dispatch_notes: source.dispatch_notes },
+          })),
+      },
+    });
+
+    it.each([
+      ['sin reembolso', [], [3, 300, 57]],
+      ['reembolsada 1 de las 2 que volvieron', [1], [3, 300, 57]],
+      ['reembolsadas las 2 que volvieron', [2], [3, 300, 57]],
+      ['además vuelve 1 de las entregadas', [2, 1], [2, 200, 38]],
+    ])('la factura resta una sola vez: %s', (_name, units, expected) => {
+      const refunds = units.map((quantity, i) => refundOf(quantity, i + 1));
+      expect(billed(advance(500, refunds))).toEqual(expected);
+    });
+
+    it('sin excedente, reembolsar una entregada sí la saca de la factura', () => {
+      expect(billed(advance(357, [refundOf(1)]))).toEqual([2, 200, 38]);
+    });
+
+    it('la factura no lista los seriales que volvieron, aunque se reembolsen', () => {
+      const source = advance(500, [refundOf(2)]);
+      source.order_items[0].serial_numbers_snapshot = 'A, B, C, D, E';
+      source.dispatch_notes[0].dispatch_route_stops[0].return_dispatch_note.dispatch_note_items[0].lot_serial =
+        'B, D';
+      const [line] = keepUnrefundedOrderUnits(source).order_items as any[];
+      expect(line.serial_numbers_snapshot).toBe('A, C, E');
+    });
+
+    it('el borrador por lo entregado se puede emitir después del reembolso', async () => {
+      const draft = {
+        id: 3,
+        order_id: 5,
+        invoice_items: [{ product_id: 7, product_variant_id: null, quantity: 3 }],
+      };
+      await expect(
+        assertDraftLinesStillSold(clientOf(advance(500, [refundOf(2)])), draft),
+      ).resolves.toBeUndefined();
+    });
+
+    describe('nota crédito de un reembolso posterior a la factura', () => {
+      const check = (source: any, billed_units: number, refund_id: number) =>
+        assertRefundBilledInInvoice(
+          clientOf(source),
+          {
+            id: 3,
+            order_id: 5,
+            created_at: new Date('2026-12-24T10:00:00Z'),
+            invoice_items: [{ product_id: 7, product_variant_id: null, quantity: billed_units }],
+          },
+          {
+            id: refund_id,
+            created_at: new Date('2026-12-24T11:00:00Z'),
+            refund_items: [{ order_item_id: 1 }],
+          },
+        );
+      const rejected = { errorCode: 'INVOICING_CREDIT_NOTE_001' };
+
+      it('lo que volvió con la ruta no se facturó: no lleva nota', async () => {
+        await expect(check(advance(500, [refundOf(2)]), 3, 1)).rejects.toMatchObject(rejected);
+      });
+      it('una de las entregadas sí la lleva', async () => {
+        const source = advance(500, [refundOf(2, 1), refundOf(1, 2)]);
+        await expect(check(source, 3, 2)).resolves.toBeUndefined();
+      });
+      it('mezcladas en un reembolso: no acredita las que no se facturaron', async () => {
+        await expect(check(advance(500, [refundOf(3)]), 3, 1)).rejects.toMatchObject(rejected);
+      });
+      it('si la factura salió antes de la ruta por las 5, sí la lleva', async () => {
+        await expect(check(advance(500, [refundOf(2)]), 5, 1)).resolves.toBeUndefined();
+      });
+      it('sin excedente no cambia nada', async () => {
+        await expect(check(advance(357, [refundOf(1)]), 3, 1)).resolves.toBeUndefined();
+      });
+    });
+
+    const loaded = async (source: any) =>
+      (
+        await loadRouteReturnedUnits(
+          {
+            orders: {
+              findFirst: async () => source,
+              findMany: async () => [],
+            },
+            dispatch_notes: { findMany: async () => [] },
+          } as any,
+          { order_id: 5, store_id: 1, lines: source.order_items },
+        )
+      ).get(1);
+
+    it.each([
+      ['con excedente, las 2 reembolsadas ya están en bodega', 500, 2],
+      ['sin excedente, las que tiene el cliente sí entran', 357, 0],
+    ])('%s', async (_name, paid, restocked) => {
+      expect(
+        unitsBackByRoute(await loaded(advance(paid)), { sold: 5, before: 0, quantity: 2 }),
+      ).toEqual({ restocked, discarded: 0 });
+    });
+
+    it('con dos entregas parciales, el excedente es de la última', async () => {
+      // Quedan 2 entregadas (238). Pagó 300: sobran 62, de la segunda parada.
+      const source = advance(300);
+      const stop = (day: number, id: number, quantity: number) => ({
+        ...source.dispatch_notes[0].dispatch_route_stops[0],
+        settled_at: new Date(`2026-12-${day}T10:00:00Z`),
+        undelivered_amount: 119 * quantity,
+        return_dispatch_note: {
+          id,
+          status: 'received',
+          dispatch_note_items: [
+            { sales_order_item_id: 1, product_id: 7, dispatched_quantity: quantity },
+          ],
+        },
+      });
+      source.dispatch_notes[0].dispatch_route_stops = [stop(24, 10, 1), stop(23, 9, 2)];
+      expect(await loaded(source)).toEqual({
+        paid: { restocked: 1, discarded: 0 },
+        unpaid: { restocked: 2, discarded: 0 },
       });
     });
   });
