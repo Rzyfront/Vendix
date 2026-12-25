@@ -276,6 +276,19 @@ export function buildActiveUserRolesWhere(
 }
 
 /**
+ * La misma regla de `buildActiveUserRolesWhere` para SQL directo; `user_roles`
+ * debe llevar el alias `ur`. Si cambia una, cambia la otra.
+ */
+export function activeUserRolesScopeSql(
+  userId: number,
+  activeStoreId?: number | null,
+): Prisma.Sql {
+  return activeStoreId == null
+    ? Prisma.sql`ur.user_id = ${userId} AND ur.store_id IS NULL`
+    : Prisma.sql`ur.user_id = ${userId} AND (ur.store_id IS NULL OR ur.store_id = ${activeStoreId})`;
+}
+
+/**
  * Matriz de EDICIÓN (crear/editar/borrar/permisos del rol).
  *
  * | Rol \ Actor  | Superadmin | Org admin                | Store admin        |
