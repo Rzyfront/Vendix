@@ -1,7 +1,7 @@
 import { computed, DestroyRef, Directive, effect, inject, signal, untracked } from '@angular/core';
 import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { finalize, forkJoin, Observable, Subject, switchMap, tap, throttleTime } from 'rxjs';
+import { auditTime, finalize, forkJoin, Observable, Subject, switchMap, tap, throttleTime } from 'rxjs';
 import { DialogService, ToastService } from '../../../../../../shared/components/index';
 import {
   TimelineStep,
@@ -56,6 +56,9 @@ import {
 /** Ventana que junta las relecturas de la cuenta por avisos en vivo. */
 export const LIVE_RELOAD_WINDOW_MS = 700;
 
+export const ACCOUNT_CHANGED_WHILE_CHARGING =
+  'La cuenta cambió en otro equipo. Revisa el total antes de cobrar.';
+
 /**
  * QUI-1389 — la cuenta abierta de una mesa y todo lo que se hace con ella:
  * cobrar, dividir, agregar, enviar a cocina, cambiar de mesa, cliente, estado,
@@ -83,6 +86,15 @@ export abstract class TableAccountActions {
   protected readonly destroyRef = inject(DestroyRef);
   /** Relecturas de la cuenta pedidas por avisos en vivo. */
   private readonly liveReload$ = new Subject<number>();
+  /** Productos cambiados en otro equipo: se juntan en una sola lectura. */
+  private readonly itemsChanged$ = new Subject<number>();
+  /** Último aviso recibido al pedir la lectura más reciente de la cuenta. */
+  private readMark = this.adminTablesSse.currentSeq();
+  /** Lecturas pedidas y última aplicada: una más vieja no pisa a una más nueva. */
+  private reads = 0;
+  private lastAppliedRead = 0;
+  /** Sube con lo que se hace aquí: una lectura pedida antes no lo deshace. */
+  private localChanges = 0;
 
   readonly session = signal<TableSession | null>(null);
 
@@ -466,6 +478,26 @@ export abstract class TableAccountActions {
       )
       .subscribe((sessionId) => this.loadSession(sessionId, { silent: true }));
 
+    // Otro equipo agregó, quitó o cambió productos, o volvió la conexión: una
+    // sola lectura por ráfaga, y ninguna si ya se leyó después del aviso.
+    const changeSeq = computed(() => {
+      const session = this.session();
+      return session?.order_id && !session.closed_at
+        ? this.adminTablesSse.accountChangeSeq(session.order_id)
+        : 0;
+    });
+    effect(() => {
+      if (changeSeq() <= this.readMark) return;
+      const sessionId = untracked(this.session)?.id;
+      if (sessionId) this.itemsChanged$.next(sessionId);
+    });
+    this.itemsChanged$
+      .pipe(auditTime(LIVE_RELOAD_WINDOW_MS), takeUntilDestroyed())
+      .subscribe((sessionId) => {
+        if (this.session()?.id !== sessionId || changeSeq() <= this.readMark) return;
+        this.loadSession(sessionId, { silent: true, fromOtherDevice: true });
+      });
+
     // The staff event carries the session identity, not its persisted paid_at.
     // Keep an optimistic flag while a silent detail read fetches the exact value.
     effect(() => {
@@ -474,6 +506,7 @@ export abstract class TableAccountActions {
       const sessionId = this.accountSessionId();
       if (event.data.table_session_id !== sessionId) return;
       untracked(() => {
+        this.localChanges++;
         this.paidFromSseSessionId.set(sessionId);
         // QUI-1343 — el aviso solo sale con la cuenta saldada: «Cobrar» se
         // apaga ya, sin esperar la recarga que trae los valores exactos.
@@ -541,15 +574,41 @@ export abstract class TableAccountActions {
    * local merge stays visible while the server snapshot lands in the
    * background. Initial load (ngOnInit) intentionally keeps the loading
    * state on for the first paint.
+   *
+   * `opts.fromOtherDevice`: la pidió un aviso de productos. Si cambia lo que se
+   * debe con una ventana de cobro abierta, se dice: el total cambia en pantalla
+   * justo cuando la persona puede estar por cobrar.
    */
-  loadSession(id: number, opts: { silent?: boolean } = {}): void {
+  loadSession(id: number, opts: { silent?: boolean; fromOtherDevice?: boolean } = {}): void {
     if (!opts.silent) this.isLoading.set(true);
+    const read = ++this.reads;
+    const localChanges = this.localChanges;
+    this.readMark = this.adminTablesSse.currentSeq();
     this.tablesService
       .getSession(id)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (s) => {
+          if (opts.silent && read < this.lastAppliedRead) return;
+          if (opts.silent && localChanges !== this.localChanges) {
+            // Se pidió antes de lo que se acaba de hacer aquí: se vuelve a leer.
+            this.readMark = -1;
+            this.itemsChanged$.next(id);
+            return;
+          }
+          this.lastAppliedRead = read;
+          const due = this.amountToCharge();
           this.applyServerSession(s);
+          this.localChanges = localChanges;
+          if (
+            opts.fromOtherDevice &&
+            (this.isPayOpen() || this.isRoomChargeOpen()) &&
+            !this.isPaying() &&
+            !this.isAccountSettled() &&
+            Math.abs(this.amountToCharge() - due) > 0.01
+          ) {
+            this.toastService.warning(ACCOUNT_CHANGED_WHILE_CHARGING);
+          }
           this.seedKitchenStateFromOrder(s);
           if (s.order_id) this.loadFinancialSplit(s.order_id);
           if (s.closed_at) this.loadReassignmentEvidence(s.order_id);
@@ -578,6 +637,7 @@ export abstract class TableAccountActions {
    * actuales y se aplica el resto de la sesión.
    */
   protected applyServerSession(incoming: TableSession): void {
+    this.localChanges++;
     const current = this.session();
     if (
       current &&
@@ -728,7 +788,8 @@ export abstract class TableAccountActions {
   onAddItems(items: TableSessionAddItem[]): void {
     if (this.hasFinancialSplit()) return;
     const id = this.session()?.id;
-    if (!id) return;
+    // Un segundo toque mientras se guarda agregaría (y enviaría) todo dos veces.
+    if (!id || this.isAddingItems()) return;
     // QUI-1306: ids actuales para distinguir lo recién agregado si toca auto-enviar.
     const beforeIds = new Set((this.items() ?? []).map((it) => it.id));
     this.isAddingItems.set(true);
@@ -908,6 +969,7 @@ export abstract class TableAccountActions {
         this.firingItemId.set(null);
         // «Enviar todos»: los platos dejan de estar pendientes ya, sin esperar
         // la recarga; un segundo toque en ese hueco no vuelve a enviarlos.
+        this.localChanges++;
         if (singleItemId === null && res?.kitchen_ticket_id) {
           this.liveKitchenState.update(
             (prev) =>
