@@ -102,6 +102,7 @@ interface TableValidationContext {
 const PAGE = IMPORT_LIMITS.validatePageSize;
 
 const STOCK_TARGET = 'inventory_adjustments';
+const INITIAL_STOCK = 'initial_stock';
 
 /** The stock target says which warehouses a table has to choose from. */
 interface AsksLocation {
@@ -111,7 +112,7 @@ interface AsksLocation {
     table: Pick<StagingTableRecord, 'id' | 'target_key'>,
   ): Promise<ImportDecisionOption[] | null>;
 }
-const INITIAL_STOCK = 'initial_stock';
+
 const isInitialStockSheet = (table: Pick<StagingTableRecord, 'target_key' | 'movement'>): boolean =>
   table.target_key === STOCK_TARGET && table.movement === INITIAL_STOCK;
 

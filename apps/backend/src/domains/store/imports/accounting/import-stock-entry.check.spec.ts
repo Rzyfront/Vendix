@@ -7,11 +7,13 @@ import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import type { TestingModule } from '@nestjs/testing';
 import type { Cache } from 'cache-manager';
 import { DefaultChartOfAccountsSeederService } from '@common/services/default-chart-of-accounts-seeder.service';
+import type { FiscalGateService } from '@common/services/fiscal-gate.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../testing/destructive-e2e.guard';
+import type { AccountMappingService } from '../../accounting/account-mappings/account-mapping.service';
 import { AutoEntryService } from '../../accounting/auto-entries/auto-entry.service';
 import { InventoryCostingModule } from '../../inventory/shared/inventory-costing.module';
 import { FakeRedis, FixedPermissions, ManualSignals } from '../apply/import-apply.fakes-spec';
@@ -29,6 +31,7 @@ import { ImportApplyLauncher } from '../staging/import-apply-launcher';
 import { ImportRunLifecycleService } from '../staging/import-run-lifecycle.service';
 import { ImportRunViewService } from '../staging/import-run-view.service';
 import { ImportStagingService } from '../staging/import-staging.service';
+import { ImportStockEntryCheck } from './import-stock-entry.check';
 import { ImportStagingValidationService } from '../staging/import-staging-validation.service';
 
 /**
@@ -440,11 +443,101 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
     ]);
     // The parent keeps its stock by variant.
     expect((await rowsOf(run, 1)).map((r) => r.action)).toEqual(['create', 'create', 'create', 'create', 'error']);
-    // 3 × 2.000 + 2 × 2.000 (cost left by the first) + 4 × 3.000 (the product's) + 2 × 3.000: the
-    // writer of products does not save the cost of a variant.
-    expect((await see(a, run)).stock_entry).toMatchObject({ entries_count: 4, total: '28000.00', without_cost: 0 });
+    // 3 × 2.000 (its row) + 2 × 1.000,55 and 2 × 1.200,50 (their rows of Products) + 4 × 3.000 (the product's).
+    expect((await see(a, run)).stock_entry).toMatchObject({ entries_count: 4, total: '22402.10', without_cost: 0 });
     await load(a, run);
-    expect((await see(a, run)).stock_entry).toMatchObject({ entries_count: 4, total: '28000.00', created: 4, missing: 0 });
+    expect((await see(a, run)).stock_entry).toMatchObject({ entries_count: 4, total: '22402.10', created: 4, missing: 0 });
+    expect((await entriesOf(a)).map((e) => Number(e.total_debit)).sort((x, y) => x - y)).toEqual([2_001.1, 2_401, 6_000, 12_000]);
+  });
+
+  it('el costo propio de una variante vale igual con la cantidad en la columna que en una hoja de existencias', async () => {
+    const a = await createStore('A');
+    const fields = ['name', 'sku', 'parent_sku', 'variant_size', 'base_price', 'cost_price', 'stock_quantity'];
+    const boot = (tag: string, quantity: number | string): Sheet => ({
+      target: 'products',
+      movement: 'create',
+      fields,
+      rows: [
+        [`Bota ${tag}`, `BO-${tag}`, '', '', 9_000, '', ''],
+        [`Bota ${tag}`, `BO-${tag}-40`, `BO-${tag}`, '40', 9_000, 1_200, quantity],
+      ],
+    });
+    const [column, sheet] = [uid(), uid()];
+    const runs = [
+      { tag: column, run: await review(a, [boot(column, 2)]) },
+      { tag: sheet, run: await review(a, [stockSheet([[`BO-${sheet}-40`, 2, '']]), boot(sheet, '')]) },
+    ];
+    for (const { tag, run } of runs) {
+      expect((await see(a, run)).stock_entry).toMatchObject({ entries_count: 1, total: '2400.00', without_cost: 0 });
+      await load(a, run);
+      expect((await see(a, run)).stock_entry).toMatchObject({ entries_count: 1, total: '2400.00', created: 1, missing: 0 });
+      const variant = await db().product_variants.findFirstOrThrow({ where: { sku: `BO-${tag}-40`, products: { store_id: a.store_id } } });
+      expect(Number(variant.cost_price)).toBe(1_200);
+    }
+  });
+
+  it('corregir el costo en Productos cambia el de la hoja de existencias que no trae uno', async () => {
+    const a = await createStore('A');
+    const row = item(1_000, '');
+    const run = await review(a, [productsSheet([row]), stockSheet([[row[1], 3, '']])]);
+    expect((await see(a, run)).stock_entry).toMatchObject({ total: '3000.00' });
+    const [first] = await rowsOf(run);
+    await inStore(a, async () => staging.editRow(run.public_id, run.tables[0], first.row_ref, { revision: (await current(run)).revision, cells: { '3': '1.500' } } as any));
+    expect((await see(a, run)).stock_entry).toMatchObject({ entries_count: 1, total: '4500.00' });
+  });
+
+  it('una celda con varias tallas y una cantidad no dice de cuál es: no se anuncia ni se carga', async () => {
+    const a = await createStore('A');
+    const tag = uid();
+    const run = await review(a, [
+      {
+        target: 'products',
+        movement: 'create',
+        fields: ['name', 'sku', 'variant_size', 'base_price', 'cost_price', 'stock_quantity'],
+        rows: [[`Camisa ${tag}`, `CA-${tag}`, 'S;M;L', 9_000, 1_000, 6]],
+      },
+    ]);
+    expect((await see(a, run)).stock_entry).toBeNull();
+    await load(a, run);
+    expect(await adjustmentsOf(a)).toBe(0);
+  });
+
+  it('los saldos iniciales ya incluyen el inventario: carga las existencias sin anunciar ni crear asiento', async () => {
+    const a = await createStore('A');
+    const run = await review(a, [productsSheet([item(1_000, 5)])]);
+    await db().import_decisions.create({
+      data: {
+        store_id: a.store_id, organization_id: a.organization_id, run_id: run.id, table_id: null,
+        kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', options: [], chosen: { value: 'yes' },
+      },
+    });
+    expect((await see(a, run)).stock_entry).toMatchObject({ entries_count: 0, total: '0.00', without_cost: 0, block: null });
+    await load(a, run);
+    expect(await adjustmentsOf(a)).toBe(1);
+    expect(await entriesOf(a)).toHaveLength(0);
+    expect((await see(a, run)).stock_entry).toMatchObject({ created: 0, missing: 0, in_process: 0 });
+  });
+
+  it('un fallo pasajero al leer las cuentas no deja cargar, no culpa al mapeo y la importación se abre', async () => {
+    const a = await createStore('A');
+    const run = await review(a, [productsSheet([item(1_000, 5)])]);
+    // The ones the check uses: other modules have their own.
+    const { mappings, fiscalGate } = app.get(ImportStockEntryCheck, { strict: false }) as unknown as { mappings: AccountMappingService; fiscalGate: FiscalGateService };
+    for (const fail of [
+      () => jest.spyOn(mappings, 'configuredMapping').mockRejectedValue(new Error('connection reset')),
+      () => jest.spyOn(fiscalGate, 'isSubflowEnabled').mockRejectedValue(new Error('connection reset')),
+    ]) {
+      const spy = fail();
+      expect(await see(a, run)).toMatchObject({
+        can_confirm: false,
+        stock_entry: { block: { mapping_keys: [], path: null, message: expect.stringMatching(/^No pudimos comprobar las cuentas del inventario\. Intenta de nuevo/) } },
+      });
+      const refusal: any = await confirm(a, run).catch((e) => e);
+      expect(refusal.getStatus()).toBe(409);
+      expect(JSON.stringify(refusal.getResponse())).toContain('stock_not_checked');
+      spy.mockRestore();
+    }
+    expect(await see(a, run)).toMatchObject({ can_confirm: true, stock_entry: { block: null } });
   });
 
   it('la misma cantidad en la columna y en la hoja no se suma dos veces; con otra, la fila es un error', async () => {
@@ -505,6 +598,50 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
     expect((await current(run)).status).toBe('partial');
     await fixMapping(a);
     await expect(inStore(a, () => lifecycle.continuePartial(run.public_id))).resolves.toEqual({ status: 'queued' });
+  });
+
+  /** Products already loaded and the stock sheet still to write. */
+  async function halfLoaded(store: SpecStore): Promise<Run> {
+    const row = item(1_000, '');
+    const run = await review(store, [productsSheet([row]), stockSheet([[row[1], 3, '']])]);
+    await confirm(store, run);
+    const [pending] = await rowsOf(run, 1);
+    await db().import_staging_rows.update({ where: { id: pending.id }, data: { status: 'error', action: 'error' } });
+    await execute(store, run);
+    expect(await db().products.count({ where: { store_id: store.store_id, sku: row[1] } })).toBe(1);
+    expect(await adjustmentsOf(store)).toBe(0);
+    await db().import_staging_rows.update({ where: { id: pending.id }, data: { action: pending.action, status: pending.status } });
+    await db().import_row_outcomes.deleteMany({ where: { run_id: run.id, table_key: 's2' } });
+    await db().import_runs.update({ where: { id: run.id }, data: { status: 'partial', undo_until: new Date(Date.now() + 6 * 86_400_000), completed_at: new Date() } });
+    return run;
+  }
+
+  it('«Continuar» con los productos cargados y sus existencias pendientes: la cuenta rota la detiene', async () => {
+    const a = await createStore('A');
+    const run = await halfLoaded(a);
+    await breakMapping(a, DEBIT_KEY);
+    const refusal: any = await inStore(a, () => lifecycle.continuePartial(run.public_id)).catch((e) => e);
+    expect(JSON.stringify(refusal.getResponse?.())).toContain('stock_mapping');
+    await fixMapping(a);
+    await expect(inStore(a, () => lifecycle.continuePartial(run.public_id))).resolves.toEqual({ status: 'queued' });
+  });
+
+  it('la contabilidad de inventario se enciende entre «Cargar» y «Continuar»: comprueba las cuentas y el resultado cuenta los asientos', async () => {
+    const a = await createStore('A');
+    const setInventory = async (inventory: boolean) => {
+      const settings = { module_flows: { accounting: { enabled: true, inventory } } };
+      await db().store_settings.upsert({ where: { store_id: a.store_id }, create: { store_id: a.store_id, settings }, update: { settings } });
+      await forgetMappings();
+    };
+    await setInventory(false);
+    const run = await halfLoaded(a);
+    await breakMapping(a, DEBIT_KEY);
+    await setInventory(true);
+    const refusal: any = await inStore(a, () => lifecycle.continuePartial(run.public_id)).catch((e) => e);
+    expect(JSON.stringify(refusal.getResponse?.())).toContain('stock_mapping');
+    await fixMapping(a);
+    await inStore(a, () => lifecycle.continuePartial(run.public_id));
+    expect((await see(a, run)).stock_entry).toMatchObject({ applies: true, entries_count: 1, total: '3000.00', in_process: 1, debit_account: { code: expect.any(String) } });
   });
 
   it('contabilidad de inventario apagada → sin asiento ni bloqueo, aunque la cuenta esté rota', async () => {

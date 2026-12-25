@@ -1887,8 +1887,12 @@ export interface ImportStockEntryView {
    * `location`): it is not loaded nor counted above. Always 0 once loaded.
    */
   without_location: number;
-  /** An account that does not work: the tables with stock cannot be loaded. */
-  block: { message: string; mapping_keys: string[]; path: string } | null;
+  /**
+   * The tables with stock cannot be loaded: an account does not work (`path`
+   * says where to fix it), or they could not be checked now (`path` null and
+   * no keys: try again).
+   */
+  block: { message: string; mapping_keys: string[]; path: string | null } | null;
   created?: number;
   /** Still to be answered by the accounting engine. */
   in_process?: number;
@@ -1897,7 +1901,7 @@ export interface ImportStockEntryView {
   missing_products?: ImportStockEntryProduct[];
   /**
    * Of `created`, the ones the engine posted to «Partidas por clasificar»: an
-   * account stopped working after «Cargar».
+   * account stopped working after «Cargar». Absent when it could not be read.
    */
   unclassified?: number;
 }

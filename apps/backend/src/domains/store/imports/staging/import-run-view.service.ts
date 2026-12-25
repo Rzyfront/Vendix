@@ -1,7 +1,7 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
-import { ImportStockEntryCheck, type ImportStockEntryBlock } from '../accounting/import-stock-entry.check';
+import { ImportStockEntryCheck } from '../accounting/import-stock-entry.check';
 import { stockColumnMovement } from '../apply/import-apply.types';
 import { AiConsentService } from '../ai/ai-consent.service';
 import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
@@ -447,9 +447,9 @@ export class ImportRunViewService {
     return run.confirmed_revision === null ? null : this.stockEntry.result(run);
   }
 
-  /** Accounts that stop a partial load from going on with its stock. */
-  async stockEntryBlock(run: StagingRunRecord): Promise<ImportStockEntryBlock | null> {
-    return (await this.stockEntry?.blockOnContinue(run)) ?? null;
+  /** What a partial load needs to go on with its stock (§18.4.2). */
+  async stockEntryOnContinue(run: StagingRunRecord): ReturnType<ImportStockEntryCheck['onContinue']> {
+    return (await this.stockEntry?.onContinue(run)) ?? { block: null };
   }
 
   async decisionsOf(run: StagingRunRecord): Promise<{ revision: number; decisions: ImportDecisionView[] }> {

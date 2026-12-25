@@ -1,4 +1,4 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { HttpException, Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { FiscalGateService } from '@common/services/fiscal-gate.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
@@ -87,8 +87,9 @@ const NOT_APPLIES: ImportStockEntryView = {
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 
+/** The same product as the stock writer (`cost_amount`), so both round the same cent. */
 const amountOf = (line: InitialStockLine): Prisma.Decimal =>
-  new Prisma.Decimal(line.unit_cost).times(line.quantity).toDecimalPlaces(2);
+  new Prisma.Decimal(line.quantity * line.unit_cost).toDecimalPlaces(2);
 
 function blockOf(keys: string[]): ImportStockEntryBlock | null {
   if (keys.length === 0) return null;
@@ -102,6 +103,13 @@ function blockOf(keys: string[]): ImportStockEntryBlock | null {
     path: IMPORT_ACCOUNT_MAPPINGS_PATH,
   };
 }
+
+/** The accounts could not be read: nobody says they are wrong. */
+const NOT_CHECKED: ImportStockEntryBlock = {
+  message: 'No pudimos comprobar las cuentas del inventario. Intenta de nuevo en unos minutos o carga sin la cantidad.',
+  mapping_keys: [],
+  path: null,
+};
 
 @Injectable()
 export class ImportStockEntryCheck {
@@ -119,6 +127,16 @@ export class ImportStockEntryCheck {
 
   /** Before loading: the entries the run will make; `null` when it loads no stock. */
   async preview(run: StagingRunRecord): Promise<ImportStockEntryView | null> {
+    try {
+      return await this.planned(run);
+    } catch (error) {
+      // The import still opens, and its stock waits until this can be read.
+      this.logger.warn(`[ImportStockEntry] run=${run.public_id} preview not available: ${(error as Error)?.message}`);
+      return { ...NOT_APPLIES, applies: true, block: NOT_CHECKED };
+    }
+  }
+
+  private async planned(run: StagingRunRecord): Promise<ImportStockEntryView | null> {
     const lines = await this.plan(run);
     if (lines.length === 0) return null;
     const without_location = lines.filter((line) => line.location_id === null).length;
@@ -149,6 +167,7 @@ export class ImportStockEntryCheck {
     // While it loads, the ones of the pages to come are also in process.
     const entries = loading ? Math.max(known, confirmed?.entries_count ?? 0) : known;
     if (!loading && found.loaded === 0) return null;
+    const unclassified = found.created > 0 ? await this.unclassified(run) : 0;
     return {
       applies: true,
       entries_count: entries,
@@ -162,16 +181,28 @@ export class ImportStockEntryCheck {
       in_process: entries - found.created - found.missing,
       missing: found.missing,
       missing_products: found.missing > 0 ? await this.missingProducts(run) : [],
-      unclassified: found.created > 0 ? await this.unclassified(run) : 0,
+      ...(unclassified === null ? {} : { unclassified }),
     };
   }
 
-  /** «Continuar» a load with stock still to write: the accounts must work now. */
-  async blockOnContinue(run: StagingRunRecord): Promise<ImportStockEntryBlock | null> {
+  /**
+   * «Continuar» a load with stock still to write: the accounts must work now.
+   * `snapshot`: the store turned its inventory accounting on after «Cargar»,
+   * so what is left does make entries and the result has to follow them.
+   */
+  async onContinue(run: StagingRunRecord): Promise<{ block: ImportStockEntryBlock | null; snapshot?: ImportStockEntrySnapshot }> {
     const confirmed = this.snapshotOf(run);
-    if (!confirmed?.applies || confirmed.entries_count === 0) return null;
-    if (!(await this.stockLeft(run)) || !(await this.applies(run))) return null;
-    return (await this.accounts(run)).block;
+    if (!confirmed) return { block: null };
+    try {
+      if (!(await this.stockLeft(run)) || !(await this.applies(run))) return { block: null };
+      const { block } = await this.accounts(run);
+      if (block || confirmed.applies) return { block };
+      const now = await this.planned(run);
+      return { block: null, ...(now ? { snapshot: stockEntrySnapshot(now) } : {}) };
+    } catch (error) {
+      this.logger.warn(`[ImportStockEntry] run=${run.public_id} not checked to continue: ${(error as Error)?.message}`);
+      return { block: NOT_CHECKED };
+    }
   }
 
   /** Some row with stock and a cost has not been written yet (a row that failed is not one of them). */
@@ -224,9 +255,10 @@ export class ImportStockEntryCheck {
         block: blockOf(keys.filter((key) => !byKey.get(key))),
       };
     } catch (error) {
-      // Without a ledger to read them from the engine could not post either.
+      // A refusal (no ledger to read them from) stops the engine too; anything
+      // else is a failure of this moment.
       this.logger.warn(`[ImportStockEntry] run=${run.public_id} accounts not available: ${(error as Error)?.message}`);
-      return { debit: null, credit: null, block: blockOf(keys) };
+      return { debit: null, credit: null, block: error instanceof HttpException ? blockOf(keys) : NOT_CHECKED };
     }
   }
 
@@ -265,8 +297,8 @@ export class ImportStockEntryCheck {
     return found;
   }
 
-  /** Entries of the run with a line in the suspense account of its books. */
-  private async unclassified(run: StagingRunRecord): Promise<number> {
+  /** Entries of the run with a line in the suspense account of its books; `null` = not read. */
+  private async unclassified(run: StagingRunRecord): Promise<number | null> {
     const { organization_id, store_id } = run;
     try {
       const entity = await this.fiscalScope.resolveAccountingEntityForFiscal({ organization_id, store_id });
@@ -286,7 +318,7 @@ export class ImportStockEntryCheck {
       return found.n;
     } catch (error) {
       this.logger.warn(`[ImportStockEntry] run=${run.public_id} suspense account not read: ${(error as Error)?.message}`);
-      return 0;
+      return null;
     }
   }
 
