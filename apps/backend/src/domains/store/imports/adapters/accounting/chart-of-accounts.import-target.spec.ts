@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, HttpException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import {
@@ -9,6 +9,8 @@ import {
   type HarnessStore,
   type TwoStoreHarness,
 } from '../../../../../../test/imports/two-store.harness';
+import { ErrorCodes } from '../../../../../common/errors/error-codes';
+import { VendixHttpException } from '../../../../../common/errors/vendix-http.exception';
 import { ChartOfAccountsService } from '../../../accounting/chart-of-accounts/chart-of-accounts.service';
 import {
   IMPORT_TARGET_PERMISSIONS,
@@ -521,12 +523,71 @@ describe('planChartImport · correcciones de la revisión 3', () => {
     expect(deep.cards[0].message).toContain('Se creará 1 cuenta intermedia: 1110');
   });
 
-  it('un código que llega como número decimal (1105.5) avisa que pudo perder ceros', () => {
-    const r = row({ code: 1105.5, name: 'Caja' });
-    const out = plan([r], BASE);
-    expect(out.rows.get(r.id)?.issues).toContainEqual(
-      expect.objectContaining({ code: 'numeric_code', severity: 'warning', message: expect.stringContaining('se lee como 11055') }),
-    );
+  it('un código que llega como número decimal: si perdió un cero es error; si es un nivel del PUC, aviso', () => {
+    const lost = row({ code: 1105.1, name: 'Caja' });
+    const below = row({ code: '110515', name: 'Caja menor' });
+    const out = plan([lost, below], BASE);
+    expect(out.rows.get(lost.id)).toMatchObject({
+      action: 'error',
+      issues: [{ code: 'numeric_code', severity: 'error', message: expect.stringContaining('por ejemplo, 110510') }],
+    });
+    expect(out.creates.map((a) => [a.code, a.parent_code])).toEqual([['110515', '1105']]);
+    const whole = row({ code: 1105.15, name: 'Caja' });
+    expect(plan([whole], BASE).rows.get(whole.id)).toMatchObject({
+      action: 'create',
+      issues: [{ code: 'numeric_code', severity: 'warning', message: expect.stringContaining('se lee como 110515') }],
+    });
+  });
+});
+
+describe('planChartImport · lista cerrada (revisiones 4a, 4b y 4c)', () => {
+  const codes = (out: ReturnType<typeof plan>, r: ImportStagingRow) => out.rows.get(r.id)?.issues.map((i) => i.code);
+
+  it('avisa que la hoja pasa a agrupación también cuando la activa es la intermedia', () => {
+    for (const is_active of ['No', undefined]) {
+      const r = row({ code: '1105050101', name: 'Sede', is_active });
+      const out = plan([r], BASE, { puc_intermediate: 'create' });
+      expect(out.flips.map((f) => f.code)).toEqual(['110505']);
+      expect(codes(out, r)).toEqual(['parent_becomes_group']);
+    }
+  });
+
+  it('una cuenta nueva que está en Mapeo de cuentas y nace con subcuentas lo avisa', () => {
+    const parent = row({ code: '110510', name: 'Cajas menores' });
+    const child = row({ code: '11051001', name: 'Sede' });
+    const run = (rows: ImportStagingRow[]) =>
+      planChartImport({ rows, outside: [], plan: planOf(BASE), empty_plan: false, mapped_codes: new Map([['110510', ['Caja menor']]]), decisions: {} });
+    expect(codes(run([parent, child]), parent)).toEqual(['mapped_group']);
+    expect(codes(run([parent]), parent)).toEqual([]);
+  });
+
+  it('desactivar o agrupar una cuenta elegida por su código en un producto avisa', () => {
+    const accounts = BASE.map((x) => (x.code === '110505' ? { ...x, used_by: ['productos'] } : x));
+    const off = row({ code: '110505', name: 'Caja general', is_active: 'No' });
+    expect(codes(plan([off], accounts), off)).toEqual(['used_by_code']);
+    const child = row({ code: '11050501', name: 'Sede' });
+    expect(codes(plan([child], accounts), child)).toEqual(['parent_becomes_group', 'used_by_code']);
+  });
+
+  it('la tarjeta de intermedias dice cuáles vienen en otra hoja del archivo', () => {
+    const r = row({ code: '11100501', name: 'Ahorros' });
+    const out = planChartImport({ rows: [r], outside: [], plan: planOf(BASE), empty_plan: false, other_sheet_codes: new Set(['1110']), decisions: {} });
+    expect(out.cards[0].message).toMatch(/^Se crearán 2 cuentas intermedias: 1110 .*\. 1110 viene en otra hoja de tu archivo/);
+  });
+
+  it('con «Omitir» en las intermedias, la hoja de esa rama ya no pregunta', () => {
+    const r = row({ code: '1105050101', name: 'Sede' });
+    const accounts = BASE.map((x) => (x.code === '110505' ? { ...x, mapped: ['Caja general'] } : x));
+    expect(plan([r], accounts).cards.map((c) => c.kind)).toEqual(['puc_intermediate', 'puc_leaf_mapped']);
+    const omitted = plan([r], accounts, { puc_intermediate: 'omit' });
+    expect(omitted.cards.map((c) => c.kind)).toEqual(['puc_intermediate']);
+    expect(omitted.rows.get(r.id)?.action).toBe('skip');
+  });
+
+  it('el plan heredado dice cómo cargar el resto del archivo', () => {
+    const r = row({ code: '1110', name: 'Bancos' });
+    const out = planChartImport({ rows: [r], outside: [], plan: new Map(), empty_plan: true, inherited_plan: true, decisions: {} });
+    expect(out.rows.get(r.id)?.issues[0].message).toContain('deja fuera esta tabla');
   });
 });
 
@@ -1105,6 +1166,30 @@ describe('ChartOfAccountsImportTarget · siembra opcional solo con el seeder', (
     expect(result).toMatchObject({ status: 'error', error: { message: 'Falta el NIT de tu tienda: complétalo en la configuración fiscal y vuelve a cargar.' } });
     seeder.seed.mockRejectedValue(new Error('conexión perdida'));
     await expect(target.prepareTable(job, { puc_seed: 'seed' })).rejects.toThrow('conexión perdida');
+  });
+
+  it('si otra persona sembró entre medio, sigue con ese plan; otro rechazo no detiene la importación y lo dicen las filas', async () => {
+    const { target, seeder, audit } = build(0);
+    for (const error of [new VendixHttpException(ErrorCodes.CHART_ALREADY_SEEDED), new BadRequestException('Store not found')]) {
+      seeder.seed.mockRejectedValueOnce(error);
+      await expect(target.prepareTable(job, { puc_seed: 'seed' })).resolves.toBeUndefined();
+    }
+    expect(audit).not.toHaveBeenCalled();
+    seeder.seed.mockRejectedValueOnce(new HttpException('lento', 429));
+    await expect(target.prepareTable(job, { puc_seed: 'seed' })).rejects.toThrow('lento');
+
+    const fiscal = { resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({ id: 25 }) };
+    const load = new ChartOfAccountsImportTarget({} as never, {} as never, fiscal as never, { getMappings: async () => [] } as never, {} as never);
+    const answers = [[{ id: 5 }], [{ id: 25 }], [{ kind: 'puc_seed', chosen: { value: 'seed' }, suggested: null, table_id: '10' }]];
+    const tx = {
+      $queryRaw: jest.fn(async () => answers.shift() ?? []),
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      chart_of_accounts: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const [result] = await load.applyPage([row({ code: '11', name: 'Disponible' })], {
+      tx, snapshot: job, run_public_id: '11111111-1111-1111-1111-111111111111',
+    } as never);
+    expect(result).toMatchObject({ status: 'error', error: { message: expect.stringContaining('No se pudo sembrar el PUC colombiano') } });
   });
 
   it('el plan heredado de la organización (sin entidad) cuenta como plan existente: no siembra', async () => {

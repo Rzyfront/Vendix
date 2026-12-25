@@ -3,6 +3,8 @@ import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { FiscalScopeService } from '../../../../../common/services/fiscal-scope.service';
+import { ErrorCodes } from '../../../../../common/errors/error-codes';
+import { VendixHttpException } from '../../../../../common/errors/vendix-http.exception';
 import { DefaultChartOfAccountsSeederService } from '../../../../../common/services/default-chart-of-accounts-seeder.service';
 import {
   getColombiaPucAccounts,
@@ -162,10 +164,9 @@ export class ChartCodeConflictError extends Error {
   constructor(
     readonly account_code: string | null,
     readonly cause?: unknown,
+    message = `Otra operación creó la cuenta ${account_code ?? 'del plan'} a la vez; vuelve a intentar`,
   ) {
-    super(
-      `Otra operación creó la cuenta ${account_code ?? 'del plan'} a la vez; vuelve a intentar`,
-    );
+    super(message);
     this.name = 'ChartCodeConflictError';
   }
 }
@@ -256,6 +257,8 @@ interface PlanAccount extends TypeNature {
   undone_by_import: boolean;
   /** A bank account of the organization posts to it. */
   bank_linked?: boolean;
+  /** What stores its code as text (products, categories…): they stop resolving to it. */
+  used_by?: string[];
 }
 
 interface ParsedRow {
@@ -453,6 +456,14 @@ function fiscalSetupMessage(error: unknown): string | null {
     : null;
 }
 
+/** A refusal of the seeder that a retry does not change (a 4xx; not a timeout nor a rate limit). */
+const isPermanentRefusal = (error: unknown): boolean =>
+  error instanceof HttpException && error.getStatus() < 500 && ![408, 429].includes(error.getStatus());
+
+/** Another writer completed the plan between the count and the seed. */
+const isAlreadySeeded = (error: unknown): boolean =>
+  error instanceof VendixHttpException && error.errorCode === ErrorCodes.CHART_ALREADY_SEEDED.code;
+
 function rows<T>(db: Pick<Db, '$queryRaw'>, query: ImportScopedSql): Promise<T[]> {
   return importScopedQueryRaw<T[]>(db, query);
 }
@@ -490,6 +501,10 @@ interface PlanInput {
   template_mapped?: Map<string, string[]>;
   /** Codes of the organization's rows without accounting entity (inherited plan). */
   inherited_codes?: ReadonlySet<string>;
+  /** Mapping concepts by code, also of codes the plan does not have yet. */
+  mapped_codes?: ReadonlyMap<string, string[]>;
+  /** Codes other PUC sheets of the same import bring (the preview only). */
+  other_sheet_codes?: ReadonlySet<string>;
   decisions: Partial<Record<ImportDecisionKind, string>>;
   /**
    * Leaves each typed confirmation listed (the load only): option B never
@@ -531,8 +546,18 @@ function parseRow(row: ImportStagingRow): ParsedRow {
   } else if (code.charAt(0) === '0') {
     issues.push(issue('code', 'invalid_code', `El código «${code}» no es válido: una cuenta empieza por su clase (1 a 9).`));
   } else if (typeof rawCode === 'number' && !Number.isInteger(rawCode)) {
-    // A spreadsheet number drops trailing zeros (`1105.50` → 1105.5).
-    issues.push(
+    // A spreadsheet number drops trailing zeros (`1105.50` → 1105.5). When
+    // what is left is no level of the PUC, the zero is missing for sure enough
+    // not to create another account.
+    if (!isStandardLength(code.length)) {
+      issues.push(
+        issue(
+          'code',
+          'numeric_code',
+          `El código llegó como número decimal (${rawCode}) y perdió un cero al final: escríbelo completo, solo con dígitos (por ejemplo, ${code}0).`,
+        ),
+      );
+    } else issues.push(
       issue(
         'code',
         'numeric_code',
@@ -833,7 +858,7 @@ export function planChartImport(input: PlanInput): ChartPlan {
           issue(
             undefined,
             'inherited_plan',
-            'Tu organización usa un plan de cuentas heredado (sin contabilidad asignada): el importador todavía no puede completarlo, así que no se carga ninguna cuenta.',
+            'Tu organización usa un plan de cuentas heredado (sin contabilidad asignada): el importador todavía no puede completarlo, así que no se carga ninguna cuenta. Para cargar el resto del archivo, deja fuera esta tabla.',
           ),
         ],
         existing_id: null,
@@ -1268,6 +1293,9 @@ export function planChartImport(input: PlanInput): ChartPlan {
         return;
       }
       change.is_active = false;
+      if (existing.used_by?.length) {
+        issues.push(issue('is_active', 'used_by_code', `${code} está elegida en ${existing.used_by.join(', ')}: al desactivarla deja de servir ahí. Elige después otra cuenta.`, 'warning'));
+      }
     } else if (p.is_active !== false && !existing.is_active) {
       if (existing.undone_by_import) {
         change.is_active = true;
@@ -1437,6 +1465,9 @@ export function planChartImport(input: PlanInput): ChartPlan {
       ...(effective.get(code)?.bank_linked
         ? [issue(undefined, 'bank_account_leaf', `${code} es la cuenta contable de una de tus cuentas bancarias: elige después uno de sus auxiliares en Bancos.`, 'warning')]
         : []),
+      ...(effective.get(code)?.used_by?.length
+        ? [issue(undefined, 'used_by_code', `${code} está elegida en ${effective.get(code)?.used_by?.join(', ')}: al dejar de aceptar movimientos deja de servir ahí. Elige después uno de sus auxiliares.`, 'warning')]
+        : []),
     ]);
 
   const groupsOf = new Map<string, string[]>();
@@ -1456,6 +1487,8 @@ export function planChartImport(input: PlanInput): ChartPlan {
       waits.forEach((w) => acc.waits.add(w));
       groupsOf.set(acc.code, groups);
     }
+    // Left out with its missing levels: the leaf above it asks nothing.
+    if (acc.waits.has('puc_intermediate') && decisions.puc_intermediate === WAIT_ANSWERS.puc_intermediate.omit) continue;
     askLeaves(acc.waits);
   }
   for (const u of [...out.updates]) {
@@ -1492,11 +1525,17 @@ export function planChartImport(input: PlanInput): ChartPlan {
   if (intermediates.size > 0) {
     const codes = [...intermediates.keys()].filter((c) => !errored.has(c)).sort();
     const names = new Map([...intermediates.values()].map((a) => [a.code, a.name]));
+    // Each sheet is reviewed on its own: say it when another one brings them.
+    const elsewhere = codes.filter((c) => input.other_sheet_codes?.has(c));
+    const note =
+      elsewhere.length > 0
+        ? `. ${listCodes(elsewhere, new Map())} ${elsewhere.length === 1 ? 'viene' : 'vienen'} en otra hoja de tu archivo: elige «Crear las cuentas intermedias» para no dejar fuera sus auxiliares`
+        : '';
     if (codes.length > 0) {
       out.cards.push(
         card(
           'puc_intermediate',
-          `${codes.length === 1 ? 'Se creará 1 cuenta intermedia' : `Se crearán ${codes.length} cuentas intermedias`}: ${listCodes(codes, names)}`,
+          `${codes.length === 1 ? 'Se creará 1 cuenta intermedia' : `Se crearán ${codes.length} cuentas intermedias`}: ${listCodes(codes, names)}${note}`,
           { accounts: codes.map((c) => ({ code: c, name: names.get(c) })) },
         ),
       );
@@ -1546,7 +1585,9 @@ export function planChartImport(input: PlanInput): ChartPlan {
     }
     const p = fileByCode.get(acc.code) as ParsedRow;
     const issues = [...p.issues, ...(rowWarnings.get(acc.row_id) ?? [])];
-    issues.push(...groupIssues(groupsOf.get(acc.code) ?? []));
+    // Its intermediates are born active, also when the row is not.
+    const branch = [acc.code, ...(out.intermediates_by_row.get(acc.row_id) ?? [])];
+    issues.push(...groupIssues([...new Set(branch.flatMap((code) => groupsOf.get(code) ?? []))]));
     if (p.accepts_entries === false && !activeChildOf(acc.code)) {
       issues.push(issue('accepts_entries', 'leaf_accepts_entries', `${acc.code} no tiene subcuentas: se crea recibiendo movimientos.`, 'warning'));
     }
@@ -1738,6 +1779,18 @@ export function planChartImport(input: PlanInput): ChartPlan {
   }
   // The writer counts every subaccount: a new one with only inactive ones is a leaf too.
   for (const a of out.creates) a.leaf = !groups.has(a.code);
+  // A key may point at a code the plan did not have: as a group account it
+  // cannot receive those entries.
+  for (const a of out.creates) {
+    const labels = input.mapped_codes?.get(a.code);
+    if (a.leaf || !labels?.length) continue;
+    const rowId = a.row_id ?? out.creates.find((c) => c.row_id !== null && out.intermediates_by_row.get(c.row_id)?.includes(a.code))?.row_id;
+    if (rowId) {
+      out.rows.get(rowId)?.issues.push(
+        issue(undefined, 'mapped_group', `${a.code} está en Mapeo de cuentas (${[...new Set(labels)].join(', ')}) y se crea con subcuentas, así que no recibe movimientos: elige después uno de sus auxiliares en Mapeo de cuentas.`, 'warning'),
+      );
+    }
+  }
   for (const u of out.updates) {
     if (u.set.is_active !== true || effective.get(u.code)?.accepts_entries || groups.has(u.code)) continue;
     u.set.accepts_entries = true;
@@ -1852,6 +1905,14 @@ class ChartItems {
   private readonly byRow = new Map<number, ChartRunItem[]>();
   private readonly byAccount = new Map<number, ChartRunItem>();
 
+  /**
+   * `stored`: what earlier tables of the same run already recorded of these
+   * accounts. The plan may come in several sheets, and the item is one per
+   * account and run: this one goes with the union, and `upsertItem` completes
+   * the stored `before` with the columns it did not have.
+   */
+  constructor(private readonly stored: ReadonlyMap<number, Pick<ChartRunItem, 'before' | 'after'>> = new Map()) {}
+
   add(rowId: number, item: Omit<ChartRunItem, 'entity' | 'after_hash'>): void {
     const known = this.byAccount.get(item.entity_id);
     if (known) {
@@ -1859,7 +1920,13 @@ class ChartItems {
       known.after = { ...known.after, ...item.after };
       return;
     }
-    const added: ChartRunItem = { ...item, entity: 'chart_of_accounts', after_hash: null };
+    const earlier = this.stored.get(item.entity_id);
+    const added: ChartRunItem = {
+      ...item,
+      ...(earlier ? { before: item.before && { ...item.before, ...earlier.before }, after: { ...earlier.after, ...item.after } } : {}),
+      entity: 'chart_of_accounts',
+      after_hash: null,
+    };
     this.byAccount.set(item.entity_id, added);
     this.byRow.set(rowId, [...(this.byRow.get(rowId) ?? []), added]);
   }
@@ -1931,9 +1998,9 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
     store_id: number,
     accounting_entity_id: number | null,
     loading: boolean,
-  ): Promise<Map<string, PlanAccount>> {
+  ): Promise<{ plan: Map<string, PlanAccount>; mapped?: Map<string, string[]> }> {
     const plan = new Map<string, PlanAccount>();
-    if (accounting_entity_id === null) return plan;
+    if (accounting_entity_id === null) return { plan };
     const accounts = await db.chart_of_accounts.findMany({
       where: { organization_id, accounting_entity_id },
       select: {
@@ -1948,7 +2015,7 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
         accepts_entries: true,
       },
     });
-    if (accounts.length === 0) return plan;
+    if (accounts.length === 0) return { plan };
     const ids = accounts.map((a) => a.id);
     const org = { organization_id };
     const withLines = new Set(
@@ -1988,6 +2055,7 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
       accounts.filter((a) => a.accepts_entries).map((a) => a.code),
       loading,
     );
+    const usedBy = await this.usedByCode(db, organization_id, accounting_entity_id, accounts.map((a) => a.code));
     for (const a of accounts) {
       plan.set(a.code, {
         id: a.id,
@@ -2002,9 +2070,52 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
         mapped: mapped.get(a.code) ?? [],
         undone_by_import: !a.is_active && undone.has(a.id),
         bank_linked: inBanks.has(a.id),
+        used_by: usedBy.get(a.code),
       });
     }
-    return plan;
+    return { plan, mapped };
+  }
+
+  /**
+   * What chose an account by its code, stored as text (no foreign key): only
+   * for a notice, the engine falls back to the mapping. With an entity of one
+   * store, only the products of that store use its plan.
+   */
+  private async usedByCode(
+    db: Db,
+    organization_id: number,
+    accounting_entity_id: number,
+    codes: string[],
+  ): Promise<Map<string, string[]>> {
+    const org = { organization_id };
+    const found = await rows<{ code: string; used_by: string }>(
+      db,
+      importScopedSql`WITH plan_stores AS (
+          SELECT s."id" FROM "stores" s
+          JOIN "accounting_entities" e ON e."id" = ${accounting_entity_id} AND e."organization_id" = s."organization_id"
+          WHERE ${tenantSql(org, 's')} AND (e."store_id" IS NULL OR e."store_id" = s."id")
+        ), used AS (
+          SELECT p."account_code" AS code, 1 AS pos, 'productos' AS used_by FROM "products" p
+            WHERE p."store_id" IN (SELECT "id" FROM plan_stores) AND p."state" <> 'archived'
+          UNION SELECT v."account_code", 2, 'variantes de producto' FROM "product_variants" v
+            JOIN "products" p ON p."id" = v."product_id"
+            WHERE p."store_id" IN (SELECT "id" FROM plan_stores) AND p."state" <> 'archived'
+          UNION SELECT c."account_code", 3, 'categorías' FROM "categories" c
+            WHERE c."store_id" IN (SELECT "id" FROM plan_stores) AND c."state" <> 'archived'
+          UNION SELECT x."account_code", 4, 'categorías de gasto' FROM "expense_categories" x
+            WHERE ${tenantSql(org, 'x')} AND x."is_active"
+          UNION SELECT a.code, 5, 'categorías de activos fijos' FROM "fixed_asset_categories" f
+            CROSS JOIN LATERAL (VALUES (f."asset_account_code"), (f."depreciation_account_code"), (f."expense_account_code")) AS a(code)
+            WHERE ${tenantSql(org, 'f')} AND f."is_active"
+          UNION SELECT w."account_code", 6, 'conceptos de retención' FROM "withholding_concepts" w
+            WHERE ${tenantSql(org, 'w')} AND w."is_active"
+              AND (w."accounting_entity_id" IS NULL OR w."accounting_entity_id" = ${accounting_entity_id})
+        )
+        SELECT code, used_by FROM used WHERE code = ANY(${codes}::text[]) ORDER BY code, pos`,
+    );
+    const out = new Map<string, string[]>();
+    for (const u of found) out.set(u.code, [...(out.get(u.code) ?? []), u.used_by]);
+    return out;
   }
 
   /**
@@ -2091,11 +2202,12 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
     decisions: Partial<Record<ImportDecisionKind, string>>,
     tenant: { organization_id: number; store_id: number; accounting_entity_id: number | null },
     confirmed?: ConfirmedLeaves,
+    other_sheet_codes?: ReadonlySet<string>,
   ): Promise<ChartPlan> {
     const { organization_id, store_id } = tenant;
     // Only the load brings what each typed confirmation listed.
     const loading = confirmed !== undefined;
-    const plan = await this.loadPlan(db, organization_id, store_id, tenant.accounting_entity_id, loading);
+    const { plan, mapped } = await this.loadPlan(db, organization_id, store_id, tenant.accounting_entity_id, loading);
     const inherited = new Set(
       (await db.chart_of_accounts.findMany({ where: { organization_id, accounting_entity_id: null }, select: { code: true } })).map((a) => a.code),
     );
@@ -2107,9 +2219,27 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
       inherited_plan: plan.size === 0 && inherited.size > 0,
       inherited_codes: inherited,
       template_mapped: await this.templateMapped(organization_id, store_id, plan.size, decisions, loading),
+      mapped_codes: mapped,
+      other_sheet_codes,
       decisions,
       confirmed,
     });
+  }
+
+  /** Codes the other PUC sheets of the same import bring in rows that load. */
+  private async otherSheetCodes(db: Db, store_id: number, table_id: string): Promise<Set<string>> {
+    if (!/^\d+$/.test(String(table_id))) return new Set();
+    const found = await rows<{ code: unknown }>(
+      db,
+      importScopedSql`SELECT s."data"->'code' AS code
+        FROM "import_tables" me
+        JOIN "import_tables" t ON t."run_id" = me."run_id" AND t."id" <> me."id"
+        JOIN "import_staging_rows" s ON s."table_id" = t."id"
+        WHERE me."id" = ${BigInt(table_id)} AND ${tenantSql({ store_id }, 'me')}
+          AND t."target_key" = ${this.key} AND t."status" <> 'skipped'
+          AND s."excluded" = false AND s."status" NOT IN ('excluded', 'error')`,
+    );
+    return new Set(found.map((r) => normalizeChartCode(r.code)).filter((c): c is string => c !== null));
   }
 
   // ── Preview ────────────────────────────────────────────────────────────────
@@ -2147,6 +2277,8 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
       [],
       scope.decisions ?? {},
       { organization_id, store_id, accounting_entity_id },
+      undefined,
+      await this.otherSheetCodes(db, store_id, scope.table_id),
     );
   }
 
@@ -2227,8 +2359,9 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
   /**
    * Runner hook: the seed, committed before the transaction of the table. The
    * seed is not an item of the run (it is not undone): its trace goes to
-   * `audit_logs` (§5.5). A fiscal setup the person has to complete is not
-   * retried here: {@link applyPage} meets it again and says it on the rows.
+   * `audit_logs` (§5.5). What a retry does not change (a fiscal setup the
+   * person has to complete, another refusal) never stops the whole import
+   * here: {@link applyPage} finds the plan still empty and says it on the rows.
    */
   async prepareTable(
     snapshot: Pick<ImportJobSnapshot, 'organization_id' | 'store_id' | 'user_id' | 'run_id' | 'public_id'>,
@@ -2238,7 +2371,8 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
     try {
       seed = await this.seedChartIfDecided(snapshot, decisions as Partial<Record<ImportDecisionKind, string>>);
     } catch (error) {
-      if (!fiscalSetupMessage(error)) throw error;
+      if (isAlreadySeeded(error)) return;
+      if (!isPermanentRefusal(error)) throw error;
       this.logger.warn(`chart import ${snapshot.public_id}: seed not possible: ${(error as Error).message}`);
       return;
     }
@@ -2407,11 +2541,13 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
       const outside = (await this.tableRows(tx, store_id, tableId)).filter((r) => !ids.has(r.id));
       const plan = await this.evaluate(tx, tableRows, outside, decided, { organization_id, store_id, accounting_entity_id }, confirmed);
       if (plan.rows.size > 0 && plan.cards.some((c) => c.kind === 'puc_seed') && decided.puc_seed === CHART_DECISION_VALUES.puc_seed.seed) {
-        // The seed was chosen but the pre-step did not run: never load a
-        // custom plan over an empty one by accident.
-        throw new Error('chart_of_accounts: puc_seed was chosen but the seed pre-step did not run');
+        // The seed was chosen and the plan is still empty (the pre-step was
+        // refused): never load a custom plan over an empty one by accident.
+        const message = 'No se pudo sembrar el PUC colombiano en tu tienda: revisa su configuración fiscal y vuelve a cargar, o deja fuera esta tabla.';
+        results.push(...tableRows.map((row): ImportApplyRowResult => ({ row_id: BigInt(row.id), status: 'error', error: { code: 'IMPORT_ROW_INVALID', message } })));
+        continue;
       }
-      results.push(...(await this.writeTable(tx, tableRows, plan, organization_id, accounting_entity_id)));
+      results.push(...(await this.writeTable(tx, tableRows, plan, organization_id, accounting_entity_id, toId(run.id))));
     }
     return results;
   }
@@ -2422,6 +2558,7 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
     plan: ChartPlan,
     organization_id: number,
     accounting_entity_id: number,
+    run_id: number,
   ): Promise<ImportApplyRowResult[]> {
     /** Accounts changed for a row besides its own, by that row. */
     const sides: { row_id: number; account_id: number; before: Record<string, unknown> | null; after: Record<string, unknown> }[] = [];
@@ -2507,7 +2644,9 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
     }
 
     // 3. Existing accounts: name, is_active and, for a leaf that comes back, accepts_entries.
-    const items = new ChartItems();
+    const items = new ChartItems(
+      await this.storedItems(tx, organization_id, run_id, [...plan.updates.map((u) => u.account_id), ...sides.map((s) => s.account_id)]),
+    );
     const updated = new Map<number, number>();
     for (const u of plan.updates) {
       const fields = Object.keys(u.set) as ChartUndoField[];
@@ -2535,6 +2674,20 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
     }
     for (const side of sides) {
       items.add(side.row_id, { entity_id: side.account_id, action: 'updated', before: side.before, after: side.after });
+    }
+
+    // An entry posted while this table loads (the engine does not take the
+    // lock of the plan) may have reached a leaf that is now a group account:
+    // load the table again, and it goes to its card.
+    if (plan.flips.length > 0) {
+      const [used] = await rows<{ code: string }>(
+        tx,
+        importScopedSql`SELECT a."code" FROM "chart_of_accounts" a
+          WHERE a."id" = ANY(${plan.flips.map((f) => f.account_id)}::int[]) AND ${tenantSql({ organization_id }, 'a')}
+            AND EXISTS (SELECT 1 FROM "accounting_entry_lines" l WHERE l."account_id" = a."id")
+          LIMIT 1`,
+      );
+      if (used) throw new ChartCodeConflictError(used.code, undefined, `La cuenta ${used.code} recibió movimientos mientras se cargaba el plan; vuelve a intentar`);
     }
 
     // 5. One result per row.
@@ -2572,6 +2725,23 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
       throw new Error('chart_of_accounts: an account changed without a written row to record it');
     }
     return results;
+  }
+
+  /** Items earlier tables of this run left on these accounts. */
+  private async storedItems(
+    tx: Db,
+    organization_id: number,
+    run_id: number,
+    ids: number[],
+  ): Promise<Map<number, Pick<ChartRunItem, 'before' | 'after'>>> {
+    if (ids.length === 0) return new Map();
+    const found = await rows<{ entity_id: number; before: Record<string, unknown> | null; after: Record<string, unknown> | null }>(
+      tx,
+      importScopedSql`SELECT i."entity_id", i."before", i."after" FROM "import_run_items" i
+        WHERE i."run_id" = ${run_id} AND i."entity" = ${this.key} AND i."action" IN ('created', 'updated')
+          AND i."entity_id" = ANY(${ids}::int[]) AND ${tenantSql({ organization_id }, 'i')}`,
+    );
+    return new Map(found.map((i) => [toId(i.entity_id), { before: i.before, after: i.after }]));
   }
 
   /** Code named by a `P2002`, when Prisma reports it; else the first create. */

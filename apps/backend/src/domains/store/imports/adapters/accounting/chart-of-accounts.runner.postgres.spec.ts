@@ -21,7 +21,7 @@ import type { ImportApplyJobData } from '../../apply/import-apply.types';
 import type { ImportTargetHandler } from '../../contracts/import-target-handler.types';
 import type { ImportRunItem, RevertOutcome } from '../../contracts/imports-contract';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
-import { ChartOfAccountsImportTargetsRegistrar } from './chart-of-accounts.import-target';
+import { ChartOfAccountsImportTarget, ChartOfAccountsImportTargetsRegistrar, planChartImport } from './chart-of-accounts.import-target';
 
 /**
  * u3-09 · plan de cuentas por el runner real
@@ -126,8 +126,8 @@ describeDestructiveE2E('u3-09 · plan de cuentas por el runner real (Postgres)',
     return { organization_id, store_id: store.id, user_id: user.id, entity: entity.id };
   }
 
-  /** A confirmed run of one PUC table, as «Cargar» leaves it. */
-  async function createRun(store: SpecStore, rows: Row[], decisions: Record<string, string> = {}): Promise<ImportApplyJobData> {
+  /** A confirmed run of one PUC table (or one per sheet), as «Cargar» leaves it. */
+  async function createRun(store: SpecStore, rows: Row[], decisions: Record<string, string> = {}, moreSheets: Row[][] = []): Promise<ImportApplyJobData> {
     const tenant = { store_id: store.store_id, organization_id: store.organization_id };
     const run = await db().import_runs.create({
       data: { ...tenant, user_id: store.user_id, number: ++sequence, status: 'queued', apply_job_id: JOB, confirmed_revision: 0 },
@@ -150,6 +150,24 @@ describeDestructiveE2E('u3-09 · plan de cuentas por el runner real (Postgres)',
         data: data as Prisma.InputJsonValue,
       })),
     });
+    for (const [index, sheet] of moreSheets.entries()) {
+      const key = `s${index + 2}`;
+      const extra = await db().import_tables.create({
+        data: { ...tenant, run_id: run.id, source_id: source.id, table_key: key, target_key: 'chart_of_accounts', movement: 'chart_upsert', status: 'ready' },
+      });
+      await db().import_staging_rows.createMany({
+        data: sheet.map((data, i) => ({
+          ...tenant,
+          run_id: run.id,
+          table_id: extra.id,
+          row_ref: `${source.id}:${key}:${i + 1}`,
+          row_number: i + 1,
+          action: 'create',
+          status: 'valid',
+          data: data as Prisma.InputJsonValue,
+        })),
+      });
+    }
     for (const [kind, value] of Object.entries(decisions)) {
       await db().import_decisions.create({
         data: { ...tenant, run_id: run.id, table_id: table.id, kind, impact: 'high', chosen: { value }, chosen_by: 'user', status: 'resolved' },
@@ -169,8 +187,8 @@ describeDestructiveE2E('u3-09 · plan de cuentas por el runner real (Postgres)',
     };
   }
 
-  async function load(store: SpecStore, rows: Row[], decisions?: Record<string, string>): Promise<ImportApplyJobData> {
-    const job = await createRun(store, rows, decisions);
+  async function load(store: SpecStore, rows: Row[], decisions?: Record<string, string>, moreSheets?: Row[][]): Promise<ImportApplyJobData> {
+    const job = await createRun(store, rows, decisions, moreSheets);
     await inStore(store, () => runner.execute(job, JOB));
     return job;
   }
@@ -325,6 +343,78 @@ describeDestructiveE2E('u3-09 · plan de cuentas por el runner real (Postgres)',
     await undo(store, job);
     expect(await account(store, '110599')).toMatchObject({ accepts_entries: true });
     expect(await account(store, '11059901')).toMatchObject({ is_active: false });
+  });
+
+  it('el PUC en dos hojas que cambian la misma cuenta: un solo ítem con todo, y el deshacer deja el plan como estaba', async () => {
+    const store = await createStore([...BASE, ['110599', 'Caja libre']]);
+    const before = await planOf(store);
+    const job = await load(
+      store,
+      [{ code: '110599', name: 'Caja sede' }, { code: '110598', name: 'Caja nueva' }],
+      {},
+      [[{ code: '11059901', name: 'Caja sede norte' }, { code: '11059801', name: 'Caja nueva norte' }]],
+    );
+    expect(await outcomesOf(job)).toHaveLength(4);
+    expect(await statusOf(job)).toBe('completed');
+    expect(await account(store, '110599')).toMatchObject({ name: 'Caja sede', accepts_entries: false });
+    const libre = await account(store, '110599');
+    expect((await itemsOf(job)).filter((i) => i.entity_id === libre!.id)).toEqual([
+      expect.objectContaining({
+        action: 'updated',
+        before: { name: 'Caja libre', accepts_entries: true },
+        after: { name: 'Caja sede', accepts_entries: false },
+      }),
+    ]);
+
+    expect((await undo(store, job)).filter((o) => o.status !== 'reverted')).toEqual([]);
+    const known = new Set(before.map(([code]) => code));
+    const after = await planOf(store);
+    expect(after.filter(([code]) => known.has(code))).toEqual(before);
+    expect(after.filter(([code, , active]) => !known.has(code) && active)).toEqual([]);
+  });
+
+  it('dos hojas: si alguien cambia el nombre después de cargar, el deshacer no lo pisa', async () => {
+    const store = await createStore([...BASE, ['110599', 'Caja libre']]);
+    const job = await load(store, [{ code: '110599', name: 'Caja sede' }], {}, [[{ code: '11059901', name: 'Caja sede norte' }]]);
+    const libre = await account(store, '110599');
+    await db().chart_of_accounts.update({ where: { id: libre!.id }, data: { name: 'De otra persona' } });
+    const outcomes = await undo(store, job);
+    expect(outcomes.filter((o) => o.status !== 'reverted').map((o) => o.reason)).toEqual(['changed_after_import']);
+    expect(await account(store, '110599')).toMatchObject({ name: 'De otra persona' });
+  });
+
+  it('la vista previa de una hoja sabe qué cuentas trae la otra, y avisa quién usa la cuenta por su código', async () => {
+    const store = await createStore([...BASE, ['110599', 'Caja libre']]);
+    await db().products.create({
+      data: { store_id: store.store_id, name: 'Café', slug: `cafe-${tag}`, base_price: 1, account_code: '110599' } as Prisma.productsUncheckedCreateInput,
+    });
+    await db().expense_categories.create({
+      data: { organization_id: store.organization_id, name: 'Varios', account_code: '110599' } as Prisma.expense_categoriesUncheckedCreateInput,
+    });
+    const job = await createRun(store, [{ code: '1110', name: 'Bancos' }], {}, [[{ code: '11100501', name: 'Ahorros' }, { code: '11059901', name: 'Sede' }]]);
+    const table = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id, table_key: 's2' } });
+    const target = registry.require('chart_of_accounts') as unknown as ChartOfAccountsImportTarget;
+    const scope = { table_id: String(table.id), pass: new Map<string, unknown>() };
+    const cards = await inStore(store, () => target.decisionCards(scope));
+    expect(cards.map((c) => c.message)).toEqual([expect.stringContaining('1110 viene en otra hoja de tu archivo')]);
+    const plan = scope.pass.get('chart_of_accounts') as ReturnType<typeof planChartImport>;
+    const issues = [...plan.rows.values()].flatMap((r) => r.issues);
+    expect(issues).toContainEqual(
+      expect.objectContaining({ code: 'used_by_code', message: expect.stringContaining('110599 está elegida en productos, categorías de gasto') }),
+    );
+  });
+
+  it('un asiento que llega a la hoja mientras se carga: la tabla se repite y la hoja va a su tarjeta', async () => {
+    const store = await createStore([...BASE, ['110599', 'Caja libre'], ['110598', 'Otra']]);
+    const real = accounts.importAccountsForEntity.bind(accounts);
+    jest.spyOn(accounts, 'importAccountsForEntity').mockImplementationOnce(async (...args) => {
+      await postOpening(store, '110599', '110598');
+      return real(...args);
+    });
+    const job = await load(store, [{ code: '11059901', name: 'Sede' }]);
+    expect((await rowsOf(job))[0].errors).toEqual([expect.objectContaining({ message: expect.stringContaining('110599 ya tiene movimientos') })]);
+    expect(await account(store, '110599')).toMatchObject({ accepts_entries: true });
+    expect(await account(store, '11059901')).toBeNull();
   });
 
   it('crear los auxiliares → deshacer → reimportar con «Omitir»: no vuelve ninguno de los dos niveles', async () => {
