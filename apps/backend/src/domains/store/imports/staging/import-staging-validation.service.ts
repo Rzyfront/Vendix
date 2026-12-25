@@ -3,7 +3,7 @@ import type { Prisma } from '@prisma/client';
 import { isDeepStrictEqual } from 'util';
 import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
-import { IMPORT_LIMITS } from '../contracts/import-decisions';
+import { IMPORT_LIMITS, type ImportExistingChoice } from '../contracts/import-decisions';
 import {
   isImportTargetKey,
   type FieldSpec,
@@ -19,6 +19,7 @@ import {
   hasExistingHooks,
   importKeepsExisting,
   type ImportExistingHooks,
+  type ImportExistingVerdict,
   type ImportMatchRow,
 } from '../match/import-existing.types';
 import {
@@ -26,6 +27,7 @@ import {
   IMPORT_CHOSEN_MOVEMENT,
   IMPORT_CHOSEN_STOCK_MOVEMENT,
   applyExistingChoice,
+  choiceRecordOf,
   hasChoiceHooks,
   importReadCtx,
   isChangingChoice,
@@ -241,6 +243,8 @@ const CREATE_ONLY_CODES: ReadonlySet<string> = new Set([
   'customer_exists',
   'exists_in_store',
   'not_found_for_update',
+  // The code may be its own: the plan of the row says if another one has it.
+  'barcode_in_use',
 ]);
 
 const existingNotices = (errors: unknown): ImportRowIssue[] =>
@@ -996,19 +1000,41 @@ export class ImportStagingValidationService {
         continue;
       }
       if (left_out && verdict.matched_by === 'name') continue;
-      const choice = !left_out && isImportExistingChoice(row.existing_choice) ? row.existing_choice : 'keep';
-      const next = applyExistingChoice(verdict, choice);
+      const chosen = this.choiceFor(row, verdict);
+      const next = applyExistingChoice(verdict, left_out ? 'keep' : chosen.existing_choice);
       const update = {
         action: next.action,
         status: next.action === 'error' ? ('error' as const) : ('warning' as const),
         matched_by: next.matched_by,
         existing_id: next.existing_id,
         errors: [...derivedIssues(row.errors), next.issue],
+        ...chosen,
       };
       Object.assign(row, update);
       updates.push({ id: row.id, ...update });
     }
     await this.repo.updateRows(ctx.tenant, ctx.run.id, updates);
+  }
+
+  /**
+   * The choice of a repeated row is for the record it repeats (§18.4.3): a row
+   * edited until it repeats another one goes back to «Dejar como está», so
+   * nobody changes a record they did not choose. «Crear aparte» stays: it is
+   * about the row, and changing its key is what it asks for.
+   */
+  private choiceFor(
+    row: StagingRowRecord,
+    verdict: Extract<ImportExistingVerdict, { kind: 'skip' }>,
+  ): { existing_choice: ImportExistingChoice; raw?: StagingRaw } {
+    const choice = isImportExistingChoice(row.existing_choice) ? row.existing_choice : 'keep';
+    const raw = readRaw(row.raw);
+    const { chosen_for, ...rest } = raw;
+    if (isChangingChoice(choice)) {
+      const record = choiceRecordOf(verdict, dataOf(row.data));
+      if (chosen_for === record) return { existing_choice: choice };
+      if (chosen_for === undefined) return { existing_choice: choice, raw: { ...raw, chosen_for: record } };
+    }
+    return { existing_choice: choice === 'create_separate' ? choice : 'keep', ...(chosen_for === undefined ? {} : { raw: rest }) };
   }
 
   /** Tables of a file whose rows are compared by name, in the order the person sees them. */
@@ -1100,7 +1126,9 @@ export class ImportStagingValidationService {
     for (const row of rows) {
       const verdict = verdicts.get(Number(row.id));
       if (verdict?.kind === 'skip') {
-        const next = applyExistingChoice(verdict, isImportExistingChoice(row.existing_choice) ? row.existing_choice : 'keep');
+        // It repeats another row, not the record the person chose to change.
+        const existing_choice = row.existing_choice === 'create_separate' ? row.existing_choice : 'keep';
+        const next = applyExistingChoice(verdict, existing_choice);
         updates.push({
           id: row.id,
           action: next.action,
@@ -1108,6 +1136,7 @@ export class ImportStagingValidationService {
           matched_by: next.matched_by,
           existing_id: next.existing_id,
           errors: [...derivedIssues(row.errors), next.issue],
+          existing_choice,
         });
         continue;
       }
@@ -1346,8 +1375,11 @@ export class ImportStagingValidationService {
     if (own.length > 0) {
       const asked = own.map(({ record: _record, choice: _choice, ...row }) => ({ ...row, action: 'update' as const, status: 'valid' as const }));
       const validations = await handler.validateRows(asked, { ...this.scopeOf(ctx), movement: IMPORT_CHOSEN_MOVEMENT, pass: new Map() });
+      // The email a row was recognised by is of its own record, whatever document it brings.
+      const byEmail = new Set(own.filter((row) => row.matched_by === 'email').map((row) => row.id));
       for (const v of validations) {
-        issues.set(v.row_id, (v.issues ?? []).filter((i) => i.severity === 'error' && !CREATE_ONLY_CODES.has(i.code)));
+        const found = (v.issues ?? []).filter((i) => i.severity === 'error' && !CREATE_ONLY_CODES.has(i.code));
+        issues.set(v.row_id, found.filter((i) => !(i.code === 'email_in_use' && byEmail.has(v.row_id))));
       }
     }
     const mapped = mappedFields(ctx.table.column_map);

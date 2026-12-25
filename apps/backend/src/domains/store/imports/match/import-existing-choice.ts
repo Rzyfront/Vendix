@@ -159,6 +159,16 @@ export function applyExistingChoice(verdict: SkipVerdict, choice: ImportExisting
 }
 
 /**
+ * Record a choice that changes it was taken for. Of another store the row
+ * never says which record it is: its key stands for it.
+ */
+export function choiceRecordOf(verdict: Pick<SkipVerdict, 'matched_by' | 'existing_id' | 'issue'>, data: Record<string, unknown>): string {
+  if (verdict.existing_id !== null) return String(verdict.existing_id);
+  const field = verdict.issue.field ?? '';
+  return `${verdict.matched_by}:${field}:${String(data[field] ?? '').trim().toLowerCase()}`;
+}
+
+/**
  * Answers a repeated row accepts, `keep` first. `scope`: the ones this phase
  * lets choose (`IMPORT_ENABLED_SCOPE.existing_choices`).
  */

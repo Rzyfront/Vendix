@@ -8,6 +8,7 @@ import type {
   MovementKind,
   NeedsInputReason,
 } from '../contracts/imports-contract';
+import type { ImportExistingChoice } from '../contracts/import-decisions';
 import type { ImportShownChanges } from '../match/import-existing-choice';
 
 /**
@@ -65,6 +66,8 @@ export interface StagingRaw {
   before?: Record<string, unknown>;
   /** What the preview showed that a chosen row changes; the load compares it. */
   shown?: ImportShownChanges;
+  /** Record the person chose to change (`choiceRecordOf`): the choice is not for another one. */
+  chosen_for?: string;
   layout_dropped?: boolean;
   /** Set by the extractor; survives revalidation (only `errors` is rebuilt). */
   doubt?: StagingRowDoubt;
@@ -272,6 +275,7 @@ export interface StagingRowUpdate {
   status?: ImportRowStatus;
   existing_id?: number | null;
   matched_by?: string | null;
+  existing_choice?: ImportExistingChoice;
   errors?: ImportRowIssue[];
   excluded?: boolean;
   /** `null` clears it: the row has no doubts. */

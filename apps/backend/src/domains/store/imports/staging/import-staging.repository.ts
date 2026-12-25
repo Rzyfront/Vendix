@@ -301,6 +301,7 @@ export class ImportStagingRepository {
         existing_id: u.existing_id ?? null,
         set_matched: u.matched_by !== undefined,
         matched_by: u.matched_by ?? null,
+        existing_choice: u.existing_choice ?? null,
         errors: u.errors ?? null,
         excluded: u.excluded ?? null,
         set_confidence: u.extraction_confidence !== undefined,
@@ -318,13 +319,14 @@ export class ImportStagingRepository {
         status = COALESCE(v.status, s.status),
         existing_id = CASE WHEN v.set_existing THEN v.existing_id ELSE s.existing_id END,
         matched_by = CASE WHEN v.set_matched THEN v.matched_by ELSE s.matched_by END,
+        existing_choice = COALESCE(v.existing_choice, s.existing_choice),
         errors = COALESCE(v.errors, s.errors),
         excluded = COALESCE(v.excluded, s.excluded),
         extraction_confidence = CASE WHEN v.set_confidence THEN v.confidence ELSE s.extraction_confidence END,
         updated_at = now()
       FROM jsonb_to_recordset(${payload}::jsonb)
            AS v(id bigint, data jsonb, raw jsonb, set_match_key boolean, match_key text, action text,
-                status text, set_existing boolean, existing_id int, set_matched boolean, matched_by text, errors jsonb, excluded boolean,
+                status text, set_existing boolean, existing_id int, set_matched boolean, matched_by text, existing_choice text, errors jsonb, excluded boolean,
                 set_confidence boolean, confidence numeric)
       WHERE s.id = v.id AND s.run_id = ${runId} AND ${tenantSql(storeScope(tenant), 's')}`,
     );
@@ -441,19 +443,33 @@ export class ImportStagingRepository {
     return new Map(rows.map((r) => [r.id, Number(r.received)]));
   }
 
-  /** Row counters of every table of a run in one `GROUP BY` (view counts). */
+  /**
+   * Row counters of every table of a run in one `GROUP BY` (view counts).
+   * `ahead`: only of the rows a stopped load still has to write, the ones after
+   * the cursor of their table whose group did not start before it.
+   */
   async tableCounts(
     tenant: StagingTenant,
     runId: number,
+    { ahead = false } = {},
   ): Promise<StagingRowCount[]> {
+    const scope = storeScope(tenant);
+    const cursors = Prisma.sql`SELECT t.id, (t.apply_cursor ->> 'last_row_id')::bigint AS last FROM import_tables t
+      WHERE ${tenantSql(scope, 't')} AND t.run_id = ${runId} AND t.apply_cursor ->> 'last_row_id' IS NOT NULL`;
+    const left = ahead
+      ? Prisma.sql`AND NOT EXISTS (SELECT 1 FROM (${cursors}) c WHERE c.id = s.table_id AND s.id <= c.last)
+        AND (s.group_key IS NULL OR (s.table_id, s.group_key) NOT IN (
+          SELECT p.table_id, p.group_key FROM import_staging_rows p JOIN (${cursors}) c ON c.id = p.table_id
+          WHERE ${tenantSql(scope, 'p')} AND p.run_id = ${runId} AND p.id <= c.last AND p.group_key IS NOT NULL))`
+      : Prisma.empty;
     const rows = await importScopedQueryRaw<
       StagingRowCount[]
     >(
       this.client,
       importScopedSql`
-      SELECT table_id, action, status, excluded, matched_by, count(*)::int AS n FROM import_staging_rows
-      WHERE ${tenantSql(storeScope(tenant))} AND run_id = ${runId}
-      GROUP BY table_id, action, status, excluded, matched_by`,
+      SELECT s.table_id, s.action, s.status, s.excluded, s.matched_by, count(*)::int AS n FROM import_staging_rows s
+      WHERE ${tenantSql(scope, 's')} AND s.run_id = ${runId} ${left}
+      GROUP BY s.table_id, s.action, s.status, s.excluded, s.matched_by`,
     );
     return rows.map((r) => ({ ...r, table_id: BigInt(r.table_id), n: Number(r.n) }));
   }
