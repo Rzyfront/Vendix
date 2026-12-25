@@ -2303,6 +2303,43 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
     });
   });
 
+  describe('QUI-1396 — validar sin armar la cuenta completa', () => {
+    it('listPayments no lee líneas, cocina ni impuestos', async () => {
+      prismaMock.table_sessions.findFirst.mockResolvedValue({
+        id: 1, order_id: 100, closed_at: null, order: { id: 100, state: 'draft' },
+      });
+      prismaMock.payments.findMany = jest.fn().mockResolvedValue([]);
+      await expect(service.listPayments(1)).resolves.toEqual([]);
+      const [args] = prismaMock.table_sessions.findFirst.mock.calls.at(-1);
+      expect(args.select.order.select).toEqual({ id: true, state: true });
+      expect(prismaMock.payments.findMany.mock.calls[0][0].where.order_id).toBe(100);
+    });
+
+    it('entregar una línea de otra cuenta se rechaza sin llegar a la orden', async () => {
+      const deliver = jest.fn();
+      (service as any).orderFlowService.deliverOrderItem = deliver;
+      prismaMock.table_sessions.findFirst.mockResolvedValue({
+        id: 1, order_id: 100, closed_at: null, order: { id: 100, state: 'draft', order_items: [] },
+      });
+      await expect(service.markItemDelivered(1, 55)).rejects.toMatchObject({
+        errorCode: 'TABLE_SESSION_ADD_ITEMS_INVALID',
+      });
+      expect(deliver).not.toHaveBeenCalled();
+    });
+
+    it('una cuenta cerrada no entrega', async () => {
+      const deliver = jest.fn();
+      (service as any).orderFlowService.deliverOrderItem = deliver;
+      prismaMock.table_sessions.findFirst.mockResolvedValue({
+        id: 1, order_id: 100, closed_at: new Date(), order: { id: 100, state: 'draft', order_items: [{ id: 55 }] },
+      });
+      await expect(service.markItemDelivered(1, 55)).rejects.toMatchObject({
+        errorCode: 'TABLE_SESSION_CLOSED',
+      });
+      expect(deliver).not.toHaveBeenCalled();
+    });
+  });
+
   describe('openTableSessionPublic (QR-por-mesa, Fase 7)', () => {
     const PUBLIC_STORE_ID = 200;
 

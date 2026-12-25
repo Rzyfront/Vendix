@@ -6755,12 +6755,24 @@ export class OrderFlowService {
    * `shipOrder`, `markKitchenOrderDelivered`) para que el frontend
    * reemplace su estado sin una segunda llamada al detalle.
    */
-  async deliverOrderItem(orderId: number, orderItemId: number) {
-    // 1. Orden debe existir en la tienda del contexto. `getOrder` lanza 404
-    //    si no la encuentra o no pertenece al scope.
-    const order = await this.getOrder(orderId);
-
-    const item = await this.prisma.order_items.findFirst({
+  async deliverOrderItem(
+    orderId: number,
+    orderItemId: number,
+    // QUI-1396: la mesa arma su propia vista; con `false` no se carga la orden.
+    { returnOrder = true }: { returnOrder?: boolean } = {},
+  ) {
+    // 1. Orden debe existir en la tienda del contexto: 404 si no se encuentra
+    //    o no pertenece al scope. Solo lo que usan las compuertas de abajo.
+    const orderRead = this.prisma.orders.findFirst({
+      where: { id: orderId },
+      select: {
+        id: true,
+        state: true,
+        store_id: true,
+        stores: { select: { organization_id: true, industries: true } },
+      },
+    });
+    const itemRead = this.prisma.order_items.findFirst({
       where: { id: orderItemId, order_id: orderId },
       select: {
         id: true,
@@ -6782,7 +6794,11 @@ export class OrderFlowService {
         },
       },
     });
+    const [order, item] = await Promise.all([orderRead, itemRead]);
 
+    if (!order) {
+      throw new NotFoundException(`Order #${orderId} not found`);
+    }
     if (!item) {
       throw new NotFoundException(
         `Order item #${orderItemId} not found on order #${orderId}`,
@@ -6982,6 +6998,7 @@ export class OrderFlowService {
     //    igual que `shipOrder` / `markKitchenOrderDelivered`). `stock_warnings`
     //    se agrega SOLO si hubo sobreventa aceptada (step 9) — aditivo, nunca
     //    presente (ni como arreglo vacío) en el camino estricto de siempre.
+    if (!returnOrder) return null;
     const updatedOrder = await this.getOrder(orderId);
     return stockWarnings.length > 0
       ? { ...updatedOrder, stock_warnings: stockWarnings }
