@@ -887,6 +887,7 @@ export class SupportDocumentDetailComponent {
       id: doc.id,
       invoice_number: doc.invoice_number,
       supplier_id: doc.supplier_id ?? doc.supplier?.id ?? null,
+      invoice_taxes: doc.invoice_taxes ?? [],
     });
     this.isOpen.set(false);
   }

@@ -98,6 +98,7 @@ describe('SupportDocumentCreateComponent — OC mode (QUI-684)', () => {
     getFormOptions: jasmine.Spy;
     getSupplierReadiness: jasmine.Spy;
     getClosedDeclarations: jasmine.Spy;
+    getById: jasmine.Spy;
   };
   let suppliers: { getSuppliers: jasmine.Spy; getSupplierById: jasmine.Spy; updateSupplier: jasmine.Spy };
 
@@ -126,6 +127,7 @@ describe('SupportDocumentCreateComponent — OC mode (QUI-684)', () => {
       getFormOptions: jasmine
         .createSpy('getFormOptions')
         .and.returnValue(of({ success: true, data: { ...formOptions, ...manual.options } })),
+      getById: jasmine.createSpy('getById').and.returnValue(of({ success: true, data: null })),
       getSupplierReadiness: jasmine
         .createSpy('getSupplierReadiness')
         .and.returnValue(
@@ -708,6 +710,37 @@ describe('SupportDocumentCreateComponent — OC mode (QUI-684)', () => {
       ]);
     });
 
+    it('conserva la unidad de una línea libre, también con dos impuestos', () => {
+      const kilo = { quantity: '3', unit_price: '1000', unit_code: 'KGM' };
+      const single = open({ ...kilo, tax_amount: '570' }, [
+        { tax_name: 'IVA', tax_rate: '19', tax_type: 'iva' },
+      ]).componentInstance;
+      expect(save(single).items[0].unit_code).toBe('KGM');
+      TestBed.resetTestingModule();
+      const double = open({ ...kilo, tax_amount: '810' }, [
+        { invoice_item_id: 1, tax_name: 'IVA', tax_rate: '19', tax_type: 'iva', tax_amount: '570' },
+        { invoice_item_id: 1, tax_name: 'INC', tax_rate: '8', tax_type: 'inc', tax_amount: '240' },
+      ]).componentInstance;
+      expect(save(double).items[0].unit_code).toBe('KGM');
+    });
+
+    for (const invoice_item_id of [1, null]) {
+      it(`conserva la tarifa 0 % guardada en ${invoice_item_id ? 'la línea' : 'la cabecera'}`, () => {
+        const c = open({ quantity: '1', unit_price: '1000', tax_amount: '0' }, [
+          { invoice_item_id, tax_name: 'IVA', tax_rate: '0', tax_type: 'iva', tax_amount: '0' },
+        ]).componentInstance;
+        expect(c.totals().total).toBe(1000);
+        const [line] = save(c).items;
+        expect(line.taxes).toEqual([{ tax_name: 'IVA', tax_rate: 0, tax_type: 'iva' }]);
+        expect('tax_amount' in line).toBeFalse();
+      });
+    }
+
+    it('una línea sin impuesto sigue sin impuesto', () => {
+      const c = open({ quantity: '1', unit_price: '1000', tax_amount: '0' }, []).componentInstance;
+      expect(save(c).items[0].taxes).toBeUndefined();
+    });
+
     it('de contado, la fecha de pago acompaña a la de emisión', () => {
       const item = { quantity: '1', unit_price: '1000', tax_amount: '0' };
       const cash = open(item, []).componentInstance;
@@ -749,6 +782,81 @@ describe('SupportDocumentCreateComponent — OC mode (QUI-684)', () => {
     const [, dto] = service.createFromPurchaseOrder.calls.mostRecent().args;
     expect(dto.withholding_concept_ids).toEqual([7]);
     expect('withholding_amount' in dto).toBeFalse();
+  });
+
+  it('al corregir uno nacido de una orden de compra no deja cambiar el proveedor', () => {
+    const editing = {
+      id: 30,
+      status: 'rejected',
+      invoice_type: 'support_document',
+      supplier_id: 5,
+      issue_date: '2026-12-10',
+      invoice_items: [],
+    } as unknown as SupportDocumentDetail;
+    expect(setup(null, null, { inputs: { editing } }).componentInstance.supplierLocked()).toBeFalse();
+    TestBed.resetTestingModule();
+    const from_order = { ...editing, purchase_order: { id: 9, order_number: 'OC-9' } };
+    expect(
+      setup(null, null, { inputs: { editing: from_order } }).componentInstance.supplierLocked(),
+    ).toBeTrue();
+  });
+
+  it('con el original escrito a mano también avisa las declaraciones cerradas', () => {
+    jasmine.clock().install();
+    try {
+      const c = setup(null, null).componentInstance;
+      c.form.controls['invoice_type'].setValue('support_adjustment_note');
+      c.form.controls['related_invoice_id'].setValue(1);
+      c.form.controls['related_invoice_id'].setValue(100);
+      jasmine.clock().tick(500);
+      expect(service.getClosedDeclarations.calls.allArgs()).toEqual([[100]]);
+    } finally {
+      jasmine.clock().uninstall();
+    }
+  });
+
+  describe('la nota ofrece los impuestos de la compra', () => {
+    const inc = [{ tax_name: 'INC', tax_rate: '8.00', tax_type: 'inc' }];
+    const offered = (c: SupportDocumentCreateComponent) =>
+      c.taxRateOptions().map((option) => option.label);
+
+    it('desde el detalle, con el nombre y el tipo del original', () => {
+      const c = setup(null, null, {
+        inputs: {
+          adjustmentOf: { id: 100, invoice_number: 'DS100', supplier_id: 5, invoice_taxes: inc },
+        },
+      }).componentInstance;
+      expect(offered(c)).toContain('INC 8 %');
+      c.addItem();
+      c.itemsArray.at(0).patchValue({ description: 'Devolución', unit_price: 1000, tax_rate: 8 });
+      expect(c.totals().total).toBe(1080);
+      c.onSubmit();
+      const [dto] = service.create.calls.mostRecent().args;
+      expect(dto.items[0].taxes).toEqual([{ tax_name: 'INC', tax_rate: 8, tax_type: 'inc' }]);
+    });
+
+    it('con el original escrito a mano, y los quita si se escribe otro', () => {
+      jasmine.clock().install();
+      try {
+        const c = setup(null, null).componentInstance;
+        service.getById.and.returnValue(
+          of({ success: true, data: { invoice_type: 'support_document', invoice_taxes: inc } }),
+        );
+        c.form.controls['invoice_type'].setValue('support_adjustment_note');
+        c.form.controls['related_invoice_id'].setValue(100);
+        jasmine.clock().tick(500);
+        expect(service.getById.calls.allArgs()).toEqual([[100]]);
+        expect(offered(c)).toContain('INC 8 %');
+        c.addItem();
+        c.itemsArray.at(0).patchValue({ tax_rate: 8 });
+
+        c.form.controls['related_invoice_id'].setValue(101);
+        expect(offered(c)).not.toContain('INC 8 %');
+        expect(c.itemsArray.at(0).value.tax_rate).toBe(0);
+      } finally {
+        jasmine.clock().uninstall();
+      }
+    });
   });
 
   it('la nota de ajuste avisa las declaraciones cerradas y no pide retención', () => {

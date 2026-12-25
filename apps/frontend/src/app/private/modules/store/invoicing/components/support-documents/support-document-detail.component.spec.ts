@@ -197,13 +197,16 @@ describe('SupportDocumentDetailComponent — acciones según el estado', () => {
   });
 
   it('«Nota de ajuste» emite el original prellenado y cierra el detalle', () => {
-    const fixture = setup(baseDocument());
+    const invoice_taxes = [{ tax_name: 'INC', tax_rate: '8.00', tax_type: 'inc' }] as never;
+    const fixture = setup(baseDocument({ invoice_taxes }));
     const emitted: SupportDocumentAdjustmentSource[] = [];
     fixture.componentInstance.adjust.subscribe((value) => emitted.push(value));
 
     query(fixture, 'action-adjust')?.querySelector('button')?.click();
 
-    expect(emitted).toEqual([{ id: 100, invoice_number: 'DS100', supplier_id: 50 }]);
+    expect(emitted).toEqual([
+      jasmine.objectContaining({ id: 100, invoice_number: 'DS100', supplier_id: 50, invoice_taxes }),
+    ]);
     expect(fixture.componentInstance.isOpen()).toBeFalse();
   });
 

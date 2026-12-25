@@ -66,7 +66,14 @@ import type { SelectorOption } from '../../../../../../shared/components/selecto
 import { formatDateOnlyUTC, toLocalDateString } from '../../../../../../shared/utils/date.util';
 import { CurrencyFormatService, CurrencyPipe } from '../../../../../../shared/pipes/currency';
 import { absorbInclusiveLine, dianLineExtension } from '@money-kernel/dian-money';
-import { Subscription, distinctUntilChanged, firstValueFrom } from 'rxjs';
+import {
+  Subscription,
+  debounceTime,
+  distinctUntilChanged,
+  filter,
+  firstValueFrom,
+  tap,
+} from 'rxjs';
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;
 
@@ -252,7 +259,7 @@ const DUE_DATE_CODES = new Set(['DUE_DATE_REQUIRED', 'DUE_DATE_BEFORE_ISSUE']);
             [options]="supplierOptions()"
             placeholder="Seleccione un proveedor"
             [required]="true"
-            [disabled]="suppliersLoading() || !!suppliersError() || submitting() || !!adjustmentOf()"
+            [disabled]="suppliersLoading() || !!suppliersError() || submitting() || supplierLocked()"
           ></app-selector>
         </div>
 
@@ -303,6 +310,9 @@ const DUE_DATE_CODES = new Set(['DUE_DATE_REQUIRED', 'DUE_DATE_BEFORE_ISSUE']);
               min="1"
             ></app-input>
           }
+          <p class="text-sm text-text-secondary" role="note" data-testid="adjustment-hints">
+            Elige en cada línea el mismo impuesto de la compra. Si ya la pagaste, el saldo a favor queda anotado en su cuenta por pagar: cóbralo o crúzalo tú con el proveedor.
+          </p>
           @if (closedDeclarations().length > 0) {
             <div class="space-y-1 rounded-lg border border-warning/40 bg-warning-light p-3 text-sm text-text-primary" role="alert" data-testid="closed-declarations">
               <p class="font-medium">Este documento ya está en declaraciones cerradas</p>
@@ -707,6 +717,11 @@ export class SupportDocumentCreateComponent {
   readonly editing = input<SupportDocumentDetail | null>(null);
   readonly correcting = computed(() => this.editing()?.status === 'rejected');
 
+  /** La nota es del proveedor del original; el de una orden, del de la orden. */
+  readonly supplierLocked = computed(
+    () => !!this.adjustmentOf() || !!this.editing()?.purchase_order,
+  );
+
   readonly created = output<SupportDocumentRow>();
 
   private fb = inject(FormBuilder);
@@ -733,6 +748,7 @@ export class SupportDocumentCreateComponent {
   private optionsRequest?: Subscription;
   private readinessRequest?: Subscription;
   private declarationsRequest?: Subscription;
+  private originalRequest?: Subscription;
 
   readonly submitting = signal(false);
   readonly submitError = signal<string | null>(null);
@@ -836,9 +852,15 @@ export class SupportDocumentCreateComponent {
     })),
   );
 
-  /** 0, 5 y 19 %, más la tarifa que ya traiga el documento que se corrige. */
+  /** Impuestos de la compra que ajusta la nota. */
+  private readonly originalTaxes = signal<InvoiceTax[]>([]);
+  private readonly documentTaxes = computed<InvoiceTax[]>(
+    () => this.editing()?.invoice_taxes ?? this.originalTaxes(),
+  );
+
+  /** 0, 5 y 19 %, más las tarifas del documento que se corrige o se ajusta. */
   readonly taxRateOptions = computed<SelectorOption[]>(() => {
-    const own = (this.editing()?.invoice_taxes ?? []).map((tax) => ({
+    const own = this.documentTaxes().map((tax) => ({
       value: Number(tax.tax_rate),
       label: `${tax.tax_name} ${Number(tax.tax_rate)} %`,
     }));
@@ -1016,9 +1038,31 @@ export class SupportDocumentCreateComponent {
         } else {
           ctrl.clearValidators();
           ctrl.setValue(null, { emitEvent: false });
+          this.setOriginalTaxes([]);
         }
         ctrl.updateValueAndValidity({ emitEvent: false });
         this.loadReadiness();
+      });
+
+    // Original escrito a mano: el mismo aviso que al abrir la nota desde él.
+    this.form.controls['related_invoice_id'].valueChanges
+      .pipe(
+        filter(() => this.isOpen() && !this.adjustmentOf()),
+        tap(() => {
+          this.declarationsRequest?.unsubscribe();
+          this.originalRequest?.unsubscribe();
+          this.closedDeclarations.set([]);
+          this.setOriginalTaxes([]);
+          this.submitError.set(null);
+        }),
+        debounceTime(400),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((id) => {
+        if (this.isOpen() && !this.adjustmentOf() && Number(id) > 0) {
+          this.loadClosedDeclarations(Number(id));
+          this.loadOriginalTaxes(Number(id));
+        }
       });
 
     // Si el usuario selecciona manualmente un proveedor, marcamos el flag
@@ -1149,6 +1193,7 @@ export class SupportDocumentCreateComponent {
     return this.fb.group({
       description: [v?.description ?? '', [Validators.required, Validators.minLength(2)]],
       quantity: [v?.quantity ?? 1, [Validators.required, Validators.min(0.0001)]],
+      unit_code: [null as string | null],
       unit_price: [v?.unit_price ?? 0, [Validators.required, Validators.min(0)]],
       discount_amount: [v?.discount_amount ?? 0],
       tax_amount: [v?.tax_amount ?? 0],
@@ -1177,11 +1222,13 @@ export class SupportDocumentCreateComponent {
     const rates = this.lineRates(line);
     if (this.isPoMode() || rates.length > 1) return rates;
     const tax_rate = Number(line['tax_rate']) || 0;
-    if (tax_rate <= 0) return [];
+    // Una tarifa 0 % guardada en la línea no es lo mismo que no llevar impuesto.
+    const known = tax_rate > 0 ? [...rates, ...this.documentTaxes()] : rates;
     // Primero el impuesto de la propia línea: IVA e INC pueden tener igual tarifa.
-    const own = [...rates, ...(this.editing()?.invoice_taxes ?? [])].find(
+    const own = known.find(
       (tax) => Number(tax.tax_rate) === tax_rate,
     );
+    if (tax_rate <= 0 && !own) return [];
     return [
       { tax_name: own?.tax_name ?? 'IVA', tax_rate, tax_type: own?.tax_type ?? 'iva' },
     ];
@@ -1228,6 +1275,7 @@ export class SupportDocumentCreateComponent {
     return {
       description: String(it['description'] ?? ''),
       quantity: Number(it['quantity']),
+      ...(it['unit_code'] ? { unit_code: String(it['unit_code']) } : {}),
       unit_price: Number(it['unit_price']),
       discount_amount: Number(it['discount_amount']) || 0,
       ...(rates.length > 0
@@ -1363,6 +1411,7 @@ export class SupportDocumentCreateComponent {
         ...product,
         description: String(it['description'] ?? ''),
         quantity: Number(it['quantity']),
+        ...(it['unit_code'] ? { unit_code: String(it['unit_code']) } : {}),
         unit_price: Number(it['unit_price']),
         discount_amount: Number(it['discount_amount']) || 0,
         ...(taxes.length > 0
@@ -1394,8 +1443,10 @@ export class SupportDocumentCreateComponent {
     if (editing) this.applyDocument(editing);
     this.loadFormOptions(this.form.controls['issue_date'].value);
     const original = this.adjustmentOf();
-    if (original) this.loadClosedDeclarations(original.id);
-    else this.loadReadiness();
+    if (original) {
+      this.setOriginalTaxes(original.invoice_taxes ?? []);
+      this.loadClosedDeclarations(original.id);
+    } else this.loadReadiness();
   }
 
   private applyDocument(document: SupportDocumentDetail): void {
@@ -1439,7 +1490,9 @@ export class SupportDocumentCreateComponent {
     const discount_amount = Number(item.discount_amount) || 0;
     const price_unit_quantity = Number(item.price_unit_quantity) || 1;
     // Su único impuesto: el de la línea o, si lleva cuota, el de la cabecera.
-    const candidates = own.length > 0 ? own : Number(item.tax_amount) > 0 ? header : [];
+    const zero_rated = header.length === 1 && Number(header[0].tax_rate) === 0;
+    const candidates =
+      own.length > 0 ? own : Number(item.tax_amount) > 0 || zero_rated ? header : [];
     const single = candidates.length === 1 ? candidates[0] : undefined;
     const is_inclusive = (single?.is_inclusive ?? item.is_inclusive) === true;
     const { base: net } = lineAmounts(
@@ -1466,7 +1519,7 @@ export class SupportDocumentCreateComponent {
       product_id: item.product_id,
       product_variant_id: (item as { product_variant_id?: number }).product_variant_id,
       tax_amount: Number(item.tax_amount) || 0,
-      taxes: own.map((tax) => ({
+      taxes: (zero_rated && own.length === 0 ? header : own).map((tax) => ({
         tax_name: tax.tax_name,
         tax_rate: Number(tax.tax_rate),
         tax_type: tax.tax_type,
@@ -1478,7 +1531,7 @@ export class SupportDocumentCreateComponent {
       })),
     });
     group.patchValue(
-      { tax_rate, is_inclusive, price_unit_quantity },
+      { tax_rate, is_inclusive, price_unit_quantity, unit_code: item.unit_code ?? null },
       { emitEvent: false },
     );
     return group;
@@ -1495,6 +1548,32 @@ export class SupportDocumentCreateComponent {
     if (!due.value || due.value !== previous) return;
     if (this.form.controls['payment_form'].value === PAYMENT_FORM_CREDIT) return;
     due.setValue(date);
+  }
+
+  /** Una línea no puede quedar con una tarifa que solo tenía otra compra. */
+  private setOriginalTaxes(taxes: InvoiceTax[]): void {
+    this.originalTaxes.set(taxes);
+    const offered = new Set(this.taxRateOptions().map((option) => option.value));
+    for (const line of this.itemsArray.controls) {
+      const rate = line.get('tax_rate');
+      if (rate && !offered.has(Number(rate.value))) rate.setValue(0);
+    }
+  }
+
+  /** Original escrito a mano. Si no se puede leer, el servidor valida la nota. */
+  private loadOriginalTaxes(id: number): void {
+    this.originalRequest?.unsubscribe();
+    this.originalRequest = this.service
+      .getById(id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: ({ data }) => {
+          if (data && String(data.invoice_type) === 'support_document') {
+            this.setOriginalTaxes(data.invoice_taxes ?? []);
+          }
+        },
+        error: () => undefined,
+      });
   }
 
   private loadFormOptions(date: string): void {
@@ -1862,6 +1941,8 @@ export class SupportDocumentCreateComponent {
     this.optionsRequest?.unsubscribe();
     this.readinessRequest?.unsubscribe();
     this.declarationsRequest?.unsubscribe();
+    this.originalRequest?.unsubscribe();
+    this.originalTaxes.set([]);
     this.formOptions.set(null);
     this.supplierMissing.set([]);
     this.readinessLoading.set(false);

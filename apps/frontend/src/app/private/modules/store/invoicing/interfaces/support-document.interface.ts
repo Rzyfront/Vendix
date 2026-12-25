@@ -10,6 +10,7 @@
 import type {
   Invoice,
   InvoiceStatus,
+  InvoiceTax,
 } from './invoice.interface';
 
 /** Tipos de documento soportados por este tab. */
@@ -69,6 +70,8 @@ export interface SupportDocumentItemDto {
   product_variant_id?: number;
   description: string;
   quantity: number;
+  /** Unidad UN/ECE (`KGM`, `LTR`…). Al corregir se conserva la guardada. */
+  unit_code?: string;
   unit_price: number;
   discount_amount?: number;
   tax_amount?: number;
@@ -226,6 +229,8 @@ export interface SupportDocumentAdjustmentSource {
   id: number;
   invoice_number: string;
   supplier_id: number | null;
+  /** Los impuestos de la compra, para que la nota los ofrezca. */
+  invoice_taxes?: InvoiceTax[];
 }
 
 // ── Documento soporte desde una orden de compra (QUI-684) ───────────────────
