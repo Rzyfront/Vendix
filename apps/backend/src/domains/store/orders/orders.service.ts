@@ -828,7 +828,11 @@ export class OrdersService {
      * (`enforceDeclaredPriceOverrides`). Internal callers apply their own rule first
      * (quotation conversion: the quoted price; Reservas: the POS price-override rule).
      */
-    options: { enforcePriceOverridePermission?: boolean } = {},
+    options: {
+      enforcePriceOverridePermission?: boolean;
+      /** La creó Vexi: elige su aviso. El canal guardado no cambia (de él dependen cobro, inventario y factura). */
+      created_by_agent?: boolean;
+    } = {},
   ) {
     // Enforce store context
     const context = RequestContextService.getContext();
@@ -1394,6 +1398,7 @@ export class OrdersService {
           grand_total: order.grand_total,
           currency: order.currency,
           channel: order.channel,
+          ...(options.created_by_agent && { created_by_agent: true }),
         });
 
         // QUI-995: one production order per `production` product of the sale.

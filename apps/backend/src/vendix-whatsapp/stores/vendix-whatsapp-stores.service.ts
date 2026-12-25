@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from '../../common/errors';
 import { AuditAction, AuditResource, AuditService } from '../../common/audit/audit.service';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
@@ -98,15 +99,21 @@ export class VendixWhatsappStoresService {
     return this.view(store_id);
   }
 
-  /** Tiendas que encendieron el canal o ya lo usaron este mes, con su costo. */
-  async listForVendix(page: number, limit: number) {
+  /**
+   * Tiendas que encendieron el canal o ya lo usaron este mes, con su costo.
+   * `search` busca entre todas, para fijar un tope o apagarla antes de que lo use.
+   */
+  async listForVendix(page: number, limit: number, search = '') {
     const period_start = new Date(this.usage.period());
-    const where = {
-      OR: [
-        { platform_whatsapp_store_settings: { isNot: null } },
-        { platform_whatsapp_usage: { some: { period_start } } },
-      ],
-    };
+    const name = search.trim();
+    const where: Prisma.storesWhereInput = name
+      ? { name: { contains: name, mode: 'insensitive' } }
+      : {
+          OR: [
+            { platform_whatsapp_store_settings: { isNot: null } },
+            { platform_whatsapp_usage: { some: { period_start } } },
+          ],
+        };
     const [total, stores, runtime] = await Promise.all([
       this.prisma.stores.count({ where }),
       this.prisma.stores.findMany({

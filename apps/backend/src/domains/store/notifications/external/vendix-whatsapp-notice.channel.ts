@@ -9,6 +9,7 @@ import { VendixWhatsappStoresService } from '../../../../vendix-whatsapp/stores/
 import { VendixWhatsappTemplatesService } from '../../../../vendix-whatsapp/templates/vendix-whatsapp-templates.service';
 import { VendixWhatsappDeliveriesJob } from '../vendix-whatsapp/vendix-whatsapp-deliveries.job';
 import { quietUntil } from '../vendix-whatsapp/quiet-hours.util';
+import { CASH_CLOSE_PREFERENCE } from '../vendix-whatsapp/vendix-whatsapp-notices';
 import type { ExternalNoticeProvider, NoticeContent } from './notice-provider.registry';
 import type { NoticeWhatsappResult } from './notice-whatsapp.channel';
 
@@ -79,14 +80,19 @@ export class VendixWhatsappNoticeChannel {
     if (!new Set(granted).has(permission)) return blocked(VENDIX_NOTICE_BLOCKED.no_permission);
     const link = await this.links.receivingLink(user_id, now);
     if (!link) return blocked(VENDIX_NOTICE_BLOCKED.not_linked);
-    const store = await this.prisma.stores.findUnique({
-      where: { id: store_id },
-      select: { timezone: true },
-    });
+    const [store, preference] = await Promise.all([
+      this.prisma.stores.findUnique({ where: { id: store_id }, select: { timezone: true } }),
+      this.prisma.platform_whatsapp_preferences.findUnique({
+        where: { store_id_user_id_notice: { store_id, user_id, notice: CASH_CLOSE_PREFERENCE } },
+        select: { always: true },
+      }),
+    ]);
     return {
       address: link.phone,
       blocked: null,
-      wait_until: quietUntil(link, resolveTimezoneCascade(store?.timezone), now),
+      wait_until: preference?.always
+        ? null
+        : quietUntil(link, resolveTimezoneCascade(store?.timezone), now),
       vendix: { user_id, link_id: link.id },
     };
   }
@@ -121,7 +127,7 @@ export class VendixWhatsappNoticeChannel {
       to: message.to,
       template: options.template,
       variables: [store?.name ?? 'tu tienda', ...content.whatsapp_variables],
-      path: options.path,
+      path: content.admin_path ?? options.path,
       document: {
         filename: file.filename,
         content: Buffer.from(file.content as Buffer),

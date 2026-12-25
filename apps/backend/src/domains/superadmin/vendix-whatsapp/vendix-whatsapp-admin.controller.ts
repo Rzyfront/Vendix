@@ -71,10 +71,15 @@ export class VendixWhatsappAdminController {
   async listStores(
     @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
     @Query('limit', new DefaultValuePipe(20), ParseIntPipe) limit: number,
+    @Query('search', new DefaultValuePipe('')) search: string,
   ) {
     const safe_page = Math.max(1, page);
     const safe_limit = Math.min(100, Math.max(1, limit));
-    const { data, total } = await this.stores.listForVendix(safe_page, safe_limit);
+    const { data, total } = await this.stores.listForVendix(
+      safe_page,
+      safe_limit,
+      String(search).slice(0, 100),
+    );
     return this.response.paginated(data, total, safe_page, safe_limit);
   }
 

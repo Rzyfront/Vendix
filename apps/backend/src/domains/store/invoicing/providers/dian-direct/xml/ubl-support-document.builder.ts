@@ -10,6 +10,7 @@ import {
   DIAN_DOCUMENT_TYPES,
   DIAN_OPERATION_TYPES,
 } from '../constants/dian-document-types';
+import { dianCountryName } from '../constants/dian-country-names';
 import {
   DianCustomerData,
   DianIssuerData,
@@ -58,10 +59,21 @@ export class UblSupportDocumentBuilder {
     // `cbc:DueDate` lo emite ahora `buildSharedMetadata`, en su posición de la
     // secuencia. Aquí quedaba detrás de todo el bloque de metadatos.
 
-    UblCommonBuilder.buildSupplierParty(
-      doc,
-      UblSupportDocumentBuilder.sellerAsSupplier(seller, buyer),
-    );
+    if (support_document_data.support_seller) {
+      // El vendedor puede estar fuera de Colombia: su dirección se valida como
+      // la de una contraparte, no como la del emisor.
+      UblCommonBuilder.buildSupplierParty(
+        doc,
+        UblSupportDocumentBuilder.declaredSeller(seller),
+        undefined,
+        'adquiriente',
+      );
+    } else {
+      UblCommonBuilder.buildSupplierParty(
+        doc,
+        UblSupportDocumentBuilder.sellerAsSupplier(seller, buyer),
+      );
+    }
     UblCommonBuilder.buildCustomerParty(
       doc,
       UblSupportDocumentBuilder.buyerAsCustomer(buyer),
@@ -78,6 +90,14 @@ export class UblSupportDocumentBuilder {
       support_document_data.items,
       support_document_data.taxes,
       currency,
+      // DSFC01–DSFC04 (rechazo): cada ítem declara la fecha de compra y la forma
+      // de transmisión (tabla 16.1.6). «Por operación» exige que esa fecha sea la
+      // de la firma (DSFC02b), que `signXml` ya toma de `cbc:IssueDate`.
+      {
+        start_date: support_document_data.issue_date,
+        code: '1',
+        description: 'Por operación',
+      },
     );
 
     return doc.end({ prettyPrint: true });
@@ -234,7 +254,11 @@ export class UblSupportDocumentBuilder {
     doc.ele(UBL_NAMESPACES.CBC, 'UBLVersionID').txt(UBL_CONSTANTS.UBL_VERSION);
     doc
       .ele(UBL_NAMESPACES.CBC, 'CustomizationID')
-      .txt(DIAN_OPERATION_TYPES.SUPPORT_DOCUMENT_RESIDENT_SELLER);
+      .txt(
+        data.support_seller?.resident === false
+          ? DIAN_OPERATION_TYPES.SUPPORT_DOCUMENT_NON_RESIDENT_SELLER
+          : DIAN_OPERATION_TYPES.SUPPORT_DOCUMENT_RESIDENT_SELLER,
+      );
     doc.ele(UBL_NAMESPACES.CBC, 'ProfileID').txt(SUPPORT_DOCUMENT_PROFILE_ID);
     doc.ele(UBL_NAMESPACES.CBC, 'ProfileExecutionID').txt(profile_execution_id);
     doc.ele(UBL_NAMESPACES.CBC, 'ID').txt(data.invoice_number);
@@ -272,6 +296,18 @@ export class UblSupportDocumentBuilder {
     doc
       .ele(UBL_NAMESPACES.CBC, 'LineCountNumeric')
       .txt(String(data.items.length));
+  }
+
+  /** El vendedor con sus propios datos: lo que no declaró queda vacío. */
+  private static declaredSeller(seller: DianCustomerData): DianIssuerData {
+    return {
+      ...UblSupportDocumentBuilder.sellerAsSupplier(
+        seller,
+        {} as DianIssuerData,
+      ),
+      person_type: seller.person_type === 'NATURAL' ? '2' : '1',
+      country_name: dianCountryName(seller.country_code),
+    };
   }
 
   private static sellerAsSupplier(

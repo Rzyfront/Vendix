@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { dianAmount } from '../../../store/invoicing/utils/dian-money.util';
+import { dianSellerId } from '../../../../common/utils/nit.util';
 import { createHash } from 'crypto';
 
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
@@ -10,8 +11,8 @@ import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { PLATFORM_TIMEZONE } from '../../../../common/constants/platform-fiscal.constants';
 import { resolveInvoiceControl } from '../../../../common/helpers/invoice-control.helper';
 import {
-  localDateString,
-  localTimeString,
+  fiscalIssueDate,
+  fiscalIssueTime,
 } from '../../../../common/utils/store-timezone.util';
 import { DianDirectProvider } from '../../../store/invoicing/providers/dian-direct/dian-direct.provider';
 import {
@@ -23,6 +24,20 @@ import {
   VendorSupportFiscalEnvironment,
   VendorSupportFiscalQueryDto,
 } from './dto/vendor-support-fiscal.dto';
+
+import {
+  VendorSupportItem,
+  hasCompleteVendorData,
+  invalidDocument,
+  isResidentVendor,
+  vendorSupportLines,
+} from './vendor-support-document.rules';
+import {
+  VENDOR_SUPPORT_UNCERTAIN_CODE,
+  isInconclusiveDianResponse,
+  transmissionEnvironment,
+  vendorSupportTransmissionOutcome,
+} from './vendor-support-transmission-state';
 
 const SETTINGS_KEY = 'vendor_support_fiscal';
 const DECIMAL_ZERO = new Prisma.Decimal(0);
@@ -54,6 +69,23 @@ export interface VendorSupportFiscalSettings {
   updated_at?: string | null;
 }
 
+/** Lo que hay que saber para enviar, ya reservado en la base. */
+interface ClaimedTransmission {
+  transmission: Prisma.fiscal_transmissionsGetPayload<object>;
+  provider_data: ProviderInvoiceData;
+  /** El envío anterior no tuvo respuesta clara: primero se consulta. */
+  was_uncertain: boolean;
+}
+
+type ClaimResult =
+  | ClaimedTransmission
+  | { skipped: true; reason: string }
+  | {
+      skipped: false;
+      transmission: ClaimedTransmission['transmission'];
+      already_accepted: true;
+    };
+
 interface VendorDocForFiscal {
   id: number;
   organization_id: number;
@@ -67,6 +99,23 @@ interface VendorDocForFiscal {
   currency: string;
   description: string | null;
   status: string;
+  created_at?: Date | null;
+  vendor_document_type?: string | null;
+  vendor_nit_dv?: string | null;
+  vendor_person_type?: string | null;
+  vendor_country_code?: string | null;
+  vendor_department_code?: string | null;
+  vendor_department_name?: string | null;
+  vendor_city_code?: string | null;
+  vendor_city_name?: string | null;
+  vendor_address?: string | null;
+  vendor_postal_code?: string | null;
+  vendor_email?: string | null;
+  items?: unknown;
+  tax_rate?: Prisma.Decimal | null;
+  payment_form?: string | null;
+  payment_means_code?: string | null;
+  due_date?: Date | null;
 }
 
 /**
@@ -112,19 +161,41 @@ export class VendorSupportFiscalService {
         })
       : null;
 
-    const [accepted, errors, pending] = await Promise.all([
+    const [accepted, accepted_test, errors, pending] = await Promise.all([
       this.countTransmissions(['accepted']),
+      this.countTransmissions(['accepted'], 'test'),
       this.countTransmissions(['error', 'rejected']),
       this.countTransmissions(['queued', 'retrying', 'submitted', 'signing', 'signed']),
     ]);
 
+    // Antes de activarlo aún no hay fila propia: se usarán las credenciales de
+    // facturación, así que son las que dicen si falta algo.
+    const credentials =
+      config ??
+      (platform
+        ? await this.prisma.withoutScope().dian_configurations.findFirst({
+            where: {
+              organization_id: platform.organization_id,
+              store_id: null,
+              configuration_type: 'invoicing',
+            },
+            orderBy: [{ is_default: 'desc' }, { created_at: 'desc' }],
+          })
+        : null);
+
     return {
       settings,
+      credentials_ready: Boolean(
+        credentials?.certificate_s3_key &&
+          credentials.software_id &&
+          credentials.software_pin_encrypted,
+      ),
       platform_organization_id: platform?.organization_id ?? null,
       accounting_entity_id: platform?.accounting_entity_id ?? null,
       dian_config: config ? this.maskConfig(config) : null,
       resolution,
-      stats: { accepted, errors, pending },
+      // Una prueba en Sandbox no es un documento aceptado.
+      stats: { accepted: accepted - accepted_test, errors, pending },
     };
   }
 
@@ -207,65 +278,130 @@ export class VendorSupportFiscalService {
     }
 
     const platform = await this.platformOrgService.requirePlatformContext();
-    const doc = await this.loadDocument(vendorSupportDocId);
-
-    if (doc.status !== 'approved' && doc.status !== 'paid') {
-      if (opts.manual) {
-        throw new VendixHttpException(
-          ErrorCodes.SYS_CONFLICT_001,
-          `Vendor support document #${doc.id} must be approved before electronic transmission (status: '${doc.status}')`,
-        );
-      }
-      return { skipped: true, reason: 'vendor_support_not_approved' };
-    }
-
     const config = await this.getActiveConfig(settings);
-    const transmission = await this.ensureTransmission(doc, settings, config, platform);
+    // sts:InvoiceControl (DSAB04–DSAB12, 1..1) de la resolución DS de la
+    // plataforma. Se resuelve ANTES de reservar: sin ella no se gasta número.
+    const control = await this.resolveSupportDocumentControl(settings);
 
-    if (transmission.transmission_status === 'accepted') {
-      return { skipped: false, transmission, already_accepted: true };
-    }
+    const claim = await this.claimTransmission(
+      vendorSupportDocId,
+      settings,
+      config,
+      platform,
+      Boolean(opts.manual),
+      control,
+    );
+    if ('skipped' in claim) return claim;
+    const { transmission, provider_data, was_uncertain } = claim;
 
-    try {
-      // sts:InvoiceControl (DSAB04–DSAB12, 1..1) de la resolución DS de la
-      // plataforma. Sin él la DIAN rechaza el documento.
-      const control = await this.resolveSupportDocumentControl(settings);
-      await this.markSubmitted(transmission.id);
-      const response = await RequestContextService.run(
-        {
-          organization_id: platform.organization_id,
-          store_id: undefined,
-          user_id: RequestContextService.getUserId(),
-          is_super_admin: true,
-          is_owner: false,
-          roles: ['super_admin'],
-          permissions: [],
-          app_type: 'VENDIX_ADMIN',
-        },
-        () =>
-          this.dianProvider.sendSupportDocument({
-            ...this.buildProviderData(doc, transmission.document_number),
-            control,
-          }),
-      );
-
-      if (response.success) {
-        await this.markAccepted(transmission.id, response);
-      } else {
-        await this.markRejected(transmission.id, response);
-      }
-    } catch (error) {
-      await this.markError(transmission.id, error);
-      this.logger.warn(
-        `Vendor support fiscal transmit failed doc=${vendorSupportDocId} transmission=${transmission.id}: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
-    }
+    await RequestContextService.run(
+      {
+        organization_id: platform.organization_id,
+        store_id: undefined,
+        user_id: RequestContextService.getUserId(),
+        is_super_admin: true,
+        is_owner: false,
+        roles: ['super_admin'],
+        permissions: [],
+        app_type: 'VENDIX_ADMIN',
+      },
+      async () => {
+        let response: ProviderResponse;
+        try {
+          response =
+            was_uncertain &&
+            transmission.cuds &&
+            (await this.isAcceptedByDian(transmission.cuds))
+              ? ({
+                  success: true,
+                  tracking_id: transmission.tracking_id ?? transmission.cuds,
+                  cuds: transmission.cuds,
+                  qr_code: transmission.qr_code ?? undefined,
+                  xml_document: transmission.xml_document ?? undefined,
+                  message: 'Documento soporte aceptado por la DIAN',
+                  provider_data: transmission.provider_response ?? {},
+                } as ProviderResponse)
+              : await this.dianProvider.sendSupportDocument({
+                  ...provider_data,
+                  control,
+                });
+        } catch (error) {
+          // El proveedor solo lanza antes de enviar (XML, firma, certificado).
+          await this.markError(transmission.id, error, was_uncertain);
+          this.logger.warn(
+            `Vendor support fiscal transmit failed doc=${vendorSupportDocId} transmission=${transmission.id}: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+          return;
+        }
+        await this.settleSafely(transmission.id, response);
+      },
+    );
 
     return this.prisma.withoutScope().fiscal_transmissions.findUnique({
       where: { id: transmission.id },
     });
+  }
+
+  /**
+   * La DIAN ya contestó: si guardar el resultado falla, el envío NUNCA puede
+   * quedar como «no se envió» (eso dejaría anular un documento vigente). Queda
+   * por confirmar; si tampoco se puede guardar, sigue «enviado» y pasa a por
+   * confirmar solo.
+   */
+  private async settleSafely(
+    transmission_id: number,
+    response: ProviderResponse,
+  ): Promise<void> {
+    try {
+      await this.settle(transmission_id, response);
+    } catch (error) {
+      this.logger.error(
+        `Vendor support transmission=${transmission_id}: DIAN answered but the result was not saved: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      await this.markUncertain(transmission_id, response).catch(() => undefined);
+    }
+  }
+
+  /** Cierra el envío según lo que la DIAN haya dicho con certeza. */
+  private async settle(
+    transmission_id: number,
+    response: ProviderResponse,
+  ): Promise<void> {
+    if (response.success) {
+      await this.markAccepted(transmission_id, response);
+      return;
+    }
+    if (!isInconclusiveDianResponse(response.provider_data)) {
+      await this.markRejected(transmission_id, response);
+      return;
+    }
+    // Sin respuesta, o «ya procesado» (regla 90): la DIAN puede tenerlo.
+    const cuds = response.cuds ?? response.tracking_id;
+    if (cuds && (await this.isAcceptedByDian(cuds))) {
+      await this.markAccepted(transmission_id, response);
+      return;
+    }
+    await this.markUncertain(transmission_id, response);
+  }
+
+  private async isAcceptedByDian(cuds: string): Promise<boolean> {
+    try {
+      const status = await this.dianProvider.checkStatus(cuds, {
+        configuration_type: 'support_document',
+      });
+      return status.status === 'accepted';
+    } catch (error) {
+      this.logger.warn(
+        `DIAN status query failed for support document: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return false;
+    }
   }
 
   async retryTransmission(transmissionId: number) {
@@ -276,17 +412,20 @@ export class VendorSupportFiscalService {
       });
     if (
       !transmission ||
-      transmission.source_type !== 'vendor_support_document'
+      transmission.source_type !== 'vendor_support_document' ||
+      transmission.organization_id !==
+        (await this.platformOrgService.requirePlatformContext())
+          .organization_id
     ) {
       throw new VendixHttpException(
         ErrorCodes.SYS_NOT_FOUND_001,
-        'Vendor support fiscal transmission not found',
+        'No se encontró el envío del documento soporte.',
       );
     }
     if (transmission.transmission_status === 'accepted') {
       throw new VendixHttpException(
         ErrorCodes.SYS_CONFLICT_001,
-        'Accepted fiscal transmissions cannot be retried',
+        'La DIAN ya aceptó este documento soporte.',
       );
     }
     return this.transmit(transmission.source_id, {
@@ -313,6 +452,7 @@ export class VendorSupportFiscalService {
         { document_number: { contains: search, mode: 'insensitive' } },
         { cuds: { contains: search, mode: 'insensitive' } },
         { error_message: { contains: search, mode: 'insensitive' } },
+        ...(await this.documentIdsMatching(search)),
       ];
     }
 
@@ -358,6 +498,7 @@ export class VendorSupportFiscalService {
     return {
       data: rows.map((row) => ({
         ...row,
+        fiscal_outcome: vendorSupportTransmissionOutcome(row),
         vendor_support_document: docById.get(row.source_id) ?? null,
       })),
       total,
@@ -369,6 +510,26 @@ export class VendorSupportFiscalService {
   // ─────────────────────────────────────────────────────────
   // Internal helpers
   // ─────────────────────────────────────────────────────────
+
+  /** Permite buscar las transmisiones por el proveedor o su referencia. */
+  private async documentIdsMatching(
+    search: string,
+  ): Promise<Prisma.fiscal_transmissionsWhereInput[]> {
+    const docs = await this.prisma
+      .withoutScope()
+      .vendor_support_documents.findMany({
+        where: {
+          OR: [
+            { vendor_name: { contains: search, mode: 'insensitive' } },
+            { vendor_nit: { contains: search, mode: 'insensitive' } },
+            { invoice_number: { contains: search, mode: 'insensitive' } },
+          ],
+        },
+        select: { id: true },
+        take: 200,
+      });
+    return docs.length ? [{ source_id: { in: docs.map((d) => d.id) } }] : [];
+  }
 
   private async getSettings(): Promise<VendorSupportFiscalSettings> {
     const row = await this.prisma.withoutScope().platform_settings.findUnique({
@@ -504,7 +665,7 @@ export class VendorSupportFiscalService {
     if (!settings.dian_configuration_id) {
       throw new VendixHttpException(
         ErrorCodes.FISCAL_CONFIG_INCOMPLETE,
-        'Vendor support DIAN configuration is required',
+        'Falta la configuración DIAN del documento soporte. Guárdala en «Configuración de Emisión».',
       );
     }
     const config = await this.prisma
@@ -515,7 +676,7 @@ export class VendorSupportFiscalService {
     if (!config) {
       throw new VendixHttpException(
         ErrorCodes.SYS_NOT_FOUND_001,
-        'Vendor support DIAN configuration not found',
+        'No se encontró la configuración DIAN del documento soporte.',
       );
     }
     return config;
@@ -543,11 +704,17 @@ export class VendorSupportFiscalService {
     }
   }
 
-  private async countTransmissions(statuses: string[]): Promise<number> {
+  private async countTransmissions(
+    statuses: string[],
+    environment?: 'test',
+  ): Promise<number> {
     return this.prisma.withoutScope().fiscal_transmissions.count({
       where: {
         source_type: 'vendor_support_document',
         transmission_status: { in: statuses as any },
+        ...(environment && {
+          provider_response: { path: ['environment'], equals: environment },
+        }),
       },
     });
   }
@@ -563,97 +730,222 @@ export class VendorSupportFiscalService {
     };
   }
 
-  private async loadDocument(docId: number): Promise<VendorDocForFiscal> {
-    const doc = await this.prisma
-      .withoutScope()
-      .vendor_support_documents.findUnique({
-        where: { id: docId },
-      });
-    if (!doc) {
-      throw new VendixHttpException(
-        ErrorCodes.SYS_NOT_FOUND_001,
-        `Vendor support document #${docId} not found`,
-      );
-    }
-    return doc as unknown as VendorDocForFiscal;
-  }
-
-  private async ensureTransmission(
-    doc: VendorDocForFiscal,
+  /**
+   * Reserva el envío en UNA transacción con el documento bloqueado: dos clics,
+   * o el envío automático y uno manual, no pueden mandar dos veces ni gastar
+   * dos números. Un reenvío conserva siempre el número de la transmisión; si
+   * los datos no sirven para armar el documento, el rollback devuelve el número.
+   */
+  private async claimTransmission(
+    document_id: number,
     settings: VendorSupportFiscalSettings,
-    config: {
-      id: number;
-      accounting_entity_id: number;
-      organization_id: number;
-    },
+    config: { id: number; environment: string },
     platform: { organization_id: number; accounting_entity_id: number },
-  ) {
-    const client = this.prisma.withoutScope();
-    const existing = await client.fiscal_transmissions.findFirst({
-      where: {
-        source_type: 'vendor_support_document',
-        source_id: doc.id,
-        accounting_entity_id: platform.accounting_entity_id,
-        document_type: 'support_document',
-      },
-      orderBy: { created_at: 'desc' },
-    });
-    if (existing) {
-      if (existing.transmission_status === 'accepted') return existing;
-      return client.fiscal_transmissions.update({
-        where: { id: existing.id },
-        data: {
-          transmission_status:
-            existing.transmission_status === 'error' ? 'retrying' : 'queued',
-          retry_count:
-            existing.transmission_status === 'error'
-              ? { increment: 1 }
-              : existing.retry_count,
-          last_retry_at:
-            existing.transmission_status === 'error' ? new Date() : undefined,
-          updated_at: new Date(),
-        },
-      });
-    }
+    manual: boolean,
+    control: ProviderInvoiceData['control'],
+  ): Promise<ClaimResult> {
+    try {
+      return await this.prisma.withoutScope().$transaction(async (
+        tx: any,
+      ): Promise<ClaimResult> => {
+        await tx.$executeRawUnsafe(
+          'SELECT id FROM vendor_support_documents WHERE id = $1 FOR UPDATE',
+          document_id,
+        );
+        const doc: VendorDocForFiscal | null =
+          await tx.vendor_support_documents.findFirst({
+            where: { id: document_id, organization_id: platform.organization_id },
+          });
+        if (!doc) {
+          throw new VendixHttpException(
+            ErrorCodes.SYS_NOT_FOUND_001,
+            'No se encontró el documento soporte.',
+          );
+        }
+        if (doc.status !== 'approved' && doc.status !== 'paid') {
+          if (manual) {
+            throw new VendixHttpException(
+              ErrorCodes.SYS_CONFLICT_001,
+              'Aprueba el documento soporte antes de enviarlo a la DIAN.',
+            );
+          }
+          return { skipped: true, reason: 'vendor_support_not_approved' };
+        }
 
-    return client.$transaction(async (tx: any) => {
-      const number = await this.allocateFiscalNumber(tx, settings, platform);
-      const providerData = this.buildProviderData(doc, number.invoice_number);
-      return tx.fiscal_transmissions.create({
-        data: {
-          organization_id: platform.organization_id,
-          store_id: null,
-          accounting_entity_id: platform.accounting_entity_id,
-          dian_configuration_id: config.id,
-          document_type: 'support_document',
-          source_type: 'vendor_support_document',
-          source_id: doc.id,
-          document_number: number.invoice_number,
-          idempotency_key: `vendor_support_document:${doc.id}`,
-          request_hash: this.hash(providerData),
-          transmission_status: 'queued',
+        const existing = await tx.fiscal_transmissions.findFirst({
+          where: {
+            source_type: 'vendor_support_document',
+            source_id: doc.id,
+            accounting_entity_id: platform.accounting_entity_id,
+            document_type: 'support_document',
+          },
+          orderBy: { created_at: 'desc' },
+        });
+        const outcome = vendorSupportTransmissionOutcome(existing);
+        if (outcome === 'accepted') {
+          return {
+            skipped: false,
+            transmission: existing,
+            already_accepted: true,
+          };
+        }
+        if (outcome === 'accepted_test') {
+          throw new VendixHttpException(
+            ErrorCodes.SYS_CONFLICT_001,
+            'Este documento soporte se aceptó como prueba en Sandbox. Anúlalo y crea otro para enviarlo de verdad.',
+          );
+        }
+        // En Sandbox no se puede confirmar uno que quizá está en producción.
+        if (
+          outcome === 'uncertain' &&
+          config.environment !== 'production' &&
+          transmissionEnvironment(existing) === 'production'
+        ) {
+          throw new VendixHttpException(
+            ErrorCodes.SYS_CONFLICT_001,
+            'Este documento soporte quedó por confirmar en producción. Cambia el ambiente a producción y vuelve a enviarlo.',
+          );
+        }
+        if (outcome === 'in_progress') {
+          throw new VendixHttpException(
+            ErrorCodes.FISCAL_SEND_IN_PROGRESS,
+            'Este documento soporte ya se está enviando a la DIAN.',
+          );
+        }
+        if (outcome === 'cancelled') {
+          throw new VendixHttpException(
+            ErrorCodes.FISCAL_IDEMPOTENCY_CONFLICT,
+            'El envío de este documento soporte fue anulado.',
+          );
+        }
+        if (!hasCompleteVendorData(doc)) {
+          invalidDocument(
+            'Completa los datos del proveedor antes de enviar el documento a la DIAN.',
+          );
+        }
+
+        const document_number: string =
+          existing?.document_number ??
+          (await this.allocateFiscalNumber(tx, settings, platform))
+            .invoice_number;
+        this.assertNumberInResolution(document_number, control);
+        const provider_data = this.buildProviderData(doc, document_number);
+        this.assertDateInResolution(provider_data.issue_date, control);
+        const sent = {
+          request_hash: this.hash(provider_data),
+          transmission_status: 'submitted',
           dian_status: 'pending',
           accounting_status: 'blocked',
-          created_by_user_id: RequestContextService.getUserId() ?? null,
-        },
+          dian_configuration_id: config.id,
+          // El ambiente se guarda antes de enviar: el de la configuración puede
+          // cambiar después y ya no diría dónde quedó este documento.
+          provider_response: {
+            ...((existing?.provider_response as object | null) ?? {}),
+            environment: config.environment,
+          },
+          sent_at: new Date(),
+        };
+        const transmission = existing
+          ? await tx.fiscal_transmissions.update({
+              where: { id: existing.id },
+              data: {
+                ...sent,
+                retry_count: { increment: 1 },
+                last_retry_at: new Date(),
+                error_code: null,
+                error_message: null,
+                rejected_at: null,
+                updated_at: new Date(),
+              },
+            })
+          : await tx.fiscal_transmissions.create({
+              data: {
+                ...sent,
+                organization_id: platform.organization_id,
+                store_id: null,
+                accounting_entity_id: platform.accounting_entity_id,
+                document_type: 'support_document',
+                source_type: 'vendor_support_document',
+                source_id: doc.id,
+                document_number,
+                idempotency_key: `vendor_support_document:${doc.id}`,
+                created_by_user_id: RequestContextService.getUserId() ?? null,
+              },
+            });
+        return {
+          transmission,
+          provider_data,
+          was_uncertain: outcome === 'uncertain',
+        };
       });
-    });
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        throw new VendixHttpException(
+          ErrorCodes.FISCAL_SEND_IN_PROGRESS,
+          'Este documento soporte ya se está enviando a la DIAN.',
+        );
+      }
+      throw error;
+    }
+  }
+
+  /** DSAD09a: la DIAN rechaza una fecha anterior a la de la autorización. */
+  private assertDateInResolution(
+    issue_date: string,
+    control: ProviderInvoiceData['control'],
+  ): void {
+    const start = control?.authorization_start_date;
+    if (start && issue_date < start) {
+      invalidDocument(
+        `La fecha de la compra (${issue_date}) es anterior al inicio de la resolución (${start}). Corrígela antes de enviar.`,
+      );
+    }
+  }
+
+  /** Un reenvío usa su número original: debe ser de la resolución configurada. */
+  private assertNumberInResolution(
+    document_number: string,
+    control: ProviderInvoiceData['control'],
+  ): void {
+    const prefix = control?.prefix ?? '';
+    const consecutive = document_number.slice(prefix.length);
+    if (
+      document_number.startsWith(prefix) &&
+      /^\d+$/.test(consecutive) &&
+      Number(consecutive) >= Number(control?.range_from) &&
+      Number(consecutive) <= Number(control?.range_to)
+    ) {
+      return;
+    }
+    throw new VendixHttpException(
+      ErrorCodes.FISCAL_RESOLUTION_MISSING,
+      `El número ${document_number} no pertenece a la resolución configurada. Elige en la configuración la resolución con la que se numeró.`,
+    );
   }
 
   /** Bloque de autorización de numeración de la resolución DS configurada. */
   private async resolveSupportDocumentControl(
     settings: VendorSupportFiscalSettings,
   ) {
-    const resolution = settings.invoice_resolution_id
-      ? await this.prisma.withoutScope().invoice_resolutions.findFirst({
-          where: {
-            id: settings.invoice_resolution_id,
-            document_type: 'support_document',
-          },
-        })
-      : null;
+    if (!settings.invoice_resolution_id) {
+      throw new VendixHttpException(
+        ErrorCodes.FISCAL_RESOLUTION_MISSING,
+        'Elige la resolución del documento soporte en «Configuración de Emisión».',
+      );
+    }
+    const resolution = await this.prisma
+      .withoutScope()
+      .invoice_resolutions.findFirst({
+        where: {
+          id: settings.invoice_resolution_id,
+          document_type: 'support_document',
+        },
+      });
     return resolveInvoiceControl(resolution, PLATFORM_TIMEZONE, new Date(), {
-      resolution_id: settings.invoice_resolution_id ?? undefined,
+      resolution_id: settings.invoice_resolution_id,
       document_type: 'support_document',
     });
   }
@@ -670,7 +962,7 @@ export class VendorSupportFiscalService {
     if (!settings.invoice_resolution_id) {
       throw new VendixHttpException(
         ErrorCodes.FISCAL_RESOLUTION_MISSING,
-        'A DIAN support_document resolution is required',
+        'Elige la resolución del documento soporte en «Configuración de Emisión».',
       );
     }
     const lockKey = `vendor_support_fiscal_resolution:${platform.accounting_entity_id}:${settings.invoice_resolution_id}`;
@@ -696,7 +988,7 @@ export class VendorSupportFiscalService {
     if (!resolution) {
       throw new VendixHttpException(
         ErrorCodes.FISCAL_RESOLUTION_MISSING,
-        'No active DIAN support_document resolution found',
+        'La resolución del documento soporte no está activa o vigente.',
       );
     }
 
@@ -710,7 +1002,7 @@ export class VendorSupportFiscalService {
     if (updatedCount.count !== 1) {
       throw new VendixHttpException(
         ErrorCodes.FISCAL_RESOLUTION_EXHAUSTED,
-        'DIAN support_document resolution is exhausted',
+        'La resolución del documento soporte ya no tiene números disponibles.',
       );
     }
 
@@ -741,31 +1033,66 @@ export class VendorSupportFiscalService {
     const subtotal = doc.subtotal ?? doc.total;
     const tax = doc.tax_amount ?? DECIMAL_ZERO;
 
-    const items = [
-      {
-        description: doc.description ?? `Compra a ${doc.vendor_name}`,
-        quantity: '1',
-        unit_price: this.money(subtotal),
-        discount_amount: '0.00',
-        tax_amount: this.money(tax),
-        total_amount: this.money(doc.total),
-      },
-    ];
+    const lines =
+      Array.isArray(doc.items) && doc.items.length
+        ? vendorSupportLines(
+            doc.items as VendorSupportItem[],
+            doc.tax_rate ?? 0,
+          )
+        : null;
+    const items = lines
+      ? lines.map((line) => ({
+          description: line.description,
+          quantity: line.quantity,
+          unit_price: line.unit_price,
+          discount_amount: line.discount_amount,
+          tax_amount: this.money(line.tax),
+          total_amount: this.money(line.base.plus(line.tax)),
+        }))
+      : [
+          {
+            description: doc.description ?? `Compra a ${doc.vendor_name}`,
+            quantity: '1',
+            unit_price: this.money(subtotal),
+            discount_amount: '0.00',
+            tax_amount: this.money(tax),
+            total_amount: this.money(doc.total),
+          },
+        ];
+    // Fecha civil de la compra: es una columna sin hora, no un instante.
+    const issue_date = fiscalIssueDate(issueDate, PLATFORM_TIMEZONE);
 
     return {
       invoice_number: fiscalNumber,
       invoice_type: 'support_document',
-      // Platform-issued documento soporte: date and offset both derived from
-      // the platform timezone so the declared instant matches the real one.
-      issue_date: localDateString(issueDate, PLATFORM_TIMEZONE),
-      issue_time: localTimeString(issueDate, PLATFORM_TIMEZONE),
-      due_date: localDateString(issueDate, PLATFORM_TIMEZONE),
+      issue_date,
+      issue_time: fiscalIssueTime(issueDate, PLATFORM_TIMEZONE, doc.created_at),
+      due_date: doc.due_date
+        ? fiscalIssueDate(doc.due_date, PLATFORM_TIMEZONE)
+        : issue_date,
       // For documento soporte the "customer" fields carry the vendor (supplier)
       // identification — the DIAN provider uses them as the seller.
       customer_name: doc.vendor_name,
-      customer_tax_id: this.onlyDigits(doc.vendor_nit) ?? doc.vendor_nit,
-      customer_document_type: '13',
+      customer_tax_id:
+        dianSellerId(doc.vendor_nit, doc.vendor_document_type) ||
+        doc.vendor_nit,
+      customer_document_type: doc.vendor_document_type ?? '13',
+      customer_verification_digit: doc.vendor_nit_dv ?? undefined,
+      customer_person_type: doc.vendor_person_type ?? undefined,
+      customer_email: doc.vendor_email ?? undefined,
       customer_regime: '49',
+      ...(hasCompleteVendorData(doc) && {
+        customer_address: {
+          address_line: doc.vendor_address,
+          city_code: doc.vendor_city_code ?? undefined,
+          city_name: doc.vendor_city_name ?? undefined,
+          department_code: doc.vendor_department_code ?? undefined,
+          department_name: doc.vendor_department_name ?? undefined,
+          country_code: doc.vendor_country_code,
+          postal_code: doc.vendor_postal_code ?? undefined,
+        },
+        support_seller: { resident: isResidentVendor(doc) },
+      }),
       subtotal_amount: this.money(subtotal),
       discount_amount: '0.00',
       tax_amount: this.money(tax),
@@ -775,7 +1102,8 @@ export class VendorSupportFiscalService {
       items,
       taxes: this.buildTaxRows(doc),
       notes: `Documento soporte generado desde compra ${doc.invoice_number}`,
-      payment_form: '1',
+      payment_form: doc.payment_form ?? '1',
+      payment_means: doc.payment_means_code ?? undefined,
       payment_method: 'vendor_support',
       order_reference: doc.invoice_number,
     };
@@ -784,15 +1112,12 @@ export class VendorSupportFiscalService {
   /**
    * QUI-INC — el tributo del DOCUMENTO SOPORTE, que va FIRMADO a la DIAN.
    *
-   * ## Por qué no hay "fila fuente" que leer
+   * ## De dónde sale la tarifa
    *
-   * `vendor_support_documents` no tiene desglose de tributos: sus únicas
-   * columnas fiscales son los tres escalares de cabecera —`subtotal`,
-   * `tax_amount`, `total`— (ver `schema.prisma`). No hay `tax_rate`, no hay
-   * `tax_type`, no hay filas hijas ni FK hacia una compra que las tenga:
-   * `CreateVendorSupportDocumentDto` captura tres números y un `account_code`.
-   * Así que aquí NO existe la fila fuente contra la que
-   * `vendix-tax-typing` manda resolver el default.
+   * Desde QUI-1377 el documento guarda la tarifa elegida (`tax_rate`) y sus
+   * ítems: se usa esa. Lo que sigue aplica solo a los documentos anteriores,
+   * que no la tienen: apenas guardaron `subtotal`, `tax_amount` y `total`, sin
+   * fila fuente contra la que `vendix-tax-typing` manda resolver el default.
    *
    * Antes se escribía `IVA / 19.00 / iva` HARDCODEADO. La tarifa no salía de
    * ningún dato del documento: una compra al 5 % viajaba firmada declarando
@@ -827,7 +1152,7 @@ export class VendorSupportFiscalService {
    * documento cuyo `cac:TaxTotal` no cuadra contra la suma de sus
    * `cac:TaxSubtotal` —rechazo estructural de la DIAN— o, peor, un documento
    * firmado que declara un total con un tributo que no discrimina. Lanzar es
-   * recuperable: `ensureTransmission` invoca este constructor DENTRO de la
+   * recuperable: `claimTransmission` invoca este constructor DENTRO de la
    * misma transacción que incrementa `invoice_resolutions.current_number`, así
    * que el rollback devuelve el consecutivo y el operador puede corregir el
    * documento origen y reintentar. Un consecutivo autorizado gastado en un
@@ -837,7 +1162,9 @@ export class VendorSupportFiscalService {
     const tax = new Prisma.Decimal(doc.tax_amount ?? 0);
     if (tax.lessThanOrEqualTo(DECIMAL_ZERO)) return [];
     const subtotal = new Prisma.Decimal(doc.subtotal ?? doc.total);
-    const resolved = this.resolveVatRateFromCapturedPair(subtotal, tax);
+    const resolved = doc.tax_rate?.greaterThan(0)
+      ? doc.tax_rate
+      : this.resolveVatRateFromCapturedPair(subtotal, tax);
 
     if (!resolved) {
       throw new VendixHttpException(
@@ -901,17 +1228,6 @@ export class VendorSupportFiscalService {
   // Transmission state machine
   // ─────────────────────────────────────────────────────────
 
-  private async markSubmitted(transmissionId: number): Promise<void> {
-    await this.prisma.withoutScope().fiscal_transmissions.update({
-      where: { id: transmissionId },
-      data: {
-        transmission_status: 'submitted',
-        sent_at: new Date(),
-        updated_at: new Date(),
-      },
-    });
-  }
-
   private async markAccepted(
     transmissionId: number,
     response: ProviderResponse,
@@ -933,11 +1249,23 @@ export class VendorSupportFiscalService {
             ? this.hash(response.xml_document)
             : undefined,
           provider_response: response.provider_data ?? response,
+          error_code: null,
+          error_message: null,
+          rejected_at: null,
           accepted_at: new Date(),
           updated_at: new Date(),
         },
       });
-    await this.createEvidences(updated, response);
+    // La aceptación ya está guardada: una evidencia que falla no la cambia.
+    try {
+      await this.createEvidences(updated, response);
+    } catch (error) {
+      this.logger.error(
+        `Vendor support evidences not saved for transmission=${transmissionId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
   }
 
   private async markRejected(
@@ -963,7 +1291,11 @@ export class VendorSupportFiscalService {
     });
   }
 
-  private async markError(transmissionId: number, error: unknown): Promise<void> {
+  private async markError(
+    transmissionId: number,
+    error: unknown,
+    was_uncertain: boolean,
+  ): Promise<void> {
     const message = error instanceof Error ? error.message : String(error);
     await this.prisma.withoutScope().fiscal_transmissions.update({
       where: { id: transmissionId },
@@ -971,11 +1303,48 @@ export class VendorSupportFiscalService {
         transmission_status: 'error',
         dian_status: 'error',
         accounting_status: 'blocked',
-        error_code: 'VENDOR_SUPPORT_FISCAL_TRANSMIT_FAILED',
+        // Un intento anterior sin respuesta sigue sin aclararse.
+        error_code: was_uncertain
+          ? VENDOR_SUPPORT_UNCERTAIN_CODE
+          : 'VENDOR_SUPPORT_FISCAL_TRANSMIT_FAILED',
         error_message: message,
         updated_at: new Date(),
       },
     });
+  }
+
+  /** Guarda el CUDS y el XML enviados para poder consultar antes de reenviar. */
+  private async markUncertain(
+    transmissionId: number,
+    response: ProviderResponse,
+  ): Promise<void> {
+    await this.prisma.withoutScope().fiscal_transmissions.update({
+      where: { id: transmissionId },
+      data: {
+        transmission_status: 'error',
+        dian_status: 'error',
+        accounting_status: 'blocked',
+        tracking_id: response.tracking_id,
+        cuds: response.cuds,
+        qr_code: response.qr_code,
+        xml_document: response.xml_document,
+        provider_response: response.provider_data ?? response,
+        error_code: VENDOR_SUPPORT_UNCERTAIN_CODE,
+        error_message: this.uncertainMessage(response),
+        updated_at: new Date(),
+      },
+    });
+  }
+
+  /**
+   * Un certificado o una credencial con problemas llega como error del servicio
+   * y no como rechazo: se muestra su motivo, o nadie sabría qué corregir.
+   */
+  private uncertainMessage(response: ProviderResponse): string {
+    const fault = response.provider_data?.soap_fault;
+    return fault
+      ? `El servicio de la DIAN devolvió un error: ${fault}. Revisa el certificado y las credenciales, y vuelve a enviarlo para confirmar el resultado.`
+      : 'La DIAN no respondió con claridad y pudo haber recibido el documento. Vuelve a enviarlo para confirmarlo.';
   }
 
   private async createEvidences(transmission: any, response: ProviderResponse) {
@@ -1016,11 +1385,6 @@ export class VendorSupportFiscalService {
    */
   private money(value: Prisma.Decimal.Value | null | undefined): string {
     return dianAmount(value ?? 0);
-  }
-
-  private onlyDigits(value?: string | null): string | undefined {
-    const digits = String(value ?? '').replace(/\D/g, '');
-    return digits || undefined;
   }
 
   private hash(value: unknown): string {

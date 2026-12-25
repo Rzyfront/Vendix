@@ -26,6 +26,7 @@ import {
   applyOfficialWithholding,
   isCivilDate,
 } from '../../../../common/services/official-fiscal-resolver';
+import { resolveUvt } from '../../../../common/services/uvt-resolver';
 import { localDateString } from '../../../../common/utils/store-timezone.util';
 import { dianPartyId, normalizeNit } from '../../../../common/utils/nit.util';
 
@@ -958,6 +959,8 @@ export class PlatformInvoicingService {
       withholding_type: string;
       account_code: string | null;
       min_uvt_threshold: number;
+      /** Base mínima en pesos con la UVT del año; 0 si no hay o se desconoce. */
+      min_base: number;
     }>;
   }> {
     if (on_date && !isCivilDate(on_date)) {
@@ -985,11 +988,18 @@ export class PlatformInvoicingService {
         official_since: true,
       },
     });
+    const date = on_date || localDateString(new Date(), PLATFORM_TIMEZONE);
     const effective = await applyOfficialWithholding(
       this.prismaClient,
       rows,
-      on_date || localDateString(new Date(), PLATFORM_TIMEZONE),
+      date,
     );
+    const uvt = effective.some((row) => row.min_uvt_threshold > 0)
+      ? await resolveUvt(this.prismaClient, {
+          organization_id: organizationId,
+          year: Number(date.slice(0, 4)),
+        })
+      : null;
     return {
       data: effective.map(({ concept: row, rate, min_uvt_threshold }) => ({
         id: row.id,
@@ -1002,6 +1012,7 @@ export class PlatformInvoicingService {
         withholding_type: row.withholding_type,
         account_code: row.account_code ?? null,
         min_uvt_threshold,
+        min_base: Math.round(min_uvt_threshold * (uvt?.value ?? 0)),
       })),
     };
   }

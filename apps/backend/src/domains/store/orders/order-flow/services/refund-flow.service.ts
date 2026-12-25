@@ -70,6 +70,10 @@ import {
   disposedLeavesFromAudits,
   netConsumedOfPartialDispositions,
 } from '../../../kitchen-fire/partial-disposition.util';
+import {
+  loadRouteReturnedUnits,
+  unitsBackByRoute,
+} from '../../../dispatch-routes/utils/route-returned-units.util';
 import { KitchenFireService } from '../../../kitchen-fire/kitchen-fire.service';
 import { AutoEntryService } from '../../../accounting/auto-entries/auto-entry.service';
 import { AuditResource } from '@common/audit/audit.service';
@@ -1888,7 +1892,7 @@ export class RefundFlowService {
     }
     if (awaitsReversal) {
       this.assertGatewayCanReturn(channelPayments, paymentType, calculation);
-      await this.assertSerialsCanReturn(calculation.items, order.order_items);
+      await this.assertSerialsCanReturn(order, calculation.items);
       if (paymentType === 'wompi') {
         const [paid] = channelPayments;
         paid.transaction_id = await this.paymentGatewayService.ensureWompiTransactionId(paid);
@@ -2666,6 +2670,9 @@ export class RefundFlowService {
             })
           ).map((row) => row.id),
     );
+    const backByRoute = await this.unitsAlreadyBackByRoute(tx, {
+      orderId, storeId, refundId, items, orderItems,
+    });
     for (const item of items) {
       // QUI-1210 S4 — the cancel core below owns this line's stock.
       if (stockByCancelCore.has(item.order_item_id)) continue;
@@ -2712,11 +2719,31 @@ export class RefundFlowService {
       if (!lineConsumesOwnStock(orderItem) && orderItem.inventory_committed !== true)
         continue;
 
-      const stockUnits =
+      // QUI-1376 — units that came back with the delivery route already moved
+      // stock and serials when it closed: only the rest moves here.
+      const back = backByRoute.get(item.order_item_id) ?? { restocked: 0, discarded: 0 };
+      const units = item.quantity - back.restocked - back.discarded;
+      const refundItemId = refundItemIdByOrderItem.get(item.order_item_id);
+      if (
+        item.inventory_action === 'restock' &&
+        back.discarded >= item.quantity &&
+        refundItemId != null
+      ) {
+        // Discarded on the route: its cost stays as a loss in the reports.
+        await tx.refund_items.update({
+          where: { id: refundItemId },
+          data: { inventory_action: 'write_off' },
+        });
+      }
+      const refundedStockUnits =
         stockUnitsByOrderItem.get(item.order_item_id) ?? item.quantity;
+      const stockUnits =
+        units === item.quantity
+          ? refundedStockUnits
+          : Math.round((refundedStockUnits * units) / item.quantity);
 
       if (item.inventory_action === 'restock' && item.location_id) {
-        await this.stockLevelManager.updateStock(
+        if (units > 0) await this.stockLevelManager.updateStock(
           {
             product_id: orderItem.products.id,
             variant_id: orderItem.product_variants?.id,
@@ -2733,7 +2760,8 @@ export class RefundFlowService {
 
         // Con el producto vuelven las adiciones que salieron con él. Las
         // unidades devueltas antes son las de reembolsos vigentes que
-        // repusieron stock, leídas bajo el bloqueo de la orden.
+        // repusieron stock, leídas bajo el bloqueo de la orden. La ruta no
+        // repone adiciones: las de sus unidades vuelven aquí, salvo lo desechado.
         const returnedBefore = await restockedRefundUnitsBefore(tx, {
           order_id: orderId,
           store_id: storeId,
@@ -2743,7 +2771,7 @@ export class RefundFlowService {
         });
         await restockStockLineAddons(tx, this.stockLevelManager, {
           order_item_id: orderItem.id,
-          units: Number(item.quantity),
+          units: Number(item.quantity) - back.discarded,
           units_before: returnedBefore,
           reason: `reembolso #${refundId}`,
           source_module: 'refund_addons',
@@ -2754,17 +2782,19 @@ export class RefundFlowService {
         // the serials that were sold on the original order_item back to
         // `returned` then `in_stock` (reenterStock=true), snapshot them on
         // the refund line, and link them to the refund_item document.
-        await this.returnSerialsForRefund(
+        if (units > 0) await this.returnSerialsForRefund(
           tx,
           orderItem.products.id,
           orderItem.id,
-          refundItemIdByOrderItem.get(item.order_item_id),
-          item.quantity,
+          refundItemId,
+          units,
           true,
+          units < item.quantity,
         );
       } else if (
         item.inventory_action === 'write_off' &&
-        item.location_id
+        item.location_id &&
+        units > 0
       ) {
         const writeOff = {
           product_id: orderItem.products.id,
@@ -2818,12 +2848,59 @@ export class RefundFlowService {
           tx,
           orderItem.products.id,
           orderItem.id,
-          refundItemIdByOrderItem.get(item.order_item_id),
-          item.quantity,
+          refundItemId,
+          units,
           false,
+          units < item.quantity,
         );
       }
     }
+  }
+
+  /**
+   * QUI-1376 — units of each refunded line that a partial route delivery already
+   * brought back. Read under the order lock, after the earlier live refunds.
+   */
+  private async unitsAlreadyBackByRoute(
+    db: Prisma.TransactionClient,
+    input: {
+      orderId: number;
+      storeId: number;
+      refundId?: number;
+      items: RefundStockItem[];
+      orderItems: RefundStockOrderItem[];
+    },
+  ): Promise<Map<number, { restocked: number; discarded: number }>> {
+    const returned = await loadRouteReturnedUnits(db, {
+      order_id: input.orderId,
+      store_id: input.storeId,
+      lines: input.orderItems,
+    });
+    const result = new Map<number, { restocked: number; discarded: number }>();
+    if (returned.size === 0) return result;
+    const earlier = await db.refund_items.findMany({
+      where: {
+        order_item_id: { in: [...returned.keys()] },
+        ...(input.refundId != null ? { refund_id: { not: input.refundId } } : {}),
+        refunds: { state: { in: REFUND_LEDGER_STATES } },
+      },
+      select: { order_item_id: true, quantity: true },
+    });
+    for (const item of input.items) {
+      const line = input.orderItems.find((oi) => oi.id === item.order_item_id);
+      if (!line) continue;
+      result.set(
+        item.order_item_id,
+        unitsBackByRoute(returned.get(item.order_item_id), {
+          sold: Number(line.quantity),
+          before: earlier
+            .filter((row) => row.order_item_id === item.order_item_id)
+            .reduce((sum, row) => sum + Number(row.quantity), 0),
+          quantity: Number(item.quantity),
+        }),
+      );
+    }
+    return result;
   }
 
   /**
@@ -3116,9 +3193,11 @@ export class RefundFlowService {
    * (its status can be edited by hand). Checked before asking for the money.
    */
   private async assertSerialsCanReturn(
+    order: { id: number; store_id: number; order_items: RefundStockOrderItem[] },
     items: RefundStockItem[],
-    orderItems: RefundStockOrderItem[],
   ): Promise<void> {
+    const orderItems = order.order_items;
+    let backByRoute: Awaited<ReturnType<typeof this.unitsAlreadyBackByRoute>> | null = null;
     const blocked: string[] = [];
     for (const item of items) {
       if (item.inventory_action === 'no_return') continue;
@@ -3134,10 +3213,18 @@ export class RefundFlowService {
         take: item.quantity,
         select: { serial: { select: { serial_number: true, status: true } } },
       });
-      for (const { serial } of links) {
-        if (serial.status !== 'sold' && serial.status !== 'returned') {
-          blocked.push(serial.serial_number);
-        }
+      const unsold = links
+        .filter(({ serial }) => serial.status !== 'sold' && serial.status !== 'returned')
+        .map(({ serial }) => serial.serial_number);
+      if (unsold.length === 0) continue;
+      // QUI-1376 — the ones the delivery route brought back do not block it.
+      backByRoute ??= await this.unitsAlreadyBackByRoute(
+        this.prisma as unknown as Prisma.TransactionClient,
+        { orderId: order.id, storeId: order.store_id, items, orderItems },
+      );
+      const back = backByRoute.get(line.id);
+      if (unsold.length > (back ? back.restocked + back.discarded : 0)) {
+        blocked.push(...unsold);
       }
     }
     if (blocked.length > 0) {
@@ -3787,6 +3874,8 @@ export class RefundFlowService {
     refund_item_id: number | undefined,
     qty: number,
     reenterStock: boolean,
+    /** Some serials of the line are back already: take only those still sold. */
+    onlySold = false,
   ): Promise<void> {
     if (!(await this.serialEnforcement.isSerialized(product_id, tx))) {
       return;
@@ -3798,6 +3887,7 @@ export class RefundFlowService {
       where: {
         document_item_type: 'order_item',
         document_item_id: order_item_id,
+        ...(onlySold ? { serial: { status: 'sold' } } : {}),
       },
       orderBy: { id: 'asc' },
       take: qty,

@@ -101,6 +101,97 @@ describe('UblSupportDocumentBuilder', () => {
     expect(xml).not.toContain('900123456-7');
   });
 
+  describe('proveedor con datos propios (documento soporte de la plataforma)', () => {
+    const build = (seller_change: Partial<DianCustomerData>, resident: boolean) =>
+      UblSupportDocumentBuilder.buildDocument({
+        support_document_data: { ...baseDocument, support_seller: { resident } },
+        buyer,
+        seller: { ...seller, ...seller_change },
+        software_security,
+        cuds: 'cuds-hash',
+        environment: 'test',
+      }).split('<cac:AccountingCustomerParty>')[0];
+
+    it('declara su ciudad y persona natural, sin tomar nada del comprador', () => {
+      const xml = build({ city_code: '05001', city_name: 'Medellín', department_code: '05' }, true);
+      const party = xml.slice(xml.indexOf('<cac:AccountingSupplierParty>'));
+      expect(xml).toContain('<cbc:CustomizationID>10</cbc:CustomizationID>');
+      expect(party).toContain('<cbc:AdditionalAccountID>2</cbc:AdditionalAccountID>');
+      expect(party).toContain('<cbc:ID>05001</cbc:ID>');
+      expect(party).not.toContain(buyer.email);
+      expect(party).not.toContain('110111');
+    });
+
+    it('un proveedor del exterior sale como no residente y con su país', () => {
+      const xml = build(
+        {
+          document_type: '50',
+          country_code: 'US',
+          city_code: undefined,
+          city_name: 'Miami',
+          department_code: undefined,
+          department_name: 'Florida',
+        },
+        false,
+      );
+      expect(xml).toContain('<cbc:CustomizationID>11</cbc:CustomizationID>');
+      expect(xml).toContain('<cbc:IdentificationCode>US</cbc:IdentificationCode>');
+      expect(xml).toContain('<cbc:CityName>Miami</cbc:CityName>');
+      // DSAJ17b (rechazo): el nombre es el de la tabla 16.4.1.
+      expect(xml).toMatch(
+        /<cbc:IdentificationCode>US<\/cbc:IdentificationCode>\s*<cbc:Name languageID="es">Estados Unidos<\/cbc:Name>/,
+      );
+      expect(xml).not.toContain('Colombia</cbc:Name>');
+    });
+
+    it('un no residente con dirección en Colombia declara su municipio y Colombia', () => {
+      const xml = build({ document_type: '41' }, false);
+      expect(xml).toContain('<cbc:CustomizationID>11</cbc:CustomizationID>');
+      expect(xml).toContain('schemeName="41"');
+      expect(xml).toContain('<cbc:ID>11001</cbc:ID>');
+      expect(xml).toContain('<cbc:Name languageID="es">Colombia</cbc:Name>');
+    });
+
+    it('sin esos datos (tiendas) conserva el respaldo de siempre', () => {
+      const xml = UblSupportDocumentBuilder.buildDocument({
+        support_document_data: baseDocument,
+        buyer,
+        seller,
+        software_security,
+        cuds: 'cuds-hash',
+        environment: 'test',
+      }).split('<cac:AccountingCustomerParty>')[0];
+      expect(xml).toContain('<cbc:AdditionalAccountID>1</cbc:AdditionalAccountID>');
+      expect(xml).toContain(buyer.email);
+    });
+  });
+
+  /**
+   * DSFC01–DSFC04 son de RECHAZO: cada ítem declara fecha de compra y forma de
+   * transmisión. DSFC02b exige que esa fecha sea la de la firma, que sale de
+   * `cbc:IssueDate`.
+   */
+  it('cada ítem declara la fecha de compra y «Por operación»', () => {
+    const xml = UblSupportDocumentBuilder.buildDocument({
+      support_document_data: {
+        ...baseDocument,
+        items: [baseDocument.items[0], baseDocument.items[0]],
+      },
+      buyer,
+      seller,
+      software_security,
+      cuds: 'cuds-hash',
+      environment: 'test',
+    });
+    const lines = xml.split('<cac:InvoiceLine>').slice(1);
+    expect(lines).toHaveLength(2);
+    for (const line of lines) {
+      expect(line).toMatch(
+        /<\/cbc:LineExtensionAmount>\s*<cac:InvoicePeriod>\s*<cbc:StartDate>2026-03-10<\/cbc:StartDate>\s*<cbc:DescriptionCode>1<\/cbc:DescriptionCode>\s*<cbc:Description>Por operación<\/cbc:Description>\s*<\/cac:InvoicePeriod>/,
+      );
+    }
+  });
+
   it('builds support adjustment note XML with DIAN type 95 and original CUDS reference', () => {
     const xml = UblSupportDocumentBuilder.buildAdjustmentNote({
       support_adjustment_data: {

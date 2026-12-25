@@ -20,6 +20,7 @@ import type { NoticeWhatsappTemplate } from '../../notifications/external/notice
 import { CashSessionCloseDataProvider } from '../../print-formats/providers/cash-session-close.provider';
 import type { CashSessionCloseReport } from '../sessions/interfaces/cash-session-close-report.interface';
 import { SessionsService } from '../sessions/sessions.service';
+import { cashSessionPath } from '../../notifications/vendix-whatsapp/vendix-whatsapp-content.service';
 import { buildCloseNotice } from './close-notice.content';
 
 export const CASH_CLOSE_REPORT_FLOW = 'cash_close_report';
@@ -147,12 +148,13 @@ export class CloseNoticeProvider implements ExternalNoticeProvider, OnModuleInit
       const date = new Date(iso);
       return `${formatStoreDate(date, tz)} ${formatStoreTime(date, tz)}`;
     };
-    return buildCloseNotice({
+    const notice = buildCloseNotice({
       report,
       storeName: store?.name ?? null,
       openedAt: at(report.session.opened_at) ?? '',
       closedAt: at(report.session.closed_at),
     });
+    return source_id === null ? notice : { ...notice, admin_path: cashSessionPath(source_id) };
   }
 
   /** El cierre de ejemplo que ya usa la vista previa del ticket. */

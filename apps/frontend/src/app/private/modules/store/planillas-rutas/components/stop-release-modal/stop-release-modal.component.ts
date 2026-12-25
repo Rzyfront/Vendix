@@ -46,10 +46,10 @@ import {
         <button
           type="button"
           (click)="submit()"
-          [disabled]="!reason || reason.length < 3"
+          [disabled]="busy() || reason.trim().length < 3"
           class="flex-1 rounded-md bg-red-500 text-white px-4 py-2 text-sm font-medium disabled:opacity-50"
         >
-          Liberar
+          {{ busy() ? 'Guardando...' : 'Liberar' }}
         </button>
       </div>
     </app-modal>
@@ -57,13 +57,16 @@ import {
 })
 export class StopReleaseModalComponent {
   readonly stop = input.required<DispatchRouteStop>();
+  /** Parent request in flight: no double submit. */
+  readonly busy = input<boolean>(false);
   readonly close = output<void>();
   readonly submitted = output<ReleaseStopDto>();
 
   reason = '';
 
   submit() {
-    if (!this.reason || this.reason.length < 3) return;
-    this.submitted.emit({ reason: this.reason });
+    const reason = this.reason.trim();
+    if (this.busy() || reason.length < 3) return;
+    this.submitted.emit({ reason });
   }
 }

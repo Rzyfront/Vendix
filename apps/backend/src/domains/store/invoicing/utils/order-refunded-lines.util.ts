@@ -1,7 +1,11 @@
 import { Prisma } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
+import {
+  ORDER_ROUTE_RETURNS,
+  undeliveredRows,
+  type OrderRouteReturns,
+} from '../../dispatch-routes/utils/route-returned-units.util';
 import { VOID_REFUND_STATES } from './order-kept-lines.util';
-
 
 /** Sale documents whose lines mirror an order (same set as `invoice-lock.util`). */
 const ORDER_SALE_DOCUMENTS = [
@@ -50,7 +54,26 @@ export function billsOrderLines(invoice: {
   );
 }
 
-function readOrderLines(client: OrderLinesReader, order_id: number) {
+/** The lines with what a route brought back uncharged (QUI-1376) also out. */
+async function readKeptLines(
+  client: OrderLinesReader,
+  order_id: number,
+): Promise<OrderLineRow[]> {
+  const lines = (await readOrderLines(client, order_id, {
+    orders: { select: { dispatch_notes: ORDER_ROUTE_RETURNS } },
+  })) as Array<OrderLineRow & { orders?: OrderRouteReturns | null }>;
+  const undelivered = undeliveredRows(lines[0]?.orders ?? {}, lines);
+  return lines.map((line) => ({
+    ...line,
+    refund_items: [...line.refund_items, ...(undelivered.get(line.id) ?? [])],
+  }));
+}
+
+function readOrderLines(
+  client: OrderLinesReader,
+  order_id: number,
+  extra: Prisma.order_itemsSelect = {},
+) {
   return client.order_items.findMany({
     where: { order_id },
     select: {
@@ -65,6 +88,7 @@ function readOrderLines(client: OrderLinesReader, order_id: number) {
         where: { refunds: { state: { notIn: [...VOID_REFUND_STATES] } } },
         select: { quantity: true, refund_id: true },
       },
+      ...extra,
     },
   }) as Promise<OrderLineRow[]>;
 }
@@ -120,7 +144,7 @@ export async function assertDraftLinesStillSold(
     invoice_items: ReadonlyArray<InvoiceLine>;
   },
 ): Promise<void> {
-  const lines = await readOrderLines(client, invoice.order_id);
+  const lines = await readKeptLines(client, invoice.order_id);
   const keyOf = keyResolver(lines, invoice.invoice_items);
   const sold = new Map<string, number>();
   const touched = new Set<string>();
@@ -214,7 +238,7 @@ export async function assertRefundBilledInInvoice(
   if (refund.created_at >= invoice.created_at) return;
 
   const items = invoice.invoice_items ?? [];
-  const lines = await readOrderLines(client, invoice.order_id);
+  const lines = await readKeptLines(client, invoice.order_id);
   const keyOf = keyResolver(lines, items);
   const keyOfLine = (line: OrderLineRow) =>
     keyOf(line.product_id, line.product_variant_id, line.product_name);

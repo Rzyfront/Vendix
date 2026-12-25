@@ -470,6 +470,12 @@ export class BreadcrumbService {
       icon: 'message-circle',
     },
     {
+      path: '/super-admin/system/integrations/vendix-whatsapp',
+      title: 'WhatsApp de Vendix',
+      parent: 'Super Admin',
+      icon: 'message-circle',
+    },
+    {
       path: '/super-admin/system/integrations/messaging-prices',
       title: 'Precios de mensajería',
       parent: 'Super Admin',

@@ -85,6 +85,15 @@ import {
   organizationWideAccountConflict,
   withholdingConceptAccountRule,
 } from '../shared/entity-account-code';
+import {
+  SUPPORT_DOCUMENT_ENTRIES,
+  SupportDocumentStep,
+  assignSupportDocumentVendor,
+  findSupportDocumentEntries,
+  supportDocumentEntryFilters,
+  supportDocumentStep,
+  supportDocumentThirdParty,
+} from './support-document-entry';
 
 /**
  * QUI-1092: entries posted in the Vendix platform organization's own books
@@ -144,6 +153,14 @@ type EntityFallbackNotice = {
  * expense (`expenses` row, default) or a platform vendor support document.
  */
 export type ExpenseEventKind = 'expense' | 'vendor_support_document';
+
+const roundCents = (value: number): number => Math.round(value * 100) / 100;
+
+/** IVA y retenciones de un documento soporte de la plataforma ya aprobado. */
+export interface SupportDocumentAmounts {
+  tax_amount: number;
+  withholding_breakdown?: WithholdingLine[];
+}
 
 type PayrollDrainSource = {
   net_pay: number;
@@ -548,6 +565,11 @@ const PLATFORM_BOOK_SOURCE_TYPES: ReadonlySet<string> = new Set([
   'saas_refund',
   'saas_bad_debt',
   'saas_partner_payout',
+  // Documento soporte: compras de Vendix, no de un comercio.
+  'vendor_support_document.approved',
+  'vendor_support_document.paid',
+  'vendor_support_document.voided',
+  'vendor_support_document.payment_voided',
 ]);
 
 /**
@@ -616,6 +638,8 @@ export interface AutoEntryEventData {
    * from the engine that validates accounts (#1836). Absent = older payload.
    */
   accounts_validated?: true;
+  /** What `source_id` identifies in an `expense.*` entry; kept for retries. */
+  expense_kind?: ExpenseEventKind;
 }
 
 /**
@@ -631,7 +655,8 @@ export interface AutoEntryEventData {
  * PROHIBIDO resolverlo con un lookup por línea (N+1).
  */
 export interface AutoEntryThirdParty {
-  id: number;
+  /** `null` si el tercero no tiene ficha propia (documento soporte de la plataforma). */
+  id: number | null;
   type: 'customer' | 'supplier' | 'employee' | string;
   name?: string;
   tax_id?: string;
@@ -723,6 +748,13 @@ export interface PayrollAccrualItem {
   employer_costs: any | null;
   provisions: any | null;
 }
+
+/** El consecutivo del asiento lo tomó otro asiento guardado al mismo tiempo. */
+const isEntryNumberTaken = (error: unknown): boolean =>
+  (error as { code?: string } | null)?.code === 'P2002' &&
+  /entity_number_uidx|entry_number/.test(
+    `${(error as Error).message} ${JSON.stringify((error as { meta?: unknown }).meta ?? '')}`,
+  );
 
 /**
  * AutoEntryService - Hub for automatic journal entry creation.
@@ -1064,8 +1096,8 @@ export class AutoEntryService {
    *
    * r8 H3: the expense is read inside the event's organization (and store,
    * when the event carries one), never by id alone: `withoutScope` crosses
-   * tenants. A platform vendor support document reuses `expense.approved`
-   * with ITS id as `expense_id` (`expense_kind`): it is not an `expenses`
+   * tenants. A platform vendor support document reuses the event
+   * `expense.approved` with ITS id as `expense_id` (`expense_kind`): it is not an `expenses`
    * row; r9 H3: its own `account_code` (chosen by the superadmin and shown
    * on the document) plays the category's role, with the same rule and the
    * same fallback to the mapping with notice.
@@ -4371,6 +4403,10 @@ export class AutoEntryService {
       cash_register_movement: 'adjustment',
       'expense.refunded': 'auto_expense',
       'expense.cancelled': 'auto_expense',
+      'vendor_support_document.approved': 'auto_expense',
+      'vendor_support_document.paid': 'auto_expense',
+      'vendor_support_document.voided': 'auto_expense',
+      'vendor_support_document.payment_voided': 'auto_expense',
       // F5 — Liquidación de IVA, su reversa y su corrección. Reutilizan el tipo
       // 'adjustment' del enum accounting_entry_type_enum (no es venta/compra/pago,
       // es un ajuste de cierre de las cuentas de IVA generado/descontable). La
@@ -4385,32 +4421,41 @@ export class AutoEntryService {
     // Generate entry number
     const year = new Date().getFullYear();
     const prefix = `AE-${year}-`;
-    const latest = await db.accounting_entries.findFirst({
-      where: {
-        organization_id,
-        accounting_entity_id: accounting_entity.id,
-        entry_number: { startsWith: prefix },
-      },
-      orderBy: { entry_number: 'desc' },
-    });
+    const nextEntryNumber = async (): Promise<string> => {
+      const latest = await db.accounting_entries.findFirst({
+        where: {
+          organization_id,
+          accounting_entity_id: accounting_entity.id,
+          entry_number: { startsWith: prefix },
+        },
+        orderBy: { entry_number: 'desc' },
+      });
 
-    let sequence = 1;
-    if (latest) {
-      const last_number = parseInt(latest.entry_number.replace(prefix, ''), 10);
-      if (!isNaN(last_number)) {
-        sequence = last_number + 1;
+      let sequence = 1;
+      if (latest) {
+        const last_number = parseInt(latest.entry_number.replace(prefix, ''), 10);
+        if (!isNaN(last_number)) {
+          sequence = last_number + 1;
+        }
       }
-    }
-    const entry_number = `${prefix}${String(sequence).padStart(6, '0')}`;
+      return `${prefix}${String(sequence).padStart(6, '0')}`;
+    };
+    let entry_number = await nextEntryNumber();
 
-    const existing_entry = await db.accounting_entries.findFirst({
-      where: {
-        organization_id,
-        source_type,
-        source_id,
-        accounting_entity_id: accounting_entity.id,
-      },
-    });
+    // QUI-1376: sin `source_id` no hay documento que comparar. Buscar por NULL
+    // encontraba el primer asiento sin documento de ese tipo y descartaba todos
+    // los siguientes (solo el primer recaudo de ruta quedaba en el libro).
+    const existing_entry =
+      source_id == null
+        ? null
+        : await db.accounting_entries.findFirst({
+            where: {
+              organization_id,
+              source_type,
+              source_id,
+              accounting_entity_id: accounting_entity.id,
+            },
+          });
     if (existing_entry) {
       this.logger.warn(
         `Skipping duplicate auto-entry for ${source_type}#${source_id} ` +
@@ -4550,9 +4595,21 @@ export class AutoEntryService {
 
       return created_entry;
     };
+    // QUI-1376: un mismo cobro dispara a la vez su asiento, el de la comisión y
+    // el del costo; si otro tomó el consecutivo, se pide el siguiente.
+    const writeWithFreeNumber = async () => {
+      for (let attempt = 1; ; attempt++) {
+        try {
+          return await this.prisma.$transaction(writeEntry);
+        } catch (error) {
+          if (attempt >= 5 || !isEntryNumberTaken(error)) throw error;
+          entry_number = await nextEntryNumber();
+        }
+      }
+    };
     const entry = transaction
       ? await writeEntry(transaction)
-      : await this.prisma.$transaction(writeEntry);
+      : await writeWithFreeNumber();
 
     // Notices of lines sent to the equivalent or the suspense account: only
     // once the entry exists (best-effort, never throws).
@@ -6670,7 +6727,7 @@ export class AutoEntryService {
     [/wompi|nequi|\bpse\b|bancolombia/, 'wompi'],
     [/wallet|monedero|prepago|saldo\s*a\s*favor/, 'wallet'],
     [/\befectivo\b|\bcash\b/, 'cash'],
-    [/transferencia|bank[\s_-]*transfer|consignaci/, 'bank_transfer'],
+    [/transferencia|^transfer$|bank[\s_-]*transfer|consignaci/, 'bank_transfer'],
     [/paypal/, 'paypal'],
     [/stripe|tarjeta|\bcard\b|cr[eé]dito|d[eé]bito/, 'stripe_card'],
     // La etiqueta visible de `payment_vouchers` es ahora "Datáfono" (llega ya
@@ -8479,6 +8536,12 @@ export class AutoEntryService {
     /** r8 H3: what `expense_id` identifies (default: an `expenses` row). */
     expense_kind?: ExpenseEventKind;
     /**
+     * Solo el documento soporte de la plataforma lo trae: separa el IVA
+     * descontable y las retenciones como lo hace el de las tiendas. Un gasto
+     * normal no lo trae y su asiento no cambia.
+     */
+    support_document?: SupportDocumentAmounts;
+    /**
      * Snapshot del proveedor/acreedor del gasto. NOTA: el modelo `expenses`
      * genérico no tiene `supplier_id` propio (confirmado — solo
      * `vendor_support_documents`, un flujo DIAN aparte, liga a `suppliers`).
@@ -8497,8 +8560,14 @@ export class AutoEntryService {
         }
       : undefined;
     const category_account_code = await this.expenseCategoryAccountCode(data);
+    const vat = Number(data.support_document?.tax_amount ?? 0);
+    const breakdown = data.support_document?.withholding_breakdown ?? [];
+    const withheld = breakdown.reduce(
+      (sum, line) => sum + Number(line.amount || 0),
+      0,
+    );
 
-    const lines = await Promise.all([
+    const lines: (AutoEntryLine | null)[] = await Promise.all([
       this.resolveEntityOrMappingLine({
         org_id: data.organization_id,
         entity_account_code: category_account_code,
@@ -8506,7 +8575,7 @@ export class AutoEntryService {
         organization_wide: true,
         mapping_key: 'expense.approved.expense',
         description: 'Expense',
-        debit_amount: data.amount,
+        debit_amount: vat > 0 ? roundCents(data.amount - vat) : data.amount,
         credit_amount: 0,
         store_id: data.store_id,
         source_id: data.expense_id,
@@ -8516,13 +8585,36 @@ export class AutoEntryService {
         'expense.approved.accounts_payable',
         'Accounts Payable',
         0,
-        data.amount,
+        withheld > 0 ? roundCents(data.amount - withheld) : data.amount,
         data.store_id,
         supplier_third_party,
       ),
     ]);
+    if (vat > 0) {
+      lines.push(
+        await this.resolveAccountLine(
+          data.organization_id,
+          'support_document.accepted.vat_deductible',
+          'Deductible VAT',
+          vat,
+          0,
+          data.store_id,
+        ),
+      );
+    }
+    if (withheld > 0) {
+      lines.push(
+        ...(await this.resolveWithholdingLines({
+          organization_id: data.organization_id,
+          store_id: data.store_id,
+          breakdown,
+          side: 'credit',
+          source_id: data.expense_id,
+        })),
+      );
+    }
 
-    return this.createAutoEntry({
+    return this.createExpenseEntry(data, {
       source_type: 'expense.approved',
       source_id: data.expense_id,
       organization_id: data.organization_id,
@@ -8627,6 +8719,7 @@ export class AutoEntryService {
     user_id?: number;
     /** Snapshot del proveedor/acreedor. Ver onExpenseApproved. */
     supplier?: { id: number; name?: string; tax_id?: string };
+    expense_kind?: ExpenseEventKind;
   }) {
     const supplier_third_party: AutoEntryThirdParty | undefined = data.supplier
       ? {
@@ -8657,7 +8750,7 @@ export class AutoEntryService {
       ),
     ]);
 
-    return this.createAutoEntry({
+    return this.createExpenseEntry(data, {
       source_type: 'expense.paid',
       source_id: data.expense_id,
       organization_id: data.organization_id,
@@ -14169,13 +14262,218 @@ export class AutoEntryService {
     });
   }
 
+  /**
+   * Aprobación o pago de un gasto. Si es un documento soporte de la plataforma
+   * que se anuló mientras se contabilizaba, su asiento se reversa enseguida.
+   */
+  private async createExpenseEntry(
+    data: {
+      expense_id: number;
+      organization_id: number;
+      user_id?: number;
+      expense_kind?: ExpenseEventKind;
+    },
+    event: AutoEntryEventData,
+  ) {
+    if (data.expense_kind !== 'vendor_support_document') {
+      return this.createAutoEntry(event);
+    }
+    const step = event.source_type === 'expense.paid' ? 'paid' : 'approved';
+    const doc = await this.supportDocument(event);
+    const own_event: AutoEntryEventData = {
+      ...event,
+      source_type: SUPPORT_DOCUMENT_ENTRIES[step].source_type,
+      description: `${step === 'paid' ? 'Pago documento soporte' : 'Documento soporte'} #${data.expense_id}`,
+      lines: this.withVendor(event.lines, doc),
+      expense_kind: data.expense_kind,
+    };
+    const entry = await this.createAutoEntry(own_event);
+    if (entry) await this.settleSupportDocumentEntry(own_event);
+    return entry;
+  }
+
+  private supportDocument(
+    data: Pick<AutoEntryEventData, 'source_id' | 'organization_id'>,
+    db: Pick<
+      Prisma.TransactionClient,
+      'vendor_support_documents'
+    > = this.prisma.withoutScope(),
+  ) {
+    return db.vendor_support_documents.findFirst({
+      where: { id: data.source_id, organization_id: data.organization_id },
+      select: {
+        id: true,
+        status: true,
+        total: true,
+        vendor_name: true,
+        vendor_nit: true,
+        vendor_nit_dv: true,
+        vendor_document_type: true,
+      },
+    });
+  }
+
+  /** Todas las líneas llevan al proveedor: el saldo y la retención son suyos. */
+  private withVendor(
+    lines: (AutoEntryLine | null)[],
+    doc: Parameters<typeof supportDocumentThirdParty>[0] | null,
+  ): (AutoEntryLine | null)[] {
+    if (!doc) return lines;
+    const third_party = supportDocumentThirdParty(doc);
+    return lines.map((line) => line && { ...line, third_party });
+  }
+
+  /**
+   * El asiento de un documento soporte acaba de entrar (aprobación, pago o
+   * reintento). El documento se lee después de contabilizar: si mientras tanto se
+   * corrigió el proveedor, el asiento pasa al nuevo; si se anuló, se reversa.
+   * Una corrección o anulación posterior encuentra el asiento por sí sola.
+   */
+  async settleSupportDocumentEntry(
+    posted: Pick<
+      AutoEntryEventData,
+      'source_type' | 'source_id' | 'organization_id' | 'user_id'
+    >,
+  ) {
+    const step = supportDocumentStep(posted.source_type);
+    if (!step || !posted.source_id) return null;
+    const { source_id, organization_id } = posted;
+    const doc = await this.prisma.withoutScope().$transaction(async (tx) => {
+      // El mismo candado de «Corregir»: uno de los dos ve lo que hizo el otro.
+      await tx.$executeRaw`SELECT id FROM vendor_support_documents WHERE id = ${source_id} FOR UPDATE`;
+      const current = await this.supportDocument(posted, tx);
+      if (current) {
+        const entries = await findSupportDocumentEntries(
+          tx,
+          organization_id,
+          current,
+          [step],
+        );
+        await assignSupportDocumentVendor(
+          tx,
+          entries.map((entry) => entry.id),
+          current,
+        );
+      }
+      return current;
+    });
+    if (doc?.status !== 'void') return null;
+    return this.reverseSupportDocumentEntry(posted, step);
+  }
+
+  /**
+   * Anulación de un documento soporte de la plataforma: reversa la aprobación y,
+   * si se había pagado, el pago. Cada asiento tiene su propio reverso, así que
+   * repetir la anulación no duplica ninguno.
+   */
+  private async onSupportDocumentVoided(data: {
+    expense_id: number;
+    organization_id: number;
+    user_id?: number;
+    support_document_paid?: boolean;
+  }) {
+    const origin = {
+      source_id: data.expense_id,
+      organization_id: data.organization_id,
+      user_id: data.user_id,
+    };
+    try {
+      return await this.reverseSupportDocumentEntry(origin, 'approved');
+    } finally {
+      // Aunque el primero falle (queda en la bandeja), el pago se reversa.
+      if (data.support_document_paid) {
+        await this.reverseSupportDocumentEntry(origin, 'paid');
+      }
+    }
+  }
+
+  /** El asiento original invertido línea por línea; `null` si no existe. */
+  private async reverseSupportDocumentEntry(
+    data: Pick<AutoEntryEventData, 'source_id' | 'organization_id' | 'user_id'>,
+    step: SupportDocumentStep,
+  ) {
+    const doc = await this.supportDocument(data);
+    if (!doc) return null;
+    const { reversal } = SUPPORT_DOCUMENT_ENTRIES[step];
+    const posted = await this.supportDocumentPostedLines(
+      data.organization_id,
+      doc,
+      step,
+    );
+    if (!posted.length) return null;
+    return this.createAutoEntry({
+      source_type: reversal.source_type,
+      source_id: data.source_id,
+      organization_id: data.organization_id,
+      description: `${reversal.label} #${data.source_id}`,
+      lines: posted
+        .map((line) => ({
+          account_code: line.account.code,
+          description: reversal.label,
+          debit_amount: Number(line.credit_amount),
+          credit_amount: Number(line.debit_amount),
+          posted_account: true as const,
+          // El tercero del asiento original, no el actual del documento: así
+          // el saldo vuelve a cero en quien lo tenía.
+          ...(line.third_party_type && {
+            third_party: {
+              id: line.third_party_id,
+              type: line.third_party_type,
+              name: line.third_party_name ?? undefined,
+              tax_id: line.third_party_tax_id ?? undefined,
+              dv: line.third_party_dv,
+              document_type: line.third_party_document_type,
+            },
+          }),
+        }))
+        .sort((a, b) => Number(b.debit_amount > 0) - Number(a.debit_amount > 0)),
+      user_id: data.user_id,
+    });
+  }
+
+  private async supportDocumentPostedLines(
+    organization_id: number,
+    doc: Parameters<typeof supportDocumentEntryFilters>[0],
+    step: SupportDocumentStep,
+  ) {
+    for (const origin of supportDocumentEntryFilters(doc, step)) {
+      const lines = await this.prisma
+        .withoutScope()
+        .accounting_entry_lines.findMany({
+          where: {
+            entry: { organization_id, status: { not: 'voided' }, ...origin },
+          },
+          select: {
+            debit_amount: true,
+            credit_amount: true,
+            third_party_id: true,
+            third_party_type: true,
+            third_party_name: true,
+            third_party_tax_id: true,
+            third_party_dv: true,
+            third_party_document_type: true,
+            account: { select: { code: true } },
+          },
+          orderBy: { id: 'asc' },
+        });
+      if (lines.length) return lines;
+    }
+    return [];
+  }
+
   async onExpenseCancelled(data: {
     expense_id: number;
     organization_id: number;
     store_id?: number;
     amount: number;
     user_id?: number;
+    expense_kind?: ExpenseEventKind;
+    /** Documento soporte ya pagado: también se reversa su pago. */
+    support_document_paid?: boolean;
   }) {
+    if (data.expense_kind === 'vendor_support_document') {
+      return this.onSupportDocumentVoided(data);
+    }
     const category_account_code = await this.expenseCategoryAccountCode(data);
     const lines: (AutoEntryLine | null)[] = [
       await this.resolveAccountLine(

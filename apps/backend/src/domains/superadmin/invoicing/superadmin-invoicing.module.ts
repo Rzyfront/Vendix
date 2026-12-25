@@ -9,6 +9,8 @@ import { DianDirectModule } from '../../store/invoicing/providers/dian-direct/di
 import { VendorSupportDocumentsController } from './vendor-support-documents/vendor-support-documents.controller';
 import { VendorSupportDocumentsService } from './vendor-support-documents/vendor-support-documents.service';
 import { VendorSupportFiscalService } from './vendor-support-documents/vendor-support-fiscal.service';
+import { PlatformInvoicePdfService } from '../subscriptions/fiscal/platform-invoice-pdf.service';
+import { VendorSupportPdfService } from './vendor-support-documents/vendor-support-pdf.service';
 import { VendorSupportFiscalListener } from './vendor-support-documents/vendor-support-fiscal.listener';
 
 @Module({
@@ -18,6 +20,9 @@ import { VendorSupportFiscalListener } from './vendor-support-documents/vendor-s
     VendorSupportDocumentsService,
     VendorSupportFiscalService,
     VendorSupportFiscalListener,
+    VendorSupportPdfService,
+    // Sin estado: solo arma el PDF con el emisor de la plataforma.
+    PlatformInvoicePdfService,
     PlatformOrgService,
   ],
   exports: [VendorSupportDocumentsService, VendorSupportFiscalService],

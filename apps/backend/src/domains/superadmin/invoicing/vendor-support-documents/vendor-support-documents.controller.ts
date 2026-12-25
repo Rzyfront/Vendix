@@ -11,11 +11,13 @@ import {
   Post,
   Query,
   Req,
+  Res,
   UploadedFile,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import type { Response } from 'express';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { Roles } from '../../../auth/decorators/roles.decorator';
@@ -24,6 +26,7 @@ import { UserRole } from '../../../auth/enums/user-role.enum';
 import { ResponseService } from '../../../../common/responses/response.service';
 import { VendorSupportDocumentsService } from './vendor-support-documents.service';
 import { VendorSupportFiscalService } from './vendor-support-fiscal.service';
+import { VendorSupportPdfService } from './vendor-support-pdf.service';
 import { CreateVendorSupportDocumentDto } from './dto/create-vendor-support-document.dto';
 import { UpdateVendorSupportDocumentDto } from './dto/update-vendor-support-document.dto';
 import { QueryVendorSupportDocumentDto } from './dto/query-vendor-support-document.dto';
@@ -41,6 +44,7 @@ export class VendorSupportDocumentsController {
   constructor(
     private readonly service: VendorSupportDocumentsService,
     private readonly fiscalService: VendorSupportFiscalService,
+    private readonly pdfService: VendorSupportPdfService,
     private readonly response: ResponseService,
   ) {}
 
@@ -112,6 +116,26 @@ export class VendorSupportDocumentsController {
   @Permissions('superadmin:fiscal:invoicing')
   async findOne(@Param('id', ParseIntPipe) id: number) {
     return this.response.success(await this.service.findOne(id));
+  }
+
+  /** Representación gráfica de un documento aceptado por la DIAN. */
+  @Get(':id/pdf')
+  @Permissions('superadmin:fiscal:invoicing')
+  async getPdf(
+    @Param('id', ParseIntPipe) id: number,
+    @Res() res: Response,
+  ): Promise<void> {
+    const { buffer, file_name } = await this.pdfService.render(id);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="${file_name}"`);
+    res.send(buffer);
+  }
+
+  /** Enlace temporal al PDF que entregó el proveedor. */
+  @Get(':id/attachment')
+  @Permissions('superadmin:fiscal:invoicing')
+  async getAttachment(@Param('id', ParseIntPipe) id: number) {
+    return this.response.success(await this.service.getAttachment(id));
   }
 
   @Post()

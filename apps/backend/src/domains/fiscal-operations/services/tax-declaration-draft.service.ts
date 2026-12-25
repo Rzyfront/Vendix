@@ -34,6 +34,8 @@ import {
 } from '../dto/fiscal-operations.dto';
 import { FiscalAuditService } from './fiscal-audit.service';
 import { FiscalRulesService } from './fiscal-rules.service';
+import { PlatformOrgService } from '@common/services/platform-org.service';
+import { loadPlatformSupportDocuments } from './platform-support-documents.util';
 import {
   BLOCKED_FORMAT_NOTICE,
   EXOGENOUS_DRAFT_NOTICE,
@@ -310,6 +312,7 @@ export class TaxDeclarationDraftService {
     private readonly exogenousGenerator: ExogenousGeneratorService,
     private readonly fiscalRules: FiscalRulesService,
     private readonly eventEmitter: EventEmitter2,
+    private readonly platformOrg: PlatformOrgService,
   ) {}
 
   /**
@@ -1547,6 +1550,33 @@ export class TaxDeclarationDraftService {
       });
     }
 
+    // QUI-1377: compras de Vendix con documento soporte. Como el de una tienda,
+    // su IVA solo es descontable cuando la DIAN lo aceptó.
+    const platformSupport = await this.platformSupportDocuments(context, period);
+    const supportWithVat = platformSupport.filter((document) =>
+      document.tax_amount.gt(0),
+    );
+    for (const document of supportWithVat) {
+      if (!document.dian_accepted) continue;
+      deductible = deductible.plus(document.tax_amount);
+      taxableBase = taxableBase.plus(document.base_amount);
+      lines.push({
+        declaration_id: 0,
+        line_type: 'vat_deductible',
+        source_type: 'vendor_support_document',
+        source_id: document.id,
+        third_party_name: document.vendor_name,
+        third_party_tax_id: document.vendor_nit,
+        description: `Documento soporte ${document.invoice_number}`,
+        base_amount: this.moneyNumber(document.base_amount),
+        tax_amount: this.moneyNumber(document.tax_amount),
+        metadata: {
+          dian_status: document.dian_status,
+          issue_date: document.issue_date,
+        },
+      });
+    }
+
     // RQ4.9 (art. 429 ET): sales with no counted tax document (POS plan without
     // emission, hospitality "not eligible", ACTIVE area with the document still
     // pending) cause VAT on the date of the SALE, so they enter the draft of the
@@ -1943,6 +1973,15 @@ export class TaxDeclarationDraftService {
             invoice_type: invoice.invoice_type,
             dian_status: invoice.dian_status,
           })),
+          ...supportWithVat
+            .filter((document) => !document.dian_accepted)
+            .map((document) => ({
+              code: 'DIAN_NOT_ACCEPTED',
+              vendor_support_document_id: document.id,
+              invoice_number: document.invoice_number,
+              invoice_type: 'support_document',
+              dian_status: document.dian_status,
+            })),
           ...receivedQualificationWarnings,
           { code: 'SOURCE_COVERAGE_UNKNOWN' },
           ...(undatedReceivedDocumentCount > 0
@@ -1990,6 +2029,18 @@ export class TaxDeclarationDraftService {
       { invoice: { issue_date: range } },
       { invoice_id: null, created_at: range },
     ];
+  }
+
+  private platformSupportDocuments(
+    context: FiscalOperationsContext,
+    period: ReturnType<typeof resolveFiscalPeriodRange>,
+  ) {
+    return loadPlatformSupportDocuments(
+      this.prisma,
+      this.platformOrg,
+      context,
+      period,
+    );
   }
 
   private parseFiniteMoney(
@@ -2352,13 +2403,57 @@ export class TaxDeclarationDraftService {
       return !conceptName.includes('iva') && !conceptName.includes('ica');
     });
 
-    const withholding = filtered.reduce(
-      (sum, item) => sum + Number(item.withholding_amount || 0),
-      0,
+    // QUI-1377: lo retenido en los documentos soporte de la plataforma. Se debe
+    // aunque la DIAN no haya aceptado el documento: ya se le retuvo al proveedor.
+    const platformSupport = (
+      await this.platformSupportDocuments(context, period)
+    ).flatMap((document) =>
+      document.withholdings
+        .filter(
+          (line) =>
+            line.role === 'practiced' &&
+            line.withholding_type === targetWithholdingType,
+        )
+        .map((line) => ({ document, line })),
     );
-    const base = filtered.reduce(
-      (sum, item) => sum + Number(item.base_amount || 0),
-      0,
+
+    const supportLines = platformSupport.map(
+      ({ document, line }): Prisma.tax_declaration_linesCreateManyInput => ({
+        declaration_id: 0,
+        line_type: 'withholding_practiced',
+        source_type: 'vendor_support_document',
+        source_id: document.id,
+        third_party_name: document.vendor_name,
+        third_party_tax_id: document.vendor_nit,
+        concept_code: line.concept_code,
+        description: `${line.concept_code} - ${line.name ?? 'Retención'} · Documento soporte ${document.invoice_number}`,
+        base_amount: line.base,
+        withholding_amount: line.amount,
+        metadata: {
+          counterparty_type: 'supplier',
+          withholding_rate: line.rate,
+          issue_date: document.issue_date.toISOString().slice(0, 10),
+        },
+      }),
+    );
+
+    const withholding = this.moneyNumber(
+      [
+        ...filtered.map((item) => item.withholding_amount),
+        ...platformSupport.map(({ line }) => line.amount),
+      ].reduce<Prisma.Decimal>(
+        (sum, amount) => sum.plus(amount || 0),
+        new Prisma.Decimal(0),
+      ),
+    );
+    const base = this.moneyNumber(
+      [
+        ...filtered.map((item) => item.base_amount),
+        ...platformSupport.map(({ line }) => line.base),
+      ].reduce<Prisma.Decimal>(
+        (sum, amount) => sum.plus(amount || 0),
+        new Prisma.Decimal(0),
+      ),
     );
 
     return {
@@ -2369,7 +2464,7 @@ export class TaxDeclarationDraftService {
         balance_due: withholding,
         total_payable: withholding,
       },
-      lines: filtered.map((item) => {
+      lines: filtered.map<Prisma.tax_declaration_linesCreateManyInput>((item) => {
         // Retención laboral (nómina): invoice_id=null y counterparty_type=
         // 'employee'. Debe ser distinguible de las retenciones de compras en
         // la declaración (descripción y metadata propias).
@@ -2395,7 +2490,7 @@ export class TaxDeclarationDraftService {
             uvt_value_used: item.uvt_value_used,
           },
         };
-      }),
+      }).concat(supportLines),
       rules_snapshot: await this.resolveRulesSnapshot(
         context,
         type,
@@ -2404,6 +2499,9 @@ export class TaxDeclarationDraftService {
       source_snapshot: {
         withholding_calculation_count: filtered.length,
         withholding_calculation_ids: filtered.map((item) => item.id),
+        vendor_support_document_ids: [
+          ...new Set(platformSupport.map(({ document }) => document.id)),
+        ],
       },
       validation_summary: {
         warnings: filtered

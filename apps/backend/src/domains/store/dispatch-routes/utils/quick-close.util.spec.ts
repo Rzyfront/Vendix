@@ -70,9 +70,10 @@ describe('Cierre rápido: reglas de cálculo (QUI-1376)', () => {
 
   it('el saldo de la orden baja parada a parada y nunca queda negativo', () => {
     const settle = { written_off: 2_500, collected: 5_000, withholding: 500 };
-    expect(nextOrderBalance(20_000, { ...settle, is_credit: false })).toBe(12_500);
-    expect(nextOrderBalance(20_000, { ...settle, is_credit: true })).toBe(12_000);
-    expect(nextOrderBalance(1_000, { ...settle, is_credit: false })).toBe(0);
+    // Lo retenido también salda la orden, sea de contado o a crédito.
+    expect(nextOrderBalance(20_000, settle)).toBe(12_000);
+    expect(nextOrderBalance(20_000, { ...settle, withholding: 0 })).toBe(12_500);
+    expect(nextOrderBalance(1_000, settle)).toBe(0);
   });
 
   it('lo que volvió paga primero lo que se debe; solo el resto se devuelve', () => {
@@ -130,6 +131,25 @@ describe('Cierre rápido: reglas de cálculo (QUI-1376)', () => {
       by_method: [
         { method: 'cash', amount: 10_000, stops: 1 },
         { method: 'transfer', amount: 7_000.5, stops: 1 },
+      ],
+    });
+  });
+
+  it('una parada cobrada en partes suma cada parte a su medio', () => {
+    const summary = summarizeQuickClose([
+      row(),
+      row({
+        source: 'registered',
+        payment_method: 'mixed',
+        payment_breakdown: { cash: 4_000, transfer: 6_000 },
+      }),
+    ]);
+    expect(summary).toMatchObject({
+      expected_total: 20_000,
+      expected_cash: 14_000,
+      by_method: [
+        { method: 'cash', amount: 14_000, stops: 2 },
+        { method: 'transfer', amount: 6_000, stops: 1 },
       ],
     });
   });

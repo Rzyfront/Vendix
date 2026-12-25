@@ -94,6 +94,10 @@ export async function refreshDispatchRouteTotals(
       partial_collection_mode: s.partial_collection_mode,
       undelivered_amount:
         s.undelivered_amount == null ? 0 : Number(s.undelivered_amount),
+      order_remaining_balance:
+        s.dispatch_note?.order?.remaining_balance == null
+          ? null
+          : Number(s.dispatch_note.order.remaining_balance),
     })),
   );
 

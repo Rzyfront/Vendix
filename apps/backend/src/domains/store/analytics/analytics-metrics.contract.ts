@@ -1077,6 +1077,8 @@ export interface DispatchCashStopInput {
   payment_method?: string | null;
   collected_amount?: number | string | null;
   anticipo_amount?: number | string | null;
+  /** QUI-1376 — recaudo combinado: solo su parte en efectivo es caja. */
+  payment_breakdown?: unknown;
 }
 
 /**
@@ -1101,12 +1103,14 @@ export function computeCashCollected(
 ): number {
   return stops
     .filter((s) => !s.is_prepaid)
-    .filter((s) => !s.payment_method || s.payment_method === 'cash')
-    .reduce(
-      (sum, s) =>
-        sum + Number(s.collected_amount || 0) + Number(s.anticipo_amount || 0),
-      0,
-    );
+    .reduce((sum, s) => {
+      const breakdown = s.payment_breakdown as { cash?: unknown } | null;
+      if (breakdown) return sum + Number(breakdown.cash || 0);
+      if (s.payment_method && s.payment_method !== 'cash') return sum;
+      return (
+        sum + Number(s.collected_amount || 0) + Number(s.anticipo_amount || 0)
+      );
+    }, 0);
 }
 
 /** Entrada mínima de parada para {@link computeDeliveredValue}. */

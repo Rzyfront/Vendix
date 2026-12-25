@@ -14,6 +14,8 @@ export interface NoticeContent {
   whatsapp_variables: string[];
   /** Detalle completo que abre el enlace firmado (HTML ya escapado). */
   detail_html: string;
+  /** Pantalla de ese registro en Vendix, con sesión; sin ella, la general del aviso. */
+  admin_path?: string;
 }
 
 export type NoticeFilters = Record<string, unknown>;

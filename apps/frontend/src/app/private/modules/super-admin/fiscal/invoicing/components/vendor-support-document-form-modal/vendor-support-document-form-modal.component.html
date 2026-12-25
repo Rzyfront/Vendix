@@ -1,0 +1,316 @@
+<app-modal
+  [isOpen]="isOpen()"
+  (isOpenChange)="isOpen.set($event)"
+  (cancel)="isOpen.set(false)"
+  [title]="title()"
+  size="xl"
+  [fullScreenOnMobile]="true"
+  [closeOnEscape]="!saving()"
+>
+  @if (isOpen()) {
+  <form [formGroup]="form" class="space-y-6">
+    @if (errorMessage(); as message) {
+      <app-alert-banner variant="danger">{{ message }}</app-alert-banner>
+    }
+
+    <section class="space-y-3">
+      <h4 class="text-sm font-semibold text-text-primary">Proveedor</h4>
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <app-selector
+          label="Tipo de documento"
+          formControlName="vendor_document_type"
+          [options]="documentTypeOptions()"
+          [helpText]="documentTypeHelp()"
+          [required]="true"
+        ></app-selector>
+        <app-input
+          label="Número de documento"
+          formControlName="vendor_nit"
+          [control]="form.controls.vendor_nit"
+          [required]="true"
+          [maxlength]="20"
+          [inputMode]="isNit() ? 'numeric' : 'text'"
+          [helperText]="numberHelp()"
+        ></app-input>
+        <app-selector
+          label="Tipo de persona"
+          formControlName="vendor_person_type"
+          [options]="personTypeOptions"
+          [required]="true"
+        ></app-selector>
+        <app-input
+          class="sm:col-span-2"
+          label="Nombre o razón social"
+          formControlName="vendor_name"
+          [control]="form.controls.vendor_name"
+          [required]="true"
+          [maxlength]="255"
+        ></app-input>
+        <app-input
+          label="Correo"
+          type="email"
+          formControlName="vendor_email"
+          [control]="form.controls.vendor_email"
+        ></app-input>
+        <app-selector
+          label="País"
+          formControlName="vendor_country_code"
+          [options]="countryOptions"
+          [searchable]="true"
+          [required]="true"
+        ></app-selector>
+        @if (inColombia()) {
+          <div class="sm:col-span-2">
+            <span class="mb-1 block text-sm font-medium text-text-primary">
+              Ciudad y departamento
+              <span class="text-destructive" aria-hidden="true">*</span>
+            </span>
+            <app-dian-municipality-select
+              formControlName="vendor_city_code"
+              placeholder="Buscar ciudad"
+            ></app-dian-municipality-select>
+          </div>
+        } @else {
+          <app-input
+            label="Departamento o estado"
+            formControlName="vendor_department_name"
+            [control]="form.controls.vendor_department_name"
+            [maxlength]="100"
+          ></app-input>
+          <app-input
+            label="Ciudad"
+            formControlName="vendor_city_name"
+            [control]="form.controls.vendor_city_name"
+            [required]="true"
+            [maxlength]="100"
+          ></app-input>
+        }
+        <app-input
+          class="sm:col-span-2"
+          label="Dirección"
+          formControlName="vendor_address"
+          [control]="form.controls.vendor_address"
+          [required]="true"
+          [maxlength]="255"
+        ></app-input>
+        <app-input
+          label="Código postal"
+          formControlName="vendor_postal_code"
+          [control]="form.controls.vendor_postal_code"
+          [maxlength]="10"
+          [helperText]="inColombia() ? '6 dígitos' : ''"
+        ></app-input>
+      </div>
+    </section>
+
+    <section class="space-y-3">
+      <h4 class="text-sm font-semibold text-text-primary">Compra</h4>
+      @if (correcting()) {
+        <app-alert-banner variant="info">
+          Los valores ya están en la contabilidad y no se pueden cambiar. La
+          fecha solo se corrige dentro del mismo mes.
+        </app-alert-banner>
+      }
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <app-input
+          label="Referencia"
+          placeholder="Cuenta de cobro o recibo"
+          formControlName="invoice_number"
+          [control]="form.controls.invoice_number"
+          [required]="true"
+          [maxlength]="100"
+        ></app-input>
+        <app-input
+          label="Fecha"
+          type="date"
+          formControlName="issue_date"
+          [control]="form.controls.issue_date"
+          [required]="true"
+          [max]="today"
+        ></app-input>
+        <app-selector
+          label="Cuenta contable"
+          formControlName="account_code"
+          [options]="accountOptions()"
+          [searchable]="true"
+          [required]="true"
+          [placeholder]="
+            loadingAccounts() ? 'Cargando cuentas…' : 'Buscar cuenta'
+          "
+        ></app-selector>
+      </div>
+
+      <div class="space-y-2" formArrayName="items">
+        @for (item of items.controls; track item; let i = $index) {
+          <div
+            [formGroupName]="i"
+            class="grid grid-cols-[1fr_1fr_auto] items-start gap-2 rounded-xl border border-border p-3 sm:grid-cols-[minmax(0,1fr)_6rem_10rem_auto] sm:border-0 sm:p-0"
+          >
+            <app-input
+              class="col-span-3 sm:col-span-1"
+              label="Descripción"
+              formControlName="description"
+              [control]="item.controls.description"
+              [required]="true"
+              [maxlength]="500"
+            ></app-input>
+            <app-input
+              label="Cantidad"
+              type="number"
+              min="0"
+              step="any"
+              formControlName="quantity"
+              [control]="item.controls.quantity"
+              [required]="true"
+            ></app-input>
+            <app-input
+              label="Valor unitario"
+              formControlName="unit_price"
+              [control]="item.controls.unit_price"
+              [currency]="true"
+              [required]="true"
+            ></app-input>
+            @if (items.length > 1 && !correcting()) {
+              <app-button
+                class="mt-6"
+                variant="ghost"
+                size="sm"
+                [ariaLabel]="'Quitar ítem ' + (i + 1)"
+                (clicked)="items.removeAt(i)"
+              >
+                <app-icon slot="icon" name="trash-2" [size]="16"></app-icon>
+              </app-button>
+            }
+          </div>
+        }
+      </div>
+      @if (!correcting()) {
+        <app-button variant="outline" size="sm" (clicked)="addItem()">
+          <app-icon slot="icon" name="plus" [size]="14"></app-icon>
+          Agregar ítem
+        </app-button>
+      }
+
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <app-selector
+          label="IVA"
+          formControlName="tax_rate"
+          [options]="vatOptions"
+        ></app-selector>
+        <app-selector
+          label="Forma de pago"
+          formControlName="payment_form"
+          [options]="paymentFormOptions"
+        ></app-selector>
+        <app-selector
+          label="Medio de pago"
+          formControlName="payment_means_code"
+          [options]="paymentMeansOptions"
+          [required]="true"
+        ></app-selector>
+        @if (onCredit()) {
+          <app-input
+            label="Vence"
+            type="date"
+            formControlName="due_date"
+            [control]="form.controls.due_date"
+            [required]="true"
+            [min]="form.controls.issue_date.value"
+          ></app-input>
+        }
+      </div>
+
+      @if (!correcting() && withholdingOptions().length) {
+        <app-selector
+          label="Retenciones"
+          placeholder="Agregar retención"
+          [options]="withholdingOptions()"
+          [searchable]="true"
+          [formControl]="withholdingPick"
+        ></app-selector>
+      }
+      @for (line of withholdings(); track line.id) {
+        <div
+          class="flex items-center justify-between gap-2 rounded-lg border border-border px-3 py-2 text-sm"
+        >
+          <span class="min-w-0 truncate">{{ line.name }}</span>
+          <span class="flex items-center gap-1 whitespace-nowrap">
+            −{{ line.amount | currency }}
+            @if (!correcting()) {
+              <app-button
+                variant="ghost"
+                size="sm"
+                [ariaLabel]="'Quitar ' + line.name"
+                (clicked)="removeWithholding(line.id)"
+              >
+                <app-icon slot="icon" name="x" [size]="14"></app-icon>
+              </app-button>
+            }
+          </span>
+        </div>
+        @if (line.min_base; as min_base) {
+          <p class="text-xs text-warning">
+            La compra no llega a la base mínima de {{ line.name }}
+            ({{ min_base | currency }}). Quítala si no corresponde.
+          </p>
+        }
+      }
+
+      <app-textarea
+        label="Notas"
+        formControlName="description"
+        [control]="form.controls.description"
+        [rows]="2"
+      ></app-textarea>
+
+      <app-file-upload-dropzone
+        label="Adjuntar PDF del proveedor"
+        [helperText]="document()?.has_pdf ? 'Reemplaza el PDF actual' : ''"
+        accept="application/pdf"
+        [disabled]="saving()"
+        (fileSelected)="onFile($event)"
+        (fileRemoved)="file.set(null)"
+      ></app-file-upload-dropzone>
+    </section>
+
+    <dl class="ml-auto w-full space-y-1 text-sm sm:max-w-xs">
+      <div class="flex justify-between">
+        <dt class="text-text-secondary">Subtotal</dt>
+        <dd>{{ totals().subtotal | currency }}</dd>
+      </div>
+      <div class="flex justify-between">
+        <dt class="text-text-secondary">IVA</dt>
+        <dd>{{ totals().tax | currency }}</dd>
+      </div>
+      <div class="flex justify-between font-semibold">
+        <dt>Total</dt>
+        <dd>{{ totals().total | currency }}</dd>
+      </div>
+      @if (withholdings().length) {
+        <div class="flex justify-between">
+          <dt class="text-text-secondary">A pagar al proveedor</dt>
+          <dd>{{ totals().payable | currency }}</dd>
+        </div>
+      }
+    </dl>
+  </form>
+  }
+
+  <div slot="footer" class="flex justify-end gap-2">
+    <app-button
+      variant="outline"
+      [disabled]="saving()"
+      (clicked)="isOpen.set(false)"
+    >
+      Cancelar
+    </app-button>
+    <app-button
+      variant="primary"
+      [loading]="saving()"
+      [disabled]="saving()"
+      (clicked)="submit()"
+    >
+      Guardar
+    </app-button>
+  </div>
+</app-modal>
