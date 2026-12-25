@@ -318,6 +318,9 @@ export class ImportApplyReconciler {
   ): Promise<'alive' | 'partial' | 'ready' | 'cancelled' | null> {
     if (await this.alive(run, now)) return 'alive';
     const cancelAsked = await this.cancelRequested(run.public_id);
+    // Before holding the run row: a long hidden sheet takes its time (u6-17).
+    // If the run goes back to `ready` or is cancelled, the move deletes them.
+    await this.repo.prepareLoadEnd(this.tx.base(), run);
     // The decision `ready` vs `partial` and the move happen while THIS pass
     // holds the run row (`FOR UPDATE`, which conflicts with the `FOR KEY
     // SHARE` owner barrier every page transaction takes first). A page in

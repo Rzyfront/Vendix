@@ -306,7 +306,7 @@ export class ImportFilesPanelComponent {
 
   onPick(): void {
     const picker = this.picker()?.nativeElement;
-    const files = [...(picker?.files ?? [])];
+    const files = Array.from(picker?.files ?? []);
     if (picker) picker.value = '';
     if (files.length > 0) this.filesAdded.emit(files);
   }

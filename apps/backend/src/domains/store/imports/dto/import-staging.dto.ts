@@ -17,11 +17,12 @@ import {
   ValidateIf,
   ValidateNested,
 } from 'class-validator';
-import { IMPORT_LIMITS } from '../contracts/import-decisions';
+import { IMPORT_EXISTING_CHOICES, IMPORT_LIMITS } from '../contracts/import-decisions';
 import {
   IMPORT_MOVEMENT_KINDS,
   IMPORT_TARGET_KEYS,
   type ImportRowAction,
+  type ImportRowChoice,
   type ImportRowStatus,
 } from '../contracts/imports-contract';
 import { IMPORT_MATCH_FILTERS, type ImportMatchFilter } from '../match/import-existing.types';
@@ -96,6 +97,22 @@ export class EditRowDto extends RevisionDto {
   @ApiProperty({ description: 'Column ref → new value (`null` removes the edit)' })
   @IsObject()
   cells: Record<string, string | null>;
+}
+
+export class SetExistingChoiceDto extends RevisionDto {
+  @ApiProperty({
+    enum: IMPORT_EXISTING_CHOICES,
+    description: '`keep`: dejar como está · `update`: solo lo que trae el archivo · `replace`: también limpia las celdas vacías · `create_separate`: otro registro, con su propio código o documento',
+  })
+  @IsIn(IMPORT_EXISTING_CHOICES)
+  choice: ImportRowChoice;
+}
+
+export class SetExistingChoicesDto extends SetExistingChoiceDto {
+  @ApiPropertyOptional({ enum: ['existing', 'possible', 'other_store'], description: 'Solo los repetidos de ese grupo; sin él, todos los de la tabla' })
+  @IsOptional()
+  @IsIn(['existing', 'possible', 'other_store'])
+  match?: Exclude<ImportMatchFilter, 'none'>;
 }
 
 export class RowFilterDto {

@@ -346,6 +346,7 @@ export class MemoryStagingRepository {
       if (u.status !== undefined) row.status = u.status;
       if (u.existing_id !== undefined) row.existing_id = u.existing_id;
       if (u.matched_by !== undefined) row.matched_by = u.matched_by;
+      if (u.existing_choice !== undefined) row.existing_choice = u.existing_choice;
       if (u.errors !== undefined) row.errors = clone(u.errors);
       if (u.excluded !== undefined) row.excluded = u.excluded;
       if (u.extraction_confidence !== undefined) row.extraction_confidence = u.extraction_confidence;
@@ -401,9 +402,14 @@ export class MemoryStagingRepository {
     );
   }
 
-  async tableCounts(tenant: StagingTenant, runId: number) {
+  async tableCounts(tenant: StagingTenant, runId: number, { ahead = false } = {}) {
     const groups = new Map<string, Row>();
-    for (const r of this.db.rows('import_staging_rows', { store_id: tenant.store_id, run_id: runId })) {
+    const all = this.db.rows('import_staging_rows', { store_id: tenant.store_id, run_id: runId });
+    const last = new Map(this.db.rows('import_tables', { run_id: runId }).map((t) => [String(t.id), t.apply_cursor?.last_row_id]));
+    const isPast = (r: Row) => !!last.get(String(r.table_id)) && BigInt(r.id) <= BigInt(last.get(String(r.table_id)));
+    const past = new Set(all.filter((r) => isPast(r) && r.group_key).map((r) => `${r.table_id}|${r.group_key}`));
+    for (const r of all) {
+      if (ahead && (isPast(r) || past.has(`${r.table_id}|${r.group_key}`))) continue;
       const k = `${r.table_id}|${r.action}|${r.status}|${r.excluded}|${r.matched_by}`;
       const g = groups.get(k) ?? { table_id: r.table_id, action: r.action, status: r.status, excluded: r.excluded, matched_by: r.matched_by, n: 0 };
       g.n++;

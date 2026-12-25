@@ -741,6 +741,99 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
     expect(saved.stock_levels.reduce((n: number, s: any) => n + Number(s.quantity_on_hand), 0)).toBe(5);
   });
 
+  // ─── What «Continuar» compares and keeps (u6-17) ──────────────────────────
+
+  it('a variant whose size, or whose name, someone changed before «Continuar» asks for a review', async () => {
+    const rows = [1, 2, 3].flatMap((): Data[] => {
+      const tag = uid();
+      return [
+        { name: `Bota ${tag}`, sku: `BT-${tag}`, base_price: 1_000 },
+        { parent_sku: `BT-${tag}`, sku: `BT-${tag}-40`, variant_size: '40', base_price: 1_000 },
+      ];
+    });
+    const job = await createRun(a, [{ target: 'products', rows }]);
+    await kill(a, job, 'products', 'writer');
+    const variant = (row: number) => db().product_variants.findFirstOrThrow({ where: { sku: rows[row].sku, products: { store_id: a.store_id } } });
+    await db().product_variants.update({ where: { id: (await variant(1)).id }, data: { attributes: { Talla: '41' } } });
+    await db().product_variants.update({ where: { id: (await variant(3)).id }, data: { name: 'Otra bota' } });
+    await reconcile(a, job);
+    expect(await goOn(a, job)).toBe('completed');
+    expect(await errorsOf(job)).toEqual({ 1: REVIEW, 2: REVIEW, 3: REVIEW, 4: REVIEW });
+    expect((await itemsOf(job, 'products')).map((i) => i.action)).toEqual(['created']);
+  });
+
+  it('a customer whose person type, permission or city someone changed before «Continuar» asks for a review', async () => {
+    const tag = `cambia${uid()}`;
+    const rows: Data[] = ['Uno', 'Dos', 'Tres', 'Cuatro'].map((first_name) => ({
+      first_name, last_name: tag, document_type: 'CC', document_number: digits(), person_type: 'NATURAL', contact_consent: 'Sí', address_line_1: 'Calle 1 # 2-3', city: 'Bogotá',
+    }));
+    const job = await createRun(a, [{ target: 'customers', rows }]);
+    await kill(a, job, 'customers', 'writer');
+    const saved = await customersOf(a, tag);
+    const of = (name: string) => saved.find((p) => p.first_name === name);
+    expect(saved).toHaveLength(4);
+    await db().users.update({ where: { id: of('Uno').id }, data: { person_type: 'JURIDICA' } });
+    await db().store_users.updateMany({ where: { user_id: of('Dos').id }, data: { whatsapp_consent: 'opted_out' } });
+    await db().addresses.updateMany({ where: { user_id: of('Tres').id }, data: { city: 'Cali' } });
+    await reconcile(a, job);
+    expect(await goOn(a, job)).toBe('completed');
+    expect(await errorsOf(job)).toEqual({ 1: REVIEW, 2: REVIEW, 3: REVIEW });
+    expect((await itemsOf(job)).map((i) => i.entity_id)).toEqual([of('Cuatro').id]);
+  });
+
+  it('a row that only adds another address to a customer of an earlier page comes out as updated, cut or not', async () => {
+    pageSize('customers', 1);
+    const tag = `sede${uid()}`;
+    const base = { first_name: 'Sara', last_name: tag, document_type: 'CC', document_number: digits() };
+    const rows: Data[] = [{ ...base, address_line_1: 'Calle 1 # 2-3', city: 'Bogotá' }, { ...base, address_line_1: 'Carrera 9 # 8-7', city: 'Cali' }];
+    const run = async (store: SpecStore, cut: boolean) => {
+      const job = await createRun(store, [{ target: 'customers', rows }]);
+      if (cut) {
+        await kill(store, job, 'customers', 'writer', 2);
+        await reconcile(store, job);
+        expect(await goOn(store, job)).toBe('completed');
+      } else expect(await execute(store, job)).toBe('completed');
+      const [saved, ...others] = await customersOf(store, tag);
+      expect(others).toEqual([]);
+      expect(saved.addresses.map((address: any) => address.city).sort()).toEqual(['Bogotá', 'Cali']);
+      return (await runOf(job)).counters;
+    };
+    const cut = await run(a, true);
+    expect(cut).toEqual(await run(b, false));
+    expect(cut).toMatchObject({ created: 1, updated: 1, skipped: 0, errors: 0 });
+  });
+
+  it('an update cut after the writer keeps in `before` what the product said, not what the first attempt left', async () => {
+    const tag = uid();
+    const product = await db().products.create({
+      data: { store_id: a.store_id, name: `Vieja ${tag}`, slug: `vieja-${tag}`.toLowerCase(), sku: `V-${tag}`, base_price: 1_000, cost_price: 400, state: 'active' },
+    });
+    const variant = await db().product_variants.create({ data: { product_id: product.id, sku: `V-${tag}-S`, name: 'S', attributes: { Talla: 'S' }, price_override: 1_100 } });
+    const rows: Data[] = [
+      { name: `Nueva ${tag}`, sku: `V-${tag}`, base_price: 2_000 },
+      { parent_sku: `V-${tag}`, sku: `V-${tag}-S`, variant_size: 'S', base_price: 2_100 },
+      { parent_sku: `V-${tag}`, sku: `V-${tag}-M`, variant_size: 'M', base_price: 2_200 },
+    ];
+    const job = await createRun(a, [{ target: 'products', rows }]);
+    await db().import_tables.updateMany({ where: { run_id: job.run_id }, data: { movement: 'upsert' } });
+    const [first] = await rowsOf(job);
+    await db().import_staging_rows.updateMany({ where: { run_id: job.run_id }, data: { action: 'update', existing_id: product.id, group_key: first.group_key } });
+    await kill(a, job, 'products', 'writer');
+    expect(Number((await db().products.findUnique({ where: { id: product.id } })).base_price)).toBe(2_000);
+    expect((await markOf(job))[0].originals.products[product.id]).toMatchObject({ name: `Vieja ${tag}` });
+    await reconcile(a, job);
+    expect(await goOn(a, job)).toBe('completed');
+    const [item] = await itemsOf(job, 'products');
+    expect(item).toMatchObject({ action: 'updated', entity_id: product.id, before: { name: `Vieja ${tag}` }, after: { name: `Nueva ${tag}` } });
+    expect(Number(item.before.base_price)).toBe(1_000);
+    const variants = await itemsOf(job, 'product_variants');
+    expect(variants.map((i) => [i.entity_id === variant.id, i.action, i.before && Number(i.before.price_override)])).toEqual([
+      [true, 'updated', 1_100],
+      [false, 'created', null],
+    ]);
+    expect(await markOf(job)).toEqual([null]);
+  });
+
   it('cut twice, and a page that fails on its own is tried again: still one of each', async () => {
     const rows = catalogue();
     const job = await createRun(a, [{ target: 'products', rows }]);
@@ -794,7 +887,7 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
     const job = await createRun(a, [{ target: 'customers', rows: [{ first_name: 'Olga', last_name: tag }] }]);
     await kill(a, job, 'customers', 'writer');
     await reconcile(a, job);
-    const adopt = Object.getPrototypeOf(Object.getPrototypeOf(handler)).adoptCreated;
+    const adopt = handler.adoptCreated;
     handler.adoptCreated = undefined;
     try {
       await goOn(a, job);

@@ -32,6 +32,17 @@ describe('u6-26 · marca de una página', () => {
     expect(remainingMark(mark, [{ id: 1 }])).toMatchObject({ missing: [2] });
   });
 
+  it('el registro que cambia la página se guarda antes del primer intento; el segundo no lo pisa y se quita con su fila', () => {
+    const changed = (name: string) => ({ updates: [2], originals: { products: { 9: { name } } } });
+    const first = nextPageMark(null, [row(1)], {}, null, at, changed('Antes'));
+    const second = nextPageMark(first, [row(1)], {}, null, at, changed('Lo que dejó el corte'));
+    expect(second).toMatchObject(changed('Antes'));
+    expect(readPageMark(JSON.parse(JSON.stringify(second)))).toEqual(second);
+    expect(remainingMark(second, [{ id: 1 }])).toMatchObject({ missing: [], ...changed('Antes') });
+    expect(remainingMark(second, [{ id: 2 }])).toEqual({ last_row_id: null, at: second.at, missing: [1], keyless: [] });
+    expect(remainingMark(second, [{ id: 1 }, { id: 2 }])).toBeNull();
+  });
+
   it('una marca que no se entiende sigue contando como página empezada', () => {
     expect(readPageMark(null)).toBeNull();
     expect(readPageMark({ missing: 'x', at: ['nunca'] })).toEqual({ last_row_id: null, at: [], missing: [], keyless: [] });

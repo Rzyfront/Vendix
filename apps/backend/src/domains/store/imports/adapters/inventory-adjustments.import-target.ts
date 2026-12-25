@@ -66,9 +66,10 @@ import {
   sameDecimal,
 } from '../revert/posterior-activity.probe';
 import { textKey } from '../match/import-existing.core';
+import type { ImportShownStock } from '../match/import-existing-choice';
 import type { ImportExistingVerdict } from '../match/import-existing.types';
 import { IMPORT_OUTCOME_CODES } from '../outcomes/import-row-outcomes.types';
-import { STAGING_IGNORED_TABLE_STATUSES, isStagingTableReplaced } from '../staging/staging.types';
+import { STAGING_IGNORED_TABLE_STATUSES, STAGING_REPLACED_BY_KEY, isStagingTableReplaced } from '../staging/staging.types';
 import type { ImportRunStockPreview, RunStockCatalog, RunStockOwner } from './import-run-stock.preview';
 
 /**
@@ -357,6 +358,24 @@ export interface InitialStockLine {
   emits: boolean;
 }
 
+/** One count over a product the store has, before loading (§18.4.3). */
+export interface ExistingCountLine {
+  row_id: number;
+  /** Units it adds (surplus) or takes (shrinkage). */
+  change: number;
+  /** Cost the writer values them at (0 = none). */
+  unit_cost: number;
+}
+
+/** A repeated product whose quantity the load sets, in `import_staging_rows r`. */
+const CHOSEN_COUNT = Prisma.sql`(r."excluded" = false AND r."action" = 'update' AND r."matched_by" IS NOT NULL
+  AND r."existing_choice" IN ('update', 'replace') AND r."status" IN ('valid', 'warning')
+  AND r."raw" #> '{shown,count}' IS NOT NULL)`;
+
+/** The quantity of a repeated product moves nothing. */
+const STOCK_STAYS = 'stock_not_loaded';
+const COUNT_EXCLUDED = 'count_excluded';
+
 /** What the run says of a stock row besides the row itself. */
 interface RunStockFacts {
   owners: RunStockCatalog['owners'];
@@ -496,7 +515,7 @@ function chosenValue(chosen: unknown): string | null {
 }
 
 /** Key of one stock position: (product, variant, location). */
-function stockKey(product: ProductRef, locationId: number): string {
+function stockKey(product: Pick<ProductRef, 'product_id' | 'variant_id'>, locationId: number): string {
   return `${product.product_id}:${product.variant_id ?? 'base'}:${locationId}`;
 }
 
@@ -701,7 +720,8 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
    * As the rule of the repeated rows, capitals and outer spaces do not matter;
    * the SKU written exactly the same wins, and without one several SKUs that
    * only differ in that are nobody's. `runId`: marks what that run created, or
-   * the other part of its same file («Dividir»).
+   * brought back after an undo had archived it (u6-17), it or the other part
+   * of its same file («Dividir»).
    */
   protected async loadCatalog(
     db: Pick<Db, '$queryRaw'>,
@@ -721,7 +741,9 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
           ? Prisma.sql`false`
           : Prisma.sql`EXISTS (SELECT 1 FROM "import_run_items" own
               WHERE own."run_id" = ANY(${runIds}::int[]) AND ${tenantSql(store, 'own')}
-                AND own."entity" = ${entity} AND own."entity_id" = ${id} AND own."action" = 'created')`;
+                AND ((own."entity" = ${entity} AND own."entity_id" = ${id} AND own."action" = 'created')
+                  OR (own."entity" = 'products' AND own."entity_id" = p."id" AND own."action" = 'updated'
+                    AND own."before" ->> 'state' = 'archived')))`;
       const found = await rows<{
         id: number;
         sku: string;
@@ -1265,10 +1287,103 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       asks = !!found?.yes;
     } else {
       const created = await this.created?.read(storeId, runId);
-      asks = !!created?.column.some((row) => row.table_id === String(table.id));
+      asks =
+        !!created?.column.some((row) => row.table_id === String(table.id)) ||
+        (await this.countsOfTable(db, storeId, runId, table.id));
     }
     if (!asks) return null;
     return { options: locations.map((l) => ({ value: String(l.id), label: l.name, description: l.code })), unavailable };
+  }
+
+  /** Some repeated product of the table sets its stock («Actualizar», «Reemplazar»). */
+  private async countsOfTable(db: Db, storeId: number, runId: number, tableId: bigint): Promise<boolean> {
+    const [found] = await rows<{ yes: boolean }>(
+      db,
+      importScopedSql`SELECT EXISTS (SELECT 1 FROM "import_staging_rows" r
+        WHERE ${tenantSql({ store_id: storeId }, 'r')} AND r."run_id" = ${runId} AND r."table_id" = ${tableId}
+          AND ${CHOSEN_COUNT}) AS yes`,
+    );
+    return !!found?.yes;
+  }
+
+  // ── Stock of the products the store already has (§18.4.3) ──────────────────
+
+  /**
+   * The count each repeated product of a table asks for, at its warehouse and
+   * over the stock of now: the «antes y después» of the preview. Read-only.
+   * `issue`: why it moves nothing.
+   */
+  async existingCounts(
+    storeId: number,
+    runId: number,
+    tableId: string,
+    counts: readonly { row_id: number; sku: string; quantity: number }[],
+  ): Promise<Map<number, { stock?: ImportShownStock; issue?: ImportRowIssue }>> {
+    const db = this.prisma.withoutScope() as unknown as Db;
+    const out = new Map<number, { stock?: ImportShownStock; issue?: ImportRowIssue }>();
+    if (counts.length === 0) return out;
+    const catalog = await this.loadCatalog(db, storeId, counts.map((count) => count.sku), null);
+    const decisions = (await this.prisma.import_decisions.findMany({
+      where: { run_id: runId, status: 'resolved' },
+      select: { kind: true, chosen: true, table_id: true },
+    })) as { kind: string; chosen: unknown; table_id: bigint | null }[];
+    const decided = decisionReader(decisions.map((d) => ({ ...d, table_id: d.table_id === null ? null : String(d.table_id) })));
+    const excluded = decided(INVENTORY_APPROVAL_DECISION.kind, tableId) === INVENTORY_APPROVAL_DECISION.exclude;
+    const { location, issue: nowhere } = this.resolveLocation(catalog, null, decided('location', tableId));
+    const found: { row_id: number; quantity: number; sku: string; product: ProductRef }[] = [];
+    for (const { row_id, sku, quantity } of counts) {
+      const product = catalog.products.get(sku);
+      if (excluded) out.set(row_id, { issue: issue('stock_quantity', COUNT_EXCLUDED, 'Elegiste no cargar los conteos: su inventario no cambia.', 'warning') });
+      else if (!Number.isInteger(quantity) || quantity < 0) {
+        out.set(row_id, { issue: issue('stock_quantity', 'invalid', 'La cantidad contada debe ser un número entero mayor o igual a 0') });
+      } else if (!product || 'error' in product) {
+        out.set(row_id, { issue: issue('stock_quantity', STOCK_STAYS, `Su inventario no cambia: ${product?.error ?? 'el producto ya no está activo'}`, 'warning') });
+      } else if (!location) {
+        out.set(row_id, { issue: { ...(nowhere as ImportRowIssue), field: 'stock_quantity', severity: 'warning' } });
+      } else found.push({ row_id, quantity, sku, product });
+    }
+    if (!location || found.length === 0) return out;
+    const stocks = await rows<{ product_id: number; variant_id: number | null; quantity: number }>(
+      db,
+      importScopedSql`
+        SELECT s."product_id", s."product_variant_id" AS variant_id, s."quantity_on_hand" AS quantity
+        FROM "stock_levels" s JOIN "products" p ON p."id" = s."product_id"
+        WHERE ${tenantSql({ store_id: storeId }, 'p')} AND s."location_id" = ${location.id}
+          AND s."product_id" = ANY(${[...new Set(found.map(({ product }) => product.product_id))]}::int[])`,
+    );
+    const onHand = new Map(stocks.map((s) => [stockKey({ product_id: toId(s.product_id), variant_id: s.variant_id === null ? null : toId(s.variant_id) }, location.id), toNum(s.quantity)]));
+    for (const { row_id, quantity, sku, product } of found) {
+      const before = onHand.get(stockKey(product, location.id)) ?? 0;
+      out.set(row_id, {
+        ...(before === quantity
+          ? {}
+          : { stock: { sku, product_id: product.product_id, variant_id: product.variant_id, location_id: location.id, location: location.name, before, after: quantity } }),
+      });
+    }
+    return out;
+  }
+
+  /** Every count of a run over products the store has, with what its entry will be worth. */
+  async existingCountPlan(storeId: number, runId: number): Promise<ExistingCountLine[]> {
+    const found = await rows<{ row_id: bigint | number; change: number; unit_cost: string | null }>(
+      this.prisma.withoutScope() as unknown as Db,
+      importScopedSql`
+        SELECT r."id" AS row_id,
+          (r."raw" #>> '{shown,stock,after}')::int - (r."raw" #>> '{shown,stock,before}')::int AS change,
+          COALESCE(NULLIF(s."cost_per_unit", 0), NULLIF(v."cost_price", 0), p."cost_price", 0)::text AS unit_cost
+        FROM "import_staging_rows" r
+        JOIN "import_tables" t ON t."id" = r."table_id" AND t."run_id" = r."run_id"
+        JOIN "products" p ON p."id" = (r."raw" #>> '{shown,stock,product_id}')::int AND ${tenantSql({ store_id: storeId }, 'p')}
+        LEFT JOIN "product_variants" v ON v."id" = (r."raw" #>> '{shown,stock,variant_id}')::int AND v."product_id" = p."id"
+        LEFT JOIN "stock_levels" s ON s."product_id" = p."id" AND s."product_variant_id" IS NOT DISTINCT FROM v."id"
+          AND s."location_id" = (r."raw" #>> '{shown,stock,location_id}')::int
+        WHERE ${tenantSql({ store_id: storeId }, 'r')} AND r."run_id" = ${runId} AND ${CHOSEN_COUNT}
+          AND r."raw" #> '{shown,stock}' IS NOT NULL
+          AND t."target_key" = 'products' AND t."status" <> ALL(${[...STAGING_IGNORED_TABLE_STATUSES]}::text[])
+          AND COALESCE(t."decided_by" ->> ${STAGING_REPLACED_BY_KEY}, '') = ''
+        ORDER BY r."id"`,
+    );
+    return found.map((line) => ({ row_id: Number(line.row_id), change: toNum(line.change), unit_cost: Number(line.unit_cost ?? 0) }));
   }
 
   /** The warehouse chosen for a table (or the one its open card asks to replace) when it is not active. */
@@ -1867,6 +1982,20 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     return out;
   }
 
+  /** A count over a product that never had stock at the warehouse: the writer asks for its row, at 0. */
+  private async ensureStockLevel(tx: Db, storeId: number, product: ProductRef, locationId: number): Promise<void> {
+    await importScopedExecuteRaw(
+      tx,
+      importScopedSql`INSERT INTO "stock_levels" ("product_id", "product_variant_id", "location_id")
+        SELECT p."id", ${product.variant_id}::int, l."id" FROM "products" p
+        JOIN "inventory_locations" l ON l."id" = ${locationId} AND l."store_id" = p."store_id"
+        WHERE p."id" = ${product.product_id} AND ${tenantSql({ store_id: storeId }, 'p')} AND NOT EXISTS (
+          SELECT 1 FROM "stock_levels" s WHERE s."product_id" = p."id" AND s."location_id" = l."id"
+            AND s."product_variant_id" IS NOT DISTINCT FROM ${product.variant_id}::int)
+        ON CONFLICT DO NOTHING`,
+    );
+  }
+
   /**
    * Writes one row with the shared writer and captures its effects in the
    * same transaction (§9.2): layers and cost columns read before and after,
@@ -1891,6 +2020,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     result: AdjustmentTransactionResult;
   }> {
     const { organizationId, storeId, product, locationId, plan } = input;
+    if (plan.movement === 'stock_count') await this.ensureStockLevel(tx, storeId, product, locationId);
     const org: ImportTenantScope = { organization_id: organizationId };
     const scope = {
       organizationId,

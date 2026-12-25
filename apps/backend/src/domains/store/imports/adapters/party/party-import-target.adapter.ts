@@ -32,6 +32,7 @@ import {
   type MovementKind,
   type RevertOutcome as RevertOutcomeV2,
 } from '../../contracts/imports-contract';
+import { takenKeys, type ImportReturnedKey } from '../../match/import-taken-keys';
 import {
   PosteriorActivityProbe,
   mergeLaterActivity,
@@ -295,9 +296,18 @@ export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
    * Never writes. A database error propagates: inside the Serializable
    * transaction it already aborted it, so «free» would be a lie.
    */
-  override async laterActivity(
+  override laterActivity(
     items: ImportRunItemV2[],
     ctx: RevertCtx,
+  ): Promise<LaterActivity[]> {
+    return this.probeItems(items, ctx, false);
+  }
+
+  /** `undoing`: right before writing, so nothing of the run is still to be undone apart from `items`. */
+  private async probeItems(
+    items: ImportRunItemV2[],
+    ctx: RevertCtx,
+    undoing: boolean,
   ): Promise<LaterActivity[]> {
     const mine = items.filter(
       (item) =>
@@ -354,7 +364,20 @@ export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
         ),
       );
     }
-    return mergeLaterActivity(...signals);
+    const found = mergeLaterActivity(...signals);
+    if (own.length === 0) return found;
+    const blocked = new Set(found.map((signal) => signal.item_id));
+    const keys = await this.returnedKeys(own.filter((item) => !blocked.has(item.id)), probe.run, ctx);
+    return mergeLaterActivity(found, await takenKeys(ctx, own, blocked, keys, undoing));
+  }
+
+  /** Keys of a record its undo gives back, with who has them today; none here. */
+  protected returnedKeys(
+    _items: ImportRunItemV2[],
+    _run: PosteriorActivityProbe['run'],
+    _ctx: RevertCtx,
+  ): Promise<ImportReturnedKey[]> {
+    return Promise.resolve([]);
   }
 
   /**
@@ -521,7 +544,7 @@ export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
       );
     }
     const signals = new Map(
-      (await this.laterActivity(items, ctx)).map((signal) => [
+      (await this.probeItems(items, ctx, true)).map((signal) => [
         signal.item_id,
         signal,
       ]),
@@ -1061,11 +1084,7 @@ function reactivationValidation(
   };
 }
 
-/**
- * `before` written by `applyReactivations` from the state an undo writes:
- * only `state`, with that value (a writer's `updated` item snapshots more
- * columns).
- */
+/** The import brought back a record an undo had archived, alone or with its new values. */
 function isReactivationBefore(
   before: Record<string, unknown> | null,
   archivedState: string,
@@ -1073,7 +1092,6 @@ function isReactivationBefore(
   return (
     before !== null &&
     typeof before === 'object' &&
-    Object.keys(before).length === 1 &&
     before.state === archivedState
   );
 }

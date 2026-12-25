@@ -4,12 +4,13 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { DOCUMENT_TYPE_CODES } from '@common/constants/document-types';
 import type { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import type { BulkImportEntityHandler } from '../../../bulk-import/bulk-import.types';
-import { importScopedQueryRaw, importScopedSql, tenantSql } from '../../common/import-tenant-sql';
-import type { ApplyCtx, ImportValidateScope } from '../../contracts/import-target-handler.types';
+import type { ApplyCtx, ImportValidateScope, RevertCtx } from '../../contracts/import-target-handler.types';
 import type {
   FieldSpec,
   ImportRowIssue,
   ImportRowValidation,
+  ImportRunEffect,
+  ImportRunItem,
   ImportStagingRow,
 } from '../../contracts/imports-contract';
 import {
@@ -23,11 +24,11 @@ import {
   sameDocument,
   textKey,
   type TypedDocument,
+  type ExistingCandidate,
   type ExistingKey,
 } from '../../match/import-existing.core';
 import {
   candidatesOf,
-  documentSql,
   loadReadScope,
   partiesWithDocument,
   readExistingSuppliers,
@@ -42,12 +43,15 @@ import {
   type ImportExistingVerdicts,
   type ImportMatchRow,
 } from '../../match/import-existing.types';
-import type { CreatedDependentsSpec } from '../../revert/posterior-activity.probe';
+import { givesBack, type ImportReturnedKey } from '../../match/import-taken-keys';
+import { fileRowOf, fileRowsWith, sameDocumentRows, type ImportFileRepeatHooks, type ImportFileScope } from '../../match/import-file-repeats';
+import type { CreatedDependentsSpec, PosteriorActivityProbe } from '../../revert/posterior-activity.probe';
 import {
   canonicalPartyDocument,
   isEmptyValue,
   type PartyDocumentFields,
 } from './import-party-document';
+import { withdrawAddresses } from './party-existing-address';
 import {
   PartyImportTargetAdapter,
   profileSynonyms,
@@ -129,7 +133,7 @@ export const SUPPLIER_PROBE_DEPENDENTS: CreatedDependentsSpec = {
   ],
 };
 
-const DOCUMENT: PartyDocumentFields = {
+export const SUPPLIER_DOCUMENT: PartyDocumentFields = {
   type: 'document_type',
   number: 'tax_id',
   dv: 'verification_digit',
@@ -195,8 +199,8 @@ interface SupplierByDocument {
 }
 
 /** Document of a row or of a stored supplier, to compare it: a NIT without its DV, any other as written. */
-function supplierDocument(data: Record<string, unknown>): TypedDocument {
-  const { number, type } = canonicalPartyDocument(data, DOCUMENT, 'nit_when_hyphenated');
+export function supplierDocument(data: Record<string, unknown>): TypedDocument {
+  const { number, type } = canonicalPartyDocument(data, SUPPLIER_DOCUMENT, 'nit_when_hyphenated');
   return { number: type === 'NIT' ? number : number && String(data.tax_id), type };
 }
 
@@ -219,10 +223,13 @@ const alphanumeric = (value: string): string =>
  * - Undo: a created supplier is archived (`state = archived`, same as
  *   «Eliminar») unless a document of the organization uses it; an updated one
  *   gets its previous values back while nobody changed it after the import.
- *   The address is edited in place by the writer and is not restored.
+ *   The address is edited in place by the legacy writer and is not restored; a
+ *   chosen row («Actualizar», «Reemplazar») gives the supplier another one, so
+ *   the previous one comes back.
  */
-export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter implements ImportExistingHooks {
+export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter implements ImportExistingHooks, ImportFileRepeatHooks {
   readonly derivedFields = ['code'] as const;
+  readonly fileRepeatCodes = ['tax_id_repeated_in_file'] as const;
 
   constructor(inner: BulkImportEntityHandler, prisma: StorePrismaService) {
     super(inner, prisma, {
@@ -264,7 +271,7 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter imple
       archive: () => ({ state: 'archived' }),
       // Checked organization-wide by `probe`.
       dependents: [],
-      document: DOCUMENT,
+      document: SUPPLIER_DOCUMENT,
       untypedDocument: 'nit_when_hyphenated',
       tenantWhere: visibleSuppliersWhere,
       probe: SUPPLIER_PROBE_DEPENDENTS,
@@ -274,6 +281,34 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter imple
         activeState: 'active',
       },
     });
+  }
+
+  /** Code and tax id the suppliers had before; the code of an archived one is not free either. */
+  protected override async returnedKeys(
+    items: ImportRunItem[],
+    run: PosteriorActivityProbe['run'],
+    ctx: RevertCtx,
+  ): Promise<ImportReturnedKey[]> {
+    const documentOf = (values: Record<string, unknown> | null): TypedDocument => ({
+      number: (values?.tax_id as string | null) ?? null,
+      type: (values?.document_type as string | null) ?? null,
+    });
+    const codes = items.filter((item) => givesBack(item, 'code'));
+    const taxIds = items.filter((item) => givesBack(item, 'tax_id') && !sameDocument(documentOf(item.before), documentOf(item.after)));
+    if (codes.length + taxIds.length === 0) return [];
+    const found = await readExistingSuppliers(ctx.tx as unknown as ExistingRawClient, run, {
+      codes: codes.map((item) => textKey(item.before?.code)),
+      tax_ids: taxIds.flatMap((item) => documentForms(documentOf(item.before))),
+      names: [],
+    });
+    const owners = (item: ImportRunItem, candidates: readonly ExistingCandidate[]) =>
+      candidates
+        .filter((c) => c.id !== item.entity_id)
+        .map((c) => ({ entity: this.key, id: c.id, ref: { ref_table: 'suppliers', ref_id: c.id } }));
+    return [
+      ...codes.map((item) => ({ item, field: 'code', owners: owners(item, candidatesOf(found.code, [textKey(item.before?.code)])) })),
+      ...taxIds.map((item) => ({ item, field: 'tax_id', owners: owners(item, partiesWithDocument(found.tax_id, documentOf(item.before)).filter((c) => c.active)) })),
+    ];
   }
 
   override async validateRows(
@@ -296,19 +331,14 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter imple
       active.map((v) => v.row_id),
     );
     if (importKeepsExisting(scope.movement)) {
-      // A NIT of the store is «Ya existe» there; what is left are the rows of the file.
-      return this.withReactivation(
-        await this.warnSameNitInFile(validations, dataById, scope),
-        scope,
-        new Map(),
-        ['exists_in_store'],
-      );
+      // A NIT of the store is «Ya existe» there; the other rows of the file with it are in `fileRepeats`.
+      return this.withReactivation(validations, scope, new Map(), ['exists_in_store']);
     }
     const documents = new Map<number, { number: string; nitWithDv: string | null }>();
     for (const validation of active) {
       const data = dataById.get(validation.row_id);
       if (!data) continue;
-      const doc = canonicalPartyDocument(data, DOCUMENT, 'nit_when_hyphenated');
+      const doc = canonicalPartyDocument(data, SUPPLIER_DOCUMENT, 'nit_when_hyphenated');
       if (!doc.number) continue;
       documents.set(validation.row_id, {
         number: alphanumeric(doc.number),
@@ -358,7 +388,7 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter imple
   /** A supplier without a code takes its NIT, without separators nor verification digit. */
   deriveKeys(data: Record<string, unknown>): { data: Record<string, unknown>; issue?: ImportRowIssue } {
     if (!isEmptyValue(data.code)) return { data };
-    const doc = canonicalPartyDocument(data, DOCUMENT, 'nit_when_hyphenated');
+    const doc = canonicalPartyDocument(data, SUPPLIER_DOCUMENT, 'nit_when_hyphenated');
     // `9001234567` typed with its verification digit glued, and nowhere else.
     const number =
       (doc.dv === null && nitWithGluedDv(doc.number, doc.type)) || nitBeforeHyphen(data.tax_id, doc.type) || doc.number;
@@ -381,76 +411,29 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter imple
     return this.compareExisting(ctx.tx as unknown as ExistingRawClient, loadReadScope(ctx), rows);
   }
 
-  /** Rows of the table with the NIT of `rows`: each one warns about the others. */
-  async rowsTogether(rows: ImportMatchRow[], scope: ImportValidateScope): Promise<number[]> {
-    const documents = rows.map((row) => supplierDocument(row.data));
-    return (await this.rowsWithDocument(documents, scope)).map((row) => row.id);
+  /** A supplier depends on no other row: the ones with its NIT are only noticed (`fileRepeats`). */
+  rowsTogether(): Promise<number[]> {
+    return Promise.resolve([]);
   }
 
-  /** Rows of the table that are not excluded and carry one of `documents`. */
-  private async rowsWithDocument(
-    documents: readonly TypedDocument[],
-    scope: ImportValidateScope,
-  ): Promise<{ id: number; row_number: number; action: string; code: string | null; document: TypedDocument }[]> {
-    const forms = [...new Set(documents.flatMap(documentForms))];
-    if (scope.run_id === undefined || forms.length === 0) return [];
-    const { store_id } = requestReadScope(this.key);
-    const found = await importScopedQueryRaw<
-      { id: bigint | number; row_number: number; action: string; data: Record<string, unknown> | null }[]
-    >(
-      this.prisma.withoutScope() as unknown as ExistingRawClient,
-      importScopedSql`
-        SELECT r."id", r."row_number", r."action", r."data" FROM "import_staging_rows" r
-        WHERE ${tenantSql({ store_id }, 'r')} AND r."run_id" = ${scope.run_id}
-          AND r."table_id"::text = ${scope.table_id} AND r."excluded" = false
-          AND ${documentSql(Prisma.sql`r."data" ->> 'tax_id'`, forms)}
-        ORDER BY r."row_number", r."id"`,
-    );
-    return found
-      .map(({ id, row_number, action, data }) => ({
-        id: Number(id),
-        row_number,
-        action,
-        code: textKey(data?.code),
-        document: supplierDocument(data ?? {}),
-      }))
-      .filter((row) => documents.some((document) => sameDocument(document, row.document)));
-  }
-
-  /** Two rows to create with one NIT and two codes: both are created, and the person knows. */
-  private async warnSameNitInFile(
-    validations: ImportRowValidation[],
-    dataById: Map<number, Record<string, unknown>>,
-    scope: ImportValidateScope,
-  ): Promise<ImportRowValidation[]> {
-    const own = new Map(
-      validations.flatMap((v) => {
-        const data = dataById.get(v.row_id);
-        return v.action === 'skip' || !data ? [] : [[v.row_id, { code: textKey(data.code), document: supplierDocument(data) }] as const];
-      }),
-    );
-    const found = (await this.rowsWithDocument([...own.values()].map((row) => row.document), scope)).filter((row) => row.action !== 'skip');
-    if (found.length === 0) return validations;
-    return validations.map((validation) => {
-      const row = own.get(validation.row_id);
-      const other =
-        row?.code &&
-        found.find((o) => o.id !== validation.row_id && !!o.code && o.code !== row.code && sameDocument(o.document, row.document));
-      if (!other) return validation;
-      return recomputeValidation(
-        validation,
-        [
-          ...validation.issues,
-          {
-            field: 'tax_id',
-            code: 'tax_id_repeated_in_file',
-            message: `La fila ${other.row_number} trae el mismo NIT con otro código: son dos proveedores distintos para Vendix. Si es el mismo, excluye una de las dos.`,
-            severity: 'warning',
-          },
-        ],
-        scope.movement,
-      );
+  /** Two rows of the file to create with one NIT and two codes: both are created, and the person knows. */
+  async fileRepeats(scope: ImportFileScope): Promise<Map<number, ImportRowIssue>> {
+    const rows = await fileRowsWith(this.prisma.withoutScope() as unknown as ExistingRawClient, scope, 'tax_id');
+    const pairs = sameDocumentRows(rows, supplierDocument, (row, other) => {
+      const [code, theirs] = [textKey(row.data.code), textKey(other.data.code)];
+      return !!code && !!theirs && code !== theirs;
     });
+    return new Map(
+      [...pairs].map(([id, { row, other }]) => [
+        id,
+        {
+          field: 'tax_id',
+          code: this.fileRepeatCodes[0],
+          message: `La ${fileRowOf(other, row)} trae el mismo NIT con otro código: son dos proveedores distintos para Vendix. Si es el mismo, excluye una de las dos.`,
+          severity: 'warning' as const,
+        },
+      ]),
+    );
   }
 
   private async compareExisting(
@@ -496,6 +479,11 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter imple
     return out;
   }
 
+  /** The address a repeated row added goes with its item (§18.4.3). */
+  protected override revertEffects(item: ImportRunItem, effects: ImportRunEffect[], ctx: RevertCtx): Promise<void> {
+    return withdrawAddresses(effects, item.store_id, ctx);
+  }
+
   async describeExisting(
     rows: { id: number; existing_id: number; data: Record<string, unknown> }[],
     ctx: ApplyCtx,
@@ -536,7 +524,7 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter imple
   ): boolean {
     const stored = canonicalPartyDocument(
       { tax_id: supplier.tax_id, document_type: supplier.document_type },
-      DOCUMENT,
+      SUPPLIER_DOCUMENT,
       'nit_when_hyphenated',
     );
     if (!stored.number) return false;

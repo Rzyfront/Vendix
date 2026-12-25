@@ -57,13 +57,29 @@ import {
   type ExistingRawClient,
   type ExistingReadScope,
 } from '../match/import-existing.reader';
-import type { AdoptedRows, ImportAdoptionHook, InterruptedRows } from '../match/import-interrupted';
+import { givesBack, takenKeys, type ImportReturnedKey } from '../match/import-taken-keys';
+import type { AdoptedRows, ImportAdoptionHook, ImportOriginals, InterruptedRows } from '../match/import-interrupted';
+import {
+  IMPORT_CHOSEN_STOCK_MOVEMENT,
+  isChangingChoice,
+  isChosenRow,
+  shownChanges,
+  shownCountRow,
+  type ImportChoiceHooks,
+  type ImportChosenRow,
+  type ImportChosenScope,
+  type ImportExistingPlan,
+} from '../match/import-existing-choice';
+import { fileRowOf, fileRowsWith, type ImportFileRepeatHooks, type ImportFileRow, type ImportFileScope } from '../match/import-file-repeats';
+import { writeChosenRows } from '../apply/import-chosen-rows';
+import type { ImportApplyPageCtx, ImportApplyRowResult } from '../apply/import-apply.types';
 import {
   isLeftOutRow,
   type ImportExistingDetail,
   type ImportExistingHooks,
   type ImportExistingVerdicts,
   type ImportMatchRow,
+  type ImportTogetherScope,
 } from '../match/import-existing.types';
 import {
   IMPORT_TARGET_MOVEMENTS,
@@ -93,6 +109,7 @@ import {
   type VariantReference,
 } from '../revert/variant-references';
 import { newProductTracks } from './import-run-stock.preview';
+import { ProductsExistingWriter, type ProductExistingUnit, type ProductsChoiceServices } from './products-existing.writer';
 import {
   BulkImportTargetAdapter,
   computeImportAfterHash,
@@ -178,6 +195,9 @@ import {
  *   reactivated → archived again while nobody changed its state and no live
  *   foreign product uses it.
  */
+
+/** Notice of a SKU two sheets of the file bring (u6-17). */
+const SKU_REPEATED_IN_FILE = 'sku_repeated_in_file';
 
 // ─── Fields and relations ──────────────────────────────────────────────────
 
@@ -371,6 +391,8 @@ export interface ProductsApplyRowResult extends ApplyRowResult {
    * single owner (a B row with several variants from one cell).
    */
   stock_sku?: string;
+  /** The import brought the product back after an undo archived it: its stock is loaded as a new one's. */
+  reactivated?: true;
 }
 
 /** One item written by {@link ProductsImportTargetAdapter.prepareReferences}. */
@@ -387,6 +409,8 @@ export interface ProductsStockRow {
   row_ref: string;
   group_key: string;
   data: { sku: string; quantity: number; unit_cost?: number };
+  /** When it is not the one of the «Cantidad» column. */
+  movement?: MovementKind;
 }
 
 /** One product group of the preview: what the writer will build. */
@@ -1537,6 +1561,9 @@ async function readCosts(db: Db, storeId: number, productIds: number[]): Promise
 
 /** What a column has is what the writer was given; nothing given, nothing to compare. */
 const savedText = (saved: unknown, sent: unknown): boolean => sent === undefined || nameKey(saved) === nameKey(sent);
+/** The attributes the writer was given, whatever the order they come back in. */
+const sameAttributes = (saved: unknown, sent: Record<string, string>): boolean =>
+  hashOf({ attributes: jsonSafe(saved ?? {}) }) === hashOf({ attributes: jsonSafe(sent) });
 /** The same, but for the cents the column rounds. */
 const savedNumber = (saved: unknown, sent: unknown): boolean =>
   sent === undefined || (saved !== null && saved !== undefined && Math.abs(Number(saved) - Number(sent)) <= 0.0051);
@@ -1545,8 +1572,15 @@ const savedCost = (saved: unknown, sent: unknown): boolean => saved === null || 
 
 // ─── Adapter ─────────────────────────────────────────────────────────────────
 
-export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportExistingHooks, ImportAdoptionHook {
+export class ProductsImportTargetAdapter
+  implements ImportTargetHandler, ImportExistingHooks, ImportAdoptionHook, ImportChoiceHooks, ImportFileRepeatHooks
+{
   readonly derivedFields = ['sku'] as const;
+  readonly fileRepeatCodes = [SKU_REPEATED_IN_FILE] as const;
+
+  private readonly existing: ProductsExistingWriter;
+  /** Repeated products each run changed, until their page commits. */
+  private readonly changedProducts = new Map<string, Set<number>>();
 
   private readonly validator: ProductsRowValidator;
 
@@ -1568,8 +1602,11 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportE
     private readonly prisma: StorePrismaService,
     private readonly writer: Pick<ProductsBulkService, 'uploadProducts'>,
     private readonly parsers: ProductTreeParsers,
+    /** Missing only where nobody changes a repeated product (classification, specs). */
+    private readonly choice?: ProductsChoiceServices,
   ) {
     this.validator = new ProductsRowValidator(handler, prisma, parsers);
+    this.existing = new ProductsExistingWriter({ parsers, readProducts, readVariants, undoArchived: undoArchivedIds, taxIds: (...args) => this.taxIds(...args), services: choice });
   }
 
   /** D13: only stock and accounting are high impact; the quantity column has its own card. */
@@ -1631,6 +1668,160 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportE
     return groups.filter((group) => group.row_ids.some((id) => ids.has(id))).flatMap((group) => group.row_ids);
   }
 
+  // ── Repeated rows the person chose to change (§18.4.3) ─────────────────────
+
+  /** A product takes one choice with all its rows. */
+  choiceGroup(stagingRows: ImportMatchRow[], scope: ImportTogetherScope): Promise<number[]> {
+    return this.rowsTogether(stagingRows, scope);
+  }
+
+  async planExisting(chosen: ImportChosenRow[], scope: ImportChosenScope, ctx: ApplyCtx): Promise<Map<number, ImportExistingPlan>> {
+    if (chosen.length === 0) return new Map();
+    const own: ImportValidateScope = { table_id: String(chosen[0].table_id), run_id: ctx.snapshot.run_id };
+    const anchor = await this.validator.loadAnchor(chosen.map((row) => row.id), own);
+    const tree = await this.validator.tree(chosen, chosen, own, anchor);
+    // A page may cut a product: its other rows count, and only the ones asked get an answer.
+    const asked = new Map(chosen.map((row) => [row.id, row]));
+    const missing = tree.groups.filter((group) => group.row_ids.some((id) => asked.has(id))).flatMap((group) => group.row_ids.filter((id) => !asked.has(id)));
+    const others = await this.chosenByIds(missing, ctx);
+    return this.existing.plan(this.unitsOf([...chosen, ...others], tree.groups), scope, ctx);
+  }
+
+  async applyExisting(chosen: ImportChosenRow[], scope: ImportChosenScope, ctx: ApplyCtx): Promise<ImportApplyRowResult[]> {
+    if (chosen.length === 0) return [];
+    this.assertTenant(ctx);
+    const units = this.unitsOf(chosen, (await this.pageTree(chosen, ctx)).whole);
+    const byFirst = new Map(units.map((unit) => [unit.rows[0].id, unit]));
+    const results = await writeChosenRows(units.map((unit) => unit.rows), ctx, this.existing.writer(byFirst, scope, ctx));
+    const written = new Set(results.flatMap((r) => (r.status === 'updated' && (r.items?.length ?? 0) > 0 ? [Number(r.row_id)] : [])));
+    const changed = chosen.flatMap((row) => (written.has(row.id) && row.existing_id ? [row.existing_id] : []));
+    if (changed.length > 0) this.changedProducts.set(ctx.run_public_id, new Set([...(this.changedProducts.get(ctx.run_public_id) ?? []), ...changed]));
+    return results;
+  }
+
+  /** The search index reads again the products the page changed. */
+  async afterCommit(runPublicId: string, { store_id, organization_id }: { store_id: number; organization_id: number }): Promise<void> {
+    const changed = this.changedProducts.get(runPublicId);
+    this.changedProducts.delete(runPublicId);
+    if (changed) this.choice?.announceChanges({ store_id, organization_id }, [...changed]);
+  }
+
+  /** The products of a page and their variants, before its writer commits on its own (§13.4). */
+  async originalsOf(stagingRows: ImportStagingRow[], ctx: ApplyCtx): Promise<ImportOriginals> {
+    const storeId = ctx.snapshot.store_id;
+    const productIds = [...new Set(stagingRows.flatMap((row) => (row.existing_id ? [Number(row.existing_id)] : [])))];
+    return {
+      products: Object.fromEntries(await readProducts(ctx.tx, storeId, productIds)),
+      [PROBE_VARIANT_ENTITY]: Object.fromEntries(await readVariants(ctx.tx, storeId, { productIds })),
+    };
+  }
+
+  /** `chosen` by product of the file, the row of the product first. */
+  private unitsOf(chosen: readonly ImportChosenRow[], groups: readonly ProductsPreviewGroup[]): ProductExistingUnit[] {
+    const byId = new Map(chosen.map((row) => [row.id, row]));
+    const seen = new Set<number>();
+    const units: ProductExistingUnit[] = [];
+    for (const group of groups) {
+      const found = group.row_ids.flatMap((id) => byId.get(id) ?? []);
+      if (found.length === 0) continue;
+      const own = found.filter((row) => row.existing_id === found[0].existing_id);
+      own.forEach((row) => seen.add(row.id));
+      units.push({
+        rows: own,
+        head: group.node.store_parent_id ? null : (own.find((row) => row.id === group.head_row_id) ?? null),
+        variants: group.node.variants.flatMap((item, i) => {
+          const row = own.find((r) => r.id === group.variant_row_ids[i]);
+          return row ? [{ row, item }] : [];
+        }),
+      });
+    }
+    for (const row of chosen) {
+      if (seen.has(row.id)) continue;
+      // A variant whose product is not in the file, nor live in the store.
+      const variant = filled(row.data, 'parent_sku');
+      units.push({ rows: [row], head: variant ? null : row, variants: variant ? [{ row, item: null }] : [] });
+    }
+    return units;
+  }
+
+  private async chosenByIds(ids: readonly number[], ctx: ApplyCtx): Promise<ImportChosenRow[]> {
+    if (ids.length === 0) return [];
+    const found = await ctx.tx.import_staging_rows.findMany({
+      where: { id: { in: ids.map(BigInt) }, run_id: ctx.snapshot.run_id, store_id: ctx.snapshot.store_id },
+      orderBy: { id: 'asc' },
+    });
+    return found.flatMap((row): ImportChosenRow[] =>
+      row.matched_by && row.existing_id && isChangingChoice(row.existing_choice)
+        ? [
+            {
+              id: Number(row.id),
+              table_id: String(row.table_id),
+              row_ref: row.row_ref,
+              row_number: row.row_number,
+              data: (row.data ?? {}) as Record<string, unknown>,
+              action: 'update',
+              status: 'valid',
+              issues: [],
+              existing_id: row.existing_id,
+              group_key: row.group_key,
+              matched_by: row.matched_by,
+              existing_choice: row.existing_choice,
+              choice: row.existing_choice,
+            },
+          ]
+        : [],
+    );
+  }
+
+  /**
+   * One SKU in two sheets of the file: both rows look new and the second one
+   * would end in an error. Said in the preview; inside one sheet the
+   * duplicates of the table already ask.
+   */
+  async fileRepeats(scope: ImportFileScope): Promise<Map<number, ImportRowIssue>> {
+    const out = new Map<number, ImportRowIssue>();
+    if (scope.table_ids.length < 2) return out;
+    const db = this.prisma.withoutScope() as unknown as ExistingRawClient;
+    const found = await fileRowsWith(db, scope, null);
+    const skusOf = this.skusOfSheets(found);
+    const first = new Map<string, ImportFileRow>();
+    for (const row of found) {
+      for (const sku of skusOf.get(row.id) ?? []) {
+        const key = textKey(sku) as string;
+        const other = first.get(key);
+        if (!other) first.set(key, row);
+        if (!other || other.table_id === row.table_id || out.has(row.id)) continue;
+        out.set(
+          row.id,
+          issue('sku', SKU_REPEATED_IN_FILE, `El SKU ${sku} ya está en la ${fileRowOf(other, row)}, que se carga primero: esta fila saldrá con error. Cambia el SKU o exclúyela.`, 'warning'),
+        );
+      }
+    }
+    return out;
+  }
+
+  /** The SKUs each row writes: its own, and the ones the tree of its sheet makes («S; M; L» of CAM: CAM, CAM-S…). */
+  private skusOfSheets(found: readonly ImportFileRow[]): Map<number, string[]> {
+    const out = new Map(found.map((row) => [row.id, text(row.data.sku) ? [String(text(row.data.sku))] : []]));
+    const sheets = new Map<string, ImportFileRow[]>();
+    for (const row of found) {
+      const sheet = sheets.get(row.table_id);
+      if (sheet) sheet.push(row);
+      else sheets.set(row.table_id, [row]);
+    }
+    for (const sheet of sheets.values()) {
+      if (!sheet.some((row) => hasVariantSignals(row.data))) continue;
+      const { groups } = buildGroups(sheet.map((row) => ({ ...row, row_ref: `0:0:${row.row_number}` })), new Map(), this.parsers);
+      for (const { node, head_row_id, variant_row_ids } of groups) {
+        if (node.variants.length === 0) continue;
+        const own = new Map<number, string[]>([[head_row_id, node.sku ? [node.sku] : []]]);
+        node.variants.forEach(({ sku }, i) => own.set(variant_row_ids[i], [...(own.get(variant_row_ids[i]) ?? []), ...(sku ? [sku] : [])]));
+        for (const [id, skus] of own) out.set(id, skus);
+      }
+    }
+    return out;
+  }
+
   /**
    * Compares whole products (the product row with its variants) with the ones
    * of the store. `siblings` has the data of the rows of those products that
@@ -1652,8 +1843,16 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportE
     const inGroup = new Set(grouped.flatMap((group) => group.row_ids));
     const alone = stagingRows.filter((row) => !inGroup.has(row.id));
     const all = [...inGroup, ...alone.map((row) => row.id)].map(dataOf);
+    // The SKUs the tree makes («S; M; L» of CAM: CAM-S…) are the ones the load writes.
+    const made = new Map<number, string[]>();
+    for (const group of grouped) {
+      group.node.variants.forEach((variant, i) => {
+        const id = group.variant_row_ids[i];
+        if (variant.sku && textKey(variant.sku) !== textKey(dataOf(id).sku)) made.set(id, [...(made.get(id) ?? []), variant.sku]);
+      });
+    }
     const found = await readExistingProducts(db, scope, {
-      skus: all.flatMap((data) => [textKey(data.sku), textKey(data.parent_sku)]),
+      skus: [...all.flatMap((data) => [textKey(data.sku), textKey(data.parent_sku)]), ...[...made.values()].flat().map(textKey)],
       barcodes: all.map((data) => textKey(data.barcode)),
       names: all.map((data) => nameKey(data.name)),
     });
@@ -1663,6 +1862,11 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportE
       const [sku, barcode] = [textKey(data.sku), textKey(data.barcode)];
       if (sku) keys.push({ by: 'sku', field: 'sku', value: String(text(data.sku)), derived: sku === barcode, candidates: candidatesOf(found.sku, [sku]) });
       if (barcode) keys.push({ by: 'barcode', field: 'barcode', value: String(text(data.barcode)), candidates: candidatesOf(found.barcode, [barcode]) });
+      const taken = (made.get(id) ?? []).flatMap((value): ExistingKey[] => {
+        const candidates = candidatesOf(found.sku, [textKey(value)]);
+        return candidates.length > 0 ? [{ by: 'sku', field: 'sku', value, derived: true, candidates }] : [];
+      });
+      keys.push(...taken);
       return { id, keys };
     };
     /** The product of the store the row says it is a variant of. */
@@ -1856,7 +2060,12 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportE
       storeId,
       productHeads.map((row) => keyValue(row.data.sku)).filter((s): s is string => s !== null),
     );
-    const doomed = await this.doomedHeads(productHeads, movement, reactivable, ctx);
+    // A repeated product is written by `applyExisting`: here only the
+    // categories and brands the preview said it changes.
+    const chosen = new Set(productHeads.filter(isChosenRow).map((row) => row.id));
+    const changes = (row: ImportStagingRow, field: string): boolean =>
+      !chosen.has(row.id) || !!shownChanges(row.raw)?.changes.some((change) => change.field === field);
+    const doomed = await this.doomedHeads(productHeads.filter((row) => !chosen.has(row.id)), movement, reactivable, ctx);
     // A head the page will reject anyway (a «Crear» on a live SKU, an
     // «Actualizar» with nothing to update, an unknown tax) creates no
     // category or brand and reactivates nothing: no collateral of a row
@@ -1878,8 +2087,8 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportE
 
     for (const row of heads) {
       const refs: { kind: 'categories' | 'brands'; names: string[] }[] = [
-        { kind: 'categories', names: splitNames(row.data.category_names) },
-        { kind: 'brands', names: text(row.data.brand_name) ? [String(text(row.data.brand_name))] : [] },
+        { kind: 'categories', names: changes(row, 'category_names') ? splitNames(row.data.category_names) : [] },
+        { kind: 'brands', names: text(row.data.brand_name) && changes(row, 'brand_name') ? [String(text(row.data.brand_name))] : [] },
       ];
       for (const ref of refs) {
         for (const name of ref.names) {
@@ -1930,7 +2139,7 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportE
     }
 
     // Products archived by an import undo: reactivated, not duplicated.
-    const productRows = heads;
+    const productRows = heads.filter((row) => !chosen.has(row.id));
     const archivedSnapshots = await readProducts(ctx.tx, storeId, [...reactivable.values()].map((p) => p.id));
     for (const row of productRows) {
       const sku = keyValue(row.data.sku);
@@ -2098,6 +2307,8 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportE
         const saved = id === undefined ? undefined : variants.get(id);
         if (!saved) return !keyValue(sent.sku);
         return (
+          savedText(saved.name, sent.name) &&
+          sameAttributes(saved.attributes, sent.attributes) &&
           savedText(saved.barcode, sent.barcode) &&
           savedNumber(saved.price_override, sent.price_override) &&
           savedNumber(saved.sale_price, sent.sale_price) &&
@@ -2189,9 +2400,19 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportE
       const result = byRow.get(row.id);
       if (!result || (result.status !== 'created' && result.status !== 'updated')) continue;
       const quantity = this.parsers.parseInteger(row.data.stock_quantity);
+      const chosen = isChosenRow(row);
+      const shown = chosen ? shownChanges(row.raw) : null;
+      if (shown?.stock) {
+        // The product the store already had is counted, as the preview showed it.
+        const { sku, quantity: counted } = shownCountRow(row, { sku: text(result.stock_sku) ?? shown.stock.sku, after: shown.stock.after }).data as { sku: string; quantity: number };
+        out.push({ row_id: row.id, row_ref: row.row_ref, group_key: result.group_key ?? row.group_key ?? row.row_ref, movement: IMPORT_CHOSEN_STOCK_MOVEMENT, data: { sku, quantity: counted } });
+        continue;
+      }
+      // Of a chosen row only what it adds or brings back takes initial stock.
+      if (chosen && !shown?.creates?.some((owner) => owner.quantity)) continue;
       // A 0 on a record the row created loads nothing (u3-05 rejects an
       // initial stock ≤ 0); on an existing one it may be a count to 0.
-      if (quantity === null || (quantity === 0 && result.status === 'created')) continue;
+      if (quantity === null || (quantity === 0 && (result.status === 'created' || result.reactivated))) continue;
       const sku = text(result.stock_sku);
       if (!sku) continue;
       const unitCost = this.parsers.parseMoney(row.data.cost_price);
@@ -2241,11 +2462,11 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportE
   // ── Undo (§9.3) ────────────────────────────────────────────────────────────
 
   async laterActivity(items: ImportRunItem[], ctx: RevertCtx): Promise<LaterActivity[]> {
-    return (await this.assess(items, ctx)).blocks;
+    return (await this.assess(items, ctx, false)).blocks;
   }
 
   async revert(items: ImportRunItem[], _effects: ImportRunEffect[], ctx: RevertCtx): Promise<ProductsRevertOutcome[]> {
-    const { probe, blocks, facts } = await this.assess(items, ctx);
+    const { probe, blocks, facts } = await this.assess(items, ctx, true);
     const blockOf = new Map(blocks.map((b) => [b.item_id, b]));
     const outcomes: ProductsRevertOutcome[] = [];
     // Reverse order: variants and updates before the records they hang from.
@@ -2308,6 +2529,8 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportE
   private async assess(
     items: ImportRunItem[],
     ctx: RevertCtx,
+    /** Right before writing: nothing of the run is still to be undone apart from `items`. */
+    undoing: boolean,
   ): Promise<{ probe: PosteriorActivityProbe | null; blocks: LaterActivity[]; facts: RevertFacts }> {
     const empty: RevertFacts = { variants: new Map(), createdParents: new Set(), zeroed: new Set() };
     const probe = await PosteriorActivityProbe.open(items, ctx);
@@ -2337,7 +2560,7 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportE
     const onForeign = createdVariants.filter((i) => !facts.createdParents.has(facts.variants.get(i.entity_id as number)!.product_id));
     const targets = (list: ImportRunItem[]) => list.map((i) => ({ item_id: i.id, variant_id: i.entity_id as number }));
 
-    const blocks = mergeLaterActivity(
+    const found = mergeLaterActivity(
       probe.outOfRun(items),
       unknown,
       probe.windowExpired(items),
@@ -2358,6 +2581,11 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportE
       await probe.createdDependents(asCreated(of('categories', 'updated')), { entity_table: CATEGORIES_ENTITY_TABLE, dependents: REACTIVATED_CATEGORY_DEPENDENTS }),
       await probe.createdDependents(asCreated(of('brands', 'updated')), { entity_table: BRANDS_ENTITY_TABLE, dependents: BRAND_DEPENDENTS }),
       await this.changedAfterImport(probed, ctx, storeId, facts),
+    );
+    const held = new Set(found.map((b) => b.item_id));
+    const blocks = mergeLaterActivity(
+      found,
+      await takenKeys(ctx, probed, held, await this.returnedKeys(probed.filter((i) => !held.has(i.id)), ctx, storeId, facts), undoing),
     );
     // A run product that stays alive in this same pass keeps the categories
     // and the brand the run created for it: the probe only sees blocks the
@@ -2475,6 +2703,49 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportE
     return found;
   }
 
+  /** SKU and barcode the products and variants had before, with who has them today in the store. */
+  private async returnedKeys(items: ImportRunItem[], ctx: RevertCtx, storeId: number, facts: RevertFacts): Promise<ImportReturnedKey[]> {
+    const parentOf = (item: ImportRunItem) =>
+      item.entity === PROBE_VARIANT_ENTITY ? facts.variants.get(item.entity_id as number)?.product_id : (item.entity_id ?? undefined);
+    const asked = (['sku', 'barcode'] as const).flatMap((field) =>
+      items
+        .filter((i) => (i.entity === 'products' || i.entity === PROBE_VARIANT_ENTITY) && givesBack(i, field))
+        // The variants of a product that goes back to the archive go with it.
+        .filter((i) => i.entity === 'products' || !facts.createdParents.has(parentOf(i) as number))
+        .map((item) => ({ item, field, key: textKey(item.before?.[field]) as string })),
+    );
+    if (asked.length === 0) return [];
+    const store: ImportTenantScope = { store_id: storeId };
+    const keysOf = (field: string) => [...new Set(asked.filter((a) => a.field === field).map((a) => a.key))];
+    const [skus, barcodes] = [keysOf('sku'), keysOf('barcode')];
+    const found = await rows<{ product_id: number; variant_id: number | null; sku: string | null; barcode: string | null }>(
+      ctx.tx,
+      importScopedSql`SELECT p."id"::int AS product_id, NULL::int AS variant_id, p."sku", p."barcode" FROM "products" p
+          WHERE ${tenantSql(store, 'p')} AND p."state"::text <> 'archived'
+            AND (lower(btrim(p."sku")) = ANY(${skus}::text[]) OR lower(btrim(p."barcode")) = ANY(${barcodes}::text[]))
+        UNION ALL
+        SELECT p."id"::int, v."id"::int, v."sku", v."barcode" FROM "product_variants" v JOIN "products" p ON p."id" = v."product_id"
+          WHERE ${tenantSql(store, 'p')} AND p."state"::text <> 'archived'
+            AND (lower(btrim(v."sku")) = ANY(${skus}::text[]) OR lower(btrim(v."barcode")) = ANY(${barcodes}::text[]))`,
+    );
+    return asked.map(({ item, field, key }) => ({
+      item,
+      field,
+      owners: found
+        .filter((o) => textKey(o[field]) === key)
+        // Its own record; a product and its variants may share a code, two variants may not.
+        .filter((o) =>
+          o.product_id !== parentOf(item) || (item.entity === PROBE_VARIANT_ENTITY && o.variant_id !== null && o.variant_id !== item.entity_id),
+        )
+        .map((o) => ({
+          ...(o.variant_id === null
+            ? { entity: 'products', id: o.product_id }
+            : { entity: PROBE_VARIANT_ENTITY, id: o.variant_id, parent: { entity: 'products', id: o.product_id } }),
+          ref: { ref_table: 'products', ref_id: o.product_id },
+        })),
+    }));
+  }
+
   private blockedOutcome(item: ImportRunItem, block: LaterActivity | undefined, facts: RevertFacts): ProductsRevertOutcome {
     const reason = block?.reason ?? 'not_found';
     if (reason === 'not_found') {
@@ -2505,7 +2776,7 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportE
       message_key:
         reason === 'changed_after_import'
           ? PRODUCTS_REVERT_MESSAGE_KEYS.changed_after_import
-          : variant
+          : variant && reason !== 'key_taken'
             ? PRODUCTS_REVERT_MESSAGE_KEYS.variant_used
             : `import_revert.${reason}`,
     };
@@ -2572,7 +2843,8 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportE
   /** Restores the columns and lists of `before` (the hash already matched). */
   private async restoreProduct(tx: Db, storeId: number, id: number, before: Record<string, unknown>): Promise<void> {
     const data: Record<string, unknown> = {};
-    for (const column of PRODUCT_TRACKED_COLUMNS) {
+    // The SKU is only of the items of a repeated product (u6-17).
+    for (const column of ['sku', ...PRODUCT_TRACKED_COLUMNS]) {
       if (column in before) data[column] = before[column];
     }
     if (Object.keys(data).length > 0) {
@@ -2646,7 +2918,7 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportE
   private async pageTree(
     loadable: readonly ImportStagingRow[],
     ctx: ApplyCtx,
-  ): Promise<{ groups: ProductsPreviewGroup[]; roles: Map<number, TreeRole> }> {
+  ): Promise<{ groups: ProductsPreviewGroup[]; roles: Map<number, TreeRole>; whole: ProductsPreviewGroup[] }> {
     const storeId = ctx.snapshot.store_id;
     const ids = new Set(loadable.map((row) => row.id));
     const own: TableRow[] = loadable.map((row) => ({ id: row.id, row_number: row.row_number, row_ref: row.row_ref, data: row.data }));
@@ -2683,7 +2955,7 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportE
     // With `parent_sku` in the table names group nothing.
     const repeated_names = has_parent_sku ? undefined : await this.namesRepeatedElsewhere(ctx.tx, store, inTable, tableRows);
     const tree = buildGroups(tableRows, await this.storeParentsIn(ctx.tx, storeId, tableRows), this.parsers, { has_parent_sku, repeated_names });
-    return { roles: tree.roles, groups: tree.groups.flatMap((group) => onlyRows(group, ids) ?? []) };
+    return { roles: tree.roles, whole: tree.groups, groups: tree.groups.flatMap((group) => onlyRows(group, ids) ?? []) };
   }
 
   /**
@@ -2978,6 +3250,18 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportE
     const beforeProducts = await readProducts(ctx.tx, storeId, [...liveBySku.values()]);
     const runItems = await this.runProductItems(ctx, [...liveBySku.values()]);
     const beforeVariants = await readVariants(ctx.tx, storeId, { productIds: [...liveBySku.values()] });
+    // An earlier attempt of the page may have written them already: the undo gives back what they said before it.
+    const originals = (ctx as ApplyCtx & Partial<Pick<ImportApplyPageCtx, 'options'>>).options?.originals;
+    if (originals) {
+      const kept = originals[PROBE_VARIANT_ENTITY] ?? {};
+      for (const [id, values] of Object.entries(originals.products ?? {})) {
+        if (!beforeProducts.has(Number(id))) continue;
+        beforeProducts.set(Number(id), values);
+        // A variant the first attempt added has no original: it is a created one.
+        for (const [variantId, variant] of beforeVariants) if (variant.product_id === Number(id) && !(variantId in kept)) beforeVariants.delete(variantId);
+      }
+      for (const [id, values] of Object.entries(kept)) beforeVariants.set(Number(id), values as Record<string, unknown> & { product_id: number });
+    }
 
     const pending: { group: ProductsPreviewGroup; payload: Record<string, unknown>; existingId: number | null }[] = [];
     const reactivatedHeads: { group: ProductsPreviewGroup; item: RunProductItem; productId: number }[] = [];
@@ -3195,6 +3479,7 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportE
       ),
     ];
     const merged = runItem !== undefined && afterProduct !== undefined && !group.node.store_parent_id;
+    const reactivated = merged && isReactivation(runItem);
     if (merged) await this.mergeRunItem(ctx, runItem, afterProduct, before, touched);
 
     const productItem = (): ProductsImportItem | null => {
@@ -3276,6 +3561,7 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportE
         group_key: group.node.store_parent_id ? row.row_ref : group.group_key,
         items,
         ...(stockSku ? { stock_sku: stockSku } : {}),
+        ...(reactivated ? { reactivated: true as const } : {}),
         ...(ignoredWarnings(row).length > 0 ? { warnings: ignoredWarnings(row) } : {}),
       });
     }

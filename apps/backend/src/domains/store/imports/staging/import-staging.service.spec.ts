@@ -753,6 +753,28 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     expect(w.launcher.launch).toHaveBeenCalledWith(expect.objectContaining({ public_id: partial.public_id }), 'continue');
   });
 
+  it('continuar sin el permiso de cargar responde 403 al pulsar y no cambia nada; lo ya cargado no lo pide', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)], { movement: 'create' });
+    Object.assign(fresh(w, run), { status: 'partial', undo_until: new Date(Date.now() + 48 * 3_600_000) });
+    const before = JSON.stringify([fresh(w, run), w.db.rows('import_tables', { id: tableId }), rowsOf(w, tableId)], (_, v) =>
+      typeof v === 'bigint' ? String(v) : v,
+    );
+    const without = { ...AUTHOR, permissions: ['store:imports:use'] };
+    const error: any = await expectHttp(asUser(without, () => w.lifecycle.continuePartial(run.public_id)), 403, 'SYS_FORBIDDEN_001');
+    expect(error.details ?? error.getResponse().details).toMatchObject({ missing_permissions: [{ target: 'products', movement: 'create' }] });
+    expect(
+      JSON.stringify([fresh(w, run), w.db.rows('import_tables', { id: tableId }), rowsOf(w, tableId)], (_, v) =>
+        typeof v === 'bigint' ? String(v) : v,
+      ),
+    ).toBe(before);
+    expect(w.launcher.launch).not.toHaveBeenCalled();
+
+    w.db.rows('import_tables', { id: tableId })[0].status = 'applied';
+    await asUser(without, () => w.lifecycle.continuePartial(run.public_id));
+    expect(fresh(w, run).status).toBe('queued');
+  });
+
   // ─── Reactivation (§9.4) ────────────────────────────────────────────────
 
   describe('reactivación de registros inactivos', () => {
@@ -2801,6 +2823,8 @@ describe('«Continuar» una factura sin su encabezado (u5-19)', () => {
     { column_index: 0, header: 'Descripción', field: 'description', decided_by: 'rule' },
     { column_index: 1, header: 'Valor', field: 'amount', decided_by: 'rule' },
   ];
+  /** Whoever continues may still load Gastos: here only the erased header is on trial. */
+  const SPENDER = { ...AUTHOR, permissions: [...AUTHOR.permissions, ...IMPORT_TARGET_PERMISSIONS.expenses.load.create!] };
   /** The real adapter of Gastos: it is the one that says when a receipt lost its header. */
   const expenses = new ExpensesImportTarget({} as never, {} as never, {} as never);
 
@@ -2813,7 +2837,7 @@ describe('«Continuar» una factura sin su encabezado (u5-19)', () => {
       created_at: new Date(Date.now() - 8 * 86_400_000),
       undo_until: new Date(Date.now() + 2 * 86_400_000),
     });
-    return { w, run, go: () => asUser(AUTHOR, () => w.lifecycle.continuePartial(run.public_id)) };
+    return { w, run, go: () => asUser(SPENDER, () => w.lifecycle.continuePartial(run.public_id)) };
   }
   /** What retention leaves at `min(undo_until, created_at + 7 d)`. */
   const erased = { document_header: null, column_map: anonymousImportColumnMap(LINES, 'headers') };

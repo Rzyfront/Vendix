@@ -49,6 +49,7 @@ function build(rowLocked: boolean) {
   };
   const move = { run_id: RUN.id, store_id: RUN.store_id, from: { status: 'applying' }, to: { status: 'ready' }, sets_completion: false };
   const repo = {
+    prepareLoadEnd: jest.fn(async () => undefined),
     pagesDone: jest.fn(async () => 0),
     casMove: jest.fn(async () => (log.push('cas'), move)),
     afterMove: jest.fn(async () => void log.push('hooks')),

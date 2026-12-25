@@ -175,7 +175,7 @@ export class ImportColumnMapperComponent {
       afterNextRender(
         // The dialog takes the focus as it opens; the column asked for goes after it.
         () => setTimeout(() => {
-          const line = [...this.host.nativeElement.querySelectorAll<HTMLElement>('[data-column]')].find(
+          const line = Array.from(this.host.nativeElement.querySelectorAll<HTMLElement>('[data-column]')).find(
             (entry) => entry.dataset['column'] === column,
           );
           line?.querySelector<HTMLElement>('app-selector button, app-selector select')?.focus();

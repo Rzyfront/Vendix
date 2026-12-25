@@ -1409,6 +1409,9 @@ export interface ImportRowIssue {
   suggestion?: string;
 }
 
+/** `IMPORT_EXISTING_CHOICES` (import-decisions.ts) as a row carries it. */
+export type ImportRowChoice = 'keep' | 'update' | 'replace' | 'create_separate';
+
 /** One editable staging row (table `import_staging_rows`). */
 export interface ImportStagingRow {
   id: number;
@@ -1419,6 +1422,8 @@ export interface ImportStagingRow {
   action: ImportRowAction;
   status: ImportRowStatus;
   existing_id?: number | null;
+  /** What the person does with the record it repeats (§18.4.3); `keep` by default. */
+  existing_choice?: ImportRowChoice | null;
   issues: ImportRowIssue[];
   /** Opaque: the row_ref of the head row of the group (§4.6). */
   group_key?: string | null;
@@ -1803,7 +1808,37 @@ export interface ImportExistingMatch {
   /** The row repeats another row of the same file. */
   same_file_row?: ImportRowRef;
   /** What the file would change in the existing record. */
-  changes?: { field: string; before: string | null; after: string | null }[];
+  changes?: ImportExistingFieldChange[];
+}
+
+/** One field of an existing record, before and after the load (§18.4.3). */
+export interface ImportExistingFieldChange {
+  field: string;
+  before: string | null;
+  after: string | null;
+  /** The quantity of a product that is already in the store: a count, with its entry. */
+  high_impact?: true;
+  /** Warehouse of the count. */
+  location?: string;
+}
+
+/** `PATCH …/rows/:row_ref/existing-choice`: one repeated row (and its product). */
+export interface ImportSetExistingChoiceRequest {
+  revision: number;
+  choice: ImportRowChoice;
+}
+
+/** `PATCH …/rows/existing-choice`: every repeated row of the table, or the ones of `match`. */
+export interface ImportSetExistingChoicesRequest extends ImportSetExistingChoiceRequest {
+  match?: 'existing' | 'possible' | 'other_store';
+}
+
+export interface ImportSetExistingChoiceResult {
+  revision: number;
+  /** Rows that now have the choice. */
+  updated: number;
+  /** Repeated rows it does not apply to: they stay as they were. */
+  left: number;
 }
 
 /** Count of one table: `received` = sum of `outcomes` (§18.1). */
@@ -1815,6 +1850,8 @@ export interface ImportTableTally {
   outcomes: Record<ImportRowOutcome, number> | null;
   /** Created without the stock the file brought; outside the sum. */
   created_without_stock: number;
+  /** The same for the rows that changed or brought back a product the store had; missing = 0. */
+  updated_without_stock?: number;
   /** Only the rows a retry took from its parent. */
   retry?: true;
 }
@@ -1836,7 +1873,7 @@ export interface ImportTableTallyView extends ImportTableTally {
 export interface ImportRunTallyView {
   tables: ImportTableTallyView[];
   /** Sum of the tables that were counted. */
-  total: { received: number; outcomes: Record<ImportRowOutcome, number>; created_without_stock: number };
+  total: { received: number; outcomes: Record<ImportRowOutcome, number>; created_without_stock: number; updated_without_stock?: number };
   /** Tables that say nothing until they are analysed again. */
   uncounted_tables: number;
 }
@@ -1871,6 +1908,18 @@ export interface ImportStockEntryProduct {
   name: string;
   /** Value of the entry, in the currency of the store. */
   amount: string;
+}
+
+/** Entries of the counts that add units, or of the ones that take them. */
+export interface ImportStockCountEntries {
+  entries_count: number;
+  /** Decimal string, two decimals. */
+  total: string;
+  debit_account: ImportStockEntryAccount | null;
+  credit_account: ImportStockEntryAccount | null;
+  created?: number;
+  in_process?: number;
+  missing?: number;
 }
 
 /**
@@ -1911,6 +1960,12 @@ export interface ImportStockEntryView {
    * account stopped working after «Cargar». Absent when it could not be read.
    */
   unclassified?: number;
+  /**
+   * Counts of the products the store already had (`existing_choice` update or
+   * replace, §18.4.3): the difference with their stock, apart from the
+   * initial stock above. Absent when the import counts nothing.
+   */
+  counts?: { surplus: ImportStockCountEntries; shrinkage: ImportStockCountEntries; without_cost: number };
 }
 
 /** A non-blocking notice of a table: copy key and its parameters (§14.9). */
@@ -2251,6 +2306,8 @@ export const IMPORT_REVERT_BLOCK_REASONS = [
   'declaration_presented',
   'payment_registered',
   'approval_required',
+  /** The code, document or email it had before is of another record now. */
+  'key_taken',
 ] as const;
 
 /** Typed reason of a blocked (or already reverted) item (§9.3). */

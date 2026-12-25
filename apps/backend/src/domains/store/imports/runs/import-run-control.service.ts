@@ -436,10 +436,11 @@ export class ImportRunControlService {
             tx,
             importScopedSql`INSERT INTO "import_staging_rows"
               ("run_id", "store_id", "organization_id", "table_id", "row_ref", "row_number", "group_key",
-               "data", "raw", "match_key", "action", "status", "existing_id", "errors", "edited",
+               "data", "raw", "match_key", "action", "status", "existing_id", "matched_by", "existing_choice", "errors", "edited",
                "excluded", "row_version", "extraction_confidence", "created_at", "updated_at")
               SELECT ${created.id}, s."store_id", s."organization_id", ${copy.id}, s."row_ref", s."row_number",
                      s."group_key", s."data", s."raw", s."match_key", s."action", 'error', s."existing_id",
+                     s."matched_by", s."existing_choice",
                      ${withoutStage}, s."edited", false, 0, s."extraction_confidence", now(), now()
               FROM "import_staging_rows" s
               WHERE s."run_id" = ${parent.id} AND s."table_id" = ${table.id} AND ${tenantSql(store, 's')}
