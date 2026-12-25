@@ -100,7 +100,37 @@ export function promotionDateWindowWhere(clock: PromotionClock) {
   };
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Filtro amplio para pedir las promociones ANTES de conocer la zona de la
+ * tienda (QUI-1396): ninguna zona se aleja más de 14 h de UTC y el día de fin
+ * cuenta completo, así que un día por delante y dos por detrás contienen
+ * siempre todo lo vigente. No decide nada: sobre lo que devuelve hay que
+ * aplicar `isPromotionInDateWindow` con el reloj de la tienda.
+ */
+export function promotionCandidateWindowWhere(now: Date) {
+  return {
+    start_date: { lte: new Date(now.getTime() + DAY_MS) },
+    OR: [
+      { end_date: null },
+      { end_date: { gte: new Date(now.getTime() - 2 * DAY_MS) } },
+    ],
+  };
+}
+
 /** Mismo criterio que `promotionDateWindowWhere`, para evaluar en memoria. */
+export function isPromotionInDateWindow(
+  promotion: { start_date: Date | string; end_date?: Date | string | null },
+  clock: PromotionClock,
+): boolean {
+  return (
+    new Date(promotion.start_date).getTime() <= clock.wall_now.getTime() &&
+    !isPromotionEnded(promotion.end_date, clock)
+  );
+}
+
+/** Mismo criterio de fin que `promotionDateWindowWhere`, en memoria. */
 export function isPromotionEnded(
   end_date: Date | string | null | undefined,
   clock: PromotionClock,

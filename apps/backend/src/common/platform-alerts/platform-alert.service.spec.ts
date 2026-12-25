@@ -1,4 +1,5 @@
 import { RequestContextService } from '../context/request-context.service';
+import { RequestTiming, runWithRequestTiming } from '../observability/request-timing';
 import { withJobOrigin } from '../queue/job-origin';
 import { contextLines, scopeLabelOf, type AlertNames } from './platform-alert-format';
 import { jobContext } from './platform-alert-job-watcher.service';
@@ -224,6 +225,22 @@ describe('PlatformAlertService', () => {
     expect(text).toContain('Vendix Granizzo');
     expect(text).toContain('Ana Pérez');
     expect(text).toContain('orderId=987');
+  });
+
+  it('una respuesta lenta dice en qué se fue el tiempo (QUI-1396)', async () => {
+    const service = build();
+    const timing = new RequestTiming();
+    timing.queries = 58;
+    runWithRequestTiming(timing, () =>
+      service.captureSlowRequest({ method: 'GET', route: '/api/store/x', durationMs: 60_000, statusCode: 200 }),
+    );
+    await service.flush();
+    expect((prisma.rows[0] as unknown as { details: object }).details).toMatchObject({
+      'Espera por conexión (ms)': 0,
+      'Base de datos (ms)': 0,
+      'Servidor ocupado (ms)': 0,
+      Consultas: 58,
+    });
   });
 
   it('sin identidad explícita usa el contexto del request (jobs e incidentes)', async () => {

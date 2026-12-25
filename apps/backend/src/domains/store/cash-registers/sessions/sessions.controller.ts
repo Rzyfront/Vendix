@@ -270,11 +270,8 @@ export class SessionsController {
   @Permissions('store:cash_registers:movements')
   async getMovements(@Param('sessionId') sessionId: string) {
     // QUI-1171 — caja abierta con cierre ciego: solo movimientos manuales.
-    const status = await this.sessions_service.getSessionStatus(+sessionId);
-    const movements = await this.sessions_service.visibleMovements(
-      status,
-      await this.movements_service.findBySession(+sessionId),
-    );
+    const movements =
+      await this.sessions_service.getVisibleSessionMovements(+sessionId);
     return this.response_service.success(movements);
   }
 

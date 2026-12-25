@@ -1,3 +1,4 @@
+import { retaxOpenOrderLines } from './open-order-promotion.util';
 import { OpenOrderPromotionService } from './open-order-promotion.service';
 
 describe('OpenOrderPromotionService.registerAppliedInTx — traza de la promo al dividir', () => {
@@ -58,5 +59,67 @@ describe('OpenOrderPromotionService.registerAppliedInTx — traza de la promo al
     const { service, engine, tx } = setup(16666.67, [], new Error('motor caído'));
     await expect(service.registerAppliedInTx(tx, 22748)).resolves.toBe(0);
     expect(engine.applyPromotion).not.toHaveBeenCalled();
+  });
+});
+
+describe('retaxOpenOrderLines — solo escribe lo que cambia (QUI-1396)', () => {
+  const line = (id: number, over: Record<string, unknown> = {}) => ({
+    id,
+    quantity: 1,
+    total_price: '1000',
+    tax_amount_item: '190',
+    discount_amount: '0',
+    order_item_taxes: [{ id: id * 10, tax_rate: '0.19', tax_amount: '190' }],
+    ...over,
+  });
+  const client = () => ({
+    order_items: { update: jest.fn().mockResolvedValue({}) },
+    order_item_taxes: { update: jest.fn().mockResolvedValue({}) },
+  });
+
+  it('sin descuento: no toca las líneas en 0 y deja 0 explícito en la que tiene NULL', async () => {
+    const tx = client();
+    const res = await retaxOpenOrderLines(tx, [line(1), line(2, { discount_amount: null })], [], 0);
+    expect(tx.order_items.update).toHaveBeenCalledTimes(1);
+    expect(tx.order_items.update).toHaveBeenCalledWith({
+      where: { id: 2 },
+      data: { discount_amount: 0 },
+    });
+    expect(res).toEqual({ tax_amount: 380, discount_amount_base: 0 });
+  });
+
+  it('promo que deja de aplicar: restituye el impuesto y borra el descuento', async () => {
+    const tx = client();
+    await retaxOpenOrderLines(
+      tx,
+      [line(1, { discount_amount: '100', tax_amount_item: '171', order_item_taxes: [{ id: 10, tax_rate: '0.19', tax_amount: '171' }] })],
+      [],
+      0,
+    );
+    expect(tx.order_item_taxes.update).toHaveBeenCalledWith({ where: { id: 10 }, data: { tax_amount: 190 } });
+    expect(tx.order_items.update).toHaveBeenCalledWith({
+      where: { id: 1 },
+      data: { discount_amount: 0, tax_amount_item: 190 },
+    });
+  });
+
+  it('con descuento: la primera vez escribe y la segunda, igual, no escribe nada', async () => {
+    const split = { promotionTotal: 119, couponTotal: 0, promotionByLine: [119, 0] };
+    const lines: any[] = [line(1), line(2)];
+    const first = client();
+    first.order_items.update.mockImplementation(({ where, data }: any) =>
+      Promise.resolve(Object.assign(lines.find((l) => l.id === where.id), data)),
+    );
+    first.order_item_taxes.update.mockImplementation(({ where, data }: any) =>
+      Promise.resolve(Object.assign(lines.flatMap((l) => l.order_item_taxes).find((t: any) => t.id === where.id), data)),
+    );
+    const a = await retaxOpenOrderLines(first, lines, [], 119, split);
+    expect(first.order_items.update).toHaveBeenCalledTimes(1);
+    expect(first.order_item_taxes.update).toHaveBeenCalledTimes(1);
+    const second = client();
+    const b = await retaxOpenOrderLines(second, lines, [], 119, split);
+    expect(second.order_items.update).not.toHaveBeenCalled();
+    expect(second.order_item_taxes.update).not.toHaveBeenCalled();
+    expect(b).toEqual(a);
   });
 });

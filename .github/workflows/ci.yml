@@ -342,6 +342,10 @@ jobs:
           --runTestsByPath
           src/common/workflows/contract/workflow-contract.parity.spec.ts
           src/common/middleware/http-compression.middleware.spec.ts
+          src/common/observability/slow-requests.spec.ts
+          src/prisma/base/metered-pool.spec.ts
+          src/common/reports/report-worker.spec.ts
+          src/common/reports/report-builder.spec.ts
           src/common/services/s3.service.thumbnail.spec.ts
           src/common/services/s3.service.images.spec.ts
           src/common/public-images/public-image-policy.spec.ts
@@ -964,6 +968,7 @@ jobs:
           src/domains/store/cash-registers/sessions/session-reversals.service.spec.ts
           src/domains/store/cash-registers/sessions/sessions.products.spec.ts
           src/domains/store/cash-registers/sessions/sessions.controller.blind-close.spec.ts
+          src/domains/store/promotions/promotions.service.spec.ts
           src/domains/store/print-formats/listeners/cash-session-blind-close-email.listener.spec.ts
           src/domains/store/print-formats/providers/__tests__/cash-session-close.provider.spec.ts
           src/domains/store/print-formats/services/__tests__/print-output-parity.spec.ts
@@ -985,6 +990,9 @@ jobs:
           src/domains/store/orders/order-flow/order-flow.reactivate.spec.ts
           src/domains/store/orders/order-flow/order-flow.standalone-cod-cash.spec.ts
           src/domains/store/orders/order-flow/order-flow.kitchen-sync.spec.ts
+          src/domains/store/menus/menus.service.spec.ts
+          src/domains/store/promotions/open-order-promotion.service.spec.ts
+          src/domains/store/product-options/option-pricing.service.spec.ts
           src/domains/store/orders/order-flow/order-flow.service.spec.ts
           src/domains/store/orders/order-flow/order-flow.credit-payment-legs.spec.ts
           src/domains/store/orders/order-flow/order-flow.payment-validation.spec.ts
@@ -1439,6 +1447,7 @@ jobs:
           --include='**/pos/utils/register-stock-gate.util.spec.ts'
           --include='**/pos/utils/phone-format-hint.util.spec.ts'
           --include='**/pos/services/pos-cart.service.spec.ts'
+          --include='**/pos/services/pos-api.service.spec.ts'
           --include='**/pos/services/pos-restaurant-integration.service.spec.ts'
           --include='**/pos/components/pos-manual-weight-modal.component.spec.ts'
           --include='**/pos/utils/manual-weigh.util.spec.ts'
@@ -2068,6 +2077,7 @@ jobs:
           --include='**/store/inventory/movements/**/*.spec.ts'
           --include='**/bulk-uploads/pages/bulk-upload-history-page.component.spec.ts'
           --include='**/super-admin/monitoring/services/monitoring-alerts.service.spec.ts'
+          --include='**/super-admin/monitoring/components/slow-requests/slow-requests.component.spec.ts'
           --include='**/super-admin/monitoring/pages/alerts/monitoring-alerts.page.spec.ts'
           --include='**/store/platform-crm/*.spec.ts'
           --include='**/shared/components/store-activity-charts/*.spec.ts'
