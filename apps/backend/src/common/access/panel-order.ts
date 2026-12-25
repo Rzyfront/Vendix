@@ -231,3 +231,119 @@ export const RECOMMENDED_PANEL_ORDER: readonly PanelOrderNode[] = [
     ],
   },
 ];
+
+/** Panels where a person can hide entries for themselves («Mi panel»). */
+export type HideablePanel = 'STORE_ADMIN' | 'ORG_ADMIN';
+
+/**
+ * What a person hid from their own menu, in `user_settings.config`, by panel
+ * and with the same keys as the order. It only ever subtracts: `panel_ui`
+ * (what is switched on) and the permissions are never read or written here.
+ */
+export const PANEL_HIDDEN_KEY = 'panel_hidden';
+
+/**
+ * Entries of the organization sidebar, by their `hideKey`. That panel has no
+ * order of its own, so they are only good for hiding.
+ */
+export const ORG_PANEL_NODES: readonly PanelOrderNode[] = [
+  { key: 'dashboard' },
+  { key: 'stores', children: ['stores_all'] },
+  { key: 'users' },
+  { key: 'help', children: ['help_pqrs'] },
+  {
+    key: 'inventory',
+    children: [
+      'purchase_orders',
+      'inventory_stock_levels',
+      'inventory_locations',
+      'inventory_movements',
+      'inventory_suppliers',
+      'inventory_transfers',
+      'inventory_adjustments',
+      'inventory_serials',
+      'inventory_batches',
+    ],
+  },
+  { key: 'domains' },
+  { key: 'roles' },
+  { key: 'audit' },
+  {
+    key: 'reports',
+    children: ['reports_sales', 'reports_inventory', 'reports_financial'],
+  },
+  {
+    key: 'fiscal',
+    children: [
+      'fiscal_operations',
+      'invoicing',
+      'taxes',
+      'accounting',
+      'cartera_dashboard',
+      'payroll',
+      'fiscal_wizard',
+    ],
+  },
+  {
+    key: 'settings',
+    children: [
+      'settings_application',
+      'settings_operations',
+      'settings_fiscal_scope',
+      'settings_payment_methods',
+    ],
+  },
+];
+
+export const HIDEABLE_PANEL_NODES: Readonly<
+  Record<HideablePanel, readonly PanelOrderNode[]>
+> = {
+  STORE_ADMIN: RECOMMENDED_PANEL_ORDER,
+  ORG_ADMIN: ORG_PANEL_NODES,
+};
+
+/**
+ * `panel_ui` keys that show an entry when they are not its own key: any of
+ * them is enough. Empty = it has no switch of its own.
+ */
+export const PANEL_ENTRY_SWITCHES: Readonly<
+  Record<HideablePanel, Readonly<Record<string, readonly string[]>>>
+> = {
+  STORE_ADMIN: {
+    orders_agenda: ['orders_reservations', 'orders_scheduled'],
+    orders_payment_requests: ['orders_reservations'],
+    hospitality_front_desk: ['hospitality_reservations'],
+    hospitality_rack: ['hospitality_reservations'],
+    hospitality_payment_requests: ['hospitality_reservations'],
+    hospitality_housekeeping: ['hospitality_rooms'],
+    hospitality_night_audit: ['hospitality_reservations'],
+    hospitality_compliance: ['hospitality_reservations'],
+    customers_ads: ['customers_segments'],
+    finance: [],
+    fiscal_wizard: ['settings'],
+    reports_hospitality: ['hospitality_reservations'],
+    settings_printers: [],
+    settings_bulk_uploads: ['settings_general'],
+  },
+  ORG_ADMIN: {
+    stores: [],
+    stores_all: ['stores'],
+    inventory: [],
+    roles: ['settings_roles'],
+    reports: [],
+    fiscal: [],
+    fiscal_wizard: ['fiscal_operations'],
+    settings_application: ['settings_application', 'settings'],
+    settings_operations: ['settings_operations', 'settings'],
+    settings_fiscal_scope: ['settings_fiscal_scope', 'settings'],
+    settings_payment_methods: ['settings_payment_methods', 'settings'],
+  },
+};
+
+/** Entries the owner always keeps, so they can never lock themselves out. */
+export const OWNER_KEPT_ENTRIES: Readonly<
+  Record<HideablePanel, readonly string[]>
+> = {
+  STORE_ADMIN: ['settings', 'settings_general', 'settings_users'],
+  ORG_ADMIN: ['settings', 'settings_application'],
+};

@@ -17,6 +17,8 @@ describe('AuthService · decisiones sobre banners en la cuenta (QUI-1286)', () =
 
   let prisma: {
     user_settings: { findUnique: jest.Mock; upsert: jest.Mock };
+    $queryRaw: jest.Mock;
+    $transaction: jest.Mock;
   };
   let service: AuthService;
 
@@ -26,6 +28,8 @@ describe('AuthService · decisiones sobre banners en la cuenta (QUI-1286)', () =
         findUnique: jest.fn(),
         upsert: jest.fn().mockImplementation(({ update }) => Promise.resolve(update)),
       },
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      $transaction: jest.fn((run: (tx: unknown) => unknown) => run(prisma)),
     };
     service = Object.create(AuthService.prototype) as AuthService;
     (service as unknown as { prismaService: typeof prisma }).prismaService = prisma;

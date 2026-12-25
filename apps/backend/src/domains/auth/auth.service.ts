@@ -1,4 +1,9 @@
-import { PANEL_ORDER_KEY, type PanelOrder } from '@common/access/panel-order';
+import {
+  PANEL_HIDDEN_KEY,
+  PANEL_ORDER_KEY,
+  type HideablePanel,
+  type PanelOrder,
+} from '@common/access/panel-order';
 import { toStoredPanelOrder, type StoredPanelOrder } from '@common/utils/panel-order.util';
 import {
   BANNER_DISMISSALS_CONFIG_KEY,
@@ -55,6 +60,15 @@ import { GEOIP_ATTRIBUTION, GeoIpService } from '@common/geoip/geoip.service';
 import { emailEquals, normalizeEmail } from '@common/utils/email.util';
 import { generateUniqueUsername } from '@common/utils/username.util';
 import { mergeUserConfigPanelUi } from '../../common/utils/panel-ui-merge.util';
+import { changeUserConfig, lockUserSettings } from '@common/utils/user-config.util';
+import {
+  isHiddenByIndustry,
+  resolvePanelHidden,
+  toStoredPanelHidden,
+  type StoredPanelHidden,
+} from '@common/utils/panel-hidden.util';
+import type { AuthenticatedRequest } from '@common/interfaces/authenticated-request.interface';
+import type { SavePanelHiddenDto } from './dto/save-panel-hidden.dto';
 import { buildActiveUserRolesWhere } from '@common/utils/role-scope.util';
 import { omitSensitiveUserFields } from '@common/utils/safe-user-select.util';
 import {
@@ -653,46 +667,54 @@ export class AuthService {
     const { config } = updateSettingsDto;
 
     // QUI-1286 · `banner_dismissals` solo lo escribe `PUT /auth/banner-dismissals`
-    // y las preferencias propias, cada una por su ruta: `panel_order` (QUI-1392)
-    // en `PUT /auth/panel-order`, `start_menu` (QUI-1395) en
-    // `PUT /auth/settings/start-menu` y `notice_silence`
-    // (QUI-1395) en la suya. El cliente manda aquí su `config`
+    // y las preferencias propias, cada una por su ruta: `panel_order` y
+    // `panel_hidden` (QUI-1392) en `PUT /auth/panel-order` y
+    // `PUT /auth/panel-hidden`; `start_menu` (QUI-1395) en
+    // `PUT /auth/settings/start-menu`, y `notice_silence` (QUI-1395) en la
+    // suya. El cliente manda aquí su `config`
     // completo, que puede venir viejo de otra sesión: se
     // ignoran esas llaves y se conservan las del servidor.
-    let nextConfig = config;
-    if (config && typeof config === 'object' && !Array.isArray(config)) {
-      const existing = await this.prismaService.user_settings.findUnique({
-        where: { user_id: userId },
-        select: { config: true },
-      });
-      const stored: Record<string, any> =
-        existing?.config && typeof existing.config === 'object'
-          ? (existing.config as Record<string, any>)
-          : {};
-      nextConfig = { ...config };
-      for (const key of [
-        BANNER_DISMISSALS_CONFIG_KEY,
-        PANEL_ORDER_KEY,
-        START_MENU_CONFIG_KEY,
-        NOTICE_SILENCE_CONFIG_KEY,
-      ]) {
-        delete nextConfig[key];
-        if (stored[key] !== undefined) nextConfig[key] = stored[key];
-      }
-    }
+    const isObject = config && typeof config === 'object' && !Array.isArray(config);
 
-    return this.prismaService.user_settings.upsert({
-      where: { user_id: userId },
-      update: {
-        config: nextConfig ? nextConfig : undefined,
-        updated_at: new Date(),
-      },
-      create: {
-        user_id: userId,
-        config: nextConfig || {},
-        created_at: new Date(),
-        updated_at: new Date(),
-      },
+    // La fila se bloquea mientras tanto: un orden guardado a la vez no se pierde.
+    return this.prismaService.$transaction(async (tx) => {
+      await lockUserSettings(tx, userId);
+      let nextConfig = config;
+      if (isObject) {
+        const existing = await tx.user_settings.findUnique({
+          where: { user_id: userId },
+          select: { config: true },
+        });
+        const stored: Record<string, any> =
+          existing?.config && typeof existing.config === 'object'
+            ? (existing.config as Record<string, any>)
+            : {};
+        nextConfig = { ...config };
+        for (const key of [
+          BANNER_DISMISSALS_CONFIG_KEY,
+          PANEL_ORDER_KEY,
+          PANEL_HIDDEN_KEY,
+          START_MENU_CONFIG_KEY,
+          NOTICE_SILENCE_CONFIG_KEY,
+        ]) {
+          delete nextConfig[key];
+          if (stored[key] !== undefined) nextConfig[key] = stored[key];
+        }
+      }
+
+      return tx.user_settings.upsert({
+        where: { user_id: userId },
+        update: {
+          config: nextConfig ? nextConfig : undefined,
+          updated_at: new Date(),
+        },
+        create: {
+          user_id: userId,
+          config: nextConfig || {},
+          created_at: new Date(),
+          updated_at: new Date(),
+        },
+      });
     });
   }
 
@@ -705,32 +727,10 @@ export class AuthService {
     userId: number,
     items: BannerDismissalInput[],
   ): Promise<Record<string, BannerDismissalRecord>> {
-    const existing = await this.prismaService.user_settings.findUnique({
-      where: { user_id: userId },
-    });
-    const currentConfig: Record<string, any> =
-      existing?.config && typeof existing.config === 'object'
-        ? (existing.config as Record<string, any>)
-        : {};
-
-    const dismissals = mergeBannerDismissals(
-      currentConfig[BANNER_DISMISSALS_CONFIG_KEY],
-      items,
-    );
-    const updatedConfig: Record<string, any> = {
-      ...currentConfig,
-      [BANNER_DISMISSALS_CONFIG_KEY]: dismissals,
-    };
-
-    await this.prismaService.user_settings.upsert({
-      where: { user_id: userId },
-      update: { config: updatedConfig as any, updated_at: new Date() },
-      create: {
-        user_id: userId,
-        config: updatedConfig as any,
-        created_at: new Date(),
-        updated_at: new Date(),
-      },
+    let dismissals: Record<string, BannerDismissalRecord> = {};
+    await changeUserConfig(this.prismaService, userId, (config) => {
+      dismissals = mergeBannerDismissals(config[BANNER_DISMISSALS_CONFIG_KEY], items);
+      return { ...config, [BANNER_DISMISSALS_CONFIG_KEY]: dismissals };
     });
     return dismissals;
   }
@@ -747,24 +747,85 @@ export class AuthService {
   ): Promise<StoredPanelOrder | null> {
     const next = toStoredPanelOrder(order);
 
-    await this.prismaService.$transaction(async (tx: any) => {
-      await tx.$queryRaw`SELECT 1 FROM user_settings WHERE user_id = ${userId} FOR UPDATE`;
-      const existing = await tx.user_settings.findUnique({
-        where: { user_id: userId },
-        select: { config: true },
-      });
-      const { [PANEL_ORDER_KEY]: previous, ...config } = (existing?.config ??
-        {}) as Record<string, any>;
-      if (!next && previous === undefined) return;
-
-      const updated = next ? { ...config, [PANEL_ORDER_KEY]: next } : config;
-      await tx.user_settings.upsert({
-        where: { user_id: userId },
-        update: { config: updated, updated_at: new Date() },
-        create: { user_id: userId, config: updated },
-      });
+    await changeUserConfig(this.prismaService, userId, ({ [PANEL_ORDER_KEY]: previous, ...config }) => {
+      if (!next && previous === undefined) return null;
+      return next ? { ...config, [PANEL_ORDER_KEY]: next } : config;
     });
     return next;
+  }
+
+  /**
+   * QUI-1392 · Guarda lo que oculta de su menú quien inició sesión. Vive aparte
+   * de `panel_ui`, que aquí solo se lee: el menú resta esta lista de lo que la
+   * persona ya puede ver, así que nunca da acceso ni se mezcla con lo que cambie
+   * un administrador. Devuelve lo que quedó guardado.
+   */
+  async savePanelHidden(
+    user: Pick<
+      AuthenticatedRequest['user'],
+      'id' | 'store_id' | 'organization_id' | 'user_roles'
+    >,
+    { app_type: panel, modules, submodules }: SavePanelHiddenDto,
+  ): Promise<StoredPanelHidden | null> {
+    const roles = (user.user_roles ?? []).map((assignment) => assignment.roles?.name);
+    const isOwner = roles.includes('owner');
+    const [businessAllows, defaults] = await Promise.all([
+      this.businessPanelSwitches(panel, user),
+      this.defaultPanelUIService.generatePanelUI(''),
+    ]);
+    const known: Record<string, boolean> = defaults.panel_ui?.[panel] ?? {};
+
+    let saved: StoredPanelHidden | undefined;
+    await changeUserConfig(this.prismaService, user.id, (config) => {
+      const own = mergeUserConfigPanelUi(config, defaults.panel_ui, roles).panel_ui?.[panel] ?? {};
+      const { [PANEL_HIDDEN_KEY]: stored, ...rest } = config;
+      const hidden = resolvePanelHidden(
+        { modules, submodules },
+        {
+          panel,
+          stored: stored?.[panel],
+          isOwner,
+          // El dueño ve todo lo del negocio. Para los demás, una clave que no
+          // está en los valores de fábrica se ve mientras nadie la apague; el
+          // panel de organización funciona así con todas (QUI-1213).
+          isOn: (key) =>
+            businessAllows(key) &&
+            (isOwner || (own[key] ?? (panel === 'ORG_ADMIN' || !(key in known)))),
+        },
+      );
+      if (!hidden) throw new VendixHttpException(ErrorCodes.AUTH_PANEL_HIDDEN_001);
+
+      saved = toStoredPanelHidden(stored, panel, hidden);
+      if (!saved && stored === undefined) return null;
+      return saved ? { ...rest, [PANEL_HIDDEN_KEY]: saved } : rest;
+    });
+    return saved ?? null;
+  }
+
+  /** Lo que el negocio deja ver: su industria y sus módulos, o el techo de la organización. */
+  private async businessPanelSwitches(
+    panel: HideablePanel,
+    { store_id, organization_id }: { store_id?: number | null; organization_id?: number | null },
+  ): Promise<(panelKey: string) => boolean> {
+    if (panel === 'ORG_ADMIN') {
+      const row = organization_id
+        ? await this.prismaService.organization_settings.findUnique({
+            where: { organization_id },
+            select: { settings: true },
+          })
+        : null;
+      const switches = (row?.settings as any)?.panel_ui?.ORG_ADMIN ?? {};
+      return (key) => switches[key] !== false;
+    }
+
+    const store = store_id
+      ? await this.prismaService.stores.findUnique({
+          where: { id: store_id },
+          select: { industries: true, store_settings: { select: { settings: true } } },
+        })
+      : null;
+    const switches = (store?.store_settings?.settings as any)?.panel_ui?.STORE_ADMIN ?? {};
+    return (key) => switches[key] !== false && !isHiddenByIndustry(key, store?.industries);
   }
 
   /**
@@ -778,28 +839,19 @@ export class AuthService {
   ): Promise<StoredStartMenu | null> {
     const next = toStoredStartMenu(preference);
 
-    await this.prismaService.$transaction(async (tx: any) => {
-      await tx.$queryRaw`SELECT 1 FROM user_settings WHERE user_id = ${userId} FOR UPDATE`;
-      const existing = await tx.user_settings.findUnique({
-        where: { user_id: userId },
-        select: { config: true },
-      });
-      const { [START_MENU_CONFIG_KEY]: previous, ...rest } = (existing?.config ??
-        {}) as Record<string, any>;
-      if (!next && previous === undefined) return;
-
-      const config = next ? { ...rest, [START_MENU_CONFIG_KEY]: next } : rest;
-      await tx.user_settings.upsert({
-        where: { user_id: userId },
-        update: { config, updated_at: new Date() },
-        create: { user_id: userId, config },
-      });
-    });
+    await changeUserConfig(
+      this.prismaService,
+      userId,
+      ({ [START_MENU_CONFIG_KEY]: previous, ...config }) => {
+        if (!next && previous === undefined) return null;
+        return next ? { ...config, [START_MENU_CONFIG_KEY]: next } : config;
+      },
+    );
     return next;
   }
 
   /**
-   * Marca una key de panel_ui como "vista" para el usuario actual.
+   * Marca keys de panel_ui como "vistas" para el usuario actual.
    * Usado por el badge "Nuevo" del sidebar — al primer click el badge
    * desaparece persistentemente.
    *
@@ -807,7 +859,7 @@ export class AuthService {
    */
   async markPanelUiSeen(
     userId: number,
-    key: string,
+    keys: string[],
     appType: string,
     activeStoreId?: number | null,
   ): Promise<Record<string, any>> {
@@ -821,59 +873,26 @@ export class AuthService {
       'VENDIX_ADMIN',
     ];
 
-    if (!key || typeof key !== 'string' || key.length > 100) {
+    if (!keys?.length || keys.some((key) => !key || typeof key !== 'string' || key.length > 100)) {
       throw new BadRequestException('key inválida');
     }
     if (!appType || !ALLOWED_APP_TYPES.includes(appType)) {
       throw new BadRequestException('app_type inválido');
     }
 
-    const existing = await this.prismaService.user_settings.findUnique({
-      where: { user_id: userId },
-    });
-
-    const currentConfig: Record<string, any> =
-      existing?.config && typeof existing.config === 'object'
-        ? (existing.config as Record<string, any>)
-        : {};
-
-    const currentSeen: Record<string, string[]> =
-      currentConfig.panel_ui_seen_keys &&
-      typeof currentConfig.panel_ui_seen_keys === 'object'
-        ? (currentConfig.panel_ui_seen_keys as Record<string, string[]>)
-        : {};
-
-    const seenForApp = Array.isArray(currentSeen[appType])
-      ? currentSeen[appType]
-      : [];
-
-    // Idempotente — Set semántica
-    const updatedSeenForApp = seenForApp.includes(key)
-      ? seenForApp
-      : [...seenForApp, key];
-
-    const updatedSeen: Record<string, string[]> = {
-      ...currentSeen,
-      [appType]: updatedSeenForApp,
-    };
-
-    const updatedConfig: Record<string, any> = {
-      ...currentConfig,
-      panel_ui_seen_keys: updatedSeen,
-    };
-
-    const upserted = await this.prismaService.user_settings.upsert({
-      where: { user_id: userId },
-      update: {
-        config: updatedConfig as any,
-        updated_at: new Date(),
-      },
-      create: {
-        user_id: userId,
-        config: updatedConfig as any,
-        created_at: new Date(),
-        updated_at: new Date(),
-      },
+    const upserted = await changeUserConfig(this.prismaService, userId, (config) => {
+      const seen: Record<string, string[]> =
+        config.panel_ui_seen_keys && typeof config.panel_ui_seen_keys === 'object'
+          ? config.panel_ui_seen_keys
+          : {};
+      const seenForApp = Array.isArray(seen[appType]) ? seen[appType] : [];
+      return {
+        ...config,
+        panel_ui_seen_keys: {
+          ...seen,
+          [appType]: [...new Set([...seenForApp, ...keys])],
+        },
+      };
     });
 
     // Recalcular new_keys con merge para retornar al cliente.
@@ -2707,6 +2726,7 @@ export class AuthService {
     token_type: string;
     expires_in: number;
     attendance_enabled: boolean;
+    panel_order?: StoredPanelOrder | null;
   }> {
     const { refresh_token } = refreshTokenDto;
 
@@ -2804,12 +2824,22 @@ export class AuthService {
       // para owner/admin: ellos pueden abrirla a propósito desde el panel de
       // la organización para revisarla o reactivarla.
       let attendance_enabled = false;
+      let panel_order: StoredPanelOrder | null | undefined;
       if (payload.store_id) {
         const scopedStore = await this.prismaService.stores.findUnique({
           where: { id: Number(payload.store_id) },
-          select: { is_active: true, attendance_enabled: true },
+          select: {
+            is_active: true,
+            attendance_enabled: true,
+            ...(payload.app_type === STORE_ADMIN_APP_TYPE && {
+              store_settings: { select: { settings: true } },
+            }),
+          },
         });
         attendance_enabled = !!scopedStore?.attendance_enabled;
+        if (payload.app_type === STORE_ADMIN_APP_TYPE) {
+          panel_order = (scopedStore as any)?.store_settings?.settings?.[PANEL_ORDER_KEY] ?? null;
+        }
         const isHighPrivilege = (user.user_roles ?? []).some((ur: any) =>
           ['owner', 'admin', 'super_admin'].includes(ur.roles?.name),
         );
@@ -2896,6 +2926,9 @@ export class AuthService {
         permissions: this.getPermissionsFromRoles(refreshed_user_roles),
         // QUI-1375: interruptor de Asistencia al día, sin otra consulta.
         attendance_enabled,
+        // QUI-1392: orden del menú de la tienda, para quien no puede leer sus
+        // ajustes. `null` = sin orden; ausente fuera del panel de tienda.
+        ...(panel_order !== undefined && { panel_order }),
         ...tokens,
       };
     } catch (error) {
