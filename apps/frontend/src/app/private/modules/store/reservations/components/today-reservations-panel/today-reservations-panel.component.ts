@@ -24,6 +24,7 @@ import { ReservationsService } from '../../services/reservations.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { industryAllowsArrival } from '../../utils/booking-industry-actions.util';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
+import { panelClock } from '../../../../../../shared/utils/panel-reading.util';
 
 const SPANISH_MONTHS = [
   'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
@@ -317,6 +318,6 @@ export class TodayReservationsPanelComponent {
     const minutes = minutesStr || '00';
     const period = hours >= 12 ? 'PM' : 'AM';
     hours = hours % 12 || 12;
-    return `${hours}:${minutes} ${period}`;
+    return panelClock(time, `${hours}:${minutes} ${period}`);
   }
 }

@@ -20,6 +20,7 @@ import { AuthFacade } from './auth.facade';
 import { isTokenExpired } from '../persistence';
 import { ThemeService } from '../../services/theme.service';
 import { UiScaleService } from '../../services/ui-scale.service';
+import { ReadingPreferencesService } from '../../services/reading-preferences.service';
 import { ManifestService } from '../../services/manifest.service';
 import {
   BrandingConfig,
@@ -62,6 +63,7 @@ export class AuthEffects {
   private appConfigService = inject(AppConfigService);
   private themeService = inject(ThemeService);
   private uiScaleService = inject(UiScaleService);
+  private readingPreferences = inject(ReadingPreferencesService);
   private manifestService = inject(ManifestService);
   private onboardingWizardService = inject(OnboardingWizardService);
   private tokenRefreshTimer = inject(TokenRefreshTimerService);
@@ -757,6 +759,7 @@ export class AuthEffects {
 
           this.themeService.applyThemePreferences(mode, preset);
           this.uiScaleService.setSaved(uiScale);
+          this.readingPreferences.setSaved(action.user_settings?.config?.reading);
         }),
       ),
     { dispatch: false },

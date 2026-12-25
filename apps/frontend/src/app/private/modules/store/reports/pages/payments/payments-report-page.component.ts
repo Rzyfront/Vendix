@@ -32,7 +32,7 @@ import { PaginationComponent } from '../../../../../../shared/components/paginat
 import { DateRangeFilterComponent } from '../../../../../../shared/components/date-range-filter/date-range-filter.component';
 import { DateRangeFilter } from '../../../../../../shared/interfaces/date-range-filter.interface';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
@@ -72,6 +72,7 @@ import { StoreUserLookupService } from '../../../../../../shared/services/store-
 import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
 import { ExportButtonComponent } from '../../../analytics/components/export-button/export-button.component';
 import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 const PAGE_LIMIT = 25;
 
@@ -146,7 +147,7 @@ export class PaymentsReportPageComponent {
   // ── Estado ──────────────────────────────────────────────────────────────
   readonly state = signal<PaymentsFilterState>(defaultPaymentsFilterState());
   readonly page = signal(1);
-  readonly limit = PAGE_LIMIT;
+  readonly limit = initialPageSize(PAGE_LIMIT);
   readonly sortBy = signal<PaymentsSortBy | null>(null);
   readonly sortOrder = signal<'asc' | 'desc'>('desc');
   readonly pinned = signal(false);
@@ -238,7 +239,7 @@ export class PaymentsReportPageComponent {
       sortable: true,
       priority: 1,
       transform: (v) =>
-        v ? formatStoreDateTime(v, this.settingsFacade.timezone()) : '—',
+        v ? formatPanelDateTime(v, this.settingsFacade.timezone()) : '—',
     },
     { key: 'order_number', label: '# Orden', priority: 1, transform: this.dash },
     { key: 'customer_name', label: 'Cliente', priority: 2, transform: this.dash },
@@ -282,7 +283,7 @@ export class PaymentsReportPageComponent {
         label: 'Fecha',
         icon: 'calendar',
         transform: (v) =>
-          v ? formatStoreDateTime(v, this.settingsFacade.timezone()) : '—',
+          v ? formatPanelDateTime(v, this.settingsFacade.timezone()) : '—',
       },
       { key: 'net_amount', label: 'Neto', icon: 'receipt', transform: this.money },
     ],

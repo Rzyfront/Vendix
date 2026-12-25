@@ -1,5 +1,4 @@
 import { Component, DestroyRef, OnInit, computed, inject, signal } from '@angular/core';
-import { DatePipe } from '@angular/common';
 import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import {
@@ -14,6 +13,7 @@ import {
   SubscriptionEventType,
   SubscriptionTimelineEvent,
 } from '../../interfaces/store-subscription.interface';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 interface EventTypeOption {
   value: SubscriptionEventType | '';
@@ -42,7 +42,7 @@ interface EventTypeMeta {
   selector: 'app-subscription-timeline',
   standalone: true,
   imports: [
-    DatePipe,
+    PanelDatePipe,
     CardComponent,
     EmptyStateComponent,
     IconComponent,
@@ -154,7 +154,7 @@ interface EventTypeMeta {
                       <app-icon name="clock" [size]="12"></app-icon>
                       <span>{{ relativeTime(e.created_at) }}</span>
                       <span class="text-gray-300">•</span>
-                      <span>{{ e.created_at | date: 'medium' }}</span>
+                      <span>{{ e.created_at | panelDate: 'medium' }}</span>
                     </div>
                   </div>
                 </app-card>

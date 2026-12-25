@@ -13,7 +13,7 @@ import {
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import { PaymentMethodsService } from '../../../settings/payments/services/payment-methods.service';
 import {
   paymentRequestPurposeLabel,
@@ -105,7 +105,7 @@ export class PaymentRequestDetailModalComponent {
   }
 
   formatDate(value: string | null | undefined): string {
-    return value ? formatStoreDateTime(value, this.storeSettings.timezone()) : '—';
+    return value ? formatPanelDateTime(value, this.storeSettings.timezone()) : '—';
   }
 
   amountOf(row: PaymentRequest | null): number {

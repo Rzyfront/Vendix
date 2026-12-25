@@ -50,6 +50,7 @@ import {
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 import { describeApiFailure } from '../../utils/invoicing-errors.util';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 interface SupportDocumentFilters {
   page: number;
@@ -108,7 +109,7 @@ export class SupportDocumentListComponent {
   readonly totalItems = signal(0);
   readonly filters = signal<SupportDocumentFilters>({
     page: 1,
-    limit: 10,
+    limit: initialPageSize(10),
     search: '',
     status: '',
     invoice_type: 'support_document',

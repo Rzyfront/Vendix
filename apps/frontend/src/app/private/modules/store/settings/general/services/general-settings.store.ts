@@ -33,6 +33,7 @@ import type {
 import { ConfigFacade } from '../../../../../../core/store/config';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import { panelHour } from '../../../../../../shared/utils/panel-reading.util';
 
 /**
  * Estado compartido de Configuración General.
@@ -932,10 +933,10 @@ export class GeneralSettingsStore {
     const lastSaved = this.lastSaved();
     if (!lastSaved) return '';
     const date = new Date(lastSaved);
-    return date.toLocaleTimeString('es-ES', {
+    return date.toLocaleTimeString('es-ES', panelHour({
       hour: '2-digit',
       minute: '2-digit',
       second: '2-digit',
-    });
+    }));
   }
 }

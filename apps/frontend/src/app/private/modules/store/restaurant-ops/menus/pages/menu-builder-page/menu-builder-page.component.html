@@ -289,7 +289,7 @@
                 <app-icon name="clock" [size]="14" class="mb-window__icon" />
                 {{ dayLabels[w.day_of_week] }}
               </span>
-              <span class="mb-window__range">{{ w.start_time }} – {{ w.end_time }}</span>
+              <span class="mb-window__range">{{ w.start_time | panelClock }} – {{ w.end_time | panelClock }}</span>
               <span class="mb-window__spacer"></span>
               <app-button
                 variant="ghost"

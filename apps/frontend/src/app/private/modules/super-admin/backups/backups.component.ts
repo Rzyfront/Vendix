@@ -9,11 +9,13 @@ import { StatsComponent } from '../../../../shared/components';
 import { IconComponent } from '../../../../shared/components/icon/icon.component';
 import { BackupService } from './services';
 import { BackupStatus, SnapshotInfo } from './interfaces';
+import { panelDateFormat } from '../../../../shared/utils/panel-reading.util';
+import { PanelDatePipe } from '../../../../shared/pipes/panel-date.pipe';
 
 @Component({
   selector: 'app-backups',
   standalone: true,
-  imports: [FormsModule, StatsComponent, IconComponent],
+  imports: [PanelDatePipe, FormsModule, StatsComponent, IconComponent],
   providers: [BackupService, DatePipe],
   template: `
     <div style="background-color: var(--color-background);" class="space-y-6">
@@ -194,7 +196,7 @@ import { BackupStatus, SnapshotInfo } from './interfaces';
                         <span class="font-mono text-xs" style="color: var(--color-text-primary);">{{ snapshot.id }}</span>
                       </td>
                       <td class="py-3 px-3" style="color: var(--color-text-secondary);">
-                        {{ snapshot.created_at ? datePipe.transform(snapshot.created_at, 'dd/MM/yyyy HH:mm') : '--' }}
+                        {{ snapshot.created_at ? (snapshot.created_at | panelDate: 'dd/MM/yyyy HH:mm') : '--' }}
                       </td>
                       <td class="py-3 px-3" style="color: var(--color-text-secondary);">
                         {{ snapshot.size_gb > 0 ? snapshot.size_gb.toFixed(2) + ' GB' : '--' }}
@@ -350,7 +352,7 @@ export class BackupsComponent {
   readonly pitrSmall = computed<string>(() => {
     const s = this.status();
     if (!s?.pitr?.latest) return 'No disponible';
-    return this.datePipe.transform(s.pitr.latest, 'dd/MM/yyyy HH:mm') || '';
+    return this.datePipe.transform(s.pitr.latest, panelDateFormat('dd/MM/yyyy HH:mm')) || '';
   });
 
   // -- Privados --

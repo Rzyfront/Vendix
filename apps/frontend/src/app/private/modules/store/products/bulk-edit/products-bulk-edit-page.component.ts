@@ -146,6 +146,7 @@ import { PriceTierCacheService } from '../../price-tiers/services/price-tier-cac
 import type { PriceTier } from '../../price-tiers/interfaces';
 import { describePriceTierRule } from '../../price-tiers/utils/price-tier-rule.util';
 import { PanelHistoryService } from '../../../../../shared/services/panel-history.service';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 /** Tope del endpoint de ids (`MAX_PRODUCT_IDS` en el backend). */
 const MAX_FILTER_IDS = 1000;
@@ -192,7 +193,7 @@ export class ProductsBulkEditPageComponent {
   private pageRequest?: Subscription;
   private idsRequest?: Subscription;
   readonly page = signal<number>(1);
-  readonly limit = PAGE_SIZE;
+  readonly limit = initialPageSize(PAGE_SIZE);
   readonly totalItems = signal<number>(0);
   readonly totalPages = computed<number>(() =>
     Math.max(1, Math.ceil(this.totalItems() / this.limit)),

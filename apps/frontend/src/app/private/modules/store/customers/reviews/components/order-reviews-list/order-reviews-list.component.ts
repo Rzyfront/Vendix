@@ -24,7 +24,7 @@ import {
 } from '../../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 import { PaginationComponent } from '../../../../../../../shared/components/pagination/pagination.component';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
-import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../../shared/utils/date.util';
 import {
   ListUrlConfig,
   ListUrlStateService,
@@ -32,6 +32,7 @@ import {
   urlDate,
   urlOneOf,
 } from '../../../../../../../shared/services/list-url-state.service';
+import { initialPageSize } from '../../../../../../../shared/utils/panel-reading.util';
 
 /** QUI-1331 — filtros que se conservan al abrir la orden y volver. */
 const LIST_URL: ListUrlConfig = {
@@ -129,7 +130,7 @@ export class OrderReviewsListComponent {
   readonly filters = signal<OrderReviewFilters>({
     ...reviewFiltersFromValues(this.restored.values),
     page: this.restored.page,
-    limit: 10,
+    limit: initialPageSize(10),
   });
   readonly filterValues = signal<FilterValues>(this.restored.values);
 
@@ -163,7 +164,7 @@ export class OrderReviewsListComponent {
   ];
 
   private formatDate(value: string): string {
-    return formatStoreDateTime(value, this.settingsFacade.timezone());
+    return formatPanelDateTime(value, this.settingsFacade.timezone());
   }
 
   readonly columns = computed<TableColumn[]>(() => [

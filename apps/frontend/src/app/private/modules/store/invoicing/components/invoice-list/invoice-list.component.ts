@@ -45,7 +45,7 @@ import {
   TooltipComponent,
 } from '../../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
-import { formatStoreDate, formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatStoreDate, formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import { customerDisplayName } from '../../../../../../shared/utils/customer-display-name.util';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 
@@ -478,7 +478,7 @@ export class InvoiceListComponent {
   private formatRetryDateTime(value: string): string {
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return value;
-    return formatStoreDateTime(value, this.storeSettingsFacade.timezone(), {
+    return formatPanelDateTime(value, this.storeSettingsFacade.timezone(), {
       day: '2-digit',
       month: 'short',
       year: 'numeric',

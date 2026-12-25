@@ -38,6 +38,7 @@ import {
   OrgInvoiceSummary,
   OrgInvoicingService,
 } from '../../services/org-invoicing.service';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 interface PageMeta {
   total: number;
@@ -385,7 +386,7 @@ export class OrgInvoiceListComponent {
   readonly searchTerm = signal('');
   readonly filterValues = signal<FilterValues>({});
   readonly page = signal(1);
-  readonly limit = signal(25);
+  readonly limit = signal(initialPageSize(25));
   readonly summary = signal<OrgInvoiceSummary | null>(null);
   readonly invoices = signal<OrgInvoiceRow[]>([]);
   readonly selectedInvoice = signal<OrgInvoiceRow | null>(null);
@@ -443,7 +444,7 @@ export class OrgInvoiceListComponent {
     const full = this.detail();
     return full ? fiscalStatusCells(full as unknown as Invoice) : [];
   });
-  readonly meta = signal<PageMeta>({ total: 0, page: 1, limit: 25, totalPages: 1 });
+  readonly meta = signal<PageMeta>({ total: 0, page: 1, limit: initialPageSize(25), totalPages: 1 });
 
   readonly requiresStoreSelector = computed(() => this.auth.fiscalScope() === 'STORE');
 

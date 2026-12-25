@@ -1,5 +1,4 @@
 import { Component, computed, input, output } from '@angular/core';
-import { DatePipe } from '@angular/common';
 import {
   ButtonComponent,
   IconComponent,
@@ -10,6 +9,7 @@ import {
   OrgAdjustmentStatus,
   OrgAdjustmentType,
 } from '../../../interfaces/org-adjustment.interface';
+import { PanelDatePipe } from '../../../../../../../shared/pipes/panel-date.pipe';
 
 const TYPE_LABELS: Record<OrgAdjustmentType, string> = {
   damage: 'Daño',
@@ -30,7 +30,7 @@ const STATUS_LABELS: Record<OrgAdjustmentStatus, string> = {
 @Component({
   selector: 'app-org-adjustment-detail-modal',
   standalone: true,
-  imports: [DatePipe, ModalComponent, ButtonComponent, IconComponent],
+  imports: [PanelDatePipe, ModalComponent, ButtonComponent, IconComponent],
   template: `
     <app-modal
       [isOpen]="isOpen()"
@@ -147,7 +147,7 @@ const STATUS_LABELS: Record<OrgAdjustmentStatus, string> = {
                 <div class="w-2 h-2 rounded-full bg-primary"></div>
                 <span class="text-text-secondary w-24">Creado</span>
                 <span class="text-text-primary font-medium">
-                  {{ a.created_at | date: 'short' }}
+                  {{ a.created_at | panelDate: 'short' }}
                   @if (a.users_inventory_adjustments_created_by_user_idTousers; as creator) {
                     · {{ creator.username || creator.email }}
                   }
@@ -158,7 +158,7 @@ const STATUS_LABELS: Record<OrgAdjustmentStatus, string> = {
                   <div class="w-2 h-2 rounded-full bg-emerald-500"></div>
                   <span class="text-text-secondary w-24">Aprobado</span>
                   <span class="text-text-primary font-medium">
-                    {{ a.approved_at | date: 'short' }}
+                    {{ a.approved_at | panelDate: 'short' }}
                     @if (a.users_inventory_adjustments_approved_by_user_idTousers; as approver) {
                       · {{ approver.username || approver.email }}
                     }

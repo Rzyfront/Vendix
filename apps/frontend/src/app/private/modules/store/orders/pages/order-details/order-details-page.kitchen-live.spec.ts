@@ -20,6 +20,8 @@ import { ProviderNamePipe } from '../../../../../../shared/pipes/provider-name/p
 import { KitchenTicketPrintService } from '../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import { OrderDetailSseService } from '../../services/order-detail-sse.service';
 import { OrderDetailsPageComponent } from './order-details-page.component';
+import { PanelClockPipe } from '../../../../../../shared/pipes/panel-clock.pipe';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 /** QUI-1368 — «Entregar» aparece solo cuando la Barra marca listo. */
 describe('OrderDetailsPageComponent — «Entregar» en vivo', () => {
@@ -102,6 +104,8 @@ describe('OrderDetailsPageComponent — «Entregar» en vivo', () => {
           CdkOverlayOrigin,
           CurrencyPipe,
           DatePipe,
+          PanelClockPipe,
+          PanelDatePipe,
           IconComponent,
           NgClass,
           NgTemplateOutlet,

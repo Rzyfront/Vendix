@@ -6,7 +6,7 @@ import {
   TableNotePillComponent,
   TooltipComponent,
 } from '../../../../../../../shared/components';
-import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../../shared/utils/date.util';
 import { bookingNoteText } from '../../../../../../../shared/utils/booking-note.util';
 import {
   ProductionOrderComponent,
@@ -138,7 +138,7 @@ export class ProductionSaleLinesComponent {
 
   readonly dueLabel = computed(() => {
     const due = this.saleOrder()?.due_at;
-    return due ? formatStoreDateTime(due, this.settings.timezone()) : '';
+    return due ? formatPanelDateTime(due, this.settings.timezone()) : '';
   });
 
   /** QUI-1152: the note a person wrote, never the `[BOOKING:{...}]` of a scheduled service. */

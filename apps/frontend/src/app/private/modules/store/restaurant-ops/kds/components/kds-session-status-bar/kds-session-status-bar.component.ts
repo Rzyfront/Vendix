@@ -4,6 +4,7 @@ import { IconComponent } from '../../../../../../../shared/components/icon/icon.
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
 import type { KdsSession, KdsStation } from '../../interfaces';
 import { ACTION_BUTTON_CLASSES } from '../../utils/kds-item-progress.util';
+import { PanelDatePipe } from '../../../../../../../shared/pipes/panel-date.pipe';
 
 /**
  * Barra de estado del turno de KDS — QUI-651.
@@ -23,7 +24,7 @@ import { ACTION_BUTTON_CLASSES } from '../../utils/kds-item-progress.util';
 @Component({
   selector: 'app-kds-session-status-bar',
   standalone: true,
-  imports: [CommonModule, IconComponent, ButtonComponent],
+  imports: [PanelDatePipe, CommonModule, IconComponent, ButtonComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (session(); as s) {
@@ -58,7 +59,7 @@ import { ACTION_BUTTON_CLASSES } from '../../utils/kds-item-progress.util';
         <span class="kds-bar__sep">·</span>
 
         <span class="kds-bar__muted">
-          desde {{ s.opened_at | date: 'shortTime' }}
+          desde {{ s.opened_at | panelDate: 'shortTime' }}
         </span>
 
         <span class="kds-bar__spacer"></span>

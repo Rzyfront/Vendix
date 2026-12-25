@@ -10,7 +10,7 @@ import { ButtonComponent } from '../../../../../../shared/components/button/butt
 import { EmptyStateComponent } from '../../../../../../shared/components/empty-state/empty-state.component';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { SpinnerComponent } from '../../../../../../shared/components/spinner/spinner.component';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import { Reminder } from '../../../dashboard/services/reminders.service';
 import { VEX_COPY } from '../../vex-copy';
 import { VexLogStore } from '../../state/vex-log.store';
@@ -275,7 +275,7 @@ export class VexLogSidebarComponent {
 
   /** Due instants render in the store zone, the same clock as the dashboard Bitácora. */
   formatDue(remind_at: string): string {
-    return formatStoreDateTime(remind_at, this.store.timezone());
+    return formatPanelDateTime(remind_at, this.store.timezone());
   }
 
   emptyText(filter: VexReminderFilter): string {

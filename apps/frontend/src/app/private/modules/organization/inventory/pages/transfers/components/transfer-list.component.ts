@@ -18,6 +18,7 @@ import {
   OrgTransfer,
   OrgTransferStatus,
 } from '../../../interfaces/org-transfer.interface';
+import { initialPageSize } from '../../../../../../../shared/utils/panel-reading.util';
 
 const STATUS_LABELS: Record<
   Exclude<OrgTransferStatus, 'draft' | 'completed'>,
@@ -133,7 +134,7 @@ export class OrgTransferListComponent {
   readonly canCreate = input(false);
   readonly paginationData = input({
     page: 1,
-    limit: 25,
+    limit: initialPageSize(25),
     total: 0,
     totalPages: 0,
   });

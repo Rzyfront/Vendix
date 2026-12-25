@@ -146,7 +146,7 @@
               <div>
                 <p class="text-sm text-text-secondary">Listo estimado</p>
                 <p class="font-medium text-text-primary">
-                  {{ od.estimated_ready_at | date:'short' }}
+                  {{ od.estimated_ready_at | panelDate: 'short' }}
                 </p>
               </div>
             }
@@ -154,7 +154,7 @@
               <div>
                 <p class="text-sm text-text-secondary">Entrega estimada</p>
                 <p class="font-medium text-text-primary">
-                  {{ od.estimated_delivered_at | date:'short' }}
+                  {{ od.estimated_delivered_at | panelDate: 'short' }}
                 </p>
               </div>
             }
