@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { AuditResource, AuditService } from '@common/audit/audit.service';
 import { DomainConfigService } from '@common/config/domain.config';
+import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { MCP_PLATFORM_SETTINGS_KEY } from '../mcp.constants';
 
@@ -73,6 +74,16 @@ export class McpSettingsService {
   }
 
   async setBlocked(store_id: number, blocked: boolean, user_id: number | null) {
+    const store = await this.prisma.stores.findUnique({
+      where: { id: store_id },
+      select: { id: true },
+    });
+    if (!store) {
+      throw new VendixHttpException(
+        ErrorCodes.STORE_FIND_001,
+        'Esa tienda no existe.',
+      );
+    }
     await this.saveStore(store_id, { blocked }, user_id);
     await this.audit.log({
       userId: user_id ?? undefined,

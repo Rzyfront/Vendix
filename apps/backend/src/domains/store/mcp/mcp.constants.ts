@@ -14,6 +14,11 @@ export const MCP_TOOL_TIMEOUT_MS = 45_000;
 
 export const MCP_KEY_PER_MINUTE = 60;
 export const MCP_STORE_PER_MINUTE = 120;
+/**
+ * Fallos por minuto de una misma IP, sumando todas las llaves. Es alto porque
+ * los programas de IA comparten salida.
+ */
+export const MCP_IP_FAILURES_PER_MINUTE = 600;
 /** Consultas al día de toda la tienda, en su día local. */
 export const MCP_STORE_PER_DAY = 2000;
 

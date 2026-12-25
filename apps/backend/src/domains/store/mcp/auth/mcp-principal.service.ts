@@ -12,6 +12,7 @@ import { SubscriptionGateConfig } from '../../subscriptions/config/subscription-
 import { SubscriptionAccessService } from '../../subscriptions/services/subscription-access.service';
 import {
   MCP_CONNECT_PERMISSION,
+  MCP_IP_FAILURES_PER_MINUTE,
   MCP_PERSONAL_DATA_SCOPE,
 } from '../mcp.constants';
 import { McpHttpError } from '../mcp-error';
@@ -27,6 +28,9 @@ export interface McpSession {
   personal_data: boolean;
   context: RequestContext;
 }
+
+/** Solo huellas; al llenarse se vacía y cada llave vuelve a entrar sola. */
+const MAX_KNOWN_KEYS = 10_000;
 
 const CREDENTIAL_PARAM = /token|key|secret|auth|pass|bearer|jwt|credential/i;
 const CREDENTIAL_VALUE = /vdx_|^bearer|\beyJ[\w-]+\./i;
@@ -66,10 +70,16 @@ export function presentedMcpKey(
 @Injectable()
 export class McpPrincipalService {
   /**
-   * Fallos por huella de llave e IP, nunca solo por IP: los programas de IA
-   * comparten salida, y los errores de otro no deben cerrar una llave buena.
+   * Fallos por huella de llave e IP: los programas de IA comparten salida, y
+   * los errores de otro no deben cerrar una llave buena.
    */
   private readonly failures = new ApiKeyFailureLimiter();
+  /**
+   * Fallos de la IP entera, para que inventar una llave distinta cada vez no
+   * consulte la base sin límite. No frena a las que ya entraron desde ahí.
+   */
+  private readonly ipFailures = new ApiKeyFailureLimiter();
+  private readonly known = new Set<string>();
 
   constructor(
     private readonly prisma: GlobalPrismaService,
@@ -87,7 +97,15 @@ export class McpPrincipalService {
 
     const ip = extractClientIp(req);
     const attempt = `${createHash('sha256').update(secret).digest('hex').slice(0, 32)}:${ip}`;
-    if (this.failures.isBlocked(attempt)) {
+    if (
+      this.failures.isBlocked(attempt) ||
+      (!this.known.has(attempt) &&
+        this.ipFailures.isBlocked(
+          ip ?? '',
+          now.getTime(),
+          MCP_IP_FAILURES_PER_MINUTE,
+        ))
+    ) {
       throw McpHttpError.of('MCP_RATE_LIMITED', 60);
     }
 
@@ -108,9 +126,13 @@ export class McpPrincipalService {
       // Perder el permiso de conectar apaga la llave.
       !context.permissions?.includes(MCP_CONNECT_PERMISSION)
     ) {
+      this.known.delete(attempt);
       this.failures.recordFailure(attempt);
+      this.ipFailures.recordFailure(ip ?? '', now.getTime());
       throw McpHttpError.of('MCP_UNAUTHORIZED');
     }
+    if (this.known.size >= MAX_KNOWN_KEYS) this.known.clear();
+    this.known.add(attempt);
 
     if (!isMcpOpen(await this.settings.switches(key.store_id))) {
       throw McpHttpError.of('MCP_DISABLED');

@@ -27,7 +27,11 @@ import { SubscriptionAccessService } from '../subscriptions/services/subscriptio
 import { McpActivityService } from './activity/mcp-activity.service';
 import { McpPrincipalService } from './auth/mcp-principal.service';
 import { McpLimitsService } from './limits/mcp-limits.service';
-import { MCP_KEY_PER_MINUTE, MCP_STORE_PER_DAY } from './mcp.constants';
+import {
+  MCP_IP_FAILURES_PER_MINUTE,
+  MCP_KEY_PER_MINUTE,
+  MCP_STORE_PER_DAY,
+} from './mcp.constants';
 import { McpController } from './mcp.controller';
 import { McpToolsService } from './mcp-tools.service';
 import { McpSettingsService } from './settings/mcp-settings.service';
@@ -353,6 +357,24 @@ describe('conexión de una IA externa', () => {
       for (let i = 0; i < 25; i++) statuses.push((await post(bad)).status);
       expect(statuses.slice(0, 20)).toEqual(Array(20).fill(401));
       expect(statuses[24]).toBe(429);
+      expect((await post(bearer(world.key(STORE_A)))).status).toBe(200);
+    });
+
+    it('inventar muchas llaves deja de consultar la base, sin cerrar las que ya entraron', async () => {
+      const invented = (n: number) =>
+        bearer(`vdx_mcp_abc123_${String(n).padStart(43, '0')}`);
+      expect((await post(bearer(world.key(STORE_A)))).status).toBe(200);
+      for (let n = 0; n < MCP_IP_FAILURES_PER_MINUTE; n += 50) {
+        await Promise.all(
+          Array.from({ length: 50 }, (_, i) => post(invented(n + i))),
+        );
+      }
+      const lookups = () =>
+        Object.values(world.prisma.store_api_keys as Record<string, jest.Mock>)
+          .reduce((sum, fn) => sum + (fn.mock?.calls.length ?? 0), 0);
+      const before = lookups();
+      expect((await post(invented(999_999))).status).toBe(429);
+      expect(lookups()).toBe(before);
       expect((await post(bearer(world.key(STORE_A)))).status).toBe(200);
     });
 

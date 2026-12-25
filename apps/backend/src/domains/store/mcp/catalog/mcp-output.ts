@@ -36,25 +36,42 @@ const PERSONAL_KEY = new RegExp(
   ].join('|'),
 );
 
-/** Parecen personales por el nombre y no lo son. */
+/** La suscripción de Vendix no sale por aquí: se ve en «Mi suscripción». */
+const LEFT_OUT_KEY = 'subscription_state';
+
+/** Parecen personales por el nombre y no lo son: `by_age` es la cartera por edades. */
 const NOT_PERSONAL_KEY =
-  /^(has|is|tiene|requires|show|include)_|_(count|enabled|required|total_count|sales|orders|ventas|ordenes)$|^(average|avg)_age$|^(ip_)?address_id$|email_verified|document_type/;
+  /^(has|is|tiene|requires|show|include)_|_(count|enabled|required|total_count|sales|orders|ventas|ordenes)$|^(average|avg)_age$|^(open_)?by_age$|^age_range$|^(ip_)?address_id$|email_verified|document_type/;
+
+/**
+ * «Documento» es la cédula en una persona y la factura en una cuenta. Solo se
+ * deja ver con un campo que ninguna persona tiene al lado; si no, se oculta.
+ */
+const BUSINESS_DOCUMENT: Record<string, readonly string[]> = {
+  document_number: ['original_amount'],
+  document: ['original_amount', 'failure_ref', 'display', 'entries'],
+};
 
 const EMAIL = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g;
-/** Celular colombiano, con o sin indicativo y separadores. */
+/** Celular colombiano, con o sin indicativo, paréntesis y separadores. */
 const PHONE =
-  /(?<![\w.])(?:\+?57[\s.-]?)?3\d{2}[\s.-]?\d{3}[\s.-]?\d{4}(?!\w|\.\d)/g;
+  /(?<![\w.])(?:(?:\(\+?57\)|\+?57)[\s.-]?)?(?:\(3\d{2}\)|3\d{2})[\s.-]?\d{3}[\s.-]?\d{4}(?!\w|\.\d)/g;
 /** Fijo colombiano: 60 + indicativo + 7 dígitos. */
 const LANDLINE =
-  /(?<![\w.])(?:\+?57[\s.-]?)?\(?60[1-8]\)?[\s.-]?\d{3}[\s.-]?\d{4}(?!\w|\.\d)/g;
-/** «Cra 7 # 12-34»: exige el numeral para no tapar otros textos. */
+  /(?<![\w.])(?:(?:\(\+?57\)|\+?57)[\s.-]?)?\(?60[1-8]\)?[\s.-]?\d{3}[\s.-]?\d{4}(?!\w|\.\d)/g;
+/** «Cra 7 # 12-34» o «Cra 7 12-34», siempre con la placa para no tapar otros textos. */
 const STREET =
-  /\b(?:carrera|cra|kra|cr|calle|cll|cl|avenida|av|ak|ac|diagonal|dg|transversal|tv)\.?\s*\d{1,3}\s?[a-z]?(?:\s*bis)?(?:\s*(?:sur|norte|este|oeste))?\s*(?:#|n[°ºo]\.?)\s*\d{1,3}\s?[a-z]?\s*-\s*\d{1,3}/gi;
+  /\b(?:carrera|cra|kra|cr|calle|cll|cl|avenida|av|ak|ac|diagonal|dg|transversal|tv)\.?\s*\d{1,3}\s?[a-z]?(?:\s*bis)?(?:\s*(?:sur|norte|este|oeste))?(?:\s*(?:#|n[°ºo]\.?)\s*|\s+)\d{1,3}\s?[a-z]?\s*-\s*\d{1,3}(?!\d)/gi;
 /** «cédula de Ana 1032456789»: hasta cinco palabras entre medio. */
 const NAMED_DOCUMENT =
-  /\b(c[eé]dula|identificaci[oó]n)((?:\s+\p{L}+){1,5}\s*[:#-]?\s*)(?:\d{1,3}(?:[.\s]\d{3}){2,3}|\d{6,10})(?!\d)/giu;
+  /\b(c[eé]dula|identificaci[oó]n|documento\s+de\s+identidad)((?:\s+\p{L}+){1,5}\s*[:#-]?\s*)(?:\d{1,3}(?:[.\s]\d{3}){2,3}|\d{6,10})(?!\d)/giu;
 const DOCUMENT =
-  /\b(cc|c\.c\.|ce|nit|c[eé]dula|documento)(\s*(?:n[°ºo]\.?)?\s*[:#-]?\s*)\d[\d.\s-]{4,}\d/gi;
+  /\b(cc|c\.\s?c|ce|c\.\s?e|nit|c[eé]dula|identificaci[oó]n|documento(?:\s+de\s+identidad)?)(\.?\s*(?:n[°ºo]\.?)?\s*[:#-]?\s*)\d[\d.\s-]{4,}\d/gi;
+/** Tarjeta de identidad: exige 10 u 11 dígitos, porque «ti» también es una palabra. */
+const MINOR_DOCUMENT =
+  /\b(ti|t\.\s?i)(\.?\s*(?:n[°ºo]\.?)?\s*[:#-]?\s*)(?:\d{10,11}|\d{1,2}(?:[.\s]\d{3}){3})(?!\d)/gi;
+const PASSPORT =
+  /\b(pasaporte|passport)(\s*(?:n[°ºo]\.?)?\s*[:#-]?\s*)(?:[a-z]{1,3}\s?)?\d{5,9}(?!\d)/gi;
 
 /** Campos cuyo número suelto es dinero o un código del negocio, no un celular. */
 const NUMBER_KEY =
@@ -103,6 +120,8 @@ function cleanText(text: string, personalData: boolean): string {
     .replace(LANDLINE, HIDDEN)
     .replace(STREET, HIDDEN)
     .replace(DOCUMENT, `$1$2${HIDDEN}`)
+    .replace(MINOR_DOCUMENT, `$1$2${HIDDEN}`)
+    .replace(PASSPORT, `$1$2${HIDDEN}`)
     .replace(NAMED_DOCUMENT, `$1$2${HIDDEN}`);
 }
 
@@ -110,6 +129,19 @@ const isBusinessNumber = (key: string, value: unknown): boolean =>
   typeof value === 'string' &&
   PLAIN_NUMBER.test(value) &&
   NUMBER_KEY.test(normalizeKey(key));
+
+function isBusinessDocument(
+  key: string,
+  record: Record<string, unknown>,
+): boolean {
+  return (
+    !!BUSINESS_DOCUMENT[key]?.some((mark) => mark in record) &&
+    !Object.keys(record).some(
+      (other) =>
+        other === 'document_type' || (other !== key && isPersonalKey(other)),
+    )
+  );
+}
 
 const isEmpty = (value: unknown): boolean =>
   value === null ||
@@ -130,13 +162,23 @@ export function cleanMcpData(value: unknown, personalData: boolean): unknown {
   }
   const out: Record<string, unknown> = {};
   for (const [key, item] of Object.entries(value)) {
-    if (isSecretKey(key)) continue;
+    if (isSecretKey(key) || key === LEFT_OUT_KEY) continue;
+    const businessDocument = isBusinessDocument(
+      key,
+      value as Record<string, unknown>,
+    );
     // Una clave también puede ser un dato: `{ "ana@x.co": 3 }`.
     const name = cleanText(key, personalData);
     out[name] =
-      !personalData && isPersonalKey(key) && !isEmpty(item)
+      !personalData &&
+      isPersonalKey(key) &&
+      !businessDocument &&
+      !isEmpty(item)
         ? HIDDEN
-        : isBusinessNumber(key, item)
+        : isBusinessNumber(key, item) ||
+            (businessDocument &&
+              typeof item === 'string' &&
+              PLAIN_NUMBER.test(item))
           ? item
           : cleanMcpData(item, personalData);
   }

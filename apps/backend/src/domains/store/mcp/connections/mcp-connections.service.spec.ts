@@ -183,6 +183,15 @@ describe('conexiones de IA de la tienda', () => {
     });
   });
 
+  it('Vendix no puede apagar una tienda que no existe', async () => {
+    const settings = new McpSettingsService(world.prisma as never, audit as never);
+    await expect(settings.setBlocked(999, true, 1)).rejects.toMatchObject({
+      errorCode: 'STORE_FIND_001',
+    });
+    expect(world.rows.store_mcp_settings.some((r: any) => r.store_id === 999)).toBe(false);
+    await expect(settings.setBlocked(STORE_A, true, 1)).resolves.toMatchObject({ blocked: true });
+  });
+
   it('una tienda sin tocar está apagada', async () => {
     world.rows.store_mcp_settings.length = 0;
     await expect(service.getSettings()).resolves.toMatchObject({
