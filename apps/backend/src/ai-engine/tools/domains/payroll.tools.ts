@@ -8,6 +8,12 @@ import {
 import { toolErrorMessage } from '../tool-error-guide';
 import { pageInfo, pageParameters, pageRows } from '../tool-page';
 import { readBack } from './read-back';
+import {
+  ADVANCE_STATUS_LABELS,
+  NOVELTY_STATUS_LABELS,
+  PAYROLL_STATUS_LABELS,
+  statusLabel,
+} from './status-labels';
 import { EmissionPlanGate, emissionLockPreview } from './emission-lock';
 import { PayrollRunsService } from '../../../domains/store/payroll/payroll-runs/payroll-runs.service';
 import { PayrollFlowService } from '../../../domains/store/payroll/payroll-runs/payroll-flow.service';
@@ -458,7 +464,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       () => payrollRunsService.findOne(runId),
       (saved: any) => ({
         numero: saved.payroll_number,
-        estado: saved.status,
+        estado: statusLabel(PAYROLL_STATUS_LABELS, saved.status),
         empleados: (saved.payroll_items ?? []).length,
         totales: projectRunTotals(saved),
         aprobada_el: toIsoDate(saved.approved_at),
@@ -476,7 +482,10 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       (saved) => {
         const { calculation_steps, warnings, ...settlement } =
           projectSettlement(saved);
-        return settlement;
+        return {
+          ...settlement,
+          status: statusLabel(PAYROLL_STATUS_LABELS, settlement.status),
+        };
       },
       'Nómina › Liquidaciones',
     );
@@ -1643,7 +1652,13 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             ...projectNovelty(created),
             ...(await readBack(
               () => noveltiesService.findOne(created.id),
-              projectNovelty,
+              (saved) => {
+                const novelty = projectNovelty(saved);
+                return {
+                  ...novelty,
+                  status: statusLabel(NOVELTY_STATUS_LABELS, novelty.status),
+                };
+              },
               'list_payroll_novelties',
             )),
           });
@@ -1925,7 +1940,13 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             ...projectAdvance(updated),
             ...(await readBack(
               () => advancesService.findOne(advanceId),
-              projectAdvance,
+              (saved) => {
+                const advance = projectAdvance(saved);
+                return {
+                  ...advance,
+                  status: statusLabel(ADVANCE_STATUS_LABELS, advance.status),
+                };
+              },
               'list_employee_advances',
             )),
           });

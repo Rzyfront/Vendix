@@ -4,6 +4,7 @@ import { validateSync } from 'class-validator';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
 import { VendixHttpException } from '../../../common/errors';
 import { readBack } from './read-back';
+import { confirmGone } from './read-back-existence';
 import { PriceTiersService } from '../../../domains/store/price-tiers/price-tiers.service';
 import { ProductsService } from '../../../domains/store/products/products.service';
 import { ProductsBulkEditService } from '../../../domains/store/products/products-bulk-edit.service';
@@ -1483,7 +1484,7 @@ export function createPricingTools(deps: PricingToolDeps): RegisteredTool[] {
                 variant_id: change.variantId,
                 cleared: true,
               },
-              ...(await readOverride(change)),
+              ...confirmGone(await readOverride(change)),
             });
           }
 

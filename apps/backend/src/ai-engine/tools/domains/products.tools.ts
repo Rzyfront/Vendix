@@ -40,6 +40,7 @@ import {
 import { withReadMany } from '../read-many';
 import { givenArg } from '../tool-args.validator';
 import { readBack } from './read-back';
+import { confirmGone } from './read-back-existence';
 
 export interface ProductToolDeps {
   productsService: ProductsService;
@@ -3192,7 +3193,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
               image_id: change.imageId,
               deleted: true,
             },
-            ...(await readImages(change.productId!, {
+            ...confirmGone(await readImages(change.productId!, {
               imageId: change.imageId,
             })),
           });

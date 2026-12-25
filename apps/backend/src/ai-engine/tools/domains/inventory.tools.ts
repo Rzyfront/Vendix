@@ -24,6 +24,8 @@ import {
 } from './stock-control.helper';
 import { createInventoryTransferTools } from './inventory-transfers.tools';
 import { describeToolError } from '../tool-error-guide';
+import { isRefusal } from './bulk-write.helpers';
+import { writeSummary } from './write-summary';
 import {
   inStableOrder,
   pageArgs,
@@ -1374,15 +1376,46 @@ export function createInventoryTools(
         }
 
         const approved: number[] = [];
-        // Lo ya aprobado queda aplicado aunque uno posterior falle.
-        const fail = async (answer: string) =>
-          approved.length
-            ? JSON.stringify({
-                ...JSON.parse(answer),
-                adjustment_ids: approved,
-                ...(await readApprovalsBack(services, approved)),
-              })
-            : answer;
+        /**
+         * Un fallo después de aprobar algunos es un cambio aplicado a medias, no
+         * un error: con un error la persona leería «no se aplicó» o «no pude
+         * confirmar» sin saber cuáles sí quedaron.
+         */
+        const stop = async (
+          id: number,
+          reason: string,
+          answer: string,
+          uncertain = false,
+        ) => {
+          if (!approved.length) return answer;
+          const pending = ids.slice(approved.length + 1);
+          const numbers = (list: number[]) => list.map((n) => `#${n}`).join(', ');
+          return JSON.stringify({
+            summary: writeSummary([
+              {
+                head:
+                  approved.length === 1
+                    ? 'Quedó aprobado 1 ajuste'
+                    : `Quedaron aprobados ${approved.length} ajustes`,
+                labels: approved.map((n) => `#${n}`),
+              },
+              {
+                head: uncertain ? '1 sin confirmar' : '1 no se aprobó',
+                labels: [`#${id}`],
+                detail: `#${id}, ${reason.replace(/\.$/, '')}`,
+              },
+              ...(pending.length
+                ? [{ head: 'Sin intentar', labels: pending.map((n) => `#${n}`) }]
+                : []),
+            ]),
+            adjustment_ids: approved,
+            [uncertain ? 'sin_confirmar' : 'no_aprobado']: id,
+            sin_intentar: pending,
+            motivo: `Ajuste #${id}: ${reason}`,
+            siguiente_paso: `Di cuáles quedaron aprobados (${numbers(approved)}). Antes de proponer ${numbers([id, ...pending])}, lee su estado con get_stock_adjustments.`,
+            ...(await readApprovalsBack(services, approved)),
+          });
+        };
 
         try {
           for (const id of ids) {
@@ -1390,17 +1423,17 @@ export function createInventoryTools(
             const fresh =
               await services.adjustmentsService.getAdjustmentById(id);
             if (!fresh) {
-              return fail(
-                toolError(
-                  `El ajuste ${id} ya no existe en esta tienda. Se aprobaron ${approved.length} antes de este.`,
-                ),
+              return stop(
+                id,
+                'ya no existe en esta tienda',
+                toolError(`El ajuste ${id} ya no existe en esta tienda.`),
               );
             }
             if ((fresh as any).approved_by_user_id || (fresh as any).approved_at) {
-              return fail(
-                toolError(
-                  `El ajuste ${id} ya fue aprobado por otra persona. Se aprobaron ${approved.length} antes de este.`,
-                ),
+              return stop(
+                id,
+                'ya fue aprobado por otra persona',
+                toolError(`El ajuste ${id} ya fue aprobado por otra persona.`),
               );
             }
             await services.adjustmentsService.approveAdjustment(
@@ -1419,12 +1452,15 @@ export function createInventoryTools(
           });
         } catch (error) {
           const info = describeToolError(error);
-          return fail(
+          return stop(
+            ids[approved.length],
+            info.message,
             toolError(
               info.message,
               'Lee los pendientes con get_stock_adjustments para ver su estado actual.',
               info.code,
             ),
+            !isRefusal(error),
           );
         }
       },

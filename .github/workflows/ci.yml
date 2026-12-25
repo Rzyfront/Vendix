@@ -974,6 +974,9 @@ jobs:
           src/domains/organization/api-partner/documents/dto/documents.dto.spec.ts
           src/ai-engine/tools/domains/writes.tools.spec.ts
           src/ai-engine/tools/domains/write-readback.spec.ts
+          src/ai-engine/tools/applied-output.spec.ts
+          src/ai-engine/tools/domains/exogenous-vex.tools.spec.ts
+          src/domains/store/vexi/vexi-activity.service.spec.ts
           src/ai-engine/tools/domains/stock-adjust.tools.spec.ts
           src/ai-engine/tools/domains/store-list.factory.spec.ts
           src/ai-engine/tools/domains/store-lists.tools.spec.ts
