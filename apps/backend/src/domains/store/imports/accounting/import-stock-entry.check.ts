@@ -8,9 +8,9 @@ import {
   mappingConceptLabel,
 } from '../../accounting/account-mappings/account-mapping.service';
 import { PlanFeatureGateService } from '../../subscriptions/services/plan-feature-gate.service';
-import type { InitialStockLine } from '../adapters/inventory-adjustments.import-target';
+import type { ExistingCountLine, InitialStockLine } from '../adapters/inventory-adjustments.import-target';
 import { importScopedQueryRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
-import type { ImportStockEntryAccount, ImportStockEntryProduct, ImportStockEntryView } from '../contracts/imports-contract';
+import type { ImportStockCountEntries, ImportStockEntryAccount, ImportStockEntryProduct, ImportStockEntryView } from '../contracts/imports-contract';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { INVENTORY_ADJUSTED_SOURCE_TYPE } from '../revert/posterior-activity.probe';
 import type { StagingRunRecord } from '../staging/staging.types';
@@ -33,6 +33,18 @@ import type { StagingRunRecord } from '../staging/staging.types';
 const DEBIT_KEY = 'inventory.adjusted.inventory';
 const CREDIT_KEY = 'inventory.initial_load.equity';
 
+/** And for a count (§18.4.3): units it adds, and units it takes. */
+const COUNT_KEYS = {
+  surplus: { debit: DEBIT_KEY, credit: 'inventory.adjusted.surplus' },
+  shrinkage: { debit: 'inventory.adjusted.shrinkage', credit: DEBIT_KEY },
+} as const;
+type CountSide = keyof typeof COUNT_KEYS;
+const COUNT_SIDES = ['surplus', 'shrinkage'] as const satisfies readonly CountSide[];
+
+const sideOf = (change: number): CountSide => (change > 0 ? 'surplus' : 'shrinkage');
+
+type AdjustmentType = 'initial_load' | 'count_variance';
+
 export const IMPORT_ACCOUNT_MAPPINGS_PATH = '/admin/accounting/account-mappings';
 
 const MISSING_LIMIT = 200;
@@ -42,7 +54,7 @@ export type ImportStockEntryBlock = NonNullable<ImportStockEntryView['block']>;
 /** What the person confirmed (`import_runs.context.confirm.stock_entry`). */
 export type ImportStockEntrySnapshot = Pick<
   ImportStockEntryView,
-  'applies' | 'entries_count' | 'total' | 'debit_account' | 'credit_account' | 'without_cost'
+  'applies' | 'entries_count' | 'total' | 'debit_account' | 'credit_account' | 'without_cost' | 'counts'
 >;
 
 export const stockEntrySnapshot = (view: ImportStockEntryView): ImportStockEntrySnapshot => ({
@@ -52,15 +64,17 @@ export const stockEntrySnapshot = (view: ImportStockEntryView): ImportStockEntry
   debit_account: view.debit_account,
   credit_account: view.credit_account,
   without_cost: view.without_cost,
+  ...(view.counts ? { counts: view.counts } : {}),
 });
 
 interface PlansInitialStock {
   initialStockPlan(storeId: number, runId: number): Promise<InitialStockLine[]>;
+  existingCountPlan(storeId: number, runId: number): Promise<ExistingCountLine[]>;
 }
 
 interface Accounts {
-  debit: ImportStockEntryAccount | null;
-  credit: ImportStockEntryAccount | null;
+  /** Account of a key, when it works. */
+  of(key: string): ImportStockEntryAccount | null;
   block: ImportStockEntryBlock | null;
 }
 
@@ -90,6 +104,16 @@ const record = (value: unknown): Record<string, unknown> =>
 /** The same product as the stock writer (`cost_amount`), so both round the same cent. */
 const amountOf = (line: InitialStockLine): Prisma.Decimal =>
   new Prisma.Decimal(line.quantity * line.unit_cost).toDecimalPlaces(2);
+
+const countAmountOf = (line: ExistingCountLine): Prisma.Decimal =>
+  new Prisma.Decimal(Math.abs(line.change) * line.unit_cost).toDecimalPlaces(2);
+
+const sum = (amounts: readonly Prisma.Decimal[]): string => amounts.reduce((total, amount) => total.plus(amount), new Prisma.Decimal(0)).toFixed(2);
+
+/** The accounts the engine will ask for: only the ones of the entries there are. */
+const keysOf = (initial: boolean, sides: readonly CountSide[]): string[] => [
+  ...new Set([...(initial ? [DEBIT_KEY, CREDIT_KEY] : []), ...sides.flatMap((side) => [COUNT_KEYS[side].debit, COUNT_KEYS[side].credit])]),
+];
 
 function blockOf(keys: string[]): ImportStockEntryBlock | null {
   if (keys.length === 0) return null;
@@ -145,23 +169,39 @@ export class ImportStockEntryCheck {
   }
 
   private async planned(run: StagingRunRecord): Promise<ImportStockEntryView | null> {
-    const lines = await this.plan(run);
-    if (lines.length === 0) return null;
+    const [lines, changes] = [await this.plan(run), await this.countPlan(run)];
+    if (lines.length === 0 && changes.length === 0) return null;
     const without_location = lines.filter((line) => line.location_id === null).length;
     const place = without_location > 0 && !(await this.hasWarehouse(run)) ? NO_WAREHOUSE : null;
     if (!(await this.applies(run))) return { ...NOT_APPLIES, without_location, block: place };
     const amounts = lines.filter((line) => line.emits && line.location_id !== null).map(amountOf);
     const posted = amounts.filter((amount) => amount.gt(0));
-    const accounts = posted.length > 0 ? await this.accounts(run) : null;
+    const counted = changes.map((line) => ({ side: sideOf(line.change), amount: countAmountOf(line) }));
+    const valued = counted.filter(({ amount }) => amount.gt(0));
+    const keys = keysOf(posted.length > 0, COUNT_SIDES.filter((side) => valued.some((line) => line.side === side)));
+    const accounts = keys.length > 0 ? await this.accounts(run, keys) : null;
+    const entriesOf = (side: CountSide): ImportStockCountEntries => {
+      const own = valued.filter((line) => line.side === side).map(({ amount }) => amount);
+      const { debit, credit } = COUNT_KEYS[side];
+      return {
+        entries_count: own.length,
+        total: sum(own),
+        debit_account: own.length > 0 ? (accounts?.of(debit) ?? null) : null,
+        credit_account: own.length > 0 ? (accounts?.of(credit) ?? null) : null,
+      };
+    };
     return {
       applies: true,
       entries_count: posted.length,
-      total: posted.reduce((sum, amount) => sum.plus(amount), new Prisma.Decimal(0)).toFixed(2),
-      debit_account: accounts?.debit ?? null,
-      credit_account: accounts?.credit ?? null,
+      total: sum(posted),
+      debit_account: posted.length > 0 ? (accounts?.of(DEBIT_KEY) ?? null) : null,
+      credit_account: posted.length > 0 ? (accounts?.of(CREDIT_KEY) ?? null) : null,
       without_cost: amounts.length - posted.length,
       without_location,
       block: accounts?.block ?? place,
+      ...(counted.length > 0
+        ? { counts: { surplus: entriesOf('surplus'), shrinkage: entriesOf('shrinkage'), without_cost: counted.length - valued.length } }
+        : {}),
     };
   }
 
@@ -172,15 +212,27 @@ export class ImportStockEntryCheck {
   /** From «Cargar» on: what the ledger already has of the stock the run wrote. */
   async result(run: StagingRunRecord): Promise<ImportStockEntryView | null> {
     const confirmed = this.snapshotOf(run);
-    const found = await this.totals(run);
-    if (!confirmed && found.loaded === 0) return null;
-    if (confirmed && !confirmed.applies && found.created === 0) return { ...NOT_APPLIES };
+    const found = await this.totals(run, 'initial_load');
+    const counts = { surplus: await this.totals(run, 'count_variance', 'surplus'), shrinkage: await this.totals(run, 'count_variance', 'shrinkage') };
+    const loaded = found.loaded + counts.surplus.loaded + counts.shrinkage.loaded;
+    const created = found.created + counts.surplus.created + counts.shrinkage.created;
+    const missing = found.missing + counts.surplus.missing + counts.shrinkage.missing;
+    if (!confirmed && loaded === 0) return null;
+    if (confirmed && !confirmed.applies && created === 0) return { ...NOT_APPLIES };
     const loading = run.status === 'queued' || run.status === 'applying' || run.status === 'needs_input';
     const known = found.created + found.in_process + found.missing;
     // While it loads, the ones of the pages to come are also in process.
     const entries = loading ? Math.max(known, confirmed?.entries_count ?? 0) : known;
-    if (!loading && found.loaded === 0) return null;
-    const unclassified = found.created > 0 ? await this.unclassified(run) : 0;
+    if (!loading && loaded === 0) return null;
+    const unclassified = created > 0 ? await this.unclassified(run) : 0;
+    const countsView =
+      confirmed?.counts || counts.surplus.loaded + counts.shrinkage.loaded > 0
+        ? {
+            surplus: this.countResult(counts.surplus, confirmed?.counts?.surplus, loading),
+            shrinkage: this.countResult(counts.shrinkage, confirmed?.counts?.shrinkage, loading),
+            without_cost: Math.max(counts.surplus.without_cost + counts.shrinkage.without_cost, loading ? (confirmed?.counts?.without_cost ?? 0) : 0),
+          }
+        : null;
     return {
       applies: true,
       entries_count: entries,
@@ -193,8 +245,23 @@ export class ImportStockEntryCheck {
       created: found.created,
       in_process: entries - found.created - found.missing,
       missing: found.missing,
-      missing_products: found.missing > 0 ? await this.missingProducts(run) : [],
+      missing_products: missing > 0 ? await this.missingProducts(run) : [],
       ...(unclassified === null ? {} : { unclassified }),
+      ...(countsView ? { counts: countsView } : {}),
+    };
+  }
+
+  private countResult(found: EffectTotals, confirmed: ImportStockCountEntries | undefined, loading: boolean): ImportStockCountEntries {
+    const known = found.created + found.in_process + found.missing;
+    const entries = loading ? Math.max(known, confirmed?.entries_count ?? 0) : known;
+    return {
+      entries_count: entries,
+      total: loading && confirmed && confirmed.entries_count >= known ? confirmed.total : found.total,
+      debit_account: confirmed?.debit_account ?? null,
+      credit_account: confirmed?.credit_account ?? null,
+      created: found.created,
+      in_process: entries - found.created - found.missing,
+      missing: found.missing,
     };
   }
 
@@ -207,8 +274,9 @@ export class ImportStockEntryCheck {
     const confirmed = this.snapshotOf(run);
     if (!confirmed) return { block: null };
     try {
-      if (!(await this.stockLeft(run)) || !(await this.applies(run))) return { block: null };
-      const { block } = await this.accounts(run);
+      const keys = await this.keysLeft(run);
+      if (keys.length === 0 || !(await this.applies(run))) return { block: null };
+      const { block } = await this.accounts(run, keys);
       if (block || confirmed.applies) return { block };
       const now = await this.planned(run);
       return { block: null, ...(now ? { snapshot: stockEntrySnapshot(now) } : {}) };
@@ -218,10 +286,11 @@ export class ImportStockEntryCheck {
     }
   }
 
-  /** Some row with stock and a cost has not been written yet (a row that failed is not one of them). */
-  private async stockLeft(run: StagingRunRecord): Promise<boolean> {
+  /** Accounts of the stock with a cost that has not been written yet (a row that failed is not one of them). */
+  private async keysLeft(run: StagingRunRecord): Promise<string[]> {
     const lines = (await this.plan(run)).filter((line) => line.emits && line.location_id !== null && amountOf(line).gt(0));
-    if (lines.length === 0) return false;
+    const counts = (await this.countPlan(run)).filter((line) => countAmountOf(line).gt(0));
+    if (lines.length === 0 && counts.length === 0) return [];
     const written = await importScopedQueryRaw<{ id: bigint | number }[]>(
       this.prisma.withoutScope() as never,
       importScopedSql`
@@ -232,7 +301,13 @@ export class ImportStockEntryCheck {
         WHERE ${tenantSql({ store_id: run.store_id }, 's')} AND s."run_id" = ${run.id} AND o."outcome" IN ('created', 'updated')`,
     );
     const done = new Set(written.map((row) => Number(row.id)));
-    return lines.some((line) => !done.has(line.row_id));
+    const left = (line: { row_id: number }): boolean => !done.has(line.row_id);
+    return keysOf(lines.some(left), COUNT_SIDES.filter((side) => counts.some((line) => left(line) && sideOf(line.change) === side)));
+  }
+
+  private async countPlan(run: StagingRunRecord): Promise<ExistingCountLine[]> {
+    const target = this.registry.get('inventory_adjustments') as unknown as Partial<PlansInitialStock> | undefined;
+    return ((await target?.existingCountPlan?.(run.store_id, run.id)) ?? []).filter((line) => line.change !== 0);
   }
 
   private async plan(run: StagingRunRecord): Promise<InitialStockLine[]> {
@@ -246,9 +321,8 @@ export class ImportStockEntryCheck {
     return this.planFeatures ? this.planFeatures.isEnabled('auto_accounting', run.store_id) : true;
   }
 
-  private async accounts(run: StagingRunRecord): Promise<Accounts> {
+  private async accounts(run: StagingRunRecord, keys: string[]): Promise<Accounts> {
     const { organization_id, store_id } = run;
-    const keys = [DEBIT_KEY, CREDIT_KEY];
     try {
       const entity = await this.fiscalScope.resolveAccountingEntityForFiscal({ organization_id, store_id });
       const configured: { mapping_key: string; code: string; origin: 'user' | 'system' }[] = [];
@@ -263,15 +337,14 @@ export class ImportStockEntryCheck {
         return found ? { code: found.code, name: found.name } : null;
       };
       return {
-        debit: account(DEBIT_KEY),
-        credit: account(CREDIT_KEY),
+        of: account,
         block: blockOf(keys.filter((key) => !byKey.get(key))),
       };
     } catch (error) {
       // A refusal (no ledger to read them from) stops the engine too; anything
       // else is a failure of this moment.
       this.logger.warn(`[ImportStockEntry] run=${run.public_id} accounts not available: ${(error as Error)?.message}`);
-      return { debit: null, credit: null, block: error instanceof HttpException ? blockOf(keys) : NOT_CHECKED };
+      return { of: () => null, block: error instanceof HttpException ? blockOf(keys) : NOT_CHECKED };
     }
   }
 
@@ -280,8 +353,10 @@ export class ImportStockEntryCheck {
     return typeof stored.applies === 'boolean' ? (stored as unknown as ImportStockEntrySnapshot) : null;
   }
 
-  /** `accounting_entry` effects of the initial loads of the run, with their entry. */
-  private effects(run: StagingRunRecord): Prisma.Sql {
+  /** `accounting_entry` effects of the stock of the run, with their entry; `type`: only the initial loads, or the counts. */
+  private effects(run: StagingRunRecord, type?: AdjustmentType, side?: CountSide): Prisma.Sql {
+    const types: AdjustmentType[] = type ? [type] : ['initial_load', 'count_variance'];
+    const change = side ? Prisma.sql`AND a."quantity_change" ${side === 'surplus' ? Prisma.sql`> 0` : Prisma.sql`< 0`}` : Prisma.empty;
     return Prisma.sql`
       SELECT f."id", f."store_id", f."ref_id", f."ref_status", f."product_id", f."variant_id", round(COALESCE(f."amount", 0), 2) AS amount,
         EXISTS (SELECT 1 FROM "accounting_entries" e
@@ -289,12 +364,12 @@ export class ImportStockEntryCheck {
             AND e."source_id" = f."ref_id") AS posted
       FROM "import_run_effects" f
       JOIN "inventory_adjustments" a ON a."id" = f."ref_id" AND a."organization_id" = ${run.organization_id}
-        AND a."adjustment_type" = 'initial_load'
+        AND a."adjustment_type"::text = ANY(${types}::text[]) ${change}
       WHERE ${tenantSql({ store_id: run.store_id }, 'f')} AND f."run_id" = ${run.id}
         AND f."kind" = 'accounting_entry' AND f."ref_table" = 'inventory_adjustments'`;
   }
 
-  private async totals(run: StagingRunRecord): Promise<EffectTotals> {
+  private async totals(run: StagingRunRecord, type: AdjustmentType, side?: CountSide): Promise<EffectTotals> {
     const [found] = await importScopedQueryRaw<EffectTotals[]>(
       this.prisma.withoutScope() as never,
       importScopedSql`
@@ -304,7 +379,7 @@ export class ImportStockEntryCheck {
           COUNT(*) FILTER (WHERE NOT x.posted AND x."ref_status" = 'pending')::int AS missing,
           COUNT(*) FILTER (WHERE NOT x.posted AND x."ref_status" = 'none')::int AS without_cost,
           COALESCE(SUM(x.amount) FILTER (WHERE x.posted OR x."ref_status" IN ('emit_pending', 'pending')), 0)::numeric(20, 2)::text AS total
-        FROM (${this.effects(run)}) x
+        FROM (${this.effects(run, type, side)}) x
         WHERE ${tenantSql({ store_id: run.store_id }, 'x')}`,
     );
     return found;

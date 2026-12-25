@@ -1061,11 +1061,7 @@ function reactivationValidation(
   };
 }
 
-/**
- * `before` written by `applyReactivations` from the state an undo writes:
- * only `state`, with that value (a writer's `updated` item snapshots more
- * columns).
- */
+/** The import brought back a record an undo had archived, alone or with its new values. */
 function isReactivationBefore(
   before: Record<string, unknown> | null,
   archivedState: string,
@@ -1073,7 +1069,6 @@ function isReactivationBefore(
   return (
     before !== null &&
     typeof before === 'object' &&
-    Object.keys(before).length === 1 &&
     before.state === archivedState
   );
 }

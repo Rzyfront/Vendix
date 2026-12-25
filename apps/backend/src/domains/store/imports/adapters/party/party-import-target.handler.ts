@@ -13,6 +13,7 @@ import type {
 } from '../../../bulk-import/bulk-import.types';
 import type { MembershipsApplyRowResult } from '../../../bulk-import/handlers/memberships-bulk-import.handler';
 import type { CommitPlanDto } from '../../../memberships/dto/scan-roster.dto';
+import { writeChosenRows } from '../../apply/import-chosen-rows';
 import type {
   ImportApplyPageCtx,
   ImportApplyRowEffect,
@@ -44,10 +45,15 @@ import type {
 } from '../../contracts/imports-contract';
 import { nameKey } from '../../match/import-existing.core';
 import { customerNames } from '../../match/import-existing.reader';
+import type { ImportFileRepeatHooks, ImportFileScope } from '../../match/import-file-repeats';
 import { isWhole, type AdoptedRows, type ImportAdoptionHook, type InterruptedRows } from '../../match/import-interrupted';
-import type { ImportExistingHooks, ImportHomonym, ImportMatchRow, ImportTogetherScope } from '../../match/import-existing.types';
+import type { ImportChoiceHooks, ImportChosenRow, ImportChosenScope, ImportExistingPlan } from '../../match/import-existing-choice';
+import { IMPORT_MATCHED_OTHER_STORE, type ImportExistingHooks, type ImportHomonym, type ImportMatchRow, type ImportTogetherScope } from '../../match/import-existing.types';
+import { CONSENT_KINDS } from '../../../customers/consent/customer-consent';
+import { CONSENT_COLUMNS, CONSENT_SELECT, CustomersExistingWriter, consentCells, type CustomersChoiceService } from './customers-existing.writer';
 import {
   CUSTOMER_DOCUMENT,
+  rowDocument,
   type CustomersImportTargetAdapter,
 } from './customers-import-target.adapter';
 import {
@@ -61,7 +67,8 @@ import {
   membershipCollateralItems,
 } from './memberships-import-target.adapter';
 import type { PartyImportTargetAdapter } from './party-import-target.adapter';
-import type { SuppliersImportTargetAdapter } from './suppliers-import-target.adapter';
+import { SuppliersExistingWriter } from './suppliers-existing.writer';
+import { SUPPLIER_DOCUMENT, supplierDocument, type SuppliersImportTargetAdapter } from './suppliers-import-target.adapter';
 
 /**
  * Item the runner of u6-25 stores as is (same shape as the products adapter).
@@ -568,7 +575,7 @@ export abstract class PartyImportTarget<
   }
 
   /** The writers take the tenant from the request context: it must be the run's. */
-  private assertTenant(ctx: ApplyCtx): void {
+  protected assertTenant(ctx: ApplyCtx): void {
     const context = RequestContextService.asyncLocalStorage.getStore();
     if (
       context?.store_id !== ctx.snapshot.store_id ||
@@ -595,9 +602,10 @@ function pageOptions(ctx: ApplyCtx): PageOptions {
  * suppliers. The rule lives in the adapter; memberships have none.
  */
 abstract class MatchedPartyImportTarget<
-  A extends PartyImportTargetAdapter & ImportExistingHooks,
-> extends PartyImportTarget<A> implements ImportExistingHooks, ImportAdoptionHook {
+  A extends PartyImportTargetAdapter & ImportExistingHooks & ImportFileRepeatHooks,
+> extends PartyImportTarget<A> implements ImportExistingHooks, ImportAdoptionHook, ImportChoiceHooks, ImportFileRepeatHooks {
   readonly derivedFields: readonly string[] = this.adapter.derivedFields;
+  readonly fileRepeatCodes: readonly string[] = this.adapter.fileRepeatCodes;
 
   deriveKeys(data: Record<string, unknown>) {
     return this.adapter.deriveKeys(data);
@@ -619,6 +627,14 @@ abstract class MatchedPartyImportTarget<
     return this.adapter.describeExisting(rows, ctx);
   }
 
+  fileRepeats(scope: ImportFileScope) {
+    return this.adapter.fileRepeats(scope);
+  }
+
+  // «Actualizar» and «Reemplazar» (§18.4.3): written in `ctx.tx`, not by the legacy writer.
+  abstract planExisting(rows: ImportChosenRow[], scope: ImportChosenScope, ctx: ApplyCtx): Promise<Map<number, ImportExistingPlan>>;
+  abstract applyExisting(rows: ImportChosenRow[], scope: ImportChosenScope, ctx: ApplyCtx): Promise<ImportApplyRowResult[]>;
+
   /** Records an interrupted page left whole (§13.4): the runner captures them like any created one. */
   async adoptCreated({ matched }: InterruptedRows, ctx: ApplyCtx): Promise<AdoptedRows> {
     const whole = await this.wholeRecords(matched, ctx);
@@ -634,51 +650,159 @@ abstract class MatchedPartyImportTarget<
   protected abstract wholeRecords(matched: InterruptedRows['matched'], ctx: ApplyCtx): Promise<Set<number>>;
 }
 
+const savedCustomerSelect = (store_id: number) =>
+  ({
+    id: true,
+    first_name: true,
+    last_name: true,
+    legal_name: true,
+    person_type: true,
+    verification_digit: true,
+    addresses: {
+      where: { store_id },
+      select: { address_line1: true, address_line2: true, city: true, state_province: true, municipality_code: true, label: true },
+    },
+    store_users: { where: { store_id }, select: CONSENT_SELECT },
+  }) satisfies Prisma.usersSelect;
+
+type SavedCustomer = Prisma.usersGetPayload<{ select: ReturnType<typeof savedCustomerSelect> }>;
+
+/** The permissions of the row are the ones of the customer in this store. */
+function savedConsents(data: Record<string, unknown>, record: SavedCustomer): boolean {
+  const asked = consentCells(data);
+  const [link] = record.store_users;
+  return CONSENT_KINDS.every((kind) => asked[kind] === undefined || link?.[CONSENT_COLUMNS[kind]] === asked[kind]);
+}
+
+/** `place`: street and city, what tells an address from another. `whole`: with everything the row says of it. */
+function savedAddress(data: Record<string, unknown>, saved: SavedCustomer['addresses'][number], how: 'place' | 'whole'): boolean {
+  if (nameKey(saved.address_line1) !== nameKey(data.address_line_1) || nameKey(saved.city) !== nameKey(data.city)) return false;
+  if (how === 'place') return true;
+  const rest = [
+    [data.address_line_2, saved.address_line2],
+    [data.state, saved.state_province],
+    [data.municipality_code, saved.municipality_code],
+    [data.location_name, saved.label],
+  ];
+  return rest.every(([cell, value]) => isEmptyValue(cell) || nameKey(cell) === nameKey(value));
+}
+
 /** Customers (writer `CustomersBulkService.uploadCustomers`). */
 export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImportTargetAdapter> {
   override readonly maxRowsPerPage = PERSON_ROWS_PER_PAGE;
+
+  /** Customers whose name, phone or email changed, or that joined the store, by run: announced once the page is saved. */
+  private readonly changedContacts = new Map<string, Set<number>>();
+
+  private readonly existing: CustomersExistingWriter;
+
+  constructor(
+    adapter: CustomersImportTargetAdapter,
+    private readonly customers?: CustomersChoiceService,
+  ) {
+    super(adapter);
+    this.existing = new CustomersExistingWriter(
+      {
+        document: CUSTOMER_DOCUMENT,
+        tracked: adapter.trackedColumns,
+        rowDocument,
+        otherStoreCustomer: (row, ctx) => adapter.otherStoreCustomer(row, ctx),
+      },
+      customers,
+    );
+  }
 
   homonymOf(data: Record<string, unknown>): ImportHomonym {
     return this.adapter.homonymOf(data);
   }
 
+  planExisting(rows: ImportChosenRow[], scope: ImportChosenScope, ctx: ApplyCtx) {
+    return this.existing.plan(rows, scope, ctx);
+  }
+
+  async applyExisting(rows: ImportChosenRow[], scope: ImportChosenScope, ctx: ApplyCtx): Promise<ImportApplyRowResult[]> {
+    this.assertTenant(ctx);
+    const away = rows.filter((row) => row.matched_by === IMPORT_MATCHED_OTHER_STORE);
+    const own = rows.filter((row) => row.matched_by !== IMPORT_MATCHED_OTHER_STORE);
+    const results = await writeChosenRows(own.map((row) => [row]), ctx, this.existing.writer(scope, ctx));
+    for (const row of away) results.push(await this.existing.link(row, ctx));
+    const changed = results.flatMap((result) => (result.status === 'updated' && result.entity_id ? [result.entity_id] : []));
+    if (changed.length > 0) {
+      const pending = this.changedContacts.get(ctx.run_public_id) ?? new Set<number>();
+      changed.forEach((id) => pending.add(id));
+      this.changedContacts.set(ctx.run_public_id, pending);
+    }
+    return results;
+  }
+
+  /** The conversations of the store learn the new name or phone, as when a person edits the customer. */
+  async afterCommit(runPublicId: string, snapshot: { store_id: number }): Promise<void> {
+    const changed = this.changedContacts.get(runPublicId);
+    this.changedContacts.delete(runPublicId);
+    for (const id of changed ?? []) this.customers?.announceContactChange(snapshot.store_id, id);
+  }
+
   /**
    * The writer splits and capitalises the names, drops the ones that are not
-   * of the person type and saves the address after the customer: the names
-   * count as one and the address has to be there. The type of document goes
-   * with its number, which is compared with it. A row with only a document has
-   * no name to compare.
+   * of the person type and saves the address and the permissions after the
+   * customer: the names count as one and everything else of the row has to be
+   * there. The type of document goes with its number, which is compared with
+   * it. A row with only a document has no name to compare.
    */
   protected async wholeRecords(matched: InterruptedRows['matched'], ctx: ApplyCtx): Promise<Set<number>> {
     if (matched.length === 0) return new Set();
-    const { store_id, organization_id } = ctx.snapshot;
     const details = await this.adapter.describeExisting(
       matched.map(({ row, record_id }) => ({ id: row.id, existing_id: record_id, data: row.data })),
       ctx,
     );
-    const records = await ctx.tx.users.findMany({
-      where: { id: { in: matched.map(({ record_id }) => record_id) }, organization_id, store_users: { some: { store_id } } },
-      select: {
-        id: true,
-        first_name: true,
-        last_name: true,
-        legal_name: true,
-        addresses: { where: { store_id }, select: { address_line1: true, city: true } },
-      },
-    });
-    const byId = new Map(records.map((record) => [record.id, record]));
+    const records = await this.savedCustomers(matched.map(({ record_id }) => record_id), ctx);
     return new Set(
       matched.flatMap(({ row, record_id }) => {
-        const record = byId.get(record_id);
+        const record = records.get(record_id);
         const changes = details.get(row.id)?.changes;
         if (!record || !changes || !isWhole(changes, ['first_name', 'last_name', 'full_name', 'legal_name', 'document_type'])) return [];
         const [names, stored] = [customerNames(row.data), customerNames(record)];
         if (names.length > 0 && !names.some((name) => stored.includes(name))) return [];
-        const line = nameKey(row.data.address_line_1);
-        const saved = record.addresses.some((a) => nameKey(a.address_line1) === line && nameKey(a.city) === nameKey(row.data.city));
-        return line && !saved ? [] : [row.id];
+        const document = canonicalPartyDocument(row.data, CUSTOMER_DOCUMENT, 'by_person_type');
+        if (document.type === 'NIT' && document.expectedDv !== record.verification_digit) return [];
+        const person = nameKey(row.data.person_type);
+        if (person && person !== nameKey(record.person_type)) return [];
+        if (!savedConsents(row.data, record)) return [];
+        return isEmptyValue(row.data.address_line_1) || record.addresses.some((address) => savedAddress(row.data, address, 'whole')) ? [row.id] : [];
       }),
     );
+  }
+
+  /**
+   * Besides the customers the page created, the rows that only add another
+   * address to a customer this run had already created: their record is not of
+   * the page, so without this they would come out as «Ya existe» (u6-26).
+   */
+  override async adoptCreated(interrupted: InterruptedRows, ctx: ApplyCtx): Promise<AdoptedRows> {
+    const out = await super.adoptCreated(interrupted, ctx);
+    const rows = interrupted.unmatched.filter((row) => !isEmptyValue(row.data.address_line_1));
+    if (rows.length === 0) return out;
+    const owners = await this.adapter.customersOfRun(rows, interrupted.matched.map(({ record_id }) => record_id), ctx);
+    const records = await this.savedCustomers([...owners.values()], ctx);
+    const repeated = await this.adapter.addressesBefore(rows, ctx);
+    for (const row of rows) {
+      const record = records.get(owners.get(row.id) ?? 0);
+      // The address of an earlier row was already there: the writer says so.
+      if (!record || repeated.has(row.id) || !record.addresses.some((address) => savedAddress(row.data, address, 'place'))) continue;
+      const whole = savedConsents(row.data, record) && record.addresses.some((address) => savedAddress(row.data, address, 'whole'));
+      out.set(row.id, whole ? { row_id: BigInt(row.id), status: 'updated', entity_id: record.id } : null);
+    }
+    return out;
+  }
+
+  private async savedCustomers(ids: readonly number[], ctx: ApplyCtx): Promise<Map<number, SavedCustomer>> {
+    if (ids.length === 0) return new Map();
+    const { store_id, organization_id } = ctx.snapshot;
+    const records = await ctx.tx.users.findMany({
+      where: { id: { in: [...new Set(ids)] }, organization_id, store_users: { some: { store_id } } },
+      select: savedCustomerSelect(store_id),
+    });
+    return new Map((records as unknown as SavedCustomer[]).map((record) => [record.id, record]));
   }
 
   protected async write(
@@ -768,6 +892,27 @@ export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImp
 
 /** Suppliers (writer `SuppliersService.create` / `update`). */
 export class SuppliersImportTarget extends MatchedPartyImportTarget<SuppliersImportTargetAdapter> {
+  private readonly existing = new SuppliersExistingWriter({
+    document: SUPPLIER_DOCUMENT,
+    tracked: this.adapter.trackedColumns,
+    documentOf: supplierDocument,
+    normalize: async (rows, ctx) => {
+      if (rows.length === 0) return new Map();
+      const { output } = await this.prepare([...rows], { movement: 'upsert' }, ctx, new Map());
+      const byNumber = new Map(output?.rows.map(({ row_number, data }) => [row_number, data as Record<string, unknown>] as const));
+      return new Map(rows.map((row, index) => [row.id, byNumber.get(index + 1) ?? {}]));
+    },
+  });
+
+  planExisting(rows: ImportChosenRow[], scope: ImportChosenScope, ctx: ApplyCtx) {
+    return this.existing.plan(rows, scope, ctx);
+  }
+
+  async applyExisting(rows: ImportChosenRow[], scope: ImportChosenScope, ctx: ApplyCtx): Promise<ImportApplyRowResult[]> {
+    this.assertTenant(ctx);
+    return writeChosenRows(rows.map((row) => [row]), ctx, await this.existing.writer(rows, scope, ctx));
+  }
+
   /** The code may come from the NIT, row by row: no column of its own is needed. */
   headerCoveredFields(): readonly string[] {
     return this.derivedFields;

@@ -18,6 +18,7 @@ import type {
   FieldSpec,
   ImportRowIssue,
   ImportRowValidation,
+  ImportRunEffect,
   ImportRunItem as ImportRunItemV2,
   ImportStagingRow,
   LaterActivity,
@@ -53,16 +54,19 @@ import type {
   ImportMatchRow,
   ImportTogetherScope,
 } from '../../match/import-existing.types';
+import { fileRowOf, fileRowsWith, sameDocumentRows, type ImportFileRepeatHooks, type ImportFileScope } from '../../match/import-file-repeats';
 import type {
   CreatedDependentsSpec,
   PosteriorActivityProbe,
 } from '../../revert/posterior-activity.probe';
+import { withdrawConsents } from './customers-existing.writer';
 import {
   canonicalPartyDocument,
   isEmptyValue,
   isJuridicaPersonType,
   type PartyDocumentFields,
 } from './import-party-document';
+import { withdrawAddresses } from './party-existing-address';
 import {
   PartyImportTargetAdapter,
   profileSynonyms,
@@ -372,7 +376,7 @@ const normalizedEmail = (value: unknown): string | null =>
   isEmptyValue(value) ? null : String(value).trim().toLowerCase();
 
 /** Document of a row; the type only when the file says it. */
-function rowDocument(data: Record<string, unknown>): TypedDocument {
+export function rowDocument(data: Record<string, unknown>): TypedDocument {
   const doc = canonicalPartyDocument(data, CUSTOMER_DOCUMENT, 'by_person_type');
   const written = !isEmptyValue(data.document_type) || isJuridicaPersonType(data.person_type);
   if (written && doc.type === 'NIT') return { number: doc.number, type: doc.type };
@@ -408,12 +412,14 @@ interface EmailOwner {
  * - In-file duplicates: a repeated document or email is an error, like the
  *   writer's dry run.
  * - Undo: a created customer is archived (`state = archived`) unless the
- *   organization already used it. An `updated` row only added a location: the
- *   customer data did not change and the location is not removed (the writer
- *   does not return its id).
+ *   organization already used it. A row of a customer the store had
+ *   («Actualizar», «Reemplazar») gets its values back while nobody changed
+ *   them after the import, and loses the address the row added. The rows the
+ *   legacy writer updated only added a location, which stays.
  */
-export class CustomersImportTargetAdapter extends PartyImportTargetAdapter implements ImportExistingHooks {
+export class CustomersImportTargetAdapter extends PartyImportTargetAdapter implements ImportExistingHooks, ImportFileRepeatHooks {
   readonly derivedFields: readonly string[] = [];
+  readonly fileRepeatCodes = ['document_repeated_in_file'] as const;
 
   constructor(inner: BulkImportEntityHandler, prisma: StorePrismaService) {
     super(inner, withScopedUsers(prisma), {
@@ -529,6 +535,21 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
     return this.compareExisting(ctx.tx as unknown as ExistingRawClient, loadReadScope(ctx), rows);
   }
 
+  /** Two new customers of the file with one document: a cédula and its NIT, or the same one in two sheets. */
+  async fileRepeats(scope: ImportFileScope): Promise<Map<number, ImportRowIssue>> {
+    const pairs = sameDocumentRows(await fileRowsWith(this.rawClient(), scope, 'document_number'), rowDocument);
+    const typeOf = (data: Record<string, unknown>) => canonicalPartyDocument(data, CUSTOMER_DOCUMENT, 'by_person_type').type;
+    return new Map(
+      [...pairs].map(([id, { row, other }]) => {
+        const both = typeOf(row.data) !== typeOf(other.data);
+        const message = both
+          ? `La ${fileRowOf(other, row)} trae el mismo número con otro tipo de documento: se crean dos clientes. Si es la misma persona, excluye una de las dos.`
+          : `La ${fileRowOf(other, row)} trae el mismo documento: el cliente se crea una sola vez. Si es la misma persona, excluye una de las dos.`;
+        return [id, { field: 'document_number', code: this.fileRepeatCodes[0], message, severity: 'warning' as const }];
+      }),
+    );
+  }
+
   homonymOf(data: Record<string, unknown>): ImportHomonym {
     return {
       names: customerNames(data),
@@ -579,6 +600,51 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
       pending = [...next];
     }
     return [...ids];
+  }
+
+  /** Customers this run created, or the ones in `also`, that carry the document or the email of each row. */
+  async customersOfRun(rows: readonly ImportMatchRow[], also: readonly number[], ctx: ApplyCtx): Promise<Map<number, number>> {
+    const { store_id, organization_id, run_id } = ctx.snapshot;
+    const found = await readExistingCustomers(ctx.tx as unknown as ExistingRawClient, { store_id, organization_id }, {
+      documents: rows.flatMap((row) => documentForms(rowDocument(row.data))),
+      emails: rows.map((row) => textKey(row.data.email)),
+      names: [],
+    });
+    const items = await ctx.tx.import_run_items.findMany({
+      where: { run_id, store_id, entity: this.key, action: 'created', entity_id: { not: null } },
+      select: { entity_id: true },
+    });
+    const own = new Set([...also, ...items.map((item) => item.entity_id as number)]);
+    const out = new Map<number, number>();
+    for (const row of rows) {
+      const document = partiesWithDocument(found.document, rowDocument(row.data));
+      const ids = [...new Set((document.length > 0 ? document : candidatesOf(found.email, [textKey(row.data.email)])).map((c) => c.id))];
+      if (ids.length === 1 && own.has(ids[0])) out.set(row.id, ids[0]);
+    }
+    return out;
+  }
+
+  /** Rows of `rows` whose address an earlier row of the run already carries for the same person. */
+  async addressesBefore(rows: readonly ImportMatchRow[], ctx: ApplyCtx): Promise<Set<number>> {
+    const { store_id, run_id } = ctx.snapshot;
+    const lines = [...new Set(rows.map((row) => String(row.data.address_line_1).trim().toLowerCase()))];
+    const found = await importScopedQueryRaw<{ id: bigint | number; data: Record<string, unknown> }[]>(
+      ctx.tx as unknown as ExistingRawClient,
+      importScopedSql`
+        SELECT r."id", r."data" FROM "import_staging_rows" r JOIN "import_tables" t ON t."id" = r."table_id"
+        WHERE ${tenantSql({ store_id }, 'r')} AND r."run_id" = ${run_id} AND t."target_key" = ${this.key}
+          AND r."excluded" = false AND r."action" <> 'error'
+          AND lower(btrim(r."data" ->> 'address_line_1')) = ANY(${lines}::text[])`,
+    );
+    const samePerson = (a: Record<string, unknown>, b: Record<string, unknown>) =>
+      sameDocument(rowDocument(a), rowDocument(b)) || (textKey(a.email) !== null && textKey(a.email) === textKey(b.email));
+    return new Set(
+      rows
+        .filter((row) =>
+          found.some(({ id, data }) => Number(id) < row.id && textKey(data.city) === textKey(row.data.city) && samePerson(data, row.data)),
+        )
+        .map((row) => row.id),
+    );
   }
 
   private rawClient(): ExistingRawClient {
@@ -759,12 +825,27 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
     return {};
   }
 
+  /** The address and the permissions a repeated row added go with its item (§18.4.3). */
+  protected override async revertEffects(item: ImportRunItemV2, effects: ImportRunEffect[], ctx: RevertCtx): Promise<void> {
+    await withdrawAddresses(effects, item.store_id, ctx);
+    await withdrawConsents(effects, item.store_id, ctx);
+  }
+
   /**
-   * The writer never changes an existing customer's data (it only adds a
-   * location): only a reactivation (`before.state`) has something to restore.
+   * Customer of another store of the organization a row repeats, by its
+   * document or email, looked for again: the preview never says which one.
    */
-  protected override nothingToRestore(item: ImportRunItemV2): boolean {
-    return item.action === 'updated' && !isReactivation(item.before);
+  async otherStoreCustomer(row: ImportMatchRow, ctx: ApplyCtx): Promise<number | null> {
+    const document = rowDocument(row.data);
+    const email = textKey(row.data.email);
+    const found = await readExistingCustomers(ctx.tx as unknown as ExistingRawClient, loadReadScope(ctx), {
+      documents: documentForms(document),
+      emails: [email],
+      names: [],
+    });
+    const away = [...partiesWithDocument(found.document, document), ...candidatesOf(found.email, [email])];
+    const ids = [...new Set(away.map((customer) => customer.id))];
+    return ids.length === 1 && away.every((customer) => !customer.here && customer.active) ? ids[0] : null;
   }
 
   protected override async extraLaterActivity(
@@ -1025,17 +1106,4 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
     }
     return issues;
   }
-}
-
-/**
- * `before` of an item written by `applyReactivations`: an inactive `state`.
- * `snapshotBefore` reads nothing, so no other `updated` item carries `state`;
- * an active one is never treated as a reactivation either.
- */
-function isReactivation(before: Record<string, unknown> | null): boolean {
-  return (
-    before !== null &&
-    typeof before === 'object' &&
-    CUSTOMER_INACTIVE_STATES.includes(String(before.state))
-  );
 }

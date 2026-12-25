@@ -3,6 +3,7 @@ import { StorePrismaService } from '../../../../../prisma/services/store-prisma.
 import { CustomersBulkImportHandler } from '../../../bulk-import/handlers/customers-bulk-import.handler';
 import { MembershipsBulkImportHandler } from '../../../bulk-import/handlers/memberships-bulk-import.handler';
 import { SuppliersBulkImportHandler } from '../../../bulk-import/handlers/suppliers-bulk-import.handler';
+import { CustomersService } from '../../../customers/customers.service';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
 import { CustomersImportTargetAdapter } from './customers-import-target.adapter';
 import { MembershipsImportTargetAdapter } from './memberships-import-target.adapter';
@@ -27,12 +28,14 @@ export class PartyImportTargetsRegistrar implements OnModuleInit {
     private readonly customers: CustomersBulkImportHandler,
     private readonly suppliers: SuppliersBulkImportHandler,
     private readonly memberships: MembershipsBulkImportHandler,
+    private readonly customersService: CustomersService,
   ) {}
 
   onModuleInit(): void {
     this.registry.register(
       new CustomersImportTarget(
         new CustomersImportTargetAdapter(this.customers, this.prisma),
+        this.customersService,
       ),
     );
     this.registry.register(

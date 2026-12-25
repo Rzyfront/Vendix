@@ -14,6 +14,10 @@ jest.mock('../../../bulk-import/handlers/suppliers-bulk-import.handler', () => (
 jest.mock('../../../bulk-import/handlers/memberships-bulk-import.handler', () => ({
   MembershipsBulkImportHandler: class {},
 }));
+jest.mock('../../../customers/customers.service', () => ({
+  CustomersService: class {},
+}));
+import type { CustomersService } from '../../../customers/customers.service';
 import { PartyImportTargetsRegistrar } from './party-import-targets.registrar';
 import { isApplyCapableHandler } from '../../apply/import-apply.types';
 
@@ -39,6 +43,7 @@ function registered(): ImportTargetRegistry {
     handler('customers', 'store:customers:create') as unknown as CustomersBulkImportHandler,
     handler('suppliers', 'store:inventory:suppliers:create') as unknown as SuppliersBulkImportHandler,
     handler('memberships', 'store:memberships:bulk_import') as unknown as MembershipsBulkImportHandler,
+    {} as CustomersService,
   ).onModuleInit();
   return registry;
 }

@@ -4,6 +4,7 @@ import { parseProductTypeCell } from '../../products/services/product-type-cell.
 import { stockColumnMovement } from '../apply/import-apply.types';
 import { importScopedQueryRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
 import type { ImportStagingRow } from '../contracts/imports-contract';
+import { isChosenRow, shownChanges } from '../match/import-existing-choice';
 import { textKey } from '../match/import-existing.core';
 import type { ImportMatchRow } from '../match/import-existing.types';
 import type { ImportTargetRegistry } from '../registry/import-target-registry';
@@ -54,7 +55,7 @@ interface ProductsTree {
   previewTree(rows: ImportStagingRow[]): Promise<ProductsPreviewGroup[]>;
 }
 
-type TreeRow = ImportMatchRow & { table_id: string };
+type TreeRow = ImportMatchRow & { table_id: string; reactivates?: boolean };
 
 /**
  * Whether a product the file creates keeps inventory, with the rule of its
@@ -88,8 +89,10 @@ export class ImportRunStockPreview {
     })) as { id: bigint; status: string; movement: string | null; decided_by: unknown; column_map: unknown }[];
     for (const table of tables) {
       if (STAGING_IGNORED_TABLE_STATUSES.includes(table.status) || isStagingTableReplaced(table)) continue;
-      if (table.movement && !CREATES.has(table.movement)) continue;
+      const creates = !table.movement || CREATES.has(table.movement);
       const rows = await this.rowsOf(storeId, runId, table.id);
+      // «Actualizar» creates nothing, but it brings back what an undo archived.
+      if (!creates && !rows.some((row) => row.reactivates)) continue;
       const byId = new Map(rows.map((row) => [row.id, row]));
       const groups = await products.previewTree(rows);
       const parents = await this.storeProducts(storeId, groups);
@@ -99,7 +102,11 @@ export class ImportRunStockPreview {
         storeId,
       );
       const initial = stockColumnMovement(table.column_map) === 'initial_stock';
+      for (const row of rows) this.addChosen(out, String(table.id), row, initial);
       for (const group of groups) {
+        const head = byId.get(group.head_row_id);
+        // What the store already had is in the file as a change, not as something new.
+        if (head && (isChosenRow(head) || (!creates && !head.reactivates))) continue;
         // The writer rejects a new dish outside a restaurant.
         const rejected =
           !isRestaurant && !group.node.store_parent_id && parseProductTypeCell(group.node.product_type) === 'prepared';
@@ -107,6 +114,17 @@ export class ImportRunStockPreview {
       }
     }
     return out;
+  }
+
+  /** What a repeated product the person chose to change adds, or brings back (§18.4.3). */
+  private addChosen(out: RunStockCatalog, tableId: string, row: TreeRow, initial: boolean): void {
+    if (!isChosenRow(row) || !loads(row)) return;
+    for (const { quantity, variant_skus, ...owner } of shownChanges(row.raw)?.creates ?? []) {
+      const key = textKey(owner.sku);
+      if (key && !out.owners.has(key)) out.owners.set(key, { ...owner, variant_skus: variant_skus ?? null });
+      if (!initial || !owner.tracks || !((quantity ?? 0) > 0)) continue;
+      out.column.push({ table_id: tableId, row_id: row.id, row_number: row.row_number, sku: owner.sku, quantity: quantity as number, unit_cost: owner.cost || null });
+    }
   }
 
   private addGroup(
@@ -140,7 +158,7 @@ export class ImportRunStockPreview {
       });
     };
 
-    if (!node.store_parent_id && loads(head) && head?.action === 'create') {
+    if (!node.store_parent_id && loads(head) && head && (head.action === 'create' || head.reactivates)) {
       const withVariants = node.variants.length > 0;
       add({
         sku: node.sku,
@@ -154,7 +172,7 @@ export class ImportRunStockPreview {
     }
     node.variants.forEach((variant, i) => {
       const row = byId.get(group.variant_row_ids[i]);
-      if (!row || !loads(row) || !variant.sku) return;
+      if (!row || !loads(row) || isChosenRow(row) || !variant.sku) return;
       add({
         sku: variant.sku,
         name: variant.name || node.name,
@@ -181,11 +199,15 @@ export class ImportRunStockPreview {
         status: string;
         matched_by: string | null;
         data: Record<string, unknown> | null;
+        reactivates: boolean;
+        shown: unknown;
       }[]
     >(
       this.prisma.withoutScope() as never,
       importScopedSql`
-        SELECT r."id", r."row_number", r."row_ref", r."action", r."status", r."matched_by", r."data" - 'description' AS data
+        SELECT r."id", r."row_number", r."row_ref", r."action", r."status", r."matched_by", r."data" - 'description' AS data,
+          r."raw" -> 'shown' AS shown,
+          COALESCE(r."errors" @> '[{"field": "sku", "code": "will_reactivate"}]'::jsonb, false) AS reactivates
         FROM "import_staging_rows" r
         WHERE ${tenantSql({ store_id: storeId }, 'r')} AND r."run_id" = ${runId} AND r."table_id" = ${tableId}
           AND r."excluded" = false AND r."status" <> 'excluded'
@@ -202,6 +224,8 @@ export class ImportRunStockPreview {
       status: r.status as ImportStagingRow['status'],
       issues: [],
       matched_by: r.matched_by,
+      reactivates: r.reactivates,
+      raw: { shown: r.shown },
     }));
   }
 

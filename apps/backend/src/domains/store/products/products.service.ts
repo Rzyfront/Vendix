@@ -483,7 +483,7 @@ export class ProductsService {
    * @param taxCategories categorías ya validadas (existencia/scope) que se van
    *        a asignar, con su `tax_type`.
    */
-  private async assertProductVatAssignmentAllowed(
+  async assertProductVatAssignmentAllowed(
     taxCategories: Array<{ tax_type: string | null }>,
   ): Promise<void> {
     const hasIva = taxCategories.some(
