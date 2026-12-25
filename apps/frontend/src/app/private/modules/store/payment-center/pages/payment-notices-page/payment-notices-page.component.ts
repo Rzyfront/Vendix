@@ -27,6 +27,7 @@ import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
 import {
   ListUrlConfig,
   ListUrlStateService,
+  lastPageIfEmptied,
   urlDate,
   urlOneOf,
 } from '../../../../../../shared/services/list-url-state.service';
@@ -324,6 +325,11 @@ export class PaymentNoticesPageComponent implements OnInit {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
+          const last = lastPageIfEmptied(result.data.length, result.total, this.filters().page, this.filters().limit);
+          if (last) {
+            this.onPageChange(last);
+            return;
+          }
           // Etiqueta visible del estado («Sin leer / revisar» si no se leyó con seguridad).
           this.rows.set(result.data.map((n) => ({ ...n, display_status: noticeDisplayStatus(n).label })));
           this.total.set(result.total);

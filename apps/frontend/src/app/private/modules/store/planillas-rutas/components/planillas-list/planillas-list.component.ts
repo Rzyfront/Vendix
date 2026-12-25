@@ -35,6 +35,7 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import {
   ListUrlConfig,
   ListUrlStateService,
+  lastPageIfEmptied,
   urlOneOf,
 } from '../../../../../../shared/services/list-url-state.service';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
@@ -434,6 +435,12 @@ export class PlanillasListComponent implements OnInit {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (res) => {
+          const last = lastPageIfEmptied(res.data.length, res.pagination.total, this.page(), this.limit());
+          if (last) {
+            this.page.set(last);
+            this.saveAndLoad();
+            return;
+          }
           this.routes.set(res.data);
           this.totalPages.set(res.pagination.totalPages);
           this.totalItems.set(res.pagination.total);

@@ -385,7 +385,8 @@ export class ProductsService {
       )
       .pipe(
         map((response) => response.data?.image_id ?? null),
-        catchError(this.handleError),
+        // Conserva `error_code`: quien reintenta distingue un permiso de un fallo.
+        catchError(this.handleSaveError),
       );
   }
 

@@ -84,7 +84,7 @@ private loadFiscalPeriods(): void {
           this.created.emit();
           // Navigate to editor
           if (res.data?.id) {
-            this.router.navigate(['/store/accounting/budgets', res.data.id, 'editor']);
+            this.router.navigate(['/admin/accounting/budgets', res.data.id, 'editor']);
           }
         },
         error: () => {

@@ -2260,7 +2260,8 @@ export class MenuFilterService {
    *       cuando ni siquiera la config global de panel del catálogo tiene
    *       rutas — rarísimo; igual se le da el terminal para no quedar en
    *       blanco.
-   *     - **no-owner con cero módulos** → `PANEL_UI_NO_ACCESS_ROUTE`. Es el
+   *     - **no-owner con cero módulos** → la pantalla `permissionOnly` que
+   *       tenga permitida (Impresoras) o `PANEL_UI_NO_ACCESS_ROUTE`. Es el
    *       caso del bug C1(2): usuario que termina en `/admin/settings/general`
    *       sin tener nada activo, debiera ver "sin acceso" + cerrar sesión.
    *
@@ -2279,13 +2280,32 @@ export class MenuFilterService {
     const route = this.firstVisibleRoute(tree);
     if (route) return route;
     if (this.authFacade.isOwner()) return PANEL_UI_TERMINAL_ROUTE;
-    return PANEL_UI_NO_ACCESS_ROUTE;
+    return this.firstPermissionOnlyRoute(tree) ?? PANEL_UI_NO_ACCESS_ROUTE;
+  }
+
+  /** Primera pantalla `permissionOnly` que el usuario puede abrir, aunque su grupo esté apagado. */
+  private firstPermissionOnlyRoute(items: MenuItem[]): string | null {
+    for (const item of items) {
+      if (item.permissionOnly) {
+        if (
+          item.route &&
+          this.passesAuthorizationGates(item) &&
+          this.holdsAnyPermission(item, (permission) => this.authFacade.hasPermission(permission))
+        ) {
+          return item.route;
+        }
+        continue;
+      }
+      const child = item.children?.length ? this.firstPermissionOnlyRoute(item.children) : null;
+      if (child) return child;
+    }
+    return null;
   }
 
   private firstVisibleRoute(items: MenuItem[]): string | null {
     for (const item of items) {
-      // Una pantalla que solo se configura no es página de llegada: un panel con
-      // todo apagado sigue terminando en «sin acceso».
+      // Una pantalla que solo se configura no compite como página de llegada:
+      // es el último recurso antes de «sin acceso» (`firstPermissionOnlyRoute`).
       if (item.permissionOnly) continue;
       if (
         item.fiscalReadFallback &&
