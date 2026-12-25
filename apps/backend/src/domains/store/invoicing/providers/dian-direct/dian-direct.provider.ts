@@ -1138,6 +1138,10 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
           rule_messages: parsed.rule_messages,
           already_processed: parsed.already_processed,
           timed_out: dian_response.timed_out,
+          // Error del servicio (certificado, credenciales), no un veredicto.
+          soap_fault: dian_response.is_soap_fault
+            ? dian_response.status_message
+            : undefined,
           environment: config.environment,
           // Escalón de la cascada del que salió la dirección declarada para el
           // adquiriente ('fiscal' | 'shipping' | 'store'). Sube para que la

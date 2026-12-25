@@ -39,6 +39,9 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- Orden de las mesas (20270603090000, QUI-1386) ---
+  // Prisma la nombra en cada lectura de mesas: sin la migración, el plano da 500.
+  'tables.sort_order',
   // --- QUI-1380 consultas por WhatsApp (20270505110000) ---
   'platform_whatsapp_links.active_store_id',
   'platform_whatsapp_store_settings.assistant_enabled',

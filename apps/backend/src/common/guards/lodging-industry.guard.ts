@@ -1,5 +1,6 @@
 import { CanActivate, ExecutionContext, Injectable, Logger } from '@nestjs/common';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
+import { loadStoreIndustries } from '../access/session-store-industries';
 import { ErrorCodes, VendixHttpException } from '../errors';
 import { storeSupportsLodging } from '../helpers/industry-capabilities.helper';
 
@@ -25,10 +26,7 @@ export class LodgingIndustryGuard implements CanActivate {
       return true;
     }
 
-    const store = await this.globalPrisma.stores.findUnique({
-      where: { id: storeId },
-      select: { industries: true },
-    });
+    const store = await loadStoreIndustries(this.globalPrisma, req.user, storeId);
     if (!store || storeSupportsLodging(store.industries)) {
       return true;
     }

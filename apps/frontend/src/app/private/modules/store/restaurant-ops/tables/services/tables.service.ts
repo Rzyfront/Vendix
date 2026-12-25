@@ -15,6 +15,8 @@ import {
   Table,
   BulkCreateTablesDto,
   BulkCreateTablesResult,
+  BulkTablesPreview,
+  TableZoneOrder,
   CreateTableDto,
   UpdateTableDto,
   TableQuery,
@@ -275,6 +277,44 @@ export class TablesService {
       )
       .pipe(
         map((res) => res.data),
+        catchError(this.handleError),
+      );
+  }
+
+  /** QUI-1386 — names the batch would create, before creating it. */
+  previewBulk(quantity: number, namePrefix?: string): Observable<BulkTablesPreview> {
+    let params = new HttpParams().set('quantity', String(quantity));
+    if (namePrefix) params = params.set('name_prefix', namePrefix);
+    return this.http
+      .get<ApiResponse<BulkTablesPreview>>(
+        `${this.apiUrl}/store/tables/bulk/preview`,
+        { params },
+      )
+      .pipe(
+        map((res) => res.data),
+        catchError(this.handleError),
+      );
+  }
+
+  /** QUI-1386 — tables by zone, in their current order. */
+  getOrder(): Observable<TableZoneOrder[]> {
+    return this.http
+      .get<ApiResponse<TableZoneOrder[]>>(`${this.apiUrl}/store/tables/order`)
+      .pipe(
+        map((res) => res.data ?? []),
+        catchError(this.handleError),
+      );
+  }
+
+  /** QUI-1386 — saves the order of one zone for the whole team. */
+  saveOrder(zone: string | null, tableIds: number[]): Observable<TableZoneOrder[]> {
+    return this.http
+      .patch<ApiResponse<TableZoneOrder[]>>(`${this.apiUrl}/store/tables/order`, {
+        zone,
+        table_ids: tableIds,
+      })
+      .pipe(
+        map((res) => res.data ?? []),
         catchError(this.handleError),
       );
   }

@@ -21,8 +21,17 @@ import {
   TableAccountSummary,
 } from './utils/table-account-summary.util';
 import {
+  compareTableNames,
+  groupTablesByZone,
+  type OrderableTable,
+  sortTables,
+  tableZoneKey,
+} from './utils/table-order.util';
+import {
   BulkCreateTablesDto,
+  BulkPreviewQueryDto,
   CreateTableDto,
+  ReorderTablesDto,
   UpdateTableDto,
   TableQueryDto,
   TableStatus,
@@ -43,6 +52,7 @@ export interface FloorMapTable {
   status: TableStatus;
   pos_x: number | null;
   pos_y: number | null;
+  sort_order?: number | null;
   created_at: Date | null;
   updated_at: Date | null;
   /** Ids de los meseros asignados a la mesa (pivote `table_waiters`). */
@@ -107,6 +117,25 @@ export interface BulkCreateTablesResult {
   tables: TableRow[];
 }
 
+/** Respuesta de `GET /store/tables/bulk/preview` (QUI-1386). */
+export interface BulkTablesPreview {
+  first_name: string;
+  last_name: string;
+  /** Last table already numbered with that base name; `null` = starts at 1. */
+  continues_after: string | null;
+}
+
+/** Una zona de «Reordenar mesas» (QUI-1386). */
+export interface TableZoneOrder {
+  zone: string | null;
+  tables: Array<{ id: number; name: string }>;
+  /** The same tables by number, for «Ordenar por número». */
+  by_number: number[];
+}
+
+/** Namespace of the per-store lock that serializes bulk creation and reordering. */
+const TABLES_LOCK_KEY = 1386;
+
 /**
  * Grid used to lay out a bulk batch on the floor map. Mirrors the
  * auto-placement constants of the admin floor map (table 150×116 px +
@@ -117,6 +146,28 @@ const BULK_GRID_STEP_X = 150 + 24;
 const BULK_GRID_STEP_Y = 116 + 24;
 const BULK_DEFAULT_PREFIX = 'Mesa';
 const TABLE_NAME_MAX_LENGTH = 100;
+
+/** The first `count` grid slots from the origin that touch no placed table. */
+function freeBulkSlots(
+  origin: { x: number; y: number },
+  count: number,
+  placed: Array<{ pos_x: number | null; pos_y: number | null }>,
+): Array<{ x: number; y: number }> {
+  const slots: Array<{ x: number; y: number }> = [];
+  for (let i = 0; slots.length < count; i++) {
+    const x = origin.x + (i % BULK_GRID_COLS) * BULK_GRID_STEP_X;
+    const y = origin.y + Math.floor(i / BULK_GRID_COLS) * BULK_GRID_STEP_Y;
+    const taken = placed.some(
+      (table) =>
+        table.pos_x != null &&
+        table.pos_y != null &&
+        Math.abs(table.pos_x - x) < BULK_GRID_STEP_X &&
+        Math.abs(table.pos_y - y) < BULK_GRID_STEP_Y,
+    );
+    if (!taken) slots.push({ x, y });
+  }
+  return slots;
+}
 
 /** Normalizes the typed base name: trims, collapses spaces, drops a trailing number. */
 function normalizeBulkPrefix(raw: string | undefined): string {
@@ -139,6 +190,10 @@ const TABLE_WAITERS_INCLUDE = {
     orderBy: { id: 'asc' },
   },
 } satisfies Prisma.tablesInclude;
+
+type TableWithWaiters = Prisma.tablesGetPayload<{
+  include: typeof TABLE_WAITERS_INCLUDE;
+}>;
 
 /**
  * Ids del pivote para exponerlos como `waiter_user_ids`, el mismo campo que
@@ -209,10 +264,7 @@ export class TablesService {
   }
 
   async findByZone(zone: string) {
-    return this.prisma.tables.findMany({
-      where: { zone },
-      orderBy: [{ name: 'asc' }],
-    });
+    return sortTables(await this.prisma.tables.findMany({ where: { zone } }));
   }
 
   /**
@@ -453,39 +505,42 @@ export class TablesService {
   }
 
   /**
-   * Creates `dto.quantity` tables with the same configuration (QUI-899).
-   *
-   * Names continue from the highest `<prefix> <n>` already in the store
-   * (case-insensitive, any spacing), so the first batch of 4 yields
-   * "Mesa 1".."Mesa 4" and a later batch of 6 yields "Mesa 5".."Mesa 10".
-   * All tables and their waiters are written in ONE transaction: a
-   * concurrent batch that grabbed the same names makes this one fail whole
-   * with TABLE_DUP_NAME instead of leaving a half-created batch.
+   * One bulk creation or reorder at a time per store: the next one waits and
+   * reads what the previous one left. Released when the transaction ends.
    */
-  async bulkCreate(dto: BulkCreateTablesDto): Promise<BulkCreateTablesResult> {
-    const storeId = this.requireStoreId();
-    const quantity = dto.quantity;
-    const waiterUserIds = dto.waiter_user_ids ?? [];
+  private async lockStoreTables(
+    tx: Prisma.TransactionClient,
+    storeId: number,
+  ): Promise<void> {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(${TABLES_LOCK_KEY}::integer, ${storeId}::integer)`;
+  }
 
-    // Fail fast on bad waiter ids BEFORE any read or write.
-    if (waiterUserIds.length > 0) {
-      await this.assertStaffUserIds(storeId, waiterUserIds);
-    }
-
+  /**
+   * Names of a batch: they continue from the highest `<prefix> <n>` already in
+   * the store (any case or spacing, "Mesa7" included). Gaps are not filled.
+   */
+  private async planBulkNames(
+    db: Pick<Prisma.TransactionClient, 'tables'>,
+    storeId: number,
+    dto: BulkPreviewQueryDto,
+  ): Promise<{ names: string[]; continuesAfter: string | null }> {
     const prefix = normalizeBulkPrefix(dto.name_prefix);
-    const existing = await this.prisma.tables.findMany({
-      where: { name: { startsWith: prefix, mode: 'insensitive' } },
+    const existing = await db.tables.findMany({
+      where: {
+        store_id: storeId, // explicit: inside a transaction the client is not scoped
+        name: { startsWith: prefix, mode: 'insensitive' },
+      },
       select: { name: true },
     });
-    const numbered = new RegExp(`^${escapeRegExp(prefix)}\\s+(\\d+)$`, 'i');
+    const numbered = new RegExp(`^${escapeRegExp(prefix)}\\s*(\\d+)$`, 'i');
     let highest = 0;
     for (const { name } of existing) {
-      const match = numbered.exec(name.trim());
-      if (match) highest = Math.max(highest, Number(match[1]));
+      const n = Number(numbered.exec(name.trim())?.[1] ?? 0);
+      if (Number.isSafeInteger(n)) highest = Math.max(highest, n);
     }
 
     const names = Array.from(
-      { length: quantity },
+      { length: dto.quantity },
       (_, i) => `${prefix} ${highest + i + 1}`,
     );
     if (names[names.length - 1].length > TABLE_NAME_MAX_LENGTH) {
@@ -493,14 +548,68 @@ export class TablesService {
         `Los nombres generados superan ${TABLE_NAME_MAX_LENGTH} caracteres; usa un nombre base más corto`,
       );
     }
+    return {
+      names,
+      continuesAfter: highest > 0 ? `${prefix} ${highest}` : null,
+    };
+  }
+
+  /** QUI-1386 — what `bulkCreate` would create right now. Writes nothing. */
+  async previewBulk(dto: BulkPreviewQueryDto): Promise<BulkTablesPreview> {
+    const { names, continuesAfter } = await this.planBulkNames(
+      this.prisma,
+      this.requireStoreId(),
+      dto,
+    );
+    return {
+      first_name: names[0],
+      last_name: names[names.length - 1],
+      continues_after: continuesAfter,
+    };
+  }
+
+  /**
+   * Creates `dto.quantity` tables with the same configuration (QUI-899).
+   *
+   * The first batch of 4 yields "Mesa 1".."Mesa 4" and a later batch of 6
+   * yields "Mesa 5".."Mesa 10" (see `planBulkNames`). Numbering, positions,
+   * tables and waiters go in ONE transaction under the store lock: two people
+   * creating at once never repeat a name nor leave a half-created batch.
+   */
+  async bulkCreate(dto: BulkCreateTablesDto): Promise<BulkCreateTablesResult> {
+    const storeId = this.requireStoreId();
+    const waiterUserIds = dto.waiter_user_ids ?? [];
+
+    // Fail fast on bad waiter ids BEFORE any read or write.
+    if (waiterUserIds.length > 0) {
+      await this.assertStaffUserIds(storeId, waiterUserIds);
+    }
 
     const hasOrigin = dto.pos_x != null || dto.pos_y != null;
-    const originX = dto.pos_x ?? 0;
-    const originY = dto.pos_y ?? 0;
 
     try {
       const tables = await this.prisma.$transaction(
         async (tx) => {
+          await this.lockStoreTables(tx, storeId);
+          const { names } = await this.planBulkNames(tx, storeId, dto);
+          if (dto.expected_first_name && dto.expected_first_name !== names[0]) {
+            throw new VendixHttpException(ErrorCodes.TABLES_CHANGED_001);
+          }
+          const slots = hasOrigin
+            ? freeBulkSlots(
+                { x: dto.pos_x ?? 0, y: dto.pos_y ?? 0 },
+                names.length,
+                await tx.tables.findMany({
+                  where: {
+                    store_id: storeId,
+                    pos_x: { not: null },
+                    pos_y: { not: null },
+                  },
+                  select: { pos_x: true, pos_y: true },
+                }),
+              )
+            : [];
+
           const created: TableRow[] = [];
           for (let i = 0; i < names.length; i++) {
             created.push(
@@ -511,12 +620,8 @@ export class TablesService {
                   zone: dto.zone ?? null,
                   capacity: dto.capacity ?? null,
                   status: dto.status ?? 'available',
-                  pos_x: hasOrigin
-                    ? originX + (i % BULK_GRID_COLS) * BULK_GRID_STEP_X
-                    : null,
-                  pos_y: hasOrigin
-                    ? originY + Math.floor(i / BULK_GRID_COLS) * BULK_GRID_STEP_Y
-                    : null,
+                  pos_x: slots[i]?.x ?? null,
+                  pos_y: slots[i]?.y ?? null,
                   public_token: uuidv4(),
                   updated_at: new Date(),
                 },
@@ -550,8 +655,8 @@ export class TablesService {
 
       return {
         count: tables.length,
-        first_name: names[0],
-        last_name: names[names.length - 1],
+        first_name: tables[0].name,
+        last_name: tables[tables.length - 1].name,
         tables,
       };
     } catch (error) {
@@ -563,6 +668,64 @@ export class TablesService {
       }
       throw error;
     }
+  }
+
+  /** QUI-1386 — las mesas por zona, en su orden actual, para reordenarlas. */
+  async getOrder(): Promise<TableZoneOrder[]> {
+    this.requireStoreId();
+    const tables: OrderableTable[] = await this.prisma.tables.findMany({
+      select: { id: true, name: true, zone: true, sort_order: true },
+    });
+    return groupTablesByZone(tables).map((group) => ({
+      zone: group.zone,
+      tables: group.tables.map(({ id, name }) => ({ id, name })),
+      by_number: [...group.tables].sort(compareTableNames).map(({ id }) => id),
+    }));
+  }
+
+  /**
+   * QUI-1386 — guarda el orden de una zona para todo el equipo. Solo escribe
+   * `sort_order`. Si el orden pedido es el de número, no se guarda ninguno: así
+   * las mesas nuevas siguen entrando por número. Las que se borraron o
+   * cambiaron de zona mientras tanto se ignoran.
+   */
+  async reorder(dto: ReorderTablesDto): Promise<TableZoneOrder[]> {
+    const storeId = this.requireStoreId();
+    const zone = tableZoneKey(dto.zone);
+
+    await this.prisma.$transaction(async (tx) => {
+      await this.lockStoreTables(tx, storeId);
+      // Explicit store_id: inside a transaction the client is not scoped.
+      const rows: OrderableTable[] = await tx.tables.findMany({
+        where: { store_id: storeId },
+        select: { id: true, name: true, zone: true },
+      });
+      const inZone = new Map<number, OrderableTable>(
+        rows
+          .filter((table) => tableZoneKey(table.zone) === zone)
+          .map((table) => [table.id, table]),
+      );
+      const wanted = dto.table_ids.flatMap((id) => inZone.get(id) ?? []);
+      if (wanted.length === 0) {
+        throw new VendixHttpException(ErrorCodes.TABLES_CHANGED_001);
+      }
+
+      await tx.tables.updateMany({
+        where: { store_id: storeId, id: { in: [...inZone.keys()] } },
+        data: { sort_order: null },
+      });
+      const byNumber = [...wanted].sort(compareTableNames);
+      if (wanted.some((table, i) => table.id !== byNumber[i].id)) {
+        const ids = wanted.map((table) => table.id);
+        await tx.$executeRaw`
+          UPDATE "tables" SET "sort_order" = v.position::int
+          FROM unnest(${ids}::int[]) WITH ORDINALITY AS v(id, position)
+          WHERE "tables"."id" = v.id AND "tables"."store_id" = ${storeId}`;
+      }
+    });
+
+    this.emitTableEvent(storeId, 'table_updated', { zone, reordered: true });
+    return this.getOrder();
   }
 
   async findAll(query: TableQueryDto) {
@@ -583,22 +746,35 @@ export class TablesService {
       }),
     };
 
-    const [data, total] = await Promise.all([
+    // El orden sale de TODAS las mesas y después se corta la página: así una
+    // mesa ocupa el mismo lugar con filtros, sin ellos y en cualquier página.
+    const [all, matches] = await Promise.all([
       this.prisma.tables.findMany({
-        where,
-        skip,
-        take: limit,
-        orderBy: [{ zone: 'asc' }, { name: 'asc' }],
-        include: TABLE_WAITERS_INCLUDE,
-      }),
-      this.prisma.tables.count({ where }),
+        select: { id: true, name: true, zone: true, sort_order: true },
+      }) as Promise<OrderableTable[]>,
+      this.prisma.tables.findMany({ where, select: { id: true } }) as Promise<
+        Array<{ id: number }>
+      >,
     ]);
+    const matching = new Set(matches.map((table) => table.id));
+    const ordered = sortTables(all).filter((table) => matching.has(table.id));
+    const total = ordered.length;
+    const pageIds = ordered.slice(skip, skip + limit).map((table) => table.id);
+    const rows: TableWithWaiters[] = await this.prisma.tables.findMany({
+      where: { id: { in: pageIds } },
+      include: TABLE_WAITERS_INCLUDE,
+    });
+    const byId = new Map<number, TableWithWaiters>(
+      rows.map((row) => [row.id, row]),
+    );
 
     return {
-      data: data.map(({ table_waiters, ...table }) => ({
-        ...table,
-        waiter_user_ids: toWaiterUserIds(table_waiters),
-      })),
+      data: pageIds
+        .flatMap((id) => byId.get(id) ?? [])
+        .map(({ table_waiters, ...table }) => ({
+          ...table,
+          waiter_user_ids: toWaiterUserIds(table_waiters),
+        })),
       meta: {
         total,
         page,
@@ -881,6 +1057,11 @@ export class TablesService {
     const data: Prisma.tablesUpdateInput = {
       ...(dto.name !== undefined && { name: dto.name }),
       ...(dto.zone !== undefined && { zone: dto.zone }),
+      // El lugar guardado es de su zona: en otra, entra por número.
+      ...(dto.zone !== undefined &&
+        tableZoneKey(dto.zone) !== tableZoneKey(current.zone) && {
+          sort_order: null,
+        }),
       ...(dto.capacity !== undefined && { capacity: dto.capacity }),
       ...(dto.status !== undefined && { status: dto.status }),
       ...(dto.pos_x !== undefined && { pos_x: dto.pos_x }),
@@ -1014,10 +1195,9 @@ export class TablesService {
     // Fetch all tables (no pagination — the floor view shows the whole
     // floor). Operators with >500 tables can add a `?zone=` filter later.
     // Every read is store-scoped on its own, so they run together.
-    const [tables, sessions, accountLines, bookings] = await Promise.all([
+    const [rows, sessions, accountLines, bookings] = await Promise.all([
       this.prisma.tables.findMany({
         ...(tableIds ? { where: { id: { in: tableIds } } } : {}),
-        orderBy: [{ zone: 'asc' }, { name: 'asc' }],
         include: TABLE_WAITERS_INCLUDE,
       }),
       // Active sessions: closed_at IS NULL.
@@ -1038,6 +1218,7 @@ export class TablesService {
       ),
       this.upcomingTableBookings(storeId, tableIds),
     ]);
+    const tables = sortTables(rows as TableWithWaiters[]);
 
     // Latest open session per table (if more than one — should never
     // happen given the service's invariants, but defensive).

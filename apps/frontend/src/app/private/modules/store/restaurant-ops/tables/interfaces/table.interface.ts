@@ -388,6 +388,24 @@ export interface BulkCreateTablesDto extends Omit<CreateTableDto, 'name'> {
   quantity: number;
   /** Base name ("Mesa" by default); a trailing number is ignored. */
   name_prefix?: string;
+  /** First name shown in the preview; if it changed, nothing is created. */
+  expected_first_name?: string;
+}
+
+/** QUI-1386 — names a batch would create (`GET /store/tables/bulk/preview`). */
+export interface BulkTablesPreview {
+  first_name: string;
+  last_name: string;
+  /** Last existing table with that base name; `null` when it starts at 1. */
+  continues_after: string | null;
+}
+
+/** QUI-1386 — one zone of «Reordenar mesas» (`GET /store/tables/order`). */
+export interface TableZoneOrder {
+  zone: string | null;
+  tables: Array<{ id: number; name: string }>;
+  /** The same tables by number; the server owns the criterion. */
+  by_number: number[];
 }
 
 export interface BulkCreateTablesResult {

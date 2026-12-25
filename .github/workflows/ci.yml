@@ -370,6 +370,8 @@ jobs:
           src/domains/store/attendance/attendance-rules.spec.ts
           src/domains/superadmin/users/users.remove.spec.ts
           src/domains/auth/strategies/jwt.strategy.spec.ts
+          src/common/audit/audit.interceptor.spec.ts
+          src/domains/superadmin/monitoring/interceptors/performance.interceptor.spec.ts
           src/domains/auth/auth.service.spec.ts
           src/domains/auth/auth.controller.session-limit.spec.ts
           src/domains/auth/services/concurrent-sessions.service.spec.ts
@@ -430,6 +432,7 @@ jobs:
           src/domains/superadmin/invoicing/vendor-support-documents/vendor-support-documents.flow.spec.ts
           src/domains/superadmin/invoicing/vendor-support-documents/vendor-support-fiscal.service.spec.ts
           src/domains/superadmin/invoicing/vendor-support-documents/vendor-support-pdf.service.spec.ts
+          src/domains/superadmin/invoicing/vendor-support-documents/vendor-support-adjustments.service.spec.ts
           src/domains/store/invoicing/providers/dian-direct/xml/ubl-support-document.builder.spec.ts
           src/domains/store/accounting/auto-entries/auto-entry.expense-category-account.spec.ts
 
@@ -928,6 +931,9 @@ jobs:
           src/domains/store/kitchen-fire/kitchen-fire-table-note.spec.ts
           src/domains/store/kitchen-fire/kitchen-table-note.util.spec.ts
           src/domains/store/tables/utils/table-line-remove-block.util.spec.ts
+          src/domains/store/tables/utils/table-order.util.spec.ts
+          src/domains/store/tables/tables.service.spec.ts
+          src/domains/store/tables/dto/bulk-create-tables.dto.spec.ts
           src/domains/store/kitchen-fire/kitchen-ticket-times.spec.ts
           src/domains/store/kitchen-fire/kitchen-fire-hybrid-print.spec.ts
           src/domains/store/kitchen-fire/kitchen-mode.util.spec.ts
@@ -1200,6 +1206,13 @@ jobs:
         run: >-
           npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
           src/domains/store/tables/floor-map-lines.postgres.integration.spec.ts
+      # QUI-1386: dos personas crean o reordenan mesas a la vez; solo con el
+      # bloqueo real se ve que no se repiten nombres ni quedan grupos a medias.
+      - name: Jest — orden y creación simultánea de mesas contra Postgres
+        working-directory: apps/backend
+        run: >-
+          npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
+          src/domains/store/tables/tables-order.postgres.integration.spec.ts
       # QUI-1365: con sobreventa, el disponible nace de sumar reserva, entrega y
       # cancelación sobre la misma fila; solo la base real muestra si cuadra.
       - name: Jest — disponible con sobreventa contra Postgres
@@ -1266,6 +1279,13 @@ jobs:
         run: >-
           npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
           src/common/public-images/unsaved-images.postgres.integration.spec.ts
+      # QUI-1396: la sesión de cada petición se lee en una sola tanda; solo la
+      # base real muestra que trae los mismos permisos y que un cierre vale ya.
+      - name: Jest — sesión de cada petición contra Postgres
+        working-directory: apps/backend
+        run: >-
+          npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
+          src/domains/auth/strategies/jwt.strategy.postgres.integration.spec.ts
       # Copia del catálogo público: el aviso de cada edición lo da la base al
       # confirmarse; solo Postgres muestra que ningún camino se queda sin avisar.
       - name: Jest — copia del catálogo contra Postgres
@@ -1606,6 +1626,7 @@ jobs:
           --include='**/restaurant-ops/tables/utils/next-booking.util.spec.ts'
           --include='**/settings/general/components/restaurant-settings-form/restaurant-settings-form.component.spec.ts'
           --include='**/restaurant-ops/tables/components/table-form-modal/table-form-modal.component.spec.ts'
+          --include='**/restaurant-ops/tables/components/reorder-tables-modal/reorder-tables-modal.component.spec.ts'
           --include='**/shared/components/store-user-multi-select/store-user-multi-select.component.spec.ts'
           --include='**/manufacturing/orders/pages/order-detail-page/order-detail-page.component.spec.ts'
           --include='**/manufacturing/orders/pages/orders-list-page/orders-list-page.plant-url.spec.ts'
@@ -1781,6 +1802,8 @@ jobs:
           --include='**/store/vex/components/vex-blocks/vex-block-export.util.spec.ts'
           --include='**/store/vex/components/vex-blocks/vex-block-registry.spec.ts'
           --include='**/store/settings/ai-agents/memory/store-memory.component.spec.ts'
+          --include='**/store/settings/ai-agents/vex-settings.component.spec.ts'
+          --include='**/store/settings/ai-agents/vex-whatsapp.component.spec.ts'
           --include='**/workflows/services/workflow-templates-api.service.spec.ts'
           --include='**/workflows/editor/components/tabs/config/stage-ai-config.utils.spec.ts'
           --include='**/workflows/editor/components/tabs/config/stage-ai-test.component.spec.ts'
