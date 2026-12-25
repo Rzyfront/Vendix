@@ -153,4 +153,44 @@ describe('FiscalInvoiceThresholdService', () => {
       expect(payload.channel).toBe('pos');
     }
   });
+
+  describe('readLimit (screens)', () => {
+    const cases = [
+      {},
+      { invoicing_enabled: false },
+      { official: null },
+      { override: 51_000 },
+    ];
+
+    it.each(cases)('answers exactly what evaluate does: %j', async (options) => {
+      const expected = await build(options).service.evaluate({
+        ...base,
+        total_amount: 0,
+        has_customer: false,
+      });
+      const actual = await build(options).service.readLimit({
+        organization_id: base.organization_id,
+        store_id: base.store_id,
+        year: Promise.resolve(base.year),
+      });
+      expect(actual).toEqual(expected);
+    });
+
+    it('asks for the UVT of the year it was given', async () => {
+      const { service, findMany } = build();
+      const result = await service.readLimit({ ...base, year: Promise.resolve(2027) });
+      expect(result.year).toBe(2027);
+      expect(JSON.stringify(findMany.mock.calls[0][0])).toContain('2027');
+    });
+
+    it('ignores a failed UVT read when invoicing is off, and reports it when on', async () => {
+      const read = (invoicing_enabled: boolean) => {
+        const { service, findMany } = build({ invoicing_enabled });
+        findMany.mockRejectedValue(new Error('db'));
+        return service.readLimit({ ...base, year: Promise.resolve(base.year) });
+      };
+      await expect(read(false)).resolves.toMatchObject({ enforced: false });
+      await expect(read(true)).rejects.toThrow('db');
+    });
+  });
 });
