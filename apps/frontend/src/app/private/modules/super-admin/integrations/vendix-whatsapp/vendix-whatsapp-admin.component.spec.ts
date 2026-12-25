@@ -19,7 +19,7 @@ import {
 import { VendixWhatsappStoresComponent } from './vendix-whatsapp-stores.component';
 
 const config = (over: Partial<ChannelConfig> = {}): ChannelConfig => ({
-  enabled: false, configured: true, app_id: null, waba_id: '11111', phone_number_id: '22222',
+  enabled: false, assistant_enabled: false, approvals_enabled: false, configured: true, app_id: null, waba_id: '11111', phone_number_id: '22222',
   display_phone_number: '+573001112233', graph_version: 'v23.0', default_monthly_limit: 1000, price_per_message: 0.002,
   app_secret_masked: '****abcd', verify_token_masked: '****', access_token_masked: '****wxyz', ...over,
 });
@@ -99,6 +99,27 @@ describe('WhatsApp de Vendix en súper administrador (QUI-1380)', () => {
     await fixture.componentInstance.toggle(false);
     expect(api.updateConfig).not.toHaveBeenCalled();
     expect(fixture.componentInstance.config()!.enabled).toBeTrue();
+  });
+
+  it('preguntar necesita el canal, y aprobar necesita preguntar', () => {
+    const disabled = (saved: ChannelConfig) => {
+      const fixture = render(saved);
+      return ['Preguntar por el chat', 'Aprobar cambios por el chat'].map((name) => toggle(fixture, name).disabled);
+    };
+    expect(disabled(config())).toEqual([true, true]);
+    expect(disabled(config({ enabled: true }))).toEqual([false, true]);
+    expect(disabled(config({ enabled: true, assistant_enabled: true }))).toEqual([false, false]);
+    // Lo encendido siempre se puede apagar.
+    expect(disabled(config({ approvals_enabled: true }))).toEqual([true, false]);
+  });
+
+  it('cada interruptor del chat guarda solo lo suyo, y si falla vuelve a como estaba', () => {
+    const fixture = render(config({ enabled: true, assistant_enabled: true }));
+    api.updateConfig.and.returnValue(throwError(() => new HttpErrorResponse({ status: 500 })));
+    toggle(fixture, 'Aprobar cambios por el chat').click();
+    expect(api.updateConfig).toHaveBeenCalledOnceWith({ approvals_enabled: true });
+    expect(fixture.componentInstance.config()!.approvals_enabled).toBeFalse();
+    expect(toast.error).toHaveBeenCalledTimes(1);
   });
 
   it('envía solo lo cambiado y nunca un secreto vacío', () => {
