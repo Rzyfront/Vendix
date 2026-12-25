@@ -1388,8 +1388,13 @@ export class KitchenFireService {
     projectTicketTableNotes(root);
     // QUI-1152 — comandas enviadas antes del arreglo: sin el JSON de la reserva.
     stripTicketItemBookingMarkers(root);
-    await this.decorateTicketAddons(root);
-    return signProductImageUrls(this.s3Service, root);
+    // QUI-1396 — juntas: una consulta las adiciones, la otra firma fotos, y
+    // ninguna lee lo que escribe la otra.
+    await Promise.all([
+      this.decorateTicketAddons(root),
+      signProductImageUrls(this.s3Service, root),
+    ]);
+    return root;
   }
 
   private async decorateTicketAddons(root: unknown): Promise<void> {

@@ -15,6 +15,7 @@ import {
 } from '../services/menu-filter.service';
 import { AuthFacade } from '../store/auth/auth.facade';
 import { IndustryPaywallService } from '../services/industry-paywall.service';
+import { StartMenuService } from '../services/start-menu.service';
 
 const ERR_10 =
   'Ese módulo no está disponible para tu usuario. Si crees que deberías tenerlo, pídele a tu administrador que lo active.';
@@ -502,30 +503,45 @@ describe('orgPanelUiGuard (apps-f4 S5)', () => {
 describe('firstActiveModuleRedirectGuard (B.1)', () => {
   let menuFilter: jasmine.SpyObj<MenuFilterService>;
   let router: Router;
+  let home: string | null;
 
   beforeEach(() => {
+    home = null;
     menuFilter = jasmine.createSpyObj('MenuFilterService', ['currentMenuTree', 'firstActiveModuleRoute']);
     menuFilter.currentMenuTree.and.returnValue([]);
     menuFilter.firstActiveModuleRoute.and.returnValue('/admin/pos');
 
     TestBed.configureTestingModule({
       imports: [RouterTestingModule],
-      providers: [{ provide: MenuFilterService, useValue: menuFilter }],
+      providers: [
+        { provide: MenuFilterService, useValue: menuFilter },
+        { provide: StartMenuService, useValue: { homeRoute: async () => home } },
+      ],
     });
 
     router = TestBed.inject(Router);
   });
 
-  it('devuelve un UrlTree al primer módulo activo', () => {
-    const result = TestBed.runInInjectionContext(() =>
+  it('QUI-1395: abre la pantalla de inicio que eligió la persona', async () => {
+    home = '/admin/orders/sales';
+    const result = await TestBed.runInInjectionContext(() =>
+      firstActiveModuleRedirectGuard({} as any, { url: '/admin' } as any),
+    );
+
+    expect(router.serializeUrl(result as any)).toBe('/admin/orders/sales');
+    expect(menuFilter.firstActiveModuleRoute).not.toHaveBeenCalled();
+  });
+
+  it('devuelve un UrlTree al primer módulo activo', async () => {
+    const result = await TestBed.runInInjectionContext(() =>
       firstActiveModuleRedirectGuard({} as any, { url: '/admin' } as any),
     );
 
     expect(router.serializeUrl(result as any)).toBe('/admin/pos');
   });
 
-  it('conserva los query params del aterrizaje (enlace viejo a Mis notificaciones)', () => {
-    const result = TestBed.runInInjectionContext(() =>
+  it('conserva los query params del aterrizaje (enlace viejo a Mis notificaciones)', async () => {
+    const result = await TestBed.runInInjectionContext(() =>
       firstActiveModuleRedirectGuard(
         { queryParams: { 'mi-perfil': 'notificaciones' } } as any,
         { url: '/admin?mi-perfil=notificaciones' } as any,
