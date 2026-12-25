@@ -51,6 +51,7 @@ describe('UsersService', () => {
       create: jest.fn(),
     },
     withoutScope: jest.fn(),
+    $queryRaw: jest.fn(),
     $transaction: jest.fn(),
   };
   const mockStaffProvisioning = {

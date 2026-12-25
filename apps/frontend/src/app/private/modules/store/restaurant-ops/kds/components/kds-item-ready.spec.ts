@@ -237,6 +237,14 @@ describe('KDS — plato por plato', () => {
       expect(delivered).withContext(id).toEqual([]);
 
       fixture.componentRef.setInput('mutatingItemIds', new Set());
+      // Toque en camino sin petición «ocupada»: el aviso en vivo llegó antes que la respuesta.
+      fixture.componentRef.setInput('deliverLockedItemIds', new Set([2]));
+      fixture.detectChanges();
+      expect(button().disabled).withContext(id).toBeTrue();
+      fixture.componentInstance.onDeliverItem(t.items![1]);
+      expect(delivered).withContext(id).toEqual([]);
+
+      fixture.componentRef.setInput('deliverLockedItemIds', new Set());
       fixture.detectChanges();
       button().click();
       expect(delivered).withContext(id).toEqual([2]);

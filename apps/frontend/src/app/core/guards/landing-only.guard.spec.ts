@@ -56,6 +56,11 @@ describe('LandingOnlyGuard', () => {
     }
   });
 
+  it('conectar una IA abre también con la sesión del panel ya iniciada (QUI-1385)', async () => {
+    environment = 'STORE_ADMIN';
+    expect(await canOpen('/auth/conectar-ia/abc')).toBeTrue();
+  });
+
   it('enlace del recordatorio con sesión de admin abierta: guarda el plan para abrir su compra', async () => {
     environment = 'STORE_ADMIN';
     const guard = TestBed.inject(LandingOnlyGuard);

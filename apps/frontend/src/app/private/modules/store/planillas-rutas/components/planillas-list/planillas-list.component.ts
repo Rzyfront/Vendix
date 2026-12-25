@@ -43,6 +43,7 @@ import {
   DispatchRoute,
   DispatchRouteStatus,
 } from '../../interfaces/planilla.interface';
+import { initialPageSize, pageSizeOptions } from '../../../../../../shared/utils/panel-reading.util';
 
 const STATUS_LABELS: Record<DispatchRouteStatus, string> = {
   draft: 'Borrador',
@@ -243,8 +244,8 @@ export class PlanillasListComponent implements OnInit {
   /** Route whose carrier is being assigned (QUI-660); null = modal closed. */
   readonly assignTarget = signal<DispatchRoute | null>(null);
 
-  readonly limit = signal(20);
-  readonly limitOptions = [10, 20, 50, 100];
+  readonly limit = signal(initialPageSize(20));
+  readonly limitOptions = pageSizeOptions([10, 20, 50, 100], this.limit());
   readonly limitSelectorOptions: SelectorOption[] = this.limitOptions.map(
     (n) => ({ value: n, label: String(n) }),
   );

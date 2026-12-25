@@ -6,7 +6,7 @@ import {
   IconComponent,
   ToastService,
 } from '../../../../../shared/components/index';
-import { formatStoreDateTime } from '../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../shared/utils/date.util';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { WorkflowsApiService } from '../../workflows/services/workflows-api.service';
 import {
@@ -102,7 +102,7 @@ export class DossierFilesListComponent {
   }
 
   dateText(value: string): string {
-    return formatStoreDateTime(value, this.timezone());
+    return formatPanelDateTime(value, this.timezone());
   }
 
   sizeText(bytes: number | string): string {
@@ -114,7 +114,7 @@ export class DossierFilesListComponent {
   }
 
   purgedText(policy: string | null | undefined, purgedAt: string): string {
-    const when = formatStoreDateTime(purgedAt, this.timezone());
+    const when = formatPanelDateTime(purgedAt, this.timezone());
     return policy
       ? `Purgado por la política ${policy} el ${when}`
       : `Purgado por política de retención el ${when}`;

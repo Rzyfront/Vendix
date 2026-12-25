@@ -44,6 +44,7 @@ import {
 } from '../../components/sire-sheet-modal/sire-sheet-modal.component';
 import { SireFilter, SireSubmission, SireSummary } from '../../interfaces/sire.interface';
 import { LodgingSireService } from '../../services/lodging-sire.service';
+import { initialPageSize, panelHour } from '../../../../../../../shared/utils/panel-reading.util';
 
 const PAGE_SIZE = 20;
 const STATUS_BADGE = statusBadgeConfig(SIRE_STATUS_CHIPS);
@@ -300,7 +301,7 @@ export class HospitalitySirePageComponent implements OnInit {
   private readonly destroyRef = inject(DestroyRef);
   private readonly router = inject(Router);
 
-  readonly pageSize = PAGE_SIZE;
+  readonly pageSize = initialPageSize(PAGE_SIZE);
   readonly portalUrl = SIRE_PORTAL_URL;
 
   readonly summary = signal<SireSummary | null>(null);
@@ -560,12 +561,12 @@ export class HospitalitySirePageComponent implements OnInit {
   private detailOf(item: SireSubmission): string {
     if (item.status === 'manual') {
       const at = item.sent_at
-        ? new Date(item.sent_at).toLocaleString('es-CO', {
+        ? new Date(item.sent_at).toLocaleString('es-CO', panelHour({
             day: 'numeric',
             month: 'short',
             hour: 'numeric',
             minute: '2-digit',
-          })
+          }))
         : '';
       return `Reportado${item.reported_by_name ? ` por ${item.reported_by_name}` : ''}${at ? ` · ${at}` : ''}`;
     }
@@ -589,7 +590,7 @@ export class HospitalitySirePageComponent implements OnInit {
     this.sireService
       .list({
         page: this.page(),
-        limit: PAGE_SIZE,
+        limit: this.pageSize,
         search: this.search() || undefined,
         status: this.filter() ?? undefined,
       })

@@ -12,7 +12,7 @@
             · {{ pendingCount() }} por atender
           }
           @if (updatedAt(); as stamp) {
-            · actualizado {{ stamp | date: 'HH:mm' }}
+            · actualizado {{ stamp | panelDate: 'HH:mm' }}
           }
         </p>
       </div>
@@ -49,7 +49,7 @@
       @if (next(); as n) {
         <p class="aq-screen-name">{{ publicName(n) }}</p>
         <p class="aq-screen-meta">
-          {{ n.start_time.slice(0, 5) }}
+          {{ n.start_time.slice(0, 5) | panelClock }}
           @if (n.service_name) {
             · {{ n.service_name }}
           }
@@ -68,7 +68,7 @@
           <ol>
             @for (row of following(); track row.booking_id) {
               <li>
-                <span class="aq-screen-next-time">{{ row.start_time.slice(0, 5) }}</span>
+                <span class="aq-screen-next-time">{{ row.start_time.slice(0, 5) | panelClock }}</span>
                 <span class="aq-screen-next-name">{{ publicName(row) }}</span>
               </li>
             }
@@ -89,7 +89,7 @@
         @if (next(); as n) {
           <span class="aq-hero-name">{{ n.customer_name }}</span>
           <span class="aq-hero-meta">
-            {{ n.start_time.slice(0, 5) }}
+            {{ n.start_time.slice(0, 5) | panelClock }}
             @if (n.service_name) {
               · {{ n.service_name }}
             }
@@ -137,7 +137,7 @@
                 <div class="aq-card-body">
                   <span class="aq-card-name">{{ row.customer_name }}</span>
                   <span class="aq-card-meta">
-                    {{ row.start_time.slice(0, 5) }}–{{ row.end_time.slice(0, 5) }}
+                    {{ row.start_time.slice(0, 5) | panelClock }}–{{ row.end_time.slice(0, 5) | panelClock }}
                     @if (row.service_name) {
                       · {{ row.service_name }}
                     }
@@ -178,7 +178,7 @@
                 <div class="aq-card-body">
                   <span class="aq-card-name">{{ row.customer_name }}</span>
                   <span class="aq-card-meta">
-                    {{ row.start_time.slice(0, 5) }}
+                    {{ row.start_time.slice(0, 5) | panelClock }}
                     @if (row.service_name) {
                       · {{ row.service_name }}
                     }
@@ -220,7 +220,7 @@
           <ol class="aq-list aq-list--timeline">
             @for (row of upcoming(); track row.booking_id) {
               <li class="aq-card" [class.aq-card--order-cancelled]="row.order_cancelled">
-                <span class="aq-time">{{ row.start_time.slice(0, 5) }}</span>
+                <span class="aq-time">{{ row.start_time.slice(0, 5) | panelClock }}</span>
                 <div class="aq-card-body">
                   <span class="aq-card-name">{{ row.customer_name }}</span>
                   <span class="aq-card-meta">

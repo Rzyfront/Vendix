@@ -52,6 +52,7 @@ import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { SaveRequirementsModalComponent } from '../../../../shared/components/index';
 import { FiscalRequirementsService } from '../../../../shared/services/fiscal-requirements.service';
 import { InvoiceNoteSourceLoader } from './utils/invoice-note-source-loader.util';
+import { reloadOnPageSizeChange } from '../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'vendix-invoicing',
@@ -230,6 +231,7 @@ export class InvoicingComponent {
     this.fiscalReq.close();
     this.currencyService.loadCurrency();
     this.store.dispatch(loadInvoices());
+    reloadOnPageSizeChange(() => this.store.dispatch(loadInvoices()));
     this.store.dispatch(loadInvoiceStats());
     this.store.dispatch(loadResolutions());
     this.store.dispatch(loadDianConfigs());

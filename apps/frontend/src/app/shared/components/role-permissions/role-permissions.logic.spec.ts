@@ -92,6 +92,13 @@ describe('permisos de un rol por módulo (QUI-1393)', () => {
     expect(search(cards, 'zzz')).toEqual([]);
   });
 
+  it('aprobar transferencias sale entre los delicados y ver las cajas dice que incluye el resumen', () => {
+    const rows = cards.flatMap((card) => card.rows);
+    const sensitive = rows.filter((row) => row.sensitive).map(({ label }) => label);
+    expect(sensitive).toContain('Aprobar, despachar, recibir o cancelar transferencias');
+    expect(rows.map(({ label }) => label)).toContain('Ver y descargar cajas y turnos, con su resumen de IA');
+  });
+
   it('solo manda lo que cambió', () => {
     expect(permissionChanges(new Set([1, 2]), new Set([2, 3]))).toEqual({
       toAdd: [3],

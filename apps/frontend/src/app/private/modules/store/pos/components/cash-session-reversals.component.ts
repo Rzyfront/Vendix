@@ -16,7 +16,7 @@ import { RouterLink } from '@angular/router';
 import { ButtonComponent, IconComponent } from '../../../../../shared/components';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { CurrencyPipe } from '../../../../../shared/pipes/currency';
-import { formatStoreDateTime } from '../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../shared/utils/date.util';
 import { extractApiError } from '../../../../../shared/utils/http-error.util';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
@@ -514,7 +514,7 @@ export class CashSessionReversalsComponent {
   // ---------------------------------------------------------------- textos
 
   time(value: string): string {
-    return formatStoreDateTime(value, this.settings.timezone());
+    return formatPanelDateTime(value, this.settings.timezone());
   }
 
   quantity(item: SessionReversalItem): string {

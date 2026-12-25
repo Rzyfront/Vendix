@@ -832,7 +832,7 @@ export class ThemeService {
 
   /**
    * Alias legacy de applyStylePreset. Mantiene compatibilidad con llamadores
-   * que solo conocían el eje estilo (settings-modal, effects antiguos).
+   * que solo conocían el eje estilo (effects antiguos).
    * @deprecated usar applyThemePreferences / applyStylePreset.
    */
   async applyUserTheme(theme: 'default' | 'aura' | 'monocromo' | 'glass' | string): Promise<void> {

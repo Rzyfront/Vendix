@@ -23,6 +23,8 @@ model users {
   workflow_public_links        workflow_public_links[]
   store_api_keys_created       store_api_keys[] @relation("store_api_keys_created_by")
   store_api_keys_acting        store_api_keys[] @relation("store_api_keys_acting_user")
+  mcp_activity                 mcp_activity[]
+  mcp_change_requests          mcp_change_requests[]
   workflow_webhook_endpoints   workflow_webhook_endpoints[]
   workflow_definitions_updated workflow_definitions[] @relation("workflow_definitions_updated_by")
   workflow_versions_published  workflow_versions[]
@@ -1186,6 +1188,9 @@ model stores {
   workflow_instance_comments workflow_instance_comments[]
   workflow_public_links      workflow_public_links[]
   store_api_keys             store_api_keys[]
+  store_mcp_settings         store_mcp_settings?
+  mcp_activity               mcp_activity[]
+  mcp_change_requests        mcp_change_requests[]
   api_partner_offboarding    api_partner_store_offboardings?
   api_v1_idempotency_keys    api_v1_idempotency_keys[]
   api_v1_payroll_documents   api_v1_payroll_documents[]
@@ -4368,13 +4373,13 @@ model refund_items {
   // trail of historic refunds without blocking account deletion.
   bank_account_id         Int?
   created_at              DateTime?            @default(now()) @db.Timestamp(6)
-  @@index([order_item_id])
   order_items             order_items          @relation(fields: [order_item_id], references: [id], onUpdate: NoAction)
   refunds                 refunds              @relation(fields: [refund_id], references: [id], onUpdate: NoAction)
   credit_note_refund_items credit_note_refund_items[]
   inventory_locations     inventory_locations? @relation(fields: [location_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   bank_accounts           bank_accounts?       @relation(fields: [bank_account_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
 
+  @@index([order_item_id])
   @@index([refund_id])
 }
 
@@ -6176,6 +6181,8 @@ enum notification_type_enum {
   /// report and mislead the person who is looking for it.
   vexi_task_completed
   vexi_task_failed
+  /// QUI-1385: una IA externa propuso un cambio y espera la aprobación.
+  mcp_change_approval
   /// CRM PR 6 — the store reached its monthly SMS spend limit; SMS stop until
   /// the owner raises it or the month changes.
   crm_sms_spend_limit_reached
@@ -9604,6 +9611,14 @@ model invoices {
   /// mantenido en SQL (Prisma no expresa índices parciales).
   purchase_order_id                Int?
   related_invoice_id               Int?
+  /// QUI-1382 — solo documentos soporte. Cuenta de gasto elegida por la tienda;
+  /// NULL usa la del mapeo contable, como siempre.
+  expense_account_code             String?                         @db.VarChar(20)
+  /// QUI-1382 — retenciones elegidas en el documento soporte (`WithholdingLine[]`).
+  /// NULL: se calculan al enviar con la configuración fiscal. `[]`: sin retenciones.
+  supplier_withholdings            Json?
+  /// QUI-1382 — clave privada en S3 del soporte que entregó el proveedor.
+  supplier_attachment_key          String?                         @db.VarChar(500)
   /// CP-REFUND-FLOW-REDESIGN paso 7 — reembolso que esta NOTA CRÉDITO
   /// acredita. Sólo `invoice_type = 'credit_note'` lo puebla, vía
   /// `CreateCreditNoteDto.refund_id` (deriva ADR-03 en
@@ -9709,6 +9724,7 @@ model invoices {
   refund_answers           credit_note_refund_answers[]
   /// QUI-1383 — devolución de ruta que esta nota crédito corrige.
   return_resolution        dispatch_return_resolutions?
+  return_manual_notes      dispatch_return_manual_notes[]
   invoice_taxes            invoice_taxes[]
   withholding_calculations withholding_calculations[]
   invoice_retry_queue      invoice_retry_queue[]
@@ -13758,6 +13774,7 @@ model dispatch_notes {
   dispatch_route_stops dispatch_route_stops[]
   dispatch_route_stops_as_return dispatch_route_stops[] @relation("dispatch_route_stops_return_note")
   return_resolution    dispatch_return_resolutions?
+  return_manual_notes  dispatch_return_manual_notes[]
   stock_transfers_dispatch stock_transfers[]  @relation("stock_transfers_dispatch_note")
   stock_transfers_receipt  stock_transfers[]  @relation("stock_transfers_receipt_note")
 
@@ -13792,6 +13809,30 @@ model dispatch_return_resolutions {
   return_dispatch_note dispatch_notes @relation(fields: [return_dispatch_note_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   credit_note          invoices?      @relation(fields: [credit_note_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   decided_by           users?         @relation("dispatch_return_resolutions_decided_by", fields: [decided_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+}
+
+/// Nota crédito hecha a mano desde la factura que lleva unidades devueltas en una
+/// entrega parcial sin ser justo la nota de esa devolución (mezcla otros productos,
+/// junta varias devoluciones o lleva solo una parte). Una fila por nota y devolución.
+model dispatch_return_manual_notes {
+  id                      Int       @id @default(autoincrement())
+  return_dispatch_note_id Int
+  /// NULL = se borró el borrador de la nota: la fila ya no cuenta.
+  credit_note_id          Int?
+  /// Unidades de la devolución que lleva la nota: `[{ order_item_id, source_invoice_item_id, quantity }]`.
+  items                   Json
+  /// Valor de esas unidades dentro de la nota, con impuestos.
+  amount                  Decimal   @db.Decimal(12, 2)
+  /// Venta a crédito: cuánto bajó la deuda al aceptarse la nota. NULL = aún no.
+  debt_applied_amount     Decimal?  @db.Decimal(12, 2)
+  created_at              DateTime? @default(now()) @db.Timestamp(6)
+  updated_at              DateTime? @default(now()) @db.Timestamp(6)
+
+  return_dispatch_note dispatch_notes @relation(fields: [return_dispatch_note_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  credit_note          invoices?      @relation(fields: [credit_note_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@unique([credit_note_id, return_dispatch_note_id])
+  @@index([return_dispatch_note_id])
 }
 
 model dispatch_note_items {
@@ -20010,14 +20051,126 @@ model store_api_keys {
   created_at         DateTime  @default(now()) @db.Timestamp(6)
   /// live = production key (`vdx_live_`); test = simulated documents only, never DIAN (`vdx_test_`, P26).
   environment        api_key_environment_enum @default(live)
+  /// key = la persona copió la llave; oauth = inició sesión y autorizó (QUI-1385).
+  auth_method        String    @default("key") @db.VarChar(10)
+  /// Programa que pidió la conexión, tal como se presentó. Solo `oauth`.
+  client_name        String?   @db.VarChar(120)
+  /// Permiso del inicio de sesión que usa esta conexión. Solo `oauth`.
+  oauth_grant_id     String?   @unique @db.VarChar(64)
 
   organization organizations @relation(fields: [organization_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   store        stores        @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   created_by   users         @relation("store_api_keys_created_by", fields: [created_by_user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   acting_user  users         @relation("store_api_keys_acting_user", fields: [acting_user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  mcp_activity mcp_activity[]
+  mcp_change_requests mcp_change_requests[]
 
   @@index([store_id])
   @@index([store_id, environment])
+}
+
+/// Conectar una IA externa (QUI-1385). Interruptor de la tienda: sin fila, apagado.
+model store_mcp_settings {
+  store_id   Int      @id
+  enabled    Boolean  @default(false)
+  /// Lo apaga el súper administrador para esta tienda.
+  blocked    Boolean  @default(false)
+  /// La IA puede proponer cambios; cada uno lo aprueba la persona.
+  changes_enabled Boolean @default(false)
+  updated_by Int?
+  created_at DateTime @default(now()) @db.Timestamp(6)
+  updated_at DateTime @default(now()) @updatedAt @db.Timestamp(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+}
+
+/// Qué consultó cada conexión de IA. `params` nunca lleva secretos ni datos
+/// personales. Se borra a los 12 meses.
+model mcp_activity {
+  id          BigInt   @id @default(autoincrement())
+  store_id    Int
+  user_id     Int
+  api_key_id  Int
+  action      String   @db.VarChar(80)
+  /// ok | error | denied | limited
+  outcome     String   @db.VarChar(20)
+  error_code  String?  @db.VarChar(60)
+  duration_ms Int      @default(0)
+  params      Json     @default("{}")
+  created_at  DateTime @default(now()) @db.Timestamp(6)
+
+  store   stores         @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  user    users          @relation(fields: [user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  api_key store_api_keys @relation(fields: [api_key_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([store_id, created_at(sort: Desc)])
+  @@index([api_key_id, created_at(sort: Desc)])
+  @@index([user_id])
+  @@index([created_at])
+}
+
+/// Cambio que propuso una IA externa (QUI-1385). La fila es el permiso: vence,
+/// sirve una vez y solo para esa persona, conexión, tienda y datos exactos.
+model mcp_change_requests {
+  id           Int                                    @id @default(autoincrement())
+  api_key_id   Int
+  /// Dueño de la conexión: el único que puede aprobar.
+  user_id      Int
+  store_id     Int
+  action       String                                 @db.VarChar(80)
+  /// `json` y no `jsonb`: conserva el orden de los campos aprobados.
+  arguments    Json                                   @db.Json
+  /// Resumen que vio la persona.
+  summary      String                                 @db.Text
+  /// Huella de los datos que vio: si cambian, no se aplica.
+  preview_hash String                                 @db.Char(64)
+  /// Huella de lo pedido: repetirlo devuelve el mismo cambio.
+  request_hash String                                 @db.Char(64)
+  status       platform_whatsapp_approval_status_enum @default(pending)
+  result       String?                                @db.VarChar(500)
+  expires_at   DateTime                               @db.Timestamp(6)
+  approved_at  DateTime?                              @db.Timestamp(6)
+  /// vendix | whatsapp
+  approved_via String?                                @db.VarChar(20)
+  finished_at  DateTime?                              @db.Timestamp(6)
+  created_at   DateTime                               @default(now()) @db.Timestamp(6)
+  updated_at   DateTime                               @default(now()) @updatedAt @db.Timestamp(6)
+
+  api_key store_api_keys @relation(fields: [api_key_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  user    users          @relation(fields: [user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  store   stores         @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([api_key_id, status])
+  @@index([user_id, store_id, created_at(sort: Desc)])
+  @@index([store_id])
+}
+
+/// Programas de IA que se registraron para iniciar sesión (QUI-1385). No dan
+/// acceso a nada: solo dicen su nombre y a dónde vuelven.
+model mcp_oauth_clients {
+  client_id    String    @id @db.VarChar(64)
+  metadata     Json
+  /// Última autorización. Sin ninguna, se borra a los 7 días.
+  last_used_at DateTime? @db.Timestamp(6)
+  created_at   DateTime  @default(now()) @db.Timestamp(6)
+
+  @@index([created_at])
+}
+
+/// Solicitudes, códigos, accesos y renovaciones del inicio de sesión de una IA.
+/// `id_hash` es la huella: el valor nunca se guarda.
+model mcp_oauth_records {
+  kind        String    @db.VarChar(40)
+  id_hash     String    @db.Char(64)
+  grant_id    String?   @db.VarChar(64)
+  payload     Json
+  consumed_at DateTime? @db.Timestamp(6)
+  expires_at  DateTime  @db.Timestamp(6)
+  created_at  DateTime  @default(now()) @db.Timestamp(6)
+
+  @@id([kind, id_hash])
+  @@index([grant_id])
+  @@index([expires_at])
 }
 
 /// Ambiente de una llave de API de tienda (I12).

@@ -5,7 +5,7 @@ import { Subscription } from 'rxjs';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { ButtonComponent, CardComponent, IconComponent } from '../../../../../shared/components/index';
-import { formatStoreDateTime } from '../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../shared/utils/date.util';
 import { describeApiFailure } from '../utils/invoicing-errors.util';
 import { DocumentReceptionConnectionsComponent } from './document-reception-connections.component';
 import { ReceivedBuyerEventActivationComponent } from './received-buyer-event-activation.component';
@@ -243,7 +243,7 @@ export class ReceivedDocumentsConfigurationComponent {
 
   formatActivityDate(value: string | null): string {
     if (!value) return 'Sin registro';
-    return formatStoreDateTime(value, this.storeSettings.settings()?.general?.timezone ?? 'America/Bogota', { dateStyle: 'short', timeStyle: 'short' }) || 'Fecha no disponible';
+    return formatPanelDateTime(value, this.storeSettings.settings()?.general?.timezone ?? 'America/Bogota', { dateStyle: 'short', timeStyle: 'short' }) || 'Fecha no disponible';
   }
 
   runStatusLabel(value: string): string {

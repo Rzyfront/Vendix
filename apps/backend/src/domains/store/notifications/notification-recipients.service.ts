@@ -1,7 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
-import { CUSTOMER_ROLE_NAME } from '../../../common/utils/vendix-user.util';
+import { CUSTOMER_ROLE_NAME, ORGANIZATION_WIDE_ROLES } from '../../../common/utils/vendix-user.util';
+import { SESSION_BLOCKED_USER_STATES } from '../../auth/constants/account-state.constants';
 
 /**
  * - `staff`: personal ACTIVO de la tienda (recibe campana, dispositivo y, si lo
@@ -156,6 +157,31 @@ export class NotificationRecipientsService {
       select: { user_id: true },
     });
     return [...new Set(links.map((link) => link.user_id))];
+  }
+
+  /**
+   * E-mail of someone Flujos already chose, checked again when their silence
+   * ends (QUI-1395). Wider than `classify`, same reach as the sender
+   * (`WorkflowAssignmentService`): linked to the store, or owner or admin of
+   * its organization without a store row. `null` when the person can no longer
+   * sign in, lost that reach or has no e-mail.
+   */
+  async workflowEmail(store_id: number, user_id: number): Promise<string | null> {
+    const user = await this.global_prisma.users.findFirst({
+      where: {
+        id: user_id,
+        state: { notIn: [...SESSION_BLOCKED_USER_STATES] },
+        OR: [
+          { store_users: { some: { store_id } } },
+          {
+            organizations: { stores: { some: { id: store_id } } },
+            user_roles: { some: { store_id: null, roles: { name: { in: [...ORGANIZATION_WIDE_ROLES] } } } },
+          },
+        ],
+      },
+      select: { email: true },
+    });
+    return user?.email?.trim() || null;
   }
 
   async classify(

@@ -217,7 +217,6 @@ const CATALOG_APP_TYPES: PanelUiAppType[] = ['STORE_ADMIN', 'ORG_ADMIN'];
                       [hiddenByIndustry]="[]"
                       [hiddenByStore]="[]"
                       [searchable]="true"
-                      [parentSync]="true"
                       (valueChange)="onEditorValueChange($event)"
                     ></app-panel-ui-modules-editor>
                   }

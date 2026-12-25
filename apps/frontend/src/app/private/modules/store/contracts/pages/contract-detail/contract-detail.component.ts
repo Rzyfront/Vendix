@@ -1,5 +1,4 @@
 import { Component, DestroyRef, inject, signal, computed } from '@angular/core';
-import { DatePipe } from '@angular/common';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { finalize } from 'rxjs';
@@ -34,6 +33,7 @@ import { CurrencyFormatService, CurrencyPipe } from '../../../../../../shared/pi
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 import { isUnclassifiedDataError } from '../../../../../../core/utils/parse-api-error';
 import { ListUrlStateService } from '../../../../../../shared/services/list-url-state.service';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 const STATUS_BADGE_COLORS: Record<ContractStatus, StickyHeaderBadgeColor> = {
   draft: 'gray',
@@ -52,7 +52,7 @@ const TRANSITION_META: Record<ContractTransitionTarget, { label: string; icon: s
   selector: 'app-contract-detail',
   standalone: true,
   imports: [
-    DatePipe,
+    PanelDatePipe,
     RouterLink,
     StickyHeaderComponent,
     IconComponent,
@@ -282,7 +282,7 @@ const TRANSITION_META: Record<ContractTransitionTarget, { label: string; icon: s
                   <dd class="mt-1 whitespace-pre-wrap break-words">{{ contract()!.notes || 'No configurado' }}</dd>
                 </div>
                 @if (contract()!.snapshot?.frozen_at) {
-                  <div><dt class="text-text-secondary">Snapshot congelado</dt><dd>{{ contract()!.snapshot!.frozen_at | date:'dd/MM/yyyy HH:mm' }}</dd></div>
+                  <div><dt class="text-text-secondary">Snapshot congelado</dt><dd>{{ contract()!.snapshot!.frozen_at | panelDate: 'dd/MM/yyyy HH:mm' }}</dd></div>
                 }
               </dl>
             </app-card>
@@ -318,11 +318,11 @@ const TRANSITION_META: Record<ContractTransitionTarget, { label: string; icon: s
               <dl class="mt-4 pt-4 border-t border-border space-y-2.5 text-sm">
                 <div class="flex flex-wrap justify-between items-center gap-x-2 gap-y-1">
                   <dt class="text-text-secondary">Creado</dt>
-                  <dd class="font-semibold text-text-primary">{{ contract()!.created_at ? (contract()!.created_at | date:'dd/MM/yyyy HH:mm') : 'No configurado' }}</dd>
+                  <dd class="font-semibold text-text-primary">{{ contract()!.created_at ? (contract()!.created_at | panelDate: 'dd/MM/yyyy HH:mm') : 'No configurado' }}</dd>
                 </div>
                 <div class="flex flex-wrap justify-between items-center gap-x-2 gap-y-1">
                   <dt class="text-text-secondary">Actualizado</dt>
-                  <dd class="font-semibold text-text-primary">{{ contract()!.updated_at ? (contract()!.updated_at | date:'dd/MM/yyyy HH:mm') : 'No configurado' }}</dd>
+                  <dd class="font-semibold text-text-primary">{{ contract()!.updated_at ? (contract()!.updated_at | panelDate: 'dd/MM/yyyy HH:mm') : 'No configurado' }}</dd>
                 </div>
               </dl>
             </app-card>

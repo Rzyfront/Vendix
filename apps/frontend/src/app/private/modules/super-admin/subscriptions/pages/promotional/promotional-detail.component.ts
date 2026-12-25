@@ -2,7 +2,7 @@ import { Component, DestroyRef, inject, signal } from '@angular/core';
 import { ActivatedRoute, RouterModule } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { HttpClient } from '@angular/common/http';
-import { DatePipe, JsonPipe } from '@angular/common';
+import { JsonPipe } from '@angular/common';
 import { environment } from '../../../../../../../environments/environment';
 import {
   CardComponent,
@@ -11,17 +11,18 @@ import {
 } from '../../../../../../shared/components';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 @Component({
   selector: 'app-promotional-detail',
   standalone: true,
   imports: [
+    PanelDatePipe,
     RouterModule,
     CardComponent,
     IconComponent,
     BadgeComponent,
     CurrencyPipe,
-    DatePipe,
     JsonPipe,
   ],
   template: `
@@ -88,7 +89,7 @@ import { PanelHistoryService } from '../../../../../../shared/services/panel-his
                   <div>
                     <div class="font-medium">Suscripción #{{ app.store_subscription_id }}</div>
                     <div class="text-text-secondary text-xs">
-                      {{ app.created_at | date:'medium' }}
+                      {{ app.created_at | panelDate: 'medium' }}
                     </div>
                   </div>
                   <app-badge>{{ app.triggered_by_job ?? 'manual' }}</app-badge>

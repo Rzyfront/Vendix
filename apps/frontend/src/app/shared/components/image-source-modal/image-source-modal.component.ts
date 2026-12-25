@@ -16,9 +16,8 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { HttpErrorResponse } from '@angular/common/http';
 import { Observable, firstValueFrom } from 'rxjs';
-// Rutas directas, no el barrel '../index': este modal lo carga el shell de la
-// app (global-user-modals → profile-modal) y el barrel arrastra al arranque
-// ECharts, marked y decenas de componentes del panel.
+// Rutas directas, no el barrel '../index': el barrel arrastra ECharts, marked y
+// decenas de componentes del panel a quien use este modal.
 import { ModalComponent } from '../modal/modal.component';
 import { ButtonComponent } from '../button/button.component';
 import { IconComponent } from '../icon/icon.component';

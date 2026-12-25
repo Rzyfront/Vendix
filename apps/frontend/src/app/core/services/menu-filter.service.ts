@@ -10,6 +10,7 @@ import {
   StoreIndustry,
   getModulesHiddenByIndustries,
 } from '../../shared/constants/industry-modules.constant';
+import { STORE_TYPE_HIDDEN_MODULES, modulesHiddenByKitchen } from '../../shared/constants/store-type-modules.constant';
 import {
   MODULE_INDUSTRIES,
   type ModuleIndustry,
@@ -43,7 +44,14 @@ import {
 } from './access-gate.service';
 import { type PlanModuleFamily } from '../../shared/constants/plan-modules';
 import { canUserAccessDashboard } from '../utils/dashboard-access.util';
-import { orderMenuItems, resolvePanelOrder, savedPanelOrder } from '../utils/panel-order.util';
+import {
+  hideMenuItems,
+  orderMenuItems,
+  panelOfMenu,
+  resolvePanelOrder,
+  savedPanelHidden,
+  savedPanelOrder,
+} from '../utils/panel-order.util';
 import { registerStoreSwitchReset } from '../utils/store-scoped-cache';
 import { DashboardAccessExtension } from './dashboard-access-extension.service';
 import { OrganizationStoreFiscalStatusService } from './organization-store-fiscal-status.service';
@@ -332,6 +340,19 @@ export class MenuFilterService {
   );
   private readonly panelOrder$ = toObservable(this.panelOrder);
 
+  /** QUI-1392: what this person hid from their own menu («Mi panel»), by panel. */
+  private readonly panelHidden = computed(
+    () => {
+      const config = this.authFacade.userSettings?.()?.config;
+      return {
+        STORE_ADMIN: savedPanelHidden(config, 'STORE_ADMIN'),
+        ORG_ADMIN: savedPanelHidden(config, 'ORG_ADMIN'),
+      };
+    },
+    { equal: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
+  );
+  private readonly panelHidden$ = toObservable(this.panelHidden);
+
   constructor() {
     // QUI-1395: al cambiar de entorno no hay recarga y los guards de entrada
     // corren antes de montar el panel nuevo: el menú registrado es del anterior.
@@ -351,19 +372,6 @@ export class MenuFilterService {
         `${this.canManageUsers()}|${this.storeHasPqrs()}|${this.scheduledOrdersEnabled()}|${this.attendanceOn()}|${this.canConfigureAiAgents()}|${this.canAccessDashboard()}|${this.canOpenAppsCatalog()}|${this.orgStoresFiscalSetupMarker()}`,
     ),
   );
-
-  /**
-   * Modules hidden per store type.
-   * - physical/popup/kiosko: hide ecommerce (no online store)
-   * - online: hide POS and cash registers (no physical presence)
-   * - hybrid: show everything
-   */
-  private storeTypeHiddenModules: Record<string, string[]> = {
-    physical: ['ecommerce'],
-    popup: ['ecommerce'],
-    kiosko: ['ecommerce'],
-    online: ['pos', 'settings_cash_registers'],
-  };
 
   /**
    * Mapping between menu item labels and panel_ui module keys.
@@ -395,8 +403,8 @@ export class MenuFilterService {
 
     // STORE_ADMIN - Órdenes (padre + submódulos)
     Órdenes: 'orders',
-    'Ordenes de Venta': 'orders_sales',
-    'Ordenes de Compra': 'orders_purchase_orders',
+    'Órdenes de Venta': 'orders_sales',
+    'Órdenes de Compra': 'orders_purchase_orders',
     Cotizaciones: 'orders_quotations',
     // Contratos de obra (A.2, ADR-02, FB-02). La pagina y la entrada del
     // sidebar llegan con C.2; el mapeo existe desde ahora para que el filtro
@@ -584,16 +592,12 @@ export class MenuFilterService {
 
   /**
    * Module keys hidden by a store setting (not by panel_ui). Today only the
-   * physical kitchen mode: comandas are printed, so the virtual KDS screen
-   * ("Comandas") makes no sense. Absent / null / 'virtual' hides nothing.
-   * KDS station configuration is a different entry and stays visible.
+   * physical kitchen mode.
    */
   private hiddenBySettings(
     settings: { restaurant?: { kitchen_mode?: string | null } } | null | undefined,
   ): string[] {
-    return settings?.restaurant?.kitchen_mode === 'physical'
-      ? ['restaurant_ops_kds']
-      : [];
+    return modulesHiddenByKitchen(settings?.restaurant?.kitchen_mode);
   }
 
   /**
@@ -611,10 +615,35 @@ export class MenuFilterService {
   }
 
   /**
-   * Same verdict as `filterMenuItems`, for a screen that only asks what the
-   * person can open: it does not replace the sidebar tree the guards read.
+   * What the sidebar shows, for a screen that only reads it: it does not replace
+   * the tree the guards read. To know what the person can open, use
+   * `availableTree$`: here what they hid in «Mi panel» is already out.
    */
   filteredTree$(menuItems: MenuItem[]): Observable<MenuItem[]> {
+    return combineLatest([this.availableTree$(menuItems), this.panelHidden$]).pipe(
+      map(([available]) => this.withoutHidden(available)),
+    );
+  }
+
+  /**
+   * QUI-1392: takes out what the person hid in «Mi panel». It is a preference,
+   * not a permission: the guards do not read it, so a link still opens.
+   */
+  private withoutHidden(items: MenuItem[]): MenuItem[] {
+    return hideMenuItems(items, this.panelHidden()[panelOfMenu(items)], !!this.authFacade.isOwner?.());
+  }
+
+  /** The person hid this module (or the group it lives in) in «Mi panel». */
+  isHiddenByPerson(moduleKey: string): boolean {
+    const tree = this.currentMenuTree();
+    const item = this.findItemByModuleKey(tree, moduleKey);
+    if (!item) return false;
+    const shown = this.withoutHidden(tree).flatMap((entry) => [entry, ...(entry.children ?? [])]);
+    return !shown.some((entry) => entry.label === item.label && entry.route === item.route);
+  }
+
+  /** Whole menu the person may see, already sorted, before what they hid themselves. */
+  availableTree$(menuItems: MenuItem[]): Observable<MenuItem[]> {
     return combineLatest([
       this.authFacade.getVisibleModules$(),
       this.authFacade.userStoreType$,
@@ -691,7 +720,7 @@ export class MenuFilterService {
           // (login snapshot).
           const storeType = storeSettings?.general?.store_type || loginStoreType;
           const hiddenByStoreType =
-            this.storeTypeHiddenModules[storeType || ''] || [];
+            STORE_TYPE_HIDDEN_MODULES[storeType || ''] || [];
 
           // The normal visible-modules selector intentionally removes fiscal
           // module keys while an area is inactive. Reader-only fallback items
@@ -1116,7 +1145,7 @@ export class MenuFilterService {
     const hiddenBySettings = this.hiddenBySettings(settings);
     if (keys.every((key) => hiddenBySettings.includes(key))) return 'store_panel_ui';
     const storeType = settings?.general?.store_type || this.authFacade.userStoreType();
-    const hiddenByStoreType = this.storeTypeHiddenModules[storeType || ''] || [];
+    const hiddenByStoreType = STORE_TYPE_HIDDEN_MODULES[storeType || ''] || [];
     if (keys.every((key) => hiddenByStoreType.includes(key))) return 'store_type';
     const rawPanel = this.authFacade.currentAppPanelUi();
     if (!rawPanel || typeof rawPanel !== 'object' || !keys.some((key) => (rawPanel as Record<string, unknown>)[key] === true)) return 'user_panel_ui';
@@ -1185,8 +1214,8 @@ export class MenuFilterService {
       item = menuItem;
 
       // The permission checks above are its whole rule.
-      if (item.permissionOnly) {
-        filtered.push(item);
+      if (this.opensByPermissionOnly(item)) {
+        filtered.push(item.permissionOnly ? item : { ...item, permissionOnly: true });
         return filtered;
       }
 
@@ -1209,7 +1238,7 @@ export class MenuFilterService {
         if (!this.optOutPanelAllows(item)) {
           // Switched off, the group keeps only its `permissionOnly` entries.
           const children = this.filterItemsRecursive(
-            (item.children ?? []).filter((child) => child.permissionOnly),
+            (item.children ?? []).filter((child) => this.opensByPermissionOnly(child)),
             visibleModules,
             operatingScope,
             fiscalScope,
@@ -1337,7 +1366,7 @@ export class MenuFilterService {
       // Only include if it has visible children
       else if (item.children && item.children.length > 0) {
         const filteredChildren = this.filterItemsRecursive(
-          item.children,
+          this.childrenOfOpenGroup(item.children),
           visibleModules,
           operatingScope,
           fiscalScope,
@@ -1626,7 +1655,7 @@ export class MenuFilterService {
       const storeType =
         settings?.general?.store_type || this.authFacade.userStoreType();
       const hiddenByStoreType =
-        this.storeTypeHiddenModules[storeType || ''] || [];
+        STORE_TYPE_HIDDEN_MODULES[storeType || ''] || [];
       if (moduleKeys.every((key) => hiddenByStoreType.includes(key))) {
         return {
           visible: false,
@@ -1660,7 +1689,8 @@ export class MenuFilterService {
       if (
         !this.authFacade.isOwner() &&
         !moduleKeys.some((key) => this.isUserModuleVisible(key)) &&
-        !rawSetupKeys.some((key) => rawUserPanel?.[key] === true)
+        !rawSetupKeys.some((key) => rawUserPanel?.[key] === true) &&
+        !this.grantedWithoutModule(menuItem)
       ) {
         return {
           visible: false,
@@ -2303,16 +2333,32 @@ export class MenuFilterService {
     // el mismo filtro. El terminal correcto (NO_ACCESS
     // para no-owner, TERMINAL para owner) sale sin condicional nuevo.
     const tree = orderMenuItems(modules?.length ? modules : this.coldMenuTree(), this.panelOrder());
-    const route = this.firstVisibleRoute(tree);
+    // Lo que la persona ocultó no es su página de llegada, salvo que no quede otra.
+    const route = this.firstVisibleRoute(this.withoutHidden(tree)) ?? this.firstVisibleRoute(tree);
     if (route) return route;
     if (this.authFacade.isOwner()) return PANEL_UI_TERMINAL_ROUTE;
     return this.firstPermissionOnlyRoute(tree) ?? PANEL_UI_NO_ACCESS_ROUTE;
   }
 
+  /** Its module is off for this person, but they were given `permissionOpens`. */
+  private grantedWithoutModule(item: MenuItem): boolean {
+    return (
+      !!item.permissionOpens &&
+      this.authFacade.hasPermission(item.permissionOpens) &&
+      !this.authFacade.isOwner() &&
+      !this.authFacade.isAdmin() &&
+      !this.moduleKeysFor(item).some((key) => this.isUserModuleVisible(key))
+    );
+  }
+
+  private opensByPermissionOnly(item: MenuItem): boolean {
+    return !!item.permissionOnly || (this.grantedWithoutModule(item) && this.diagnose(item).visible);
+  }
+
   /** Primera pantalla `permissionOnly` que el usuario puede abrir, aunque su grupo esté apagado. */
   private firstPermissionOnlyRoute(items: MenuItem[]): string | null {
     for (const item of items) {
-      if (item.permissionOnly) {
+      if (this.opensByPermissionOnly(item)) {
         if (
           item.route &&
           this.passesAuthorizationGates(item) &&
@@ -2328,11 +2374,22 @@ export class MenuFilterService {
     return null;
   }
 
+  /**
+   * Children of a group without a key of its own. With all the others switched
+   * off (for the person or the store), a `leavesWithGroup` entry goes too, so
+   * the group is really off. It is only the menu: the link still opens.
+   */
+  private childrenOfOpenGroup(children: MenuItem[]): MenuItem[] {
+    const staying = children.filter((child) => !child.leavesWithGroup);
+    if (staying.length === children.length) return children;
+    return staying.some((child) => this.optOutPanelAllows(child)) ? children : staying;
+  }
+
   private firstVisibleRoute(items: MenuItem[]): string | null {
     for (const item of items) {
       // Una pantalla que solo se configura no compite como página de llegada:
       // es el último recurso antes de «sin acceso» (`firstPermissionOnlyRoute`).
-      if (item.permissionOnly) continue;
+      if (this.opensByPermissionOnly(item)) continue;
       if (
         item.fiscalReadFallback &&
         (!this.matchesFiscalScope(item, this.authFacade.fiscalScope()) ||
@@ -2363,7 +2420,7 @@ export class MenuFilterService {
         // Un grupo sin ruta propia (header de grupo) cae a su primer hijo visible.
         if (item.route) return item.route;
         if (item.children?.length) {
-          const child = this.firstVisibleRoute(item.children);
+          const child = this.firstVisibleRoute(this.childrenOfOpenGroup(item.children));
           if (child) return child;
         }
       }
@@ -2526,7 +2583,8 @@ export class MenuFilterService {
       }
     };
     walk(tree, []);
-    if (best.chain.at(-1)?.permissionOnly) return false;
+    const target = best.chain.at(-1);
+    if (target && this.opensByPermissionOnly(target)) return false;
     return best.chain.some(
       (item) =>
         (!!item.panelUiOptOut && !this.optOutPanelAllows(item)) ||

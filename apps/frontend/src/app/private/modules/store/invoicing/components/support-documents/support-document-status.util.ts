@@ -11,7 +11,7 @@ import type { BadgeVariant } from '../../../../../../shared/components/badge/bad
 export const SUPPORT_STATUS_LABELS: Record<string, string> = {
   draft: 'Borrador',
   validated: 'Validado',
-  sent: 'Enviado',
+  sent: 'En proceso',
   accepted: 'Aceptado',
   rejected: 'Rechazado',
   cancelled: 'Cancelado',
@@ -22,7 +22,7 @@ export const SUPPORT_STATUS_LABELS: Record<string, string> = {
 export const SUPPORT_STATUS_VARIANTS: Record<string, BadgeVariant> = {
   draft: 'neutral',
   validated: 'info',
-  sent: 'info',
+  sent: 'warning',
   accepted: 'success',
   rejected: 'error',
   cancelled: 'neutral',
@@ -40,7 +40,19 @@ const SHORT_TYPE_LABELS: Record<string, string> = {
   support_adjustment_note: 'Nota de ajuste',
 };
 
-export function supportStatusLabel(status: string | null | undefined): string {
+/** La DIAN no recibió el documento: no es un rechazo, se vuelve a enviar. */
+export function supportNotReceived(
+  status: string | null | undefined,
+  dian_status: string | null | undefined,
+): boolean {
+  return status === 'rejected' && dian_status === 'error';
+}
+
+export function supportStatusLabel(
+  status: string | null | undefined,
+  dian_status?: string | null,
+): string {
+  if (supportNotReceived(status, dian_status)) return 'No recibido';
   const key = status ?? '';
   return SUPPORT_STATUS_LABELS[key] ?? key;
 }
@@ -54,17 +66,14 @@ export function supportTypeLabel(type: string | null | undefined, short = false)
   return (short ? SHORT_TYPE_LABELS : TYPE_LABELS)[key] ?? key;
 }
 
-/** Solo borrador o validado todavía no salieron hacia la DIAN: se pueden emitir. */
+/** Un rechazado se reenvía con el mismo número; uno «en proceso» se consulta antes. */
 export function canEmitSupportDocument(status: string | null | undefined): boolean {
-  return status === 'draft' || status === 'validated';
+  return status === 'draft' || status === 'validated' || status === 'rejected';
 }
 
-/**
- * El PDF solo existe para el documento soporte: `GET :id/pdf` no sabe renderizar
- * la nota de ajuste (no está en la lista de render fiscal del backend).
- */
+/** PDF del documento soporte y de su nota de ajuste. */
 export function canDownloadSupportPdf(type: string | null | undefined): boolean {
-  return type === 'support_document';
+  return type === 'support_document' || type === 'support_adjustment_note';
 }
 
 /** Nombre del archivo XML descargado: `<invoice_number>.xml`. */
@@ -87,4 +96,17 @@ export function downloadSupportXml(invoiceNumber: string, xml: string): void {
   document.body.removeChild(anchor);
   // Revocar en el mismo tick aborta la descarga en algunos navegadores.
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+const ATTACHMENT_TYPES = ['application/pdf', 'image/jpeg', 'image/png'];
+const ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
+
+/** Por qué el archivo no sirve como soporte del proveedor, o `null`. */
+export function supportAttachmentProblem(file: File): string | null {
+  if (!ATTACHMENT_TYPES.includes(file.type)) {
+    return 'El soporte debe ser un PDF o una foto JPG o PNG.';
+  }
+  return file.size > ATTACHMENT_MAX_BYTES
+    ? 'El soporte no puede pesar más de 10 MB.'
+    : null;
 }

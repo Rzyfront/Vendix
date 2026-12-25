@@ -1,4 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
+import { RequestContextService } from '@common/context/request-context.service';
+import { revokeMcpKeysOfUser } from '../../store/integrations/api-keys/api-key.util';
 import { OrganizationPrismaService } from '../../../prisma/services/organization-prisma.service';
 import { UserSessionsQueryDto } from './dto';
 
@@ -81,6 +83,12 @@ export class SessionsService {
   }
 
   async terminateUserSessions(userId: number) {
+    const organization_id = RequestContextService.getOrganizationId();
+    if (organization_id) {
+      await revokeMcpKeysOfUser(this.prisma.withoutScope(), userId, {
+        organization_id,
+      });
+    }
     return this.prisma.user_sessions.updateMany({
       where: { user_id: userId },
       data: {

@@ -10,6 +10,13 @@ import { ProductOptionGroupInputDto } from './dto/product-options.dto';
 import type { UomRef } from '../../../common/money-kernel/uom-conversion';
 import { addonUomError, checkAddonUom, sameUomCode } from '../kitchen-fire/addon-consumption';
 
+/** Los del producto primero; en empate (lo normal: todos nacen en 0), el creado antes. */
+const ASSIGNMENT_ORDER = [
+  { product_id: { sort: 'asc', nulls: 'last' } },
+  { sort_order: 'asc' },
+  { id: 'asc' },
+] satisfies Prisma.product_option_group_assignmentsOrderByWithRelationInput[];
+
 const GROUP_INCLUDE = {
   options: {
     where: { is_active: true },
@@ -436,7 +443,7 @@ export class ProductOptionsService {
         ],
         group: { is_active: true },
       },
-      orderBy: [{ product_id: { sort: 'asc', nulls: 'last' } }, { sort_order: 'asc' }],
+      orderBy: ASSIGNMENT_ORDER,
       select: { group_id: true, product_id: true, category_id: true },
     });
     if (!assignments.length) return { enabled, allowed_online, groupsByProduct };
@@ -488,7 +495,7 @@ export class ProductOptionsService {
         OR: [{ product_id }, ...(categoryIds.length ? [{ category_id: { in: categoryIds } }] : [])],
         group: { is_active: true },
       },
-      orderBy: [{ product_id: { sort: 'asc', nulls: 'last' } }, { sort_order: 'asc' }],
+      orderBy: ASSIGNMENT_ORDER,
       select: { group_id: true },
     });
     const groupIds = [...new Set(assignments.map((a) => a.group_id))];

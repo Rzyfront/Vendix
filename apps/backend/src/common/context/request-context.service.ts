@@ -34,6 +34,16 @@ export interface RequestContext {
   auth_source?: 'jwt' | 'api_key';
   api_key_id?: number;
   /**
+   * Conexión de una IA sin datos personales: la contabilidad muestra la nómina
+   * por cuenta, sin decir de quién es cada pago (`payroll-privacy.ts`).
+   */
+  hide_payroll_people?: boolean;
+  /**
+   * Consulta una IA externa: no hay chat ni archivos, y las listas largas se
+   * siguen por páginas (`store/mcp/catalog/mcp-output.ts`).
+   */
+  external_ai?: boolean;
+  /**
    * The caller's raw bearer token.
    *
    * Carried so the AI api-bridge can replay a `GET` over internal HTTP as the

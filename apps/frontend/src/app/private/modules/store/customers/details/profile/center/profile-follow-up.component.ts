@@ -18,7 +18,7 @@ import {
   taskMoveLine,
 } from '../../../crm/shared/crm.utils';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
-import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../../shared/utils/date.util';
 import { TaskCompleteModalComponent } from '../../../crm/shared/task-complete-modal.component';
 import { TaskFormModalComponent } from '../../../crm/shared/task-form-modal.component';
 import { OpportunityFormModalComponent } from '../../../crm/pipeline/opportunity-form-modal.component';
@@ -261,7 +261,7 @@ export class CustomerProfileFollowUpComponent {
   protected readonly name = personName;
   /** Store time zone, like the timeline that shows the same task (r5 H6). */
   protected readonly dateTime = (value: string) =>
-    formatStoreDateTime(value, this.settings.timezone(), CRM_SHORT_DATE_TIME);
+    formatPanelDateTime(value, this.settings.timezone(), CRM_SHORT_DATE_TIME);
   protected readonly moveLine = taskMoveLine;
   protected readonly supportLine = supportLine;
   /** "Apoyo" badge: the viewer helps with the task without owning it. */

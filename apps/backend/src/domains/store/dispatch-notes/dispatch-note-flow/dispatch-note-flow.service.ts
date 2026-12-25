@@ -14,6 +14,7 @@ import {
   dispatch_note_direction_enum,
   serial_status_enum,
   sales_document_item_type_enum,
+  Prisma,
 } from '@prisma/client';
 import {
   ConfirmDispatchNoteDto,
@@ -23,13 +24,31 @@ import {
 import { SerialNumberEnforcementService } from '../../inventory/serial-numbers/serial-number-enforcement.service';
 import { InventorySerialNumbersService } from '../../inventory/serial-numbers/inventory-serial-numbers.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { Turns } from 'src/common/utils/turns.util';
 import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
+import { CreditNoteBalanceService } from '../../invoicing/credit-notes/credit-note-balance.service';
+import {
+  OPEN_RETURN_NOTE_WHERE,
+  loadUndeliveredReturns,
+} from '../../invoicing/credit-notes/undelivered-return.util';
 import { DispatchNoteDeliveredEvent } from '../types/dispatch-note-delivered-event.type';
 import {
   ReleasedNoteStop,
   releaseOpenStopsOfNoteInTx,
 } from '../../dispatch-routes/utils/release-note-stops';
 import { emitCarrierRouteUpdated } from '../../dispatch-routes/utils/carrier-route-guard';
+
+/** Espacio del candado por remisión: `pg_try_advisory_xact_lock(KEY, id)`. */
+const RECEIVE_LOCK_KEY = 1396;
+/** Tope de una recepción: el candado se suelta solo si el proceso se cae. */
+const RECEIVE_TIMEOUT_MS = 300_000;
+/**
+ * Recepciones a la vez por proceso. Cada una retiene una conexión para el candado
+ * y trabaja con otras del mismo grupo (20): con tantas como conexiones, ninguna
+ * avanza y se traban las demás pantallas.
+ */
+export const MAX_RECEIPTS_AT_ONCE = 5;
+const receiptTurns = new Turns(MAX_RECEIPTS_AT_ONCE);
 
 type DispatchNoteStatus = dispatch_note_status_enum;
 type DispatchNoteDirection = dispatch_note_direction_enum;
@@ -172,6 +191,94 @@ export class DispatchNoteFlowService {
         `Transición de estado inválida: no se puede cambiar de '${current_status}' a '${target_status}' (direction: ${direction}). ` +
           `Transiciones válidas desde '${current_status}': [${(valid_targets || []).join(', ') || 'ninguna'}]`,
       );
+    }
+  }
+
+  /**
+   * QUI-1383 — con una nota crédito viva, anular la devolución sacaría la
+   * mercancía de la bodega mientras la factura sigue descontada. Bloquea la fila
+   * que bloquea la nota al crearse: ninguna se cuela mientras se anula.
+   */
+  private async assertReturnWithoutNote(
+    tx: Prisma.TransactionClient,
+    id: number,
+    store_id: number,
+  ): Promise<void> {
+    await tx.$queryRaw`
+      SELECT id FROM dispatch_notes WHERE id = ${id} AND store_id = ${store_id} FOR UPDATE
+    `;
+    const linked = await tx.invoices.findFirst({
+      where: {
+        store_id,
+        ...OPEN_RETURN_NOTE_WHERE,
+        OR: [
+          { return_resolution: { is: { return_dispatch_note_id: id } } },
+          { return_manual_notes: { some: { return_dispatch_note_id: id } } },
+        ],
+      },
+      orderBy: { id: 'asc' },
+      select: { id: true, invoice_number: true, status: true },
+    });
+    const note = linked ?? (await this.noteCoveringReturn(tx, id, store_id));
+    if (!note) return;
+    const number = note.invoice_number || `#${note.id}`;
+    throw new VendixHttpException(
+      ErrorCodes.DISPATCH_NOTE_VOID_RETURN_CREDITED,
+      note.status === 'accepted'
+        ? `La DIAN ya aceptó la nota crédito ${number} de estos productos: la devolución no se puede anular.`
+        : `Estos productos están en la nota crédito ${number}. Anula primero la nota para anular la devolución.`,
+      { credit_note_id: note.id, credit_note_status: note.status },
+    );
+  }
+
+  /**
+   * Nota que no está ligada a la devolución pero ya descontó sus unidades: la del
+   * reembolso de ellas o una hecha a mano antes de que se ligaran. Toda nota crédito
+   * bloquea la orden: con ella bloqueada ninguna se cuela.
+   */
+  private async noteCoveringReturn(
+    tx: Prisma.TransactionClient,
+    id: number,
+    store_id: number,
+  ) {
+    const stop = await tx.dispatch_route_stops.findFirst({
+      where: { return_dispatch_note_id: id, route: { store_id } },
+      select: { dispatch_note: { select: { order_id: true } } },
+    });
+    const order_id = stop?.dispatch_note?.order_id;
+    if (!order_id) return undefined;
+    await tx.$queryRaw`
+      SELECT id FROM orders WHERE id = ${order_id} AND store_id = ${store_id} FOR UPDATE
+    `;
+    const balance = new CreditNoteBalanceService(this.prisma);
+    const returns = await loadUndeliveredReturns(
+      tx,
+      { credited: (invoice_id) => balance.credited(invoice_id, tx) },
+      { store_id, order_ids: [order_id] },
+    );
+    return returns.find((row) => row.id === id)?.covering_notes?.[0];
+  }
+
+  /**
+   * QUI-1396 — de dos toques simultáneos solo uno cambia el estado: el otro
+   * espera la fila, la encuentra cambiada y se rechaza como cualquier repetido.
+   * Antes pasaban los dos y las existencias salían dos veces.
+   */
+  private async claimTransition(
+    tx: Prisma.TransactionClient,
+    note: {
+      id: number;
+      status: DispatchNoteStatus;
+      direction: DispatchNoteDirection;
+    },
+    target: DispatchNoteStatus,
+  ): Promise<void> {
+    const claimed = await tx.dispatch_notes.updateMany({
+      where: { id: note.id, status: note.status },
+      data: { status: target },
+    });
+    if (claimed.count === 0) {
+      this.validateTransition(target, target, note.direction);
     }
   }
 
@@ -412,6 +519,7 @@ export class DispatchNoteFlowService {
     // planilla's close.
     const { updated, released_stops } = await this.prisma.$transaction(
       async (tx) => {
+        await this.claimTransition(tx, dispatch_note, 'delivered');
         const updated = await tx.dispatch_notes.update({
           where: { id },
           data: {
@@ -481,6 +589,13 @@ export class DispatchNoteFlowService {
     // its still-open stop is released in the same transaction.
     const { updated, released_stops } = await this.prisma.$transaction(
       async (tx) => {
+        // Una entrada a medio recibir no se anula: quedaría «recibida» después
+        // de anulada, con la mercancía adentro.
+        if (dispatch_note.direction === 'inbound') await this.lockReceipt(tx, id);
+        if (dispatch_note.subtype === 'customer_return') {
+          await this.assertReturnWithoutNote(tx, id, dispatch_note.store_id);
+        }
+        await this.claimTransition(tx, dispatch_note, 'voided');
         const updated = await tx.dispatch_notes.update({
           where: { id },
           data: {
@@ -581,8 +696,37 @@ export class DispatchNoteFlowService {
    * listener uses to fire StockLevelManager.updateStock with the appropriate
    * movement_type per subtype (stock_in for purchase_receipt, transfer for
    * transfer_in, return for customer_return).
+   *
+   * QUI-1396 — el estado cambia al final, así que dos toques seguidos pasaban los
+   * dos y la mercancía entraba dos veces. El candado deja recibir a uno; al otro
+   * se le dice que espere.
    */
   async receive(id: number) {
+    return receiptTurns.run(() =>
+      this.prisma.$transaction(
+        async (tx: Prisma.TransactionClient) => {
+          await this.lockReceipt(tx, id);
+          return this.receiveLocked(id);
+        },
+        { timeout: RECEIVE_TIMEOUT_MS },
+      ),
+    );
+  }
+
+  /** Candado de la recepción: no espera, avisa que ya la están recibiendo. */
+  private async lockReceipt(
+    tx: Prisma.TransactionClient,
+    id: number,
+  ): Promise<void> {
+    const [row] = await tx.$queryRaw<
+      Array<{ locked: boolean }>
+    >`SELECT pg_try_advisory_xact_lock(${RECEIVE_LOCK_KEY}::integer, ${id}::integer) AS locked`;
+    if (!row?.locked) {
+      throw new VendixHttpException(ErrorCodes.DSP_RECEIVE_IN_PROGRESS_001);
+    }
+  }
+
+  private async receiveLocked(id: number) {
     // QUI-1396 — aquí solo se usan columnas de la remisión; el detalle completo
     // lo devuelve el `update` del final.
     const dispatch_note = await this.prisma.dispatch_notes.findFirst({

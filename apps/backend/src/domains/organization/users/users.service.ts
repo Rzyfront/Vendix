@@ -27,6 +27,7 @@ import {
 import { S3Service } from '@common/services/s3.service';
 import { DefaultPanelUIService } from '../../../common/services/default-panel-ui.service';
 import { mergePanelUiByAppType } from '@common/utils/panel-ui.util';
+import { lockUserSettings } from '@common/utils/user-config.util';
 import { StaffProvisioningService } from '@common/services/staff-provisioning.service';
 import { UserRoleAssignmentService } from '@common/services/user-role-assignment.service';
 import { RoleActor, HIDDEN_ROLE_NAMES } from '@common/utils/role-scope.util';
@@ -820,6 +821,7 @@ export class UsersService {
     );
 
     return this.prisma.$transaction(async (tx) => {
+      await lockUserSettings(tx, id);
       const existingSettings = await tx.user_settings.findFirst({
         where: { user_id: id },
       });

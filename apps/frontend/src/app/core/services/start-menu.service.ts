@@ -13,6 +13,10 @@ import { MenuFilterService } from './menu-filter.service';
 const MENU_TIMEOUT_MS = 1500;
 /** El inicio de sesión puede pedir el aterrizaje dos veces seguidas. */
 const MAX_HOME_ATTEMPTS = 3;
+/** La pantalla de siempre del panel de tienda, sin elegir otra. */
+const DEFAULT_HOME = '/admin/dashboard';
+/** Pasado este tiempo la persona ya está leyendo: no se le cambia la pantalla. */
+const OPENING_MS = 10_000;
 
 const same = (a: StartMenuPreference, b: StartMenuPreference): boolean =>
   JSON.stringify(a) === JSON.stringify(b);
@@ -24,6 +28,7 @@ export class StartMenuService {
   private readonly authFacade = inject(AuthFacade);
   private readonly menuFilter = inject(MenuFilterService);
   private readonly toast = inject(ToastService);
+  private readonly router = inject(Router);
 
   readonly preference = computed(() => readStartMenu(this.authFacade.userSettings()?.config), {
     equal: same,
@@ -40,8 +45,8 @@ export class StartMenuService {
   private homeAttempts = 0;
 
   constructor() {
-    inject(Router)
-      .events.pipe(filter((event) => event instanceof NavigationEnd))
+    this.router.events
+      .pipe(filter((event) => event instanceof NavigationEnd))
       .subscribe(() => (this.homeAttempts = 0));
 
     // Uno tras otro: cada guardado lleva todo, así que manda el último.
@@ -56,6 +61,37 @@ export class StartMenuService {
           this.toast.error('No pudimos guardar el cambio. Intenta de nuevo.');
         }
       });
+  }
+
+  /**
+   * Llegó lo guardado en la cuenta. Vendix abre con lo que recuerda este equipo;
+   * si en otro se eligió otra pantalla de inicio, se pasa a ella, solo mientras
+   * la persona no haya tocado nada y no haya entrado por un enlace.
+   */
+  async accountLoaded(preference: StartMenuPreference): Promise<void> {
+    const before = this.preference().home;
+    const landing = this.path();
+    this.authFacade.startMenuSynced(preference);
+    if (preference.home === before || this.authFacade.selectedAppType() !== 'STORE_ADMIN') return;
+    const landings = [before, DEFAULT_HOME, this.menuFilter.firstActiveModuleRoute(this.menuFilter.currentMenuTree())];
+    if (!landings.includes(landing) || !this.justOpened()) return;
+
+    const home = (await this.homeRoute()) ?? (before ? DEFAULT_HOME : null);
+    if (!home || home === landing || this.path() !== landing || !this.justOpened()) return;
+    await this.router.navigateByUrl(home, { replaceUrl: true });
+  }
+
+  /** Esta página se abrió por la entrada (no por un enlace ni al recargar) y nadie la ha tocado. */
+  justOpened(): boolean {
+    const [page] = performance.getEntriesByType('navigation');
+    if (!page || performance.now() > OPENING_MS) return false;
+    const entry = new URL(page.name).pathname.replace(/\/+$/, '');
+    // Sin esta API no se puede saber si ya la tocó: se queda donde está.
+    return (entry === '' || entry === '/admin') && navigator.userActivation?.hasBeenActive === false;
+  }
+
+  private path(): string {
+    return this.router.url.split(/[?#]/)[0];
   }
 
   /** Se ve al instante y se guarda en la cuenta. */

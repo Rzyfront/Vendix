@@ -37,6 +37,7 @@ import { TourService } from '../../../../shared/components/tour/services/tour.se
 import { VEX_TOUR_CONFIG } from '../../../../shared/components/tour/configs/vex-tour.config';
 import { VEX_COPY } from './vex-copy';
 import { UiScaleService } from '../../../../core/services/ui-scale.service';
+import { ReadingPreferencesService } from '../../../../core/services/reading-preferences.service';
 import { PanelHistoryService } from '../../../../shared/services/panel-history.service';
 
 const DESKTOP_QUERY = '(min-width: 1024px)';
@@ -345,6 +346,7 @@ export class VexPageComponent {
   constructor() {
     // QUI-1229: Vex vive fuera del layout de tienda; sigue el tamaño elegido.
     inject(UiScaleService).applyWhile(inject(DestroyRef));
+    inject(ReadingPreferencesService).applyWhile(inject(DestroyRef));
     // QUI-1374: Vex vive fuera del layout de tienda, pero es parte del mismo camino.
     this.panelHistory.attach('store', inject(DestroyRef));
 

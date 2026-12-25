@@ -9,7 +9,6 @@ import {
   signal,
   untracked,
 } from '@angular/core';
-import { DatePipe } from '@angular/common';
 import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Subscription, timer } from 'rxjs';
@@ -31,6 +30,7 @@ import {
   formatAiTokens,
   newAiTopupIdempotencyKey,
 } from '../../services/ai-topup.service';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 /** Fallback offer while the summary loads; the backend value always wins. */
 const DEFAULT_OFFER: AiTopupOffer = {
@@ -57,7 +57,7 @@ type Step = 'offer' | 'processing' | 'paid' | 'pending' | 'failed' | 'no_card';
 @Component({
   selector: 'app-ai-topup-modal',
   standalone: true,
-  imports: [ModalComponent, ButtonComponent, IconComponent, CurrencyPipe, DatePipe],
+  imports: [PanelDatePipe, ModalComponent, ButtonComponent, IconComponent, CurrencyPipe],
   template: `
     <app-modal
       [(isOpen)]="isOpen"
@@ -76,7 +76,7 @@ type Step = 'offer' | 'processing' | 'paid' | 'pending' | 'failed' | 'no_card';
               <p class="text-sm text-text-secondary max-w-xs">
                 Sumaste {{ tokensLabel() }} tokens de IA.
                 @if (result()?.expires_at) {
-                  Vencen el {{ result()!.expires_at | date: 'd MMM y, h:mm a' }}.
+                  Vencen el {{ result()!.expires_at | panelDate: 'd MMM y, h:mm a' }}.
                 }
               </p>
             </div>

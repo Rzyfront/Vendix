@@ -158,6 +158,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Ese slug ya está en uso en otra tienda de la organización. Elige otro.',
   STORE_SLUG_INVALID:
     'El slug solo admite minúsculas, números y guiones, sin guion al inicio ni al final (ej. tienda-central).',
+  AUTH_PANEL_HIDDEN_001: 'Deja al menos un módulo visible en tu panel.',
   AUTH_PERM_001: 'No tiene permisos para realizar esta acción.',
   AUTH_PERM_ADJUSTMENTS_001:
     'Solo el dueño o el contador pueden aprobar ajustes.',
@@ -194,7 +195,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   AUTH_SESSION_CLOSED_001:
     'El dueño de la tienda cerró tu sesión para entrar. Inicia sesión de nuevo cuando haya un cupo libre.',
   AUTH_SESSION_CLOSED_002:
-    'Cerraron tu sesión desde Seguridad. Inicia sesión de nuevo.',
+    'Tu sesión se cerró desde Seguridad. Inicia sesión de nuevo.',
   STORE_SECURITY_SESSION_NOT_FOUND_001: 'Esta sesión ya no está abierta.',
   STORE_SECURITY_CURRENT_SESSION_001:
     'Esta es tu sesión actual. Para salir usa «Cerrar sesión».',
@@ -784,15 +785,36 @@ export const ERROR_MESSAGES: Record<string, string> = {
   EXO_GENERATION_FAILED: 'Error al generar el reporte exógeno.',
   EXO_VALIDATION_ERRORS: 'Se encontraron errores de completitud en los datos.',
 
-  // AI MCP
-  AI_MCP_001: 'La autenticación falló. Verifique sus credenciales.',
-  AI_MCP_002: 'No tiene permisos para realizar esta acción.',
-  AI_MCP_003:
-    'Límite de solicitudes excedido. Espere antes de intentar de nuevo.',
-  AI_MCP_004: 'Formato de solicitud inválido.',
+  MCP_UNAUTHORIZED: 'La llave de la conexión no es válida.',
+  MCP_DISABLED:
+    'La conexión con inteligencias artificiales está apagada en esta tienda.',
+  MCP_PLAN_INACTIVE:
+    'El plan de la tienda no está activo. Al ponerse al día, la conexión vuelve sola.',
+  MCP_ORIGIN_NOT_ALLOWED: 'Este sitio no puede usar la conexión.',
+  MCP_RATE_LIMITED:
+    'Demasiadas consultas seguidas. Intenta de nuevo en un momento.',
+  MCP_UNAVAILABLE:
+    'La conexión no está disponible en este momento. Intenta de nuevo.',
+  MCP_CONNECTION_NOT_FOUND: 'No se encontró la conexión.',
+  MCP_CHANGE_NOT_FOUND: 'No se encontró ese cambio.',
+  MCP_CHANGE_OTHER_STORE:
+    'Ese cambio es de otra de tus tiendas. Entra a esa tienda para verlo.',
+  MCP_CHANGES_DISABLED:
+    'Esta tienda no permite que una inteligencia artificial proponga cambios.',
+  MCP_CONNECTION_LIMIT_USER:
+    'Ya tienes 5 conexiones activas en esta tienda. Desconecta una en Conectores › Inteligencia artificial (MCP) para crear otra.',
+  MCP_CONNECTION_LIMIT_STORE:
+    'Esta tienda llegó al máximo de 50 conexiones activas.',
+  MCP_PASSWORD_INVALID: 'La contraseña no es correcta.',
+  MCP_AUTHORIZATION_EXPIRED:
+    'Esta solicitud venció o ya se respondió. Vuelve al programa e intenta conectar de nuevo.',
+  MCP_TOO_MANY_ATTEMPTS:
+    'Demasiados intentos con la contraseña. Espera 15 minutos.',
 
   // Dispatch Notes (Remisiones)
   DSP_FIND_001: 'Remisión no encontrada',
+  DSP_RECEIVE_IN_PROGRESS_001:
+    'Esta remisión ya se está recibiendo. Espera unos segundos y actualiza la pantalla.',
   DSP_VALIDATE_001: 'Transición de estado no válida para esta remisión',
   DSP_VALIDATE_002: 'Stock insuficiente para confirmar la remisión',
   DSP_VALIDATE_003: 'El cliente no está activo',
@@ -1938,6 +1960,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'La nota crédito de la entrega parcial ya incluye productos de este reembolso. No necesita otra nota.',
   INVOICING_RETURN_NOTE_004:
     'La nota crédito de la entrega parcial ya incluye una parte de este reembolso. Para lo que falta, crea la nota desde la factura con esas unidades.',
+  INVOICING_RETURN_NOTE_005:
+    'Ya hay una nota crédito sin aceptar por estas unidades de una entrega parcial.',
   INVOICING_REFUND_UNCONFIRMED_001:
     'La pasarela todavía no confirma este reembolso, así que aún no se puede crear su nota crédito. Cuando lo confirme, o lo resuelvas en la orden, vuelve a intentarlo.',
   INVOICING_NOTE_LIMIT_001:
@@ -1978,6 +2002,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Este documento todavía no tiene XML: aún no se ha enviado a la DIAN.',
   DIAN_TEST_SET_009:
     'El NIT del emisor para el set de pruebas es distinto al NIT de la configuración DIAN. No se reservó numeración ni se llamó a la DIAN; corrige el NIT e inténtalo de nuevo.',
+  DISPATCH_NOTE_VOID_RETURN_CREDITED:
+    'Estos productos están en una nota crédito. Anula primero la nota para anular la devolución.',
   DISPATCH_NOTE_VOID_INVOICED_REQUIRES_CREDIT_NOTE:
     'La remisión ya está facturada y no se puede anular directamente. Emite una nota crédito o haz la devolución desde el detalle de la orden.',
 

@@ -85,6 +85,7 @@ import { isDeliveryOnlyTicket, ticketDeliveryRank } from '../../utils/kds-item-p
 import { applyTouch, KdsPendingTouch, KdsTouch } from '../../utils/kds-touch.util';
 import { KdsTicketDetailModalComponent } from '../../components/kds-ticket-detail-modal/kds-ticket-detail-modal.component';
 import { UpdateNoticeComponent } from '../../../../../../../shared/components/update-notice/update-notice.component';
+import { PanelDatePipe } from '../../../../../../../shared/pipes/panel-date.pipe';
 
 /**
  * KDS Board — real-time kitchen display.
@@ -128,6 +129,7 @@ interface TapPoint {
   selector: 'app-kds-board-page',
   standalone: true,
   imports: [
+    PanelDatePipe,
     CommonModule,
     StickyHeaderComponent,
     IconComponent,
@@ -296,6 +298,16 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
 
   /** Toques ya dibujados que el servidor aún no confirma (QUI-1396). */
   private readonly pendingTouches = signal<readonly KdsPendingTouch[]>([]);
+
+  /** Líneas con un toque en camino: aún no se pueden entregar. */
+  readonly unconfirmedItemIds = computed<ReadonlySet<number>>(
+    () =>
+      new Set(
+        this.pendingTouches().flatMap(({ touch }) =>
+          touch.kind === 'item' ? [touch.itemId] : [],
+        ),
+      ),
+  );
 
   /** El ticket como se dibuja: el confirmado más los toques que van en camino. */
   private withTouches(ticket: KitchenTicket): KitchenTicket {
@@ -1488,9 +1500,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
   /** QUI-1278 — un toque: entrega UNA línea «Por entregar». */
   deliverTicketItem(item: KitchenTicketItem): void {
     // Su «Listo» aún no se confirma: entregarla descontaría inventario sin querer.
-    const unconfirmed = this.pendingTouches().some(
-      ({ touch }) => touch.kind === 'item' && touch.itemId === item.id,
-    );
+    const unconfirmed = this.unconfirmedItemIds().has(item.id);
     if (unconfirmed || this.isDoubleTap(item.kitchen_ticket_id, item.id)) return;
     this.runMutation(item.kitchen_ticket_id, () =>
       this.ticketsService.deliverItem(item.id),
@@ -1521,7 +1531,10 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
     const touch: KdsTouch = { kind: 'item', itemId: item.id, ready };
     // El segundo toque de un doble toque no deshace el primero.
     if (this.lastTap?.itemId === item.id && this.isDoubleTap(ticketId, item.id)) return;
-    if (ready) this.lastTap = { ticketId, itemId: item.id, at: Date.now() };
+    const remember = () => (this.lastTap = { ticketId, itemId: item.id, at: Date.now() });
+    // Desmarcar un ticket listo se recuerda al confirmar: cancelar no frena el toque siguiente.
+    const asksFirst = !ready && status === 'ready';
+    if (!asksFirst) remember();
     // El primer plato de un ticket pendiente también lo inicia: ahí se bloquea
     // el ticket entero para no iniciarlo dos veces.
     if (status === 'pending') {
@@ -1541,7 +1554,9 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
         confirmVariant: 'primary',
       })
       .then((confirmed) => {
-        if (confirmed) this.runItemMutation(item, request, touch);
+        if (!confirmed) return;
+        remember();
+        this.runItemMutation(item, request, touch);
       });
   }
 

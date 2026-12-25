@@ -13,12 +13,11 @@ import {
   entityAccountProblem,
   normalizeAccountCode,
 } from '../../../store/accounting/shared/entity-account-code';
+import { WithholdingLine } from '../../../../common/interfaces/withholding-breakdown.interface';
 import {
-  WithholdingLine,
-  WithholdingTypeValue,
-  buildWithholdingAccountRole,
-} from '../../../../common/interfaces/withholding-breakdown.interface';
-import { applyOfficialWithholding } from '../../../../common/services/official-fiscal-resolver';
+  buildPracticedWithholdingLines,
+  practicedWithholdingProblem,
+} from '../../../store/withholding-tax/practiced-withholding-lines';
 import { findClosedPeriodCovering } from '../../../store/accounting/fiscal-periods/fiscal-period-lifecycle.service';
 import { findClosedDeclarationsOfSupportDocument } from '../../../fiscal-operations/services/platform-support-documents.util';
 import {
@@ -462,44 +461,21 @@ export class VendorSupportDocumentsService {
     if (concepts.length !== ids.length) {
       invalidDocument('Una de las retenciones elegidas ya no está disponible.');
     }
-    const effective = await applyOfficialWithholding(
+    const lines = await buildPracticedWithholdingLines(
       client,
       concepts,
       issue_date.toISOString().slice(0, 10),
+      // Aquí el único impuesto posible es el IVA (`VENDOR_VAT_RATES`).
+      { subtotal: amounts.subtotal, iva_amount: amounts.tax_amount },
     );
-    const lines = effective.map(({ concept, rate }): WithholdingLine => {
-      const type = concept.withholding_type as WithholdingTypeValue;
-      const base = type === 'reteiva' ? amounts.tax_amount : amounts.subtotal;
-      return {
-        withholding_type: type,
-        concept_code: concept.code,
-        concept_id: concept.id,
-        rate,
-        base: base.toNumber(),
-        amount: base.times(rate).toDecimalPlaces(2).toNumber(),
-        role: 'practiced',
-        account_role: buildWithholdingAccountRole('practiced', type),
-        account_code: concept.account_code,
-      };
-    });
-    if (lines.some((line) => line.amount <= 0)) {
-      invalidDocument(
-        'Una de las retenciones queda en cero: quítala o revisa el IVA de la compra.',
-      );
-    }
-    const withholding_amount = lines.reduce(
-      (sum, line) => sum.plus(line.amount),
-      new Prisma.Decimal(0),
-    );
-    if (withholding_amount.greaterThanOrEqualTo(amounts.total)) {
-      invalidDocument('Las retenciones no pueden superar el total de la compra.');
-    }
+    const problem = practicedWithholdingProblem(lines, amounts.total);
+    if (problem) invalidDocument(problem);
     return {
-      withholdings: lines.map((line) => ({
-        ...line,
-        name: concepts.find((c) => c.id === line.concept_id)?.name ?? null,
-      })) as unknown as Prisma.InputJsonValue,
-      withholding_amount,
+      withholdings: lines as unknown as Prisma.InputJsonValue,
+      withholding_amount: lines.reduce(
+        (sum, line) => sum.plus(line.amount),
+        new Prisma.Decimal(0),
+      ),
     };
   }
 

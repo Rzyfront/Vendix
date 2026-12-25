@@ -28,6 +28,7 @@ import type {
   InvoiceType,
   QueryInvoiceDto,
 } from '../../../../invoicing/interfaces/invoice.interface';
+import { initialPageSize } from '../../../../../../../shared/utils/panel-reading.util';
 
 /** The backend accepts `customer_id`, the shared query type does not declare it. */
 type CustomerInvoiceQuery = QueryInvoiceDto & { customer_id: number };
@@ -129,7 +130,7 @@ export class ProfileInvoicesTabComponent {
 
   readonly customerId = input.required<number>();
 
-  readonly limit = 10;
+  readonly limit = initialPageSize(10);
   readonly invoices = signal<Invoice[]>([]);
   readonly loading = signal(false);
   readonly error = signal<string | null>(null);

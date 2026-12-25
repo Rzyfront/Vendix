@@ -840,6 +840,8 @@ export interface InvoiceTax {
   tax_rate: number | string;
   tax_amount: number | string;
   taxable_amount: number | string;
+  /** Línea que grava; `null` = impuesto de cabecera. */
+  invoice_item_id?: number | null;
   /**
    * Clasificación fiscal del tributo (`iva`, `inc`, `ica`…). La columna existe
    * en `invoice_taxes` desde el contrato tipado y el backend la devuelve; el
@@ -848,6 +850,8 @@ export interface InvoiceTax {
    * habría rebautizado IVA.
    */
   tax_type?: string;
+  /** El precio de la línea ya trae este impuesto dentro. */
+  is_inclusive?: boolean | null;
 }
 
 export interface InvoiceResolution {
@@ -1163,6 +1167,8 @@ export interface CreateCreditNoteDto {
   refund_answers?: NoteRefundAnswer[];
   /** QUI-1383: devolución de ruta que la nota corrige; las líneas las pone el servidor. */
   return_dispatch_note_id?: number;
+  /** Ya hay una nota por estas unidades de una entrega parcial y la persona dijo que son otras. */
+  confirm_repeated_units?: boolean;
 }
 
 /** `GET :id/refund-options`: un reembolso que la venta ya tiene (QUI-1370). */

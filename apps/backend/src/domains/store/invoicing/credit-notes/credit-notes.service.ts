@@ -63,6 +63,7 @@ import {
   returnNoteOfRefund,
   type UndeliveredReturn,
 } from './undelivered-return.util';
+import { planManualNote, type ManualNoteLine } from './manual-return-note.util';
 import {
   assertRefundBilledInInvoice,
   billsOrderLines,
@@ -352,6 +353,66 @@ export class CreditNotesService {
     )?.id;
   }
 
+  /** ¿Puede llevar lo que volvió de una ruta sin ser justo la nota de esa devolución? */
+  private mayCarryReturns(
+    type: 'credit_note' | 'debit_note',
+    invoice: { order_id: number | null },
+    dto: CreateCreditNoteDto,
+  ): invoice is { order_id: number } {
+    // Sin líneas ni concepto se declara «anulación»: la venta se rehace, no volvió nada.
+    const concept = dto.note_concept_code ?? (dto.items?.length ? '1' : '2');
+    return (
+      type === 'credit_note' &&
+      invoice.order_id != null &&
+      dto.refund_id === undefined &&
+      concept === '1'
+    );
+  }
+
+  /**
+   * Qué lleva esta nota de cada devolución de la orden. Si repite unidades de otra
+   * nota de entrega que la DIAN no ha aceptado, la persona lo confirma primero.
+   */
+  private async planManualReturns(
+    client: Prisma.TransactionClient,
+    returns: readonly UndeliveredReturn[],
+    invoice_id: number,
+    lines: readonly ManualNoteLine[],
+    dto: CreateCreditNoteDto,
+  ) {
+    if (returns.length === 0) return [];
+    const included = (dto.refund_answers ?? [])
+      .filter((answer) => answer.is_included)
+      .map((answer) => answer.refund_id);
+    const refunds = included.length
+      ? await client.refunds.findMany({
+          where: { id: { in: included } },
+          select: { refund_items: { select: { order_item_id: true, quantity: true } } },
+        })
+      : [];
+    const { links, repeated } = planManualNote({
+      invoice_id,
+      returns,
+      lines,
+      refunded: refunds
+        .flatMap((refund) => refund.refund_items)
+        .map((item) => ({ order_item_id: item.order_item_id, quantity: Number(item.quantity) })),
+    });
+    if (repeated && !dto.confirm_repeated_units) {
+      throw new VendixHttpException(
+        ErrorCodes.INVOICING_RETURN_NOTE_005,
+        `Ya hay una nota crédito por estas unidades: ${repeated.invoice_number}. Si son otras, confírmalo para crear una nota más.`,
+        {
+          credit_note_id: repeated.id,
+          credit_note_number: repeated.invoice_number,
+          credit_note_status: repeated.status,
+        },
+      );
+    }
+    // Un reembolso por valor no dice de cuáles unidades es: no se adivina cuánto baja la deuda.
+    return refunds.some((refund) => refund.refund_items.length === 0) ? [] : links;
+  }
+
   /**
    * Con la devolución y la orden bloqueadas, y antes de guardar la nota: otra nota
    * (de un reembolso o manual) pudo tomar esas unidades mientras se preparaba esta.
@@ -362,7 +423,7 @@ export class CreditNotesService {
     store_id: number,
     invoice_id: number,
     items: readonly CreateInvoiceNoteItemDto[],
-  ): Promise<void> {
+  ): Promise<UndeliveredReturn> {
     const stop = await tx.dispatch_route_stops.findFirst({
       where: { return_dispatch_note_id: return_id, route: { store_id } },
       select: { dispatch_note: { select: { order_id: true } } },
@@ -383,6 +444,18 @@ export class CreditNotesService {
     ) {
       throw new VendixHttpException(ErrorCodes.INVOICING_RETURN_NOTE_001);
     }
+    return row;
+  }
+
+  /**
+   * Otra nota ya lleva parte de la devolución: esta se guarda por sus unidades. Si
+   * la otra se anula, las suyas vuelven a quedar por decidir.
+   */
+  private isPartOfReturn(row: UndeliveredReturn, dto: CreateCreditNoteDto): boolean {
+    return (
+      (!!row.manual_notes?.length || !!row.untracked_units?.size) &&
+      !dto.refund_answers?.some((answer) => answer.is_included)
+    );
   }
 
   /**
@@ -747,7 +820,7 @@ export class CreditNotesService {
       'related_invoice_id', 'reason', 'notes', 'note_concept_code', 'issue_date',
       'currency', 'items', ...(type === 'credit_note'
         ? ['refund_id', 'refund_item_sources', 'shipping_source_invoice_item_id', 'refund_answers',
-            'return_dispatch_note_id']
+            'return_dispatch_note_id', 'confirm_repeated_units']
         : []),
     ]);
     assertOnlyKeys(dto, allowedFields, 'note_request_contains_forbidden_fields');
@@ -996,6 +1069,23 @@ export class CreditNotesService {
     const return_id =
       creditDto.return_dispatch_note_id ??
       (type === 'credit_note' ? await this.matchingReturn(related_invoice, creditDto) : undefined);
+    const note_lines: ManualNoteLine[] = recalculated.resolved_lines.map((line, index) => ({
+      source_invoice_item_id: line.item.source_invoice_item_id,
+      quantity: Number(line.item.quantity),
+      total_amount: Number(recalculated.calculated.lines[index]?.total_amount ?? 0),
+    }));
+    const order_returns =
+      return_id === undefined && this.mayCarryReturns(type, related_invoice, creditDto)
+        ? await this.undeliveredReturns([related_invoice.order_id])
+        : [];
+    // Antes de pedir aprobación o de numerar.
+    await this.planManualReturns(
+      this.prisma as unknown as Prisma.TransactionClient,
+      order_returns,
+      related_invoice.id,
+      note_lines,
+      creditDto,
+    );
     const gate = await approve();
     // F2 (DT-4): plan → área → habilitación, con el texto de la nota.
     await this.emissionGate.assertAreaActive(
@@ -1023,6 +1113,10 @@ export class CreditNotesService {
         if (return_id !== undefined) {
           await tx.$queryRaw`SELECT id FROM dispatch_notes WHERE id = ${return_id} AND store_id = ${note_store_id} FOR UPDATE`;
         }
+        const order_return_ids = order_returns.map((row) => row.id).sort((a, b) => a - b);
+        if (order_return_ids.length > 0) {
+          await tx.$queryRaw`SELECT id FROM dispatch_notes WHERE id IN (${Prisma.join(order_return_ids)}) AND store_id = ${note_store_id} ORDER BY id FOR UPDATE`;
+        }
         // Two notes (or a note and a refund) of the same order at once: checked
         // again with the order locked, the same row every refund locks. Every
         // credit note takes it: the one of a partial delivery reads the others.
@@ -1031,15 +1125,42 @@ export class CreditNotesService {
           if (refund_link) await this.assertRefundWithoutNote(tx, refund_link.refund_snapshot);
         }
         const refund_answers = await readAnswers(tx);
-        if (return_id !== undefined) {
-          await this.assertReturnStillOpen(
-            tx,
-            return_id,
-            note_store_id,
-            related_invoice.id,
-            creditDto.items ?? [],
-          );
-        }
+        const noted_return =
+          return_id !== undefined
+            ? await this.assertReturnStillOpen(
+                tx,
+                return_id,
+                note_store_id,
+                related_invoice.id,
+                creditDto.items ?? [],
+              )
+            : undefined;
+        const is_part = !!noted_return && this.isPartOfReturn(noted_return, creditDto);
+        // Otra persona pudo guardar su nota, o reponer, mientras se preparaba esta.
+        const manual_links =
+          order_return_ids.length > 0
+            ? await this.planManualReturns(
+                tx,
+                (
+                  await loadUndeliveredReturns(
+                    tx,
+                    { credited: (id) => this.credit_note_balance.credited(id, tx) },
+                    { store_id: note_store_id, order_ids: [related_invoice.order_id!] },
+                  )
+                ).filter((row) => order_return_ids.includes(row.id)),
+                related_invoice.id,
+                note_lines,
+                creditDto,
+              )
+            : is_part
+              ? await this.planManualReturns(
+                  tx,
+                  [noted_return],
+                  related_invoice.id,
+                  note_lines,
+                  creditDto,
+                )
+              : [];
         const created = await tx.invoices.create({
           data: {
             organization_id: context.organization_id!,
@@ -1133,7 +1254,7 @@ export class CreditNotesService {
             data: refund_answers.map((answer) => ({ ...answer, credit_note_id: created.id })),
           });
         }
-        if (return_id !== undefined) {
+        if (return_id !== undefined && !is_part) {
           await this.linkUndeliveredReturn(
             tx,
             return_id,
@@ -1141,6 +1262,16 @@ export class CreditNotesService {
             context.store_id!,
             context.user_id,
           );
+        }
+        if (manual_links.length > 0) {
+          await tx.dispatch_return_manual_notes.createMany({
+            data: manual_links.map((link) => ({
+              return_dispatch_note_id: link.return_id,
+              credit_note_id: created.id,
+              items: link.items as unknown as Prisma.InputJsonValue,
+              amount: link.amount,
+            })),
+          });
         }
         const refetched = await tx.invoices.findFirst({
           where: {

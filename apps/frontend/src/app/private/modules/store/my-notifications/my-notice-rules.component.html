@@ -1,0 +1,176 @@
+<section
+  class="overflow-hidden rounded-2xl border border-border bg-surface shadow-sm"
+  aria-labelledby="notice-rules"
+  [attr.aria-busy]="busy()"
+>
+  <h2
+    id="notice-rules"
+    class="flex items-center gap-2 border-b border-border px-4 py-3 text-sm font-semibold text-text-primary"
+  >
+    <app-icon class="text-primary-on-tint" name="bell" [size]="18" />
+    Avisos a mi manera
+  </h2>
+
+  <div class="divide-y divide-border">
+    @if (failed()) {
+      <div class="flex flex-wrap items-center gap-3 p-4" role="alert">
+        <p class="min-w-0 flex-1 text-sm text-text-primary">No pudimos cargar tu horario.</p>
+        <app-button variant="outline" size="sm" (clicked)="load()">Reintentar</app-button>
+      </div>
+    } @else if (rules(); as saved) {
+      <div class="flex flex-wrap items-center gap-3 px-4 py-3">
+        <div class="min-w-0 flex-1 basis-40">
+          <p class="text-sm font-medium text-text-primary">Pausar avisos</p>
+          @if (saved.paused_until) {
+            <p class="text-xs font-semibold text-primary-on-tint" role="status">En pausa hasta {{ pausedUntil() }}</p>
+          } @else {
+            <p class="text-xs text-text-secondary">En todos tus equipos</p>
+          }
+        </div>
+        @if (saved.paused_until) {
+          <app-button variant="outline" size="sm" [disabled]="busy()" (clicked)="pause(null)">Reanudar</app-button>
+        } @else {
+          <div class="flex gap-2">
+            <app-button variant="outline" size="sm" [disabled]="busy()" (clicked)="pause('hour')">1 hora</app-button>
+            <app-button variant="outline" size="sm" [disabled]="busy()" (clicked)="pause('tomorrow')">
+              Hasta mañana
+            </app-button>
+          </div>
+        }
+      </div>
+
+      <div class="flex flex-col gap-3 px-4 py-3">
+        <div class="flex items-center justify-between gap-4">
+          <div class="min-w-0">
+            <p class="text-sm font-medium text-text-primary">Horario sin molestar</p>
+            <p class="text-xs text-text-secondary">En todos tus equipos, con la hora de la tienda</p>
+          </div>
+          <app-toggle
+            ariaLabel="Horario sin molestar"
+            [checked]="saved.quiet.enabled"
+            [disabled]="busy()"
+            (toggled)="setQuietOn($event)"
+          />
+        </div>
+        @if (saved.quiet.enabled) {
+          @if (quiet(); as shown) {
+            <div class="grid max-w-sm grid-cols-7 gap-1.5" role="group" aria-label="Días">
+              @for (day of days; track day.id) {
+                <button
+                  type="button"
+                  class="h-11 w-full max-w-11 rounded-full border text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                  [class]="
+                    shown.days.includes(day.id)
+                      ? 'border-primary bg-primary/10 text-primary-on-tint'
+                      : 'border-border text-text-secondary hover:text-text-primary'
+                  "
+                  [attr.aria-pressed]="shown.days.includes(day.id)"
+                  [attr.aria-label]="day.name"
+                  (click)="toggleDay(day.id)"
+                >
+                  {{ day.short }}
+                </button>
+              }
+            </div>
+            <div class="flex flex-wrap items-end gap-2">
+              <app-input
+                class="w-32"
+                label="Desde"
+                type="time"
+                size="sm"
+                [ngModel]="shown.start"
+                (ngModelChange)="edit({ start: $event })"
+              />
+              <app-input
+                class="w-32"
+                label="Hasta"
+                type="time"
+                size="sm"
+                [ngModel]="shown.end"
+                (ngModelChange)="edit({ end: $event })"
+              />
+              @if (choosesScope()) {
+                <app-selector
+                  class="w-48"
+                  label="Silencia"
+                  size="sm"
+                  [options]="scopes"
+                  [value]="shown.applies_to"
+                  (valueChange)="edit({ applies_to: $event === 'whatsapp' ? 'whatsapp' : 'all' })"
+                />
+              }
+              @if (hasUnsavedChanges()) {
+                <app-button size="sm" [disabled]="busy() || !!quietError()" (clicked)="saveQuiet()">Guardar</app-button>
+              }
+            </div>
+            @if (quietError(); as error) {
+              <p class="text-xs font-medium text-destructive" role="alert">{{ error }}</p>
+            } @else if (nextDay()) {
+              <p class="text-xs text-text-secondary">Termina al día siguiente.</p>
+            }
+          }
+        }
+        <p class="text-xs text-text-secondary">
+          Los avisos quedan en la campana. Los códigos, los de tu cuenta y algunos correos del negocio, como el cierre de caja, llegan siempre.
+        </p>
+      </div>
+    }
+
+    <div class="flex flex-col gap-3 px-4 py-3">
+      <div class="flex items-center justify-between gap-4">
+        <div class="min-w-0">
+          <p class="text-sm font-medium text-text-primary">Sonido</p>
+          <p class="text-xs text-text-secondary">
+            {{ storeMuted() ? 'Tu tienda tiene apagado el sonido de los avisos' : 'Solo en este equipo' }}
+          </p>
+        </div>
+        <app-toggle
+          ariaLabel="Sonido de los avisos"
+          [checked]="!storeMuted() && soundPreference.current().enabled"
+          [disabled]="storeMuted()"
+          (toggled)="soundPreference.update({ enabled: $event })"
+        />
+      </div>
+      @if (!storeMuted() && soundPreference.current().enabled) {
+        <div class="flex flex-wrap items-end gap-3">
+          <label class="flex min-w-0 flex-1 basis-48 flex-col gap-1 text-xs font-medium text-text-secondary">
+            Volumen ({{ volume() }} %)
+            <input
+              type="range"
+              class="h-10 w-full accent-primary"
+              min="0"
+              max="100"
+              step="5"
+              [value]="volume()"
+              (input)="setVolume($event)"
+            />
+          </label>
+          @if (hasTone()) {
+            <app-selector
+              class="w-48"
+              label="Tono"
+              size="sm"
+              [options]="tones()"
+              [value]="tone()"
+              (valueChange)="setTone($event)"
+            />
+            <app-button variant="outline" size="sm" (clicked)="listen()">Escuchar</app-button>
+          }
+        </div>
+        @if (!hasTone()) {
+          <p class="text-xs text-text-secondary">
+            Tu tienda no tiene un tono general: solo suenan los avisos con tono propio.
+          </p>
+        }
+      }
+    </div>
+
+    @if (rules()) {
+      <div class="px-2 py-2">
+        <app-button variant="ghost" size="sm" [disabled]="busy() || isFactory()" (clicked)="reset()">
+          Volver a los ajustes de fábrica
+        </app-button>
+      </div>
+    }
+  </div>
+</section>

@@ -1,4 +1,8 @@
 import { Injectable } from '@nestjs/common';
+import {
+  MCP_KEYS_WHERE,
+  revokeMcpKeysOfUser,
+} from '../integrations/api-keys/api-key.util';
 import { Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import {
@@ -90,6 +94,10 @@ export interface CloseSessionsResult {
   closed: number;
   /** Sesiones que siguen abiertas por ser de alguien con más rango. */
   skipped: number;
+  /** Conexiones de inteligencia artificial que se desconectaron. */
+  disconnected: number;
+  /** Personas con más rango cuya inteligencia artificial sigue conectada. */
+  still_connected?: number;
 }
 
 const PERSON_SELECT = {
@@ -201,14 +209,15 @@ export class StoreSecurityService {
       user_id: userId,
     });
     const targets = rows.filter((row) => !this.isProtected(row, actor));
-    if (targets.length === 0) {
+    const connected = await this.connectedPeople(scope, userId);
+    if (targets.length === 0 && connected.length === 0) {
       throw new VendixHttpException(
         ErrorCodes.STORE_SECURITY_SESSION_NOT_FOUND_001,
         'Esta persona no tiene otras sesiones abiertas.',
       );
     }
-    this.assertRank(actor, targets);
-    return this.close(actor, scope, targets, 0, 'person', client);
+    this.assertRank(actor, [...targets, ...connected]);
+    return this.close(actor, scope, targets, 0, 'person', client, connected);
   }
 
   /** Todas las de la tienda menos la actual; respeta a quien tiene más rango. */
@@ -218,14 +227,18 @@ export class StoreSecurityService {
     const others = rows.filter((row) => !this.isProtected(row, actor));
     const rank = this.actorRank(actor);
     const targets = others.filter((row) => this.targetRank(row) <= rank);
-    return this.close(
+    const people = await this.connectedPeople(scope);
+    const connected = people.filter((row) => this.targetRank(row) <= rank);
+    const result = await this.close(
       actor,
       scope,
       targets,
       others.length - targets.length,
       'all_others',
       client,
+      connected,
     );
+    return { ...result, still_connected: people.length - connected.length };
   }
 
   async accessAttempts(actor: SecurityActor, query: SecurityPageDto) {
@@ -336,7 +349,9 @@ export class StoreSecurityService {
       detail:
         row.action === AuditAction.SESSION_CLOSED
           ? this.closedDetail(row.metadata)
-          : null,
+          : row.action === 'MCP_CHANGE_APPROVED'
+            ? this.aiChangeDetail(row.metadata)
+            : null,
       ip_address: row.ip_address,
       created_at: row.created_at,
     }));
@@ -485,20 +500,42 @@ export class StoreSecurityService {
         last_used: true,
         created_at: true,
         session_key: true,
-        users: {
-          select: {
-            ...PERSON_SELECT,
-            user_roles: {
-              // Roles que valen en esta tienda: los de otras no se exponen.
-              where: { OR: [{ store_id: null }, { store_id: storeId }] },
-              select: {
-                roles: { select: { name: true, organization_id: true } },
-              },
-            },
-          },
-        },
+        users: { select: this.personWithRoles(storeId) },
       },
     });
+  }
+
+  /** Personas con una conexión de IA activa en esta tienda, con sus roles aquí. */
+  private async connectedPeople({ storeId }: StoreScope, userId?: number) {
+    const rows = await this.prisma.store_api_keys.findMany({
+      where: {
+        ...MCP_KEYS_WHERE,
+        store_id: storeId,
+        revoked_at: null,
+        OR: [{ expires_at: null }, { expires_at: { gt: new Date() } }],
+        ...(userId === undefined ? {} : { acting_user_id: userId }),
+      },
+      distinct: ['acting_user_id'],
+      select: {
+        acting_user_id: true,
+        acting_user: { select: this.personWithRoles(storeId) },
+      },
+    });
+    return rows.map((row) => ({
+      user_id: row.acting_user_id,
+      users: row.acting_user,
+    }));
+  }
+
+  /** Con los roles que valen en esta tienda: los de otras no se exponen. */
+  private personWithRoles(storeId: number) {
+    return {
+      ...PERSON_SELECT,
+      user_roles: {
+        where: { OR: [{ store_id: null }, { store_id: storeId }] },
+        select: { roles: { select: { name: true, organization_id: true } } },
+      },
+    } satisfies Prisma.usersSelect;
   }
 
   /**
@@ -559,22 +596,39 @@ export class StoreSecurityService {
     skipped: number,
     kind: 'session' | 'person' | 'all_others',
     client: ClientInfo,
+    connected: Awaited<ReturnType<typeof this.connectedPeople>> = [],
   ): Promise<CloseSessionsResult> {
-    if (rows.length === 0) return { closed: 0, skipped };
-    const { count } = await this.prisma.refresh_tokens.updateMany({
-      where: {
-        id: { in: rows.map((row) => row.id) },
-        store_id: scope.storeId,
-        app_type: { in: STAFF_SESSION_APP_TYPES },
-        revoked: false,
-      },
-      data: {
-        revoked: true,
-        revoked_at: new Date(),
-        revoked_reason: SESSION_CLOSED_FROM_SECURITY_REASON,
-      },
-    });
-    if (count > 0) {
+    const people = [...rows, ...connected];
+    if (people.length === 0) return { closed: 0, skipped, disconnected: 0 };
+    const { count } = rows.length
+      ? await this.prisma.refresh_tokens.updateMany({
+          where: {
+            id: { in: rows.map((row) => row.id) },
+            store_id: scope.storeId,
+            app_type: { in: STAFF_SESSION_APP_TYPES },
+            revoked: false,
+          },
+          data: {
+            revoked: true,
+            revoked_at: new Date(),
+            revoked_reason: SESSION_CLOSED_FROM_SECURITY_REASON,
+          },
+        })
+      : { count: 0 };
+    // Cerrar todo lo de una persona alcanza también sus conexiones de IA en
+    // esta tienda, tenga o no sesiones abiertas; cerrar una sola sesión, no.
+    let disconnected = 0;
+    if (kind !== 'session') {
+      for (const userId of new Set(people.map((row) => row.user_id))) {
+        if (userId !== null) {
+          const revoked = await revokeMcpKeysOfUser(this.prisma, userId, {
+            store_id: scope.storeId,
+          });
+          disconnected += revoked.count;
+        }
+      }
+    }
+    if (count > 0 || disconnected > 0) {
       const single = kind !== 'all_others';
       await this.audit.log({
         userId: actor.id,
@@ -585,14 +639,15 @@ export class StoreSecurityService {
         metadata: {
           kind,
           closed: count,
-          target_user_ids: [...new Set(rows.map((row) => row.user_id))],
-          ...(single ? { target_name: personName(rows[0].users) } : {}),
+          ...(disconnected ? { disconnected } : {}),
+          target_user_ids: [...new Set(people.map((row) => row.user_id))],
+          ...(single ? { target_name: personName(people[0].users) } : {}),
         },
         ipAddress: client.ip_address,
         userAgent: client.user_agent,
       });
     }
-    return { closed: count, skipped };
+    return { closed: count, skipped, disconnected };
   }
 
   private closedDetail(metadata: Prisma.JsonValue): string | null {
@@ -600,9 +655,28 @@ export class StoreSecurityService {
       return null;
     }
     if (typeof metadata.target_name === 'string') return metadata.target_name;
+    if (metadata.closed === 0 && typeof metadata.disconnected === 'number') {
+      return `${metadata.disconnected} ${metadata.disconnected === 1 ? 'conexión' : 'conexiones'} de inteligencia artificial`;
+    }
     return typeof metadata.closed === 'number'
       ? `${metadata.closed} ${metadata.closed === 1 ? 'sesión' : 'sesiones'}`
       : null;
+  }
+
+  /** Desde qué conexión de IA vino el cambio y si quedó. */
+  private aiChangeDetail(metadata: Prisma.JsonValue): string | null {
+    if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
+      return null;
+    }
+    const { connection_name, status } = metadata;
+    if (typeof connection_name !== 'string') return null;
+    const result =
+      status === 'applied'
+        ? 'Aplicado'
+        : status === 'unknown'
+          ? 'Por revisar'
+          : 'No se aplicó';
+    return `${connection_name} · ${result}`;
   }
 
   /** Días completos en la zona horaria de la tienda; un extremo puede faltar. */

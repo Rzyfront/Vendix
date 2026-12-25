@@ -65,6 +65,18 @@ Cross-process SSE (QUI-949): `NotificationsSseService.push/pushToUser` deliver t
 - WhatsApp of Vendix (QUI-1380) is another exit of the same outbox, only for staff with a linked phone (`channel: 'whatsapp'` + `address: user:<id>`). A provider offers it by declaring `vendix_whatsapp` (template, permission, path); `VendixWhatsappNoticeChannel` checks link, permission and quiet hours when sending. Never add a second queue for it. `enabled` (notices) and `assistant_enabled` (Vex by WhatsApp) of the store are independent switches; a person may connect a phone with either one.
 - Show an address only through `visibleNoticeAddress`: without `store:settings:update` (the cashier reads settings and closes) it goes masked.
 
+## Quiet Hours And Pause Of A Person (QUI-1395)
+
+- `notifications/silence/`: `NoticeSilenceService` is the only place that decides whether a staff member is in quiet hours or paused. Saved in `user_settings.config.notice_silence`, written only by `auth/settings/notices` (`PUT auth/settings` keeps the stored key).
+- Applied by each channel before sending: device (`NotificationDispatcher` for targeted notices, `NotificationsPushService.sendToStore` for broadcasts) is dropped; e-mail (`NotificationDeliveriesJob`) and WhatsApp of Vendix wait until the end (`HELD_BY_SILENCE`, no attempt spent). The bell row is always written; the live event reaches the panel with `sound: { id: null }`. A new channel must ask it too.
+- An emitter that sends its own e-mail to staff (Flujos, personal reminders) calls `holdEmail` before `EmailService`: in silence the built e-mail waits in `notification_deliveries` (`payload.email`). Exempt on purpose: `cash_blind_close_email`, `cash_close_report`, `pqr_new` and `fiscal_scope_changed`, which go to the owners or addresses of the business; and the Vendix support ticket e-mails (`support-notifications.service.ts`), sent to whoever opened or handles the ticket.
+- A held Flujos e-mail is checked with `NotificationRecipientsService.workflowEmail`, not `classify`: owners and admins of the organization get steps of stores they are not linked to, with no bell row there.
+- A held e-mail about something to attend passes `subject` (`NoticeSubject`: the reminder and its due notice, or the Flujos tasks); at the end it is `skipped` if that was already done, moved or closed. Comments and alerts carry none and always go out.
+- `ALWAYS_DELIVERED_NOTICE_TYPES` lists the notices never silenced; a flow with the `critical` lock must be there (spec). Codes and account security e-mails go straight through `EmailService`, outside the notices.
+- Hours are in the time zone of the store of the notice; overnight hours belong to the day they start. Never applied to customers nor to recipients the store wrote (`external/`), except staff who get it on their own WhatsApp.
+- `platform_whatsapp_links.quiet_*` is a mirror: it only counts (for WhatsApp alone) while the person has no schedule in `notice_silence`.
+- Sound is per person and device (`NoticeSoundPreferenceService`, `localStorage`). The store wins: muted stays muted and a flow with its own tone keeps it.
+
 ## Delivery Channels
 
 | Channel | Behavior |
@@ -87,6 +99,7 @@ Cross-process SSE (QUI-949): `NotificationsSseService.push/pushToUser` deliver t
 
 ## Frontend Files
 
+- Each person's own notices: «Mi perfil» → Notificaciones (`apps/frontend/src/app/private/modules/store/my-notifications/*`, `/admin/mi-perfil/notificaciones`; `/admin/my-notifications` in e-mails redirects there)
 - `apps/frontend/src/app/core/services/notifications.service.ts`
 - `apps/frontend/src/app/core/services/push-subscription.service.ts`
 - `apps/frontend/src/app/core/store/notifications/*`

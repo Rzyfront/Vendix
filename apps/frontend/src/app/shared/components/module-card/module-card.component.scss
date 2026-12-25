@@ -14,7 +14,10 @@
   --card-on-tint: var(--color-permission-on-tint);
 }
 
+/* `styles.scss` gives every `.card` a margin and a padding of its own. */
 .card {
+  margin: 0;
+  padding: 0;
   background: var(--color-surface);
   border-radius: 1rem;
   box-shadow:
@@ -153,9 +156,8 @@ button:focus-visible {
   white-space: nowrap;
 }
 
-:host(.is-permissions) .pill {
-  background: var(--card-tint);
-  color: var(--card-on-tint);
+:host(.is-permissions) .head {
+  padding-left: 0.875rem;
 }
 
 .pill-inline {
@@ -232,6 +234,12 @@ button:focus-visible {
 
 :host(.cdk-drag-placeholder) {
   opacity: 0.35;
+}
+
+@media (max-width: 63.9375rem) {
+  :host(.is-permissions) .body {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 47.9375rem) {

@@ -17,7 +17,7 @@ import {
   ToastService,
   ToggleComponent,
 } from '../../../../../../shared/components/index';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { formatFileSize } from '../../../workflows/utils/workflow-labels.util';
 import {
@@ -31,6 +31,7 @@ import {
   DocumentsLibraryApiService,
   libraryErrorMessage,
 } from '../../services/documents-library-api.service';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 const RUNS_LIMIT = 10;
 const ANY_SUBJECT = '';
@@ -287,7 +288,7 @@ export class DocumentsRetentionPageComponent implements OnInit {
   private readonly destroyRef = inject(DestroyRef);
 
   readonly String = String;
-  readonly runsLimit = RUNS_LIMIT;
+  readonly runsLimit = initialPageSize(RUNS_LIMIT);
   readonly subjectOptions = [{ value: ANY_SUBJECT, label: 'Cualquiera' }, ...SUBJECT_TYPE_OPTIONS];
 
   readonly policies = signal<RetentionPolicy[]>([]);
@@ -297,7 +298,7 @@ export class DocumentsRetentionPageComponent implements OnInit {
   readonly runs = signal<PurgeRun[]>([]);
   readonly runsPage = signal(1);
   readonly runsTotal = signal(0);
-  readonly runsPages = computed(() => Math.ceil(this.runsTotal() / RUNS_LIMIT) || 1);
+  readonly runsPages = computed(() => Math.ceil(this.runsTotal() / this.runsLimit) || 1);
 
   readonly policyOpen = signal(false);
   readonly editing = signal<RetentionPolicy | null>(null);
@@ -332,7 +333,7 @@ export class DocumentsRetentionPageComponent implements OnInit {
   }
 
   dateText(value: string): string {
-    return formatStoreDateTime(value, this.settings.timezone());
+    return formatPanelDateTime(value, this.settings.timezone());
   }
 
   statusText(status: string): string {
@@ -485,7 +486,7 @@ export class DocumentsRetentionPageComponent implements OnInit {
 
   private loadRuns(): void {
     this.api
-      .purgeRuns({ page: this.runsPage(), limit: RUNS_LIMIT })
+      .purgeRuns({ page: this.runsPage(), limit: this.runsLimit })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (res) => {

@@ -26,6 +26,7 @@ import {
   TableAction,
   ItemListCardConfig,
 } from '../../../../shared/components/responsive-data-view/responsive-data-view.component';
+import { reloadOnPageSizeChange } from '../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-layaway',
@@ -187,6 +188,7 @@ export class LayawayComponent {
 
   constructor() {
     this.store.dispatch(LayawayActions.loadLayaways());
+    reloadOnPageSizeChange(() => this.store.dispatch(LayawayActions.loadLayaways()));
     this.store.dispatch(LayawayActions.loadStats());
   }
 

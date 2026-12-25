@@ -29,6 +29,7 @@ import { SettingRowComponent } from '../components/setting-row.component';
 import { SettingsEditorComponent } from '../components/settings-editor.component';
 import { SettingsEditorStore } from '../settings-editor.store';
 import type { SettingField } from '../settings-fields';
+import { OrganizationUpgradeSetting } from './organization-upgrade.setting';
 
 const SLUG = 'general.slug';
 const INDUSTRIES = 'general.industries';
@@ -71,6 +72,7 @@ function withCurrent(options: readonly SettingChoiceOption[], current: string): 
     ReactiveFormsModule,
     InputComponent,
     MultiSelectorComponent,
+    OrganizationUpgradeSetting,
     SettingFieldsComponent,
     SettingRowComponent,
     SettingsEditorComponent,
@@ -109,6 +111,7 @@ function withCurrent(options: readonly SettingChoiceOption[], current: string): 
         <app-setting-fields [fields]="placeFields()" />
       </ng-template>
     </app-settings-editor>
+    <app-organization-upgrade-setting />
   `,
 })
 export class StoreDataEditor {

@@ -7,6 +7,7 @@ import {
   type SelectorOption,
 } from '../../../../../../../shared/components/selector/selector.component';
 import { SettingRowComponent } from '../../../center/components/setting-row.component';
+import { panelClock } from '../../../../../../../shared/utils/panel-reading.util';
 
 export interface OperationsSettings {
   default_preparation_time_minutes: number;
@@ -33,7 +34,10 @@ export class OperationsSettingsForm {
   readonly settingsChange = output<OperationsSettings>();
   /** Industria shows only the closing hour; the preparation time is in Ventas y POS. */
   readonly only = input<'closing' | null>(null);
-  protected readonly closingHours = CLOSING_HOURS;
+  protected readonly closingHours = CLOSING_HOURS.map((hour) => ({
+    ...hour,
+    label: panelClock(hour.label),
+  }));
 
   form: FormGroup = new FormGroup({
     default_preparation_time_minutes: new FormControl<number>(DEFAULT_PREP_MINUTES, {

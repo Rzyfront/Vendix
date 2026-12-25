@@ -127,7 +127,7 @@ import { TablesService } from '../../../restaurant-ops/tables/services/tables.se
 import { AddressPayload } from '../../../../../../shared/components';
 import {
   formatDateOnlyUTC,
-  formatStoreDateTime,
+  formatPanelDateTime,
 } from '../../../../../../shared/utils/date.util';
 import { formatItineraryDate } from '../../../../../../shared/utils/plan-itinerary.util';
 import {
@@ -697,6 +697,24 @@ export function isManualPaymentPending(
     if (!system || system.processing_mode === 'ON_DELIVERY') return false;
     return !['wallet', 'wompi'].includes(system.type ?? '');
   });
+}
+
+/**
+ * Cuotas tal como se muestran. En una orden cancelada ninguna queda por cobrar:
+ * las canceladas antes de que la anulación tocara las cuotas siguen guardadas
+ * como pendientes o vencidas y aquí se leen como canceladas. Las pagadas y las
+ * condonadas conservan su estado.
+ */
+export function displayInstallments(
+  order: Pick<Order, 'state' | 'order_installments'> | null | undefined,
+): OrderInstallment[] {
+  const installments = order?.order_installments ?? [];
+  if (order?.state !== 'cancelled') return installments;
+  return installments.map((row) =>
+    row.state === 'pending' || row.state === 'partial' || row.state === 'overdue'
+      ? { ...row, state: 'cancelled' as const, remaining_balance: 0 }
+      : row,
+  );
 }
 
 /**
@@ -1515,6 +1533,9 @@ import { OrderWithholdingCertificateComponent } from '../../components/order-wit
 import { AccountingEntriesPanelComponent } from '../../../accounting/components/journal-entries/accounting-entries-panel/accounting-entries-panel.component';
 import { PRINT_FORMATS_MENU_PATH } from '../../../../../../shared/constants/templates-module.constant';
 import { AppImageDirective } from '../../../../../../shared/directives/app-image.directive';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
+import { panelHour, prefersReducedMotion } from '../../../../../../shared/utils/panel-reading.util';
+import { PanelClockPipe } from '../../../../../../shared/pipes/panel-clock.pipe';
 
 /** QUI-1288 — `return_to` aceptado: ruta interna de la app, nunca otro host. */
 export function isInternalReturnUrl(url: string | null | undefined): url is string {
@@ -1530,7 +1551,7 @@ export function isInternalReturnUrl(url: string | null | undefined): url is stri
 @Component({
   selector: 'app-order-details-page',
   standalone: true,
-  imports: [AppImageDirective, ProviderNamePipe, AccountingEntriesPanelComponent, ReceiptViewerComponent, PaymentReceiptUploadComponent, TablePaymentModalComponent,
+  imports: [PanelClockPipe, PanelDatePipe, AppImageDirective, ProviderNamePipe, AccountingEntriesPanelComponent, ReceiptViewerComponent, PaymentReceiptUploadComponent, TablePaymentModalComponent,
     RecordDocumentsComponent,
     OrderWithholdingCertificateComponent,
     SplitAccountsPanelComponent,
@@ -1614,7 +1635,7 @@ export class OrderDetailsPageComponent {
   readonly reviewDateLabel = computed(() => {
     const review = this.orderReview();
     return review
-      ? formatStoreDateTime(review.created_at, this.settingsFacade.timezone())
+      ? formatPanelDateTime(review.created_at, this.settingsFacade.timezone())
       : '';
   });
 
@@ -2628,7 +2649,7 @@ export class OrderDetailsPageComponent {
   /** Saldo por cobrar de la orden (total − pagado). */
   readonly serviceSessionBalance = computed(() => {
     const order = this.order() as any;
-    if (!order) return 0;
+    if (!order || this.isCancelledOrder()) return 0;
     const remaining = order.remaining_balance != null ? Number(order.remaining_balance) : Number(order.grand_total ?? 0) - Number(order.total_paid ?? 0);
     return Math.max(0, Math.round(remaining * 100) / 100);
   });
@@ -3568,7 +3589,7 @@ export class OrderDetailsPageComponent {
           i === events.length - 1
             ? ('current' as const)
             : ('completed' as const),
-        date: formatStoreDateTime(
+        date: formatPanelDateTime(
           evt.created_at,
           this.settingsFacade.timezone(),
         ),
@@ -3622,6 +3643,13 @@ export class OrderDetailsPageComponent {
     })),
   );
 
+  /**
+   * Una orden cancelada no debe nada. Su `remaining_balance` guardado NO se pone
+   * en 0 al cancelar: `reactivateOrder` lo usa para revivir cartera y cuotas. Por
+   * eso todo saldo de esta pantalla pasa por aquí.
+   */
+  readonly isCancelledOrder = computed(() => this.order()?.state === 'cancelled');
+
   // ── Credit Order Computed Signals ────────────────────────────
   readonly isCreditOrder = computed(() => this.order()?.payment_form === '2');
 
@@ -3641,9 +3669,11 @@ export class OrderDetailsPageComponent {
 
   readonly totalPaid = computed(() => Number(this.order()?.total_paid) || 0);
 
-  readonly remainingBalance = computed(
-    () => Number(this.order()?.remaining_balance) || 0,
+  readonly remainingBalance = computed(() =>
+    this.isCancelledOrder() ? 0 : Number(this.order()?.remaining_balance) || 0,
   );
+
+  readonly creditInstallments = computed(() => displayInstallments(this.order()));
 
   readonly paymentProgress = computed(() => {
     const total = this.creditTotal();
@@ -3652,8 +3682,7 @@ export class OrderDetailsPageComponent {
   });
 
   readonly nextInstallment = computed(() => {
-    const installments = this.order()?.order_installments;
-    if (!installments) return null;
+    const installments = this.creditInstallments();
     return (
       installments.find(
         (i) =>
@@ -3665,8 +3694,7 @@ export class OrderDetailsPageComponent {
   });
 
   readonly overdueCount = computed(() => {
-    const installments = this.order()?.order_installments;
-    if (!installments) return 0;
+    const installments = this.creditInstallments();
     return installments.filter((i) => i.state === 'overdue').length;
   });
 
@@ -4143,9 +4171,7 @@ export class OrderDetailsPageComponent {
       () => {
         const el = document.getElementById('splitAccountsAnchor');
         if (!el) return;
-        const reduceMotion =
-          window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ??
-          false;
+        const reduceMotion = prefersReducedMotion();
         el.scrollIntoView({
           behavior: reduceMotion ? 'auto' : 'smooth',
           block: 'start',
@@ -6627,8 +6653,7 @@ export class OrderDetailsPageComponent {
   focusGestionEnvio(): void {
     const el = document.getElementById('gestionEnvioAnchor');
     if (!el) return;
-    const reduceMotion =
-      window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
+    const reduceMotion = prefersReducedMotion();
     el.scrollIntoView({
       behavior: reduceMotion ? 'auto' : 'smooth',
       block: 'start',
@@ -6772,11 +6797,11 @@ export class OrderDetailsPageComponent {
     return {
       orderId: order.id,
       orderNumber: order.order_number,
-      dateFormatted: this.formatDate(
-        !dispatchAt || Number.isNaN(dispatchAt.getTime())
-          ? new Date().toISOString()
-          : dispatchAt.toISOString(),
-      ),
+      // Va al tiquete: sin la hora de 12 o 24 de la persona (QUI-1395).
+      dateFormatted: (!dispatchAt || Number.isNaN(dispatchAt.getTime())
+        ? new Date()
+        : dispatchAt
+      ).toLocaleString(),
       storeName,
       customer: {
         name: customerName,
@@ -7060,6 +7085,16 @@ export class OrderDetailsPageComponent {
     return classes[state] || 'bg-gray-500/20 text-gray-400';
   }
 
+  /**
+   * «Hacer venta nueva para este cliente» no cabe en una línea de la columna de
+   * acciones: solo ese botón parte el texto en dos, con la misma altura mínima.
+   */
+  actionButtonClasses(action: Pick<OrderActionConfig, 'id'>): string {
+    return action.id === 'replace-credit-sale'
+      ? '!h-auto min-h-8 sm:min-h-11 py-1.5 leading-tight [&_.btn-content]:!whitespace-normal [&_.btn-text]:!whitespace-normal'
+      : '';
+  }
+
   getInstallmentStateLabel(state: string): string {
     const labels: Record<string, string> = {
       pending: 'Pendiente',
@@ -7067,6 +7102,7 @@ export class OrderDetailsPageComponent {
       partial: 'Parcial',
       overdue: 'Vencida',
       forgiven: 'Condonada',
+      cancelled: 'Cancelada',
     };
     return labels[state] || state;
   }
@@ -7237,7 +7273,7 @@ export class OrderDetailsPageComponent {
 
   formatDate(dateString: string | undefined): string {
     if (!dateString) return 'N/A';
-    return new Date(dateString).toLocaleString();
+    return new Date(dateString).toLocaleString(undefined, panelHour());
   }
 
   /** Booking date is a @db.Date: always read in UTC so it never shifts a day (S15). */
@@ -7347,7 +7383,7 @@ export class OrderDetailsPageComponent {
     return orderEventLabel(
       evt,
       (amount) => this.currencyService.format(amount),
-      (iso) => formatStoreDateTime(iso, this.settingsFacade.timezone()),
+      (iso) => formatPanelDateTime(iso, this.settingsFacade.timezone()),
     );
   }
 
@@ -7359,7 +7395,7 @@ export class OrderDetailsPageComponent {
 
   /** QUI-1359 — fecha y hora en la zona horaria de la tienda. */
   storeDateTime(value: string): string {
-    return formatStoreDateTime(value, this.settingsFacade.timezone());
+    return formatPanelDateTime(value, this.settingsFacade.timezone());
   }
 
   /** QUI-1063 — fecha del anticipo en la zona horaria de la tienda. */
@@ -7376,7 +7412,7 @@ export class OrderDetailsPageComponent {
   getOrderEventChanges(evt: OrderEvent): OrderHistoryChangeView[] {
     return orderEventChanges(evt, {
       money: (amount) => this.currencyService.format(amount),
-      date: (iso) => formatStoreDateTime(iso, this.settingsFacade.timezone()),
+      date: (iso) => formatPanelDateTime(iso, this.settingsFacade.timezone()),
     });
   }
 
@@ -8645,7 +8681,7 @@ export class OrderDetailsPageComponent {
       deliveryHint:
         delivery === 'delivered'
           ? item.delivered_at
-            ? `Entregado · ${new Date(item.delivered_at).toLocaleString('es-CO', { dateStyle: 'medium', timeStyle: 'short' })}`
+            ? `Entregado · ${new Date(item.delivered_at).toLocaleString('es-CO', panelHour({ dateStyle: 'medium', timeStyle: 'short' }))}`
             : 'Entregado'
           : delivery === 'deliverable'
             ? 'Marcar entregado'

@@ -1,14 +1,14 @@
 import { Component, input, output } from '@angular/core';
-import { DatePipe } from '@angular/common';
 import { RouterModule } from '@angular/router';
 
 import { OrganizationListItem } from '../interfaces/organization.interface';
 import { IconComponent } from '../../../../../shared/components/index';
+import { PanelDatePipe } from '../../../../../shared/pipes/panel-date.pipe';
 
 @Component({
   selector: 'app-organization-card',
   standalone: true,
-  imports: [DatePipe, RouterModule, IconComponent],
+  imports: [PanelDatePipe, RouterModule, IconComponent],
   template: `
     <div
       class="bg-surface border border-border rounded-lg p-6 hover:shadow-md transition-shadow duration-200 cursor-pointer"
@@ -39,7 +39,7 @@ import { IconComponent } from '../../../../../shared/components/index';
             <div class="flex items-center gap-4 text-xs text-text-muted">
               <span>
                 <app-icon name="calendar" [size]="14" class="mr-1"></app-icon>
-                {{ organization().createdAt | date: 'shortDate' }}
+                {{ organization().createdAt | panelDate: 'shortDate' }}
               </span>
               <span>
                 <app-icon name="store" [size]="14" class="mr-1"></app-icon>

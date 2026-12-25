@@ -40,6 +40,7 @@ import {
   OrgConsolidationService,
 } from '../../services/org-consolidation.service';
 import { ListUrlConfig, ListUrlStateService, lastPageIfEmptied } from '../../../../../../shared/services/list-url-state.service';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 interface PageMeta {
   total: number;
@@ -252,7 +253,7 @@ export class OrgConsolidationListComponent {
   readonly loading = signal(true);
   readonly rows = signal<ConsolidationSession[]>([]);
   readonly errorMessage = signal<string | null>(null);
-  readonly meta = signal<PageMeta>({ total: 0, page: 1, limit: 20, totalPages: 1 });
+  readonly meta = signal<PageMeta>({ total: 0, page: 1, limit: initialPageSize(20), totalPages: 1 });
 
   readonly createOpen = signal(false);
   readonly submitting = signal(false);

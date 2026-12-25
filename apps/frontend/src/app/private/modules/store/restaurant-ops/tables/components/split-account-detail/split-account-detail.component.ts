@@ -7,7 +7,7 @@ import {
 import { PAYMENT_CONFIRM_BY_CASHIER } from '../../../../../../../core/utils/payment-confirm-permission.util';
 import { PaymentReceiptControlComponent } from '../../../../payment-center/components/payment-receipt-control/payment-receipt-control.component';
 import { CurrencyFormatService, CurrencyPipe } from '../../../../../../../shared/pipes';
-import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../../shared/utils/date.util';
 import type {
   SplitAccountLine,
   SplitAccountPayment,
@@ -136,7 +136,7 @@ export class SplitAccountDetailComponent {
       id: p.id,
       method: p.payment_method_name || 'Medio de pago',
       date: p.created_at
-        ? formatStoreDateTime(p.created_at, this.timezone())
+        ? formatPanelDateTime(p.created_at, this.timezone())
         : '',
       amount: money(p.amount),
       state: paymentStateLabel(p.state),

@@ -39,6 +39,8 @@
     }
   </div>
 
+  <ng-content select="[slot=below]" />
+
   @if (isOpen()) {
     <div class="body" [id]="bodyId"><ng-content /></div>
   }
@@ -53,7 +55,7 @@
     @if (!compact() && (description() || pill())) {
       <span class="description">
         @if (pill()) {
-          <span class="pill-inline">{{ pill() }}</span>
+          <span class="pill-inline">{{ pillUnit() ? pill() + ' ' + pillUnit() : pill() }}</span>
         }
         <span class="description-text">{{ description() }}</span>
       </span>
