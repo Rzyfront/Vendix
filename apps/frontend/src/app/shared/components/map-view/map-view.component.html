@@ -1,5 +1,5 @@
 <div class="map-view" [class.map-view--fill]="fill()">
-  <div class="mv-map" #mapContainer></div>
+  <div class="mv-map" data-no-pull-refresh #mapContainer></div>
 
   @if (showRecenterControl()) {
     <!-- Floating "center on my location" control (immersive/follow hosts only).

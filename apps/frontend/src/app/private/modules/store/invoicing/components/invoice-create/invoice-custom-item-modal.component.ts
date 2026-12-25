@@ -77,6 +77,67 @@ export interface InvoiceCustomItemDraft {
   price_unit_quantity?: number | string | null;
 }
 
+/** Textos de la ventana que cambian según quién la usa. */
+interface CustomItemTexts {
+  title: string;
+  subtitle: string;
+  descriptionPlaceholder: string;
+  discountLabel: string;
+  discountHelper: string;
+  baseLabel: string;
+  totalLabel: string;
+  blockedTitle: string;
+  addButton: string;
+  missingDescription: string;
+  discountTooHigh: string;
+  discountError: string;
+  pendingSuffix: string;
+}
+
+const INVOICE_TEXTS: CustomItemTexts = {
+  title: 'Nuevo ítem personalizado',
+  subtitle:
+    'Todo lo que la línea puede declarar, con la previsión del renglón a la vista',
+  descriptionPlaceholder:
+    'Lo que el adquiriente va a leer en el documento (cbc:Description)',
+  discountLabel: 'Descuento de la línea',
+  discountHelper:
+    'Importe, no porcentaje. Se resta antes de calcular el impuesto.',
+  baseLabel: 'Base gravable',
+  totalLabel: 'Total de la línea',
+  blockedTitle: 'La línea no se puede guardar todavía',
+  addButton: 'Agregar a la factura',
+  missingDescription:
+    'Falta la descripción. Es lo único que el adquiriente lee de esta línea en el documento.',
+  discountTooHigh:
+    'El descuento iguala o supera el subtotal de la línea: quedaría en cero y la factura declararía un renglón que nadie cobra.',
+  discountError: 'Se come la línea entera.',
+  pendingSuffix: 'antes de agregar la línea.',
+};
+
+/** Los mismos textos para quien vende en el mostrador: sin factura ni contabilidad. */
+const COUNTER_TEXTS: CustomItemTexts = {
+  title: 'Ítem libre',
+  subtitle: 'Para cobrar algo que no está en tu inventario',
+  descriptionPlaceholder: 'Qué estás vendiendo',
+  discountLabel: 'Descuento',
+  discountHelper: 'Es un valor en dinero, no un porcentaje.',
+  baseLabel: 'Valor sin impuesto',
+  totalLabel: 'Total',
+  blockedTitle: 'Todavía no se puede agregar',
+  addButton: 'Agregar a la venta',
+  missingDescription: 'Escribe la descripción.',
+  discountTooHigh: 'El descuento debe ser menor que el valor del ítem.',
+  discountError: 'Debe ser menor que el valor del ítem.',
+  pendingSuffix: 'antes de agregar el ítem.',
+};
+
+/** «Unidad (NIU)» → «Unidad»: el código no le dice nada a quien vende. */
+const COUNTER_UNIT_OPTIONS = UNIT_CODE_OPTIONS.map((option) => ({
+  ...option,
+  label: option.label.replace(/\s*\([^)]*\)$/, ''),
+}));
+
 /**
  * CONFIGURACIÓN AVANZADA DE UN ÍTEM — Y ALTA DE UN ÍTEM PERSONALIZADO.
  *
@@ -126,11 +187,13 @@ export interface InvoiceCustomItemDraft {
       size="xxl"
       [fullScreenOnMobile]="true"
       [title]="modalTitle()"
-      subtitle="Todo lo que la línea puede declarar, con la previsión del renglón a la vista"
+      [subtitle]="texts().subtitle"
       (cancel)="close()"
     >
       <form [formGroup]="form" class="p-4 space-y-4">
-        @if (isCustom()) {
+        @if (counterSale()) {
+          <!-- El subtítulo ya dice qué es: sin aviso de factura. -->
+        } @else if (isCustom()) {
           <div
             class="flex items-start gap-2.5 rounded-xl border border-border bg-[var(--color-surface-secondary)] px-4 py-3"
           >
@@ -176,7 +239,7 @@ export interface InvoiceCustomItemDraft {
             [error]="descriptionError()"
             [required]="true"
             [rows]="2"
-            placeholder="Lo que el adquiriente va a leer en el documento (cbc:Description)"
+            [placeholder]="texts().descriptionPlaceholder"
           ></app-textarea>
         </section>
 
@@ -201,7 +264,7 @@ export interface InvoiceCustomItemDraft {
             <app-selector
               label="Unidad de medida"
               formControlName="unit_code"
-              [options]="unitCodeOptions"
+              [options]="unitOptions()"
             ></app-selector>
             <app-input
               label="Precio unitario"
@@ -212,12 +275,12 @@ export interface InvoiceCustomItemDraft {
               [required]="true"
             ></app-input>
             <app-input
-              label="Descuento de la línea"
+              [label]="texts().discountLabel"
               [currency]="true"
               formControlName="discount_amount"
               [control]="control('discount_amount')"
               [error]="discountError()"
-              helperText="Importe, no porcentaje. Se resta antes de calcular el impuesto."
+              [helperText]="texts().discountHelper"
             ></app-input>
           </div>
         </section>
@@ -230,13 +293,18 @@ export interface InvoiceCustomItemDraft {
             Impuestos
           </h3>
           <p class="text-xs text-[var(--color-text-secondary)]">
-            Salen del catálogo de tu tienda, y puedes declarar varios en la misma
-            línea (IVA + INC es lo normal en un restaurante). «Incl.» significa
-            que ya está dentro del precio unitario; «Adic.», que se suma encima.
+            @if (counterSale()) {
+              «Incluido» ya está dentro del precio; «Adicional» se suma al precio.
+            } @else {
+              Salen del catálogo de tu tienda, y puedes declarar varios en la misma
+              línea (IVA + INC es lo normal en un restaurante). «Incl.» significa
+              que ya está dentro del precio unitario; «Adic.», que se suma encima.
+            }
           </p>
           <vendix-invoice-line-taxes
             formControlName="taxes"
             [taxes]="taxes()"
+            [counterSale]="counterSale()"
           />
           @if (taxes().length === 0) {
             <p class="text-xs text-warning">
@@ -246,7 +314,8 @@ export interface InvoiceCustomItemDraft {
           }
         </section>
 
-        <!-- ── Clasificación ────────────────────────────────────── -->
+        <!-- ── Clasificación (la caja no la envía: no se ofrece) ─── -->
+        @if (!counterSale()) {
         <section class="space-y-3">
           <h3
             class="text-xs font-semibold uppercase tracking-wide text-[var(--color-text-secondary)]"
@@ -271,6 +340,7 @@ export interface InvoiceCustomItemDraft {
             }
           </div>
         </section>
+        }
 
         <!-- ── Previsión ────────────────────────────────────────── -->
         <section
@@ -287,7 +357,7 @@ export interface InvoiceCustomItemDraft {
             </div>
             <div>
               <div class="text-xs text-[var(--color-text-secondary)]">
-                Base gravable
+                {{ texts().baseLabel }}
               </div>
               <div class="font-semibold tabular-nums">
                 {{ formatCurrency(preview().base) }}
@@ -311,17 +381,19 @@ export interface InvoiceCustomItemDraft {
             </div>
             <div>
               <div class="text-xs text-[var(--color-text-secondary)]">
-                Total de la línea
+                {{ texts().totalLabel }}
               </div>
               <div class="font-bold text-primary tabular-nums">
                 {{ formatCurrency(preview().total) }}
               </div>
             </div>
           </div>
+          @if (!counterSale()) {
           <p class="mt-2 text-[11px] text-[var(--color-text-secondary)]">
             Cifra de referencia. El servidor recalcula la línea con aritmética
             decimal y su resultado es el que se declara a la DIAN.
           </p>
+          }
         </section>
 
         @if (blockers().length > 0) {
@@ -333,7 +405,7 @@ export interface InvoiceCustomItemDraft {
               <app-icon name="alert-triangle" [size]="16" class="text-error" />
               <div class="min-w-0">
                 <p class="text-sm font-semibold text-error">
-                  La línea no se puede guardar todavía
+                  {{ texts().blockedTitle }}
                 </p>
                 <ul class="mt-1 list-disc pl-4 text-xs text-error space-y-0.5">
                   @for (blocker of blockers(); track blocker) {
@@ -358,7 +430,7 @@ export interface InvoiceCustomItemDraft {
               Cancelar
             </app-button>
             <app-button variant="primary" (clicked)="submit()">
-              {{ isEditing() ? 'Guardar cambios' : 'Agregar a la factura' }}
+              {{ isEditing() ? 'Guardar cambios' : texts().addButton }}
             </app-button>
           </div>
         </div>
@@ -380,10 +452,18 @@ export class InvoiceCustomItemModalComponent {
   /** `true` cuando se edita una línea existente, `false` al crearla. */
   readonly isEditing = input<boolean>(false);
 
+  /** La abre la caja («Ítem libre»): cambia los textos, no lo que se calcula ni se devuelve. */
+  readonly counterSale = input<boolean>(false);
+
   readonly saved = output<InvoiceCustomItemDraft>();
   readonly closed = output<void>();
 
-  readonly unitCodeOptions = UNIT_CODE_OPTIONS;
+  readonly texts = computed(() =>
+    this.counterSale() ? COUNTER_TEXTS : INVOICE_TEXTS,
+  );
+  readonly unitOptions = computed(() =>
+    this.counterSale() ? COUNTER_UNIT_OPTIONS : UNIT_CODE_OPTIONS,
+  );
   readonly aiuComponentOptions = AIU_COMPONENT_OPTIONS;
 
   readonly form: FormGroup = this.fb.group({
@@ -434,7 +514,7 @@ export class InvoiceCustomItemModalComponent {
   readonly modalTitle = computed(() =>
     this.isEditing()
       ? 'Configuración avanzada de la línea'
-      : 'Nuevo ítem personalizado',
+      : this.texts().title,
   );
 
   readonly preview = computed(() => computeLineMath(this.mathInput()));
@@ -443,9 +523,7 @@ export class InvoiceCustomItemModalComponent {
     const value = this.value();
     const rows: string[] = [];
     if (!String(value.description ?? '').trim()) {
-      rows.push(
-        'Falta la descripción. Es lo único que el adquiriente lee de esta línea en el documento.',
-      );
+      rows.push(this.texts().missingDescription);
     }
     if (!(Number(value.quantity) >= 0.0001)) {
       rows.push('La cantidad debe ser mayor que cero.');
@@ -457,9 +535,7 @@ export class InvoiceCustomItemModalComponent {
       rows.push('El descuento no puede ser negativo.');
     }
     if (lineDiscountExceedsSubtotal(this.mathInput())) {
-      rows.push(
-        'El descuento iguala o supera el subtotal de la línea: quedaría en cero y la factura declararía un renglón que nadie cobra.',
-      );
+      rows.push(this.texts().discountTooHigh);
     }
     // NO se exige componente AIU. Dejarlo vacío es la porción de COSTO
     // reembolsable del contrato —la nómina del personal de aseo, los insumos— y
@@ -479,10 +555,10 @@ export class InvoiceCustomItemModalComponent {
     const blockers = this.blockers();
     if (blockers.length > 0) {
       return blockers.length === 1
-        ? '1 dato pendiente antes de agregar la línea.'
-        : `${blockers.length} datos pendientes antes de agregar la línea.`;
+        ? `1 dato pendiente ${this.texts().pendingSuffix}`
+        : `${blockers.length} datos pendientes ${this.texts().pendingSuffix}`;
     }
-    return 'Total de la línea: ' + this.formatCurrency(this.preview().total);
+    return `${this.texts().totalLabel}: ` + this.formatCurrency(this.preview().total);
   });
 
   constructor() {
@@ -522,7 +598,7 @@ export class InvoiceCustomItemModalComponent {
 
   discountError(): string | undefined {
     if (lineDiscountExceedsSubtotal(this.mathInput())) {
-      return 'Se come la línea entera.';
+      return this.texts().discountError;
     }
     const control = this.form.get('discount_amount');
     return control?.touched && control.invalid

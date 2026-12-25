@@ -49,6 +49,10 @@ describe('POS dispatch ticket after successful checkout callbacks', () => {
       editingOrderId: signal(22),
       editingOrder: signal({ id: 22 }),
       readyToPayOrder: signal({ id: 22 }),
+      isEditMode: signal(true),
+      editingOrderNumber: signal('POS-22'),
+      chargeModalOpen: signal(false),
+      route: { snapshot: { queryParamMap: new Map() } },
       mode: signal('create-payment'),
       initialEntrega: signal(null),
       hasUnfiredPreparedItems: signal(true),
@@ -58,7 +62,10 @@ describe('POS dispatch ticket after successful checkout callbacks', () => {
       clearCartAfterCompletedSale: jasmine.createSpy('clearCartAfterCompletedSale'),
       focusSearchSoon: jasmine.createSpy('focusSearchSoon'),
       resolveDefaultEntrega: () => 'consumo',
-      restaurantIntegration: { clearTableSession: jasmine.createSpy('clearTableSession') },
+      restaurantIntegration: {
+        clearTableSession: jasmine.createSpy('clearTableSession'),
+        currentTableSession: () => null,
+      },
       settingsFacade: {
         receipts: () => ({ print_dispatch_ticket_on_counter: true }),
       },
@@ -413,7 +420,7 @@ describe('POS editar cotización', () => {
       editingQuotationId: signal('5'),
       loading: signal(false),
       isQuotationMode: () => false,
-      onClearCart: () => undefined,
+      emptyCartKeepingOrder: () => undefined,
       destroyRef: { onDestroy: () => () => undefined },
       toastService: { success: () => undefined },
     });

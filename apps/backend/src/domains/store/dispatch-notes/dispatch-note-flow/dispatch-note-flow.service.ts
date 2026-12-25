@@ -26,6 +26,11 @@ import { InventorySerialNumbersService } from '../../inventory/serial-numbers/in
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { Turns } from 'src/common/utils/turns.util';
 import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
+import { CreditNoteBalanceService } from '../../invoicing/credit-notes/credit-note-balance.service';
+import {
+  OPEN_RETURN_NOTE_WHERE,
+  loadUndeliveredReturns,
+} from '../../invoicing/credit-notes/undelivered-return.util';
 import { DispatchNoteDeliveredEvent } from '../types/dispatch-note-delivered-event.type';
 import {
   ReleasedNoteStop,
@@ -187,6 +192,71 @@ export class DispatchNoteFlowService {
           `Transiciones válidas desde '${current_status}': [${(valid_targets || []).join(', ') || 'ninguna'}]`,
       );
     }
+  }
+
+  /**
+   * QUI-1383 — con una nota crédito viva, anular la devolución sacaría la
+   * mercancía de la bodega mientras la factura sigue descontada. Bloquea la fila
+   * que bloquea la nota al crearse: ninguna se cuela mientras se anula.
+   */
+  private async assertReturnWithoutNote(
+    tx: Prisma.TransactionClient,
+    id: number,
+    store_id: number,
+  ): Promise<void> {
+    await tx.$queryRaw`
+      SELECT id FROM dispatch_notes WHERE id = ${id} AND store_id = ${store_id} FOR UPDATE
+    `;
+    const linked = await tx.invoices.findFirst({
+      where: {
+        store_id,
+        ...OPEN_RETURN_NOTE_WHERE,
+        OR: [
+          { return_resolution: { is: { return_dispatch_note_id: id } } },
+          { return_manual_notes: { some: { return_dispatch_note_id: id } } },
+        ],
+      },
+      orderBy: { id: 'asc' },
+      select: { id: true, invoice_number: true, status: true },
+    });
+    const note = linked ?? (await this.noteCoveringReturn(tx, id, store_id));
+    if (!note) return;
+    const number = note.invoice_number || `#${note.id}`;
+    throw new VendixHttpException(
+      ErrorCodes.DISPATCH_NOTE_VOID_RETURN_CREDITED,
+      note.status === 'accepted'
+        ? `La DIAN ya aceptó la nota crédito ${number} de estos productos: la devolución no se puede anular.`
+        : `Estos productos están en la nota crédito ${number}. Anula primero la nota para anular la devolución.`,
+      { credit_note_id: note.id, credit_note_status: note.status },
+    );
+  }
+
+  /**
+   * Nota que no está ligada a la devolución pero ya descontó sus unidades: la del
+   * reembolso de ellas o una hecha a mano antes de que se ligaran. Toda nota crédito
+   * bloquea la orden: con ella bloqueada ninguna se cuela.
+   */
+  private async noteCoveringReturn(
+    tx: Prisma.TransactionClient,
+    id: number,
+    store_id: number,
+  ) {
+    const stop = await tx.dispatch_route_stops.findFirst({
+      where: { return_dispatch_note_id: id, route: { store_id } },
+      select: { dispatch_note: { select: { order_id: true } } },
+    });
+    const order_id = stop?.dispatch_note?.order_id;
+    if (!order_id) return undefined;
+    await tx.$queryRaw`
+      SELECT id FROM orders WHERE id = ${order_id} AND store_id = ${store_id} FOR UPDATE
+    `;
+    const balance = new CreditNoteBalanceService(this.prisma);
+    const returns = await loadUndeliveredReturns(
+      tx,
+      { credited: (invoice_id) => balance.credited(invoice_id, tx) },
+      { store_id, order_ids: [order_id] },
+    );
+    return returns.find((row) => row.id === id)?.covering_notes?.[0];
   }
 
   /**
@@ -522,6 +592,9 @@ export class DispatchNoteFlowService {
         // Una entrada a medio recibir no se anula: quedaría «recibida» después
         // de anulada, con la mercancía adentro.
         if (dispatch_note.direction === 'inbound') await this.lockReceipt(tx, id);
+        if (dispatch_note.subtype === 'customer_return') {
+          await this.assertReturnWithoutNote(tx, id, dispatch_note.store_id);
+        }
         await this.claimTransition(tx, dispatch_note, 'voided');
         const updated = await tx.dispatch_notes.update({
           where: { id },

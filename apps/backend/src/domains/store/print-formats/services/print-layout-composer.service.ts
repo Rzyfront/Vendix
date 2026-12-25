@@ -1501,7 +1501,7 @@ export class PrintLayoutComposerService {
                       }
                     }
                     if (showItemDiscounts && item.discount_amount && Number(item.discount_amount) > 0) {
-                      sublines += `<br><small class="item-sub item-discount">Desc: -${item.discount_formatted || `$${Number(item.discount_amount).toLocaleString('es-CO')}`}</small>`;
+                      sublines += `<br><small class="item-sub item-discount">Desc: -${String(item.discount_formatted || `$${Number(item.discount_amount).toLocaleString('es-CO')}`).replace(/^-/, '')}</small>`;
                     }
                     if (showItemTaxes && item.tax_rate !== undefined && Number(item.tax_rate) > 0) {
                       sublines += `<br><small class="item-sub item-tax">${this.resolveTaxCode(item.tax_type)}: ${item.tax_rate}%</small>`;
@@ -1629,9 +1629,16 @@ export class PrintLayoutComposerService {
       ? '<span class="vendix-token-pill" data-token="order.grand_total">&#123;&#123; money order.grand_total &#125;&#125;</span>'
       : this.compiler.escapeHtml(totals.grand_total_formatted || `$${Number(totals.grand_total || 0).toLocaleString('es-CO')}`);
 
-    const paymVal = mode === 'tokenized'
+    const recvVal = mode === 'tokenized'
       ? '<span class="vendix-token-pill" data-token="order.amount_received">&#123;&#123; money order.amount_received &#125;&#125;</span>'
       : this.compiler.escapeHtml(doc.amount_received_formatted || `$${Number(doc.amount_received || totals.grand_total).toLocaleString('es-CO')}`);
+
+    // Lo pagado es lo que suman los cobros. Un documento que no lo declara
+    // (facturas y notas) conserva la cifra de siempre.
+    const paymVal =
+      mode !== 'tokenized' && doc.amount_paid_formatted
+        ? this.compiler.escapeHtml(doc.amount_paid_formatted)
+        : recvVal;
 
     const chgVal = mode === 'tokenized'
       ? '<span class="vendix-token-pill" data-token="order.change_due">&#123;&#123; money order.change_due &#125;&#125;</span>'
@@ -1737,7 +1744,7 @@ export class PrintLayoutComposerService {
             ${showRecv && (mode === 'tokenized' || Number(doc.amount_received) > 0) ? `
             <tr class="payment-info-row" data-element-id="f_recv" data-section-id="sec_totals" data-token="order.amount_received">
               <td class="total-label">${this.compiler.escapeHtml(this.getFieldCustomLabel(section, 'f_recv', 'Recibido'))}:</td>
-              <td class="total-val">${paymVal}</td>
+              <td class="total-val">${recvVal}</td>
             </tr>` : ''}
             ${showChg && (mode === 'tokenized' || Number(doc.change_due) > 0) ? `
             <tr class="change-info-row" data-element-id="f_chg" data-section-id="sec_totals" data-token="order.change_due">

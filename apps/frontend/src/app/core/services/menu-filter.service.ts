@@ -403,8 +403,8 @@ export class MenuFilterService {
 
     // STORE_ADMIN - Órdenes (padre + submódulos)
     Órdenes: 'orders',
-    'Ordenes de Venta': 'orders_sales',
-    'Ordenes de Compra': 'orders_purchase_orders',
+    'Órdenes de Venta': 'orders_sales',
+    'Órdenes de Compra': 'orders_purchase_orders',
     Cotizaciones: 'orders_quotations',
     // Contratos de obra (A.2, ADR-02, FB-02). La pagina y la entrada del
     // sidebar llegan con C.2; el mapeo existe desde ahora para que el filtro

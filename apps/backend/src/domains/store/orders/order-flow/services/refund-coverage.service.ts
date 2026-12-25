@@ -237,6 +237,7 @@ export class RefundCoverageService {
         select: {
           id: true,
           state: true,
+          created_at: true,
           gateway_response: true,
           shipping_refund: true,
           refund_items: {

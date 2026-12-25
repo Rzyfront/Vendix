@@ -1726,6 +1726,7 @@ export class PosComponent {
           error: () => { this.validatedAdoptedOrderId = null; },
         });
     });
+    this.setupOrderEditEnd();
     this.checkQuotationMode();
     this.checkLayawayMode();
     this.checkCustomerParam();
@@ -2527,6 +2528,12 @@ export class PosComponent {
       });
   }
 
+  /** Vacía el carrito sin cancelar la orden guardada que pudiera tener cargada. */
+  private emptyCartKeepingOrder(): void {
+    this.clearCartAfterCompletedSale();
+    this.toastService.success('Carrito vaciado');
+  }
+
   /** Payment success must never reuse the abandonment path that cancels an adopted order. */
   private clearCartAfterCompletedSale(): void {
     this.cartService
@@ -2814,7 +2821,7 @@ export class PosComponent {
             ? `Cotización ${qNumber} actualizada correctamente`
             : `Cotización ${qNumber} creada correctamente`,
         );
-        this.onClearCart();
+        this.emptyCartKeepingOrder();
         if (this.isQuotationMode()) {
           this.router.navigate(['/admin/orders/quotations']);
         }
@@ -3375,20 +3382,26 @@ export class PosComponent {
     }));
   }
 
-  /**
-   * Phase D.3 — modal close (Cancel / Escape / backdrop). Clearing
-   * `readyToPayOrder` here would lose the next-step context; we keep it so the
-   * cashier can reopen the modal until they leave the POS or pick a fresh
-   * order. Only an explicit success clears it.
-   */
+  /** Phase D.3 — modal close (Cancel / Escape / backdrop). */
   onChargeModalClosed(): void {
     this.chargeModalOpen.set(false);
+    this.releaseCollectedOrder();
     this.focusSearchSoon();
+  }
+
+  /**
+   * Fuera de la edición, `readyToPayOrder` solo la pone «Cobrar saldo»: al salir
+   * de ese cobro se suelta, o la venta siguiente ofrecería cobrar la anterior.
+   * Con el pago en camino la suelta `refreshReadyToPayOrder`.
+   */
+  private releaseCollectedOrder(): void {
+    if (!this.isEditMode() && !this.isCharging()) this.readyToPayOrder.set(null);
   }
 
   /** Espejo del anterior para el output `isOpenChange` del modal de cobro. */
   onChargeOpenChange(open: boolean): void {
     this.chargeModalOpen.set(open);
+    if (!open) this.releaseCollectedOrder();
     if (!open) this.focusSearchSoon();
   }
 
@@ -3470,21 +3483,22 @@ export class PosComponent {
           // `readyToPayOrder` en null si la red fallaba — el cajero perdía
           // el rastro de la orden sin saber por qué. Ahora el toast sólo
           // se dispara si el refresh confirma el estado final. Si el refresh
-          // falla, conservamos `readyToPayOrder` para que pueda re-abrir el
-          // modal y le decimos qué pasó.
+          // falla, le decimos qué pasó y dónde verlo.
           this.refreshReadyToPayOrder({
             onRefreshOk: () => {
               this.toastService.success('Pago registrado correctamente');
             },
             onRefreshFail: () => {
               this.toastService.warning(
-                'Pago aplicado, no se pudo refrescar el detalle. Reabre el cobro para ver el estado.',
+                'Pago aplicado, no se pudo refrescar el detalle. Revisa la orden en Órdenes.',
               );
             },
           });
         },
         error: (err) => {
           this.isCharging.set(false);
+          // Cerró el cobro mientras viajaba: ya no hay ventana donde reintentar.
+          if (!this.chargeModalOpen()) this.releaseCollectedOrder();
           const parsed = this.ordersService.extractApiError(err);
           this.toastService.error(
             parsed.message || 'No se pudo registrar el cobro',
@@ -3499,8 +3513,7 @@ export class PosComponent {
    * signal so the `Cobrar` CTA hides.
    *
    * `onRefreshOk` / `onRefreshFail` decouple the post-payment toast from the
-   * refresh outcome: when the GET fails, the cashier still sees a hint AND the
-   * signal is preserved so they can re-open the modal and recover.
+   * refresh outcome: when the GET fails, the cashier still sees a hint.
    */
   private refreshReadyToPayOrder(callbacks?: {
     onRefreshOk?: () => void;
@@ -3530,13 +3543,15 @@ export class PosComponent {
           ) {
             this.readyToPayOrder.set(null);
           }
+          this.releaseCollectedOrder();
           callbacks?.onRefreshOk?.();
         },
         error: () => {
           // QUI-audit-round-1: antes esto era `readyToPayOrder.set(null)`
           // ciego. Si el GET de refresh falla después de un cobro exitoso, el
-          // cajero pierde la orden sin entender por qué. Conservamos la señal
-          // para que pueda re-abrir el modal y le avisamos vía callback.
+          // cajero pierde la orden sin entender por qué: le avisamos vía callback.
+          // El pago ya quedó, así que no se ofrece cobrarla otra vez.
+          this.releaseCollectedOrder();
           callbacks?.onRefreshFail?.();
         },
       });
@@ -3730,8 +3745,7 @@ export class PosComponent {
       // (the edit-mode label) on the next sale. Without this, after paying an
       // edited order the cashier sees the shell in `mode='edit'` (button still
       // reads Actualizar) until Nueva compra runs the F.7 reset.
-      this.editingOrderId.set(null);
-      this.editingOrder.set(null);
+      this.endOrderEdit();
       this.readyToPayOrder.set(null);
       this.mode.set('create-draft');
       this.initialEntrega.set(this.resolveDefaultEntrega());
@@ -3805,11 +3819,9 @@ export class PosComponent {
     // `linkedOrderNumber`, the shell `mode`, the parent's `readyToPayOrder`.
     // Without a reset, the next sale hits `PUT /store/orders/:id/items` on
     // the previous order's id and silently edits the previous order again.
-    this.editingOrderId.set(null);
-    this.editingOrder.set(null);
+    this.resetEditState();
     this.currentOrderId.set(null);
     this.currentOrderNumber.set(null);
-    this.readyToPayOrder.set(null);
     this.mode.set('create-draft');
     this.initialEntrega.set(this.resolveDefaultEntrega());
     this.showCheckoutModal.set(false);
@@ -3829,7 +3841,7 @@ export class PosComponent {
       { queryParams: { editOrder: null }, queryParamsHandling: 'merge' },
     );
 
-    this.onClearCart();
+    this.emptyCartKeepingOrder();
     this.focusSearchSoon();
   }
 
@@ -4791,6 +4803,7 @@ export class PosComponent {
       this.selectedCustomer.set(null);
       this.paymentFulfillment.set(null);
       this.paymentTableId.set(null);
+      this.endOrderEdit();
       if (shippingData.order) {
         void this.printDispatchTicketIfNeededForOrder(shippingData.order);
       }
@@ -5065,8 +5078,9 @@ export class PosComponent {
             taxAmount: item.tax_amount_item || 0,
           }));
 
+          // Solo local: `clearCart` cancelaría la orden guardada que estuviera cargada.
           this.cartService
-            .clearCart()
+            .clearCartAfterCompletedSale()
             .pipe(takeUntilDestroyed(this.destroyRef))
             .subscribe(() => {
               items.forEach((item: any) => {
@@ -5120,6 +5134,8 @@ export class PosComponent {
     // de error resetea todas las señales de edición y limpia el queryParam
     // `editOrder`. Antes, si la respuesta llegaba pero el load fallaba, el
     // shell quedaba colgado con `isEditMode` parcialmente verdadero.
+    // Antes se suelta la orden que se estuviera editando.
+    this.resetEditState();
     this.isEditMode.set(true);
     this.ordersService
       .getOrderById(orderId)
@@ -5241,6 +5257,34 @@ export class PosComponent {
     if (this.mode() === 'edit') {
       this.mode.set('create-draft');
     }
+  }
+
+  /**
+   * La edición dura lo que el carrito siga atado a esa orden: si se cobró, se
+   * vació, se quitó la última línea o entró otra venta, lo siguiente es nuevo.
+   */
+  private setupOrderEditEnd(): void {
+    effect(() => {
+      const editingId = this.editingOrderIdAsNumber();
+      if (editingId == null) return;
+      if (Number(this.cartService.cartState().linkedOrderId) === editingId) return;
+      untracked(() => this.endOrderEdit());
+    });
+  }
+
+  /**
+   * Termina la edición de una orden guardada: la venta siguiente es nueva. Quita
+   * `editOrder` sin dejarlo en el historial, para que «atrás» no la reabra.
+   */
+  private endOrderEdit(): void {
+    this.resetEditState();
+    if (!this.route.snapshot.queryParamMap.has('editOrder')) return;
+    this.router.navigate([], {
+      relativeTo: this.route,
+      queryParams: { editOrder: null },
+      queryParamsHandling: 'merge',
+      replaceUrl: true,
+    });
   }
 
   private clearEditOrderQueryParam(): void {

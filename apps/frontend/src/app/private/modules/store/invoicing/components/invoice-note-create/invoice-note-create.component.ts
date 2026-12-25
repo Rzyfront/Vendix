@@ -212,6 +212,9 @@ interface PendingNoteCreate {
                     @for (detail of submitErrorDetails(); track detail) { <li>{{ detail }}</li> }
                   </ul>
                 }
+                @if (submitErrorCode() === 'INVOICING_RETURN_NOTE_005') {
+                  <button type="button" class="mt-2 min-h-11 rounded-lg border border-error px-3 text-sm text-error" data-testid="confirm-repeated-units" (click)="onSubmit(true)">Son otras unidades, crear la nota</button>
+                }
                 @if (submitErrorCode() === 'INVOICING_NOTE_SOURCE_001' || submitErrorCode() === 'INVOICING_NOTE_LIMIT_001') {
                   <button type="button" class="mt-2 min-h-11 rounded-lg border border-error px-3 text-sm text-error" (click)="retryContext()">Actualizar saldos y conservar cambios</button>
                 }
@@ -1178,7 +1181,8 @@ export class InvoiceNoteCreateComponent {
     return [...UNIT_CODE_OPTIONS, { value: sourceUnit, label: `${sourceUnit} (unidad original)` }];
   }
 
-  onSubmit(): void {
+  /** `confirmRepeated`: la persona dijo que no son las unidades de la otra nota. */
+  onSubmit(confirmRepeated = false): void {
     if (!this.canSubmit()) {
       this.noteForm.markAllAsTouched();
       return;
@@ -1201,6 +1205,7 @@ export class InvoiceNoteCreateComponent {
       // nota está abierta, el servidor lo avisa y aquí se pregunta.
       refundAnswers: this.noteType() === 'credit' ? (this.refundAnswers() ?? []) : null,
     });
+    if (confirmRepeated) dto.confirm_repeated_units = true;
     this.pendingCreate = {
       relatedInvoiceId: this.source().id,
       invoiceType: this.noteType() === 'credit' ? 'credit_note' : 'debit_note',

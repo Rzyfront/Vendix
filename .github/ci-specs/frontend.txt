@@ -31,6 +31,7 @@
 **/core/services/app-config.service.spec.ts
 **/core/services/auth.service.environment-access.spec.ts
 **/core/services/breadcrumb.service.accounting-taxes.spec.ts
+**/core/services/breadcrumb.service.orders.spec.ts
 **/core/services/breadcrumb.service.org-admin.spec.ts
 **/core/services/breadcrumb.service.super-admin.spec.ts
 **/core/services/browser-speech.service.spec.ts
@@ -257,12 +258,14 @@
 **/orders/components/orders-list/orders-list.component.spec.ts
 **/orders/components/orders-list/orders-list.embedded.spec.ts
 **/orders/components/orders-list/orders-list.kds.spec.ts
+**/orders/orders/orders.component.stats.spec.ts
 **/orders/pages/order-details/can-resend.spec.ts
 **/orders/pages/order-details/cancel-order-default-disposition.spec.ts
 **/orders/pages/order-details/invoice-emit-gate.spec.ts
 **/orders/pages/order-details/lodging-order-deposit.util.spec.ts
 **/orders/pages/order-details/order-chat-origin.util.spec.ts
 **/orders/pages/order-details/order-details-page.cancel-pill.spec.ts
+**/orders/pages/order-details/order-details-page.cancelled-credit.spec.ts
 **/orders/pages/order-details/order-details-page.component.spec.ts
 **/orders/pages/order-details/order-details-page.credit-abono.spec.ts
 **/orders/pages/order-details/order-details-page.emptied-invoiced.spec.ts
@@ -290,6 +293,7 @@
 **/organization/accounting/accounting.component.spec.ts
 **/organization/accounting/fiscal/exogenous/exogenous.component.spec.ts
 **/organization/accounting/pages/fiscal-periods/fiscal-periods.component.spec.ts
+**/organization/accounting/pages/receivables/receivables.component.spec.ts
 **/organization/inventory/pages/movements/movements.server-filters.spec.ts
 **/organization/inventory/services/org-adjustments.service.spec.ts
 **/organization/invoicing/pages/dian-config/org-dian-config.component.spec.ts
@@ -332,6 +336,7 @@
 **/pos/components/pos-checkout-shell/steps/pos-payment-step.component.spec.ts
 **/pos/components/pos-checkout-shell/steps/pos-shipping-step.component.spec.ts
 **/pos/components/pos-checkout-shell/steps/pos-shipping-step.fixed-rate-immediate.spec.ts
+**/pos/components/pos-custom-item-modal/pos-custom-item-modal.component.spec.ts
 **/pos/components/pos-customer-modal.component.spec.ts
 **/pos/components/pos-customer-quick-edit/pos-customer-quick-edit.component.spec.ts
 **/pos/components/pos-customer-selector/pos-customer-selector.component.spec.ts
@@ -354,6 +359,7 @@
 **/pos/pos-checkout-shortcut.spec.ts
 **/pos/pos.component.customer-edit.spec.ts
 **/pos/pos.component.mark-saved.spec.ts
+**/pos/pos.component.order-edit-end.spec.ts
 **/pos/pos.component.settings-read.spec.ts
 **/pos/pos.component.spec.ts
 **/pos/services/pos-api.service.spec.ts
@@ -480,6 +486,7 @@
 **/restaurant-ops/kds/utils/kds-voice.util.spec.ts
 **/restaurant-ops/kds/utils/order-item-service-state.util.spec.ts
 **/restaurant-ops/menus/pages/menu-builder-page/menu-builder-page.component.spec.ts
+**/restaurant-ops/menus/pages/menus-list-page/menus-list-page.component.spec.ts
 **/restaurant-ops/production/components/production-day-supplies/production-day-supplies.component.spec.ts
 **/restaurant-ops/production/components/production-order-detail/production-order-detail.component.spec.ts
 **/restaurant-ops/production/components/production-sale-lines/production-sale-lines.component.spec.ts
@@ -602,6 +609,7 @@
 **/shared/directives/app-image.directive.spec.ts
 **/shared/directives/background-image.directive.spec.ts
 **/shared/directives/currency-input.directive.spec.ts
+**/shared/directives/no-pull-refresh-zones.spec.ts
 **/shared/directives/pull-to-refresh.directive.spec.ts
 **/shared/official-fiscal/official-fiscal.model.spec.ts
 **/shared/pipes/currency/currency.pipe.spec.ts
@@ -641,6 +649,7 @@
 **/store/accounting/components/bank-reconciliation/bank-accounts.component.spec.ts
 **/store/accounting/components/bank-reconciliation/bank-reconciliation-v2.spec.ts
 **/store/accounting/components/fiscal-periods/fiscal-periods.component.spec.ts
+**/store/accounting/components/receivables/receivables.cancelled.spec.ts
 **/store/accounting/components/reports/vex-fiscal-log/vex-fiscal-log.component.spec.ts
 **/store/apps/**/*.spec.ts
 **/store/apps/page-builder/vex-design-chat-panel.component.spec.ts

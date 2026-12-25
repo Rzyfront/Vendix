@@ -142,6 +142,12 @@ export interface StandardPrintDataModel {
      */
     cancellation_policy_text?: string;
     payment_method?: string;
+    /**
+     * Suma de los cobros que nombra `payment_method`: lo que de verdad se pagó.
+     * No es el efectivo entregado (`amount_received`) ni el total de la venta.
+     */
+    amount_paid?: number;
+    amount_paid_formatted?: string;
     amount_received?: number;
     amount_received_formatted?: string;
     change_due?: number;

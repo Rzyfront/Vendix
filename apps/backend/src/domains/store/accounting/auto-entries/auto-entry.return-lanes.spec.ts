@@ -250,6 +250,7 @@ const build = () => {
       ...(units ? { quantity: units } : {}),
       product_id: Number(product),
       product_variant_id: null,
+      source_invoice_item_id: Number(product),
       total_amount: gross,
       tax_amount: money(gross - gross / 1.19),
     }));
@@ -365,6 +366,8 @@ const build = () => {
       answers?: Record<number, boolean>;
       /** It documents what came back with a delivery route (QUI-1383). */
       by_route?: boolean;
+      /** Hand-made: of `units`, how many it carries of a route return (QUI-1383). */
+      route_units?: number;
     } = {},
   ) => {
     const total = money(base * 1.19);
@@ -386,6 +389,21 @@ const build = () => {
         created_at: tick(),
         invoice_items: items(opts.parts ?? { [opts.product ?? A]: total }, opts.units),
         ...(opts.by_route ? { return_resolution: { id } } : {}),
+        ...(opts.route_units
+          ? {
+              return_manual_notes: [
+                {
+                  items: [
+                    {
+                      order_item_id: null,
+                      source_invoice_item_id: opts.product ?? A,
+                      quantity: opts.route_units,
+                    },
+                  ],
+                },
+              ],
+            }
+          : {}),
         ...(opts.answers
           ? {
               refund_answers: Object.entries(opts.answers).map(([refund_id, is_included]) => ({
@@ -1089,6 +1107,47 @@ describe('Venta a crédito: devoluciones distintas y volver a facturar (QUI-1342
     expectSale(ctx, 700);
     await ctx.note(20, 200, { units: 2, by_route: true });
     expectSale(ctx, 700);
+  });
+
+  /**
+   * QUI-1383 — volvieron 2 unidades y la nota se hizo a mano por 3: las 2 son la
+   * misma devolución que su reembolso; la tercera es otra.
+   */
+  describe.each(both)('%s: nota a mano por 3 que lleva las 2 de la ruta', (_name, note_first) => {
+    it.each([
+      ['las 2, con la venta ya pagada', 2, 2, 200, 700],
+      ['las 2, solo el sobrante del abono', 2, 2, 36.13, 700],
+      ['las 2, sin decir de dónde volvieron', 2, undefined, 200, 700],
+      ['1 de las 2', 1, 1, 100, 700],
+      ['las 2 y la que tenía el cliente', 3, 2, 300, 700],
+      ['2 que tenía el cliente', 2, 0, 200, 600],
+    ] as const)('y reembolso de %s', async (_case, units, route_units, money, left) => {
+      const ctx = await sold();
+      await run([
+        () => ctx.refund(31, money, { units, route_units }),
+        () => ctx.note(20, 300, { units: 3, route_units: 2 }),
+      ], note_first);
+      expectSale(ctx, left);
+    });
+
+    it('el reembolso por el que ya se respondió es otra devolución', async () => {
+      const ctx = await sold();
+      await run([
+        () => ctx.refund(31, 100, { units: 1, route_units: 0 }),
+        () => ctx.note(20, 300, { units: 3, route_units: 2, answers: { 31: true } }),
+      ], note_first);
+      expectSale(ctx, 700);
+      await ctx.refund(32, 200, { units: 2, route_units: 2 });
+      expectSale(ctx, 700);
+    });
+  });
+
+  it('QUI-1383: dos notas a mano que se reparten lo de la ruta y un solo reembolso', async () => {
+    const ctx = await sold();
+    await ctx.note(20, 100, { units: 1, route_units: 1 });
+    await ctx.note(21, 300, { units: 3, route_units: 1 });
+    await ctx.refund(31, 200, { units: 2, route_units: 2 });
+    expectSale(ctx, 600);
   });
 
   it('una nota que junta dos reembolsos no se resta otra vez', async () => {
