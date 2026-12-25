@@ -45,6 +45,7 @@ import {
 import { ORDER_STATE_LABELS } from '../../../domains/store/orders/utils/order-labels.util';
 import { hasApprovedOnlineCreditPayment } from '../../../domains/store/payments/utils/credit-payment-legs.util';
 import { orderBalanceDue } from '../../../domains/store/orders/shared/pending-balance.util';
+import { requiresPaymentRegistration } from '../../../domains/store/orders/order-flow/order-action-policy.util';
 import { DispatchNotesService } from '../../../domains/store/dispatch-notes/dispatch-notes.service';
 import { SessionsService } from '../../../domains/store/cash-registers/sessions/sessions.service';
 import { order_channel_enum, order_state_enum } from '@prisma/client';
@@ -60,8 +61,9 @@ import {
   toolFailure,
   toolNextStep,
 } from '../tool-error-guide';
+import { TOOL_ERROR_MESSAGES_ES } from '../tool-error-messages.es';
 import { findCashSessionBlock } from './tool-write-helpers';
-import { ReadBack, readBack } from './read-back';
+import { ReadBack, cautionSummary, readBack, warningsLine } from './read-back';
 import { withReadMany } from '../read-many';
 
 /** QUI-1171 — arqueo de una caja abierta con el cierre ciego activo. */
@@ -463,6 +465,26 @@ function stateNote(
   return {
     nota: `Ojo: la orden quedó en «${estado}», no en «${expected[0]}». Dilo así; no digas que quedó hecho ni lo repitas sin mirar antes get_order.`,
     summary: `Ojo: la orden quedó en «${label(estado)}», no en «${label(expected[0])}».`,
+  };
+}
+
+/**
+ * `payOrder` solo respeta `amount` al registrar el pago de una orden pendiente
+ * de pago, de contado; en las demás cobra el saldo completo sin avisar. Un
+ * abono que no se va a respetar se rechaza aquí, antes de mover dinero.
+ */
+function partialPaymentBlock(order: any, dto: PayOrderDto) {
+  const cents = (value: number) => Math.round(value * 100);
+  const balance = orderBalanceDue(order);
+  if (dto.amount == null || cents(dto.amount) >= cents(balance)) return null;
+  if (dto.payment_type === PaymentType.DIRECT && requiresPaymentRegistration(order)) {
+    return null;
+  }
+  const { code } = ErrorCodes.PAY_PARTIAL_NOT_ALLOWED_001;
+  return {
+    code,
+    message: TOOL_ERROR_MESSAGES_ES[code],
+    next_step: `No se cobró nada. Di que esta orden no admite abonos y pregunta si cobra el saldo completo (${balance}); si acepta, propón el cobro sin amount.`,
   };
 }
 
@@ -1798,7 +1820,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           amount: {
             type: 'number',
             description:
-              'Monto a cobrar. Si es menor que el saldo queda como pago parcial; si no viene se cobra el saldo total.',
+              'Monto a cobrar; si no viene se cobra el saldo total. Uno menor es un abono: solo con payment_type direct y la orden en pending_payment.',
           },
           amount_received: {
             type: 'number',
@@ -1873,6 +1895,17 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             target: `Orden ${order.order_number} de ${customerName(order)}`,
             changes: [],
             message: `La orden está en estado '${order.state}': ya no acepta cobros. Revisa sus pagos con get_order.`,
+          };
+        }
+        const partialBlock = partialPaymentBlock(order, validated.dto);
+        if (partialBlock) {
+          return {
+            status: 'error',
+            target: `Cobrar orden ${order.order_number} de ${customerName(order)}`,
+            changes: [],
+            message: partialBlock.message,
+            errorCode: partialBlock.code,
+            domain: 'orders',
           };
         }
         const cashBlock = await findCashSessionBlock(
@@ -1955,6 +1988,14 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
                 'Lee la orden con get_order para ver su estado actual.',
             });
           }
+          const partialBlock = partialPaymentBlock(fresh, validated.dto);
+          if (partialBlock) {
+            return JSON.stringify({
+              error: partialBlock.message,
+              error_code: partialBlock.code,
+              next_step: partialBlock.next_step,
+            });
+          }
           before = orderFootprint(fresh);
           await orderFlowService.payOrder(orderId, validated.dto);
           const seen = new Set((fresh.payments ?? []).map((p: any) => p.id));
@@ -1982,6 +2023,11 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
                   ? 'Quedó un saldo pendiente: es un pago parcial.'
                   : 'La orden quedó totalmente pagada. Usa ship_order para despacharla si es a domicilio.',
             }),
+            ...cautionSummary(
+              check.verificado && check.quedo.cobro_por_confirmar
+                ? 'El cobro quedó pendiente: el dinero todavía no está confirmado. No lo cobres otra vez.'
+                : null,
+            ),
           });
         } catch (error: any) {
           const info = describeToolError(error);
@@ -2373,17 +2419,24 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               })),
             }),
           }));
+          const note = stateNote(
+            check,
+            ['cancelled'],
+            'La orden quedó cancelada y sus reservas se liberaron: el disponible se restauró sin tocar el físico.',
+          );
           return JSON.stringify({
             cancelacion: { order_id: orderId },
             ...check,
             ...(avisos.length > 0
               ? { avisos, next_step: 'Dile al usuario estos avisos tal cual: no afirmes que el dinero ya se devolvió.' }
               : {}),
-            ...stateNote(
-              check,
-              ['cancelled'],
-              'La orden quedó cancelada y sus reservas se liberaron: el disponible se restauró sin tocar el físico.',
-            ),
+            ...note,
+            ...(avisos.length > 0 &&
+              cautionSummary(
+                !check.verificado && 'No se pudo confirmar cómo quedó la orden.',
+                note.summary,
+                warningsLine(avisos),
+              )),
           });
         } catch (error: any) {
           const info = describeToolError(error);
@@ -3065,6 +3118,13 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
                 (check.quedo.estado === 'completed'
                   ? 'El reembolso quedó registrado; el dinero sale por el método elegido.'
                   : `Ojo: el reembolso quedó en «${check.quedo.estado}». Dilo así; no digas que el dinero ya se devolvió ni lo pidas otra vez.`)),
+            ...cautionSummary(
+              caveat && !check.verificado && 'No se pudo confirmar.',
+              caveat ??
+                (check.verificado &&
+                  check.quedo.estado !== 'completed' &&
+                  'El reembolso no quedó completado: revísalo en el historial de reembolsos de la orden antes de pedirlo otra vez.'),
+            ),
             ...(control.off.length && {
               ...stockControlResult(control),
               next_step: offNextStep(control.off) || undefined,
@@ -3680,7 +3740,11 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           const fresh: any = await ordersBulkService.previewTransition(
             validated.dto,
           );
-          const freshItems = (fresh.items ?? []) as Array<{ status: string }>;
+          const freshItems = (fresh.items ?? []) as Array<{
+            id: number;
+            order_number?: string;
+            status: string;
+          }>;
           const applicable = freshItems.filter(
             (item) => item.status === 'ok' || item.status === 'warning',
           ).length;
@@ -3727,6 +3791,17 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               )
             : [];
           const avisos = rows.flatMap((row) => row.warnings ?? []);
+          const failed = rows.filter((row) => row.status !== 'ok');
+          const numbers = new Map(
+            freshItems.map((item) => [item.id, item.order_number]),
+          );
+          const names = (list: number[]) =>
+            list
+              .slice(0, 3)
+              .map((id) => numbers.get(id) ?? `#${id}`)
+              .join(', ') + (list.length > 3 ? '…' : '');
+          const caution =
+            failed.length > 0 || elsewhere.length > 0 || avisos.length > 0;
           return JSON.stringify({
             lote: {
               destino: target,
@@ -3735,16 +3810,25 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               fallidas: result.failed,
             },
             ...check,
-            errores: rows
-              .filter((row) => row.status !== 'ok')
-              .map((row) => ({
-                order_id: row.id,
-                detalle: row.message ?? row.code ?? null,
-              })),
+            errores: failed.map((row) => ({
+              order_id: row.id,
+              detalle: row.message ?? row.code ?? null,
+            })),
             ...(avisos.length && { avisos }),
             ...(elsewhere.length && {
               nota: `Ojo: ${elsewhere.map((row) => `la orden ${row.order_id} quedó en «${row.estado}»`).join('; ')}, no en «${target}». Dilo así.`,
             }),
+            ...(caution &&
+              cautionSummary(
+                check.verificado
+                  ? `${applied.size - elsewhere.length} de ${rows.length} órdenes quedaron en «${ORDER_STATE_LABELS[target] ?? target}».`
+                  : `${applied.size} de ${rows.length} órdenes se enviaron, pero no se pudo confirmar cómo quedaron.`,
+                failed.length > 0 &&
+                  `Fallaron ${failed.length} (${names(failed.map((row) => row.id))}).`,
+                elsewhere.length > 0 &&
+                  `En otro estado: ${elsewhere.length} (${names(elsewhere.map((row) => row.order_id))}).`,
+                warningsLine(avisos),
+              )),
             next_step:
               result.failed > 0
                 ? 'Algunas órdenes fallaron: audita cada una con get_order_timeline antes de reintentar.'

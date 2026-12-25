@@ -12,7 +12,7 @@ import {
   TypedTaxRate,
 } from '../../../domains/store/taxes/utils/final-price.util';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
-import { readBack } from './read-back';
+import { cautionSummary, readBack, warningsLine } from './read-back';
 import {
   cleanString,
   describeError,
@@ -1945,7 +1945,7 @@ export function createOrderWriteTools(
         from,
         to,
         forced: !(VALID_TRANSITIONS[from] ?? []).includes(to),
-        remainingBalance: Number(order.remaining_balance ?? 0),
+        remainingBalance: orderBalanceDue(order),
       },
     };
   }
@@ -2189,11 +2189,14 @@ export function createOrderWriteTools(
             : [];
 
           return JSON.stringify({
-            summary: !check.verificado
-              ? `${transition.label}: se pidió pasarla de ${transition.from} a ${transition.to}, sin confirmar.`
-              : reached
-                ? `${transition.label}: ${transition.from} → ${transition.to}.`
-                : `${transition.label}: quedó en ${check.quedo.estado}, no en ${transition.to}.`,
+            ...cautionSummary(
+              !check.verificado
+                ? `${transition.label}: se pidió pasarla de ${transition.from} a ${transition.to}, sin confirmar.`
+                : reached
+                  ? `${transition.label}: ${transition.from} → ${transition.to}.`
+                  : `${transition.label}: quedó en ${check.quedo.estado}, no en ${transition.to}.`,
+              warningsLine(avisos),
+            ),
             data: {
               order_id: transition.orderId,
               order_number: transition.orderNumber,
