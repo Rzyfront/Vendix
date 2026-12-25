@@ -502,7 +502,19 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
+      # Solo lo usa «Topes de consultas» (src/testing/query-budget), que arranca
+      # la app completa. Puerto propio: las demás pruebas siguen sin Redis.
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6399:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     env:
+      QUERY_BUDGET_REDIS_PORT: '6399'
       DATABASE_URL: postgresql://vendix:vendix@localhost:5432/vendix_test?schema=public
       VENDIX_DESTRUCTIVE_E2E: '1'
       PGPASSWORD: vendix

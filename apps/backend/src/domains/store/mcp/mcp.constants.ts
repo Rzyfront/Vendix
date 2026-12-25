@@ -2,6 +2,7 @@
 export const MCP_CONNECT_PERMISSION = 'store:integrations:mcp';
 export const MCP_MANAGE_PERMISSION = 'store:integrations:mcp:manage';
 
+export const MCP_READ_SCOPE = 'mcp:read';
 export const MCP_PERSONAL_DATA_SCOPE = 'mcp:personal_data';
 
 /** Interruptor general de Vendix en `platform_settings`. Sin fila, apagado. */
@@ -28,6 +29,17 @@ export const MCP_MAX_CHARS = 60_000;
 export const MCP_ACTIVITY_MONTHS = 12;
 
 export const MCP_EXPIRY_DAYS = [7, 30, 90, 365] as const;
+
+/**
+ * Peticiones por minuto de una IP al iniciar sesión. Renovar es alto porque los
+ * programas de IA comparten salida.
+ */
+export const MCP_OAUTH_PER_MINUTE = {
+  register: 30,
+  authorize: 60,
+  token: 600,
+} as const;
+export const MCP_OAUTH_MAX_BODY_BYTES = 64 * 1024;
 
 export const MCP_PASSWORD_ATTEMPTS = 5;
 export const MCP_PASSWORD_WINDOW_SECONDS = 15 * 60;

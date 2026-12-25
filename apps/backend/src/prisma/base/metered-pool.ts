@@ -20,8 +20,9 @@ const positiveInt = (raw: string | undefined, fallback: number): number => {
  * QUI-1396: `pg` cierra una conexión a los 10 s sin uso, así que tras cualquier
  * pausa la siguiente pantalla volvía a abrir hasta 20 a la vez (red, cifrado y
  * clave de cada una) y frenaba a todas las demás. Quien atiende personas las
- * conserva 5 minutos y deja 5 siempre listas. El tope (`max`) no cambia, y el
- * proceso de fondo sigue soltándolas a los 10 s: nadie espera por él.
+ * conserva 5 minutos y no cierra por inactividad las últimas 5 ya abiertas
+ * (`min` no abre ninguna: tras un arranque hay que abrirlas). El tope (`max`) no
+ * cambia, y el proceso de fondo sigue soltándolas a los 10 s: nadie espera por él.
  */
 export function resolvePoolConfig(
   env: NodeJS.ProcessEnv = process.env,

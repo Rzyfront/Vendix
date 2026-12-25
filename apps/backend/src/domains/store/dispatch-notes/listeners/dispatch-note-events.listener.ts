@@ -25,6 +25,11 @@ import { isAnnexedReplacementNote } from '../utils/return-replacement.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { resolveLineStockUnits } from '../../products/services/packaging.util';
 import { loadComboLeaves } from '../../inventory/shared/helpers/combo-availability.helper';
+import { runStockBatch, stockBatchOf } from '../../inventory/shared/helpers/stock-batch.helper';
+import { claimDeliveryRows } from '../../inventory/shared/helpers/stock-lock.helper';
+
+/** Líneas por transacción al recibir: acota cuánto duran tomadas las filas. */
+const RECEIVE_BATCH_LINES = 50;
 
 interface DispatchNoteEvent {
   dispatch_note_id: number;
@@ -1206,17 +1211,17 @@ export class DispatchNoteEventsListener {
         } else {
           // Standalone purchase receipt (no PO). Stock-in with
           // movement_unit_cost = item unit_price.
-          for (const item of dispatch_note.dispatch_note_items) {
-            const location_id = resolveLocationId(item);
-            if (!location_id) continue;
-
-            try {
-              const r = await this.stockLevelManager.updateStock({
+          receivedCost = await this.receiveLines(
+            dispatch_note.id,
+            dispatch_note.dispatch_note_items.flatMap((item) => {
+              const location_id = resolveLocationId(item);
+              if (!location_id) return [];
+              return [{
                 product_id: item.product_id,
                 variant_id: item.product_variant_id ?? undefined,
                 location_id,
                 quantity_change: item.dispatched_quantity,
-                movement_type: 'stock_in',
+                movement_type: 'stock_in' as const,
                 // Glosa legible + token delimitado: el token es lo que leen los
                 // guards de idempotencia (`[DN-RCP#N]`), la frase es para el
                 // operador.
@@ -1224,42 +1229,37 @@ export class DispatchNoteEventsListener {
                 user_id: userId ?? undefined,
                 movement_unit_cost: Number(item.unit_price) || undefined,
                 create_movement: true,
-              });
-              receivedCost += Number(r.cost_snapshot?.total_cost || 0);
-            } catch (err) {
-              this.logger.error(
-                `[received] Failed to stock_in for product ${item.product_id} on dispatch note #${event.dispatch_number}: ${err.message}`,
-              );
-            }
-          }
+              }];
+            }),
+            (line, err) =>
+              `[received] Failed to stock_in for product ${line.product_id} on dispatch note #${event.dispatch_number}: ${err.message}`,
+          );
         }
       } else if (subtype === 'transfer_in') {
         // Transfer-in: add stock at the destination location. The -origen was
         // already done by the transfer_out's `delivered` event. We use
         // movement_type 'transfer' with a positive quantity_change.
-        for (const item of dispatch_note.dispatch_note_items) {
-          const location_id = resolveLocationId(item);
-          if (!location_id) continue;
-
-          try {
-            await this.stockLevelManager.updateStock({
+        await this.receiveLines(
+          dispatch_note.id,
+          dispatch_note.dispatch_note_items.flatMap((item) => {
+            const location_id = resolveLocationId(item);
+            if (!location_id) return [];
+            return [{
               product_id: item.product_id,
               variant_id: item.product_variant_id ?? undefined,
               location_id,
               quantity_change: item.dispatched_quantity,
-              movement_type: 'transfer',
+              movement_type: 'transfer' as const,
               reason: `Transfer-in remisión #${dispatch_note.id}`,
               user_id: userId ?? undefined,
               from_location_id: dispatch_note.from_location_id ?? undefined,
               to_location_id: location_id,
               create_movement: true,
-            });
-          } catch (err) {
-            this.logger.error(
-              `[received] Failed to transfer-in for product ${item.product_id} on dispatch note #${event.dispatch_number}: ${err.message}`,
-            );
-          }
-        }
+            }];
+          }),
+          (line, err) =>
+            `[received] Failed to transfer-in for product ${line.product_id} on dispatch note #${event.dispatch_number}: ${err.message}`,
+        );
       } else if (subtype === 'customer_return') {
         // Un fallo aquí deja la devolución `confirmed` y reintentable: marcarla
         // recibida sin mover el stock perdía esas unidades (QUI-1376).
@@ -1958,6 +1958,112 @@ export class DispatchNoteEventsListener {
   }
 
   /**
+   * QUI-1396 — entra lo recibido, por tandas: cada tanda es una transacción que
+   * lee una vez los datos de referencia. Si la tanda no se puede guardar entera
+   * (una línea falla, o alguien tiene tomada alguna de sus filas), no queda nada
+   * de ella y sus líneas entran de una en una: la que falla se anota y las demás
+   * entran, como siempre. Devuelve el costo de lo que entró.
+   */
+  private async receiveLines(
+    dispatch_note_id: number,
+    lines: UpdateStockParams[],
+    describeFailure: (line: UpdateStockParams, err: Error) => string,
+  ): Promise<number> {
+    let cost = 0;
+    let recorded = 0;
+    for (let start = 0; start < lines.length; start += RECEIVE_BATCH_LINES) {
+      const chunk = lines.slice(start, start + RECEIVE_BATCH_LINES);
+      const together =
+        chunk.length > 1
+          ? await this.receiveTogether(dispatch_note_id, chunk, recorded)
+          : null;
+      if (together) {
+        cost += together.cost;
+        recorded += together.recorded;
+        continue;
+      }
+      for (const line of chunk) {
+        try {
+          const r = await this.stockLevelManager.updateStock(line);
+          cost += Number(r.cost_snapshot?.total_cost || 0);
+          if (r.transaction) recorded += 1;
+        } catch (err) {
+          this.logger.error(describeFailure(line, err as Error));
+        }
+      }
+    }
+    return cost;
+  }
+
+  /** Una tanda entera, o `null` si no quedó nada guardado. */
+  private async receiveTogether(
+    dispatch_note_id: number,
+    lines: UpdateStockParams[],
+    recordedBefore: number,
+  ): Promise<{ cost: number; recorded: number } | null> {
+    const afterCommit: Array<() => void> = [];
+    let cost = 0;
+    let recorded = 0;
+    let written = false;
+    try {
+      await this.prisma.$transaction(
+        async (tx) => {
+          // Toma todas las filas sin esperar: así dos recepciones con los mismos
+          // productos en otro orden no se bloquean entre sí.
+          await claimDeliveryRows(tx, {
+            orderId: null,
+            reservedForType: 'dispatch_note',
+            reservedForId: dispatch_note_id,
+            productIds: [...new Set(lines.map((line) => line.product_id))],
+          });
+          await runStockBatch(tx, async () => {
+            stockBatchOf(tx)?.hint(
+              lines.map((line) => ({
+                product_id: line.product_id,
+                product_variant_id: line.variant_id,
+              })),
+            );
+            for (const line of lines) {
+              const r = await this.stockLevelManager.updateStock(
+                { ...line, afterCommit },
+                tx as Prisma.TransactionClient,
+              );
+              cost += Number(r.cost_snapshot?.total_cost || 0);
+              if (r.transaction) recorded += 1;
+            }
+          });
+          written = true;
+        },
+        { timeout: 30_000 },
+      );
+    } catch (error) {
+      // Falló antes de confirmar: se deshizo entera. Si se cayó justo al
+      // confirmar no se sabe, y repetirla duplicaría las existencias: se mira.
+      const saved =
+        written &&
+        (await this.prisma.withoutScope().inventory_movements.count({
+          where: { notes: lines[0].reason },
+        })) > recordedBefore;
+      if (!saved) {
+        this.logger.warn(
+          `[received] Dispatch note #${dispatch_note_id}: batch not saved, receiving line by line (${(error as Error).message})`,
+        );
+        return null;
+      }
+    }
+    for (const publish of afterCommit) {
+      try {
+        publish();
+      } catch (error) {
+        this.logger.warn(
+          `[received] Stock committed; notification failed: ${(error as Error).message}`,
+        );
+      }
+    }
+    return { cost, recorded };
+  }
+
+  /**
    * Puts a customer return back in stock: all of its lines and serials or none.
    * Lines marked `discard` (damaged goods, QUI-1127) stay OUT: they already
    * left with the original delivery. Returns the cost that came back.
@@ -1971,32 +2077,36 @@ export class DispatchNoteEventsListener {
     const afterCommit: Array<() => void> = [];
     let cost = 0;
     await this.prisma.$transaction(async (tx) => {
-      for (const move of moves) {
-        const { item } = move;
-        if (item.return_disposition === 'discard') {
-          this.logger.log(
-            `[received] Dispatch note #${dispatch_note.dispatch_number}: product ${move.product_id} discarded (${item.disposition_reason ?? 'no reason'}) — not restocked`,
+      // QUI-1396 — una tanda: los datos de referencia se leen una vez y todo se
+      // escribe antes de los seriales, en esta misma transacción.
+      await runStockBatch(tx, async () => {
+        for (const move of moves) {
+          const { item } = move;
+          if (item.return_disposition === 'discard') {
+            this.logger.log(
+              `[received] Dispatch note #${dispatch_note.dispatch_number}: product ${move.product_id} discarded (${item.disposition_reason ?? 'no reason'}) — not restocked`,
+            );
+            continue;
+          }
+          const location_id = resolveLocationId(item);
+          if (!location_id || !(move.quantity > 0)) continue;
+          const r = await this.stockLevelManager.updateStock(
+            {
+              product_id: move.product_id,
+              variant_id: move.product_variant_id ?? undefined,
+              location_id,
+              quantity_change: move.quantity,
+              movement_type: 'return',
+              reason: `Customer return remisión #${dispatch_note.id}`,
+              user_id,
+              create_movement: true,
+              afterCommit,
+            },
+            tx as Prisma.TransactionClient,
           );
-          continue;
+          cost += Number(r.cost_snapshot?.total_cost || 0);
         }
-        const location_id = resolveLocationId(item);
-        if (!location_id || !(move.quantity > 0)) continue;
-        const r = await this.stockLevelManager.updateStock(
-          {
-            product_id: move.product_id,
-            variant_id: move.product_variant_id ?? undefined,
-            location_id,
-            quantity_change: move.quantity,
-            movement_type: 'return',
-            reason: `Customer return remisión #${dispatch_note.id}`,
-            user_id,
-            create_movement: true,
-            afterCommit,
-          },
-          tx as Prisma.TransactionClient,
-        );
-        cost += Number(r.cost_snapshot?.total_cost || 0);
-      }
+      });
       await this.settleReturnedSerials(
         dispatch_note.dispatch_note_items ?? [],
         tx as Prisma.TransactionClient,

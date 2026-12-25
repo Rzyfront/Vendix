@@ -122,10 +122,16 @@ export async function createPosOrderWithLines(tx: any, data: any): Promise<any> 
     });
   }
 
-  // El `create` anidado guarda la última línea primero, y así salen hoy en el
-  // recibo y en el detalle (van por id). Se conserva ese orden. Los
-  // impuestos y adiciones de cada línea sí van en su orden.
-  const lines = [...sold].reverse();
+  // El `create` anidado guarda primero, en su orden, las líneas que no conectan
+  // nada (productos personalizados) y después las demás, la última primero. Así
+  // salen hoy en el recibo y en el detalle (van por id): se conserva ese orden.
+  // Los impuestos y adiciones de cada línea sí van en su orden.
+  const connects = (line: any): boolean =>
+    !!(line.products || line.product_variants || line.applied_price_tier);
+  const lines = [
+    ...sold.filter((line) => !connects(line)),
+    ...sold.filter(connects).reverse(),
+  ];
   const { order_items: _lines, ...header } = data;
   const order = await tx.orders.create({
     data: header,

@@ -5060,6 +5060,7 @@ export class OrdersService {
     const stockWarnings: InsufficientStockItem[] = [];
     // QUI-1089: bookings created in the transaction, announced after commit.
     let createdLineBookingIds: number[] = [];
+    let cancelledLineBookingIds: number[] = [];
     const finalOrder = await this.prisma.$transaction(async (tx) => {
       // ERR-07 / DB-14 — invariante "prepared + variantes exige variante".
       // Único enforcement centralizado (mismo helper que `create` y
@@ -5100,7 +5101,7 @@ export class OrdersService {
         .map((item) => item.booking_id)
         .filter((bookingId): bookingId is number => typeof bookingId === 'number');
       if (this.orderLineBookings) {
-        await this.orderLineBookings.cancelOrderBookings(tx, {
+        const released = await this.orderLineBookings.cancelOrderBookings(tx, {
           storeId: order.store_id,
           orderId: id,
           keepBookingIds: retainedBookingIds,
@@ -5109,6 +5110,7 @@ export class OrdersService {
           ),
           rejectWithDeposit: true,
         });
+        cancelledLineBookingIds = released?.cancelled ?? [];
       } else {
         const existingStationBookings = await tx.bookings.findMany({
           where: { store_id: order.store_id, order_id: id, product: { requires_station: true }, status: { in: ['pending', 'confirmed'] } },
@@ -5594,6 +5596,9 @@ export class OrdersService {
     });
     // QUI-1089: "Nueva Reserva" only once the bookings are committed.
     await this.orderLineBookings?.announceCreated(createdLineBookingIds, this.prisma);
+    if (cancelledLineBookingIds.length > 0) {
+      await this.orderLineBookings?.announceCancelledTables(cancelledLineBookingIds, this.prisma);
+    }
     // QUI-995: lines added or removed -> re-sync the linked production orders.
     await requestProductionSaleSync(
       this.eventEmitter as any,

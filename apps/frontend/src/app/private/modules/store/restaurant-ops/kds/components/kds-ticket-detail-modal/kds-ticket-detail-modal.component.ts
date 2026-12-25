@@ -104,6 +104,8 @@ export class KdsTicketDetailModalComponent {
   readonly isMutating = input<boolean>(false);
   /** QUI-1327 — platos con una marca en vuelo: solo se bloquea ese plato. */
   readonly mutatingItemIds = input<ReadonlySet<number>>(new Set<number>());
+  /** Líneas cuyo «Listo» aún no se confirma: «Entregar» espera. */
+  readonly deliverLockedItemIds = input<ReadonlySet<number>>(new Set<number>());
   /**
    * Determina si el ticket pertenece a una mesa de salón (table_id != null, table != null o dine_in).
    */
@@ -384,8 +386,12 @@ export class KdsTicketDetailModalComponent {
     this.toggleItemClicked.emit(item);
   }
 
+  isDeliverLocked(item: KitchenTicketItem): boolean {
+    return this.isItemBusy(item) || this.deliverLockedItemIds().has(item.id);
+  }
+
   onDeliverItem(item: KitchenTicketItem): void {
-    if (this.isItemBusy(item) || !this.canDeliverItem(item)) return;
+    if (this.isDeliverLocked(item) || !this.canDeliverItem(item)) return;
     this.deliverItemClicked.emit(item);
   }
 

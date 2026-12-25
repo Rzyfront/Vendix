@@ -31,7 +31,7 @@ describe('pos-order-lines.util (QUI-1396)', () => {
       expect(tx.order_items.createManyAndReturn).not.toHaveBeenCalled();
     });
 
-    it('varias líneas: mismo orden que el create anidado (última primero) y cada impuesto y adición en su línea', async () => {
+    it('varias líneas: mismo orden que el create anidado y cada impuesto y adición en su línea', async () => {
       const tx = buildTx();
       const order = await createPosOrderWithLines(tx, {
         store_id: 3,
@@ -68,6 +68,28 @@ describe('pos-order-lines.util (QUI-1396)', () => {
       });
       expect(order.order_items.map((i: any) => i.id)).toEqual([61, 62, 63]);
       expect(order.stores).toEqual({ id: 3 });
+    });
+
+    // Orden que deja el `create` anidado, medido contra Postgres.
+    it.each([
+      ['solo catálogo', ['c1', 'c2', 'c3', 'c4'], ['c4', 'c3', 'c2', 'c1']],
+      ['solo personalizadas', ['x1', 'x2', 'x3', 'x4'], ['x1', 'x2', 'x3', 'x4']],
+      ['catálogo primero, mezcladas', ['c1', 'x2', 'c3', 'x4'], ['x2', 'x4', 'c3', 'c1']],
+      ['personalizada primero, mezcladas', ['x1', 'c2', 'x3', 'c4'], ['x1', 'x3', 'c4', 'c2']],
+    ])('orden de las líneas en el recibo: %s', async (_name, sold, saved) => {
+      const tx = buildTx();
+      await createPosOrderWithLines(tx, {
+        store_id: 3,
+        order_items: {
+          create: sold.map((name, i) => ({
+            product_name: name,
+            quantity: 1,
+            ...(name.startsWith('c') ? { products: { connect: { id: i + 1 } } } : {}),
+          })),
+        },
+      });
+      const rows = tx.order_items.createManyAndReturn.mock.calls[0][0].data;
+      expect(rows.map((r: any) => r.product_name)).toEqual(saved);
     });
   });
 

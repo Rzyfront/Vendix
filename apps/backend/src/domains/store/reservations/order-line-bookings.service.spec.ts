@@ -1292,6 +1292,43 @@ describe('OrderLineBookingsService (QUI-1089)', () => {
     });
   });
 
+  describe('QUI-1396: aviso al plano de las reservas canceladas con su orden', () => {
+    const db = (rows: unknown[]) => ({ bookings: { findMany: jest.fn().mockResolvedValue(rows) } });
+
+    function buildWithTables(announceTableChanged: jest.Mock) {
+      const moduleRef = { get: jest.fn().mockReturnValue({ announceTableChanged }) };
+      return new OrderLineBookingsService({} as any, {} as any, {} as any, undefined, moduleRef as any);
+    }
+
+    it('avisa la mesa de cada reserva y solo consulta las que tienen mesa', async () => {
+      const announce = jest.fn();
+      const client = db([{ store_id: STORE, table_id: 8 }]);
+      await buildWithTables(announce).announceCancelledTables([1, 2], client as any);
+      expect(client.bookings.findMany).toHaveBeenCalledWith({
+        where: { id: { in: [1, 2] }, table_id: { not: null } },
+        select: { store_id: true, table_id: true },
+      });
+      expect(announce.mock.calls).toEqual([[STORE, 8]]);
+    });
+
+    it('sin reservas o sin mesa no avisa', async () => {
+      const announce = jest.fn();
+      const service = buildWithTables(announce);
+      await service.announceCancelledTables([], db([]) as any);
+      await service.announceCancelledTables([1], db([]) as any);
+      expect(announce).not.toHaveBeenCalled();
+    });
+
+    it('un fallo del aviso no se propaga', async () => {
+      const announce = jest.fn(() => {
+        throw new Error('sse');
+      });
+      await expect(
+        buildWithTables(announce).announceCancelledTables([1], db([{ store_id: STORE, table_id: 8 }]) as any),
+      ).resolves.toBeUndefined();
+    });
+  });
+
   describe('cancelOrderBookings (P1-1)', () => {
     const station = { requires_station: true };
     const plain = { requires_station: false };

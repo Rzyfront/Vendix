@@ -143,7 +143,7 @@
               [fullWidth]="true"
               [customClasses]="deliveryButtonClasses"
               (clicked)="onDeliverItem(item)"
-              [disabled]="isItemBusy(item)"
+              [disabled]="isDeliverLocked(item)"
               data-testid="kds-item-deliver"
             >
               <app-icon slot="icon" name="package-check" [size]="18" />

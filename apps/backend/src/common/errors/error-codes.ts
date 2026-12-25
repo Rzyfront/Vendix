@@ -210,6 +210,7 @@ export const ErrorCodes = {
   WORKFLOW_EXPORT_NOT_READY: { code: 'WORKFLOW_EXPORT_NOT_READY', httpStatus: 409, devMessage: 'La exportación todavía no está lista.' },
   WORKFLOW_EXPORT_EXPIRED: { code: 'WORKFLOW_EXPORT_EXPIRED', httpStatus: 410, devMessage: 'La exportación venció. Solicita una nueva.' },
   REPORT_EXPORT_EMPTY: { code: 'REPORT_EXPORT_EMPTY', httpStatus: 422, devMessage: 'No hay datos para descargar con los filtros seleccionados.' },
+  REPORT_EXPORT_TIMEOUT: { code: 'REPORT_EXPORT_TIMEOUT', httpStatus: 504, devMessage: 'El Excel tardó demasiado en armarse. Prueba con un rango de fechas más corto.' },
   // Documental D1 (flujos-documental S5)
   DOCUMENT_TOO_LARGE: { code: 'DOCUMENT_TOO_LARGE', httpStatus: 413, devMessage: 'El archivo supera el tamaño máximo permitido.' },
   DOCUMENT_TYPE_NOT_ALLOWED: { code: 'DOCUMENT_TYPE_NOT_ALLOWED', httpStatus: 415, devMessage: 'Este tipo de archivo no está permitido.' },
@@ -7102,6 +7103,12 @@ export const ErrorCodes = {
   },
 
   // Dispatch Notes (Remisiones)
+  DSP_RECEIVE_IN_PROGRESS_001: {
+    code: 'DSP_RECEIVE_IN_PROGRESS_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta remisión ya se está recibiendo. Espera unos segundos y actualiza la pantalla.',
+  },
   DSP_FIND_001: {
     code: 'DSP_FIND_001',
     httpStatus: 404,
@@ -7432,7 +7439,7 @@ export const ErrorCodes = {
   MCP_CONNECTION_LIMIT_USER: {
     code: 'MCP_CONNECTION_LIMIT_USER',
     httpStatus: 409,
-    devMessage: 'Ya tienes 5 conexiones activas en esta tienda. Desconecta una para crear otra.',
+    devMessage: 'Ya tienes 5 conexiones activas en esta tienda. Desconecta una en Conectores › Inteligencia artificial (MCP) para crear otra.',
   },
   MCP_CONNECTION_LIMIT_STORE: {
     code: 'MCP_CONNECTION_LIMIT_STORE',
@@ -7448,6 +7455,11 @@ export const ErrorCodes = {
     code: 'MCP_TOO_MANY_ATTEMPTS',
     httpStatus: 429,
     devMessage: 'Demasiados intentos con la contraseña. Espera 15 minutos.',
+  },
+  MCP_AUTHORIZATION_EXPIRED: {
+    code: 'MCP_AUTHORIZATION_EXPIRED',
+    httpStatus: 410,
+    devMessage: 'Esta solicitud venció o ya se respondió. Vuelve al programa e intenta conectar de nuevo.',
   },
   // Bulk Image Upload
   BULK_IMG_ZIP_CORRUPT: {

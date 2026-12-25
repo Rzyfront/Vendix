@@ -8,7 +8,11 @@ import {
 type Row = Record<string, any>;
 
 /** Tablas en memoria con lo que usa la conexión de IA (QUI-1385). */
-function table(rows: Row[], relations: (row: Row) => Row = (row) => row) {
+function table(
+  rows: Row[],
+  relations: (row: Row) => Row = (row) => row,
+  defaults: () => Row = () => ({}),
+) {
   const find = (where: Row) => rows.filter((r) => matchesWhere(relations(r), where));
   return {
     findUnique: jest.fn(async ({ where }: Row) => {
@@ -24,7 +28,7 @@ function table(rows: Row[], relations: (row: Row) => Row = (row) => row) {
     ),
     count: jest.fn(async ({ where }: Row = {}) => find(where).length),
     create: jest.fn(async ({ data }: Row) => {
-      const row = { id: rows.length + 1, created_at: new Date(), ...data };
+      const row = { id: rows.length + 1, created_at: new Date(), ...defaults(), ...data };
       rows.push(row);
       return { ...relations(row) };
     }),
@@ -36,7 +40,7 @@ function table(rows: Row[], relations: (row: Row) => Row = (row) => row) {
     upsert: jest.fn(async ({ where, create, update }: Row) => {
       const row = find(where)[0];
       if (row) return Object.assign(row, update);
-      rows.push({ ...create });
+      rows.push({ ...defaults(), ...create });
       return create;
     }),
     deleteMany: jest.fn(async ({ where }: Row) => {
@@ -112,6 +116,8 @@ export function mcpWorld() {
       { key: 'mcp_connections', value: { enabled: true } },
     ] as Row[],
     mcp_activity: [] as Row[],
+    mcp_oauth_clients: [] as Row[],
+    mcp_oauth_records: [] as Row[],
   };
 
   const prisma: Row = Object.fromEntries(
@@ -120,7 +126,16 @@ export function mcpWorld() {
   prisma.store_api_keys = table(rows.store_api_keys, (row) => ({
     ...row,
     acting_user: rows.users.find((u) => u.id === row.acting_user_id),
+  }), () => ({ revoked_at: null, last_used_at: null }));
+  prisma.mcp_oauth_clients = table(rows.mcp_oauth_clients, undefined, () => ({
+    last_used_at: null,
+    created_at: new Date(),
   }));
+  prisma.mcp_oauth_records = table(
+    rows.mcp_oauth_records,
+    (row) => ({ ...row, kind_id_hash: { kind: row.kind, id_hash: row.id_hash } }),
+    () => ({ consumed_at: null, created_at: new Date() }),
+  );
   prisma.withoutScope = () => prisma;
   prisma.$queryRaw = jest.fn(async () => []);
   prisma.$transaction = jest.fn(async (run: (tx: Row) => unknown) => run(prisma));

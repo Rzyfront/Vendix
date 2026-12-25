@@ -16,6 +16,8 @@ import {
   MCP_PERSONAL_DATA_SCOPE,
 } from '../mcp.constants';
 import { McpHttpError } from '../mcp-error';
+import { McpOauthStore } from '../oauth/mcp-oauth.store';
+import { isOauthAccessToken } from '../protocol/oauth-engine.adapter';
 import { isMcpOpen, McpSettingsService } from '../settings/mcp-settings.service';
 
 /** Con quién habla la IA en esta petición. Nunca lleva la llave. */
@@ -45,14 +47,18 @@ export function hasCredentialInUrl(url: string): boolean {
   return false;
 }
 
-/** Llave de conexión del encabezado; `null` si no hay o es de otra familia. */
-export function presentedMcpKey(
+/**
+ * Llave de conexión, o acceso de quien inició sesión (solo en `Authorization`);
+ * `null` si no hay o es de otra familia.
+ */
+export function presentedMcpCredential(
   headers: Record<string, unknown>,
 ): string | null {
   const bearer =
     typeof headers.authorization === 'string'
       ? /^Bearer\s+(\S+)\s*$/i.exec(headers.authorization)?.[1]
       : undefined;
+  if (isOauthAccessToken(bearer)) return bearer;
   const header = headers['x-api-key'];
   const candidate =
     bearer ?? (typeof header === 'string' ? header.trim() : undefined);
@@ -87,12 +93,13 @@ export class McpPrincipalService {
     private readonly settings: McpSettingsService,
     private readonly access: SubscriptionAccessService,
     private readonly gate: SubscriptionGateConfig,
+    private readonly oauth: McpOauthStore,
   ) {}
 
   async authenticate(req: Request, now = new Date()): Promise<McpSession> {
     const secret = hasCredentialInUrl(req.originalUrl ?? req.url ?? '')
       ? null
-      : presentedMcpKey(req.headers);
+      : presentedMcpCredential(req.headers);
     if (!secret) throw McpHttpError.of('MCP_UNAUTHORIZED');
 
     const ip = extractClientIp(req);
@@ -109,7 +116,13 @@ export class McpPrincipalService {
       throw McpHttpError.of('MCP_RATE_LIMITED', 60);
     }
 
-    const key = await this.keys.findUsableKey(secret, now);
+    const key = isOauthAccessToken(secret)
+      ? await this.oauth.findConnection(
+          secret,
+          McpSettingsService.endpoint(),
+          now,
+        )
+      : await this.keys.findUsableKey(secret, now);
     const context =
       key && key.scopes.includes('mcp:read')
         ? await resolveStoreAccessContext(

@@ -719,7 +719,7 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
     'La conexión no está disponible en este momento. Intenta de nuevo.',
   MCP_CONNECTION_NOT_FOUND: 'No se encontró la conexión.',
   MCP_CONNECTION_LIMIT_USER:
-    'Ya tienes 5 conexiones activas en esta tienda. Desconecta una para crear otra.',
+    'Ya tienes 5 conexiones activas en esta tienda. Desconecta una en Conectores › Inteligencia artificial (MCP) para crear otra.',
   MCP_CONNECTION_LIMIT_STORE:
     'Esta tienda llegó al máximo de 50 conexiones activas.',
   MCP_PASSWORD_INVALID: 'La contraseña no es correcta.',

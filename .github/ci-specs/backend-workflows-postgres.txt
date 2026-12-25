@@ -12,14 +12,17 @@ src/domains/store/dispatch-routes/route-flow/detailed-close.postgres.integration
 src/domains/store/dispatch-routes/route-flow/quick-close.postgres.integration.spec.ts
 src/domains/store/dispatch-routes/undelivered-returns/undelivered-returns.postgres.integration.spec.ts
 src/domains/store/inventory/shared/services/oversell-available.postgres.integration.spec.ts
+src/domains/store/inventory/shared/services/stock-batch.postgres.integration.spec.ts
 src/domains/store/invoicing/invoice-flow/invoice-order-lock.postgres.integration.spec.ts
 src/domains/store/memberships/membership-renewal-accounting.postgres.integration.spec.ts
 src/domains/store/orders/item-changes/emptied-order.postgres.integration.spec.ts
 src/domains/store/products/services/optimistic-price-guard.postgres.integration.spec.ts
 src/domains/store/tables/floor-map-lines.postgres.integration.spec.ts
 src/domains/store/tables/table-charge-lock.postgres.integration.spec.ts
+src/domains/store/tables/table-reprice-lock.postgres.integration.spec.ts
 src/domains/store/tables/tables-order.postgres.integration.spec.ts
 src/domains/store/vendix-whatsapp-assistant/vendix-whatsapp-assistant.postgres.integration.spec.ts
 src/domains/store/workflows/engine/workflow-postgres.integration.spec.ts
 src/domains/store/workflows/gates/approval-gate.postgres.integration.spec.ts
+src/testing/query-budget/query-budget.postgres.integration.spec.ts
 src/vendix-whatsapp/vendix-whatsapp.postgres.integration.spec.ts

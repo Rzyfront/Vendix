@@ -154,6 +154,8 @@ export interface SlowRequest {
   queries: number;
   newConnections: number;
   concurrent: number;
+  /** La conexión se cerró antes de entregar la respuesta. */
+  aborted?: boolean;
 }
 
 export interface DbPoolStatus {

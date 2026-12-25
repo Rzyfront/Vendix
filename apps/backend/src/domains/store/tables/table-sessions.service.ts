@@ -1730,12 +1730,14 @@ export class TableSessionsService {
     try {
       await this.prisma.$transaction(
         async (tx: any) => {
+          // Bloquea antes de leer: si otra persona agrega a la vez, la cabecera
+          // se calcula con sus líneas y no con una lectura vieja.
+          await tx.$queryRaw`
+            SELECT id FROM orders
+            WHERE id = ${orderId} AND store_id = ${RequestContextService.getStoreId()}
+            FOR UPDATE
+          `;
           if (opts.fromPayments) {
-            await tx.$queryRaw`
-              SELECT id FROM orders
-              WHERE id = ${orderId} AND store_id = ${RequestContextService.getStoreId()}
-              FOR UPDATE
-            `;
             // Otro equipo pudo cobrarla o dividirla mientras tanto.
             const current = await tx.orders.findFirst({
               where: { id: orderId },
