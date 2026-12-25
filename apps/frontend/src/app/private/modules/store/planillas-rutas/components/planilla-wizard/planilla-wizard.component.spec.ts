@@ -148,9 +148,9 @@ describe('PlanillaWizardComponent — «Fecha planeada» en la hora de la tienda
       'listVehicles',
       'create',
     ]);
-    service.listAvailableDispatchNotes.and.returnValue(of({ data: [], pagination: null } as never));
-    service.listVehicles.and.returnValue(of({ data: [], pagination: null } as never));
-    service.create.and.returnValue(of({ id: 1 } as never));
+    service.listAvailableDispatchNotes.and.returnValue(of<any>({ data: [], pagination: null }));
+    service.listVehicles.and.returnValue(of<any>({ data: [], pagination: null }));
+    service.create.and.returnValue(of<any>({ id: 1 }));
     TestBed.configureTestingModule({
       imports: [PlanillaWizardComponent],
       providers: [
