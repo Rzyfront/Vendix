@@ -58,6 +58,25 @@ describe('QUI-1378 · reparto de una devolución entre efectivo y otros medios',
     });
   });
 
+  it('un abono de Cartera se devuelve entero por el medio con que se recibió', () => {
+    const abono: SalePayment = { id: null, at: at('11:00'), amount: 40000, method: 'Transferencia', is_cash: false };
+    const leg = refund({
+      amount: 40000, payment_id: null, ar_payment_id: 5, payment_method: 'Transferencia', payment_is_cash: false,
+    });
+    const credit = sale([{ ...CASH, amount: 20000 }, abono], 'cancelled');
+    expect(splitRefund(leg, credit, [])).toEqual({ other: 40000, paid_by: ['Transferencia'] });
+    expect(
+      splitRefund({ ...leg, payment_method: 'Efectivo', payment_is_cash: true }, credit, []),
+    ).toEqual({ other: 0, paid_by: ['Efectivo'] });
+    // Closed by hand later: what left the cash register rules.
+    expect(splitRefund(leg, credit, [payout({ payment_id: null, amount: 40000 })]).other).toBe(0);
+  });
+
+  it('una devolución normal se reparte solo entre los pagos de la venta, no entre sus abonos', () => {
+    const abono: SalePayment = { id: null, at: at('11:00'), amount: 40000, method: 'Efectivo', is_cash: true };
+    expect(splitRefund(refund(), sale([CASH, CARD, abono]), [])).toEqual(BOTH);
+  });
+
   it('con varios medios que no son efectivo y sin registro, no se inventa cuál', () => {
     const nequi = { ...CARD, id: 3, method: 'Nequi' };
     const { other, paid_by } = splitRefund(

@@ -19,6 +19,8 @@ export interface RefundToSplit {
   withholding: number;
   refund_method: string | null;
   payment_id: number | null;
+  /** Cartera collection it gives back; the method below is then the one of it. */
+  ar_payment_id?: number | null;
   payment_method: string | null;
   payment_is_cash: boolean | null;
 }
@@ -56,12 +58,22 @@ export function splitRefund(
     return { other: refund.refund_method === 'cash' ? 0 : money / 100, paid_by: [] };
   }
 
-  const payments = sale?.payments ?? [];
+  // An ordinary refund is only shared out among the payments of the sale.
+  const payments = (sale?.payments ?? []).filter((p) => p.id !== null);
   const inCash = payments.filter((p) => p.is_cash);
   const notInCash = payments.filter((p) => !p.is_cash);
   const own = payouts.filter((m) => m.reference === `refund:${refund.id}`);
   const ownCash = own.filter((m) => m.in_cash);
   const ownOther = own.filter((m) => !m.in_cash);
+
+  // Cancelling a credit sale leaves one refund per Cartera collection, whole and
+  // by the method it was received with.
+  if (refund.ar_payment_id != null && !own.length) {
+    return {
+      other: refund.payment_is_cash ? 0 : money / 100,
+      paid_by: names([refund.payment_method]),
+    };
+  }
 
   let cash: number;
   if (ownCash.length) {

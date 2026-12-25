@@ -128,7 +128,8 @@ export interface ReversalRow {
 }
 
 export interface SalePayment {
-  id: number;
+  /** `null` = collected in Cartera, without a payment of the sale. */
+  id: number | null;
   at: Date | null;
   amount: number;
   method: string | null;

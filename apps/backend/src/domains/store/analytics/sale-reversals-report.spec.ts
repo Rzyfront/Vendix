@@ -5,6 +5,7 @@ import type { Response } from 'express';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ResponseService } from '@common/responses/response.service';
 import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator';
+import { neverEntered } from '../cash-registers/sessions/cash-session-reversals.util';
 import {
   NIGHT_NOT_SLEPT_REASON,
   NIGHT_NOT_SOLD_REASON,
@@ -121,6 +122,7 @@ const ANSWERS: Array<[RegExp, unknown[]]> = [
       },
     ],
   ],
+  [/FROM ar_payments a/, []], // collections of Cartera (QUI-1378)
   // Before the refunds: this query also mentions them.
   [/FROM payments p/, []],
   [
@@ -699,6 +701,82 @@ describe('QUI-1349 · «Devoluciones y cancelaciones»', () => {
           }),
         ),
       );
+    });
+
+    describe('venta a crédito cancelada con abonos de Cartera', () => {
+      // Order 2 of the period: 26.600, cancelled at 18:00 without delivering it.
+      const abono = (extra: object = {}) => ({
+        order_id: 2, paid_at: at('17:00'), amount: '10000', method: 'cash', reference: null,
+        collector_id: 7, collector_name: 'Ana Ruiz', ...extra,
+      });
+      const read = async (abonos: object[], payments: object[], refund: object) => {
+        const [base] = ANSWERS.find(([p]) => p.source === 'FROM refunds r')![1] as object[];
+        const leg = {
+          ...base, order_id: 2, refund_method: 'original_payment', payment_id: null,
+          payment_method: null, ar_payment_id: 5, ar_reference: null, ...refund,
+        };
+        let result!: Awaited<ReturnType<typeof service.forCashSession>>;
+        await answering('FROM ar_payments a', abonos, () =>
+          answering('FROM payments p', payments, () =>
+            answering('FROM refunds r', [leg], () =>
+              answering('s\\.opened_by', [window], () =>
+                answering('AS origin', [link(2, 77)], async () => {
+                  result = await service.forCashSession(window as never);
+                }),
+              ),
+            ),
+          ),
+        );
+        const mine = result.rows.filter((r) => r.order_id === 2);
+        const cancelled = mine.filter((r) => r.kind === 'cancellation');
+        return {
+          never_entered: neverEntered(cancelled, result.sales),
+          refund: mine.find((r) => r.kind === 'refund')!,
+          sale: result.sales.get(2)!,
+        };
+      };
+
+      it('solo un abono en efectivo: «nunca entró» descuenta lo abonado', async () => {
+        const { never_entered, refund, sale: context } = await read(
+          [abono()], [], { amount: '10000', ar_method: 'cash', payment_is_cash: true },
+        );
+        expect(never_entered).toBe(16600);
+        expect(refund).toMatchObject({ refund_other: 0, refund_paid_by: ['Efectivo'] });
+        expect(context).toMatchObject({
+          collector: { id: 7, name: 'Ana Ruiz' }, payment_methods: ['Efectivo'], paid_in_cash: true,
+        });
+      });
+
+      it('cuota inicial en efectivo y abono por transferencia: la transferencia es «otros medios»', async () => {
+        const initial = {
+          id: 1, order_id: 2, paid_at: at('16:00'), collector_id: 7, collector_name: 'Ana Ruiz',
+          method: 'Efectivo', amount: '5000', is_cash: true,
+        };
+        const { never_entered, refund } = await read(
+          [abono({ method: 'bank_transfer' })], [initial],
+          { amount: '10000', ar_method: 'bank_transfer', payment_is_cash: false },
+        );
+        expect(never_entered).toBe(11600);
+        expect(refund).toMatchObject({ refund_other: 10000, refund_paid_by: ['Transferencia'] });
+      });
+
+      it('un abono con saldo a favor no dice que alguien recibió dinero', async () => {
+        const reference = 'Saldo a favor · pago en línea #9';
+        const { refund, sale: context } = await read(
+          [abono({ method: null, reference })], [],
+          { amount: '10000', ar_method: null, ar_reference: reference, payment_is_cash: null },
+        );
+        expect(refund).toMatchObject({ refund_other: 10000, refund_paid_by: ['Saldo a favor'] });
+        expect(context.collector).toMatchObject({ id: 0 });
+      });
+
+      it('no cuenta dos veces lo que ya está en los pagos de la venta', async () => {
+        await read([], [], { amount: '10000', ar_method: 'cash', payment_is_cash: true });
+        const { text, values } = queries.find((q) => /FROM ar_payments a/.test(q.text))!;
+        expect(text).toContain('a.payment_id IS NULL');
+        expect(text.replace(/\s+/g, ' ')).toContain('own.order_id = ar.source_id AND a.reference = ?::text || own.id::text');
+        expect(values).toContain('Saldo a favor · pago en línea #');
+      });
     });
 
     it('una cancelación que ninguna caja puede reclamar se cuenta aparte', async () => {

@@ -35,6 +35,8 @@ import {
   REVERSAL_REASON_LABELS,
 } from '../../utils/reversal-reason.util';
 import { type OrderSessions, sessionOfCancellation, type SessionWindow } from './cash-session-attribution';
+import { cashMethodLabel } from '../../../cash-registers/sessions/sales-by-method.util';
+import { SURPLUS_ABONO_REFERENCE } from '../../../payments/utils/credit-payment-legs.util';
 import { paysOriginalMethod, type RefundPayout, splitRefund } from './refund-split.util';
 import { buildReviewSignals } from './sale-reversals.signals';
 import {
@@ -151,6 +153,9 @@ interface RefundRow {
   person_id: number | null;
   person_name: string | null;
   payment_id: number | null;
+  ar_payment_id: number | null;
+  ar_method: string | null;
+  ar_reference: string | null;
   payment_paid_at: Date | null;
   payment_method: string | null;
   payment_is_cash: boolean | null;
@@ -183,7 +188,7 @@ interface SaleRow {
 }
 
 interface PaymentRow {
-  id: number;
+  id: number | null;
   order_id: number;
   paid_at: Date | null;
   collector_id: number | null;
@@ -191,6 +196,17 @@ interface PaymentRow {
   method: string | null;
   amount: Money;
   is_cash: boolean;
+}
+
+/** Collection registered in Cartera, which leaves no row in `payments`. */
+interface ReceivableCollectionRow {
+  order_id: number;
+  paid_at: Date;
+  amount: Money;
+  method: string | null;
+  reference: string | null;
+  collector_id: number | null;
+  collector_name: string | null;
 }
 
 interface RefundLineRow {
@@ -774,13 +790,16 @@ export class SaleReversalsAnalyticsService {
       this.read<RefundRow>(Prisma.sql`
         SELECT r.id, r.order_id, r.created_at, r.amount, r.tax_refund,
           r.withholding_reversed, r.reason, r.payment_id, r.refund_method, u.id AS person_id, ${fullName('u')} AS person_name,
-          p.paid_at AS payment_paid_at,
+          r.ar_payment_id, a.payment_method AS ar_method, a.reference AS ar_reference,
+          COALESCE(p.paid_at, a.payment_date) AS payment_paid_at,
           COALESCE(spm.display_name, sys.display_name) AS payment_method,
-          (sys.type::text = 'cash') AS payment_is_cash, s.closed_at AS session_closed_at
+          COALESCE(sys.type::text = 'cash', a.payment_method = 'cash') AS payment_is_cash,
+          s.closed_at AS session_closed_at
         FROM refunds r
         JOIN orders o ON o.id = r.order_id
         LEFT JOIN users u ON u.id = r.processed_by_user_id
-        LEFT JOIN payments p ON p.id = r.payment_id
+        LEFT JOIN ar_payments a ON a.id = r.ar_payment_id
+        LEFT JOIN payments p ON p.id = COALESCE(r.payment_id, a.payment_id)
         LEFT JOIN store_payment_methods spm ON spm.id = p.store_payment_method_id
         LEFT JOIN system_payment_methods sys ON sys.id = spm.system_payment_method_id
         LEFT JOIN cash_register_sessions s ON s.id = r.cash_session_id
@@ -945,6 +964,8 @@ export class SaleReversalsAnalyticsService {
           ...refund,
           amount: num(refund.amount),
           withholding: num(refund.withholding_reversed),
+          payment_method:
+            refund.payment_method ?? receivableMethod(refund.ar_method, refund.ar_reference),
         },
         sales.get(refund.order_id),
         payouts.get(refund.order_id) ?? [],
@@ -1267,7 +1288,7 @@ export class SaleReversalsAnalyticsService {
     refunds: readonly RefundRow[],
   ): Promise<Map<number, SaleContext>> {
     if (!orderIds.length) return new Map();
-    const [orders, payments, closings] = await Promise.all([
+    const [orders, salePayments, collections, closings] = await Promise.all([
       this.read<SaleRow>(Prisma.sql`
         SELECT o.id, o.order_number, o.created_at, o.state::text AS state, o.grand_total,
           COALESCE(${fullName('c')}, o.customer_alias, o.contact_name) AS customer_name,
@@ -1307,6 +1328,23 @@ export class SaleReversalsAnalyticsService {
             ))
           )
         ORDER BY COALESCE(p.paid_at, p.created_at), p.id`),
+      // With `payment_id` the money is already in the query above. So is the
+      // surplus of an online payment when it was applied to its own sale.
+      this.read<ReceivableCollectionRow>(Prisma.sql`
+        SELECT ar.source_id AS order_id, a.payment_date AS paid_at, a.amount,
+          a.payment_method AS method, a.reference,
+          u.id AS collector_id, ${fullName('u')} AS collector_name
+        FROM ar_payments a
+        JOIN accounts_receivable ar ON ar.id = a.accounts_receivable_id
+        LEFT JOIN users u ON u.id = a.created_by
+        WHERE ar.store_id = ${storeId} AND ar.source_id = ANY(${orderIds}::int[])
+          AND ar.source_type IN ('credit_sale', 'order') AND a.payment_id IS NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM payments own
+            WHERE own.order_id = ar.source_id
+              AND a.reference = ${SURPLUS_ABONO_REFERENCE}::text || own.id::text
+          )
+        ORDER BY a.payment_date, a.id`),
       this.read<{ order_id: number; closed_at: Date }>(Prisma.sql`
         SELECT DISTINCT m.order_id, s.closed_at
         FROM cash_register_movements m
@@ -1338,6 +1376,23 @@ export class SaleReversalsAnalyticsService {
         },
       ]),
     );
+    const payments: PaymentRow[] = [
+      ...salePayments,
+      ...collections.map((c) => {
+        // Paid with a credit the customer had: that person received no money.
+        const credit = isCustomerCredit(c.method, c.reference);
+        return {
+          id: null,
+          order_id: c.order_id,
+          paid_at: c.paid_at,
+          collector_id: credit ? null : c.collector_id,
+          collector_name: credit ? null : c.collector_name,
+          method: receivableMethod(c.method, c.reference),
+          amount: c.amount,
+          is_cash: c.method === 'cash',
+        };
+      }),
+    ].sort((a, b) => (a.paid_at?.getTime() ?? 0) - (b.paid_at?.getTime() ?? 0));
     for (const p of payments) {
       const sale = sales.get(p.order_id);
       if (!sale) continue;
@@ -1372,6 +1427,15 @@ export class SaleReversalsAnalyticsService {
 }
 
 // --------------------------------------------------------------- pure helpers
+
+const isCustomerCredit = (method: string | null, reference: string | null): boolean =>
+  !method && !!reference?.startsWith(SURPLUS_ABONO_REFERENCE);
+
+/** Method of a Cartera collection; `null` = nobody said which. */
+function receivableMethod(method: string | null, reference: string | null): string | null {
+  if (isCustomerCredit(method, reference)) return cashMethodLabel('store_credit');
+  return method ? cashMethodLabel(method) : null;
+}
 
 function emptyRow(): ReversalRow {
   return {
