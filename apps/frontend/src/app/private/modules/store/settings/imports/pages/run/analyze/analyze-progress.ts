@@ -1,29 +1,53 @@
 import type { ImportProgressEvent, ImportRunView } from '../../../../../../../../shared/constants/imports-contract';
-import { IMPORT_ANALYZE_STAGES, type ImportAnalyzeStage } from '../../../constants/copy/analyze';
+import {
+  IMPORT_ANALYZE_AI_STAGES,
+  IMPORT_ANALYZE_STAGES,
+  type ImportAnalyzeStage,
+} from '../../../constants/copy/analyze';
 
 const KEY_PREFIX = 'imports.progress.';
 const SLOW_SUFFIX = '.slow';
 
+/** Waiting for its turn to read with AI: the stage is «Leer con IA» only if this import has pages for it. */
+const QUEUED = 'queued';
+
+/** Stages on screen: «Leer con IA» only when some page needs it (§14.4). */
+export const analyzeStages = (withAi: boolean): readonly ImportAnalyzeStage[] =>
+  withAi ? IMPORT_ANALYZE_AI_STAGES : IMPORT_ANALYZE_STAGES;
+
 /** Where the analysis is, from the `message_key` of the server (§13.1). */
 export interface AnalyzePosition {
-  /** Index in `IMPORT_ANALYZE_STAGES`. */
+  /** Index in `analyzeStages`. */
   index: number;
   stage: ImportAnalyzeStage;
   /** The stage already lasts twice its estimate. */
   slow: boolean;
 }
 
-/** Any other key (just started, waiting for its turn) is the first stage. */
-export function analyzePosition(messageKey: string): AnalyzePosition {
+/** Another import of the store is being read with AI; this one waits for its turn. */
+export const analyzeQueued = (messageKey: string): boolean => messageKey === KEY_PREFIX + QUEUED;
+
+/** Any other key (just started) is the first stage. */
+export function analyzePosition(messageKey: string, withAi = false): AnalyzePosition {
   const slow = messageKey.endsWith(SLOW_SUFFIX);
   const key = messageKey.startsWith(KEY_PREFIX)
     ? messageKey.slice(KEY_PREFIX.length, slow ? -SLOW_SUFFIX.length : undefined)
     : '';
+  const wanted = key === QUEUED ? 'reading_ai' : key;
+  const stages = analyzeStages(withAi);
   const index = Math.max(
     0,
-    IMPORT_ANALYZE_STAGES.findIndex((stage) => stage === key),
+    stages.findIndex((stage) => stage === wanted),
   );
-  return { index, stage: IMPORT_ANALYZE_STAGES[index], slow };
+  return { index, stage: stages[index], slow };
+}
+
+/** The import has pages read, being read or waiting to be read with AI. */
+export function analyzeReadsWithAi(
+  view: Pick<ImportRunView, 'needs_input_reason' | 'ai_consent' | 'message_key'>,
+): boolean {
+  if (view.needs_input_reason === 'ai_quota' || view.message_key.startsWith(`${KEY_PREFIX}reading_ai`)) return true;
+  return !!view.ai_consent?.accepted_at && view.ai_consent.mode !== 'skip';
 }
 
 /** Progress inside one stage of one analysis (`revision` changes with each analysis). */
@@ -40,15 +64,26 @@ export function stagePercentOf(
   event: ImportProgressEvent | null,
 ): AnalyzeStagePercent | null {
   if (!event || event.status !== 'analyzing' || event.public_id !== view.public_id) return null;
-  return { public_id: view.public_id, revision: view.revision, stage: event.stage, percent: event.percent };
+  // The AI lane reports the stage `reading`; its key tells it apart.
+  const { stage } = analyzePosition(event.message_key, true);
+  return {
+    public_id: view.public_id,
+    revision: view.revision,
+    stage: stage === 'reading_ai' ? stage : event.stage,
+    percent: event.percent,
+  };
 }
 
 /**
  * The ONE bar: the server reports 0..100 per stage, so each stage is an equal
  * part of the whole and the bar never goes back to 0 between stages.
  */
-export function analyzeOverallPercent(index: number, stagePercent: number): number {
-  return Math.floor((index * 100 + stagePercent) / IMPORT_ANALYZE_STAGES.length);
+export function analyzeOverallPercent(
+  index: number,
+  stagePercent: number,
+  stages: number = IMPORT_ANALYZE_STAGES.length,
+): number {
+  return Math.floor((index * 100 + stagePercent) / stages);
 }
 
 const STORAGE_KEY = 'vendix.imports.analyze-progress';

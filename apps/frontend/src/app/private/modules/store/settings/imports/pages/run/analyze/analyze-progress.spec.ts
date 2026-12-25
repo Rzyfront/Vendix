@@ -12,6 +12,14 @@ describe('Avance del análisis (u5-02a, §13.1)', () => {
     }
   });
 
+  it('«Leer con IA» solo es una etapa cuando hay páginas para la IA; en cola también lo es', () => {
+    expect(analyzePosition('imports.progress.reading_ai', true)).toEqual({ index: 1, stage: 'reading_ai', slow: false });
+    expect(analyzePosition('imports.progress.queued', true).stage).toBe('reading_ai');
+    expect(analyzePosition('imports.progress.queued').stage).toBe('reading');
+    expect(analyzePosition('imports.progress.validating', true).index).toBe(5);
+    expect(analyzeOverallPercent(1, 50, 6)).toBe(25);
+  });
+
   it('el avance total nunca baja al cambiar de etapa', () => {
     expect(analyzeOverallPercent(0, 0)).toBe(0);
     expect(analyzeOverallPercent(1, 100)).toBe(analyzeOverallPercent(2, 0));

@@ -425,6 +425,37 @@ describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
     expect(http.match(`${BASE}/imp_test_1/analyze`).length).toBe(0);
   });
 
+  /** Sube un archivo que ya está en otra importación abierta y el servidor lo rechaza. */
+  const refuseDuplicate = async (message: string, details: object): Promise<void> => {
+    await harness.navigateByUrl('/admin/settings/imports/new');
+    await render();
+    drop([xlsx('a.xlsx')]);
+    (await next({ method: 'POST', url: BASE })).flush(ok(importRunViewFixture()));
+    (await next({ method: 'POST', url: `${BASE}/imp_test_1/sources` })).flush(
+      { error_code: 'IMPORT_RUN_STATE_CONFLICT', message, details: { reason: 'duplicate_active', ...details } },
+      { status: 409, statusText: 'Conflict' },
+    );
+    (await next({ method: 'GET', url: `${BASE}/imp_test_1` })).flush(ok(importRunViewFixture()));
+    await render();
+  };
+
+  it('un archivo que ya está en otra importación abierta: el motivo y el enlace a esa importación', async () => {
+    const message = 'Este archivo ya está en la importación #41, que sigue abierta. Continúa en ella.';
+    await refuseDuplicate(message, { run_public_id: 'imp_41', run_number: 41 });
+    expect(step().textContent).toContain(message);
+    expect(step().textContent).not.toContain('No pudimos subir este archivo');
+    const link = step().querySelector<HTMLAnchorElement>('li a')!;
+    expect(link.textContent!.trim()).toBe('Abrir la importación #41');
+    expect(link.getAttribute('href')).toBe('/admin/settings/imports/imp_41');
+  });
+
+  it('si no puede abrir esa importación, el motivo sin enlace', async () => {
+    const message = 'Otra persona de la tienda tiene este archivo en una importación que sigue abierta.';
+    await refuseDuplicate(message, {});
+    expect(step().textContent).toContain(message);
+    expect(step().querySelector('li a')).toBeNull();
+  });
+
   it('otro fallo al subir conserva el texto general, sin el detalle técnico', async () => {
     await harness.navigateByUrl('/admin/settings/imports/new');
     await render();

@@ -1,6 +1,6 @@
 import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 import { Router } from '@angular/router';
-import { Subscription, firstValueFrom } from 'rxjs';
+import { type Observable, Subscription, firstValueFrom } from 'rxjs';
 
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import {
@@ -23,8 +23,10 @@ import {
 } from '../../../../../../shared/constants/imports-contract';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { IMPORT_FILE_ERROR_COPY, IMPORT_UPLOAD_COPY, IMPORT_COMMON_COPY } from '../constants/copy/common';
+import { IMPORT_AI_COPY } from '../constants/copy/analyze';
 import { IMPORT_REVIEW_COPY } from '../constants/copy/review';
 import { IMPORTS_BASE_ROUTE, isValidImportReturn } from '../constants/import-return';
+import { AnalyzeApi, type ImportAiAnswerResult, type ImportAiReadAnswer } from '../services/analyze.api';
 import { ImportRunApi, importFileExtension } from '../services/import-run.api';
 import { ImportProgressSse } from '../services/import-progress.sse';
 import { IMPORT_IN_FLIGHT_STATUSES } from './import-run-screen';
@@ -40,6 +42,8 @@ export interface ImportLocalFile {
   /** What happened and what to do, for `rejected` and `failed`. */
   error: string | null;
   source_id: number | null;
+  /** The file is already in another import this person can open. */
+  open_import?: { public_id: string; number: number | null } | null;
 }
 
 /** Query params the importer reads on entry (§14.2, §10.4). */
@@ -85,12 +89,47 @@ const maxBytesOf = (format: ImportFormatClass): number => {
 
 const megabytes = (bytes: number): string => `${Math.round(bytes / (1024 * 1024))} MB`;
 
-/** What the server says when the scope refuses a file (format off, text without columns); else the generic text. */
-const uploadErrorText = (error: unknown): string => {
+/**
+ * Why the server refused a file, when it says something the person can act on:
+ * the scope (format off, text without columns) or the same file in another
+ * open import, with that import when this person can open it. Else the generic text.
+ */
+const uploadFailure = (error: unknown): Pick<ImportLocalFile, 'error' | 'open_import'> => {
   const { details, devMessage } = parseApiError(error);
   const reason: unknown = details?.reason;
-  const refused = IMPORT_SCOPE_REJECTIONS.some((rejection) => rejection === reason);
-  return refused && devMessage ? devMessage : IMPORT_UPLOAD_COPY.uploadFailed;
+  const duplicate = reason === 'duplicate_active';
+  const refused = duplicate || IMPORT_SCOPE_REJECTIONS.some((rejection) => rejection === reason);
+  if (!refused || !devMessage) return { error: IMPORT_UPLOAD_COPY.uploadFailed, open_import: null };
+  const publicId: unknown = duplicate ? details.run_public_id : null;
+  const number: unknown = details.run_number;
+  return {
+    error: devMessage,
+    open_import:
+      typeof publicId === 'string' && publicId
+        ? { public_id: publicId, number: typeof number === 'number' ? number : null }
+        : null,
+  };
+};
+
+/** The import waits for the person about AI: permission or pause (§13.2). */
+export const importWaitsForAi = (view: Pick<ImportRunView, 'status' | 'needs_input_reason'>): boolean =>
+  view.status === 'needs_input' && (view.needs_input_reason === 'ai_consent' || view.needs_input_reason === 'ai_quota');
+
+/** Why the answer about AI was not saved, in words the person can act on. */
+const aiAnswerErrorText = (error: unknown): string => {
+  const { errorCode, devMessage } = parseApiError(error);
+  switch (errorCode) {
+    case 'IMPORT_RUN_REVISION_CONFLICT':
+      return IMPORT_AI_COPY.answerChanged;
+    case 'IMPORT_AI_RANGE_INVALID':
+      return IMPORT_AI_COPY.answerPages;
+    case 'IMPORT_AI_QUOTA_STILL_PAUSED':
+      return IMPORT_AI_COPY.answerNoBalance;
+    case 'IMPORT_RUN_STATE_CONFLICT':
+      return devMessage || IMPORT_AI_COPY.answerChanged;
+    default:
+      return IMPORT_AI_COPY.answerError;
+  }
 };
 
 /** A source with something the person must see before analyzing (§14.4). */
@@ -113,6 +152,7 @@ export const IMPORT_SSE_FAILURES_BEFORE_NOTICE = 3;
 @Injectable()
 export class ImportRunStore {
   private readonly api = inject(ImportRunApi);
+  private readonly analyzeApi = inject(AnalyzeApi);
   private readonly sse = inject(ImportProgressSse);
   private readonly router = inject(Router);
   private readonly toast = inject(ToastService);
@@ -123,7 +163,7 @@ export class ImportRunStore {
   private readonly progressSig = signal<ImportProgressEvent | null>(null);
   private readonly connectionLostSig = signal(false);
   private readonly autoStartingSig = signal(false);
-  private readonly busySig = signal<'create' | 'analyze' | 'discard' | 'hint' | null>(null);
+  private readonly busySig = signal<'create' | 'analyze' | 'ai' | 'discard' | 'hint' | null>(null);
   private readonly entrySig = signal<{
     context: ImportTargetKey | null;
     movement: MovementKind | null;
@@ -266,7 +306,8 @@ export class ImportRunStore {
   /**
    * Drop, picker, paste or «Pegar texto». The import is created with the
    * first file; when the whole batch is stored and no file brings a notice
-   * (`error`, `duplicate_of`, `row_limit`) the analysis starts on its own.
+   * (`error`, `duplicate_of`, `row_limit`) the analysis starts on its own;
+   * the same when they join an import that waits for the person about AI.
    */
   async addFiles(files: readonly File[]): Promise<void> {
     if (files.length === 0) return;
@@ -293,8 +334,13 @@ export class ImportRunStore {
       await this.refresh();
       const current = this.viewSig();
       // Another batch still uploading decides when it finishes (§14.4: the whole batch stored).
-      if (!current || current.status !== 'uploaded' || this.uploading()) return;
-      if (batchClean && !current.sources.some(importSourceHasNotice)) await this.analyze();
+      if (!current || this.uploading()) return;
+      const added = importWaitsForAi(current)
+        ? current.sources.filter((source) => source.status === 'pending_analysis')
+        : current.status === 'uploaded'
+          ? current.sources
+          : [];
+      if (batchClean && added.length > 0 && !added.some(importSourceHasNotice)) await this.analyze();
     } finally {
       this.autoStartingSig.set(false);
     }
@@ -387,6 +433,8 @@ export class ImportRunStore {
         revision: started.revision,
         needs_input_reason: null,
       });
+      // The last stage of the previous analysis says nothing about this one.
+      this.progressSig.set(null);
       this.filesSig.set([]);
       void this.refresh();
     } catch (error) {
@@ -396,6 +444,46 @@ export class ImportRunStore {
       } else {
         this.toast.error(IMPORT_UPLOAD_COPY.analyzeError);
       }
+    } finally {
+      this.busySig.set(null);
+    }
+  }
+
+  /** Permission to read with AI: read (all or some pages), later or without AI. `null` when it was not saved. */
+  readWithAi(answer: ImportAiReadAnswer): Promise<ImportAiAnswerResult | null> {
+    return this.answerAi((view) => this.analyzeApi.read(view.public_id, view.revision, answer));
+  }
+
+  /** «Reanudar ahora» / «Reanudar a las 15:40». Only ever called from a click of the person (SP8). */
+  resumeAi(atReset: boolean): Promise<ImportAiAnswerResult | null> {
+    return this.answerAi((view) => this.analyzeApi.resume(view.public_id, view.revision, atReset));
+  }
+
+  private async answerAi(
+    send: (view: ImportRunView) => Observable<ImportAiAnswerResult>,
+  ): Promise<ImportAiAnswerResult | null> {
+    const view = this.viewSig();
+    if (!view || this.busySig()) return null;
+    const visit = this.visit;
+    this.busySig.set('ai');
+    try {
+      const result = await firstValueFrom(send(view));
+      if (visit !== this.visit) return null;
+      const { status, revision, needs_input_reason } = result;
+      this.progressSig.set(null);
+      this.patchView({
+        status,
+        revision,
+        needs_input_reason,
+        ...(status === 'analyzing' ? { eta_range: null, message_key: 'imports.progress.reading_ai' } : {}),
+      });
+      void this.refresh();
+      return result;
+    } catch (error) {
+      if (visit !== this.visit) return null;
+      await this.refresh();
+      this.toast.error(aiAnswerErrorText(error));
+      return null;
     } finally {
       this.busySig.set(null);
     }
@@ -577,7 +665,7 @@ export class ImportRunStore {
         },
         error: (error: unknown) => {
           this.uploads.delete(fileId);
-          update({ status: 'failed', error: uploadErrorText(error) });
+          update({ status: 'failed', ...uploadFailure(error) });
           resolve(false);
         },
         complete: () => {
