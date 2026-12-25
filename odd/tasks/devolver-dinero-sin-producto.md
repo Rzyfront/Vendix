@@ -38,3 +38,5 @@ sin que el cliente devuelva el producto, para que no quede debiendo una plata qu
   reportes, caja, nota crédito, Vex y pantalla. Migraciones `20270605120000` y `20270605120100`.
 - Un cobro parcial que no guardó su porción de venta puede dejar 1 centavo de redondeo entre base
   e IVA; el dinero y el total cuadran exactos.
+- 2026-12-25: «Ganancias» reconoce costo e IVA por avance acumulado de lo pagado, así los días no
+  suman más del 100 %. Cancelar un producto se lleva su parte del descuento por devolución.

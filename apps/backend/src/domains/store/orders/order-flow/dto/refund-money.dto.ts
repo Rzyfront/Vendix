@@ -40,9 +40,8 @@ export class CreateMoneyRefundDto extends PreviewMoneyRefundDto {
   reason!: string;
 
   /** Lo pagado que vio la persona: si otra devolución o cobro lo cambió, no se repite. */
-  @IsOptional()
   @IsNumber()
-  expected_paid?: number;
+  expected_paid!: number;
 }
 
 /** QUI-1397 — dejar como descuento una devolución que dejó el pedido debiendo. */

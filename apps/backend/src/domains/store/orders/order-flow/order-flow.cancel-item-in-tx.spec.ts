@@ -177,4 +177,49 @@ describe('OrderFlowService — cancelOrderItemInTx / recalc (QUI-650)', () => {
     const select = tx.order_items.findMany.mock.calls[0][0].select;
     expect(select).toMatchObject({ tax_amount_item: true, quantity: true, weight: true, price_unit_quantity: true });
   });
+
+  describe('QUI-1397: cancelar un producto cuando hay dinero devuelto como descuento', () => {
+    // Dos productos de $50.000; de los $50.000 pagados se devolvieron $20.000 como
+    // descuento, repartidos entre los dos: cada uno vale $40.000 (33.613,45 + 6.386,55).
+    const LINE = {
+      total_price: 42016.81, discount_amount: 8403.36, quantity: 1,
+      order_item_taxes: [{ tax_amount: 6386.55 }],
+    };
+    const cancelOne = async (order_discount_amount: number | null) => {
+      const { service, tx, order, recalc } = build();
+      recalc.mockRestore();
+      jest.spyOn(service as any, 'syncPendingCodAmountInTx').mockResolvedValue(undefined);
+      const update = jest.fn().mockResolvedValue({});
+      // La cancelada se lee por id; la que queda, por no estar cancelada.
+      tx.order_items.findMany = jest.fn().mockResolvedValue([LINE]);
+      tx.orders = { update, findFirst: jest.fn().mockResolvedValue({ discount_amount: 16806.72 }) };
+      tx.refunds = {
+        findMany: jest.fn().mockResolvedValue([{
+          id: 1, payment_id: 9, state: 'completed', amount: 20000, order_discount_amount,
+          subtotal_refund: 0, tax_refund: 0, shipping_refund: 0, refund_items: [],
+        }]),
+      };
+      await service.cancelOrderItemInTx(tx, {
+        order: {
+          ...order, discount_amount: 16806.72, shipping_cost: 0, tip_amount: 0,
+          payments: [{ id: 9, state: 'succeeded', amount: 50000, withheld_amount: 0 }],
+        },
+        orderItemId: ITEM_ID, reason: 'cliente cambió',
+      });
+      return update.mock.calls[0][0].data;
+    };
+
+    it('se lleva su parte: el otro sigue valiendo $40.000 y se deben $10.000', async () => {
+      const data = await cancelOne(20000);
+      expect(Number(data.discount_amount)).toBe(8403.36);
+      expect(Number(data.grand_total)).toBeCloseTo(40000, 2);
+      expect(Number(data.remaining_balance)).toBeCloseTo(10000, 2);
+    });
+
+    it('sin descuento por devolución, el descuento de la orden no cambia', async () => {
+      const data = await cancelOne(null);
+      expect(data.discount_amount).toBeUndefined();
+      expect(Number(data.grand_total)).toBeCloseTo(48403.36 - 16806.72, 2);
+    });
+  });
 });

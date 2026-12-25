@@ -65,6 +65,7 @@ src/common/ai-ingest/extraction/ai-extraction.log-context.spec.ts
 src/common/ai-ingest/images/image-prep.spec.ts
 src/common/ai-ingest/sheets/sheet-parser.service.spec.ts
 src/common/ai-scan-jobs/ai-sync-scan-endpoints.retired.spec.ts
+src/common/helpers/store-visibility.coverage.spec.ts
 src/common/services/fiscal-invoice-threshold.service.spec.ts
 src/common/services/fiscal-status.checklist-sources.spec.ts
 src/common/services/s3.service.multipart.spec.ts
@@ -85,6 +86,7 @@ src/domains/ecommerce/workflows-public/workflow-public-form.p3.spec.ts
 src/domains/ecommerce/workflows-public/workflow-public-form.service.spec.ts
 src/domains/ecommerce/workflows-public/workflow-tracking.spec.ts
 src/domains/fiscal-operations/services/fiscal-config-checklist.service.spec.ts
+src/domains/fiscal-operations/services/tax-declaration-excluded.spec.ts
 src/domains/organization/api-partner/documents/documents.service.spec.ts
 src/domains/organization/api-partner/documents/dto/documents.dto.spec.ts
 src/domains/organization/inventory/adjustments/org-adjustments.service.spec.ts
@@ -97,6 +99,8 @@ src/domains/platform-crm/platform-permission-assignment.spec.ts
 src/domains/received-documents/services/document-email-sqs-consumer.service.spec.ts
 src/domains/received-documents/services/received-document-pages.service.spec.ts
 src/domains/store/accounting/auto-entries/accounting-events.listener.spec.ts
+src/domains/store/accounting/auto-entries/auto-entry.pos-credit-note-lane.spec.ts
+src/domains/store/accounting/auto-entries/auto-entry.refund-withholding-reversal.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.return-lanes.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.settlement-provision.spec.ts
 src/domains/store/accounting/auto-entries/manual-refund-accounting.util.spec.ts
@@ -260,7 +264,9 @@ src/domains/store/orders/order-flow/services/refund-coverage.service.spec.ts
 src/domains/store/orders/order-flow/services/refund-dish.spec.ts
 src/domains/store/orders/order-flow/services/refund-flow.history.spec.ts
 src/domains/store/orders/order-flow/services/refund-flow.service.spec.ts
+src/domains/store/orders/order-flow/services/refund-lifecycle.spec.ts
 src/domains/store/orders/order-flow/services/refund-methods.service.spec.ts
+src/domains/store/orders/order-flow/services/refund-money.spec.ts
 src/domains/store/orders/order-flow/services/refund-original-wompi.spec.ts
 src/domains/store/orders/order-flow/services/refund-resolve.spec.ts
 src/domains/store/orders/order-flow/services/refund-ticket.service.spec.ts
@@ -288,6 +294,7 @@ src/domains/store/orders/purchase-orders/purchase-orders.service.spec.ts
 src/domains/store/orders/purchase-orders/purchase-orders.uom-config.spec.ts
 src/domains/store/orders/services/order-sse.service.spec.ts
 src/domains/store/orders/shared/cancellation-refund-split.util.spec.ts
+src/domains/store/orders/shared/order-arithmetic.guard.spec.ts
 src/domains/store/orders/shared/pending-balance.util.spec.ts
 src/domains/store/orders/utils/invoice-lock.util.spec.ts
 src/domains/store/payment-links/payment-links.service.spec.ts
@@ -305,6 +312,8 @@ src/domains/store/payments/payments.service.spec.ts
 src/domains/store/payments/payments.service.table-promo.spec.ts
 src/domains/store/payments/services/credit-online-leg-settlement.spec.ts
 src/domains/store/payments/services/direct-refund-accounting.spec.ts
+src/domains/store/payments/services/payment-gateway-pos-reserved.spec.ts
+src/domains/store/payments/services/payment-gateway.bank-account.spec.ts
 src/domains/store/payments/services/payment-gateway.history.spec.ts
 src/domains/store/payments/services/webhook-credit-table.spec.ts
 src/domains/store/payments/services/webhook-handler.service.spec.ts
