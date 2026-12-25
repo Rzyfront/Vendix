@@ -21,6 +21,7 @@ import {
 } from '../../../../../shared/components';
 import { formatStoreDateTime } from '../../../../../shared/utils/date.util';
 import {
+  MCP_CHANGES_LISTED,
   MCP_CHANGES_ROUTE,
   type McpChange,
   type McpChangeSettings,
@@ -86,6 +87,11 @@ import {
                 </li>
               }
             </ul>
+            @if (rows().length >= listed) {
+              <p class="text-xs text-text-secondary">
+                Se muestran los {{ listed }} más recientes.
+              </p>
+            }
           } @else {
             <p
               class="rounded-2xl border border-border bg-surface p-6 text-center text-sm text-text-secondary"
@@ -115,6 +121,7 @@ export class McpChangesListComponent {
   private readonly destroyRef = inject(DestroyRef);
 
   protected readonly route = MCP_CHANGES_ROUTE;
+  protected readonly listed = MCP_CHANGES_LISTED;
   readonly settings = signal<McpChangeSettings | null>(null);
   private readonly changes = signal<McpChange[]>([]);
   protected readonly error = signal('');

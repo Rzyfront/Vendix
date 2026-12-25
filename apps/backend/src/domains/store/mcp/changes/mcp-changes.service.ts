@@ -38,10 +38,12 @@ import { LateWithholdingService } from '../../withholding-tax/late-withholding.s
 import type { McpSession } from '../auth/mcp-principal.service';
 import { redactSecretText } from '../catalog/mcp-output';
 import {
+  MCP_CHANGE_STUCK_MINUTES,
   MCP_CHANGE_TTL_MINUTES,
   MCP_CHANGES_PATH,
   MCP_CONNECT_PERMISSION,
   MCP_MAX_PENDING_CHANGES,
+  MCP_PANEL_PLACE,
   MCP_PROPOSE_SCOPE,
 } from '../mcp.constants';
 import { mcpException } from '../mcp-error';
@@ -127,7 +129,7 @@ export class McpChangesService {
     now = new Date(),
   ): Promise<ProposalResult> {
     if (session.changes === 'off_in_store') {
-      return no('CHANGES_DISABLED', 'Esta tienda no permite proponer cambios desde una IA. Se enciende en Vendix, en Conexiones.');
+      return no('CHANGES_DISABLED', `Esta tienda no permite proponer cambios desde una IA. Se enciende en Vendix, en ${MCP_PANEL_PLACE}.`);
     }
     if (session.changes !== 'on') {
       return no('CHANGES_NOT_ALLOWED', 'Esta conexión solo consulta. Para proponer cambios, la persona crea otra conexión que lo permita.');
@@ -144,8 +146,6 @@ export class McpChangesService {
     const request_hash = createHash('sha256')
       .update(canonicalJson({ action, args }))
       .digest('hex');
-    const same = await this.findSame(this.prisma, session, request_hash, now);
-    if (same) return this.proposed(session, same, true);
 
     let prepared: { change: PreparedChange; summary: string };
     try {
@@ -160,6 +160,7 @@ export class McpChangesService {
     }
 
     const { change, summary } = prepared;
+    const preview_hash = toolPreviewHash(change.preview);
     const saved = await this.prisma.$transaction(
       async (tx: Prisma.TransactionClient) => {
         // Toma la llave: propuestas a la vez se cuentan una por una, y una
@@ -169,8 +170,21 @@ export class McpChangesService {
           data: { last_used_at: now },
         });
         if (count === 0) return 'revoked' as const;
-        const repeated = await this.findSame(tx, session, request_hash, now);
-        if (repeated) return { row: repeated, repeated: true };
+        const same = await this.findSame(tx, session, request_hash, now);
+        if (same?.preview_hash === preview_hash && same.summary === summary) {
+          return { row: same, repeated: true };
+        }
+        if (same) {
+          // Lo que mostraba ya no es lo que hay: aprobarlo no serviría.
+          await tx.mcp_change_requests.updateMany({
+            where: { id: same.id, status: 'pending' },
+            data: {
+              status: 'superseded',
+              finished_at: now,
+              result: 'Los datos cambiaron y se propuso otra vez con los actuales.',
+            },
+          });
+        }
         const waiting = await tx.mcp_change_requests.count({
           where: { api_key_id: session.api_key_id, status: 'pending', expires_at: { gt: now } },
         });
@@ -183,7 +197,7 @@ export class McpChangesService {
             action,
             arguments: change.args as Prisma.InputJsonObject,
             summary,
-            preview_hash: toolPreviewHash(change.preview),
+            preview_hash,
             request_hash,
             expires_at: new Date(now.getTime() + MCP_CHANGE_TTL_MINUTES * 60_000),
           },
@@ -226,8 +240,23 @@ export class McpChangesService {
     return row && { ...toView(row, now), summary: summaryForAi(session, row) };
   }
 
+  /** Cómo quedaron los que propuso una conexión, para su actividad. */
+  async statusesOf(
+    store_id: number,
+    api_key_id: number,
+    ids: number[],
+    now = new Date(),
+  ): Promise<Map<number, McpChangeStatus>> {
+    if (!ids.length) return new Map();
+    const rows = await this.prisma.mcp_change_requests.findMany({
+      where: { id: { in: ids }, store_id, api_key_id },
+      include: ROW_INCLUDE,
+    });
+    return new Map(rows.map((row) => [row.id, statusOf(row, now)]));
+  }
+
   private findSame(
-    db: Pick<GlobalPrismaService, 'mcp_change_requests'> | Prisma.TransactionClient,
+    db: Prisma.TransactionClient,
     session: McpSession,
     request_hash: string,
     now: Date,
@@ -460,6 +489,7 @@ export class McpChangesService {
         resource: AuditResource.SETTINGS,
         resourceId: row.id,
         newValues: { action: row.action, connection_id: row.api_key_id, via, status },
+        metadata: { connection_name: row.api_key.name, status },
       });
     } catch (error) {
       this.logger.error(`MCP change ${row.id} not audited: ${(error as Error)?.name}`);
@@ -493,6 +523,12 @@ const LATE: Record<McpChangeStatus, string> = {
 };
 
 function statusOf(row: Row, now: Date): McpChangeStatus {
+  if (row.status === 'executing') {
+    const since = row.approved_at?.getTime() ?? 0;
+    return now.getTime() - since > MCP_CHANGE_STUCK_MINUTES * 60_000
+      ? 'unknown'
+      : 'executing';
+  }
   if (row.status !== 'pending') return row.status;
   if (row.expires_at <= now) return 'expired';
   const { revoked_at, expires_at } = row.api_key;
@@ -501,14 +537,19 @@ function statusOf(row: Row, now: Date): McpChangeStatus {
 
 function toView(row: Row, now: Date) {
   const [title, ...lines] = row.summary.split('\n');
+  const status = statusOf(row, now);
   return {
     id: row.id,
-    status: statusOf(row, now),
+    status,
     title,
     lines,
     store_name: row.store.name,
     connection_name: row.api_key.name,
-    result: row.result,
+    result:
+      row.result ??
+      (status === 'unknown'
+        ? 'No se pudo confirmar si quedó. Revísalo en Vendix antes de pedirlo otra vez.'
+        : null),
     approved_via: row.approved_via,
     created_at: row.created_at,
     expires_at: row.expires_at,

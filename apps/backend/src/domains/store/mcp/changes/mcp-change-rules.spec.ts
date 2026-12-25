@@ -91,7 +91,7 @@ describe('se mira qué datos trae, no solo el nombre', () => {
   });
 
   describe('cambiar los productos de una orden', () => {
-    const order = (payments: object[] = []) =>
+    const order = (payments: object[] = [], extra: object[] = []) =>
       ({
         orders: { findFirst: async () => ({ payments, refunds: [] }) },
         accounts_receivable: { findMany: async () => [] },
@@ -99,6 +99,7 @@ describe('se mira qué datos trae, no solo el nombre', () => {
           findMany: async () => [
             { product_id: 1, product_variant_id: null, quantity: 2 },
             { product_id: 2, product_variant_id: 7, quantity: 1 },
+            ...extra,
           ],
         },
       }) as never;
@@ -113,6 +114,14 @@ describe('se mira qué datos trae, no solo el nombre', () => {
       await expect(check([...items, { product_id: 3, quantity: 1 }])).resolves.toBeUndefined();
       await expect(check([items[0]])).rejects.toThrow(/Quitar productos/);
       await expect(check([{ product_id: 1, quantity: 1 }, items[1]])).rejects.toThrow(/Quitar productos/);
+    });
+
+    it('uno escrito a mano no se cambia por otro', async () => {
+      const db = order([], [{ product_id: null, product_variant_id: null, product_name: 'Torta', quantity: 1 }]);
+      const cake = { product_name: 'Torta', quantity: 1 };
+      const candle = { product_name: 'Vela', quantity: 1 };
+      await expect(check([...items, candle], db)).rejects.toThrow(/Quitar productos/);
+      await expect(check([...items, cake, candle], db)).resolves.toBeUndefined();
     });
 
     it('una orden con pagos, no', async () => {

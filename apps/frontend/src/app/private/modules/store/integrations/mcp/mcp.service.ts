@@ -3,6 +3,7 @@ import { Injectable, inject } from '@angular/core';
 import { Observable, map } from 'rxjs';
 
 import { environment } from '../../../../../../environments/environment';
+import type { McpChangeStatus } from '../mcp-changes/mcp-changes.service';
 
 /** See and use this section. The server checks it again on every request. */
 export const MCP_CONNECT_PERMISSION = 'store:integrations:mcp';
@@ -51,6 +52,8 @@ export interface McpActivity {
   id: number;
   title: string;
   outcome: 'ok' | 'error' | 'denied' | 'limited';
+  /** How the change it proposed ended up; `null` when it left none. */
+  change_status: McpChangeStatus | null;
   created_at: string;
 }
 

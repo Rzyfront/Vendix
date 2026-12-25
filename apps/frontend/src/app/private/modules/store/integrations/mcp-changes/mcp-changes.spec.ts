@@ -104,6 +104,21 @@ describe('Cambios propuestos por una IA', () => {
     expect(el.textContent).toContain('Reintentar');
   });
 
+  it('un enlace con número inválido lo dice y no se queda cargando', async () => {
+    params.next(convertToParamMap({ id: 'abc' }));
+    const { el } = await detail();
+    expect(api.get).not.toHaveBeenCalled();
+    expect(el.textContent).toContain('Ese enlace no es válido');
+    expect(el.textContent).not.toContain('Cargando');
+  });
+
+  it('con 50 cambios avisa que solo salen los más recientes', async () => {
+    api.list.and.returnValue(of(Array.from({ length: 50 }, (_, id) => ({ ...CHANGE, id: id + 1 }))));
+    const fixture = TestBed.createComponent(McpChangesListComponent);
+    await fixture.whenStable();
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('Se muestran los 50 más recientes');
+  });
+
   it('la lista pone primero los que esperan y enciende el permiso de la tienda', async () => {
     api.list.and.returnValue(of([{ ...CHANGE, id: 9, title: 'Viejo', status: 'applied' }, CHANGE]));
     const fixture = TestBed.createComponent(McpChangesListComponent);

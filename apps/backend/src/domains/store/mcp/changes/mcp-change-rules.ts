@@ -209,7 +209,12 @@ export async function assertChangeData(
   const now = countUnits(
     await db.order_items.findMany({
       where: { order_id, cancelled_at: null },
-      select: { product_id: true, product_variant_id: true, quantity: true },
+      select: {
+        product_id: true,
+        product_variant_id: true,
+        product_name: true,
+        quantity: true,
+      },
     }),
   );
   for (const [key, quantity] of now) {
@@ -224,7 +229,11 @@ export async function assertChangeData(
 function countUnits(rows: readonly unknown[]): Map<string, number> {
   const units = new Map<string, number>();
   for (const row of rows as Args[]) {
-    const key = `${Number(row.product_id) || 0}:${Number(row.product_variant_id) || 0}`;
+    const product_id = Number(row.product_id) || 0;
+    // Uno escrito a mano no tiene producto: lo distingue su nombre.
+    const key = product_id
+      ? `${product_id}:${Number(row.product_variant_id) || 0}`
+      : `:${String(row.product_name ?? '').trim()}`;
     units.set(key, (units.get(key) ?? 0) + (Number(row.quantity) || 0));
   }
   return units;

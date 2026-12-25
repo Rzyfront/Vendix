@@ -47,8 +47,10 @@ Todo vive en `apps/backend/src/domains/store/mcp/`:
 1. **La IA nunca aprueba.** Propone con la llave; aprobar exige la sesión de la persona en Vendix o su WhatsApp vinculado. Ninguna respuesta lleva `confirmation_token`, y la dirección de aprobar está oculta para Vex y Vexi (`NOT_FOR_AGENTS`).
 2. **La fila es el permiso:** 30 minutos, una vez, atada a persona, tienda, conexión y datos. Vendix y WhatsApp reservan la misma fila (`pending → executing`).
 3. **Al aprobar se lee todo otra vez:** llave, persona, permisos, interruptores, plan, reglas y vista previa. Si algo cambió, no se aplica.
+   Repetir una propuesta devuelve la misma solo si la vista previa no cambió; si cambió, la vieja queda `superseded`. Una fila más de 5 minutos en `executing` se muestra `unknown`.
 4. **El resumen lo escribe Vendix**, con todos los datos. Uno que no se puede mostrar completo no se propone.
 5. **Dinero, facturas, nómina, borrar, quitar o anular no van aquí**, aunque la acción sea de las permitidas: se miran los datos (`refusedArgs`, `assertChangeData`), al proponer y al aprobar.
+6. **Proponer no es hacer.** La actividad dice «Propuso: …» y muestra el estado del cambio (`change_status`), también a quien administra. El vínculo va en `mcp_activity.params._change_id`. Actividad y cambios se borran a los 12 meses.
 
 Para permitir un cambio nuevo: debe estar en el grupo `change` del catálogo, tener `preview` y confirmación; agrégalo a `MCP_CHANGES` con **cada** dato que acepta y su etiqueta (`TOLD` si el resumen ya lo dice), marca `personal` si el «antes» trae datos personales y escribe el caso en `mcp-change-rules.spec.ts`. Si cambias el motor, corre también las pruebas de `vendix-whatsapp-assistant/`, sin editarlas.
 

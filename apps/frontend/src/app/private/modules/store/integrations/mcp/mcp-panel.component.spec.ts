@@ -61,7 +61,7 @@ describe('Conectores › Inteligencia artificial (MCP)', () => {
     api.create.and.returnValue(of({ ...CONNECTION, secret: SECRET }));
     api.disconnect.and.returnValue(of({}));
     api.activity.and.returnValue(
-      of({ rows: [{ id: 1, title: 'Reporte de ventas', outcome: 'ok', created_at: '2026-12-25T12:00:00Z' }], total: 1 }),
+      of({ rows: [{ id: 1, title: 'Reporte de ventas', outcome: 'ok', change_status: null, created_at: '2026-12-25T12:00:00Z' }], total: 1 }),
     );
     dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirm']);
     TestBed.configureTestingModule({
@@ -146,6 +146,27 @@ describe('Conectores › Inteligencia artificial (MCP)', () => {
     await f.whenStable();
     expect(api.activity).toHaveBeenCalledOnceWith(1, 1, 20);
     expect(document.body.textContent).toContain('Reporte de ventas');
+  });
+
+  it('un cambio propuesto dice cómo quedó, no «Respondida»', async () => {
+    const f = await mount();
+    const row = { title: 'Propuso: Cambia el precio', outcome: 'ok', created_at: '2026-12-25T12:00:00Z' } as const;
+    api.activity.and.returnValue(
+      of({
+        rows: [
+          { ...row, id: 1, change_status: 'cancelled' },
+          { ...row, id: 2, change_status: 'applied' },
+          { ...row, id: 3, outcome: 'denied', change_status: null },
+        ],
+        total: 3,
+      }),
+    );
+    f.componentInstance.viewing.set({ ...CONNECTION, is_mine: false, user_name: 'Pedro' });
+    await f.whenStable();
+    const labels = [...document.querySelectorAll('[data-testid="mcp-activity"] app-badge')].map((b) =>
+      b.textContent?.trim(),
+    );
+    expect(labels).toEqual(['Descartado', 'Aplicado', 'No permitida']);
   });
 
   it('crear exige nombre, contraseña y aceptación; nace sin datos personales y por 90 días', async () => {

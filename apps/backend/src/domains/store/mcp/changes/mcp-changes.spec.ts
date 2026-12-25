@@ -36,7 +36,7 @@ import { McpActivityService } from '../activity/mcp-activity.service';
 import { McpPrincipalService } from '../auth/mcp-principal.service';
 import { McpLimitsService } from '../limits/mcp-limits.service';
 import { McpController } from '../mcp.controller';
-import { McpToolsService } from '../mcp-tools.service';
+import { mcpActionTitle, McpToolsService } from '../mcp-tools.service';
 import { McpSettingsService } from '../settings/mcp-settings.service';
 import { McpChangeNoticesService } from './mcp-change-notices.service';
 import { McpChangesService } from './mcp-changes.service';
@@ -271,7 +271,10 @@ describe('cambios que propone una IA externa', () => {
     });
     expect(await approve(1)).toMatchObject({ status: 'applied', approved_via: 'vendix' });
     expect(applied.mock.calls).toEqual([[{ store_id: STORE_A, user_id: LAURA, price: 13000 }]]);
-    expect(audit).toHaveBeenCalledWith(expect.objectContaining({ action: 'MCP_CHANGE_APPROVED' }));
+    expect(audit).toHaveBeenCalledWith(expect.objectContaining({
+      action: 'MCP_CHANGE_APPROVED',
+      metadata: { connection_name: 'Claude', status: 'applied' },
+    }));
 
     const status = JSON.parse((await ask(client, 'vendix_estado_cambio', { cambio: 1 })).text).datos;
     expect(status).toMatchObject({ estado: 'Aprobado y aplicado.', resultado: expect.stringContaining('13000') });
@@ -404,6 +407,20 @@ describe('cambios que propone una IA externa', () => {
       expect(world.rows.mcp_change_requests).toHaveLength(10);
     });
 
+    it('si los datos cambiaron, pedirlo otra vez trae el resumen actual y reemplaza al viejo', async () => {
+      const client = await connect();
+      const first = await proposed(undefined, undefined, client);
+      product.price = 15000;
+      const answer = JSON.parse((await propose(undefined, undefined, client)).text).datos;
+      expect(answer.cambio).not.toBe(first);
+      expect(answer.resumen).toContain('Precio: 15.000 → 13.000');
+      expect(answer.nota).toBeUndefined();
+      expect(await approve(first)).toMatchObject({ status: 'superseded' });
+      expect(applied).not.toHaveBeenCalled();
+      expect(await approve(answer.cambio)).toMatchObject({ status: 'applied' });
+      expect(applied).toHaveBeenCalledTimes(1);
+    });
+
     it('sin datos personales, la IA no ve el dato anterior del cliente; la persona sí', async () => {
       const datos = { customer_id: 7, phone: '3001234567' };
       const client = await connect();
@@ -456,6 +473,16 @@ describe('cambios que propone una IA externa', () => {
       expect(applied).not.toHaveBeenCalled();
     });
 
+    it('si el servidor se reinició a mitad, queda por revisar y no se repite', async () => {
+      const id = await proposed();
+      const row = world.rows.mcp_change_requests[0];
+      Object.assign(row, { status: 'executing', approved_at: new Date() });
+      expect((await as(() => changes.get(id))).status).toBe('executing');
+      row.approved_at = new Date(Date.now() - 6 * 60_000);
+      expect(await approve(id)).toMatchObject({ status: 'unknown', result: expect.stringContaining('Revísalo en Vendix') });
+      expect(applied).not.toHaveBeenCalled();
+    });
+
     it('descartado o desconectado ya no se aprueba', async () => {
       const id = await proposed();
       expect((await as(() => changes.discard(id))).status).toBe('cancelled');
@@ -480,6 +507,42 @@ describe('cambios que propone una IA externa', () => {
       const id = await proposed();
       expect(await codeOf(approve(id, { store_id: STORE_B }))).toBe('MCP_CHANGE_OTHER_STORE');
       expect(applied).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('la actividad distingue proponer de hacer', () => {
+    const activity = async () => {
+      const service = new McpActivityService(world.prisma as never);
+      const { data } = await service.list(STORE_A, 1, 1, 20);
+      const statuses = await changes.statusesOf(STORE_A, 1, data.flatMap((row) => row.change_id ?? []));
+      return data.map((row) => ({
+        title: mcpActionTitle(registry, row.action, row.proposal),
+        status: row.change_id && statuses.get(row.change_id),
+      }));
+    };
+
+    it('por aprobar, descartado, aplicado y no aceptado', async () => {
+      const client = await connect();
+      const first = await proposed(undefined, undefined, client);
+      const title = 'Propuso: Cambia el precio de un producto';
+      expect(await activity()).toEqual([{ title, status: 'pending' }]);
+      await as(() => changes.discard(first));
+      expect(await activity()).toEqual([{ title, status: 'cancelled' }]);
+      await approve(await proposed({ product_id: 1, new_price: 14000 }, undefined, client));
+      await propose({ _change_id: first }, 'no_existe', client);
+      await ask(client, 'vendix_mi_conexion', {});
+      expect(await activity()).toEqual([
+        { title, status: 'cancelled' },
+        { title, status: 'applied' },
+        { title: 'Propuso un cambio que no existe', status: null },
+        { title: 'Mi conexión', status: null },
+      ]);
+    });
+
+    it('no trae el estado de un cambio de otra conexión o tienda', async () => {
+      const id = await proposed();
+      expect((await changes.statusesOf(STORE_A, 99, [id])).size).toBe(0);
+      expect((await changes.statusesOf(STORE_B, 1, [id])).size).toBe(0);
     });
   });
 

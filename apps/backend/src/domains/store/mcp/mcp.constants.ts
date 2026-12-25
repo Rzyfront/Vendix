@@ -8,6 +8,11 @@ export const MCP_PROPOSE_SCOPE = 'mcp:propose';
 /** Vida de un cambio propuesto. Repetirlo no la alarga. */
 export const MCP_CHANGE_TTL_MINUTES = 30;
 export const MCP_MAX_PENDING_CHANGES = 10;
+/** Pasado este tiempo «aplicando», el servidor se reinició a mitad: hay que revisarlo. */
+export const MCP_CHANGE_STUCK_MINUTES = 5;
+/** Dónde está la conexión en el panel, como se le dice a una persona. */
+export const MCP_PANEL_PLACE =
+  'Configuración › Conectores › Inteligencia artificial (MCP)';
 /** Pantalla del panel donde se aprueban. */
 export const MCP_CHANGES_PATH = '/admin/integrations/mcp/cambios';
 

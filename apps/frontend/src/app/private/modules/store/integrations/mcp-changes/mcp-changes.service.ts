@@ -5,6 +5,8 @@ import { Observable, map } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
 import type { BadgeVariant } from '../../../../../shared/components';
 
+/** The server sends only the newest ones. */
+export const MCP_CHANGES_LISTED = 50;
 export const MCP_CHANGES_ROUTE = '/admin/integrations/mcp/cambios';
 
 export type McpChangeStatus =
@@ -51,7 +53,7 @@ const VIEW: Record<McpChangeStatus, { label: string; variant: BadgeVariant }> = 
   changed: NOT_APPLIED,
   unknown: { label: 'Por revisar', variant: 'warning' },
   cancelled: { label: 'Descartado', variant: 'neutral' },
-  superseded: { label: 'Descartado', variant: 'neutral' },
+  superseded: { label: 'Reemplazado', variant: 'neutral' },
   expired: { label: 'Vencido', variant: 'neutral' },
   disconnected: { label: 'Desconectada', variant: 'neutral' },
 };

@@ -111,7 +111,9 @@ import {
           role="alert"
         >
           <p class="min-w-0 flex-1 text-sm text-text-primary">{{ error() }}</p>
-          <app-button variant="outline" size="sm" (clicked)="load()">Reintentar</app-button>
+          @if (id()) {
+            <app-button variant="outline" size="sm" (clicked)="load()">Reintentar</app-button>
+          }
         </div>
       } @else {
         <p class="text-sm text-text-secondary" role="status">Cargando…</p>
@@ -127,7 +129,7 @@ export class McpChangeDetailComponent {
   private request?: Subscription;
 
   private readonly params = toSignal(this.route.paramMap, { initialValue: null });
-  private readonly id = computed(() => Number(this.params()?.get('id')) || 0);
+  protected readonly id = computed(() => Number(this.params()?.get('id')) || 0);
 
   protected readonly listRoute = MCP_CHANGES_ROUTE;
   readonly change = signal<McpChange | null>(null);
@@ -141,7 +143,13 @@ export class McpChangeDetailComponent {
   constructor() {
     // Another notice opens the same screen with another change.
     effect(() => {
-      if (this.id()) untracked(() => this.load());
+      const id = this.id();
+      untracked(() => {
+        if (id) return this.load();
+        this.request?.unsubscribe();
+        this.change.set(null);
+        this.error.set('Ese enlace no es válido. Vuelve a la lista de cambios.');
+      });
     });
   }
 

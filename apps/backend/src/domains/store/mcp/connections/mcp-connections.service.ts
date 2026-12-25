@@ -195,7 +195,7 @@ export class McpConnectionsService {
         consent_version: dto.consent_version,
       },
     });
-    await this.notify(owner, row.name);
+    await this.notify(owner, row.name, dto.can_propose === true);
     return { ...toView(row, owner.user_id, now), secret };
   }
 
@@ -235,11 +235,19 @@ export class McpConnectionsService {
       page,
       limit,
     );
+    const statuses = await this.changes.statusesOf(
+      owner.store_id,
+      row.id,
+      data.flatMap(({ change_id }) => change_id ?? []),
+    );
     return {
       total,
-      data: data.map((entry) => ({
+      data: data.map(({ proposal, change_id, ...entry }) => ({
         ...entry,
-        title: mcpActionTitle(this.registry, entry.action),
+        title: mcpActionTitle(this.registry, entry.action, proposal),
+        /** Cómo quedó lo que propuso; `null` si no dejó un cambio. */
+        change_status:
+          change_id === null ? null : (statuses.get(change_id) ?? 'unknown'),
       })),
     };
   }
@@ -309,7 +317,11 @@ export class McpConnectionsService {
   }
 
   /** Aviso de seguridad. Nunca lleva la llave ni impide crear la conexión. */
-  private async notify(owner: ApiKeyOwnerScope, name: string): Promise<void> {
+  private async notify(
+    owner: ApiKeyOwnerScope,
+    name: string,
+    can_propose: boolean,
+  ): Promise<void> {
     try {
       const [user, store] = await Promise.all([
         this.prisma.users.findUnique({
@@ -326,7 +338,7 @@ export class McpConnectionsService {
         firstName: user.first_name,
         storeName: store?.name ?? null,
         title: 'Conectaste una inteligencia artificial',
-        body: `La conexión «${name}» ya puede consultar ${store?.name ?? 'tu tienda'} con tus permisos. Si no fuiste tú, cambia tu contraseña: eso la desconecta.`,
+        body: `La conexión «${name}» ya puede consultar ${store?.name ?? 'tu tienda'} con tus permisos${can_propose ? ' y proponer cambios que tú apruebas' : ''}. Si no fuiste tú, cambia tu contraseña: eso la desconecta.`,
         actionUrl: null,
       });
       await this.email.sendEmail(

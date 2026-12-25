@@ -39,7 +39,11 @@ import {
 } from './catalog/mcp-catalog';
 import { renderMcpData, UnknownMcpListError } from './catalog/mcp-output';
 import { McpLimitsService } from './limits/mcp-limits.service';
-import { MCP_STORE_PER_DAY, MCP_TOOL_TIMEOUT_MS } from './mcp.constants';
+import {
+  MCP_PANEL_PLACE,
+  MCP_STORE_PER_DAY,
+  MCP_TOOL_TIMEOUT_MS,
+} from './mcp.constants';
 import type {
   McpSurface,
   McpToolDefinition,
@@ -125,7 +129,7 @@ const CHANGE_TOOLS: readonly McpToolDefinition[] = [
     name: PROPOSE,
     title: 'Proponer un cambio',
     description:
-      'Propone crear o cambiar algo en Vendix, por el nombre que devolvió vendix_buscar_acciones en `cambios`. No lo aplica: queda esperando 30 minutos a que la persona lo apruebe en Vendix. Muéstrale el resumen y el enlace. Repetir la misma propuesta devuelve la que ya espera.',
+      'Propone crear o cambiar algo en Vendix, por el nombre que devolvió vendix_buscar_acciones en `cambios`. No lo aplica: queda esperando 30 minutos a que la persona lo apruebe en Vendix. Muéstrale el resumen y el enlace. Repetir la misma propuesta devuelve la que ya espera, o una nueva si los datos cambiaron.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -166,7 +170,7 @@ const CHANGE_STATES: Record<McpChangeStatus, string> = {
   unknown: 'No se pudo confirmar si quedó. La persona debe revisarlo en Vendix.',
   changed: 'No se aplicó: los datos cambiaron después del resumen.',
   cancelled: 'La persona lo descartó. No se aplicó.',
-  superseded: 'Ya no está disponible. No se aplicó.',
+  superseded: 'Se reemplazó por una propuesta con los datos actuales. No se aplicó.',
   expired: 'Venció sin respuesta. No se aplicó.',
   disconnected: 'La conexión se cortó. No se aplicó.',
 };
@@ -174,6 +178,8 @@ const CHANGE_STATES: Record<McpChangeStatus, string> = {
 interface Answer extends McpToolOutput {
   outcome: McpOutcome;
   error_code?: string | null;
+  /** El cambio que quedó propuesto. */
+  change_id?: number;
 }
 
 const refuse = (text: string, error_code: string): Answer => ({
@@ -264,6 +270,7 @@ export class McpToolsService implements McpSurface<McpSession> {
         error_code: answer.error_code,
         duration_ms: Date.now() - started,
         args: call.args,
+        ...(name === PROPOSE ? { change_id: answer.change_id ?? null } : {}),
       });
     } catch (error) {
       // Lo que no queda registrado no se entrega.
@@ -408,12 +415,13 @@ export class McpToolsService implements McpSurface<McpSession> {
     const { id, summary, expires_at, repeated, url } = result.change;
     return {
       outcome: 'ok',
+      change_id: id,
       text: this.clean(session, {
         cambio: id,
         estado: CHANGE_STATES.pending,
         resumen: summary,
         vence: expires_at.toLocaleString('sv-SE', { timeZone: timezone }),
-        aprobar_en: url ?? 'Vendix, en Conexiones, Cambios por aprobar.',
+        aprobar_en: url ?? `Vendix, en ${MCP_PANEL_PLACE} › Cambios por aprobar.`,
         ...(repeated ? { nota: 'Ya lo habías propuesto: es el mismo cambio.' } : {}),
       }),
     };
@@ -630,7 +638,18 @@ function withFrom(
 }
 
 /** Lo que la persona lee en la actividad de su conexión. */
-export function mcpActionTitle(registry: AIToolRegistry, action: string): string {
+export function mcpActionTitle(
+  registry: AIToolRegistry,
+  action: string,
+  proposal = false,
+): string {
+  // Proponer no es hacer: el nombre del cambio, solo, se lee como ya hecho.
+  if (proposal) {
+    const change = mcpActionGroup(action) ? registry.get(action) : undefined;
+    return change
+      ? `Propuso: ${titleOf(change)}`
+      : 'Propuso un cambio que no existe';
+  }
   const own = [...OWN_TOOLS, ...CHANGE_TOOLS].find(({ name }) => name === action);
   if (own) return own.title;
   const tool = mcpActionGroup(action) ? registry.get(action) : undefined;
