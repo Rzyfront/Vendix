@@ -1384,6 +1384,8 @@ export class PosComponent {
   // Store domain for QR URL construction
   private storeDomainHostname: string | null = null;
   private posSettingsHydrationRequested = false;
+  /** The login copy lacks POS sections and waits for the read on open. */
+  private posSettingsMissing = false;
   private queueSubscriptionInitialized = false;
   private cashRegisterSessionInitialized = false;
   private validatedAdoptedOrderId: number | null = null;
@@ -5477,6 +5479,9 @@ export class PosComponent {
   }
 
   private loadStoreSettings(): void {
+    // The read below already brings any section the login copy lacks: one
+    // request on open, not two.
+    this.posSettingsHydrationRequested = true;
     this.store
       .select(selectStoreSettings)
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -5502,8 +5507,18 @@ export class PosComponent {
       .getSettings({ forceRefresh: true })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
+        next: (response) => {
+          if (this.posSettingsMissing && response?.data?.pos) {
+            this.applyPosSettings(response.data);
+          }
+        },
         error: () => {
-          /* best-effort: the login snapshot stays in place */
+          // best-effort: the login snapshot stays in place, and an incomplete
+          // one gets its own attempt.
+          this.posSettingsHydrationRequested = false;
+          if (this.posSettingsMissing) {
+            this.hydrateMissingPosSettings();
+          }
         },
       });
   }
@@ -5561,6 +5576,7 @@ export class PosComponent {
   }
 
   private hydrateMissingPosSettings(): void {
+    this.posSettingsMissing = true;
     if (this.posSettingsHydrationRequested) {
       return;
     }
