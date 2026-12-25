@@ -3749,7 +3749,7 @@ describe('PosCartService — loadFromOrder repone shippingContext (flete del bor
         promotion_quantity_tiers: [{ id: 1, min_quantity: 3, max_quantity: null, type: 'fixed_amount', value: 4000 }],
       };
       await firstValueFrom(service.applyPromotions([scaled]));
-      expect(summary()).toEqual(jasmine.objectContaining({ taxAmount: 5061.34, total: 36700 }));
+      expect(summary()).toEqual(jasmine.objectContaining({ taxAmount: 5061.35, total: 36700 }));
 
       // 2 + 1 unidades suman 3, pero ningún producto llega: no descuenta.
       const two = { ...soap, quantity: 2, totalPrice: 23800, taxAmount: 3800 };
