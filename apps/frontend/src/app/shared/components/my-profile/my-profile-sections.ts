@@ -1,31 +1,42 @@
 /**
- * «Mi perfil»: the single place for everything about the signed-in user.
+ * «Mi perfil»: the single place for everything about the signed-in user, a
+ * page of its own in every panel (QUI-1394).
  *
  * Adding a user setting = adding one entry to `MY_PROFILE_SECTIONS` (and its
- * body in `MyProfileModalComponent`), never a new option in the user menu.
+ * body in `MyProfilePageComponent`), never a new option in the user menu.
+ * Nothing here may change the store or another person: that is Configuración.
  */
 
-/** Query param that opens «Mi perfil» on top of any admin URL and names the tab. */
-export const MY_PROFILE_QUERY_PARAM = 'mi-perfil';
+/** URL segment of the page, inside the panel: `/admin/mi-perfil/<section>`. */
+export const MY_PROFILE_PATH = 'mi-perfil';
+
+/** Old links opened a window with `?mi-perfil=<section>` on top of any page. */
+export const LEGACY_MY_PROFILE_QUERY_PARAM = 'mi-perfil';
 
 export type MyProfileSectionId =
-  | 'perfil'
-  | 'mis-modulos'
-  | 'asistencia'
+  | 'datos'
+  | 'seguridad'
   | 'notificaciones'
-  | 'preferencias';
+  | 'panel'
+  | 'apariencia'
+  | 'asistencia';
 
 /**
- * «Mis módulos» (order/hide the modules the admin granted) is QUI-1213 layer 2.
- * The tab is declared but stays hidden until that work ships and flips this flag.
+ * «Mi panel» (the order of the person's own menu) is QUI-1392. The section is
+ * declared but stays hidden until that work ships and flips this flag; the
+ * module editor lives in «Apariencia» meanwhile.
  */
-export const MY_MODULES_SECTION_ENABLED = false;
+export const MY_PANEL_SECTION_ENABLED = false;
 
 export interface MyProfileSection {
   id: MyProfileSectionId;
   label: string;
+  /** One line under the title, and under the name in the phone list. */
+  hint: string;
+  /** Another line for the phone list, when the title needs its own. */
+  listHint?: string;
   icon: string;
-  /** `false` keeps the section out of the tabs and out of the URL. */
+  /** `false` keeps the section out of the list and out of the URL. */
   enabled: boolean;
   /** When set, the section only shows in these app types (e.g. store-only pages). */
   appTypes?: readonly string[];
@@ -33,39 +44,64 @@ export interface MyProfileSection {
   needsAttendance?: boolean;
 }
 
-export const DEFAULT_MY_PROFILE_SECTION: MyProfileSectionId = 'perfil';
+export const DEFAULT_MY_PROFILE_SECTION: MyProfileSectionId = 'datos';
 
 export const MY_PROFILE_SECTIONS: readonly MyProfileSection[] = [
-  { id: 'perfil', label: 'Perfil', icon: 'user', enabled: true },
   {
-    id: 'mis-modulos',
-    label: 'Mis módulos',
-    icon: 'layout-grid',
-    enabled: MY_MODULES_SECTION_ENABLED,
+    id: 'datos',
+    label: 'Mis datos',
+    hint: 'Foto, nombre y contacto',
+    icon: 'user',
+    enabled: true,
   },
   {
-    id: 'asistencia',
-    label: 'Mi asistencia',
-    icon: 'calendar-check',
+    id: 'seguridad',
+    label: 'Seguridad',
+    hint: 'Contraseña y dispositivos abiertos',
+    icon: 'shield',
     enabled: true,
-    appTypes: ['STORE_ADMIN'],
-    needsAttendance: true,
   },
   {
     id: 'notificaciones',
     label: 'Notificaciones',
+    hint: 'Qué te avisa Vendix y por dónde',
+    listHint: 'Dispositivo, correo y WhatsApp',
     icon: 'bell',
     enabled: true,
     // The notification preferences API lives in the store domain.
     appTypes: ['STORE_ADMIN'],
   },
   {
-    id: 'preferencias',
-    label: 'Preferencias',
-    icon: 'settings',
+    id: 'panel',
+    label: 'Mi panel',
+    hint: 'El orden de tu menú',
+    icon: 'layout-grid',
+    enabled: MY_PANEL_SECTION_ENABLED,
+  },
+  {
+    id: 'apariencia',
+    label: 'Apariencia',
+    hint: 'Tema, tamaño, voz y menú',
+    icon: 'sun',
     enabled: true,
   },
+  {
+    id: 'asistencia',
+    label: 'Mi asistencia',
+    hint: 'Tus entradas y salidas',
+    icon: 'calendar-check',
+    enabled: true,
+    appTypes: ['STORE_ADMIN'],
+    needsAttendance: true,
+  },
 ];
+
+/** Tabs of the old window whose name changed; the others kept theirs. */
+const LEGACY_SECTIONS: Readonly<Record<string, MyProfileSectionId>> = {
+  perfil: 'datos',
+  preferencias: 'apariencia',
+  'mis-modulos': 'panel',
+};
 
 /** Sections the current user can see, in display order. */
 export function visibleMyProfileSections(
@@ -82,8 +118,8 @@ export function visibleMyProfileSections(
 }
 
 /**
- * Maps a raw `?mi-perfil=` value to a visible section. Unknown, hidden or empty
- * values fall back to the first visible section (Perfil).
+ * Maps the section of the URL to a visible one. Unknown, hidden or empty
+ * values fall back to the first visible section (Mis datos).
  */
 export function resolveMyProfileSection(
   raw: string | null | undefined,
@@ -91,4 +127,16 @@ export function resolveMyProfileSection(
 ): MyProfileSectionId {
   const match = visible.find((section) => section.id === raw);
   return match?.id ?? visible[0]?.id ?? DEFAULT_MY_PROFILE_SECTION;
+}
+
+/** Section an old `?mi-perfil=` value opens today; unknown values open Mis datos. */
+export function sectionOfLegacyLink(raw: string): MyProfileSectionId {
+  const id = LEGACY_SECTIONS[raw] ?? raw;
+  const known = MY_PROFILE_SECTIONS.find((section) => section.id === id);
+  return known?.enabled ? known.id : DEFAULT_MY_PROFILE_SECTION;
+}
+
+/** Root of the panel a URL belongs to: every panel but super admin is `/admin`. */
+export function panelRootOf(url: string): '/admin' | '/super-admin' {
+  return /^\/super-admin(\/|\?|#|$)/.test(url) ? '/super-admin' : '/admin';
 }

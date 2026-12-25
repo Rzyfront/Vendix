@@ -14,7 +14,6 @@ import { trackMarketingSurface } from './core/utils/marketing-surface.util';
 import { ConfigFacade } from './core/store/config';
 import { RouteManagerService } from './core/services/route-manager.service';
 import { ToastContainerComponent } from './shared/components/toast/toast-container.component';
-import { GlobalUserModalsComponent } from './shared/components/global-user-modals/global-user-modals.component';
 import { AppLoadingComponent } from './shared/components/app-loading/app-loading.component';
 import { StoreUnavailableBannerComponent } from './shared/components/store-unavailable-banner/store-unavailable-banner.component';
 import { DomainResolutionErrorComponent } from './shared/components/domain-resolution-error/domain-resolution-error.component';
@@ -29,7 +28,6 @@ import { VexiPublicWidgetComponent } from './public/vexi-public/vexi-public-widg
   imports: [
     RouterOutlet,
     ToastContainerComponent,
-    GlobalUserModalsComponent,
     AppLoadingComponent,
     StoreUnavailableBannerComponent,
     DomainResolutionErrorComponent,
@@ -61,7 +59,6 @@ import { VexiPublicWidgetComponent } from './public/vexi-public/vexi-public-widg
       </main>
       @if (isBrowser) {
         <app-toast-container></app-toast-container>
-        <app-global-user-modals></app-global-user-modals>
         <app-update-notice />
         <!-- Vexi público F2: only on public store apps with vexi_public on;
              the widget decides, and its chunk loads after the page is idle. -->

@@ -58,7 +58,7 @@ export class MyWhatsappComponent {
   readonly qr = signal<string | null>(null);
 
   /** The store sends notices. */
-  protected readonly storeOn = computed(() => {
+  readonly storeOn = computed(() => {
     const store = this.view()?.store;
     return !!store && store.available && store.enabled;
   });
@@ -68,7 +68,12 @@ export class MyWhatsappComponent {
       ? 'Conecta tu celular para hablar con Vex.'
       : 'Recibe los avisos de tu tienda en tu celular.',
   );
-  protected readonly visible = computed(() => this.canConnect() || !!this.view()?.link || !!this.view()?.pending);
+  readonly visible = computed(() => this.canConnect() || !!this.view()?.link || !!this.view()?.pending);
+  /** Nothing started: the card of «Notificaciones» offers to connect. */
+  readonly unconnected = computed(() => {
+    const view = this.view();
+    return !!view && !view.link && !view.pending && !view.waiting && !this.code() && !this.asking();
+  });
   /** «Enviar siempre» only means something in quiet hours or a pause. */
   protected readonly silenced = computed(
     () => this.quietOn() ?? this.view()?.link?.quiet_hours.enabled ?? false,

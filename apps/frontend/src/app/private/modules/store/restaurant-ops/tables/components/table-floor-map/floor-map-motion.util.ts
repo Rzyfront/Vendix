@@ -26,7 +26,17 @@ export const FLOOR_MOTION = {
 
   /** Pausa tras la que un gesto de rueda se da por terminado. */
   wheelIdleMs: 160,
+
+  /** Viaje a otra vista (flechas, buscador, «Encuadrar»); la curva está en `travelEase`. */
+  travelMs: 320,
+  /** Pausa al escribir tras la que el buscador mueve el mapa. */
+  typingIdleMs: 280,
+  /** La misma pausa si coinciden varias mesas: con «1» puede faltar el «2» de la 12. */
+  typingBranchIdleMs: 550,
 } as const;
+
+/** Encuadre: aire a cada lado (arriba caben el buscador y la barra) y acercamiento mínimo. */
+export const FLOOR_FIT = { paddingX: 20, paddingTop: 72, paddingBottom: 20, minZoom: 0.15 } as const;
 
 /** Acercamiento desde el que se ve cada nivel; el margen evita el parpadeo. */
 export const FLOOR_DETAIL = {
@@ -114,4 +124,13 @@ export function clampPan(pan: number, from: number, to: number, view: number): n
   const min = Math.min(view / 2 - to, -from);
   const max = Math.max(view / 2 - from, view - to);
   return Math.min(max, Math.max(min, pan));
+}
+
+/**
+ * Lo mismo cuando la vista de partida ya pasaba el límite por `excess` px (el
+ * buscador baja la mesa para que la lista no la tape): no salta al límite, solo
+ * deja de alejarse de él.
+ */
+export function easePan(pan: number, limited: number, excess: number): number {
+  return limited + Math.min(Math.max(excess, 0), Math.max(Math.min(excess, 0), pan - limited));
 }

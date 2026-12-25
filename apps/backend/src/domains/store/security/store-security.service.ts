@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { revokeMcpKeysOfUser } from '../integrations/api-keys/api-key.util';
 import { Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import {
@@ -574,6 +575,17 @@ export class StoreSecurityService {
         revoked_reason: SESSION_CLOSED_FROM_SECURITY_REASON,
       },
     });
+    // Cerrar todo lo de una persona alcanza también sus conexiones de IA en
+    // esta tienda; cerrar una sola sesión, no.
+    if (kind !== 'session') {
+      for (const userId of new Set(rows.map((row) => row.user_id))) {
+        if (userId !== null) {
+          await revokeMcpKeysOfUser(this.prisma, userId, {
+            store_id: scope.storeId,
+          });
+        }
+      }
+    }
     if (count > 0) {
       const single = kind !== 'all_others';
       await this.audit.log({

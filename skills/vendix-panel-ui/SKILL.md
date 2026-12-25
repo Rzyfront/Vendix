@@ -90,7 +90,7 @@ Order is separate from on/off: `panel_ui` never carries it and `panel_order` nev
 
 ## Industry rules (single source)
 
-All per-industry rules live in `apps/frontend/src/app/shared/constants/industry-modules.constant.ts` (`INDUSTRY_HIDDEN_MODULES`). Never inline in `MenuFilterService`, `settings-modal`, `store-user-edit-modal` or any component.
+All per-industry rules live in `apps/frontend/src/app/shared/constants/industry-modules.constant.ts` (`INDUSTRY_HIDDEN_MODULES`). Never inline in `MenuFilterService`, `my-profile-modules`, `store-user-edit-modal` or any component.
 
 To add one: add the key to the relevant industries' arrays (inverse gating = list it in every industry except the owner one); verify the key exists in `APP_MODULES.STORE_ADMIN`. Nothing else changes. Industries enum (`StoreIndustry`, Postgres `industry_enum[]`, default `['retail']`) is additive only; DTOs keep `@ArrayMinSize(1)`.
 

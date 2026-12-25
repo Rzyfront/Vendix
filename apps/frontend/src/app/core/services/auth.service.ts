@@ -78,6 +78,17 @@ export interface RegisterOwnerDto {
   signup_attribution?: SignupAttributionPayload;
 }
 
+/** Una sesión abierta de la persona (`GET auth/sessions`). */
+export interface OwnSession {
+  id: number;
+  /** «Chrome · Windows». */
+  deviceName: string;
+  device: { type: string };
+  lastUsed: string | null;
+  created_at: string | null;
+  isCurrentSession: boolean;
+}
+
 @Injectable({
   providedIn: 'root',
 })
@@ -524,6 +535,33 @@ export class AuthService {
       current_password,
       new_password,
     });
+  }
+
+  /** Dispositivos con sesión abierta de la propia persona. */
+  getOwnSessions(): Observable<OwnSession[]> {
+    return this.http
+      .get<{ success?: boolean; message?: string; data?: OwnSession[] }>(
+        `${this.API_URL}/sessions`,
+      )
+      .pipe(
+        map((response) => {
+          // El servidor responde HTTP 200 con `success: false` si falla.
+          if (response.success === false || !response.data) {
+            throw new Error(response.message);
+          }
+          return response.data;
+        }),
+      );
+  }
+
+  closeOwnSession(id: number): Observable<void> {
+    return this.http
+      .delete<{ success?: boolean; message?: string }>(`${this.API_URL}/sessions/${id}`)
+      .pipe(
+        map((response) => {
+          if (response?.success === false) throw new Error(response.message);
+        }),
+      );
   }
 
   // === MÉTODOS DE AYUDA ===

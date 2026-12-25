@@ -17,6 +17,8 @@ import { ConfigFacade } from '../../../core/store/config';
 import { PlanIntentRedirectService } from '../../../core/services/plan-intent-redirect.service';
 import { API_PARTNER_LAYOUT } from '../../modules/api-partner/api-partner-layout.config';
 import { PanelHistoryService } from '../../../shared/services/panel-history.service';
+import { UserUiService } from '../../../shared/services/user-ui.service';
+import type { StoreListItem } from '../../modules/organization/stores/interfaces/store.interface';
 import type { MenuItem } from '../../../shared/components/sidebar/sidebar.component';
 import * as AuthActions from '../../../core/store/auth/auth.actions';
 
@@ -217,6 +219,17 @@ describe('OrganizationAdminLayoutComponent', () => {
       'STORE_ADMIN',
       'norte-centro',
     );
+  });
+
+  it('entrar a una tienda con cambios sin guardar en «Mi perfil» respeta «Seguir editando»', async () => {
+    const layout = create(null);
+    const canLeave = spyOn(TestBed.inject(UserUiService), 'canLeave').and.resolveTo(false);
+    const store = { id: 7, name: 'Tienda Norte', slug: 'tienda-norte' } as StoreListItem;
+    await layout.switchToStoreEnvironment(store);
+    expect(environmentSwitch.performEnvironmentSwitch).not.toHaveBeenCalled();
+    canLeave.and.resolveTo(true);
+    await layout.switchToStoreEnvironment(store);
+    expect(environmentSwitch.performEnvironmentSwitch).toHaveBeenCalledTimes(1);
   });
 
   it('el slug de otra tienda no cambia las tiendas del submenú', () => {

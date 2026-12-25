@@ -31,7 +31,7 @@ Store panel UI is NOT intersected in the backend; it ships in `storeSettings` an
 
 - `new_keys[app_type] = defaults[app_type] keys not in user.panel_ui_seen_keys[app_type]`; privileged roles only; returned in `user_settings.config.new_keys`.
 - Mark seen: `POST /auth/panel-ui/mark-seen` body `{ key, app_type }` (`auth.controller.ts`, `dto/mark-panel-ui-seen.dto.ts`); appends to `panel_ui_seen_keys[app_type]`. Any authenticated user.
-- Surfaces: user dropdown banner ("Tienes N módulos nuevos disponibles…"), count badge on "Configuración" link, Settings → General → "Módulos del Panel" rows. Toggle/save calls `authFacade.markPanelUiSeen(key, app_type)`.
+- Surfaces: user dropdown banner ("Tienes N módulos nuevos disponibles…"), count badge on «Mi perfil», Settings → General → "Módulos del Panel" rows. Toggle/save calls `authFacade.markPanelUiSeen(key, app_type)`.
 - Never in the sidebar (removed as intrusive). `MenuFilterService.isNewModule(label)` / `getNewKeyForLabel(label)` remain exported for opt-in surfaces.
 - Industry / store panel UI layers never contribute "Nuevo".
 - Users without `panel_ui_seen_keys` see all keys as new once; self-heals as they activate them.

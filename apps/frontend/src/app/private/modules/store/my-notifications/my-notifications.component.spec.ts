@@ -1,9 +1,11 @@
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideHttpClient, HttpErrorResponse } from '@angular/common/http';
 import {
   HttpTestingController,
   provideHttpClientTesting,
 } from '@angular/common/http/testing';
+import { By } from '@angular/platform-browser';
 import { MyNotificationsComponent } from './my-notifications.component';
 import {
   MyNotificationsService,
@@ -11,9 +13,13 @@ import {
   describeTestError,
   describeTestResult,
 } from './my-notifications.service';
+import { MyNoticeRulesComponent } from './my-notice-rules.component';
+import { MyWhatsappComponent } from './my-whatsapp.component';
 import { PushSubscriptionService } from '../../../../core/services/push-subscription.service';
 import { NoticeSoundPreferenceService } from '../../../../core/services/notice-sound-preference.service';
 import { StoreSettingsFacade } from '../../../../core/store/store-settings/store-settings.facade';
+import { AuthFacade } from '../../../../core/store/auth/auth.facade';
+import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { environment } from '../../../../../environments/environment';
 
 const BASE = `${environment.apiUrl}/store/notifications`;
@@ -108,6 +114,7 @@ describe('MyNotificationsService', () => {
 });
 
 describe('MyNotificationsComponent', () => {
+  const user = signal<{ email_verified: boolean }>({ email_verified: true });
   let http: HttpTestingController;
 
   beforeEach(() => {
@@ -121,6 +128,8 @@ describe('MyNotificationsComponent', () => {
           provide: NoticeSoundPreferenceService,
           useValue: { current: () => ({ enabled: true, volume: null, sound_id: null }), isFactory: () => true },
         },
+        { provide: AuthFacade, useValue: { user } },
+        { provide: CurrencyFormatService, useValue: { loadCurrency: () => undefined } },
         {
           provide: PushSubscriptionService,
           useValue: {
@@ -159,5 +168,94 @@ describe('MyNotificationsComponent', () => {
     expect(root.querySelector('[aria-label="Dispositivo: Tarea asignada"]')).not.toBeNull();
     expect(root.querySelector('[aria-label="Correo: Tarea asignada"]')).toBeNull();
     expect(root.querySelector('[title="Este aviso no se envía por correo"]')).not.toBeNull();
+  });
+
+  it('con el correo apagado por la tienda lo dice sin mandar a la configuración', () => {
+    const fixture = TestBed.createComponent(MyNotificationsComponent);
+    fixture.detectChanges();
+    http.expectOne(`${BASE}/preferences`).flush({
+      success: true,
+      data: { ...PREFS, store_email_enabled: false },
+    });
+    fixture.detectChanges();
+    const root: HTMLElement = fixture.nativeElement;
+    expect(root.textContent).toContain('j***@correo.com');
+    expect(root.textContent).toContain('Tu tienda tiene apagados los correos de avisos.');
+    expect(root.textContent).not.toContain('Configuración');
+    expect(root.querySelector('a')).toBeNull();
+  });
+
+  it('dice «Verificado» solo si el correo lo está', async () => {
+    const fixture = TestBed.createComponent(MyNotificationsComponent);
+    fixture.detectChanges();
+    http.expectOne(`${BASE}/preferences`).flush({ success: true, data: PREFS });
+    fixture.detectChanges();
+    const card = () => fixture.nativeElement.querySelector('[aria-labelledby="email-notices"]').textContent;
+    expect(card()).toContain('Verificado');
+    user.set({ email_verified: false });
+    fixture.detectChanges();
+    expect(card()).not.toContain('Verificado');
+  });
+
+  it('«Avisos a mi manera» está una sola vez, y sus horas sin guardar cuentan al salir', () => {
+    const fixture = TestBed.createComponent(MyNotificationsComponent);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelectorAll('app-my-notice-rules').length).toBe(1);
+    expect(fixture.componentInstance.hasUnsavedChanges()).toBeFalse();
+    const rules = fixture.debugElement.query(By.directive(MyNoticeRulesComponent))
+      .componentInstance as MyNoticeRulesComponent;
+    rules.rules.set({
+      quiet: { enabled: true, days: [1], start: '21:00', end: '07:00', applies_to: 'all' },
+      paused_until: null,
+      timezone: 'America/Bogota',
+      whatsapp_connected: false,
+    });
+    rules.edit({ start: '22:00' });
+    expect(fixture.componentInstance.hasUnsavedChanges()).toBeTrue();
+  });
+
+  it('WhatsApp tiene su tarjeta, y desde ella se conecta', () => {
+    const fixture = TestBed.createComponent(MyNotificationsComponent);
+    fixture.detectChanges();
+    const root: HTMLElement = fixture.nativeElement;
+    const card = () => root.querySelector('[aria-labelledby="whatsapp-notices"]');
+    const block = () => root.querySelector('app-my-whatsapp')!;
+    expect(card()).toBeNull();
+
+    const view = {
+      store: { available: true, enabled: true, chat: false },
+      link: null,
+      pending: null,
+      waiting: null,
+      consent: { version: 'v1', text: 'Autorizo a Vendix' },
+      notices: [],
+    };
+    const whatsapp = fixture.debugElement.query(By.directive(MyWhatsappComponent))
+      .componentInstance as MyWhatsappComponent;
+    whatsapp.view.set(view);
+    fixture.detectChanges();
+    expect(card()!.textContent).toContain('Conecta tu celular para recibir avisos.');
+    expect(block().classList).toContain('hidden');
+
+    // The store only has Vex by WhatsApp: the card does not promise notices.
+    whatsapp.view.set({ ...view, store: { available: true, enabled: false, chat: true } });
+    fixture.detectChanges();
+    expect(card()!.textContent).toContain('Conecta tu celular para hablar con Vex.');
+
+    // A code from before still waits for the message: it shows, to send or cancel it.
+    whatsapp.view.set({ ...view, waiting: { expires_in: 60 } });
+    fixture.detectChanges();
+    expect(card()!.textContent).toContain('Termina de conectar tu celular aquí abajo.');
+    expect(card()!.querySelector('button')).toBeNull();
+    expect(block().classList).not.toContain('hidden');
+    expect(block().textContent).toContain('código que ya generaste');
+    whatsapp.view.set(view);
+    fixture.detectChanges();
+
+    Array.from(card()!.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Conectar')!.click();
+    fixture.detectChanges();
+    expect(block().classList).not.toContain('hidden');
+    expect(block().textContent).toContain('Autorizo a Vendix');
+    expect(card()!.querySelector('button')).toBeNull();
   });
 });

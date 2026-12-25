@@ -2129,6 +2129,8 @@ export class BreadcrumbService {
     { path: '/admin/configuracion/:section/:page', title: 'Configuración', icon: 'settings' },
 
     // Settings
+    { path: '/admin/mi-perfil', title: 'Mi perfil', icon: 'user' },
+    { path: '/admin/mi-perfil/:section', title: 'Mi perfil', icon: 'user' },
     {
       path: '/admin/settings',
       title: 'Configuración',

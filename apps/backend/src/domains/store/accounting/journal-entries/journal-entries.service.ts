@@ -31,6 +31,11 @@ import {
   yearsOfRange,
 } from '../fiscal-periods/fiscal-period-lifecycle.service';
 import { entryLineStoreId } from '../shared/entry-line-store';
+import {
+  hidePayrollPeople,
+  hidesPayrollPeople,
+  nonPayrollEntryWhere,
+} from '../shared/payroll-privacy';
 import { searchThirdParties, thirdPartyExactLineWhere } from '../third-parties/third-party-search';
 import { lineStoreOf, storeLineWhere } from '../reports/accounting-reports.service';
 
@@ -246,7 +251,11 @@ export class JournalEntriesService {
       ...(search && {
         OR: [
           { entry_number: { contains: search, mode: 'insensitive' as const } },
-          { description: { contains: search, mode: 'insensitive' as const } },
+          {
+            description: { contains: search, mode: 'insensitive' as const },
+            // Buscar a una persona no debe encontrar su liquidación.
+            ...(hidesPayrollPeople() && { AND: [nonPayrollEntryWhere()] }),
+          },
         ],
       }),
       ...(fiscal_period_id && { fiscal_period_id }),
@@ -445,11 +454,12 @@ export class JournalEntriesService {
 
   private async decorate<T extends Record<string, any>>(entries: T[]) {
     const context = this.getContext();
-    return this.source_documents.decorateEntries(
+    const decorated = await this.source_documents.decorateEntries(
       this.raw(),
       context.organization_id!,
       entries as any[],
     );
+    return hidesPayrollPeople() ? decorated.map(hidePayrollPeople) : decorated;
   }
 
   private raw(): RawQueryClient {

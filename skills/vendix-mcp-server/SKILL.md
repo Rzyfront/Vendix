@@ -1,102 +1,66 @@
 ---
 name: vendix-mcp-server
 description: >
-  MCP Gateway for external AI clients: resources, tools, prompts, JWT auth, rate limiting, audit. Trigger: MCP server endpoints, McpController, adding MCP resources/tools/prompts, exposing Vendix data to AI clients.
+  Conexión de una IA externa (Claude y otros) por MCP: `/api/mcp`, llaves `vdx_mcp_`, catálogo cerrado de consultas, limpieza de datos, cupos y registro. Trigger: MCP server endpoints, McpController, clasificar una acción nueva para IA externa, conexiones de IA de la tienda.
 license: Apache-2.0
 metadata:
   author: rzyfront
-  version: "2.2"
+  version: "3.0"
   scope: [root]
 ---
 
-## Source of Truth
+## Qué es
 
-- Controller: `apps/backend/src/domains/store/mcp/mcp.controller.ts`
-- Auth: `apps/backend/src/domains/store/mcp/mcp-auth.service.ts`
-- Guard: `apps/backend/src/domains/store/mcp/guards/mcp-auth.guard.ts`
-- Audit: `apps/backend/src/domains/store/mcp/mcp-audit.service.ts`
-- Providers: `apps/backend/src/domains/store/mcp/providers/`
+Una persona de la tienda crea una llave en Vendix y la pega en su programa de IA. La IA consulta **esa** tienda con los permisos que la persona tiene en ese momento. Solo consulta. Nace apagada por tienda y con el interruptor general apagado. Decisiones y tareas: `odd/tasks/mcp-conectores.md` (QUI-1385).
 
-## Endpoints
+Todo vive en `apps/backend/src/domains/store/mcp/`:
 
-Base route: `/mcp`.
+| Archivo | Responsabilidad |
+|---|---|
+| `mcp.controller.ts` | `POST /api/mcp` sin sesiones; GET y DELETE → 405; `Origin`, tamaño y errores |
+| `protocol/mcp-sdk.adapter.ts` | **Único** archivo que importa la librería oficial (`@modelcontextprotocol/server` y `/node`) |
+| `auth/mcp-principal.service.ts` | Llave → persona → tienda → permisos → interruptores → plan, leído de la base en cada petición |
+| `catalog/mcp-catalog.ts` | Lista cerrada: cada acción del backend en un solo grupo |
+| `catalog/mcp-output.ts` | Quita secretos, oculta datos personales, corta y pagina |
+| `mcp-tools.service.ts` | Listar, buscar y ejecutar; registra antes de entregar |
+| `limits/`, `activity/`, `settings/`, `connections/` | Cupos en Redis, registro, interruptores y API del panel |
 
-- `POST /initialize`
-- `POST /resources/list`
-- `POST /resources/read`
-- `POST /tools/list`
-- `POST /tools/call`
-- `POST /prompts/list`
-- `POST /prompts/get`
+## Reglas
 
-Controller uses `@Public()` plus `@UseGuards(McpAuthGuard)`. `initialize` returns protocol version `2024-11-05`, capabilities for resources/tools/prompts, and server `vendix-mcp-server` v`1.0.0`.
+1. **La llave solo viaja en el encabezado** (`Authorization: Bearer` o `X-Api-Key`). En la dirección se rechaza siempre. Nunca la pongas en un log, un error, un DTO de respuesta ni `mcp_activity`; se entrega una vez, al crearla.
+2. **Todo rechazo previo a reconocer a la persona es el mismo 401.** Los 403 con motivo son solo para una llave ya válida.
+3. **Nada de caché** en llave, permisos, interruptores: es lo que hace inmediata la revocación.
+4. **No fabriques una sesión.** El contexto sale de `resolveStoreAccessContext`, con `auth_source: 'api_key'`, y corre con `runIsolated`. Nunca lleva `access_token`: lo que lo necesite responde «ábrelo en Vendix».
+5. **Una acción nueva no sale sola.** `mcp-catalog.spec.ts` falla hasta que la clasifiques. `readOnly: true` no basta: algunas consultas lanzan trabajos, llaman a terceros o cambian estados.
+6. **Llaves de IA, de Flujos y fiscales no se mezclan**: prefijo, alcances, topes, listados y revocación son por familia (`integrations/api-keys/api-key.util.ts`).
+7. **Lo que no se puede registrar no se entrega**, y sin Redis no se atiende.
+8. Cambiar la contraseña o cerrar todas las sesiones llama a `revokeMcpKeysOfUser`. Un camino nuevo que cambie contraseñas también debe hacerlo (los de administrador pasan por `AdminPasswordUnlockService`). Salir del panel no desconecta.
 
-Audit logging runs for all endpoints except `initialize`.
+## Clasificar una acción
 
-## Auth And Rate Limit
+Antes de ponerla en `read` lee su handler y los servicios que llama:
 
-Token sources:
+- ¿Escribe, cambia un estado, llama a otro servicio o gasta IA? → `held` o el grupo de cambios. Se tolera completar valores por defecto que el panel también completa al abrir la pantalla.
+- ¿Su alcance es la tienda? Una conexión es de una sola tienda: si la consulta trabaja a nivel de organización, o su servicio no filtra por tienda cuando el alcance fiscal es de organización (`withStoreVisibility`) → `held` (ver `vendix-prisma-scopes`).
+- ¿Trae empleados o salarios? → `people` (exige `mcp:personal_data`).
+- ¿Lee asientos contables? La nómina también viaja ahí, con el neto en `credit`. Usa `JournalEntriesService` o `AccountingReportsService`, que sin datos personales la juntan por cuenta (`accounting/shared/payroll-privacy.ts`, contexto `hide_payroll_people`); si lee `accounting_entry_lines` por su cuenta, aplica lo mismo. Caso nuevo en `mcp-payroll-privacy.spec.ts`.
+- ¿Trae configuración, cuentas o llaves? → `held`.
+- ¿Un campo personal o secreto nuevo? → agrégalo a `mcp-output.ts` con su caso en `mcp-output.spec.ts`.
 
-- `Authorization: Bearer <JWT>`.
-- Query param `?token=...`.
+`held` lleva el motivo en un comentario; al corregirlo, muévela a `read`.
 
-`McpAuthGuard` sets `request.mcpAuth` and `request.user` for `RequestContextInterceptor` propagation.
+## Pruebas
 
-Rate limit:
+```bash
+npm run test:path -w apps/backend -- --config jest.isolated.config.js src/domains/store/mcp
+```
 
-- Redis key `mcp:ratelimit:{storeId}`.
-- 100 requests per 60 seconds.
-- Uses `INCR` and sets `EXPIRE` only when current count is 1.
-
-## Resources
-
-Current resource list has 7 URI patterns:
-
-- `vendix://products/{storeId}`
-- `vendix://inventory/{storeId}`
-- `vendix://reports/sales/{storeId}`
-- `vendix://catalog/categories/{storeId}`
-- `vendix://catalog/category/{storeId}/{categoryId}`
-- `vendix://catalog/product/{storeId}/{productId}`
-- `vendix://catalog/featured/{storeId}`
-
-`McpResourceProvider` uses `StorePrismaService`; actual filtering depends on request context/scoped Prisma, not blindly on the store id embedded in URI.
-
-Security caveat: product detail currently exposes business-sensitive fields such as `cost_price` and `profit_margin`. Review before expanding MCP resources or exposing to external clients.
-
-## Tools
-
-MCP tools come from `AIToolRegistry`.
-
-- Listing uses `getAvailableDefinitions(context.permissions || context.roles)`; each tool carries
-  `version` and, if deprecated, a `deprecated` field plus a "(DEPRECADO desde v… ; usa …)" line in the
-  description (SDKs may strip extra keys).
-- Calls use `toolRegistry.executeTool()`; errors become `{ isError: true, content: [...] }`.
-
-Tools are service-backed across ~49 domain files in `apps/backend/src/ai-engine/tools/domains/`
-(the old "only inventory is real" caveat is closed). Still check the service behind a tool before
-documenting it as production-ready.
-
-## Prompts
-
-`McpPromptProvider` lists active `ai_engine_applications`, extracts `{{variables}}`, and returns prompts. `getPrompt` uses `ai_engine_applications.findUnique({ key })`.
-
-Current prompt response uses user messages and prepends system prompt as `Context: ...`.
-
-## Audit
-
-`McpAuditService` logs through `AILoggingService.logRequest()` with app key `mcp:${method}`, model set to resource/tool/prompt name or `mcp`, and zero tokens/cost.
-
-## Rules
-
-- Never expose API keys, passwords, or tenant data outside request context.
-- Keep resource result limits small.
-- Add new operational capabilities as AI tools first, then expose through MCP automatically.
-- Verify tool permissions and actual service-backed behavior before documenting them as production-ready.
+`mcp.protocol.spec.ts` levanta el servidor y usa el cliente oficial en 2026-07-28 y en 2025. Subir de versión la librería exige que siga verde.
 
 ## Related Skills
 
-- `vendix-ai-agent-tools`
-- `vendix-ai-platform-core`
-- `vendix-backend-auth`
-- `vendix-prisma-scopes`
+- `vendix-ai-agent-tools` - Registro de acciones y permisos
+- `vendix-permissions` - `store:integrations:mcp` y `:manage`
+- `vendix-prisma-scopes` - Alcance por tienda
+- `vendix-subscription-gate` - Plan de la tienda
+- `vendix-trust-proxy-chain` - IP real de quien llama

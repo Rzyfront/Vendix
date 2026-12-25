@@ -190,6 +190,7 @@ describe('AuthService — bloqueo del ingreso (QUI-1264)', () => {
         ),
         create: jest.fn(async ({ data }) => failures.push(data)),
       },
+      store_api_keys: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
       $transaction: jest.fn((run) => {
         const result = queue.then(() => run(prisma));
         queue = result.catch(() => undefined);
@@ -810,6 +811,15 @@ describe('AuthService — bloqueo del ingreso (QUI-1264)', () => {
             state: 'active',
           });
           expect(lockout.fakeRedis.keys()).toEqual([]);
+          // También se desconectan sus inteligencias artificiales (QUI-1385).
+          expect(prisma.store_api_keys.updateMany).toHaveBeenCalledWith({
+            where: expect.objectContaining({
+              acting_user_id: 41,
+              revoked_at: null,
+              prefix: { startsWith: 'vdx_mcp_' },
+            }),
+            data: { revoked_at: expect.any(Date) },
+          });
           const unlocked = audited(
             AuditAction.ACCOUNT_UNLOCKED,
             'admin_password_change',

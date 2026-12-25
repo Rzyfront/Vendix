@@ -9,13 +9,14 @@ import {
   viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { CardComponent } from '../../../../shared/components/card/card.component';
 import { ToggleComponent } from '../../../../shared/components/toggle/toggle.component';
 import { ButtonComponent } from '../../../../shared/components/button/button.component';
 import { AlertBannerComponent } from '../../../../shared/components/alert-banner/alert-banner.component';
+import { IconComponent } from '../../../../shared/components/icon/icon.component';
 import { ToastService } from '../../../../shared/components/toast/toast.service';
 import { PushSubscriptionService } from '../../../../core/services/push-subscription.service';
 import { MyNoticeRulesComponent } from './my-notice-rules.component';
+import { AuthFacade } from '../../../../core/store/auth/auth.facade';
 import { MyWhatsappComponent } from './my-whatsapp.component';
 import {
   MyNotificationsService,
@@ -29,11 +30,11 @@ import {
   selector: 'app-my-notifications',
   standalone: true,
   imports: [
-    CardComponent,
     ToggleComponent,
     ButtonComponent,
     AlertBannerComponent,
     MyNoticeRulesComponent,
+    IconComponent,
     MyWhatsappComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -46,6 +47,22 @@ export class MyNotificationsComponent implements OnInit {
   readonly push = inject(PushSubscriptionService);
 
   private readonly rules = viewChild(MyNoticeRulesComponent);
+  private readonly authFacade = inject(AuthFacade);
+
+  protected readonly whatsapp = viewChild(MyWhatsappComponent);
+  protected readonly whatsappVisible = computed(() => this.whatsapp()?.visible() ?? false);
+  protected readonly whatsappStatus = computed(() => {
+    const whatsapp = this.whatsapp();
+    const link = whatsapp?.view()?.link;
+    if (link) return `Conectado al celular terminado en ${link.phone_ending}.`;
+    if (!whatsapp?.unconnected()) return 'Termina de conectar tu celular aquí abajo.';
+    return whatsapp.storeOn()
+      ? 'Conecta tu celular para recibir avisos.'
+      : 'Conecta tu celular para hablar con Vex.';
+  });
+  protected readonly emailVerified = computed(
+    () => !!this.userEmail() && this.authFacade.user()?.email_verified === true,
+  );
 
   readonly loading = signal(true);
   readonly loadFailed = signal(false);
@@ -59,6 +76,10 @@ export class MyNotificationsComponent implements OnInit {
   readonly permission = signal<NotificationPermission>('default');
   readonly deviceSubscribed = signal(false);
 
+  readonly deviceActive = computed(
+    () => this.push.isSupported && this.permission() === 'granted' && this.deviceSubscribed(),
+  );
+
   readonly deviceStatus = computed(() => {
     if (!this.push.isSupported) {
       return 'Este navegador no admite avisos en el dispositivo.';
@@ -66,8 +87,8 @@ export class MyNotificationsComponent implements OnInit {
     if (this.permission() === 'denied') {
       return 'Bloqueado. Habilita las notificaciones de este sitio en la configuración del navegador y recarga la página.';
     }
-    if (this.permission() === 'granted' && this.deviceSubscribed()) {
-      return 'Activo en este dispositivo.';
+    if (this.deviceActive()) {
+      return 'Te llegan aunque no tengas Vendix abierto.';
     }
     if (this.permission() === 'granted') {
       return 'Permiso concedido, falta activar los avisos en este dispositivo.';
@@ -76,10 +97,7 @@ export class MyNotificationsComponent implements OnInit {
   });
 
   readonly canActivateDevice = computed(
-    () =>
-      this.push.isSupported &&
-      this.permission() !== 'denied' &&
-      !(this.permission() === 'granted' && this.deviceSubscribed()),
+    () => this.push.isSupported && this.permission() !== 'denied' && !this.deviceActive(),
   );
 
   ngOnInit(): void {

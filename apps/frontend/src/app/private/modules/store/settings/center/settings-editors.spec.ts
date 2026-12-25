@@ -7,6 +7,9 @@ import { ActivatedRoute, provideRouter } from '@angular/router';
 import { type Observable, Subject, of, throwError } from 'rxjs';
 
 import { PRINT_FORMAT_LABELS, type StoreSettings } from '../../../../../core/models/store-settings.interface';
+import { EnvironmentContextService } from '../../../../../core/services/environment-context.service';
+import { EnvironmentSwitchService } from '../../../../../core/services/environment-switch.service';
+import { GlobalFacade } from '../../../../../core/store/global.facade';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { CurrencyService } from '../../../../../services/currency.service';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
@@ -36,6 +39,9 @@ import { SETTINGS_FIELDS, type SettingsFieldsGroup } from './settings-fields';
 
 /** QUI-1228 (T5) · Editing here saves what the person changed and nothing else. */
 describe('Configuración · editores de General', () => {
+  const userContext = signal<{ organization: { account_type: string } } | null>(null);
+  const upgradeAccountType = jasmine.createSpy('upgradeAccountType');
+  const performEnvironmentSwitch = jasmine.createSpy('performEnvironmentSwitch');
   let server: Record<string, unknown>;
   let sent: Record<string, unknown>[];
   let api: jasmine.SpyObj<StoreSettingsService>;
@@ -95,6 +101,9 @@ describe('Configuración · editores de General', () => {
       }),
     );
     dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirm']);
+    userContext.set(null);
+    upgradeAccountType.calls.reset();
+    performEnvironmentSwitch.calls.reset();
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
@@ -114,6 +123,9 @@ describe('Configuración · editores de General', () => {
         { provide: PosTicketService, useValue: { buildSampleTicketHTML: () => Promise.resolve('<p>Muestra</p>') } },
         { provide: PosCashRegisterService, useValue: { getSessionHistory: () => openSessions() } },
         { provide: NotificationFlowsService, useValue: flows },
+        { provide: GlobalFacade, useValue: { userContext } },
+        { provide: EnvironmentContextService, useValue: { upgradeAccountType } },
+        { provide: EnvironmentSwitchService, useValue: { performEnvironmentSwitch } },
         { provide: NoticeRecipientsService, useValue: recipients },
         {
           provide: AuthFacade,
@@ -124,6 +136,28 @@ describe('Configuración · editores de General', () => {
         },
       ],
     });
+  });
+
+  it('solo el dueño de una cuenta de una tienda puede convertirla en organización', async () => {
+    const none = await open(StoreDataEditor);
+    expect(none.el.textContent).not.toContain('Convertir en organización');
+    none.fixture.destroy();
+
+    userContext.set({ organization: { account_type: 'SINGLE_STORE' } });
+    upgradeAccountType.and.returnValue(of({}));
+    performEnvironmentSwitch.and.resolveTo(true);
+    dialog.confirm.and.resolveTo(false);
+    const { fixture, el } = await open(StoreDataEditor);
+    const button = () => row(el, 'Más tiendas').querySelector('button')!;
+    button().click();
+    await settle(fixture);
+    expect(upgradeAccountType).not.toHaveBeenCalled();
+
+    dialog.confirm.and.resolveTo(true);
+    button().click();
+    await settle(fixture);
+    expect(upgradeAccountType).toHaveBeenCalledTimes(1);
+    expect(performEnvironmentSwitch).toHaveBeenCalledOnceWith('ORG_ADMIN');
   });
 
   async function open<T>(type: Type<T>): Promise<{ fixture: ComponentFixture<T>; store: SettingsEditorStore; el: HTMLElement }> {

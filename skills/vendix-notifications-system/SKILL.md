@@ -98,6 +98,7 @@ Cross-process SSE (QUI-949): `NotificationsSseService.push/pushToUser` deliver t
 
 ## Frontend Files
 
+- Each person's own notices: «Mi perfil» → Notificaciones (`apps/frontend/src/app/private/modules/store/my-notifications/*`, `/admin/mi-perfil/notificaciones`; `/admin/my-notifications` in e-mails redirects there)
 - `apps/frontend/src/app/core/services/notifications.service.ts`
 - `apps/frontend/src/app/core/services/push-subscription.service.ts`
 - `apps/frontend/src/app/core/store/notifications/*`

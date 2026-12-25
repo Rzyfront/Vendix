@@ -29,6 +29,7 @@ import {
   resolveIntendedPlanCode,
 } from './services/intended-plan.service';
 import { JwtService } from '@nestjs/jwt';
+import { revokeMcpKeysOfUser } from '../store/integrations/api-keys/api-key.util';
 import { ConfigService } from '@nestjs/config';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import { EmailService } from '../../email/email.service';
@@ -94,6 +95,7 @@ import {
   ConcurrentSessionsService,
   SESSION_CLOSED_BY_OWNER_REASON,
   SESSION_CLOSED_FROM_SECURITY_REASON,
+  describeDevice,
   SESSION_LIMIT_REASON,
   SessionsDb,
   STORE_ADMIN_APP_TYPE,
@@ -1239,15 +1241,26 @@ export class AuthService {
     );
 
     // Generar tokens — registro de owner es ORG_ADMIN (consistente con user_settings.app_type)
+    // Con llave, como el ingreso: así Seguridad reconoce «Esta sesión» y cambiar
+    // de panel reutiliza la misma fila.
+    const session_scope = {
+      store_id: null,
+      app_type: 'ORG_ADMIN' as const,
+      session_key: this.concurrentSessions.newSessionKey(),
+    };
     const tokens = await this.generateTokens(userWithRoles, {
       organization_id: result.organization.id,
-      store_id: null,
-      app_type: 'ORG_ADMIN',
+      ...session_scope,
     });
-    await this.createUserSession(userWithRoles.id, tokens.refresh_token, {
-      ip_address: client_info?.ip_address || '127.0.0.1',
-      user_agent: client_info?.user_agent || 'Registration-Device',
-    });
+    await this.createUserSession(
+      userWithRoles.id,
+      tokens.refresh_token,
+      {
+        ip_address: client_info?.ip_address || '127.0.0.1',
+        user_agent: client_info?.user_agent || 'Registration-Device',
+      },
+      session_scope,
+    );
 
     // Registrar intento de login exitoso
     await this.logLoginAttempt(userWithRoles.id, true);
@@ -3961,6 +3974,7 @@ export class AuthService {
       await tx.refresh_tokens.deleteMany({
         where: { user_id: resetToken.user_id },
       });
+      await revokeMcpKeysOfUser(tx, resetToken.user_id);
       return true;
     });
   }
@@ -4011,6 +4025,7 @@ export class AuthService {
     await this.prismaService.refresh_tokens.deleteMany({
       where: { user_id: user_id },
     });
+    await revokeMcpKeysOfUser(this.prismaService, user_id);
 
     // Registrar auditoría de cambio de contraseña
     await this.auditService.logAuth(
@@ -4942,7 +4957,11 @@ export class AuthService {
     });
   }
 
-  async getUserSessions(user_id: number) {
+  /**
+   * Dispositivos con sesión abierta de la propia persona («Mi perfil ›
+   * Seguridad»). `session_key` es la llave de la sesión que pregunta.
+   */
+  async getUserSessions(user_id: number, session_key?: string | null) {
     const sessions = await this.prismaService.refresh_tokens.findMany({
       where: {
         user_id: user_id,
@@ -4957,6 +4976,7 @@ export class AuthService {
         user_agent: true,
         last_used: true,
         created_at: true,
+        session_key: true,
       },
     });
 
@@ -4964,10 +4984,11 @@ export class AuthService {
     return sessions.map((session) => ({
       id: session.id,
       device: this.parseDeviceInfo(session.user_agent || ''),
+      deviceName: describeDevice(session.user_agent),
       ipAddress: session.ip_address,
       lastUsed: session.last_used,
       created_at: session.created_at,
-      isCurrentSession: false, // TODO: Implementar lógica para identificar sesión actual
+      isCurrentSession: !!session_key && session.session_key === session_key,
     }));
   }
 
@@ -4987,10 +5008,15 @@ export class AuthService {
       );
     }
 
-    // Revocar la sesión
+    // Con motivo, el dispositivo cerrado sale en su siguiente petición en vez
+    // de seguir adentro hasta que venza su token (QUI-1228).
     await this.prismaService.refresh_tokens.update({
       where: { id: session_id },
-      data: { revoked: true },
+      data: {
+        revoked: true,
+        revoked_at: new Date(),
+        revoked_reason: SESSION_CLOSED_FROM_SECURITY_REASON,
+      },
     });
 
     // Registrar auditoría
