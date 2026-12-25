@@ -42,7 +42,7 @@ import { IndustryModule } from '../../../common/decorators/industry-module.decor
  * Permission policy:
  *   - GET list/detail/floor-map → store:tables:read
  *   - POST create / bulk        → store:tables:create
- *   - PATCH update / positions  → store:tables:update
+ *   - PATCH update              → store:tables:update
  *   - DELETE                    → store:tables:delete
  *
  * The `floor-map` endpoint is intentionally placed BEFORE the `:id`

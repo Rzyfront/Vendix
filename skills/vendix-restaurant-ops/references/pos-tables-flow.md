@@ -3,9 +3,9 @@
 ## Mesas y cuenta abierta
 
 - `tables` (por tienda: `pos_x`, `pos_y`, `status`). `table_sessions` = cuenta abierta: abrir crea una orden `draft` (`orders.service.create`) enlazada por `order_id`; agregar ítems añade `order_items` (sin fire automático).
-- Plano (`table-floor-map`): tamaño, espacio propio, «Alinear mesas» y guías viven en `tables/utils/floor-layout.util.ts` (puro). Las posiciones se guardan juntas con `PATCH /store/tables/positions` (todas o ninguna).
 - Cerrar sesión marca `closed_at`; no finaliza la orden (la finaliza el pago).
 - Split (`split-order.service.ts`: `splitOrderByItems`, `splitOrderByAmount`) es solo financiero: sub-órdenes propagan `inventory_consumed_at_fire=true`; nunca crea movimientos de consumo.
+- Plano (`table-floor-map`): tamaño, espacio propio, «Alinear mesas» y guías viven en `tables/utils/floor-layout.util.ts` (puro). Las posiciones se guardan juntas con `PATCH /store/tables/positions` (todas o ninguna).
 
 ## Cliente opcional
 
