@@ -18,6 +18,8 @@ export class ApEventsListener {
      *  or net alone for O-49). Per `vendix-tax-typing` compras post solo el
      *  escalar `vat_deductible`, sin `tax_breakdown`. */
     gross_reception_share: number;
+    /** Solo en la recepción que cierra la orden: total que se debe por ella. */
+    order_payable_total?: number;
     document_number?: string;
     organization_id: number;
     store_id?: number;
@@ -30,6 +32,7 @@ export class ApEventsListener {
         source_id: event.purchase_order_id,
         reception_id: event.reception_id,
         gross_reception_share: event.gross_reception_share,
+        order_payable_total: event.order_payable_total,
         document_number: event.document_number,
         currency: event.currency,
         due_date: event.due_date,

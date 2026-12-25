@@ -413,9 +413,30 @@ export class OrderPaymentModalComponent {
   );
 
   /** Adapt the store payment-method rows to the collector's canonical shape. */
-  readonly collectorMethods = computed<PaymentMethod[]>(() =>
-    (this.paymentMethods() ?? []).map((m) => fromStorePaymentMethod(m)),
-  );
+  readonly collectorMethods = computed<PaymentMethod[]>(() => {
+    const methods = (this.paymentMethods() ?? []).map((m) => fromStorePaymentMethod(m));
+    if (this.isCreditOrder() || this.canLeaveOnDelivery()) return methods;
+    return methods.filter(
+      (m) =>
+        m.processingMode !== 'ON_DELIVERY' &&
+        m.type !== PaymentMethodType.CASH_ON_DELIVERY,
+    );
+  });
+
+  /**
+   * «Contra entrega» solo se ofrece donde el servidor la acepta: un domicilio
+   * sin despachar que no tenga ya un pago por confirmar (`payOrder`).
+   */
+  private readonly canLeaveOnDelivery = computed<boolean>(() => {
+    const order = this.order();
+    return (
+      order?.delivery_type === 'home_delivery' &&
+      ['draft', 'created'].includes(order.state) &&
+      order.payment_form !== '2' &&
+      !(order.service_session_id ?? order.service_session?.id) &&
+      !(order.payments ?? []).some((payment) => payment.state === 'pending')
+    );
+  });
 
   /**
    * Mensaje inline solo cuando el cobro fue rechazado por falta de caja
