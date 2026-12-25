@@ -44,6 +44,8 @@ import {
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 
+const STOCK_WITHOUT_LOCATION = 'Hay inventario sin bodega. Elige en Revisar a cuál entra antes de cargar.';
+
 /** Statuses in which files can be added (before confirming, §7.6). */
 const ADD_FILES_STATUSES: readonly string[] = ['uploaded', 'ready', 'needs_input'];
 
@@ -119,7 +121,17 @@ export class ImportRunLifecycleService {
         });
       }
       // §18.4.2: read again with the view above, whatever the preview said.
-      if (view.stock_entry?.block) throw this.stockEntryRefusal(view.stock_entry.block);
+      const block = view.stock_entry?.block ?? null;
+      const without_location = view.stock_entry?.without_location ?? 0;
+      if (without_location > 0 && !block?.mapping_keys.length) {
+        // §5.3.2: the warehouses may have changed after the review. Opening the
+        // import again asks for the one that is missing.
+        throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, block?.message ?? STOCK_WITHOUT_LOCATION, {
+          reason: 'stock_location',
+          without_location,
+        });
+      }
+      if (block) throw this.stockEntryRefusal(block);
     }
     if (view.missing_permissions.length > 0) {
       throw new VendixHttpException(ErrorCodes.SYS_FORBIDDEN_001, view.missing_permissions[0].message, {

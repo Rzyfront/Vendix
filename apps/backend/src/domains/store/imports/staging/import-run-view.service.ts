@@ -344,10 +344,10 @@ export class ImportRunViewService {
     const openDecisions = decisions.filter((d) => d.status === 'open');
     const confirmMode = this.confirmMode(run, tables, openDecisions, countsByTable);
     const stockEntry = await this.stockEntryOf(run, tables);
-    // §18.3 and the accounts of the stock (§18.4.2): the same refusal
-    // `confirm` gives, before the person tries.
+    // §18.3, the accounts of the stock (§18.4.2) and its warehouse (§5.3.2):
+    // the same refusal `confirm` gives, before the person tries.
     const canConfirm =
-      !(confirmMode === 'load' && stockEntry?.block) &&
+      !(confirmMode === 'load' && (stockEntry?.block || (stockEntry?.without_location ?? 0) > 0)) &&
       this.canConfirm(run, tables, sources, openDecisions, countsByTable) &&
       !(confirmMode === 'load' && (await this.historyToLoad(run, tables)));
     // §5.5: what the person asking cannot load blocks their «Importar».
