@@ -457,7 +457,7 @@ export function createJournalVexTools(
           date_to: { type: 'string', description: 'Hasta, AAAA-MM-DD.' },
           max_lines: {
             type: 'number',
-            description: `Movimientos a mostrar en el chat (por defecto ${DEFAULT_LEDGER_LINES}, máximo ${MAX_LEDGER_LINES}). Los saldos siempre son los del rango completo.`,
+            description: `Movimientos a mostrar. En el chat de Vendix: por defecto ${DEFAULT_LEDGER_LINES}, máximo ${MAX_LEDGER_LINES}; una conexión externa los trae todos si no lo envía. Los saldos siempre son los del rango completo.`,
           },
           view: {
             type: 'string',

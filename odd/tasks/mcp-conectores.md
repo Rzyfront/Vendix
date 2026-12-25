@@ -42,7 +42,7 @@
 
 **Como** dueño, **quiero** ver qué está conectado **para** cortar lo que no reconozco.
 
-1. En la sección veo cada conexión: nombre, persona, programa, qué permite, último uso y vencimiento.
+1. En la sección veo cada conexión: nombre, persona, qué permite, último uso y vencimiento.
 2. Abro una y veo lo que consultó y cuándo.
 3. Toco **Desconectar** y confirmo.
 
@@ -209,4 +209,5 @@
 - 2026-12-25 · mcp-1, corrección 1: cuatro consultas más se dejan solo en Vendix (27 en total): nómina por centro de costo, envíos de PILA, estado de consolidación y personas de un segmento. El interruptor general nace apagado de verdad: sin configurar, nadie se conecta. Se ocultan también fijos, direcciones y «cédula de Ana 103…» dentro de textos, y dejan de ocultarse totales y códigos que parecen un celular. Pendiente para mcp-2: cortar la IA de quien no tiene sesiones abiertas al cerrar las suyas o las de todos, y tope de intentos con llaves inventadas.
 - 2026-12-25 · mcp-1, corrección 2: con la opción por defecto ya se ven la cartera por edades y los números de factura. Se ocultan más formas de teléfono, documento, pasaporte y dirección dentro de textos. Tope de 600 fallos por minuto e IP para llaves inventadas: no frena a las que ya entraron desde ahí. El resumen del negocio ya no trae la suscripción de Vendix.
 - 2026-12-25 · mcp-1, corrección 3: sin datos personales, la contabilidad muestra la nómina y las liquidaciones juntas por cuenta, sin decir de quién es cada pago; buscar o filtrar por una persona tampoco las trae. La base de la retención de un empleado va oculta. Si varios documentos coinciden, se ve cuál escoger. Más formas de teléfono y dirección ocultas en textos. Pendiente para mcp-2: avisar que «cerrar todas las demás sesiones» también corta la IA de quien lo hace.
+- 2026-12-25 · mcp-2, corrección 1: «Cerrar todas las demás» avisa si sigue conectada la IA de alguien con un rol superior, y dice «No había nada más que cerrar» cuando no cerró nada. Una orden de más de 30 renglones se puede seguir desde la IA. La guía de Claude incluye activar Vendix en el chat. Las consultas directas tienen nombre propio en la actividad y las demás no se cortan a mitad de palabra. H3 ya no promete la columna «programa»: con una llave, Vendix solo conoce el nombre que le puso la persona.
 - 2026-12-25 · mcp-3: la IA propone y la persona aprueba en `/admin/integrations/mcp/cambios/:id` o en su WhatsApp vinculado. Vence a los 30 minutos y son hasta 10 sin responder por conexión. No entran por aquí, aunque la acción sea de las permitidas: quitar productos de una orden, tocar una orden con pagos, quitar productos de una marca o categoría, ni cambiar el correo de un cliente que ya existe. Se dejan solo en Vendix los cambios cuyo resumen no explica cada dato.

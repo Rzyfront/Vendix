@@ -286,7 +286,7 @@ export class SecuritySessionsComponent {
       .subscribe({
         next: (result) => {
           this.closing.set(false);
-          this.toast.success(this.closedMessage(result));
+          this.announce(result);
           this.load();
         },
         error: (err: unknown) => {
@@ -297,15 +297,49 @@ export class SecuritySessionsComponent {
       });
   }
 
-  private closedMessage({ closed, skipped, disconnected }: CloseSessionsResult): string {
+  /** Green only when something was closed and no AI was left connected. */
+  private announce(result: CloseSessionsResult): void {
+    const message = this.closedMessage(result);
+    const done = result.closed || result.disconnected;
+    if (result.still_connected || (!done && result.skipped)) this.toast.warning(message);
+    else if (done) this.toast.success(message);
+    else this.toast.info(message);
+  }
+
+  private closedMessage({
+    closed,
+    skipped,
+    disconnected,
+    still_connected,
+  }: CloseSessionsResult): string {
     const sessions =
       closed === 1 ? '1 sesión cerrada' : `${closed} sesiones cerradas`;
     const cut =
       disconnected === 1
         ? '1 inteligencia artificial desconectada'
         : `${disconnected} inteligencias artificiales desconectadas`;
-    const done = !disconnected ? sessions : closed ? `${sessions} y ${cut}` : cut;
-    if (!skipped) return done;
-    return `${done}. ${skipped === 1 ? 'Sigue abierta 1' : `Siguen abiertas ${skipped}`} de alguien con un rol superior al tuyo.`;
+    const kept: string[] = [];
+    if (skipped) {
+      kept.push(
+        `${skipped === 1 ? 'Sigue abierta 1' : `Siguen abiertas ${skipped}`} de alguien con un rol superior al tuyo.`,
+      );
+    }
+    if (still_connected) {
+      kept.push(
+        still_connected === 1
+          ? 'Sigue conectada la inteligencia artificial de 1 persona con un rol superior al tuyo.'
+          : `Siguen conectadas las inteligencias artificiales de ${still_connected} personas con un rol superior al tuyo.`,
+      );
+    }
+    const nothing = kept.length ? 'No se cerró nada' : 'No había nada más que cerrar';
+    const done =
+      !closed && !disconnected
+        ? nothing
+        : !disconnected
+          ? sessions
+          : closed
+            ? `${sessions} y ${cut}`
+            : cut;
+    return kept.length ? `${done}. ${kept.join(' ')}` : done;
   }
 }

@@ -54,6 +54,8 @@ export interface CloseSessionsResult {
   /** AI connections cut. */
   disconnected?: number;
   skipped: number;
+  /** People with a higher role whose AI is still connected. */
+  still_connected?: number;
 }
 
 export interface SecurityMeta {

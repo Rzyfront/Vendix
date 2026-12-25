@@ -208,19 +208,31 @@ describe('conexiones de IA de la tienda', () => {
         requiredPermissions: ['store:analytics:read'],
         handler: async () => '',
       });
+      registry.register({
+        name: 'get_order_timeline',
+        domain: 'sales',
+        description:
+          'Muestra el flujo de efectivo de la tienda por actividad, con entradas y salidas de caja. Más.',
+        parameters: {},
+        readOnly: true,
+        requiredPermissions: ['store:analytics:read'],
+        handler: async () => '',
+      });
       const entry = { store_id: STORE_A, outcome: 'ok', created_at: new Date() };
       world.rows.mcp_activity.push(
         { id: 1, api_key_id: 1, action: 'get_sales_report', ...entry },
         { id: 2, api_key_id: 1, action: 'vendix_buscar_acciones', ...entry },
         { id: 3, api_key_id: 1, action: 'desconocida', ...entry },
         { id: 4, api_key_id: 2, action: 'get_sales_report', ...entry },
+        { id: 5, api_key_id: 1, action: 'get_order_timeline', ...entry },
       );
       const { data, total } = await service.activityOf(1, 1, 20);
-      expect(total).toBe(3);
+      expect(total).toBe(4);
       expect(data.map(({ title }) => title)).toEqual([
         'Reporte de ventas',
         'Buscar consultas',
         'Consulta que ya no existe',
+        'Muestra el flujo de efectivo de la tienda por actividad, con entradas y salidas…',
       ]);
     });
 
@@ -251,6 +263,10 @@ describe('conexiones de IA de la tienda', () => {
     const text = JSON.stringify(guide);
     expect(text).toContain(McpSettingsService.endpoint());
     expect(text).not.toMatch(/vdx_|chatgpt/i);
+    // En Claude, el conector se activa en cada chat antes de preguntar.
+    const claude = guide.programs[0].steps.map((step) => step.text);
+    expect(claude.at(-2)).toContain('«+» › «Connectors»');
+    expect(claude.at(-1)).toContain('Pruébalo');
   });
 
   it.each(['guide', 'list', 'create', 'settings', 'revoke', 'activity'] as const)(
