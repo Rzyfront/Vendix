@@ -232,6 +232,9 @@ export class ImportStagingService {
         ],
       },
     };
+    // Once, when every row has its value: validating a page before would take
+    // out of the filter the rows of the next ones.
+    const whole = this.validation.decidesWholeTable(table);
     return this.access.edit(run, body.revision, async (bumped) => {
       let updated = 0;
       if (body.exclude) {
@@ -269,11 +272,11 @@ export class ImportStagingService {
           });
           cursor = ids[ids.length - 1];
           updated += rows.length;
-          await this.validation.revalidateRows(bumped, tableId, rows.map((r) => r.id));
+          if (!whole) await this.validation.revalidateRows(bumped, tableId, rows.map((r) => r.id));
           if (rows.length < PAGE) break;
         }
       }
-      if (updated > 0 && body.exclude) await this.validation.revalidateTable(bumped, tableId);
+      if (updated > 0 && (body.exclude || whole)) await this.validation.revalidateTable(bumped, tableId);
       await this.decisions.settle(bumped);
       return { updated, revision: bumped.revision };
     });

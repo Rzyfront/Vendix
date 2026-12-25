@@ -78,6 +78,14 @@ const TYPED_CONFIRMATION_VALUES: Readonly<Partial<Record<ImportDecisionKind, rea
   puc_leaf_mapped: ['create'],
 };
 
+/** The card is now about accounts it did not list (`details.accounts`, cut at a maximum, and their `count`). */
+function listsMore(suggested: unknown, details: Record<string, unknown> | undefined): boolean {
+  const before = fieldOf<Record<string, unknown> | null>(suggested, 'details');
+  const listed = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+  const known = new Set(listed(before?.accounts));
+  return listed(details?.accounts).some((a) => !known.has(a)) || Number(details?.count ?? 0) > Number(before?.count ?? 0);
+}
+
 /**
  * Decision cards of the staging and the «revisión» rule of §13.2: a run with
  * an `open` high-impact card (or a blocking one: `row_limit`,
@@ -125,7 +133,8 @@ export class ImportStagingDecisionsService {
 
   /**
    * Creates the card or refreshes its options/details, keeping what the
-   * person already chose when the value is still offered.
+   * person already chose when the value is still offered. A typed confirmation
+   * only covers the accounts its card listed: with new ones it asks again.
    */
   async ensure(run: StagingRunRecord, draft: StagingDecisionDraft): Promise<StagingDecisionRecord> {
     const existing = await this.find(run.id, draft.table_id, draft.kind, draft.column);
@@ -136,7 +145,10 @@ export class ImportStagingDecisionsService {
     });
     if (existing) {
       const chosen = valueOf(existing.chosen);
-      const stillOffered = !!chosen && draft.options.some((o) => o.value === chosen);
+      const stillOffered =
+        !!chosen &&
+        draft.options.some((o) => o.value === chosen) &&
+        !(this.requiresTypedConfirmation(draft.kind, chosen) && listsMore(existing.suggested, draft.details));
       await this.prisma.import_decisions.updateMany({
         where: { id: existing.id, run_id: run.id },
         data: {

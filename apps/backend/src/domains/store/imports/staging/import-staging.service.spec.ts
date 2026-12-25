@@ -13,6 +13,7 @@ import { ImportStagingDecisionsService } from './import-staging-decisions.servic
 import { ImportStagingValidationService } from './import-staging-validation.service';
 import { ImportStagingWriterService } from './import-staging-writer.service';
 import { ImportStagingService } from './import-staging.service';
+import { ChartOfAccountsImportTarget } from '../adapters/accounting/chart-of-accounts.import-target';
 import {
   MemoryDb,
   MemoryStagingRepository,
@@ -841,6 +842,105 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       expect(cards().find((c: any) => c.kind === 'puc_existing_conflict')).toMatchObject({ status: 'resolved' });
       expect(cards().find((c: any) => c.kind === 'puc_intermediate')?.status ?? 'obsolete').toBe('obsolete');
       expect(fresh(w, run).status).toBe('ready');
+    });
+
+    describe('plan de cuentas: cada fila depende de las demás (planificador real)', () => {
+      const COLUMNS = [...ACCOUNT_MAP, { column_index: 2, header: 'Activa', field: 'is_active', decided_by: 'rule' }];
+      const planned = (code: string, extra: Record<string, unknown> = {}) => ({
+        id: Number(code), code, name: `Cuenta ${code}`, parent_code: code.length === 1 ? null : code.slice(0, code.length === 2 ? 1 : -2),
+        account_type: 'asset', nature: 'debit', is_active: true, accepts_entries: code.length >= 6, has_lines: false, mapped: [], undone_by_import: false,
+        ...extra,
+      });
+      /** The real target; only what it reads from Postgres is a double. */
+      async function puc(rows: string[][], plan = [planned('1'), planned('11'), planned('1105')]) {
+        const prisma = { withoutScope: () => ({ chart_of_accounts: { findMany: async () => [] } }) };
+        const fiscal = { findFiscalAccountingEntityId: async () => 25 };
+        const target = new ChartOfAccountsImportTarget(prisma as any, {} as any, fiscal as any, {} as any, {} as any) as any;
+        const w = build({ handlers: [products, target] });
+        target.loadPlan = jest.fn(async () => new Map(plan.map((a) => [a.code, a])));
+        target.tableRows = async (_db: unknown, _store: number, table_id: string) =>
+          w.db
+            .rows('import_staging_rows')
+            .filter((r: any) => String(r.table_id) === table_id && !r.excluded)
+            .map((r: any) => ({ ...r, id: Number(r.id), table_id, issues: r.errors ?? [] }));
+        const { run, tableId } = await analyzed(w, AUTHOR, rows, {
+          target_key: 'chart_of_accounts', movement: 'chart_upsert', column_map: COLUMNS,
+        });
+        const states = () => rowsOf(w, tableId).map((r: any) => [r.data.code, r.excluded ? 'excluded' : r.status]);
+        const edit = (at: number, cells: Record<string, string>) =>
+          asUser(AUTHOR, () => w.staging.editRow(run.public_id, tableId, rowsOf(w, tableId)[at].row_ref, { revision: fresh(w, run).revision, cells }));
+        const exclude = (at: number, excluded: boolean) =>
+          asUser(AUTHOR, () => w.staging.setRowExcluded(run.public_id, tableId, rowsOf(w, tableId)[at].row_ref, fresh(w, run).revision, excluded));
+        const cards = () => w.db.rows('import_decisions', { run_id: run.id }).filter((c: any) => c.status !== 'obsolete');
+        return { w, run, tableId, target, states, edit, exclude, cards };
+      }
+      const issuesAt = (t: { w: World; tableId: bigint }, at: number) => (rowsOf(t.w, t.tableId)[at].errors ?? []).map((i: any) => i.code);
+
+      it('corregir la cuenta padre libera a sus subcuentas; dañarla las vuelve a marcar', async () => {
+        const t = await puc([['1110', ''], ['111005', 'Bancos nacionales'], ['111010', 'Bancos del exterior']]);
+        expect(t.states()).toEqual([['1110', 'error'], ['111005', 'error'], ['111010', 'error']]);
+        expect(issuesAt(t, 1)).toEqual(['parent_error']);
+
+        await t.edit(0, { '1': 'Bancos' });
+        expect(t.states()).toEqual([['1110', 'valid'], ['111005', 'valid'], ['111010', 'valid']]);
+
+        await t.edit(0, { '1': '' });
+        expect(t.states()).toEqual([['1110', 'error'], ['111005', 'error'], ['111010', 'error']]);
+      });
+
+      it('excluir o incluir la cuenta padre también cambia a sus subcuentas', async () => {
+        const t = await puc([['1110', ''], ['111005', 'Bancos nacionales']]);
+        await t.exclude(0, true);
+        expect(t.states()).toEqual([['1110', 'excluded'], ['111005', 'warning']]);
+        expect(t.cards().map((c: any) => c.kind)).toEqual(['puc_intermediate']);
+        await t.exclude(0, false);
+        expect(t.states()).toEqual([['1110', 'error'], ['111005', 'error']]);
+        expect(t.cards()).toEqual([]);
+      });
+
+      it('poner el mismo valor a varias filas llega a todas y valida la tabla una vez', async () => {
+        const t = await puc([['1110', 'Bancos', 'quizás'], ['111005', 'Nacionales', 'quizás'], ['111010', 'Exterior']]);
+        expect(t.states().map(([, s]) => s)).toEqual(['error', 'error', 'error']);
+        t.target.loadPlan.mockClear();
+        const res = await asUser(AUTHOR, () =>
+          t.w.staging.bulk(t.run.public_id, t.tableId, {
+            revision: fresh(t.w, t.run).revision, filter: { error_code: 'invalid_boolean' }, set: { column: '2', value: 'Sí' },
+          }),
+        );
+        expect(res.updated).toBe(2);
+        expect(t.states().map(([, s]) => s)).toEqual(['valid', 'valid', 'valid']);
+        expect(t.target.loadPlan).toHaveBeenCalledTimes(1);
+      });
+
+      it('el mismo código con otro formato abre la tarjeta de repetidas; al excluir uno, el otro queda', async () => {
+        const t = await puc([['1105.10', 'Caja A'], ['110510', 'Caja B']]);
+        expect(t.cards().map((c: any) => c.kind)).toEqual(['duplicate']);
+        expect(rowsOf(t.w, t.tableId).map((r: any) => r.action)).toEqual(['skip', 'create']);
+        await t.exclude(1, true);
+        expect(rowsOf(t.w, t.tableId)[0]).toMatchObject({ action: 'create', status: 'valid' });
+      });
+
+      it('la confirmación escrita vuelve a pedirse si aparece otra cuenta, no por más auxiliares de la misma', async () => {
+        const leaf = { mapped: ['Caja general'] };
+        const t = await puc(
+          [['11050501', 'Caja menor'], ['110599', 'Otra'], ['110598', 'Más']],
+          [planned('1'), planned('11'), planned('1105'), planned('110505', leaf), planned('110510', leaf)],
+        );
+        const card = () => t.cards().find((c: any) => c.kind === 'puc_leaf_mapped');
+        await asUser(AUTHOR, () =>
+          t.w.staging.decide(t.run.public_id, card().id, { revision: fresh(t.w, t.run).revision, value: 'create', typed_confirmation: 'CARGAR' }),
+        );
+        expect(card()).toMatchObject({ status: 'resolved' });
+
+        await t.edit(1, { '0': '11050502' });
+        expect(card()).toMatchObject({ status: 'resolved' });
+
+        await t.edit(2, { '0': '11051001' });
+        expect(card()).toMatchObject({ status: 'open' });
+        expect(card().suggested.details.accounts).toEqual(['110505', '110510']);
+        expect(issuesAt(t, 0)).toContain('decision_required');
+        expect(fresh(t.w, t.run).status).toBe('needs_input');
+      });
     });
   });
 

@@ -15,6 +15,13 @@ import type {
  * literal separators live in `layout_ops` / `column_map` (§4.2 rule 3).
  */
 
+// ─── Targets that decide their table as a whole ─────────────────────────────
+
+/** Shared by the calls of one validation of a table: what a target worked out once for all its pages. */
+export interface ImportValidationPass {
+  pass?: Map<string, unknown>;
+}
+
 // ─── Cards of a target ──────────────────────────────────────────────────────
 
 /** A card a target opens about its own table (§6.2: the PUC). */
