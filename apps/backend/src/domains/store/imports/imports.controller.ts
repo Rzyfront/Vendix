@@ -21,7 +21,12 @@ import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
 import { assertImportMovementOn, assertImportTargetOn } from './common/import-scope';
 import { IMPORT_LIMITS } from './contracts/import-decisions';
-import { IMPORT_PERMISSIONS } from './contracts/imports-contract';
+import {
+  IMPORT_PERMISSIONS,
+  IMPORT_TARGET_MOVEMENTS,
+  importCanLoad,
+  type ImportTargetKey,
+} from './contracts/imports-contract';
 import { CreateImportRunDto } from './dto/create-import-run.dto';
 import {
   AddRowsDto,
@@ -114,14 +119,36 @@ export class ImportsController {
 
   // ─── Run ────────────────────────────────────────────────────────────────
 
+  /**
+   * SP33: an organization run writes in warehouses of every store, so only its
+   * own target opens it, and only for who may adjust the organization's stock.
+   */
+  private assertOrganizationScope(module: ImportTargetKey): void {
+    if (module !== 'org_inventory_adjustments') {
+      throw new VendixHttpException(ErrorCodes.SYS_VALIDATION_001, 'Este módulo solo se importa en una tienda.');
+    }
+    const granted = this.access.context().permissions ?? [];
+    if (!IMPORT_TARGET_MOVEMENTS[module].some((movement) => importCanLoad(module, movement, granted))) {
+      throw new VendixHttpException(ErrorCodes.SYS_FORBIDDEN_001, 'No tienes permiso para ajustar el inventario de la organización.');
+    }
+  }
+
   @ApiOperation({ summary: 'Crear una importación' })
   @Post()
   @Permissions(IMPORT_PERMISSIONS.use)
   async create(@Body() dto: CreateImportRunDto) {
     if (dto.context?.module) assertImportTargetOn(dto.context.module);
     if (dto.context?.movement) assertImportMovementOn(dto.context.movement);
+    const organization = dto.context?.scope === 'organization';
+    if (organization) this.assertOrganizationScope(dto.context.module);
     const view = await this.runs.create({
-      context: dto.context ? { module: dto.context.module, movement: dto.context.movement } : undefined,
+      context: dto.context
+        ? {
+            module: dto.context.module,
+            movement: dto.context.movement,
+            ...(organization ? { scope: 'organization' as const } : {}),
+          }
+        : undefined,
       origin: 'ui',
     });
     return this.responseService.success(view, 'Importación creada');
