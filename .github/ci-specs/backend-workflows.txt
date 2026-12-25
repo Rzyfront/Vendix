@@ -190,6 +190,7 @@ src/domains/store/inventory/adjustments/product-reservations.service.spec.ts
 src/domains/store/inventory/movements/movement-origin.service.spec.ts
 src/domains/store/inventory/movements/movement-reason.util.spec.ts
 src/domains/store/inventory/movements/movements.safe-user-select.spec.ts
+src/domains/store/inventory/serial-numbers/serial-number-enforcement.service.spec.ts
 src/domains/store/inventory/shared/helpers/stock-lock.helper.spec.ts
 src/domains/store/inventory/shared/services/costing.service.spec.ts
 src/domains/store/inventory/shared/services/order-stock-commit.service.spec.ts
