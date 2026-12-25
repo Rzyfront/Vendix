@@ -3212,6 +3212,12 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Hay un pago en curso por este valor. Espera a que termine o anúlalo.',
   },
+  REF_ORDER_EFFECT_TABLE_001: {
+    code: 'REF_ORDER_EFFECT_TABLE_001',
+    httpStatus: 409,
+    devMessage:
+      'La mesa sigue abierta y al cobrarla se perdería el descuento. Ciérrala primero o deja que el cliente lo siga debiendo.',
+  },
   REF_ORDER_EFFECT_CHANGED_001: {
     code: 'REF_ORDER_EFFECT_CHANGED_001',
     httpStatus: 409,

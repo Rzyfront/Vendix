@@ -288,6 +288,7 @@
 **/orders/utils/emptied-order.util.spec.ts
 **/orders/utils/fiscal-alert-dictionary.spec.ts
 **/orders/utils/order-customer-tier-prompt.util.spec.ts
+**/orders/utils/order-net-total.util.spec.ts
 **/orders/utils/order-settlement.util.spec.ts
 **/organization-admin/organization-fiscal-menu.spec.ts
 **/organization/accounting/accounting.component.spec.ts

@@ -74,6 +74,7 @@ import {
 import {
   REFUND_ITEMS_NET_SELECT,
   refundedOnCancelledLines,
+  staysOwed,
 } from '../../orders/shared/refund-cancelled-lines.util';
 
 /** Dinero en céntimos enteros: evita acumular floats. */
@@ -1469,9 +1470,11 @@ export class SessionsService {
         where: cashSessionRefundsWhere(session, linkedRefundIds(movements)),
         select: {
           id: true,
+          order_id: true,
           amount: true,
           tax_refund: true,
           refund_method: true,
+          order_effect: true,
           order_discount_amount: true,
           refund_items: REFUND_ITEMS_NET_SELECT,
         },
@@ -1593,8 +1596,16 @@ export class SessionsService {
             order_number: true,
             state: true,
             refunds: {
-              where: { state: 'completed', order_discount_amount: { gt: 0 } },
-              select: { order_discount_amount: true },
+              where: {
+                state: 'completed',
+                OR: [{ order_discount_amount: { gt: 0 } }, { order_effect: 'owed' }],
+              },
+              select: {
+                amount: true,
+                withholding_reversed: true,
+                order_effect: true,
+                order_discount_amount: true,
+              },
             },
           },
         })
@@ -1728,10 +1739,32 @@ export class SessionsService {
       refunds_total += Number(rf.amount);
       refunds_tax += Number((rf as any).tax_refund ?? 0);
     }
+    // QUI-1397 — lo que el cliente quedó debiendo no baja la venta: es saldo por cobrar.
+    const state_by_order = new Map<number, string>(orders.map((o) => [o.id, o.state]));
+    const owed_elsewhere = [
+      ...new Set(
+        refunds_rows
+          .filter((rf) => rf.order_effect === 'owed' && !state_by_order.has(rf.order_id))
+          .map((rf) => rf.order_id),
+      ),
+    ];
+    if (owed_elsewhere.length) {
+      const others = await this.prisma.orders.findMany({
+        where: { id: { in: owed_elsewhere } },
+        select: { id: true, state: true },
+      });
+      for (const o of others) state_by_order.set(o.id, o.state);
+    }
+    const off_sale = refunds_rows.filter(
+      (rf) => !staysOwed(rf, state_by_order.get(rf.order_id)),
+    );
     // Lo devuelto de líneas canceladas o como descuento ya salió del total de la orden.
-    const already_out = refundedOnCancelledLines(refunds_rows as any[]);
-    const refunds_to_net = refunds_total - already_out.amount.toNumber();
-    const refunds_tax_to_net = refunds_tax - already_out.tax.toNumber();
+    const already_out = refundedOnCancelledLines(off_sale as any[]);
+    const refunds_to_net =
+      off_sale.reduce((sum, rf) => sum + Number(rf.amount), 0) - already_out.amount.toNumber();
+    const refunds_tax_to_net =
+      off_sale.reduce((sum, rf) => sum + Number(rf.tax_refund ?? 0), 0) -
+      already_out.tax.toNumber();
 
     const closed = session.status === 'closed';
     // Sesión cerrada: el reporte reproduce la decisión y el saldo congelados al
@@ -1812,12 +1845,17 @@ export class SessionsService {
         );
       }
       // Un cobro anulado ya no paga la orden (ni su propina).
-      // Lo devuelto que quedó como descuento tampoco: ya salió del total (QUI-1397).
-      const discounted_c = (o.refunds ?? []).reduce(
-        (sum: number, row: any) => sum + toCents(row.order_discount_amount),
+      // Lo devuelto sin producto tampoco (QUI-1397): como descuento ya salió del total y,
+      // si el cliente lo sigue debiendo, falta por cobrar.
+      const returned_c = (o.refunds ?? []).reduce(
+        (sum: number, row: any) =>
+          sum +
+          (staysOwed(row, o.state)
+            ? toCents(row.amount) - toCents(row.withholding_reversed)
+            : toCents(row.order_discount_amount)),
         0,
       );
-      const paid_c = all_c - (voided_by_order.get(o.id) ?? 0) - discounted_c;
+      const paid_c = all_c - (voided_by_order.get(o.id) ?? 0) - returned_c;
       if (paid_c < total_c) {
         sales_match = false;
         integrity_notes.push(

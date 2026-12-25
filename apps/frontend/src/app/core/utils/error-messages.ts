@@ -658,6 +658,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'El cliente ya volvió a pagar este valor. No se puede dejar como descuento.',
   REF_ORDER_EFFECT_CHARGING_001:
     'Hay un pago en curso por este valor. Espera a que termine o anúlalo.',
+  REF_ORDER_EFFECT_TABLE_001:
+    'La mesa sigue abierta y al cobrarla se perdería el descuento. Ciérrala primero o deja que el cliente lo siga debiendo.',
   REF_ORDER_EFFECT_CHANGED_001:
     'El pedido cambió mientras lo revisabas. Mira cómo queda e intenta otra vez.',
   REF_PAYOUT_REQUIRED_001: 'Para completar se exigen referencia y canal del desembolso.',

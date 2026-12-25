@@ -209,6 +209,7 @@ const RETURNED_MONEY_ORDER = {
   grand_total: true, tax_amount: true, discount_amount: true, tip_amount: true,
   total_paid: true, remaining_balance: true,
   order_items: DISCOUNT_LINES_SELECT,
+  table_sessions: { where: { closed_at: null }, take: 1, select: { id: true } },
   payments: {
     orderBy: { id: 'asc' },
     select: {
@@ -238,6 +239,13 @@ export const readReturnedMoneyOrder = (
   client.orders.findUnique({ where: { id: order_id }, select: RETURNED_MONEY_ORDER });
 
 type ReturnedMoneyRefund = ReturnedMoneyOrder['refunds'][number];
+
+/**
+ * Una mesa abierta recalcula su cuenta desde los productos con cada cambio y al cobrar:
+ * borraría la rebaja y volvería a cobrar lo perdonado.
+ */
+export const hasOpenTable = (order: Pick<ReturnedMoneyOrder, 'table_sessions'>): boolean =>
+  (order.table_sessions?.length ?? 0) > 0;
 
 /** Lo que una devolución completada dejó debiendo y nadie marcó como descuento. */
 function owedByRefund(order: ReturnedMoneyOrder, refund: ReturnedMoneyRefund): number {
@@ -352,7 +360,7 @@ export async function forgiveReturnedMoney(
   const order = await readReturnedMoneyOrder(tx, params.order_id);
   const refund = order?.refunds.find((row) => row.id === params.refund_id);
   if (!order || !refund || order.active_financial_split_id != null) return null;
-  if (['cancelled', 'refunded'].includes(order.state)) return null;
+  if (['cancelled', 'refunded'].includes(order.state) || hasOpenTable(order)) return null;
   const cents = Math.min(owedByRefund(order, refund), owedNowCents(order));
   const plan = planReturnedMoneyDiscount(order, cents);
   if (!plan) return null;
@@ -461,6 +469,7 @@ export function assertOrderEffectFits(
   const cents = toCents(now.total) - toCents(discount.total);
   // Devolver todo cierra el pedido como reembolsado: no queda nada que rebajar.
   if (toCents(discount.total) <= 0 || cents <= 0) return;
+  if (hasOpenTable(order)) throw new VendixHttpException(ErrorCodes.REF_ORDER_EFFECT_TABLE_001);
   if (!planReturnedMoneyDiscount(order, cents)) {
     throw new VendixHttpException(
       ErrorCodes.REF_ORDER_EFFECT_DISCOUNT_001,

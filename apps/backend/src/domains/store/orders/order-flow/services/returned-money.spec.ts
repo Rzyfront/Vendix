@@ -155,7 +155,8 @@ function build(sold: Sale = SALE) {
         list(child)
           .filter((r) => r.order_id === row.id && matches(r, pick[child]?.where))
           .map((r) => view(child, r, pick[child]));
-      return { ...row, order_items: of('order_items'), payments: of('payments'), refunds: of('refunds') };
+      return { ...row, order_items: of('order_items'), payments: of('payments'), refunds: of('refunds'),
+        table_sessions: of('table_sessions') };
     }
     if (name === 'order_items') {
       return {
@@ -446,7 +447,7 @@ function build(sold: Sale = SALE) {
   }
 
   return {
-    total, order, invoice, pay, problems, service, gateway, processor, emitter, answer, wallet, cash_register, autoEntry, settled,
+    total, order, invoice, pay, problems, service, flow, gateway, processor, emitter, answer, wallet, cash_register, autoEntry, settled,
     rows: (name: string) => list(name),
     refund: async (amount: number, order_effect: Effect | undefined, extra: Row = {}) => {
       const result = await service.refund(
@@ -692,6 +693,50 @@ describe('QUI-1397 — devolver dinero sin que vuelva el producto', () => {
     expect(open.seen()).toEqual({ total: 100000, paid: 0, owed: 100000 });
     await open.pay({ amount: 100000 });
     booksMatchOrder(open);
+  });
+
+  it('con la mesa abierta no se deja como descuento: al recalcular la cuenta se volvería a cobrar', async () => {
+    const h = build({ ...SALE, state: 'created' });
+    await h.pay({ amount: 100000, method: 'stripe' });
+    const TABLE = { errorCode: ErrorCodes.REF_ORDER_EFFECT_TABLE_001.code };
+    h.rows('table_sessions').push({ id: 1, order_id: ORDER, closed_at: null });
+
+    expect((await h.service.preview(ORDER, { amount: 20000 })).discount_blocked_reason)
+      .toBe(ErrorCodes.REF_ORDER_EFFECT_TABLE_001.devMessage);
+    await expect(h.refund(20000, 'discount')).rejects.toMatchObject(TABLE);
+    // Sin pasar por la pantalla (Vex, pasarela directa) tampoco: antes de pedir el dinero.
+    await expect(h.gateway.refundPayment('tx-100', 20000, 'x', 'discount')).rejects.toMatchObject(TABLE);
+    expect(h.processor.refundPayment).not.toHaveBeenCalled();
+
+    await h.refund(20000, 'owed');
+    expect(h.seen()).toEqual({ total: 100000, paid: 80000, owed: 20000 });
+    await expect(h.mark()).rejects.toMatchObject(TABLE);
+    // Con la mesa cerrada ya se puede.
+    h.rows('table_sessions')[0].closed_at = new Date();
+    await h.mark();
+    expect(h.seen()).toEqual({ total: 80000, paid: 80000, owed: 0 });
+  });
+
+  it('a crédito, cerrar a mano la devolución de un pago con sobrante no cierra toda la venta', async () => {
+    const h = build({ ...SALE, credit: true });
+    await h.pay({ amount: 50000 });
+    await h.pay({ amount: 50000, method: 'stripe' });
+    // El cliente pagó 100.000 en línea y solo cabían 50.000.
+    Object.assign(h.rows('payments')[1], {
+      amount: 100000, gateway_response: { reconciliation_required: true, applied_amount: 50000 },
+    });
+    h.rows('refunds').push({
+      id: 900, order_id: ORDER, payment_id: 101, amount: 100000, state: 'processing', reason: 'Cortesía',
+      refund_method: 'bank_transfer', refund_transaction_id: null, gateway_response: null,
+      subtotal_refund: 0, tax_refund: 0, shipping_refund: 0, withholding_reversed: 0,
+      order_effect: 'discount', order_effect_reason: 'Cortesía', order_effect_by_user_id: USER.id,
+      order_discount_amount: 0, created_at: new Date(),
+    });
+    await h.flow.manuallyResolveRefund(
+      ORDER, 900, 'completed', 'Transferido', USER.id, 'TR-1', 'bank_transfer' as any,
+    );
+    expect(h.order()).toMatchObject({ state: 'finished', grand_total: 50000, remaining_balance: 0 });
+    expect(h.rows('refunds')[0]).toMatchObject({ order_effect: 'discount', order_discount_amount: 50000 });
   });
 
   it('la pasarela rechaza o no confirma: el pedido no cambia', async () => {
