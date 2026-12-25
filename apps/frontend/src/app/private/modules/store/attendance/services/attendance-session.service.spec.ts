@@ -164,6 +164,27 @@ describe('AttendanceSessionService (QUI-1375)', () => {
     }
   });
 
+  it('si falla la primera consulta, el acceso sale igual y desde ahí se reintenta', async () => {
+    api.status.and.returnValue(throwError(() => new HttpErrorResponse({ status: 0 })));
+    await start();
+    expect(session.hasAccess()).toBeTrue();
+    session.open();
+    expect(session.hasAccess()).toBeTrue();
+    await settle();
+    expect(session.view()).toBe('error');
+
+    api.status.and.returnValue(of(status()));
+    session.open();
+    await settle();
+    expect(session.view()).toBe('mark');
+  });
+
+  it('antes de la primera respuesta no hay acceso', () => {
+    api.status.and.returnValue(new Subject<AttendanceStatus>());
+    session.start();
+    expect(session.hasAccess()).toBeFalse();
+  });
+
   it('antes de aceptar el aviso no consulta la ubicación', async () => {
     api.status.and.returnValue(of(status({ needs_consent: true })));
     await start();

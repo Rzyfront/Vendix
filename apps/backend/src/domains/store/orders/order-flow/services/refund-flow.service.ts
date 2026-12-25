@@ -95,7 +95,7 @@ import {
   type GatewayVoidNoticedEvent,
   paymentFullyReturned,
 } from '../../../payments/utils/gateway-refund-claim.util';
-import { creditAbonoRefund } from '../../../payments/utils/order-balance-sync.util';
+import { addReturnedChargeToBalance, creditAbonoRefund } from '../../../payments/utils/order-balance-sync.util';
 import { knownWompiTransactionId, lacksGatewayTransactionId } from '../../../payments/utils/wompi-transaction-id.util';
 import {
   ManualRefundDeliveryService,
@@ -126,6 +126,7 @@ import { lineConsumesOwnStock } from '../../utils/resolve-line-destination.util'
 import { assertOrderNotInvoiceLocked } from '../../utils/invoice-lock.util';
 import { assertNoActiveFinancialSplit } from '../../shared/financial-split-policy';
 import {
+  COMPLETED_REFUNDS_NET_SELECT,
   REFUND_ITEMS_NET_SELECT,
   refundedOnCancelledLines,
 } from '../../shared/refund-cancelled-lines.util';
@@ -191,7 +192,10 @@ export interface DishRefundPostCommit {
 type RefundStockItem = Pick<
   RefundCalculationResult['items'][number],
   'order_item_id' | 'quantity' | 'inventory_action' | 'location_id' | 'reason'
->;
+> & {
+  /** QUI-1376 — lo que respondió la persona; ver `CreateRefundItemDto`. */
+  route_returned_quantity?: number | null;
+};
 
 type RefundStockOrderItem = Prisma.order_itemsGetPayload<{
   include: {
@@ -474,6 +478,15 @@ function refundPaymentType(
 
 /** Resumen previo de un reembolso. */
 export interface RefundPreviewResult extends RefundCalculationResult {
+  items: Array<
+    RefundCalculationResult['items'][number] & {
+      /**
+       * QUI-1376 — parte de la línea volvió con la ruta y parte la tiene el
+       * cliente: hay que decir de cuáles son estas (entre `min` y `max`).
+       */
+      route_return?: { min: number; max: number };
+    }
+  >;
   /** QUI-1359 — por qué «Pago original» no puede devolver esta selección. */
   original_payment_block?: { code: string; message: string };
   /** QUI-1359 — Wompi ya anuló un pago de la venta: por otro medio hay que confirmarlo. */
@@ -635,20 +648,29 @@ export class RefundFlowService {
   /** QUI-1210 S4.5 — before delivery the refund needs the order fully paid. */
   private assertPreDeliveryRefundFullyPaid(order: {
     grand_total: Prisma.Decimal | number | string | null;
-    payments?: ReadonlyArray<{ state: string; amount?: unknown; withheld_amount?: unknown }>;
+    tip_amount?: Prisma.Decimal | number | string | null;
+    payments?: ReadonlyArray<{
+      id?: number;
+      state: string;
+      amount?: unknown;
+      withheld_amount?: unknown;
+      gateway_response?: unknown;
+    }>;
     refunds?: ReadonlyArray<{ state: string; amount?: unknown; refund_items?: unknown }>;
   }): void {
     const paid = isOrderFullyPaid({
       grand_total: order.grand_total,
+      tip_amount: order.tip_amount,
       payments: (order.payments ?? []).map((p) => ({
+        id: p.id,
         state: p.state,
         amount: (p.amount ?? 0) as Prisma.Decimal,
         withheld_amount: (p.withheld_amount ?? 0) as Prisma.Decimal,
+        gateway_response: p.gateway_response,
       })),
       refunds: (order.refunds ?? []).map((r) => ({
-        state: r.state,
+        ...r,
         amount: (r.amount ?? 0) as Prisma.Decimal,
-        refund_items: r.refund_items,
       })),
     } as any);
     if (!paid) {
@@ -1587,6 +1609,7 @@ export class RefundFlowService {
         id: true,
         state: true,
         grand_total: true,
+        tip_amount: true,
         payments: {
           select: {
             id: true, state: true, transaction_id: true, amount: true, withheld_amount: true,
@@ -1596,11 +1619,16 @@ export class RefundFlowService {
         },
         refunds: {
           select: {
-            state: true, amount: true, payment_id: true, refund_method: true,
-            refund_items: REFUND_ITEMS_NET_SELECT,
+            ...COMPLETED_REFUNDS_NET_SELECT.select, refund_method: true,
           },
         },
-        order_items: { where: { cancelled_at: null }, select: { id: true, delivered_at: true } },
+        store_id: true,
+        order_items: {
+          where: { cancelled_at: null },
+          select: {
+            id: true, delivered_at: true, quantity: true, product_id: true, product_variant_id: true,
+          },
+        },
       },
     });
 
@@ -1625,7 +1653,7 @@ export class RefundFlowService {
     // otro techo que el que valida la creación es una promesa rota.
     const channelPayments = selectRefundChannelPayments(order.payments);
     const paymentType = refundPaymentType(channelPayments[0]);
-    const quote = await this.calculationService.calculate({
+    const calculated = await this.calculationService.calculate({
       order_id: orderId,
       items: dto.items,
       include_shipping: dto.include_shipping,
@@ -1637,6 +1665,7 @@ export class RefundFlowService {
         ? { whole_payment: dto.refund_method === 'original_payment' ? 'settle' as const : 'check' as const }
         : {}),
     });
+    const quote = await this.withRouteReturnQuestion(order, calculated);
     const voided = voidedPaymentsStillHeld(order.payments, order.refunds);
     const calculation: RefundPreviewResult = voided.length === 0 ? quote : {
       ...quote,
@@ -1692,7 +1721,7 @@ export class RefundFlowService {
           },
         },
         refunds: {
-          select: { state: true, amount: true, refund_method: true, refund_items: REFUND_ITEMS_NET_SELECT },
+          select: { ...COMPLETED_REFUNDS_NET_SELECT.select, refund_method: true },
         },
       },
     });
@@ -1892,7 +1921,15 @@ export class RefundFlowService {
     }
     if (awaitsReversal) {
       this.assertGatewayCanReturn(channelPayments, paymentType, calculation);
-      await this.assertSerialsCanReturn(order, calculation.items);
+      await this.assertSerialsCanReturn(
+        order,
+        calculation.items.map((item) => ({
+          ...item,
+          route_returned_quantity: dto.items.find(
+            (di) => di.order_item_id === item.order_item_id,
+          )?.route_returned_quantity,
+        })),
+      );
       if (paymentType === 'wompi') {
         const [paid] = channelPayments;
         paid.transaction_id = await this.paymentGatewayService.ensureWompiTransactionId(paid);
@@ -1966,14 +2003,14 @@ export class RefundFlowService {
           select: {
             state: true,
             grand_total: true,
+            tip_amount: true,
             active_financial_split_id: true,
             payments: {
               select: { id: true, state: true, amount: true, withheld_amount: true, gateway_response: true },
             },
             refunds: {
               select: {
-                state: true, amount: true, payment_id: true, refund_method: true,
-                refund_items: REFUND_ITEMS_NET_SELECT,
+                ...COMPLETED_REFUNDS_NET_SELECT.select, refund_method: true,
               },
             },
           },
@@ -2141,6 +2178,23 @@ export class RefundFlowService {
           );
         }
 
+        // QUI-1376 — de cuáles unidades es cada línea: factura, nota crédito y
+        // bodega lo leen de aquí.
+        const fromRoute = gatewayClaim
+          ? new Map<number, { paid: number }>()
+          : await this.unitsAlreadyBackByRoute(tx, {
+              orderId,
+              storeId: order.store_id,
+              refundId: refund.id,
+              items: calculation.items.map((item) => ({
+                ...item,
+                route_returned_quantity: dto.items.find(
+                  (di) => di.order_item_id === item.order_item_id,
+                )?.route_returned_quantity,
+              })),
+              orderItems: order.order_items,
+            });
+
         // 2. Create refund_items. Capture the created id per order_item so the
         // serial-return step (QUI-431) can link serials to the refund line.
         for (const item of gatewayClaim ? [] : calculation.items) {
@@ -2173,6 +2227,9 @@ export class RefundFlowService {
                 stockUnits != null && stockUnits !== item.quantity
                   ? stockUnits
                   : null,
+              ...(fromRoute.has(item.order_item_id)
+                ? { route_returned_quantity: fromRoute.get(item.order_item_id)!.paid }
+                : {}),
             },
           });
           refundItemIdByOrderItem.set(item.order_item_id, refundItem.id);
@@ -2860,6 +2917,7 @@ export class RefundFlowService {
   /**
    * QUI-1376 — units of each refunded line that a partial route delivery already
    * brought back. Read under the order lock, after the earlier live refunds.
+   * The person's answer comes in the item or, once saved, in its own row.
    */
   private async unitsAlreadyBackByRoute(
     db: Prisma.TransactionClient,
@@ -2867,40 +2925,89 @@ export class RefundFlowService {
       orderId: number;
       storeId: number;
       refundId?: number;
-      items: RefundStockItem[];
-      orderItems: RefundStockOrderItem[];
+      items: ReadonlyArray<
+        Pick<RefundStockItem, 'order_item_id' | 'quantity' | 'route_returned_quantity'>
+      >;
+      orderItems: ReadonlyArray<
+        Pick<RefundStockOrderItem, 'id' | 'quantity' | 'product_id' | 'product_variant_id'>
+      >;
     },
-  ): Promise<Map<number, { restocked: number; discarded: number }>> {
+  ): Promise<Map<number, ReturnType<typeof unitsBackByRoute>>> {
     const returned = await loadRouteReturnedUnits(db, {
       order_id: input.orderId,
       store_id: input.storeId,
       lines: input.orderItems,
     });
-    const result = new Map<number, { restocked: number; discarded: number }>();
+    const result = new Map<number, ReturnType<typeof unitsBackByRoute>>();
     if (returned.size === 0) return result;
-    const earlier = await db.refund_items.findMany({
-      where: {
-        order_item_id: { in: [...returned.keys()] },
-        ...(input.refundId != null ? { refund_id: { not: input.refundId } } : {}),
-        refunds: { state: { in: REFUND_LEDGER_STATES } },
-      },
-      select: { order_item_id: true, quantity: true },
-    });
+    // Through `refunds`: the store client does not expose `refund_items`.
+    const refunded = (
+      await db.refunds.findMany({
+        where: { order_id: input.orderId, state: { in: REFUND_LEDGER_STATES } },
+        select: {
+          refund_items: {
+            where: { order_item_id: { in: [...returned.keys()] } },
+            select: {
+              refund_id: true,
+              order_item_id: true,
+              quantity: true,
+              route_returned_quantity: true,
+              created_at: true,
+            },
+          },
+        },
+      })
+    ).flatMap((refund) => refund.refund_items);
     for (const item of input.items) {
       const line = input.orderItems.find((oi) => oi.id === item.order_item_id);
-      if (!line) continue;
+      const back = returned.get(item.order_item_id);
+      if (!line || !back) continue;
+      const rows = refunded.filter((row) => row.order_item_id === item.order_item_id);
+      const is_own = (row: { refund_id: number }) =>
+        input.refundId != null && row.refund_id === input.refundId;
       result.set(
         item.order_item_id,
-        unitsBackByRoute(returned.get(item.order_item_id), {
+        unitsBackByRoute(back, {
           sold: Number(line.quantity),
-          before: earlier
-            .filter((row) => row.order_item_id === item.order_item_id)
-            .reduce((sum, row) => sum + Number(row.quantity), 0),
+          before: rows.filter((row) => !is_own(row)),
           quantity: Number(item.quantity),
+          asked:
+            item.route_returned_quantity ??
+            rows.find(is_own)?.route_returned_quantity,
         }),
       );
     }
     return result;
+  }
+
+  /** Marks the lines whose origin only the person knows (`route_return`). */
+  private async withRouteReturnQuestion(
+    order: {
+      id: number;
+      store_id: number;
+      order_items: Array<
+        Pick<RefundStockOrderItem, 'id' | 'quantity' | 'product_id' | 'product_variant_id'>
+      >;
+    },
+    calculation: RefundCalculationResult,
+  ): Promise<RefundPreviewResult> {
+    const back = await this.unitsAlreadyBackByRoute(
+      this.prisma as unknown as Prisma.TransactionClient,
+      {
+        orderId: order.id,
+        storeId: order.store_id,
+        items: calculation.items ?? [],
+        orderItems: order.order_items,
+      },
+    );
+    if (back.size === 0) return calculation;
+    return {
+      ...calculation,
+      items: calculation.items.map((item) => {
+        const { min, max } = back.get(item.order_item_id) ?? { min: 0, max: 0 };
+        return min < max ? { ...item, route_return: { min, max } } : item;
+      }),
+    };
   }
 
   /**
@@ -4918,13 +5025,16 @@ export class RefundFlowService {
 
           // QUI-1359 — la devolución de un abono (sin productos) que se cierra a mano
           // deja la venta a crédito igual que si la pasarela confirmara al momento.
-          const creditOrder = refund.refund_items.length === 0
+          const itemlessOrder = refund.refund_items.length === 0
             ? await tx.orders.findFirst({
                 where: { id: orderId },
-                include: { payments: true, refunds: true },
+                include: {
+                  payments: true,
+                  refunds: { include: { refund_items: REFUND_ITEMS_NET_SELECT } },
+                },
               })
             : null;
-          const abono = creditOrder ? await creditAbonoRefund(tx, creditOrder, refund) : null;
+          const abono = itemlessOrder ? await creditAbonoRefund(tx, itemlessOrder, refund) : null;
           if (abono) {
             isFullRefund = false;
             willPromoteOrder = false;
@@ -4971,6 +5081,8 @@ export class RefundFlowService {
               fromState: order.state,
               toState: 'refunded',
             });
+          } else if (itemlessOrder) {
+            await addReturnedChargeToBalance(tx, itemlessOrder, refundId);
           }
         } else {
           // Release-853 (paso 7) — rama `failed`: el refund sale del ledger

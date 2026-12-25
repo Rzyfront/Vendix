@@ -1094,7 +1094,7 @@ export class InvoicingService {
     const context = RequestContextService.getContext();
     const organization_id = Number(context?.organization_id ?? 0);
     // Step 8 — año civil en la zona de la tienda, no la del contenedor.
-    const year = await this.resolveCivilYear(new Date(), {
+    const year = this.resolveCivilYear(new Date(), {
       store_id: context?.store_id ?? null,
       organization_id: context?.organization_id ?? null,
     });
@@ -1105,16 +1105,13 @@ export class InvoicingService {
         uvt_value: null,
         uvt_limit: POS_EQUIVALENT_DOCUMENT_UVT_LIMIT,
         limit_cop: null,
-        year,
+        year: await year,
       };
     }
 
-    const evaluation = await this.fiscalInvoiceThreshold.evaluate({
+    const evaluation = await this.fiscalInvoiceThreshold.readLimit({
       organization_id,
       store_id: context?.store_id ?? null,
-      // Amount 0 with no customer: we only want the resolved limit, not a verdict.
-      total_amount: 0,
-      has_customer: false,
       year,
     });
 

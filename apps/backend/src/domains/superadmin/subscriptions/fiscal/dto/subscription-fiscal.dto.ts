@@ -54,6 +54,7 @@ export const PLATFORM_RESOLUTION_DOCUMENT_TYPES = [
   'support_document',
   'credit_note',
   'debit_note',
+  'support_adjustment_note',
 ] as const;
 
 export type PlatformResolutionDocumentType =

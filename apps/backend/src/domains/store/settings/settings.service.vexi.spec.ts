@@ -127,6 +127,27 @@ describe('SettingsService — vexi.voice_engine obsoleto (T16)', () => {
       expect(stored.module_flows.accounting).toMatchObject({ payroll: false, inventory: false });
     });
 
+    it.each([
+      ['otra sección', { inventory: { low_stock_threshold: 9 } }],
+      ['la marca', { app: { name: 'Nueva' } }],
+    ])('guardar %s a la vez no enciende el asiento recién apagado', async (_name, patch) => {
+      stored.module_flows = { accounting: { payroll: true } };
+      // Otra persona acaba de apagar «Nómina»: lo que se lea sin el candado ya es viejo.
+      const underLock = {
+        ...prisma,
+        store_settings: { ...prisma.store_settings, findUnique: jest.fn(async () => ({ store_id: STORE_ID, settings: stored })) },
+      };
+      prisma.$transaction = jest.fn((fn: (tx: unknown) => unknown) => fn(underLock));
+      prisma.store_settings.findUnique.mockImplementation(async () => {
+        const settings = { ...stored, module_flows: { accounting: { payroll: true } } };
+        stored = { ...stored, module_flows: { accounting: { payroll: false } } };
+        return { store_id: STORE_ID, settings };
+      });
+      await service.updateSettings(patch as any);
+      expect(prisma.store_settings.upsert).toHaveBeenCalled();
+      expect(stored.module_flows.accounting.payroll).toBe(false);
+    });
+
     it('la clave anterior `accounting_flows` sigue sumando a la vigente', async () => {
       await toggle({ payroll: false });
       await service.updateSettings({ accounting_flows: { inventory: false } } as any);

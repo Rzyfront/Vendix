@@ -143,6 +143,7 @@ model users {
   platform_whatsapp_link_codes platform_whatsapp_link_codes[]
   platform_whatsapp_consents platform_whatsapp_consents[]
   platform_whatsapp_messages platform_whatsapp_messages[]
+  platform_whatsapp_approvals platform_whatsapp_approvals[]
   platform_whatsapp_preferences platform_whatsapp_preferences[]
   notice_recipients          notice_recipients[]
   created_tickets            support_tickets[]            @relation("ticket_creator")
@@ -1281,6 +1282,7 @@ model stores {
   platform_whatsapp_links platform_whatsapp_links[]
   platform_whatsapp_link_codes platform_whatsapp_link_codes[]
   platform_whatsapp_messages platform_whatsapp_messages[]
+  platform_whatsapp_approvals platform_whatsapp_approvals[]
   platform_whatsapp_preferences platform_whatsapp_preferences[]
   platform_whatsapp_store_settings platform_whatsapp_store_settings?
   platform_whatsapp_usage platform_whatsapp_usage[]
@@ -1786,6 +1788,8 @@ model addresses {
   bookings_service_address                     bookings[]            @relation("booking_service_address")
   quotations_customer_address                  quotations[]          @relation("quotations_customer_address")
   contracts_customer_address                   contracts[]           @relation("contracts_customer_address")
+
+  @@index([store_id, type])
 }
 
 model brands {
@@ -2380,6 +2384,7 @@ model orders {
   fulfillment_schedule order_fulfillment_schedules?
   // QUI-995: production orders created for this sale's `production` lines.
   production_orders production_orders[]
+  @@index([store_id, created_at])
 }
 
 model order_installments {
@@ -4345,6 +4350,9 @@ model refund_items {
   /// de 50 repone 50, no 1. `null` = la línea no vendió en presentación y se
   /// repone `quantity`.
   stock_units_consumed    Int?
+  /// QUI-1376 — de `quantity`, cuántas ya habían vuelto con la ruta de despacho.
+  /// `null` = reembolso anterior a la columna o línea que no volvió con una ruta.
+  route_returned_quantity Int?
   location_id             Int?
   reason                  String?
   // QUI-431 serial tracking — immutable CSV snapshot of serial numbers returned
@@ -4356,11 +4364,14 @@ model refund_items {
   // trail of historic refunds without blocking account deletion.
   bank_account_id         Int?
   created_at              DateTime?            @default(now()) @db.Timestamp(6)
+  @@index([order_item_id])
   order_items             order_items          @relation(fields: [order_item_id], references: [id], onUpdate: NoAction)
   refunds                 refunds              @relation(fields: [refund_id], references: [id], onUpdate: NoAction)
   credit_note_refund_items credit_note_refund_items[]
   inventory_locations     inventory_locations? @relation(fields: [location_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   bank_accounts           bank_accounts?       @relation(fields: [bank_account_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([refund_id])
 }
 
 /// CP-REFUND-FLOW-REDESIGN paso 7 — puente estructural refund↔NC POR LÍNEA.
@@ -5010,6 +5021,7 @@ model stock_reservations {
   @@index([organization_id, reserved_for_type, reserved_for_id])
   @@index([organization_id, location_id, status])
   @@index([organization_id, expires_at, status])
+  @@index([product_id, status])
 }
 
 model purchase_orders {
@@ -6439,6 +6451,7 @@ model platform_whatsapp_links {
   user     users?                       @relation(fields: [user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   active_store stores? @relation(fields: [active_store_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   messages platform_whatsapp_messages[]
+  approvals platform_whatsapp_approvals[]
 
   @@index([user_id, status])
   @@index([phone, status])
@@ -6543,6 +6556,63 @@ model platform_whatsapp_messages {
   @@index([user_id])
 }
 
+/// Cambio que la persona pidió por WhatsApp: qué, dónde, con qué datos y qué
+/// pasó. La fila es el permiso: vence, sirve una vez y solo para esa persona,
+/// celular, tienda y datos exactos (S22 a S24).
+model platform_whatsapp_approvals {
+  id              Int                                    @id @default(autoincrement())
+  link_id         Int?
+  /// Quien pidió. Solo esa misma persona, desde ese celular, puede aprobar.
+  user_id         Int?
+  store_id        Int?
+  conversation_id Int?
+  /// Herramienta de Vex, o `confirm_transfer`.
+  action          String                                 @db.VarChar(80)
+  /// `json` y no `jsonb`: conserva el orden de los campos aprobados.
+  arguments       Json                                   @db.Json
+  /// Resumen que vio la persona.
+  summary         String                                 @db.Text
+  /// Huella de los datos que vio: si cambian, no se aplica.
+  preview_hash    String                                 @db.Char(64)
+  /// Con valor: dinero o factura, hay que escribirlo para aprobar.
+  amount          Decimal?                               @db.Decimal(18, 2)
+  status          platform_whatsapp_approval_status_enum @default(pending)
+  /// Valores mal escritos.
+  attempts        Int                                    @default(0)
+  result          String?                                @db.VarChar(500)
+  expires_at      DateTime                               @db.Timestamp(6)
+  approved_at     DateTime?                              @db.Timestamp(6)
+  finished_at     DateTime?                              @db.Timestamp(6)
+  created_at      DateTime                               @default(now()) @db.Timestamp(6)
+  updated_at      DateTime                               @default(now()) @updatedAt @db.Timestamp(6)
+
+  link  platform_whatsapp_links? @relation(fields: [link_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  user  users?                   @relation(fields: [user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  store stores?                  @relation(fields: [store_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([link_id, status])
+  @@index([user_id])
+  @@index([store_id, created_at(sort: Desc)])
+}
+
+enum platform_whatsapp_approval_status_enum {
+  /// Espera el botón «Aprobar».
+  pending
+  /// Tocó «Aprobar»: falta escribir el valor.
+  awaiting_amount
+  executing
+  applied
+  failed
+  /// Se mandó y no se pudo confirmar: no se repite.
+  unknown
+  /// Los datos cambiaron entre el resumen y la aprobación.
+  changed
+  /// La persona la descartó, o escribió mal el valor.
+  cancelled
+  /// Pidió otro cambio antes de responder este.
+  superseded
+}
+
 /// Interruptor de la tienda (apagado sin fila), bloqueo y tope de Vendix.
 model platform_whatsapp_store_settings {
   store_id      Int      @id
@@ -6553,6 +6623,8 @@ model platform_whatsapp_store_settings {
   monthly_limit Int?
   /// Dueños y administradores pueden preguntar por esta tienda.
   assistant_enabled Boolean @default(false)
+  /// También pueden aprobar cambios de esta tienda.
+  approvals_enabled Boolean @default(false)
   updated_by    Int?
   created_at    DateTime @default(now()) @db.Timestamp(6)
   updated_at    DateTime @default(now()) @updatedAt @db.Timestamp(6)
@@ -16188,6 +16260,8 @@ model tables {
   status       table_status_enum @default(available)
   pos_x        Int?
   pos_y        Int?
+  /// QUI-1386: lugar dentro de su zona tras «Reordenar mesas». NULL = manda el número.
+  sort_order   Int?
   public_token String            @unique @db.VarChar(64)
   created_at   DateTime?         @default(now()) @db.Timestamp(6)
   updated_at   DateTime?         @default(now()) @db.Timestamp(6)

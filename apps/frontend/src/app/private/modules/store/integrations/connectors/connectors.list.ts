@@ -1,0 +1,63 @@
+import type { BadgeVariant } from '../../../../../shared/components';
+import type { WhatsappChannel } from '../channels/channels.interface';
+import { channelAlertMessage, needsRegistrationNotice } from '../channels/channels-coexistence';
+import type { ChannelState } from '../channels/messaging-channels/messaging-channels.utils';
+
+export type ConnectorId = 'whatsapp' | 'mensajes' | 'correo';
+
+export interface ConnectorDef {
+  readonly id: ConnectorId;
+  readonly label: string;
+  readonly icon: string;
+  /** Its setting in the Configuración catalog, so `?ajuste=` opens it. */
+  readonly settingId: string;
+}
+
+/** Query param with the open connection type: `/admin/integrations/connectors?tipo=correo`. */
+export const CONNECTOR_QUERY_PARAM = 'tipo';
+
+/**
+ * QUI-1384 · Connection types of Conectores, in order. To add one: its entry
+ * here, and its panel and state in `connectors.component.ts`.
+ */
+export const CONNECTORS: readonly ConnectorDef[] = [
+  { id: 'whatsapp', label: 'WhatsApp', icon: 'message-circle', settingId: 'canales' },
+  { id: 'mensajes', label: 'Mensajes (SMS)', icon: 'smartphone', settingId: 'conector-mensajes' },
+  { id: 'correo', label: 'Correo', icon: 'mail', settingId: 'conector-correo' },
+];
+
+/** `loading` and `unknown` say nothing about the connection: it could not be read yet. */
+export type ConnectionState = 'connected' | 'problem' | 'disconnected' | 'loading' | 'unknown';
+
+export const CONNECTION_STATE_VIEW: Readonly<
+  Record<ConnectionState, { readonly label: string; readonly variant: BadgeVariant }>
+> = {
+  connected: { label: 'Conectada', variant: 'success' },
+  problem: { label: 'Con problema', variant: 'error' },
+  disconnected: { label: 'Sin conectar', variant: 'neutral' },
+  loading: { label: 'Consultando…', variant: 'neutral' },
+  unknown: { label: 'No se pudo consultar', variant: 'warning' },
+};
+
+/** The type an address asks for: by `?tipo`, by `?ajuste`, or the first. */
+export function requestedConnector(tipo: string | null, settingId: string | null): ConnectorId {
+  const found =
+    CONNECTORS.find(({ id }) => id === tipo) ??
+    CONNECTORS.find((connector) => connector.settingId === settingId) ??
+    CONNECTORS[0];
+  return found.id;
+}
+
+/** A number that cannot send yet, or that Meta disconnected, is a problem. */
+export function whatsappConnectionState(channel: WhatsappChannel): ConnectionState {
+  if (channel.status === 'error' || channelAlertMessage(channel) || needsRegistrationNotice(channel)) {
+    return 'problem';
+  }
+  return channel.connected ? 'connected' : 'disconnected';
+}
+
+/** State of SMS and email, from the badge their card already shows. */
+export function messagingConnectionState({ variant }: ChannelState): ConnectionState {
+  if (variant === 'success') return 'connected';
+  return variant === 'neutral' ? 'disconnected' : 'problem';
+}

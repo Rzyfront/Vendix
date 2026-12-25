@@ -39,9 +39,13 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- Orden de las mesas (20270603090000, QUI-1386) ---
+  // Prisma la nombra en cada lectura de mesas: sin la migración, el plano da 500.
+  'tables.sort_order',
   // --- QUI-1380 consultas por WhatsApp (20270505110000) ---
   'platform_whatsapp_links.active_store_id',
   'platform_whatsapp_store_settings.assistant_enabled',
+  'platform_whatsapp_store_settings.approvals_enabled',
   // --- Vendix Print (20270427090000) ---
   // Cada impresión consulta las reglas: sin la migración da 500.
   'print_routes.printer_id',
@@ -671,6 +675,8 @@ const REQUIRED_TABLES = [
   'platform_whatsapp_store_settings',
   'platform_whatsapp_usage',
   'platform_whatsapp_templates',
+  // QUI-1380 — cambios aprobados por WhatsApp (20270602110000).
+  'platform_whatsapp_approvals',
 ];
 
 /** Tipos enum que el schema referencia y la base debe conocer. */

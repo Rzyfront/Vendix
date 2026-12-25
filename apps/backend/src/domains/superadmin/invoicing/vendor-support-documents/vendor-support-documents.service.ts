@@ -34,6 +34,11 @@ import {
   invalidDocument,
 } from './vendor-support-document.rules';
 import {
+  applyAcceptedAdjustments,
+  isAcceptedAdjustment,
+  loadAdjustments,
+} from './vendor-support-adjustment.records';
+import {
   vendorSupportActions,
   vendorSupportTransmissionOutcome,
 } from './vendor-support-transmission-state';
@@ -342,7 +347,21 @@ export class VendorSupportDocumentsService {
     docs: Pick<VendorSupportDocument, 'id' | 'organization_id' | 'status'>[],
   ): Promise<Map<number, SupportDocumentStep[]>> {
     const missing = new Map<number, SupportDocumentStep[]>();
-    const voided = docs.filter((doc) => doc.status === 'void');
+    let voided = docs.filter((doc) => doc.status === 'void');
+    if (!voided.length) return missing;
+    // Los que anuló una nota de ajuste los reversa la nota, no el asiento entero.
+    const by_note = new Set(
+      (
+        await loadAdjustments(
+          this.prisma.withoutScope(),
+          voided[0].organization_id,
+          voided.map((doc) => doc.id),
+        )
+      )
+        .filter(isAcceptedAdjustment)
+        .map((note) => note.document_id),
+    );
+    voided = voided.filter((doc) => !by_note.has(doc.id));
     if (!voided.length) return missing;
     const kinds = Object.entries(SUPPORT_DOCUMENT_ENTRIES) as [
       SupportDocumentStep,
@@ -779,9 +798,16 @@ export class VendorSupportDocumentsService {
     } else {
       await this.emitAccounting('expense.paid', {
         ...base,
-        // Al proveedor se le paga el total menos lo que se le retuvo.
-        amount: new Prisma.Decimal(doc.total)
-          .minus(doc.withholding_amount ?? 0)
+        // Al proveedor se le paga el total menos lo que se le retuvo y menos
+        // las notas de ajuste que ya bajaron la deuda.
+        // Una aceptada sin aplicar no resta aquí: al aplicarse verá el documento
+        // pagado y ese valor lo devuelve el proveedor.
+        amount: (await this.acceptedAdjustments(doc))
+          .filter((note) => note.snapshot.applied?.paid === false)
+          .reduce(
+            (left, note) => left.minus(note.snapshot.net_amount),
+            new Prisma.Decimal(doc.total).minus(doc.withholding_amount ?? 0),
+          )
           .toNumber(),
       });
     }
@@ -801,8 +827,29 @@ export class VendorSupportDocumentsService {
     });
   }
 
+  private async acceptedAdjustments(
+    doc: Pick<VendorSupportDocument, 'id' | 'organization_id'>,
+  ) {
+    const notes = await loadAdjustments(
+      this.prisma.withoutScope(),
+      doc.organization_id,
+      [doc.id],
+    );
+    return notes.filter(isAcceptedAdjustment);
+  }
+
   async markPaid(id: number, userId: number | null) {
     const ctx = await this.requirePlatformContext();
+    const accepted = await this.acceptedAdjustments({
+      id,
+      organization_id: ctx.organization_id,
+    });
+    // Una nota aceptada que no alcanzó a aplicarse (reinicio) va antes del pago.
+    if (accepted.some((note) => !note.snapshot.applied)) {
+      await this.withLockedDocument(id, ctx.organization_id, (tx, doc) =>
+        applyAcceptedAdjustments(tx, doc),
+      );
+    }
     const claimed = await this.prisma
       .withoutScope()
       .vendor_support_documents.updateMany({
@@ -848,6 +895,7 @@ export class VendorSupportDocumentsService {
             data: { transmission_status: 'cancelled', updated_at: new Date() },
           });
         }
+        await this.cancelTestAdjustments(tx, doc);
         await tx.vendor_support_documents.update({
           where: { id },
           data: { status: 'void', updated_at: new Date() },
@@ -871,6 +919,39 @@ export class VendorSupportDocumentsService {
       await this.postMissingReversals(id, ctx.organization_id, userId);
     }
     return this.present(id, ctx.organization_id);
+  }
+
+  /**
+   * Aquí solo llega un documento que la DIAN no tiene, así que sus notas son
+   * pruebas de Sandbox. Las que quedaron abiertas se cierran con él: si no,
+   * frenarían el cierre del mes sin que se puedan ver.
+   */
+  private async cancelTestAdjustments(
+    tx: Prisma.TransactionClient,
+    doc: Pick<VendorSupportDocument, 'id' | 'organization_id'>,
+  ): Promise<void> {
+    const open = (
+      await loadAdjustments(tx, doc.organization_id, [doc.id])
+    ).filter(
+      ({ outcome }) =>
+        !['accepted', 'accepted_test', 'cancelled'].includes(outcome),
+    );
+    if (open.some(({ outcome }) => outcome === 'in_progress')) {
+      throw new VendixHttpException(
+        ErrorCodes.SYS_CONFLICT_001,
+        'Hay una nota de ajuste enviándose a la DIAN. Espera el resultado.',
+      );
+    }
+    for (const note of open) {
+      await tx.fiscal_transmissions.update({
+        where: { id: note.id },
+        data: {
+          transmission_status: 'cancelled',
+          dian_status: 'not_applicable',
+          updated_at: new Date(),
+        },
+      });
+    }
   }
 
   private emitVoided(

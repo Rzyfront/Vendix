@@ -3,15 +3,26 @@ import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { OrderValidationResult } from '../interfaces';
 import { ErrorCodes } from '../../../../common/errors/error-codes';
-import { REFUND_ITEMS_NET_SELECT, refundedOnCancelledLines } from '../../orders/shared/refund-cancelled-lines.util';
+import {
+  COMPLETED_REFUNDS_NET_SELECT,
+  REFUND_ITEMS_NET_SELECT,
+  isShippingOnlyRefund,
+  isTipOnlyRefund,
+  refundedOnCancelledLines,
+} from '../../orders/shared/refund-cancelled-lines.util';
 import { settledPaymentDecimal } from '../utils/payment-settled-amount.util';
+import { routeUndeliveredAmount } from '../utils/route-undelivered-payment.util';
 
 type TypedOrderValidationResult = OrderValidationResult & { errorCode?: string };
 
 type MonetaryValue = Prisma.Decimal | number | string;
 type OrderSettlementSnapshot = {
   grand_total: MonetaryValue | null | undefined;
+  /** Tells a tip refund from a returned charge (`returnedCharges`). */
+  tip_amount?: MonetaryValue | null;
   payments?: ReadonlyArray<{
+    /** Links each refund to its charge (`returnedCharges`). */
+    id?: number;
     state: string;
     amount: MonetaryValue;
     /** QUI-576: retención sufrida que saldó el pago (0 si no hubo).
@@ -23,29 +34,31 @@ type OrderSettlementSnapshot = {
   refunds?: ReadonlyArray<{
     state: string;
     amount: MonetaryValue;
+    payment_id?: number | null;
+    subtotal_refund?: MonetaryValue | null;
+    tax_refund?: MonetaryValue | null;
+    shipping_refund?: MonetaryValue | null;
     /** Optional: tells the refunds that already lowered `grand_total`. */
     refund_items?: Parameters<typeof refundedOnCancelledLines>[0][number]['refund_items'];
   }>;
 };
 
+function isSettledPayment(payment: { state: string }): boolean {
+  return ['succeeded', 'captured', 'partially_refunded', 'refunded'].includes(payment.state);
+}
+
 /** Shared, exact-money settlement check for POS and the locked order-pay path.
  *
  * Step 2 (CP-REFUND-FLOW-REDESIGN): `partially_refunded`/`refunded` face
  * values count as settled — the `amount` column keeps the money that
- * arrived, and what left via refunds discounts the OWED side (see
- * `isOrderFullyPaid`), never here. Dropping refunded-state legs from this
+ * arrived. How much of it still pays the sale is `getPaidTowardSale`. Dropping refunded-state legs from this
  * sum is what let a refunded order look unpaid and accept a re-charge.
  */
 export function getSettledOrderAmount(
   order: Pick<OrderSettlementSnapshot, 'payments'>,
 ): Prisma.Decimal {
   return (order.payments ?? [])
-    .filter((payment) =>
-      payment.state === 'succeeded' ||
-      payment.state === 'captured' ||
-      payment.state === 'partially_refunded' ||
-      payment.state === 'refunded',
-    )
+    .filter(isSettledPayment)
     // QUI-576: un cobro POS a un agente retenedor recauda el neto y su
     // retención sufrida salda el resto: cuenta `amount + withheld_amount`.
     .reduce(
@@ -89,16 +102,109 @@ export function refundedBeforeDelivery(refunds: OrderSettlementSnapshot['refunds
   return { refunded, tolerance: refunded.gt(0) ? 0.05 : 0 };
 }
 
+/**
+ * Money given back without its products, per charge: the sale still costs the
+ * same and that charge no longer pays that part. Shipping, tip, returned
+ * products and money that left no charge still counted here (a voided one, the
+ * change of a route) take nothing. Empty when the caller does not load the
+ * payment `id`, the refund `payment_id` or the order `tip_amount`: without them
+ * a returned charge cannot be told from a returned tip.
+ */
+export function returnedCharges(
+  order: Pick<OrderSettlementSnapshot, 'payments' | 'refunds' | 'tip_amount'>,
+): Map<number, Prisma.Decimal> {
+  const returned = new Map<number, Prisma.Decimal>();
+  if (order.tip_amount === undefined) return returned;
+  const charges = new Set(
+    (order.payments ?? []).filter(isSettledPayment).map((payment) => payment.id),
+  );
+  for (const refund of order.refunds ?? []) {
+    const { payment_id } = refund;
+    if (refund.state !== 'completed' || refund.refund_items?.length) continue;
+    if (payment_id == null || !charges.has(payment_id)) continue;
+    if (isShippingOnlyRefund(refund) || isTipOnlyRefund(refund, order.tip_amount)) continue;
+    returned.set(payment_id, (returned.get(payment_id) ?? new Prisma.Decimal(0)).plus(refund.amount));
+  }
+  return returned;
+}
+
+/** Total of `returnedCharges`. */
+export function getReturnedChargesAmount(
+  order: Pick<OrderSettlementSnapshot, 'payments' | 'refunds' | 'tip_amount'>,
+): Prisma.Decimal {
+  return [...returnedCharges(order).values()].reduce(
+    (sum, amount) => sum.plus(amount),
+    new Prisma.Decimal(0),
+  );
+}
+
+/**
+ * The one rule for how much of the money received pays the sale as it is today;
+ * what is owed is `grand_total` minus this. Out go the money of lines that left
+ * before delivery (the total already went down) and the returned charges. The
+ * refund of delivered products changes nothing: goods and money both went back,
+ * so it neither pays nor forgives another charge that was voided.
+ */
+export function getPaidTowardSale(
+  order: Pick<OrderSettlementSnapshot, 'payments' | 'refunds' | 'tip_amount'>,
+): Prisma.Decimal {
+  return getSettledOrderAmount(order)
+    .minus(refundedBeforeDelivery(order.refunds).refunded)
+    .minus(getReturnedChargesAmount(order));
+}
+
+/** What already takes part of the total: the money that pays it and the charges in progress. */
+export function getCommittedAmount(
+  order: Pick<OrderSettlementSnapshot, 'payments' | 'refunds' | 'tip_amount'>,
+): Prisma.Decimal {
+  return (order.payments ?? [])
+    .filter((payment) => payment.state === 'pending' || payment.state === 'authorized')
+    .reduce(
+      (sum, payment) => sum.plus(settledPaymentDecimal(payment)),
+      getPaidTowardSale(order),
+    );
+}
+
+/**
+ * What a route forgave because it was not delivered (`balance_adjusted`) and is
+ * still out of `owed`, the balance of the sale before that. `grand_total` never
+ * went down, so only the event tells it from a stored balance that merely fell
+ * behind a total that grew. Never more than the gap with the stored balance: when
+ * that one already owes the money again, nothing is forgiven twice. Credit sales
+ * keep their own debt.
+ */
+export async function forgivenByRoute(
+  client: Pick<Prisma.TransactionClient, 'order_events'>,
+  order: Pick<OrderSettlementSnapshot, 'payments' | 'refunds' | 'tip_amount'> & {
+    id: number;
+    payment_form?: string | null;
+    remaining_balance?: MonetaryValue | null;
+  },
+  owed: Prisma.Decimal,
+): Promise<Prisma.Decimal> {
+  const none = new Prisma.Decimal(0);
+  if (order.payment_form === '2' || owed.lte(0)) return none;
+  const events = await client.order_events.findMany({
+    where: { order_id: order.id, event_type: 'balance_adjusted' },
+    select: { amount: true },
+  });
+  const writtenOff = events.reduce((sum, event) => sum.plus(event.amount ?? 0), none);
+  const onRecord = Prisma.Decimal.max(
+    order.remaining_balance ?? 0,
+    Prisma.Decimal.min(getReturnedChargesAmount(order), owed),
+  );
+  return Prisma.Decimal.max(Prisma.Decimal.min(writtenOff, owed.minus(onRecord)), 0);
+}
+
+/** `paid`: only when the caller counts money that is not in `payments` yet. */
 export function isOrderFullyPaid(
   order: OrderSettlementSnapshot,
-  settledAmount = getSettledOrderAmount(order),
+  paid = getPaidTowardSale(order),
 ): boolean {
-  const owed = new Prisma.Decimal(order.grand_total ?? 0).minus(
-    getCompletedRefundAmount(order),
-  );
-  const { refunded, tolerance } = refundedBeforeDelivery(order.refunds);
-  // Out of the money received, and not again out of the total.
-  return settledAmount.minus(refunded).gte(owed.plus(refunded).minus(tolerance));
+  const { tolerance } = refundedBeforeDelivery(order.refunds);
+  const owed = new Prisma.Decimal(order.grand_total ?? 0)
+    .minus(routeUndeliveredAmount(order.payments));
+  return paid.gte(owed.minus(tolerance));
 }
 
 @Injectable()
@@ -123,9 +229,7 @@ export class PaymentValidatorService {
           payments: {
             orderBy: { created_at: 'desc' },
           },
-          // Step 2 (CP-REFUND-FLOW-REDESIGN): `isOrderFullyPaid` discounts
-          // completed refunds from the owed total — without this include
-          // the discount would silently read zero here.
+          // `isOrderFullyPaid` needs them to know what each charge still pays.
           refunds: {
             where: { state: 'completed' },
             include: { refund_items: REFUND_ITEMS_NET_SELECT },
@@ -230,19 +334,26 @@ export class PaymentValidatorService {
     amount: number,
     orderId: number,
     excludedPaymentId?: number,
+    /** Checks again inside the transaction that holds the order lock. */
+    tx?: Prisma.TransactionClient,
   ): Promise<boolean> {
+    const client = (tx ?? this.prisma) as Prisma.TransactionClient;
     try {
-      const order = await this.prisma.orders.findUnique({
+      const order = await client.orders.findUnique({
         where: { id: orderId },
         include: {
           payments: {
             where: {
               ...(excludedPaymentId ? { id: { not: excludedPaymentId } } : {}),
               state: {
-                in: ['succeeded', 'captured', 'pending', 'authorized'],
+                in: [
+                  'succeeded', 'captured', 'partially_refunded', 'refunded',
+                  'pending', 'authorized',
+                ],
               },
             },
           },
+          refunds: COMPLETED_REFUNDS_NET_SELECT,
         },
       });
 
@@ -250,15 +361,16 @@ export class PaymentValidatorService {
         return false;
       }
 
-      // QUI-576: lo saldado por cada pago incluye su retención sufrida.
-      const totalPaid = order.payments.reduce(
-        (sum: number, p) => sum + settledPaymentDecimal(p).toNumber(),
-        0,
-      );
-      const remainingAmount = Number(order.grand_total) - totalPaid;
+      const owed = new Prisma.Decimal(order.grand_total).minus(getPaidTowardSale(order));
+      const remainingAmount = new Prisma.Decimal(order.grand_total)
+        .minus(getCommittedAmount(order))
+        .minus(await forgivenByRoute(client, order, owed))
+        .toNumber();
 
       return amount > 0 && amount <= remainingAmount;
     } catch (error) {
+      // Inside a transaction the failure is the caller's (it may have to retry).
+      if (tx) throw error;
       return false;
     }
   }

@@ -18,8 +18,19 @@ import { AIChatService, VEX_WHATSAPP_CONVERSATION_SURFACE } from '../ai-chat/ai-
 import { SubscriptionAccessService } from '../subscriptions/services/subscription-access.service';
 import { MAX_CHUNK_BYTES } from '../vexi/vexi-speech.constants';
 import { VexiVoiceService } from '../vexi/vexi-voice.service';
-import { AssistantCommand, CHOICE, FixedQueryKey, normalizeText, readChoice, readCommand } from './assistant-commands';
-import { CHANNEL_RULES, consultTools } from './consult-tools';
+import { APPROVAL_READ_TOOL_NAMES, approvableTools } from './approval-changes';
+import { ApprovalReply, Approver, VendixWhatsappApprovalsService } from './approvals.service';
+import {
+  AssistantCommand,
+  CHOICE,
+  FixedQueryKey,
+  looksLikeAmount,
+  normalizeText,
+  readChoice,
+  readCommand,
+  soundsLikeApproval,
+} from './assistant-commands';
+import { CHANNEL_RULES, CHANNEL_RULES_WITH_CHANGES, consultTools } from './consult-tools';
 import { FIXED_QUERIES, FixedQueriesService } from './fixed-queries.service';
 import { safeReply } from './safe-reply';
 
@@ -50,8 +61,8 @@ const buttons = (...list: { id: string; title: string }[]): OutboundInteractive 
 /**
  * QUI-1380, entrega 2: dueños y administradores preguntan por su negocio desde
  * el chat. En cada mensaje se vuelve a leer quién es, qué tiendas tiene y qué
- * permisos conserva (S16). Solo consulta: nada de lo que hay aquí cambia datos
- * de la tienda (S19).
+ * permisos conserva (S16). Aquí nada cambia datos de la tienda (S19): un cambio
+ * solo pasa por `VendixWhatsappApprovalsService`, cuando la persona lo aprueba.
  */
 @Injectable()
 export class VendixWhatsappAssistantService {
@@ -67,20 +78,22 @@ export class VendixWhatsappAssistantService {
     private readonly tools: AIToolRegistry,
     private readonly voice: VexiVoiceService,
     private readonly subscriptions: SubscriptionAccessService,
+    private readonly approvals: VendixWhatsappApprovalsService,
   ) {}
 
   async handle(job: VendixWhatsappAssistantJob): Promise<void> {
-    const link = await this.prisma.platform_whatsapp_links.findFirst({
-      where: { id: job.link_id, status: 'active' },
-    });
-    // Se desconectó mientras el mensaje esperaba.
-    if (!link?.user_id) return;
-    const stores = await this.access.storesFor(link.user_id);
-    if (stores.length === 0) return;
-
+    let user_id: number | undefined;
     let reply: Reply;
     try {
-      reply = await this.reply(job, link, link.user_id, stores);
+      const link = await this.prisma.platform_whatsapp_links.findFirst({
+        where: { id: job.link_id, status: 'active' },
+      });
+      // Se desconectó mientras el mensaje esperaba.
+      if (!link?.user_id) return;
+      user_id = link.user_id;
+      const stores = await this.access.storesFor(user_id);
+      if (stores.length === 0) return;
+      reply = await this.reply(job, link, user_id, stores);
     } catch (error) {
       // El texto de la persona no va al registro.
       this.logger.error(`Question ${job.message_id} failed: ${(error as Error).message}`);
@@ -93,8 +106,8 @@ export class VendixWhatsappAssistantService {
     await this.sender.reply({
       reference: `reply:${job.message_id}`.slice(0, 191),
       to: job.to,
-      link_id: link.id,
-      user_id: link.user_id,
+      link_id: job.link_id,
+      user_id,
       ...reply,
     });
   }
@@ -108,6 +121,14 @@ export class VendixWhatsappAssistantService {
     const { input } = job;
     const command =
       input.type === 'text' ? readCommand(input.text) : input.type === 'choice' ? readChoice(input.id) : null;
+    const who = { link_id: link.id, user_id };
+    // Un cambio ya propuesto es de su tienda, no de la que se consulta ahora.
+    if (command?.kind === 'approve') return approval(await this.approvals.approve(who, command.id));
+    if (command?.kind === 'discard') return approval(await this.approvals.discard(who, command.id));
+    if (input.type === 'text') {
+      const answered = await this.answerPending(who, input.text);
+      if (answered) return answered;
+    }
     if (command?.kind === 'support') return support();
     if (command?.kind === 'choose_store') return this.chooseStore(link, stores, command.store_id);
     if (command?.kind === 'stores') {
@@ -123,6 +144,7 @@ export class VendixWhatsappAssistantService {
       : stores.length === 1
         ? stores[0]
         : undefined;
+    if (command?.kind === 'help') return help(stores, store);
     if (!store) {
       return pickStore(
         stores,
@@ -134,9 +156,32 @@ export class VendixWhatsappAssistantService {
     if (!context) return pickStore(stores, 1);
     return RequestContextService.runIsolated({ ...context, request_id: randomUUID() }, () =>
       input.type === 'audio'
-        ? this.answerAudio(input.media_id, store, stores, context)
-        : this.answer(command ?? { kind: 'menu' }, store, stores, context),
+        ? this.answerAudio(input.media_id, who, store, stores, context)
+        : this.answer(command ?? { kind: 'menu' }, who, store, stores, context),
     );
+  }
+
+  /**
+   * El valor de un cambio de dinero, o un «sí» que debe ir en el botón. Solo
+   * texto escrito: un audio se puede entender mal y nunca aprueba (S22).
+   */
+  private async answerPending(who: Approver, text: string): Promise<Reply | null> {
+    const row = await this.approvals.open(who);
+    if (!row) return looksLikeAmount(text) ? this.expiredAmount(who) : null;
+    const typed = await this.approvals.typeAmount(who, row, text);
+    if (typed) return approval(typed);
+    if (!soundsLikeApproval(text)) return null;
+    return approval(
+      row.status === 'awaiting_amount'
+        ? await this.approvals.approve(who, row.id)
+        : { step: 'ask', body: 'Para aprobarlo, toca *Aprobar*.', id: row.id, store_id: row.store_id ?? undefined },
+    );
+  }
+
+  /** Un valor para un cambio que venció no es una pregunta para Vex. */
+  private async expiredAmount(who: Approver): Promise<Reply | null> {
+    const expired = await this.approvals.expired(who);
+    return expired && approval(expired);
   }
 
   private async chooseStore(
@@ -161,6 +206,7 @@ export class VendixWhatsappAssistantService {
 
   private async answer(
     command: AssistantCommand,
+    who: Approver,
     store: AssistantStore,
     stores: AssistantStore[],
     context: RequestContext,
@@ -169,20 +215,12 @@ export class VendixWhatsappAssistantService {
       case 'query':
         return this.answerQuery(command.query, store, context);
       case 'ask':
-        return this.askVex(command.question, store);
+        await this.approvals.forgetExpired(who);
+        return this.askVex(command.question, who, store);
+      case 'transfer':
+        return approval(await this.approvals.proposeTransfer(who, store, command.id));
       case 'help':
-        return {
-          kind: 'ask_help',
-          body: [
-            `Consultas *${store.name}*. Pregúntame por tu negocio, por ejemplo «¿cuánto vendí hoy?».`,
-            ...(stores.length > 1 ? ['TIENDA: cambiar de tienda.'] : []),
-            'SOPORTE: hablar con una persona.',
-            'BAJA: no recibir avisos.',
-            'DESVINCULAR: desconectar este celular.',
-          ].join('\n'),
-          interactive: buttons(MENU_BUTTON, SUPPORT_BUTTON),
-          store_id: store.id,
-        };
+        return help(stores, store);
       default:
         return menu(store, stores, context);
     }
@@ -202,6 +240,22 @@ export class VendixWhatsappAssistantService {
         store_id: store.id,
       };
     }
+    const transfers = key === 'payments' ? await this.approvals.transferChoices(context) : [];
+    if (transfers.length > 0) {
+      return {
+        kind: `ask:${key}`,
+        body: `${await this.queries.answer(key, store)}\nElige uno para confirmarlo.`,
+        interactive: {
+          type: 'list',
+          button: 'Confirmar pago',
+          rows: [
+            ...transfers.map(({ id, ...row }) => ({ id: CHOICE.transfer(id), ...row })),
+            MENU_BUTTON,
+          ],
+        },
+        store_id: store.id,
+      };
+    }
     return {
       kind: `ask:${key}`,
       body: await this.queries.answer(key, store),
@@ -210,17 +264,24 @@ export class VendixWhatsappAssistantService {
     };
   }
 
-  private async askVex(question: string, store: AssistantStore): Promise<Reply> {
+  private async askVex(question: string, who: Approver, store: AssistantStore): Promise<Reply> {
     try {
-      const { reply, out_of_scope } = await this.chat.askReadOnly({
+      // Sin aprobaciones, Vex ni siquiera conoce las herramientas que cambian datos.
+      const changes = (await this.approvals.isOn(store.id)) ? approvableTools(this.tools) : [];
+      const { reply, out_of_scope, proposal, conversation_id } = await this.chat.askFromChannel({
         question,
+        title: 'Consulta por WhatsApp',
         surface: VEX_WHATSAPP_CONVERSATION_SURFACE,
-        tools: consultTools(this.tools),
-        channel_rules: CHANNEL_RULES,
+        tools: [...consultTools(this.tools, changes.length ? APPROVAL_READ_TOOL_NAMES : []), ...changes],
+        channel_rules: changes.length ? CHANNEL_RULES_WITH_CHANGES : CHANNEL_RULES,
         idle_ms: THREAD_IDLE_MS,
         max_iterations: MAX_ITERATIONS,
         timeout_seconds: TIMEOUT_SECONDS,
       });
+      if (proposal) {
+        if (!changes.includes(proposal.tool)) throw new Error(`Unexpected proposal ${proposal.tool}`);
+        return approval(await this.approvals.propose(who, store, { ...proposal, conversation_id }));
+      }
       const body = safeReply(reply);
       if (!body) throw new Error('Vex answered nothing');
       return out_of_scope
@@ -236,6 +297,7 @@ export class VendixWhatsappAssistantService {
   /** El audio se convierte en texto con la voz de Vex y sigue como una pregunta. */
   private async answerAudio(
     media_id: string,
+    who: Approver,
     store: AssistantStore,
     stores: AssistantStore[],
     context: RequestContext,
@@ -243,7 +305,7 @@ export class VendixWhatsappAssistantService {
     const write = (body: string): Reply => ({ kind: 'ask_audio', body, store_id: store.id });
     try {
       // Antes de gastar en el audio: Vex encendido, con plan y con cupo.
-      await this.chat.assertReadOnlyAccess();
+      await this.chat.assertChannelAccess();
     } catch (error) {
       const refused = refusal(error, store);
       if (refused) return refused;
@@ -270,14 +332,43 @@ export class VendixWhatsappAssistantService {
     const command = readCommand(text.slice(0, 1000));
     if (command.kind === 'support') return support();
     if (command.kind === 'stores') return pickStore(stores, 1);
-    return this.answer(command, store, stores, context);
+    return this.answer(command, who, store, stores, context);
   }
+}
+
+function approval({ step, body, store_id, id }: ApprovalReply): Reply {
+  const cancel = { id: CHOICE.discard(id ?? 0), title: 'Cancelar' };
+  return {
+    kind: `approval:${step}`,
+    body,
+    interactive:
+      step === 'ask'
+        ? buttons({ id: CHOICE.approve(id ?? 0), title: 'Aprobar' }, cancel)
+        : buttons(step === 'amount' ? cancel : MENU_BUTTON),
+    store_id,
+  };
 }
 
 function support(): Reply {
   return {
     kind: 'ask_support',
     body: `Escríbele a una persona de soporte de Vendix: ${VENDIX_SUPPORT_WHATSAPP_URL}`,
+  };
+}
+
+/** También sin tienda elegida: quien pide ayuda siempre llega a una persona. */
+function help(stores: AssistantStore[], store?: AssistantStore): Reply {
+  return {
+    kind: 'ask_help',
+    body: [
+      `${store ? `Consultas *${store.name}*. ` : ''}Pregúntame por tu negocio, por ejemplo «¿cuánto vendí hoy?».`,
+      ...(stores.length > 1 || !store ? ['TIENDA: elegir la tienda.'] : []),
+      'SOPORTE: hablar con una persona.',
+      'BAJA: no recibir avisos.',
+      'DESVINCULAR: desconectar este celular.',
+    ].join('\n'),
+    interactive: buttons(MENU_BUTTON, SUPPORT_BUTTON),
+    store_id: store?.id,
   };
 }
 

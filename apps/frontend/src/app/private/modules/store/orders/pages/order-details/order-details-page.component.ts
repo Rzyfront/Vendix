@@ -212,6 +212,9 @@ import {
   type WithholdingDisplayLine,
   buildWithholdingDisplayLines,
   summarizeOrderSettlement,
+  paidTowardSale,
+  returnedChargesAmount,
+  routeUndeliveredAmount,
   sumSettledPayments,
   isPendingOnlineAbono,
   onlineAbonoNextStep,
@@ -664,13 +667,27 @@ export function productionDetailTarget(
  * confirmación manual (todo lo que no es wallet/wompi ni ON_DELIVERY) o con
  * saldo parcial por cobrar. El personal REGISTRA por `flow/pay` (monto +
  * método), nunca confirma con un clic. UI advisory, API authoritative.
+ *
+ * QUI-1376 — también una orden ya enviada que se paga con datáfono al entregar:
+ * si el cliente rechazó algo, se registra lo que de verdad se cobró.
  */
 export function isManualPaymentPending(
   order:
-    | Pick<Order, 'state' | 'payments' | 'remaining_balance'>
+    | (Pick<Order, 'state' | 'payments' | 'remaining_balance'> &
+        Partial<Pick<Order, 'payment_form'>>)
     | null
     | undefined,
 ): boolean {
+  if (order?.state === 'shipped') {
+    return (
+      order.payment_form !== '2' &&
+      !!order.payments?.some(
+        (payment) =>
+          payment?.state === 'pending' &&
+          payment.store_payment_method?.system_payment_method?.type === 'voucher',
+      )
+    );
+  }
   if (!order || order.state !== 'pending_payment') return false;
   if (Number(order.remaining_balance ?? 0) > 0) return true;
   return !!order.payments?.some((payment) => {
@@ -749,13 +766,16 @@ export function isOrderEligibleForSplitCreation(
  * `amount + withheld_amount`; la retención del cliente salda la orden.
  */
 export function hasUnregisteredOrderBalance(
-  order: Pick<Order, 'payment_form' | 'payments' | 'grand_total'> | null,
+  order:
+    | (Pick<Order, 'payment_form' | 'payments' | 'grand_total'> &
+        Partial<Pick<Order, 'tip_amount' | 'refunds'>>)
+    | null,
 ): boolean {
   if (!order || order.payment_form === '2') return false;
   const payments = order.payments ?? [];
   if (payments.some((payment) => payment?.state === 'pending')) return false;
-  const settled = sumSettledPayments(payments, CONFIRMED_PAYMENT_STATES_FE);
-  return (Number(order.grand_total) || 0) - settled >= 0.01;
+  const owed = (Number(order.grand_total) || 0) - routeUndeliveredAmount(payments);
+  return owed - paidTowardSale(order) >= 0.01;
 }
 
 export interface OrderWithholdingSettlement {
@@ -923,21 +943,29 @@ export function getUnpaidBalanceForFinish(
   order: Pick<
     Order,
     'grand_total' | 'remaining_balance' | 'payment_form' | 'payments'
-  >,
+  > &
+    Partial<Pick<Order, 'tip_amount' | 'refunds'>>,
 ): number {
   if (order.payment_form === '2') return 0;
   if (order.grand_total === undefined || order.grand_total === null) return 0;
-  const grand = Number(order.grand_total);
-  if (!(grand > 0)) return 0;
   const payments = order.payments ?? [];
+  const grand = Number(order.grand_total) - routeUndeliveredAmount(payments);
+  if (!(grand > 0)) return 0;
   const settledPayments = payments.filter((p) =>
     SETTLED_PAYMENT_STATES_FE.has(p.state),
   );
   if (settledPayments.length === 0) return grand;
-  // QUI-576 / M1 — `amount + withheld_amount` (espejo de settledPaymentDecimal).
-  const settled = sumSettledPayments(settledPayments);
-  if (settled >= grand - 0.01) return 0;
-  return Math.max(0, Number(order.remaining_balance ?? 0));
+  const owed = grand - paidTowardSale(order);
+  // Reembolsar antes de entregar puede dejar centavos entre el total y lo devuelto.
+  const removesLines = order.refunds?.some(
+    (r) => r.state === 'completed' && r.refund_items?.some((i) => i.order_items?.cancelled_at),
+  );
+  if (owed <= (removesLines ? 0.05 : 0.01)) return 0;
+  return Math.max(
+    Number(order.remaining_balance ?? 0),
+    Math.min(returnedChargesAmount(order), owed),
+    0,
+  );
 }
 
 /**
@@ -3945,14 +3973,22 @@ export class OrderDetailsPageComponent {
         error: () => this.electronicEmissionLive.set(false),
       });
 
-    // Umbral de 5 UVT: solo informativo. Si falla queda null y no se avisa.
-    this.invoicingService
-      .getPosUvtThreshold()
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (response) => this.uvtThreshold.set(response?.data ?? null),
-        error: () => this.uvtThreshold.set(null),
-      });
+    // Umbral de 5 UVT: solo informativo. Se pide una vez, y solo si esta orden
+    // puede mostrar el aviso. Si falla queda null y no se avisa.
+    let uvtThresholdRequested = false;
+    effect(() => {
+      if (uvtThresholdRequested || !this.uvtNoticeApplies()) return;
+      uvtThresholdRequested = true;
+      untracked(() =>
+        this.invoicingService
+          .getPosUvtThreshold()
+          .pipe(takeUntilDestroyed(this.destroyRef))
+          .subscribe({
+            next: (response) => this.uvtThreshold.set(response?.data ?? null),
+            error: () => this.uvtThreshold.set(null),
+          }),
+      );
+    });
 
     // Mismas trece acciones que `InvoicingEffects.mutationSuccess$` trata como
     // mutación. No se duplica la lista por gusto: no hay un símbolo exportado
@@ -9413,6 +9449,18 @@ export class OrderDetailsPageComponent {
 
   readonly uvtThreshold = signal<PosUvtThreshold | null>(null);
 
+  /** Lo que el aviso de 5 UVT exige de la orden y la tienda, sin el tope. */
+  private readonly uvtNoticeApplies = computed(() => {
+    const order = this.order();
+    return (
+      !!order &&
+      this.electronicEmissionLive() &&
+      !order.active_financial_split_id &&
+      !['cancelled', 'refunded'].includes(order.state) &&
+      this.reinvoiceable()
+    );
+  });
+
   /**
    * Aviso INFORMATIVO (nunca bloquea): facturación de producción activa, sin
    * factura de venta vigente, orden no dividida/cancelada y total sobre 5 UVT.
@@ -9423,13 +9471,7 @@ export class OrderDetailsPageComponent {
     if (!order || !threshold?.enforced) return false;
     const limit = Number(threshold.limit_cop);
     if (!(limit > 0)) return false;
-    return (
-      this.electronicEmissionLive() &&
-      !order.active_financial_split_id &&
-      !['cancelled', 'refunded'].includes(order.state) &&
-      this.reinvoiceable() &&
-      Number(order.grand_total) > limit
-    );
+    return this.uvtNoticeApplies() && Number(order.grand_total) > limit;
   });
 
   /**

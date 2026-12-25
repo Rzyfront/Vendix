@@ -5,6 +5,7 @@ import {
   pendingOnlineSurplus,
   paymentSettledAmount,
   paymentWithheldAmount,
+  paidTowardSale,
   summarizeOrderSettlement,
   sumPendingOnlineAbonos,
   sumSettledPayments,
@@ -225,5 +226,24 @@ describe('order-settlement.util — abono en línea por confirmar (QUI-1287)', (
     expect(pending({ refund_method: 'cash', refund_items: [{ refund_amount: 30000 }] })).toBe(20000);
     expect(pending({ payment_id: 78 })).toBe(20000);
     expect(pending({ state: 'processing' })).toBe(20000);
+  });
+});
+
+describe('order-settlement.util — un cobro devuelto sin quitar productos ya no paga la venta', () => {
+  const charge = (id: number, amount: number, state = 'succeeded') => ({ id, state, amount });
+  const back = (amount: number, extra = {}) => ({ state: 'completed', amount, payment_id: 1, refund_items: [], ...extra });
+  const paid = (payments: unknown[], refunds: unknown[], tip_amount = 0) =>
+    paidTowardSale({ payments, refunds, tip_amount } as never);
+
+  it('30.000 + 30.000 con uno devuelto: pagan 30.000', () => {
+    expect(paid([charge(1, 30000), charge(2, 30000)], [back(30000)])).toBe(30000);
+  });
+
+  it('no descuenta envío, productos entregados ni un cobro ya anulado', () => {
+    const line = (cancelled_at: string | null) => ({ refund_items: [{ refund_amount: 40000, order_items: { cancelled_at } }] });
+    expect(paid([charge(1, 100000)], [back(10000, { subtotal_refund: 0, shipping_refund: 10000 })])).toBe(100000);
+    expect(paid([charge(1, 100000)], [back(40000, line(null))])).toBe(100000);
+    expect(paid([charge(1, 140000)], [back(40000, line('2026-12-01'))])).toBe(100000);
+    expect(paid([charge(1, 100000, 'cancelled'), charge(2, 100000)], [back(100000)])).toBe(100000);
   });
 });

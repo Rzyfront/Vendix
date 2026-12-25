@@ -237,7 +237,7 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
       // Payment of the whole order is recorded.
       expect(cashSettlementMock.emitPaymentReceived).toHaveBeenCalledWith(
         expect.objectContaining({ amount: 200, stop_id: STOP_ID }),
-        { cashMovementHandled: true },
+        expect.objectContaining({ cashMovementHandled: true }),
       );
     });
 
@@ -711,7 +711,7 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
       );
       expect(cashSettlementMock.emitPaymentReceived).toHaveBeenCalledWith(
         expect.objectContaining({ amount: 200, registered }),
-        { cashMovementHandled: true },
+        expect.objectContaining({ cashMovementHandled: true }),
       );
     });
 
@@ -728,7 +728,7 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
       );
       expect(cashSettlementMock.emitPaymentReceived).toHaveBeenCalledWith(
         expect.objectContaining({ amount: 0, withholding_breakdown: { retefuente: 200 } }),
-        { cashMovementHandled: true },
+        expect.objectContaining({ cashMovementHandled: true }),
       );
     });
 
@@ -811,8 +811,8 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
       it('pide cuál serial vuelve si vuelve solo una parte', async () => {
         await expect(settle(withSerials())).rejects.toMatchObject({
           errorCode: 'DISPATCH_ROUTE_PARTIAL_INVALID',
-          // Nombra el producto y dice dónde seguir: el cierre rápido no los elige.
-          message: expect.stringMatching(/«Taladro».*\(1\).*desde el detalle/),
+          // Nombra el producto y cuántos hay que elegir.
+          message: expect.stringMatching(/«Taladro».*elegir cuáles vuelven \(1\)/),
         });
         expectNothingWritten();
       });
@@ -924,7 +924,8 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
           { id: 1, result: 'partial', return_dispatch_note: { id: RETURN_ID, status: 'confirmed' } },
           { id: 2, result: 'partial', return_dispatch_note: { id: 902, status: 'confirmed' } },
         ]),
-      ).resolves.toBeUndefined();
+        // La que falló queda por recibir: el repaso la vuelve a intentar.
+      ).resolves.toBe(false);
       expect(dispatchNoteFlowMock.receive).toHaveBeenNthCalledWith(2, 902);
     });
   });

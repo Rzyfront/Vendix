@@ -47,12 +47,30 @@ export class VendixWhatsappAccessService {
         organization_id: user.organization_id,
         store_users: { some: { user_id } },
         platform_whatsapp_store_settings: {
-          is: { enabled: true, assistant_enabled: true, blocked: false },
+          is: { assistant_enabled: true, blocked: false },
         },
       },
       select: { id: true, name: true },
       orderBy: [{ name: 'asc' }, { id: 'asc' }],
     });
+  }
+
+  /** La persona puede hablar con Vex por WhatsApp sobre esta tienda. */
+  async canAsk(user_id: number, store_id: number): Promise<boolean> {
+    return (await this.storesFor(user_id)).some(({ id }) => id === store_id);
+  }
+
+  /**
+   * Aprobar cambios está encendido en Vendix y en la tienda. No dice quién
+   * puede: eso sale de `storesFor` y de los permisos de la persona.
+   */
+  async approvalsOn(store_id: number): Promise<boolean> {
+    if (!(await this.config.runtime()).approvals_enabled) return false;
+    const settings = await this.prisma.platform_whatsapp_store_settings.findUnique({
+      where: { store_id },
+      select: { approvals_enabled: true },
+    });
+    return settings?.approvals_enabled === true;
   }
 
   /** Lo que la persona podría hacer con la sesión abierta en esa tienda. */

@@ -11,6 +11,7 @@ import { isSaleNature } from '../../store/products/services/product-usage-nature
 import { HttpException, Injectable, Optional } from '@nestjs/common';
 import { EcommercePrismaService } from '../../../prisma/services/ecommerce-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
+import { differsByAtLeastCents } from '@common/money-kernel/money-compare';
 import { bankAccountAvailableInStoreWhere } from '@common/helpers/bank-account-availability.helper';
 import { CartService } from '../cart/cart.service';
 import { TaxesService } from '../../store/taxes/taxes.service';
@@ -525,9 +526,8 @@ export class CheckoutService {
   /**
    * Paso 14 — precio de tarifa por tipo, misma selección del cotizador
    * (`shipping-calculator.service.ts`): `free` ⇒ 0; `weight_based` ⇒ base +
-   * `per_unit_cost` × peso del carrito; resto ⇒ base. Sin puerta de rangos
-   * (`min_val`/`max_val`): el cotizador ya filtra lo ofrecido y rechazarla
-   * aquí agregaría un 400 nuevo; se cobra la selección tal cual.
+   * `per_unit_cost` × peso del carrito; resto ⇒ base. La compra mínima y
+   * máxima se revisa aparte (`assertPurchaseInRange`).
    */
   private static selectRatePriceByType(
     rate: {
@@ -545,6 +545,71 @@ export class CheckoutService {
       return base + (Number.isFinite(per_unit) ? per_unit : 0) * weight;
     }
     return base;
+  }
+
+  /**
+   * Compra mínima y máxima de las tarifas «Por precio» y «Gratis», la misma
+   * regla del cotizador (`isInRange` sobre el bruto de productos): entre cotizar
+   * y confirmar pudo cambiar el rango o el carrito.
+   *
+   * - Tolera menos de $1: el servidor arma el bruto redondeando base e impuesto
+   *   por línea y no puede rechazar una compra que cumple justo.
+   * - El retiro queda por fuera: el cotizador lo ofrece como respaldo sin mirar
+   *   el rango.
+   */
+  private static assertPurchaseInRange(
+    rate: {
+      type?: shipping_rate_type_enum | string | null;
+      min_val?: unknown;
+      max_val?: unknown;
+      shipping_method?: { type?: unknown } | null;
+    },
+    products_gross: number,
+  ): void {
+    if (
+      (rate.type !== shipping_rate_type_enum.price_based &&
+        rate.type !== shipping_rate_type_enum.free) ||
+      rate.shipping_method?.type === 'pickup'
+    ) {
+      return;
+    }
+    const min = Number(rate.min_val ?? 0);
+    const max = Number(rate.max_val ?? 0);
+    if (min - products_gross >= 1 || (max > 0 && products_gross - max >= 1)) {
+      throw new VendixHttpException(
+        ErrorCodes.ECOM_CHECKOUT_003,
+        'Tu compra ya no cumple el monto de la tarifa de envío seleccionada; vuelve a cotizar el envío',
+        { products_gross },
+      );
+    }
+  }
+
+  /**
+   * QUI-1373 — el comprador confirma el envío que vio. Si la tienda cambió el
+   * costo, el envío gratis o el precio por kilómetro mientras pagaba, no se
+   * crea la orden: se devuelve el envío vigente para que lo revise.
+   *
+   * - Sin `quoted` (cliente viejo) no se compara: rige el valor del servidor.
+   * - Un centavo es redondeo, no un cambio.
+   * - Aplica también a las reservas: se cobran a un precio que el cotizador no
+   *   conoce, y por eso no se devuelve `products_gross` para recotizarlas.
+   */
+  private static assertQuotedShippingCost(
+    quoted: number | null | undefined,
+    charged: number,
+    shipping_rate_id: number,
+    products_gross?: number,
+  ): void {
+    if (quoted == null || !differsByAtLeastCents(quoted, charged, 2)) return;
+    throw new VendixHttpException(
+      ErrorCodes.ECOM_CHECKOUT_003,
+      'El costo del envío cambió. Revisa el nuevo valor antes de confirmar.',
+      {
+        shipping_rate_id,
+        shipping_cost: charged,
+        ...(products_gross != null ? { products_gross } : {}),
+      },
+    );
   }
 
   /**
@@ -2668,6 +2733,8 @@ export class CheckoutService {
       base_cost?: unknown;
       per_unit_cost?: unknown;
       free_shipping_threshold?: unknown;
+      min_val?: unknown;
+      max_val?: unknown;
       distance_tiers?: unknown;
       shipping_method_id: number;
       shipping_method?: {
@@ -3011,6 +3078,14 @@ export class CheckoutService {
     // del snapshot para que el impuesto se calcule sobre el costo final.
     let shipping_tax_is_inclusive: boolean | null = null;
     if (selected_rate) {
+      // Una reserva (plan, alquiler) se cobra al precio que calcula el servidor
+      // y el cotizador vio el del catálogo: no son comparables.
+      if (!dto.bookings?.length) {
+        CheckoutService.assertPurchaseInRange(
+          selected_rate,
+          this.roundMoney(subtotal + total_tax),
+        );
+      }
       const type_price = CheckoutService.selectRatePriceByType(
         selected_rate,
         CheckoutService.cartWeightKg(cart_items),
@@ -3032,6 +3107,14 @@ export class CheckoutService {
       );
       shipping_cost = charge.gross;
       shipping_tax_is_inclusive = charge.is_inclusive;
+      CheckoutService.assertQuotedShippingCost(
+        dto.quoted_shipping_cost,
+        shipping_cost,
+        selected_rate.id,
+        dto.bookings?.length
+          ? undefined
+          : this.roundMoney(subtotal + total_tax),
+      );
     }
 
     // Copia del impuesto del envío (tarifa elegida). Va incluido en
@@ -4343,6 +4426,10 @@ export class CheckoutService {
       wa_shipping_method_id = rate.shipping_method_id;
       wa_shipping_rate_id = rate.id;
       wa_delivery_type = deriveDeliveryType(rate.shipping_method.type);
+      CheckoutService.assertPurchaseInRange(
+        rate,
+        this.roundMoney(subtotal + total_tax),
+      );
       // Paso 14 — misma selección del cotizador + cálculo único que el
       // checkout normal (tipo → distancia → umbral → bruto). El subtotal
       // tarifado ya existe aquí, así que el costo se resuelve en el sitio.
@@ -4367,6 +4454,12 @@ export class CheckoutService {
       );
       wa_shipping_cost = wa_charge.gross;
       wa_shipping_tax_is_inclusive = wa_charge.is_inclusive;
+      CheckoutService.assertQuotedShippingCost(
+        dto.quoted_shipping_cost,
+        wa_shipping_cost,
+        rate.id,
+        this.roundMoney(subtotal + total_tax),
+      );
     } else if (dto.shipping_method_id) {
       const method = await this.store_prisma.shipping_methods.findFirst({
         where: {

@@ -39,6 +39,8 @@ interface Choice {
   method?: QuickCloseMethod;
   /** Units not delivered, by remisión item. */
   back?: Record<number, number>;
+  /** Serials that come back, by remisión item. */
+  serials?: Record<number, number[]>;
   withholding?: QuickCloseWithholding;
   collected?: number;
 }
@@ -230,6 +232,10 @@ const toCents = (value: number): number => Math.round((Number(value) || 0) * 100
                     </p>
                     @if (!quick) {
                       <app-badge variant="neutral" size="xsm">Ya registrada</app-badge>
+                    } @else if (paysInstallments(row)) {
+                      <app-badge variant="warning" size="xsm" [attr.data-testid]="'installments-' + row.stop_id">
+                        A cuotas
+                      </app-badge>
                     }
                   </div>
                   <div class="col-span-2 min-w-0 text-xs text-text-secondary">
@@ -410,6 +416,27 @@ const toCents = (value: number): number => Math.round((Number(value) || 0) * 100
                         >
                           <app-icon [name]="delivered > 0 ? 'trash-2' : 'undo-2'" [size]="16"></app-icon>
                         </button>
+                        @if (asksSerials(row, item)) {
+                          <fieldset class="basis-full" [attr.data-testid]="'serials-' + item.id">
+                            <legend class="text-xs font-semibold text-text-secondary">
+                              ¿Cuáles vuelven? ({{ serialsBack(row, item).length }} de
+                              {{ item.dispatched_quantity - delivered }})
+                            </legend>
+                            <div class="grid grid-cols-1 gap-x-3 sm:grid-cols-2">
+                              @for (serial of item.serials; track serial.id) {
+                                <label class="flex min-h-10 cursor-pointer items-center gap-2 text-text-primary">
+                                  <input
+                                    type="checkbox"
+                                    class="h-4 w-4 shrink-0 accent-primary"
+                                    [checked]="serialsBack(row, item).includes(serial.id)"
+                                    (change)="toggleSerial(row, item, serial.id)"
+                                  />
+                                  <span class="min-w-0 break-all">{{ serial.serial_number }}</span>
+                                </label>
+                              }
+                            </div>
+                          </fieldset>
+                        }
                       }
                     </div>
                   }
@@ -426,7 +453,7 @@ const toCents = (value: number): number => Math.round((Number(value) || 0) * 100
                       }
                     </div>
                   }
-                  @if (quick && row.is_installments && !row.is_prepaid) {
+                  @if (paysInstallments(row)) {
                     <app-input
                       class="block sm:max-w-xs"
                       label="Cuánto pagó el cliente"
@@ -712,7 +739,11 @@ export class PlanillaQuickCloseComponent implements OnInit {
           );
           if (first) {
             this.expanded.set(
-              new Set(p.stops.filter((r) => r.needs_withholding).map((r) => r.stop_id)),
+              new Set(
+                p.stops
+                  .filter((r) => r.needs_withholding || this.paysInstallments(r))
+                  .map((r) => r.stop_id),
+              ),
             );
           }
           if (this.choices().size > 0) this.recalc$.next();
@@ -749,6 +780,11 @@ export class PlanillaQuickCloseComponent implements OnInit {
     return (
       row.source === 'quick' && !row.is_prepaid && this.actionOf(row) === 'deliver'
     );
+  }
+
+  /** What the customer paid may be less than the balance: it must be looked at. */
+  paysInstallments(row: QuickCloseRow): boolean {
+    return row.source === 'quick' && row.is_installments && !row.is_prepaid;
   }
 
   deliveredUnits(row: QuickCloseRow, item: QuickCloseItemRow): number {
@@ -788,10 +824,32 @@ export class PlanillaQuickCloseComponent implements OnInit {
     };
     // Nothing left to deliver: it is a whole remisión that comes back.
     if (row.items.every((i) => (back[i.id] ?? 0) >= i.dispatched_quantity)) {
-      this.patch(row.stop_id, { action: 'reject', back: undefined });
+      this.patch(row.stop_id, { action: 'reject', back: undefined, serials: undefined });
       return;
     }
     this.patch(row.stop_id, { back });
+  }
+
+  /** Part of a line with serials comes back: the user says which ones. */
+  asksSerials(row: QuickCloseRow, item: QuickCloseItemRow): boolean {
+    const back = item.dispatched_quantity - this.deliveredUnits(row, item);
+    return back > 0 && back < (item.serials?.length ?? 0);
+  }
+
+  serialsBack(row: QuickCloseRow, item: QuickCloseItemRow): number[] {
+    return this.choices().get(row.stop_id)?.serials?.[item.id] ?? [];
+  }
+
+  toggleSerial(row: QuickCloseRow, item: QuickCloseItemRow, serialId: number): void {
+    const picked = this.serialsBack(row, item);
+    this.patch(row.stop_id, {
+      serials: {
+        ...this.choices().get(row.stop_id)?.serials,
+        [item.id]: picked.includes(serialId)
+          ? picked.filter((id) => id !== serialId)
+          : [...picked, serialId],
+      },
+    });
   }
 
   setWithholding(stopId: number, key: keyof QuickCloseWithholding, value: unknown): void {
@@ -925,10 +983,16 @@ export class PlanillaQuickCloseComponent implements OnInit {
     if (action !== 'deliver') return { stop_id: row.stop_id, action };
     const items = Object.entries(choice.back ?? {})
       .filter(([, quantity]) => quantity > 0)
-      .map(([id, undelivered_quantity]) => ({
-        dispatch_note_item_id: Number(id),
-        undelivered_quantity,
-      }));
+      .map(([id, undelivered_quantity]) => {
+        const item = row.items.find((i) => i.id === Number(id));
+        return {
+          dispatch_note_item_id: Number(id),
+          undelivered_quantity,
+          ...(item && this.asksSerials(row, item)
+            ? { serial_number_ids: this.serialsBack(row, item) }
+            : {}),
+        };
+      });
     return {
       stop_id: row.stop_id,
       action,

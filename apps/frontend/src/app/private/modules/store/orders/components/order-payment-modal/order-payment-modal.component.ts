@@ -31,7 +31,12 @@ import { Order } from '../../interfaces/order.interface';
 import { ServiceStationsService, type SessionCharge } from '../../../reservations/components/service-stations/service-stations.service';
 import { heldDepositApplicable, sessionPaidLines } from '../../../reservations/components/service-stations/session-page/utils/session-pre-bill.util';
 import { OrderCouponSectionComponent } from '../order-coupon-section/order-coupon-section.component';
-import { sumPendingOnlineAbonos, sumSettledPayments } from '../../utils/order-settlement.util';
+import {
+  forgivenByRoute,
+  paidTowardSale,
+  routeUndeliveredAmount,
+  sumPendingOnlineAbonos,
+} from '../../utils/order-settlement.util';
 import { PosWalletService } from '../../../pos/services/pos-wallet.service';
 import { StorePaymentMethod } from '../../../settings/payments/interfaces/payment-methods.interface';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
@@ -292,7 +297,7 @@ export class OrderPaymentModalComponent {
     if (!loaded || !order || loaded.orderId !== Number(order.id)) return 0;
     const live = this.isCreditOrder()
       ? this.remainingBalance()
-      : (Number(order.grand_total) || 0) - sumSettledPayments(order.payments);
+      : (Number(order.grand_total) || 0) - paidTowardSale(order);
     return heldDepositApplicable(loaded.charge, live);
   });
 
@@ -342,11 +347,14 @@ export class OrderPaymentModalComponent {
       return this.creditBalance();
     }
     const order = this.order();
-    const grandTotal = Number(order?.grand_total) || 0;
+    // QUI-1376: lo que una ruta no entregó ya salió del pago pendiente.
+    const undelivered = routeUndeliveredAmount(order?.payments);
+    const saleTotal = Number(order?.grand_total) || 0;
+    const grandTotal = saleTotal - undelivered;
     const held = this.effectiveHeldDeposit();
     if (this.manualPaymentPending()) {
       // QUI-576 / M1 — la retención del cliente también salda la orden.
-      const settledAmount = sumSettledPayments(order?.payments);
+      const settledAmount = paidTowardSale(order);
       const liveBalance = Math.max(0, Math.round((grandTotal - settledAmount - held) * 100) / 100);
       return this.remainingBalance() > 0
         ? Math.min(this.remainingBalance(), liveBalance)
@@ -355,11 +363,18 @@ export class OrderPaymentModalComponent {
     // QUI-1169 r2: the held anticipo is applied on confirm, so only the rest is charged.
     // QUI-1360: with money still in force (another charge was voided) only the rest is
     // charged. The balance also knows what was given back before delivery.
-    const settled = sumSettledPayments(order?.payments);
+    const settled = paidTowardSale(order);
+    // Lo no entregado con datáfono también viene en `written_off_amount`: se resta una vez.
+    const forgiven = Math.max(
+      forgivenByRoute(order, saleTotal - settled, this.remainingBalance()),
+      undelivered,
+    );
     const owed =
-      settled > 0 && this.remainingBalance() > 0
-        ? Math.min(grandTotal, Math.max(this.remainingBalance(), grandTotal - settled))
-        : grandTotal;
+      forgiven > 0
+        ? Math.max(0, saleTotal - settled - forgiven)
+        : settled > 0 && this.remainingBalance() > 0
+          ? Math.min(grandTotal, Math.max(this.remainingBalance(), grandTotal - settled))
+          : grandTotal;
     return held > 0 ? Math.max(0, Math.round((owed - held) * 100) / 100) : Math.round(owed * 100) / 100;
   });
 

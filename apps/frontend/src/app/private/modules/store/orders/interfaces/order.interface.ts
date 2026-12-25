@@ -245,6 +245,8 @@ export interface Order {
    * el backend con la misma regla del filtro «Sin pagar».
    */
   pending_balance?: number;
+  /** Detalle: lo que una ruta condonó por no entregado (`grand_total` no baja). */
+  written_off_amount?: number;
   /** Presentation-only badge derived from state + completed refund coverage. */
   list_state?: OrderState | 'partially_refunded';
   /**
@@ -302,7 +304,10 @@ export interface Order {
     subtotal_refund?: number | string | null;
     tax_refund?: number | string | null;
     shipping_refund?: number | string | null;
-    refund_items?: { refund_amount: number | string | null }[];
+    refund_items?: {
+      refund_amount: number | string | null;
+      order_items?: { cancelled_at?: string | null } | null;
+    }[];
   }[];
   payments?: Payment[];
   /** QUI-1311 — orden vaciada con dinero: la que siguió y la anterior. */
@@ -1632,6 +1637,8 @@ export interface RefundItemRequest {
   order_item_id: number;
   quantity: number;
   inventory_action: InventoryAction;
+  /** QUI-1376 — de `quantity`, cuántas ya habían vuelto con la ruta. */
+  route_returned_quantity?: number;
   location_id?: number;
   reason?: string;
   /**
@@ -1679,6 +1686,8 @@ export interface RefundItemCalculation {
   inventory_action: string;
   location_id?: number;
   reason?: string;
+  /** QUI-1376 — hay que decir cuántas ya habían vuelto con la ruta. */
+  route_return?: { min: number; max: number };
 }
 
 export interface RefundCalculationResult {

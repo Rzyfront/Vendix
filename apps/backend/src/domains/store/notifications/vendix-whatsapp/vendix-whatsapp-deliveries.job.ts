@@ -23,7 +23,7 @@ import { NotificationsService } from '../notifications.service';
 import { quietUntil } from './quiet-hours.util';
 import { VendixWhatsappContentService } from './vendix-whatsapp-content.service';
 import { VendixWhatsappEligibilityService } from './vendix-whatsapp-eligibility.service';
-import { CASH_CLOSE_FLOW, VendixWhatsappNotice, digestText, noticeOfFlow } from './vendix-whatsapp-notices';
+import { CASH_CLOSE_FLOW, CASH_CLOSE_PREFERENCE, VendixWhatsappNotice, digestText, noticeOfFlow } from './vendix-whatsapp-notices';
 
 /** Marca (`error`) de una fila que esperó el fin del horario sin mensajes. */
 export const HELD_BY_QUIET_HOURS = 'Horario sin mensajes';
@@ -186,10 +186,13 @@ export class VendixWhatsappDeliveriesJob {
       select: { timezone: true },
     });
     const until = quietUntil(eligible.link, resolveTimezoneCascade(store?.timezone), now);
-    // «Enviar siempre» en su horario sin mensajes sale ya: el cierre espera al final.
+    // «Enviar siempre» en su horario sin mensajes sale ya si el cierre espera al
+    // final; si el cierre también sale ya, ese mensaje dice la diferencia.
     const urgent = eligible.always && until !== null;
     const close =
-      notice.key === 'cash_discrepancy' && !urgent ? await this.closeStatus(row, payload.data) : null;
+      notice.key === 'cash_discrepancy' && (!urgent || (await this.closeIsAlways(row)))
+        ? await this.closeStatus(row, payload.data)
+        : null;
     if (close === 'sent') return this.skip(row, 'Ya recibe el cierre completo por aquí');
 
     if (until && !eligible.always) return this.hold(row, until, HELD_BY_QUIET_HOURS);
@@ -218,6 +221,15 @@ export class VendixWhatsappDeliveriesJob {
       data: { next_attempt_at: until, error: reason, attempts: { decrement: 1 } },
     });
     return { status: 'closed' };
+  }
+
+  /** La persona pidió el cierre completo también en su horario sin mensajes. */
+  private async closeIsAlways({ store_id, user_id }: ClaimedRow): Promise<boolean> {
+    const preference = await this.prisma.platform_whatsapp_preferences.findUnique({
+      where: { store_id_user_id_notice: { store_id, user_id, notice: CASH_CLOSE_PREFERENCE } },
+      select: { always: true },
+    });
+    return preference?.always === true;
   }
 
   /**

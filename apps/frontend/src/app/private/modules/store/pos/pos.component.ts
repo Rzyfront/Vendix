@@ -89,7 +89,12 @@ import {
 import { PosServiceStationIntegrationService } from './services/pos-service-station-integration.service';
 import type { SplitResult, SplitSourceItem } from '../restaurant-ops/tables/interfaces';
 import { PosCustomItemModalComponent } from './components/pos-custom-item-modal/pos-custom-item-modal.component';
-import { resolveSaleQuantity } from './utils/line-units.util';
+import {
+  PRESENTATION_ON_TABLE_MESSAGE,
+  isPresentationLine,
+  resolveSaleQuantity,
+  scannedBarcodeOf,
+} from './utils/line-units.util';
 import {
   PosCustomerService,
   PosCustomer,
@@ -1379,6 +1384,8 @@ export class PosComponent {
   // Store domain for QR URL construction
   private storeDomainHostname: string | null = null;
   private posSettingsHydrationRequested = false;
+  /** The login copy lacks POS sections and waits for the read on open. */
+  private posSettingsMissing = false;
   private queueSubscriptionInitialized = false;
   private cashRegisterSessionInitialized = false;
   private validatedAdoptedOrderId: number | null = null;
@@ -2898,6 +2905,10 @@ export class PosComponent {
     }
 
     const cart = this.cartState();
+    if (cart?.items.some(isPresentationLine)) {
+      this.toastService.warning(PRESENTATION_ON_TABLE_MESSAGE);
+      return;
+    }
     const items: Array<{
       product_id: number;
       quantity: number;
@@ -5417,6 +5428,7 @@ export class PosComponent {
           : {}),
         tax_category_id: item?.taxCategoryId ?? null,
         applied_price_tier_id: item?.applied_price_tier_id ?? null,
+        ...scannedBarcodeOf(item ?? {}),
         // QUI-1357 — motivo del cambio de precio (solo auditoría: el servidor
         // calcula la línea igual que sin él).
         ...(item?.isPriceOverridden === true && item?.priceOverrideReason
@@ -5467,6 +5479,9 @@ export class PosComponent {
   }
 
   private loadStoreSettings(): void {
+    // The read below already brings any section the login copy lacks: one
+    // request on open, not two.
+    this.posSettingsHydrationRequested = true;
     this.store
       .select(selectStoreSettings)
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -5492,8 +5507,18 @@ export class PosComponent {
       .getSettings({ forceRefresh: true })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
+        next: (response) => {
+          if (this.posSettingsMissing && response?.data?.pos) {
+            this.applyPosSettings(response.data);
+          }
+        },
         error: () => {
-          /* best-effort: the login snapshot stays in place */
+          // best-effort: the login snapshot stays in place, and an incomplete
+          // one gets its own attempt.
+          this.posSettingsHydrationRequested = false;
+          if (this.posSettingsMissing) {
+            this.hydrateMissingPosSettings();
+          }
         },
       });
   }
@@ -5551,6 +5576,7 @@ export class PosComponent {
   }
 
   private hydrateMissingPosSettings(): void {
+    this.posSettingsMissing = true;
     if (this.posSettingsHydrationRequested) {
       return;
     }

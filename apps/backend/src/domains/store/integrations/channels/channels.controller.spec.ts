@@ -74,7 +74,7 @@ const responseService = {
   })),
 };
 
-describe('ChannelsController (Integraciones → Canales)', () => {
+describe('ChannelsController (Configuración → Conectores)', () => {
   it('is mounted under store/integrations/channels', () => {
     expect(Reflect.getMetadata(PATH_METADATA, ChannelsController)).toBe(
       'store/integrations/channels',

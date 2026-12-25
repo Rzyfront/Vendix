@@ -60,13 +60,11 @@ export class SettingsController {
       return this.responseService.error('Store context required');
     }
 
-    // Verificar si el usuario es admin
-    const isAdmin =
-      await this.scheduleValidationService.canBypassScheduleCheck();
-
-    // Obtener el estado de validación
-    const validation =
-      await this.scheduleValidationService.validateBusinessHours(storeId);
+    // Si el usuario es admin y el estado de validación, a la vez (QUI-1396)
+    const [isAdmin, validation] = await Promise.all([
+      this.scheduleValidationService.canBypassScheduleCheck(),
+      this.scheduleValidationService.validateBusinessHours(storeId),
+    ]);
 
     return this.responseService.success({
       ...validation,

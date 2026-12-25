@@ -866,6 +866,9 @@ export class SessionsService {
         outflows,
         inflows,
         pending_orders_snapshot: pending_snapshot,
+        // Se guarda con el cierre: si el evento de abajo se pierde (reinicio del
+        // servidor), `CloseNoticeSweepJob` sabe que falta avisarlo y con qué modo.
+        close_notice: { blind_close },
       };
 
       const updated = await tx.cash_register_sessions.updateMany({
@@ -1324,12 +1327,91 @@ export class SessionsService {
     const summary = this.computeCashSummary(session, movements);
     const snap: any =
       session.status === 'closed' && session.summary ? session.summary : {};
+    // Un pago dividido entre sesiones toca la misma orden en dos cajas: la
+    // orden se atribuye a la sesión de su PRIMER movimiento `sale`.
+    const sale_movements = movements.filter(
+      (m) => m.type === 'sale' && !isServiceDepositSale(m),
+    );
+    const candidate_ids: number[] = [
+      ...new Set<number>(
+        sale_movements.map((m) => m.order_id).filter((v): v is number => !!v),
+      ),
+    ];
+    const pending_snapshot = (session.summary as any)?.pending_orders_snapshot;
+
+    // QUI-1396 — estas lecturas solo dependen de la sesión y sus movimientos:
+    // van juntas en vez de una tras otra.
+    const [
+      fresh_outflows,
+      all_sales,
+      refunds_rows,
+      open_pending_orders,
+      currency_code,
+      products_sold,
+      reversals,
+    ] = await Promise.all([
+      snap.outflows ? [] : this.buildOutflows(session, movements),
+      candidate_ids.length
+        ? this.prisma.cash_register_movements.findMany({
+            where: {
+              order_id: { in: candidate_ids },
+              OR: [
+                { type: 'sale' },
+                {
+                  type: 'refund',
+                  reference: { startsWith: 'payment_cancelled' },
+                },
+              ],
+            },
+            select: {
+              id: true,
+              type: true,
+              reference: true,
+              order_id: true,
+              session_id: true,
+              amount: true,
+              created_at: true,
+            },
+            orderBy: [{ created_at: 'asc' }, { id: 'asc' }],
+          })
+        : [],
+      this.prisma.refunds.findMany({
+        where: cashSessionRefundsWhere(session, linkedRefundIds(movements)),
+        select: {
+          id: true,
+          amount: true,
+          tax_refund: true,
+          refund_method: true,
+          refund_items: REFUND_ITEMS_NET_SELECT,
+        },
+      }),
+      session.status === 'open' && session.pending_orders_tracking_enabled
+        ? this.prisma.orders.findMany({
+            where: {
+              store_id: session.store_id,
+              origin_cash_session_id: session.id,
+              state: { notIn: PENDING_VOID_STATES },
+              remaining_balance: { gt: 0.01 },
+            },
+            select: { remaining_balance: true },
+          })
+        : [],
+      this.settingsService.getStoreCurrency(),
+      // QUI-1288 — resumen de productos solo con la opción de la tienda activa.
+      this.includeProductsInClose(session.store_id).then((include) =>
+        include
+          ? this.buildCloseProductsSummary(session.store_id, session.id)
+          : null,
+      ),
+      // QUI-1378 — informativo: se calcula aparte y no toca ninguna cifra.
+      this.session_reversals?.closeBlock(session, moneyOutMovements(movements)),
+    ]);
     const consolidated: CashConsolidated =
       snap.consolidated ?? summary.consolidated;
     const cash_breakdown: CashBreakdown =
       snap.cash_breakdown ?? summary.cash_breakdown;
     let outflows: CashOutflow[] =
-      snap.outflows ?? (await this.buildOutflows(session, movements));
+      snap.outflows ?? fresh_outflows;
     if (snap.outflows) {
       // Snapshot anterior a reference/notes: completar en lectura (sin escribir).
       const by_id = new Map<number, any>(movements.map((m: any) => [m.id, m]));
@@ -1377,40 +1459,11 @@ export class SessionsService {
     }
 
     // --- Órdenes de la sesión ---
-    // Un pago dividido entre sesiones toca la misma orden en dos cajas: la
-    // orden se atribuye a la sesión de su PRIMER movimiento `sale`.
-    const sale_movements = movements.filter(
-      (m) => m.type === 'sale' && !isServiceDepositSale(m),
-    );
-    const candidate_ids: number[] = [
-      ...new Set<number>(
-        sale_movements.map((m) => m.order_id).filter((v): v is number => !!v),
-      ),
-    ];
     let order_ids: number[] = [];
     const sale_all_by_order = new Map<number, number>();
     // Cobros anulados de esas órdenes, en cualquier sesión.
     const voided_by_order = new Map<number, number>();
     if (candidate_ids.length) {
-      const all_sales = await this.prisma.cash_register_movements.findMany({
-        where: {
-          order_id: { in: candidate_ids },
-          OR: [
-            { type: 'sale' },
-            { type: 'refund', reference: { startsWith: 'payment_cancelled' } },
-          ],
-        },
-        select: {
-          id: true,
-          type: true,
-          reference: true,
-          order_id: true,
-          session_id: true,
-          amount: true,
-          created_at: true,
-        },
-        orderBy: [{ created_at: 'asc' }, { id: 'asc' }],
-      });
       const first_session = new Map<number, number>();
       for (const m of all_sales) {
         if (m.type === 'refund' && m.reference?.startsWith('payment_cancelled')) {
@@ -1568,16 +1621,6 @@ export class SessionsService {
     }
 
     // --- Reembolsos ---
-    const refunds_rows = await this.prisma.refunds.findMany({
-      where: cashSessionRefundsWhere(session, linkedRefundIds(movements)),
-      select: {
-        id: true,
-        amount: true,
-        tax_refund: true,
-        refund_method: true,
-        refund_items: REFUND_ITEMS_NET_SELECT,
-      },
-    });
     const refund_map = new Map<string, { count: number; total: number }>();
     let refunds_total = 0;
     let refunds_tax = 0;
@@ -1598,29 +1641,17 @@ export class SessionsService {
     const closed = session.status === 'closed';
     // Sesión cerrada: el reporte reproduce la decisión y el saldo congelados al
     // cierre. Sesión abierta: solo muestra cobranzas atribuidas a esta sesión.
-    const pending_snapshot = (session.summary as any)?.pending_orders_snapshot;
     const pending_orders =
       closed && pending_snapshot
         ? (pending_snapshot.rows ?? []).filter(
             (order: any) => Number(order.remaining_balance ?? 0) > 0.01,
           )
-        : session.status === 'open' && session.pending_orders_tracking_enabled
-          ? await this.prisma.orders.findMany({
-              where: {
-                store_id: session.store_id,
-                origin_cash_session_id: session.id,
-                state: { notIn: PENDING_VOID_STATES },
-                remaining_balance: { gt: 0.01 },
-              },
-              select: { remaining_balance: true },
-            })
-          : [];
+        : open_pending_orders;
     const pending_total = pending_orders.reduce(
       (sum: number, o: any) => sum + Number(o.remaining_balance ?? 0),
       0,
     );
 
-    const currency_code = await this.settingsService.getStoreCurrency();
     const groupOut = <K extends string>(
       map: Map<string, { count: number; total: number }>,
       key: K,
@@ -1666,11 +1697,17 @@ export class SessionsService {
         `Las ventas del consolidado (${fromCents(consolidated_sales_c)}) no igualan los movimientos de venta de la sesión (${fromCents(sales_collected_c)}).`,
       );
     }
+    const session_by_order = new Map<number, number>();
+    for (const m of sale_movements) {
+      if (!m.order_id) continue;
+      session_by_order.set(
+        m.order_id,
+        (session_by_order.get(m.order_id) ?? 0) + toCents(m.amount),
+      );
+    }
     for (const o of live_orders as any[]) {
       const total_c = toCents(o.grand_total);
-      const session_c = sale_movements
-        .filter((m: any) => m.order_id === o.id)
-        .reduce((t: number, m: any) => t + toCents(m.amount), 0);
+      const session_c = session_by_order.get(o.id) ?? 0;
       const all_c = sale_all_by_order.get(o.id) ?? session_c;
       const label = o.order_number ? `#${o.order_number}` : `id ${o.id}`;
       if (all_c !== session_c) {
@@ -1694,16 +1731,6 @@ export class SessionsService {
       }
     }
     const integrity: CashIntegrity = { sales_match, notes: integrity_notes };
-
-    // QUI-1288 — resumen de productos solo con la opción de la tienda activa.
-    const products_sold = (await this.includeProductsInClose(session.store_id))
-      ? await this.buildCloseProductsSummary(session.store_id, session.id)
-      : null;
-    // QUI-1378 — informativo: se calcula aparte y no toca ninguna cifra de arriba.
-    const reversals = await this.session_reversals?.closeBlock(
-      session,
-      moneyOutMovements(movements),
-    );
 
     return {
       session: {
