@@ -23,6 +23,7 @@ import {
   nextPageMark,
   reconcileInterrupted,
   remainingMark,
+  type ImportOriginals,
   type ImportPageMark,
 } from '../match/import-interrupted';
 import { hasExistingHooks, importKeepsExisting, type ImportExistingVerdict, type ImportExistingVerdicts, type ImportMatchRow } from '../match/import-existing.types';
@@ -31,6 +32,18 @@ import type {
   ImportJobSnapshot,
   RowGroup,
 } from '../contracts/import-target-handler.types';
+import {
+  IMPORT_CHOICE_TARGETS,
+  IMPORT_CHOSEN_MOVEMENT,
+  IMPORT_CHOSEN_STOCK_MOVEMENT,
+  hasChoiceHooks,
+  isChangingChoice,
+  isChosenRow,
+  mappedFields,
+  shownChanges,
+  shownCountRow,
+  type ImportChosenRow,
+} from '../match/import-existing-choice';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { computeImportAfterHash } from '../adapters/bulk-import-target.adapter';
 import { ImportCascadeService } from '../classify/cascade/import-cascade.service';
@@ -70,6 +83,7 @@ import {
   isApplyCapableHandler,
   isImportApprovalRequiredError,
   rowsWithoutStockOwner,
+  type ImportDerivedRow,
   stockColumnMovement,
   type ImportApplyCursor,
   type ImportApplyHandler,
@@ -240,6 +254,9 @@ const STOCK_DEADLOCK_RETRIES = 2;
 /** Longest wait for a product another operation holds; above the 1 s Postgres takes to see a deadlock. */
 const STOCK_LOCK_WAIT_MS = 2_000;
 
+/** The same for the repeated records the person chose to change: what is left goes to their stock. */
+const CHOSEN_ROWS_BUDGET_MS = IMPORT_LIMITS.tx.applyPage.timeout - 5_000;
+
 /**
  * Time from the start of the page after which no more stock is tried: the
  * rest of the transaction (`IMPORT_LIMITS.tx.applyPage`, 15 s) saves what was
@@ -309,7 +326,21 @@ interface OpenedPage {
   adopted: Map<number, ImportApplyRowResult>;
   /** Mark an earlier attempt of the page left. */
   pending: ImportPageMark | null;
+  /** What the records the page changes said before its first attempt. */
+  originals?: ImportOriginals;
 }
+
+/** The records `rows` change, as they are now. */
+const originalsOf = async (handler: ImportApplyHandler, rows: ImportMatchRow[], ctx: ImportApplyPageCtx): Promise<ImportOriginals> =>
+  handler.originalsOf
+    ? handler.originalsOf(rows, ctx)
+    : {
+        [handler.key]: (await handler.snapshotBefore(
+          [...new Set(rows.map((row) => Number(row.existing_id)))],
+          handler.fields.map((field) => field.key),
+          ctx,
+        )) as Record<number, Record<string, unknown>>,
+      };
 
 const newPage = (): OpenedPage => ({ rejected: new Map(), adopted: new Map(), pending: null });
 
@@ -653,8 +684,13 @@ export class ImportApplyRunner {
     granted: readonly string[] | 'all',
   ): Promise<boolean> {
     if (granted === 'all') return true;
+    // Rows of a table that only creates whose record the person chose to change (§18.4.3).
+    const chosen =
+      table.movement === 'create' &&
+      IMPORT_CHOICE_TARGETS.includes(table.target_key) &&
+      (await this.repo.rowActions(db, run.store_id, run.id, table.id)).includes('update');
     const movements: MovementKind[] = table.movement
-      ? [table.movement]
+      ? [table.movement, ...(chosen ? [IMPORT_CHOSEN_MOVEMENT] : [])]
       : (await this.repo.rowActions(db, run.store_id, run.id, table.id))
           .map(rowMovement)
           .filter((m): m is MovementKind => m !== null);
@@ -662,7 +698,8 @@ export class ImportApplyRunner {
       // Fail closed: a movement the handler does not declare is denied.
       if (!importPermissionsSatisfied(granted, handler.requiredPermission[movement])) return false;
     }
-    for (const movement of table.column_movements) {
+    const counts = chosen && table.column_movements.some((movement) => STOCK_MOVEMENTS.has(movement));
+    for (const movement of [...table.column_movements, ...(counts ? [IMPORT_CHOSEN_STOCK_MOVEMENT] : [])]) {
       if (STOCK_MOVEMENTS.has(movement) && !importCanLoad(STOCK_TARGET, movement, granted)) {
         return false;
       }
@@ -924,7 +961,7 @@ export class ImportApplyRunner {
       if (unprepared) return unprepared;
       const ungrouped = await this.fixGroups(plan, state);
       if (ungrouped) return ungrouped;
-      const approval = await this.requestApprovals(plan, decisions, state);
+      const approval = (await this.requestApprovals(plan, decisions, state)) ?? (await this.requestCountApprovals(plan, decisions, state));
       if (approval) return approval;
       if (plan.table.status !== 'applying') {
         await this.repo.saveTable(db, run.store_id, run.id, plan.table.id, { status: 'applying' });
@@ -977,6 +1014,39 @@ export class ImportApplyRunner {
   ): Promise<LoopStop | null> {
     const handler = plan.handler;
     if (!handler?.requestApprovals) return null;
+    const scope = { movement: plan.table.movement ?? undefined, decisions };
+    return this.waitForApprovals(plan, state, (rows) => handler.requestApprovals!(rows, scope));
+  }
+
+  /**
+   * The same for the counts of a Products table (§18.4.3): the quantity of
+   * the products the store already had, as the preview showed them. Their
+   * page writes them with the approved requests.
+   */
+  private async requestCountApprovals(
+    plan: ImportApplyTablePlan,
+    decisions: Partial<Record<string, string>>,
+    state: LoadState,
+  ): Promise<LoopStop | null> {
+    if (!hasChoiceHooks(plan.handler) || !writesColumnStock(plan.table) || decisions.approval === 'exclude') return null;
+    const stock = this.stockHandler();
+    if (!stock?.requestApprovals) return null;
+    const scope = { movement: IMPORT_CHOSEN_STOCK_MOVEMENT, decisions };
+    return this.waitForApprovals(plan, state, async (rows) => {
+      const counts = rows.flatMap((row) => {
+        const shown = isChosenRow(row) && row.status !== 'error' ? shownChanges(row.raw)?.stock : undefined;
+        return shown ? [shownCountRow(row, shown)] : [];
+      });
+      if (counts.length > 0) await stock.requestApprovals!(counts, scope);
+    });
+  }
+
+  /** Asks for the approvals of the rows still ahead, in pages of 500; `null` when none is left to wait for. */
+  private async waitForApprovals(
+    plan: ImportApplyTablePlan,
+    state: LoadState,
+    request: (rows: ImportMatchRow[]) => Promise<unknown>,
+  ): Promise<LoopStop | null> {
     const db = this.tx.base();
     const { run } = state;
     let after = plan.table.cursor.last_row_id;
@@ -988,7 +1058,7 @@ export class ImportApplyRunner {
       const rows = await this.repo.pageRows(db, run.store_id, run.id, plan.table.id, after, IMPORT_LIMITS.validatePageSize);
       if (rows.length === 0) break;
       try {
-        await handler.requestApprovals(rows, { movement: plan.table.movement ?? undefined, decisions });
+        await request(rows);
       } catch (error) {
         if (!isImportApprovalRequiredError(error)) throw error;
         if (error.status === 'pending') {
@@ -1040,7 +1110,7 @@ export class ImportApplyRunner {
         if (!row) continue;
         if (row.group_key !== group.group_key) keys.push({ row_id: id, group_key: group.group_key });
         // A repeated row is not loaded anyway: it keeps saying what it repeats.
-        if (headless && row.status !== 'error' && row.action !== 'skip') orphans.push(row);
+        if (headless && row.status !== 'error' && row.action !== 'skip' && !isChosenRow(row)) orphans.push(row);
       }
     }
     if (keys.length === 0 && orphans.length === 0) return null;
@@ -1198,7 +1268,8 @@ export class ImportApplyRunner {
     const handler = plan.handler as ImportApplyHandler;
     const keeps = hasExistingHooks(handler) && importKeepsExisting(plan.table.movement);
     const marks = handler.undo !== 'exact';
-    const loadable = rows.filter((row) => row.action !== 'skip');
+    // What the person chose to change is written inside the page: nothing to mark nor to decide here.
+    const loadable = rows.filter((row) => row.action !== 'skip' && !(keeps && isChosenRow(row)));
     const pending = plan.table.page_mark;
     if (loadable.length === 0 || (!keeps && !marks)) return { ...newPage(), pending };
     const { run } = state;
@@ -1226,13 +1297,15 @@ export class ImportApplyRunner {
           return kind !== 'skip' && kind !== 'error' && (keeps || row.action === 'create');
         };
         const writes = loadable.length > (left?.rejected.size ?? 0) && (!keeps || isMarkedAny(pending, loadable) || unmarked.some(isNew));
-        const mark = marks && writes ? nextPageMark(pending, unmarked.filter(isNew), handler, cursor.last_row_id, new Date(this.clock.now())) : pending;
+        const updates = keeps || !marks ? [] : loadable.filter((row) => row.action === 'update' && row.existing_id);
+        const changed = { updates: updates.map((row) => row.id), originals: updates.length > 0 ? await originalsOf(handler, updates, ctx) : {} };
+        const mark = marks && writes ? nextPageMark(pending, unmarked.filter(isNew), handler, cursor.last_row_id, new Date(this.clock.now()), changed) : pending;
         if (mark !== pending) await this.repo.saveTable(tx, run.store_id, run.id, plan.table.id, { page_mark: mark });
         return { left, verdicts, mark };
       }, IMPORT_LIMITS.tx.applyPage),
     );
     plan.table.page_mark = opened.mark;
-    const page: OpenedPage = { ...newPage(), pending };
+    const page: OpenedPage = { ...newPage(), pending, originals: opened.mark?.originals };
     for (const [id, result] of opened.left?.adopted ?? []) page.adopted.set(id, result as ImportApplyRowResult);
     for (const id of opened.left?.rejected ?? []) page.rejected.set(id, IMPORT_APPLY_INTERRUPTED);
     if (!keeps) return page;
@@ -1267,7 +1340,7 @@ export class ImportApplyRunner {
   ): Promise<{ rows: ImportMatchRow[]; rejected: Map<number, ImportApplyRowError> }> {
     const handler = plan.handler;
     const rejected = new Map<number, ImportApplyRowError>();
-    const open = rows.filter((row) => row.action !== 'skip');
+    const open = rows.filter((row) => row.action !== 'skip' && !(importKeepsExisting(plan.table.movement) && isChosenRow(row)));
     if (
       !TARGETS_WITHOUT_UNIQUE_KEY.has(plan.target) ||
       !hasExistingHooks(handler) ||
@@ -1540,6 +1613,7 @@ export class ImportApplyRunner {
     // run (reconciler + «Continuar») rolls its page back.
     await this.assertOwner(tx, state);
     const ctx = this.pageCtx(tx, plan, decisions, state);
+    if (opened.originals) ctx.options.originals = opened.originals;
     const fields = handler.fields.map((f) => f.key);
     const { rows: toWrite, rejected: late } = await this.recheckBeforeWriter(
       plan,
@@ -1550,10 +1624,20 @@ export class ImportApplyRunner {
     );
     const rejected = new Map([...opened.rejected, ...late]);
     const rows = page.rows.filter((row) => !rejected.has(row.id));
-    const updateIds = [...new Set(toWrite.filter((r) => r.action === 'update' && r.existing_id).map((r) => Number(r.existing_id)))];
-    const before = updateIds.length > 0 ? await handlerCall(() => handler.snapshotBefore(updateIds, fields, ctx)) : {};
-    const answers = toWrite.length > 0 ? ((await handlerCall(() => handler.applyPage(toWrite, ctx))) as ImportApplyRowResult[]) : [];
-    const results = [...answers, ...opened.adopted.values()];
+    // Records the person chose to change go after the new ones and in THIS
+    // transaction, with their items: the writer of the target commits on its
+    // own and could wait for a record this page holds.
+    const isChosen = (row: ImportMatchRow) => importKeepsExisting(plan.table.movement) && isChosenRow(row);
+    const chosen = toWrite.filter(isChosen);
+    const fresh = toWrite.filter((row) => !isChosen(row));
+    const updateIds = [...new Set(fresh.filter((r) => r.action === 'update' && r.existing_id).map((r) => Number(r.existing_id)))];
+    const before = {
+      ...(updateIds.length > 0 ? await handlerCall(() => handler.snapshotBefore(updateIds, fields, ctx)) : {}),
+      ...opened.originals?.[plan.target],
+    };
+    const answers = fresh.length > 0 ? ((await handlerCall(() => handler.applyPage(fresh, ctx))) as ImportApplyRowResult[]) : [];
+    const changed = chosen.length > 0 ? await this.applyChosen(plan, chosen, ctx, started) : [];
+    const results = [...answers, ...changed, ...opened.adopted.values()];
     // `after` of every written entity, read by the handler of ITS target: a
     // price change that a table of another target makes on a product merges
     // into the product's item with the product's columns (§4.2 rule 4).
@@ -1620,7 +1704,7 @@ export class ImportApplyRunner {
         if (row.action !== 'skip' && !outcomes.has(row.id)) {
           outcomes.set(row.id, {
             row_id: row.id,
-            outcome: decisions.approval === 'exclude' ? 'excluded' : keeps ? 'existing' : 'unchanged',
+            outcome: isChosen(row) ? 'unchanged' : decisions.approval === 'exclude' ? 'excluded' : keeps ? 'existing' : 'unchanged',
           });
         }
         continue;
@@ -1709,6 +1793,17 @@ export class ImportApplyRunner {
     return { cursor: next, delta, errors, stock: stock.written };
   }
 
+  /** Rows whose record the person chose to change; a target that cannot do it leaves them with an error. */
+  private async applyChosen(plan: ImportApplyTablePlan, rows: ImportMatchRow[], ctx: ImportApplyPageCtx, started: number): Promise<ImportApplyRowResult[]> {
+    const handler = plan.handler;
+    if (!hasChoiceHooks(handler)) return rows.map((row) => ({ row_id: BigInt(row.id), status: 'error', error: IMPORT_APPLY_NOT_WRITTEN }));
+    const chosen = rows.flatMap((row): ImportChosenRow[] =>
+      isChangingChoice(row.existing_choice) ? [{ ...row, choice: row.existing_choice }] : [],
+    );
+    ctx.options.deadline = Date.now() + CHOSEN_ROWS_BUDGET_MS - (this.clock.now() - started);
+    return handlerCall(() => handler.applyExisting(chosen, { mapped: mappedFields(plan.table.column_map) }, ctx));
+  }
+
   /**
    * Stock of the page's own quantity column (`stockRows`, §5.4): the derived
    * rows go through the stock target inside this same transaction, with the
@@ -1730,18 +1825,24 @@ export class ImportApplyRunner {
     const source = plan.handler as ImportApplyHandler;
     if (!source.stockRows) return { written: false, not_loaded: [] };
     const { run } = state;
-    const derived = source.stockRows(rows, results);
+    const derived: ImportDerivedRow[] = source.stockRows(rows, results);
     const notices: ImportStockNotLoaded[] = rowsWithoutStockOwner(rows, results, derived);
     let written = false;
     if (derived.length > 0) {
       const handler = this.stockHandler();
-      const ctx: ImportApplyPageCtx = {
-        ...pageCtx,
-        options: { ...pageCtx.options, approval: false, movement: stockColumnMovement(plan.table.column_map) },
-      };
-      const outcome = handler
-        ? await this.applyStock(tx, handler, this.stockStagingRows(plan, rows, derived), ctx, deadline)
-        : new Map<number, ImportApplyRowResult>();
+      // The initial stock of what is new, then the count of what the store already had.
+      const column = stockColumnMovement(plan.table.column_map);
+      const movementOf = (row: ImportDerivedRow): MovementKind | null => row.movement ?? column;
+      const outcome = new Map<number, ImportApplyRowResult>();
+      for (const movement of new Set(derived.map(movementOf))) {
+        if (!handler) break;
+        const part = derived.filter((row) => movementOf(row) === movement);
+        const ctx: ImportApplyPageCtx = {
+          ...pageCtx,
+          options: { ...pageCtx.options, approval: movement !== column && pageCtx.options.approval, movement },
+        };
+        for (const [id, result] of await this.applyStock(tx, handler, this.stockStagingRows(plan, rows, part), ctx, deadline)) outcome.set(id, result);
+      }
       for (const row of derived) {
         const result = outcome.get(row.row_id);
         if (result?.status === 'skipped') {
@@ -1769,7 +1870,7 @@ export class ImportApplyRunner {
           entity: result.entity ?? STOCK_TARGET,
           entity_id: typeof result.entity_id === 'number' ? result.entity_id : null,
           action,
-          movement: result.movement ?? ctx.options.movement,
+          movement: result.movement ?? movementOf(row),
           group_key: row.group_key,
           undo_mode: handler.undo,
           // The quantity and the cost are already columns of the product's own
