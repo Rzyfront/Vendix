@@ -954,6 +954,10 @@ jobs:
           src/domains/store/accounts-receivable/accounts-receivable.lifecycle.spec.ts
           src/domains/store/accounts-receivable/services/credit-surplus.service.spec.ts
           src/domains/store/analytics/services/financial-analytics.service.spec.ts
+          src/domains/store/analytics/services/sales-analytics.trends.spec.ts
+          src/domains/store/stores/stores.dashboard-stats.spec.ts
+          src/common/services/fiscal-status.checklist-sources.spec.ts
+          src/domains/fiscal-operations/services/fiscal-config-checklist.service.spec.ts
           src/domains/store/analytics/services/payments-analytics.service.spec.ts
           src/domains/store/orders/order-flow/order-flow.partial-cancel.spec.ts
           src/domains/store/orders/order-flow/order-flow.history.spec.ts
