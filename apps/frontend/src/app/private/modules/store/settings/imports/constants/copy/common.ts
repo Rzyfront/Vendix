@@ -64,7 +64,7 @@ export const IMPORT_FAILURE_COPY: Readonly<
     action: 'history',
   },
   apply_nothing_applied: {
-    text: 'La carga se detuvo y no se escribió nada',
+    text: 'La carga se detuvo y no se escribió nada. Tu archivo quedó guardado',
     action: 'upload_again',
   },
 };
@@ -191,7 +191,7 @@ export const IMPORT_UPLOAD_COPY = {
   pastedFileName: (n: number): string => `texto-pegado-${n}.txt`,
 } as const;
 
-/** «Este archivo ya se cargó … por <vía>». */
+/** Name of each «Vía», in every screen: «Este archivo ya se cargó … por <vía>», the history and its badge. */
 export const IMPORT_DUPLICATE_VIA_LABELS: Readonly<Record<ImportDuplicateVia, string>> = {
   importer: 'Importación inteligente',
   template: 'Carga con plantilla',

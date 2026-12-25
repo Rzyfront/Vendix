@@ -1321,11 +1321,25 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     const view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
     expect(view.sources).toHaveLength(1);
     expect(view.tables[0].counts).toMatchObject({ total: 3, excluded: 1 });
-    expect(view.sources[0]).toMatchObject({ file_name: 'productos.xlsx' });
+    expect(view.sources[0]).toMatchObject({ file_name: 'productos.xlsx', original: 'none' });
     // «Postobón» was only in the excluded row: one new supplier
     expect(view.relations).toEqual([
       expect.objectContaining({ from_table_id: tableId.toString(), to_target: 'suppliers', new_count: 1, matched_count: 0, derived_preview: expect.any(Array) }),
     ]);
+  });
+
+  it('cada archivo dice si su original está guardado, se eliminó o no tiene copia (u5-04a)', async () => {
+    const w = build();
+    const { run } = await analyzed(w, AUTHOR, [productRow(1)]);
+    const [source] = w.db.rows('import_sources', { run_id: run.id });
+    const original = async () => (await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)))).sources[0].original;
+    // Named before it is copied: not kept until the copy is verified.
+    source.archive_key = 'imports-archive/1/2/x/1';
+    expect(await original()).toBe('none');
+    source.archived_at = new Date();
+    expect(await original()).toBe('kept');
+    source.archive_deleted_at = new Date();
+    expect(await original()).toBe('deleted');
   });
   // ─── Review 1 (fixes) ───────────────────────────────────────────────────
 

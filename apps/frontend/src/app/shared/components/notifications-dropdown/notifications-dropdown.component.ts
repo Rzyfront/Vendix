@@ -285,6 +285,13 @@ export class NotificationsDropdownComponent {
         return '/admin/invoicing/resolutions';
       case 'onboarding_stale_fiscal':
         return '/admin/invoicing/activation';
+      // Importación inteligente: the backend sends `data.url`; this is the fallback.
+      case 'import_needs_review':
+      case 'import_completed':
+      case 'import_undo_expiring':
+        return typeof d?.public_id === 'string' && d.public_id
+          ? `/admin/settings/imports/${encodeURIComponent(d.public_id)}`
+          : '/admin/settings/imports/history';
       default:
         return null;
     }
@@ -365,6 +372,10 @@ export class NotificationsDropdownComponent {
       certificate_expiry_fiscal: 'shield-alert',
       resolution_range_low_fiscal: 'list-ordered',
       onboarding_stale_fiscal: 'hourglass',
+      // Importación inteligente (§13.1).
+      import_needs_review: 'help-circle',
+      import_completed: 'check-circle',
+      import_undo_expiring: 'clock',
     };
     return map[type] ?? 'bell';
   }

@@ -330,18 +330,18 @@ describe('ImportReportsService · «filas con error» (GET store/imports/:public
 
     const workbook = await sheetsOf(file.buffer);
     const rows = rowsOf(workbook, 'Filas con error');
-    expect(rows[0]).toEqual(['Módulo', 'Ubicación', 'Referencia de fila', 'Columna', 'Valor', 'Código', 'Detalle', 'Mensaje', 'Sugerencia', 'Estado']);
+    expect(rows[0]).toEqual(['Módulo', 'Ubicación', 'Referencia de fila', 'Columna', 'Valor', 'Código para soporte', 'Detalle', 'Mensaje', 'Sugerencia', 'Estado']);
     expect(rows).toHaveLength(4);
     expect(rows[1].slice(0, 8)).toEqual([
-      'Inventario', 'inventario-****.xlsx · Ajustes · fila 5', '77:s1:5', 'sku', `'=HYPERLINK("http://x")`,
-      'IMPORT_ROW_RELATION_MISSING', 'not_found', 'No existe ese SKU',
+      'Inventario', 'inventario-****.xlsx · Ajustes · fila 5', '77:s1:5', 'SKU', `'=HYPERLINK("http://x")`,
+      'IMPORT_ROW_RELATION_MISSING', 'Un dato de la fila no existe en la tienda.', 'No existe ese SKU',
     ]);
     expect(rows[1][9]).toBe('Con error');
-    // «Detalle» only carries a code of its own: a catalog code is not repeated.
-    expect(rows[2].slice(2, 6)).toEqual(['77:s1:5', 'quantity', -5, 'IMPORT_ROW_RELATION_MISSING']);
+    // A code without a text of its own leaves «Detalle» empty: «Mensaje» already says it.
+    expect(rows[2].slice(2, 6)).toEqual(['77:s1:5', 'Cantidad', -5, 'IMPORT_ROW_RELATION_MISSING']);
     expect(rows[2][6] ?? null).toBeNull();
     expect(workbook.getWorksheet('Filas con error')!.getCell('E3').type).toBe(ValueType.Number);
-    expect(rows[3].slice(0, 6)).toEqual(['Clientes', 'clientes.xlsx · Hoja1 · fila 3', '91:s1:3', 'email', "'@SUM(", 'IMPORT_ROW_INVALID']);
+    expect(rows[3].slice(0, 6)).toEqual(['Clientes', 'clientes.xlsx · Hoja1 · fila 3', '91:s1:3', 'Correo', "'@SUM(", 'IMPORT_ROW_INVALID']);
     expect(rows[3][9]).toBe('Excluida');
     for (const row of rows.slice(1)) {
       expect(row[2]).toEqual(expect.any(String));
@@ -364,10 +364,31 @@ describe('ImportReportsService · «filas con error» (GET store/imports/:public
     expect(rows).toHaveLength(2);
     expect([rows[1][2], rows[1][6], rows[1][7], rows[1][9]]).toEqual([
       '90:s1:7',
-      'variants_without_quantity',
+      'El producto tiene variantes y la cantidad del archivo no dice de cuál es.',
       'Creado; inventario sin cargar: tiene variantes',
       'Creado sin inventario',
     ]);
+  });
+
+  it('«Detalle» y «Columna» nunca muestran un código ni una clave interna (u5-04a)', async () => {
+    const failed = (id: bigint, code: string): Row => ({
+      id, run_id: RUN_ID, store_id: STORE, table_id: 1n, row_ref: `90:s1:${id}`, row_number: Number(id), status: 'error', excluded: false, data: { sku: 'A' },
+      errors: [{ field: 'sku', code, message: 'Mensaje de la fila', severity: 'error' }],
+    });
+    const { service } = setup({
+      staging: [failed(31n, 'price_invalid'), failed(32n, 'barcode_in_use'), failed(33n, 'IMPORT_ROW_INTERRUPTED'), failed(34n, 'codigo_sin_texto')],
+    });
+    const file = await RequestContextService.run(ctx(AUTHOR, READ_ALL), () => service.errors(PUBLIC_ID, NOW));
+    const rows = rowsOf(await sheetsOf(file.buffer), 'Filas con error').slice(1);
+    expect(rows.map((r) => r[6] ?? null)).toEqual([
+      'El precio no es un número válido.',
+      'El código de barras ya lo usa otro producto de la tienda.',
+      'Revisa este registro: la carga se interrumpió mientras se creaba',
+      null,
+    ]);
+    // The only code of the file is the one of the catalog, in its own column and named as such (u2-08).
+    expect(rows.every((r) => /^IMPORT_/.test(r[5]))).toBe(true);
+    for (const row of rows) for (const cell of [row[3], row[6], row[7]]) expect(String(cell ?? '')).not.toMatch(/^[a-z]+(_[a-z]+)*$|^IMPORT_/);
   });
 
   it('sin store:customers:read omite los errores de clientes', async () => {

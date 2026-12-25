@@ -164,6 +164,9 @@ export interface StagingSourceRecord {
   ai_batches: unknown;
   row_count_estimate: number | null;
   origin_ref: string | null;
+  archive_key: string | null;
+  archived_at: Date | null;
+  archive_deleted_at: Date | null;
 }
 
 export interface StagingRowsQuery {
@@ -1074,6 +1077,7 @@ export class ImportRunViewService {
       ...(failures.has(s.id)
         ? { status: 'failed', error: { code: failures.get(s.id) as ImportSourceErrorCode } }
         : { status: pending && s.storage_status === 'stored' ? 'pending_analysis' : s.storage_status }),
+      original: s.archive_deleted_at ? 'deleted' : s.archive_key && s.archived_at ? 'kept' : 'none',
       ...(duplicate_of ? { duplicate_of } : {}),
       ...(limit ? { row_limit: limit } : {}),
     };

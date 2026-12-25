@@ -1,0 +1,636 @@
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  computed,
+  effect,
+  inject,
+  signal,
+} from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Router, RouterLink } from '@angular/router';
+import type { Observable } from 'rxjs';
+
+import { StoreSettingsFacade } from '../../../../../../../../core/store/store-settings/store-settings.facade';
+import { parseApiErrorAsync } from '../../../../../../../../core/utils/parse-api-error';
+import { AlertBannerComponent } from '../../../../../../../../shared/components/alert-banner/alert-banner.component';
+import { ButtonComponent } from '../../../../../../../../shared/components/button/button.component';
+import { IconComponent } from '../../../../../../../../shared/components/icon/icon.component';
+import { StatsComponent } from '../../../../../../../../shared/components/stats/stats.component';
+import { ToastService } from '../../../../../../../../shared/components/toast/toast.service';
+import {
+  IMPORT_ROW_OUTCOMES,
+  type ImportRowOutcome,
+  type ImportTableTallyView,
+} from '../../../../../../../../shared/constants/imports-contract';
+import { CurrencyFormatService } from '../../../../../../../../shared/pipes/currency';
+import { formatStoreDate } from '../../../../../../../../shared/utils/date.util';
+import { downloadBlob } from '../../../../../../../../shared/utils/download-blob.util';
+import { ImportOriginalFileComponent } from '../../../components/import-original-file/import-original-file.component';
+import { importOriginalNotices } from '../../../components/import-original-file/import-original-notices';
+import { IMPORT_APPLY_COPY, IMPORT_ORIGINAL_COPY } from '../../../constants/copy/apply';
+import { IMPORT_COMMON_COPY, IMPORT_TARGET_LABELS, importThousands } from '../../../constants/copy/common';
+import { importShortDate } from '../../../constants/copy/history';
+import { IMPORT_REVIEW_COPY } from '../../../constants/copy/review';
+import { IMPORTS_BASE_ROUTE, IMPORTS_HISTORY_ROUTE, parseImportReturn } from '../../../constants/import-return';
+import { ImportApplyApi } from '../../../services/apply.api';
+import type { ImportReviewTable } from '../../../services/review.api';
+import { isForeignImport } from '../../../state/import-run-screen';
+import { ImportRunStore } from '../../../state/import-run.store';
+import { ApplyOutcomeRowsComponent } from './apply-outcome-rows.component';
+
+type ResultKind = 'done' | 'saved' | 'partial' | 'closed' | 'reverted' | 'partially_reverted';
+
+const KIND_ICONS: Readonly<Record<ResultKind, { name: string; css: string }>> = {
+  done: { name: 'check-circle', css: 'bg-success/10 text-success' },
+  saved: { name: 'check-circle', css: 'bg-success/10 text-success' },
+  partial: { name: 'alert-triangle', css: 'bg-warning/10 text-warning' },
+  closed: { name: 'alert-triangle', css: 'bg-warning/10 text-warning' },
+  reverted: { name: 'rotate-ccw', css: 'bg-text-secondary/10 text-text-secondary' },
+  partially_reverted: { name: 'rotate-ccw', css: 'bg-warning/10 text-warning' },
+};
+
+/** Entries still being made: the accounting engine answers after the load ends. */
+export const IMPORT_ENTRIES_RECHECK_MS = 5_000;
+/** Five minutes; later the count is the one of the next visit. */
+const ENTRIES_RECHECKS = 60;
+
+const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): number =>
+  IMPORT_ROW_OUTCOMES.reduce((sum, outcome) => sum + (outcomes[outcome] ?? 0), 0);
+
+/**
+ * «Listo» (ODD §14.4, §14.9 «Entrega básica», §18.1): what happened to every
+ * row of the file, as the server counted it. The figures are never fixed up
+ * here: when they do not add up, the screen says so.
+ */
+@Component({
+  selector: 'app-import-apply-result',
+  standalone: true,
+  imports: [
+    AlertBannerComponent,
+    ApplyOutcomeRowsComponent,
+    ButtonComponent,
+    IconComponent,
+    ImportOriginalFileComponent,
+    RouterLink,
+    StatsComponent,
+  ],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { class: 'block' },
+  template: `
+    @if (view(); as run) {
+      <div class="flex flex-col gap-3 md:gap-4">
+        <header class="flex items-start gap-3">
+          <span
+            class="flex h-12 w-12 shrink-0 items-center justify-center rounded-full"
+            [class]="icon().css"
+            aria-hidden="true"
+          >
+            <app-icon [name]="icon().name" [size]="24" />
+          </span>
+          <div class="flex min-w-0 flex-col gap-1">
+            <h1 tabindex="-1" class="text-lg font-bold text-text-primary focus:outline-none md:text-xl">{{ title() }}</h1>
+            @for (line of subtitles(); track line) {
+              <p class="text-sm text-text-secondary" data-testid="subtitle">{{ line }}</p>
+            }
+            @if (run.retry_of; as parent) {
+              <a
+                class="text-sm font-medium text-text-primary underline"
+                [routerLink]="[baseRoute, parent.public_id]"
+                data-testid="retry-of"
+                >{{ copy.retryOf(parent.number) }}</a
+              >
+            }
+            @for (child of run.retries ?? []; track child.public_id) {
+              <a
+                class="text-sm font-medium text-text-primary underline"
+                [routerLink]="[baseRoute, child.public_id]"
+                data-testid="retry"
+                >{{ child.text }}</a
+              >
+            }
+          </div>
+        </header>
+
+        @for (notice of notices(); track notice.code) {
+          <app-alert-banner tone="token" variant="warning" icon="alert-triangle" data-testid="notice">{{
+            notice.message
+          }}</app-alert-banner>
+        }
+
+        @if (stats().length > 0) {
+          <div class="stats-container">
+            @for (stat of stats(); track stat.title) {
+              <app-stats
+                [title]="stat.title"
+                [value]="stat.value"
+                [smallText]="stat.hint"
+                [iconName]="stat.icon"
+                [iconBgColor]="stat.background"
+                [iconColor]="stat.color"
+              />
+            }
+          </div>
+        }
+
+        <section class="flex flex-col gap-3 rounded-2xl border border-border bg-surface p-4" data-testid="count">
+          <h2 class="text-sm font-bold text-text-primary">{{ copy.countTitle }}</h2>
+          @if (run.tally; as tally) {
+            @if (mismatch(); as text) {
+              <div role="alert">
+                <app-alert-banner tone="token" variant="danger" icon="alert-circle">{{ text }}</app-alert-banner>
+              </div>
+            }
+            <ul class="flex flex-col gap-2 text-sm">
+              @for (table of tables(); track table.id) {
+                <li class="flex flex-col gap-0.5" [attr.data-table]="table.id">
+                  <span class="font-medium text-text-primary">{{ table.name }}</span>
+                  <span class="text-text-secondary">{{ table.text }}</span>
+                </li>
+              }
+              @if (tables().length > 1) {
+                <li class="flex flex-col gap-0.5 border-t border-border pt-2" data-table="total">
+                  <span class="font-medium text-text-primary">{{ copy.countTotal }}</span>
+                  <span class="text-text-secondary">{{ countText(tally.total.received, tally.total.outcomes) }}</span>
+                </li>
+              }
+            </ul>
+            @if (tally.uncounted_tables > 0) {
+              <p class="text-xs text-text-secondary">{{ copy.uncounted(tally.uncounted_tables) }}</p>
+            }
+          } @else {
+            <p class="text-sm text-text-secondary">{{ copy.noCount }}</p>
+          }
+        </section>
+
+        @if (withoutStock(); as stock) {
+          <section
+            class="flex items-start gap-2 rounded-2xl border border-border bg-surface p-4 text-sm"
+            data-testid="without-stock"
+          >
+            <app-icon name="alert-triangle" [size]="16" class="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
+            <div class="flex min-w-0 flex-col gap-1">
+              <p class="font-medium text-text-primary">{{ stock.title }}</p>
+              <p class="text-text-primary">{{ stock.text }}</p>
+              @if (stock.reasons.length > 0) {
+                <ul class="text-text-secondary">
+                  @for (reason of stock.reasons; track reason) {
+                    <li>{{ reason }}</li>
+                  }
+                </ul>
+              }
+            </div>
+          </section>
+        }
+        @if (stockOfExisting() > 0) {
+          <p class="flex items-start gap-2 text-sm text-text-primary" data-testid="stock-of-existing">
+            <app-icon name="info" [size]="16" class="mt-0.5 shrink-0 text-text-secondary" aria-hidden="true" />
+            <span class="min-w-0">{{ copy.stockOfExisting(stockOfExisting()) }}</span>
+          </p>
+        }
+
+        @if (entries(); as entry) {
+          <section class="flex flex-col gap-2 rounded-2xl border border-border bg-surface p-4 text-sm" data-testid="entries">
+            @for (line of entry.lines; track line.text) {
+              <p class="flex items-start gap-2 text-text-primary">
+                <app-icon [name]="line.icon" [size]="16" [class]="'mt-0.5 shrink-0 ' + line.css" aria-hidden="true" />
+                <span class="min-w-0">{{ line.text }}</span>
+              </p>
+            }
+            @if (entry.products.length > 0) {
+              <ul class="flex flex-col gap-1 pl-6 text-text-secondary">
+                @for (product of entry.products; track $index) {
+                  <li class="break-words">{{ product }}</li>
+                }
+                @if (entry.more > 0) {
+                  <li>{{ copy.entriesMissingMore(entry.more) }}</li>
+                }
+              </ul>
+            }
+          </section>
+        }
+
+        @if (run.tally; as tally) {
+          <app-import-outcome-rows [publicId]="run.public_id" [outcomes]="tally.total.outcomes" />
+        }
+
+        @if (showOriginal()) {
+          <section class="flex flex-col gap-3 rounded-2xl border border-border bg-surface p-4">
+            <h2 class="text-sm font-bold text-text-primary">{{ originalTitle }}</h2>
+            <app-import-original-file [publicId]="run.public_id" [sources]="run.sources" />
+          </section>
+        }
+
+        @if (summaryOnly()) {
+          <p class="flex items-start gap-1.5 text-xs text-text-secondary" data-testid="summary-only">
+            <app-icon name="lock" [size]="14" class="mt-px shrink-0" aria-hidden="true" />
+            <span class="min-w-0">{{ copy.summaryOnly }}</span>
+          </p>
+        }
+
+        <div class="flex flex-wrap items-center justify-end gap-2">
+          @if (canDownloadErrors()) {
+            <app-button variant="outline" [loading]="busy() === 'errors'" (clicked)="downloadErrors()">
+              <app-icon slot="icon" name="download" [size]="14" />
+              {{ copy.downloadErrors }}
+            </app-button>
+          }
+          @if (canDownloadImported()) {
+            <app-button variant="outline" [loading]="busy() === 'imported'" (clicked)="downloadImported()">
+              <app-icon slot="icon" name="download" [size]="14" />
+              {{ copy.downloadImported }}
+            </app-button>
+          }
+          @if (canRetry()) {
+            <app-button variant="outline" [loading]="busy() === 'retry'" (clicked)="retryErrors()">
+              <app-icon slot="icon" name="refresh-cw" [size]="14" />
+              {{ copy.retryErrors }}
+            </app-button>
+          }
+          @if (!foreign()) {
+            <app-button variant="outline" (clicked)="newImport()">{{ copy.newImport }}</app-button>
+          }
+          @if (canContinue()) {
+            <app-button variant="outline" (clicked)="leave()">{{ backLabel() }}</app-button>
+            <app-button
+              variant="primary"
+              data-testid="continue"
+              [loading]="busy() === 'continue'"
+              (clicked)="continue()"
+              >{{ copy.continue }}</app-button
+            >
+          } @else {
+            <app-button variant="primary" data-testid="leave" (clicked)="leave()">{{ backLabel() }}</app-button>
+          }
+        </div>
+      </div>
+    }
+  `,
+})
+export class ApplyResultComponent {
+  private readonly store = inject(ImportRunStore);
+  private readonly api = inject(ImportApplyApi);
+  private readonly router = inject(Router);
+  private readonly toast = inject(ToastService);
+  private readonly settings = inject(StoreSettingsFacade);
+  private readonly currency = inject(CurrencyFormatService);
+  private readonly destroyRef = inject(DestroyRef);
+
+  readonly copy = IMPORT_APPLY_COPY;
+  readonly originalTitle = IMPORT_ORIGINAL_COPY.title;
+  readonly baseRoute = IMPORTS_BASE_ROUTE;
+  readonly view = this.store.view;
+  readonly busy = signal<'errors' | 'imported' | 'retry' | 'continue' | null>(null);
+
+  readonly foreign = computed(() => {
+    const view = this.view();
+    return !!view && isForeignImport(view);
+  });
+  readonly notices = computed(() => importOriginalNotices(this.view()));
+
+  // ─── Heading ──────────────────────────────────────────────────────────────
+
+  readonly kind = computed<ResultKind>(() => {
+    const view = this.view();
+    switch (view?.status) {
+      case 'partial':
+        return 'partial';
+      case 'reverted':
+      case 'partially_reverted':
+        return view.status;
+      default:
+        if (view?.confirm_mode === 'save_only') return 'saved';
+        return view?.close_reason === 'auto_closed' ? 'closed' : 'done';
+    }
+  });
+  readonly icon = computed(() => KIND_ICONS[this.kind()]);
+
+  readonly title = computed(() => {
+    const titles: Record<ResultKind, string> = {
+      done: this.copy.done,
+      saved: this.copy.saved,
+      partial: this.copy.partial,
+      closed: this.copy.partial,
+      reverted: this.copy.reverted,
+      partially_reverted: this.copy.partiallyReverted,
+    };
+    // The date goes in the title of a partial load: it is what the person has to know first.
+    const until = this.continueUntil();
+    if (this.kind() !== 'partial' || !until) return titles[this.kind()];
+    return this.foreign() ? this.copy.partialForeignUntil(until) : this.copy.partialUntil(until);
+  });
+
+  readonly subtitles = computed<string[]>(() => {
+    if (this.kind() === 'partial') {
+      if (!this.continueUntil()) return [this.copy.partialClosed];
+      return [this.foreign() ? this.copy.partialForeign : this.copy.partialPending];
+    }
+    if (this.kind() === 'closed') return [this.copy.partialClosed];
+    return this.kind() === 'done' && this.nothingNew() ? [this.copy.nothingNew] : [];
+  });
+
+  /** Every row was already in this store: nothing was left out, failed, is of another store or is only a possible repeat. */
+  private readonly nothingNew = computed(() => {
+    const outcomes = this.view()?.tally?.total.outcomes;
+    if (!outcomes) return false;
+    // Purged after 7 days: the count stays, but not what each repeated row was.
+    if (this.summaryOnly()) return false;
+    const tables = (this.view()?.tables ?? []) as ImportReviewTable[];
+    if (tables.some(({ existing }) => !!existing && existing.possible + existing.other_store > 0)) return false;
+    const known = outcomes.existing + outcomes.unchanged;
+    return known > 0 && known + outcomes.discarded === outcomeSum(outcomes);
+  });
+
+  /** «15 dic.»; `null` when it cannot go on anymore. */
+  private readonly continueUntil = computed(() => {
+    const view = this.view();
+    const until = view?.can_continue_until;
+    if (view?.status !== 'partial' || !until || new Date(until).getTime() <= Date.now()) return null;
+    const tz = this.settings.timezone();
+    return importShortDate(formatStoreDate(until, tz), formatStoreDate(new Date(), tz));
+  });
+  readonly canContinue = computed(() => this.continueUntil() !== null && !this.foreign());
+
+  // ─── Count ────────────────────────────────────────────────────────────────
+
+  readonly stats = computed(() => {
+    const view = this.view();
+    if (!view || this.kind() === 'saved') return [];
+    const outcomes = view.tally?.total.outcomes;
+    const created = outcomes?.created ?? view.counters.created;
+    const updated = outcomes?.updated ?? view.counters.updated;
+    const errors = outcomes?.error ?? view.counters.errors;
+    const texts = this.copy.stats;
+    return [
+      {
+        title: texts.created,
+        count: created,
+        hint: texts.createdHint,
+        icon: 'check-circle',
+        background: 'bg-success/10',
+        color: 'text-success',
+        always: true,
+      },
+      {
+        title: texts.existing,
+        count: outcomes?.existing ?? 0,
+        hint: texts.existingHint,
+        icon: 'copy',
+        background: 'bg-text-secondary/10',
+        color: 'text-text-secondary',
+        always: !!outcomes,
+      },
+      {
+        title: texts.updated,
+        count: updated,
+        hint: texts.updatedHint,
+        icon: 'refresh-cw',
+        background: 'bg-primary/10',
+        color: 'text-primary',
+        always: false,
+      },
+      {
+        title: texts.error,
+        count: errors,
+        hint: texts.errorHint,
+        icon: 'x-circle',
+        background: 'bg-error/10',
+        color: 'text-error',
+        always: true,
+      },
+    ]
+      .filter((stat) => stat.always || stat.count > 0)
+      .map((stat) => ({ ...stat, value: importThousands(stat.count) }));
+  });
+
+  readonly tables = computed(() =>
+    (this.view()?.tally?.tables ?? []).map((table) => ({
+      id: table.table_id,
+      name: this.tableName(table),
+      text:
+        table.received === null || !table.outcomes
+          ? (table.notice ?? this.copy.noCount)
+          : this.countText(table.received, table.outcomes),
+    })),
+  );
+
+  /** The one check of the screen: the rows of the file are the sum of their results, by table and in total. */
+  readonly mismatch = computed(() => {
+    const tally = this.view()?.tally;
+    if (!tally) return null;
+    const counted = tally.tables.filter((table) => table.received !== null && !!table.outcomes);
+    const wrong = counted.find((table) => table.received !== outcomeSum(table.outcomes!));
+    if (wrong) return this.copy.mismatch(wrong.received!, outcomeSum(wrong.outcomes!));
+    const { received, outcomes } = tally.total;
+    if (received !== outcomeSum(outcomes)) return this.copy.mismatch(received, outcomeSum(outcomes));
+    const byTable = counted.reduce((sum, table) => sum + table.received!, 0);
+    return byTable === received ? null : this.copy.mismatch(received, byTable);
+  });
+
+  readonly withoutStock = computed(() => {
+    const tally = this.view()?.tally;
+    const count = tally?.total.created_without_stock ?? 0;
+    if (!tally || count === 0) return null;
+    const reasons = new Map<string, number>();
+    for (const { text, count: n } of tally.tables.flatMap((table) => table.stock_reasons)) {
+      reasons.set(text, (reasons.get(text) ?? 0) + n);
+    }
+    return {
+      title: this.copy.withoutStock(tally.total.outcomes.created, count),
+      text: this.copy.withoutStockText(count),
+      reasons: [...reasons].map(([text, n]) => this.copy.withoutStockReason(n, text)),
+    };
+  });
+
+  /** Quantities of a stock sheet whose product was already there (also the ones the original import of a retry created). */
+  readonly stockOfExisting = computed(() => {
+    const view = this.view();
+    const stockTables = new Set(
+      (view?.tables ?? []).filter((table) => table.target === 'inventory_adjustments').map((table) => table.table_id),
+    );
+    return (view?.tally?.tables ?? [])
+      .filter((table) => stockTables.has(table.table_id))
+      .reduce((sum, table) => sum + (table.outcomes?.existing ?? 0), 0);
+  });
+
+  // ─── Entries of the initial stock ─────────────────────────────────────────
+
+  readonly entries = computed(() => {
+    const entry = this.view()?.stock_entry;
+    if (!entry?.applies || this.kind() === 'saved') return null;
+    const created = entry.created ?? 0;
+    const inProcess = entry.in_process ?? 0;
+    const missing = entry.missing ?? 0;
+    const lines: { icon: string; css: string; text: string }[] = [];
+    if (inProcess > 0) {
+      lines.push({
+        icon: 'clock',
+        css: 'text-info',
+        text: this.copy.entriesInProcess(created, created + inProcess + missing),
+      });
+    } else if (created > 0) {
+      lines.push({ icon: 'check-circle', css: 'text-success', text: this.copy.entries(created) });
+    }
+    if (missing > 0) lines.push({ icon: 'alert-triangle', css: 'text-warning', text: this.copy.entriesMissing(missing) });
+    if ((entry.unclassified ?? 0) > 0) {
+      lines.push({
+        icon: 'alert-triangle',
+        css: 'text-warning',
+        text: this.copy.entriesUnclassified(entry.unclassified!),
+      });
+    }
+    if (entry.without_cost > 0) {
+      lines.push({
+        icon: 'info',
+        css: 'text-text-secondary',
+        text: IMPORT_REVIEW_COPY.stockWithoutCost(entry.without_cost),
+      });
+    }
+    if (lines.length === 0) return null;
+    const products = entry.missing_products ?? [];
+    return {
+      lines,
+      products: products.map(({ sku, name, amount }) =>
+        [name, sku, amount ? this.currency.format(amount) : null].filter(Boolean).join(' · '),
+      ),
+      more: products.length > 0 ? Math.max(0, missing - products.length) : 0,
+    };
+  });
+  private readonly entriesPending = computed(() => (this.view()?.stock_entry?.in_process ?? 0) > 0);
+
+  // ─── Actions ──────────────────────────────────────────────────────────────
+
+  readonly summaryOnly = computed(() => this.view()?.detail_level === 'summary');
+
+  readonly canDownloadErrors = computed(() => {
+    const view = this.view();
+    const total = view?.tally?.total;
+    const failed = (total?.outcomes.error ?? view?.counters.errors ?? 0) + (total?.created_without_stock ?? 0);
+    return failed > 0 && !this.summaryOnly();
+  });
+  readonly canDownloadImported = computed(() => {
+    const view = this.view();
+    const outcomes = view?.tally?.total.outcomes;
+    const written =
+      (outcomes?.created ?? view?.counters.created ?? 0) + (outcomes?.updated ?? view?.counters.updated ?? 0);
+    return written > 0 && !this.summaryOnly();
+  });
+  /** One retry at a time: with one alive or loaded, its link is already above. */
+  readonly canRetry = computed(() => {
+    const view = this.view();
+    if (!view || this.foreign() || this.summaryOnly()) return false;
+    if (view.status !== 'completed' && view.status !== 'partial') return false;
+    return (view.tally?.total.outcomes.error ?? view.counters.errors) > 0 && (view.retries ?? []).length === 0;
+  });
+
+  /** With no copy left and the notice that says it, there is nothing to download. */
+  readonly showOriginal = computed(() => {
+    const sources = this.view()?.sources ?? [];
+    return sources.some(({ original }) => original !== 'deleted' && original !== 'none');
+  });
+
+  private readonly returnTarget = computed(() =>
+    parseImportReturn(this.store.returnTo(), (url) => this.router.parseUrl(url)),
+  );
+  readonly backLabel = computed(() => {
+    if (!this.returnTarget()) return IMPORT_COMMON_COPY.seeHistory;
+    const module = this.store.contextHint();
+    return module ? IMPORT_COMMON_COPY.backTo(IMPORT_TARGET_LABELS[module]) : this.copy.back;
+  });
+
+  constructor() {
+    effect((onCleanup) => {
+      if (!this.entriesPending()) return;
+      let left = ENTRIES_RECHECKS;
+      const timer = setInterval(() => {
+        if (left-- <= 0) clearInterval(timer);
+        else void this.store.refresh();
+      }, IMPORT_ENTRIES_RECHECK_MS);
+      onCleanup(() => clearInterval(timer));
+    });
+  }
+
+  countText(received: number, outcomes: Readonly<Record<ImportRowOutcome, number>>): string {
+    const parts = IMPORT_ROW_OUTCOMES.filter((outcome) => outcomes[outcome] > 0).map((outcome) =>
+      this.copy.outcomes[outcome](outcomes[outcome]),
+    );
+    return [this.copy.countRows(received), parts.join(' · ')].filter(Boolean).join(': ');
+  }
+
+  leave(): void {
+    const target = this.returnTarget();
+    void this.router.navigate(
+      [target?.route ?? IMPORTS_HISTORY_ROUTE],
+      target ? { queryParams: target.queryParams } : undefined,
+    );
+  }
+
+  newImport(): void {
+    void this.store.goToNew();
+  }
+
+  downloadErrors(): void {
+    this.download('errors', (id) => this.api.errorsFile(id), this.copy.errorsFile, this.copy.downloadErrorsError);
+  }
+
+  downloadImported(): void {
+    this.download('imported', (id) => this.api.importedFile(id), this.copy.importedFile, this.copy.downloadImportedError);
+  }
+
+  retryErrors(): void {
+    this.send('retry', (id) => this.api.retryErrors(id), this.copy.retryErrorsError, ({ public_id }) =>
+      void this.router.navigate([IMPORTS_BASE_ROUTE, public_id]),
+    );
+  }
+
+  continue(): void {
+    this.send('continue', (id) => this.api.continue(id), this.copy.continueError, () => void this.store.refresh());
+  }
+
+  private download(
+    busy: 'errors' | 'imported',
+    call: (publicId: string) => Observable<Blob>,
+    fileName: (number: number) => string,
+    fallback: string,
+  ): void {
+    const number = this.view()?.number ?? 0;
+    this.send(busy, call, fallback, (file) => downloadBlob(file, fileName(number)));
+  }
+
+  /** One action at a time. A refusal comes with its reason; a failure of ours, with the text of the action. */
+  private send<T>(
+    busy: 'errors' | 'imported' | 'retry' | 'continue',
+    call: (publicId: string) => Observable<T>,
+    fallback: string,
+    done: (answer: T) => void,
+  ): void {
+    const id = this.view()?.public_id;
+    if (!id || this.busy()) return;
+    this.busy.set(busy);
+    call(id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (answer) => {
+          this.busy.set(null);
+          done(answer);
+        },
+        error: (error: unknown) => {
+          this.busy.set(null);
+          void this.onError(error, fallback);
+        },
+      });
+  }
+
+  private async onError(error: unknown, fallback: string): Promise<void> {
+    const status = (error as { status?: number })?.status;
+    const { devMessage } = await parseApiErrorAsync(error);
+    this.toast.error((status === 409 || status === 403) && devMessage ? devMessage : fallback);
+    // It moved on in another tab: show how it really is.
+    if (status === 409) void this.store.refresh();
+  }
+
+  private tableName(table: ImportTableTallyView): string {
+    const place = table.locator || table.file_name;
+    return [place, table.label].filter((text, index, all) => !!text && all.indexOf(text) === index).join(' · ');
+  }
+}
