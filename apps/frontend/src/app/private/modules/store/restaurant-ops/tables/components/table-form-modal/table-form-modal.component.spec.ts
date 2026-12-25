@@ -171,6 +171,8 @@ describe('TableFormModalComponent — vista previa del grupo', () => {
 
   beforeEach(async () => {
     jasmine.clock().install();
+    // `debounceTime` compara con Date.now(): la fecha debe avanzar con el reloj.
+    jasmine.clock().mockDate(new Date('2026-12-24T12:00:00Z'));
     service = jasmine.createSpyObj<TablesService>('TablesService', ['previewBulk', 'bulkCreate']);
     service.previewBulk.and.returnValue(
       of({ first_name: 'Mesa 51', last_name: 'Mesa 60', continues_after: 'Mesa 50' }),
