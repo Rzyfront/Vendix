@@ -2,9 +2,11 @@ export {
   CreateTableDto,
   BulkCreateTablesDto,
   UpdateTableDto,
+  UpdateTablePositionsDto,
   TableQueryDto,
   TABLE_STATUS_VALUES,
   TABLE_BULK_MAX,
+  TABLE_POSITIONS_MAX,
 } from './table.dto';
 export type { TableStatus } from './table.dto';
 

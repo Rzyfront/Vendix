@@ -16,6 +16,7 @@ import {
   BulkCreateTablesDto,
   CreateTableDto,
   UpdateTableDto,
+  UpdateTablePositionsDto,
   TableQueryDto,
 } from './dto';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
@@ -34,13 +35,14 @@ import { IndustryModule } from '../../../common/decorators/industry-module.decor
  *   GET    /api/store/tables/floor-map  one-shot floor projection
  *   GET    /api/store/tables/:id        detail + active session
  *   GET    /api/store/tables/:id/qr     QR code (public_url + qr_data_url)
+ *   PATCH  /api/store/tables/positions  move several tables, all or none (QUI-1387)
  *   PATCH  /api/store/tables/:id        partial update
  *   DELETE /api/store/tables/:id        hard delete (rejected if sessions exist)
  *
  * Permission policy:
  *   - GET list/detail/floor-map → store:tables:read
  *   - POST create / bulk        → store:tables:create
- *   - PATCH update              → store:tables:update
+ *   - PATCH update / positions  → store:tables:update
  *   - DELETE                    → store:tables:delete
  *
  * The `floor-map` endpoint is intentionally placed BEFORE the `:id`
@@ -120,6 +122,14 @@ export class TablesController {
       result,
       'QR de mesa generado exitosamente',
     );
+  }
+
+  // Antes de `:id`, que si no tomaría «positions» como id.
+  @Patch('positions')
+  @Permissions('store:tables:update')
+  async updatePositions(@Body() dto: UpdateTablePositionsDto) {
+    const result = await this.tablesService.updatePositions(dto);
+    return this.responseService.updated(result, 'Plano de mesas actualizado');
   }
 
   @Patch(':id')

@@ -6,7 +6,10 @@ import { AdminTablesSseService } from '../../services/admin-tables-sse.service';
 import { TablesService } from '../../services/tables.service';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
-import { TableFloorMapComponent } from './table-floor-map.component';
+import {
+  TableFloorMapComponent,
+  type TablesRepositionedEvent,
+} from './table-floor-map.component';
 
 const table = (id: number, pos_x: number | null, pos_y: number | null): Table => ({
   id,
@@ -372,5 +375,205 @@ describe('TableFloorMapComponent mesa pagada', () => {
     expect(isPaid(free)).toBeTrue();
     // Cocina no recibe montos: manda la marca.
     expect(isPaid(occupied('2026-12-22T14:00:00Z'))).toBeTrue();
+  });
+});
+
+// QUI-1387 — espacio propio al arrastrar y «Alinear mesas».
+describe('TableFloorMapComponent edición del plano', () => {
+  let fixture: ComponentFixture<TableFloorMapComponent>;
+  let toast: jasmine.SpyObj<ToastService>;
+  let saved: TablesRepositionedEvent[];
+  const permissions = signal<string[]>(['store:tables:update']);
+
+  beforeEach(async () => {
+    permissions.set(['store:tables:update']);
+    saved = [];
+    toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'info']);
+    await TestBed.configureTestingModule({
+      imports: [TableFloorMapComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: AdminTablesSseService, useValue: { paidSessionIds: signal(new Set()) } },
+        { provide: TablesService, useValue: jasmine.createSpyObj('TablesService', ['releaseTable']) },
+        { provide: ToastService, useValue: toast },
+        { provide: AuthFacade, useValue: { userPermissions: permissions } },
+      ],
+    }).compileComponents();
+    fixture = TestBed.createComponent(TableFloorMapComponent);
+    fixture.componentInstance.tablesRepositioned.subscribe((ev) => saved.push(ev));
+  });
+
+  afterEach(() => fixture.destroy());
+
+  const render = (tables: Table[], editable = true) => {
+    fixture.componentRef.setInput('tables', tables);
+    fixture.componentRef.setInput('editable', editable);
+    fixture.detectChanges();
+    fixture.componentInstance.zoom.set(1);
+    fixture.detectChanges();
+  };
+  const el = () => fixture.nativeElement as HTMLElement;
+  const tile = (index: number) => el().querySelectorAll<HTMLElement>('.table-cell')[index];
+  const places = () => fixture.componentInstance.cells().map(({ x, y }) => [x, y]);
+  const pointer = (type: string, x: number, y: number, pointerId = 1) =>
+    new PointerEvent(type, { bubbles: true, button: 0, pointerId, pointerType: 'touch', clientX: x, clientY: y });
+  const drag = (index: number, dx: number, dy: number, release = true) => {
+    const target = tile(index);
+    target.dispatchEvent(pointer('pointerdown', 0, 0));
+    target.dispatchEvent(pointer('pointermove', dx, dy));
+    fixture.detectChanges();
+    if (release) target.dispatchEvent(pointer('pointerup', dx, dy));
+    fixture.detectChanges();
+  };
+  const button = (text: string) =>
+    [...el().querySelectorAll<HTMLButtonElement>('.align-bar button')].find((b) =>
+      b.textContent?.includes(text),
+    );
+  const click = (text: string) => {
+    button(text)!.click();
+    fixture.detectChanges();
+  };
+
+  it('abre un plano con mesas pegadas sin moverlas ni guardar', () => {
+    render([table(1, 0, 0), table(2, 30, 20)]);
+    expect(places()).toEqual([[0, 0], [30, 20]]);
+    expect(saved).toEqual([]);
+  });
+
+  it('al soltar una mesa sobre otra la deja en el hueco más cercano', () => {
+    render([table(1, 0, 0), table(2, 600, 0)]);
+    drag(1, -560, 20, false);
+    expect(el().querySelector('.drop-spot')).not.toBeNull();
+
+    tile(1).dispatchEvent(pointer('pointerup', -560, 20));
+    fixture.detectChanges();
+    expect(saved).toEqual([
+      { source: 'drag', positions: [{ id: 2, pos_x: 40, pos_y: 140 }] },
+    ]);
+    expect(places()).toEqual([[0, 0], [40, 140]]);
+    expect(el().querySelector('.drop-spot')).toBeNull();
+  });
+
+  it('muestra la guía y empareja la mesa con su vecina', () => {
+    render([table(1, 0, 0), table(2, 600, 300)]);
+    drag(1, 0, -296, false);
+    expect(el().querySelector('.guide--horizontal')).not.toBeNull();
+    tile(1).dispatchEvent(pointer('pointerup', 0, -296));
+    expect(saved[0].positions).toEqual([{ id: 2, pos_x: 600, pos_y: 0 }]);
+  });
+
+  it('guarda también el lugar de las mesas que el plano ubicó solo', () => {
+    render([table(1, null, null), table(2, null, null), table(3, null, null)]);
+    drag(0, 0, 500);
+    expect(places()).toEqual([[0, 500], [174, 0], [348, 0]]);
+    expect(saved[0].positions.map((p) => p.id)).toEqual([1, 2, 3]);
+  });
+
+  it('un segundo dedo cancela el arrastre y la mesa vuelve a su lugar', () => {
+    render([table(1, 0, 0), table(2, 600, 0)]);
+    drag(1, 200, 200, false);
+    el().querySelector('.floor-viewport')!.dispatchEvent(pointer('pointerdown', 5, 5, 2));
+    fixture.detectChanges();
+    expect(places()).toEqual([[0, 0], [600, 0]]);
+    expect(saved).toEqual([]);
+  });
+
+  it('un toque sin arrastre sigue abriendo la mesa', () => {
+    render([table(1, 0, 0), table(2, 600, 0)]);
+    const clicked = jasmine.createSpy('tableClicked');
+    fixture.componentInstance.tableClicked.subscribe(clicked);
+    drag(0, 2, 2);
+    expect(clicked).toHaveBeenCalledTimes(1);
+    expect(places()).toEqual([[0, 0], [600, 0]]);
+    expect(saved).toEqual([]);
+  });
+
+  it('muestra el resultado antes de guardar, guarda todo junto y permite deshacer', () => {
+    render([table(1, 0, 0), table(2, 180, 20), table(3, 90, 60)]);
+    const before = places();
+    click('Alinear mesas');
+    const aligned = places();
+    expect(aligned).not.toEqual(before);
+    expect(saved).toEqual([]);
+
+    click('Guardar');
+    expect(saved.length).toBe(1);
+    expect(saved[0].source).toBe('align');
+    expect(places()).toEqual(aligned);
+
+    click('Deshacer');
+    expect(saved[1].source).toBe('undo');
+    expect(places()).toEqual(before);
+    expect(button('Deshacer')).toBeUndefined();
+  });
+
+  it('cancelar deja el plano como estaba', () => {
+    render([table(1, 0, 0), table(2, 180, 20)]);
+    click('Alinear mesas');
+    click('Cancelar');
+    expect(places()).toEqual([[0, 0], [180, 20]]);
+    expect(saved).toEqual([]);
+  });
+
+  it('en la vista previa no se arrastran las mesas', () => {
+    render([table(1, 0, 0), table(2, 180, 20)]);
+    click('Alinear mesas');
+    const aligned = places();
+    fixture.componentInstance.zoom.set(1);
+    drag(0, 300, 300);
+    expect(places()).toEqual(aligned);
+    expect(saved).toEqual([]);
+  });
+
+  it('avisa cuando ya están alineadas', () => {
+    render([table(1, 0, 0), table(2, 174, 0)]);
+    click('Alinear mesas');
+    expect(toast.info).toHaveBeenCalledOnceWith('Las mesas ya están alineadas');
+    expect(fixture.componentInstance.isPreviewing()).toBeFalse();
+  });
+
+  it('alinea solo una zona', () => {
+    render([
+      { ...table(1, 0, 0), zone: 'Terraza' },
+      { ...table(2, 180, 20), zone: 'Terraza' },
+      { ...table(3, 0, 600), zone: 'Salón' },
+      { ...table(4, 180, 620), zone: 'Salón' },
+    ]);
+    expect(fixture.componentInstance.scopeOptions().map((o) => o.label)).toEqual([
+      'Todo el plano', 'Salón', 'Terraza', 'Elegir mesas',
+    ]);
+    fixture.componentInstance.setScope('zone:Salón');
+    fixture.detectChanges();
+    click('Alinear mesas');
+    expect(places().slice(0, 2)).toEqual([[0, 0], [180, 20]]);
+    expect(places()[2][1]).toBe(places()[3][1]);
+  });
+
+  it('alinea solo las mesas tocadas', () => {
+    render([table(1, 0, 0), table(2, 180, 20), table(3, 700, 33)]);
+    const clicked = jasmine.createSpy('tableClicked');
+    fixture.componentInstance.tableClicked.subscribe(clicked);
+    fixture.componentInstance.setScope('picked');
+    fixture.detectChanges();
+    expect(button('Alinear mesas')!.disabled).toBeTrue();
+
+    drag(0, 0, 0);
+    drag(1, 0, 0);
+    expect(clicked).not.toHaveBeenCalled();
+    expect(el().querySelectorAll('.is-scoped').length).toBe(2);
+    click('Alinear mesas');
+    expect(places()[0][1]).toBe(places()[1][1]);
+    expect(places()[2]).toEqual([700, 33]);
+  });
+
+  it('no ofrece alinear en solo lectura ni sin permiso de editar mesas', () => {
+    render([table(1, 0, 0), table(2, 180, 20)], false);
+    expect(el().querySelector('.align-bar')).toBeNull();
+    drag(0, 300, 300);
+    expect(places()).toEqual([[0, 0], [180, 20]]);
+
+    permissions.set([]);
+    render([table(1, 0, 0), table(2, 180, 20)], true);
+    expect(el().querySelector('.align-bar')).toBeNull();
   });
 });

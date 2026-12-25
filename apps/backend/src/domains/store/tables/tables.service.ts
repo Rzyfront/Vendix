@@ -21,6 +21,7 @@ import {
   BulkCreateTablesDto,
   CreateTableDto,
   UpdateTableDto,
+  UpdateTablePositionsDto,
   TableQueryDto,
   TableStatus,
 } from './dto';
@@ -909,6 +910,46 @@ export class TablesService {
       }
       throw error;
     }
+  }
+
+  /**
+   * QUI-1387 — guarda la posición de varias mesas en UNA transacción: todas o
+   * ninguna. Si alguna no es de esta tienda (o ya no existe) no se mueve nada.
+   */
+  async updatePositions(
+    dto: UpdateTablePositionsDto,
+  ): Promise<{ count: number }> {
+    const storeId = this.requireStoreId();
+    // Orden fijo: dos guardados simultáneos no se bloquean entre sí.
+    const positions = [...dto.positions].sort((a, b) => a.id - b.id);
+    const ids = positions.map((p) => p.id);
+
+    const owned = await this.prisma.tables.count({
+      where: { id: { in: ids }, store_id: storeId },
+    });
+    if (owned !== ids.length) {
+      throw new VendixHttpException(ErrorCodes.TABLE_NOT_FOUND);
+    }
+
+    await this.prisma.$transaction(
+      async (tx: Prisma.TransactionClient) => {
+        const now = new Date();
+        for (const { id, pos_x, pos_y } of positions) {
+          const { count } = await tx.tables.updateMany({
+            where: { id, store_id: storeId },
+            data: { pos_x, pos_y, updated_at: now },
+          });
+          // Borrada mientras se guardaba: deshace el lote completo.
+          if (count !== 1) {
+            throw new VendixHttpException(ErrorCodes.TABLE_NOT_FOUND);
+          }
+        }
+      },
+      { timeout: 20_000 },
+    );
+
+    this.emitTableEvent(storeId, 'table_updated', { table_ids: ids });
+    return { count: ids.length };
   }
 
   /**

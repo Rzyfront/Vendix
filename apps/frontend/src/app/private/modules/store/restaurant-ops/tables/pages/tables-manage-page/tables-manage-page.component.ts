@@ -9,8 +9,8 @@ import {
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { forkJoin, of } from 'rxjs';
-import { catchError } from 'rxjs/operators';
+import { Subject, forkJoin, of } from 'rxjs';
+import { catchError, concatMap, map } from 'rxjs/operators';
 import {
   ButtonComponent,
   CardComponent,
@@ -30,13 +30,17 @@ import {
 } from '../../../../../../../shared/components/index';
 import {
   Table,
+  TablePosition,
   TableQrResponse,
   TableStatus,
   TransferResult,
 } from '../../interfaces';
 import { TablesService } from '../../services/tables.service';
 import { TableQrPrintService } from '../../services/table-qr-print.service';
-import { TableFloorMapComponent } from '../../components/table-floor-map/table-floor-map.component';
+import {
+  TableFloorMapComponent,
+  type TablesRepositionedEvent,
+} from '../../components/table-floor-map/table-floor-map.component';
 import { TableFormModalComponent } from '../../components/table-form-modal/table-form-modal.component';
 import { TableQrModalComponent } from '../../components/table-qr-modal/table-qr-modal.component';
 import { TransferTableModalComponent } from '../../components/transfer-table-modal/transfer-table-modal.component';
@@ -48,6 +52,9 @@ interface TablesStats {
   reserved: number;
   cleaning: number;
 }
+
+/** Lugar guardado de una mesa; `null` = el plano la ubica sola. */
+type SavedPosition = Pick<Table, 'id' | 'pos_x' | 'pos_y'>;
 
 type ViewMode = 'table' | 'floor';
 
@@ -238,6 +245,7 @@ export class TablesManagePageComponent implements OnInit {
   );
 
   ngOnInit(): void {
+    this.listenPositionSaves();
     this.load();
   }
 
@@ -274,6 +282,10 @@ export class TablesManagePageComponent implements OnInit {
                 : t;
             }),
           );
+          this.savedPositions.clear();
+          for (const { id, pos_x, pos_y } of this.tables()) {
+            this.savedPositions.set(id, { id, pos_x, pos_y });
+          }
           this.isLoading.set(false);
           this.floorMapKey.update((k) => k + 1);
         },
@@ -607,30 +619,70 @@ export class TablesManagePageComponent implements OnInit {
     this.load();
   }
 
+  /** Guardados del plano, uno tras otro y en el orden en que se hicieron. */
+  private readonly positionSaves = new Subject<TablesRepositionedEvent>();
+  /** Último lugar confirmado por el servidor de cada mesa. */
+  private readonly savedPositions = new Map<number, SavedPosition>();
+
   /**
-   * Drag-drop persist en el plano: actualiza pos_x/pos_y con throttle
-   * por mesa para no martillar el backend.
+   * QUI-1387 — las mesas quedan de una vez donde se ven y se guardan juntas. Si
+   * el guardado falla, vuelven a su lugar anterior.
    */
-  private readonly pendingMoves = new Set<number>();
-  onTableMoved(ev: { id: number; pos_x: number; pos_y: number }): void {
-    if (this.pendingMoves.has(ev.id)) return;
-    this.pendingMoves.add(ev.id);
-    this.tablesService
-      .update(ev.id, { pos_x: ev.pos_x, pos_y: ev.pos_y })
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: () => {
-          this.pendingMoves.delete(ev.id);
-        },
-        error: (err: unknown) => {
-          this.pendingMoves.delete(ev.id);
+  onTablesRepositioned(event: TablesRepositionedEvent): void {
+    if (event.positions.length === 0) return;
+    this.applyPositions(event.positions);
+    this.positionSaves.next(event);
+  }
+
+  private listenPositionSaves(): void {
+    // Sin `takeUntilDestroyed`: salir de la página no cancela lo ya soltado.
+    this.destroyRef.onDestroy(() => this.positionSaves.complete());
+    this.positionSaves
+      .pipe(
+        concatMap((event) =>
+          this.tablesService.updatePositions(event.positions).pipe(
+            map(() => ({ event, saved: true })),
+            catchError(() => of({ event, saved: false })),
+          ),
+        ),
+      )
+      .subscribe(({ event, saved }) => {
+        if (!saved) {
+          this.restorePositions(event.positions);
           this.toastService.error(
-            typeof err === 'string'
-              ? err
-              : 'Error al guardar la posición de la mesa',
+            'No se pudo guardar. Refresca el plano e inténtalo de nuevo.',
           );
-        },
+          return;
+        }
+        for (const p of event.positions) this.savedPositions.set(p.id, p);
+        if (event.source === 'align') {
+          this.toastService.success('Mesas alineadas');
+        }
       });
+  }
+
+  private applyPositions(positions: SavedPosition[]): void {
+    const byId = new Map(positions.map((p) => [p.id, p]));
+    this.tables.update((list) =>
+      list.map((t) => {
+        const p = byId.get(t.id);
+        return p ? { ...t, pos_x: p.pos_x, pos_y: p.pos_y } : t;
+      }),
+    );
+  }
+
+  /** Devuelve a su lugar guardado las mesas que nadie movió después. */
+  private restorePositions(failed: TablePosition[]): void {
+    const current = new Map(this.tables().map((t) => [t.id, t]));
+    this.applyPositions(
+      failed.flatMap((tried) => {
+        const now = current.get(tried.id);
+        const saved = this.savedPositions.get(tried.id);
+        return saved && now?.pos_x === tried.pos_x && now.pos_y === tried.pos_y
+          ? [saved]
+          : [];
+      }),
+    );
   }
 
   statusLabel(s: TableStatus): string {

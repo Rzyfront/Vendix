@@ -17,6 +17,7 @@ import {
   BulkCreateTablesResult,
   CreateTableDto,
   UpdateTableDto,
+  TablePosition,
   TableQuery,
   OpenTableSessionDto,
   AddItemsToTableSessionDto,
@@ -180,6 +181,19 @@ export class TablesService {
   update(id: number, dto: UpdateTableDto): Observable<Table> {
     return this.http
       .patch<ApiResponse<Table>>(`${this.apiUrl}/store/tables/${id}`, dto)
+      .pipe(
+        map((res) => res.data),
+        catchError(this.handleError),
+      );
+  }
+
+  /** QUI-1387 — guarda el lugar de varias mesas juntas: todas o ninguna. */
+  updatePositions(positions: TablePosition[]): Observable<{ count: number }> {
+    return this.http
+      .patch<ApiResponse<{ count: number }>>(
+        `${this.apiUrl}/store/tables/positions`,
+        { positions },
+      )
       .pipe(
         map((res) => res.data),
         catchError(this.handleError),

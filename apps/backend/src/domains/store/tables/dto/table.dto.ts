@@ -1,4 +1,7 @@
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  ArrayUnique,
   IsArray,
   IsIn,
   IsInt,
@@ -8,6 +11,7 @@ import {
   Max,
   MaxLength,
   Min,
+  ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
@@ -186,6 +190,41 @@ export class UpdateTableDto {
   @IsInt({ each: true })
   @Type(() => Number)
   waiter_user_ids?: number[];
+}
+
+/** Upper bound of tables repositioned in one request (QUI-1387). */
+export const TABLE_POSITIONS_MAX = 500;
+/** Keeps coordinates well inside the `Int` column. */
+const TABLE_POSITION_LIMIT = 1_000_000;
+
+export class TablePositionDto {
+  @IsInt()
+  @Min(1)
+  id!: number;
+
+  @IsInt()
+  @Min(-TABLE_POSITION_LIMIT)
+  @Max(TABLE_POSITION_LIMIT)
+  pos_x!: number;
+
+  @IsInt()
+  @Min(-TABLE_POSITION_LIMIT)
+  @Max(TABLE_POSITION_LIMIT)
+  pos_y!: number;
+}
+
+/**
+ * DTO to move several tables of the floor map at once (QUI-1387): either
+ * every position is saved or none is.
+ */
+export class UpdateTablePositionsDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(TABLE_POSITIONS_MAX)
+  @ArrayUnique((position: TablePositionDto) => position?.id)
+  @ValidateNested({ each: true })
+  @Type(() => TablePositionDto)
+  positions!: TablePositionDto[];
 }
 
 /**
