@@ -1411,6 +1411,25 @@ describe('TableFloorMapComponent información y movimiento', () => {
       expect(view()).not.toEqual(start);
     });
 
+    it('al llegar por un enlace del menú lateral, aunque el menú se desplace, las flechas mueven el mapa', () => {
+      reduceMotion(true);
+      const start = whole();
+      const menu = append(
+        '<app-sidebar><nav style="display: block; height: 60px; width: 200px; overflow-y: auto"><a href="#" tabindex="0">Mesas</a><p style="height: 400px; margin: 0"></p></nav></app-sidebar>',
+      );
+      const nav = menu.querySelector('nav')!;
+      expect(nav.scrollHeight).toBeGreaterThan(nav.clientHeight);
+      const link = menu.querySelector('a')!;
+      link.focus();
+      expect(document.activeElement).toBe(link);
+      for (const name of ['ArrowDown', 'ArrowUp']) {
+        expect(key(name, link).defaultPrevented).withContext(name).toBeTrue();
+        expect(view()).withContext(name).not.toEqual(start);
+        key('Escape', link);
+        expect(view()).withContext(name).toEqual(start);
+      }
+    });
+
     it('tocar el plano, en el fondo o en una mesa, suelta el foco de lo que se usó antes', () => {
       whole();
       const tab = append('<button role="tab">x</button>');

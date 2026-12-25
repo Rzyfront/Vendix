@@ -42,9 +42,12 @@ function isInSight(viewport: HTMLElement): boolean {
   });
 }
 
-/** El foco está en otra zona que esa flecha puede desplazar, como la lista de órdenes junto al plano. */
+/**
+ * El foco está en otra zona que esa flecha puede desplazar, como la lista de órdenes junto al plano.
+ * El menú lateral no cuenta: su enlace conserva el foco después de abrir Mesas.
+ */
 function scrollsElsewhere(key: string, target: Element, viewport: HTMLElement): boolean {
-  if (!FLOOR_ARROWS[key] || viewport.contains(target)) return false;
+  if (!FLOOR_ARROWS[key] || viewport.contains(target) || target.closest('app-sidebar')) return false;
   const vertical = key === 'ArrowUp' || key === 'ArrowDown';
   for (let el: Element | null = target; el && !el.contains(viewport); el = el.parentElement) {
     if (vertical ? el.scrollHeight <= el.clientHeight : el.scrollWidth <= el.clientWidth) continue;
