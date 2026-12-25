@@ -8,6 +8,7 @@ import {
   rememberAiConnect,
   takeAiConnectRoute,
 } from '../../../../core/utils/ai-connect-intent';
+import { CurrencyFormatService } from '../../../../shared/pipes/currency/currency.pipe';
 import { ConnectAiComponent } from './connect-ai.component';
 import { AiConnectRequest, ConnectAiService } from './connect-ai.service';
 
@@ -42,6 +43,7 @@ describe('conectar una IA', () => {
       providers: [
         provideRouter([]),
         { provide: ConnectAiService, useValue: service },
+        { provide: CurrencyFormatService, useValue: {} },
         { provide: AuthFacade, useValue: { isAuthenticated: loggedIn } },
         {
           provide: ActivatedRoute,

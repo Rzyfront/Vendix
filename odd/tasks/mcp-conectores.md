@@ -189,8 +189,8 @@
 
 ### mcp-4 · Iniciar sesión
 
-- [ ] Prueba de `oidc-provider`
-- [ ] Autorización con PKCE, elección de tienda y renovación de un solo uso
+- [x] Prueba de `oidc-provider`
+- [x] Autorización con PKCE, elección de tienda y renovación de un solo uso
 - [ ] Guía de ChatGPT y de Claude para equipos
 
 ### mcp-5 · Dinero, facturas, nómina y borrados
@@ -204,3 +204,4 @@
 - 2026-12-25 · mcp-1, corrección 1: cuatro consultas más se dejan solo en Vendix (27 en total): nómina por centro de costo, envíos de PILA, estado de consolidación y personas de un segmento. El interruptor general nace apagado de verdad: sin configurar, nadie se conecta. Se ocultan también fijos, direcciones y «cédula de Ana 103…» dentro de textos, y dejan de ocultarse totales y códigos que parecen un celular. Pendiente para mcp-2: cortar la IA de quien no tiene sesiones abiertas al cerrar las suyas o las de todos, y tope de intentos con llaves inventadas.
 - 2026-12-25 · mcp-1, corrección 2: con la opción por defecto ya se ven la cartera por edades y los números de factura. Se ocultan más formas de teléfono, documento, pasaporte y dirección dentro de textos. Tope de 600 fallos por minuto e IP para llaves inventadas: no frena a las que ya entraron desde ahí. El resumen del negocio ya no trae la suscripción de Vendix.
 - 2026-12-25 · mcp-1, corrección 3: sin datos personales, la contabilidad muestra la nómina y las liquidaciones juntas por cuenta, sin decir de quién es cada pago; buscar o filtrar por una persona tampoco las trae. La base de la retención de un empleado va oculta. Si varios documentos coinciden, se ve cuál escoger. Más formas de teléfono y dirección ocultas en textos. Pendiente para mcp-2: avisar que «cerrar todas las demás sesiones» también corta la IA de quien lo hace.
+- 2026-12-25 · mcp-4: inicio de sesión con `oidc-provider` 9.16.3 (OAuth 2.1, PKCE, registro automático y ficha publicada). La conexión es la misma fila que una llave: mismos permisos, topes, registro y desconexión. Decisiones aplicadas con la opción recomendada: se pide la contraseña al autorizar, igual que al crear la llave; la persona decide siempre, aunque ya haya conectado ese programa; solo se vuelve a sitios web o a este mismo computador, no a direcciones tipo `cursor://`; vence en 90 días si no se cambia. Pendiente: la guía de ChatGPT y de Claude para equipos entra cuando mcp-2 esté unido.
