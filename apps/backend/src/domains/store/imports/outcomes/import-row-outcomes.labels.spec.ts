@@ -32,7 +32,7 @@ describe('motivos de una fila (u5-04a)', () => {
     expect(importRowIssueText(undefined)).toBeNull();
   });
 
-  it.each(['separate_key_in_use', 'separate_key_required', 'variant_not_allowed', 'record_busy', 'page_time_exhausted', 'document_repeated_in_file', 'sku_repeated_in_file'])(
+  it.each(['separate_key_in_use', 'separate_key_required', 'variant_not_allowed', 'record_busy', 'page_time_exhausted', 'legal_person_needs_nit', 'missing_legal_name', 'missing_city', 'invalid_municipality', 'document_repeated_in_file', 'sku_repeated_in_file'])(
     'un repetido que no se pudo cambiar (%s) dice por qué',
     (code) => {
       expect(importOutcomeReasonText('error', code)).not.toBe(GENERIC);
