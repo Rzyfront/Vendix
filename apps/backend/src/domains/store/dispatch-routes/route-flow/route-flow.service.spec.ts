@@ -176,7 +176,7 @@ describe('RouteFlowService — settleStop (cash settlement event fan-out)', () =
         amount: 200, // collected + anticipo
         payment_method: 'cash',
       }),
-      { cashMovementHandled: true },
+      expect.objectContaining({ cashMovementHandled: true }),
     );
     // D8: la liquidación en ruta NO registra movimiento de caja (se difiere al cierre).
     expect(cashSettlementMock.recordCashMovement).not.toHaveBeenCalled();
@@ -702,7 +702,7 @@ describe('RouteFlowService — settleStop (cash settlement event fan-out)', () =
       );
       expect(cashSettlementMock.emitPaymentReceived).toHaveBeenCalledWith(
         expect.objectContaining({ stop_id: STOP_ID, amount: 50 }),
-        { cashMovementHandled: true },
+        expect.objectContaining({ cashMovementHandled: true }),
       );
       const stopUpdateData = prismaMock.dispatch_route_stops.updateMany.mock.calls[0][0].data;
       expect(stopUpdateData).not.toHaveProperty('credit_amount');
@@ -731,7 +731,7 @@ describe('RouteFlowService — settleStop (cash settlement event fan-out)', () =
 
       expect(cashSettlementMock.emitPaymentReceived).toHaveBeenCalledWith(
         expect.objectContaining({ amount: 0, withholding_breakdown: { retefuente: 20 } }),
-        { cashMovementHandled: true },
+        expect.objectContaining({ cashMovementHandled: true }),
       );
     });
 
@@ -825,7 +825,7 @@ describe('RouteFlowService — settleStop (cash settlement event fan-out)', () =
 
       expect(cashSettlementMock.emitPaymentReceived).toHaveBeenCalledWith(
         expect.objectContaining({ amount: 200 }),
-        { cashMovementHandled: true },
+        expect.objectContaining({ cashMovementHandled: true }),
       );
     });
 

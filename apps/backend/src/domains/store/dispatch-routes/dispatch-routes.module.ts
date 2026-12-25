@@ -9,6 +9,7 @@ import { VehiclesService } from './vehicles.service';
 import { VehiclesController } from './vehicles.controller';
 import { RouteFlowService } from './route-flow/route-flow.service';
 import { RouteFlowController } from './route-flow/route-flow.controller';
+import { RouteEffectsJob } from './route-flow/route-effects.job';
 import { CashSettlementService } from './route-flow/cash-settlement.service';
 import { PdfExportService } from './route-flow/pdf-export.service';
 import { RouteSheetScannerService } from './route-flow/route-sheet-scanner.service';
@@ -72,6 +73,8 @@ import { StoreModuleGateService } from '../../../common/access/store-module-gate
     DispatchRouteReminderSource,
     // Cron: solo corre en el worker (la API desmonta los @Cron en main.ts).
     DispatchRouteRemindersJob,
+    // QUI-1376: finishes what a restart left pending after a settle or a close.
+    RouteEffectsJob,
   ],
   exports: [
     DispatchRoutesService,
