@@ -23,7 +23,7 @@ import {
 import { describeToolError } from '../tool-error-guide';
 import { pageParameters, pageRows } from '../tool-page';
 import { readBack } from './read-back';
-import { stillExists } from './read-back-existence';
+import { confirmGone, stillExists } from './read-back-existence';
 
 export interface ShippingToolDeps {
   shippingCalculatorService: ShippingCalculatorService;
@@ -798,7 +798,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `${label}: retirado de la tienda.`,
               method_id: methodId,
-              ...(await readBack(
+              ...confirmGone(await readBack(
                 () => stillExists(() => methodsService.findOne(methodId)),
                 (fresh) => fresh,
                 'list_shipping_config',
@@ -1200,7 +1200,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
               return JSON.stringify({
                 resumen: `Zona #${zoneId} eliminada.`,
                 zone_id: zoneId,
-                ...(await readBack(
+                ...confirmGone(await readBack(
                   () => zonesService.getStoreZones(),
                   (zones) => ({ existe: zones.some((z) => z.id === zoneId) }),
                   'list_shipping_config',
@@ -1326,7 +1326,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `Tarifa #${rateId} eliminada.`,
               rate_id: rateId,
-              ...(await readBack(
+              ...confirmGone(await readBack(
                 () =>
                   zonesService.getStoreZoneRates(
                     Number((deleted as any)?.shipping_zone_id),

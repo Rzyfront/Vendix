@@ -22,6 +22,11 @@ import {
   PRINT_FISCAL_WATERMARK_MAX_OPACITY,
   fiscalMisplacedImageSections,
 } from '../lib/print-fiscal-images';
+import {
+  inBothGroupsNote,
+  REVERSALS_FAILED_NOTE,
+  unassignedNote,
+} from '../../cash-registers/sessions/blind-close-email.template';
 import { cashMethodLabel } from '../../cash-registers/sessions/sales-by-method.util';
 import { stripBookingMarker } from '@common/utils/booking-note-marker.util';
 
@@ -2452,7 +2457,10 @@ export class PrintLayoutComposerService {
         row('Total cobrado', fmt(sl.grand_total), 'csr-strong') +
         row('Ticket promedio', fmt(sl.average_ticket)) +
         (cancelled && cancelled.count > 0
-          ? row(`Canceladas / reembolsadas (${cancelled.count})`, fmt(cancelled.total))
+          ? row(
+              `${r.reversals ? 'Cobradas y luego anuladas' : 'Canceladas / reembolsadas'} (${cancelled.count})`,
+              fmt(cancelled.total),
+            )
           : ''),
     );
 
@@ -2656,11 +2664,68 @@ export class PrintLayoutComposerService {
           )
         : '';
 
+    // QUI-1378 — solo llega si hubo algo cancelado o devuelto; sin ella el
+    // cierre no cambia. Mantener alineado con `reversalsSection` del frontend
+    // (apps/frontend/.../pos/services/cash-session-report-print.service.ts).
+    const rv = r.reversals;
+    const reversalRows = (kind: string): string =>
+      rv.rows
+        .filter((o: any) => o.kind === kind)
+        .map(
+          (o: any) =>
+            table(row(`${o.unexplained > 0 ? '(!) ' : ''}#${o.order_number}`, fmt(o.total))) +
+            `<div class="csr-empty">${esc(o.reason || 'Sin motivo')}${o.unexplained > 0 ? ' · Sin explicación' : ''}</div>`,
+        )
+        .join('');
+    const reversalGroup = (label: string, group: any, kind: string): string =>
+      group.count > 0
+        ? table(
+            row(`${label} (${group.count})`, fmt(group.total), 'csr-strong') +
+              row('Impuesto', fmt(group.tax), 'csr-sub'),
+          ) + (rv.show_detail ? reversalRows(kind) : '')
+        : '';
+    const reversalsHtml = rv
+      ? block(
+          'Canceladas y devueltas',
+          reversalGroup('Canceladas', rv.cancellations, 'cancellation') +
+            reversalGroup('Devueltas', rv.refunds, 'refund') +
+            (rv.show_detail && rv.more > 0 ? empty(`y ${rv.more} más`) : '') +
+            (rv.in_both > 0 ? empty(inBothGroupsNote(rv.in_both)) : '') +
+            (rv.unassigned > 0 ? empty(unassignedNote(rv.unassigned)) : '') +
+            table(
+              (rv.money.cash_out > 0
+                ? row('Salió de la caja en efectivo', fmt(rv.money.cash_out))
+                : '') +
+                (rv.money.other_out > 0
+                  ? row('Devuelto por otros medios', fmt(rv.money.other_out))
+                  : '') +
+                (rv.money.cash_due > 0
+                  ? row('Efectivo por salir de caja', fmt(rv.money.cash_due))
+                  : '') +
+                (rv.money.to_return > 0
+                  ? row('Pendiente por devolver', fmt(rv.money.to_return))
+                  : '') +
+                (rv.money.unrecorded_cash > 0
+                  ? row('Efectivo devuelto sin salida de caja registrada', fmt(rv.money.unrecorded_cash))
+                  : '') +
+                (rv.money.never_entered > 0
+                  ? row('Cancelado sin cobrar (nunca entró)', fmt(rv.money.never_entered))
+                  : ''),
+            ) +
+            (rv.unexplained.count > 0
+              ? `<div class="csr-note">${esc(
+                  `(!) ${rv.unexplained.count} ${rv.unexplained.count === 1 ? 'entregado' : 'entregados'} sin explicación: `,
+                )}${fmt(rv.unexplained.total)}</div>`
+              : ''),
+        )
+      : r.reversals_failed
+        ? block('Canceladas y devueltas', empty(REVERSALS_FAILED_NOTE))
+        : '';
+
     return `
       <div class="print-section section-cash-session-report" data-section-id="${esc(sid)}">
         ${header}
-        ${top}
-        ${productsHtml}
+        ${top}${reversalsHtml}${productsHtml}
         ${block('Descuentos', discounts)}
         <div class="csr-meta csr-printed">Impreso: ${esc(r.printed_at_formatted || '')}</div>
         <div class="csr-sign"><div>Firma cajero</div><div>Firma supervisor</div></div>

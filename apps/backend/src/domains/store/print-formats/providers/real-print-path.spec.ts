@@ -579,7 +579,8 @@ describe('carril real de impresión: leer o fallar, nunca fabricar', () => {
       created_at: new Date('2026-08-25T07:30:00.000Z'),
       status: 'dispatched',
       notes: null,
-      total_to_collect: 1250000,
+      // Guardado antes de que el cliente abonara 200.000.
+      total_to_collect: 1450000,
       total_collected: 0,
       // C.3 (fix 2026-09-14): la relacion real es `vehicle` (singular); el
       // fixture reflejaba el mismo nombre equivocado que el provider, asi
@@ -607,7 +608,24 @@ describe('carril real de impresión: leer o fallar, nunca fabricar', () => {
         },
       ],
     });
-    const prisma = { dispatch_routes: { findFirst } } as any;
+    const prisma = {
+      dispatch_routes: { findFirst },
+      // El total de una ruta abierta sale del saldo vivo de sus órdenes.
+      dispatch_route_stops: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            route_id: 5,
+            status: 'pending',
+            result: null,
+            dispatch_note: {
+              grand_total: 1450000,
+              order_id: 7,
+              order: { remaining_balance: 1250000 },
+            },
+          },
+        ]),
+      },
+    } as any;
     const p = new DispatchRouteDataProvider(prisma);
 
     const data = await p.fetchDocumentData(10, 5);

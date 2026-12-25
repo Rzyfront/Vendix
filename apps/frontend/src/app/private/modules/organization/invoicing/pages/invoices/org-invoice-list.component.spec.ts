@@ -296,12 +296,16 @@ describe('OrgInvoiceListComponent (F-08, F-13)', () => {
       expect(service.getRefundOptions).toHaveBeenCalledWith(11);
       expect(service.createNote).not.toHaveBeenCalled();
       expect(confirm().disabled).toBeTrue();
+      const question = (fixture.nativeElement as HTMLElement).querySelector(
+        'vendix-note-refund-question',
+      ) as HTMLElement & { fullInvoice?: boolean };
+      expect(question.fullInvoice).toBeTrue();
 
-      cmp.refundAnswers.set([{ refund_id: 31, is_included: false }]);
+      cmp.refundAnswers.set([{ refund_id: 31, is_included: true }]);
       fixture.detectChanges();
       confirm().click();
       expect(service.createNote).toHaveBeenCalledWith(11, 'credit', {
-        refund_answers: [{ refund_id: 31, is_included: false }],
+        refund_answers: [{ refund_id: 31, is_included: true }],
       });
       fixture.detectChanges();
       expect(confirm()).toBeNull();

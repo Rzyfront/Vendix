@@ -51,6 +51,7 @@ import {
   taxUpdatePayload,
 } from './product-tax-plan.util';
 import {
+  franchiseQuestion,
   NOT_VAT_RESPONSIBLE,
   type ProductTaxChange,
   type ProductTaxReviewItem,
@@ -147,8 +148,10 @@ export interface TaxReviewContext {
 type Doubt = {
   text: string;
   for: 'contador' | 'tienda';
-  /** Se responde una vez por negocio, no producto por producto. */
+  /** Falta la respuesta sobre el negocio, que sirve para toda la carta. */
   business?: boolean;
+  /** Esa respuesta basta: no hay nada propio de este producto por confirmar. */
+  only_business?: boolean;
 };
 
 /**
@@ -268,6 +271,7 @@ export class ProductTaxReviewService {
       total,
       reviewed: products.length,
       next_after_id: page.length > limit ? products[limit - 1].id : null,
+      franchise_question: askFranchise(context),
       items,
     };
   }
@@ -304,6 +308,8 @@ export class ProductTaxReviewService {
       current: describeProductTaxState(taxStateOf(product)),
       recent_sales: 0,
       condition_ok: proposal?.condition_ok === true,
+      not_franchise: proposal?.not_franchise === true,
+      vat_not_allowed: !context.charges_iva && chargesVat(product),
       lowers: false,
       name_extra: [],
     };
@@ -321,6 +327,7 @@ export class ProductTaxReviewService {
         doubt: null,
         doubt_for: null,
         asks_business: false,
+        asks_product: false,
         change: null,
       };
     }
@@ -361,6 +368,8 @@ export class ProductTaxReviewService {
       doubt: status === 'correcto' ? null : (doubt?.text ?? null),
       doubt_for: status === 'correcto' ? null : (doubt?.for ?? null),
       asks_business: status !== 'correcto' && doubt?.business === true,
+      asks_product:
+        status !== 'correcto' && !!doubt && doubt.only_business !== true,
       change,
     };
   }
@@ -874,21 +883,54 @@ export class ProductTaxReviewService {
         );
       }
     }
-    if (proposal?.condition_ok) return null;
-    const condition = category.data.condition;
+    const dish =
+      wantedKind === 'prepared' &&
+      kind === 'prepared' &&
+      tax.data.tax_type === 'inc';
+    const own = proposal?.condition_ok
+      ? null
+      : this.productDoubt(product, found, current, dish);
+    // La franquicia cambia el impuesto de toda la carta, también de cafetería y
+    // bar, cuya condición en la tabla no la nombra.
+    const franchise =
+      dish &&
+      confidence !== 'alta' &&
+      !proposal?.not_franchise &&
+      !(proposal?.condition_ok && FRANCHISE.test(category.data.condition ?? ''));
+    if (!franchise) return own;
+    return own
+      ? { ...own, business: true }
+      : {
+          for: 'tienda',
+          text: askFranchise(context),
+          business: true,
+          only_business: true,
+        };
+  }
+
+  /** Lo que solo la persona sabe de este producto y no de su negocio. */
+  private productDoubt(
+    product: TaxReviewProduct,
+    found: NonNullable<ReturnType<ProductTaxReviewService['suggest']>>,
+    current: string,
+    dish: boolean,
+  ): Doubt | null {
+    const { suggestion, confidence } = found;
+    const { category, tax } = suggestion;
+    const condition = dish
+      ? dishCondition(category.data.condition)
+      : category.data.condition;
     const ask = (text: string): Doubt => ({
       for: 'tienda',
       text: [text, condition].filter(Boolean).join(' '),
     });
-    // La condición de un plato (la franquicia) es del negocio entero.
-    const business = !!condition && wantedKind === 'prepared' && kind === 'prepared';
     const wanted = officialTaxKey(tax.data);
     // Una palabra de más puede sacar al producto de un trato especial, no de la
     // tarifa general. Un plato se reconoce por su tipo, no por cómo se llame.
     if (
       found.extra.length &&
       wanted !== GENERAL_TAX_KEY &&
-      wantedKind !== 'prepared'
+      fiscalCodeKind(category.code) !== 'prepared'
     ) {
       return ask(
         `Su nombre también dice «${found.extra.join('», «')}». Confirma que es «${category.name}» antes de cambiarlo.`,
@@ -900,15 +942,15 @@ export class ProductTaxReviewService {
           `Está clasificado como «${category.name}», pero hoy tiene otro impuesto y quizá alguien lo corrigió. Confirma que sí es «${category.name}» antes de bajárselo.`,
         );
       }
-      return {
-        ...ask(
+      // Un plato sin condición propia solo depende de la respuesta del negocio.
+      if (!dish || condition) {
+        return ask(
           `El cambio le baja el impuesto. Confirma que es «${category.name}» antes de hacerlo.`,
-        ),
-        business,
-      };
+        );
+      }
     }
     if (condition && (confidence !== 'alta' || /\buvt\b/i.test(condition))) {
-      return { ...ask('Confirma esto antes de cambiarlo:'), business };
+      return ask('Confirma esto antes de cambiarlo:');
     }
     return null;
   }
@@ -1110,6 +1152,37 @@ function taxStatus(current: string, wanted: string | null): TaxReviewStatus {
     ? 'excluido_vs_exento'
     : 'no_corresponde';
 }
+
+const FRANCHISE = /franquicia/i;
+
+/**
+ * La condición de un plato sin lo que no depende del producto: la franquicia se
+ * pregunta aparte, una vez, y si la tienda cobra consumo ya se comprobó.
+ */
+function dishCondition(condition: string | null): string | null {
+  const own = (condition ?? '')
+    .split(/(?<=\.)\s+/)
+    .filter(
+      (sentence) =>
+        !FRANCHISE.test(sentence) && !/responsable del?\b.*consumo/i.test(sentence),
+    )
+    .join(' ')
+    .trim();
+  return own || null;
+}
+
+const askFranchise = ({ official }: TaxReviewContext) =>
+  franchiseQuestion(
+    official.find((row) => row.category.code === 'FRANQUICIA')?.tax.name ?? null,
+  );
+
+/** Tiene un IVA mayor que cero: la misma señal que rechaza la venta. */
+const chargesVat = (product: TaxPlanProduct) =>
+  product.assignments.some(
+    ({ category }) =>
+      (category.tax_type ?? '').toLowerCase() === 'iva' &&
+      category.tax_rates.some((row) => Number(row.rate) > 0),
+  );
 
 const matchReason = (phrase: string) =>
   `Coincide con «${phrase}» de la tabla oficial.`;

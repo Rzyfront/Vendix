@@ -60,8 +60,9 @@ describe('SaleReversalsComponent', () => {
 
   async function open(is_restaurant = true, url = '/', total = 1, refreshes = 0) {
     api = jasmine.createSpyObj<AnalyticsService>('AnalyticsService', [
-      'getSaleReversalsSummary', 'getSaleReversalsList', 'exportReport',
+      'getSaleReversalsSummary', 'getSaleReversalsList', 'exportReport', 'getCashSessionOptions',
     ]);
+    api.getCashSessionOptions.and.returnValue(of([]));
     api.getSaleReversalsSummary.and.returnValue(of({ success: true, data: summary(is_restaurant) }) as never);
     api.getSaleReversalsList.and.callFake(((q: { view: string }) =>
       of({
@@ -145,6 +146,57 @@ describe('SaleReversalsComponent', () => {
     component.exportReport();
     expect(api.exportReport).toHaveBeenCalledOnceWith('financial/reversals', expected as never);
     expect(download).toHaveBeenCalled();
+  });
+
+  it('desde el cierre llega filtrado por la sesión de caja, y todo se pide con ella (QUI-1378)', async () => {
+    const component = await open(true, '/?cash_session_id=77&unexplained=true');
+    const expected = jasmine.objectContaining({ cash_session_id: '77', unexplained: 'true' });
+    expect(api.getSaleReversalsSummary.calls.mostRecent().args[0]).toEqual(expected as never);
+    expect(api.getSaleReversalsList.calls.mostRecent().args[0]).toEqual(expected as never);
+    component.exportReport();
+    expect(api.exportReport).toHaveBeenCalledOnceWith('financial/reversals', expected as never);
+    expect(download.calls.mostRecent().args[1]).toEqual({
+      base: 'devoluciones_y_cancelaciones_sesion_77', range: null,
+    });
+    // Una sesión no tiene ventas propias con qué comparar.
+    expect(text()).not.toContain('4,3 %');
+  });
+
+  it('filtra por estado de entrega y sin explicación, y «limpiar» lo quita (QUI-1378)', async () => {
+    const component = await open();
+    component.onFilterChange({
+      date_range_start: '2026-12-10', date_range_end: '2026-12-10', date_range_preset: 'custom',
+      cash_session_id: '77', delivery_state: ['delivered'], unexplained: 'true',
+    });
+    expect(api.getSaleReversalsList.calls.mostRecent().args[0]).toEqual(
+      jasmine.objectContaining({ cash_session_id: '77', delivery_state: 'delivered', unexplained: 'true' }) as never,
+    );
+    component.onFilterChange({
+      date_range_start: '2026-12-10', date_range_end: '2026-12-10', date_range_preset: 'custom',
+      cash_session_id: null, delivery_state: [], unexplained: null,
+    });
+    const last = api.getSaleReversalsList.calls.mostRecent().args[0] as unknown as Record<string, unknown>;
+    expect(last['cash_session_id']).toBeUndefined();
+    expect(last['unexplained']).toBeUndefined();
+  });
+
+  it('la sesión de caja y sus filtros también se conservan al volver de una orden (QUI-1378)', async () => {
+    const component = await open(true, '/?cash_session_id=77');
+    component.onFilterChange({
+      date_range_start: '2026-12-10', date_range_end: '2026-12-10', date_range_preset: 'custom',
+      cash_session_id: '77', delivery_state: ['delivered', 'prepared'], unexplained: 'true',
+    });
+    await fixture.whenStable();
+    const url = TestBed.inject(Router).url;
+    const before = api.getSaleReversalsList.calls.mostRecent().args[0];
+
+    fixture.destroy();
+    TestBed.resetTestingModule();
+    await open(true, url);
+    expect(api.getSaleReversalsList).toHaveBeenCalledOnceWith(before);
+    expect(before).toEqual(jasmine.objectContaining({
+      cash_session_id: '77', delivery_state: 'delivered,prepared', unexplained: 'true',
+    }) as never);
   });
 
   it('al volver de una orden conserva período, filtros, pestaña y página (QUI-1374)', async () => {

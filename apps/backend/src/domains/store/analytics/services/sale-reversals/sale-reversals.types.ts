@@ -27,6 +27,44 @@ export const FOOD_OUTCOME_LABELS: Record<FoodOutcome, string> = {
   returned: 'Volvió a inventario',
 };
 
+/** QUI-1378 — how far the product got; `null` = nothing was saved about it. */
+export const DELIVERY_STATES = ['not_prepared', 'prepared', 'delivered'] as const;
+export type DeliveryState = (typeof DELIVERY_STATES)[number];
+
+const DELIVERY_STATE_OF: Record<KitchenStage, DeliveryState> = {
+  before_send: 'not_prepared',
+  sent: 'prepared',
+  ready: 'prepared',
+  delivered: 'delivered',
+};
+
+export const deliveryStateOf = (stage: KitchenStage | null): DeliveryState | null =>
+  stage && DELIVERY_STATE_OF[stage];
+
+export const STAGE_STATE_LABELS: Record<KitchenStage, string> = {
+  before_send: 'No se preparó',
+  sent: 'Se envió a preparar',
+  ready: 'Se preparó',
+  delivered: 'Se entregó',
+};
+
+/** What a person says was done with a delivered and cancelled product. */
+export const EXPLAINED_OUTCOMES = ['returned', 'lost', 'other'] as const;
+export type ExplainedOutcome = (typeof EXPLAINED_OUTCOMES)[number];
+
+export const EXPLAINED_OUTCOME_LABELS: Record<ExplainedOutcome, string> = {
+  returned: 'Volvió a inventario',
+  lost: 'Se dio de baja o se perdió',
+  other: 'Otra explicación',
+};
+
+export interface ReversalExplanation {
+  outcome: ExplainedOutcome;
+  note: string | null;
+  by: string;
+  at: Date;
+}
+
 /** Rows a person can leave out of the report. */
 export type ReversalTag = 'test' | 'bulk' | 'automatic';
 
@@ -35,6 +73,13 @@ export interface RefundedItem {
   product_name: string;
   quantity: number;
   amount: number;
+  order_item_id: number;
+  tax: number;
+  stage: KitchenStage | null;
+  delivered_at: Date | null;
+  station: string | null;
+  /** `restock`, `write_off` or `no_return`: what the refund did with stock. */
+  inventory_action: string | null;
 }
 
 export interface ReversalRow {
@@ -53,6 +98,8 @@ export interface ReversalRow {
   amount: number;
   /** Same value before taxes and tip: only for the rate over sales. */
   base: number;
+  /** Taxes inside `amount`. */
+  tax: number;
   at: Date;
   reason: string | null;
   reason_category: ReversalReasonCategory;
@@ -62,13 +109,37 @@ export interface ReversalRow {
   delivered_at: Date | null;
   delivered_by: string | null;
   food: FoodOutcome | null;
+  /** Kitchen or bar station that prepared it. */
+  station: string | null;
+  /** Delivered and cancelled without a clear reason, and nobody explained it. */
+  unexplained: boolean;
+  explanation: ReversalExplanation | null;
   /** Recipe / purchase cost; `null` when the sale line has no cost. */
   cost: number | null;
   refund_id: number | null;
   refund_method: string | null;
+  /** The methods behind «Medio de pago original», when they are known. */
+  refund_paid_by: string[];
+  /** Money of the refund given back by methods other than cash. */
+  refund_other: number;
+  /** Money of the refund given back in cash. */
+  refund_cash: number;
+  /** Part of that cash without its movement in any cash session. */
+  refund_unrecorded: number;
   /** Minutes between collecting the sale and giving the money back. */
   minutes_since_payment: number | null;
   items: RefundedItem[];
+}
+
+export interface SalePayment {
+  /** `null` = collected in Cartera, without a payment of the sale. */
+  id: number | null;
+  at: Date | null;
+  amount: number;
+  method: string | null;
+  is_cash: boolean;
+  /** Somebody voided the payment then, apart from cancelling its order. */
+  voided_at?: Date | null;
 }
 
 export interface SaleContext {
@@ -82,6 +153,10 @@ export interface SaleContext {
   collector: ReversalPerson | null;
   paid_at: Date | null;
   payment_methods: string[];
+  /** Money received for the sale, to know what had really entered. */
+  payments: SalePayment[];
+  /** What cancelling the sale gave back, each time it was cancelled. */
+  given_back: { at: Date; amount: number }[];
   paid_in_cash: boolean;
   table_name: string | null;
   /** Closings of the cash sessions the sale went through. */

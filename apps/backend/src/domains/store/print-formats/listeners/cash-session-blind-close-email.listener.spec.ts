@@ -194,6 +194,72 @@ describe('buildBlindCloseEmail — detalle del ticket de cierre (QUI-1171)', () 
   });
 });
 
+describe('buildBlindCloseEmail — canceladas y devueltas (QUI-1378)', () => {
+  const REVERSALS: NonNullable<CashSessionCloseReport['reversals']> = {
+    cancellations: { count: 17, total: 90000, tax: 4200 },
+    refunds: { count: 1, total: 10000, tax: 1597 },
+    money: { cash_out: 10000, other_out: 0, never_entered: 80000, unrecorded_cash: 0, to_return: 0, cash_due: 0 },
+    in_both: 2,
+    unassigned: 0,
+    unexplained: { count: 1, total: 25000 },
+    show_detail: true,
+    rows: [
+      { kind: 'cancellation', order_id: 8, order_number: 'POS-0008', at: '2026-12-06T18:00:00.000Z', total: 25000, reason: null, unexplained: 1 },
+      { kind: 'refund', order_id: 9, order_number: 'POS-0009', at: '2026-12-06T19:00:00.000Z', total: 10000, reason: '<b>Frío</b>', unexplained: 0 },
+    ],
+    more: 3,
+  };
+  const text = (reversals?: typeof REVERSALS) =>
+    buildBlindCloseEmail({
+      report: { ...REPORT, reversals }, storeName: 'T', openedAt: 'a', closedAt: 'b',
+    }).text;
+
+  it('trae cantidad, valor, impuesto, listado corto y lo que falta explicar', () => {
+    const body = text(REVERSALS);
+    expect(body).toContain('Canceladas (17): $90.000 · Impuesto: $4.200');
+    // Two different figures cannot share the name.
+    expect(body).toContain('Cobradas y luego anuladas (');
+    expect(body).not.toContain('Órdenes canceladas (');
+    expect(body).toContain('- #POS-0008: $25.000 · Sin motivo · Sin explicación');
+    expect(body).toContain('Devueltas (1): $10.000 · Impuesto: $1.597');
+    // Only one figure of what was given back.
+    expect(body).not.toContain('Devoluciones (');
+    expect(body).not.toContain('Impuesto reembolsado');
+    expect(body).toContain('y 3 más');
+    expect(body).toContain('2 órdenes están en los dos grupos: no las sumes dos veces');
+    expect(body).toContain('Cancelado sin cobrar (nunca entró): $80.000');
+    expect(body).toContain('Entregados sin explicación (1): $25.000');
+  });
+
+  it('solo totales: sin listado y con el total completo', () => {
+    const body = text({ ...REVERSALS, show_detail: false });
+    expect(body).toContain('Canceladas (17): $90.000');
+    expect(body).not.toContain('#POS-0008');
+    expect(body).not.toContain('y 3 más');
+  });
+
+  it('dice aparte lo que falta devolver y el efectivo que no ha salido de caja', () => {
+    const body = text({ ...REVERSALS, money: { ...REVERSALS.money, to_return: 100000, cash_due: 50000 } });
+    expect(body).toContain('Pendiente por devolver: $100.000');
+    expect(body).toContain('Efectivo por salir de caja: $50.000');
+    expect(text(REVERSALS)).not.toMatch(/Pendiente por devolver|Efectivo por salir de caja/);
+  });
+
+  it('sin nada cancelado ni devuelto el correo no cambia', () => {
+    expect(text()).not.toContain('CANCELADAS Y DEVUELTAS');
+  });
+
+  it('dice si no se pudieron cargar y si alguna no tiene caja', () => {
+    const failed = buildBlindCloseEmail({
+      report: { ...REPORT, reversals_failed: true }, storeName: 'T', openedAt: 'a', closedAt: 'b',
+    }).text;
+    expect(failed).toContain('No se pudieron cargar las canceladas y devueltas');
+    expect(failed).toContain('Devoluciones (1): $10.000');
+    expect(text({ ...REVERSALS, unassigned: 1 })).toContain('1 cancelación o devolución de este turno no tiene caja identificada');
+    expect(text(REVERSALS)).not.toContain('caja identificada');
+  });
+});
+
 describe('CashSessionBlindCloseEmailListener (QUI-1171)', () => {
   const setup = (overrides: {
     owners?: { email: string | null }[];

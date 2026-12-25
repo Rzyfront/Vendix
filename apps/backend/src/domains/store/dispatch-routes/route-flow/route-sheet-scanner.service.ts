@@ -219,6 +219,7 @@ export class RouteSheetScannerService implements OnModuleInit {
         dispatch_note: {
           select: {
             dispatch_number: true,
+            order_id: true,
             grand_total: true,
             // Live payment signals: the review must know which stops are
             // already paid (never collected) and what is really owed.
@@ -283,6 +284,13 @@ export class RouteSheetScannerService implements OnModuleInit {
               collected_amount: Number(resolved.collected_amount ?? 0),
               is_prepaid: deriveStopIsPrepaid(resolved),
               pending_amount: derivePendingAmount(resolved),
+              // Several rows of one order share its balance: the review
+              // discounts it row by row, as the confirm does (QUI-1376).
+              order_id: resolved.dispatch_note?.order_id ?? null,
+              order_balance:
+                resolved.dispatch_note?.order?.remaining_balance == null
+                  ? null
+                  : Number(resolved.dispatch_note.order.remaining_balance),
               card_due_amount: resolveNoteCardTerminalDue(resolved.dispatch_note),
             }
           : null,
