@@ -2,7 +2,9 @@ import { ChangeDetectionStrategy, Component, computed, inject, viewChild } from 
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router } from '@angular/router';
 
+import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import {
+  AlertBannerComponent,
   BadgeComponent,
   IconComponent,
   StickyHeaderComponent,
@@ -11,6 +13,7 @@ import type { StickyHeaderActionButton } from '../../../../../shared/components'
 import { SETTING_QUERY_PARAM } from '../../settings/center/settings-link';
 import { ChannelsComponent } from '../channels/channels.component';
 import { MessagingChannelCardsComponent } from '../channels/messaging-channels/messaging-channel-cards.component';
+import { McpPanelComponent } from '../mcp/mcp-panel.component';
 import {
   CONNECTION_STATE_VIEW,
   CONNECTOR_QUERY_PARAM,
@@ -31,9 +34,11 @@ import {
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    AlertBannerComponent,
     BadgeComponent,
     ChannelsComponent,
     IconComponent,
+    McpPanelComponent,
     MessagingChannelCardsComponent,
     StickyHeaderComponent,
   ],
@@ -90,16 +95,27 @@ import {
       >
         <app-messaging-channel-cards [show]="active() === 'correo' ? 'email' : 'sms'" />
       </div>
+      @if (allowed('ia')) {
+        <div [class.hidden]="active() !== 'ia'" data-testid="panel-ia">
+          <app-mcp-panel />
+        </div>
+      } @else if (active() === 'ia') {
+        <app-alert-banner variant="warning" icon="lock" tone="token">
+          No tienes acceso a esta conexión. Pídelo a quien administra la tienda.
+        </app-alert-banner>
+      }
     </section>
   `,
 })
 export class ConnectorsComponent {
   private readonly router = inject(Router);
   private readonly route = inject(ActivatedRoute);
+  private readonly auth = inject(AuthFacade);
   private readonly query = toSignal(this.route.queryParamMap, { initialValue: null });
 
   private readonly whatsapp = viewChild.required(ChannelsComponent);
   private readonly messaging = viewChild.required(MessagingChannelCardsComponent);
+  private readonly mcp = viewChild(McpPanelComponent);
 
   protected readonly active = computed(() =>
     requestedConnector(
@@ -112,10 +128,11 @@ export class ConnectorsComponent {
     whatsapp: this.whatsapp().connection(),
     mensajes: this.messaging().smsConnection(),
     correo: this.messaging().emailConnection(),
+    ia: this.mcp()?.connection() ?? 'unknown',
   }));
 
   protected readonly connectors = computed(() =>
-    CONNECTORS.map((connector) => ({
+    CONNECTORS.filter(({ id }) => this.allowed(id)).map((connector) => ({
       ...connector,
       state: CONNECTION_STATE_VIEW[this.states()[connector.id]],
     })),
@@ -131,6 +148,11 @@ export class ConnectorsComponent {
     },
   ]);
 
+  protected allowed(id: ConnectorId): boolean {
+    const permission = CONNECTORS.find((connector) => connector.id === id)?.permission;
+    return !permission || this.auth.hasPermission(permission);
+  }
+
   protected open(id: ConnectorId): void {
     void this.router.navigate([], {
       relativeTo: this.route,
@@ -142,6 +164,15 @@ export class ConnectorsComponent {
 
   /** Only the open type, so what is being typed in another one is not lost. */
   protected refresh(): void {
-    void (this.active() === 'whatsapp' ? this.whatsapp().loadState() : this.messaging().load());
+    switch (this.active()) {
+      case 'whatsapp':
+        void this.whatsapp().loadState();
+        break;
+      case 'ia':
+        this.mcp()?.load();
+        break;
+      default:
+        void this.messaging().load();
+    }
   }
 }

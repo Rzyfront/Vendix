@@ -1372,6 +1372,22 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         ],
       },
       {
+        // Same screen as «Conexiones»; apart because it asks for its own permission.
+        id: 'conexion-ia',
+        label: 'Inteligencia artificial (MCP)',
+        tab: { id: 'conexiones', label: 'Conexiones' },
+        hosted: true,
+        menu: '/admin/integrations/connectors',
+        route: '/admin/integrations/connectors',
+        permissionAnyOf: ['store:integrations:mcp'],
+        settings: [
+          {
+            id: 'conector-ia', name: 'Inteligencia artificial (MCP)', hint: 'Consulta tu tienda desde Claude y otros programas',
+            keywords: 'mcp claude chatgpt ia llave conectar asistente externo',
+          },
+        ],
+      },
+      {
         id: 'correo',
         label: 'Correo de la Bandeja',
         hosted: true,

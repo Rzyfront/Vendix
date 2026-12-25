@@ -597,6 +597,24 @@ export const MCP_DIRECT_ACTIONS = [
   'get_receivables_aging',
 ] as const;
 
+/** Su nombre en la actividad y en el programa de la persona. */
+export const MCP_DIRECT_TITLES: Readonly<
+  Record<(typeof MCP_DIRECT_ACTIONS)[number], string>
+> = {
+  get_business_snapshot: 'Resumen del negocio',
+  get_sales_report: 'Reporte de ventas',
+  get_top_products: 'Productos más vendidos',
+  find_products: 'Buscar productos',
+  get_product: 'Detalle de un producto',
+  get_stock_levels: 'Existencias',
+  list_orders: 'Órdenes',
+  get_order: 'Detalle de una orden',
+  find_customer: 'Buscar un cliente',
+  list_purchase_orders: 'Órdenes de compra',
+  list_expenses: 'Gastos',
+  get_receivables_aging: 'Cartera por edades',
+};
+
 const GROUP_BY_ACTION: ReadonlyMap<string, McpActionGroup> = new Map(
   (Object.entries(GROUPS) as [McpActionGroup, readonly string[]][]).flatMap(
     ([group, names]) => names.map((name) => [name, group] as const),
