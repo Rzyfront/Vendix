@@ -1,7 +1,9 @@
 import { IMPORT_MAX_ROWS } from '../contracts/import-decisions';
 import type { ImportRunStatus } from '../contracts/imports-contract';
-import { importRowLimitMessage, type ImportRowLimit } from '../extract/tabular/tabular-limits';
+import { selectAnalysisSources, type FastLaneSourceRow } from '../analysis/analysis-sources';
+import { importRowLimitMessage, importRunRowLimit, type ImportRowLimit } from '../extract/tabular/tabular-limits';
 import type { ImportRowLedger } from '../normalize/row-ledger';
+import { importPendingAnalysis, type StagingRunRecord } from '../staging/staging.types';
 
 /**
  * Statuses of the previous part that let the next one load (§12.1 «Orden de
@@ -21,6 +23,63 @@ export const IMPORT_SPLIT_PREVIOUS_DONE: readonly ImportRunStatus[] = [
 
 /** Copy of 409 `IMPORT_SPLIT_ORDER` (§14.9). */
 export const IMPORT_SPLIT_ORDER_MESSAGE = 'Carga primero la parte 1';
+
+/**
+ * What changed for the person when the relations of part 2 were resolved
+ * again, or `null` when they would load what they already saw. `before` and
+ * `after`: rows that load; from some to none, «Importar» turns into «Guardar
+ * archivo».
+ */
+export function importSplitReviewChanges(c: { new_errors: number; now_loading: number; before: number; after: number }): string | null {
+  const rows = (n: number, one: string, many: string) => (n === 1 ? `1 fila ${one}` : `${importSplitCount(n)} filas ${many}`);
+  const said = [
+    ...(c.now_loading > 0 ? [rows(c.now_loading, 'que no entraba ahora sí se cargará', 'que no entraban ahora sí se cargarán')] : []),
+    ...(c.new_errors > 0 ? [rows(c.new_errors, 'quedó con error', 'quedaron con error')] : []),
+    ...(c.before > 0 && c.after === 0 ? ['ya no queda ninguna fila por cargar'] : []),
+  ];
+  return said.length ? said.join('; ') : null;
+}
+
+// ─── Reading cap of a run (§12.1 point 1), pure ───────────────────────────
+
+/** Files an analysis can read: uploaded, or sent to S3 and not checked yet. */
+export const IMPORT_COUNTED_STORAGE: readonly string[] = ['stored', 'pending_upload'];
+
+/** What the reading cap needs of a file. */
+export type ImportCountedSource = Pick<FastLaneSourceRow, 'id' | 'origin_ref' | 'row_count_estimate'> & { storage_status: string };
+
+/**
+ * The reading cap of a run over ALL its files together: never one a corrected
+ * file replaced, nor one that could not be read. The guards of «Analizar» and
+ * «Dividir» and the screen both read it here, so what is refused is always
+ * explained. `source_id`: the biggest file, where the screen shows it;
+ * `message`: why it stops, also while «Dividir» may still solve it.
+ */
+export function importFilesRowLimit(
+  run: Pick<StagingRunRecord, 'context' | 'error_detail'>,
+  sources: readonly ImportCountedSource[],
+): { files: number; source_id: number | null; limit: ImportRowLimit | undefined; message: string | null } {
+  const counted = sources.filter((s) => IMPORT_COUNTED_STORAGE.includes(s.storage_status));
+  const pending = importPendingAnalysis(run);
+  const failures = (run.error_detail as { sources?: unknown } | null)?.sources;
+  const failed = new Set(
+    (Array.isArray(failures) ? failures : [])
+      .map((f) => (f as { source_id?: number } | null)?.source_id as number)
+      .filter((id) => !pending.includes(id)),
+  );
+  // 0 = no file: only the ones left waiting are «new» here.
+  const { selected, kept } = selectAnalysisSources(counted as unknown as FastLaneSourceRow[], [0, ...pending], new Set(), failed);
+  const live = [...selected, ...kept].filter((s) => !failed.has(s.id)).sort((a, b) => a.id - b.id);
+  const rows = (s: { row_count_estimate?: number | null }): number => s.row_count_estimate ?? 0;
+  const biggest = live.reduce<FastLaneSourceRow | null>((top, s) => (!top || rows(s) > rows(top) ? s : top), null);
+  const limit = importRunRowLimit(live.map((s) => s.row_count_estimate));
+  return {
+    files: counted.length,
+    source_id: biggest?.id ?? null,
+    limit,
+    message: limit ? (limit.reason ?? importRowLimitMessage(limit.rows, { files: live.filter((s) => rows(s) > 0).length })) : null,
+  };
+}
 
 // ─── Cut rules (§12.1), pure ───────────────────────────────────────────────
 

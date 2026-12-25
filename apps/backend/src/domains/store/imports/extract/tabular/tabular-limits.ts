@@ -189,8 +189,10 @@ export function importRunRowLimit(
 ): ImportRowLimit | undefined {
   let total = 0;
   let atLeast = false;
+  let files = 0;
   for (const source of rowsBySource) {
     if (source == null) continue;
+    if ((typeof source === 'number' ? source : source.rows) > 0) files++;
     if (typeof source === 'number') {
       total += source;
     } else {
@@ -198,7 +200,7 @@ export function importRunRowLimit(
       atLeast ||= !!source.atLeast;
     }
   }
-  return importRowLimit(total, { atLeast });
+  return importRowLimit(total, { atLeast, files });
 }
 
 /** How a row count was obtained. */
@@ -207,6 +209,8 @@ export interface ImportRowCount {
   atLeast?: boolean;
   /** Cap shown in the message; `IMPORT_MAX_ROWS` by default. */
   max?: number;
+  /** Files with rows the count adds up; 1 by default. */
+  files?: number;
 }
 
 /** Copy of §14.9 (`row_limit`), with the real count. */
@@ -216,6 +220,9 @@ export function importRowLimitMessage(rows: number, count: ImportRowCount = {}):
   // at or below it means blank rows in between and an unknown total.
   if (count.atLeast && rows <= IMPORT_SPLIT_MAX_ROWS) {
     return `Tu archivo tiene datos más allá de la fila ${formatImportCount(IMPORT_SPLIT_MAX_ROWS)}, con muchas filas en blanco en medio. Quita las filas en blanco (o divide el archivo) y vuelve a subirlo`;
+  }
+  if ((count.files ?? 1) > 1) {
+    return `Tus ${count.files} archivos suman ${shown} filas y podemos leer hasta ${formatImportCount(count.max ?? IMPORT_MAX_ROWS)} por importación. Quita alguno y súbelo en otra importación`;
   }
   return `Tu archivo tiene ${shown} filas y podemos leer hasta ${formatImportCount(count.max ?? IMPORT_MAX_ROWS)}. Divide el archivo y súbelo por partes`;
 }

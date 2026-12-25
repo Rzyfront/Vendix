@@ -74,7 +74,7 @@ import { ImportDuplicateFileCheck, type ImportDuplicateOf } from '../ingest/dupl
 import { ImportRowOutcomesService } from '../outcomes/import-row-outcomes.service';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { toImportRunStatus } from '../runs/import-run.view';
-import { IMPORT_SPLIT_PREVIOUS_DONE } from '../split/import-split.rules';
+import { IMPORT_SPLIT_PREVIOUS_DONE, importFilesRowLimit } from '../split/import-split.rules';
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
 import { ImportStagingDecisionsService, type StagingDecisionRecord } from './import-staging-decisions.service';
 import { IMPORT_LOOKUPS, ImportStagingRepository, importLookupBy, type StagingRowCount, type StagingTenant } from './import-staging.repository';
@@ -1040,8 +1040,10 @@ export class ImportRunViewService {
   }
 
   /**
-   * The files with their `row_limit`: the one over the reading cap by itself,
-   * or the biggest one when what is over the cap is the run as a whole.
+   * The files with their `row_limit`. Until they are read, the cap counts them
+   * all together, as «Analizar» does, and the biggest one shows it. After that,
+   * the one over the reading cap by itself, or the biggest one when what is
+   * over is the run as a whole.
    */
   private sourceViews(
     run: StagingRunRecord,
@@ -1052,7 +1054,10 @@ export class ImportRunViewService {
     const failures = sourceFailuresOf(run.error_detail);
     const pending = new Set(importPendingAnalysis(run));
     const stored = record(run.error_detail).row_limit as ImportRowLimit | undefined;
-    const views = sources.map((s) => this.sourceView(s, failures, pending.has(s.id), this.readLimitOf(run, s, stored), duplicates?.get(s.id)));
+    const unread = run.status === 'uploaded' || (run.status === 'analyzing' && !stored) ? importFilesRowLimit(run, sources) : null;
+    const limitOf = (s: StagingSourceRecord): ImportRowLimit | undefined =>
+      unread ? (s.id === unread.source_id ? unread.limit : undefined) : this.readLimitOf(s, stored);
+    const views = sources.map((s) => this.sourceView(s, failures, pending.has(s.id), limitOf(s), duplicates?.get(s.id)));
     const limit = stored ?? load;
     if (!limit || views.some((v) => v.row_limit)) return views;
     const replaced = new Set(sources.map((s) => /^replaces_source:(\d+)$/.exec(s.origin_ref ?? '')?.[1]).filter(Boolean));
@@ -1063,14 +1068,14 @@ export class ImportRunViewService {
   }
 
   /**
-   * `row_limit` of one file by its count (u2-10). Once divided it says so.
+   * `row_limit` of one file already read, by its count (u2-10). Once divided it says so.
    * An analysis asked to divide that ended without a limit found that what
    * the file loads fits in one import: its count alone says nothing any more.
    */
-  private readLimitOf(run: StagingRunRecord, s: StagingSourceRecord, stored?: ImportRowLimit): ImportRowLimit | undefined {
+  private readLimitOf(s: StagingSourceRecord, stored?: ImportRowLimit): ImportRowLimit | undefined {
     const limit = importRowLimit(s.row_count_estimate ?? 0);
     if (!limit || limit.can_split === false) return limit;
-    if (!stored) return run.status === 'uploaded' || run.status === 'analyzing' ? limit : undefined;
+    if (!stored) return undefined;
     if (stored.can_split === null) return limit;
     return { ...limit, can_split: stored.can_split, ...(stored.reason ? { reason: stored.reason } : {}) };
   }

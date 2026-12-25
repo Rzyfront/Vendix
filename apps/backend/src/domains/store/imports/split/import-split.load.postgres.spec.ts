@@ -11,7 +11,11 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../testing/destructive-e2e.guard';
+import { RecipesBulkImportHandler } from '../../bulk-import/handlers/recipes-bulk-import.handler';
 import { InventoryCostingModule } from '../../inventory/shared/inventory-costing.module';
+import { PriceTiersService } from '../../price-tiers/price-tiers.service';
+import { PriceTierOverridesImportTarget } from '../adapters/price-tier-overrides.import-target';
+import { RecipesImportTargetAdapter } from '../adapters/recipes-import-target.adapter';
 import { FakeRedis, FixedPermissions, ManualSignals } from '../apply/import-apply.fakes-spec';
 import { bulkImportApp } from '../apply/import-apply.module.fakes-spec';
 import { ImportApplyLockService } from '../apply/import-apply-lock.service';
@@ -54,7 +58,7 @@ interface SpecStore {
 }
 type Cells = (string | number)[];
 interface Sheet {
-  target: 'products' | 'inventory_adjustments';
+  target: 'products' | 'inventory_adjustments' | 'price_tier_overrides' | 'recipes';
   movement: MovementKind;
   fields: string[];
   rows: Cells[];
@@ -72,7 +76,7 @@ const INDEXES: string[] = [
 ];
 const PERMISSIONS = [
   'store:imports:use',
-  ...['products', 'inventory:adjustments'].flatMap((m) => [`store:${m}:create`, `store:${m}:update`]),
+  ...['products', 'inventory:adjustments', 'price-tiers', 'recipes'].flatMap((m) => [`store:${m}:create`, `store:${m}:update`]),
 ];
 
 const TAG = `${process.pid}${Date.now().toString(36)}`;
@@ -244,6 +248,10 @@ describeDestructiveE2E('u2-10 · las dos partes de una importación dividida, ca
     ({ app } = await bulkImportApp([InventoryCostingModule]));
     prisma = app.get(StorePrismaService, { strict: false });
     validation = app.get(ImportStagingValidationService, { strict: false });
+    // Targets a later delivery registers in the module.
+    const registry = app.get(ImportTargetRegistry, { strict: false });
+    if (!registry.has('price_tier_overrides')) registry.register(new PriceTierOverridesImportTarget(prisma, new PriceTiersService(prisma)));
+    if (!registry.has('recipes')) registry.registerF0(new RecipesImportTargetAdapter(app.get(RecipesBulkImportHandler, { strict: false }), prisma));
     for (const sql of INDEXES) await db().$executeRawUnsafe(sql);
   });
 
@@ -322,7 +330,12 @@ describeDestructiveE2E('u2-10 · las dos partes de una importación dividida, ca
     expect(await rowsOf(part1)).toHaveLength(3);
     expect((await rowsOf(part2)).map((r) => r.data.parent_sku)).toEqual(heads.map((h) => h[1]));
 
+    // Read alone, that sheet had no parent for its variants: with an error until part 1 loads.
+    expect((await rowsOf(part2)).map((r) => r.status)).toEqual(['error', 'error', 'error']);
     await load(a, part1);
+    const refused = await confirm(a, part2, (await current(part2)).revision).then(() => null, (e) => e);
+    expect(refused).toMatchObject({ errorCode: 'IMPORT_RUN_REVISION_CONFLICT' });
+    expect(refused.getResponse().details).toMatchObject({ now_loading: 3, new_errors: 0 });
     await load(a, part2);
     const saved = await productsIn(a);
     expect(saved.map((p) => [p.sku, p.product_variants.map((v: any) => [v.sku, Number(v.cost_price)])])).toEqual(heads.map((h) => [h[1], [[`${h[1]}-38`, 4_500]]]));
@@ -330,6 +343,54 @@ describeDestructiveE2E('u2-10 · las dos partes de una importación dividida, ca
     expect(levels.map((l: any) => [l.product_variant_id, Number(l.quantity_on_hand)]).sort()).toEqual(saved.map((p) => [p.product_variants[0].id, 2]).sort());
     const outcomes = await db().import_row_outcomes.findMany({ where: { run_id: part2.id } });
     expect(outcomes.map((o: any) => o.outcome)).toEqual(['created', 'created', 'created']);
+  });
+
+  it('una parte 2 que nació toda con error: «Guardar archivo» no termina cargando; avisa cuántas entran y el segundo clic las carga', async () => {
+    const a = await createStore('A');
+    const t = uid();
+    await db().price_tiers.create({ data: { store_id: a.store_id, name: 'Mayorista', kind: 'customer_tier', is_active: true } });
+    const skus = ['A', 'B', 'C'].map((n) => `${n}-${t}`);
+    const run = await review(a, [
+      productsSheet(skus.map((sku): Cells => [`Taza ${sku}`, sku, '', '', 9_000, 4_000])),
+      { target: 'price_tier_overrides', movement: 'create', fields: ['sku', 'price_tier', 'override_price'], rows: skus.map((sku) => [sku, 'Mayorista', 8_000]) },
+    ]);
+    const [part1, part2] = await divide(a, run);
+    expect((await rowsOf(part2)).map((r) => [r.data.sku, r.status])).toEqual(skus.map((sku) => [sku, 'error']));
+    await load(a, part1);
+
+    // The screen still offers only to keep the file.
+    expect(await see(a, part2)).toMatchObject({ confirm_mode: 'save_only', can_confirm: true });
+    const launch = app.get(ImportApplyLauncher, { strict: false }).launch as unknown as jest.Mock;
+    launch.mockClear();
+    const accepted = (await current(part2)).revision;
+    const error = await confirm(a, part2, accepted).then(() => null, (e) => e);
+    expect(error).toMatchObject({ errorCode: 'IMPORT_RUN_REVISION_CONFLICT' });
+    expect(error.getResponse().message).toContain('3 filas que no entraban ahora sí se cargarán');
+    expect(error.getResponse().details).toMatchObject({ now_loading: 3, new_errors: 0 });
+    expect(launch).not.toHaveBeenCalled();
+    expect(await current(part2)).toMatchObject({ status: 'ready', confirmed_at: null });
+    // What was accepted before is never enough.
+    await expect(confirm(a, part2, accepted)).rejects.toMatchObject({ errorCode: 'IMPORT_RUN_REVISION_CONFLICT' });
+
+    const seen = await see(a, part2);
+    expect(seen).toMatchObject({ confirm_mode: 'load', can_confirm: true });
+    await confirm(a, part2, seen.revision);
+    expect(await execute(a, part2)).toBe('completed');
+    const prices = await db().product_price_tier_overrides.findMany({ where: { product: { store_id: a.store_id } } });
+    expect(prices.map((p: any) => Number(p.override_price))).toEqual([8_000, 8_000, 8_000]);
+  });
+
+  it('una receta nunca queda entre las dos partes, aunque sus insumos estén salteados en la hoja', async () => {
+    const a = await createStore('A');
+    const dishes = ['Hamburguesa', 'Pizza', 'Ensalada'];
+    const lines = ['Pan', 'Queso', 'Salsa', 'Sal'].flatMap((component) => dishes.map((dish): Cells => [dish, component, 1]));
+    const run = await review(a, [{ target: 'recipes', movement: 'create', fields: ['recipe_product_name', 'component_name', 'quantity'], rows: lines }]);
+    const [part1, part2] = await divide(a, run);
+    const dishesOf = async (part: Run) => (await rowsOf(part)).map((r) => r.data.recipe_product_name);
+    const [first, second] = [await dishesOf(part1), await dishesOf(part2)];
+    expect(first.length + second.length).toBe(12);
+    expect(second.length).toBeGreaterThan(0);
+    for (const dish of dishes) expect([first, second].map((part) => part.filter((d) => d === dish).length).sort()).toEqual([0, 4]);
   });
 
   it('una hoja que mezcla SKU padre y nombres repetidos se agrupa en cada parte como en la hoja entera', async () => {

@@ -17,7 +17,7 @@ import type { ImportAnalysisContext } from '../analysis/import-analysis-pipeline
 import { ImportSourceDisposalService } from '../cleanup/import-source-disposal.service';
 import { MemoryVersionedS3 } from '../cleanup/testing/import-cleanup-memory.double';
 import { ImportApplyRepository } from '../apply/import-apply.repository';
-import { IMPORT_MAX_ROWS } from '../contracts/import-decisions';
+import { IMPORT_ALL_OR_NOTHING_TARGETS, IMPORT_MAX_ROWS } from '../contracts/import-decisions';
 import { useImportScope } from '../contracts/testing/import-scope.testing';
 import { importSourceS3Key } from '../contracts/imports-contract';
 import { importLoadRowLimit, importRowLimit, importRowLimitOptions } from '../extract/tabular/tabular-limits';
@@ -267,7 +267,9 @@ function unitHarness(
     sibling?: any;
     /** Rows in the preview. */
     staged?: number;
+    /** Rows with an error, and the ones that load, before and after resolving again. */
     errorIds?: bigint[][];
+    loadIds?: bigint[][];
     tables?: any[];
     decisions?: any[];
     s3?: any;
@@ -275,6 +277,7 @@ function unitHarness(
 ) {
   const run = runRecord(opts.run);
   const errorIds = [...(opts.errorIds ?? [[], []])];
+  const loadIds = [...(opts.loadIds ?? [[900n], [900n]])];
   const sources = (opts.sources ?? [{ row_count_estimate: opts.rows ?? 0 }]).map((s, i) => ({ id: i + 1, storage_status: 'stored', ...s }));
   const prisma = {
     import_runs: {
@@ -290,7 +293,10 @@ function unitHarness(
     },
     import_tables: { findMany: jest.fn(async () => opts.tables ?? []) },
     import_staging_rows: {
-      findMany: jest.fn(async () => (errorIds.shift() ?? []).map((id) => ({ id }))),
+      findMany: jest.fn(async () => [
+        ...(errorIds.shift() ?? []).map((id) => ({ id, status: 'error', action: 'error' })),
+        ...(loadIds.shift() ?? []).map((id) => ({ id, status: 'valid', action: 'create' })),
+      ]),
       count: jest.fn(async () => opts.staged ?? 0),
     },
     withoutScope: jest.fn(),
@@ -511,6 +517,33 @@ describe('ImportSplitService · orden de carga (IMPORT_SPLIT_ORDER)', () => {
     });
   });
 
+  it('filas que estaban con error y ahora entran → 409 que dice cuántas: quien aceptó «Guardar archivo» no termina cargando', async () => {
+    const h = unitHarness({
+      run: part2,
+      previous: { public_id: 'p1', number: 4, status: 'completed' },
+      tables,
+      errorIds: [[1n, 2n, 3n], []],
+      loadIds: [[], [1n, 2n, 3n]],
+    });
+    const error = await rejectsWith(h.service.assertConfirmOrder(PUBLIC_ID), 'IMPORT_RUN_REVISION_CONFLICT');
+    expect(error.getResponse().message).toContain('3 filas que no entraban ahora sí se cargarán');
+    expect(error.getResponse().details).toMatchObject({ revision: 1, now_loading: 3, new_errors: 0 });
+    // Reviewed: the next «Importar» does not stop again.
+    expect(h.prisma.import_runs.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { context: { split_relations: 'completed:' } } }));
+  });
+
+  it('en una parte 2 mixta también avisa de la fila que se recupera, aunque las demás ya cargaran', async () => {
+    const h = unitHarness({ run: part2, previous: { public_id: 'p1', number: 4, status: 'completed' }, tables, errorIds: [[1n], []], loadIds: [[7n, 8n], [1n, 7n, 8n]] });
+    const error = await rejectsWith(h.service.assertConfirmOrder(PUBLIC_ID), 'IMPORT_RUN_REVISION_CONFLICT');
+    expect(error.getResponse().message).toContain('1 fila que no entraba ahora sí se cargará');
+  });
+
+  it('si ya no queda nada por cargar («Importar» pasa a «Guardar archivo»), también 409', async () => {
+    const h = unitHarness({ run: part2, previous: { public_id: 'p1', number: 4, status: 'completed' }, tables, loadIds: [[7n], []] });
+    const error = await rejectsWith(h.service.assertConfirmOrder(PUBLIC_ID), 'IMPORT_RUN_REVISION_CONFLICT');
+    expect(error.getResponse().message).toContain('ya no queda ninguna fila por cargar');
+  });
+
   it('si llega una revisión vieja a confirm, no revalida antes de que lifecycle devuelva 409', async () => {
     const h = unitHarness({ run: { ...part2, revision: 5 }, previous: { public_id: 'p1', number: 4, status: 'completed' }, tables });
     await expect(h.service.assertConfirmOrder(PUBLIC_ID, 4)).resolves.toBeUndefined();
@@ -634,6 +667,17 @@ describe('Carril rápido · cierre del análisis con «Dividir»', () => {
     const p = pipelineWith({ kind: 'not_requested' }, { phase: 'after_ai', run: { split_group_id: null, split_part: null } });
     await expect(p.analyze()).resolves.toMatchObject({ status: 'ready' });
     expect(p.stage.closeStructure).not.toHaveBeenCalled();
+  });
+});
+
+describe('ImportSplitService · tablas que cargan todo o nada', () => {
+  it('ninguna contable se parte, tampoco las carteras de apertura, aunque la tabla traiga «page» guardado', () => {
+    const { service } = unitHarness();
+    for (const target_key of IMPORT_ALL_OR_NOTHING_TARGETS) {
+      for (const atomicity of ['page', null]) expect((service as any).atomicityOf({ target_key, atomicity })).toBe('table');
+    }
+    expect((service as any).atomicityOf({ target_key: 'products', atomicity: 'page' })).toBe('page');
+    expect((service as any).atomicityOf({ target_key: null, atomicity: null })).toBeNull();
   });
 });
 
