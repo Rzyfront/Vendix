@@ -114,10 +114,11 @@ export class RereadPagesDto {
   @Min(0)
   revision: number;
 
-  /** `false`: what it would cost and replace, without spending. */
-  @ApiProperty()
+  /** `false` or absent: what it would cost and replace, without spending. */
+  @ApiPropertyOptional({ default: false })
+  @IsOptional()
   @IsBoolean()
-  confirm_replace: boolean;
+  confirm_replace?: boolean;
 
   @ApiPropertyOptional({ type: [RereadPageDto] })
   @IsOptional()

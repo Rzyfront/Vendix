@@ -750,7 +750,7 @@ export class ImportStagingService {
         await this.forEachRow(run.id, table.id, async (rows) => {
           for (const row of rows) {
             const page = rowPage(row.row_ref);
-            const tablePage = /^(?:ai-)?p(\d+)$/.exec(table.table_key);
+            const tablePage = /^(?:ai-)?p(\d+)(?:-?t\d+)?$/.exec(table.table_key);
             if ((page !== null && set.has(page)) || (page === null && tablePage && set.has(Number(tablePage[1])))) doomed.push(row.id);
           }
         });

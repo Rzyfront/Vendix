@@ -32,6 +32,7 @@ import {
   type CompiledLayout,
 } from './staging-layout';
 import {
+  STAGING_IGNORED_TABLE_STATUSES,
   STAGING_REPLACED_BY_KEY,
   type StagingRaw,
   type StagingRowDoubt,
@@ -205,6 +206,34 @@ export class ImportStagingWriterService {
    */
   async prepareTable(run: StagingRunRecord, tableId: bigint, checkpoint?: () => Promise<void>): Promise<void> {
     await this.validation.revalidateTable(run, tableId, checkpoint);
+  }
+
+  /**
+   * «¿A qué módulo va esta tabla?»: a table without a clear module (a page
+   * read again, §7.6) never loads nor is lost in silence, because its open
+   * card keeps the run in `needs_input(decisions)`. `again` replaces the
+   * answer it had: answering validates the table.
+   */
+  async askTarget(
+    run: StagingRunRecord,
+    tableId: bigint,
+    options: { value: string; label: string }[],
+    again = false,
+  ): Promise<void> {
+    const table = (await this.prisma.import_tables.findFirst({
+      where: { id: tableId, run_id: run.id },
+      select: { target_key: true, status: true },
+    })) as { target_key: string | null; status: string } | null;
+    if (!table || STAGING_IGNORED_TABLE_STATUSES.includes(table.status)) return;
+    if (again) await this.decisions.obsolete(run.id, tableId, 'target');
+    else if (await this.decisions.find(run.id, tableId, 'target')) return;
+    await this.decisions.ensure(run, {
+      kind: 'target',
+      table_id: tableId,
+      impact: 'high',
+      options,
+      ...(table.target_key ? { suggested: table.target_key } : {}),
+    });
   }
 
   /**

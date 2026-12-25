@@ -1,4 +1,4 @@
-import { isSplitAiBatch, type ImportAiBatch } from '../../contracts/imports-contract';
+import { isSplitAiBatch, type ImportAiBatch, type ImportAiBatchReason } from '../../contracts/imports-contract';
 import { pageModesOf } from '../../ai/import-ai-cost-estimator';
 
 /**
@@ -75,4 +75,23 @@ export function improvablePages(source: RereadSource): number[] {
     )
     .map(([n]) => n)
     .sort((a, b) => a - b);
+}
+
+/**
+ * Pages whose last reread did not work and that keep what they had. The ones
+ * nobody ever read are in `pages_failed_ai` and are not repeated here.
+ */
+export function rereadFailedPages(
+  source: Pick<RereadSource, 'ai_batches' | 'pages_failed_ai'>,
+): { page: number; code: ImportAiBatchReason }[] {
+  const last = new Map<number, ImportAiBatch>();
+  for (const batch of Array.isArray(source.ai_batches) ? (source.ai_batches as ImportAiBatch[]) : []) {
+    if (!Array.isArray(batch?.pages) || isSplitAiBatch(batch)) continue;
+    for (const page of batch.pages) last.set(page, batch);
+  }
+  const failed = new Set(failedAiPages(source));
+  return [...last]
+    .filter(([page, batch]) => batch.mode === 'reread' && batch.status === 'failed' && !failed.has(page))
+    .map(([page, batch]) => ({ page, code: batch.reason ?? 'skipped' }))
+    .sort((a, b) => a.page - b.page);
 }

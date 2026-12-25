@@ -56,7 +56,7 @@ import type { ApplyCtx, ImportTargetHandler } from '../contracts/import-target-h
 import { importAiReadOn, importTableScopeRejection, type ImportScopedTable } from '../common/import-scope';
 import { importLoadRowLimit, importRowLimit, type ImportRowLimit } from '../extract/tabular/tabular-limits';
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
-import { failedAiPages, improvablePages } from '../extract/document/reread-pages';
+import { failedAiPages, improvablePages, rereadFailedPages } from '../extract/document/reread-pages';
 import { documentLinesDeliveryView } from '../adapters/document-lines/document-lines-delivery';
 import {
   IMPORT_EXISTING_CODES,
@@ -1070,6 +1070,7 @@ export class ImportRunViewService {
       ? (s.format_class as ImportFormatClass)
       : ('sheet' as ImportFormatClass);
     const limit = importRowLimit(s.row_count_estimate ?? 0);
+    const rereadFailed = rereadFailedPages(s);
     return {
       source_id: s.id,
       file_name: s.file_name,
@@ -1079,6 +1080,7 @@ export class ImportRunViewService {
       pages_done: s.pages_done,
       pages_unread: [...(s.pages_pending ?? [])],
       pages_failed_ai: failedPagesOf(s.pages_failed_ai),
+      ...(rereadFailed.length ? { pages_reread_failed: rereadFailed } : {}),
       // A source the AI reader failed as a whole shows why (§7.2); the
       // run offers «Escribir a mano» (`actionsOf`).
       ...(failures.has(s.id)

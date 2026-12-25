@@ -19,7 +19,7 @@ import {
 } from '../../contracts/imports-contract';
 import { ImportRunAccessService } from '../../staging/import-run-access.service';
 import { STAGING_IGNORED_TABLE_STATUSES, type StagingRunRecord } from '../../staging/staging.types';
-import { nextAiBatchAttempt, stagedTablesOfPages } from './generic-document.extractor';
+import { manualLayoutOps, nextAiBatchAttempt, stagedTablesOfPages } from './generic-document.extractor';
 import { importPageS3Key, preparePhotoPage, writePageObjects, type PageObjectStore } from './page-range.preparer';
 import {
   documentPageCount,
@@ -52,7 +52,7 @@ export type ImportRereadSelector = 'failed_ai' | 'improvable';
 /** `POST store/imports/:public_id/pages/reread` (§7.6). */
 export interface ImportPageRereadRequest {
   revision: number;
-  confirm_replace: boolean;
+  confirm_replace?: boolean;
   pages?: ImportPageRef[];
   selector?: ImportRereadSelector;
 }
@@ -61,7 +61,9 @@ export interface ImportPageRereadPreview {
   pages: (ImportPageRef & { mode: RereadPageMode })[];
   estimate: ImportAiEstimate;
   rows_replaced: number;
-  /** Cells the person changed in those rows. */
+  /** Pages of the `selector` beyond the limit of one call: they need another one. */
+  pages_left: number;
+  /** What the person did there: cells changed, rows left out and adjustments of the table. */
   edits_lost: number;
   provider_note: string | null;
 }
@@ -139,10 +141,12 @@ export class PageRereadService {
     this.access.assertNoEditInFlight(run);
 
     const sources = await this.sourcesOf(run);
-    const selection = body.selector ? this.select(sources, body.selector) : this.explicit(sources, body.pages ?? []);
+    const { selection, left } = body.selector
+      ? this.select(sources, body.selector)
+      : { selection: this.explicit(sources, body.pages ?? []), left: 0 };
     await this.assertBalance(run.store_id);
 
-    const preview = await this.preview(run, selection);
+    const preview = await this.preview(run, selection, left);
     if (!body.confirm_replace) return preview.view;
     return this.start(run, body.revision, selection, preview);
   }
@@ -166,7 +170,7 @@ export class PageRereadService {
   }
 
   /** `failed_ai` / `improvable`: the first pages in file order, up to the limit of one call. */
-  private select(sources: RereadSourceRow[], selector: ImportRereadSelector): Selection[] {
+  private select(sources: RereadSourceRow[], selector: ImportRereadSelector): { selection: Selection[]; left: number } {
     const pagesOf = selector === 'failed_ai' ? failedAiPages : improvablePages;
     const found = sources.map((source) => ({ source, pages: pagesOf(source) })).filter((s) => s.pages.length > 0);
     const stored = found.filter((s) => s.source.storage_status === 'stored');
@@ -183,7 +187,8 @@ export class PageRereadService {
       room -= take.length;
       if (take.length) out.push({ source, pages: take });
     }
-    return out;
+    const total = stored.reduce((sum, s) => sum + s.pages.length, 0);
+    return { selection: out, left: total - out.reduce((sum, s) => sum + s.pages.length, 0) };
   }
 
   private explicit(sources: RereadSourceRow[], pages: readonly ImportPageRef[]): Selection[] {
@@ -227,15 +232,18 @@ export class PageRereadService {
   private async preview(
     run: StagingRunRecord,
     selection: Selection[],
+    left: number,
   ): Promise<{ view: ImportPageRereadPreview; tables: AffectedTable[] }> {
     const estimate = await this.estimateOf(run, selection);
     const tables: AffectedTable[] = [];
     let rows = 0;
     let edits = 0;
     for (const { source, pages } of selection) {
-      for (const found of await stagedTablesOfPages(this.prisma, run.id, source.id, new Set(pages))) {
+      for (const found of await stagedTablesOfPages(this.prisma, run.id, source.id, new Set(pages), true)) {
         rows += found.rows.length;
         edits += found.rows.reduce((sum, r) => sum + r.edits, 0);
+        // Its rows go to a table without them, also when it keeps other pages.
+        if (found.rows.length) edits += manualLayoutOps(found.table);
         if (!STAGING_IGNORED_TABLE_STATUSES.includes(found.table.status)) {
           tables.push({ id: found.table.id, status: found.table.status });
         }
@@ -247,6 +255,7 @@ export class PageRereadService {
           pages.map((n) => ({ source_id: source.id, n, mode: rereadPageMode(source, n) })),
         ),
         estimate,
+        pages_left: left,
         rows_replaced: rows,
         edits_lost: edits,
         provider_note: await this.providerNote(selection),
@@ -390,8 +399,7 @@ export class PageRereadService {
     );
     const usage = (run as StagingRunRecord & { ai_usage?: unknown }).ai_usage;
     const out: ImportAiBatch[] = [];
-    for (let i = 0; i < pages.length; i += IMPORT_LIMITS.aiBatchPages) {
-      const group = pages.slice(i, i + IMPORT_LIMITS.aiBatchPages);
+    for (const group of groupsOf(source, pages)) {
       const attempt = nextAiBatchAttempt(run.public_id, source.id, group[0], usage, source.ai_batches);
       out.push({
         pages: group,
@@ -561,6 +569,23 @@ export class PageRereadService {
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Batches of a reread. A page paid in a batch of several that ended without
+ * it goes alone: the two together were cut, and would be cut again.
+ */
+function groupsOf(source: RereadSource, pages: number[]): number[][] {
+  const batches = Array.isArray(source.ai_batches) ? (source.ai_batches as ImportAiBatch[]) : [];
+  const alone = (n: number) =>
+    batches.some((b) => b.pages?.length > 1 && b.pages.includes(n) && b.calls > 0 && (b.split || b.status === 'failed'));
+  const out: number[][] = [];
+  for (const n of pages) {
+    const last = out[out.length - 1];
+    if (last && last.length < IMPORT_LIMITS.aiBatchPages && !alone(n) && !alone(last[0])) last.push(n);
+    else out.push([n]);
+  }
+  return out;
+}
 
 function cutText(text: string): Pick<ImportPageView, 'text' | 'text_truncated'> {
   const clean = text.replace(/^\uFEFF/, '');

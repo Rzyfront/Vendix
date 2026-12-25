@@ -226,6 +226,35 @@ describe('PageRereadService (u4-06, §7.6)', () => {
       expect(dry).toMatchObject({ rows_replaced: 3, edits_lost: 3 });
     });
 
+    it('el aviso cuenta también las filas que la persona excluyó y los arreglos de la tabla', async () => {
+      const w = build();
+      const run = seedRun(w);
+      const source = seedPdf(w, run, ['text']);
+      const table = seedTable(w, run, source, 1, [{ edits: { '0': 'x' } }, {}, {}, {}]);
+      const rows = w.db.rows('import_staging_rows', { table_id: table.id });
+      rows[1].excluded = true;
+      // A row an adjustment removed is not another loss.
+      Object.assign(rows[2], { excluded: true, raw: { cells: ['a'], layout_dropped: true } });
+      table.layout_ops = [
+        { op: 'header_row', row_ref: rows[2].row_ref },
+        { op: 'parse', col: 0, decimal: ',', suggested_by: 'classifier' },
+      ];
+      const ask = (body: Record<string, unknown>) =>
+        asUser(AUTHOR, () => w.service.reread(run.public_id, { revision: 3, pages: [{ source_id: source.id, n: 1 }], ...body }));
+      // Without `confirm_replace` it is the dry run.
+      expect(await ask({})).toMatchObject({ rows_replaced: 4, edits_lost: 3 });
+      expect(w.queue.add).not.toHaveBeenCalled();
+    });
+
+    it('un grupo de más de 50 páginas dice cuántas quedan', async () => {
+      const w = build();
+      const run = seedRun(w);
+      seedPdf(w, run, Array.from({ length: 53 }, () => 'text'));
+      const dry = await asUser(AUTHOR, () => w.service.reread(run.public_id, { revision: 3, selector: 'improvable' }));
+      expect(dry.pages).toHaveLength(50);
+      expect(dry.pages_left).toBe(3);
+    });
+
     it('rechaza lo que no se puede volver a leer', async () => {
       const w = build();
       const run = seedRun(w);
@@ -280,6 +309,28 @@ describe('PageRereadService (u4-06, §7.6)', () => {
       expect(
         await asUser(AUTHOR, () => code(w.service.reread(run.public_id, { revision: 4, confirm_replace: true, pages: [{ source_id: source.id, n: 2 }] }))),
       ).toMatchObject({ status: 409 });
+    });
+
+    it('36 páginas → una sola confirmación, un trabajo y 18 lotes; mientras se lee no se puede confirmar', async () => {
+      const w = build();
+      const run = seedRun(w);
+      const all = Array.from({ length: 36 }, (_, i) => i + 1);
+      const source = seedPdf(w, run, all.map(() => 'image'), { pages_failed_ai: failed(all) });
+      await asUser(AUTHOR, () => w.service.reread(run.public_id, { revision: 3, confirm_replace: true, selector: 'failed_ai' }));
+      expect(source.ai_batches.map((b: any) => b.pages.length)).toEqual(Array(18).fill(2));
+      expect(source.ai_batches.flatMap((b: any) => b.pages)).toEqual(all);
+      expect(w.queue.add).toHaveBeenCalledTimes(1);
+      expect((await asUser(AUTHOR, () => w.view.view(run))).can_confirm).toBe(false);
+    });
+
+    it('dos páginas que juntas salieron cortadas se piden por separado la siguiente vez', async () => {
+      const w = build();
+      const run = seedRun(w);
+      const before = { pages: [1, 2], mode: 'reread', status: 'failed', reason: 'skipped', calls: 1, dedup_id: 'x' };
+      const source = seedPdf(w, run, ['image', 'image', 'image', 'image'], { ai_batches: [before] });
+      const pages = [1, 2, 3, 4].map((n) => ({ source_id: source.id, n }));
+      await asUser(AUTHOR, () => w.service.reread(run.public_id, { revision: 3, confirm_replace: true, pages }));
+      expect(source.ai_batches.slice(1).map((b: any) => b.pages)).toEqual([[1], [2], [3, 4]]);
     });
 
     it('sin ai_consent también se registra el lote', async () => {
@@ -338,6 +389,17 @@ describe('PageRereadService (u4-06, §7.6)', () => {
         expect([ids.includes('improve_pages'), ids.includes('retry_pages')]).toEqual([offered, offered]);
         expect(ids).toContain('exclude_pages');
       }
+    });
+
+    it('la vista dice qué páginas no se pudieron volver a leer, hasta que se lean', async () => {
+      const w = build();
+      const run = seedRun(w);
+      const lost = { pages: [1, 2], mode: 'reread', status: 'failed', reason: 'provider_error', dedup_id: 'x', calls: 1 };
+      const source = seedPdf(w, run, ['text', 'image'], { ai_batches: [lost], pages_failed_ai: failed([2]) });
+      const view = async () => (await asUser(AUTHOR, () => w.view.view(run))).sources[0];
+      expect((await view()).pages_reread_failed).toEqual([{ page: 1, code: 'provider_error' }]);
+      source.ai_batches = [lost, { ...lost, pages: [1], status: 'saved' }];
+      expect(await view()).not.toHaveProperty('pages_reread_failed');
     });
 
     it('sin el original guardado, o esperando otra cosa, no se ofrecen', async () => {
