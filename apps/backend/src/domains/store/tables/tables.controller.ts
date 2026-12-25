@@ -17,6 +17,7 @@ import {
   CreateTableDto,
   UpdateTableDto,
   TableQueryDto,
+  FloorMapQueryDto,
 } from './dto';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
@@ -32,6 +33,7 @@ import { IndustryModule } from '../../../common/decorators/industry-module.decor
  *   POST   /api/store/tables/bulk       create N tables with the same config (QUI-899)
  *   GET    /api/store/tables            list (paginated, filterable)
  *   GET    /api/store/tables/floor-map  one-shot floor projection
+ *                                       (?table_ids=1,2 → only those tables)
  *   GET    /api/store/tables/:id        detail + active session
  *   GET    /api/store/tables/:id/qr     QR code (public_url + qr_data_url)
  *   PATCH  /api/store/tables/:id        partial update
@@ -87,8 +89,8 @@ export class TablesController {
 
   @Get('floor-map')
   @Permissions('store:tables:read')
-  async floorMap() {
-    const data = await this.tablesService.floorMap();
+  async floorMap(@Query() query: FloorMapQueryDto) {
+    const data = await this.tablesService.floorMap(query.table_ids);
     return this.responseService.success(data, 'Mapa de mesas obtenido');
   }
 

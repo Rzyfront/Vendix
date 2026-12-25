@@ -16,7 +16,7 @@ import {
   canConfirmTablePayments,
 } from '../../../../../../../core/utils/payment-confirm-permission.util';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { finalize, forkJoin, interval, Observable, switchMap, tap } from 'rxjs';
+import { finalize, forkJoin, interval, Observable, Subject, switchMap, tap, throttleTime } from 'rxjs';
 import {
   CardComponent,
   StickyHeaderComponent,
@@ -157,6 +157,9 @@ interface SecondaryAction {
   danger?: boolean;
 }
 
+/** Ventana que junta las relecturas de la cuenta por avisos en vivo. */
+export const LIVE_RELOAD_WINDOW_MS = 700;
+
 /**
  * Open-check / table administration page (zona A — administración de una mesa).
  *
@@ -215,6 +218,8 @@ export class TableSessionPageComponent implements OnInit {
   protected readonly kitchenTicketPrint = inject(KitchenTicketPrintService);
   private readonly kdsSse = inject(KdsSseService);
   private readonly adminTablesSse = inject(AdminTablesSseService);
+  /** Relecturas de la cuenta pedidas por avisos en vivo. */
+  private readonly liveReload$ = new Subject<number>();
   private readonly settingsFacade = inject(StoreSettingsFacade);
   // C.7 (§5.3) — par del .html: la nota informativa necesita el gate fiscal.
   private readonly authFacade = inject(AuthFacade);
@@ -961,6 +966,15 @@ export class TableSessionPageComponent implements OnInit {
       });
     });
 
+    // QUI-1396 — un solo cobro trae varios avisos seguidos: el primero relee ya y
+    // los demás se juntan en una lectura final, con todo guardado.
+    this.liveReload$
+      .pipe(
+        throttleTime(LIVE_RELOAD_WINDOW_MS, undefined, { leading: true, trailing: true }),
+        takeUntilDestroyed(),
+      )
+      .subscribe((sessionId) => this.loadSession(sessionId, { silent: true }));
+
     // The staff event carries the session identity, not its persisted paid_at.
     // Keep an optimistic flag while a silent detail read fetches the exact value.
     effect(() => {
@@ -977,7 +991,7 @@ export class TableSessionPageComponent implements OnInit {
             ? { ...s, order: { ...s.order, has_settled_payment: true, balance_due: 0 } }
             : s,
         );
-        this.loadSession(sessionId, { silent: true });
+        this.liveReload$.next(sessionId);
       });
     });
 
@@ -1002,7 +1016,7 @@ export class TableSessionPageComponent implements OnInit {
         return;
       }
       untracked(() => {
-        this.loadSession(sessionId, { silent: true });
+        this.liveReload$.next(sessionId);
         this.loadPendingPayments(sessionId, { silent: true });
         // En cuentas divididas, cada cuenta muestra sus propios pagos.
         this.splitRefreshKey.update((value) => value + 1);

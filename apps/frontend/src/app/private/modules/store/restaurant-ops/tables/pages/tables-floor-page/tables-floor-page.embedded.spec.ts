@@ -72,6 +72,7 @@ describe('TablesFloorPageComponent incrustado (QUI-1328)', () => {
           provide: TablesService,
           useValue: {
             floorTables,
+            isReadingFloor: () => false,
             getFloorMap: () => {
               reads += 1;
               return of(floor).pipe(tap((list) => floorTables.set(list)));
@@ -159,6 +160,7 @@ describe('TablesFloorPageComponent incrustado (QUI-1328)', () => {
 
     beforeEach(async () => {
       localStorage.setItem('vendix:tables-floor-view/v1:7', 'occupied');
+      floor = [mesa(1, true), mesa(2, false)];
       jasmine.clock().install();
       jasmine.clock().mockDate(new Date('2026-12-20T12:00:00.000Z'));
       fixture = TestBed.createComponent(TablesFloorPageComponent);

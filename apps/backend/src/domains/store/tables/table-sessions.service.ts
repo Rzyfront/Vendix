@@ -1869,10 +1869,24 @@ export class TableSessionsService {
    * agrega un test que documente la decisión.
    */
   async closeSession(sessionId: number) {
-    const session = await this.findOne(sessionId);
+    // Solo lo que el cierre decide y avisa: la cuenta completa se arma una vez,
+    // al final, para la respuesta.
+    const session = await this.prisma.table_sessions.findFirst({
+      where: { id: sessionId },
+      select: {
+        store_id: true,
+        table_id: true,
+        order_id: true,
+        paid_at: true,
+        closed_at: true,
+      },
+    });
+    if (!session) {
+      throw new VendixHttpException(ErrorCodes.TABLE_SESSION_NOT_FOUND);
+    }
     if (session.closed_at) {
       // Idempotent — return the existing closed session.
-      return session;
+      return this.findOne(sessionId);
     }
 
     // QUI-1313 — «No permitir cerrar mesa sin pago»: with the store flag on,
@@ -1908,15 +1922,18 @@ export class TableSessionsService {
       session.table_id,
       session.order_id,
     );
-    // QUI-1366 — sin mesa abierta, la barra vuelve a poder entregar lo ya listo.
-    if (session.order_id != null) {
-      await this.kitchenFireService.emitOpenDeliveryTicketsOfOrder(session.order_id);
-    }
+    const [view] = await Promise.all([
+      this.findOne(sessionId),
+      // QUI-1366 — sin mesa abierta, la barra vuelve a poder entregar lo ya listo.
+      session.order_id != null
+        ? this.kitchenFireService.emitOpenDeliveryTicketsOfOrder(session.order_id)
+        : undefined,
+    ]);
 
     this.logger.log(
       `Table session closed: session=${sessionId} table=${session.table_id} order=${session.order_id} (order state unchanged — see docblock)`,
     );
-    return this.findOne(sessionId);
+    return view;
   }
 
   /**
@@ -3717,10 +3734,42 @@ export class TableSessionsService {
         promotion_label?: string;
       }
     >();
-    if (order && !this.isKitchenRole()) {
-      const ratesByProductId = await this.resolveLineRatesByProductId(
-        order.order_items,
-      );
+    const showMoney = !!order && !this.isKitchenRole();
+    // Lecturas que solo dependen de la orden ya leída: van juntas.
+    const [ratesByProductId, promotionLabels, imageUrlByItemId, balanceDue] =
+      await Promise.all([
+        showMoney
+          ? this.resolveLineRatesByProductId(order.order_items)
+          : new Map<number, TypedTaxRate[]>(),
+        // Etiqueta de la promo por línea (display-only, ADITIVO): `order_items`
+        // guarda el descuento, no qué promoción lo produjo. Solo se etiquetan
+        // líneas con descuento; un fallo del motor no rompe la cuenta.
+        showMoney
+          ? loadLinePromotionLabels(
+              this.prisma as any,
+              order.id,
+              order.order_items.map((it) => ({
+                id: it.id,
+                product_id: it.product_id ?? null,
+                discount_amount: it.discount_amount,
+                unit_price: it.unit_price,
+              })),
+              this.promotionEngine
+                ? (products) =>
+                    this.promotionEngine!.findActiveAutoPromotionsForProducts(
+                      products,
+                    )
+                : null,
+            ).catch(() => new Map<number, string>())
+          : new Map<number, string>(),
+        this.signLineImages(signImages ? (order?.order_items ?? []) : []),
+        showMoney
+          ? withCreditReceivable(this.prisma, order).then((withReceivable) =>
+              tableOrderBalanceDue(withReceivable, order.payments),
+            )
+          : 0,
+      ]);
+    if (order && showMoney) {
       for (const it of order.order_items) {
         const rates =
           it.product_id != null
@@ -3766,37 +3815,11 @@ export class TableSessionsService {
           ...discounted,
         });
       }
-      // Etiqueta de la promo por línea (display-only, ADITIVO): `order_items`
-      // guarda el descuento, no qué promoción lo produjo. Solo se etiquetan
-      // líneas con descuento; un fallo del motor no rompe la cuenta.
-      try {
-        const labels = await loadLinePromotionLabels(
-          this.prisma as any,
-          order.id,
-          order.order_items.map((it) => ({
-            id: it.id,
-            product_id: it.product_id ?? null,
-            discount_amount: it.discount_amount,
-            unit_price: it.unit_price,
-          })),
-          this.promotionEngine
-            ? (products) =>
-                this.promotionEngine!.findActiveAutoPromotionsForProducts(
-                  products,
-                )
-            : null,
-        );
-        for (const [itemId, label] of labels) {
-          const entry = finalsByItemId.get(itemId);
-          if (entry) entry.promotion_label = label;
-        }
-      } catch {
-        // Cosmético: la cuenta sigue mostrando precio y descuento.
+      for (const [itemId, label] of promotionLabels) {
+        const entry = finalsByItemId.get(itemId);
+        if (entry) entry.promotion_label = label;
       }
     }
-    const imageUrlByItemId = await this.signLineImages(
-      signImages ? (order?.order_items ?? []) : [],
-    );
     return {
       ...rest,
       table: session.table
@@ -3842,10 +3865,7 @@ export class TableSessionsService {
             ...(this.isKitchenRole()
               ? {}
               : {
-                  balance_due: tableOrderBalanceDue(
-                    await withCreditReceivable(this.prisma, order),
-                    order.payments,
-                  ),
+                  balance_due: balanceDue,
                   // QUI-1362: propina ya incluida en el total (también la de un cobro anulado).
                   tip_amount: order.tip_amount,
                 }),

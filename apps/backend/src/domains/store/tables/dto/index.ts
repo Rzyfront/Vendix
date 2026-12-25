@@ -3,6 +3,7 @@ export {
   BulkCreateTablesDto,
   UpdateTableDto,
   TableQueryDto,
+  FloorMapQueryDto,
   TABLE_STATUS_VALUES,
   TABLE_BULK_MAX,
 } from './table.dto';
