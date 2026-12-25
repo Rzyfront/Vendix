@@ -378,6 +378,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
     mockPrisma.refunds.findMany.mockResolvedValue([]);
     const db = mockPrisma as Record<string, unknown>;
     db.dispatch_notes = { findMany: jest.fn().mockResolvedValue([]) };
+    db.order_return_decisions = { findMany: jest.fn().mockResolvedValue([]) };
     db.orders = { ...mockPrisma.orders, findMany: jest.fn().mockResolvedValue([]) };
     const line = { order_item_id: 11, quantity: 2, inventory_action: 'no_return' };
     mockCalculationService.calculate.mockResolvedValue({ items: [line], total_refund: 0 });

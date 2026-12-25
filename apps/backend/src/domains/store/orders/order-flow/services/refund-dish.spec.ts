@@ -473,7 +473,7 @@ describe('RefundFlowService — gate de platos (paso 6, CP-REFUND-FLOW-REDESIGN)
           order_item_id: 11,
           refunds: { state: { in: [...REFUND_LEDGER_STATES] } },
         },
-        select: { quantity: true },
+        select: { quantity: true, inventory_action: true },
       });
       // cumAfter = 2 (solo este refund) ⇒ reversa exacta, sin sobre-reposición.
       expect(stockLevelManager.updateStock).toHaveBeenCalledWith(
