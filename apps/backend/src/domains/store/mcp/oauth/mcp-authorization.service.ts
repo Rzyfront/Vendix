@@ -57,7 +57,7 @@ export class McpAuthorizationService {
         name: [user?.first_name, user?.last_name].filter(Boolean).join(' '),
         email: user?.email ?? '',
       },
-      stores: (await this.storesOf(user_id)).map(({ id, name }) => ({ id, name })),
+      stores: await this.storesOf(user_id),
       consent: { version: MCP_CONSENT_VERSION, text: MCP_CONSENT_TEXT },
     };
   }
@@ -179,13 +179,16 @@ export class McpAuthorizationService {
         enabled: true,
         blocked: false,
       },
-      select: { store_id: true },
+      select: { store_id: true, changes_enabled: true },
     });
-    const enabled = new Set(open.map(({ store_id }) => store_id));
-    const mine: { id: number; name: string }[] = [];
-    for (const store of stores) {
-      if (enabled.has(store.id) && (await this.accessTo(user_id, store.id))) {
-        mine.push(store);
+    const enabled = new Map(
+      open.map((row) => [row.store_id, row.changes_enabled]),
+    );
+    const mine: { id: number; name: string; changes_enabled: boolean }[] = [];
+    for (const { id, name } of stores) {
+      const changes_enabled = enabled.get(id);
+      if (changes_enabled !== undefined && (await this.accessTo(user_id, id))) {
+        mine.push({ id, name, changes_enabled });
       }
     }
     return mine;

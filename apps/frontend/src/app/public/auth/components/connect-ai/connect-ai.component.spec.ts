@@ -21,8 +21,8 @@ const REQUEST: AiConnectRequest = {
   program: { name: 'ChatGPT', returns_to: 'chatgpt.com', local: false, known: true },
   user: { name: 'Laura Gómez', email: 'laura@tienda.co' },
   stores: [
-    { id: 10, name: 'Tienda A' },
-    { id: 20, name: 'Tienda B' },
+    { id: 10, name: 'Tienda A', changes_enabled: true },
+    { id: 20, name: 'Tienda B', changes_enabled: false },
   ],
   consent: { version: 'v1', text: 'Autorizo la consulta.' },
 };
@@ -131,11 +131,38 @@ describe('conectar una IA', () => {
     expect(service.approve).toHaveBeenCalledOnceWith('abc', {
       store_id: 20,
       personal_data: false,
+      can_propose: false,
       expires_in_days: 90,
       password: 'clave',
       consent_version: 'v1',
     });
     expect(left).toEqual(['https://api.test/seguir']);
+  });
+
+  it('proponer cambios se ofrece solo donde la tienda lo permite, y nace apagado', async () => {
+    const { page, fixture, text } = await open();
+    page.form.patchValue({ store_id: 10, password: 'clave', accepted: true });
+    await fixture.whenStable();
+    expect(text()).toContain('También proponer cambios');
+    expect(text()).toContain('No podrá cambiar nada');
+    page.form.patchValue({ can_propose: true });
+    await fixture.whenStable();
+    expect(text()).toContain('Podrá proponer cambios. Tú apruebas cada uno.');
+    expect(text()).not.toContain('No podrá cambiar nada');
+    // Al pasar a una tienda que no lo permite, lo marcado no viaja.
+    page.form.patchValue({ store_id: 20 });
+    await fixture.whenStable();
+    expect(text()).not.toContain('proponer cambios');
+    page.approve();
+    expect(service.approve.calls.mostRecent().args[1]).toEqual(
+      jasmine.objectContaining({ store_id: 20, can_propose: false }),
+    );
+    page.busy.set(false);
+    page.form.patchValue({ store_id: 10 });
+    page.approve();
+    expect(service.approve.calls.mostRecent().args[1]).toEqual(
+      jasmine.objectContaining({ store_id: 10, can_propose: true }),
+    );
   });
 
   it('con la contraseña mala explica el error y deja corregirla', async () => {

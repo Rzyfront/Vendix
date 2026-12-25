@@ -358,6 +358,8 @@ export class NotificationsDropdownComponent {
       auto_renew_charge_failed: 'alert-octagon',
       workflow_task: 'list-checks',
       reminder_due: 'notebook-pen',
+      // QUI-1385 — cambio propuesto por una IA externa (abre su pantalla vía data.route).
+      mcp_change_approval: 'bot',
       // QUI-658 — PQRS de plataforma (feed del superadmin).
       pqr_new: 'inbox',
       pqr_update: 'message-circle',

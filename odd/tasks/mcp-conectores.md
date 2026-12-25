@@ -186,9 +186,11 @@
 
 ### mcp-3 · Crear y editar
 
-- [ ] Motor de aprobación compartido con WhatsApp, sin cambiar WhatsApp
-- [ ] Proponer un cambio y consultar su estado
-- [ ] Aprobar en Vendix o por WhatsApp
+- [x] Motor de aprobación compartido con WhatsApp, sin cambiar WhatsApp
+- [x] Proponer un cambio y consultar su estado
+- [x] Aprobar en Vendix o por WhatsApp
+- [x] Interruptor por tienda, apagado, y permiso aparte en cada conexión
+- [x] 26 cambios permitidos; los demás responden «Eso se hace en Vendix»
 
 ### mcp-4 · Iniciar sesión
 
@@ -208,5 +210,9 @@
 - 2026-12-25 · mcp-1, corrección 2: con la opción por defecto ya se ven la cartera por edades y los números de factura. Se ocultan más formas de teléfono, documento, pasaporte y dirección dentro de textos. Tope de 600 fallos por minuto e IP para llaves inventadas: no frena a las que ya entraron desde ahí. El resumen del negocio ya no trae la suscripción de Vendix.
 - 2026-12-25 · mcp-1, corrección 3: sin datos personales, la contabilidad muestra la nómina y las liquidaciones juntas por cuenta, sin decir de quién es cada pago; buscar o filtrar por una persona tampoco las trae. La base de la retención de un empleado va oculta. Si varios documentos coinciden, se ve cuál escoger. Más formas de teléfono y dirección ocultas en textos. Pendiente para mcp-2: avisar que «cerrar todas las demás sesiones» también corta la IA de quien lo hace.
 - 2026-12-25 · mcp-2, corrección 1: «Cerrar todas las demás» avisa si sigue conectada la IA de alguien con un rol superior, y dice «No había nada más que cerrar» cuando no cerró nada. Una orden de más de 30 renglones se puede seguir desde la IA. La guía de Claude incluye activar Vendix en el chat. Las consultas directas tienen nombre propio en la actividad y las demás no se cortan a mitad de palabra. H3 ya no promete la columna «programa»: con una llave, Vendix solo conoce el nombre que le puso la persona.
+- 2026-12-25 · mcp-3: la IA propone y la persona aprueba en `/admin/integrations/mcp/cambios/:id` o en su WhatsApp vinculado. Vence a los 30 minutos y son hasta 10 sin responder por conexión. No entran por aquí, aunque la acción sea de las permitidas: quitar productos de una orden, tocar una orden con pagos, quitar productos de una marca o categoría, ni cambiar el correo de un cliente que ya existe. Se dejan solo en Vendix los cambios cuyo resumen no explica cada dato.
+- 2026-12-25 · mcp-3, corrección 1: «Ver actividad» dice «Propuso: …» y cómo quedó (por aprobar, aplicado, no se aplicó, descartado, vencido); quien administra lo ve también en las conexiones de otras personas. Los cambios aprobados salen con su texto, conexión y resultado en Configuración › Seguridad. Un producto escrito a mano en una orden no se puede cambiar por otro. Repetir una propuesta con datos nuevos reemplaza la anterior. Uno que se quedó «Aplicando» pasa a «Por revisar» a los 5 minutos. Los cambios se borran a los 12 meses, como la actividad.
 - 2026-12-25 · mcp-4: inicio de sesión con `oidc-provider` 9.16.3 (OAuth 2.1, PKCE, registro automático y ficha publicada). La conexión es la misma fila que una llave: mismos permisos, topes, registro y desconexión. Decisiones aplicadas con la opción recomendada: se pide la contraseña al autorizar, igual que al crear la llave; la persona decide siempre, aunque ya haya conectado ese programa; solo se vuelve a sitios web o a este mismo computador, no a direcciones tipo `cursor://`; vence en 90 días si no se cambia. Pendiente: la guía de ChatGPT y de Claude para equipos entra cuando mcp-2 esté unido.
 - 2026-12-25 · mcp-4, corrección 1: la pantalla dice con qué usuario se autoriza y deja «Usar otra cuenta» sin perder la solicitud, que se recuerda hasta decidir o vencer. Al llegar al tope de conexiones se explica dónde desconectar una. El registro distingue si el programa se desconectó o si repitió un código o una renovación. Se mantiene la regla S24: repetir una renovación cierra la conexión. Con mcp-2 ya unido, la guía incluye ChatGPT y Claude para equipos. Pendiente antes de encender el interruptor general: probar las dos con cuentas reales.
+- 2026-12-25 · mcp-3 con mcp-4: quien conecta iniciando sesión también puede marcar «También proponer cambios», si la tienda lo permite. Nace apagado y vale lo mismo que con llave: proponer, aprobar, actividad y desconexión. Un acceso o una renovación pegados en los datos se rechazan, como una llave.
+- 2026-12-25 · mcp-3, corrección 2: al poner productos en una marca o categoría, la persona ve el nombre de cada uno y, en marca, la que tiene hoy. Aplica también al aprobar en el WhatsApp de Vendix. Si el cambio no cabe en una aprobación, se pide dividirlo. Lo que corta una desconexión dice «Desconectada», no «Descartado».

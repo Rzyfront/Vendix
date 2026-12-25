@@ -1,7 +1,7 @@
 ---
 name: vendix-mcp-server
 description: >
-  Conexión de una IA externa (Claude y otros) por MCP: `/api/mcp`, llaves `vdx_mcp_`, inicio de sesión OAuth, catálogo cerrado de consultas, limpieza de datos, cupos y registro. Trigger: MCP server endpoints, McpController, clasificar una acción nueva para IA externa, conexiones de IA de la tienda, `/oauth/*` y `/auth/conectar-ia`.
+  Conexión de una IA externa (Claude y otros) por MCP: `/api/mcp`, llaves `vdx_mcp_`, inicio de sesión OAuth, catálogo cerrado de consultas, cambios que aprueba la persona, limpieza de datos, cupos y registro. Trigger: MCP server endpoints, McpController, clasificar una acción nueva para IA externa, cambios propuestos por una IA, conexiones de IA de la tienda, `/oauth/*` y `/auth/conectar-ia`.
 license: Apache-2.0
 metadata:
   author: rzyfront
@@ -11,7 +11,7 @@ metadata:
 
 ## Qué es
 
-Una persona de la tienda crea una llave en Vendix y la pega en su programa de IA, o inicia sesión desde el programa y lo autoriza. La IA consulta **esa** tienda con los permisos que la persona tiene en ese momento. Solo consulta. Nace apagada por tienda y con el interruptor general apagado. Decisiones y tareas: `odd/tasks/mcp-conectores.md` (QUI-1385).
+Una persona de la tienda crea una llave en Vendix y la pega en su programa de IA, o inicia sesión desde el programa y lo autoriza. La IA consulta **esa** tienda con los permisos que la persona tiene en ese momento. Consulta y, si la tienda y la conexión lo permiten, propone cambios que la persona aprueba. Nace apagada por tienda y con el interruptor general apagado. Decisiones y tareas: `odd/tasks/mcp-conectores.md` (QUI-1385).
 
 Todo vive en `apps/backend/src/domains/store/mcp/`:
 
@@ -26,6 +26,8 @@ Todo vive en `apps/backend/src/domains/store/mcp/`:
 | `catalog/mcp-output.ts` | Quita secretos, oculta datos personales, corta y pagina |
 | `mcp-tools.service.ts` | Listar, buscar y ejecutar; registra antes de entregar |
 | `guide/mcp-guide.ts` | Guía por programa, con llave o iniciando sesión, según lo que acepte |
+| `changes/` | Proponer, aprobar y avisar un cambio. `mcp-change-rules.ts` es la lista cerrada |
+| `../change-approvals/change-engine.ts` | Preparar, resumir y aplicar una sola vez. Lo comparte el WhatsApp de Vendix |
 | `limits/`, `activity/`, `settings/`, `connections/` | Cupos en Redis, registro, interruptores y API del panel |
 
 ## Reglas
@@ -42,9 +44,22 @@ Todo vive en `apps/backend/src/domains/store/mcp/`:
 10. **La guía no se escribe en la web**, que es pública: la pantalla (`store/integrations/mcp/`) la pide a `GET store/integrations/mcp/guide`.
 11. `@hono/node-server` va fija en `overrides` de los dos `package.json`: producción corre Node 20 y la 2.2 pide Node 22.
 
+## Cambios que propone la IA
+
+1. **La IA nunca aprueba.** Propone con la llave; aprobar exige la sesión de la persona en Vendix o su WhatsApp vinculado. Ninguna respuesta lleva `confirmation_token`, y la dirección de aprobar está oculta para Vex y Vexi (`NOT_FOR_AGENTS`).
+2. **La fila es el permiso:** 30 minutos, una vez, atada a persona, tienda, conexión y datos. Vendix y WhatsApp reservan la misma fila (`pending → executing`).
+3. **Al aprobar se lee todo otra vez:** llave, persona, permisos, interruptores, plan, reglas y vista previa. Si algo cambió, no se aplica.
+   Repetir una propuesta devuelve la misma solo si la vista previa no cambió; si cambió, la vieja queda `superseded`. Una fila más de 5 minutos en `executing` se muestra `unknown`.
+4. **El resumen lo escribe Vendix**, con todos los datos. Uno que no se puede mostrar completo no se propone. Una lista se muestra elemento por elemento, nunca solo cuántos son.
+5. **Dinero, facturas, nómina, borrar, quitar o anular no van aquí**, aunque la acción sea de las permitidas: se miran los datos (`refusedArgs`, `assertChangeData`), al proponer y al aprobar.
+6. **Proponer no es hacer.** La actividad dice «Propuso: …» y muestra el estado del cambio (`change_status`), también a quien administra. El vínculo va en `mcp_activity.params._change_id`. Actividad y cambios se borran a los 12 meses.
+
+Para permitir un cambio nuevo: debe estar en el grupo `change` del catálogo, tener `preview` y confirmación; agrégalo a `MCP_CHANGES` con **cada** dato que acepta y su etiqueta (`TOLD` si el resumen ya lo dice), marca `personal` si el «antes» trae datos personales y escribe el caso en `mcp-change-rules.spec.ts`. Si cambias el motor, corre también las pruebas de `vendix-whatsapp-assistant/`, sin editarlas.
+
 ## Inicio de sesión (OAuth 2.1)
 
 - **Una conexión por OAuth es una fila de `store_api_keys`** (`auth_method = 'oauth'`, `oauth_grant_id`) creada por el mismo `McpConnectionsService.connect`. El permiso de la librería (`Grant`) solo existe mientras esa fila esté viva: revocarla corta acceso y renovación. No agregues otra forma de revocar.
+- **Con llave o iniciando sesión, las reglas son las mismas**, también para proponer: el alcance que cuenta es el de la fila. Uno nuevo va en `MCP_OAUTH_SCOPES`, en la pantalla y en el modal de la llave.
 - `mountMcpOauth` monta rutas fijas en la raíz, antes de `enableCors`. Una ruta nueva de la librería no queda publicada sola: se agrega a `STEPS`.
 - Los accesos son opacos (`vdx_mcpat_`, `vdx_mcprt_`) y en la base solo está su huella. Un prefijo nuevo va también en `redactSensitiveRoute`.
 - La persona decide **siempre** en `/auth/conectar-ia/:uid`, y solo en el navegador donde empezó (cookie de la API). `resource` debe ser exactamente `McpSettingsService.endpoint()`.

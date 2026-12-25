@@ -29,6 +29,12 @@ export class CreateMcpConnectionDto {
   @IsBoolean()
   personal_data!: boolean;
 
+  /** Propone cambios que la persona aprueba en Vendix. Sin marcar, solo consulta. */
+  @Raw('can_propose')
+  @IsOptional()
+  @IsBoolean()
+  can_propose?: boolean;
+
   @IsInt()
   @IsIn(MCP_EXPIRY_DAYS)
   expires_in_days!: number;
