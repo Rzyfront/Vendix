@@ -15,6 +15,8 @@ import { CreateVendorSupportDocumentDto } from './dto/create-vendor-support-docu
 
 const NIT = '31';
 const FOREIGN_NIT = '50';
+/** Lo que cabe en las columnas `Decimal(18,4)`. */
+const MAX_TOTAL = 1e14;
 
 /**
  * Residente en Colombia ⇔ se identifica con NIT (tabla 16.2.1 del anexo). Un
@@ -81,10 +83,16 @@ export function buildVendorSupportColumns(
   dto: CreateVendorSupportDocumentDto,
   now: Date = new Date(),
 ) {
-  const number = dto.vendor_nit.replace(/[.\s]/g, '').replace(/-\d$/, '');
-  if (!/^\d+$/.test(number)) {
+  const is_nit = dto.vendor_document_type === NIT;
+  // DSAJ21: un no residente puede tener letras en su documento.
+  const number = is_nit
+    ? dto.vendor_nit.replace(/[.\s]/g, '').replace(/-\d$/, '')
+    : dto.vendor_nit.replace(/[.\s-]/g, '').toUpperCase();
+  if (!(is_nit ? /^\d+$/ : /^[A-Z\d]+$/).test(number)) {
     invalidDocument(
-      'El número de documento del proveedor solo puede tener números.',
+      is_nit
+        ? 'El NIT del proveedor solo puede tener números.'
+        : 'El documento del proveedor solo puede tener letras y números.',
     );
   }
   const vendor_name = text(dto.vendor_name);
@@ -96,7 +104,6 @@ export function buildVendorSupportColumns(
     );
   }
 
-  const is_nit = dto.vendor_document_type === NIT;
   const dv = is_nit ? computeNitDv(number) : null;
   if (is_nit && dto.vendor_nit_dv && dto.vendor_nit_dv !== dv) {
     invalidDocument(
@@ -127,6 +134,11 @@ export function buildVendorSupportColumns(
   if (!in_colombia && !text(dto.vendor_city_name)) {
     invalidDocument('Escribe la ciudad del proveedor.');
   }
+  // DSAJ73 (rechazo): en Colombia el código postal tiene 6 dígitos.
+  const postal_code = text(dto.vendor_postal_code);
+  if (in_colombia && postal_code && !/^\d{6}$/.test(postal_code)) {
+    invalidDocument('El código postal en Colombia tiene 6 dígitos.');
+  }
 
   const issue = dto.issue_date.slice(0, 10);
   if (issue > localDateString(now, PLATFORM_TIMEZONE)) {
@@ -153,6 +165,9 @@ export function buildVendorSupportColumns(
   if (totals.subtotal.lessThanOrEqualTo(0)) {
     invalidDocument('El valor de la compra debe ser mayor que cero.');
   }
+  if (totals.total.greaterThanOrEqualTo(MAX_TOTAL)) {
+    invalidDocument('El valor de la compra es demasiado alto. Revísalo.');
+  }
 
   return {
     vendor_document_type: dto.vendor_document_type,
@@ -167,7 +182,7 @@ export function buildVendorSupportColumns(
     vendor_city_code: municipality?.code ?? null,
     vendor_city_name: municipality?.name ?? text(dto.vendor_city_name),
     vendor_address: vendor_address!,
-    vendor_postal_code: text(dto.vendor_postal_code),
+    vendor_postal_code: postal_code,
     vendor_email: text(dto.vendor_email),
     invoice_number: invoice_number!,
     issue_date: calendarDate(issue),

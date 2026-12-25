@@ -7,6 +7,8 @@ export const VENDOR_SUPPORT_SEND_STALE_MS = 3 * 60 * 1000;
 export type VendorSupportTransmissionOutcome =
   | 'none'
   | 'accepted'
+  /** Aceptado en Sandbox: es una prueba, la DIAN no lo tiene como documento. */
+  | 'accepted_test'
   | 'in_progress'
   | 'uncertain'
   | 'rejected'
@@ -18,6 +20,16 @@ export interface VendorSupportTransmissionLike {
   error_code?: string | null;
   sent_at?: Date | string | null;
   provider_response?: unknown;
+}
+
+/** Ambiente al que se envió; `null` si no quedó guardado. */
+export function transmissionEnvironment(
+  transmission: Pick<VendorSupportTransmissionLike, 'provider_response'> | null,
+): 'test' | 'production' | null {
+  const value = (
+    transmission?.provider_response as { environment?: unknown } | null
+  )?.environment;
+  return value === 'test' || value === 'production' ? value : null;
 }
 
 /** Respuesta que no permite afirmar que la DIAN rechazó el documento. */
@@ -46,7 +58,10 @@ export function vendorSupportTransmissionOutcome(
   if (!transmission) return 'none';
   switch (transmission.transmission_status) {
     case 'accepted':
-      return 'accepted';
+      // Sin ambiente guardado se trata como real: nunca se libera por error.
+      return transmissionEnvironment(transmission) === 'test'
+        ? 'accepted_test'
+        : 'accepted';
     case 'cancelled':
       return 'cancelled';
     case 'rejected':
@@ -74,17 +89,12 @@ export function vendorSupportTransmissionOutcome(
   }
 }
 
-export type VendorSupportVoidBlock =
-  | 'paid'
-  | 'accepted'
-  | 'in_progress'
-  | 'uncertain';
+export type VendorSupportVoidBlock = 'accepted' | 'in_progress' | 'uncertain';
 
 export const VENDOR_SUPPORT_VOID_BLOCK_MESSAGES: Record<
   VendorSupportVoidBlock,
   string
 > = {
-  paid: 'Ya está pagado: no se puede anular.',
   accepted:
     'La DIAN ya lo aceptó: solo se puede anular con una nota de ajuste.',
   in_progress: 'Se está enviando a la DIAN. Espera el resultado.',
@@ -98,20 +108,15 @@ export function vendorSupportActions(
   outcome: VendorSupportTransmissionOutcome,
 ) {
   const approved = status === 'approved' || status === 'paid';
-  let void_block: VendorSupportVoidBlock | null = null;
-  // La razón de la DIAN va primero: es la que explica qué hacer.
-  if (
+  // Solo la DIAN impide anular. Uno pagado que ella no tiene sí se anula: si el
+  // error está en un valor, es la única salida. Se reversan compra y pago.
+  const void_block: VendorSupportVoidBlock | null =
     approved &&
     (outcome === 'accepted' ||
       outcome === 'in_progress' ||
       outcome === 'uncertain')
-  ) {
-    void_block = outcome;
-  } else if (status === 'paid' && outcome !== 'rejected') {
-    // Rechazado y pagado sí se anula: si el error está en un valor, es la única
-    // forma de corregirlo. Se reversan la compra y su pago.
-    void_block = 'paid';
-  }
+      ? outcome
+      : null;
   const retryable =
     outcome === 'none' || outcome === 'failed' || outcome === 'rejected';
   return {

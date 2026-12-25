@@ -74,6 +74,20 @@ describe('VendorSupportPdfService (QUI-1377)', () => {
     );
   });
 
+  it.each([
+    ['test', /prueba/],
+    ['production', /validado por la DIAN/],
+  ])('la leyenda dice la verdad en %s', async (environment, legend) => {
+    const { service, renderIssuedDocument } = build({
+      document_number: 'VEDS12',
+      provider_response: { environment },
+    });
+    await service.render(7);
+    expect(renderIssuedDocument.mock.calls[0][0].validity_legend).toMatch(
+      legend,
+    );
+  });
+
   it('sin aceptación de la DIAN no hay PDF', async () => {
     const { service } = build(null);
     await expect(service.render(7)).rejects.toThrow(/cuando la DIAN acepta/);

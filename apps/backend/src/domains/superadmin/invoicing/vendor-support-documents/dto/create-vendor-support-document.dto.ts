@@ -72,7 +72,7 @@ export class CreateVendorSupportDocumentDto {
   @IsIn(VENDOR_DOCUMENT_TYPES)
   vendor_document_type: string;
 
-  /** Solo números: la DIAN calcula el CUDS con el documento sin separadores. */
+  /** Sin separadores. Solo un no residente puede tener letras (DSAJ21). */
   @IsString()
   @MinLength(1)
   @MaxLength(20)

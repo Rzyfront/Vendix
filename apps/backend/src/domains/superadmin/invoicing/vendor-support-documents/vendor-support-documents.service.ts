@@ -33,6 +33,11 @@ import {
 export const VENDOR_SUPPORT_DOCUMENT_APPROVED_EVENT =
   'vendor_support_document.approved';
 
+/** Por qué el envío automático no arrancó; `null` si no hubo problema. */
+export interface VendorSupportAutoSendResult {
+  send_error: string | null;
+}
+
 /** Campos que un PATCH puede dejar vacíos con `null`. */
 const CLEARABLE_FIELDS = new Set([
   'vendor_nit_dv',
@@ -150,7 +155,7 @@ export class VendorSupportDocumentsService {
     if (!doc) {
       throw new VendixHttpException(
         ErrorCodes.SYS_NOT_FOUND_001,
-        `Vendor support document #${id} not found`,
+        'No se encontró el documento soporte.',
       );
     }
     return doc;
@@ -276,7 +281,7 @@ export class VendorSupportDocumentsService {
       if (!doc) {
         throw new VendixHttpException(
           ErrorCodes.SYS_NOT_FOUND_001,
-          `Vendor support document #${id} not found`,
+          'No se encontró el documento soporte.',
         );
       }
       const transmission = await tx.fiscal_transmissions.findFirst({
@@ -569,16 +574,20 @@ export class VendorSupportDocumentsService {
 
     // Evento propio: un gasto aprobado en una tienda usa `expense.approved` y
     // no puede llegar al envío de la plataforma.
+    let send_error: string | null = null;
     try {
-      await this.eventEmitter.emitAsync(VENDOR_SUPPORT_DOCUMENT_APPROVED_EVENT, {
-        document_id: id,
-      });
+      const results: Array<VendorSupportAutoSendResult | undefined> =
+        await this.eventEmitter.emitAsync(
+          VENDOR_SUPPORT_DOCUMENT_APPROVED_EVENT,
+          { document_id: id },
+        );
+      send_error = results.find((r) => r?.send_error)?.send_error ?? null;
     } catch (error) {
       this.logger.error(
         `Auto-transmit failed for vendor support document #${id}: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
-    return this.present(id, ctx.organization_id);
+    return { ...(await this.present(id, ctx.organization_id)), send_error };
   }
 
   async markPaid(id: number, userId: number | null) {
@@ -638,7 +647,7 @@ export class VendorSupportDocumentsService {
           );
         }
         if (transmission_id) {
-          // Sin enviar o rechazado: el número queda cerrado, no se reutiliza.
+          // Sin enviar, rechazado o de prueba: el número queda cerrado, no se reutiliza.
           await tx.fiscal_transmissions.update({
             where: { id: transmission_id },
             data: { transmission_status: 'cancelled', updated_at: new Date() },

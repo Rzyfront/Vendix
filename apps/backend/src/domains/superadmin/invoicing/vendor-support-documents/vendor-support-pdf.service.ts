@@ -6,6 +6,7 @@ import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import { WithholdingLine } from '../../../../common/interfaces/withholding-breakdown.interface';
 import { DIAN_ID_TYPES } from '../../../store/invoicing/providers/dian-direct/constants/dian-document-types';
 import { PlatformInvoicePdfService } from '../../subscriptions/fiscal/platform-invoice-pdf.service';
+import { transmissionEnvironment } from './vendor-support-transmission-state';
 import {
   VendorSupportItem,
   vendorSupportLines,
@@ -34,7 +35,7 @@ export class VendorSupportPdfService {
     if (!doc) {
       throw new VendixHttpException(
         ErrorCodes.SYS_NOT_FOUND_001,
-        `Vendor support document #${id} not found`,
+        'No se encontró el documento soporte.',
       );
     }
     const transmission = await client.fiscal_transmissions.findFirst({
@@ -99,7 +100,10 @@ export class VendorSupportPdfService {
         'DOCUMENTO SOPORTE EN ADQUISICIONES A NO OBLIGADOS A FACTURAR',
       counterparty_title: 'DATOS DEL PROVEEDOR',
       document_key_label: 'CUDS',
-      validity_legend: 'Documento soporte validado por la DIAN.',
+      validity_legend:
+        transmissionEnvironment(transmission) === 'test'
+          ? 'Documento de prueba (Sandbox DIAN), sin validez fiscal.'
+          : 'Documento soporte validado por la DIAN.',
       invoice_type: 'support_document',
       invoice_number: transmission.document_number,
       issue_date: day(tag('cbc:IssueDate') ?? doc.issue_date.toISOString())!,

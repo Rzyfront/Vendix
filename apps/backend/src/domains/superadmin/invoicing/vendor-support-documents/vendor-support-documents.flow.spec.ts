@@ -4,6 +4,7 @@ import { validate } from 'class-validator';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
+import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import { CreateVendorSupportDocumentDto } from './dto/create-vendor-support-document.dto';
 import { VendorSupportDocumentsService } from './vendor-support-documents.service';
 import { VendorSupportFiscalListener } from './vendor-support-fiscal.listener';
@@ -148,7 +149,10 @@ describe('VendorSupportDocumentsService · flujo (QUI-1377)', () => {
     it.each([
       ['DV errado', { vendor_nit_dv: '1' }, /dígito de verificación/],
       ['sin ciudad', { vendor_city_code: undefined }, /ciudad/],
-      ['documento con letras', { vendor_nit: 'AB12' }, /solo puede tener números/],
+      ['NIT con letras', { vendor_nit: 'AB12' }, /solo puede tener números/],
+      ['documento extranjero con símbolos', { vendor_document_type: '41', vendor_nit: 'AB/12' }, /letras y números/],
+      ['código postal que no es de Colombia', { vendor_postal_code: '0500' }, /6 dígitos/],
+      ['total que no cabe en la base', { items: [{ description: 'x', quantity: 99999999, unit_price: 999999999999 }] }, /demasiado alto/],
       ['NIT fuera de Colombia', { vendor_country_code: 'US' }, /NIT colombiano/],
       ['país fuera de la tabla DIAN', { vendor_document_type: '41', vendor_country_code: 'XK' }, /país/],
       ['NIT de otro país en Colombia', { vendor_document_type: '50' }, /RUT/],
@@ -186,6 +190,30 @@ describe('VendorSupportDocumentsService · flujo (QUI-1377)', () => {
   });
 
   it.each([
+    ['pasaporte', '41', 'ab-123.456', 'AB123456'],
+    ['NIT de otro país', '50', 'IE1234567X', 'IE1234567X'],
+    ['NIT de otro país con guion', '50', '12-3456789', '123456789'],
+  ])('conserva las letras del documento: %s', async (_name, type, typed, saved) => {
+    const { service, db } = build();
+    await service.create(
+      {
+        ...form,
+        vendor_document_type: type,
+        vendor_nit: typed,
+        vendor_nit_dv: undefined,
+        vendor_country_code: 'US',
+        vendor_city_code: undefined,
+        vendor_city_name: 'Miami',
+        vendor_postal_code: '33101-12',
+      } as any,
+      9,
+    );
+    expect(
+      db.vendor_support_documents.create.mock.calls[0][0].data,
+    ).toMatchObject({ vendor_nit: saved, vendor_postal_code: '33101-12' });
+  });
+
+  it.each([
     ['31', true],
     ['41', true],
     ['13', false],
@@ -219,6 +247,39 @@ describe('VendorSupportDocumentsService · flujo (QUI-1377)', () => {
         approved_journal_entry_id: 500,
         actions: { can_transmit: true },
       });
+    });
+
+    it('si el envío automático no arranca, queda aprobado y devuelve el motivo', async () => {
+      const { service, emitAsync } = build();
+      const listener = new VendorSupportFiscalListener({
+        transmit: jest
+          .fn()
+          .mockRejectedValue(
+            new VendixHttpException(
+              ErrorCodes.FISCAL_RESOLUTION_MISSING,
+              'La resolución no está vigente.',
+            ),
+          ),
+      } as any);
+      emitAsync.mockImplementation(async (name: string, payload: any) =>
+        name === 'vendor_support_document.approved'
+          ? [await listener.onDocumentApproved(payload)]
+          : [],
+      );
+      expect(await service.approve(7, 9)).toMatchObject({
+        status: 'approved',
+        send_error: 'La resolución no está vigente.',
+      });
+    });
+
+    it('un error interno no llega a la pantalla con su detalle técnico', async () => {
+      const listener = new VendorSupportFiscalListener({
+        transmit: jest.fn().mockRejectedValue(new Error('P2028 connection')),
+      } as any);
+      const { send_error } = await listener.onDocumentApproved({
+        document_id: 7,
+      });
+      expect(send_error).toMatch(/error inesperado/);
     });
 
     it('un segundo clic no repite el asiento ni el envío', async () => {
@@ -335,8 +396,25 @@ describe('VendorSupportDocumentsService · flujo (QUI-1377)', () => {
       expect(events(emitAsync)).toEqual(['expense.cancelled']);
     });
 
-    it('anula uno pagado que la DIAN rechazó y reversa también el pago', async () => {
-      const { service, emitAsync } = build({ status: 'paid' }, rejected);
+    it.each([
+      ['rechazado', rejected],
+      ['sin enviar', null],
+      [
+        'que no se envió',
+        {
+          transmission_status: 'error',
+          error_code: 'VENDOR_SUPPORT_FISCAL_TRANSMIT_FAILED',
+        },
+      ],
+      [
+        'aceptado solo en Sandbox',
+        {
+          transmission_status: 'accepted',
+          provider_response: { environment: 'test' },
+        },
+      ],
+    ])('anula uno pagado %s y reversa también el pago', async (_name, sent) => {
+      const { service, emitAsync } = build({ status: 'paid' }, sent);
       expect((await service.findOne(7)).actions.void_blocked_reason).toBeNull();
       expect((await service.void(7, 9)).status).toBe('void');
       expect(emitAsync).toHaveBeenCalledWith(
@@ -345,9 +423,15 @@ describe('VendorSupportDocumentsService · flujo (QUI-1377)', () => {
       );
     });
 
-    it('uno pagado sin rechazo sigue sin poder anularse', async () => {
-      const { service, emitAsync } = build({ status: 'paid' });
-      await expect(service.void(7, 9)).rejects.toThrow(/Ya está pagado/);
+    it.each([
+      ['en producción', { environment: 'production' }],
+      ['sin ambiente guardado', {}],
+    ])('uno pagado y aceptado %s no se anula', async (_name, response) => {
+      const { service, emitAsync } = build(
+        { status: 'paid' },
+        { transmission_status: 'accepted', provider_response: response },
+      );
+      await expect(service.void(7, 9)).rejects.toThrow(/nota de ajuste/);
       expect(emitAsync).not.toHaveBeenCalled();
     });
 

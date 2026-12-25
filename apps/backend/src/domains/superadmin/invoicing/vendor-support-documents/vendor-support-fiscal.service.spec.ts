@@ -431,7 +431,7 @@ describe('VendorSupportFiscalService', () => {
     it('solo busca el documento en la organización de la plataforma', async () => {
       const { service, mocks } = createService();
       mocks.vendorSupportDocuments.findFirst.mockResolvedValue(null);
-      await expect(service.transmit(42)).rejects.toThrow(/not found/);
+      await expect(service.transmit(42)).rejects.toThrow(/No se encontró/);
       expect(mocks.vendorSupportDocuments.findFirst).toHaveBeenCalledWith({
         where: { id: 42, organization_id: PLATFORM_ORG_ID },
       });
@@ -528,6 +528,59 @@ describe('VendorSupportFiscalService', () => {
       provider_data: { dian_status_code: 'unknown', timed_out: true },
     };
 
+    it('aceptado con una evidencia que no se guarda sigue aceptado', async () => {
+      const { service, mocks } = createService();
+      mocks.fiscalEvidences.createMany.mockRejectedValue(new Error('db'));
+      await service.transmit(42, { manual: true });
+      expect(lastUpdate(mocks).transmission_status).toBe('accepted');
+    });
+
+    it('si no se puede guardar la aceptación queda por confirmar, nunca «no se envió»', async () => {
+      const { service, mocks } = createService();
+      mocks.fiscalTransmissions.update.mockRejectedValueOnce(new Error('db'));
+      await service.transmit(42, { manual: true });
+      expect(lastUpdate(mocks)).toMatchObject({
+        error_code: 'VENDOR_SUPPORT_FISCAL_UNCERTAIN',
+        cuds: 'CUDS-1',
+      });
+    });
+
+    it('guarda el ambiente antes de enviar', async () => {
+      const { service, mocks } = createService();
+      await service.transmit(42, { manual: true });
+      expect(
+        mocks.fiscalTransmissions.create.mock.calls[0][0].data.provider_response,
+      ).toEqual({ environment: 'test' });
+    });
+
+    it.each([
+      [
+        'aceptado en Sandbox',
+        {
+          transmission_status: 'accepted',
+          provider_response: { environment: 'test' },
+        },
+        /Sandbox/,
+      ],
+      [
+        'por confirmar en producción, con Sandbox elegido',
+        {
+          transmission_status: 'error',
+          error_code: 'VENDOR_SUPPORT_FISCAL_UNCERTAIN',
+          provider_response: { environment: 'production' },
+        },
+        /por confirmar en producción/,
+      ],
+    ])('no reenvía uno %s', async (_name, existing, message) => {
+      const { service, mocks } = createService({
+        existing: { id: 555, document_number: 'DSP101', ...existing },
+      });
+      await expect(service.transmit(42, { manual: true })).rejects.toThrow(
+        message,
+      );
+      expect(mocks.dianProvider.sendSupportDocument).not.toHaveBeenCalled();
+    });
+
     it('sin respuesta de la DIAN no lo da por rechazado: queda por confirmar', async () => {
       const { service, mocks } = createService({ sendResult: noAnswer });
       await service.transmit(42, { manual: true });
@@ -599,6 +652,20 @@ describe('VendorSupportFiscalService', () => {
       'DSP101',
     );
     expect(data.support_seller).toEqual({ resident });
+  });
+
+  it('declara el documento del exterior con sus letras', () => {
+    const { service } = createService();
+    const data = service.buildProviderData(
+      {
+        ...fullDoc,
+        vendor_document_type: '41',
+        vendor_nit: 'AB123456',
+        vendor_nit_dv: null,
+      } as any,
+      'DSP101',
+    );
+    expect(data.customer_tax_id).toBe('AB123456');
   });
 
   it('una compra anterior a la resolución no se envía y explica qué corregir', async () => {
