@@ -1,4 +1,4 @@
-import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { Component, provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Subject, of, throwError } from 'rxjs';
 import type { Table } from '../../interfaces';
@@ -15,6 +15,7 @@ import {
   type TablesRepositionedEvent,
 } from './table-floor-map.component';
 import { FLOOR_CARD, FLOOR_DRAW_SCALE } from './floor-map-motion.util';
+import { PullToRefreshDirective } from '../../../../../../../shared/directives/pull-to-refresh.directive';
 
 /** Moneda sin HTTP y hora de Bogotá. */
 const DATA_PROVIDERS = [
@@ -1992,5 +1993,107 @@ describe('TableFloorMapComponent información y movimiento', () => {
       expect(map().zoom()).toBeLessThan(0.6);
       expect(map().isMoving()).toBeFalse();
     });
+  });
+});
+
+@Component({
+  imports: [TableFloorMapComponent, PullToRefreshDirective],
+  template: `
+    <main appPullToRefresh (pullRefresh)="refreshed()">
+      <h1>Mesas</h1>
+      <app-table-floor-map [tables]="tables()" [editable]="editable()" />
+    </main>
+  `,
+})
+class FloorPageComponent {
+  readonly tables = signal<Table[]>([table(1, 0, 0), table(2, 200, 0)]);
+  readonly editable = signal(false);
+  readonly refreshed = jasmine.createSpy('pullRefresh');
+}
+
+describe('TableFloorMapComponent en el celular', () => {
+  let fixture: ComponentFixture<FloorPageComponent>;
+  const root = document.documentElement;
+  let volume: string | null;
+
+  beforeEach(async () => {
+    volume = root.getAttribute('data-ui-volume');
+    root.removeAttribute('data-ui-volume');
+    await TestBed.configureTestingModule({
+      imports: [FloorPageComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        ...DATA_PROVIDERS,
+        { provide: AdminTablesSseService, useValue: { paidSessionIds: signal(new Set()) } },
+        { provide: TablesService, useValue: jasmine.createSpyObj('TablesService', ['releaseTable']) },
+        { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error']) },
+        { provide: AuthFacade, useValue: { userPermissions: signal<string[]>([]) } },
+      ],
+    }).compileComponents();
+    fixture = TestBed.createComponent(FloorPageComponent);
+    fixture.detectChanges();
+  });
+
+  afterEach(() => {
+    fixture.destroy();
+    if (volume !== null) root.setAttribute('data-ui-volume', volume);
+  });
+
+  const find = (selector: string) => fixture.nativeElement.querySelector(selector) as HTMLElement;
+  const map = () => fixture.debugElement.children[0].children[1].componentInstance as TableFloorMapComponent;
+  const pullDown = (target: HTMLElement) => {
+    const touch = (type: string, clientY: number, fingers = 1) => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'touches', { value: Array(fingers).fill({ clientX: 100, clientY }) });
+      target.dispatchEvent(event);
+    };
+    touch('touchstart', 100);
+    touch('touchmove', 300);
+    touch('touchend', 300, 0);
+  };
+
+  /** Fondos que alguna hoja le pone al estado, con el dedo, el ratón encima o el foco. */
+  const statusBackgrounds = () => {
+    const status = find('.table-cell .status');
+    const found: string[] = [];
+    const visit = (rules: CSSRuleList) => {
+      for (const rule of Array.from(rules)) {
+        if (rule instanceof CSSStyleRule) {
+          const { backgroundColor, backgroundImage, background } = rule.style;
+          if (!/\.status\b/.test(rule.selectorText) || !(background || backgroundColor || backgroundImage)) continue;
+          const always = rule.selectorText.replace(/:(hover|focus-within|focus-visible|focus)\b/g, ':not(#none)');
+          if (status.matches(always)) found.push(rule.selectorText);
+        } else if ('cssRules' in rule) {
+          visit(rule.cssRules as CSSRuleList);
+        }
+      }
+    };
+    for (const sheet of Array.from(document.styleSheets)) visit(sheet.cssRules);
+    return found;
+  };
+
+  for (const editable of [false, true]) {
+    const where = editable ? 'en «Gestionar mesas»' : 'en el plano';
+
+    it(`${where} nada tapa el estado: ni en pantalla táctil, ni con el ratón, ni con el foco`, () => {
+      fixture.componentInstance.editable.set(editable);
+      fixture.detectChanges();
+      expect(statusBackgrounds()).toEqual([]);
+    });
+
+    it(`${where} arrastrar hacia abajo no recarga, tampoco con acercamiento`, () => {
+      fixture.componentInstance.editable.set(editable);
+      for (const zoom of [0.6, 0.9, 1.6]) {
+        map().zoom.set(zoom);
+        fixture.detectChanges();
+        for (const zone of ['.floor-viewport', '.table-cell', '.table-cell .status']) pullDown(find(zone));
+      }
+      expect(fixture.componentInstance.refreshed).not.toHaveBeenCalled();
+    });
+  }
+
+  it('fuera del plano, jalar hacia abajo sigue refrescando', () => {
+    pullDown(find('h1'));
+    expect(fixture.componentInstance.refreshed).toHaveBeenCalledTimes(1);
   });
 });
