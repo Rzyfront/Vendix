@@ -137,7 +137,8 @@ describe('B1 · compuerta y vías viejas', () => {
     await exigir('POST', '/ai-resume', { revision }, 409, 'ai_off');
     await exigir('POST', '/ai-resume', { revision, at_reset: true }, 409, 'ai_off');
     await exigir('GET', `/reverts/${randomUUID()}`, undefined, 409, 'undo_off');
-    // Sin compuerta propia: dependen de que ninguna tabla de B1 tenga ese destino.
+    // En B1 estas rutas no existen: sus controladores no están registrados en ningún módulo (404 sin `error_code`).
+    // Cuando O3 los registre, el 404 vendrá de que ninguna tabla de B1 tiene ese destino.
     for (const { table_id } of imp.vista.tables) {
       await exigir('GET', `/tables/${table_id}/document-lines`, undefined, 404);
       await exigir('POST', `/tables/${table_id}/handed-off`, {}, 404);

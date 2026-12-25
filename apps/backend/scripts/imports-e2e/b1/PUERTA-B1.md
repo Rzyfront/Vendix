@@ -10,6 +10,7 @@ Los tres defectos que frenaban la puerta (no se podía subir ningún archivo; la
 |---|---|---|
 | ☐ | Política IAM y de versiones de `imports-archive/*` aplicada, con la prueba de humo del RUNBOOK | Quien opere la nube, con aprobación de Rafael |
 | ☐ | Texto de la política de privacidad sobre el archivo guardado | Rafael lo aprueba |
+| ☐ | En producción existen los permisos de crear productos, clientes y proveedores (`store:products:create` y los suyos) para dueño, administrador y gerente: los crea el seed, no las migraciones, y sin ellos cargar responde 403 (H1). Consulta de solo lectura | Quien publique |
 | ☐ | Recorrido en pantalla de los pasos de §18.4 a 390×844 y 1440×900 (lista de abajo) | Rafael o Aurora |
 
 ## 2. Recorrido en pantalla

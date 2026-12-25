@@ -12,18 +12,30 @@ Los casos recorren el importador **por HTTP**, como la pantalla, contra el `main
 ```bash
 cd apps/backend/scripts/imports-e2e/b1
 ./preparar.sh                       # contenedores, migraciones, seed y cliente Prisma de la rama (en /tmp)
-./correr.sh aceptacion.e2e-spec.ts  # C00–C23 · un archivo por turno del cerrojo de pruebas
-./correr.sh compuerta.e2e-spec.ts   # G01–G06 · nada de O2–O4, vías viejas, menú
+./correr.sh aceptacion.e2e-spec.ts  # C00–C25 · un archivo por turno del cerrojo de pruebas
+./correr.sh compuerta.e2e-spec.ts   # G01–G08 · nada de O2–O4, vías viejas, menú
 ./correr.sh retencion.e2e-spec.ts   # R01–R05 · la purga con dos conexiones y fugas de datos personales
 B1_DB=vendix_db_test ./correr.sh h1.e2e-spec.ts            # H1 · base solo con migraciones
 ./medir.sh M1                       # M1 | M2 | M3 · memoria, en Node a secas y con el heap del worker de producción
 B1_MEDIR=M4 ./correr.sh mediciones-carga.e2e-spec.ts       # M4 · páginas y borrador grande
+B1_MEDIR=M4E ./correr.sh mediciones-carga.e2e-spec.ts      # M4E · editar una celda con hoja de existencias
 ./correr.sh mediciones-busqueda.e2e-spec.ts                # M5, M6
 ./correr.sh mediciones-archivos.e2e-spec.ts                # M7, M8, M9
 ./limpiar.sh                        # borra contenedores y temporales
 ```
 
-La evidencia de cada caso queda en `/tmp/b1-aceptacion/evidencia-<archivo>.jsonl`. Con `B1_LOGS=1` se ven los errores de la app y cada vista de la importación.
+La pantalla se comprueba aparte, con Karma (los 506 specs del informe):
+
+```bash
+cd apps/frontend
+heavy-lock.sh run -- npx ng test --watch=false --browsers=ChromeHeadless \
+  --include='src/app/core/services/menu-filter.service.spec.ts' \
+  --include='src/app/private/layouts/store-admin/store-admin-menu-items.spec.ts' \
+  --include='src/app/shared/services/import-launcher.service.spec.ts' \
+  --include='src/app/private/modules/store/settings/imports/**/*.spec.ts'
+```
+
+La evidencia de cada caso queda en `/tmp/b1-aceptacion/evidencia-<archivo>.jsonl`, que `limpiar.sh` borra; la del informe está guardada en [`EVIDENCIA.jsonl`](EVIDENCIA.jsonl). Con `B1_LOGS=1` se ven los errores de la app y cada vista de la importación.
 
 `medir.sh` no usa Jest: dentro de Jest el proceso parte de unos 2,5 GiB antes de importar nada, y taparía la memoria de la app.
 
