@@ -9,8 +9,8 @@ import {
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { forkJoin } from 'rxjs';
-import { catchError, map } from 'rxjs/operators';
+import { forkJoin, of } from 'rxjs';
+import { catchError } from 'rxjs/operators';
 import {
   ButtonComponent,
   CardComponent,
@@ -261,22 +261,40 @@ export class TablesManagePageComponent implements OnInit {
 
   load(): void {
     this.isLoading.set(true);
-    // El floor-map trae TODAS las mesas, en orden y con `active_session` y
-    // `effective_status` (los usa «Liberar»). Si falla, la página carga con la
-    // lista paginada: misma fila y mismo orden, sin la cuenta abierta.
-    this.tablesService
-      .getFloorMap()
-      .pipe(
-        catchError(() =>
-          this.tablesService
-            .listPaginated({ page: 1, limit: 200 })
-            .pipe(map((page) => page.data ?? [])),
-        ),
-        takeUntilDestroyed(this.destroyRef),
-      )
+    // La lista paginada (`GET /store/tables`) devuelve la fila cruda: no
+    // trae `active_session` ni `effective_status`. El floor-map sí
+    // (`tables.service.ts:FloorMapTable`), y es el mismo permiso de lectura,
+    // así que se cruzan por id para que la acción "Liberar mesa" sepa si la
+    // mesa arrastra una cuenta abierta. Si el floor-map falla, la página
+    // sigue cargando con la lista cruda (la acción se apoya entonces en
+    // `status`).
+    forkJoin({
+      page: this.tablesService.listPaginated({ page: 1, limit: 200 }),
+      floor: this.tablesService
+        .getFloorMap()
+        .pipe(catchError(() => of([] as Table[]))),
+    })
+      .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (tables) => {
-          this.tables.set(tables);
+        next: ({ page, floor }) => {
+          const live = new Map(
+            (Array.isArray(floor) ? floor : []).map((t) => [t.id, t]),
+          );
+          // La página trae hasta 200 mesas; el floor-map, todas y en el mismo orden.
+          const listed = page.data ?? [];
+          const rows = floor.length > listed.length ? floor : listed;
+          this.tables.set(
+            rows.map((t) => {
+              const l = live.get(t.id);
+              return l
+                ? {
+                    ...t,
+                    active_session: l.active_session ?? null,
+                    effective_status: l.effective_status ?? t.status,
+                  }
+                : t;
+            }),
+          );
           this.isLoading.set(false);
           this.floorMapKey.update((k) => k + 1);
         },
