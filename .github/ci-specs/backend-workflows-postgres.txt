@@ -10,6 +10,7 @@ src/domains/store/attendance/attendance.postgres.integration.spec.ts
 src/domains/store/cash-registers/close-notice/close-notice-sweep.postgres.integration.spec.ts
 src/domains/store/dispatch-routes/route-flow/detailed-close.postgres.integration.spec.ts
 src/domains/store/dispatch-routes/route-flow/quick-close.postgres.integration.spec.ts
+src/domains/store/dispatch-routes/route-flow/route-serials.postgres.integration.spec.ts
 src/domains/store/dispatch-routes/undelivered-returns/undelivered-returns.postgres.integration.spec.ts
 src/domains/store/inventory/shared/services/oversell-available.postgres.integration.spec.ts
 src/domains/store/inventory/shared/services/stock-batch.postgres.integration.spec.ts
