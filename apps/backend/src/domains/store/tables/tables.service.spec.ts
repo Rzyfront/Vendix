@@ -28,6 +28,7 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
         create: jest.fn(),
         update: jest.fn(),
         updateMany: jest.fn(),
+        count: jest.fn(),
         delete: jest.fn(),
       },
       $executeRaw: jest.fn().mockResolvedValue(1),
