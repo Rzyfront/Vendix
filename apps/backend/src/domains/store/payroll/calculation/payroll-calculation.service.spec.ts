@@ -556,11 +556,12 @@ describe('PayrollCalculationService — FSP, exoneration, integral salary & IBC 
 
     const integral = provisions('integral');
     expect(integral).toMatchObject({ severance: 0, severance_interest: 0, bonus: 0 });
-    // 25.000.000 × 70 % × 15/360, igual que antes.
-    expect(integral.vacation).toBeCloseTo(17_500_000 * rules.vacation_rate, 2);
+    // 25.000.000 × 15/360 sobre el salario completo: lo mismo que paga la liquidación.
+    expect(integral.vacation).toBe(1_041_666.67);
     expect(integral.total).toBe(integral.vacation);
 
     const ordinary = provisions('ordinary');
+    expect(ordinary.vacation).toBe(1_041_666.67);
     expect(ordinary.severance).toBeCloseTo(25_000_000 * rules.severance_rate, 2);
     expect(ordinary.severance_interest).toBeCloseTo((ordinary.severance * rules.severance_interest_rate) / 12, 2);
     expect(ordinary.bonus).toBeCloseTo(25_000_000 * rules.bonus_rate, 2);
