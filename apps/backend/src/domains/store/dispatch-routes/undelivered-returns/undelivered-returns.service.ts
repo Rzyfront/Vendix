@@ -9,6 +9,8 @@ import { CreditNotesService } from '../../invoicing/credit-notes/credit-notes.se
 import {
   OPEN_RETURN_NOTE_WHERE,
   hasFreeReplacement,
+  manualUnitsByLine,
+  takeUnits,
   type UndeliveredReturn,
 } from '../../invoicing/credit-notes/undelivered-return.util';
 import { VOID_REFUND_STATES } from '../../invoicing/utils/order-kept-lines.util';
@@ -17,6 +19,7 @@ import { getSettledOrderAmount } from '../../payments/services/payment-validator
 import { creditPaidAmount } from '../../payments/utils/order-balance-sync.util';
 import {
   REFUND_OF_ORDER_SELECT,
+  manualPartId,
   planReturnMoney,
   refundsByReturn,
 } from './undelivered-return-money.util';
@@ -54,6 +57,8 @@ export interface UndeliveredReturnView {
   credit_blocked_reason: string | null;
   /** ¿Se puede reponer sin cobrar? */
   can_replace: boolean;
+  /** Lo que se repondría, solo si es menos de lo que volvió. */
+  replace_items: Array<{ product_name: string; quantity: number }> | null;
 }
 
 const WAITING_DIAN = 'La nota crédito se puede hacer cuando la DIAN acepte la factura.';
@@ -158,18 +163,25 @@ export class UndeliveredReturnsService {
 
   private async applyMissedNotes(rows: readonly UndeliveredReturn[]): Promise<boolean> {
     const store_id = RequestContextService.getStoreId();
-    const missed = rows.filter(
-      (row) => row.credit_note?.status === 'accepted' && row.debt_applied_amount == null,
+    const missed = new Set(
+      rows.flatMap((row) => [
+        ...(row.credit_note?.status === 'accepted' && row.debt_applied_amount == null
+          ? [row.credit_note.id]
+          : []),
+        ...(row.manual_notes ?? [])
+          .filter(({ note, debt_applied_amount }) => note.status === 'accepted' && debt_applied_amount == null)
+          .map(({ note }) => note.id),
+      ]),
     );
     let applied = false;
-    for (const row of missed) {
+    for (const note_id of missed) {
       if (!store_id) break;
       try {
-        await this.orderFlow.applyReturnCreditNote(row.credit_note!.id, store_id);
+        await this.orderFlow.applyReturnCreditNote(note_id, store_id);
         applied = true;
       } catch (error) {
         this.logger.error(
-          `Credit note #${row.credit_note!.id} not applied to its order: ${(error as Error).message}`,
+          `Credit note #${note_id} not applied to its order: ${(error as Error).message}`,
         );
       }
     }
@@ -178,7 +190,12 @@ export class UndeliveredReturnsService {
 
   private async toViews(rows: readonly UndeliveredReturn[]): Promise<UndeliveredReturnView[]> {
     const relevant = rows.filter(
-      (row) => row.credit_note || row.other_note || row.replaced || row.proposal,
+      (row) =>
+        row.credit_note ||
+        row.other_note ||
+        row.replaced ||
+        row.proposal ||
+        row.manual_notes?.length,
     );
     if (relevant.length === 0) return [];
     const orders = await this.prisma.orders.findMany({
@@ -219,7 +236,7 @@ export class UndeliveredReturnsService {
       // Una nota que lleva varias devoluciones cuenta una vez en el dinero.
       const counted = new Set<number>();
       const values = own.map(({ row, preview }) => {
-        const note = row.credit_note ?? row.other_note;
+        const note = noteOf(row);
         const is_repeated = !!note && counted.has(note.id);
         if (note) counted.add(note.id);
         return {
@@ -231,26 +248,43 @@ export class UndeliveredReturnsService {
               ? Number(note.total_amount)
               : (preview?.total_amount ?? null),
           // La deuda solo baja con la nota de la devolución.
-          debt_applied: row.other_note
+          debt_applied: note && !row.credit_note
             ? 0
             : row.debt_applied_amount == null
               ? null
               : Number(row.debt_applied_amount),
         };
       });
+      // Lo que lleva una nota a mano va aparte, con su propio valor y su descuento.
+      const parts = own.flatMap(({ row }) =>
+        (row.manual_notes ?? []).map((part) => ({ row, part, id: manualPartId(part.id) })),
+      );
       // Lo que se repuso o nunca se pagó no es lo que cubre un reembolso.
       const refunded = refundsByReturn(
         order.refunds,
-        values
-          .filter(({ row }) => !row.replaced && !row.is_unpaid)
-          .map(({ row, note, total, debt_applied }) => ({
-            id: row.id,
-            settled_at: row.settled_at,
-            note_id: note?.id ?? null,
-            total,
-            debt_applied,
-            items: row.items,
-          })),
+        [
+          ...parts
+            .filter(({ row }) => !row.is_unpaid)
+            .map(({ row, part, id }) => ({
+              id,
+              settled_at: row.settled_at,
+              note_id: null,
+              manual_note_id: part.note.id,
+              total: part.amount,
+              debt_applied: part.debt_applied_amount,
+              items: part.items,
+            })),
+          ...values
+            .filter(({ row }) => !row.replaced && !row.is_unpaid)
+            .map(({ row, note, total, debt_applied }) => ({
+              id: row.id,
+              settled_at: row.settled_at,
+              note_id: note?.id ?? null,
+              total,
+              debt_applied,
+              items: withoutManual(row),
+            })),
+        ],
       );
       const money = planReturnMoney({
         order: {
@@ -262,20 +296,37 @@ export class UndeliveredReturnsService {
             ? await creditPaidAmount(this.prisma as unknown as Prisma.TransactionClient, order)
             : getSettledOrderAmount(order),
         },
-        rows: values.map(({ row, note, total, debt_applied }) => ({
-          id: row.id,
-          total,
-          has_note: !!note,
-          debt_applied,
-          refunded: refunded.get(row.id)?.amount ?? 0,
-        })),
+        rows: [
+          ...parts.map(({ part, id }) => ({
+            id,
+            total: part.amount,
+            has_note: true,
+            debt_applied: part.debt_applied_amount,
+            refunded: refunded.get(id)?.amount ?? 0,
+          })),
+          ...values.map(({ row, note, total, debt_applied }) => ({
+            id: row.id,
+            total,
+            has_note: !!note,
+            debt_applied,
+            refunded: refunded.get(row.id)?.amount ?? 0,
+          })),
+        ],
       });
 
       for (const { row, preview } of own) {
-        const amounts = money.get(row.id) ?? { debt_reduction: 0, refund_due: 0 };
-        const note = row.credit_note ?? row.other_note;
+        const manual = row.manual_notes ?? [];
+        // Mientras falte decidir se ve solo eso; ya resuelta, todas sus notas juntas.
+        const shown = row.proposal
+          ? [money.get(row.id)]
+          : [money.get(row.id), ...manual.map((part) => money.get(manualPartId(part.id)))];
+        const amounts = {
+          debt_reduction: sumMoney(shown.map((item) => item?.debt_reduction)),
+          refund_due: sumMoney(shown.map((item) => item?.refund_due)),
+        };
+        const note = row.credit_note ?? row.other_note ?? (row.proposal ? null : manual.at(-1)?.note) ?? null;
         const replacement =
-          note || row.uncollected
+          (note && !row.replaced) || row.uncollected
             ? null
             : await this.replacements.describe({
                 id: row.id,
@@ -286,9 +337,12 @@ export class UndeliveredReturnsService {
         const status = statusOf(row, replacement, amounts.refund_due);
         if (!status) continue;
 
-        const total = note
-          ? Number(note.total_amount)
-          : (preview?.total_amount ?? null);
+        const own_note = noteOf(row);
+        const total = own_note
+          ? Number(own_note.total_amount)
+          : note
+            ? sumMoney(manual.map((part) => part.amount))
+            : (preview?.total_amount ?? null);
         const accepted = row.proposal?.invoice.status === 'accepted';
         views.push({
           id: row.id,
@@ -313,7 +367,9 @@ export class UndeliveredReturnsService {
                 product_name: line.description,
                 quantity: line.quantity,
               }))
-            : row.items,
+            : row.replaced
+              ? owedItems(row, replacement)
+              : row.items,
           tax_amount: preview?.tax_amount ?? null,
           total_amount: total,
           ...amounts,
@@ -324,6 +380,11 @@ export class UndeliveredReturnsService {
             !note &&
             !row.replaced &&
             !!replacement?.destinations.standalone.available,
+          replace_items: replacement?.owed_units?.some(
+            (quantity, index) => quantity < (row.items[index]?.quantity ?? 0),
+          )
+            ? owedItems(row, replacement)
+            : null,
         });
       }
     }
@@ -343,6 +404,35 @@ export class UndeliveredReturnsService {
   }
 }
 
+const sumMoney = (values: ReadonlyArray<number | undefined>): number =>
+  Math.round(values.reduce<number>((sum, value) => sum + (value ?? 0) * 100, 0)) / 100;
+
+/** La nota que vale completa por esta devolución; una hecha a mano se cuenta por partes. */
+function noteOf(row: UndeliveredReturn) {
+  if (row.credit_note) return row.credit_note;
+  const is_manual = row.manual_notes?.some(({ note }) => note.id === row.other_note?.id);
+  return is_manual ? null : row.other_note;
+}
+
+/** Lo que volvió, sin las unidades que ya lleva una nota hecha a mano. */
+function withoutManual(row: UndeliveredReturn): UndeliveredReturn['items'] {
+  const taken = manualUnitsByLine((row.manual_notes ?? []).flatMap((part) => part.items));
+  return row.items.map((item) => ({
+    ...item,
+    quantity: takeUnits(taken, item.order_item_id, item.quantity),
+  }));
+}
+
+/** Lo que falta reponer: sin las unidades ya reembolsadas o descontadas con una nota. */
+function owedItems(row: UndeliveredReturn, replacement: ReturnReplacementView | null) {
+  return row.items
+    .map(({ product_name, quantity }, index) => ({
+      product_name,
+      quantity: replacement?.owed_units?.[index] ?? quantity,
+    }))
+    .filter((item) => item.quantity > 0);
+}
+
 function statusOf(
   row: UndeliveredReturn,
   replacement: ReturnReplacementView | null,
@@ -354,12 +444,14 @@ function statusOf(
   }
   // Hecha por otro camino: lleva estas unidades aunque la DIAN no la acepte aún.
   if (row.other_note) return 'note_open';
+  // Aceptadas las notas a mano, puede faltar devolver el dinero de esas unidades.
+  const settled = refund_due > 0 && row.manual_notes?.length ? 'refund_due' : null;
   if (row.replaced) {
     const delivered = replacement?.replacement
       ? DELIVERED_NOTE.includes(replacement.replacement.status ?? '')
       : DELIVERED_ORDER.includes(replacement?.replacement_order?.state ?? '');
-    return delivered ? null : 'replacement_open';
+    return delivered ? settled : 'replacement_open';
   }
-  if (!row.proposal) return null;
+  if (!row.proposal) return settled;
   return row.decision === 'replacement' ? 'replacement_pending' : 'pending';
 }

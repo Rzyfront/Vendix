@@ -15,6 +15,7 @@ import { assertNotLodgingFolioOrder } from '../shared/lodging-folio-policy';
 import { activeStopWhere } from '../../dispatch-routes/utils/active-stop';
 import {
   loadReturnRefunds,
+  manualPartId,
   refundsByReturn,
   returnDebtCents,
 } from '../../dispatch-routes/undelivered-returns/undelivered-return-money.util';
@@ -695,6 +696,19 @@ export type DispatchCodPaymentResult =
       /** Porción de la venta que asienta este recaudo (`null` = sin reparto). */
       sale: PaymentReceivedSaleFields | null;
     };
+
+/** Lo que una nota crédito lleva de una devolución de ruta (QUI-1383). */
+interface ReturnNotePart {
+  /** `own` = la nota de esa devolución; `manual` = hecha a mano, con otras cosas. */
+  kind: 'own' | 'manual';
+  id: number;
+  /** Su lugar en `loadReturnRefunds`. */
+  partId: number;
+  amount: Prisma.Decimal;
+  invoiceNumber: string | null;
+  returnId: number;
+  orderId: number | null;
+}
 
 @Injectable()
 export class OrderFlowService {
@@ -14708,32 +14722,83 @@ export class OrderFlowService {
    * Una sola vez por nota: `debt_applied_amount` se escribe con la orden
    * bloqueada y en la misma transacción. Lo que ya se reembolsó de esas unidades
    * no se descuenta. Devuelve lo descontado, o `null` si no había nada por aplicar.
+   *
+   * Una nota hecha a mano que mezcla otros productos, o junta varias entregas,
+   * baja la deuda solo por lo que volvió de cada una.
    */
   async applyReturnCreditNote(creditNoteId: number, storeId: number): Promise<number | null> {
-    const link = await this.prisma.withoutScope().dispatch_return_resolutions.findFirst({
+    const pending = {
       where: {
         credit_note_id: creditNoteId,
         debt_applied_amount: null,
-        credit_note: { is: { store_id: storeId, status: 'accepted' } },
+        credit_note: { is: { store_id: storeId, status: 'accepted' as const } },
       },
-      select: {
-        id: true,
-        credit_note: { select: { invoice_number: true, total_amount: true } },
-        return_dispatch_note: {
-          select: { id: true, related_dispatch: { select: { order_id: true } } },
-        },
+      orderBy: { id: 'asc' as const },
+    };
+    const select = {
+      id: true,
+      credit_note: { select: { invoice_number: true, total_amount: true } },
+      return_dispatch_note: {
+        select: { id: true, related_dispatch: { select: { order_id: true } } },
       },
+    };
+    const db = this.prisma.withoutScope();
+    const link = await db.dispatch_return_resolutions.findFirst({ ...pending, select });
+    const manual = await db.dispatch_return_manual_notes.findMany({
+      ...pending,
+      select: { ...select, amount: true },
     });
-    const orderId = link?.return_dispatch_note.related_dispatch?.order_id;
-    if (!link?.credit_note || !orderId) return null;
-    const { credit_note } = link;
+    const parts: ReturnNotePart[] = [
+      ...(link?.credit_note
+        ? [
+            {
+              kind: 'own' as const,
+              id: link.id,
+              partId: link.return_dispatch_note.id,
+              amount: link.credit_note.total_amount,
+              invoiceNumber: link.credit_note.invoice_number,
+              returnId: link.return_dispatch_note.id,
+              orderId: link.return_dispatch_note.related_dispatch?.order_id ?? null,
+            },
+          ]
+        : []),
+      ...manual.map((row) => ({
+        kind: 'manual' as const,
+        id: row.id,
+        partId: manualPartId(row.id),
+        amount: row.amount,
+        invoiceNumber: row.credit_note!.invoice_number,
+        returnId: row.return_dispatch_note.id,
+        orderId: row.return_dispatch_note.related_dispatch?.order_id ?? null,
+      })),
+    ];
+    let applied: number | null = null;
+    for (const part of parts) {
+      const amount = await this.applyReturnNotePart(creditNoteId, storeId, part);
+      if (amount !== null) applied = fromCents(toCents(applied ?? 0) + toCents(amount));
+    }
+    return applied;
+  }
+
+  /** Baja la deuda por una devolución de la nota, una sola vez. */
+  private async applyReturnNotePart(
+    creditNoteId: number,
+    storeId: number,
+    part: ReturnNotePart,
+  ): Promise<number | null> {
+    const { orderId } = part;
+    if (!orderId) return null;
 
     const outcome = await this.prisma.$transaction(async (tx) => {
       const { state } = await lockOrderLifecycle(tx, orderId, storeId);
-      const pending = await tx.dispatch_return_resolutions.findFirst({
-        where: { id: link.id, credit_note_id: creditNoteId, debt_applied_amount: null },
+      const unapplied = {
+        where: { id: part.id, credit_note_id: creditNoteId, debt_applied_amount: null },
         select: { id: true },
-      });
+      };
+      const pending =
+        part.kind === 'own'
+          ? await tx.dispatch_return_resolutions.findFirst(unapplied)
+          : await tx.dispatch_return_manual_notes.findFirst(unapplied);
       if (!pending) return null;
       const order = await tx.orders.findFirst({
         where: { id: orderId, store_id: storeId },
@@ -14748,12 +14813,12 @@ export class OrderFlowService {
       const balanceCents = is_open_credit ? Math.max(toCents(order.remaining_balance), 0) : 0;
       // Lo que ya se le devolvió en dinero de estas unidades no baja la deuda.
       const refunded = is_open_credit
-        ? await this.refundedOfNotedReturn(tx, orderId, storeId, link.return_dispatch_note.id)
+        ? await this.refundedOfNotedReturn(tx, orderId, storeId, part.partId)
         : 0;
       // Un reembolso en trámite puede fallar: se aplica cuando quede resuelto.
       if (refunded === null) return null;
       const cents = returnDebtCents({
-        note: toCents(credit_note.total_amount),
+        note: toCents(part.amount),
         refunded: toCents(refunded),
         balance: balanceCents,
       });
@@ -14773,7 +14838,7 @@ export class OrderFlowService {
           { id: orderId, store_id: storeId },
           cents,
           next?.due_date ?? null,
-          `Nota crédito ${credit_note.invoice_number}`,
+          `Nota crédito ${part.invoiceNumber}`,
         );
         await this.orderHistoryService?.record(tx, {
           orderId,
@@ -14788,15 +14853,17 @@ export class OrderFlowService {
             from_remaining_balance: fromCents(balanceCents),
             to_remaining_balance: fromCents(balanceCents - cents),
             credit_note_id: creditNoteId,
-            credit_note_number: credit_note.invoice_number,
-            return_dispatch_note_id: link.return_dispatch_note.id,
+            credit_note_number: part.invoiceNumber,
+            return_dispatch_note_id: part.returnId,
           },
         });
       }
-      await tx.dispatch_return_resolutions.update({
-        where: { id: link.id },
+      const done = {
+        where: { id: part.id },
         data: { debt_applied_amount: fromCents(cents), updated_at: new Date() },
-      });
+      };
+      if (part.kind === 'own') await tx.dispatch_return_resolutions.update(done);
+      else await tx.dispatch_return_manual_notes.update(done);
       return { state: state as OrderState, cents, settled: cents > 0 && balanceCents - cents <= 1 };
     });
     if (!outcome) return null;
@@ -14820,41 +14887,46 @@ export class OrderFlowService {
   }
 
   /**
-   * Lo reembolsado de una devolución de ruta con nota, contando antes las que ya
-   * bajaron la deuda. `null` = depende de un reembolso que no ha terminado.
+   * Lo reembolsado de una devolución de ruta con nota (o de la parte que lleva una
+   * nota a mano), contando antes las que ya bajaron la deuda. `null` = depende de un reembolso que no ha terminado.
    */
   private async refundedOfNotedReturn(
     tx: Prisma.TransactionClient,
     orderId: number,
     storeId: number,
-    returnId: number,
+    partId: number,
   ): Promise<number | null> {
     const { returns, refunds } = await loadReturnRefunds(tx, {
       store_id: storeId,
       order_id: orderId,
     });
     const noted = returns.filter(
-      (row) => !row.is_unpaid && (row.id === returnId || row.debt_applied != null),
+      (row) => !row.is_unpaid && (row.id === partId || row.debt_applied != null),
     );
     const amountOf = (rows: typeof refunds) =>
-      refundsByReturn(rows, noted).get(returnId)?.amount ?? 0;
+      refundsByReturn(rows, noted).get(partId)?.amount ?? 0;
     const settled = amountOf(refunds.filter((refund) => refund.state === 'completed'));
     return amountOf(refunds) === settled ? settled : null;
   }
 
   /** Al terminar un reembolso se aplican las notas de entrega que lo esperaban. */
   async applyWaitingReturnCreditNotes(orderId: number, storeId: number): Promise<void> {
-    const waiting = await this.prisma.withoutScope().dispatch_return_resolutions.findMany({
+    const query = {
       where: {
         debt_applied_amount: null,
-        credit_note: { is: { store_id: storeId, status: 'accepted' } },
+        credit_note: { is: { store_id: storeId, status: 'accepted' as const } },
         return_dispatch_note: { related_dispatch: { is: { order_id: orderId } } },
       },
-      orderBy: { id: 'asc' },
+      orderBy: { id: 'asc' as const },
       select: { credit_note_id: true },
-    });
-    for (const row of waiting) {
-      if (row.credit_note_id) await this.applyReturnCreditNote(row.credit_note_id, storeId);
+    };
+    const db = this.prisma.withoutScope();
+    const waiting = [
+      ...(await db.dispatch_return_resolutions.findMany(query)),
+      ...(await db.dispatch_return_manual_notes.findMany(query)),
+    ];
+    for (const id of new Set(waiting.flatMap((row) => row.credit_note_id ?? []))) {
+      await this.applyReturnCreditNote(id, storeId);
     }
   }
 

@@ -35,6 +35,18 @@ export const FLOOR_MOTION = {
   typingBranchIdleMs: 550,
 } as const;
 
+/** Lo que enfocan las flechas (QUI-1391). */
+export const FLOOR_FOCUS = {
+  /** Lo mínimo que acerca la primera flecha desde el plano completo. */
+  firstStep: 1.4,
+  /** Lo que acerca repetir la flecha en el borde. */
+  nextStep: 1.5,
+  /** Tamaño cómodo de lectura: las flechas no acercan más. */
+  maxZoom: 1.2,
+  /** Hasta este margen sobre el encuadre se considera plano completo. */
+  wholeMargin: 1.15,
+} as const;
+
 /** Encuadre: aire a cada lado (arriba caben el buscador y la barra) y acercamiento mínimo. */
 export const FLOOR_FIT = { paddingX: 20, paddingTop: 72, paddingBottom: 20, minZoom: 0.15 } as const;
 

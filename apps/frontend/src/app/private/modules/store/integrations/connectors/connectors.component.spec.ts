@@ -44,8 +44,12 @@ describe('Conectores (QUI-1384)', () => {
   let messagingApi: jasmine.SpyObj<MessagingChannelsService>;
   let mcpApi: jasmine.SpyObj<McpService>;
   let allowed: string[];
+  let owner: boolean;
 
-  beforeEach(() => (allowed = ['store:integrations:mcp']));
+  beforeEach(() => {
+    allowed = ['store:integrations:mcp', 'store:social_sales:read'];
+    owner = false;
+  });
 
   async function mount(
     url = '/',
@@ -73,7 +77,7 @@ describe('Conectores (QUI-1384)', () => {
         { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota' } },
         { provide: FacebookSdkService, useValue: {} },
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']) },
-        { provide: AuthFacade, useValue: { hasPermission: (name: string) => allowed.includes(name), isOwner: () => true } },
+        { provide: AuthFacade, useValue: { hasPermission: (name: string) => allowed.includes(name), isOwner: () => owner } },
       ],
     });
     await TestBed.inject(Router).navigateByUrl(url);
@@ -140,6 +144,27 @@ describe('Conectores (QUI-1384)', () => {
     expect(mcpApi.settings).not.toHaveBeenCalled();
     expect(mcpApi.connections).not.toHaveBeenCalled();
     expect(mcpApi.guide).not.toHaveBeenCalled();
+  });
+
+  it('quien solo puede conectar su IA entra directo a ella y no pide lo demás', async () => {
+    allowed = ['store:integrations:mcp'];
+    const f = await mount();
+    expect(find(f, 'connector-ia').getAttribute('aria-current')).toBe('true');
+    expect(find(f, 'panel-ia').classList).not.toContain('hidden');
+    for (const id of ['connector-whatsapp', 'connector-mensajes', 'connector-correo', 'panel-whatsapp', 'panel-messaging']) {
+      expect(find(f, id)).withContext(id).toBeNull();
+    }
+    expect((f.nativeElement as HTMLElement).textContent).not.toContain('No tienes acceso');
+    expect(whatsappApi.getWhatsappChannel).not.toHaveBeenCalled();
+    expect(messagingApi.list).not.toHaveBeenCalled();
+  });
+
+  it('el dueño ve los canales de la tienda aunque su rol no traiga el permiso', async () => {
+    allowed = [];
+    owner = true;
+    const f = await mount();
+    expect(find(f, 'connector-whatsapp').getAttribute('aria-current')).toBe('true');
+    expect(find(f, 'connector-ia')).toBeNull();
   });
 
   it('una dirección sin tipo, o con uno que no existe, abre WhatsApp', () => {

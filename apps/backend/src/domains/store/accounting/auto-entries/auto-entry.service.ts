@@ -1,4 +1,5 @@
 import { unbookedRefundAmount } from './manual-refund-accounting.util';
+import { readManualItems } from '../../invoicing/credit-notes/manual-return-note.util';
 import { createHash } from 'crypto';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { resolvePaymentInvoiceBranch } from './payment-invoice-branch.util';
@@ -2044,6 +2045,7 @@ export class AutoEntryService {
           refund_id: true,
           refund_answers: { select: { refund_id: true, is_included: true } },
           return_resolution: { select: { id: true } },
+          return_manual_notes: { select: { items: true } },
           related_invoice_id: true,
           accounting_status: true,
           invoice_taxes: {
@@ -2052,6 +2054,7 @@ export class AutoEntryService {
           invoice_items: {
             select: {
               ...BILLED_LINE_SELECT,
+              source_invoice_item_id: true,
               total_amount: true,
               tax_amount: true,
               invoice_taxes: { select: { tax_type: true, tax_amount: true } },
@@ -2289,31 +2292,52 @@ export class AutoEntryService {
           cents: 1n,
         })),
       covers: (date) => !replaced.length || covers(date),
-      notes: note_rows.map((row) => ({
-        id: row.id,
-        cents: toCents(row.total_amount),
-        refund_id:
-          row.refund_id != null && linkable.has(row.refund_id) ? row.refund_id : null,
-        refund_answers: new Map(
-          (row.refund_answers ?? []).map((answer) => [answer.refund_id, answer.is_included]),
-        ),
-        is_route_return: !!row.return_resolution,
-        lines: row.invoice_items.map((item) => {
-          const line = identity.ofBilled(item);
-          return {
-            ...line,
-            units: item.financial_source_line ? undefined : unitsOf(item.quantity),
-            unit_cents:
-              row.return_resolution && Number(item.quantity) > 0
-                ? Number(toCents(item.total_amount)) / Number(item.quantity)
-                : undefined,
-            cents: toCents(item.total_amount),
-            components: invoiceItemComponents(item, row.invoice_taxes, line),
-          };
-        }),
-        invoice_id: row.related_invoice_id,
-        skipped: row.accounting_status === 'not_applicable',
-      })),
+      notes: note_rows.map((row) => {
+        // QUI-1383: units of a route return a hand-made note carries, by line.
+        const by_route = new Map<number, number>();
+        for (const item of (row.return_manual_notes ?? []).flatMap((link) =>
+          readManualItems(link.items),
+        )) {
+          const id = item.source_invoice_item_id;
+          by_route.set(id, (by_route.get(id) ?? 0) + item.quantity);
+        }
+        return {
+          id: row.id,
+          cents: toCents(row.total_amount),
+          refund_id:
+            row.refund_id != null && linkable.has(row.refund_id) ? row.refund_id : null,
+          refund_answers: new Map(
+            (row.refund_answers ?? []).map((answer) => [answer.refund_id, answer.is_included]),
+          ),
+          is_route_return: !!row.return_resolution,
+          lines: row.invoice_items.flatMap((item) => {
+            const line = identity.ofBilled(item);
+            const quantity = Number(item.quantity);
+            const total = toCents(item.total_amount);
+            const noteLine = (units: number, cents: bigint, is_part: boolean) => ({
+              ...line,
+              units: item.financial_source_line ? undefined : unitsOf(units),
+              unit_cents:
+                (is_part || row.return_resolution) && units > 0 ? Number(cents) / units : undefined,
+              ...(is_part ? { by_route: true } : {}),
+              cents,
+              components: invoiceItemComponents(item, row.invoice_taxes, line),
+            });
+            const source_id = item.source_invoice_item_id;
+            const pending = (source_id != null && by_route.get(source_id)) || 0;
+            const units = Math.min(pending, quantity);
+            if (!(units > 0)) return [noteLine(quantity, total, false)];
+            by_route.set(source_id!, pending - units);
+            const cents = BigInt(Math.round((Number(total) * units) / quantity));
+            return [
+              noteLine(units, cents, true),
+              ...(quantity - units > 1e-6 ? [noteLine(quantity - units, total - cents, false)] : []),
+            ];
+          }),
+          invoice_id: row.related_invoice_id,
+          skipped: row.accounting_status === 'not_applicable',
+        };
+      }),
       refunds,
     };
   }

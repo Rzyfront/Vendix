@@ -2,6 +2,7 @@ import { HttpException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
+import { RequestContextService } from '../../../common/context/request-context.service';
 import { VendixHttpException } from '../../../common/errors';
 import { isStoreProductImageKey } from '../../../common/helpers/s3-path.helper';
 import { ProductsService } from '../../../domains/store/products/products.service';
@@ -57,6 +58,12 @@ const FUZZY_SCAN_CAP = 800;
 
 /** Hard ceiling on variants embedded per product, so a 200-variant catalog product cannot blow the context window. */
 const MAX_VARIANTS_INLINE = 25;
+
+/** Una IA externa sigue la lista por páginas: a ella no se le corta nada. */
+const inlineVariants = (variants: any[]): any[] =>
+  RequestContextService.getContext()?.external_ai === true
+    ? variants
+    : variants.slice(0, MAX_VARIANTS_INLINE);
 
 /** Ceiling on gallery images listed by `get_product`; the count is always real. */
 const MAX_IMAGES_INLINE = 20;
@@ -1869,9 +1876,8 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
           );
         }
 
-        const variants = allVariants
-          .slice(0, MAX_VARIANTS_INLINE)
-          .map((variant: any) => {
+        const variants = inlineVariants(allVariants).map(
+          (variant: any) => {
             const tracked = effectiveTracking(product, variant);
             const stock = availableByVariant.get(variant.id) ?? 0;
             const resolved = priceResolver.resolvePrice(
@@ -1914,7 +1920,8 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
                 variant.preparation_time_minutes ?? undefined,
               image: variantImageOf(variant, imageById),
             };
-          });
+          },
+        );
 
         const isService = product.product_type === 'service';
 
@@ -2120,7 +2127,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
             variant_count: variants.length,
             requires_variant_selection: variants.length > 0,
             variants: includeVariantDetail
-              ? variants.slice(0, MAX_VARIANTS_INLINE).map((variant: any) => ({
+              ? inlineVariants(variants).map((variant: any) => ({
                   product_variant_id: variant.id,
                   label: variantLabel(variant),
                   sku: variant.sku,

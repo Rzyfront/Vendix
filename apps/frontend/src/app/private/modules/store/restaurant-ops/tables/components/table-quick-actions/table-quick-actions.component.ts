@@ -304,7 +304,11 @@ export class TableQuickActionsComponent extends TableAccountActions implements O
   }
 
   protected override onCloseFailed(err: unknown): void {
+    // Desde el plano no se ve la cuenta: hay que decir que el dinero sí entró.
+    const paid = this.settling();
     this.settling.set(false);
-    super.onCloseFailed(err);
+    if (!paid) return super.onCloseFailed(err);
+    const reason = typeof err === 'string' && err ? `: ${err}` : '.';
+    this.toastService.warning(`Cobro realizado, pero la mesa no se pudo cerrar${reason}`);
   }
 }

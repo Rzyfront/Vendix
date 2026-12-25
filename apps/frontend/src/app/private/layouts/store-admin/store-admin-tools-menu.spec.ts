@@ -20,76 +20,77 @@ import { STORE_ADMIN_MENU_ITEMS } from './store-admin-menu-items';
 @Component({ standalone: true, template: '' })
 class StubPageComponent {}
 
+const setUp = (
+  permissions: string[],
+  panelUi: Record<string, boolean>,
+  storePanel: Record<string, boolean> = {},
+  isAdmin = false,
+): MenuFilterService => {
+  const settings = { panel_ui: { STORE_ADMIN: storePanel } };
+  const keys = Object.keys(panelUi).filter((key) => panelUi[key]);
+  const organization = { operating_scope: 'STORE', fiscal_scope: 'STORE' };
+  TestBed.configureTestingModule({
+    providers: [
+      {
+        provide: AuthFacade,
+        useValue: {
+          getVisibleModules$: () => of(keys),
+          userStoreType$: of('physical'),
+          userIndustries$: of(['retail']),
+          storeSettings$: of(settings),
+          userOrganization$: of(organization),
+          activeFiscalAreas$: of([]),
+          currentAppPanelUi$: of(panelUi),
+          userPermissions$: of(permissions),
+          fiscalScope: signal('STORE'),
+          operatingScope: signal('STORE'),
+          activeFiscalAreas: signal([]),
+          fiscalStatus: signal(null),
+          storeSettings: signal(settings),
+          userIndustries: signal(['retail']),
+          userStoreType: signal('physical'),
+          currentAppPanelUi: signal(panelUi),
+          selectedAppType: signal('STORE_ADMIN'),
+          storeHasPqrs: signal(false),
+          hasPermission: (p: string) => permissions.includes(p),
+          hasAnyPermission: (list: string[]) => list.some((p) => permissions.includes(p)),
+          hasAnyRole: () => false,
+          isModuleVisible: (key: string) => keys.includes(key),
+          isOwner: () => false,
+          isAdmin: () => isAdmin,
+        },
+      },
+      {
+        provide: AccessGateService,
+        useValue: {
+          mode: signal('audit'),
+          industries: signal(null),
+          orgPanelUi: signal(null),
+          currentPlan: signal(null),
+          report: () => undefined,
+          currentApp: () => 'STORE_ADMIN',
+          ensureLoaded: () => Promise.resolve(),
+        },
+      },
+      { provide: SubscriptionAccessService, useValue: { canUseAI: () => () => true } },
+      { provide: ToastService, useValue: {} },
+      { provide: IndustryPaywallService, useValue: {} },
+      { provide: Router, useValue: { navigated: false } },
+    ],
+  });
+  return TestBed.inject(MenuFilterService);
+};
+
+const menuOf = (filter: MenuFilterService) =>
+  firstValueFrom(filter.filterMenuItems([...STORE_ADMIN_MENU_ITEMS]).pipe(take(1)));
+const settingsOf = async (filter: MenuFilterService): Promise<string[] | undefined> =>
+  (await menuOf(filter))
+    .find((item) => item.label === 'Configuración')
+    ?.children?.map((child) => child.label);
+
 /** Vendix Print vive en Configuración → Plantillas → Impresoras, no en un módulo. */
 describe('STORE_ADMIN menu — Impresoras (Vendix Print)', () => {
   const READ = ['store:vendix_print:read'];
-
-  const setUp = (
-    permissions: string[],
-    panelUi: Record<string, boolean>,
-    storePanel: Record<string, boolean> = {},
-  ): MenuFilterService => {
-    const settings = { panel_ui: { STORE_ADMIN: storePanel } };
-    const keys = Object.keys(panelUi).filter((key) => panelUi[key]);
-    const organization = { operating_scope: 'STORE', fiscal_scope: 'STORE' };
-    TestBed.configureTestingModule({
-      providers: [
-        {
-          provide: AuthFacade,
-          useValue: {
-            getVisibleModules$: () => of(keys),
-            userStoreType$: of('physical'),
-            userIndustries$: of(['retail']),
-            storeSettings$: of(settings),
-            userOrganization$: of(organization),
-            activeFiscalAreas$: of([]),
-            currentAppPanelUi$: of(panelUi),
-            userPermissions$: of(permissions),
-            fiscalScope: signal('STORE'),
-            operatingScope: signal('STORE'),
-            activeFiscalAreas: signal([]),
-            fiscalStatus: signal(null),
-            storeSettings: signal(settings),
-            userIndustries: signal(['retail']),
-            userStoreType: signal('physical'),
-            currentAppPanelUi: signal(panelUi),
-            selectedAppType: signal('STORE_ADMIN'),
-            storeHasPqrs: signal(false),
-            hasPermission: (p: string) => permissions.includes(p),
-            hasAnyPermission: (list: string[]) => list.some((p) => permissions.includes(p)),
-            hasAnyRole: () => false,
-            isModuleVisible: (key: string) => keys.includes(key),
-            isOwner: () => false,
-            isAdmin: () => false,
-          },
-        },
-        {
-          provide: AccessGateService,
-          useValue: {
-            mode: signal('audit'),
-            industries: signal(null),
-            orgPanelUi: signal(null),
-            currentPlan: signal(null),
-            report: () => undefined,
-            currentApp: () => 'STORE_ADMIN',
-            ensureLoaded: () => Promise.resolve(),
-          },
-        },
-        { provide: SubscriptionAccessService, useValue: { canUseAI: () => () => true } },
-        { provide: ToastService, useValue: {} },
-        { provide: IndustryPaywallService, useValue: {} },
-        { provide: Router, useValue: { navigated: false } },
-      ],
-    });
-    return TestBed.inject(MenuFilterService);
-  };
-
-  const menuOf = (filter: MenuFilterService) =>
-    firstValueFrom(filter.filterMenuItems([...STORE_ADMIN_MENU_ITEMS]).pipe(take(1)));
-  const settingsOf = async (filter: MenuFilterService): Promise<string[] | undefined> =>
-    (await menuOf(filter))
-      .find((item) => item.label === 'Configuración')
-      ?.children?.map((child) => child.label);
 
   it('el menú ya no tiene Herramientas, tampoco con un panel guardado que traiga su clave', async () => {
     for (const saved of [true, false]) {
@@ -142,6 +143,43 @@ describe('STORE_ADMIN menu — Impresoras (Vendix Print)', () => {
     expect(landing(['store:vendix_print:print'], { settings: false })).toBe(PANEL_UI_NO_ACCESS_ROUTE);
     // Con un módulo encendido, ese sigue siendo su página de llegada.
     expect(landing(READ, { pos: true, settings: false })).toBe('/admin/pos');
+  });
+});
+
+describe('STORE_ADMIN menu — Conectores para quien solo puede conectar su IA (QUI-1385)', () => {
+  const ROUTE = '/admin/integrations/connectors';
+  const MCP = ['store:integrations:mcp'];
+  const CASHIER = { pos: true, settings: false };
+  const tree = [...STORE_ADMIN_MENU_ITEMS];
+
+  it('con el permiso lo encuentra en Configuración y abre por enlace, sin nada más', async () => {
+    const filter = setUp(MCP, CASHIER);
+    expect(await settingsOf(filter)).toEqual(['Conectores']);
+    expect(filter.closedByOptOutPanel(ROUTE, tree)).toBeFalse();
+    expect(filter.diagnoseModule('marketing_social_sales', tree).visible).toBeTrue();
+    expect(filter.closedByOptOutPanel('/admin/settings/users', tree)).toBeTrue();
+  });
+
+  it('sin el permiso sigue cerrado', async () => {
+    const filter = setUp([], CASHIER);
+    expect(await settingsOf(filter)).toBeUndefined();
+    expect(filter.closedByOptOutPanel(ROUTE, tree)).toBeTrue();
+    expect(filter.diagnoseModule('marketing_social_sales', tree).blockedBy).toBe('user_panel_ui');
+  });
+
+  it('si la tienda lo apagó para todos, el permiso no lo abre', async () => {
+    const filter = setUp(MCP, CASHIER, { marketing_social_sales: false });
+    expect(await settingsOf(filter)).toBeUndefined();
+    expect(filter.diagnoseModule('marketing_social_sales', tree).blockedBy).toBe('store_panel_ui');
+  });
+
+  it('un administrador que lo ocultó no lo recupera', () => {
+    const filter = setUp(MCP, CASHIER, {}, true);
+    expect(filter.diagnoseModule('marketing_social_sales', tree).blockedBy).toBe('user_panel_ui');
+  });
+
+  it('nunca es la página de llegada si hay otra', () => {
+    expect(setUp(MCP, CASHIER).firstActiveModuleRoute(tree)).toBe('/admin/pos');
   });
 });
 

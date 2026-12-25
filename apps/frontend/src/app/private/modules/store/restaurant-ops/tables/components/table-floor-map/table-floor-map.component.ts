@@ -75,6 +75,8 @@ import {
   releaseVelocity,
   wheelZoomFactor,
 } from './floor-map-motion.util';
+import { focusFloorPart, frameZoom, type FloorStep } from './floor-map-focus.util';
+import { FLOOR_ARROWS, floorOwnsKey } from './floor-map-keyboard.util';
 import { prefersReducedMotion } from '../../../../../../../shared/utils/panel-reading.util';
 
 /** Lo que dice una cuenta sin cliente ni alias. */
@@ -213,6 +215,9 @@ const RESTORE_SIZE_TOLERANCE = 24;
  *    guardar; el cálculo vive en `utils/floor-layout.util.ts`.
  *  - Pinch (dos punteros táctiles) y rueda del mouse: zoom centrado en
  *    el cursor (ajustando pan para mantener el punto bajo el cursor).
+ *
+ *  - Teclado: las flechas enfocan esa parte de las mesas y Escape vuelve al
+ *    plano completo (`focusFloorPart`), solo con el plano a la vista.
  *
  * Detalle: según el acercamiento la mesa muestra más o menos datos
  * (`FLOOR_DETAIL`). Al soltar el mapa sigue un poco por impulso; todo lo
@@ -443,6 +448,8 @@ export class TableFloorMapComponent {
   private glideFrame: number | null = null;
   private readonly travel = new FloorTravel();
   private travelFrame: number | null = null;
+  /** Última flecha; solo cuenta si la vista sigue donde ella la dejó. */
+  private lastArrow: FloorStep | null = null;
   private wheelTimer: ReturnType<typeof setTimeout> | null = null;
   /** Estado del pinch (distancia base + zoom base). */
   private pinchBaseDistance = 0;
@@ -514,7 +521,13 @@ export class TableFloorMapComponent {
       });
     });
 
+    // Directo y no en la plantilla: escribir en otra parte de la pantalla no
+    // vuelve a revisar las mesas.
+    const onKeydown = (ev: KeyboardEvent): void => this.onKeydown(ev);
+    document.addEventListener('keydown', onKeydown);
+
     this.destroyRef.onDestroy(() => {
+      document.removeEventListener('keydown', onKeydown);
       this.pageLift.release();
       this.stopMotion();
       if (this.callingTimer != null) clearTimeout(this.callingTimer);
@@ -1320,6 +1333,19 @@ export class TableFloorMapComponent {
     this.panSamples = [];
     this.followsFocus = false;
     this.stopMotion();
+    this.releaseOutsideFocus();
+  }
+
+  /**
+   * El plano cancela el toque y el navegador no quita el foco de lo que se usó
+   * antes (una pestaña, un campo): se suelta aquí para que las flechas lleguen.
+   */
+  private releaseOutsideFocus(): void {
+    // Soltar el buscador del celular cierra su teclado y movería la página a mitad del arrastre.
+    if (isKeyboardOpen()) return;
+    const focused = document.activeElement;
+    if (!(focused instanceof HTMLElement) || focused === document.body) return;
+    if (!this.viewport()?.nativeElement.contains(focused)) focused.blur();
   }
 
   /** Detiene impulso y viaje; el mapa se queda exactamente donde va. */
@@ -1549,6 +1575,35 @@ export class TableFloorMapComponent {
     return true;
   }
 
+  /** Flechas: enfocan esa parte de las mesas. Escape: el plano completo. */
+  private onKeydown(ev: KeyboardEvent): void {
+    const direction = FLOOR_ARROWS[ev.key];
+    if (!direction && ev.key !== 'Escape') return;
+    const el = this.viewport()?.nativeElement;
+    // Con una búsqueda en curso, Escape la cierra y devuelve la vista de antes.
+    if (!direction && this.searchPanel()?.active()) return;
+    if (!el || this.cells().length === 0 || !floorOwnsKey(ev, el)) return;
+    if (direction) ev.preventDefault();
+    // Una tecla sostenida no encadena viajes, y con el mapa en la mano manda el dedo.
+    if (ev.repeat || this.pointers.size > 0) return;
+    if (!direction) {
+      this.resetView();
+      return;
+    }
+    this.followsFocus = false;
+    this.absorbScroll();
+    const { width, height } = el.getBoundingClientRect();
+    const tables = this.cells().map((cell) => ({
+      x: cell.x * FLOOR_DRAW_SCALE + FLOOR_CARD.width / 2,
+      y: cell.y * FLOOR_DRAW_SCALE + FLOOR_CARD.height / 2,
+    }));
+    const from = this.view();
+    const to = focusFloorPart(tables, from, { width, height }, direction, this.lastArrow);
+    if (!to) return;
+    this.lastArrow = { direction, from, to };
+    this.travelTo(to);
+  }
+
   private prefersReducedMotion(): boolean {
     return prefersReducedMotion();
   }
@@ -1650,7 +1705,7 @@ export class TableFloorMapComponent {
     const spanY = bounds.bottom - bounds.top;
     const roomX = rect.width - FLOOR_FIT.paddingX * 2;
     const roomY = rect.height - FLOOR_FIT.paddingTop - FLOOR_FIT.paddingBottom;
-    const zoom = this.clampZoom(Math.max(Math.min(roomX / spanX, roomY / spanY, 1), minZoom));
+    const zoom = this.clampZoom(frameZoom({ width: spanX, height: spanY }, rect, minZoom));
     // Lo que cabe va centrado; lo que no, empieza por el borde.
     const spareY = rect.height - spanY * zoom - FLOOR_FIT.paddingBottom;
     // Si caben justas, suben un poco antes que cortar la última fila.

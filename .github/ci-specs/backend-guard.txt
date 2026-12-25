@@ -12,6 +12,7 @@ src/common/audit/audit.interceptor.spec.ts
 src/common/constants/document-types.spec.ts
 src/common/helpers/fiscal-identity.helper.pairs.spec.ts
 src/common/helpers/organization-fiscal-columns.helper.spec.ts
+src/common/helpers/sign-product-images.helper.spec.ts
 src/common/middleware/http-compression.middleware.spec.ts
 src/common/observability/slow-requests.spec.ts
 src/common/public-images/image-sizes.interceptor.spec.ts
@@ -27,6 +28,7 @@ src/common/services/default-taxes-seeder.service.spec.ts
 src/common/services/fiscal-status.ciiu.spec.ts
 src/common/services/s3.service.images.spec.ts
 src/common/services/s3.service.thumbnail.spec.ts
+src/common/utils/turns.util.spec.ts
 src/common/utils/user-config.util.spec.ts
 src/common/workflows/contract/workflow-contract.parity.spec.ts
 src/domains/auth/accountant-role.spec.ts
@@ -154,6 +156,7 @@ src/domains/store/workflows/engine/workflow-email.service.spec.ts
 src/domains/superadmin/accounting/fiscal-periods/fiscal-periods.service.r5-h4.spec.ts
 src/domains/superadmin/accounting/fiscal-periods/fiscal-periods.service.year-lock.spec.ts
 src/domains/superadmin/accounting/journal-entries/journal-entries.service.spec.ts
+src/domains/superadmin/dashboard/dashboard.service.spec.ts
 src/domains/superadmin/invoicing/vendor-support-documents/vendor-support-adjustments.service.spec.ts
 src/domains/superadmin/invoicing/vendor-support-documents/vendor-support-documents.account.spec.ts
 src/domains/superadmin/invoicing/vendor-support-documents/vendor-support-documents.flow.spec.ts

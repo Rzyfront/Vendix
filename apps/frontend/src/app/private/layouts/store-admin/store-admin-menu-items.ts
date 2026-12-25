@@ -378,7 +378,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
     icon: 'cart',
     children: [
       {
-        label: 'Ordenes de Venta',
+        label: 'Órdenes de Venta',
         orderKey: 'orders_sales',
         icon: 'circle',
         route: '/admin/orders/sales',
@@ -393,7 +393,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         panelUiKey: 'payments',
       },
       {
-        label: 'Ordenes de Compra',
+        label: 'Órdenes de Compra',
         orderKey: 'orders_purchase_orders',
         icon: 'circle',
         route: '/admin/orders/purchase-orders',
@@ -1122,6 +1122,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         icon: 'plug',
         route: '/admin/integrations/connectors',
         panelUiKey: 'marketing_social_sales',
+        permissionOpens: 'store:integrations:mcp',
       },
       {
         // QUI-1004: a leaf without a panel key is dropped by the filter's

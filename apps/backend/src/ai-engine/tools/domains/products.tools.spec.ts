@@ -1,3 +1,4 @@
+import { RequestContextService } from '../../../common/context/request-context.service';
 import { withoutReadBack } from '../../../testing/write-readback-cases/case';
 import { createProductTools, ProductToolDeps } from './products.tools';
 import { RegisteredTool } from '../interfaces/tool.interface';
@@ -937,6 +938,38 @@ describe('products.tools · contrato canónico T4', () => {
       });
       expect(deps.productsService.findAll).not.toHaveBeenCalled();
     });
+  });
+
+  it('más de 25 variantes: Vex recibe 25 y el aviso; una IA externa, todas', async () => {
+    const { deps, tools } = buildTools();
+    const row = {
+      id: 101,
+      name: 'Tenis',
+      base_price: 5000,
+      final_price: 5000,
+      track_inventory: true,
+      product_variants: Array.from({ length: 40 }, (_, n) => ({ id: n + 1, sku: `T-${n + 1}`, attributes: {} })),
+    };
+    deps.productsService.findOne.mockResolvedValue(row);
+    deps.productsService.findAll.mockResolvedValue({ data: [row], meta: { total: 1, totalPages: 1 } });
+    deps.priceResolver.resolvePrice.mockReturnValue({ unitPrice: 5000, unitPriceWithTax: 5000, source: 'base' });
+    const ask = async () => ({
+      card: (await run(tools, 'get_product', { product_id: 101 })).variants,
+      listed: (await run(tools, 'list_products', { include_variants: true })).products[0].variants,
+    });
+
+    const vex = await ask();
+    expect(vex.card).toMatchObject({ count: 40, truncated: true });
+    expect(vex.card.items).toHaveLength(25);
+    expect(vex.listed).toHaveLength(25);
+
+    const external = await RequestContextService.runIsolated(
+      { is_super_admin: false, is_owner: true, external_ai: true },
+      ask,
+    );
+    expect(external.card.items).toHaveLength(40);
+    expect(external.card).not.toHaveProperty('truncated');
+    expect(external.listed).toHaveLength(40);
   });
 
   // ─── get_product_pricing (contrato; el comportamiento fino vive en QUI-648)

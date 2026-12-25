@@ -227,6 +227,21 @@ describe('MenuFilterService.diagnose', () => {
     expect(result.fixPath).toBeNull();
   });
 
+  it('V8: «Órdenes de Venta» y «Órdenes de Compra» siguen obedeciendo su módulo', () => {
+    authFacade.isOwner.and.returnValue(false);
+    const orders = STORE_ADMIN_MENU_ITEMS.find((entry) => entry.label === 'Órdenes')!;
+    for (const [label, key] of [
+      ['Órdenes de Venta', 'orders_sales'],
+      ['Órdenes de Compra', 'orders_purchase_orders'],
+    ]) {
+      const entry = orders.children!.find((child) => child.label === label)!;
+      authFacade.isModuleVisible.and.returnValue(true);
+      expect(service.isMenuItemVisible(entry)).withContext(label).toBeTrue();
+      authFacade.isModuleVisible.and.callFake((module: string) => module !== key);
+      expect(service.diagnose(entry).blockedBy).withContext(label).toBe('user_panel_ui');
+    }
+  });
+
   it('isMenuItemVisible es la proyección booleana de diagnose', () => {
     // Mismo motivo: con `isOwner=true` el filtro ignora user_panel_ui, así
     // que para verificar la proyección booleana del bloqueo necesitamos un
@@ -664,8 +679,10 @@ describe('MenuFilterService.firstActiveModuleRoute (QUI-860)', () => {
   });
 
   it('un usuario sin ningún módulo visible es llevado a /admin/no-access', () => {
-    // Con el permiso de Impresoras entraría ahí (store-admin-tools-menu.spec.ts).
-    authFacade.hasPermission.and.callFake((permission: string) => permission !== 'store:vendix_print:read');
+    // Con el permiso de Impresoras o el de conectar su IA entraría ahí (store-admin-tools-menu.spec.ts).
+    authFacade.hasPermission.and.callFake(
+      (permission: string) => !['store:vendix_print:read', 'store:integrations:mcp'].includes(permission),
+    );
     authFacade.isModuleVisible.and.returnValue(false);
     const route = service.firstActiveModuleRoute([]);
     expect(route).toBe('/admin/no-access');

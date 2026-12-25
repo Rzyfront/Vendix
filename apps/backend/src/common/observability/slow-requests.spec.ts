@@ -80,6 +80,14 @@ describe('respuestas lentas (QUI-1396)', () => {
     expect(getSlowRequests()).toHaveLength(before + 1);
   });
 
+  it('anota la respuesta normal de una IA conectada, que acepta los dos formatos', async () => {
+    const accept = 'application/json, text/event-stream';
+    const before = getSlowRequests().length;
+    await respond(() => sleep(SLOW_REQUEST_MS + 20), 'application/json', { accept });
+    await respond(() => sleep(SLOW_REQUEST_MS + 20), '', { accept, abandoned: true });
+    expect(getSlowRequests()).toHaveLength(before + 2);
+  });
+
   it('la causa sigue anotada después de 501 pausas posteriores', async () => {
     await respond(async () => block(SLOW_REQUEST_MS + 50));
     await sleep(PAUSES_SETTLE_MS + 50);

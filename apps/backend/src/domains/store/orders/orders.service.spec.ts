@@ -417,7 +417,9 @@ describe('OrdersService', () => {
         .mockResolvedValueOnce(3)
         .mockResolvedValueOnce(5)
         .mockResolvedValueOnce(2)
-        .mockResolvedValueOnce(4);
+        .mockResolvedValueOnce(4)
+        .mockResolvedValueOnce(6)
+        .mockResolvedValueOnce(8);
       mockPrismaService.orders.aggregate.mockResolvedValue({
         _sum: { grand_total: 900 },
       });
@@ -430,6 +432,7 @@ describe('OrdersService', () => {
         cancelled_orders: 2,
         refunded_orders: 4,
         average_order_value: 75,
+        orders_growth_rate: -25,
       });
 
       expect(mockPrismaService.orders.count).toHaveBeenNthCalledWith(4, {
@@ -439,6 +442,71 @@ describe('OrdersService', () => {
         where: {
           state: 'refunded',
         },
+      });
+    });
+
+    describe('variación contra el mes anterior (V7)', () => {
+      const growth = async (now: string, current: number, previous: number) => {
+        jest.setSystemTime(new Date(now));
+        mockPrismaService.store_settings.findFirst.mockResolvedValueOnce({
+          settings: {},
+          stores: { timezone: 'America/Bogota' },
+        });
+        const context = jest
+          .spyOn(RequestContextService, 'getContext')
+          .mockReturnValue({ store_id: 1 } as any);
+        mockPrismaService.orders.aggregate.mockResolvedValue({ _sum: { grand_total: 0 } });
+        for (const value of [0, 0, 0, 0, 0, current, previous]) {
+          mockPrismaService.orders.count.mockResolvedValueOnce(value);
+        }
+        const { orders_growth_rate } = await service.getStats();
+        context.mockRestore();
+        const ranges = mockPrismaService.orders.count.mock.calls
+          .slice(5)
+          .map(([args]: any) =>
+            Object.fromEntries(
+              Object.entries(args.where.created_at).map(([key, value]) => [
+                key,
+                (value as Date).toISOString(),
+              ]),
+            ),
+          );
+        return { orders_growth_rate, ranges };
+      };
+
+      it('compara lo corrido del mes con el mismo tramo del anterior, en la hora de la tienda', async () => {
+        // 03:00Z del 1 de diciembre todavía es 30 de noviembre en Bogotá.
+        const { orders_growth_rate, ranges } = await growth('2024-12-01T03:00:00Z', 12, 10);
+
+        expect(orders_growth_rate).toBeCloseTo(20);
+        expect(ranges).toEqual([
+          { gte: '2024-11-01T05:00:00.000Z', lte: '2024-12-01T03:00:00.000Z' },
+          { gte: '2024-10-01T05:00:00.000Z', lt: '2024-10-31T03:00:00.000Z' },
+        ]);
+      });
+
+      it('en enero compara con diciembre del año anterior', async () => {
+        const { ranges } = await growth('2025-01-10T17:00:00Z', 1, 1);
+
+        expect(ranges[1]).toEqual({
+          gte: '2024-12-01T05:00:00.000Z',
+          lt: '2024-12-10T17:00:00.000Z',
+        });
+      });
+
+      it('un mes anterior más corto no cuenta órdenes de este mes', async () => {
+        const { ranges } = await growth('2025-03-30T17:00:00Z', 1, 1);
+
+        expect(ranges[1]).toEqual({
+          gte: '2025-02-01T05:00:00.000Z',
+          lt: '2025-03-01T05:00:00.000Z',
+        });
+      });
+
+      it('sin órdenes el mes anterior no inventa un porcentaje', async () => {
+        const { orders_growth_rate } = await growth('2025-01-10T17:00:00Z', 9, 0);
+
+        expect(orders_growth_rate).toBeNull();
       });
     });
   });

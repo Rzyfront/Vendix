@@ -6,6 +6,7 @@ import {
   assertDisposableDatabase,
   describeDestructiveE2E,
 } from '../../../../../testing/destructive-e2e.guard';
+import { DispatchNoteFlowService } from '../../../dispatch-notes/dispatch-note-flow/dispatch-note-flow.service';
 import { DispatchNoteEventsListener } from '../../../dispatch-notes/listeners/dispatch-note-events.listener';
 import { createPosOrderWithLines } from '../../../payments/utils/pos-order-lines.util';
 import { InventoryTransactionsService } from '../../transactions/inventory-transactions.service';
@@ -360,6 +361,46 @@ describeDestructiveE2E('Escrituras juntas de inventario y ventas contra Postgres
       });
       const received = lines.reduce((sum, l) => sum + l.dispatched_quantity, 0) - 3;
       expect(after._sum.quantity_on_hand! - before._sum.quantity_on_hand!).toBe(received * 2);
+    });
+
+    // El candado real: los dos toques llegan a la vez por conexiones distintas.
+    const flow = new DispatchNoteFlowService(
+      prisma,
+      {
+        emit: () => true,
+        emitAsync: async (_name: string, event: any) => [await listener.handleReceived(event)],
+      } as any,
+      {} as any,
+      {} as any,
+    );
+    const twoTaps = async (shop: Shop, tap: () => Promise<unknown>) =>
+      (await Promise.allSettled([asStaff(shop, tap), asStaff(shop, tap)])).map((r) => r.status).sort();
+
+    it('dos toques a la vez en «Recibir»: la mercancía entra una sola vez', async () => {
+      const { shop, lines, ids } = await stockShop();
+      const { dispatch_note_id } = await noteOf(shop, lines, 'purchase_receipt');
+      expect(await twoTaps(shop, () => flow.receive(dispatch_note_id))).toEqual(['fulfilled', 'rejected']);
+      expect((await saved(shop, ids, dispatch_note_id)).movements).toHaveLength(8);
+    });
+
+    it('dos toques a la vez en «Entregar»: solo uno cambia la remisión', async () => {
+      const { shop, lines } = await stockShop();
+      const { dispatch_note_id } = await noteOf(shop, lines, 'purchase_receipt');
+      await db.dispatch_notes.update({
+        where: { id: dispatch_note_id },
+        data: { direction: 'outbound', subtype: 'customer_delivery' },
+      });
+      expect(await twoTaps(shop, () => flow.deliver(dispatch_note_id, {}))).toEqual(['fulfilled', 'rejected']);
+    });
+
+    it('más recepciones a la vez que conexiones: entran todas', async () => {
+      const { shop, lines } = await stockShop();
+      const notes: number[] = [];
+      for (let n = 0; n < 25; n += 1) {
+        notes.push((await noteOf(shop, lines.slice(0, 1), 'purchase_receipt')).dispatch_note_id);
+      }
+      await Promise.all(notes.map((id) => asStaff(shop, () => flow.receive(id))));
+      expect(await db.dispatch_notes.count({ where: { id: { in: notes }, status: 'received' } })).toBe(25);
     });
   });
 });

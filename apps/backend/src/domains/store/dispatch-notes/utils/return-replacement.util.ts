@@ -132,6 +132,11 @@ export interface ReturnReplacementView {
   original_order: ReturnReplacementOrderRef | null;
   /** True when at least one destination is available. */
   can_create: boolean;
+  /**
+   * Units still owed per return line, in order: without the ones already
+   * refunded or credited. Absent = all of them.
+   */
+  owed_units?: number[];
   destinations: Record<ReplacementDestination, ReplacementDestinationOption>;
   blocked_reason: ReturnReplacementBlockCode | null;
   /** User-facing explanation when `can_create` is false. */
