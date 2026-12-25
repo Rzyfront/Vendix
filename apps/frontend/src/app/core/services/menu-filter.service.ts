@@ -631,8 +631,9 @@ export class MenuFilterService {
   }
 
   /**
-   * Same verdict as `filterMenuItems`, for a screen that only asks what the
-   * person can open: it does not replace the sidebar tree the guards read.
+   * What the sidebar shows, for a screen that only reads it: it does not replace
+   * the tree the guards read. To know what the person can open, use
+   * `availableTree$`: here what they hid in «Mi panel» is already out.
    */
   filteredTree$(menuItems: MenuItem[]): Observable<MenuItem[]> {
     return combineLatest([this.availableTree$(menuItems), this.panelHidden$]).pipe(

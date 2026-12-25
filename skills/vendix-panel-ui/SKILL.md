@@ -98,11 +98,11 @@ Order is separate from on/off: `panel_ui` never carries it and `panel_order` nev
 Anybody hides or shows, only in their own menu, what they can already see. It is a layer apart: «Mi panel» never writes `panel_ui`, and an admin's change never touches what the person hid.
 
 - Stored in `user_settings.config.panel_hidden[STORE_ADMIN | ORG_ADMIN]`, same shape as the order. Written only by `PUT /auth/panel-hidden`; every other write of `config` keeps it.
-- The server accepts what `panel_ui`, the store and the industry leave on, ignores the rest and keeps what was already hidden. Nothing left visible = 400 `AUTH_PANEL_HIDDEN_001`.
+- The server saves every known key as asked, for any role, and never checks whether it is on: that is the menu's rule, and a second copy silently dropped entries the person did see. Only `OWNER_KEPT_ENTRIES` are left out for the owner. Hiding the whole panel = 400 `AUTH_PANEL_HIDDEN_001`.
 - Showing never opens access: `hideMenuItems` runs after every other filter and only removes. Hiding is not a permission either: guards ignore it and a link still opens the screen.
 - Never without a menu: if everything would go, nothing is hidden. The owner keeps `OWNER_KEPT_ENTRIES`.
 - Keys are `orderKey` in the store and `hideKey` in the organization menu (`panelEntryKey`); the organization has no order. A new entry needs its key in `ORG_PANEL_NODES` or `RECOMMENDED_PANEL_ORDER`, and in `PANEL_ENTRY_SWITCHES` when its `panel_ui` key has another name (tests fail otherwise).
-- `availableTree$` = what the person may see, sorted; `filteredTree$` = the same without what they hid (sidebar, favorites, home).
+- `availableTree$` = what the person may see, sorted; `filteredTree$` = the same without what they hid (sidebar, favorites, home). To decide what somebody can open (e.g. the Configuración center) read `availableTree$`.
 
 ## Industry rules (single source)
 

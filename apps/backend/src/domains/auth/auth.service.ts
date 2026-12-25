@@ -68,7 +68,6 @@ import { generateUniqueUsername } from '@common/utils/username.util';
 import { mergeUserConfigPanelUi } from '../../common/utils/panel-ui-merge.util';
 import { changeUserConfig, lockUserSettings } from '@common/utils/user-config.util';
 import {
-  isHiddenByIndustry,
   resolvePanelHidden,
   toStoredPanelHidden,
   type StoredPanelHidden,
@@ -794,76 +793,25 @@ export class AuthService {
 
   /**
    * QUI-1392 · Guarda lo que oculta de su menú quien inició sesión. Vive aparte
-   * de `panel_ui`, que aquí solo se lee: el menú resta esta lista de lo que la
-   * persona ya puede ver, así que nunca da acceso ni se mezcla con lo que cambie
-   * un administrador. Devuelve lo que quedó guardado.
+   * de `panel_ui`: el menú resta esta lista de lo que la persona ya puede ver,
+   * así que nunca da acceso ni se mezcla con lo que cambie un administrador.
+   * Devuelve lo que quedó guardado.
    */
   async savePanelHidden(
-    user: Pick<
-      AuthenticatedRequest['user'],
-      'id' | 'store_id' | 'organization_id' | 'user_roles'
-    >,
+    user: Pick<AuthenticatedRequest['user'], 'id' | 'user_roles'>,
     { app_type: panel, modules, submodules }: SavePanelHiddenDto,
   ): Promise<StoredPanelHidden | null> {
-    const roles = (user.user_roles ?? []).map((assignment) => assignment.roles?.name);
-    const isOwner = roles.includes('owner');
-    const [businessAllows, defaults] = await Promise.all([
-      this.businessPanelSwitches(panel, user),
-      this.defaultPanelUIService.generatePanelUI(''),
-    ]);
-    const known: Record<string, boolean> = defaults.panel_ui?.[panel] ?? {};
+    const isOwner = (user.user_roles ?? []).some((assignment) => assignment.roles?.name === 'owner');
+    const hidden = resolvePanelHidden({ modules, submodules }, { panel, isOwner });
+    if (!hidden) throw new VendixHttpException(ErrorCodes.AUTH_PANEL_HIDDEN_001);
 
     let saved: StoredPanelHidden | undefined;
-    await changeUserConfig(this.prismaService, user.id, (config) => {
-      const own = mergeUserConfigPanelUi(config, defaults.panel_ui, roles).panel_ui?.[panel] ?? {};
-      const { [PANEL_HIDDEN_KEY]: stored, ...rest } = config;
-      const hidden = resolvePanelHidden(
-        { modules, submodules },
-        {
-          panel,
-          stored: stored?.[panel],
-          isOwner,
-          // El dueño ve todo lo del negocio. Para los demás, una clave que no
-          // está en los valores de fábrica se ve mientras nadie la apague; el
-          // panel de organización funciona así con todas (QUI-1213).
-          isOn: (key) =>
-            businessAllows(key) &&
-            (isOwner || (own[key] ?? (panel === 'ORG_ADMIN' || !(key in known)))),
-        },
-      );
-      if (!hidden) throw new VendixHttpException(ErrorCodes.AUTH_PANEL_HIDDEN_001);
-
+    await changeUserConfig(this.prismaService, user.id, ({ [PANEL_HIDDEN_KEY]: stored, ...rest }) => {
       saved = toStoredPanelHidden(stored, panel, hidden);
       if (!saved && stored === undefined) return null;
       return saved ? { ...rest, [PANEL_HIDDEN_KEY]: saved } : rest;
     });
     return saved ?? null;
-  }
-
-  /** Lo que el negocio deja ver: su industria y sus módulos, o el techo de la organización. */
-  private async businessPanelSwitches(
-    panel: HideablePanel,
-    { store_id, organization_id }: { store_id?: number | null; organization_id?: number | null },
-  ): Promise<(panelKey: string) => boolean> {
-    if (panel === 'ORG_ADMIN') {
-      const row = organization_id
-        ? await this.prismaService.organization_settings.findUnique({
-            where: { organization_id },
-            select: { settings: true },
-          })
-        : null;
-      const switches = (row?.settings as any)?.panel_ui?.ORG_ADMIN ?? {};
-      return (key) => switches[key] !== false;
-    }
-
-    const store = store_id
-      ? await this.prismaService.stores.findUnique({
-          where: { id: store_id },
-          select: { industries: true, store_settings: { select: { settings: true } } },
-        })
-      : null;
-    const switches = (store?.store_settings?.settings as any)?.panel_ui?.STORE_ADMIN ?? {};
-    return (key) => switches[key] !== false && !isHiddenByIndustry(key, store?.industries);
   }
 
   /**

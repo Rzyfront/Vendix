@@ -35,7 +35,10 @@ export interface PanelCardMove {
 }
 
 export interface PanelCardMatch {
+  /** Only with the submodules that matched. */
   card: PanelCard;
+  /** The module with everything it has: what the pill counts. */
+  whole: PanelCard;
   /** Something inside matched: the card opens by itself. */
   open: boolean;
 }
@@ -47,7 +50,7 @@ const fold = (text: string): string =>
 /** Modules that match, each with only the submodules that do. */
 export function searchPanelCards(cards: readonly PanelCard[], query: string): PanelCardMatch[] {
   const term = fold(query);
-  if (!term) return cards.map((card) => ({ card, open: false }));
+  if (!term) return cards.map((card) => ({ card, whole: card, open: false }));
 
   const inLabel = (card: PanelCard) => fold(card.label).includes(term);
   const matches = (card: PanelCard) =>
@@ -56,9 +59,9 @@ export function searchPanelCards(cards: readonly PanelCard[], query: string): Pa
   return cards.flatMap((card): PanelCardMatch[] => {
     const inside = card.children.filter((child) => matches(child) || child.children.some(matches));
     if (inside.length) {
-      return [{ card: inLabel(card) ? card : { ...card, children: inside }, open: true }];
+      return [{ card: inLabel(card) ? card : { ...card, children: inside }, whole: card, open: true }];
     }
-    return matches(card) ? [{ card, open: false }] : [];
+    return matches(card) ? [{ card, whole: card, open: false }] : [];
   });
 }
 

@@ -7,7 +7,7 @@ import { By } from '@angular/platform-browser';
 import { resolvePanelOrder } from '../../../core/utils/panel-order.util';
 import { APP_MODULES } from '../../constants/app-modules.constant';
 import { PANEL_CATALOG_WITH_APPS } from '../../constants/panel-catalog.constant';
-import { type PanelCard, searchPanelCards } from './panel-cards.model';
+import { type PanelCard, panelCardCount, searchPanelCards } from './panel-cards.model';
 import { type PanelModuleNode, keysInside, panelModulesTree } from './panel-modules-tree';
 import { PanelUiModulesEditorComponent } from './panel-ui-modules-editor.component';
 
@@ -224,6 +224,8 @@ describe('searchPanelCards', () => {
     expect(others).toEqual([]);
     expect(match.open).toBeTrue();
     expect(match.card.children.map((child) => child.label)).toEqual(['Cotizaciones']);
+    // La píldora habla del módulo entero, no de lo encontrado.
+    expect(panelCardCount(match.whole)).toBe('2 de 2');
   });
 
   it('no distingue tildes ni mayúsculas, y por nombre muestra todo lo de adentro', () => {

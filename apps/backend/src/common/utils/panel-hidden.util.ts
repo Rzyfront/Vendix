@@ -1,27 +1,10 @@
 import { registerDecorator, type ValidationArguments } from 'class-validator';
 import {
-  LEGACY_INDUSTRY_GATED_KEYS,
-  industryAllowsKey,
-  isIndustryAlwaysEnforced,
-} from '../access/module-industries';
-import {
   HIDEABLE_PANEL_NODES,
   OWNER_KEPT_ENTRIES,
-  PANEL_ENTRY_SWITCHES,
   type HideablePanel,
   type PanelOrder,
 } from '../access/panel-order';
-
-/** Mismo criterio que el menú: el resto de restricciones por industria solo se audita. */
-export function isHiddenByIndustry(
-  panelKey: string,
-  industries: readonly string[] | null | undefined,
-): boolean {
-  return (
-    (LEGACY_INDUSTRY_GATED_KEYS.includes(panelKey) || isIndustryAlwaysEnforced(panelKey)) &&
-    !industryAllowsKey(panelKey, industries)
-  );
-}
 
 /** Forma guardada (`panel_hidden`): por panel, como `panel_ui`. */
 export type StoredPanelHidden = Partial<Record<HideablePanel, PanelOrder>>;
@@ -35,8 +18,6 @@ const nodesOf = (args: ValidationArguments) => {
     ? HIDEABLE_PANEL_NODES[panel as HideablePanel]
     : [];
 };
-
-const has = (list: unknown, key: string) => Array.isArray(list) && list.includes(key);
 
 const isListOf = (value: unknown, known: readonly string[]) =>
   Array.isArray(value) &&
@@ -72,57 +53,32 @@ export const IsPanelSubmodules = rule(
     }),
 );
 
-export interface PanelHiddenContext {
-  panel: HideablePanel;
-  /** Lo que la persona ya tenía oculto en ese panel. */
-  stored: Partial<PanelOrder> | null | undefined;
-  /** ¿El negocio (y su propio panel) tiene encendida esta clave de `panel_ui`? */
-  isOn: (panelKey: string) => boolean;
-  isOwner: boolean;
-}
-
 /**
- * Lo que queda oculto de verdad:
- *   - solo se puede ocultar lo que la persona tiene encendido; lo que ya había
- *     ocultado y hoy está apagado se conserva tal cual, y
- *   - el dueño nunca se queda sin Configuración.
- * `null` si no quedaría ningún módulo a la vista.
+ * Lo que queda oculto: todo lo pedido, menos lo que el dueño nunca pierde.
+ * No mira si cada entrada está encendida. Eso lo decide el menú, y ocultar solo
+ * resta: repetir aquí esa regla descartaba en silencio lo que la persona sí veía.
+ * `null` si no deja ningún módulo del panel. Si con lo guardado no le quedara
+ * nada de lo que ve, el menú se muestra completo (`hideMenuItems`).
  */
 export function resolvePanelHidden(
   requested: PanelOrder,
-  { panel, stored, isOn, isOwner }: PanelHiddenContext,
+  { panel, isOwner }: { panel: HideablePanel; isOwner: boolean },
 ): PanelOrder | null {
   const kept = isOwner ? OWNER_KEPT_ENTRIES[panel] : [];
-  const entryIsOn = (key: string) => {
-    const switches = PANEL_ENTRY_SWITCHES[panel][key] ?? [key];
-    return !switches.length || switches.some(isOn);
-  };
+  const isHidden = (keys: readonly string[] | undefined, entry: string) =>
+    !!keys?.includes(entry) && !kept.includes(entry);
 
   const result: PanelOrder = { modules: [], submodules: {} };
   let visible = 0;
   for (const { key, children = [] } of HIDEABLE_PANEL_NODES[panel]) {
-    const moduleOn = entryIsOn(key);
-    const isHidden = (entry: string, on: boolean, asked: unknown, had: unknown) =>
-      has(asked, entry) && !kept.includes(entry) && (on || has(had, entry));
-
-    const moduleHidden = isHidden(key, moduleOn, requested.modules, stored?.modules);
+    const moduleHidden = isHidden(requested.modules, key);
     if (moduleHidden) result.modules.push(key);
 
-    const hiddenChildren = children.filter((child) =>
-      isHidden(
-        child,
-        moduleOn && entryIsOn(child),
-        requested.submodules[key],
-        stored?.submodules?.[key],
-      ),
-    );
+    const hiddenChildren = children.filter((child) => isHidden(requested.submodules[key], child));
     if (hiddenChildren.length) result.submodules[key] = hiddenChildren;
 
     // Un grupo solo se ve si le queda algo adentro.
-    const hasContent =
-      !children.length ||
-      children.some((child) => entryIsOn(child) && !hiddenChildren.includes(child));
-    if (moduleOn && !moduleHidden && hasContent) visible++;
+    if (!moduleHidden && (!children.length || hiddenChildren.length < children.length)) visible++;
   }
   return visible ? result : null;
 }

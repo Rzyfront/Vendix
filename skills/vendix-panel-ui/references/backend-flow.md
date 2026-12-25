@@ -72,4 +72,4 @@ Some industry suites also have backend enforcement (e.g. `ConstructionIndustryGu
 
 `common/utils/panel-hidden.util.ts` (validators, `resolvePanelHidden`), `domains/auth/dto/save-panel-hidden.dto.ts`, `AuthService.savePanelHidden`.
 
-Every write of `user_settings.config` goes through `common/utils/user-config.util.ts`: `changeUserConfig(prisma, userId, change)` locks the row, reads it and saves what `change` returns, so two saves of the same person (order, start menu, notices, an admin editing their modules) do not overwrite each other. A write that cannot use it calls `lockUserSettings(tx, userId)` before reading.
+New writes of `user_settings.config` go through `common/utils/user-config.util.ts`: `changeUserConfig(prisma, userId, change)` locks the row, reads it and saves what `change` returns, so two saves of the same person (order, start menu, notices, an admin editing their modules) do not overwrite each other. A write that cannot use it calls `lockUserSettings(tx, userId)` before reading. Two older, infrequent writes still read and rewrite the whole `config` without the lock: `organizations.service.ts` and `onboarding-wizard.service.ts`.

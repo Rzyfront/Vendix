@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
-import { DefaultPanelUIService } from '../../common/services/default-panel-ui.service';
+import { RECOMMENDED_PANEL_ORDER } from '../../common/access/panel-order';
 import { StoreUserManagementService } from '../store/store-users/store-user-management.service';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
@@ -35,42 +35,24 @@ describe('SavePanelHiddenDto', () => {
 
 describe('AuthService · lo que oculto de mi panel', () => {
   let config: Record<string, any>;
-  let storeSettings: Record<string, unknown>;
-  let industries: string[];
   let upsert: jest.Mock;
   let prisma: any;
   let service: AuthService;
 
   beforeEach(() => {
     config = { theme: 'light', panel_ui: { STORE_ADMIN: { expenses: false } } };
-    storeSettings = {};
-    industries = ['retail'];
     upsert = jest.fn(async ({ update }) => update);
     prisma = {
       user_settings: { findUnique: jest.fn(async () => ({ config })), upsert },
-      stores: {
-        findUnique: jest.fn(async () => ({ industries, store_settings: { settings: storeSettings } })),
-      },
-      organization_settings: {
-        findUnique: jest.fn(async () => ({ settings: { panel_ui: { ORG_ADMIN: { audit: false } } } })),
-      },
-      default_templates: { findFirst: jest.fn(async () => null) },
       $queryRaw: jest.fn().mockResolvedValue([]),
       $transaction: jest.fn((run: (tx: unknown) => unknown) => run(prisma)),
     };
-    const panelUi = new DefaultPanelUIService(undefined as never);
-    const { PANEL_UI_FALLBACK } = panelUi as unknown as { PANEL_UI_FALLBACK: unknown };
     service = Object.create(AuthService.prototype) as AuthService;
-    Object.assign(service, {
-      prismaService: prisma,
-      defaultPanelUIService: { generatePanelUI: async () => ({ panel_ui: PANEL_UI_FALLBACK }) },
-    });
+    Object.assign(service, { prismaService: prisma });
   });
 
   const user = (role: string) => ({
     id: 7,
-    store_id: 3,
-    organization_id: 1,
     user_roles: [{ id: 1, user_id: 7, role_id: 1, roles: { id: 1, name: role } }],
   });
   const hide = (
@@ -93,20 +75,26 @@ describe('AuthService · lo que oculto de mi panel', () => {
     });
   });
 
-  it('no acepta cambios sobre lo que el negocio, la industria o su panel tienen apagado', async () => {
-    storeSettings = { panel_ui: { STORE_ADMIN: { marketing: false } } };
-    await expect(
-      hide(['marketing', 'hospitality', 'pos'], { finance: ['expenses', 'payroll'] }),
-    ).resolves.toEqual({
-      STORE_ADMIN: { modules: ['pos'], submodules: { finance: ['payroll'] } },
-    });
+  // Un panel guardado antes de que existieran esas claves: el menú sí las muestra.
+  it.each<[string, string, Record<string, boolean>, string[], Record<string, string[]>]>([
+    ['Bandeja, Tareas y Reseñas', 'cashier', { pos: true, customers: true, customers_reviews: true }, [],
+      { customers: ['customers_inbox', 'customers_tasks', 'customers_reviews'] }],
+    ['«Mis tareas» de Flujos', 'supervisor', { pos: true, flows: true }, [], { flows: ['flows_inbox'] }],
+    ['Configuración, si solo ve Impresoras', 'cashier', { pos: true, settings: false }, ['settings'], {}],
+    ['Impresoras', 'cashier', { pos: true, settings: false }, [], { settings: ['settings_printers'] }],
+    ['el grupo Apps', 'owner', {}, ['ecommerce'], {}],
+    ['«Todas las apps» y «Landing page»', 'owner', {}, [], { ecommerce: ['apps', 'customers_crm'] }],
+  ])('queda guardado aunque su panel no traiga la clave: %s', async (_case, role, panel, modules, submodules) => {
+    config.panel_ui.STORE_ADMIN = panel;
+    const expected = { STORE_ADMIN: { modules, submodules } };
+    await expect(hide(modules, submodules, { role })).resolves.toEqual(expected);
+    expect(saved().panel_hidden).toEqual(expected);
   });
 
-  it('lo que ya había ocultado sigue así aunque hoy esté apagado', async () => {
-    storeSettings = { panel_ui: { STORE_ADMIN: { marketing: false } } };
-    config.panel_hidden = { STORE_ADMIN: { modules: ['marketing'], submodules: {} } };
-    await expect(hide(['marketing', 'pos'])).resolves.toEqual({
-      STORE_ADMIN: { modules: ['pos', 'marketing'], submodules: {} },
+  it('oculta lo último de su panel guardado: el menú aún le muestra lo que viene encendido', async () => {
+    config.panel_ui.STORE_ADMIN = { pos: true };
+    await expect(hide(['pos'], {}, { role: 'cashier' })).resolves.toEqual({
+      STORE_ADMIN: { modules: ['pos'], submodules: {} },
     });
   });
 
@@ -122,9 +110,15 @@ describe('AuthService · lo que oculto de mi panel', () => {
   });
 
   it('nadie se queda sin menú', async () => {
-    config.panel_ui.STORE_ADMIN = { pos: true, orders: true, orders_sales: true };
-    const all = ['dashboard', 'pos', 'orders', 'products', 'customers', 'inventory', 'dispatch', 'ecommerce',
-      'marketing', 'finance', 'reports', 'analytics', 'help', 'settings'];
+    const all = RECOMMENDED_PANEL_ORDER.map(({ key }) => key);
+    // Sin su último submódulo, un módulo tampoco se ve.
+    const inside = RECOMMENDED_PANEL_ORDER.filter(({ children }) => children);
+    await expect(
+      hide(
+        all.filter((key) => !inside.some((node) => node.key === key)),
+        Object.fromEntries(inside.map(({ key, children }) => [key, [...children!]])),
+      ),
+    ).rejects.toMatchObject({ errorCode: 'AUTH_PANEL_HIDDEN_001' });
     await expect(hide(all)).rejects.toMatchObject({ errorCode: 'AUTH_PANEL_HIDDEN_001' });
     expect(upsert).not.toHaveBeenCalled();
   });
@@ -137,9 +131,9 @@ describe('AuthService · lo que oculto de mi panel', () => {
     });
   });
 
-  it('el panel de organización va aparte y respeta lo que la organización apagó', async () => {
+  it('el panel de organización va aparte y no toca el de la tienda', async () => {
     config.panel_hidden = { STORE_ADMIN: { modules: ['pos'], submodules: {} } };
-    await expect(hide(['domains', 'audit'], {}, { app_type: 'ORG_ADMIN' })).resolves.toEqual({
+    await expect(hide(['domains'], {}, { app_type: 'ORG_ADMIN' })).resolves.toEqual({
       STORE_ADMIN: { modules: ['pos'], submodules: {} },
       ORG_ADMIN: { modules: ['domains'], submodules: {} },
     });

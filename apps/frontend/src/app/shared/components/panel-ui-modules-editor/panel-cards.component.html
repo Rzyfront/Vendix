@@ -32,7 +32,7 @@
         [label]="module.label"
         [icon]="module.icon"
         [description]="module.description ?? ''"
-        [pill]="count(module)"
+        [pill]="count(match.whole)"
         pillUnit="submódulos"
         [off]="!module.on"
         [attr.data-testid]="'panel-card-' + module.key"
