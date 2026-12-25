@@ -336,6 +336,8 @@ export class CashSessionReportPrintService {
             table(
               (rv.money.cash_out > 0 ? row('Salió de la caja en efectivo', fmt(rv.money.cash_out)) : '') +
                 (rv.money.other_out > 0 ? row('Devuelto por otros medios', fmt(rv.money.other_out)) : '') +
+                (rv.money.cash_due > 0 ? row('Efectivo por salir de caja', fmt(rv.money.cash_due)) : '') +
+                (rv.money.to_return > 0 ? row('Pendiente por devolver', fmt(rv.money.to_return)) : '') +
                 (rv.money.unrecorded_cash > 0
                   ? row('Abonos en efectivo devueltos, sin salida de caja registrada', fmt(rv.money.unrecorded_cash))
                   : '') +

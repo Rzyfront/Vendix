@@ -45,6 +45,7 @@ import {
   sessionOfRefund,
   type SessionWindow,
 } from './cash-session-attribution';
+import { REFUND_CASH_MOVEMENT_KEY } from '../../../cash-registers/movements/movements.service';
 import { cashMethodLabel } from '../../../cash-registers/sessions/sales-by-method.util';
 import { SURPLUS_ABONO_REFERENCE } from '../../../payments/utils/credit-payment-legs.util';
 import { paysOriginalMethod, type RefundPayout, splitRefund } from './refund-split.util';
@@ -87,6 +88,8 @@ const METHOD_LABELS: Record<string, string> = {
   cash: 'Efectivo',
   bank_transfer: 'Transferencia',
   store_credit: 'Saldo a favor',
+  gateway: 'Pasarela de pago',
+  card: 'Tarjeta',
 };
 
 /** Refunds left by cancelling a sale. Same rule as `isCancellationRefund`. */
@@ -183,6 +186,8 @@ interface RefundRow {
 interface LooseRefund {
   paid_at: Date | null;
   from_cancellation: boolean;
+  /** Nobody confirmed yet that the customer got the money back. */
+  pending: boolean;
 }
 
 interface KitchenRow {
@@ -219,6 +224,7 @@ interface PaymentRow {
   method: string | null;
   amount: Money;
   is_cash: boolean;
+  voided_at?: string | null;
 }
 
 /** Collection registered in Cartera, which leaves no row in `payments`. */
@@ -492,6 +498,10 @@ export class SaleReversalsAnalyticsService {
     truncated: boolean;
     /** Orders cancelled or refunded during the session that no cash register can claim. */
     unassigned: number;
+    /** Money of cancelled sales the customer has not got back yet: it is in no row. */
+    to_return: number;
+    /** Cash of the refunds listed whose way out of a cash register is still queued. */
+    cash_due: number;
   }> {
     const movements = await this.prisma.cash_register_movements.findMany({
       where: {
@@ -514,13 +524,22 @@ export class SaleReversalsAnalyticsService {
       refundIds: unique([...refunds.own, ...refunds.loose.keys()]),
       orderIds: paidBack,
     });
+    // Voided in an earlier shift: this one never had that money.
+    for (const sale of dataset.sales.values()) {
+      for (const { voided_at, amount } of sale.payments) {
+        if (voided_at && voided_at < start) sale.given_back.push({ at: voided_at, amount });
+      }
+    }
     const cancelled = dataset.rows.filter((r) => r.kind === 'cancellation');
     const loose = dataset.rows.flatMap((row) => {
       const found = row.refund_id ? refunds.loose.get(row.refund_id) : undefined;
       return found ? [{ row, ...found, paid_at: found.paid_at ?? row.at }] : [];
     });
     const toPlace = [...cancelled, ...loose.map((r) => r.row)];
-    if (!toPlace.length) return { ...dataset, unassigned: 0 };
+    if (!toPlace.length) {
+      const cash_due = await this.cashDue(session.store_id, dataset.rows);
+      return { ...dataset, unassigned: 0, to_return: 0, cash_due };
+    }
 
     const orderIds = unique(toPlace.map((r) => r.order_id));
     // What was cancelled before this session needs the ones open back then.
@@ -607,11 +626,66 @@ export class SaleReversalsAnalyticsService {
         !r.tags.includes('bulk') &&
         !r.tags.includes('automatic'),
     );
+    const mine = dataset.rows.filter(
+      (r) => !owner.has(r.key) || owner.get(r.key) === session.id,
+    );
+    // Cash that did leave is not pending, even if its refund was never closed.
+    const cashLeft = (r: ReversalRow) =>
+      r.refund_cash > 0 &&
+      !!orders
+        .get(r.order_id)
+        ?.paid_out.some(
+          (p) => p.in_cash && p.cancelled_at && sameCancellation(p.cancelled_at, r.at),
+        );
+    const pending = new Set(
+      loose.filter((l) => l.pending && !cashLeft(l.row)).map((l) => l.row.key),
+    );
+    const rows = mine.filter((r) => !pending.has(r.key));
     return {
       ...dataset,
-      rows: dataset.rows.filter((r) => !owner.has(r.key) || owner.get(r.key) === session.id),
+      rows,
       unassigned: unique(orphans.map((r) => r.order_id)).length,
+      to_return: round2(
+        mine
+          .filter((r) => pending.has(r.key))
+          .reduce((total, r) => total + r.refund_other + r.refund_cash, 0),
+      ),
+      cash_due: await this.cashDue(session.store_id, rows),
     };
+  }
+
+  /**
+   * Cash of those refunds that waits for an open cash session to be written down
+   * (`recordCompensationCashMovementDurable`): no closing has subtracted it yet.
+   */
+  private async cashDue(storeId: number, rows: readonly ReversalRow[]): Promise<number> {
+    const refunds = rows.filter((r) => r.kind === 'refund' && r.refund_cash > 0);
+    if (!refunds.length) return 0;
+    const queued = await this.read<{
+      order_id: number;
+      refund_id: number | null;
+      amount: Money;
+      queued_at: Date;
+    }>(Prisma.sql`
+      SELECT (f.event_payload->>'order_id')::int AS order_id,
+        (f.event_payload->>'refund_id')::int AS refund_id,
+        (f.event_payload->>'amount')::numeric AS amount, f.created_at AS queued_at
+      FROM accounting_entry_failures f
+      WHERE f.store_id = ${storeId} AND f.resolved_at IS NULL
+        AND f.handler_key = ${REFUND_CASH_MOVEMENT_KEY}
+        AND f.event_payload->>'payment_method' = ${CANCELLATION_CASH_OUT.payment_method}
+        AND (f.event_payload->>'refund_id' <> '0'
+          OR f.event_payload->>'reference' = ${CANCELLATION_CASH_OUT.reference})
+        AND f.event_payload->>'order_id' = ANY(${unique(refunds.map((r) => String(r.order_id)))}::text[])`);
+    // The one of a cancellation does not name its refund: they were written together.
+    const listed = queued.filter((q) =>
+      refunds.some((r) =>
+        q.refund_id
+          ? q.refund_id === r.refund_id
+          : q.order_id === r.order_id && sameCancellation(q.queued_at, r.at),
+      ),
+    );
+    return round2(listed.reduce((total, q) => total + num(q.amount), 0));
   }
 
   /**
@@ -628,6 +702,7 @@ export class SaleReversalsAnalyticsService {
     const rule = cashSessionRefundsWhere(session, linked);
     const select = {
       id: true, cash_session_id: true, notes: true, processed_at: true, refund_method: true,
+      state: true, gateway_response: true,
     } as const;
     const end = session.closed_at ?? new Date();
     const [own, candidates, refunded] = await Promise.all([
@@ -672,9 +747,14 @@ export class SaleReversalsAnalyticsService {
       ...refunded.filter((r) => r.refund_method !== 'cash_on_route'),
     ]) {
       if (r.cash_session_id !== null || linked.includes(r.id)) continue;
+      const from_cancellation = isCancellationRefund(r.notes);
+      const gateway = r.gateway_response as { gateway_reversed?: unknown } | null;
       loose.set(r.id, {
         paid_at: r.processed_at,
-        from_cancellation: isCancellationRefund(r.notes),
+        from_cancellation,
+        // The gateway can return it before the refund is closed.
+        pending:
+          from_cancellation && r.state === 'processing' && gateway?.gateway_reversed !== true,
       });
     }
     const ids = new Set<number>(own.map((r) => r.id).filter((id) => !loose.has(id)));
@@ -1475,7 +1555,10 @@ export class SaleReversalsAnalyticsService {
         SELECT p.id, p.order_id, COALESCE(p.paid_at, p.created_at) AS paid_at,
           u.id AS collector_id, ${fullName('u')} AS collector_name,
           COALESCE(spm.display_name, sys.display_name) AS method, p.amount,
-          COALESCE(sys.type::text = 'cash', FALSE) AS is_cash
+          COALESCE(sys.type::text = 'cash', FALSE) AS is_cash,
+          -- Only voiding the payment writes it; cancelling its order does not.
+          CASE WHEN p.state = 'cancelled' AND p.gateway_response->>'cancelled_by' IS NOT NULL
+            THEN p.gateway_response->>'cancelled_at' END AS voided_at
         FROM payments p
         JOIN orders o ON o.id = p.order_id
         LEFT JOIN users u ON u.id = p.collected_by_user_id
@@ -1578,6 +1661,7 @@ export class SaleReversalsAnalyticsService {
         amount: num(p.amount),
         method: p.method,
         is_cash: p.is_cash,
+        voided_at: p.voided_at ? new Date(p.voided_at) : null,
       });
       if (p.collector_id && (!sale.collector || sale.collector.id === 0)) {
         sale.collector = {

@@ -271,7 +271,16 @@ export type SessionReversalKind = 'cancellation' | 'refund';
 export interface CashCloseReversals {
   cancellations: { count: number; total: number; tax: number };
   refunds: { count: number; total: number; tax: number };
-  money: { cash_out: number; other_out: number; unrecorded_cash: number; never_entered: number };
+  money: {
+    cash_out: number;
+    other_out: number;
+    unrecorded_cash: number;
+    never_entered: number;
+    /** De ventas canceladas, lo que el cliente aún no recibe: no está en `refunds`. */
+    to_return: number;
+    /** Efectivo devuelto cuya salida de caja sigue en cola. */
+    cash_due: number;
+  };
   /** Órdenes cobradas y canceladas: su valor está en los dos grupos. */
   in_both: number;
   unexplained: { count: number; total: number };

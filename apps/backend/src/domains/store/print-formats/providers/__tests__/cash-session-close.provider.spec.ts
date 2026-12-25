@@ -239,7 +239,7 @@ describe('CashSessionCloseDataProvider', () => {
     const reversals = () => ({
       cancellations: { count: 17, total: 90000, tax: 4200 },
       refunds: { count: 1, total: 10000, tax: 1597 },
-      money: { cash_out: 10000, other_out: 0, never_entered: 80000, unrecorded_cash: 0 },
+      money: { cash_out: 10000, other_out: 0, never_entered: 80000, unrecorded_cash: 0, to_return: 0, cash_due: 0 },
       in_both: 1,
       unassigned: 0,
       unexplained: { count: 1, total: 25000 },
@@ -277,6 +277,14 @@ describe('CashSessionCloseDataProvider', () => {
       expect(html).toContain('1 orden está en los dos grupos: no la sumes dos veces');
       expect(html).toContain('Cancelado sin cobrar (nunca entró)');
       expect(html).toContain('(!) 1 entregado sin explicación');
+    });
+
+    it('dice aparte lo que falta devolver y el efectivo que no ha salido de caja', async () => {
+      const money = { ...reversals().money, to_return: 100000, cash_due: 50000 };
+      const html = await render((cr) => (cr.reversals = { ...reversals(), money }));
+      expect(html).toMatch(/Pendiente por devolver[^$]*\$100\.000/);
+      expect(html).toMatch(/Efectivo por salir de caja[^$]*\$50\.000/);
+      expect(await render((cr) => (cr.reversals = reversals()))).not.toMatch(/Pendiente por devolver|Efectivo por salir de caja/);
     });
 
     it('solo totales: sin listado, con el total completo y lo que falta explicar', async () => {

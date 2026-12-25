@@ -145,6 +145,12 @@ function reversalLines(
     ...(rv.money.other_out > 0
       ? [`Devuelto por otros medios: ${money(rv.money.other_out)}`]
       : []),
+    ...(rv.money.cash_due > 0
+      ? [`Efectivo por salir de caja: ${money(rv.money.cash_due)}`]
+      : []),
+    ...(rv.money.to_return > 0
+      ? [`Pendiente por devolver: ${money(rv.money.to_return)}`]
+      : []),
     ...(rv.money.unrecorded_cash > 0
       ? [`Abonos en efectivo devueltos, sin salida de caja registrada: ${money(rv.money.unrecorded_cash)}`]
       : []),

@@ -258,12 +258,15 @@ export function buildCloseReversals(
     rows: readonly ReversalRow[];
     sales: ReadonlyMap<number, SaleContext>;
     unassigned?: number;
+    to_return?: number;
+    cash_due?: number;
   },
   movements: readonly MoneyOutMovement[],
   show_detail: boolean,
 ): CashCloseReversals | null {
   const unassigned = data.unassigned ?? 0;
-  if (!data.rows.length && !unassigned) return null;
+  const to_return = data.to_return ?? 0;
+  if (!data.rows.length && !unassigned && !to_return) return null;
   const cancellations = data.rows.filter((r) => r.kind === 'cancellation');
   const refunds = data.rows.filter((r) => r.kind === 'refund');
   const unexplained = cancellations.filter((r) => r.unexplained);
@@ -289,6 +292,8 @@ export function buildCloseReversals(
       ...moneyOut(movements, cancellations, refunds),
       never_entered: neverEntered(cancellations, data.sales),
       unrecorded_cash: total(refunds.map((r) => r.refund_unrecorded)),
+      to_return,
+      cash_due: data.cash_due ?? 0,
     },
     // Refunded first and then cancelled adds nothing: there is nothing to repeat.
     in_both: countOrders(

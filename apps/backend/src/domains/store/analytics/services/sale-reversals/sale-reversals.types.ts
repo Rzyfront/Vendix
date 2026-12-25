@@ -138,6 +138,8 @@ export interface SalePayment {
   amount: number;
   method: string | null;
   is_cash: boolean;
+  /** Somebody voided the payment then, apart from cancelling its order. */
+  voided_at?: Date | null;
 }
 
 export interface SaleContext {

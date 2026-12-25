@@ -182,7 +182,7 @@ const OUTCOMES: { value: ReversalOutcome; label: string }[] = [
 
     <ng-template #itemRow let-item>
       <div class="crv-item">
-        <span class="crv-grow">{{ quantity(item) }} × {{ item.name }}</span>
+        <span class="crv-grow">{{ item.quantity > 0 ? quantity(item) + ' × ' : '' }}{{ item.name }}</span>
         <span class="crv-num">{{ item.amount | currency }}</span>
       </div>
       <p class="crv-meta">
@@ -401,6 +401,8 @@ export class CashSessionReversalsComponent {
     return [
       { label: 'Salió de la caja en efectivo', amount: m.cash_out },
       { label: 'Devuelto por otros medios', amount: m.other_out },
+      { label: 'Efectivo por salir de caja', amount: m.cash_due },
+      { label: 'Pendiente por devolver', amount: m.to_return },
       { label: 'Abonos en efectivo devueltos, sin salida de caja registrada', amount: m.unrecorded_cash },
       { label: 'Cancelado sin cobrar (nunca entró)', amount: m.never_entered },
     ].filter((line) => line.amount > 0);
@@ -538,7 +540,8 @@ export class CashSessionReversalsComponent {
 
   itemLine(item: SessionReversalItem): string {
     return this.join([
-      item.state_label ?? 'Sin registro de entrega',
+      // Envío, propina y descuentos no se entregan.
+      item.state_label ?? (item.quantity > 0 ? 'Sin registro de entrega' : null),
       item.station,
       item.delivered_at ? `Entregado ${this.time(item.delivered_at)}` : null,
       // Lo que se registró al cancelar; la aclaración va aparte y no lo reemplaza.

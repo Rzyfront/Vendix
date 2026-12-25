@@ -198,7 +198,7 @@ describe('buildBlindCloseEmail — canceladas y devueltas (QUI-1378)', () => {
   const REVERSALS: NonNullable<CashSessionCloseReport['reversals']> = {
     cancellations: { count: 17, total: 90000, tax: 4200 },
     refunds: { count: 1, total: 10000, tax: 1597 },
-    money: { cash_out: 10000, other_out: 0, never_entered: 80000, unrecorded_cash: 0 },
+    money: { cash_out: 10000, other_out: 0, never_entered: 80000, unrecorded_cash: 0, to_return: 0, cash_due: 0 },
     in_both: 2,
     unassigned: 0,
     unexplained: { count: 1, total: 25000 },
@@ -236,6 +236,13 @@ describe('buildBlindCloseEmail — canceladas y devueltas (QUI-1378)', () => {
     expect(body).toContain('Canceladas (17): $90.000');
     expect(body).not.toContain('#POS-0008');
     expect(body).not.toContain('y 3 más');
+  });
+
+  it('dice aparte lo que falta devolver y el efectivo que no ha salido de caja', () => {
+    const body = text({ ...REVERSALS, money: { ...REVERSALS.money, to_return: 100000, cash_due: 50000 } });
+    expect(body).toContain('Pendiente por devolver: $100.000');
+    expect(body).toContain('Efectivo por salir de caja: $50.000');
+    expect(text(REVERSALS)).not.toMatch(/Pendiente por devolver|Efectivo por salir de caja/);
   });
 
   it('sin nada cancelado ni devuelto el correo no cambia', () => {

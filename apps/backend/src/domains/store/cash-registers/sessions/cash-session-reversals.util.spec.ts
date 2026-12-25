@@ -183,10 +183,16 @@ describe('QUI-1378 · bloque del cierre', () => {
     });
   });
 
+  it('lo que falta devolver sale aunque su orden ya no esté cancelada', () => {
+    expect(buildCloseReversals({ rows: [], sales: new Map(), to_return: 100000 }, [], true)).toMatchObject({
+      refunds: { count: 0, total: 0 }, money: { other_out: 0, to_return: 100000 },
+    });
+  });
+
   it('un abono en efectivo devuelto sin movimiento de caja se dice aparte', () => {
     const refund = row({ key: 'refund:1', kind: 'refund', refund_id: 1, amount: 40000, refund_cash: 40000, refund_unrecorded: 40000 });
     expect(buildCloseReversals({ rows: [refund], sales: sales() }, [], true)!.money).toEqual({
-      cash_out: 0, other_out: 0, never_entered: 0, unrecorded_cash: 40000,
+      cash_out: 0, other_out: 0, never_entered: 0, unrecorded_cash: 40000, to_return: 0, cash_due: 0,
     });
   });
 
@@ -201,7 +207,7 @@ describe('QUI-1378 · bloque del cierre', () => {
     )!;
     expect(block.cancellations).toEqual({ count: 1, total: 21600, tax: 1600 });
     expect(block.refunds).toEqual({ count: 1, total: 3500, tax: 100 });
-    expect(block.money).toEqual({ cash_out: 3500, other_out: 0, never_entered: 21600, unrecorded_cash: 0 });
+    expect(block.money).toEqual({ cash_out: 3500, other_out: 0, never_entered: 21600, unrecorded_cash: 0, to_return: 0, cash_due: 0 });
   });
 
   it('corta con «y N más» sin perder el total, y lo que falta explicar va primero', () => {

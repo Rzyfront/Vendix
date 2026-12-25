@@ -24,7 +24,7 @@ import { CashSessionReversalsComponent } from './cash-session-reversals.componen
 const TOTALS: CashCloseReversals = {
   cancellations: { count: 21, total: 90000, tax: 4200 },
   refunds: { count: 1, total: 10000, tax: 1597 },
-  money: { cash_out: 10000, other_out: 0, never_entered: 80000, unrecorded_cash: 0 },
+  money: { cash_out: 10000, other_out: 0, never_entered: 80000, unrecorded_cash: 0, to_return: 0, cash_due: 0 },
   in_both: 1,
   unassigned: 0,
   unexplained: { count: 1, total: 25000 },
@@ -252,6 +252,31 @@ describe('CashSessionReversalsComponent (QUI-1378)', () => {
     expect(text()).toContain('Abonos en efectivo devueltos, sin salida de caja registrada');
   });
 
+  it('dice aparte lo que falta devolver y el efectivo que no ha salido de caja', async () => {
+    await open();
+    expect(text()).not.toContain('Pendiente por devolver');
+    const money = { ...TOTALS.money, to_return: 100000, cash_due: 50000 };
+    fixture.componentRef.setInput('totals', { ...TOTALS, money });
+    await fixture.whenStable();
+    expect(text()).toContain('Pendiente por devolver');
+    expect(text()).toContain('Efectivo por salir de caja');
+  });
+
+  it('los cargos de la orden no llevan cantidad ni estado de entrega', async () => {
+    await open();
+    const charges = {
+      ...order().items[0], key: 'order:8', name: 'Envío, propina y descuentos', quantity: 0,
+      state_label: null, station: null, delivered_at: null, outcome_label: null, unexplained: false,
+    };
+    api.getSessionReversals.and.returnValue(
+      of({ data: [order({ items: [charges] })], total: 1, page: 1, limit: 20, truncated: false }),
+    );
+    await click(byId('reversals-toggle-cancellation')!);
+    expect(text()).toContain('Envío, propina y descuentos');
+    expect(text()).not.toContain('0 ×');
+    expect(text()).not.toContain('Sin registro de entrega');
+  });
+
   it('sin permisos no se ofrece aclarar ni el reporte', async () => {
     await open([]);
     await click(byId('reversals-toggle-cancellation')!);
@@ -340,6 +365,14 @@ describe('Tiquete local del cierre: canceladas y devueltas (QUI-1378)', () => {
     ]) {
       expect(body).toContain(part);
     }
+  });
+
+  it('dice aparte lo que falta devolver y el efectivo que no ha salido de caja', () => {
+    const body = service.buildBody(
+      report({ ...TOTALS, money: { ...TOTALS.money, to_return: 100000, cash_due: 50000 } }),
+    );
+    for (const part of ['Pendiente por devolver', '$ 100000', 'Efectivo por salir de caja', '$ 50000']) expect(body).toContain(part);
+    expect(service.buildBody(report(TOTALS))).not.toContain('Pendiente por devolver');
   });
 
   it('solo totales, si la tienda lo eligió', () => {

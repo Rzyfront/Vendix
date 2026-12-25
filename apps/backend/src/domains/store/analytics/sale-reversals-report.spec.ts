@@ -70,6 +70,7 @@ const ANSWERS: Array<[RegExp, unknown[]]> = [
   // First: it also mentions the refunds.
   [/AS origin/, []],
   [/AS given_back/, []], // what earlier cancellations gave back (QUI-1378)
+  [/AS queued_at/, []], // cash waiting for an open cash register (QUI-1378)
   [/AS in_cash/, []], // what refunds took out of the cash registers (QUI-1378)
   [/e\.event_type = \?/, []], // explanations (QUI-1378)
   [/AS revenue/, [{ revenue: '100000' }]],
@@ -795,7 +796,11 @@ describe('QUI-1349 · «Devoluciones y cancelaciones»', () => {
       const later = { id: 79, store_id: 1, opened_by: 9, closed_by: 9, opened_at: at('22:00'), closed_at: at('23:00') };
       const out = { session_id: 79, order_id: 2, type: 'refund', reference: 'order_cancelled' };
       const REFUND = { id: 51, order_id: 2, cash_session_id: null, notes: 'Cancelación; pagos en efectivo: 1' };
-      const read = async (scope: object, movements: object[]) => {
+      const read = async (
+        scope: object,
+        movements: object[],
+        { state = 'completed', links = null as object[] | null } = {},
+      ) => {
         const [base] = ANSWERS.find(([p]) => p.source === 'FROM refunds r')![1] as object[];
         const paid = {
           id: 1, order_id: 2, paid_at: at('17:00'), collector_id: 7, collector_name: 'Ana Ruiz',
@@ -804,12 +809,12 @@ describe('QUI-1349 · «Devoluciones y cancelaciones»', () => {
         prisma.cash_register_movements.findMany
           .mockResolvedValueOnce(movements as never)
           .mockResolvedValueOnce([]);
-        prisma.refunds.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([REFUND] as never);
+        prisma.refunds.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([{ ...REFUND, state }] as never);
         let result!: Awaited<ReturnType<typeof service.forCashSession>>;
         await answering('FROM payments p', [paid], () =>
           answering('FROM refunds r', [{ ...base, id: 51, order_id: 2, amount: '26600', created_at: at('18:00'), notes: REFUND.notes }], () =>
             answering('s\\.opened_by', [window, later], () =>
-              answering('AS origin', [
+              answering('AS origin', links ?? [
                 { ...link(2, 77), paid_out: false },
                 { order_id: 2, origin: 77, session_id: 79, collected: false, paid_out: true, cancelled_at: at('18:00') },
               ], async () => {
@@ -846,6 +851,30 @@ describe('QUI-1349 · «Devoluciones y cancelaciones»', () => {
         const data = await read(window, []);
         expect(data.rows.filter((r) => r.order_id === 2)).toEqual([]);
       });
+
+      it('mientras la salida está en cola, el turno de la orden dice «por salir de caja»', async () => {
+        const queued = (extra: object = {}) => ({
+          order_id: 2, refund_id: 0, amount: '26600', queued_at: at('18:00'), ...extra,
+        });
+        const close = async (rows: object[], state = 'completed', links = [link(2, 77)] as object[]) => {
+          let money: any;
+          await answering('AS queued_at', rows, async () => {
+            const data = await read(window, [], { state, links });
+            const mine = data.rows.filter((r) => r.order_id === 2);
+            money = buildCloseReversals({ ...data, rows: mine }, [], true)!.money;
+          });
+          return money;
+        };
+        expect(await close([queued()])).toMatchObject({ cash_out: 0, cash_due: 26600, to_return: 0 });
+        expect(queries.find((q) => /AS queued_at/.test(q.text))!.values).toContainEqual(['2']);
+        // The one of an earlier cancellation of the same order is not this one.
+        expect(await close([queued({ queued_at: at('14:00') })])).toMatchObject({ cash_due: 0 });
+        // It could not even be queued: the refund was never closed.
+        expect(await close([], 'processing')).toMatchObject({ cash_due: 0, to_return: 26600 });
+        // Written down, although closing the refund failed afterwards.
+        const left = { order_id: 2, origin: 77, session_id: 77, collected: false, paid_out: true, cancelled_at: at('18:00') };
+        expect(await close([], 'processing', [link(2, 77), left])).toMatchObject({ to_return: 0 });
+      });
     });
 
     describe('cancelada por alguien sin caja, cobrada por transferencia', () => {
@@ -853,10 +882,10 @@ describe('QUI-1349 · «Devoluciones y cancelaciones»', () => {
       const NOTES = 'Cancelación ADR-13; pierna pago #1 (bank_transfer)';
       const read = async (
         scope: { id: number },
-        { own = [] as object[], elsewhere = [] as object[], created_at = at('18:00'), links = [link(2, 77)] as object[] } = {},
+        { own = [] as object[], elsewhere = [] as object[], created_at = at('18:00'), links = [link(2, 77)] as object[], refund = {} as object, method = 'original_payment' } = {},
       ) => {
         const [base] = ANSWERS.find(([p]) => p.source === 'FROM refunds r')![1] as object[];
-        const candidate = { id: 52, cash_session_id: null, notes: NOTES };
+        const candidate = { id: 52, cash_session_id: null, notes: NOTES, ...refund };
         prisma.cash_register_movements.findMany
           .mockResolvedValueOnce([])
           .mockResolvedValueOnce(elsewhere as never);
@@ -869,7 +898,7 @@ describe('QUI-1349 · «Devoluciones y cancelaciones»', () => {
         };
         const leg = {
           ...base, id: 52, order_id: 2, amount: '26600', created_at, notes: NOTES, person_id: 99,
-          refund_method: 'original_payment', payment_id: 1, payment_method: 'Transferencia', payment_is_cash: false,
+          refund_method: method, payment_id: 1, payment_method: 'Transferencia', payment_is_cash: false,
         };
         let result!: Awaited<ReturnType<typeof service.forCashSession>>;
         await answering('FROM payments p', [transfer], () =>
@@ -894,6 +923,31 @@ describe('QUI-1349 · «Devoluciones y cancelaciones»', () => {
         const [{ where }] = prisma.refunds.findMany.mock.calls.at(-1) as any;
         expect(where).toMatchObject({ cash_session_id: null, orders: { store_id: 1 } });
         expect(JSON.stringify(where)).not.toContain('processed_by_user_id');
+      });
+
+      it.each([
+        ['la pasarela la rechazó', { manual_payout_required: true }],
+        ['la pasarela no confirma', { awaiting_gateway: true }],
+        ['es saldo a favor del cliente', { manual_payout_required: true, customer_credit: true }],
+      ])('si %s, el dinero sigue en la tienda: «pendiente por devolver»', async (_, gateway_response) => {
+        const refund = { state: 'processing', gateway_response };
+        const data = await read({ ...window, store_id: 1 } as never, { refund });
+        // The report by session reads these rows: it does not count it either.
+        expect(data.rows.some((r) => r.kind === 'refund')).toBe(false);
+        expect(buildCloseReversals(data, [], true)).toMatchObject({
+          cancellations: { count: 1, total: 26600 }, refunds: { count: 0, total: 0 }, in_both: 0,
+          money: { cash_out: 0, other_out: 0, never_entered: 0, to_return: 26600 },
+        });
+        expect((await read({ ...window, ...other }, { refund })).to_return).toBe(0);
+      });
+
+      it('si la pasarela ya la devolvió cuenta como devuelta, y el medio sale en español', async () => {
+        const refund = { state: 'processing', gateway_response: { awaiting_gateway: false, gateway_reversed: true } };
+        const data = await read({ ...window, store_id: 1 } as never, { refund, method: 'gateway' });
+        expect(buildCloseReversals(data, [], true)).toMatchObject({
+          refunds: { count: 1, total: 26600 }, money: { other_out: 26600, to_return: 0 },
+        });
+        expect(data.rows.find((r) => r.kind === 'refund')!.refund_method).toBe('Pasarela de pago');
       });
 
       it('la otra caja abierta no la muestra, aunque la regla del cierre la reclame', async () => {
@@ -977,6 +1031,30 @@ describe('QUI-1349 · «Devoluciones y cancelaciones»', () => {
         const lost = await close(cashier, { person_id: 99, links: [] });
         expect(lost).toMatchObject({ total: 0, unassigned: before + 1 });
       });
+    });
+
+    it('cobro anulado en un turno y orden cancelada en otro: en el segundo nunca entró', async () => {
+      // Order 2 (26.600), cancelled at 18:00.
+      const never = async (voided_at: string | null) => {
+        const paid = {
+          id: 1, order_id: 2, paid_at: at('12:00'), collector_id: 7, collector_name: 'Ana Ruiz',
+          method: 'Efectivo', amount: '26600', is_cash: true, voided_at,
+        };
+        let result = 0;
+        await answering('FROM payments p', [paid], () =>
+          answering('s\\.opened_by', [window], () =>
+            answering('AS origin', [link(2, 77)], async () => {
+              const { rows, sales } = await service.forCashSession(window as never);
+              result = neverEntered(rows.filter((r) => r.order_id === 2 && r.kind === 'cancellation'), sales);
+            }),
+          ),
+        );
+        return result;
+      };
+      expect(await never(at('12:30').toISOString())).toBe(26600);
+      // Voided in this shift: its money did come in and go out here.
+      expect(await never(at('17:30').toISOString())).toBe(0);
+      expect(await never(null)).toBe(0);
     });
 
     it('una cancelación que ninguna caja puede reclamar se cuenta aparte', async () => {
