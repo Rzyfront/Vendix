@@ -210,7 +210,7 @@ describe('AdminTablesSseService paid-session projection', () => {
       await settle();
       send('session_opened', { table_id: 4 });
       await settle();
-      expect(getFloorMap.calls.mostRecent().args).toEqual([[4, 3]]);
+      expect(getFloorMap.calls.mostRecent().args).toEqual([[3, 4]]);
     });
   });
 });

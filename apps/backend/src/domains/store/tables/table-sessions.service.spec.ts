@@ -2638,16 +2638,14 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
     });
 
     it('is idempotent: a second close on the same session is a no-op', async () => {
-      // First close: `findOne` se llama DOS veces — al inicio (línea 1030) y
-      // al final antes de retornar (línea 1060). Ambas con la sesión abierta.
+      // Cada cierre lee la sesión dos veces: lo mínimo para decidir y, al final,
+      // la cuenta completa que devuelve. La segunda vez ya viene cerrada.
+      const closed = mockSession({ closed_at: new Date() });
       (prismaMock.table_sessions.findFirst as jest.Mock)
         .mockResolvedValueOnce(mockSession())
-        .mockResolvedValueOnce(mockSession());
-      // Second close: `findOne` se llama UNA vez (la sesión ya viene cerrada
-      // → short-circuit antes de la segunda llamada del final).
-      (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValueOnce(
-        mockSession({ closed_at: new Date() }),
-      );
+        .mockResolvedValueOnce(mockSession())
+        .mockResolvedValueOnce(closed)
+        .mockResolvedValueOnce(closed);
 
       prismaMock.table_sessions.update.mockResolvedValue({});
       prismaMock.tables.update.mockResolvedValue({});
