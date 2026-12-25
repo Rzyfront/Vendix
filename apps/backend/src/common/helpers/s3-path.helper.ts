@@ -228,6 +228,18 @@ export class S3PathHelper {
   }
 
   /**
+   * QUI-1382 — soporte que entregó el proveedor de un documento soporte.
+   * @returns {storePath}/support-documents/{invoiceId}
+   */
+  buildSupportDocumentAttachmentPath(
+    org: S3OrgContext,
+    store: S3StoreContext,
+    invoiceId: number,
+  ): string {
+    return `${this.buildStorePath(org, store)}/support-documents/${invoiceId}`;
+  }
+
+  /**
    * Builds the path for bank account logo uploads
    * @returns organizations/{org_slug}-{org_id}/stores/{store_slug}-{store_id}/bank-account-logos
    */
