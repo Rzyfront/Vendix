@@ -1214,6 +1214,13 @@ jobs:
           npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
           src/vendix-whatsapp/vendix-whatsapp.postgres.integration.spec.ts
           src/domains/store/vendix-whatsapp-assistant/vendix-whatsapp-assistant.postgres.integration.spec.ts
+      # QUI-1379: qué cierres recupera el repaso y que nunca salgan dos veces
+      # depende de la consulta y del índice único reales.
+      - name: Jest — repaso de cierres sin avisar contra Postgres
+        working-directory: apps/backend
+        run: >-
+          npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
+          src/domains/store/cash-registers/close-notice/close-notice-sweep.postgres.integration.spec.ts
       # Limpieza de fotos sin guardar: la consulta que decide qué se borra recorre
       # unas 50 columnas; solo la base real muestra si alguna da error.
       - name: Jest — limpieza de fotos sin guardar contra Postgres

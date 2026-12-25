@@ -212,7 +212,9 @@ describe('CashSessionBlindCloseEmailListener (QUI-1171)', () => {
       .fn()
       .mockResolvedValue(overrides.owners ?? [{ email: 'Dueno@Tienda.co' }]);
     const getCloseReport = jest.fn().mockResolvedValue(REPORT);
+    const executeRaw = jest.fn().mockResolvedValue(1);
     const globalPrisma = {
+      $executeRaw: executeRaw,
       users: { findMany: usersFindMany },
       stores: {
         findUnique: jest
@@ -259,6 +261,7 @@ describe('CashSessionBlindCloseEmailListener (QUI-1171)', () => {
       storeContext,
       resolveFlow,
       enqueuedEmails,
+      executeRaw,
     };
   };
 
@@ -383,11 +386,17 @@ describe('CashSessionBlindCloseEmailListener (QUI-1171)', () => {
   });
 
   it('QUI-1379: si no se puede saber quién tiene el nuevo, el correo sale a todos', async () => {
-    const { listener, sendEmail } = setup({
+    const { listener, sendEmail, executeRaw } = setup({
       enqueuedEmails: jest.fn().mockRejectedValue(new Error('sin base')),
     });
     await listener.handle(EVENT);
     expect(sendEmail).toHaveBeenCalledTimes(1);
+    // Queda anotado antes de salir: el repaso no se lo repite a los dueños.
+    expect(executeRaw.mock.calls[0].slice(1)).toEqual([77, 10]);
+    expect(executeRaw.mock.invocationCallOrder[0]).toBeLessThan(sendEmail.mock.invocationCallOrder[0]);
+    const known = setup();
+    await known.listener.handle(EVENT);
+    expect(known.executeRaw).not.toHaveBeenCalled();
   });
 
   it('no repite el correo a un mismo dueño', async () => {

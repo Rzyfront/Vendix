@@ -842,6 +842,9 @@ export class SessionsService {
         outflows,
         inflows,
         pending_orders_snapshot: pending_snapshot,
+        // Se guarda con el cierre: si el evento de abajo se pierde (reinicio del
+        // servidor), `CloseNoticeSweepJob` sabe que falta avisarlo y con qué modo.
+        close_notice: { blind_close },
       };
 
       const updated = await tx.cash_register_sessions.updateMany({
