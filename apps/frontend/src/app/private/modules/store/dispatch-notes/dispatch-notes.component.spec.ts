@@ -1,4 +1,4 @@
-import { provideZonelessChangeDetection } from '@angular/core';
+import { NO_ERRORS_SCHEMA, provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Params, Router } from '@angular/router';
 import { BehaviorSubject, of } from 'rxjs';
@@ -6,6 +6,9 @@ import { BehaviorSubject, of } from 'rxjs';
 import { DispatchNotesComponent } from './dispatch-notes.component';
 import { DispatchNotesService } from './services/dispatch-notes.service';
 import { DispatchNotePrintService } from './services/dispatch-note-print.service';
+import { DispatchNoteWizardComponent } from './components/wizard/dispatch-note-wizard.component';
+import { BulkUploadLogService } from '../bulk-uploads/services/bulk-upload-log.service';
+import { AlertBannerComponent, DialogService } from '../../../../shared/components';
 import { ToastService } from '../../../../shared/components/toast/toast.service';
 import { DOCUMENT_LINES_COPY } from '../settings/imports/services/document-lines.api';
 
@@ -19,7 +22,7 @@ const PUBLIC_ID = '3f2b8c1e-9a4d-4c2e-8f1a-0b6d7e5c4a21';
 describe('DispatchNotesComponent — ?import_run (u5-20)', () => {
   let queryParams$: BehaviorSubject<Params>;
   let router: { navigate: jasmine.Spy };
-  let toast: { info: jasmine.Spy; error: jasmine.Spy };
+  let toast: { error: jasmine.Spy };
   let notes: { getStats: jasmine.Spy; invalidateCache: jasmine.Spy };
 
   function create(params: Params): DispatchNotesComponent {
@@ -48,7 +51,7 @@ describe('DispatchNotesComponent — ?import_run (u5-20)', () => {
 
   beforeEach(() => {
     router = { navigate: jasmine.createSpy('navigate').and.resolveTo(true) };
-    toast = { info: jasmine.createSpy('info'), error: jasmine.createSpy('error') };
+    toast = { error: jasmine.createSpy('error') };
     notes = {
       getStats: jasmine.createSpy('getStats').and.returnValue(
         of({ total: 0, draft: 0, confirmed: 0, delivered: 0, received: 0, invoiced: 0, voided: 0 }),
@@ -57,11 +60,11 @@ describe('DispatchNotesComponent — ?import_run (u5-20)', () => {
     };
   });
 
-  it('con ?import_run&table abre el asistente y dice dónde se cargan las líneas', () => {
+  it('con ?import_run&table abre el asistente y le da el aviso de dónde se cargan las líneas', () => {
     const component = create({ import_run: PUBLIC_ID, table: '42' });
 
     expect(component.is_modal_open()).toBeTrue();
-    expect(toast.info).toHaveBeenCalledOnceWith(DOCUMENT_LINES_COPY.dispatchHint, undefined, 6000);
+    expect(component.importHint()).toBe(DOCUMENT_LINES_COPY.dispatchHint);
     expect(router.navigate).not.toHaveBeenCalled();
   });
 
@@ -73,13 +76,13 @@ describe('DispatchNotesComponent — ?import_run (u5-20)', () => {
     expect(router.navigate).not.toHaveBeenCalled();
     component.openCreateModal();
     expect(component.is_modal_open()).toBeTrue();
-    expect(toast.info).toHaveBeenCalledTimes(1);
+    expect(component.importHint()).toBe(DOCUMENT_LINES_COPY.dispatchHint);
   });
 
   it('crear la remisión libera los parámetros («Crear otra» no repite las líneas)', () => {
     const component = create({ import_run: PUBLIC_ID, table: '42' });
     spyOn(component, 'refreshData');
-    component.onDispatchNoteCreated();
+    component.onDispatchNoteCreated(true);
 
     expect(router.navigate).toHaveBeenCalledOnceWith([], jasmine.objectContaining({
       queryParams: { import_run: null, table: null },
@@ -89,13 +92,23 @@ describe('DispatchNotesComponent — ?import_run (u5-20)', () => {
     expect(component.refreshData).toHaveBeenCalled();
   });
 
+  it('crear una remisión sin las líneas conserva los parámetros: la importación sigue pendiente', () => {
+    const component = create({ import_run: PUBLIC_ID, table: '42' });
+    spyOn(component, 'refreshData');
+    component.onDispatchNoteCreated(false);
+
+    expect(router.navigate).not.toHaveBeenCalled();
+    expect(component.importHint()).toBe(DOCUMENT_LINES_COPY.dispatchHint);
+    expect(component.refreshData).toHaveBeenCalled();
+  });
+
   it('quitar los parámetros no vuelve a abrir el asistente', () => {
     const component = create({ import_run: PUBLIC_ID, table: '42' });
     component.onWizardOpenChange(false);
     queryParams$.next({});
 
     expect(component.is_modal_open()).toBeFalse();
-    expect(toast.info).toHaveBeenCalledTimes(1);
+    expect(component.importHint()).toBeNull();
   });
 
   describe('sin ?import_run (igual que hoy, D4)', () => {
@@ -103,10 +116,10 @@ describe('DispatchNotesComponent — ?import_run (u5-20)', () => {
       const component = create({});
 
       expect(component.is_modal_open()).toBeFalse();
-      expect(toast.info).not.toHaveBeenCalled();
+      expect(component.importHint()).toBeNull();
       component.openCreateModal();
       component.onWizardOpenChange(false);
-      component.onDispatchNoteCreated();
+      component.onDispatchNoteCreated(false);
       expect(router.navigate).not.toHaveBeenCalled();
     });
 
@@ -114,7 +127,61 @@ describe('DispatchNotesComponent — ?import_run (u5-20)', () => {
       const component = create({ import_run: PUBLIC_ID, table: 'x' });
 
       expect(component.is_modal_open()).toBeFalse();
-      expect(toast.info).not.toHaveBeenCalled();
+      expect(component.importHint()).toBeNull();
     });
+  });
+});
+
+/** u5-20 — the fixed hint inside the assistant while the lines are not taken. */
+describe('DispatchNoteWizardComponent — importación pendiente (u5-20)', () => {
+  function render(hint: string | null) {
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: DispatchNotesService, useValue: {} },
+        { provide: DispatchNotePrintService, useValue: {} },
+        { provide: BulkUploadLogService, useValue: {} },
+        { provide: Router, useValue: {} },
+        { provide: ToastService, useValue: {} },
+        { provide: DialogService, useValue: {} },
+      ],
+    });
+    TestBed.overrideComponent(DispatchNoteWizardComponent, {
+      set: { imports: [AlertBannerComponent], schemas: [NO_ERRORS_SCHEMA] },
+    });
+    const fixture = TestBed.createComponent(DispatchNoteWizardComponent);
+    fixture.componentRef.setInput('importHint', hint);
+    const shown = async (): Promise<boolean> => {
+      await fixture.whenStable();
+      return (fixture.nativeElement as HTMLElement).textContent!.includes(DOCUMENT_LINES_COPY.dispatchHint);
+    };
+    return { wizard: fixture.componentInstance.wizardService, shown };
+  }
+
+  it('acompaña a «Entrega a cliente» en todos sus pasos', async () => {
+    const { wizard, shown } = render(DOCUMENT_LINES_COPY.dispatchHint);
+    for (const step of [0, 1, 2, 3, 4]) {
+      wizard.goToStep(step);
+      expect(await shown()).withContext(`paso ${step}`).toBeTrue();
+    }
+  });
+
+  it('se quita en el paso que carga las líneas y cuando ya entraron; vuelve al cambiar el tipo', async () => {
+    const { wizard, shown } = render(DOCUMENT_LINES_COPY.dispatchHint);
+    wizard.setSubtype('transfer_out');
+    expect(await shown()).toBeTrue();
+    wizard.goToStep(2);
+    expect(await shown()).toBeFalse();
+    wizard.placedImport.set('run/42');
+    wizard.goToStep(3);
+    expect(await shown()).toBeFalse();
+    wizard.goToStep(0);
+    wizard.setSubtype('customer_delivery');
+    expect(await shown()).toBeTrue();
+  });
+
+  it('sin importación no hay aviso (D4)', async () => {
+    const { shown } = render(null);
+    expect(await shown()).toBeFalse();
   });
 });

@@ -2,11 +2,11 @@ import { NO_ERRORS_SCHEMA, Pipe, PipeTransform, provideZonelessChangeDetection }
 import { TestBed } from '@angular/core/testing';
 import { HttpErrorResponse } from '@angular/common/http';
 import { ActivatedRoute, Params, Router } from '@angular/router';
-import { of, throwError } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 
 import { ItemPickerStepComponent } from './item-picker-step.component';
 import { DispatchNoteWizardService, WizardItem } from '../../services/dispatch-note-wizard.service';
-import { PosProductService } from '../../../pos/services/pos-product.service';
+import { PosProductService, Product } from '../../../pos/services/pos-product.service';
 import { DispatchNotesService } from '../../services/dispatch-notes.service';
 import { LocationsService } from '../../../inventory/services/locations.service';
 import { BulkUploadLogService } from '../../../bulk-uploads/services/bulk-upload-log.service';
@@ -141,7 +141,7 @@ describe('ItemPickerStepComponent — líneas del Importador (u5-20)', () => {
           unit_price: 1000,
         }),
       );
-      // Without cost it looks up the catalog price, like the Excel load; a
+      // Without cost it looks up the catalog product, like the Excel load; a
       // product the catalog does not return leaves it at 0.
       expect(products.searchProducts).toHaveBeenCalledOnceWith(
         jasmine.objectContaining({ search: 'SKU-28' }),
@@ -152,7 +152,9 @@ describe('ItemPickerStepComponent — líneas del Importador (u5-20)', () => {
       expect(toast.success).toHaveBeenCalledWith('28 líneas de la importación cargadas');
     });
 
-    it('una línea sin costo toma el precio del catálogo del mismo producto, como la carga de Excel de hoy', () => {
+    it('sin costo, un traslado toma el precio del catálogo del mismo producto, como la carga de Excel de hoy', () => {
+      wizard.setDirection('outbound');
+      wizard.setSubtype('transfer_out');
       products.searchProducts.and.returnValue(
         of({
           products: [
@@ -166,6 +168,106 @@ describe('ItemPickerStepComponent — líneas del Importador (u5-20)', () => {
       expect(wizard.items()[27]).toEqual(jasmine.objectContaining<WizardItem>({ product_id: 127, unit_price: 4500 }));
       // The lines with cost keep theirs.
       expect(wizard.items()[1].unit_price).toBe(1001);
+    });
+
+    it('sin costo, una recepción de compra toma el costo del catálogo, nunca el precio de venta', () => {
+      api.lines.and.returnValue(
+        of({
+          lines: [
+            { product_id: 1, sku: 'A', name: 'Con costo', quantity: 1 },
+            { product_id: 2, product_variant_id: 20, sku: 'B-M', name: 'Variante', quantity: 1 },
+            { product_id: 3, sku: 'C', name: 'Sin costo', quantity: 1 },
+          ],
+          unmatched: [],
+        }),
+      );
+      products.searchProducts.and.callFake(({ search }: { search: string }) => {
+        const catalog: Record<string, unknown> = {
+          A: { id: 1, final_price: 4500, cost: 3000, requires_serial_numbers: true },
+          'B-M': { id: 2, final_price: 9000, cost: 5000, product_variants: [{ id: 20, cost_price: 5500 }] },
+          C: { id: 3, final_price: 700 },
+        };
+        return of({ products: [catalog[search]] });
+      });
+      create();
+
+      expect(wizard.items().map((i) => [i.unit_price, i.requires_serial_numbers])).toEqual([
+        [3000, true],
+        [5500, false],
+        [0, false],
+      ]);
+    });
+
+    it('busca los productos sin costo de a pocos, no todos a la vez', () => {
+      const searches: Subject<{ products: never[] }>[] = [];
+      products.searchProducts.and.callFake(() => {
+        const search = new Subject<{ products: never[] }>();
+        searches.push(search);
+        return search;
+      });
+      api.lines.and.returnValue(
+        of({
+          lines: Array.from({ length: 20 }, (_, i) => ({ product_id: i + 1, sku: `S-${i}`, name: null, quantity: 1 })),
+          unmatched: [],
+        }),
+      );
+      create();
+      expect(searches.length).toBe(6);
+
+      for (let i = 0; i < 20; i++) {
+        searches[i].next({ products: [] });
+        searches[i].complete();
+      }
+      expect(wizard.items().length).toBe(20);
+    });
+
+    it('un ítem agregado a mano mientras cargaban se suma a la línea del mismo producto', () => {
+      const pending = new Subject<ImportDocumentLines>();
+      api.lines.and.returnValue(pending);
+      const step = create();
+      step.addProduct({ id: '7', name: 'Tornillo', price: 900, product_variants: [] } as unknown as Product);
+      step.addProduct({ id: '8', name: 'Tuerca', price: 50, product_variants: [] } as unknown as Product);
+      pending.next({
+        lines: [
+          { product_id: 7, sku: 'T-7', name: 'Tornillo', quantity: 10, unit_cost: 1000 },
+          { product_id: 8, sku: null, name: 'Tuerca', quantity: 4 },
+        ],
+        unmatched: [],
+      });
+      pending.complete();
+
+      expect(wizard.items().map((i) => [i.product_id, i.dispatched_quantity, i.unit_price])).toEqual([
+        [7, 11, 1000],
+        [8, 5, 50],
+      ]);
+      expect(toast.success).toHaveBeenCalledWith(DOCUMENT_LINES_COPY.loaded(2, 2));
+    });
+
+    it('salir antes de que carguen no las pierde: al volver entran junto a los ítems a mano', () => {
+      const pending = new Subject<ImportDocumentLines>();
+      api.lines.and.returnValue(pending);
+      const fixture = TestBed.createComponent(ItemPickerStepComponent);
+      fixture.componentInstance.addProduct({ id: '7', name: 'A mano', price: 1, product_variants: [] } as unknown as Product);
+      fixture.destroy();
+      expect(api.handedOff).not.toHaveBeenCalled();
+
+      api.lines.and.returnValue(of(importView()));
+      create();
+      expect(wizard.items().length).toBe(29);
+      expect(api.handedOff).toHaveBeenCalledTimes(1);
+    });
+
+    it('avisa de las cantidades decimales hasta que la persona las ajusta', () => {
+      api.lines.and.returnValue(
+        of({ lines: [{ product_id: 5, sku: 'CAB', name: 'Cable', quantity: 2.5, unit_cost: 900 }], unmatched: [] }),
+      );
+      const step = create();
+      expect(step.importLinesNotices()).toEqual([
+        { title: '1 línea con cantidad decimal', hint: DOCUMENT_LINES_COPY.fractionHint, labels: ['Cable: 2,5'] },
+      ]);
+
+      step.onQtyChange(0, 3);
+      expect(create().importLinesNotices()).toEqual([]);
     });
 
     it('las líneas repetidas del mismo producto se suman en un ítem, al costo ponderado', () => {
@@ -192,7 +294,7 @@ describe('ItemPickerStepComponent — líneas del Importador (u5-20)', () => {
     it('muestra «2 líneas sin producto» con su etiqueta', () => {
       const step = create();
 
-      const notice = step.importLinesNotice();
+      const [notice] = step.importLinesNotices();
       expect(notice?.title).toBe('2 líneas sin producto');
       expect(notice?.labels).toEqual(['Tornillo sin catálogo', 'REF-999']);
       expect(step.importLinesLoading()).toBeFalse();
@@ -218,7 +320,7 @@ describe('ItemPickerStepComponent — líneas del Importador (u5-20)', () => {
 
       expect(api.lines).toHaveBeenCalledTimes(2);
       expect(wizard.items().length).toBe(28);
-      expect(again.importLinesNotice()?.title).toBe('2 líneas sin producto');
+      expect(again.importLinesNotices()[0]?.title).toBe('2 líneas sin producto');
       expect(products.searchProducts).not.toHaveBeenCalled();
       // Idempotent on the server: retries a close that failed the first time.
       expect(api.handedOff).toHaveBeenCalledOnceWith(HANDOFF);
@@ -286,7 +388,7 @@ describe('ItemPickerStepComponent — líneas del Importador (u5-20)', () => {
       expect(api.lines).not.toHaveBeenCalled();
       expect(api.handedOff).not.toHaveBeenCalled();
       expect(wizard.items()).toEqual([]);
-      expect(step.importLinesNotice()).toBeNull();
+      expect(step.importLinesNotices()).toEqual([]);
       expect(step.importLinesLoading()).toBeFalse();
       expect(router.navigate).not.toHaveBeenCalled();
     });

@@ -101,6 +101,12 @@ export class DispatchNoteWizardService {
   readonly customer = signal<WizardCustomer | null>(null);
   readonly items = signal<WizardItem[]>([]);
 
+  /**
+   * u5-20 — importación cuyas líneas ya están en `items`. `null` mientras no
+   * se tomen y cada vez que los ítems se vacían (cambio de tipo, cierre).
+   */
+  readonly placedImport = signal<string | null>(null);
+
   // ── Verificación humana de los ítems precargados por IA (paso 2) ──────────
   // El bloque de verificación vive en el item-picker-step, pero el botón
   // "Siguiente" vive en el componente wizard. El estado va acá porque es el
@@ -479,6 +485,7 @@ export class DispatchNoteWizardService {
     this.selectedOrder.set(null);
     this.customer.set(null);
     this.items.set([]);
+    this.placedImport.set(null);
   }
 
   updateItemQuantity(orderItemId: number, dispatchedQuantity: number): number {
@@ -591,6 +598,7 @@ export class DispatchNoteWizardService {
     this.selectedOrder.set(null);
     this.customer.set(null);
     this.items.set([]);
+    this.placedImport.set(null);
     this.details.set({ currency: 'COP' });
     this.routeMode.set('none');
     this.selectedRouteId.set(null);

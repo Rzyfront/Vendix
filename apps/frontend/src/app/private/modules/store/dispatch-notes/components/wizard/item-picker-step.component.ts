@@ -15,8 +15,8 @@ import {
   ReactiveFormsModule,
 } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
-import { Observable, Subscription, firstValueFrom, forkJoin, of } from 'rxjs';
-import { catchError, map, switchMap } from 'rxjs/operators';
+import { Observable, Subscription, firstValueFrom, forkJoin, from, of } from 'rxjs';
+import { catchError, map, mergeMap, reduce, switchMap } from 'rxjs/operators';
 // Solo tipos: el runtime de xlsx (7,2 MB) entra por `await import` dentro del
 // handler, que es el unico camino que lo necesita.
 import type * as XLSX from 'xlsx';
@@ -59,11 +59,15 @@ import {
   ImportDocumentLine,
   ImportDocumentLinesHandoff,
   clearDocumentLinesHandoff,
+  documentLineKey,
+  documentLineName,
   documentLinesErrorMessage,
+  documentLinesFractionNotice,
   documentLinesHandOffWarning,
   documentLinesNotice,
   mergeDocumentLines,
   readDocumentLinesHandoff,
+  sumQuantities,
 } from '../../../settings/imports/services/document-lines.api';
 
 /** Item capture mode for the picker step. */
@@ -83,22 +87,8 @@ interface ReceiptSuggestion {
   confidence: 'high' | 'low' | 'none';
 }
 
-/**
- * u5-20 — a line of the Importador («Llevar a la remisión», u3-16) as a
- * suggestion already linked to its product, like a matched line of the
- * receipt scan of today.
- */
-function documentLineSuggestion(line: ImportDocumentLine): ReceiptSuggestion {
-  return {
-    product_name: line.name ?? line.sku ?? `Producto ${line.product_id}`,
-    sku: line.sku,
-    quantity: line.quantity,
-    unit_price: line.unit_cost ?? null,
-    matched_product_id: line.product_id,
-    matched_variant_id: line.product_variant_id ?? null,
-    confidence: 'high',
-  };
-}
+/** Catalog searches in flight while the lines of an import load (u5-20). */
+const IMPORT_PRICE_LOOKUPS = 6;
 
 /** A suggested line that still needs a catalog product to be linked. */
 interface PendingLink {
@@ -396,7 +386,7 @@ interface PendingLink {
             <span class="text-xs text-[var(--color-text-muted)]">{{ importLinesCopy.loading }}</span>
           </div>
         }
-        @if (importLinesNotice(); as notice) {
+        @for (notice of importLinesNotices(); track notice.title) {
           <app-alert-banner variant="warning" tone="token" icon="alert-triangle" [heading]="notice.title">
             <p>{{ notice.hint }}</p>
             <ul class="mt-1 list-disc list-inside space-y-0.5 max-h-24 overflow-y-auto break-words">
@@ -405,7 +395,7 @@ interface PendingLink {
               }
             </ul>
             <div bannerActions class="mt-2">
-              <app-button variant="ghost" size="sm" (clicked)="importLinesNotice.set(null)">
+              <app-button variant="ghost" size="sm" (clicked)="dismissImportLinesNotice(notice)">
                 {{ importLinesCopy.dismiss }}
               </app-button>
             </div>
@@ -703,8 +693,8 @@ export class ItemPickerStepComponent {
   // --- Líneas del Importador (u5-20, `?import_run&table`) ---
   readonly importLinesCopy = DOCUMENT_LINES_COPY;
   readonly importLinesLoading = signal(false);
-  /** «2 líneas sin producto» con su etiqueta; `null` sin `?import_run`. */
-  readonly importLinesNotice = signal<DocumentLinesNotice | null>(null);
+  /** «2 líneas sin producto» y cantidades decimales; vacío sin `?import_run`. */
+  readonly importLinesNotices = signal<DocumentLinesNotice[]>([]);
 
   // --- Manual search state ---
   readonly searchResults = signal<Product[]>([]);
@@ -1066,53 +1056,64 @@ export class ItemPickerStepComponent {
 
   /**
    * `?import_run&table` llega de «Llevar a la remisión» (u3-16): las líneas
-   * emparejadas entran como las del escaneo de hoy (producto ya vinculado),
-   * las repetidas del mismo producto se suman en una (el paso lleva una línea
-   * por producto), una línea sin costo toma el precio del catálogo como la
-   * carga de Excel de hoy, las que no tienen producto quedan en el aviso con
-   * su etiqueta y la importación se cierra (`handed-off`, 0 escrituras del
-   * Importador). La remisión la crea la persona con el flujo de hoy.
+   * emparejadas entran con el producto que ya vinculó el servidor, las
+   * repetidas se suman en una (el paso lleva una línea por producto), las que
+   * no tienen producto quedan en el aviso con su etiqueta y la importación se
+   * cierra (`handed-off`, 0 escrituras del Importador). La remisión la crea la
+   * persona con el flujo de hoy.
    *
-   * Con ítems ya en el paso (volver a él) solo se repite el aviso y se vuelve
-   * a pedir el cierre (idempotente: reintenta uno que falló); cambiar el tipo
-   * vacía los ítems y las trae otra vez. Las cargas del Importador no van al
-   * registro de cargas masivas: su rastro es la importación. Sin los
-   * parámetros, el paso es el de hoy (D4).
+   * `wizardService.placedImport` recuerda que ya entraron: volver al paso solo
+   * repite el aviso y pide otra vez el cierre (idempotente: reintenta uno que
+   * falló). Si la persona salió antes de que cargaran, entran al volver aunque
+   * haya agregado ítems a mano. Cambiar el tipo vacía los ítems y las trae
+   * otra vez. Las cargas del Importador no van al registro de cargas masivas:
+   * su rastro es la importación. Sin los parámetros, el paso es el de hoy (D4).
    */
   private takeImportedLines(): void {
     const handoff = readDocumentLinesHandoff(this.route.snapshot.queryParams);
     if (!handoff) return;
-    const placeLines = this.wizardService.items().length === 0;
+    const importKey = `${handoff.public_id}/${handoff.table_id}`;
+    const placed = this.wizardService.placedImport() === importKey;
     this.importLinesLoading.set(true);
     this.documentLinesApi
       .lines(handoff)
       .pipe(
         switchMap((view) => {
-          if (!placeLines) return of({ view, lines: [] as ImportDocumentLine[], merged: 0 });
-          const merged = mergeDocumentLines(view.lines);
-          return this.withCatalogPrices(merged.lines).pipe(
-            map((lines) => ({ view, lines, merged: merged.merged })),
+          const merged = mergeDocumentLines(placed ? [] : view.lines);
+          return this.lookUpUnpriced(merged.lines).pipe(
+            map((products) => ({ view, merged, products })),
           );
         }),
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe({
-        next: ({ view, lines, merged }) => {
+        next: ({ view, merged, products }) => {
           this.importLinesLoading.set(false);
-          this.importLinesNotice.set(documentLinesNotice(view.unmatched));
-          const isEmpty = view.lines.length === 0 && view.unmatched.length === 0;
-          if (!placeLines) {
-            if (!isEmpty) this.handOffImport(handoff);
-            return;
-          }
-          if (isEmpty) {
+          if (view.lines.length === 0 && view.unmatched.length === 0) {
+            void clearDocumentLinesHandoff(this.router, this.route);
             this.toast.warning(DOCUMENT_LINES_COPY.empty);
             return;
           }
-          if (lines.length > 0) {
-            this.ingest(lines.map(documentLineSuggestion), { autoMatchBySku: false });
-            this.toast.success(DOCUMENT_LINES_COPY.loaded(view.lines.length, merged));
+          if (!placed) {
+            const joined = this.placeImportedLines(merged.lines, products);
+            this.wizardService.placedImport.set(importKey);
+            if (view.lines.length > 0) {
+              this.toast.success(
+                DOCUMENT_LINES_COPY.loaded(view.lines.length, merged.merged + joined),
+              );
+            }
           }
+          this.importLinesNotices.set(
+            [
+              documentLinesNotice(view.unmatched),
+              documentLinesFractionNotice(
+                this.wizardService.items().map((item) => ({
+                  name: item.product_name,
+                  quantity: item.dispatched_quantity,
+                })),
+              ),
+            ].filter((notice) => notice !== null),
+          );
           this.handOffImport(handoff);
         },
         error: (err: unknown) => {
@@ -1124,31 +1125,100 @@ export class ItemPickerStepComponent {
   }
 
   /**
-   * Lines without cost take the catalog price, as the Excel load of this step
-   * does today (`itemFromProduct`): the product is looked up by its SKU and
-   * must be the one the server matched; else the line stays without cost (0,
-   * like an unpriced scan line).
+   * One item per line. A product that is already an item (added by hand while
+   * the lines loaded) adds the quantity instead of dropping the line, and
+   * keeps its price when the line brings no cost. Returns how many joined.
    */
-  private withCatalogPrices(lines: ImportDocumentLine[]): Observable<ImportDocumentLine[]> {
-    const unpriced = lines.filter((line) => line.unit_cost == null && !!line.sku?.trim());
-    if (unpriced.length === 0) return of(lines);
-    return forkJoin(
-      unpriced.map((line) =>
-        this.runSearch(line.sku!.trim()).pipe(
-          map((products) => {
-            const product = products.find((p) => Number(p.id) === line.product_id);
-            const price = product ? Number(product.final_price || product.price) || 0 : null;
-            return [line, price] as const;
-          }),
-        ),
-      ),
-    ).pipe(
-      map((found) => {
-        const prices = new Map<ImportDocumentLine, number>();
-        for (const [line, price] of found) if (price != null) prices.set(line, price);
-        return lines.map((line) => (prices.has(line) ? { ...line, unit_cost: prices.get(line) } : line));
-      }),
+  private placeImportedLines(
+    lines: readonly ImportDocumentLine[],
+    products: ReadonlyMap<ImportDocumentLine, Product>,
+  ): number {
+    const items = [...this.wizardService.items()];
+    const indexes = new Map(
+      items.map((item, i) => [documentLineKey(item.product_id, item.product_variant_id), i]),
     );
+    let joined = 0;
+    for (const line of lines) {
+      const index = indexes.get(documentLineKey(line.product_id, line.product_variant_id));
+      if (index !== undefined) {
+        const item = items[index];
+        const quantity = sumQuantities(item.dispatched_quantity, line.quantity);
+        const unitPrice = line.unit_cost ?? item.unit_price;
+        items[index] = {
+          ...item,
+          ordered_quantity: quantity,
+          dispatched_quantity: quantity,
+          unit_price: unitPrice,
+          // Per unit and proportional to the price (`addProduct`).
+          tax_amount_unit:
+            item.unit_price > 0 ? (item.tax_amount_unit * unitPrice) / item.unit_price : 0,
+        };
+        joined++;
+        continue;
+      }
+      const product = products.get(line);
+      items.push({
+        product_id: line.product_id,
+        product_name: documentLineName(line),
+        product_sku: line.sku ?? undefined,
+        product_image_url: product?.image_url || product?.image,
+        product_variant_id: line.product_variant_id,
+        requires_serial_numbers: !!product?.requires_serial_numbers,
+        ordered_quantity: line.quantity,
+        pending_quantity: 9999,
+        dispatched_quantity: line.quantity,
+        unit_price: line.unit_cost ?? this.catalogPrice(product, line.product_variant_id),
+        discount_amount: 0,
+        tax_amount_unit: 0,
+      });
+    }
+    this.wizardService.items.set(items);
+    return joined;
+  }
+
+  /**
+   * The value of a line without cost. A purchase receipt takes the catalog
+   * COST: its price becomes the inventory cost, so a sale price would inflate
+   * it (0 lets the server keep the current cost). The other types take the
+   * sale price, like the Excel load of this step (`itemFromProduct`).
+   */
+  private catalogPrice(product: Product | undefined, variantId?: number): number {
+    if (!product) return 0;
+    if (this.wizardService.subtype() === 'purchase_receipt') {
+      const variant = product.product_variants?.find((v) => v.id === variantId);
+      return Number(variant?.cost_price ?? product.cost) || 0;
+    }
+    return Number(product.final_price || product.price) || 0;
+  }
+
+  /**
+   * The catalog product of each line without cost, looked up by its SKU a few
+   * at a time (an import can bring thousands). It must be the product the
+   * server matched; else the line has none.
+   */
+  private lookUpUnpriced(
+    lines: readonly ImportDocumentLine[],
+  ): Observable<Map<ImportDocumentLine, Product>> {
+    return from(lines.filter((line) => line.unit_cost == null && !!line.sku?.trim())).pipe(
+      mergeMap(
+        (line) =>
+          this.runSearch(line.sku!.trim()).pipe(
+            map((products) => ({
+              line,
+              product: products.find((p) => Number(p.id) === line.product_id),
+            })),
+          ),
+        IMPORT_PRICE_LOOKUPS,
+      ),
+      reduce((found, { line, product }) => {
+        if (product) found.set(line, product);
+        return found;
+      }, new Map<ImportDocumentLine, Product>()),
+    );
+  }
+
+  dismissImportLinesNotice(notice: DocumentLinesNotice): void {
+    this.importLinesNotices.update((notices) => notices.filter((n) => n !== notice));
   }
 
   /** Sin atarlo al paso: salir de él no debe cancelar el cierre. */

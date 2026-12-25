@@ -17,9 +17,6 @@ import {
   readDocumentLinesHandoff,
 } from '../settings/imports/services/document-lines.api';
 
-/** The hint stays long enough to be read (the default `info` lasts 1,5 s). */
-const IMPORT_HINT_DURATION_MS = 6000;
-
 @Component({
   selector: 'app-dispatch-notes',
   standalone: true,
@@ -49,9 +46,11 @@ const IMPORT_HINT_DURATION_MS = 6000;
 
       <!-- Create Wizard -->
       <app-dispatch-note-wizard
+        #wizard
         [isOpen]="is_modal_open()"
+        [importHint]="importHint()"
         (isOpenChange)="onWizardOpenChange($event)"
-        (created)="onDispatchNoteCreated()"
+        (created)="onDispatchNoteCreated(wizard.wizardService.placedImport() !== null)"
       ></app-dispatch-note-wizard>
     </div>
   `,
@@ -71,6 +70,8 @@ export class DispatchNotesComponent {
   });
   stats_loading = signal(false);
   is_modal_open = signal(false);
+  /** u5-20 — aviso fijo del asistente mientras la URL traiga una importación. */
+  readonly importHint = signal<string | null>(null);
 
   constructor() {
     this.loadStats();
@@ -81,9 +82,9 @@ export class DispatchNotesComponent {
     this.route.queryParams
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((params) => {
-        if (!readDocumentLinesHandoff(params) || this.is_modal_open()) return;
-        this.is_modal_open.set(true);
-        this.toastService.info(DOCUMENT_LINES_COPY.dispatchHint, undefined, IMPORT_HINT_DURATION_MS);
+        const handoff = readDocumentLinesHandoff(params);
+        this.importHint.set(handoff ? DOCUMENT_LINES_COPY.dispatchHint : null);
+        if (handoff) this.is_modal_open.set(true);
       });
   }
 
@@ -121,8 +122,13 @@ export class DispatchNotesComponent {
     this.is_modal_open.set(isOpen);
   }
 
-  onDispatchNoteCreated(): void {
-    this.releaseImportHandoff();
+  /**
+   * u5-20 — `importTaken`: la remisión lleva las líneas de la importación. Si
+   * no (una «Entrega a cliente», por ejemplo), los parámetros se quedan y la
+   * siguiente remisión las puede tomar.
+   */
+  onDispatchNoteCreated(importTaken: boolean): void {
+    if (importTaken) this.releaseImportHandoff();
     this.refreshData();
   }
 
