@@ -73,6 +73,8 @@ import { ImportHistoryController } from './history/import-history.controller';
 import { ImportHistoryService } from './history/import-history.service';
 import { ImportReportsController } from './reports/import-reports.controller';
 import { ImportReportsService } from './reports/import-reports.service';
+import { AccountingModule } from '../accounting/accounting.module';
+import { ImportStockEntryCheck } from './accounting/import-stock-entry.check';
 
 /**
  * Universal importer (odd/tasks/importador-universal.md, S4 · S6 · S7).
@@ -110,6 +112,8 @@ import { ImportReportsService } from './reports/import-reports.service';
  * - u2-08: downloads «lo importado» and «filas con error» (`reports/`).
  * - u6-21: the result of every row and the count of a run (`outcomes/`),
  *   written by the load and never purged with the staging.
+ * - u6-22: the initial stock of what the run creates and its entries
+ *   (`ImportStockEntryCheck`, `stock_entry` of the run view).
  * - u6-01: the kept original (`archive/`): copied before «Importar», then
  *   downloaded or deleted by `ImportSourceArchiveController`.
  * - u5-05: the one history of the store (`history/`): imports plus the
@@ -135,6 +139,8 @@ import { ImportReportsService } from './reports/import-reports.service';
     ImportCleanupModule,
     // Writer of the stock target (`InventoryAdjustmentsService`).
     InventoryAdjustmentsModule,
+    // Accounts of the initial stock (`AccountMappingService`, u6-22).
+    AccountingModule,
     BullModule.registerQueue(
       { name: IMPORT_ANALYZE_QUEUE },
       { name: IMPORT_ANALYZE_AI_QUEUE },
@@ -188,6 +194,7 @@ import { ImportReportsService } from './reports/import-reports.service';
     ImportApplyReconciler,
     ImportReportsService,
     ImportRowOutcomesService,
+    ImportStockEntryCheck,
     ImportHistoryService,
     InventoryAdjustmentsImportTargetsRegistrar,
   ],

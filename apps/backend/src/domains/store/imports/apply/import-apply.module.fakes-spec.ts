@@ -3,7 +3,7 @@
 import { EventEmitter } from 'events';
 import { BullModule } from '@nestjs/bullmq';
 import { CacheModule } from '@nestjs/cache-manager';
-import { Global, Module } from '@nestjs/common';
+import { Global, Module, type Type } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { EventEmitterModule } from '@nestjs/event-emitter';
 import { Test, type TestingModule } from '@nestjs/testing';
@@ -47,9 +47,10 @@ const outside = () =>
  * The module as the application mounts it, with its `onModuleInit` run (the
  * import targets register there). Doubles: Redis, the queues (the spec mocks
  * `bullmq` with `bullmqDouble`) and what lives outside the graph; `mocked`
- * lists the names of the latter.
+ * lists the names of the latter. `outer`: global modules of the application the
+ * spec needs for real.
  */
-export async function bulkImportApp(): Promise<{ app: TestingModule; mocked: string[] }> {
+export async function bulkImportApp(outer: Type<unknown>[] = []): Promise<{ app: TestingModule; mocked: string[] }> {
   const mocked: string[] = [];
   const app = await Test.createTestingModule({
     imports: [
@@ -59,6 +60,7 @@ export async function bulkImportApp(): Promise<{ app: TestingModule; mocked: str
       BullModule.forRoot({ connection: {} }),
       PrismaModule,
       SpecRedisModule,
+      ...outer,
       BulkImportModule,
     ],
   })

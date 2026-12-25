@@ -8,6 +8,11 @@ jest.mock('../../inventory/adjustments/inventory-adjustments.module', () => ({
   InventoryAdjustmentsModule: class InventoryAdjustmentsModule {},
 }));
 
+// The ledger and its queues: the accounts of the stock are asserted in u6-22.
+jest.mock('../../accounting/accounting.module', () => ({
+  AccountingModule: class AccountingModule {},
+}));
+
 import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'node:crypto';
