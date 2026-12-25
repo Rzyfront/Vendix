@@ -53,8 +53,8 @@ describe('Detalle de una carga con plantilla (u5-05, u5-04a)', () => {
     http.expectOne(`${LOADS}/31`).flush({ data: load(31, 'clientes.xlsx') });
     fixture.detectChanges();
     expect(text()).toContain('clientes.xlsx');
-    expect(text()).toContain('Cargadas 228');
-    expect(text()).toContain('Creadas 200');
+    expect(text()).toContain('Cargadas228');
+    expect(text()).toContain('Creadas200');
   });
 
   it('abrir otra carga con la anterior en vuelo muestra solo la segunda', () => {

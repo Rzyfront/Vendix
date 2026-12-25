@@ -15,6 +15,11 @@ const settle = async (rounds = 6): Promise<void> => {
   for (let i = 0; i < rounds; i++) await new Promise((resolve) => setTimeout(resolve, 0));
 };
 
+/** The browser reads the body of a failed download on its own time: wait for what it causes, not for a number of turns. */
+const until = async (ready: () => boolean): Promise<void> => {
+  for (let i = 0; i < 200 && !ready(); i++) await new Promise((resolve) => setTimeout(resolve, 5));
+};
+
 /**
  * Como dueño de una tienda, en el resultado o en el historial, quiero bajar el
  * archivo que subí, y poder borrarlo para siempre si lo decido.
@@ -104,7 +109,7 @@ describe('Archivo original (u5-04a, §18.2)', () => {
       JSON.stringify({ error_code: 'IMPORT_SOURCE_NOT_FOUND', message: 'El archivo original ya se eliminó.' }),
     ]);
     http.expectOne(ORIGINAL).flush(body, { status: 404, statusText: 'Not Found' });
-    await settle();
+    await until(() => fixture.componentInstance.missing({ source_id: 7, file_name: 'siigo.xlsx' }) !== '');
     fixture.detectChanges();
     expect(el().querySelector('[role="status"]')!.textContent).toContain('El archivo original ya se eliminó.');
     expect(button('Descargar archivo original')).toBeUndefined();
@@ -127,7 +132,7 @@ describe('Archivo original (u5-04a, §18.2)', () => {
     http
       .expectOne(ORIGINAL)
       .flush(new Blob([JSON.stringify({ error_code: 'SYS_FORBIDDEN_001', message })]), { status: 403, statusText: 'x' });
-    await settle();
+    await until(() => toast.error.calls.any());
     expect(toast.error).toHaveBeenCalledOnceWith(message);
   });
 
@@ -135,7 +140,7 @@ describe('Archivo original (u5-04a, §18.2)', () => {
     render([READ]);
     button('Descargar archivo original')!.click();
     http.expectOne(ORIGINAL).flush(new Blob([]), { status: 502, statusText: 'x' });
-    await settle();
+    await until(() => toast.error.calls.any());
     fixture.detectChanges();
     expect(toast.error).toHaveBeenCalledWith('No pudimos descargar el archivo; intenta de nuevo');
     expect(button('Descargar archivo original')!.disabled).toBeFalse();
