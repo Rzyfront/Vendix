@@ -35,7 +35,7 @@ import {
   type RevertBlockReason,
   type RevertOutcome,
 } from '../../contracts/imports-contract';
-import { documentForms, nameKey, sameDocument, type TypedDocument } from '../../match/import-existing.core';
+import { documentForms, documentKey, nameKey, sameDocument, type TypedDocument } from '../../match/import-existing.core';
 import {
   candidatesOf,
   partiesWithDocument,
@@ -63,7 +63,8 @@ import { contextStoreId } from '../import-adapter.helpers';
  * - ONE document = ONE order. The readers (u4-01, u4-02) leave the printed
  *   header in `import_tables.document_header` and the lines as rows; the AI
  *   reader writes one table per page, so the tables of a file whose header
- *   does not name another invoice are pages of the same one
+ *   does not name another invoice are pages of the same one; two invoices of
+ *   one file are told apart only by what their headers print
  *   ({@link groupPurchaseDocuments}). The first row written carries the order
  *   (`created`); the others are folded into it (`skipped`).
  * - The supplier is matched by NIT and then by its exact name, the products
@@ -338,14 +339,39 @@ export function readPurchaseHeader(stored: unknown): PurchaseHeader {
 const nitOf = (value: string): TypedDocument => ({ number: value, type: 'NIT' });
 const invoiceKey = (value: string): string => value.toUpperCase().replace(/[^0-9A-Z]/g, '');
 
+/**
+ * What two headers say of one value; `null` = one of them does not say it, or
+ * the person corrected it in the first page and the next still has the misread one.
+ */
+function compared(
+  first: HeaderValue | undefined,
+  next: HeaderValue | undefined,
+  same: (a: string, b: string) => boolean,
+): 'same' | 'other' | null {
+  if (!first || !next) return null;
+  if (same(first.value, next.value)) return 'same';
+  return first.assigned && !next.assigned ? null : 'other';
+}
+
+const sameNit = (a: string, b: string): boolean => sameDocument(nitOf(a), nitOf(b));
+
 /** `next` is another page of the invoice of `first`, not another invoice. */
 function samePurchase(first: PurchaseHeader, next: PurchaseHeader): boolean {
+  const nit = compared(first.nit, next.nit, sameNit);
+  // Two suppliers may use the same number: another NIT is always another invoice.
+  if (nit === 'other') return false;
   if (first.invoice_number && next.invoice_number) {
-    return invoiceKey(first.invoice_number.value) === invoiceKey(next.invoice_number.value);
+    if (invoiceKey(first.invoice_number.value) !== invoiceKey(next.invoice_number.value)) return false;
+    return nit === 'same' || compared(first.supplier, next.supplier, (a, b) => !differentNames(a, b)) !== 'other';
   }
-  if (first.nit && next.nit) return sameDocument(nitOf(first.nit.value), nitOf(next.nit.value));
-  if (first.supplier && next.supplier) return nameKey(first.supplier.value) === nameKey(next.supplier.value);
-  return !next.invoice_number;
+  if (nit === 'same') return true;
+  const name = compared(first.supplier, next.supplier, (a, b) => nameKey(a) === nameKey(b));
+  return name ? name === 'same' : !next.invoice_number;
+}
+
+/** The same invoice twice in the run (its PDF and its photo): both print its number. */
+function repeatedPurchase(a: PurchaseHeader, b: PurchaseHeader): boolean {
+  return !!a.invoice_number && !!b.invoice_number && samePurchase(a, b) && samePurchase(b, a);
 }
 
 /** What the person wrote wins; the total is the one of the last page, the rest of the first. */
@@ -486,11 +512,29 @@ interface Tenant {
 
 interface PurchaseDocument {
   run_id: number;
+  /** Files (or other pages) of the run that bring this same invoice again. */
+  twins: PurchaseTwin[];
   tables: PurchaseTable[];
   header: PurchaseHeader;
   rows: ImportStagingRow[];
   /** Answers of the cards: `<table_id>:<kind>` → value. */
   answers: Map<string, string>;
+}
+
+/** Another document of the run that is the same invoice. */
+interface PurchaseTwin {
+  source_id: number;
+  tables: PurchaseTable[];
+}
+
+/** Documents of the run, seen from one of its tables. */
+interface RunDocuments {
+  run_id: number;
+  tables: PurchaseTable[];
+  header: PurchaseHeader;
+  /** Every purchase table of its file, the ones of other invoices included. */
+  file: PurchaseTable[];
+  twins: PurchaseTwin[];
 }
 
 type SupplierState =
@@ -574,8 +618,8 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
     return this.prisma.withoutScope() as unknown as Db;
   }
 
-  /** The invoice `tableId` belongs to, with its live rows; the store always explicit. */
-  private async documentOf(db: Db, tableId: string, tenant: Tenant, runId?: number): Promise<PurchaseDocument | null> {
+  /** The invoice `tableId` belongs to and the ones around it; the store always explicit. */
+  private async runDocuments(db: Db, tableId: string, tenant: Tenant, runId?: number): Promise<RunDocuments | null> {
     if (!/^\d+$/.test(tableId)) return null;
     const own = await db.import_tables.findFirst({
       where: { id: BigInt(tableId), store_id: tenant.store_id, ...(runId !== undefined ? { run_id: runId } : {}) },
@@ -583,17 +627,35 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
     });
     if (!own) return null;
     const siblings = await db.import_tables.findMany({
-      where: { run_id: own.run_id, store_id: tenant.store_id, source_id: own.source_id, target_key: this.key },
-      select: { id: true, table_key: true, document_header: true, status: true, decided_by: true },
+      where: { run_id: own.run_id, store_id: tenant.store_id, target_key: this.key },
+      select: { id: true, source_id: true, table_key: true, document_header: true, status: true, decided_by: true },
       orderBy: { id: 'asc' },
     });
-    const tables = siblings
-      .filter(
-        (t) => String(t.id) === tableId || (!STAGING_IGNORED_TABLE_STATUSES.includes(t.status) && !isStagingTableReplaced(t)),
-      )
-      .map((t) => ({ id: String(t.id), table_key: t.table_key, header: readPurchaseHeader(t.document_header) }));
-    const group = groupPurchaseDocuments(tables).find((g) => g.some((t) => t.id === tableId));
-    if (!group) return null;
+    const files = new Map<number, PurchaseTable[]>();
+    for (const t of siblings) {
+      if (String(t.id) !== tableId && (STAGING_IGNORED_TABLE_STATUSES.includes(t.status) || isStagingTableReplaced(t))) continue;
+      const table = { id: String(t.id), table_key: t.table_key, header: readPurchaseHeader(t.document_header) };
+      files.set(t.source_id, [...(files.get(t.source_id) ?? []), table]);
+    }
+    const documents = [...files].flatMap(([source_id, tables]) =>
+      groupPurchaseDocuments(tables).map((group) => ({ source_id, tables: group, header: mergeHeaders(group.map((t) => t.header)) })),
+    );
+    const mine = documents.find((d) => d.tables.some((t) => t.id === tableId));
+    if (!mine) return null;
+    return {
+      run_id: own.run_id,
+      tables: mine.tables,
+      header: mine.header,
+      file: files.get(own.source_id) ?? [],
+      twins: documents.filter((d) => d !== mine && repeatedPurchase(mine.header, d.header)),
+    };
+  }
+
+  /** The invoice `tableId` belongs to, with its live rows. */
+  private async documentOf(db: Db, tableId: string, tenant: Tenant, runId?: number): Promise<PurchaseDocument | null> {
+    const own = await this.runDocuments(db, tableId, tenant, runId);
+    if (!own) return null;
+    const { tables: group, header, twins } = own;
     const ids = group.map((t) => BigInt(t.id));
     const where = { run_id: own.run_id, store_id: tenant.store_id, table_id: { in: ids } };
     const [found, decisions] = await Promise.all([
@@ -628,7 +690,7 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
       const value = chosenOf(decision.chosen);
       if (value) answers.set(`${String(decision.table_id)}:${decision.kind}`, value);
     }
-    return { run_id: own.run_id, tables: group, header: mergeHeaders(group.map((t) => t.header)), rows, answers };
+    return { run_id: own.run_id, tables: group, header, twins, rows, answers };
   }
 
   /**
@@ -700,10 +762,13 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
     else if (!invoiceDate) notices.push(issue('invoice_date', 'invoice_date_invalid', `La fecha «${rawDate}» no es válida; la orden se carga sin fecha de factura`, 'warning'));
 
     // Supplier.
-    const { state, card } = await this.resolveSupplier(db, tenant, supplierName, nit, document.answers.get(`${headTable}:supplier`) ?? null);
+    const { state, card, own_nit } = await this.resolveSupplier(db, tenant, supplierName, nit, document.answers.get(`${headTable}:supplier`) ?? null);
     out.supplier = state;
     if (card) ask(headTable, card);
     if (state.kind === 'missing') documentIssues.push(state.issue);
+    if (own_nit) {
+      notices.push(issue('nit', 'nit_is_own', 'El NIT que se leyó es el de tu negocio, no el del proveedor; escribe el del proveedor en «Datos del documento»', 'warning'));
+    }
     if (state.kind === 'found' && state.warning) notices.push(state.warning);
     if (state.kind === 'create') notices.push(issue('supplier', 'supplier_will_be_created', `Se creará el proveedor «${state.name}»`, 'warning'));
 
@@ -719,7 +784,8 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
     } else if (locations.length > 1) {
       ask(headTable, {
         kind: 'location',
-        impact: 'high',
+        // D13: the order moves no stock nor books anything.
+        impact: 'low',
         message: '¿A qué bodega llega esta compra?',
         options: locations.map((l) => ({ value: String(l.id), label: l.name, description: l.code })),
         details: {},
@@ -734,9 +800,11 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
     const totals = purchaseTotals(kept.map(({ line }) => line), typeof printed === 'number' ? printed : null);
     const linesOk = kept.length > 0 && kept.every(({ row }) => !hasError(out.issues.get(row.id) ?? []));
     if (linesOk && !totals.matches) {
-      notices.push(
-        issue('amount', 'document_total_mismatch', `El total impreso (${money(printed as number)}) no coincide con la suma de las líneas (${money(totals.total)}); se carga la suma`, 'warning'),
-      );
+      const hints = [`El total impreso (${money(printed as number)}) no coincide con la suma de las líneas (${money(totals.total)}); se carga la suma`];
+      if ((printed as number) < totals.total) hints.push('Puede haber un descuento que la orden no trae');
+      else if (kept.every(({ line }) => line.tax_rate === null)) hints.push('Puede faltar el IVA: la factura no lo trae en cada línea');
+      if (document.tables.length > 1) hints.push('Si el archivo trae varias facturas, súbelas en archivos separados');
+      notices.push(issue('amount', 'document_total_mismatch', hints.join('. '), 'warning'));
     }
     if (linesOk && totals.includes_tax) {
       notices.push(issue('unit_cost', 'costs_include_tax', 'Los costos de la factura ya incluyen el IVA', 'warning'));
@@ -745,6 +813,20 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
       const repeated = await this.orderOfInvoice(db, tenant, state.id, invoiceNumber);
       if (repeated) notices.push(issue('invoice_number', 'invoice_already_loaded', `La orden ${repeated} ya tiene esta factura del mismo proveedor`, 'warning'));
     }
+    if (!loading && document.twins.length > 0) {
+      const files = await db.import_sources.findMany({
+        where: { id: { in: [...new Set(document.twins.map((t) => t.source_id))] }, run_id: document.run_id, store_id: tenant.store_id },
+        select: { file_name: true },
+        orderBy: { id: 'asc' },
+      });
+      const names = files.map((f) => `«${f.file_name}»`).join(', ');
+      notices.push(
+        issue('invoice_number', 'invoice_repeated_in_run', `Esta factura también viene en ${names}: solo se cargará una. Si son páginas de la misma factura, súbelas juntas en un solo PDF`, 'warning'),
+      );
+    }
+    // Revisar must not count N orders: every line says they make one.
+    const folds = linesOk && documentIssues.length === 0 && kept.length > 1;
+    if (folds) notices.push(issue(undefined, 'document_folded', `Las ${kept.length} líneas de la factura se cargan como 1 orden de compra`, 'warning'));
 
     // Document issues go to every line; the notices, to the one that carries the order.
     out.head_row_id = kept[0]?.row.id ?? null;
@@ -753,6 +835,7 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
       if (!linesOk && !hasError(own)) own.push(LINES_INVALID);
       own.push(...documentIssues);
       if (row.id === out.head_row_id) own.push(...notices);
+      else if (folds) own.push(issue(undefined, 'document_line', 'Se carga como línea de la orden de compra (la lleva la primera línea)', 'warning'));
     }
     for (const id of out.left_out) {
       out.issues.set(id, [issue('sku', 'line_left_out', 'No está en tu catálogo: la orden se carga sin esta línea', 'warning')]);
@@ -835,8 +918,36 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
     });
   }
 
-  /** NIT, then exact name, among the active suppliers the store sees; else the card. */
+  /** The NIT is the store's or its organization's: the reader took the buyer's. */
+  private async isOwnNit(db: Db, tenant: Tenant, nit: string): Promise<boolean> {
+    const store = await db.stores.findFirst({
+      where: { id: tenant.store_id, organization_id: tenant.organization_id },
+      select: { tax_id: true, organizations: { select: { tax_id: true } } },
+    });
+    return [store?.tax_id, store?.organizations?.tax_id].some((own) => !!text(own) && sameNit(own as string, nit));
+  }
+
+  /**
+   * NIT, then exact name, among the active suppliers the store sees; else the
+   * card. The business' own NIT says nothing of who sells, unless a supplier
+   * is registered with it.
+   */
   private async resolveSupplier(
+    db: Db,
+    tenant: Tenant,
+    name: string | null,
+    printedNit: string | null,
+    answer: string | null,
+  ): Promise<{ state: SupplierState; card?: ImportTargetCard; own_nit?: boolean }> {
+    if (printedNit && (await this.isOwnNit(db, tenant, printedNit))) {
+      const registered = await this.supplierOf(db, tenant, null, printedNit, null);
+      if (registered.state.kind === 'found') return registered;
+      return { ...(await this.supplierOf(db, tenant, name, null, answer)), own_nit: true };
+    }
+    return this.supplierOf(db, tenant, name, printedNit, answer);
+  }
+
+  private async supplierOf(
     db: Db,
     tenant: Tenant,
     name: string | null,
@@ -886,7 +997,15 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
     const creatable = !!name && !!document && byNit.length === 0 && candidatesOf(known.code, forms).length === 0 && !!this.suppliersTarget();
     if (creatable) options.unshift({ value: PURCHASE_CREATE_SUPPLIER, label: `Crear «${name}»`, description: `NIT ${nit}` });
     const card: ImportTargetCard | undefined = options.length
-      ? { kind: 'supplier', impact: 'low', message: '¿Quién es el proveedor de esta factura?', options, details: { has_name: !!name, has_nit: !!nit } }
+      ? {
+          kind: 'supplier',
+          impact: 'low',
+          message: '¿Quién es el proveedor de esta factura?',
+          options,
+          details: { has_name: !!name, has_nit: !!nit },
+          // The answer is about this company: with another NIT it is asked again.
+          subject: document ? documentKey(nit) ?? '' : (nameKey(name) ?? ''),
+        }
       : undefined;
     const missing = (code: string, message: string) => ({ state: { kind: 'missing' as const, issue: issue('supplier', code, message) }, card });
     if (answer === PURCHASE_CREATE_SUPPLIER && creatable) {
@@ -912,19 +1031,21 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
     return typeof handler?.captureAfter === 'function' ? handler : null;
   }
 
+  /** Live order of the supplier with that invoice, however it was written («FE-1», «fe 1»). */
   private async orderOfInvoice(db: Db, tenant: Tenant, supplierId: number, invoiceNumber: string, runId?: number): Promise<string | null> {
-    const orders = await db.purchase_orders.findMany({
-      where: {
-        organization_id: tenant.organization_id,
-        location: { store_id: tenant.store_id },
-        supplier_id: supplierId,
-        supplier_invoice_number: { equals: invoiceNumber, mode: 'insensitive' },
-        status: { not: 'cancelled' },
-      },
-      select: { id: true, order_number: true },
-      orderBy: { id: 'desc' },
-      take: 20,
-    });
+    const key = invoiceKey(invoiceNumber);
+    if (!key) return null;
+    const orders = await db.$queryRaw<{ id: number; order_number: string }[]>`
+      SELECT po.id, po.order_number
+        FROM purchase_orders po
+        JOIN inventory_locations l ON l.id = po.location_id
+       WHERE po.organization_id = ${tenant.organization_id}
+         AND l.store_id = ${tenant.store_id}
+         AND po.supplier_id = ${supplierId}
+         AND po.status::text <> 'cancelled'
+         AND regexp_replace(upper(po.supplier_invoice_number), '[^0-9A-Z]', '', 'g') = ${key}
+       ORDER BY po.id DESC
+       LIMIT 20`;
     if (runId === undefined || orders.length === 0) return orders[0]?.order_number ?? null;
     const own = await db.import_run_items.findFirst({
       where: { run_id: runId, store_id: tenant.store_id, entity: this.key, entity_id: { in: orders.map((o) => o.id) } },
@@ -944,10 +1065,16 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
     return (await this.assess(db, document, tenant)).cards.get(scope.table_id) ?? [];
   }
 
-  /** The other pages of the same invoice: they are decided together. */
-  async documentTables(scope: { table_id: string; run_id: number }): Promise<string[]> {
-    const document = await this.documentOf(this.db(), scope.table_id, this.requestTenant(), scope.run_id);
-    return (document?.tables ?? []).map((t) => t.id).filter((id) => id !== scope.table_id);
+  /**
+   * The other pages of the same invoice, decided together, and the ones of its
+   * repeated copies. `regroup`: every page of the file, because a page that
+   * joins or leaves can change the invoice of any other.
+   */
+  async documentTables(scope: { table_id: string; run_id: number; regroup?: boolean }): Promise<string[]> {
+    const own = await this.runDocuments(this.db(), scope.table_id, this.requestTenant(), scope.run_id);
+    if (!own) return [];
+    const tables = [...(scope.regroup ? own.file : own.tables), ...own.twins.flatMap((twin) => twin.tables)];
+    return [...new Set(tables.map((t) => t.id))].filter((id) => id !== scope.table_id);
   }
 
   /** The whole table is returned: a change in one line changes what the others say. */
@@ -1136,7 +1263,7 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
     const { dto } = assessment;
     if (dto.supplier_invoice_number) {
       const twin = await this.orderOfInvoice(tx, tenant, dto.supplier_id, dto.supplier_invoice_number, snapshot.run_id);
-      if (twin) return fail('invoice_repeated_in_run', `Esta factura está repetida en la importación: ya se cargó en la orden ${twin}`, 'invoice_number');
+      if (twin) return fail('invoice_repeated_in_run', `Esta factura está repetida en la importación: ya se cargó en la orden ${twin}. Si son páginas de la misma factura, súbelas juntas en un solo PDF`, 'invoice_number');
     }
     const created = await this.write(dto, tx);
     if ('message' in created) return fail('writer_rejected', created.message);

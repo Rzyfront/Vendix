@@ -151,6 +151,27 @@ describe('purchase header', () => {
     expect(ids([table('1', 'ai-p1', { nit: '900123456' }), table('2', 'ai-p2', { invoice_number: 'FE-9' })])).toEqual([['1'], ['2']]);
     expect(ids([table('1', 's1', {}), table('2', 's2', {})])).toEqual([['1'], ['2']]);
   });
+
+  it('two suppliers with the same number are two invoices; what the person corrected does not split its pages', () => {
+    const ids = (tables: Parameters<typeof groupPurchaseDocuments>[0]) => groupPurchaseDocuments(tables).map((g) => g.map((t) => t.id));
+    const one = { supplier: 'ABC', nit: '900123456', invoice_number: '123' };
+    expect(ids([table('1', 'ai-p1', one), table('2', 'ai-p2', { supplier: 'XYZ', nit: '800111222', invoice_number: '123' })])).toEqual([['1'], ['2']]);
+    expect(
+      ids([table('1', 'ai-p1', { supplier: 'Textiles Norte', invoice_number: '123' }), table('2', 'ai-p2', { supplier: 'Ferretería Sur', invoice_number: '123' })]),
+    ).toEqual([['1'], ['2']]);
+    // El mismo nombre escrito de otra forma sigue siendo la misma factura.
+    expect(
+      ids([table('1', 'ai-p1', { supplier: 'Textiles Norte', invoice_number: '123' }), table('2', 'ai-p2', { supplier: 'Textiles Norte S.A.S.', invoice_number: '123' })]),
+    ).toEqual([['1', '2']]);
+    // El NIT se leyó mal en las dos páginas y se corrigió en la primera.
+    const fixed = {
+      id: '1',
+      table_key: 'ai-p1',
+      header: readPurchaseHeader({ detected: Object.entries(one).map(([key, value]) => ({ key, value })), assigned: { nit: { value: '900999888' } } }),
+    };
+    expect(ids([fixed, table('2', 'ai-p2', one)])).toEqual([['1', '2']]);
+    expect(ids([fixed, table('2', 'ai-p2', { nit: '900123456', invoice_number: '124' })])).toEqual([['1'], ['2']]);
+  });
 });
 
 describe('purchase line', () => {
@@ -478,7 +499,7 @@ describeDestructiveE2E('PurchaseOrdersImportTarget · Revisar, Cargar y Deshacer
     const access = new ImportRunAccessService(prisma);
     const decisions = new ImportStagingDecisionsService(prisma);
     validation = new ImportStagingValidationService(prisma, repo, registry, decisions);
-    view = new ImportRunViewService(prisma, repo, registry, decisions, access, {} as never);
+    view = new ImportRunViewService(prisma, repo, registry, decisions, access, { forStore: async () => ({ ai_plan_enabled: false }) } as never);
     staging = new ImportStagingService(prisma, repo, registry, access, view, validation, decisions);
     runner = new ImportApplyRunner(
       new ImportApplyRepository(),
@@ -525,8 +546,8 @@ describeDestructiveE2E('PurchaseOrdersImportTarget · Revisar, Cargar y Deshacer
     expect(await w.cards()).toEqual([]);
     expect((await w.fresh()).status).toBe('ready');
     expect(await w.codes()).toEqual([
-      ['valid', 'create'],
-      ['valid', 'create'],
+      ['warning', 'create', 'document_folded'],
+      ['warning', 'create', 'document_line'],
       ['valid', 'create'],
       ['warning', 'create', 'product_by_name'],
     ]);
@@ -535,6 +556,13 @@ describeDestructiveE2E('PurchaseOrdersImportTarget · Revisar, Cargar y Deshacer
     expect(headers.map((h) => h?.[0])).toEqual(['Distribuidora ABC', 'Textiles XYZ', 'Insumos QRS']);
     expect(tables.map((t) => t.row_count)).toEqual([2, 1, 1]);
     expect((await w.rows()).every((r) => /:p1:f\d+$/.test(r.row_ref))).toBe(true);
+    // Lo que responde `GET …/imports/:id` con esas mismas tablas.
+    const seen = await as(shop, async () => view.view(await w.fresh()));
+    expect(seen.tables.map((t) => [t.target, t.counts.create, t.document_header?.fields[0]?.value])).toEqual([
+      ['purchase_orders', 2, 'Distribuidora ABC'],
+      ['purchase_orders', 1, 'Textiles XYZ'],
+      ['purchase_orders', 1, 'Insumos QRS'],
+    ]);
     expect(await sideEffects(shop)).toEqual(NOTHING);
 
     const job = await w.load();
@@ -658,7 +686,7 @@ describeDestructiveE2E('PurchaseOrdersImportTarget · Revisar, Cargar y Deshacer
     const file: Page[] = [{ header: { NIT: tax, Factura: 'P-1' }, lines: [['CAM-1', 'Camisa azul', 1, 100, '', 100], ['OTRO-1', 'Flete', 1, 50, '', 50]] }];
 
     const fixed = await review(shop, [file]);
-    expect((await fixed.cards()).map((c) => [c.kind, (c.suggested as any).details])).toEqual([['purchase_lines', { lines: 1 }]]);
+    expect((await fixed.cards()).map((c) => [c.kind, (c.suggested as any).details])).toEqual([['purchase_lines', { lines: 1, message: '1 línea no está en tu catálogo' }]]);
     expect(await fixed.codes()).toEqual([
       expect.arrayContaining(['error', 'document_lines_invalid']),
       expect.arrayContaining(['error', 'product_not_found']),
@@ -692,7 +720,10 @@ describeDestructiveE2E('PurchaseOrdersImportTarget · Revisar, Cargar y Deshacer
       { key: 'ai-p1', header: { NIT: tax, Factura: 'M-1', Fecha: '2026-12-01' }, lines: [['CAM-1', '', 1, 100, '', 100]] },
     ];
     const w = await review(shop, [file]);
-    expect((await w.codes()).map((c) => c[0])).toEqual(['valid', 'valid']);
+    expect(await w.codes()).toEqual([
+      ['warning', 'create', 'document_line'],
+      ['warning', 'create', 'document_folded'],
+    ]);
     await w.load();
     const orders = await w.orders();
     expect(orders).toHaveLength(1);
@@ -713,6 +744,112 @@ describeDestructiveE2E('PurchaseOrdersImportTarget · Revisar, Cargar y Deshacer
     expect((await broken.codes()).map((c) => c[1])).toEqual(['create', 'create']);
   });
 
+  it.each([
+    ['dejarla por fuera', null],
+    ['moverla a otro módulo', 'suppliers'],
+  ])('página 2 con un cuadro de impuestos: %s libera la página 1 sin editar nada más', async (_label, target_key) => {
+    await catalogue(shop);
+    const tax = nit();
+    await supplier(shop, 'ABC', tax);
+    const w = await review(shop, [
+      [
+        { header: { NIT: tax, Factura: 'T-1', Fecha: '2026-12-01' }, lines: [['CAM-1', '', 1, 100, '', 100]] },
+        { lines: [['Base', 'IVA 19 %', 'n/a', 'x', '', 'x']] },
+      ],
+    ]);
+    expect((await w.codes())[0]).toEqual(['error', 'error', 'document_lines_invalid']);
+    await as(shop, async () => staging.moveTable(w.run.public_id, w.tables[1], { revision: (await w.fresh()).revision, target_key }));
+    expect((await w.codes())[0]).toEqual(['valid', 'create']);
+    if (target_key !== null) return;
+    await w.load();
+    const [order] = await w.orders();
+    expect(order.purchase_order_items).toHaveLength(1);
+  });
+
+  it('dejar por fuera la página con el proveedor: la que queda lo dice en Revisar y pregunta', async () => {
+    await catalogue(shop);
+    await supplier(shop, 'Otro', nit());
+    const w = await review(shop, [
+      [
+        { header: { Proveedor: 'Nuevo SAS', NIT: nit(), Factura: 'Q-1' }, lines: [['CAM-1', '', 1, 100, '', 100]] },
+        { lines: [['PAN-1', '', 1, 60, '', 60]] },
+      ],
+    ]);
+    await w.answer('supplier', 'create');
+    expect((await w.codes()).map((c) => c[1])).toEqual(['create', 'create']);
+    await as(shop, async () => staging.moveTable(w.run.public_id, w.tables[0], { revision: (await w.fresh()).revision, target_key: null }));
+    expect((await w.codes())[1]).toEqual(expect.arrayContaining(['error', 'supplier_required']));
+    expect((await w.cards()).map((c) => [c.kind, c.status, c.table_id])).toEqual([['supplier', 'open', w.tables[1]]]);
+  });
+
+  it('cambiar el número de una página la separa y vuelve a validar las que quedan sueltas', async () => {
+    await catalogue(shop);
+    const tax = nit();
+    await supplier(shop, 'ABC', tax);
+    const w = await review(shop, [
+      [
+        { header: { NIT: tax, Factura: 'S-1', Fecha: '2026-12-01' }, lines: [['CAM-1', '', 1, 100, '', 100]] },
+        { header: { NIT: tax, Factura: 'S-1' }, lines: [['PAN-1', '', 'dos', 60, '', 60]] },
+      ],
+    ]);
+    expect((await w.codes())[0]).toContain('document_lines_invalid');
+    await as(shop, async () =>
+      staging.setHeader(w.run.public_id, w.tables[1], { revision: (await w.fresh()).revision, fields: { invoice_number: { value: 'S-2' } } }),
+    );
+    expect(await w.codes()).toEqual([['valid', 'create'], expect.arrayContaining(['error', 'invalid'])]);
+  });
+
+  it('dos proveedores con el mismo número en un PDF son dos órdenes, cada una con el suyo', async () => {
+    await catalogue(shop);
+    const [n1, n2] = [nit(), nit()];
+    const [a, b] = [await supplier(shop, 'ABC', n1), await supplier(shop, 'XYZ', n2)];
+    const w = await review(shop, [
+      [
+        { header: { NIT: n1, Factura: '123' }, lines: [['CAM-1', '', 1, 100, '', 100]] },
+        { header: { NIT: n2, Factura: '123' }, lines: [['PAN-1', '', 1, 60, '', 60]] },
+      ],
+    ]);
+    await w.load();
+    expect((await w.orders()).map((o) => [o.supplier_id, o.purchase_order_items.length])).toEqual([[a.id, 1], [b.id, 1]]);
+  });
+
+  it('corregir el NIT después de elegir proveedor vuelve a preguntar; el nombre solo, no', async () => {
+    await catalogue(shop);
+    const chosen = await supplier(shop, 'Elegido', nit());
+    const w = await review(shop, [[{ header: { Proveedor: 'Nuevo', NIT: nit(), Factura: 'K-1' }, lines: [['CAM-1', '', 1, 100, '', 100]] }]]);
+    const setHeader = async (fields: Record<string, { value: string }>) =>
+      as(shop, async () => staging.setHeader(w.run.public_id, w.tables[0], { revision: (await w.fresh()).revision, fields }));
+    await w.answer('supplier', String(chosen.id));
+    await setHeader({ supplier: { value: 'Nuevo S.A.S.' } });
+    expect((await w.cards())[0].status).toBe('resolved');
+    await setHeader({ nit: { value: nit() } });
+    expect((await w.cards())[0]).toMatchObject({ kind: 'supplier', status: 'open' });
+    expect((await w.codes())[0]).toEqual(expect.arrayContaining(['error', 'supplier_not_found']));
+  });
+
+  it('el NIT de la propia tienda no es el del proveedor: avisa y no ofrece crearla', async () => {
+    await catalogue(shop);
+    const own = nit();
+    await db().stores.update({ where: { id: shop.store_id }, data: { tax_id: own } });
+    await supplier(shop, 'Otro', nit());
+    const w = await review(shop, [[{ header: { Proveedor: 'Distribuidora', NIT: own, Factura: 'O-1' }, lines: [['CAM-1', '', 1, 100, '', 100]] }]]);
+    expect((await w.codes())[0]).toEqual(expect.arrayContaining(['error', 'supplier_not_found', 'nit_is_own']));
+    const [card] = await w.cards();
+    expect((card.options as { value: string }[]).map((o) => o.value)).not.toContain('create');
+  });
+
+  it.each([
+    ['119', 'Puede faltar el IVA'],
+    ['90', 'Puede haber un descuento'],
+  ])('un total impreso de %s sobre 100 dice qué puede faltar', async (total, hint) => {
+    await catalogue(shop);
+    const tax = nit();
+    await supplier(shop, 'ABC', tax);
+    const w = await review(shop, [[{ header: { NIT: tax, Factura: 'I-1', Fecha: '2026-12-01', Total: total }, lines: [['CAM-1', '', 1, 100, '', 100]] }]]);
+    expect(await w.codes()).toEqual([['warning', 'create', 'document_total_mismatch']]);
+    expect(JSON.stringify((await w.rows())[0].errors)).toContain(hint);
+  });
+
   it('con varias bodegas pregunta a cuál llega; una inactiva no se ofrece', async () => {
     await catalogue(shop);
     const tax = nit();
@@ -726,9 +863,17 @@ describeDestructiveE2E('PurchaseOrdersImportTarget · Revisar, Cargar y Deshacer
     const w = await review(shop, [[{ header: { NIT: tax, Factura: 'B-1' }, lines: [['CAM-1', '', 1, 100, '', '']] }]]);
     const [card] = await w.cards();
     expect((card.options as { value: string }[]).map((o) => o.value)).toEqual([String(shop.location_id), String(second.id)]);
-    expect((await w.fresh()).status).toBe('needs_input');
+    // D13: no mueve stock ni contabilidad; la factura espera en error, no la importación.
+    expect(card).toMatchObject({ impact: 'low', status: 'open' });
+    expect((await w.codes())[0]).toEqual(expect.arrayContaining(['error', 'location_required']));
+    // Abren otra bodega con la importación a la vista: la tarjeta la ofrece.
+    const third = await db().inventory_locations.create({
+      data: { organization_id: shop.organization_id, store_id: shop.store_id, name: 'Sur', code: `S-${uid()}`.slice(0, 20) },
+    });
+    await as(shop, async () => staging.open(await w.fresh()));
+    expect(((await w.cards())[0].options as { value: string }[]).map((o) => o.value)).toContain(String(third.id));
     await w.answer('location', String(second.id));
-    expect((await w.fresh()).status).toBe('ready');
+    expect((await w.codes())[0][1]).toBe('create');
     await w.load();
     expect((await w.orders())[0].location_id).toBe(second.id);
   });
@@ -739,12 +884,22 @@ describeDestructiveE2E('PurchaseOrdersImportTarget · Revisar, Cargar y Deshacer
     await supplier(shop, 'ABC', tax);
     const file: Page[] = [{ header: { NIT: tax, Factura: 'R-1', Fecha: '2026-12-01' }, lines: [['CAM-1', '', 1, 100, '', 100]] }];
     const w = await review(shop, [file, file]);
+    // Revisar ya lo dice en las dos, con el archivo que la repite.
+    expect(await w.codes()).toEqual(Array(2).fill(['warning', 'create', 'invoice_repeated_in_run']));
+    expect(JSON.stringify((await w.rows())[0].errors)).toContain('factura-2.pdf');
     await w.load();
     expect(await w.orders()).toHaveLength(1);
     expect((await w.rows()).map((r) => r.status)).toEqual([expect.not.stringMatching('error'), 'error']);
     expect(JSON.stringify((await w.rows())[1].errors)).toContain('repetida en la importación');
+    // El mismo número escrito de otra forma es la misma factura.
+    file[0].header!.Factura = 'r 1';
     const again = await review(shop, [file]);
     expect(await again.codes()).toEqual([['warning', 'create', 'invoice_already_loaded']]);
+    // Dejar por fuera una de las dos quita el aviso de la otra.
+    file[0].header!.Factura = 'R-2';
+    const pair = await review(shop, [file, file]);
+    await as(shop, async () => staging.moveTable(pair.run.public_id, pair.tables[1], { revision: (await pair.fresh()).revision, target_key: null }));
+    expect((await pair.codes())[0]).toEqual(['valid', 'create']);
   });
 
   it('una línea que dejó de ser válida después de Revisar no escribe nada', async () => {
