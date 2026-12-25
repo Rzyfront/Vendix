@@ -448,6 +448,14 @@ export interface OrderItemCancelClassification {
   blocked: OrderItemCancelBlock | null;
 }
 
+/** Lo que contabilidad necesita saber de una venta a crédito que bajó. */
+interface CreditReducedOrder {
+  id: number;
+  order_number?: string | null;
+  store_id: number;
+  stores?: { organization_id?: number | null } | null;
+}
+
 /** Efectos post-commit de `cancelOrderItemInTx`. */
 export interface OrderItemCancelEffects {
   orderId: number;
@@ -477,8 +485,8 @@ export interface OrderItemCancelEffects {
    * siguen vivas en el KDS y también bajaron su cantidad: reciben SSE.
    */
   supersededUpdatedTicketIds?: number[];
-  /** Venta a crédito: bajó la deuda; contabilidad se entera después del commit. */
-  creditReduced?: boolean;
+  /** Venta a crédito cuya deuda bajó; contabilidad se entera después del commit. */
+  creditReduced?: CreditReducedOrder;
   /** QUI-1333 — la línea cambió antes de aplicar la petición: nada se escribió. */
   stale?: boolean;
 }
@@ -8129,9 +8137,10 @@ export class OrderFlowService {
     // se persistió al crear/cobrar la orden (`checkout.service.ts:1653`,
     // el carril POS), así que sumarla no requiere adivinar unidad.
     if (!skipTotalsRecalc) {
-      effects.creditReduced = await this.recalcOrderTotalsAfterItemCancelInTx(tx, order, orderId, {
+      const reduced = await this.recalcOrderTotalsAfterItemCancelInTx(tx, order, orderId, {
         orderItemIds: [orderItemId],
       });
+      if (reduced) effects.creditReduced = order;
     }
     return effects;
   }
@@ -8465,10 +8474,11 @@ export class OrderFlowService {
       },
     });
 
-    effects.creditReduced = await this.recalcOrderTotalsAfterItemCancelInTx(tx, order, orderId, {
+    const reduced = await this.recalcOrderTotalsAfterItemCancelInTx(tx, order, orderId, {
       orderItemIds: [orderItemId],
       partialTax: cancelledMoney.tax_cancelled,
     });
+    if (reduced) effects.creditReduced = order;
 
     // Comanda de corrección: cocina física (siempre en papel) o híbrida cuyo
     // ticket ya salió impreso, solo o a mano. Virtual solo ve el SSE. Una fila
@@ -8728,7 +8738,7 @@ export class OrderFlowService {
       order_id: orderId,
     });
     if (effects.creditReduced) {
-      this.announceCreditSaleReduced(await this.getOrder(orderId));
+      this.announceCreditSaleReduced(effects.creditReduced);
     }
     const kds = this.kitchenFireService;
     for (const publish of effects.preparedStockAfterCommit) publish();
@@ -8783,7 +8793,7 @@ export class OrderFlowService {
    * porcentual se re-deriva sobre la base viva; la fija se respeta.
    *
    * `cancelled`: líneas que acaban de salir; con `partialTax`, solo unas unidades.
-   * `true` = venta a crédito cuya deuda bajó.
+   * `true` = venta a crédito cuya deuda bajó y contabilidad debe enterarse.
    */
   private async recalcOrderTotalsAfterItemCancelInTx(
     tx: Prisma.TransactionClient,
@@ -8822,7 +8832,8 @@ export class OrderFlowService {
    * El financiamiento no se recalcula, salvo que la orden quede en cero.
    *
    * `credit_debt_reduced` deja constancia y es el documento del asiento: con
-   * `true` el llamador avisa a contabilidad después del commit.
+   * `true` el llamador avisa a contabilidad después del commit. Si la cuenta ya
+   * se castigó, ese asiento sacó todo el saldo de la cartera: aquí queda en cero.
    */
   private async lowerCreditDebtInTx(
     tx: Prisma.TransactionClient,
@@ -8864,7 +8875,7 @@ export class OrderFlowService {
         store_id: order.store_id,
         source_type: { in: ['credit_sale', 'order'] },
       },
-      select: { id: true },
+      select: { id: true, status: true },
     });
     // Sin cuenta por cobrar la venta a crédito todavía no se hizo.
     if (!receivable) return false;
@@ -8893,7 +8904,8 @@ export class OrderFlowService {
       },
     });
     // Lo que sale de la contabilidad nunca pasa de la venta (el interés no se registró).
-    const bookedCents = Math.min(cents, saleCents);
+    const writtenOff = receivable.status === 'written_off';
+    const bookedCents = writtenOff ? 0 : Math.min(cents, saleCents);
     const share = (value: number) => Math.round((value * bookedCents) / saleCents);
     const tipCents = Math.min(
       share(Math.max(toCents(before.tip_amount) - toCents(after.tip), 0)),
@@ -8923,11 +8935,11 @@ export class OrderFlowService {
         ).map(({ tax_type, tax_amount }) => ({ tax_type, tax_amount })),
       },
     });
-    return true;
+    return !writtenOff;
   }
 
   /** Después del commit: la contabilidad saca de la venta lo que se canceló. */
-  private announceCreditSaleReduced(order: any): void {
+  private announceCreditSaleReduced(order: CreditReducedOrder): void {
     this.eventEmitter?.emit?.('credit_sale.reduced', {
       order_id: order.id,
       order_number: order.order_number,

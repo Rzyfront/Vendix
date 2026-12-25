@@ -274,6 +274,18 @@ describe('Cancelar un producto de una venta a crédito', () => {
     expect(h.balance('130505')).toBe(83300);
   });
 
+  it('si la cuenta ya se castigó, el producto cancelado después no vuelve a bajar la cartera', async () => {
+    const h = build();
+    await h.sale();
+    h.t.accounts_receivable.push({ id: 90, source_id: ORDER, source_type: 'credit_sale' });
+    await h.service.onArWrittenOff({ ar_id: 90, organization_id: ORG, store_id: STORE, amount: 119000 } as any);
+    // Lo que deja la orden con la cuenta castigada: la baja, sin nada que contabilizar.
+    await h.reduce(500, 0, 0);
+    expect(h.entries('credit_sale.reduced')).toHaveLength(0);
+    expect(await h.cancel()).toBeNull();
+    expect(h.balance('130505')).toBe(0);
+  });
+
   it('un abono posterior y su devolución siguen cuadrando', async () => {
     const h = build();
     await h.sale();
@@ -309,6 +321,17 @@ describe('Devolver por «Pago original» lo pagado con efectivo y saldo a favor'
     expect(h.balance('280505')).toBe(-69500);
     expect(h.balance('240802')).toBe(0);
     expect(h.balance(...INCOME)).toBe(0);
+  });
+
+  it('en dos devoluciones, la que sale entera por un solo medio va a su cuenta y no a la del primer pago', async () => {
+    const h = build();
+    await h.sale();
+    h.refundRow(801, 49500, 7903.36);
+    await h.bookRefund(801);
+    h.refundRow(802, 69500, 11096.64);
+    await h.bookRefund(802, { payouts: [{ effective_channel: 'store_credit', amount: 69500 }] });
+    expect(h.balance('110505')).toBe(-49500);
+    expect(h.balance('280505')).toBe(-69500);
   });
 
   it('si las partes no suman lo devuelto, sale todo por el canal de siempre', async () => {

@@ -591,19 +591,21 @@ export function resolveNonCashMovementMethod(
 }
 
 /**
- * Por dónde sale cada parte de un reembolso cuando una vuelve a la billetera y el
- * resto por otros medios. `null` = un solo destino: basta `effective_channel`.
+ * Por dónde salió cada parte de un reembolso de una venta pagada con billetera y
+ * otros medios. `effectiveChannel` sale del primer pago de la orden, no del que
+ * se devolvió: `null` (basta con él) solo si todo salió justo por ese canal.
  */
 export function splitWalletPayouts(
   tramos: ReadonlyArray<{ amount: number; method: string }>,
+  effectiveChannel: EffectiveRefundChannel,
 ): { effective_channel: EffectiveRefundChannel; amount: number }[] | null {
-  if (!tramos.some((t) => t.method === 'wallet')) return null;
   const byChannel = new Map<EffectiveRefundChannel, number>();
   for (const tramo of tramos) {
     const channel = resolveEffectiveRefundChannel('original_payment', tramo.method);
     byChannel.set(channel, (byChannel.get(channel) ?? 0) + toCents(tramo.amount));
   }
-  if (byChannel.size < 2) return null;
+  if (byChannel.size === 0) return null;
+  if (byChannel.size === 1 && byChannel.has(effectiveChannel)) return null;
   return [...byChannel].map(([effective_channel, cents]) => ({
     effective_channel, amount: fromCents(cents),
   }));
@@ -2605,7 +2607,10 @@ export class RefundFlowService {
           const refund_tax_total =
             Math.round(product_tax_refund * 100 + shipping_tax_refund * 100) / 100;
           const payouts =
-            dto.refund_method === 'original_payment' ? splitWalletPayouts(movementTramos) : null;
+            dto.refund_method === 'original_payment' &&
+            channelPayments.some((p) => refundPaymentType(p) === 'wallet')
+              ? splitWalletPayouts(movementTramos, effectiveChannel)
+              : null;
 
           this.eventEmitter.emit('refund.completed', {
             refund_id: completedRefund.id,

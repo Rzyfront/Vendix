@@ -1667,6 +1667,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       const cashThenWallet = async (
         total: number,
         prior: { id: number; amount: number; refund_method?: string; credited?: number }[] = [],
+        payments = [{ id: 100, amount: 49500, type: 'cash' }, { id: 101, amount: 69500, type: 'wallet' }],
       ) => {
         const mock = mockPrisma as any;
         const findMany = mock.refunds.findMany;
@@ -1687,11 +1688,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
               .map((row) => ({ amount: row.credited }))),
         };
         try {
-          return await refundOriginal(
-            [{ id: 100, amount: 49500, type: 'cash' }, { id: 101, amount: 69500, type: 'wallet' }],
-            undefined,
-            total,
-          );
+          return await refundOriginal(payments, undefined, total);
         } finally {
           mock.refunds.findMany = findMany;
         }
@@ -1717,15 +1714,39 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       });
 
       it('dos seguidas sin caja: la segunda no vuelve a salir del efectivo ya devuelto', async () => {
-        const { creditForRefund } = await cashThenWallet(60000, [{ id: 1500, amount: 40000 }]);
+        const { creditForRefund, event } = await cashThenWallet(60000, [{ id: 1500, amount: 40000 }]);
         expect(credited(creditForRefund)).toEqual([50500]);
+        expect(event.payouts).toEqual([
+          { effective_channel: 'cash', amount: 9500 },
+          { effective_channel: 'store_credit', amount: 50500 },
+        ]);
       });
 
       it('tres seguidas sin caja: la billetera nunca recibe más de lo que se pagó con ella', async () => {
-        const { creditForRefund } = await cashThenWallet(19000, [
+        const { creditForRefund, event } = await cashThenWallet(19000, [
           { id: 1499, amount: 40000 }, { id: 1500, amount: 60000, credited: 50500 },
         ]);
         expect(credited(creditForRefund)).toEqual([19000]);
+        expect(event.payouts).toEqual([{ effective_channel: 'store_credit', amount: 19000 }]);
+      });
+
+      it('efectivo primero y ya devuelto: la segunda va entera a la billetera, también en el asiento', async () => {
+        const { creditForRefund, event } = await cashThenWallet(69500, [{ id: 1500, amount: 49500 }]);
+        expect(credited(creditForRefund)).toEqual([69500]);
+        expect(event).toMatchObject({
+          amount: 69500, payouts: [{ effective_channel: 'store_credit', amount: 69500 }],
+        });
+      });
+
+      it('billetera primero, una parte que cabe en el efectivo: el asiento la saca de la caja', async () => {
+        const { creditForRefund, event } = await cashThenWallet(40000, [], [
+          { id: 100, amount: 69500, type: 'wallet' }, { id: 101, amount: 49500, type: 'cash' },
+        ]);
+        expect(credited(creditForRefund)).toEqual([]);
+        expect(event).toMatchObject({
+          amount: 40000, effective_channel: 'store_credit',
+          payouts: [{ effective_channel: 'cash', amount: 40000 }],
+        });
       });
 
       it('no acredita un pago en efectivo ni un bono', async () => {

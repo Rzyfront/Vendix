@@ -34,6 +34,7 @@ interface Opts {
   /** Valor de cada cuota (capital + interés). */
   installments?: Array<{ capital: number; interest?: number; paid?: number; state?: string }>;
   receivable?: boolean;
+  receivableStatus?: string;
   quantityA?: number;
 }
 
@@ -115,7 +116,7 @@ function build(o: Opts = {}) {
               source_id: ORDER,
               store_id: STORE,
               source_type: 'credit_sale',
-              status: 'open',
+              status: o.receivableStatus ?? 'open',
               original_amount: owed,
               balance: owed,
               paid_amount: 0,
@@ -301,6 +302,21 @@ describe('Venta a crédito: cancelar un producto baja la deuda en todas partes',
     await expect(run(h)).rejects.toMatchObject({ errorCode });
     expect(JSON.stringify(h.db)).toBe(before);
     expect(h.events).toHaveLength(0);
+  });
+
+  it.each([
+    ['cancelar', false, (h: ReturnType<typeof build>) => h.cancel(A)],
+    ['reversar la entrega', true, (h: ReturnType<typeof build>) => h.reverse(A)],
+    ['cocina', false, async (h: ReturnType<typeof build>) => ((await h.kitchen([A])) as (() => void) | undefined)?.()],
+  ])('cuenta ya castigada (%s): la orden y las cuotas bajan, y contabilidad no lo resta otra vez', async (_name, delivered, run) => {
+    const h = build({ delivered, receivableStatus: 'written_off' });
+    await run(h);
+    expect(h.debt()).toEqual({ total: 54000, order: 54000, receivable: 89700, installments: 54000 });
+    expect(h.db.accounts_receivable[0]).toMatchObject({ status: 'written_off', cancelled_amount: 0 });
+    expect(h.reduced()[0]).toMatchObject({
+      amount: 35700, payload: { sale_amount: 0, tax_amount: 0, tip_amount: 0 },
+    });
+    expect(h.announced()).toHaveLength(0);
   });
 
   it('una venta de contado no toca cuotas ni Cartera', async () => {
