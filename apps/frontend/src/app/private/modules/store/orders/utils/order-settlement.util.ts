@@ -1,4 +1,5 @@
 import type { CreditSurplusResolution, Order } from '../interfaces/order.interface';
+import { isTipOnlyRefundRow } from './order-refund-tip.util';
 
 /** Mirrors getSettledOrderAmount in the backend payment validator. */
 export const SETTLED_PAYMENT_STATES_FE: ReadonlySet<string> = new Set([
@@ -92,6 +93,64 @@ export function sumSettledPayments(
   states: ReadonlySet<string> = SETTLED_PAYMENT_STATES_FE,
 ): number {
   return summarizeOrderSettlement(payments, states).settled;
+}
+
+type PaidOrder = Partial<Pick<Order, 'tip_amount' | 'payments' | 'refunds'>>;
+
+/**
+ * Lo devuelto por la pasarela sin quitar productos: ese cobro ya no paga la venta.
+ * No cuentan el envío, la propina ni lo que no salió de un cobro vigente.
+ */
+export function returnedChargesAmount(order: PaidOrder | null | undefined): number {
+  const charges = new Set(
+    (order?.payments ?? [])
+      .filter((payment) => SETTLED_PAYMENT_STATES_FE.has(String(payment.state)))
+      .map((payment) => Number(payment.id)),
+  );
+  return round2(
+    (order?.refunds ?? [])
+      .filter(
+        (refund) =>
+          refund.state === 'completed' &&
+          !refund.refund_items?.length &&
+          refund.payment_id != null &&
+          charges.has(Number(refund.payment_id)) &&
+          !(Number(refund.shipping_refund ?? 0) > 0 && Number(refund.subtotal_refund ?? 0) === 0) &&
+          !isTipOnlyRefundRow(refund, order?.tip_amount),
+      )
+      .reduce((sum, refund) => sum + (toFiniteNumber(refund.amount) ?? 0), 0),
+  );
+}
+
+/**
+ * Lo que de verdad paga la venta. Espejo de `getPaidTowardSale` del servidor: a lo
+ * recibido le quita lo devuelto por líneas que salieron antes de entregarse (el
+ * total ya bajó) y los cobros devueltos sin quitar productos.
+ */
+export function paidTowardSale(order: PaidOrder | null | undefined): number {
+  const beforeDelivery = (order?.refunds ?? [])
+    .filter((refund) => refund.state === 'completed')
+    .flatMap((refund) => refund.refund_items ?? [])
+    .filter((item) => item.order_items?.cancelled_at)
+    .reduce((sum, item) => sum + (toFiniteNumber(item.refund_amount) ?? 0), 0);
+  return round2(
+    sumSettledPayments(order?.payments) - beforeDelivery - returnedChargesAmount(order),
+  );
+}
+
+/**
+ * Lo que la ruta condonó y sigue sin deberse. Espejo de `forgivenByRoute` del
+ * servidor: `owed` es el total menos lo pagado y `remaining` el saldo guardado.
+ */
+export function forgivenByRoute(
+  order: (PaidOrder & Partial<Pick<Order, 'written_off_amount'>>) | null | undefined,
+  owed: number,
+  remaining: number,
+): number {
+  const onRecord = Math.max(remaining, Math.min(returnedChargesAmount(order), owed));
+  return round2(
+    Math.max(Math.min(toFiniteNumber(order?.written_off_amount) ?? 0, owed - onRecord), 0),
+  );
 }
 
 /**

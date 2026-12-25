@@ -1,4 +1,5 @@
 import { UnauthorizedException } from '@nestjs/common';
+import { loadStoreIndustries } from '@common/access/session-store-industries';
 import { JwtStrategy } from './jwt.strategy';
 import {
   SESSION_CLOSED_BY_OWNER_REASON,
@@ -17,13 +18,13 @@ describe('JwtStrategy · sesión cerrada desde Seguridad', () => {
           state: 'active',
         }),
       },
-      user_roles: { findMany: jest.fn().mockResolvedValue([]) },
+      $queryRaw: jest.fn().mockResolvedValue([]),
       stores: {
-        findUnique: jest.fn().mockResolvedValue({ id: 5, name: 'T' }),
+        findUnique: jest.fn().mockResolvedValue({ id: 5, name: 'T', industries: ['restaurant'] }),
       },
       refresh_tokens: {
         findUnique: jest.fn().mockResolvedValue(row),
-        update: jest.fn().mockResolvedValue({}),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
     };
     const strategy = new JwtStrategy(
@@ -64,7 +65,7 @@ describe('JwtStrategy · sesión cerrada desde Seguridad', () => {
       await expect(strategy.validate(payload(app))).resolves.toMatchObject({
         id: 7,
       });
-      expect(prisma.refresh_tokens.update).not.toHaveBeenCalled();
+      expect(prisma.refresh_tokens.updateMany).not.toHaveBeenCalled();
     },
   );
 
@@ -72,5 +73,19 @@ describe('JwtStrategy · sesión cerrada desde Seguridad', () => {
     const { strategy, prisma } = build(null);
     await strategy.validate(payload('STORE_ECOMMERCE'));
     expect(prisma.refresh_tokens.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('la industria de la tienda sirve a los guards sin otra consulta y no viaja en la sesión', async () => {
+    const { strategy, prisma } = build(null);
+    const user = await strategy.validate(payload('STORE_ADMIN'));
+    expect(user.stores).not.toHaveProperty('industries');
+    await expect(loadStoreIndustries(prisma as never, user, 5)).resolves.toEqual({
+      industries: ['restaurant'],
+    });
+    expect(prisma.stores.findUnique).toHaveBeenCalledTimes(1);
+    // Otra tienda, u otro usuario sin lectura previa: se consulta la base.
+    await loadStoreIndustries(prisma as never, user, 6);
+    await loadStoreIndustries(prisma as never, { ...user }, 5);
+    expect(prisma.stores.findUnique).toHaveBeenCalledTimes(3);
   });
 });

@@ -198,7 +198,7 @@ describe('MyNotificationsComponent', () => {
     expect(card()).toBeNull();
 
     const view = {
-      store: { available: true, enabled: true },
+      store: { available: true, enabled: true, chat: false },
       link: null,
       pending: null,
       consent: { version: 'v1', text: 'Autorizo a Vendix' },
@@ -210,6 +210,11 @@ describe('MyNotificationsComponent', () => {
     fixture.detectChanges();
     expect(card()!.textContent).toContain('Conecta tu celular para recibir avisos.');
     expect(block().classList).toContain('hidden');
+
+    // The store only has Vex by WhatsApp: the card does not promise notices.
+    whatsapp.view.set({ ...view, store: { available: true, enabled: false, chat: true } });
+    fixture.detectChanges();
+    expect(card()!.textContent).toContain('Conecta tu celular para hablar con Vex.');
 
     Array.from(card()!.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Conectar')!.click();
     fixture.detectChanges();

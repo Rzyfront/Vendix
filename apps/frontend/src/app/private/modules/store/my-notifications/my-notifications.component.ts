@@ -52,9 +52,10 @@ export class MyNotificationsComponent implements OnInit {
     const whatsapp = this.whatsapp();
     const link = whatsapp?.view()?.link;
     if (link) return `Conectado al celular terminado en ${link.phone_ending}.`;
-    return whatsapp?.unconnected()
+    if (!whatsapp?.unconnected()) return 'Termina de conectar tu celular aquí abajo.';
+    return whatsapp.storeOn()
       ? 'Conecta tu celular para recibir avisos.'
-      : 'Termina de conectar tu celular aquí abajo.';
+      : 'Conecta tu celular para hablar con Vex.';
   });
   protected readonly emailVerified = computed(
     () => !!this.userEmail() && this.authFacade.user()?.email_verified === true,

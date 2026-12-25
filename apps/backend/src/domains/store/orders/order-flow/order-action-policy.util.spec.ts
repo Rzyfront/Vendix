@@ -38,6 +38,7 @@ import {
   isZeroTotalFinishCandidate,
   hasLiveOrderLine,
   canFinishZeroTotalOrder,
+  getUnpaidBalanceForFinish,
 } from './order-action-policy.util';
 import { ErrorCodes } from 'src/common/errors/error-codes';
 
@@ -1487,5 +1488,41 @@ describe('order-action-policy — orderOverpaidAfterRemoving (QUI-1210 S3.3)', (
         0,
       ),
     ).toBe(false);
+  });
+});
+
+describe('order-action-policy — un cobro devuelto sin quitar productos se vuelve a deber', () => {
+  const returned = (amount: number) => ({
+    state: 'completed', amount, payment_id: 1, subtotal_refund: 0, tax_refund: 0, shipping_refund: 0, refund_items: [],
+  });
+  const sale = (overrides: Parameters<typeof order>[0] = {}) => order({
+    tip_amount: 0, payments: [{ ...directPayment(30), id: 1 }, { ...directPayment(70), id: 2 }], refunds: [returned(30)], ...overrides,
+  });
+
+  it.each(['shipped', 'delivered', 'finished'])('%s: se puede cobrar lo devuelto', (state) => {
+    expect(canPay(sale({ state }))).toEqual({ enabled: true });
+    expect(getUnpaidBalanceForFinish(sale({ state, remaining_balance: 0 }))).toBe(30);
+  });
+
+  it('en proceso, sin despacho: se cobra al entregar', () => {
+    expect(canCollectViaShip(sale({ state: 'processing' }) as Parameters<typeof canCollectViaShip>[0])).toEqual({ enabled: true });
+  });
+
+  it('límite 3 de #2090: 60 + 40 con 50 de productos entregados devueltos y los 40 anulados ofrece cobrar', () => {
+    const owes = order({
+      state: 'delivered',
+      payments: [{ ...directPayment(60), id: 1, state: 'partially_refunded' }, { ...directPayment(40), id: 2, state: 'cancelled' }],
+      refunds: [{
+        state: 'completed', amount: 50, payment_id: 1,
+        refund_items: [{ refund_amount: 50, tax_amount: 0, order_items: { cancelled_at: null } }],
+      }],
+    });
+    expect(canPay(owes)).toEqual({ enabled: true });
+  });
+
+  it('una cuenta dividida sigue cobrándose por su cuenta, y pagada del todo no se cobra otra vez', () => {
+    expect(getUnpaidBalanceForFinish(sale({ active_financial_split_id: 9, remaining_balance: 0 }))).toBe(0);
+    expect(canPay(sale({ payments: [{ ...directPayment(50), id: 1 }, { ...directPayment(100), id: 2 }],
+      refunds: [returned(50)] })).enabled).toBe(false);
   });
 });

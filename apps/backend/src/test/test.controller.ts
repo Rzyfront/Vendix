@@ -9,6 +9,7 @@ import { Public } from '../common/decorators/public.decorator';
 import { EmailService } from '../email/email.service';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
 import { ResponseService } from '@common/responses/response.service';
+import { loadActiveUserRoles } from '@common/utils/user-store-permissions.util';
 
 @Controller('test')
 export class TestController {
@@ -17,6 +18,15 @@ export class TestController {
     private readonly prismaService: GlobalPrismaService,
     private readonly responseService: ResponseService,
   ) {}
+
+  /** La sesión ya no carga estas filas completas (QUI-1396): se leen aquí. */
+  private rolesWithPermissions(req: AuthenticatedRequest) {
+    return loadActiveUserRoles(
+      this.prismaService,
+      req.user.id,
+      req.user.store_id ?? null,
+    );
+  }
 
   // ===== RUTAS DE PRUEBA DE EMAIL =====
 
@@ -132,13 +142,13 @@ export class TestController {
   }
 
   @Get('protected')
-  getProtectedData(@Req() req: AuthenticatedRequest) {
+  async getProtectedData(@Req() req: AuthenticatedRequest) {
     return {
       message: 'Este endpoint requiere autenticación',
       user: {
         id: req.user.id,
         email: req.user.email,
-        role: req.user.user_roles,
+        role: await this.rolesWithPermissions(req),
       },
     };
   }
@@ -146,13 +156,13 @@ export class TestController {
   @Get('admin-only')
   @UseGuards(RolesGuard)
   @Roles('admin')
-  getAdminData(@Req() req: AuthenticatedRequest) {
+  async getAdminData(@Req() req: AuthenticatedRequest) {
     return {
       message: 'Solo administradores pueden ver esto',
       user: {
         id: req.user.id,
         email: req.user.email,
-        role: req.user.user_roles,
+        role: await this.rolesWithPermissions(req),
       },
     };
   }
@@ -160,13 +170,13 @@ export class TestController {
   @Get('users-permission')
   @UseGuards(PermissionsGuard)
   @RequirePermissions('users.read')
-  getUsersData(@Req() req: AuthenticatedRequest) {
+  async getUsersData(@Req() req: AuthenticatedRequest) {
     return {
       message: 'Requiere permiso específico: users.read',
       user: {
         id: req.user.id,
         email: req.user.email,
-        role: req.user.user_roles,
+        role: await this.rolesWithPermissions(req),
       },
     };
   }
@@ -174,13 +184,13 @@ export class TestController {
   @Get('manager-or-admin')
   @UseGuards(RolesGuard)
   @Roles('admin', 'manager')
-  getManagerData(@Req() req: AuthenticatedRequest) {
+  async getManagerData(@Req() req: AuthenticatedRequest) {
     return {
       message: 'Accesible por administradores y gerentes',
       user: {
         id: req.user.id,
         email: req.user.email,
-        role: req.user.user_roles,
+        role: await this.rolesWithPermissions(req),
       },
     };
   }

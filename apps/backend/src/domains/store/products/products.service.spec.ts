@@ -1519,6 +1519,24 @@ describe('ProductsService', () => {
       expect(taxLogs()).toHaveLength(0);
     });
 
+    it('QUI-1396: reenviar el mismo SKU no lo vuelve a buscar, salvo en un archivado', async () => {
+      arrange([], []);
+      const current = await mockPrismaService.products.findFirst();
+      const reads = async (state: ProductState) => {
+        mockPrismaService.products.findFirst.mockClear();
+        mockPrismaService.products.findFirst.mockImplementation(
+          async ({ where }: any) =>
+            where.sku ? null : { ...current, sku: 'QSO-1', state },
+        );
+        await save({ name: 'Queso', sku: 'QSO-1' }).catch(() => undefined);
+        return mockPrismaService.products.findFirst.mock.calls.filter(
+          ([args]: any[]) => args.where.sku === 'QSO-1',
+        ).length;
+      };
+      expect(await reads(ProductState.ACTIVE)).toBe(0);
+      expect(await reads(ProductState.ARCHIVED)).toBe(1);
+    });
+
     it('marcar excluido de IVA también se registra', async () => {
       arrange([], []);
       await save({ iva_excluded: true });
@@ -5607,6 +5625,18 @@ describe('ProductsService', () => {
       });
       mockPrismaService.products.findMany.mockResolvedValue([row]);
       mockPrismaService.products.count.mockResolvedValue(1);
+      Object.assign(mockPrismaService, {
+        price_tiers: {
+          findMany: jest.fn().mockResolvedValue([
+            { id: 7, name: 'Caja x12', kind: 'sale_unit', is_active: true, units_per_package: 12 },
+          ]),
+        },
+        product_price_tier_overrides: {
+          findMany: jest.fn().mockResolvedValue([
+            { product_id: 5, price_tier_id: 7, variant_id: null, override_price: '100000', override_units_per_package: null },
+          ]),
+        },
+      });
 
       const result = await service.findAll({
         barcode: 'T-770',
@@ -5634,6 +5664,12 @@ describe('ProductsService', () => {
       // Fixture intacto: la variante mapea con su barcode y el tier escaneado
       // se resuelve (el POS cobra la presentación correcta sin adivinar).
       expect((result.data[0] as any).scanned_price_tier_id).toBe(7);
+      // La caja llega con su precio: el Cajero no puede abrir las listas.
+      expect((result.data[0] as any).scanned_presentation).toMatchObject({
+        barcode: 'T-770',
+        tier: { id: 7, units_per_package: 12 },
+        overrides: [{ price_tier_id: 7, variant_id: null, override_price: 100000 }],
+      });
       expect((result.data[0] as any).has_variants).toBe(true);
       expect((result.data[0] as any).product_variants[0]).toEqual(
         expect.objectContaining({

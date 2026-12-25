@@ -34,10 +34,13 @@ export class VendixWhatsappStoresService {
       /** Consultas por el chat: Vendix las ofrece y la tienda las encendió. */
       assistant_available: available && runtime.assistant_enabled,
       assistant_enabled: settings?.assistant_enabled ?? false,
+      /** Aprobar cambios por el chat: va sobre las consultas. */
+      approvals_available: available && runtime.assistant_enabled && runtime.approvals_enabled,
+      approvals_enabled: settings?.approvals_enabled ?? false,
     };
   }
 
-  /** Canal, tienda e interruptores encendidos. */
+  /** Avisos encendidos. No dice nada de las consultas: cada interruptor va solo. */
   async isOn(store_id: number): Promise<boolean> {
     const state = await this.state(store_id);
     return state.available && state.enabled;
@@ -51,15 +54,24 @@ export class VendixWhatsappStoresService {
     return this.view(store_id);
   }
 
-  /** Consultas por el chat: van sobre el canal, que debe estar encendido. */
+  /** «Vex por WhatsApp»: basta con que Vendix lo ofrezca; no enciende los avisos. */
   async setAssistant(store_id: number, assistant_enabled: boolean, user_id: number) {
-    if (assistant_enabled) {
+    if (assistant_enabled && !(await this.state(store_id)).assistant_available) {
+      throw new VendixHttpException(ErrorCodes.VENDIX_WHATSAPP_UNAVAILABLE);
+    }
+    await this.save(store_id, { assistant_enabled }, user_id);
+    return this.view(store_id);
+  }
+
+  /** Aprobar cambios por el chat: necesita las consultas encendidas. */
+  async setApprovals(store_id: number, approvals_enabled: boolean, user_id: number) {
+    if (approvals_enabled) {
       const state = await this.state(store_id);
-      if (!state.assistant_available || !state.enabled) {
+      if (!state.approvals_available || !state.assistant_enabled) {
         throw new VendixHttpException(ErrorCodes.VENDIX_WHATSAPP_UNAVAILABLE);
       }
     }
-    await this.save(store_id, { assistant_enabled }, user_id);
+    await this.save(store_id, { approvals_enabled }, user_id);
     return this.view(store_id);
   }
 
@@ -109,6 +121,7 @@ export class VendixWhatsappStoresService {
         select: {
           id: true,
           name: true,
+          organizations: { select: { name: true } },
           platform_whatsapp_store_settings: true,
           platform_whatsapp_usage: { where: { period_start } },
         },
@@ -123,9 +136,12 @@ export class VendixWhatsappStoresService {
         return {
           store_id: store.id,
           name: store.name,
+          /** Dos organizaciones pueden tener tiendas con el mismo nombre. */
+          organization_name: store.organizations.name,
           enabled: settings?.enabled ?? false,
           blocked: settings?.blocked ?? false,
           assistant_enabled: settings?.assistant_enabled ?? false,
+          approvals_enabled: settings?.approvals_enabled ?? false,
           monthly_limit: settings?.monthly_limit ?? null,
           effective_limit: settings?.monthly_limit ?? runtime.default_monthly_limit,
           messages: usage?.messages ?? 0,
@@ -137,7 +153,13 @@ export class VendixWhatsappStoresService {
 
   private async save(
     store_id: number,
-    data: { enabled?: boolean; assistant_enabled?: boolean; blocked?: boolean; monthly_limit?: number | null },
+    data: {
+      enabled?: boolean;
+      assistant_enabled?: boolean;
+      approvals_enabled?: boolean;
+      blocked?: boolean;
+      monthly_limit?: number | null;
+    },
     user_id: number | null,
   ): Promise<void> {
     await this.prisma.platform_whatsapp_store_settings.upsert({
