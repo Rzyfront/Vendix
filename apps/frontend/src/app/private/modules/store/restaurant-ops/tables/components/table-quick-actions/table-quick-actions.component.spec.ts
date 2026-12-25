@@ -99,7 +99,7 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
         { provide: KitchenTicketsService, useValue: jasmine.createSpyObj('k', ['previewFire', 'fireOrderItems']) },
         { provide: KitchenTicketPrintService, useValue: {} },
         { provide: KdsSseService, useValue: { tickets: signal([]) } },
-        { provide: AdminTablesSseService, useValue: { lastEvent } },
+        { provide: AdminTablesSseService, useValue: { lastEvent, currentSeq: () => 0, accountChangeSeq: () => 0 } },
         { provide: CurrencyFormatService, useValue: { format: (v: number) => `$${v}` } },
         { provide: PosTicketService, useValue: jasmine.createSpyObj('p', ['printOrderTicket']) },
         { provide: StoreOrdersService, useValue: jasmine.createSpyObj('o', ['flowConfirmDelivery']) },

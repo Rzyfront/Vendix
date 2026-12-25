@@ -2,7 +2,7 @@ import { Component, provideZonelessChangeDetection, signal } from '@angular/core
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Subject, of, throwError } from 'rxjs';
 import type { Table } from '../../interfaces';
-import { AdminTablesSseService } from '../../services/admin-tables-sse.service';
+import { AdminTablesSseService, type AdminTablesLivePayload } from '../../services/admin-tables-sse.service';
 import { TablesService } from '../../services/tables.service';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
@@ -568,7 +568,7 @@ describe('TableFloorMapComponent edición del plano', () => {
     render([table(1, 0, 0), table(2, 600, 0)]);
     const clicked = jasmine.createSpy('tableClicked');
     fixture.componentInstance.tableClicked.subscribe(clicked);
-    drag(0, 2, 2);
+    drag(0, 1.5, 1.5);
     expect(clicked).toHaveBeenCalledTimes(1);
     expect(places()).toEqual([[0, 0], [600, 0]]);
     expect(saved).toEqual([]);
@@ -828,18 +828,24 @@ describe('TableFloorMapComponent información y movimiento', () => {
   });
 
   const notes = (tile: Element) => Array.from(tile.querySelectorAll('.note')).map(text);
+  /** El estado y, si hay, lo que falta atender o el día de la reserva. */
+  const statusOf = (tile: Element) =>
+    ['.status', '.status-rest'].map((part) => text(tile.querySelector(part))).filter(Boolean);
 
   it('muestra nombre, tiempo, estado, lo que debe, cliente, mesero y personas', () => {
     render([occupied(1, account({ to_fire_count: 2 }))]);
     const [tile] = tiles();
-    expect(text(tile.querySelector('.table-name'))).toBe('Mesa 1');
+    expect(text(tile.querySelector('.table-number'))).toBe('1');
+    expect(tile.querySelector('.table-name')).toBeNull();
+    expect(tile.getAttribute('aria-label')).toContain('Mesa 1 - Pidiendo · 2 sin enviar - Por pagar $48.000 Consumo $48.000 $16.000 c/u');
     expect(text(tile.querySelector('.time'))).toBe('1 h 20');
-    expect(text(tile.querySelector('.status'))).toBe('Pidiendo · 2 sin enviar');
+    expect(statusOf(tile)).toEqual(['Pidiendo', '2 sin enviar']);
     expect(text(tile.querySelector('.headline'))).toBe('$48.000');
-    expect(notes(tile)).toEqual(['debe', '$16.000 c/u']);
+    expect(notes(tile)).toEqual(['Consumo $48.000', '$16.000 c/u']);
     expect(text(tile.querySelector('.customer'))).toBe('Marta R.');
     expect(text(tile.querySelector('.waiter'))).toBe('Luis');
-    expect(text(tile.querySelector('.people'))).toBe('3/4 personas');
+    expect(text(tile.querySelector('.people'))).toBe('3/4');
+    expect(tile.getAttribute('aria-label')).toContain('3/4 personas');
     expect(tile.textContent).not.toContain('Sin zona');
     expect(tile.textContent).not.toContain('Ocupada');
     jasmine.clock().tick(60_000);
@@ -849,24 +855,27 @@ describe('TableFloorMapComponent información y movimiento', () => {
 
   it('cada estado dice cómo va la cuenta, con su color y sus montos', () => {
     const partial = { payment_state: 'partial', grand_total: 90000, balance_due: 60000 } as const;
-    const cases: Array<[Account, string, string, string, string[]]> = [
-      [account({ in_kitchen_count: 1 }), 'occupied', 'En cocina', '$48.000', ['debe', '$16.000 c/u']],
-      [account({ in_kitchen_count: 1, to_deliver_count: 1 }), 'occupied', 'En cocina · 1 listo', '$48.000', ['debe', '$16.000 c/u']],
-      [account({ to_deliver_count: 3 }), 'deliver', '3 listos por entregar', '$48.000', ['debe', '$16.000 c/u']],
-      [account({ to_deliver_count: 1 }), 'deliver', '1 listo por entregar', '$48.000', ['debe', '$16.000 c/u']],
-      [account(), 'charge', 'Para cobrar', '$48.000', ['debe', '$16.000 c/u']],
-      [account({}, partial), 'charge', 'Pago parcial', '$60.000', ['debe, de $90.000', '$30.000 c/u']],
-      [account({}, { payment_state: 'paid', balance_due: 0 }), 'paid', 'Pagada', '$48.000', ['pagados', '$16.000 c/u']],
-      [account({}, { payment_state: 'credit' }), 'credit', 'A crédito', '$48.000', ['a crédito', '$16.000 c/u']],
+    const whole = ['Consumo $48.000', '$16.000 c/u'];
+    const cases: Array<[Account, string, string[], string, string[], string]> = [
+      [account({ in_kitchen_count: 1 }), 'occupied', ['En cocina'], '$48.000', whole, 'En cocina - Por pagar $48.000'],
+      [account({ in_kitchen_count: 1, to_deliver_count: 1 }), 'occupied', ['En cocina', '1 listo'], '$48.000', whole, 'En cocina · 1 listo'],
+      [account({ to_deliver_count: 3 }), 'deliver', ['3 por entregar'], '$48.000', whole, '3 listos por entregar'],
+      [account({ to_deliver_count: 1 }), 'deliver', ['1 por entregar'], '$48.000', whole, '1 listo por entregar'],
+      [account(), 'charge', ['Para cobrar'], '$48.000', whole, 'Para cobrar'],
+      [account({}, partial), 'charge', ['Pago parcial'], '$60.000', ['Consumo $90.000', '$30.000 c/u'], 'Por pagar $60.000 Consumo $90.000'],
+      [account({}, { payment_state: 'paid', balance_due: 0 }), 'paid', ['Pagada'], '$0', whole, 'Pagada - Por pagar $0 Consumo $48.000'],
+      // A crédito queda en grande el total, aunque el servidor diga que no hay saldo.
+      [account({}, { payment_state: 'credit', balance_due: 0 }), 'credit', ['A crédito'], '$48.000', whole, 'A crédito $48.000'],
     ];
     render(cases.map(([acc], i) => occupied(i + 1, acc)));
     const colors = tiles().map((tile, i) => {
-      const [, tone, status, headline, lines] = cases[i];
-      expect(tile.dataset['tone']).withContext(status).toBe(tone);
-      expect(text(tile.querySelector('.status'))).toBe(status);
-      expect(text(tile.querySelector('.headline'))).toBe(headline);
-      expect(notes(tile)).toEqual(lines);
-      expect(tile.getAttribute('aria-label')).toContain(status);
+      const [, tone, status, headline, lines, spoken] = cases[i];
+      const name = status.join(' ');
+      expect(tile.dataset['tone']).withContext(name).toBe(tone);
+      expect(statusOf(tile)).toEqual(status);
+      expect(text(tile.querySelector('.headline'))).withContext(name).toBe(headline);
+      expect(notes(tile)).withContext(name).toEqual(lines);
+      expect(tile.getAttribute('aria-label')).toContain(spoken);
       return `${tone}: ${getComputedStyle(tile).backgroundImage}`;
     });
     // Rojo, morado, azul, turquesa y gris azulado.
@@ -877,7 +886,7 @@ describe('TableFloorMapComponent información y movimiento', () => {
   it('sin permiso para ver montos no aparece ningún valor y el espacio lo usan los productos', () => {
     render([occupied(1, account({ in_kitchen_count: 1 }, null))]);
     const [tile] = tiles();
-    for (const word of ['$', 'debe', 'pagados', 'c/u']) expect(tile.outerHTML).not.toContain(word);
+    for (const word of ['$', 'Por pagar', 'Consumo $', 'c/u']) expect(tile.outerHTML).not.toContain(word);
     expect(text(tile.querySelector('.headline'))).toBe('4 productos');
     expect(tile.querySelector('.notes')).toBeNull();
   });
@@ -889,8 +898,10 @@ describe('TableFloorMapComponent información y movimiento', () => {
       occupied(2, total, {}, { guest_count: null }),
       occupied(3, account({}, { grand_total: 9001, balance_due: 9001 }), {}, { guest_count: 2 }),
     ]);
-    expect(tiles().map(notes)).toEqual([['debe', '$38.700 c/u'], ['debe'], ['debe', '$4.500,5 c/u']]);
-    expect(tiles().map((tile) => text(tile.querySelector('.people')))).toEqual(['4/4 personas', '4 puestos', '2/4 personas']);
+    expect(tiles().map(notes)).toEqual([
+      ['Consumo $154.900', '$38.700 c/u'], ['Consumo $154.900'], ['Consumo $9.001', '$4.500,5 c/u'],
+    ]);
+    expect(tiles().map((tile) => text(tile.querySelector('.people')))).toEqual(['4/4', '4 puestos', '2/4']);
   });
 
   it('libre: zona y puestos; reservada: hora y nombre; limpieza: «Dejar libre»', () => {
@@ -907,16 +918,19 @@ describe('TableFloorMapComponent información y movimiento', () => {
       { ...table(4, 480, 0), status: 'cleaning', zone: 'Terraza' },
     ]);
     const seen = tiles().map((tile) => [
-      ...['.status', '.headline'].map((part) => text(tile.querySelector(part))),
+      ...statusOf(tile),
+      text(tile.querySelector('.headline')),
       ...notes(tile),
       text(tile.querySelector('.action')),
     ]);
     expect(seen).toEqual([
       ['Disponible', 'Libre', 'Salón', '4 puestos', 'Abrir'],
       ['Reservada', '8:30 p. m.', 'Familia Rojas', '4 puestos', '+1 reserva', 'Sentar'],
-      ['Reservada · Mañana', '8:30 p. m.', 'Familia Rojas', '4 puestos', 'Sentar'],
+      ['Reservada', 'Mañana', '8:30 p. m.', 'Familia Rojas', '4 puestos', 'Sentar'],
       ['Limpieza', 'Por limpiar', 'Terraza', '4 puestos', 'Dejar libre'],
     ]);
+    expect(tiles()[2].getAttribute('aria-label')).toContain('Reservada · Mañana');
+    expect(tiles().map((tile) => text(tile.querySelector('.strip-note')))).toEqual(['libre', '', '', '']);
     expect(tiles().map((tile) => tile.dataset['tone'])).toEqual(['available', 'reserved', 'reserved', 'cleaning']);
   });
 
@@ -942,7 +956,10 @@ describe('TableFloorMapComponent información y movimiento', () => {
     expect(notes(tile)).toEqual(['Salón']);
     expect(text(tile.querySelector('.customer'))).toBe('Marta R.');
     expect(tile.querySelector('.time')).toBeNull();
-    for (const word of ['$', 'debe', 'sin enviar']) expect(tile.outerHTML).not.toContain(word);
+    // El nombre completo también se lee aquí, donde la mesa no es un botón.
+    expect(tile.getAttribute('role')).toBe('group');
+    expect(tile.getAttribute('aria-label')).toContain('Mesa 1');
+    for (const word of ['$', 'Consumo $', 'sin enviar']) expect(tile.outerHTML).not.toContain(word);
   });
 
   it('Enter y Espacio abren la mesa enfocada; al editar o en «Dejar libre» no', () => {
@@ -976,13 +993,13 @@ describe('TableFloorMapComponent información y movimiento', () => {
       { ...table(4, 480, 0), ...long, zone: 'Zona de eventos del segundo piso' },
       { ...table(5, 640, 0), ...long, status: 'cleaning' },
     ];
-    for (const zoom of [1, 0.8, 0.5]) {
+    for (const zoom of [1, 0.6, 0.4]) {
       render(tables, zoom);
       tiles().forEach((tile, i) => {
         const box = tile.getBoundingClientRect();
         expect(box.width).withContext(`ancho ${i} @${zoom}`).toBeCloseTo(FLOOR_CARD.width * zoom, 0);
         expect(box.height).withContext(`alto ${i} @${zoom}`).toBeCloseTo(FLOOR_CARD.height * zoom, 0);
-        const parts = tile.querySelectorAll('.table-name, .time, .status, .status-rest, .headline, .note, .customer, .waiter, .people, .action');
+        const parts = tile.querySelectorAll('.table-number, .table-name, .time, .live, .status, .status-rest, .headline, .note, .customer, .waiter, .people, .action');
         parts.forEach((part) => {
           const r = part.getBoundingClientRect();
           if (r.width === 0) return;
@@ -997,13 +1014,21 @@ describe('TableFloorMapComponent información y movimiento', () => {
         if (headline && headline.clientWidth > 0) {
           const range = document.createRange();
           range.selectNodeContents(headline);
-          expect(range.getBoundingClientRect().right).withContext(`valor ${i} @${zoom}`).toBeLessThanOrEqual(box.right - 10 * zoom);
+          expect(range.getBoundingClientRect().right).withContext(`valor ${i} @${zoom}`).toBeLessThanOrEqual(box.right - 8 * zoom);
         }
+        // El número tampoco: cabe en la franja y no llega a los datos.
+        const number = document.createRange();
+        number.selectNodeContents(tile.querySelector('.table-number')!);
+        const digits = number.getBoundingClientRect();
+        const info = tile.querySelector('.cell-info')!;
+        expect(digits.left).withContext(`número ${i} @${zoom}`).toBeGreaterThanOrEqual(box.left + 3 * zoom);
+        expect(digits.right).withContext(`número ${i} @${zoom}`).toBeLessThanOrEqual(info.getBoundingClientRect().left);
         // El espacio del botón de acciones queda libre.
         const account = tile.querySelector('.account')?.getBoundingClientRect();
-        if (account?.width) expect(account.right).withContext(`botón ${i} @${zoom}`).toBeLessThanOrEqual(box.right - 50 * zoom);
+        if (account?.width) expect(account.right).withContext(`botón ${i} @${zoom}`).toBeLessThanOrEqual(box.right - 58 * zoom);
         // Las filas no se pisan entre sí.
-        const rows = Array.from(tile.children)
+        expect(info.scrollHeight).withContext(`alto de los datos ${i} @${zoom}`).toBeLessThanOrEqual(info.clientHeight);
+        const rows = Array.from(info.children)
           .map((row) => row.getBoundingClientRect())
           .filter((r) => r.height > 0)
           .sort((a, b) => a.top - b.top);
@@ -1021,28 +1046,117 @@ describe('TableFloorMapComponent información y movimiento', () => {
       return fixture.nativeElement.querySelector('.floor-layer').getAttribute('data-detail');
     };
     expect(level()).toBe('full');
-    map().zoom.set(0.5);
+    map().zoom.set(0.4);
     expect(level()).toBe('far');
     const [tile] = tiles();
     const top = (part: string) => tile.querySelector(part)!.getBoundingClientRect().top;
-    expect(top('.table-name')).toBeLessThan(top('.headline'));
-    expect(top('.headline')).toBeLessThan(top('.status'));
+    expect(text(tile.querySelector('.table-number'))).toBe('1');
+    expect(tile.querySelector('.table-number')!.getBoundingClientRect().right).toBeLessThan(
+      tile.querySelector('.headline')!.getBoundingClientRect().left,
+    );
+    expect(top('.status')).toBeLessThan(top('.headline'));
     for (const hidden of ['.time', '.account', '.notes']) {
       expect(getComputedStyle(tile.querySelector(hidden)!).display).withContext(hidden).toBe('none');
     }
-    for (const zoom of [0.77, 0.75, 0.78, 0.74]) {
+    for (const zoom of [0.58, 0.56, 0.585, 0.55]) {
       map().zoom.set(zoom);
       expect(level()).withContext(`${zoom}`).toBe('far');
     }
-    map().zoom.set(0.8);
+    map().zoom.set(0.6);
     expect(level()).toBe('mid');
     // En el punto más lejano del nivel medio el estado se sigue leyendo.
-    map().zoom.set(0.735);
+    map().zoom.set(0.552);
     expect(level()).toBe('mid');
-    render([occupied(1, account({ to_fire_count: 2 }))], 0.735);
+    render([occupied(1, account({ to_fire_count: 2 }))], 0.552);
     expect(level()).toBe('mid');
-    const size = parseFloat(getComputedStyle(tiles()[0].querySelector('.status')!).fontSize) * 0.735;
+    const size = parseFloat(getComputedStyle(tiles()[0].querySelector('.status')!).fontSize) * 0.552;
     expect(size).toBeGreaterThanOrEqual(10);
+  });
+
+  it('dice qué mesa es aunque dos terminen en el mismo número', () => {
+    const names = ['Mesa 12', 'Mesa 112', 'Terraza 4', 'PW-Mesa 2', 'Barra', 'Terraza cubierta piso dos'];
+    render([
+      ...names.map((name, i) => occupied(i + 1, account(), { name })),
+      occupied(7, account(), { name: 'Mesa 5', zone: 'Salón' }),
+      occupied(8, account(), { name: 'Mesa 5', zone: 'Terraza' }),
+      // Libre ya dice su zona: no se repite.
+      { ...table(9, 0, 300), name: 'mesa 5', zone: 'Patio' },
+    ]);
+    expect(tiles().map((tile) => ['.table-number', '.table-name'].map((part) => text(tile.querySelector(part))))).toEqual([
+      ['12', ''], ['112', ''], ['4', 'Terraza 4'], ['2', 'PW-Mesa 2'], ['Barra', ''], ['TCP', 'Terraza cubierta piso dos'],
+      ['5', 'Salón'], ['5', 'Terraza'], ['5', ''],
+    ]);
+    tiles().forEach((tile, i) => {
+      const { name } = map().cells()[i].table;
+      expect(tile.getAttribute('aria-label')).toContain(name);
+      expect(tile.querySelector('.table-number')!.getAttribute('title')).toBe(name);
+    });
+    expect(tiles()[7].getAttribute('aria-label')).toContain('Zona: Terraza');
+  });
+
+  it('abre con la misma forma de cerca: franja, estado, valor, consumo, por persona y cliente', () => {
+    render([occupied(1, account())], 0.6);
+    expect(map().detail()).toBe('mid');
+    for (const part of ['.table-number', '.time', '.status', '.headline', '.note:first-child', '.note:last-child', '.customer', '.crew']) {
+      expect(tiles()[0].querySelector(part)!.getBoundingClientRect().width).withContext(part).toBeGreaterThan(0);
+    }
+  });
+
+  it('los comensales por QR y el pago pendiente se ven en la franja', () => {
+    const live = { active_devices: 3, payment_state: 'pending' } as unknown as AdminTablesLivePayload;
+    fixture.componentRef.setInput('liveCounts', new Map([[10, live]]));
+    render([occupied(1, account()), occupied(2, account())]);
+    const [first, second] = tiles();
+    expect(text(first.querySelector('.cell-strip .live'))).toBe('3');
+    expect(first.querySelector('[title="Pago pendiente"]')).not.toBeNull();
+    expect(second.querySelector('.live')).toBeNull();
+  });
+
+  it('la letra blanca de la franja se lee en todos los colores, claros, oscuros y de cualquier tema', () => {
+    const luminance = (tile: Element, color: string) => {
+      const probe = tile.appendChild(document.createElement('i'));
+      probe.style.color = color;
+      const paint = document.createElement('canvas').getContext('2d')!;
+      paint.fillStyle = getComputedStyle(probe).color;
+      paint.fillRect(0, 0, 1, 1);
+      probe.remove();
+      const [r, g, b] = Array.from(paint.getImageData(0, 0, 1, 1).data)
+        .map((v) => v / 255)
+        .map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const contrast = (a: number, b: number) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    const check = (theme: string) => {
+      for (const tile of tiles()) {
+        const at = `${theme}, ${tile.dataset['tone']}`;
+        const letter = luminance(tile, 'var(--cell-strip-text)');
+        expect(letter).withContext(at).toBeCloseTo(1, 2);
+        // Donde va el tiempo, texto pequeño; arriba, solo el número grande.
+        expect(contrast(letter, luminance(tile, 'var(--cell-strip)'))).withContext(at).toBeGreaterThanOrEqual(4.5);
+        expect(contrast(letter, luminance(tile, 'var(--cell-strip-top)'))).withContext(at).toBeGreaterThanOrEqual(3);
+      }
+    };
+    render([
+      occupied(1, account({ in_kitchen_count: 1 })),
+      occupied(2, account({ to_deliver_count: 1 })),
+      occupied(3, account()),
+      occupied(4, account({}, { payment_state: 'paid', balance_due: 0 })),
+      occupied(5, account({}, { payment_state: 'credit' })),
+      ...(['available', 'reserved', 'cleaning'] as const).map((status, i) => ({ ...table(6 + i, i * 174, 300), status })),
+    ]);
+    expect(new Set(tiles().map((tile) => tile.dataset['tone'])).size).toBe(8);
+    const host = fixture.nativeElement as HTMLElement;
+    const TONES = ['error', 'success', 'warning', 'info', 'purple-500', 'text-secondary'];
+    const paintWith = (colors: string[], muted: string) => {
+      TONES.forEach((name, i) => host.style.setProperty(`--color-${name}`, colors[i]));
+      host.style.setProperty('--color-muted-rgb', muted);
+    };
+    paintWith(['#ef4444', '#22c55e', '#fb923c', '#3b82f6', '#a855f7', '#526072'], '148, 163, 184');
+    check('claro');
+    paintWith(['#ef4444', '#22c55e', '#fb923c', '#60a5fa', '#a855f7', '#9aa6b2'], '154, 166, 178');
+    check('oscuro');
+    paintWith(['#fca5a5', '#bef264', '#fde047', '#67e8f9', '#f0abfc', '#e2e8f0'], '226, 232, 240');
+    check('tema muy claro');
   });
 
   it('la rueda acerca más que antes y desplazarse de lado no mueve el mapa', () => {
@@ -1993,6 +2107,83 @@ describe('TableFloorMapComponent información y movimiento', () => {
       expect(map().zoom()).toBeLessThan(0.6);
       expect(map().isMoving()).toBeFalse();
     });
+  });
+});
+
+// T97 — la mesa se ve cerca de 30 % más grande y el plano nunca abre de lejos.
+describe('TableFloorMapComponent al abrir', () => {
+  /** Medidas de antes: mesa de 216 × 172, factor 1,44, abría entre 60 % y 100 %. */
+  const before = (places: Array<[number, number]>, width: number, height: number) => {
+    const span = (axis: 0 | 1, card: number) => {
+      const at = places.map((place) => place[axis] * 1.44);
+      return Math.max(...at) - Math.min(...at) + card;
+    };
+    const fit = Math.min((width - 40) / span(0, 216), (height - 92) / span(1, 172));
+    const zoom = Math.max(0.6, Math.min(1, fit));
+    return { width: 216 * zoom, height: 172 * zoom, fits: fit >= 0.6 };
+  };
+  const PLACES: Record<string, (i: number, columns: number) => [number | null, number | null]> = {
+    'ubicadas a mano': (i, columns) => [13 + (i % columns) * 190 + (i % 3) * 5, 7 + Math.floor(i / columns) * 155],
+    'sin ubicar': () => [null, null],
+    mezcladas: (i, columns) => (i % 3 === 0 ? [null, null] : [(i % columns) * 174, Math.floor(i / columns) * 140]),
+  };
+
+  beforeEach(async () => {
+    await TestBed.configureTestingModule({
+      imports: [TableFloorMapComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        ...DATA_PROVIDERS,
+        { provide: AdminTablesSseService, useValue: { paidSessionIds: signal(new Set()) } },
+        { provide: TablesService, useValue: jasmine.createSpyObj('TablesService', ['releaseTable']) },
+        { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error']) },
+        { provide: AuthFacade, useValue: { userPermissions: signal<string[]>([]) } },
+      ],
+    }).compileComponents();
+  });
+
+  for (const [name, placeOf] of Object.entries(PLACES)) {
+    for (const count of [4, 40, 168]) {
+      it(`${count} mesas ${name}: abre cerca, más grande que antes y sin montar una mesa sobre otra`, () => {
+        for (const [width, height] of [[360, 420], [390, 520], [768, 720], [1280, 560], [1920, 800]]) {
+          const fixture = TestBed.createComponent(TableFloorMapComponent);
+          const host = fixture.nativeElement as HTMLElement;
+          host.style.cssText = `display:block;position:fixed;top:0;left:0;width:${width}px;max-width:none;--floor-map-height:${height}px`;
+          const saved = Array.from({ length: count }, (_, i) => table(i + 1, ...placeOf(i, count === 4 ? 2 : 12)));
+          fixture.componentRef.setInput('tables', saved);
+          fixture.detectChanges();
+          const map = fixture.componentInstance;
+          const at = `${width} px`;
+          expect(host.querySelector('.floor-viewport')!.clientWidth).toBe(width);
+          expect(['mid', 'full']).withContext(at).toContain(map.detail());
+          expect(map.zoom()).withContext(at).toBeGreaterThanOrEqual(0.6);
+
+          const old = before(map.cells().map(({ x, y }) => [x, y]), width, height);
+          const boxes = Array.from(host.querySelectorAll('.table-cell')).map((tile) => tile.getBoundingClientRect());
+          for (const side of ['width', 'height'] as const) {
+            const growth = boxes[0][side] / old[side];
+            expect(growth).withContext(`${side}, ${at}`).toBeGreaterThanOrEqual(old.fits ? 0.99 : 1.2);
+            expect(growth).withContext(`${side}, ${at}`).toBeLessThanOrEqual(1.4);
+          }
+          const overlaps = boxes.some((a, i) =>
+            boxes.slice(i + 1).some((b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom),
+          );
+          expect(overlaps).withContext(at).toBeFalse();
+          // Lo guardado no cambia por dibujarlo más grande.
+          for (const { table: row, x, y } of map.cells()) {
+            if (row.pos_x !== null) expect([x, y]).toEqual([row.pos_x!, row.pos_y!]);
+          }
+          fixture.destroy();
+        }
+      });
+    }
+  }
+
+  it('al 100 % cada mesa mide entre 20 y 40 % más que antes', () => {
+    for (const growth of [FLOOR_CARD.width / 216, FLOOR_CARD.height / 172]) {
+      expect(growth).toBeGreaterThanOrEqual(1.2);
+      expect(growth).toBeLessThanOrEqual(1.4);
+    }
   });
 });
 

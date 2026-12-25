@@ -147,7 +147,7 @@
             <div class="name">{{ row.name }}</div>
             <div class="meta">
               @if (row.product_type) {
-                <span class="type">{{ row.product_type }}</span>
+                <span class="type">{{ productTypeLabel(row.product_type) }}</span>
               }
               <!-- Con dos o más variantes distintas elegidas: «desde» la menor. -->
               @let listPromo = rowListPromoPrice(row);
@@ -175,9 +175,9 @@
               #rowQty
               size="sm"
               [min]="0"
-              [value]="quantityOf(row.id)"
+              [value]="shownQuantityOf(row.id)"
               [editable]="true"
-              (valueChange)="setQty(row, $event); rowQty.syncToValue()"
+              (valueChange)="onRowQuantity(row, $event, rowQty)"
             ></app-quantity-control>
           </div>
 
@@ -329,7 +329,7 @@
         [ctaLabel]="submitLabel()"
         ctaIcon="plus"
         [ctaLoading]="loading()"
-        [ctaDisabled]="!hasItems() || hasMissingVariant()"
+        [ctaDisabled]="!hasItems() || hasMissingVariant() || hasPendingAdds()"
         (quantityChange)="onDetailQuantity($event)"
         (remove)="onDetailRemove($event)"
         (closed)="closeDetails()"
@@ -393,7 +393,7 @@
             [fullWidth]="true"
             customClasses="!h-12 sm:!h-[3.25rem]"
             [loading]="loading()"
-            [disabled]="!hasItems() || hasMissingVariant()"
+            [disabled]="!hasItems() || hasMissingVariant() || hasPendingAdds()"
             (clicked)="onSubmit()"
           >
             <app-icon slot="icon" name="plus" [size]="18"></app-icon>
