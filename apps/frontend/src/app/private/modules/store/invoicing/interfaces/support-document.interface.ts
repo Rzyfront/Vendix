@@ -324,7 +324,8 @@ export interface CreatePurchaseOrderSupportDocumentDto {
   payment_form: '1' | '2';
   payment_means_code?: string;
   notes?: string;
-  withholding_amount?: number;
+  /** Lista vacía = ninguna; ausente = según la configuración fiscal. */
+  withholding_concept_ids?: number[];
   items: SupportDocumentItemDto[];
   client_request_id?: string;
   emit_immediately?: boolean;

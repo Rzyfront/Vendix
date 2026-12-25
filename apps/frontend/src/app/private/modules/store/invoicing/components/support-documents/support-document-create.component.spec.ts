@@ -609,6 +609,69 @@ describe('SupportDocumentCreateComponent — OC mode (QUI-684)', () => {
     );
   });
 
+  it('corregir conserva todos los impuestos de cada línea', () => {
+    const editing = {
+      id: 30,
+      status: 'rejected',
+      invoice_type: 'support_document',
+      supplier_id: 5,
+      issue_date: '2026-12-10T00:00:00.000Z',
+      payment_form: '1',
+      invoice_items: [
+        { id: 1, description: 'Licor', quantity: '0.5000', unit_price: '2000000', discount_amount: '0', tax_amount: '270000' },
+        { id: 2, description: 'Flete', quantity: 1, unit_price: '100000', discount_amount: '0', tax_amount: '8000' },
+      ],
+      invoice_taxes: [
+        { invoice_item_id: 1, tax_name: 'IVA', tax_rate: '19.00', tax_type: 'iva', tax_amount: '190000' },
+        { invoice_item_id: 1, tax_name: 'INC', tax_rate: '8.00', tax_type: 'inc', tax_amount: '80000' },
+        { invoice_item_id: 2, tax_name: 'INC', tax_rate: '8.00', tax_type: 'inc', tax_amount: '8000' },
+      ],
+    } as unknown as SupportDocumentDetail;
+    const f = setup(null, null, { inputs: { editing } });
+    const c = f.componentInstance;
+
+    expect(text(f)).toContain('IVA 19 % + INC 8 %');
+    expect(c.totals().tax).toBe(278000);
+    expect(c.submitDisabled()).toBeFalse();
+    c.form.patchValue({ issue_date: '2026-12-11' });
+    c.onSubmit();
+
+    const [, dto] = service.update.calls.mostRecent().args;
+    expect(dto.items[0].taxes).toEqual([
+      { tax_name: 'IVA', tax_rate: 19, tax_type: 'iva' },
+      { tax_name: 'INC', tax_rate: 8, tax_type: 'inc' },
+    ]);
+    expect(dto.items[1].taxes).toEqual([{ tax_name: 'INC', tax_rate: 8, tax_type: 'inc' }]);
+  });
+
+  it('avisa que una retención escrita a mano se reemplaza al guardar', () => {
+    const editing = {
+      id: 30,
+      status: 'rejected',
+      supplier_id: 5,
+      issue_date: '2026-12-10T00:00:00.000Z',
+      withholding_amount: '100000',
+      supplier_withholdings: null,
+      invoice_items: [],
+      invoice_taxes: [],
+    } as unknown as SupportDocumentDetail;
+    const f = setup(null, null, { inputs: { editing } });
+    expect(text(f)).toContain('$100000 de retención escritos a mano');
+  });
+
+  it('desde una orden de compra elige la retención por concepto, no por monto', () => {
+    const f = setup(draftFixture());
+    const c = f.componentInstance;
+    expect(text(f)).not.toContain('Retenciones aplicadas');
+    c.form.patchValue({ withholding_mode: 'choose' });
+    c.form.patchValue({ withholding_pick: 7 });
+    expect(c.totals()).toEqual({ subtotal: 100000, tax: 19000, total: 119000, payable: 115000 });
+    c.onSubmit();
+    const [, dto] = service.createFromPurchaseOrder.calls.mostRecent().args;
+    expect(dto.withholding_concept_ids).toEqual([7]);
+    expect('withholding_amount' in dto).toBeFalse();
+  });
+
   it('la nota de ajuste avisa las declaraciones cerradas y no pide retención', () => {
     const f = setup(null, null, {
       inputs: { adjustmentOf: { id: 100, invoice_number: 'DS100', supplier_id: 5 } },

@@ -189,9 +189,14 @@ export class SupportDocumentsService {
       where: { id },
       data: { supplier_attachment_key: key },
     });
-    // El anterior se borra solo cuando el nuevo ya quedó guardado.
+    // El anterior se borra solo cuando el nuevo ya quedó guardado, y nunca si la
+    // DIAN ya aceptó el documento: es parte de su respaldo.
     const previous = document.supplier_attachment_key;
-    if (previous && previous !== key) {
+    if (previous && document.status === 'accepted') {
+      this.logger.log(
+        `Support document #${id}: attachment replaced after acceptance; previous kept at ${previous}`,
+      );
+    } else if (previous && previous !== key) {
       await this.s3.deleteFile(previous).catch((error: Error) =>
         this.logger.warn(
           `Previous attachment of support document #${id} not deleted: ${error?.message}`,
@@ -238,6 +243,7 @@ export class SupportDocumentsService {
       },
       select: {
         id: true,
+        status: true,
         supplier_id: true,
         organization_id: true,
         accounting_entity_id: true,

@@ -94,8 +94,8 @@ interface FailurePolicyOption {
         label="Documentos soporte"
         [description]="
           supportAutoEmit()
-            ? 'Al crear un documento soporte, Vendix lo envía a la DIAN.'
-            : 'El documento soporte queda en borrador y lo envías desde su detalle.'
+            ? 'Al crear un documento soporte o su nota de ajuste, Vendix lo envía a la DIAN.'
+            : 'El documento soporte y su nota de ajuste quedan en borrador y los envías desde su detalle.'
         "
         [disabled]="saving()"
         [ngModel]="supportAutoEmit()"

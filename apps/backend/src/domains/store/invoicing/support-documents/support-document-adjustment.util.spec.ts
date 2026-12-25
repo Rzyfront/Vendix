@@ -1,5 +1,6 @@
 import {
   adjustPayable,
+  adjustmentPayableReduction,
   adjustmentWithholdingLines,
   adjustmentWithholdingScalar,
 } from './support-document-adjustment.util';
@@ -52,6 +53,18 @@ describe('nota de ajuste al documento soporte', () => {
     expect(
       adjustmentWithholdingScalar({ subtotal_amount: 500, tax_amount: 0 }, original),
     ).toBe(34.25);
+  });
+
+  it('no deja deuda en un documento anterior, cuya cuenta nació sin restar la retención', () => {
+    const note = { total_amount: 1_190_000, withholding_amount: 40_000 };
+    // Anterior: el documento no descontó nada y la retención se registró aparte.
+    expect(Number(adjustmentPayableReduction(note, 0, [40_000]))).toBe(1_190_000);
+    // Anterior, con un valor escrito a mano distinto del registrado.
+    expect(Number(adjustmentPayableReduction(note, 100_000, [40_000]))).toBe(1_090_000);
+    // Actual: la cuenta nació neta.
+    expect(Number(adjustmentPayableReduction(note, 40_000, [40_000]))).toBe(1_150_000);
+    // Sin desglose registrado manda el valor de la nota.
+    expect(Number(adjustmentPayableReduction(note, 40_000, []))).toBe(1_150_000);
   });
 
   it('baja la cuenta por pagar y separa lo ya pagado de más', () => {

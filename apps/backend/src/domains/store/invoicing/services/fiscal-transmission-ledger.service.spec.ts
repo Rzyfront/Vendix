@@ -97,6 +97,39 @@ describe('FiscalTransmissionLedgerService', () => {
     ).rejects.toMatchObject({ errorCode: 'FISCAL_IDEMPOTENCY_CONFLICT' });
   });
 
+  it('un envío sin respuesta guarda su propia llave para consultarla después', async () => {
+    const updateMany = jest.fn().mockResolvedValue({ count: 1 });
+    const { service } = createService({
+      fiscal_transmissions: { updateMany },
+      fiscal_evidences: { createMany: jest.fn() },
+    });
+    await service.markUnanswered(100, new Error('timeout'), {
+      success: false,
+      tracking_id: 'nuevo',
+      cuds: 'nuevo',
+    } as never);
+    expect(updateMany.mock.calls[0][0].data).toMatchObject({ transmission_status: 'error' });
+    expect(updateMany.mock.calls[1][0].data).toMatchObject({ cuds: 'nuevo' });
+  });
+
+  it('reservar la aceptación deja la evidencia con la que se puede terminar', async () => {
+    const updateMany = jest.fn().mockResolvedValue({ count: 1 });
+    const { service } = createService({
+      fiscal_transmissions: { updateMany },
+      fiscal_evidences: { createMany: jest.fn() },
+    });
+    await expect(
+      service.claimAcceptance(100, { cuds: 'k', tracking_id: 't' }),
+    ).resolves.toBe(true);
+    expect(updateMany.mock.calls[0][0].data).toMatchObject({
+      transmission_status: 'accepted',
+      dian_status: 'accepted',
+      accepted_at: expect.any(Date),
+      cuds: 'k',
+      tracking_id: 't',
+    });
+  });
+
   // QUI-1382: el documento soporte rechazado se corrige y conserva su fila.
   it('accepts a corrected payload only when the transmission was rejected', async () => {
     const row = (transmission_status: string) => ({

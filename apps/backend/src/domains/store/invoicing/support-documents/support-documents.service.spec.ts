@@ -106,6 +106,17 @@ describe('SupportDocumentsService', () => {
     expect(s3.deleteFile).toHaveBeenCalledWith('viejo.pdf');
   });
 
+  it('conserva el soporte anterior si la DIAN ya aceptó el documento', async () => {
+    const { service, s3 } = setup({ document: { ...document, status: 'accepted' } });
+    await service.uploadAttachment(9, {
+      buffer: Buffer.from('x'),
+      mimetype: 'application/pdf',
+      originalname: 'nuevo.pdf',
+    } as never);
+    expect(s3.uploadFile).toHaveBeenCalled();
+    expect(s3.deleteFile).not.toHaveBeenCalled();
+  });
+
   it('rechaza otros archivos y documentos de otra tienda', async () => {
     const file = { buffer: Buffer.from('x'), mimetype: 'text/html', originalname: 'a.html' };
     const { service, s3 } = setup();

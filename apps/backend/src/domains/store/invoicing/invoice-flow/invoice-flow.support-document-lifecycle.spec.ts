@@ -311,7 +311,12 @@ describe('InvoiceFlowService.confirmSupportDocument — documento en proceso (QU
     ...overrides,
   });
 
-  const setup = (invoice: InvoiceRow, status: Record<string, unknown>, claimed = true) => {
+  const setup = (
+    invoice: InvoiceRow,
+    status: Record<string, unknown>,
+    claimed = true,
+    transmission: InvoiceRow = { id: 800 },
+  ) => {
     const provider = {
       checkStatus: jest.fn().mockResolvedValue({ tracking_id: 't', ...status }),
       sendSupportDocument: jest.fn(),
@@ -321,7 +326,7 @@ describe('InvoiceFlowService.confirmSupportDocument — documento en proceso (QU
       invoices: { findFirst: jest.fn().mockResolvedValue(invoice), updateMany },
     };
     const ledger = {
-      findInvoiceTransmission: jest.fn().mockResolvedValue({ id: 800 }),
+      findInvoiceTransmission: jest.fn().mockResolvedValue(transmission),
       claimAcceptance: jest.fn().mockResolvedValue(claimed),
       markError: jest.fn(),
       markRejected: jest.fn(),
@@ -394,6 +399,89 @@ describe('InvoiceFlowService.confirmSupportDocument — documento en proceso (QU
     });
     await expect(service.confirmSupportDocument(9)).resolves.toMatchObject({ outcome: 'in_process' });
     expect(updateMany).not.toHaveBeenCalled();
+  });
+
+  describe('reenvío sin respuesta: el documento conserva el rechazo anterior', () => {
+    const resent = () =>
+      inProcess({
+        status: 'rejected',
+        dian_status: 'rejected',
+        cufe: 'cuds-viejo',
+        provider_response: { provider_data: { dian_status_code: '99' } },
+      });
+    const unanswered = {
+      id: 800,
+      transmission_status: 'error',
+      error_code: 'FISCAL_TRANSMISSION_ERROR',
+      cuds: 'cuds-nuevo',
+      sent_at: new Date(Date.now() - HOUR),
+      provider_response: { cuds: 'cuds-nuevo', xml_document: '<nuevo/>' },
+    };
+
+    it('antes de corregir pregunta por el último envío; si se aceptó, no se corrige', async () => {
+      const { service, provider, ledger, updateMany, apply } = setup(
+        resent(),
+        { status: 'accepted', provider_data: { dian_status_code: '00' } },
+        true,
+        unanswered,
+      );
+      const error = await captureError(service.assertSupportCorrectable(9));
+      expect(body(error).message).toMatch(/nota de ajuste/i);
+      expect(provider.checkStatus).toHaveBeenCalledWith('cuds-nuevo', expect.anything());
+      expect(updateMany.mock.calls[0][0].data).toMatchObject({ status: 'sent', cufe: 'cuds-nuevo' });
+      expect(ledger.claimAcceptance).toHaveBeenCalledWith(
+        800,
+        expect.objectContaining({ cuds: 'cuds-nuevo' }),
+      );
+      expect(apply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider_response: expect.objectContaining({
+            cuds: 'cuds-nuevo',
+            xml_document: '<nuevo/>',
+          }),
+        }),
+      );
+    });
+
+    it('si la DIAN aún no responde por él, no deja corregir', async () => {
+      const { service, updateMany } = setup(
+        resent(),
+        { status: 'pending', provider_data: { dian_status_code: '98' } },
+        true,
+        unanswered,
+      );
+      const error = await captureError(service.assertSupportCorrectable(9));
+      expect(body(error).error_code).toBe('FISCAL_SEND_IN_PROGRESS');
+      expect(updateMany).not.toHaveBeenCalled();
+    });
+
+    it('si ya se confirmó que la DIAN no lo tiene, se corrige sin volver a preguntar', async () => {
+      const { service, provider } = setup(resent(), {}, true, {
+        ...unanswered,
+        error_code: 'DIAN_DOCUMENT_NOT_FOUND',
+      });
+      await expect(service.assertSupportCorrectable(9)).resolves.toBeUndefined();
+      expect(provider.checkStatus).not.toHaveBeenCalled();
+    });
+  });
+
+  it('un reenvío no transmite si el documento se corrigió mientras se preparaba', async () => {
+    const { service, updateMany, ledger } = setup(inProcess({ status: 'rejected' }), {});
+    const release = jest.fn();
+    (ledger as Record<string, unknown>).releaseSubmission = release;
+    updateMany.mockResolvedValue({ count: 0 });
+    const claim = (
+      service as unknown as {
+        claimSupportResend(i: InvoiceRow, s: null, t: number): Promise<void>;
+      }
+    ).claimSupportResend.bind(service);
+    const error = await captureError(claim({ id: 9, updated_at: new Date(5) }, null, 800));
+    expect(body(error).error_code).toBe('INVOICING_REJECTED_CORRECTION_001');
+    expect(updateMany.mock.calls[0][0].where.updated_at).toEqual({
+      gte: new Date(5),
+      lt: new Date(6),
+    });
+    expect(release).toHaveBeenCalledWith(800);
   });
 
   it('un aceptado no se corrige: se ajusta con una nota', async () => {

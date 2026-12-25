@@ -5,6 +5,8 @@ import {
   buildWithholdingAccountRole,
 } from '../../../../common/interfaces/withholding-breakdown.interface';
 
+import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
+
 type Money = Prisma.Decimal | number | string | null | undefined;
 
 const dec = (value: Money) => new Prisma.Decimal(value ?? 0);
@@ -83,6 +85,63 @@ export function adjustmentWithholdingLines(
       },
     ];
   });
+}
+
+/**
+ * Cuánto baja la cuenta por pagar: lo devuelto menos la parte de la retención
+ * que esa cuenta sí había descontado. Antes de QUI-1382 nacía con el valor
+ * retenido que traía el documento, sin la retención registrada al aceptarlo;
+ * restarle solo el neto dejaba una deuda que no existe.
+ */
+export function adjustmentPayableReduction(
+  note: { total_amount: Money; withholding_amount: Money },
+  /** Lo que el documento original descontó al crear su cuenta por pagar. */
+  deducted: Money,
+  /** Lo que el documento original dejó registrado como retenido. */
+  practiced: Money[],
+): Prisma.Decimal {
+  const registered = practiced.reduce<Prisma.Decimal>(
+    (sum, amount) => sum.plus(dec(amount)),
+    dec(0),
+  );
+  const returned = registered.greaterThan(0)
+    ? dec(note.withholding_amount).times(dec(deducted)).div(registered)
+    : dec(note.withholding_amount);
+  return Prisma.Decimal.max(
+    0,
+    dec(note.total_amount).minus(returned).toDecimalPlaces(2),
+  );
+}
+
+/** Entre todas sus notas no se puede devolver más de lo que se compró. */
+export async function assertAdjustmentFitsOriginal(
+  prisma: {
+    invoices: {
+      aggregate(args: any): Promise<{ _sum: { total_amount?: Money } }>;
+    };
+  },
+  original: { id: number; invoice_number: string | null; total_amount: Money },
+  total: Money,
+  note_id?: number,
+): Promise<void> {
+  const earlier = await prisma.invoices.aggregate({
+    where: {
+      related_invoice_id: original.id,
+      invoice_type: 'support_adjustment_note',
+      status: { notIn: ['cancelled', 'voided'] },
+      ...(note_id ? { id: { not: note_id } } : {}),
+    },
+    _sum: { total_amount: true },
+  });
+  const left = dec(original.total_amount).minus(dec(earlier._sum.total_amount));
+  if (dec(total).lessThanOrEqualTo(left)) return;
+  throw new VendixHttpException(
+    ErrorCodes.INVOICING_VALIDATE_001,
+    left.greaterThan(0)
+      ? `La nota supera lo que queda por ajustar del documento ${original.invoice_number}: $${left.toFixed(2)}.`
+      : `El documento ${original.invoice_number} ya fue ajustado por completo.`,
+    { related_invoice_id: original.id, available: left.toFixed(2) },
+  );
 }
 
 /** Cómo queda la cuenta por pagar de la compra después de la nota. */

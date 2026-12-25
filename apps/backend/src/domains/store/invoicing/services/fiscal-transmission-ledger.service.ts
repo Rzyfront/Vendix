@@ -229,9 +229,13 @@ export class FiscalTransmissionLedgerService {
 
   /**
    * Un único llamador puede aplicar el resultado de un documento en proceso:
-   * dos consultas a la vez no contabilizan la compra dos veces.
+   * dos consultas a la vez no contabilizan la compra dos veces. Guarda la llave
+   * aceptada para poder terminar si el proceso se corta enseguida.
    */
-  async claimAcceptance(transmission_id: number): Promise<boolean> {
+  async claimAcceptance(
+    transmission_id: number,
+    accepted: { cuds: string; tracking_id: string },
+  ): Promise<boolean> {
     const result = await this.prisma
       .withoutScope()
       .fiscal_transmissions.updateMany({
@@ -239,9 +243,45 @@ export class FiscalTransmissionLedgerService {
           id: transmission_id,
           transmission_status: { notIn: ['accepted', 'cancelled'] },
         },
-        data: { transmission_status: 'accepted', updated_at: new Date() },
+        data: {
+          ...accepted,
+          transmission_status: 'accepted',
+          dian_status: 'accepted',
+          accepted_at: new Date(),
+          updated_at: new Date(),
+        },
       });
     return result.count === 1;
+  }
+
+  /** Suelta una reserva que no llegó a transmitirse. */
+  async releaseSubmission(transmission_id: number): Promise<void> {
+    await this.prisma.withoutScope().fiscal_transmissions.updateMany({
+      where: { id: transmission_id, transmission_status: 'submitted' },
+      data: { transmission_status: 'rejected', updated_at: new Date() },
+    });
+  }
+
+  /**
+   * La DIAN no respondió: pudo haber aceptado el documento. Guarda la llave y el
+   * XML de ESTE intento para preguntarle por él antes de cambiar nada.
+   */
+  async markUnanswered(
+    transmission_id: number,
+    error: unknown,
+    response: ProviderResponse,
+  ): Promise<void> {
+    await this.markError(transmission_id, error);
+    await this.prisma.withoutScope().fiscal_transmissions.updateMany({
+      where: { id: transmission_id, transmission_status: 'error' },
+      data: {
+        tracking_id: response.tracking_id,
+        cuds: response.cuds,
+        qr_code: response.qr_code,
+        xml_document: response.xml_document,
+        provider_response: this.providerEvidence(response),
+      },
+    });
   }
 
   async findInvoiceTransmission(invoice: { id: number; organization_id: number }) {

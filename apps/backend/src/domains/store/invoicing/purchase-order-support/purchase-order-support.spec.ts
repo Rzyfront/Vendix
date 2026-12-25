@@ -601,6 +601,16 @@ describe('PurchaseOrderSupportDocumentService (QUI-684)', () => {
       expect(invoicingCreateIdem).not.toHaveBeenCalled();
     });
 
+    it('lleva los conceptos de retención elegidos', async () => {
+      await service.createFromPurchaseOrder(40, {
+        ...body(),
+        withholding_concept_ids: [7],
+      } as any);
+      expect(invoicingCreate.mock.calls[0][0]).toMatchObject({
+        withholding_concept_ids: [7],
+      });
+    });
+
     it('con client_request_id usa createIdempotently y propaga purchase_order_id', async () => {
       const key = '3dd5fe96-659c-4ef7-b489-753007e411ca';
       const result = await service.createFromPurchaseOrder(

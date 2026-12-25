@@ -34,7 +34,7 @@ import {
   PAYMENT_FORM_CREDIT,
   PAYMENT_MEANS_OPTIONS,
 } from '../invoice-create/invoice-dian-catalogs';
-import type { InvoiceItem } from '../../interfaces/invoice.interface';
+import type { InvoiceItem, InvoiceTax } from '../../interfaces/invoice.interface';
 import type {
   CreateSupportDocumentDto,
   PurchaseOrderSupportDraft,
@@ -325,18 +325,7 @@ const DUE_DATE_CODES = new Set(['DUE_DATE_REQUIRED', 'DUE_DATE_BEFORE_ISSUE']);
           </div>
         }
 
-        @if (isPoMode()) {
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <app-input
-              size="lg"
-              label="Retenciones aplicadas"
-              [currency]="true"
-              formControlName="withholding_amount"
-              [control]="form.controls['withholding_amount']"
-              placeholder="0"
-            ></app-input>
-          </div>
-        } @else if (!isAdjustment()) {
+        @if (!isPoMode() && !isAdjustment()) {
           <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
             <app-selector
               size="lg"
@@ -422,7 +411,8 @@ const DUE_DATE_CODES = new Set(['DUE_DATE_REQUIRED', 'DUE_DATE_BEFORE_ISSUE']);
                     formControlName="quantity"
                     [control]="item.get('quantity')"
                     [required]="true"
-                    min="1"
+                    min="0.0001"
+                    step="any"
                   ></app-input>
                   <app-input
                     size="lg"
@@ -439,15 +429,15 @@ const DUE_DATE_CODES = new Set(['DUE_DATE_REQUIRED', 'DUE_DATE_BEFORE_ISSUE']);
                     formControlName="discount_amount"
                     [control]="item.get('discount_amount')"
                   ></app-input>
-                  @if (isPoMode()) {
+                  @if (isPoMode() || lineRates(item.value).length > 1) {
                     <app-input
                       size="lg"
-                      label="IVA"
+                      [label]="isPoMode() ? 'IVA' : 'Impuestos'"
                       [currency]="true"
                       formControlName="tax_amount"
                       [control]="item.get('tax_amount')"
                       [readonly]="true"
-                      helperText="Según las tarifas de la OC"
+                      [helperText]="isPoMode() ? 'Según las tarifas de la OC' : ratesLabel(item.value)"
                     ></app-input>
                   } @else {
                     <app-selector
@@ -470,7 +460,7 @@ const DUE_DATE_CODES = new Set(['DUE_DATE_REQUIRED', 'DUE_DATE_BEFORE_ISSUE']);
           }
         </div>
 
-        @if (!isPoMode() && !isAdjustment()) {
+        @if (!isAdjustment()) {
           <section class="space-y-3" aria-label="Retenciones" data-testid="withholdings">
             @if (canUseAutomaticWithholding()) {
               <app-selector
@@ -480,6 +470,11 @@ const DUE_DATE_CODES = new Set(['DUE_DATE_REQUIRED', 'DUE_DATE_BEFORE_ISSUE']);
                 [options]="withholdingModeOptions"
                 [disabled]="submitting()"
               ></app-selector>
+            }
+            @if (handWrittenWithholding(); as amount) {
+              <p class="text-xs text-warning" role="alert" data-testid="hand-written-withholding">
+                Este documento tenía {{ amount | currency }} de retención escritos a mano. Al guardar se cambian por lo que elijas aquí.
+              </p>
             }
             @if (!choosingWithholdings()) {
               <p class="text-xs text-text-secondary" role="note">
@@ -541,6 +536,12 @@ const DUE_DATE_CODES = new Set(['DUE_DATE_REQUIRED', 'DUE_DATE_BEFORE_ISSUE']);
               <span class="text-text-secondary">Total del documento soporte</span>
               <span class="font-medium text-text-primary">{{ documentTotal() | currency }}</span>
             </div>
+            @if (withholdingLines().length > 0) {
+              <div class="flex justify-between">
+                <span class="text-text-secondary">A pagar al proveedor</span>
+                <span class="font-medium text-text-primary">{{ totals().payable | currency }}</span>
+              </div>
+            }
           </div>
         }
 
@@ -855,16 +856,26 @@ export class SupportDocumentCreateComponent {
           (Number(line['quantity']) || 0) * (Number(line['unit_price']) || 0) -
             (Number(line['discount_amount']) || 0),
         );
+        const rates = this.lineRates(line);
+        // Desde una orden de compra, o con varios impuestos, mandan sus tarifas.
+        const tax =
+          this.isPoMode() || rates.length > 1
+            ? lineTaxFromRates(line, rates)
+            : round2((base * (Number(line['tax_rate']) || 0)) / 100);
         return {
           subtotal: round2(sum.subtotal + base),
-          tax: round2(
-            sum.tax + round2((base * (Number(line['tax_rate']) || 0)) / 100),
-          ),
+          tax: round2(sum.tax + tax),
         };
       },
       { subtotal: 0, tax: 0 },
     );
   });
+  /** Retención sin concepto de un documento anterior a QUI-1382. */
+  readonly handWrittenWithholding = computed(() =>
+    this.canUseAutomaticWithholding()
+      ? Number(this.editing()?.withholding_amount) || 0
+      : 0,
+  );
   /** Vista previa: el servidor recalcula con la misma tarifa al guardar. */
   readonly withholdingLines = computed(() => {
     if (this.isAdjustment() || !this.choosingWithholdings()) return [];
@@ -936,7 +947,6 @@ export class SupportDocumentCreateComponent {
       expense_account_code: [''],
       withholding_mode: ['auto'],
       withholding_pick: [null as number | null],
-      withholding_amount: [0],
       notes: [''],
       items: this.fb.array([]),
     });
@@ -1121,7 +1131,7 @@ export class SupportDocumentCreateComponent {
   private buildItemGroup(v?: Partial<PurchaseOrderSupportDraftItem>): FormGroup {
     return this.fb.group({
       description: [v?.description ?? '', [Validators.required, Validators.minLength(2)]],
-      quantity: [v?.quantity ?? 1, [Validators.required, Validators.min(1)]],
+      quantity: [v?.quantity ?? 1, [Validators.required, Validators.min(0.0001)]],
       unit_price: [v?.unit_price ?? 0, [Validators.required, Validators.min(0)]],
       discount_amount: [v?.discount_amount ?? 0],
       tax_amount: [v?.tax_amount ?? 0],
@@ -1133,15 +1143,26 @@ export class SupportDocumentCreateComponent {
     });
   }
 
+  lineRates(line: Record<string, unknown>): PurchaseOrderSupportDraftTax[] {
+    return (line['taxes'] as PurchaseOrderSupportDraftTax[] | null) ?? [];
+  }
+
+  ratesLabel(line: Record<string, unknown>): string {
+    return this.lineRates(line)
+      .map((tax) => `${tax.tax_name} ${Number(tax.tax_rate)} %`)
+      .join(' + ');
+  }
+
   /**
-   * Modo OC: el IVA de cada línea es de solo lectura y sale de sus tarifas sobre
-   * la base editada; así no queda una cuota vieja si cambian cantidad o precio.
+   * Modo OC, o línea con varios impuestos al corregir: la cuota es de solo
+   * lectura y sale de sus tarifas sobre la base editada; así no queda una cuota
+   * vieja si cambian cantidad o precio.
    */
   private syncDerivedTaxes(): void {
-    if (!this.isPoMode()) return;
     for (const group of this.itemsArray.controls) {
       const line = group.getRawValue() as Record<string, unknown>;
-      const rates = (line['taxes'] as PurchaseOrderSupportDraftTax[] | null) ?? [];
+      const rates = this.lineRates(line);
+      if (!this.isPoMode() && rates.length < 2) continue;
       const derived = lineTaxFromRates(line, rates);
       if (Number(line['tax_amount']) !== derived) {
         group.get('tax_amount')?.setValue(derived, { emitEvent: false });
@@ -1149,9 +1170,9 @@ export class SupportDocumentCreateComponent {
     }
   }
 
-  /** Línea del POST en modo OC: lleva las tarifas, no una cuota fija. */
+  /** Línea con sus tarifas, no con una cuota fija. */
   private toPurchaseOrderItem(it: Record<string, unknown>): SupportDocumentItemDto {
-    const rates = ((it['taxes'] as PurchaseOrderSupportDraftTax[] | null) ?? []).map((t) => ({
+    const rates = this.lineRates(it).map((t) => ({
       tax_name: t.tax_name,
       tax_rate: Number(t.tax_rate),
       ...(t.tax_type ? { tax_type: t.tax_type } : {}),
@@ -1279,13 +1300,21 @@ export class SupportDocumentCreateComponent {
   private itemsPayload(): SupportDocumentItemDto[] {
     const own = this.editing()?.invoice_taxes ?? [];
     return (this.itemsArray.getRawValue() as Record<string, unknown>[]).map((it) => {
-      const rate = Number(it['tax_rate']) || 0;
-      const tax = own.find((candidate) => Number(candidate.tax_rate) === rate);
-      return {
+      const product = {
         ...(it['product_id'] ? { product_id: Number(it['product_id']) } : {}),
         ...(it['product_variant_id']
           ? { product_variant_id: Number(it['product_variant_id']) }
           : {}),
+      };
+      const rates = this.lineRates(it);
+      if (rates.length > 1) return { ...product, ...this.toPurchaseOrderItem(it) };
+      const rate = Number(it['tax_rate']) || 0;
+      // Primero el impuesto de la propia línea: IVA e INC pueden tener igual tarifa.
+      const tax = [...rates, ...own].find(
+        (candidate) => Number(candidate.tax_rate) === rate,
+      );
+      return {
+        ...product,
         description: String(it['description'] ?? ''),
         quantity: Number(it['quantity']),
         unit_price: Number(it['unit_price']),
@@ -1319,7 +1348,10 @@ export class SupportDocumentCreateComponent {
 
   /** Alta manual, corrección y nota: opciones, documento a editar y avisos. */
   private openManual(): void {
-    if (this.isPoMode()) return;
+    if (this.isPoMode()) {
+      this.loadFormOptions(this.form.controls['issue_date'].value);
+      return;
+    }
     this.clientRequestId = this.newRequestId();
     const editing = this.editing();
     if (editing) this.applyDocument(editing);
@@ -1330,8 +1362,15 @@ export class SupportDocumentCreateComponent {
   }
 
   private applyDocument(document: SupportDocumentDetail): void {
+    const taxes = document.invoice_taxes ?? [];
     for (const item of document.invoice_items ?? document.items ?? []) {
-      this.itemsArray.push(this.itemFromDocument(item), { emitEvent: false });
+      this.itemsArray.push(
+        this.itemFromDocument(
+          item,
+          taxes.filter((tax) => tax.invoice_item_id === item.id),
+        ),
+        { emitEvent: false },
+      );
     }
     this.withholdingIds.set(
       (document.supplier_withholdings ?? []).map((line) => line.concept_id),
@@ -1351,18 +1390,22 @@ export class SupportDocumentCreateComponent {
     });
   }
 
-  private itemFromDocument(item: InvoiceItem): FormGroup {
+  /** `own` son los impuestos guardados en la línea; vacío si van en la cabecera. */
+  private itemFromDocument(item: InvoiceItem, own: InvoiceTax[]): FormGroup {
     const quantity = Number(item.quantity) || 0;
     const unit_price = Number(item.unit_price) || 0;
     const discount_amount = Number(item.discount_amount) || 0;
     const base = quantity * unit_price - discount_amount;
     const percent = base > 0 ? (Number(item.tax_amount) / base) * 100 : 0;
     // La tarifa guardada más cercana: la cuota de la línea viene redondeada.
-    const tax_rate = this.taxRateOptions()
-      .map((option) => Number(option.value))
-      .reduce((best, rate) =>
-        Math.abs(rate - percent) < Math.abs(best - percent) ? rate : best,
-      );
+    const tax_rate =
+      own.length > 0
+        ? Number(own[0].tax_rate)
+        : this.taxRateOptions()
+            .map((option) => Number(option.value))
+            .reduce((best, rate) =>
+              Math.abs(rate - percent) < Math.abs(best - percent) ? rate : best,
+            );
     const group = this.buildItemGroup({
       description: item.description || item.product_name,
       quantity,
@@ -1370,13 +1413,19 @@ export class SupportDocumentCreateComponent {
       discount_amount,
       product_id: item.product_id,
       product_variant_id: (item as { product_variant_id?: number }).product_variant_id,
+      tax_amount: Number(item.tax_amount) || 0,
+      taxes: own.map((tax) => ({
+        tax_name: tax.tax_name,
+        tax_rate: Number(tax.tax_rate),
+        tax_type: tax.tax_type,
+        tax_amount: Number(tax.tax_amount),
+      })),
     });
     group.patchValue({ tax_rate }, { emitEvent: false });
     return group;
   }
 
   private loadFormOptions(date: string): void {
-    if (this.isPoMode()) return;
     this.optionsRequest?.unsubscribe();
     this.optionsRequest = this.service
       .getFormOptions(date)
@@ -1529,7 +1578,6 @@ export class SupportDocumentCreateComponent {
         issue_date: d.issue_date,
         due_date: d.due_date ?? '',
         payment_form: d.payment_form,
-        withholding_amount: d.withholding_amount ?? 0,
         notes: d.notes ?? '',
       });
     }
@@ -1643,7 +1691,9 @@ export class SupportDocumentCreateComponent {
         issue_date: raw.issue_date,
         due_date: raw.due_date || undefined,
         payment_form: raw.payment_form,
-        withholding_amount: Number(raw.withholding_amount) || 0,
+        ...(this.choosingWithholdings()
+          ? { withholding_concept_ids: this.withholdingIds() }
+          : {}),
         notes: raw.notes || undefined,
         items: (raw.items as Record<string, unknown>[]).map((it) =>
           this.toPurchaseOrderItem(it),
@@ -1735,7 +1785,6 @@ export class SupportDocumentCreateComponent {
       expense_account_code: '',
       withholding_mode: 'auto',
       withholding_pick: null,
-      withholding_amount: 0,
       notes: '',
     });
     this.optionsRequest?.unsubscribe();

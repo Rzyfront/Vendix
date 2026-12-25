@@ -840,6 +840,8 @@ export interface InvoiceTax {
   tax_rate: number | string;
   tax_amount: number | string;
   taxable_amount: number | string;
+  /** Línea que grava; `null` = impuesto de cabecera. */
+  invoice_item_id?: number | null;
   /**
    * Clasificación fiscal del tributo (`iva`, `inc`, `ica`…). La columna existe
    * en `invoice_taxes` desde el contrato tipado y el backend la devuelve; el

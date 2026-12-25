@@ -24,7 +24,7 @@ sin salir de Vendix ni rehacer cuentas a mano.
 | Aviso de declaración cerrada | Sí | No | **Se agrega** al crear la nota de ajuste |
 | Nota de ajuste | En QUI-1381 | Existía, pero sumaba gasto y deuda en vez de restar | **Se corrige** para las nuevas |
 | Evitar doble envío | Sí | Sí, reserva única de la transmisión | **Ya estaba** |
-| Crear desde orden de compra | No aplica | Sí | **Ya estaba**, sin cambios de pasos |
+| Crear desde orden de compra | No aplica | Sí, con un monto retenido escrito a mano | **Ya estaba**; la retención ahora se elige por concepto, como en el alta manual |
 | Permisos y separación entre tiendas | Solo plataforma | `invoicing:*` y consultas por tienda | **Ya estaba**; lo nuevo usa lo mismo |
 | Proveedor del exterior y otras monedas | Tiene campos de moneda | No | **No aplica**: solo pesos colombianos (T53) |
 | Aprobación y pago del gasto | Flujo propio de plataforma | Cuentas por pagar | **No aplica**: la tienda ya paga desde cuentas por pagar |
@@ -41,3 +41,4 @@ sin salir de Vendix ni rehacer cuentas a mano.
 - 2026-12-24: servidor, pantallas y specs terminados. develop unido sin conflictos (#2152, QUI-1377).
 - La primera pasada de specs encontró que el reenvío guardaba los datos del proveedor antes de comprobar el plazo de 48 h. Ahora solo los guarda si el reenvío sigue.
 - Specs del servidor del cambio: 23 archivos, 535 pruebas en verde. Tipos del módulo de facturación en verde. Las pruebas y la compilación de pantalla las corre GitHub.
+- Revisión r1 (corrección 1): la nota baja la cuenta por pagar según cómo nació; la orden de compra usa conceptos de retención; «Corregir» conserva todos los impuestos de cada línea y permite quitar el IVA; un reenvío sin respuesta se consulta a la DIAN antes de corregir; el tope entre notas se repite al enviar; corregir y reenviar a la vez no se cruzan.
