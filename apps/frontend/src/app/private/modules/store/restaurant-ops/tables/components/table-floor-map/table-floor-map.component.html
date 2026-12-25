@@ -166,17 +166,17 @@
 
             <div class="cell-status">
               <span class="status" [title]="cell.status" [style.--len]="cell.status.length">
-                <app-icon [name]="cell.icon" [size]="13"></app-icon>
+                <app-icon [name]="cell.icon" [size]="17"></app-icon>
                 <span class="status-text">{{ cell.statusLead }}@if (cell.statusRest) {<span class="status-sep">{{ cell.statusSep }}</span><span class="status-rest">{{ cell.statusRest }}</span>}</span>
               </span>
               @if (cell.live && cell.live.active_devices > 0) {
                 <span class="live" title="Comensales activos">
-                  <app-icon name="smartphone" [size]="12"></app-icon>{{ cell.live.active_devices }}
+                  <app-icon name="smartphone" [size]="16"></app-icon>{{ cell.live.active_devices }}
                 </span>
               }
               @if (cell.live?.payment_state === 'pending' && !cell.isPaid) {
                 <span class="live" title="Pago pendiente">
-                  <app-icon name="wallet" [size]="12"></app-icon>
+                  <app-icon name="wallet" [size]="16"></app-icon>
                 </span>
               }
             </div>
@@ -241,7 +241,7 @@
                 (pointerdown)="onActionsPointerDown($event)"
                 (click)="openActions($event, cell)"
               >
-                <app-icon name="more-horizontal" [size]="16"></app-icon>
+                <app-icon name="more-horizontal" [size]="21"></app-icon>
               </button>
             }
           </div>

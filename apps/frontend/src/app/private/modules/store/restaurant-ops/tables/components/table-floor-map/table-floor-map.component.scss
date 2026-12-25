@@ -168,20 +168,20 @@
     radial-gradient(85% 78% at 100% 104%, color-mix(in srgb, var(--cell-glow) 88%, transparent), transparent 100%),
     radial-gradient(60% 45% at 100% 0, color-mix(in srgb, var(--cell-glow) 20%, transparent), transparent);
   --cell-shadow:
-    0 20px 22px -12px color-mix(in srgb, var(--cell-deep) 46%, transparent),
-    0 9px 14px -5px color-mix(in srgb, var(--cell-color) 42%, transparent),
+    0 26px 28.5px -15.5px color-mix(in srgb, var(--cell-deep) 46%, transparent),
+    0 11.5px 18px -6.5px color-mix(in srgb, var(--cell-color) 42%, transparent),
     0 1px 3px rgba(15, 23, 42, 0.08);
   position: absolute;
   box-sizing: border-box;
   // Medida fija (`FLOOR_CARD`): el contenido no puede hacerla crecer.
-  width: 216px;
-  height: 172px;
+  width: 280px;
+  height: 224px;
   // La capa mide 0 px: un `* { max-width: 100% }` de otra hoja la aplastaría.
   max-width: none;
   display: flex;
   flex-direction: column;
-  padding: 14px 17px 13px;
-  border-radius: 30px;
+  padding: 18px 22px 17px;
+  border-radius: 39px;
   // El color sube desde abajo y se funde con la superficie.
   background: var(--cell-aura), var(--color-surface, #fff);
   box-shadow: inset 0 0 0 1px var(--cell-ring), inset 0 2px 3px var(--cell-shine);
@@ -242,7 +242,7 @@
   box-sizing: border-box;
   pointer-events: none;
   border: 2px dashed var(--color-primary);
-  border-radius: 30px;
+  border-radius: 39px;
   background: rgba(var(--color-primary-rgb), 0.1);
 }
 
@@ -259,8 +259,8 @@
     radial-gradient(85% 78% at 100% 104%, color-mix(in srgb, var(--cell-color) 40%, transparent), transparent 100%),
     radial-gradient(60% 45% at 100% 0, color-mix(in srgb, var(--cell-color) 18%, transparent), transparent);
   --cell-shadow:
-    0 20px 22px -12px color-mix(in srgb, var(--cell-deep) 75%, #000),
-    0 9px 14px -5px color-mix(in srgb, var(--cell-color) 30%, transparent),
+    0 26px 28.5px -15.5px color-mix(in srgb, var(--cell-deep) 75%, #000),
+    0 11.5px 18px -6.5px color-mix(in srgb, var(--cell-color) 30%, transparent),
     0 1px 3px rgba(0, 0, 0, 0.4);
 }
 
@@ -268,31 +268,31 @@
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 8px;
-  height: 24px;
+  gap: 10.5px;
+  height: 31px;
 }
 
 // Una sola línea: el nombre largo primero se encoge (`--len`) y luego se corta.
 .table-name {
-  --name-max: 20px;
-  --name-min: 13px;
-  --name-room: 182px;
+  --name-max: 26px;
+  --name-min: 17px;
+  --name-room: 236.5px;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 800;
   font-size: clamp(var(--name-min), calc(var(--name-room) / (var(--len, 1) * 0.58)), var(--name-max));
-  line-height: 24px;
+  line-height: 31px;
   letter-spacing: -0.025em;
 
-  &:not(:last-child) { --name-room: 122px; }
+  &:not(:last-child) { --name-room: 158.5px; }
 }
 
 .time {
   flex-shrink: 0;
   color: var(--cell-soft-text);
-  font-size: 12.5px;
+  font-size: 16px;
   font-weight: 650;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -301,9 +301,9 @@
 .cell-status {
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 16px;
-  margin-top: 2px;
+  gap: 10.5px;
+  height: 21px;
+  margin-top: 2.5px;
 }
 
 .status {
@@ -311,11 +311,11 @@
   flex: 0 1 auto;
   min-width: 0;
   align-items: center;
-  gap: 5px;
+  gap: 6.5px;
   color: var(--cell-ink);
-  font-size: 12.5px;
+  font-size: 16px;
   font-weight: 700;
-  line-height: 16px;
+  line-height: 21px;
 
   app-icon {
     display: inline-flex;
@@ -334,9 +334,9 @@
   display: inline-flex;
   flex-shrink: 0;
   align-items: center;
-  gap: 2px;
+  gap: 2.5px;
   color: var(--cell-soft-text);
-  font-size: 12px;
+  font-size: 15.5px;
   font-weight: 700;
 }
 
@@ -344,8 +344,8 @@
 
 // Un valor nunca se corta: la letra se encoge según su largo (`--len`).
 .headline {
-  --headline-max: 29px;
-  --headline-room: 182px;
+  --headline-max: 37.5px;
+  --headline-room: 236.5px;
   font-size: min(var(--headline-max), calc(var(--headline-room) / (var(--len, 1) * 0.56)));
   font-weight: 820;
   letter-spacing: -0.04em;
@@ -353,7 +353,7 @@
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 
-  &[data-kind='word'] { --headline-max: 23px; }
+  &[data-kind='word'] { --headline-max: 30px; }
 }
 
 // «debe · $16.000 c/u». Si no cabe pasa a otra línea; el punto que quedaría al
@@ -361,14 +361,14 @@
 .notes {
   display: flex;
   flex-wrap: wrap;
-  margin: 4px 0 0 -10px;
-  clip-path: inset(0 0 0 10px);
+  margin: 5px 0 0 -13px;
+  clip-path: inset(0 0 0 13px);
   color: var(--cell-soft-text);
   // Se encoge un poco antes de usar otra línea.
-  font-size: clamp(10.8px, calc(182px / (var(--len, 1) * 0.54)), 12px);
+  font-size: clamp(14px, calc(236.5px / (var(--len, 1) * 0.54)), 15.5px);
   font-weight: 600;
   letter-spacing: -0.01em;
-  line-height: 14px;
+  line-height: 18px;
 }
 
 .note {
@@ -377,28 +377,28 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  padding-left: 10px;
+  padding-left: 13px;
 
   &::before {
     content: '·';
     position: absolute;
-    left: 3px;
+    left: 4px;
   }
 }
 
 .cell-footer {
   display: flex;
   align-items: center;
-  min-height: 28px;
+  min-height: 36.5px;
   // Espacio del botón de acciones (QUI-1389).
-  padding-right: 38px;
+  padding-right: 49.5px;
 }
 
 .account {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  line-height: 15px;
+  line-height: 19.5px;
 }
 
 .customer,
@@ -409,7 +409,7 @@
 }
 
 .customer {
-  font-size: 12.5px;
+  font-size: 16px;
   font-weight: 700;
 }
 
@@ -417,9 +417,9 @@
   display: flex;
   min-width: 0;
   color: color-mix(in srgb, var(--cell-text) 82%, transparent);
-  font-size: 11.2px;
+  font-size: 14.5px;
   font-weight: 550;
-  line-height: 14px;
+  line-height: 18px;
   white-space: nowrap;
 
   .people { flex-shrink: 0; }
@@ -430,20 +430,20 @@
 // QUI-1389 — botón «⋯» de acciones, abajo a la derecha
 // ------------------------------------------------------------------
 .cell-actions {
-  --touch: -8px;
+  --touch: -10.5px;
   position: absolute;
-  right: 17px;
-  bottom: 13px;
+  right: 22px;
+  bottom: 17px;
   z-index: 1;
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 28px;
+  width: 41.5px;
+  height: 36.5px;
   min-height: 0;
   padding: 0;
   border: 0;
-  border-radius: 11px;
+  border-radius: 14.5px;
   background: color-mix(in srgb, var(--color-surface, #fff) 72%, transparent);
   color: var(--cell-ink);
   cursor: pointer;
@@ -453,7 +453,7 @@
   &::after {
     content: '';
     position: absolute;
-    inset: var(--touch) -8px -8px var(--touch);
+    inset: var(--touch) -10.5px -10.5px var(--touch);
   }
 
   &:hover,
@@ -466,13 +466,13 @@
 
 .action {
   position: relative;
-  padding: 0 14px;
-  border-radius: 99px;
+  padding: 0 18px;
+  border-radius: 128.5px;
   background: var(--cell-deep);
   color: #fff;
-  font-size: 13px;
+  font-size: 17px;
   font-weight: 750;
-  line-height: 28px;
+  line-height: 36.5px;
   white-space: nowrap;
 
   // Hotfix «Limpieza → Disponible»: es un botón de verdad.
@@ -488,7 +488,7 @@
     &::after {
       content: '';
       position: absolute;
-      inset: -9px -6px;
+      inset: -11.5px -8px;
     }
     &.is-busy {
       cursor: progress;
@@ -512,18 +512,18 @@
   .crew,
   .note:not(:first-child) { display: none; }
 
-  .cell-head { height: 27px; }
-  .table-name { --name-max: 24px; --name-min: 16px; line-height: 27px; }
-  .table-name:not(:last-child) { --name-room: 112px; }
-  .time { font-size: 15px; }
-  .cell-status { height: 19px; }
-  .status { font-size: clamp(12.2px, calc(164px / (var(--len, 1) * 0.52)), 15px); line-height: 19px; letter-spacing: -0.015em; }
-  .headline { --headline-max: 35px; }
-  .headline[data-kind='word'] { --headline-max: 28px; }
-  .notes { font-size: 14.5px; line-height: 17px; }
-  .customer { font-size: 15.5px; line-height: 20px; }
-  .action { font-size: 15.5px; }
-  .cell-actions { right: 14px; bottom: 11px; width: 38px; height: 32px; }
+  .cell-head { height: 35px; }
+  .table-name { --name-max: 31px; --name-min: 21px; line-height: 35px; }
+  .table-name:not(:last-child) { --name-room: 145.5px; }
+  .time { font-size: 19.5px; }
+  .cell-status { height: 24.5px; }
+  .status { font-size: clamp(16px, calc(219px / (var(--len, 1) * 0.52)), 19.5px); line-height: 24.5px; letter-spacing: -0.015em; }
+  .headline { --headline-max: 45.5px; }
+  .headline[data-kind='word'] { --headline-max: 36.5px; }
+  .notes { font-size: 19px; line-height: 22px; }
+  .customer { font-size: 20px; line-height: 26px; }
+  .action { font-size: 20px; }
+  .cell-actions { right: 18px; bottom: 14.5px; width: 49.5px; height: 41.5px; }
 }
 
 // De lejos: nombre, valor y estado, centrados y en grande.
@@ -534,8 +534,8 @@
   .table-cell {
     align-items: center;
     justify-content: center;
-    gap: 7px;
-    padding: 8px 12px;
+    gap: 9px;
+    padding: 10.5px 15.5px;
     text-align: center;
   }
   .cell-head,
@@ -547,35 +547,35 @@
   }
   .table-name,
   .table-name:not(:last-child) {
-    --name-max: 31px;
-    --name-min: 21px;
-    --name-room: 190px;
-    line-height: 34px;
+    --name-max: 40.5px;
+    --name-min: 27.5px;
+    --name-room: 247px;
+    line-height: 44px;
   }
   .cell-main { order: 1; margin: 0; }
   .cell-status { order: 2; }
   .cell-footer { order: 3; min-height: 0; padding: 0; }
   .cell-footer:not(:has(.is-action)),
   .cell-main:not(:has(.headline)) { display: none; }
-  .headline { --headline-max: 42px; --headline-room: 190px; }
-  .headline[data-kind='word'] { --headline-max: 34px; }
+  .headline { --headline-max: 54.5px; --headline-room: 247px; }
+  .headline[data-kind='word'] { --headline-max: 44px; }
   .status {
     justify-content: center;
-    gap: 6px;
+    gap: 8px;
     // Aquí el estado cae sobre la parte con más color.
     color: var(--cell-ink-strong);
-    font-size: 19px;
-    line-height: 22px;
+    font-size: 24.5px;
+    line-height: 28.5px;
     letter-spacing: -0.02em;
 
     app-icon { zoom: 1.45; color: inherit; }
   }
   .status-rest { display: block; }
   .status-sep { display: none; }
-  .action { font-size: 19px; line-height: 34px; }
+  .action { font-size: 24.5px; line-height: 44px; }
   // En la esquina, fuera de los datos centrados, y con más área de toque.
-  .cell-actions { --touch: -18px; right: 8px; bottom: 8px; width: 38px; height: 30px; border-radius: 14px; }
-  .table-cell:has(.cell-actions):not([data-tone='available'], [data-tone='cleaning']) .cell-status { padding-right: 34px; }
+  .cell-actions { --touch: -23.5px; right: 10.5px; bottom: 10.5px; width: 49.5px; height: 39px; border-radius: 18px; }
+  .table-cell:has(.cell-actions):not([data-tone='available'], [data-tone='cleaning']) .cell-status { padding-right: 44px; }
 
   // «Libre» y «Por limpiar» repiten el estado: de lejos basta con uno.
   .table-cell:is([data-tone='available'], [data-tone='cleaning']) .cell-main { display: none; }

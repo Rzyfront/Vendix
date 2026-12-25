@@ -568,7 +568,7 @@ describe('TableFloorMapComponent edición del plano', () => {
     render([table(1, 0, 0), table(2, 600, 0)]);
     const clicked = jasmine.createSpy('tableClicked');
     fixture.componentInstance.tableClicked.subscribe(clicked);
-    drag(0, 2, 2);
+    drag(0, 1.5, 1.5);
     expect(clicked).toHaveBeenCalledTimes(1);
     expect(places()).toEqual([[0, 0], [600, 0]]);
     expect(saved).toEqual([]);
@@ -976,7 +976,7 @@ describe('TableFloorMapComponent información y movimiento', () => {
       { ...table(4, 480, 0), ...long, zone: 'Zona de eventos del segundo piso' },
       { ...table(5, 640, 0), ...long, status: 'cleaning' },
     ];
-    for (const zoom of [1, 0.8, 0.5]) {
+    for (const zoom of [1, 0.6, 0.4]) {
       render(tables, zoom);
       tiles().forEach((tile, i) => {
         const box = tile.getBoundingClientRect();
@@ -1001,7 +1001,7 @@ describe('TableFloorMapComponent información y movimiento', () => {
         }
         // El espacio del botón de acciones queda libre.
         const account = tile.querySelector('.account')?.getBoundingClientRect();
-        if (account?.width) expect(account.right).withContext(`botón ${i} @${zoom}`).toBeLessThanOrEqual(box.right - 50 * zoom);
+        if (account?.width) expect(account.right).withContext(`botón ${i} @${zoom}`).toBeLessThanOrEqual(box.right - 58 * zoom);
         // Las filas no se pisan entre sí.
         const rows = Array.from(tile.children)
           .map((row) => row.getBoundingClientRect())
@@ -1021,7 +1021,7 @@ describe('TableFloorMapComponent información y movimiento', () => {
       return fixture.nativeElement.querySelector('.floor-layer').getAttribute('data-detail');
     };
     expect(level()).toBe('full');
-    map().zoom.set(0.5);
+    map().zoom.set(0.4);
     expect(level()).toBe('far');
     const [tile] = tiles();
     const top = (part: string) => tile.querySelector(part)!.getBoundingClientRect().top;
@@ -1030,18 +1030,18 @@ describe('TableFloorMapComponent información y movimiento', () => {
     for (const hidden of ['.time', '.account', '.notes']) {
       expect(getComputedStyle(tile.querySelector(hidden)!).display).withContext(hidden).toBe('none');
     }
-    for (const zoom of [0.77, 0.75, 0.78, 0.74]) {
+    for (const zoom of [0.58, 0.56, 0.585, 0.55]) {
       map().zoom.set(zoom);
       expect(level()).withContext(`${zoom}`).toBe('far');
     }
-    map().zoom.set(0.8);
+    map().zoom.set(0.6);
     expect(level()).toBe('mid');
     // En el punto más lejano del nivel medio el estado se sigue leyendo.
-    map().zoom.set(0.735);
+    map().zoom.set(0.552);
     expect(level()).toBe('mid');
-    render([occupied(1, account({ to_fire_count: 2 }))], 0.735);
+    render([occupied(1, account({ to_fire_count: 2 }))], 0.552);
     expect(level()).toBe('mid');
-    const size = parseFloat(getComputedStyle(tiles()[0].querySelector('.status')!).fontSize) * 0.735;
+    const size = parseFloat(getComputedStyle(tiles()[0].querySelector('.status')!).fontSize) * 0.552;
     expect(size).toBeGreaterThanOrEqual(10);
   });
 
@@ -1993,6 +1993,83 @@ describe('TableFloorMapComponent información y movimiento', () => {
       expect(map().zoom()).toBeLessThan(0.6);
       expect(map().isMoving()).toBeFalse();
     });
+  });
+});
+
+// T97 — la mesa se ve cerca de 30 % más grande y el plano nunca abre de lejos.
+describe('TableFloorMapComponent al abrir', () => {
+  /** Medidas de antes: mesa de 216 × 172, factor 1,44, abría entre 60 % y 100 %. */
+  const before = (places: Array<[number, number]>, width: number, height: number) => {
+    const span = (axis: 0 | 1, card: number) => {
+      const at = places.map((place) => place[axis] * 1.44);
+      return Math.max(...at) - Math.min(...at) + card;
+    };
+    const fit = Math.min((width - 40) / span(0, 216), (height - 92) / span(1, 172));
+    const zoom = Math.max(0.6, Math.min(1, fit));
+    return { width: 216 * zoom, height: 172 * zoom, fits: fit >= 0.6 };
+  };
+  const PLACES: Record<string, (i: number, columns: number) => [number | null, number | null]> = {
+    'ubicadas a mano': (i, columns) => [13 + (i % columns) * 190 + (i % 3) * 5, 7 + Math.floor(i / columns) * 155],
+    'sin ubicar': () => [null, null],
+    mezcladas: (i, columns) => (i % 3 === 0 ? [null, null] : [(i % columns) * 174, Math.floor(i / columns) * 140]),
+  };
+
+  beforeEach(async () => {
+    await TestBed.configureTestingModule({
+      imports: [TableFloorMapComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        ...DATA_PROVIDERS,
+        { provide: AdminTablesSseService, useValue: { paidSessionIds: signal(new Set()) } },
+        { provide: TablesService, useValue: jasmine.createSpyObj('TablesService', ['releaseTable']) },
+        { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error']) },
+        { provide: AuthFacade, useValue: { userPermissions: signal<string[]>([]) } },
+      ],
+    }).compileComponents();
+  });
+
+  for (const [name, placeOf] of Object.entries(PLACES)) {
+    for (const count of [4, 40, 168]) {
+      it(`${count} mesas ${name}: abre cerca, más grande que antes y sin montar una mesa sobre otra`, () => {
+        for (const [width, height] of [[360, 420], [390, 520], [768, 720], [1280, 560], [1920, 800]]) {
+          const fixture = TestBed.createComponent(TableFloorMapComponent);
+          const host = fixture.nativeElement as HTMLElement;
+          host.style.cssText = `display:block;position:fixed;top:0;left:0;width:${width}px;max-width:none;--floor-map-height:${height}px`;
+          const saved = Array.from({ length: count }, (_, i) => table(i + 1, ...placeOf(i, count === 4 ? 2 : 12)));
+          fixture.componentRef.setInput('tables', saved);
+          fixture.detectChanges();
+          const map = fixture.componentInstance;
+          const at = `${width} px`;
+          expect(host.querySelector('.floor-viewport')!.clientWidth).toBe(width);
+          expect(['mid', 'full']).withContext(at).toContain(map.detail());
+          expect(map.zoom()).withContext(at).toBeGreaterThanOrEqual(0.6);
+
+          const old = before(map.cells().map(({ x, y }) => [x, y]), width, height);
+          const boxes = Array.from(host.querySelectorAll('.table-cell')).map((tile) => tile.getBoundingClientRect());
+          for (const side of ['width', 'height'] as const) {
+            const growth = boxes[0][side] / old[side];
+            expect(growth).withContext(`${side}, ${at}`).toBeGreaterThanOrEqual(old.fits ? 0.99 : 1.2);
+            expect(growth).withContext(`${side}, ${at}`).toBeLessThanOrEqual(1.4);
+          }
+          const overlaps = boxes.some((a, i) =>
+            boxes.slice(i + 1).some((b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom),
+          );
+          expect(overlaps).withContext(at).toBeFalse();
+          // Lo guardado no cambia por dibujarlo más grande.
+          for (const { table: row, x, y } of map.cells()) {
+            if (row.pos_x !== null) expect([x, y]).toEqual([row.pos_x!, row.pos_y!]);
+          }
+          fixture.destroy();
+        }
+      });
+    }
+  }
+
+  it('al 100 % cada mesa mide entre 20 y 40 % más que antes', () => {
+    for (const growth of [FLOOR_CARD.width / 216, FLOOR_CARD.height / 172]) {
+      expect(growth).toBeGreaterThanOrEqual(1.2);
+      expect(growth).toBeLessThanOrEqual(1.4);
+    }
   });
 });
 
