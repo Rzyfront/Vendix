@@ -153,6 +153,7 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   'order_item.refund_dish_disposition':
     'Decidió qué hacer con un plato devuelto',
   'payment.succeeded': 'Cobró una venta',
+  'payment.pending': 'Dejó una venta por cobrar',
   'payment.failed': 'No se completó la venta',
   'payment.validated': 'Validó un pago',
   'payment.rejected': 'Rechazó un pago',
