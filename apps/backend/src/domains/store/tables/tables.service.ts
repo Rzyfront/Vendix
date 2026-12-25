@@ -1218,7 +1218,7 @@ export class TablesService {
       ),
       this.upcomingTableBookings(storeId, tableIds),
     ]);
-    const tables = sortTables(rows as TableWithWaiters[]);
+    const tables = sortTables(rows);
 
     // Latest open session per table (if more than one — should never
     // happen given the service's invariants, but defensive).
