@@ -2,6 +2,7 @@ import {
   Component,
   computed,
   DestroyRef,
+  ElementRef,
   HostListener,
   inject,
   OnInit,
@@ -17,6 +18,7 @@ import {
   resolveAvatarSrc,
   UserAvatarComponent,
 } from '../user-avatar/user-avatar.component';
+import { UserMenuShortcutService } from './user-menu-shortcut.service';
 import { UserUiService } from '../../services/user-ui.service';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import { AuthService } from '../../../core/services/auth.service';
@@ -39,13 +41,18 @@ import {
 const UI_SCALE_SAVE_DELAY_MS = 400;
 
 export interface UserMenuOption {
+  /** Solo si el texto puede cambiar con el menú abierto: así no pierde el foco. */
+  key?: string;
   label: string;
+  ariaLabel?: string;
   icon: string;
   action: () => void;
   type?: 'default' | 'danger';
   condition?: () => boolean;
   /** Shows the "new modules" counter (they are activated in «Mi perfil»). */
   showsNewModulesBadge?: boolean;
+  /** Mismo punto de la foto, para saber a qué opción se refiere. */
+  pending?: boolean;
 }
 
 @Component({
@@ -59,7 +66,7 @@ export interface UserMenuOption {
         class="user-trigger user-trigger-full hidden md:flex"
         (click)="toggleDropdown()"
         [attr.aria-expanded]="isOpen()"
-        aria-label="Menú de usuario"
+        [attr.aria-label]="triggerLabel()"
       >
         <div class="user-avatar" style="position: relative;">
           <app-user-avatar
@@ -72,6 +79,9 @@ export interface UserMenuOption {
           ></app-user-avatar>
           @if (hasNewModules()) {
             <span class="settings-badge"></span>
+          }
+          @if (shortcut()?.pending) {
+            <span class="pending-dot" data-testid="user-pending-dot"></span>
           }
         </div>
         <div class="user-info">
@@ -92,7 +102,7 @@ export interface UserMenuOption {
         class="user-trigger user-trigger-minimal flex md:hidden"
         (click)="toggleDropdown()"
         [attr.aria-expanded]="isOpen()"
-        aria-label="Menú de usuario"
+        [attr.aria-label]="triggerLabel()"
       >
         <div class="user-avatar-minimal" style="position: relative;">
           <app-user-avatar
@@ -105,6 +115,9 @@ export interface UserMenuOption {
           ></app-user-avatar>
           @if (hasNewModules()) {
             <span class="settings-badge"></span>
+          }
+          @if (shortcut()?.pending) {
+            <span class="pending-dot" data-testid="user-pending-dot"></span>
           }
         </div>
       </button>
@@ -188,10 +201,11 @@ export interface UserMenuOption {
         <div class="dropdown-divider"></div>
 
         <div class="dropdown-content">
-          @for (option of visibleMenuOptions; track option) {
+          @for (option of visibleMenuOptions; track option.key ?? option) {
             <button
               class="dropdown-item"
               [class.danger]="option.type === 'danger'"
+              [attr.aria-label]="option.ariaLabel"
               (click)="handleOptionClick(option)"
             >
               <app-icon
@@ -202,6 +216,9 @@ export interface UserMenuOption {
               <span class="item-label">{{ option.label }}</span>
               @if (option.showsNewModulesBadge && newModuleCount(); as count) {
                 <span class="settings-sync-badge">{{ count }}</span>
+              }
+              @if (option.pending) {
+                <span class="item-pending-dot"></span>
               }
             </button>
           }
@@ -222,6 +239,7 @@ export class UserDropdownComponent implements OnInit {
   private environmentSwitchService = inject(EnvironmentSwitchService);
   private environmentContextService = inject(EnvironmentContextService);
   private destroyRef = inject(DestroyRef);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
 
   private fullscreenService = inject(FullscreenService);
   private userUiService = inject(UserUiService);
@@ -245,6 +263,28 @@ export class UserDropdownComponent implements OnInit {
   // Signal-based properties from facades
   readonly hasNewModules = this.authFacade.hasNewModules;
   readonly newModuleCount = this.authFacade.newModuleCount;
+
+  /** Lo que publicó un módulo del panel (p. ej. marcar asistencia). */
+  protected readonly shortcut = inject(UserMenuShortcutService).shortcut;
+  protected readonly triggerLabel = computed(() => {
+    const pending = this.shortcut()?.pending;
+    return pending ? `Menú de usuario. ${pending}` : 'Menú de usuario';
+  });
+  private readonly shortcutOption = computed<UserMenuOption | null>(() => {
+    const shortcut = this.shortcut();
+    return (
+      shortcut && {
+        ...shortcut,
+        key: 'shortcut',
+        pending: !!shortcut.pending,
+        action: () => {
+          // Lo que abra devuelve el foco aquí al cerrarse: la opción ya no se ve.
+          this.focusTrigger();
+          shortcut.action();
+        },
+      }
+    );
+  });
 
   constructor() {
     // Un cambio aún sin enviar no se pierde si el menú desaparece.
@@ -368,9 +408,12 @@ export class UserDropdownComponent implements OnInit {
   ];
 
   get visibleMenuOptions(): UserMenuOption[] {
-    return this.menuOptions.filter(
+    const options = this.menuOptions.filter(
       (option) => !option.condition || option.condition(),
     );
+    // Justo debajo de «Mi perfil», que siempre es la primera.
+    const shortcut = this.shortcutOption();
+    return shortcut ? [options[0], shortcut, ...options.slice(1)] : options;
   }
 
   @HostListener('document:click', ['$event'])
@@ -385,6 +428,11 @@ export class UserDropdownComponent implements OnInit {
 
   @HostListener('keydown.escape')
   onEscape() {
+    // El foco no se queda en una opción que ya no se ve.
+    const menu = this.host.nativeElement.querySelector('.dropdown-menu');
+    if (this.isOpen() && menu?.contains(document.activeElement)) {
+      this.focusTrigger();
+    }
     this.isOpen.set(false);
     // TODO: The 'emit' function requires a mandatory void argument
     this.closeDropdown.emit();
@@ -396,6 +444,13 @@ export class UserDropdownComponent implements OnInit {
       // TODO: The 'emit' function requires a mandatory void argument
       this.closeDropdown.emit();
     }
+  }
+
+  /** Hay un botón para computador y otro para celular: el que se esté viendo. */
+  private focusTrigger(): void {
+    [...this.host.nativeElement.querySelectorAll<HTMLElement>('.user-trigger')]
+      .find((trigger) => trigger.getClientRects().length > 0)
+      ?.focus();
   }
 
   private elementContains(target: HTMLElement): boolean {
