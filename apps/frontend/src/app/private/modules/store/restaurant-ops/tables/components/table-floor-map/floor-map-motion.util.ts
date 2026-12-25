@@ -31,6 +31,8 @@ export const FLOOR_MOTION = {
   travelMs: 320,
   /** Pausa al escribir tras la que el buscador mueve el mapa. */
   typingIdleMs: 280,
+  /** La misma pausa si coinciden varias mesas: con «1» puede faltar el «2» de la 12. */
+  typingBranchIdleMs: 550,
 } as const;
 
 /** Encuadre: aire a cada lado (arriba caben el buscador y la barra) y acercamiento mínimo. */

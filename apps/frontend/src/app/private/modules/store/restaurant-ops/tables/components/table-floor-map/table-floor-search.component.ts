@@ -46,7 +46,7 @@ const OVERLAYS = '[data-vendix-modal-wrapper], [aria-modal="true"], [role="menu"
 export class TableFloorSearchComponent {
   readonly items = input.required<FloorSearchItem[]>();
   readonly focusedId = input<number | null>(null);
-  /** Alto máximo de la lista (px). */
+  /** Alto máximo de la lista (px); 0 = no cabe y se guarda. */
   readonly listRoom = input.required<number>();
 
   /** Conviene volver a medir lo que se ve del plano. */
@@ -124,7 +124,7 @@ export class TableFloorSearchComponent {
       }
       const match = this.result().match;
       if (match) this.focusTable.emit({ id: match.id, keyboard: false });
-    }, FLOOR_MOTION.typingIdleMs);
+    }, this.rows().length > 1 ? FLOOR_MOTION.typingBranchIdleMs : FLOOR_MOTION.typingIdleMs);
   }
 
   onKeydown(event: KeyboardEvent): void {

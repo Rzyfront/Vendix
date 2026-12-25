@@ -13,7 +13,7 @@
     aria-autocomplete="list"
     aria-controls="floor-search-list"
     placeholder="Buscar mesa, persona o zona"
-    [attr.aria-expanded]="rows().length > 0"
+    [attr.aria-expanded]="rows().length > 0 && listRoom() > 0"
     [attr.aria-activedescendant]="activeId() !== null ? 'floor-search-' + activeId() : null"
     [value]="term()"
     (input)="onInput(field.value)"

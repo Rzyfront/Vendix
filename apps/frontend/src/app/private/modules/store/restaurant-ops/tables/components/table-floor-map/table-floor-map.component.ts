@@ -49,6 +49,7 @@ import { nextBookingOf } from '../../utils/next-booking.util';
 import type { FloorSearchItem } from '../../utils/table-search.util';
 import { normalizeText } from '../../../../../../../shared/utils/highlight-parts';
 import { type FloorFocusRequest, TableFloorSearchComponent } from './table-floor-search.component';
+import { FloorPageLift, isKeyboardOpen } from './floor-map-lift.util';
 import { type FloorArea, focusSpot, searchListRoom } from './floor-map-spot.util';
 import { FloorTravel, type FloorView, sameView } from './floor-map-travel.util';
 import {
@@ -78,9 +79,9 @@ import {
 /** Lo que dice una cuenta sin cliente ni alias. */
 const NO_CUSTOMER = 'Consumidor final';
 
-/** El buscador encuentra lo que se lee en la mesa, también «Consumidor final». */
+/** El buscador encuentra lo que se lee en la mesa, también «Consumidor final» y «mesero Ana». */
 function haystackOf(card: OccupiedTableCard): string {
-  return card.customer ? card.haystack : `${card.haystack} ${normalizeText(NO_CUSTOMER)}`;
+  return normalizeText([card.haystack, card.waiter && 'mesero', !card.customer && NO_CUSTOMER].filter(Boolean).join(' '));
 }
 
 /** Lo que se lee en la mesa; no depende de su posición. */
@@ -162,8 +163,8 @@ const MOVE_THRESHOLD = 5;
 const ZOOM_MIN = FLOOR_FIT.minZoom;
 const ZOOM_MAX = 2.5;
 const ZOOM_STEP = 0.15;
-/** Con menos de este alto a la vista, la página está desplazada y no cuenta. */
-const MIN_VISIBLE_HEIGHT = 120;
+/** Con menos de este alto a la vista no cabe ni una mesa pequeña bajo el buscador. */
+const MIN_VISIBLE_HEIGHT = 96;
 /** Mesa sin cuenta: lo que se lee en grande y su ícono. */
 const EMPTY_HEADLINE: Record<TableStatus, string> = {
   available: 'Libre',
@@ -461,6 +462,8 @@ export class TableFloorMapComponent {
   private focusBounds: FloorBounds | null = null;
   /** Parte del plano a la vista; el teclado del celular la reduce. */
   private area: FloorArea = { width: 0, top: 0, bottom: 0 };
+  /** Con el teclado abierto, sube el plano dentro de la página. */
+  private readonly pageLift = new FloorPageLift();
   /** Alto máximo (px) de la lista de resultados. */
   readonly listRoom = signal(0);
 
@@ -511,6 +514,7 @@ export class TableFloorMapComponent {
     });
 
     this.destroyRef.onDestroy(() => {
+      this.pageLift.release();
       this.stopMotion();
       if (this.callingTimer != null) clearTimeout(this.callingTimer);
       if (this.pendingFitFrame != null) cancelAnimationFrame(this.pendingFitFrame);
@@ -1467,11 +1471,13 @@ export class TableFloorMapComponent {
 
   /** Mide lo que se ve del plano; el buscador lo pide al abrirse y al escribir. */
   measureArea(): void {
-    const rect = this.viewport()?.nativeElement.getBoundingClientRect();
+    const el = this.viewport()?.nativeElement;
+    if (el?.parentElement && this.searchPanel()?.opened()) this.pageLift.raise(el.parentElement);
+    const rect = el?.getBoundingClientRect();
     if (!rect || rect.width === 0) return;
     const screen = window.visualViewport;
     const screenTop = screen?.offsetTop ?? 0;
-    const top = Math.max(0, screenTop - rect.top);
+    const top = Math.max(0, Math.max(screenTop, this.pageLift.coveredTop()) - rect.top);
     const bottom = Math.min(rect.height, screenTop + (screen?.height ?? window.innerHeight) - rect.top);
     this.area =
       bottom - top >= MIN_VISIBLE_HEIGHT
@@ -1482,6 +1488,7 @@ export class TableFloorMapComponent {
   }
 
   private onVisibleAreaChange(): void {
+    if (!isKeyboardOpen()) this.pageLift.release();
     if (!this.searchPanel()?.active()) return;
     this.measureArea();
     if (this.followsFocus) this.centerFocused();

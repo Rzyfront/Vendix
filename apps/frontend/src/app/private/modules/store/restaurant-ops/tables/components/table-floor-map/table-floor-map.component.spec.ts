@@ -1202,7 +1202,7 @@ describe('TableFloorMapComponent información y movimiento', () => {
     const rows = () =>
       Array.from(fixture.nativeElement.querySelectorAll('app-table-floor-search .row') as NodeListOf<HTMLElement>);
     const focused = () => tiles().filter((tile) => tile.classList.contains('is-focused')).map((t) => t.dataset['tableId']);
-    const write = (value: string, wait = 300) => {
+    const write = (value: string, wait = 600) => {
       field().focus();
       field().value = value;
       field().dispatchEvent(new Event('input'));
@@ -1243,14 +1243,18 @@ describe('TableFloorMapComponent información y movimiento', () => {
 
     it('«12» viaja a la Mesa 12, la resalta y deja la 112 y la 120 en la lista', () => {
       reduceMotion(false);
+      sized(1000, 600);
       render(salon(120), 0.6);
       const before = view();
-      write('12', 100);
+      // Con varias coincidencias espera más: alcanza a llegar la tecla siguiente.
+      write('1', 400);
+      expect(focused()).toEqual([]);
+      write('12', 400);
       expect(rows().map((row) => text(row.querySelector('b')))).toEqual(['Mesa 12', 'Mesa 120', 'Mesa 112']);
       run(5);
       expect(view()).toEqual(before);
 
-      jasmine.clock().tick(300);
+      jasmine.clock().tick(200);
       fixture.detectChanges();
       expect(focused()).toEqual(['12']);
       run(60);
@@ -1304,6 +1308,69 @@ describe('TableFloorMapComponent información y movimiento', () => {
       }
     });
 
+    describe('con el teclado del celular', () => {
+      let screenHeight: number;
+      let page: HTMLElement;
+      const resize = (height: number) => {
+        screenHeight = height;
+        window.visualViewport!.dispatchEvent(new Event('resize'));
+        fixture.detectChanges();
+      };
+      const expectClear = (id: number, top: number) => {
+        const { box } = centerOf(id);
+        const panel = fixture.nativeElement.querySelector('app-table-floor-search').getBoundingClientRect() as DOMRect;
+        expect(focused()).toEqual([String(id)]);
+        expect(panel.top).toBeGreaterThanOrEqual(top);
+        expect(box.top).toBeGreaterThanOrEqual(panel.bottom);
+        expect(box.bottom).toBeLessThanOrEqual(screenHeight);
+      };
+      /** Celular de 844 px: cabecera de 72, barras de 198 y el plano desde 270. */
+      const phone = (bars: 'static' | 'sticky') => {
+        reduceMotion(true);
+        screenHeight = 844;
+        spyOnProperty(window, 'innerHeight', 'get').and.returnValue(844);
+        spyOnProperty(VisualViewport.prototype, 'height', 'get').and.callFake(() => screenHeight);
+        const host = fixture.nativeElement as HTMLElement;
+        page = document.createElement('div');
+        page.style.cssText = 'position:fixed;top:72px;left:0;width:358px;height:772px;overflow:hidden auto';
+        page.innerHTML = `<div style="position:${bars};top:0;height:198px;z-index:9"></div>`;
+        host.style.cssText = 'display:block;--floor-map-height:560px';
+        host.replaceWith(page);
+        page.appendChild(host);
+        render(salon(30), 0.6);
+      };
+      afterEach(() => page.remove());
+
+      it('el plano sube, la mesa queda entera y al cerrarlo todo vuelve', () => {
+        phone('static');
+        field().focus();
+        resize(400);
+        write('2');
+        expect(viewport().getBoundingClientRect().top).toBeCloseTo(72, 0);
+        expectClear(2, 72);
+        expect(map().listRoom()).toBeGreaterThan(0);
+        key(field(), 'Enter');
+        resize(844);
+        expect(viewport().getBoundingClientRect().top).toBeCloseTo(270, 0);
+        expect(page.scrollTop).toBe(0);
+        expectClear(2, 270);
+      });
+
+      it('con barras fijas encima tampoco se tapa, y la lista cede su lugar', () => {
+        phone('sticky');
+        field().focus();
+        for (const height of [400, 450, 490]) {
+          resize(height);
+          write('2');
+          expectClear(2, 270);
+          expect(map().listRoom()).toBe(0);
+        }
+        resize(844);
+        expect(map().listRoom()).toBeGreaterThan(0);
+        expectClear(2, 270);
+      });
+    });
+
     it('en pantalla media la mesa de la esquina tampoco queda bajo la lista', () => {
       reduceMotion(true);
       const host = sized(740, 752);
@@ -1355,6 +1422,8 @@ describe('TableFloorMapComponent información y movimiento', () => {
 
     it('la mesa enfocada conserva su «⋯», y Escape cierra primero el menú (QUI-1389)', () => {
       reduceMotion(true);
+      // Encima de todo y en la esquina: el punto que se mide siempre está en la ventana.
+      sized(740, 360).style.cssText += ';position:fixed;top:0;left:0;z-index:2147483647';
       fixture.componentRef.setInput('actionTableIds', new Set([4]));
       render(salon(20), 0.6);
       const actions = jasmine.createSpy('tableActions');
@@ -1438,6 +1507,8 @@ describe('TableFloorMapComponent información y movimiento', () => {
         table(9, 0, 300),
       ]);
       const before = view();
+      write('mesero ana');
+      expect(rows().length).toBe(2);
       write('ana');
       expect(rows().map((row) => ['b', '.who > span', 'strong'].map((part) => text(row.querySelector(part))))).toEqual([
         ['Mesa 4', 'Pagada · mesero Ana', 'Pagada'],

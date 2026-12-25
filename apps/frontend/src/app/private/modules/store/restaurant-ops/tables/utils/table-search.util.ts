@@ -26,10 +26,10 @@ export interface FloorSearchResult {
 
 const collator = new Intl.Collator('es', { numeric: true, sensitivity: 'base' });
 
-/** «Mesa-2», «Mesa  2» y «Mesa2» se leen igual. Mismo criterio de `table-order.util` del servidor. */
+/** «Mesa-2», «Mesa #2» y «Mesa2» se leen igual. Mismo criterio de `table-order.util` del servidor, más el «#». */
 function nameKey(name: string): string {
   return normalizeText(name)
-    .replace(/[\s\-_./]+/g, ' ')
+    .replace(/[\s\-_./#]+/g, ' ')
     .replace(/(\p{L})(?=\d)/gu, '$1 ')
     .trim();
 }
@@ -64,7 +64,7 @@ function rankOf(key: string, termKey: string): number {
 export function searchFloorTables(items: readonly FloorSearchItem[], term: string): FloorSearchResult {
   const termKey = nameKey(term);
   if (!termKey) return { hits: [], match: null };
-  const byWords = new Set(searchOccupiedCards(items, term));
+  const byWords = new Set(searchOccupiedCards(items, term.replace(/#/g, ' ')));
   // «Terraza 5» es la mesa 5 de la terraza, salvo que alguna mesa ya diga eso
   // tal cual («Piso 2» también puede ser la zona).
   const literal = items.some((item) => startsWord(nameKey(item.haystack), termKey));
@@ -86,6 +86,8 @@ export function searchFloorTables(items: readonly FloorSearchItem[], term: strin
 
 /** La persona del resultado: el mesero solo si se buscó por él. */
 export function searchPersonOf(item: FloorSearchItem, term: string): string | null {
+  // La lista dice «mesero Ana»: también se puede escribir así.
+  if (item.waiter && /^\s*mesero(\s|$)/i.test(term)) return `mesero ${item.waiter}`;
   const byName = (name: string | null): boolean =>
     !!name && searchOccupiedCards([{ haystack: normalizeText(name) }], term).length > 0;
   return byName(item.waiter) && !byName(item.customer) ? `mesero ${item.waiter}` : item.customer;

@@ -21,6 +21,8 @@ describe('table-search.util (QUI-1390)', () => {
     expect(searchFloorTables(tables, '1').match?.id).toBe(1);
     expect(searchFloorTables(tables, 'mesa 1').match?.id).toBe(1);
     expect(searchFloorTables(tables, 'MESA12').match?.id).toBe(12);
+    expect(searchFloorTables(tables, '#12').match?.id).toBe(12);
+    expect(searchFloorTables(tables, 'Mesa #12').match?.id).toBe(12);
   });
 
   it('«12» también es la «Mesa 012», no la «12B» ni la «1-12»', () => {
@@ -69,6 +71,7 @@ describe('table-search.util (QUI-1390)', () => {
   it('muestra al mesero cuando se buscó por él; si no, al cliente', () => {
     const table = item(4, 'Mesa 4', { waiter: 'Ana', customer: 'Carlos Peña' });
     expect(searchPersonOf(table, 'ana')).toBe('mesero Ana');
+    expect(searchPersonOf(table, 'Mesero Ana')).toBe('mesero Ana');
     expect(searchPersonOf(table, 'peña')).toBe('Carlos Peña');
     expect(searchPersonOf(table, '4')).toBe('Carlos Peña');
   });
