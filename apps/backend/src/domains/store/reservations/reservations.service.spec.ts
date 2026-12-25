@@ -96,6 +96,42 @@ describe('ReservationsService — state machine (appointments redesign)', () => 
     return { service, prisma, bookings, eventEmitter, emits, orderHistory };
   }
 
+  describe('QUI-1396: la reserva avisa al plano de mesas', () => {
+    function buildWithTables(booking: Record<string, unknown>) {
+      const built = buildService();
+      const announceTableChanged = jest.fn();
+      (built.service as any).tablesService = {
+        getById: jest.fn().mockResolvedValue({ id: 8, store_id: 1, status: 'available' }),
+        announceTableChanged,
+      };
+      built.prisma.tables = { update: jest.fn().mockResolvedValue({}) };
+      built.prisma.bookings.update = jest.fn(({ data }: any) => Promise.resolve({ ...booking, ...data }));
+      built.bookings.push({ id: 1, store_id: 1, status: 'pending', ...booking } as any);
+      (RequestContextService.getContext as jest.Mock).mockReturnValue({ user_id: 1, store_id: 1, organization_id: 1 });
+      return { ...built, announceTableChanged };
+    }
+
+    it('asignar mesa avisa la nueva y, si cambió, la anterior', async () => {
+      const first = buildWithTables({ table_id: null });
+      await first.service.assignTable(1, 8);
+      expect(first.announceTableChanged.mock.calls).toEqual([[1, 8]]);
+
+      const moved = buildWithTables({ table_id: 7 });
+      await moved.service.assignTable(1, 8);
+      expect(moved.announceTableChanged.mock.calls).toEqual([[1, 7], [1, 8]]);
+    });
+
+    it('cancelar una reserva con mesa avisa; sin mesa, no', async () => {
+      const withTable = buildWithTables({ table_id: 7 });
+      await (withTable.service as any).transition(1, 'cancelled');
+      expect(withTable.announceTableChanged.mock.calls).toEqual([[1, 7]]);
+
+      const without = buildWithTables({ table_id: null });
+      await (without.service as any).transition(1, 'cancelled');
+      expect(without.announceTableChanged).not.toHaveBeenCalled();
+    });
+  });
+
   it('findOne returns the series position and size of a recurring booking (S19 "Serie i/n")', async () => {
     const { service, prisma, bookings } = buildService();
     bookings.push({ id: 1, status: 'confirmed', series_id: 4, series_index: 2, series: { id: 4, occurrences: 6, frequency: 'weekly' } });

@@ -146,14 +146,19 @@ export class OneShotEmissionService {
       const had_live_document =
         !!prior && !['cancelled', 'voided'].includes(prior.status);
       const recreate = prior?.status === 'cancelled';
-      const result = await this.emitOrderUnlocked(
+      const status = await this.emitOrderUnlocked(
         order_id,
         credit,
         emit_options,
         recreate,
       );
-      if (result.state === 'failed' && !had_live_document) {
-        await this.discardAttemptDraft(order_id);
+      const result = this.toResult(status);
+      if (
+        result.state === 'failed' &&
+        !had_live_document &&
+        status.created_invoice_id
+      ) {
+        await this.discardAttemptDraft(order_id, status.created_invoice_id);
       }
       return result;
     });
@@ -209,17 +214,22 @@ export class OneShotEmissionService {
    * descarta por la vía existente de la UI de facturación
    * (`InvoiceFlowService.cancel`, `draft → cancelled`, sin hard delete). Sólo
    * `draft`: un documento ya numerado/validado sigue vivo para reintentarse.
+   * Se busca por id: el borrador de otro emisor (POS, emisión automática, que
+   * no toman la lease) nunca se cancela.
    */
-  private async discardAttemptDraft(order_id: number): Promise<void> {
+  private async discardAttemptDraft(
+    order_id: number,
+    invoice_id: number,
+  ): Promise<void> {
     try {
       const draft = await this.prisma.invoices.findFirst({
         where: {
+          id: invoice_id,
           order_id,
           financial_account_id: null,
           invoice_type: 'sales_invoice',
           status: 'draft',
         },
-        orderBy: { created_at: 'desc' },
         select: { id: true },
       });
       if (draft) await this.invoice_flow.cancel(draft.id);
@@ -246,7 +256,7 @@ export class OneShotEmissionService {
     credit?: EmitOrderCreditDto,
     emit_options?: Pick<CreateFromOrderOptions, 'force_final_consumer'>,
     recreate = false,
-  ): Promise<OneShotEmissionResult> {
+  ): Promise<PosFiscalStatus> {
     const order = await this.prisma.orders.findFirst({
       where: { id: order_id },
       select: {
@@ -328,29 +338,23 @@ export class OneShotEmissionService {
       // Si sigue en `created` (convertida antes de S8) pasa a `pending_payment`
       // con el mismo claim idempotente, para que sea despachable.
       if (order.state === 'created') await this.moveToPendingPayment(order);
-      return this.toResult(
-        await this.emitFor(
-          order_id,
-          recreate,
-          force ? { ...(credit_options ?? {}), ...force } : credit_options,
-        ),
+      return this.emitFor(
+        order_id,
+        recreate,
+        force ? { ...(credit_options ?? {}), ...force } : credit_options,
       );
     }
 
     const { settled, remaining } = computeOrderUnpaidBalance(order);
     if (remaining.lessThan(0.01)) {
-      return this.toResult(
-        await this.emitFor(order_id, recreate, ...this.optsArg(undefined, force)),
-      );
+      return this.emitFor(order_id, recreate, ...this.optsArg(undefined, force));
     }
 
     // Una factura ya numerada pasó esta puerta cuando se creó: reintentar su
     // transmisión no es «facturar sin cobrar» y no debe responder 409.
     const numbered = await this.findNumberedSalesDocument(order_id);
     if (numbered) {
-      return this.toResult(
-        await this.emitFor(order_id, recreate, ...this.optsArg(undefined, force)),
-      );
+      return this.emitFor(order_id, recreate, ...this.optsArg(undefined, force));
     }
 
     // Consumidor final pedido sobre una orden sin cobrar (decisión del 28-oct):
@@ -358,9 +362,7 @@ export class OneShotEmissionService {
     // no se convierte a crédito ni se le inventa un pago: su saldo sigue
     // pendiente y se cobra después como cualquier orden.
     if (force?.cash_by_mutual_agreement) {
-      return this.toResult(
-        await this.emitFor(order_id, recreate, ...this.optsArg(undefined, force)),
-      );
+      return this.emitFor(order_id, recreate, ...this.optsArg(undefined, force));
     }
 
     const blocker = this.resolveCreditBlocker(order, settled);
@@ -389,15 +391,13 @@ export class OneShotEmissionService {
     // abrir cartera para una factura que no va a salir dejaría una cuenta por
     // cobrar sin documento ni asiento; `emitForOrder` responde el motivo.
     const { eligible } = await this.invoicing.getElectronicEmissionEligibility();
-    if (!eligible) return this.toResult(await this.emission.emitForOrder(order_id));
+    if (!eligible) return this.emission.emitForOrder(order_id);
 
     await this.convertToCredit(order, remaining, credit_options);
-    return this.toResult(
-      await this.emitFor(
-        order_id,
-        recreate,
-        ...this.optsArg(credit_options, force),
-      ),
+    return this.emitFor(
+      order_id,
+      recreate,
+      ...this.optsArg(credit_options, force),
     );
   }
 

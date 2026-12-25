@@ -208,6 +208,33 @@ describe('signXml — el instante del documento llega al firmante', () => {
     );
   });
 
+  // QUI-1396: la firma y el sobre usan el MISMO archivo; se baja una vez.
+  it('un envío baja el certificado una sola vez para la firma y el sobre', async () => {
+    const wired = buildWired();
+    wired.xml_signer.buildWsCredentials = jest.fn().mockResolvedValue({});
+    const signing = wired.startSigningReads(CONFIG);
+
+    await wired.signXml(buildInvoiceXml('2026-09-04', '23:28:56-05:00'), CONFIG, signing);
+    await wired.loadWsCredentials(CONFIG, signing);
+
+    expect(wired.s3_service.downloadImage).toHaveBeenCalledTimes(1);
+    expect(wired.s3_service.downloadImage).toHaveBeenCalledWith('certs/test.p12');
+    expect(wired.xml_signer.sign.mock.calls[0][1]).toEqual(Buffer.from('p12'));
+    expect(wired.xml_signer.buildWsCredentials.mock.calls[0][0]).toEqual(Buffer.from('p12'));
+  });
+
+  it('si el certificado no baja, el error sale al firmar y no antes', async () => {
+    const wired = buildWired();
+    wired.s3_service.downloadImage.mockRejectedValue(new Error('S3 no responde'));
+    const signing = wired.startSigningReads(CONFIG);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    await expect(
+      wired.signXml(buildInvoiceXml('2026-09-04', '23:28:56-05:00'), CONFIG, signing),
+    ).rejects.toThrow('S3 no responde');
+    expect(wired.xml_signer.sign).not.toHaveBeenCalled();
+  });
+
   it('un documento sin IssueDate nunca llega a firmarse: lo aborta la compuerta estructural', async () => {
     // El respaldo `undefined` de `resolveSigningInstant` es defensa en
     // profundidad, no un camino vivo: `assertStructurallyValid` corre antes

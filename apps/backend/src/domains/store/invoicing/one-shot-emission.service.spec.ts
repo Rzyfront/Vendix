@@ -74,6 +74,7 @@ describe('OneShotEmissionService', () => {
       invoices: {
         findFirst: jest.fn(async (args?: any) => {
           if (args?.where?.status === 'draft' && inv?.status !== 'draft') return null;
+          if (typeof args?.where?.id === 'number' && inv?.id !== args.where.id) return null;
           return inv;
         }),
       },
@@ -208,6 +209,29 @@ describe('OneShotEmissionService', () => {
       expect(r.state).toBe('failed');
       expect(invoice_flow.cancel).toHaveBeenCalledTimes(1);
       expect(invoice_flow.cancel).toHaveBeenCalledWith(50);
+    });
+
+    it('QUI-1396: el POS creó la factura en medio: responde `pending` y no la cancela', async () => {
+      const { service, invoicing, invoice_flow, setInv } = build();
+      invoicing.createFromOrder.mockImplementationOnce(async () => {
+        setInv({ ...hanging(), id: 99, created_at: new Date() });
+        throw new VendixHttpException(ErrorCodes.INVOICING_CREATE_002);
+      });
+      const r = await service.emitOrder(1);
+      expect(r).toMatchObject({ state: 'pending', invoice_id: 99 });
+      expect(invoice_flow.cancel).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1396: falla con un borrador ajeno que nació en medio: no se cancela', async () => {
+      const { service, invoicing, invoice_flow, setInv } = build();
+      invoicing.createFromOrder.mockImplementationOnce(async () => {
+        setInv({ ...hanging(), id: 99 });
+        throw new Error('sin resolución vigente');
+      });
+      const r = await service.emitOrder(1);
+      expect(r.state).toBe('failed');
+      expect(r).not.toHaveProperty('created_invoice_id');
+      expect(invoice_flow.cancel).not.toHaveBeenCalled();
     });
 
     it('borrador preexistente que falla: NO se descarta', async () => {

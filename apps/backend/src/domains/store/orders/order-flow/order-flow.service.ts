@@ -5021,7 +5021,7 @@ export class OrderFlowService {
   /**
    * B4 (release-855) — the same "does this order have an electronic sales
    * invoice already on its way to/accepted by DIAN" question `orders.service
-   * .ts:findActiveSalesInvoice` answers, duplicated here (not imported)
+   * .ts:loadOrderInvoiceFacts` (`activeSalesInvoice`) answers, duplicated here (not imported)
    * because `OrdersService` already depends on `OrderFlowService`
    * (`forceOrderState`) — importing it back would create a circular
    * provider dependency. `draft` is the only status that still allows a
@@ -6871,6 +6871,7 @@ export class OrderFlowService {
     // when the store's "Permitir sobreventa" switch is ON; additive to the
     // response, never present (nor an empty array) otherwise.
     const stockWarnings: InsufficientStockItem[] = [];
+    let stamped = false;
 
     if (!alreadyDelivered) {
       // 3. The same item policy used by order detail gates the write. Do not
@@ -6997,6 +6998,7 @@ export class OrderFlowService {
           orderItemId,
           actorUserId: userId,
         });
+        stamped = true;
       });
 
       for (const publish of stockEvents) {
@@ -7031,6 +7033,19 @@ export class OrderFlowService {
     //     pasa a `delivered` aquí mismo, tenga o no platos de cocina. La
     //     respuesta de abajo ya trae el estado nuevo. Best-effort.
     await this.syncOrderDeliveryAfterItemChange(orderId, 'advance');
+
+    // 5c. QUI-1396 — lo que no pasó por cocina (o cuyo ticket ya no se mueve,
+    //     como uno vencido) no tiene ticket que avise: el plano de mesas y el
+    //     listado se enteran de la entrega por aquí.
+    const ticketAnnounces = ['pending', 'in_preparation', 'ready'].includes(
+      item.kitchen_ticket_items[0]?.status ?? '',
+    );
+    if (stamped && !ticketAnnounces) {
+      this.eventEmitter?.emit?.(ORDER_ITEMS_CHANGED_EVENT, {
+        store_id: order.store_id,
+        order_id: orderId,
+      });
+    }
 
     // 6. Devolver la vista de la orden actualizada (forma `getOrder`,
     //    igual que `shipOrder` / `markKitchenOrderDelivered`). `stock_warnings`

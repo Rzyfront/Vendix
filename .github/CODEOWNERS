@@ -5,4 +5,6 @@
 /apps/backend/src/common/config/pwa-cache-keys.ts @Rzyfront
 /apps/frontend/src/index.html @Rzyfront
 /.github/workflows/ci.yml @Rzyfront
+/.github/ci-specs/pwa.txt @Rzyfront
+/scripts/ci/ @Rzyfront
 /.github/CODEOWNERS @Rzyfront

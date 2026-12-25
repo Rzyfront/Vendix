@@ -6,6 +6,7 @@ export {
   UpdateTableDto,
   UpdateTablePositionsDto,
   TableQueryDto,
+  FloorMapQueryDto,
   TABLE_STATUS_VALUES,
   TABLE_BULK_MAX,
   TABLE_POSITIONS_MAX,

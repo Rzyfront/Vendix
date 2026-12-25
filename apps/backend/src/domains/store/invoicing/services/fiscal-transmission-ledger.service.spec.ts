@@ -203,6 +203,7 @@ describe('FiscalTransmissionLedgerService', () => {
 
     await expect(service.claimSubmission(100)).rejects.toMatchObject({
       errorCode: 'FISCAL_IDEMPOTENCY_CONFLICT',
+      response: { details: { transmission_status: 'accepted' } },
     });
   });
 
