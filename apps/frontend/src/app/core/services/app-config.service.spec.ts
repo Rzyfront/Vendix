@@ -56,7 +56,8 @@ describe('AppConfigService — admin environment routes', () => {
 
   function rootRedirect(routes: Routes): string | undefined {
     const root = routes.find((r) => r.path === '' && r.redirectTo);
-    return root?.redirectTo as string | undefined;
+    const target = root?.redirectTo as string | (() => string) | undefined;
+    return typeof target === 'function' ? target() : target;
   }
 
   async function lazyPrivate(routes: Routes): Promise<Routes> {
@@ -97,6 +98,17 @@ describe('AppConfigService — admin environment routes', () => {
       expect(config.routes.some((r) => r.path === '' && r.loadChildren)).toBeTrue();
     });
   }
+
+  it('QUI-1395: with a chosen home screen, the store root goes through /admin', async () => {
+    storeSession('STORE_ADMIN');
+    const { routes } = await service.setupConfig();
+    const state = JSON.parse(localStorage.getItem('vendix_auth_state')!);
+    state.user_settings = { config: { start_menu: { STORE_ADMIN: { home: '/admin/pos', favorites: [] } } } };
+    localStorage.setItem('vendix_auth_state', JSON.stringify(state));
+
+    // Chosen with the panel already open: no need to rebuild the routes.
+    expect(rootRedirect(routes)).toBe('/admin');
+  });
 
   it('ignores a stored partner app without a session', async () => {
     localStorage.setItem('vendix_user_environment', 'API_PARTNER_ADMIN');

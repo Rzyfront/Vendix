@@ -44,6 +44,7 @@ import {
 import { type PlanModuleFamily } from '../../shared/constants/plan-modules';
 import { canUserAccessDashboard } from '../utils/dashboard-access.util';
 import { orderMenuItems, resolvePanelOrder, savedPanelOrder } from '../utils/panel-order.util';
+import { registerStoreSwitchReset } from '../utils/store-scoped-cache';
 import { DashboardAccessExtension } from './dashboard-access-extension.service';
 import { OrganizationStoreFiscalStatusService } from './organization-store-fiscal-status.service';
 import {
@@ -330,6 +331,12 @@ export class MenuFilterService {
     { equal: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
   );
   private readonly panelOrder$ = toObservable(this.panelOrder);
+
+  constructor() {
+    // QUI-1395: al cambiar de entorno no hay recarga y los guards de entrada
+    // corren antes de montar el panel nuevo: el menú registrado es del anterior.
+    registerStoreSwitchReset(() => (this.menuTree = null));
+  }
 
   /**
    * Emits whenever an authorization prefilter flips, so `filterMenuItems`
