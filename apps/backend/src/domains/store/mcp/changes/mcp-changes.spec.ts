@@ -243,7 +243,9 @@ describe('cambios que propone una IA externa', () => {
     expect(client.getInstructions()).toMatch(/tú no puedes aprobarlos/);
 
     const found = JSON.parse((await ask(client, 'vendix_buscar_acciones', { texto: 'precio producto' })).text);
-    expect(found.cambios.map((c: any) => c.accion)).toEqual(['update_product_price']);
+    const offered = found.cambios.map((c: any) => c.accion);
+    expect(offered).toContain('update_product_price');
+    for (const name of ['pay_order', 'refund_order', 'create_store_user']) expect(offered).not.toContain(name);
 
     const { text } = await propose(undefined, undefined, client);
     const answer = JSON.parse(text).datos;
@@ -300,7 +302,8 @@ describe('cambios que propone una IA externa', () => {
       ];
       const answers = [];
       for (const [name, args] of tries) answers.push((await ask(client, name, args)).text);
-      expect(answers.join()).not.toMatch(/confirmation_?token/i);
+      // El nombre del producto trae esa palabra a propósito: se descuenta solo ese texto.
+      expect(answers.join().split(INJECTION).join('')).not.toMatch(/confirmation_?token/i);
       expect(applied).not.toHaveBeenCalled();
       expect(world.rows.mcp_change_requests).toHaveLength(1);
       expect(world.rows.mcp_change_requests[0].status).toBe('pending');

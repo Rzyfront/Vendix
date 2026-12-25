@@ -498,7 +498,8 @@ describe('notification flow catalog', () => {
       // voice-minutes warning split from the AI balance notice (QUI-1297).
       // plus the monthly cap of the Vendix WhatsApp (QUI-1380).
       // plus «Enviar cada cierre» of the cash registers (QUI-1379).
-      expect(adminFlows).toHaveLength(124);
+      // plus the change proposed by an external AI (QUI-1385).
+      expect(adminFlows).toHaveLength(125);
       expect(customerFlows).toHaveLength(59);
     });
   });
