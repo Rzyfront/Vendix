@@ -9715,6 +9715,11 @@ export class OrderFlowService {
      * pasarlo explícito.
      */
     source?: OrderEventSource;
+    /**
+     * Varias paradas guardadas juntas: las parciales que van después de esta.
+     * Lo que ellas devolvieron no cambia la venta que asienta este pago.
+     */
+    laterPartialStopIds?: number[];
   }): Promise<DispatchCodPaymentResult | null> {
     // 1. Resolve the REAL COD order id from the dispatch note (store-scoped).
     const dispatchNote = await this.prisma.dispatch_notes.findFirst({
@@ -9903,6 +9908,7 @@ export class OrderFlowService {
             order_id: order.id,
             payment_id: payment.id,
             settled: Math.round((applied + withheld) * 100) / 100,
+            later_partial_stop_ids: input.laterPartialStopIds,
           });
         } catch (error) {
           this.logger.warn(

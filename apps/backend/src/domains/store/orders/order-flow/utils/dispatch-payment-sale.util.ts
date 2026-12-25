@@ -33,12 +33,19 @@ interface Undelivered {
   complete: boolean;
 }
 
-async function loadUndelivered(tx: SaleTx, order_id: number): Promise<Undelivered> {
+async function loadUndelivered(
+  tx: SaleTx,
+  order_id: number,
+  later_partial_stop_ids: number[] = [],
+): Promise<Undelivered> {
   const stops = await tx.dispatch_route_stops.findMany({
     where: {
       result: 'partial',
       partial_collection_mode: 'delivered_only',
       dispatch_note: { order_id },
+      ...(later_partial_stop_ids.length > 0
+        ? { id: { notIn: later_partial_stop_ids } }
+        : {}),
     },
     select: {
       undelivered_amount: true,
@@ -120,9 +127,19 @@ function withoutUndelivered(order: any, back: Undelivered): any {
  */
 export async function resolveDispatchPaymentSale(
   tx: SaleTx,
-  args: { order_id: number; payment_id: number; settled: number },
+  args: {
+    order_id: number;
+    payment_id: number;
+    settled: number;
+    /** Partial stops saved together with this one but registered after it. */
+    later_partial_stop_ids?: number[];
+  },
 ): Promise<PaymentReceivedSaleFields | null> {
-  const back = await loadUndelivered(tx, args.order_id);
+  const back = await loadUndelivered(
+    tx,
+    args.order_id,
+    args.later_partial_stop_ids,
+  );
   if (!back.complete) return null;
   const sale = await resolvePaymentReceivedSaleFields(
     {

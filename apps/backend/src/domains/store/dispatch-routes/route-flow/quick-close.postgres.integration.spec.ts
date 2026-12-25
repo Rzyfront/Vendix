@@ -707,6 +707,12 @@ describeDestructiveE2E('Cierre rápido de ruta contra Postgres real (QUI-1376)',
     });
     expect(await snapshot(fast)).toEqual(detailedRows);
     expect(eventsSeen()).toEqual(detailedEvents);
+    // La comparación ignora los ids: lo devuelto debe saber su línea de la orden.
+    const returned = await db.dispatch_note_items.findMany({
+      where: { dispatch_note: { store_id: fast.storeId, subtype: 'customer_return' } },
+    });
+    expect(returned).toHaveLength(3);
+    expect(returned.every((line) => line.sales_order_item_id != null)).toBe(true);
 
     // Que las dos salgan iguales no sirve si las dos salen mal.
     const [a, c] = await Promise.all(

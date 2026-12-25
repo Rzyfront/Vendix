@@ -254,6 +254,24 @@ interface PreparedStopSettle {
    * live balance still includes what the previous stops collected.
    */
   write_off_cap?: number;
+  /**
+   * Several stops saved in ONE transaction: partial stops whose turn comes
+   * after this one. Its payment splits the sale as it was before them, like
+   * settling stop by stop.
+   */
+  later_partial_stop_ids?: number[];
+}
+
+/** Fills `later_partial_stop_ids` of plans written together, in their order. */
+function markLaterPartials(
+  plans: ReadonlyArray<PreparedStopSettle | PreparedStopRelease>,
+): void {
+  const later: number[] = [];
+  for (const plan of [...plans].reverse()) {
+    if (plan.kind !== 'settle') continue;
+    if (later.length > 0) plan.later_partial_stop_ids = [...later];
+    if (plan.partial) later.push(plan.stop_id);
+  }
 }
 
 /** A validated release of ONE stop, ready to be written in a transaction. */
@@ -295,7 +313,15 @@ const QUICK_CLOSE_STOP_INCLUDE = {
           last_name: true,
         },
       },
-      dispatch_note_items: STOP_NOTE_ITEMS_SELECT,
+      // The settle fields too: without the order line, what comes back cannot be
+      // matched to the sale (payment split, invoice, refund).
+      dispatch_note_items: {
+        ...STOP_NOTE_ITEMS_SELECT,
+        select: {
+          ...SETTLE_STOP_INCLUDE.dispatch_note.select.dispatch_note_items.select,
+          ...STOP_NOTE_ITEMS_SELECT.select,
+        },
+      },
     },
   },
   // What a partial settled before (detailed path) already sent back.
@@ -1971,6 +1997,9 @@ export class RouteFlowService {
           currency: 'COP',
           paymentMethod: payment.payment_method,
           collectedByUserId: plan.user_id ?? null,
+          ...(plan.later_partial_stop_ids
+            ? { laterPartialStopIds: plan.later_partial_stop_ids }
+            : {}),
           ...(index === 0 && plan.withholding > 0
             ? {
                 withholdingAmount: plan.withholding,
@@ -2295,6 +2324,7 @@ export class RouteFlowService {
       );
     }
 
+    markLaterPartials(plans);
     const delivered = await this.prisma.$transaction(
       async (tx) => {
         const payloads: Array<AppliedSettle | null> = [];
@@ -3472,6 +3502,7 @@ export class RouteFlowService {
       throw err;
     }
 
+    markLaterPartials(plans);
     const effects = this.runQuickCloseEffects(
       plans,
       applied,
