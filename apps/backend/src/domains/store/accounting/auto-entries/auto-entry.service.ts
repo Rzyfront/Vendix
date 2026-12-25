@@ -450,6 +450,7 @@ type ReturnReader = Pick<
   | 'accounting_entries'
   | 'accounting_entry_failures'
   | 'accounts_receivable'
+  | 'order_events'
 >;
 
 /** `credit_sale.voided` / `credit_sale.reactivated` (QUI-1361). */
@@ -472,6 +473,13 @@ export const CREDIT_SALE_LIFECYCLE_SOURCE = 'credit_sale.lifecycle';
  * afterwards. `source_id` is the cancellation, or the previous rest.
  */
 const CREDIT_SALE_VOID_REST_SOURCE = 'credit_sale.voided_rest';
+
+/**
+ * A product of a credit sale was cancelled and its value is no longer owed.
+ * `source_id` is the `credit_debt_reduced` event of the order: one entry each.
+ */
+const CREDIT_SALE_REDUCED_SOURCE = 'credit_sale.reduced';
+const CREDIT_DEBT_REDUCED_EVENT = 'credit_debt_reduced';
 
 interface CreditSaleEntryLine {
   description: string | null;
@@ -803,6 +811,26 @@ const isEntryNumberTaken = (error: unknown): boolean =>
  * Account codes are resolved via AccountMappingService which supports
  * store-level overrides, organization-level mappings, and PUC defaults.
  */
+/** Part of a refund that left through one channel. */
+export interface RefundPayoutPart {
+  effective_channel: string;
+  amount: number;
+}
+
+/** The whole refund through its channel, or each part of `payouts` through its own. */
+function refundPayoutParts(data: {
+  amount: number;
+  effective_channel?: string;
+  refund_method?: string;
+  payouts?: RefundPayoutPart[];
+}): { amount: number; effective_channel?: string; refund_method?: string }[] {
+  const { amount, effective_channel, refund_method, payouts } = data;
+  const whole = [{ amount, effective_channel, refund_method }];
+  if (!payouts?.length) return whole;
+  const sum = payouts.reduce((total, part) => total + toCents(part.amount), 0n);
+  return sum === toCents(amount) ? payouts : whole;
+}
+
 @Injectable()
 export class AutoEntryService {
   private readonly logger = new Logger(AutoEntryService.name);
@@ -4424,6 +4452,7 @@ export class AutoEntryService {
       'inventory.adjusted': 'auto_inventory',
       'credit_sale.voided': 'auto_return',
       [CREDIT_SALE_VOID_REST_SOURCE]: 'auto_return',
+      [CREDIT_SALE_REDUCED_SOURCE]: 'auto_return',
       'credit_sale.reinstated': 'auto_invoice',
       'credit_sale.created': 'auto_invoice', // Uses auto_invoice type (revenue recognition without payment)
       installment_payment: 'auto_installment_payment',
@@ -5912,7 +5941,7 @@ export class AutoEntryService {
     const counts = (date: Date | null) =>
       (!since || !date || date >= since) &&
       (!invoice.created_at || !date || date <= invoice.created_at);
-    const [invoices, refunds, return_orders] = await Promise.all([
+    const [invoices, refunds, return_orders, reductions] = await Promise.all([
       db.invoices.findMany({
         where: {
           order_id,
@@ -5928,6 +5957,10 @@ export class AutoEntryService {
       }),
       db.return_orders.findMany({
         where: { related_order_id: order_id, organization_id },
+        select: { id: true, created_at: true },
+      }),
+      db.order_events.findMany({
+        where: { order_id, event_type: CREDIT_DEBT_REDUCED_EVENT },
         select: { id: true, created_at: true },
       }),
     ]);
@@ -5946,6 +5979,7 @@ export class AutoEntryService {
           { source_type: 'refund.completed', ids: refund_ids },
           { source_type: AutoEntryService.RETURNED_MONEY_DISCOUNT_SOURCE, ids: refund_ids },
           { source_type: AutoEntryService.RETURN_ORDER_REFUND_SOURCE, ids: return_ids },
+          { source_type: CREDIT_SALE_REDUCED_SOURCE, ids: idsOf(reductions) },
         ],
         db,
       ),
@@ -7904,7 +7938,7 @@ export class AutoEntryService {
   ) {
     const db: ReturnReader = this.prisma.withoutScope();
     const created_at = AutoEntryService.createdBetween(since, undone?.before ?? until?.at);
-    const [notes, refunds, return_orders, receivables] = await Promise.all([
+    const [notes, refunds, return_orders, receivables, reductions] = await Promise.all([
       db.invoices.findMany({
         where: {
           organization_id,
@@ -7939,6 +7973,10 @@ export class AutoEntryService {
         where: { source_id: order_id, source_type: { in: ['credit_sale', 'order'] } },
         select: { id: true },
       }),
+      db.order_events.findMany({
+        where: { order_id, event_type: CREDIT_DEBT_REDUCED_EVENT, ...created_at },
+        select: { id: true },
+      }),
     ]);
     const refund_ids = refunds.map((row) => row.id);
     const return_ids = return_orders.map((row) => row.id);
@@ -7952,6 +7990,7 @@ export class AutoEntryService {
         { source_type: AutoEntryService.RETURN_ORDER_REFUND_SOURCE, ids: return_ids },
         { source_type: AutoEntryService.RETURN_ORDER_RECLASSIFICATION_SOURCE, ids: return_ids },
         { source_type: 'ar_write_off', ids: receivables.map((row) => row.id) },
+        { source_type: CREDIT_SALE_REDUCED_SOURCE, ids: reductions.map((row) => row.id) },
       ],
       db,
     );
@@ -8225,6 +8264,8 @@ export class AutoEntryService {
         return null;
       }
       const { entry } = standing;
+      // What was cancelled before has its own entry; the cancellation takes the rest.
+      await this.postCreditSaleReductions(data, standing);
       const returned = await this.creditSaleReturned(
         data.order_id,
         data.organization_id,
@@ -8253,6 +8294,109 @@ export class AutoEntryService {
         user_id: data.user_id,
       });
     });
+  }
+
+  /**
+   * credit_sale.reduced: a product of a credit sale was cancelled, so its value
+   * leaves the income, the taxes and the receivable, once. Nothing to do if the
+   * sale has no entry (accounting off, or still in the tray: its retry comes
+   * back here) or was already cancelled whole.
+   */
+  async onCreditSaleReduced(data: CreditSaleLifecycleEvent) {
+    return this.withOrderReturnLock(data.order_id, undefined, async () => {
+      const standing = await this.creditSaleStanding(data.order_id, data.organization_id);
+      // A cancellation in the tray already left these out of its lines.
+      if (!standing || standing.voided || standing.pending) return;
+      await this.postCreditSaleReductions(data, standing);
+    });
+  }
+
+  /** Posts every reduction of the live sale that has no entry yet. */
+  private async postCreditSaleReductions(
+    data: CreditSaleLifecycleEvent,
+    standing: CreditSaleLive,
+  ): Promise<void> {
+    const { order_id, organization_id } = data;
+    const db: ReturnReader = this.prisma.withoutScope();
+    const events = await db.order_events.findMany({
+      where: {
+        order_id,
+        event_type: CREDIT_DEBT_REDUCED_EVENT,
+        ...AutoEntryService.createdBetween(standing.since),
+      },
+      orderBy: { id: 'asc' },
+      select: { id: true, payload: true },
+    });
+    if (!events.length) return;
+    const booked = new Set(
+      (
+        await this.documentEntries(
+          organization_id,
+          [{ source_type: CREDIT_SALE_REDUCED_SOURCE, ids: events.map((event) => event.id) }],
+          db,
+        )
+      ).map((entry) => entry.source_id),
+    );
+    const { live } = standing;
+    const store_id = live.store_id ?? data.store_id;
+    const debit = (key: string, label: string, cents: bigint) =>
+      this.resolveAccountLine(organization_id, key, label, Number(formatCents(cents)), 0, store_id);
+    for (const event of events) {
+      if (booked.has(event.id)) continue;
+      const payload = (event.payload ?? {}) as {
+        sale_amount?: number;
+        tax_amount?: number;
+        tip_amount?: number;
+        tax_breakdown?: TaxBreakdownItem[];
+      };
+      const total = toCents(payload.sale_amount);
+      const tax = toCents(payload.tax_amount);
+      const tip = toCents(payload.tip_amount);
+      const base = total - tax - tip;
+      if (total <= 0n || base < 0n) continue;
+      await this.createAutoEntry({
+        source_type: CREDIT_SALE_REDUCED_SOURCE,
+        source_id: event.id,
+        source_document: { type: 'order', id: order_id },
+        organization_id,
+        store_id,
+        accounting_entity_id: live.accounting_entity_id ?? undefined,
+        description: `Producto cancelado de venta a crédito${data.order_number ? ` - Orden ${data.order_number}` : ` #${order_id}`}`,
+        lines: [
+          ...(base > 0n ? [await debit('refund.completed.revenue', REFUND_REVENUE_LINE, base)] : []),
+          ...(await this.resolveTaxLines({
+            organization_id,
+            store_id,
+            prefix: 'refund.completed',
+            suffix: 'payable',
+            side: 'debit',
+            total: Number(formatCents(tax)),
+            breakdown: payload.tax_breakdown,
+            legacyKey: 'refund.completed.vat_payable',
+            label: REFUND_TAX_LINE,
+          })),
+          ...(tip > 0n ? [await debit('payment.received.tip_payable', REFUND_TIP_LINE, tip)] : []),
+          ...AutoEntryService.reducedCreditLines(live, total),
+        ],
+        user_id: data.user_id,
+      });
+    }
+  }
+
+  /**
+   * What a cancelled product stops being owed: the receivable of the sale, and
+   * its share of what the customer was going to withhold, in the same accounts.
+   */
+  private static reducedCreditLines(live: CreditSaleEntry, total: bigint): AutoEntryLine[] {
+    const credits = AutoEntryService.mirrorLines(live).filter(
+      (line) =>
+        line.credit_amount > 0 &&
+        !SALE_LINE_ROLE.discounts.some((text) => (line.description ?? '').startsWith(text)),
+    );
+    const parts = proportional(total, credits.map((line) => toCents(line.credit_amount)));
+    return credits.flatMap((line, index) =>
+      parts[index] > 0n ? [{ ...line, credit_amount: Number(formatCents(parts[index])) }] : [],
+    );
   }
 
   /** Completes a posted cancellation with what a failed refund left behind. */
@@ -8295,8 +8439,8 @@ export class AutoEntryService {
 
   /**
    * QUI-1361 — the entry of a credit sale had failed and its retry has just
-   * posted it. If the sale was cancelled meanwhile, the cancellation found
-   * nothing to reverse: it is reversed now. The order is read after posting, so
+   * posted it. If the sale, or one of its products, was cancelled meanwhile, the
+   * cancellation found nothing to reverse: it is reversed now. The order is read after posting, so
    * a cancellation that arrives later finds the entry by itself.
    */
   async voidRetriedCreditSale(data: { order_id: number; organization_id: number; user_id?: number }) {
@@ -8304,12 +8448,11 @@ export class AutoEntryService {
       where: { id: data.order_id, stores: { organization_id: data.organization_id } },
       select: { state: true, order_number: true, store_id: true },
     });
-    if (order?.state !== 'cancelled') return null;
-    return this.onCreditSaleVoided({
-      ...data,
-      order_number: order.order_number,
-      store_id: order.store_id,
-    });
+    if (!order) return null;
+    const event = { ...data, order_number: order.order_number, store_id: order.store_id };
+    if (order.state === 'cancelled') return this.onCreditSaleVoided(event);
+    await this.onCreditSaleReduced(event);
+    return null;
   }
 
   /**
@@ -8353,7 +8496,10 @@ export class AutoEntryService {
     if (!enabled) return;
     const event = { ...data, order_number: order.order_number, store_id: order.store_id };
     if (order.state === 'cancelled') await this.onCreditSaleVoided(event);
-    else await this.onCreditSaleReactivated(event);
+    else {
+      await this.onCreditSaleReactivated(event);
+      await this.onCreditSaleReduced(event);
+    }
   }
 
   /**
@@ -10422,6 +10568,8 @@ export class AutoEntryService {
     withholding_reversal?: WithholdingLine[];
     /** QUI-1397 — refund of a charge without products (`settleReturnedCharge`). */
     returned_charge?: ReturnedChargeSale;
+    /** `amount` by channel, when part goes back to the wallet and the rest does not. */
+    payouts?: RefundPayoutPart[];
   }, transaction?: Prisma.TransactionClient, invoiced = false) {
     // r14 H1: an autorretención (`self`) never moves this document's counterparty balance.
     data = {
@@ -10572,7 +10720,7 @@ export class AutoEntryService {
     /** Payout of a sale a credit note already reversed against `account_code`. */
     const postReclassification = async (
       account_code: string,
-      channel_line: AutoEntryLine,
+      channel_lines: AutoEntryLine[],
     ) => {
       const tipLine = data.tip_amount
         ? await this.resolveAccountLine(data.organization_id, 'payment.received.tip_payable',
@@ -10597,7 +10745,7 @@ export class AutoEntryService {
           ...(withholding_reversal_cents > 0
             ? await withholding_reversal_lines()
             : []),
-          channel_line,
+          ...channel_lines,
         ],
         user_id: data.user_id,
       }, transaction);
@@ -10707,39 +10855,29 @@ export class AutoEntryService {
           ? 0n
           : getCents(gross_amount - Number(data.tip_amount ?? 0)));
       if (credit_note_lane.cents + 1n >= refunded_cents) {
-        let channel_line = await this.resolveAccountLine(
-          data.organization_id,
-          this.resolveRefundCreditKey({
-            effective_channel: data.effective_channel,
-            refund_method: data.refund_method,
-          }),
-          'Reembolso al cliente (canal real)',
-          0,
-          data.amount,
-          data.store_id,
-        );
-        if (!channel_line) throw new Error('Refund payout channel account is not configured');
         // A note posted before the grouping-account check credited the parent
         // (1105) of the auxiliary the channel uses today (110505): it is the
         // same cash, so the payout leaves from where the sale and the note
         // posted, never a second time from the auxiliary.
-        if (
+        const channel_lines = (await this.refundChannelLines(data)).map((line) =>
           credit_note_lane.cash_account_is_grouping &&
-          channel_line.account_code.startsWith(credit_note_lane.cash_account_code)
-        ) {
-          channel_line = {
-            account_code: credit_note_lane.cash_account_code,
-            description: channel_line.description,
-            debit_amount: channel_line.debit_amount,
-            credit_amount: channel_line.credit_amount,
-            posted_account: true,
-          };
-        }
+          line.account_code.startsWith(credit_note_lane.cash_account_code)
+            ? {
+                account_code: credit_note_lane.cash_account_code,
+                description: line.description,
+                debit_amount: line.debit_amount,
+                credit_amount: line.credit_amount,
+                posted_account: true as const,
+              }
+            : line,
+        );
         // QUI-576 (P0-2): con retención reversada la NC reversó el BRUTO
         // contra la cuenta del cobro; aquí sale el neto por el canal y la
         // retención vuelve a 1355xx.
         if (
-          channel_line.account_code === credit_note_lane.cash_account_code &&
+          channel_lines.every(
+            (line) => line.account_code === credit_note_lane.cash_account_code,
+          ) &&
           !data.tip_amount &&
           withholding_reversal_cents === 0
         ) {
@@ -10760,7 +10898,7 @@ export class AutoEntryService {
         // (source_type, source_id) sigue siendo por refund.
         return postReclassification(
           credit_note_lane.cash_account_code,
-          channel_line,
+          channel_lines,
         );
       }
     }
@@ -10780,19 +10918,7 @@ export class AutoEntryService {
         : null;
     if (lane?.posted_entry_id != null) return { id: lane.posted_entry_id };
     if (lane?.own_cents === 0n) {
-      const channel_line = await this.resolveAccountLine(
-        data.organization_id,
-        this.resolveRefundCreditKey({
-          effective_channel: data.effective_channel,
-          refund_method: data.refund_method,
-        }),
-        'Reembolso al cliente (canal real)',
-        0,
-        data.amount,
-        data.store_id,
-      );
-      if (!channel_line) throw new Error('Refund payout channel account is not configured');
-      return postReclassification(lane.counterpart_code!, channel_line);
+      return postReclassification(lane.counterpart_code!, await this.refundChannelLines(data));
     }
 
     // What earlier refunds took in excess goes back to its accounts: the sale lines carry it.
@@ -10939,37 +11065,34 @@ export class AutoEntryService {
     // como fallback para eventos pre-paso-4. Tanto la llave de mapeo como
     // la etiqueta de la línea se derivan del mismo canal resuelto para que
     // el asiento refleje de dónde sale el dinero realmente.
-    const channel = data.effective_channel ?? data.refund_method;
-    const creditKey = this.resolveRefundCreditKey({
-      effective_channel: data.effective_channel,
-      refund_method: data.refund_method,
-    });
-    const creditLabel =
-      channel === 'store_credit'
-        ? 'Saldo a favor del cliente (Wallet)'
-        : channel === 'bank_transfer'
-          ? 'Transferencia bancaria al cliente'
-          : channel === 'gateway' || channel === 'original_payment'
-            ? 'Reembolso al cliente (Pago original)'
-            : channel === 'cash'
-              ? 'Reembolso al cliente (Efectivo)'
-              : 'Reembolso al cliente';
-
     // QUI-576 (P0-2): CR 1355xx por la retención sufrida reversada.
     if (withholding_reversal_cents > 0) {
       lines.push(...(await withholding_reversal_lines()));
     }
 
-    lines.push(
-      await this.resolveAccountLine(
-        data.organization_id,
-        creditKey,
-        creditLabel,
-        0,
-        data.amount,
-        data.store_id,
-      ),
-    );
+    for (const part of refundPayoutParts(data)) {
+      const channel = part.effective_channel ?? part.refund_method;
+      const creditLabel =
+        channel === 'store_credit'
+          ? 'Saldo a favor del cliente (Wallet)'
+          : channel === 'bank_transfer'
+            ? 'Transferencia bancaria al cliente'
+            : channel === 'gateway' || channel === 'original_payment'
+              ? 'Reembolso al cliente (Pago original)'
+              : channel === 'cash'
+                ? 'Reembolso al cliente (Efectivo)'
+                : 'Reembolso al cliente';
+      lines.push(
+        await this.resolveAccountLine(
+          data.organization_id,
+          this.resolveRefundCreditKey(part),
+          creditLabel,
+          0,
+          part.amount,
+          data.store_id,
+        ),
+      );
+    }
 
     return this.createAutoEntry({
       source_type: reversal_source,
@@ -10982,6 +11105,26 @@ export class AutoEntryService {
       lines,
       user_id: data.user_id,
     }, transaction);
+  }
+
+  /** Where the money of a refund left, when a credit note already reversed the sale. */
+  private async refundChannelLines(
+    data: Parameters<typeof refundPayoutParts>[0] & { organization_id: number; store_id?: number },
+  ): Promise<AutoEntryLine[]> {
+    const lines: AutoEntryLine[] = [];
+    for (const part of refundPayoutParts(data)) {
+      const line = await this.resolveAccountLine(
+        data.organization_id,
+        this.resolveRefundCreditKey(part),
+        'Reembolso al cliente (canal real)',
+        0,
+        part.amount,
+        data.store_id,
+      );
+      if (!line) throw new Error('Refund payout channel account is not configured');
+      lines.push(line);
+    }
+    return lines;
   }
 
   /**

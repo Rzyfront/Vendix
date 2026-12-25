@@ -242,12 +242,17 @@ import {
 import {
   linesInCreditSale,
   partialUnitsInCreditSale,
+  stillOwedCancellations,
   pendingRefundConcepts,
   splitRefundByPending,
   tipInCreditSale,
   totalsAfterRefund,
   type SoldLine,
 } from '../shared/cancellation-refund-split.util';
+import {
+  buildTaxBreakdown,
+  scaleBreakdownToTotal,
+} from '../../../../common/interfaces/tax-breakdown.interface';
 import { bookEmptiedOrderPayment } from '../../payments/utils/emptied-order-payment.util';
 import { PaymentError, LEGACY_TO_NEW } from '../../payments/utils/payment-errors';
 import {
@@ -471,6 +476,8 @@ export interface OrderItemCancelEffects {
    * siguen vivas en el KDS y también bajaron su cantidad: reciben SSE.
    */
   supersededUpdatedTicketIds?: number[];
+  /** Venta a crédito: bajó la deuda; contabilidad se entera después del commit. */
+  creditReduced?: boolean;
   /** QUI-1333 — la línea cambió antes de aplicar la petición: nada se escribió. */
   stale?: boolean;
 }
@@ -661,6 +668,27 @@ function returnedAbonoFilter(
   return (row) =>
     (row.refunds != null && !['failed', 'cancelled'].includes(row.refunds.state)) ||
     (row.payment_id != null && voidedIds.has(row.payment_id));
+}
+
+/** Venta a crédito: esta cancelación sí bajó la deuda (ver `stillOwedCancellations`). */
+function creditDebtMark(order: { payment_form?: string | null }): { debt_lowered?: true } {
+  return order?.payment_form === '2' ? { debt_lowered: true } : {};
+}
+
+/** Lo que sale de una cuota sale de su valor: primero del capital, luego del interés. */
+function loweredInstallment(
+  row: { amount: unknown; capital_amount: unknown; interest_amount: unknown },
+  off: number,
+) {
+  const capital = Math.max(toCents(row.capital_amount), 0);
+  const fromCapital = Math.min(off, capital);
+  return {
+    amount: fromCents(Math.max(toCents(row.amount) - off, 0)),
+    capital_amount: fromCents(capital - fromCapital),
+    interest_amount: fromCents(
+      Math.max(toCents(row.interest_amount) - (off - fromCapital), 0),
+    ),
+  };
 }
 
 /**
@@ -8045,6 +8073,7 @@ export class OrderFlowService {
       payload: {
         reason: reason.trim(),
         cancellation_type: resolvedType,
+        ...(skipTotalsRecalc ? {} : creditDebtMark(order)),
         ...kitchenReadyMark(activeKti?.status),
       },
     });
@@ -8060,7 +8089,9 @@ export class OrderFlowService {
     // se persistió al crear/cobrar la orden (`checkout.service.ts:1653`,
     // el carril POS), así que sumarla no requiere adivinar unidad.
     if (!skipTotalsRecalc) {
-      await this.recalcOrderTotalsAfterItemCancelInTx(tx, order, orderId);
+      effects.creditReduced = await this.recalcOrderTotalsAfterItemCancelInTx(tx, order, orderId, {
+        orderItemIds: [orderItemId],
+      });
     }
     return effects;
   }
@@ -8310,8 +8341,8 @@ export class OrderFlowService {
     }
 
     const split = splitLineForPartialCancel(line, units);
-    // QUI-1311 — lo que sale de la línea: en una venta a crédito la deuda no baja
-    // y al cancelar la orden esto también se devuelve.
+    // QUI-1311 — lo que sale de la línea (para el reparto al cancelar la orden y
+    // para el impuesto que sale de la contabilidad de una venta a crédito).
     const cancelledMoney = {
       total_price_cancelled: roundMoney2(Number(line.total_price) - split.newTotalPrice),
       tax_cancelled: roundMoney2(
@@ -8389,11 +8420,15 @@ export class OrderFlowService {
         quantity_cancelled: units,
         quantity_after: split.keepUnits,
         ...cancelledMoney,
+        ...creditDebtMark(order),
         ...kitchenReadyMark(kti?.status),
       },
     });
 
-    await this.recalcOrderTotalsAfterItemCancelInTx(tx, order, orderId);
+    effects.creditReduced = await this.recalcOrderTotalsAfterItemCancelInTx(tx, order, orderId, {
+      orderItemIds: [orderItemId],
+      partialTax: cancelledMoney.tax_cancelled,
+    });
 
     // Comanda de corrección: cocina física (siempre en papel) o híbrida cuyo
     // ticket ya salió impreso, solo o a mano. Virtual solo ve el SSE. Una fila
@@ -8652,6 +8687,9 @@ export class OrderFlowService {
       store_id: storeId,
       order_id: orderId,
     });
+    if (effects.creditReduced) {
+      this.announceCreditSaleReduced(await this.getOrder(orderId));
+    }
     const kds = this.kitchenFireService;
     for (const publish of effects.preparedStockAfterCommit) publish();
     if (effects.preparedDisposition) {
@@ -8708,8 +8746,146 @@ export class OrderFlowService {
     tx: Prisma.TransactionClient,
     order: any,
     orderId: number,
-  ): Promise<void> {
-    await this.recalcOrderTotalsFromActiveLinesInTx(tx, order, orderId);
+    cancelled: { orderItemIds: number[]; partialTax?: number },
+  ): Promise<boolean> {
+    const before =
+      order?.payment_form === '2'
+        ? await tx.orders.findFirst({
+            where: { id: orderId },
+            select: {
+              grand_total: true,
+              tip_amount: true,
+              remaining_balance: true,
+              total_with_interest: true,
+            },
+          })
+        : null;
+    const after = await this.recalcOrderTotalsFromActiveLinesInTx(tx, order, orderId);
+    if (!before) return false;
+    return this.lowerCreditDebtInTx(tx, order, orderId, before, after, cancelled);
+  }
+
+  /**
+   * Venta a crédito: lo que sale del total deja de deberse, en la misma
+   * transacción, en la orden, en las cuotas pendientes (desde la última) y en
+   * Cartera, con las mismas reglas que la nota crédito de una entrega parcial.
+   * No toca cuotas pagadas ni abonos: con un abono la cancelación ya se rechazó.
+   * El financiamiento no se recalcula, salvo que la orden quede en cero.
+   *
+   * `credit_debt_reduced` deja constancia y es el documento del asiento: con
+   * `true` el llamador avisa a contabilidad después del commit.
+   */
+  private async lowerCreditDebtInTx(
+    tx: Prisma.TransactionClient,
+    order: any,
+    orderId: number,
+    before: {
+      grand_total: Prisma.Decimal;
+      tip_amount: Prisma.Decimal | null;
+      remaining_balance: Prisma.Decimal | null;
+      total_with_interest: Prisma.Decimal | null;
+    },
+    after: { grandTotal: number; tip: number },
+    cancelled: { orderItemIds: number[]; partialTax?: number },
+  ): Promise<boolean> {
+    const balanceCents = Math.max(toCents(before.remaining_balance), 0);
+    const saleCents = toCents(before.grand_total) - toCents(after.grandTotal);
+    if (balanceCents <= 0 || saleCents <= 0) return false;
+    const cents =
+      toCents(after.grandTotal) <= 0 ? balanceCents : Math.min(saleCents, balanceCents);
+
+    await this.reduceInstallmentsInTx(tx, orderId, cents, { lowerPlan: true });
+    await tx.orders.update({
+      where: { id: orderId },
+      data: {
+        remaining_balance: fromCents(balanceCents - cents),
+        ...(before.total_with_interest != null
+          ? {
+              total_with_interest: fromCents(
+                Math.max(toCents(before.total_with_interest) - cents, 0),
+              ),
+            }
+          : {}),
+        updated_at: new Date(),
+      },
+    });
+    const receivable = await tx.accounts_receivable.findFirst({
+      where: {
+        source_id: orderId,
+        store_id: order.store_id,
+        source_type: { in: ['credit_sale', 'order'] },
+      },
+      select: { id: true },
+    });
+    // Sin cuenta por cobrar la venta a crédito todavía no se hizo.
+    if (!receivable) return false;
+    const next = await tx.order_installments.findFirst({
+      where: { order_id: orderId, state: { in: ['pending', 'partial', 'overdue'] } },
+      orderBy: { installment_number: 'asc' },
+      select: { due_date: true },
+    });
+    await this.forgiveReceivableInTx(
+      tx,
+      { id: orderId, store_id: order.store_id },
+      cents,
+      next?.due_date ?? null,
+      'Producto cancelado',
+    );
+
+    const lines = await tx.order_items.findMany({
+      where: { id: { in: cancelled.orderItemIds }, order_id: orderId },
+      select: {
+        total_price: true,
+        tax_amount_item: true,
+        quantity: true,
+        weight: true,
+        price_unit_quantity: true,
+        order_item_taxes: { select: { tax_amount: true, tax_type: true } },
+      },
+    });
+    // Lo que sale de la contabilidad nunca pasa de la venta (el interés no se registró).
+    const bookedCents = Math.min(cents, saleCents);
+    const share = (value: number) => Math.round((value * bookedCents) / saleCents);
+    const tipCents = Math.min(
+      share(Math.max(toCents(before.tip_amount) - toCents(after.tip), 0)),
+      bookedCents,
+    );
+    const lineTaxCents = toCents(
+      cancelled.partialTax ??
+        lines.reduce((sum, line) => sum + resolveOrderLineTaxTotal(line as any), 0),
+    );
+    const taxCents = Math.min(share(lineTaxCents), bookedCents - tipCents);
+    await this.orderHistoryService?.record(tx, {
+      orderId,
+      storeId: order.store_id,
+      organizationId: order.stores?.organization_id ?? null,
+      type: 'credit_debt_reduced',
+      amount: fromCents(cents),
+      payload: {
+        order_item_ids: cancelled.orderItemIds,
+        from_remaining_balance: fromCents(balanceCents),
+        to_remaining_balance: fromCents(balanceCents - cents),
+        sale_amount: fromCents(bookedCents),
+        tip_amount: fromCents(tipCents),
+        tax_amount: fromCents(taxCents),
+        tax_breakdown: scaleBreakdownToTotal(
+          buildTaxBreakdown(lines.flatMap((line) => line.order_item_taxes ?? [])),
+          fromCents(taxCents),
+        ).map(({ tax_type, tax_amount }) => ({ tax_type, tax_amount })),
+      },
+    });
+    return true;
+  }
+
+  /** Después del commit: la contabilidad saca de la venta lo que se canceló. */
+  private announceCreditSaleReduced(order: any): void {
+    this.eventEmitter?.emit?.('credit_sale.reduced', {
+      order_id: order.id,
+      order_number: order.order_number,
+      organization_id: order.stores?.organization_id,
+      store_id: order.store_id,
+      user_id: RequestContextService.getUserId(),
+    });
   }
 
   /**
@@ -8726,7 +8902,7 @@ export class OrderFlowService {
     order: any,
     orderId: number,
     opts?: { discountOverride?: number; keepTip?: boolean },
-  ): Promise<void> {
+  ): Promise<{ grandTotal: number; tip: number }> {
     const activeItems = await tx.order_items.findMany({
       where: { order_id: orderId, cancelled_at: null },
       select: {
@@ -8799,6 +8975,7 @@ export class OrderFlowService {
       },
     });
     await this.syncPendingCodAmountInTx(tx, orderId, order?.payments ?? [], grandTotal);
+    return { grandTotal, tip: tipAmount };
   }
 
   /**
@@ -8898,7 +9075,8 @@ export class OrderFlowService {
    * `'waste'`), recalcula totales igual que `cancelOrderItem` y registra el
    * `item_cancelled` con `source: 'kitchen'`. NO toca inventario ni tickets:
    * cocina ya hizo ambas cosas. Lanza el mismo error de `cancelOrderItem` si
-   * la orden ya está cobrada o en estado terminal.
+   * la orden ya está cobrada o en estado terminal. Devuelve lo que el llamador
+   * debe ejecutar después del commit, si hay algo.
    */
   async cancelItemsFromKitchenInTx(
     tx: Prisma.TransactionClient,
@@ -8912,7 +9090,7 @@ export class OrderFlowService {
       /** Lines whose dish was already ready when its ticket was cancelled. */
       readyOrderItemIds?: number[];
     },
-  ): Promise<void> {
+  ): Promise<(() => void) | void> {
     const { orderId, disposition, ticketId, wasPending } = params;
     const reason = (params.reason ?? '').trim();
     const ids = [...new Set(params.orderItemIds.filter((id) => Number.isInteger(id)))];
@@ -8970,11 +9148,15 @@ export class OrderFlowService {
           source: 'kitchen',
           ticket_id: ticketId,
           was_pending: wasPending,
+          ...creditDebtMark(order),
           ...kitchenReadyMark(params.readyOrderItemIds?.includes(item.id) ? 'ready' : null),
         },
       });
     }
-    await this.recalcOrderTotalsAfterItemCancelInTx(tx, order, orderId);
+    const reduced = await this.recalcOrderTotalsAfterItemCancelInTx(tx, order, orderId, {
+      orderItemIds: active.map((item) => item.id),
+    });
+    if (reduced) return () => this.announceCreditSaleReduced(order);
   }
 
   /**
@@ -9137,6 +9319,7 @@ export class OrderFlowService {
     let preparedLeaves: ConsumedLeafDisposition[] = [];
     const preparedStockAfterCommit: Array<() => void> = [];
     let alreadyCancelledInTx = false;
+    let creditReduced = false;
     let kdsCancelled: { ticketId: number; result: 'cancelled' | 'updated' } | null = null;
 
     await this.prisma.$transaction(async (tx) => {
@@ -9289,17 +9472,20 @@ export class OrderFlowService {
         type: 'item_delivery_reverted',
         orderItemId,
         actorUserId: userId,
-        payload: { reason: trimmedReason, destination },
+        payload: { reason: trimmedReason, destination, ...creditDebtMark(order) },
       });
 
       // Recálculo excluyendo cancelados (`cancelled_at IS NULL`) — mismo
       // patrón F-082 del seam (conserva envío/propina/descuento, clamp 0).
-      await this.recalcOrderTotalsAfterItemCancelInTx(tx, order, orderId);
+      creditReduced = await this.recalcOrderTotalsAfterItemCancelInTx(tx, order, orderId, {
+        orderItemIds: [orderItemId],
+      });
       // Presupuesto explícito (convención del repo): el default de 5 s vencía
       // en hora pico, cuando la reversa de un plato con receta tarda 7-11 s.
     }, { timeout: 20_000, maxWait: 5_000 });
 
     if (alreadyCancelledInTx) return this.getOrder(orderId);
+    if (creditReduced) this.announceCreditSaleReduced(order);
     for (const publish of preparedStockAfterCommit) publish();
     if (preparedDish) {
       await this.postPreparedDispositionAfterCommit(
@@ -11674,12 +11860,16 @@ export class OrderFlowService {
       },
     });
     const events = await client.order_events.findMany({
-      where: { order_id: order.id, event_type: { in: ['item_cancelled', 'item_updated'] } },
+      where: {
+        order_id: order.id,
+        event_type: { in: ['item_cancelled', 'item_updated', 'item_delivery_reverted'] },
+      },
       select: { order_item_id: true, created_at: true, payload: true },
     });
+    const owed = stillOwedCancellations(lines, events);
     const sold = [
-      ...linesInCreditSale<SoldLine>(lines, receivables),
-      ...partialUnitsInCreditSale(lines, events, receivables),
+      ...linesInCreditSale<SoldLine>(owed.lines, receivables),
+      ...partialUnitsInCreditSale(owed.lines, owed.events, receivables),
     ];
     const part = splitRefundByPending(
       retained,
@@ -14870,6 +15060,8 @@ export class OrderFlowService {
     tx: Prisma.TransactionClient,
     orderId: number,
     cents: number,
+    /** Un producto cancelado también baja el valor de la cuota, no solo lo que falta. */
+    opts?: { lowerPlan?: boolean },
   ): Promise<void> {
     const rows = await tx.order_installments.findMany({
       where: { order_id: orderId, state: { in: ['pending', 'partial', 'overdue'] } },
@@ -14887,6 +15079,7 @@ export class OrderFlowService {
         where: { id: row.id },
         data: {
           remaining_balance: fromCents(rowCents - off),
+          ...(opts?.lowerPlan ? loweredInstallment(row, off) : {}),
           ...(settled ? { state: toCents(row.amount_paid) > 0 ? 'paid' : 'cancelled' } : {}),
           updated_at: new Date(),
         },

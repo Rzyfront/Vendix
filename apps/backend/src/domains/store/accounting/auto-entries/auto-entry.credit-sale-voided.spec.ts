@@ -47,6 +47,7 @@ const CODES: Record<string, string> = {
   'refund.completed.vat_payable': '240802',
   'refund.completed.shipping_income_reversal': '414505',
   'refund.completed.cash': '110505',
+  'refund.completed.store_credit': '280505',
   'ar.write_off.bad_debt': '519910',
   'ar.write_off.accounts_receivable': '130505',
 };
@@ -154,6 +155,15 @@ function build() {
       tax_breakdown: [{ tax_type: 'iva', tax_amount: row.tax_refund }], effective_channel: 'cash', ...extra,
     } as any);
   };
+  /** Producto cancelado: el evento del historial que deja la orden. */
+  const reduceRow = (id: number, sale_amount: number, tax_amount: number, tip_amount = 0) => t.order_events.push({
+    id, order_id: ORDER, event_type: 'credit_debt_reduced', created_at: now(),
+    payload: { sale_amount, tax_amount, tip_amount, tax_breakdown: tax_amount ? [{ tax_type: 'iva', tax_amount }] : [] },
+  });
+  const reduce = (id: number, sale_amount: number, tax_amount: number, tip_amount = 0) => {
+    reduceRow(id, sale_amount, tax_amount, tip_amount);
+    return service.onCreditSaleReduced(order);
+  };
   const note = (id: number, base: number, tax: number, refund_id: number | null = null) => {
     if (!t.invoices.length) {
       t.invoices.push({
@@ -189,7 +199,7 @@ function build() {
     for (const code of ['130505', '240802', '238005', '135515', '110505']) expect([code, balance(code)]).toEqual([code, 0]);
   };
   return {
-    t, db, failures, service, create, sale, abono, refundRow, bookRefund, note, post, balance, expectNoSale,
+    t, db, failures, service, create, sale, reduce, reduceRow, order, abono, refundRow, bookRefund, note, post, balance, expectNoSale,
     cancel: () => service.onCreditSaleVoided(order) as Promise<any>,
     reactivate: () => {
       t.order_events.push({ order_id: ORDER, from_state: 'cancelled', created_at: now() });
@@ -200,6 +210,116 @@ function build() {
     entries: (type: string) => t.accounting_entries.filter((entry) => entry.source_type === type),
   };
 }
+
+describe('Cancelar un producto de una venta a crédito', () => {
+  it('su valor sale de cartera, ingresos e impuestos, una sola vez', async () => {
+    const h = build();
+    await h.sale();
+    await h.reduce(500, 35700, 5700);
+    await h.service.onCreditSaleReduced(h.order);
+    expect(h.entries('credit_sale.reduced')).toHaveLength(1);
+    expect(h.entries('credit_sale.reduced')[0]).toMatchObject({
+      source_id: 500, source_document: { type: 'order', id: ORDER }, accounting_entity_id: 5,
+    });
+    expect(h.balance('130505')).toBe(83300);
+    expect(h.balance('240802')).toBe(-13300);
+    expect(h.balance(...INCOME)).toBe(-70000);
+    // Solo cambia lo que se debe: ni caja ni saldo a favor.
+    expect(h.balance('110505', '280505')).toBe(0);
+  });
+
+  it('cancelar después la orden reversa solo el resto, y reactivarla lo devuelve', async () => {
+    const h = build();
+    await h.sale();
+    await h.reduce(500, 35700, 5700);
+    expect((await h.cancel()).total_credit).toBe(83300);
+    h.expectNoSale();
+    expect((await h.reactivate()).total_credit).toBe(83300);
+    expect(h.balance('130505')).toBe(83300);
+    await h.reduce(501, 23800, 3800);
+    expect(h.balance('130505')).toBe(59500);
+    expect((await h.cancel()).total_credit).toBe(59500);
+    h.expectNoSale();
+  });
+
+  it('el aviso que llega tarde: la cancelación contabiliza antes lo pendiente y no se repite', async () => {
+    const h = build();
+    await h.sale();
+    h.reduceRow(500, 35700, 5700);
+    await h.cancel();
+    await h.service.onCreditSaleReduced(h.order);
+    expect(h.entries('credit_sale.reduced')).toHaveLength(1);
+    h.expectNoSale();
+  });
+
+  it('cancelar todos los productos deja la venta en cero, con propina y retención', async () => {
+    const h = build();
+    await h.sale({
+      tip_amount: 5000, total_amount: 124000,
+      withholding_breakdown: [{ type: 'retefuente', withholding_type: 'retefuente', amount: 2500 }],
+    });
+    await h.reduce(500, 62000, 9500, 2500);
+    await h.reduce(501, 62000, 9500, 2500);
+    h.expectNoSale();
+    expect(await h.cancel()).toBeNull();
+  });
+
+  it('sin asiento de la venta no crea nada; cuando se contabiliza, entra también el producto cancelado', async () => {
+    const h = build();
+    await h.reduce(500, 35700, 5700);
+    expect(h.create).not.toHaveBeenCalled();
+    await h.sale();
+    h.t.orders.push({ id: ORDER, state: 'processing', order_number: 'CR-70', store_id: STORE, stores: { organization_id: ORG } });
+    await h.service.voidRetriedCreditSale({ order_id: ORDER, organization_id: ORG });
+    expect(h.balance('130505')).toBe(83300);
+  });
+
+  it('un abono posterior y su devolución siguen cuadrando', async () => {
+    const h = build();
+    await h.sale();
+    await h.reduce(500, 35700, 5700);
+    await h.abono(1, 40000);
+    h.refundRow(801, 40000, 6386.55);
+    await h.bookRefund(801);
+    expect((await h.cancel()).total_credit).toBe(43300);
+    h.expectNoSale();
+  });
+
+  it('el aviso llega por el evento y respeta el flujo contable apagado', async () => {
+    const service = { onCreditSaleReduced: jest.fn() };
+    const listener = new AccountingEventsListener(service as any, {} as any, {} as any);
+    const flow = jest.spyOn(listener as any, 'isFlowEnabled').mockResolvedValue(true);
+    await listener.handleCreditSaleReduced({ order_id: ORDER, organization_id: ORG, store_id: STORE });
+    expect(service.onCreditSaleReduced).toHaveBeenCalledTimes(1);
+    flow.mockResolvedValue(false);
+    await listener.handleCreditSaleReduced({ order_id: ORDER, organization_id: ORG, store_id: STORE });
+    expect(service.onCreditSaleReduced).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Devolver por «Pago original» lo pagado con efectivo y saldo a favor', () => {
+  it('cada parte sale de su cuenta: caja y saldo a favor', async () => {
+    const h = build();
+    await h.sale();
+    h.refundRow(801, 119000, 19000);
+    await h.bookRefund(801, {
+      payouts: [{ effective_channel: 'cash', amount: 49500 }, { effective_channel: 'store_credit', amount: 69500 }],
+    });
+    expect(h.balance('110505')).toBe(-49500);
+    expect(h.balance('280505')).toBe(-69500);
+    expect(h.balance('240802')).toBe(0);
+    expect(h.balance(...INCOME)).toBe(0);
+  });
+
+  it('si las partes no suman lo devuelto, sale todo por el canal de siempre', async () => {
+    const h = build();
+    await h.sale();
+    h.refundRow(801, 40000, 6386.55);
+    await h.bookRefund(801, { payouts: [{ effective_channel: 'store_credit', amount: 10 }] });
+    expect(h.balance('110505')).toBe(-40000);
+    expect(h.balance('280505')).toBe(0);
+  });
+});
 
 describe('Cancelar una venta a crédito reversa su asiento (QUI-1361)', () => {
   it('sin abonos: es el espejo exacto de la venta, en las mismas cuentas y a nombre del cliente', async () => {
