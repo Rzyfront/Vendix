@@ -535,7 +535,7 @@ describe('Reembolso antes de entrega — dar de baja una línea solo reservada (
 
       expect(level().quantity_on_hand).toBe(4);
       expect(returnSerials).toHaveBeenCalledTimes(1);
-      expect(returnSerials.mock.calls[0].slice(1)).toEqual([PRODUCT_ID, 1, 1, 1, false]);
+      expect(returnSerials.mock.calls[0].slice(1)).toEqual([PRODUCT_ID, 1, 1, 1, false, false]);
     });
 
     it('descontada y sin entregar (venta POS): tampoco se vuelve a restar', async () => {

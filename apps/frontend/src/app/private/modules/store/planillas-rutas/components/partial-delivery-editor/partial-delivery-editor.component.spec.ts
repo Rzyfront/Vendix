@@ -170,6 +170,7 @@ describe('PartialDeliveryEditorComponent', () => {
     fixture.detectChanges();
     const notice = fixture.nativeElement.querySelector('[data-testid="prepaid_refund_due"]');
     expect(notice?.textContent).toContain('50000');
+    expect(notice?.textContent).toContain('la bodega se ajusta al cerrar la ruta');
   });
 
   it('emite el valor al padre', async () => {

@@ -212,7 +212,7 @@ const fromCents = (c: number): number => c / 100;
           </p>
           @if (cardDue() === 0 && undeliveredAmount() > 0) {
             <p class="text-xs text-amber-700" data-testid="prepaid_refund_due">
-              Hay {{ undeliveredAmount() | currency }} por devolver al cliente. Regístralo en la orden.
+              Hay {{ undeliveredAmount() | currency }} por devolver al cliente. Reembólsalo desde la orden: la bodega se ajusta al cerrar la ruta y no se repite.
             </p>
           }
         } @else {

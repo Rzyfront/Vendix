@@ -19,6 +19,10 @@ import {
   computeOrderUnpaidBalance,
 } from './invoice-flow/invoice-flow.service';
 import { InvoiceFlowService } from './invoice-flow/invoice-flow.service';
+import {
+  ORDER_ROUTE_RETURNS,
+  type OrderRouteReturns,
+} from '../dispatch-routes/utils/route-returned-units.util';
 import { InvoicingService, type CreateFromOrderOptions } from './invoicing.service';
 import { EmitOrderCreditDto } from './dto/emit-order.dto';
 import {
@@ -253,6 +257,7 @@ export class OneShotEmissionService {
         payment_form: true,
         grand_total: true,
         active_financial_split_id: true,
+        dispatch_notes: ORDER_ROUTE_RETURNS,
         payments: {
           select: {
             id: true,
@@ -564,7 +569,7 @@ export class OneShotEmissionService {
           refunds?: ReadonlyArray<{ amount: Prisma.Decimal | number | string }> | null;
         } & CodPromiseProbe
       > | null;
-    },
+    } & OrderRouteReturns,
     has_rejected_document = false,
   ): {
     payment: 'paid' | 'credit_existing' | 'to_credit' | 'blocked';
@@ -581,6 +586,7 @@ export class OneShotEmissionService {
     }
     const { settled, remaining } = computeOrderUnpaidBalance({
       grand_total: order.grand_total,
+      dispatch_notes: order.dispatch_notes,
       payments: (order.payments ?? []).map((p) => ({
         state: p.state,
         amount: p.amount,
