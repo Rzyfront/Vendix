@@ -7617,10 +7617,12 @@ export class AutoEntryService {
       ],
       db,
     );
+    // One that only gave back tip never touched the sale.
     const reversals = entries.filter(
       (entry) =>
         entry.source_type === 'refund.completed' &&
-        !entry.lines.some((line) => line.description === RETURNED_COLLECTION_LINE),
+        !entry.lines.some((line) => line.description === RETURNED_COLLECTION_LINE) &&
+        entry.lines.some((line) => saleReversalLine(line)),
     );
     if (!reversals.length) return false;
     const first = Math.min(...reversals.map((entry) => entry.entry_id ?? Infinity));
@@ -11371,21 +11373,11 @@ export class AutoEntryService {
     // como fallback para eventos pre-paso-4. Tanto la llave de mapeo como
     // la etiqueta de la línea se derivan del mismo canal resuelto para que
     // el asiento refleje de dónde sale el dinero realmente.
-    const channel = data.effective_channel ?? data.refund_method;
     const creditKey = this.resolveRefundCreditKey({
       effective_channel: data.effective_channel,
       refund_method: data.refund_method,
     });
-    const creditLabel =
-      channel === 'store_credit'
-        ? 'Saldo a favor del cliente (Wallet)'
-        : channel === 'bank_transfer'
-          ? 'Transferencia bancaria al cliente'
-          : channel === 'gateway' || channel === 'original_payment'
-            ? 'Reembolso al cliente (Pago original)'
-            : channel === 'cash'
-              ? 'Reembolso al cliente (Efectivo)'
-              : 'Reembolso al cliente';
+    const creditLabel = this.refundCreditLabel(data);
 
     // QUI-576 (P0-2): CR 1355xx por la retención sufrida reversada.
     if (withholding_reversal_cents > 0) {
@@ -11414,6 +11406,20 @@ export class AutoEntryService {
       lines,
       user_id: data.user_id,
     }, transaction);
+  }
+
+  /** Text of the payout line, from the same channel as `resolveRefundCreditKey`. */
+  private refundCreditLabel(data: { effective_channel?: string; refund_method?: string }): string {
+    const channel = data.effective_channel ?? data.refund_method;
+    return channel === 'store_credit'
+      ? 'Saldo a favor del cliente (Wallet)'
+      : channel === 'bank_transfer'
+        ? 'Transferencia bancaria al cliente'
+        : channel === 'gateway' || channel === 'original_payment'
+          ? 'Reembolso al cliente (Pago original)'
+          : channel === 'cash'
+            ? 'Reembolso al cliente (Efectivo)'
+            : 'Reembolso al cliente';
   }
 
   /**
@@ -11659,7 +11665,7 @@ export class AutoEntryService {
       await this.resolveAccountLine(
         data.organization_id,
         this.resolveRefundCreditKey(data),
-        'Reembolso al cliente (Pago original)',
+        this.refundCreditLabel(data),
         0,
         data.amount,
         data.store_id,

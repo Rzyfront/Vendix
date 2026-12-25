@@ -652,6 +652,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'La cuenta está dividida. Devuelve los productos en vez de solo dinero.',
   REF_ORDER_EFFECT_DISCOUNT_001:
     'El descuento no puede pasar del valor de los productos. Baja el valor o deja que el cliente lo siga debiendo.',
+  REF_ORDER_EFFECT_PRODUCTS_001:
+    'Lo devuelto pasa del valor de los productos, y el descuento no cubre el envío ni la propina. El cliente lo sigue debiendo.',
   REF_ORDER_EFFECT_NO_DEBT_001:
     'Esta devolución no dejó nada por cobrar.',
   REF_ORDER_EFFECT_PAID_001:

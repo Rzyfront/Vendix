@@ -702,6 +702,11 @@ export class PaymentsService {
                 where: { cancelled_at: null },
                 include: { order_item_taxes: true },
               },
+              refunds: {
+                where: { state: 'completed', order_discount_amount: { gt: 0 } },
+                select: { id: true },
+                take: 1,
+              },
             },
           },
         },
@@ -720,10 +725,12 @@ export class PaymentsService {
         order,
         order_items: order.order_items,
       });
+      // QUI-1397 — con dinero devuelto como descuento, un pago igual al total tampoco es
+      // toda la venta: el cobro devuelto ya asentó su propina y su envío.
       const share = differsByAtLeastCents(
         Number(payment.amount),
         Number(order.grand_total),
-      )
+      ) || order.refunds?.length
         ? await resolvePaymentReceivedSaleFields(this.prisma.withoutScope(), {
             order_id: order.id,
             payment_id: payment.id,

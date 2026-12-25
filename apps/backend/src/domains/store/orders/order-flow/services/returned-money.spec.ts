@@ -1,6 +1,7 @@
 jest.mock('../../../payments/payments.service', () => ({ PaymentsService: class PaymentsService {} }));
 
 import { ErrorCodes } from 'src/common/errors';
+import { colombiaToday } from 'src/common/services/official-fiscal-resolver';
 import { AccountingEventsListener } from '../../../accounting/auto-entries/accounting-events.listener';
 import { AutoEntryService } from '../../../accounting/auto-entries/auto-entry.service';
 import { ManualRefundDeliveryService } from '../../../accounting/auto-entries/manual-refund-delivery.service';
@@ -651,6 +652,140 @@ describe('QUI-1397 — devolver dinero sin que vuelva el producto', () => {
     booksMatchOrder(h);
   });
 
+  describe('otro pago después de un descuento, con propina o envío', () => {
+    const TIP: Sale = { ...SALE, tip: 10000 };
+    const SHIPPING: Sale = { ...SALE, shipping: 11900, shipping_tax: 1900 };
+
+    /** Centavos en que los libros se apartan del pedido ya pagado, en cada cuenta. */
+    const booksOff = (h: Harness) => {
+      const row = h.order();
+      const books = h.balance();
+      const taxed = (type: string) => h.rows('order_item_taxes')
+        .filter((tax) => tax.tax_type === type).reduce((sum, tax) => sum + cents(tax.tax_amount), 0);
+      const shipping_tax = cents(row.shipping_tax_amount);
+      const expected: Record<string, number> = {
+        dinero: cents(row.grand_total), cartera: 0, propina: -cents(row.tip_amount),
+        envio: shipping_tax - cents(row.shipping_cost), iva: -taxed('iva') - shipping_tax, inc: -taxed('inc'),
+      };
+      const off = Object.entries(expected).map(([name, value]) => [name, cents(books[name] ?? 0) - value] as const);
+      return Object.fromEntries(off.filter(([, value]) => value !== 0));
+    };
+    const worst = (off: Record<string, number>) => Math.max(0, ...Object.values(off).map(Math.abs));
+    /** A crédito manda el saldo guardado. */
+    const owedBy = (h: Harness): number =>
+      h.order().payment_form === '2' ? h.order().remaining_balance : h.seen().owed;
+    const payRest = async (h: Harness) => {
+      const owed = owedBy(h);
+      if (owed > 0) await h.pay({ amount: owed });
+    };
+
+    it.each([
+      ['propina', TIP], ['envío', SHIPPING], ['impuestos mezclados, envío y propina', MIXED],
+    ])('abona, se devuelve una parte como descuento y paga el resto: %s', async (_name, sold) => {
+      for (const invoiced of [false, true]) {
+        const h = build(sold);
+        if (invoiced) h.invoice();
+        await h.pay({ amount: 60000 });
+        await h.refund(20000, 'discount');
+        await payRest(h);
+        h.adds();
+        expect(worst(booksOff(h))).toBeLessThanOrEqual(1);
+      }
+    });
+
+    it('una parte queda debiendo, otra como descuento y paga lo que debe', async () => {
+      const h = build(TIP);
+      await h.pay({ amount: h.total });
+      await h.refund(30000, 'owed');
+      await h.refund(20000, 'discount');
+      await h.pay({ amount: 30000 });
+      expect(worst(booksOff(h))).toBeLessThanOrEqual(1);
+    });
+
+    it('la que quedó debiendo se deja después como descuento y paga el resto', async () => {
+      const h = build(TIP);
+      await h.pay({ amount: 60000 });
+      await h.refund(20000, 'owed');
+      await h.mark();
+      await payRest(h);
+      expect(worst(booksOff(h))).toBeLessThanOrEqual(1);
+    });
+
+    it('con factura, todo el abono vuelve como descuento: no queda cartera ni propina de más', async () => {
+      const h = build(MIXED);
+      h.invoice();
+      await h.pay({ amount: 40421.2 });
+      await h.refund(40421.2, 'discount');
+      await payRest(h);
+      expect(booksOff(h)).toEqual({});
+    });
+
+    it('una vieja sin desglose que se deja como descuento tampoco mueve la propina', async () => {
+      const h = build(TIP);
+      await h.pay({ amount: 60000 });
+      await h.refund(20000, 'owed');
+      delete h.rows('refunds')[0].gateway_response.returned_charge;
+      h.rows('refunds')[0].order_effect = 'owed';
+      await h.mark();
+      await payRest(h);
+      expect(worst(booksOff(h))).toBeLessThanOrEqual(1);
+    });
+
+    it('secuencias al azar de pagar, devolver y perdonar: los libros terminan como el pedido', async () => {
+      let seed = 1397;
+      const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+      const between = (max: number) => Math.max(1, Math.round(random() * cents(max))) / 100;
+      const sales: Sale[] = [
+        TIP, SHIPPING, MIXED, { ...PROMO, tip: 7000, shipping: 11900, shipping_tax: 1900 }, SALE, { ...SALE, credit: true },
+      ];
+      const failed: string[] = [];
+      for (let run = 0; run < 240; run++) {
+        const h = build(sales[run % 6]);
+        const steps: string[] = [];
+        jest.useFakeTimers({ now: Date.now(), doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'setInterval', 'queueMicrotask'] });
+        if (run % 12 >= 6 && !h.order().payment_form.startsWith('2')) { h.invoice(); steps.push('factura'); }
+        for (let step = 0; step < 6; step++) {
+          const owed = owedBy(h);
+          const { paid } = h.seen();
+          jest.setSystemTime(Date.now() + 1000);
+          const kind = random();
+          try {
+            if (owed > 0 && (paid === 0 || kind < 0.4)) {
+              const amount = random() < 0.4 ? owed : between(owed);
+              steps.push(`paga ${amount}`);
+              await h.pay({ amount });
+            } else if (kind < 0.85) {
+              const { payments } = await h.service.getOptions(ORDER);
+              const from = payments[Math.floor(random() * payments.length)];
+              if (!from) continue;
+              const amount = random() < 0.2 ? from.available : between(from.available);
+              const effect: Effect = random() < 0.5 ? 'owed' : 'discount';
+              steps.push(`devuelve ${amount} ${effect}`);
+              await h.refund(amount, effect, { payment_id: from.id });
+            } else {
+              const debt = (await h.service.getOptions(ORDER)).debts.find((row) => !row.blocked_reason);
+              if (!debt) continue;
+              steps.push(`perdona ${debt.amount}`);
+              await h.mark(debt.refund_id);
+            }
+          } catch (error: any) {
+            if (!error.errorCode) throw new Error(`${steps.join(' · ')}: ${error.stack}`);
+            steps.push('(rechazado)');
+          }
+          if (h.order().state === 'refunded') break;
+        }
+        if (h.order().state === 'refunded') continue;
+        jest.setSystemTime(Date.now() + 1000);
+        await payRest(h);
+        h.adds();
+        const off = booksOff(h);
+        if (worst(off) > 5) failed.push(`#${run} ${steps.join(' · ')} → ${JSON.stringify(off)}`);
+      }
+      jest.useRealTimers();
+      expect(failed).toEqual([]);
+    });
+  });
+
   it('dos devoluciones seguidas, una de cada una, en cualquier orden', async () => {
     for (const effects of [['owed', 'discount'], ['discount', 'owed'], ['discount', 'discount']] as Effect[][]) {
       const h = build();
@@ -911,6 +1046,28 @@ describe('QUI-1397 — devolver dinero sin que vuelva el producto', () => {
         expect(receivable(h)).toMatchObject({ status: 'partial', due_date: agreed });
       });
 
+      it('«lo sigue debiendo» con acuerdo de pago: vence con la cuota del acuerdo, no con la vieja', async () => {
+        const h = await paidFirst();
+        const agreed = new Date(Date.now() + 10 * day);
+        h.rows('agreement_installments').push({
+          id: 1, installment_number: 1, state: 'pending', due_date: agreed,
+          payment_agreement: { accounts_receivable_id: 1 },
+        });
+        await h.refund(20000, 'owed');
+        expect(receivable(h)).toMatchObject({ balance: 70000, status: 'partial', due_date: agreed });
+      });
+
+      it('lo que vence hoy todavía no está vencido', async () => {
+        const today = new Date(`${colombiaToday()}T00:00:00.000Z`);
+        for (const effect of ['owed', 'discount'] as const) {
+          const h = await paidFirst(today);
+          h.rows('order_installments')[0].due_date = today;
+          await h.refund(20000, effect);
+          expect(receivable(h)).toMatchObject({ status: 'partial', due_date: today });
+          expect(fees(h).map(([, , state]) => state)).not.toContain('overdue');
+        }
+      });
+
       it('castigada sigue castigada', async () => {
         const h = await paidFirst();
         receivable(h).status = 'written_off';
@@ -1013,6 +1170,16 @@ describe('QUI-1397 — devolver dinero sin que vuelva el producto', () => {
       expect(h.balance()).toEqual(books);
       expect(h.rows('accounting_entry_failures').filter((row) => !row.resolved_at)).toHaveLength(1);
       expect(h.problems.splice(0)[0].message).toContain('Registra a mano');
+    });
+
+    it('si lo devuelto incluye envío o propina que no caben en los productos, dice por qué y no se ofrece', async () => {
+      const h = build(MIXED);
+      await h.pay({ amount: h.total });
+      await h.refund(h.total, 'owed');
+      const [debt] = (await h.service.getOptions(ORDER)).debts;
+      expect(debt.blocked_reason).toBe(ErrorCodes.REF_ORDER_EFFECT_PRODUCTS_001.devMessage);
+      await expect(h.mark()).rejects.toMatchObject({ errorCode: ErrorCodes.REF_ORDER_EFFECT_PRODUCTS_001.code });
+      expect(h.order().grand_total).toBe(h.total);
     });
 
     it('dos personas a la vez: se rebaja una sola vez', async () => {
