@@ -47,13 +47,16 @@ function setup(seed: Record<string, any>[]) {
   const flowPolicy = {
     resolveFlow: jest.fn(async (..._args: unknown[]) => ({ email_enabled: true })),
   };
+  // Nobody in quiet hours nor paused.
+  const silence = { holdEmail: jest.fn(async (..._args: unknown[]) => false) };
   const job = new UserReminderDueJob(
     prisma as any,
     notifications as any,
     email as any,
     flowPolicy as any,
+    silence as any,
   );
-  return { job, prisma, notifications, email, flowPolicy };
+  return { job, prisma, notifications, email, flowPolicy, silence };
 }
 
 describe('UserReminderDueJob (QUI-580)', () => {
@@ -216,6 +219,31 @@ describe('UserReminderDueJob (QUI-580)', () => {
         expect(call[2]).not.toContain('/admin/products/');
       }
       expect(email.sendEmail.mock.calls[1][2]).toContain('Coca-Cola 1.5L (no disponible)');
+    });
+
+    it('QUI-1395: in silence the bell gets the notice and the e-mail waits, ready to send', async () => {
+      const { job, notifications, email, silence } = setup([
+        { id: 1, store_id: 1, user_id: 10, title: 'Llamar', remind_at: new Date('2026-11-14T21:00:00Z') },
+      ]);
+      silence.holdEmail.mockResolvedValue(true);
+      expect(await job.notifyDue(NOW)).toBe(1);
+      expect(notifications.sendToUserDetailed).toHaveBeenCalledTimes(1);
+      expect(email.sendEmail).not.toHaveBeenCalled();
+      expect(silence.holdEmail).toHaveBeenCalledWith(
+        {
+          store_id: 1,
+          user_id: 10,
+          type: 'reminder_due',
+          dedupe_key: `user_reminder:1:${NOW.getTime()}`,
+          subject: { kind: 'reminder', id: 1, notified_at: NOW.toISOString() },
+        },
+        {
+          subject: expect.stringContaining('Llamar'),
+          html: expect.stringContaining('Llamar'),
+          text: expect.stringContaining('Llamar'),
+        },
+        NOW,
+      );
     });
 
     it('a failed e-mail is not retried and never repeats the in-app notice', async () => {

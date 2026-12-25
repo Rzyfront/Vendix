@@ -11,6 +11,7 @@ export const ORG_FISCAL_MENU_CHILDREN: MenuItem[] = [
     label: 'Operación fiscal',
     icon: 'clipboard-list',
     route: '/admin/fiscal',
+    hideKey: 'fiscal_operations',
     panelUiKey: 'fiscal_operations',
     panelUiOptOut: true,
     permissionAnyOf: [
@@ -28,6 +29,7 @@ export const ORG_FISCAL_MENU_CHILDREN: MenuItem[] = [
     label: 'Facturación',
     icon: 'receipt',
     route: '/admin/invoicing',
+    hideKey: 'invoicing',
     panelUiKey: 'invoicing',
     panelUiOptOut: true,
     permissionAnyOf: [
@@ -41,6 +43,7 @@ export const ORG_FISCAL_MENU_CHILDREN: MenuItem[] = [
     label: 'Impuestos de venta',
     icon: 'receipt',
     route: '/admin/taxes',
+    hideKey: 'taxes',
     panelUiKey: 'taxes',
     panelUiOptOut: true,
     permissionAnyOf: ['organization:taxes:read'],
@@ -49,6 +52,7 @@ export const ORG_FISCAL_MENU_CHILDREN: MenuItem[] = [
     label: 'Contabilidad',
     icon: 'book-open',
     route: '/admin/accounting',
+    hideKey: 'accounting',
     panelUiKey: 'accounting',
     panelUiOptOut: true,
     permissionAnyOf: [
@@ -62,6 +66,7 @@ export const ORG_FISCAL_MENU_CHILDREN: MenuItem[] = [
     label: 'Cartera',
     icon: 'wallet',
     route: '/admin/cartera',
+    hideKey: 'cartera_dashboard',
     panelUiKey: 'cartera_dashboard',
     panelUiOptOut: true,
     permissionAnyOf: [
@@ -73,6 +78,7 @@ export const ORG_FISCAL_MENU_CHILDREN: MenuItem[] = [
     label: 'Nómina',
     icon: 'banknote',
     route: '/admin/payroll',
+    hideKey: 'payroll',
     panelUiKey: 'payroll',
     panelUiOptOut: true,
     permissionAnyOf: [
@@ -95,6 +101,7 @@ export const ORG_FISCAL_MENU_CHILDREN: MenuItem[] = [
     label: 'Asistente fiscal',
     icon: 'list-checks',
     route: '/admin/fiscal/wizard',
+    hideKey: 'fiscal_wizard',
     panelUiKey: 'fiscal_operations',
     panelUiOptOut: true,
     fiscalSetupPermissions: fiscalSetupPermissionsFor('/admin/fiscal'),
@@ -113,15 +120,18 @@ export const ORG_ADMIN_MENU_ITEMS: MenuItem[] = [
     label: 'Panel Principal',
     icon: 'home',
     route: '/admin/dashboard',
+    hideKey: 'dashboard',
   },
   {
     label: 'Tiendas',
     icon: 'store',
+    hideKey: 'stores',
     children: [
       {
         label: 'Ver Todas las Tiendas',
         icon: '',
         route: '/admin/stores',
+        hideKey: 'stores_all',
         panelUiKey: 'stores',
         panelUiOptOut: true,
       },
@@ -131,6 +141,7 @@ export const ORG_ADMIN_MENU_ITEMS: MenuItem[] = [
     label: 'Usuarios',
     icon: 'users',
     route: '/admin/users',
+    hideKey: 'users',
   },
   {
     // Aggregated PQR oversight across all stores in the requesting
@@ -141,6 +152,7 @@ export const ORG_ADMIN_MENU_ITEMS: MenuItem[] = [
     //
     label: 'Soporte',
     icon: 'headset',
+    hideKey: 'help',
     // apps-f4 S2: the parent and the PQRs child were `alwaysVisible`
     // because the org `panel_ui` does not always carry `help_*`. They carry
     // their real keys and are opt-out (QUI-1213): shown unless the user or
@@ -152,6 +164,7 @@ export const ORG_ADMIN_MENU_ITEMS: MenuItem[] = [
         label: 'PQRS',
         icon: 'message-square',
         route: '/admin/support/pqrs',
+        hideKey: 'help_pqrs',
         panelUiKey: 'help_pqrs',
         panelUiOptOut: true,
       },
@@ -160,11 +173,13 @@ export const ORG_ADMIN_MENU_ITEMS: MenuItem[] = [
   {
     label: 'Inventario',
     icon: 'warehouse',
+    hideKey: 'inventory',
     children: [
       {
         label: 'Compras',
         icon: 'shopping-bag',
         route: '/admin/purchase-orders',
+        hideKey: 'purchase_orders',
         panelUiKey: 'purchase_orders',
         panelUiOptOut: true,
         requiredOperatingScope: 'ORGANIZATION',
@@ -177,6 +192,7 @@ export const ORG_ADMIN_MENU_ITEMS: MenuItem[] = [
         label: 'Niveles de Stock',
         icon: '',
         route: '/admin/inventory/stock-levels',
+        hideKey: 'inventory_stock_levels',
         panelUiKey: 'inventory_stock_levels',
         panelUiOptOut: true,
         requiredOperatingScope: 'ORGANIZATION',
@@ -189,6 +205,7 @@ export const ORG_ADMIN_MENU_ITEMS: MenuItem[] = [
         label: 'Ubicaciones',
         icon: '',
         route: '/admin/inventory/locations',
+        hideKey: 'inventory_locations',
         panelUiKey: 'inventory_locations',
         panelUiOptOut: true,
         requiredOperatingScope: 'ORGANIZATION',
@@ -200,6 +217,7 @@ export const ORG_ADMIN_MENU_ITEMS: MenuItem[] = [
         label: 'Movimientos',
         icon: '',
         route: '/admin/inventory/movements',
+        hideKey: 'inventory_movements',
         panelUiKey: 'inventory_movements',
         panelUiOptOut: true,
         requiredOperatingScope: 'ORGANIZATION',
@@ -211,6 +229,7 @@ export const ORG_ADMIN_MENU_ITEMS: MenuItem[] = [
         label: 'Proveedores',
         icon: '',
         route: '/admin/inventory/suppliers',
+        hideKey: 'inventory_suppliers',
         panelUiKey: 'inventory_suppliers',
         panelUiOptOut: true,
         requiredOperatingScope: 'ORGANIZATION',
@@ -222,6 +241,7 @@ export const ORG_ADMIN_MENU_ITEMS: MenuItem[] = [
         label: 'Transferencias',
         icon: '',
         route: '/admin/inventory/transfers',
+        hideKey: 'inventory_transfers',
         panelUiKey: 'inventory_transfers',
         panelUiOptOut: true,
         requiredOperatingScope: 'ORGANIZATION',
@@ -233,6 +253,7 @@ export const ORG_ADMIN_MENU_ITEMS: MenuItem[] = [
         label: 'Ajustes de Stock',
         icon: '',
         route: '/admin/inventory/adjustments',
+        hideKey: 'inventory_adjustments',
         panelUiKey: 'inventory_adjustments',
         panelUiOptOut: true,
         requiredOperatingScope: 'ORGANIZATION',
@@ -244,6 +265,7 @@ export const ORG_ADMIN_MENU_ITEMS: MenuItem[] = [
         label: 'Números de Serie',
         icon: '',
         route: '/admin/inventory/serial-numbers',
+        hideKey: 'inventory_serials',
         panelUiKey: 'inventory_serials',
         panelUiOptOut: true,
         requiredOperatingScope: 'ORGANIZATION',
@@ -255,6 +277,7 @@ export const ORG_ADMIN_MENU_ITEMS: MenuItem[] = [
         label: 'Lotes',
         icon: 'layers',
         route: '/admin/inventory/batches',
+        hideKey: 'inventory_batches',
         panelUiKey: 'inventory_batches',
         panelUiOptOut: true,
         requiredOperatingScope: 'ORGANIZATION',
@@ -268,25 +291,30 @@ export const ORG_ADMIN_MENU_ITEMS: MenuItem[] = [
     label: 'Dominios',
     icon: 'globe',
     route: '/admin/domains',
+    hideKey: 'domains',
   },
   {
     label: 'Roles',
     icon: 'shield',
     route: '/admin/roles',
+    hideKey: 'roles',
   },
   {
     label: 'Auditoría y Cumplimiento',
     icon: 'eye',
     route: '/admin/audit/logs',
+    hideKey: 'audit',
   },
   {
     label: 'Reportes',
     icon: 'bar-chart',
+    hideKey: 'reports',
     children: [
       {
         label: 'Ventas',
         icon: '',
         route: '/admin/reports/sales',
+        hideKey: 'reports_sales',
         panelUiKey: 'reports_sales',
         panelUiOptOut: true,
       },
@@ -294,6 +322,7 @@ export const ORG_ADMIN_MENU_ITEMS: MenuItem[] = [
         label: 'Inventario',
         icon: '',
         route: '/admin/reports/inventory',
+        hideKey: 'reports_inventory',
         panelUiKey: 'reports_inventory',
         panelUiOptOut: true,
       },
@@ -301,6 +330,7 @@ export const ORG_ADMIN_MENU_ITEMS: MenuItem[] = [
         label: 'Financiero',
         icon: '',
         route: '/admin/reports/financial',
+        hideKey: 'reports_financial',
         panelUiKey: 'reports_financial',
         panelUiOptOut: true,
       },
@@ -317,31 +347,37 @@ export const ORG_ADMIN_MENU_ITEMS: MenuItem[] = [
     // layer is opt-out (QUI-1213). No Vex fiscal entry (R10 · DT-58).
     label: 'Fiscal',
     icon: 'landmark',
+    hideKey: 'fiscal',
     children: ORG_FISCAL_MENU_CHILDREN,
   },
   {
     label: 'Configuración',
     icon: 'settings',
+    hideKey: 'settings',
     children: [
       {
         label: 'General',
         icon: 'sliders',
         route: '/admin/config/application',
+        hideKey: 'settings_application',
       },
       {
         label: 'Modo operativo',
         icon: 'building',
         route: '/admin/settings/operating-scope',
+        hideKey: 'settings_operations',
       },
       {
         label: 'Modo fiscal',
         icon: 'receipt',
         route: '/admin/settings/fiscal-scope',
+        hideKey: 'settings_fiscal_scope',
       },
       {
         label: 'Métodos de Pago',
         icon: 'credit-card',
         route: '/admin/config/payment-methods',
+        hideKey: 'settings_payment_methods',
       },
     ],
   },

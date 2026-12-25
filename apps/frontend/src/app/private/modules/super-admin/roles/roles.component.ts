@@ -51,6 +51,7 @@ import {
   FormBuilder,
   FormGroup,
 } from '@angular/forms';
+import { initialPageSize, panelHour } from '../../../../shared/utils/panel-reading.util';
 
 /**
  * QUI-72 — Listado de roles a nivel PLATAFORMA.
@@ -102,7 +103,7 @@ export class RolesComponent implements OnInit {
   isUpdatingRole = signal(false);
   isUpdatingPermissions = signal(false);
 
-  pagination = signal({ page: 1, limit: 10, total: 0, totalPages: 0 });
+  pagination = signal({ page: 1, limit: initialPageSize(10), total: 0, totalPages: 0 });
 
   // Filtros
   filterForm: FormGroup;
@@ -605,13 +606,13 @@ export class RolesComponent implements OnInit {
 
   formatDate(dateString: string): string {
     const date = new Date(dateString);
-    return date.toLocaleDateString('es-ES', {
+    return date.toLocaleDateString('es-ES', panelHour({
       day: '2-digit',
       month: '2-digit',
       year: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
-    });
+    }));
   }
 
   private resetPageAndReload(): void {

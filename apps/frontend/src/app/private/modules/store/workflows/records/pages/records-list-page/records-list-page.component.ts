@@ -26,6 +26,7 @@ import { toWorkflowError } from '../../../utils/workflow-errors.util';
 import { CollectionView, RecordRow } from '../../interfaces/records.interfaces';
 import { RecordsApiService } from '../../services/records-api.service';
 import { formatRecordValue } from '../../utils/records-ui.util';
+import { initialPageSize } from '../../../../../../../shared/utils/panel-reading.util';
 
 /** Columns beyond reference and title (the rest is in the detail). */
 const EXTRA_COLUMNS = 3;
@@ -146,7 +147,7 @@ export class RecordsListPageComponent implements OnInit {
   private readonly currencyPipe = inject(CurrencyPipe);
   private readonly destroyRef = inject(DestroyRef);
 
-  readonly limit = 10;
+  readonly limit = initialPageSize(10);
   readonly collection = signal<CollectionView | null>(null);
   readonly records = signal<RecordRow[]>([]);
   readonly loading = signal(true);

@@ -39,6 +39,8 @@ export class MyWhatsappComponent {
   private readonly toast = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
 
+  /** Quiet hours or pause of the person, saved in «Avisos a mi manera»; `null` = not known yet. */
+  readonly quietOn = input<boolean | null>(null);
   /** Inside another card: connect, state and disconnect, without the choice of notices. */
   readonly connectionOnly = input(false);
   /** A phone was connected or disconnected. */
@@ -54,11 +56,9 @@ export class MyWhatsappComponent {
   readonly formError = signal('');
   readonly code = signal<WhatsappLinkCode | null>(null);
   readonly qr = signal<string | null>(null);
-  /** Hours typed and not saved yet. */
-  private readonly hours = signal<{ start: string; end: string } | null>(null);
 
   /** The store sends notices. */
-  protected readonly storeOn = computed(() => {
+  readonly storeOn = computed(() => {
     const store = this.view()?.store;
     return !!store && store.available && store.enabled;
   });
@@ -68,16 +68,16 @@ export class MyWhatsappComponent {
       ? 'Conecta tu celular para hablar con Vex.'
       : 'Recibe los avisos de tu tienda en tu celular.',
   );
-  protected readonly visible = computed(() => this.canConnect() || !!this.view()?.link || !!this.view()?.pending);
-  protected readonly quiet = computed(() => this.view()?.link?.quiet_hours ?? null);
-  protected readonly shownHours = computed(
-    () => this.hours() ?? { start: this.quiet()?.start ?? '', end: this.quiet()?.end ?? '' },
-  );
-  protected readonly hoursChanged = computed(() => {
-    const typed = this.hours();
-    const saved = this.quiet();
-    return !!typed && !!saved && (typed.start !== saved.start || typed.end !== saved.end);
+  readonly visible = computed(() => this.canConnect() || !!this.view()?.link || !!this.view()?.pending);
+  /** Nothing started: the card of «Notificaciones» offers to connect. */
+  readonly unconnected = computed(() => {
+    const view = this.view();
+    return !!view && !view.link && !view.pending && !view.waiting && !this.code() && !this.asking();
   });
+  /** «Enviar siempre» only means something in quiet hours or a pause. */
+  protected readonly silenced = computed(
+    () => this.quietOn() ?? this.view()?.link?.quiet_hours.enabled ?? false,
+  );
 
   private polling?: Subscription;
 
@@ -168,7 +168,6 @@ export class MyWhatsappComponent {
     });
     if (!confirmed) return;
     this.run(this.api.unlink(), (view) => {
-      this.hours.set(null);
       this.view.set(view);
       this.connectionChange.emit();
     });
@@ -192,32 +191,6 @@ export class MyWhatsappComponent {
       }),
       this.api.setNotice(notice.key, change),
       (notices) => this.view.update((view) => view && { ...view, notices }),
-    );
-  }
-
-  setQuiet(enabled: boolean): void {
-    // The switch does not save hours still being typed.
-    this.hours.set(null);
-    this.saveQuiet(enabled);
-  }
-
-  setHour(edge: 'start' | 'end', value: string): void {
-    this.hours.set({ ...this.shownHours(), [edge]: value });
-  }
-
-  saveHours(): void {
-    this.saveQuiet(true);
-  }
-
-  private saveQuiet(enabled: boolean): void {
-    const quiet = { enabled, ...this.shownHours() };
-    this.optimistic(
-      (view) => ({ ...view, link: view.link && { ...view.link, quiet_hours: { ...view.link.quiet_hours, enabled } } }),
-      this.api.setQuietHours(quiet),
-      (view) => {
-        this.hours.set(null);
-        this.view.set(view);
-      },
     );
   }
 

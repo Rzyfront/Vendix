@@ -37,6 +37,8 @@ describe('DispatchNoteListComponent.deliverDispatchNote (QUI-1023)', () => {
   beforeEach(() => {
     service = jasmine.createSpyObj<DispatchNotesService>('DispatchNotesService', [
       'deliver',
+      'receive',
+      'void',
       'getDispatchNotes',
     ]);
     service.deliver.and.returnValue(of(note));
@@ -118,6 +120,46 @@ describe('DispatchNoteListComponent.deliverDispatchNote (QUI-1023)', () => {
     await list().deliverDispatchNote(pickupNote);
     expect(dialog.prompt).not.toHaveBeenCalled();
     expect(service.deliver).not.toHaveBeenCalled();
+  });
+
+  /** QUI-1396 — el segundo toque no puede decir que la mercancía no entró. */
+  describe('mientras otra petición la recibe', () => {
+    const message =
+      'Esta remisión ya se está recibiendo. Espera unos segundos y actualiza la pantalla.';
+    const busy = () =>
+      throwError(() => ({
+        status: 409,
+        error: { error_code: 'DSP_RECEIVE_IN_PROGRESS_001', message },
+      }));
+    const toastError = () =>
+      (TestBed.inject(ToastService) as jasmine.SpyObj<ToastService>).error;
+
+    it('Recibir y Anular dicen que se está recibiendo', async () => {
+      service.receive.and.returnValue(busy());
+      service.void.and.returnValue(busy());
+      const component = list();
+      await component.receiveDispatchNote(note);
+      await component.voidDispatchNote(note);
+      expect(toastError().calls.allArgs()).toEqual([[message], [message]]);
+    });
+
+    it('Anular una devolución con nota crédito dice por qué no se puede', async () => {
+      const reason = 'Estos productos están en la nota crédito NC-5. Anula primero la nota para anular la devolución.';
+      service.void.and.returnValue(
+        throwError(() => ({
+          status: 409,
+          error: { error_code: 'DISPATCH_NOTE_VOID_RETURN_CREDITED', message: reason },
+        })),
+      );
+      await list().voidDispatchNote(note);
+      expect(toastError()).toHaveBeenCalledOnceWith(reason);
+    });
+
+    it('otro error conserva el aviso de siempre', async () => {
+      service.receive.and.returnValue(throwError(() => ({ status: 500 })));
+      await list().receiveDispatchNote(note);
+      expect(toastError()).toHaveBeenCalledOnceWith('Error al recibir la remisión');
+    });
   });
 });
 

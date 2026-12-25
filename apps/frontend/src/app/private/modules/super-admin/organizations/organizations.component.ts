@@ -45,6 +45,7 @@ import {
 
 // Import styles (CSS instead of SCSS to avoid loader issues)
 import './organizations.component.css';
+import { initialPageSize } from '../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-organizations',
@@ -340,7 +341,7 @@ export class OrganizationsComponent implements OnInit, OnDestroy {
 
   readonly pagination = signal({
     page: 1,
-    limit: 10,
+    limit: initialPageSize(10),
     total: 0,
     totalPages: 0,
   });

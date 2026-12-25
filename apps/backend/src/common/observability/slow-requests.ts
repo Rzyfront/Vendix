@@ -6,6 +6,8 @@ import { runtimePauses } from './runtime-pauses';
 /** Desde aquí una respuesta se nota: es la meta del 5 % más lento (QUI-1396). */
 export const SLOW_REQUEST_MS = 400;
 const MAX_SLOW_REQUESTS = 100;
+/** Para entonces el temporizador de pausas ya cerró la que estaba en curso. */
+export const PAUSES_SETTLE_MS = 100;
 
 export interface SlowRequest {
   timestamp: string;
@@ -22,19 +24,37 @@ export interface SlowRequest {
   newConnections: number;
   /** Otras peticiones que se estaban atendiendo al terminar esta. */
   concurrent: number;
+  /** La conexión se cerró antes de entregar la respuesta. */
+  aborted: boolean;
 }
 
 interface Stored {
   request: Omit<SlowRequest, 'loopMs' | 'gcMs'>;
   from: number;
   to: number;
+  pauses?: Pick<SlowRequest, 'loopMs' | 'gcMs'>;
 }
 
 const stored: Stored[] = [];
 let inFlight = 0;
 
-const isLive = (res: Response): boolean =>
-  String(res.getHeader('content-type') ?? '').startsWith('text/event-stream');
+// Una respuesta en vivo abandonada puede no haber escrito aún sus cabeceras:
+// solo ahí cuenta lo que se pidió. Las IA conectadas aceptan los dos formatos y
+// reciben una respuesta normal.
+const isLive = (req: Request, res: Response): boolean => {
+  const type = String(res.getHeader('content-type') ?? '');
+  if (type) return type.startsWith('text/event-stream');
+  const accept = String(req.headers?.accept ?? '');
+  return accept.includes('text/event-stream') && !accept.includes('application/json');
+};
+
+const pausesWithin = (
+  from: number,
+  to: number,
+): Pick<SlowRequest, 'loopMs' | 'gcMs'> => {
+  const { loopMs, gcMs } = runtimePauses.within(from, to);
+  return { loopMs: Math.round(loopMs), gcMs: Math.round(gcMs) };
+};
 
 export function requestTimingMiddleware(
   req: Request,
@@ -42,14 +62,15 @@ export function requestTimingMiddleware(
   next: NextFunction,
 ): void {
   const timing = new RequestTiming();
+  let finished = false;
   inFlight++;
-  res.once('close', () => inFlight--);
-  res.once('finish', () => {
+
+  const record = (aborted: boolean) => {
     const to = performance.now();
     const totalMs = to - timing.startedAt;
-    if (totalMs < SLOW_REQUEST_MS || isLive(res)) return;
+    if (totalMs < SLOW_REQUEST_MS || isLive(req, res)) return;
     const route = (req.route as { path?: unknown } | undefined)?.path;
-    stored.push({
+    const item: Stored = {
       from: timing.startedAt,
       to,
       request: {
@@ -63,19 +84,35 @@ export function requestTimingMiddleware(
         queries: timing.queries,
         newConnections: timing.newConnections,
         concurrent: inFlight - 1,
+        aborted,
       },
-    });
+    };
+    stored.push(item);
     if (stored.length > MAX_SLOW_REQUESTS) stored.shift();
+    // Se fija aquí: después la pausa sale de la lista y la causa se perdería.
+    setTimeout(() => {
+      item.pauses = pausesWithin(item.from, item.to);
+    }, PAUSES_SETTLE_MS).unref();
+  };
+
+  res.once('finish', () => {
+    finished = true;
+    record(false);
+  });
+  // `close` llega también tras `finish`: solo anota lo que no se entregó.
+  res.once('close', () => {
+    if (!finished) record(true);
+    inFlight--;
   });
   runWithRequestTiming(timing, next);
 }
 
-/** Las más recientes primero. Las pausas se cruzan al leer: ya llegaron todas. */
+/** Las más recientes primero. Las que aún no fijan sus pausas se cruzan al leer. */
 export function getSlowRequests(): SlowRequest[] {
   return stored
-    .map(({ request, from, to }) => {
-      const { loopMs, gcMs } = runtimePauses.within(from, to);
-      return { ...request, loopMs: Math.round(loopMs), gcMs: Math.round(gcMs) };
-    })
+    .map(({ request, from, to, pauses }) => ({
+      ...request,
+      ...(pauses ?? pausesWithin(from, to)),
+    }))
     .reverse();
 }

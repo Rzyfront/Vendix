@@ -1,7 +1,7 @@
 import {Component, input, output, effect, untracked, inject, signal, computed, DestroyRef, afterNextRender} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { finalize } from 'rxjs';
-import { DatePipe, NgTemplateOutlet } from '@angular/common';
+import { NgTemplateOutlet } from '@angular/common';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import {
   BadgeComponent,
@@ -34,6 +34,7 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { StoreSettingsService } from '../../settings/general/services/store-settings.service';
 import { extractApiError } from '../../../../../shared/utils/http-error.util';
+import { PanelDatePipe } from '../../../../../shared/pipes/panel-date.pipe';
 
 /** QUI-1171 — 403 de `close-report` de una caja abierta con cierre ciego. */
 const BLIND_CLOSE_CODE = 'CASH_SESSION_BLIND_CLOSE_001';
@@ -67,7 +68,7 @@ export function takeCashSessionReturnParam(): number | null {
 @Component({
   selector: 'app-pos-session-detail-modal',
   standalone: true,
-  imports: [DatePipe, NgTemplateOutlet, RouterLink, BadgeComponent, ButtonComponent, ModalComponent, IconComponent, CurrencyPipe, CashSessionReportComponent, CashSessionProductsComponent, CashSessionReversalsComponent, CashSessionSendsComponent, PosAISummaryModalComponent],
+  imports: [PanelDatePipe, NgTemplateOutlet, RouterLink, BadgeComponent, ButtonComponent, ModalComponent, IconComponent, CurrencyPipe, CashSessionReportComponent, CashSessionProductsComponent, CashSessionReversalsComponent, CashSessionSendsComponent, PosAISummaryModalComponent],
   template: `
     <app-modal
       [isOpen]="isOpen()"
@@ -109,11 +110,11 @@ export function takeCashSessionReturnParam(): number | null {
           </div>
           <div>
             <span class="sd-meta-label">Apertura:</span>
-            <span class="sd-meta-value">{{ session()?.opened_at | date : 'short' }}</span>
+            <span class="sd-meta-value">{{ session()?.opened_at | panelDate: 'short' }}</span>
           </div>
           <div>
             <span class="sd-meta-label">Cierre:</span>
-            <span class="sd-meta-value">{{ session()?.closed_at ? (session()?.closed_at | date : 'short') : '—' }}</span>
+            <span class="sd-meta-value">{{ session()?.closed_at ? (session()?.closed_at | panelDate: 'short') : '—' }}</span>
           </div>
           @if (!blindView()) {
           <div>
@@ -353,7 +354,7 @@ export function takeCashSessionReturnParam(): number | null {
                       }
                     </p>
                     <p class="sd-row-sub">
-                      {{ mov.created_at | date : 'shortTime' }}
+                      {{ mov.created_at | panelDate: 'shortTime' }}
                       @if (mov.payment_method && mov.type === 'sale') {
                         · {{ paymentMethodLabel(mov.payment_method) }}
                       }

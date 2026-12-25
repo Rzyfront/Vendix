@@ -28,6 +28,7 @@ import {
   OrgPurchaseOrdersService,
 } from '../../services/org-purchase-orders.service';
 import { ApiErrorService } from '../../../../../../core/services/api-error.service';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 const STATUS_LABELS: Record<string, string> = {
   draft: 'Borrador',
@@ -62,6 +63,7 @@ const STATUS_BADGE_COLORS: Record<string, StickyHeaderBadgeColor> = {
   selector: 'vendix-org-purchase-order-detail',
   standalone: true,
   imports: [
+    PanelDatePipe,
     RouterModule,
     CurrencyPipe,
     DatePipe,
@@ -115,13 +117,13 @@ const STATUS_BADGE_COLORS: Record<string, StickyHeaderBadgeColor> = {
               <div>
                 <p class="text-xs text-text-secondary">Fecha</p>
                 <p class="font-medium text-text-primary">
-                  {{ p.created_at ? (p.created_at | date: 'medium') : '—' }}
+                  {{ p.created_at ? (p.created_at | panelDate: 'medium') : '—' }}
                 </p>
               </div>
               <div>
                 <p class="text-xs text-text-secondary">Fecha esperada</p>
                 <p class="font-medium text-text-primary">
-                  {{ p.expected_date ? (p.expected_date | date: 'shortDate') : '—' }}
+                  {{ p.expected_date ? (p.expected_date | panelDate: 'shortDate') : '—' }}
                 </p>
               </div>
               <div>

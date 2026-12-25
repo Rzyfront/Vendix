@@ -220,6 +220,13 @@ export class RouteManagerService {
                 (c) => c.EmailVerificationComponent,
               ),
           },
+          {
+            path: 'conectar-ia/:uid',
+            loadComponent: () =>
+              import('../../public/auth/components/connect-ai/connect-ai.component').then(
+                (c) => c.ConnectAiComponent,
+              ),
+          },
         ],
       },
     ];

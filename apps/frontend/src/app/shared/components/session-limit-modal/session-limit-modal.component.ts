@@ -3,6 +3,7 @@ import { Component, computed, input, model, output, signal } from '@angular/core
 import { ModalComponent } from '../modal/modal.component';
 import { ButtonComponent } from '../button/button.component';
 import { ActiveStoreSession } from '../../../core/utils/session-limit';
+import { panelHour } from '../../utils/panel-reading.util';
 
 /**
  * QUI-1093 — aviso al owner cuando la tienda alcanzó el tope de usuarios
@@ -118,12 +119,12 @@ export class SessionLimitModalComponent {
     const minutes = Math.round((Date.now() - date.getTime()) / 60000);
     if (minutes < 1) return 'hace un momento';
     if (minutes < 60) return `hace ${minutes} min`;
-    return date.toLocaleString('es-CO', {
+    return date.toLocaleString('es-CO', panelHour({
       day: '2-digit',
       month: 'short',
       hour: '2-digit',
       minute: '2-digit',
-    });
+    }));
   }
 
   onConfirm(): void {

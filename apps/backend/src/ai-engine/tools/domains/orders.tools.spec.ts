@@ -8,6 +8,7 @@ import {
   createOrdersTools,
   OrdersToolDeps,
 } from './orders.tools';
+import { RequestContextService } from '../../../common/context/request-context.service';
 import { RegisteredTool } from '../interfaces/tool.interface';
 import {
   ErrorCodes,
@@ -700,6 +701,26 @@ describe('orders.tools · contrato T4', () => {
       expect(brief.cliente).not.toHaveProperty('email');
       const full = await run(tools, 'get_order', { order_id: 301, detail: true });
       expect(full.cliente.email).toBe('marcela@example.com');
+    });
+
+    it('más de 30 renglones: Vex recibe 30 y el aviso; una IA externa, todos', async () => {
+      const { deps, tools } = buildTools();
+      deps.ordersService.findOne.mockResolvedValue({
+        ...FULL_ORDER,
+        order_items: Array(45).fill(FULL_ORDER.order_items[0]),
+      });
+      const ask = () => run(tools, 'get_order', { order_id: 301 });
+
+      const vex = await ask();
+      expect(vex.items).toHaveLength(30);
+      expect(vex.items_omitidos).toBe(15);
+
+      const external = await RequestContextService.runIsolated(
+        { is_super_admin: false, is_owner: true, external_ai: true },
+        ask,
+      );
+      expect(external.items).toHaveLength(45);
+      expect(external).not.toHaveProperty('items_omitidos');
     });
 
     it('(a) sad: order_id inválido → error sin llamar al service', async () => {

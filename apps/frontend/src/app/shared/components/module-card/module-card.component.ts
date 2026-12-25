@@ -51,6 +51,8 @@ export class ModuleCardComponent {
   readonly description = input('');
   /** Short count at the right: «8 de 9», «3 permisos». */
   readonly pill = input('');
+  /** On a phone the pill goes under the name and says what it counts: «8 de 9 submódulos». */
+  readonly pillUnit = input('');
   readonly variant = input<ModuleCardVariant>('modules');
   /** Muted look for what is switched off. */
   readonly off = input(false, { transform: booleanAttribute });

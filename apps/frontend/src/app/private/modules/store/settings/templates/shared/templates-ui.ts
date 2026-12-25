@@ -5,6 +5,7 @@ import {
   TEMPLATES_MANAGE_PERMISSIONS,
   type TemplatesChannel,
 } from '../../../../../../shared/constants/templates-module.constant';
+import { panelHour } from '../../../../../../shared/utils/panel-reading.util';
 
 /**
  * Write access of a tab (D3, D42): the owner, the module permission or the
@@ -56,7 +57,7 @@ export function formatTemplateDate(
   if (!value) return '';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '';
-  return date.toLocaleString('es-CO', { dateStyle: 'medium', timeStyle: 'short', timeZone });
+  return date.toLocaleString('es-CO', panelHour({ dateStyle: 'medium', timeStyle: 'short', timeZone }));
 }
 
 /** Case and accent insensitive «contains» for the client-side search. */

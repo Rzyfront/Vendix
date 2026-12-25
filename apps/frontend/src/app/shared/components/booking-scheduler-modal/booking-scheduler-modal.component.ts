@@ -48,6 +48,7 @@ import {
 } from '../../../private/modules/store/products/services/service-plans.service';
 import { BookingPriceEditComponent } from './booking-price-edit.component';
 import { bookingPriceEditFields, type BookingPriceEdit } from '../../utils/booking-price-edit.util';
+import { PanelClockPipe } from '../../pipes/panel-clock.pipe';
 
 export type SchedulerWizardStep = 'date_time' | 'provider' | 'customer' | 'confirm';
 export type CalendarViewMode = 'day' | 'week' | 'month';
@@ -176,7 +177,7 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
 @Component({
   selector: 'app-booking-scheduler-modal',
   standalone: true,
-  imports: [ProviderNamePipe, SlicePipe, CurrencyPipe,
+  imports: [PanelClockPipe, ProviderNamePipe, SlicePipe, CurrencyPipe,
    
     FormsModule,
     IconComponent,
@@ -411,7 +412,7 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
                 <div class="md:col-span-5 space-y-1.5" data-testid="scheduler-event-time">
                   <label class="text-[11px] font-bold text-text-primary uppercase tracking-wider">Hora del evento</label>
                   <div class="rounded-xl border border-border bg-surface shadow-2xs p-3 space-y-1.5 text-xs">
-                    <p class="font-bold text-text-primary font-mono">{{ evt.start }} – {{ evt.end }}</p>
+                    <p class="font-bold text-text-primary font-mono">{{ evt.start | panelClock }} – {{ evt.end | panelClock }}</p>
                     <p class="text-text-secondary">El evento sale a esta hora; no se elige franja.</p>
                   </div>
                 </div>
@@ -456,10 +457,10 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
                     >
                       <div class="flex items-center gap-2">
                         <span class="font-bold font-mono text-xs" [class.text-white]="startTime() === slot.start" [class.text-primary]="startTime() !== slot.start">
-                          {{ slot.start }}
+                          {{ slot.start | panelClock }}
                         </span>
                         <span class="text-[10px]" [class.text-white/80]="startTime() === slot.start" [class.text-text-secondary]="startTime() !== slot.start">
-                          hasta {{ slot.end }}
+                          hasta {{ slot.end | panelClock }}
                         </span>
                         @if (endDayLabel(slot.start, slot.end); as endsOn) {
                           <span
@@ -515,7 +516,7 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
                     }
                   } @else if (isTimeSelected()) {
                     <span class="text-text-secondary">•</span>
-                    <span class="text-primary font-mono">{{ startTime() }} – {{ endTime() }}</span>
+                    <span class="text-primary font-mono">{{ startTime() | panelClock }} – {{ endTime() | panelClock }}</span>
                     @if (endDayLabel(startTime(), endTime()); as endsOn) {
                       <span class="text-[10px] text-amber-700 font-semibold" data-testid="scheduler-ends-on">({{ endsOn }})</span>
                     }
@@ -590,7 +591,7 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
                       }
                       @for (d of availableDepartures(); track d.id) {
                         <option [value]="d.id">
-                          {{ d.departure_time ? d.departure_time + ' · ' : '' }}{{ d.seats_available }} cupos
+                          {{ d.departure_time ? (d.departure_time | panelClock) + ' · ' : '' }}{{ d.seats_available }} cupos
                         </option>
                       }
                     </select>
@@ -877,7 +878,7 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
                         | Llegada {{ arrival }}
                       }
                     } @else {
-                      {{ formattedSelectedDate() }} | {{ startTime() }} – {{ endTime() }}
+                      {{ formattedSelectedDate() }} | {{ startTime() | panelClock }} – {{ endTime() | panelClock }}
                       @if (endDayLabel(startTime(), endTime()); as endsOn) {
                         <span class="text-amber-700" data-testid="scheduler-confirm-ends-on">({{ endsOn }})</span>
                       }

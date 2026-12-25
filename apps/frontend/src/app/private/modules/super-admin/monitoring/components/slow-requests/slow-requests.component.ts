@@ -7,6 +7,7 @@ import {
   ResponsiveDataViewComponent,
   TableColumn,
 } from '../../../../../../shared/components';
+import { panelHour } from '../../../../../../shared/utils/panel-reading.util';
 
 /**
  * En qué se le fue más tiempo. Las medidas se pueden solapar (la base puede
@@ -69,8 +70,8 @@ export class SlowRequestsComponent {
       .slice(0, 20)
       .map((r) => ({
         ...r,
-        endpoint: `${r.method} ${r.path}`,
-        time: new Date(r.timestamp).toLocaleTimeString('es-CO'),
+        endpoint: `${r.method} ${r.path}${r.aborted ? ' (abandonada)' : ''}`,
+        time: new Date(r.timestamp).toLocaleTimeString('es-CO', panelHour()),
         cause: slowRequestCause(r),
       })),
   );

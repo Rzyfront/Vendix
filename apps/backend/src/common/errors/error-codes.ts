@@ -210,6 +210,7 @@ export const ErrorCodes = {
   WORKFLOW_EXPORT_NOT_READY: { code: 'WORKFLOW_EXPORT_NOT_READY', httpStatus: 409, devMessage: 'La exportación todavía no está lista.' },
   WORKFLOW_EXPORT_EXPIRED: { code: 'WORKFLOW_EXPORT_EXPIRED', httpStatus: 410, devMessage: 'La exportación venció. Solicita una nueva.' },
   REPORT_EXPORT_EMPTY: { code: 'REPORT_EXPORT_EMPTY', httpStatus: 422, devMessage: 'No hay datos para descargar con los filtros seleccionados.' },
+  REPORT_EXPORT_TIMEOUT: { code: 'REPORT_EXPORT_TIMEOUT', httpStatus: 504, devMessage: 'El Excel tardó demasiado en armarse. Prueba con un rango de fechas más corto.' },
   // Documental D1 (flujos-documental S5)
   DOCUMENT_TOO_LARGE: { code: 'DOCUMENT_TOO_LARGE', httpStatus: 413, devMessage: 'El archivo supera el tamaño máximo permitido.' },
   DOCUMENT_TYPE_NOT_ALLOWED: { code: 'DOCUMENT_TYPE_NOT_ALLOWED', httpStatus: 415, devMessage: 'Este tipo de archivo no está permitido.' },
@@ -1063,6 +1064,11 @@ export const ErrorCodes = {
     code: 'AUTH_PERM_001',
     httpStatus: 403,
     devMessage: 'Access denied',
+  },
+  AUTH_PANEL_HIDDEN_001: {
+    code: 'AUTH_PANEL_HIDDEN_001',
+    httpStatus: 400,
+    devMessage: 'Deja al menos un módulo visible en tu panel.',
   },
   AUTH_PERM_ADJUSTMENTS_001: {
     code: 'AUTH_PERM_ADJUSTMENTS_001',
@@ -5181,6 +5187,12 @@ export const ErrorCodes = {
     devMessage:
       'La nota crédito de la entrega parcial ya incluye una parte de este reembolso. Para lo que falta, crea la nota desde la factura con esas unidades.',
   },
+  INVOICING_RETURN_NOTE_005: {
+    code: 'INVOICING_RETURN_NOTE_005',
+    httpStatus: 409,
+    devMessage:
+      'Ya hay una nota crédito sin aceptar por estas unidades de una entrega parcial. Confirma que son otras (confirm_repeated_units) para crear una nota más.',
+  },
   INVOICING_REFUND_UNCONFIRMED_001: {
     code: 'INVOICING_REFUND_UNCONFIRMED_001',
     httpStatus: 409,
@@ -7128,6 +7140,12 @@ export const ErrorCodes = {
   },
 
   // Dispatch Notes (Remisiones)
+  DSP_RECEIVE_IN_PROGRESS_001: {
+    code: 'DSP_RECEIVE_IN_PROGRESS_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta remisión ya se está recibiendo. Espera unos segundos y actualiza la pantalla.',
+  },
   DSP_FIND_001: {
     code: 'DSP_FIND_001',
     httpStatus: 404,
@@ -7365,6 +7383,12 @@ export const ErrorCodes = {
     devMessage:
       'Cannot void an invoiced dispatch note directly; issue a credit note or refund it from the order detail instead',
   },
+  DISPATCH_NOTE_VOID_RETURN_CREDITED: {
+    code: 'DISPATCH_NOTE_VOID_RETURN_CREDITED',
+    httpStatus: 409,
+    devMessage:
+      'Estos productos están en una nota crédito. Anula primero la nota para anular la devolución.',
+  },
   DISPATCH_NOTE_PO_LINE_UNRESOLVED: {
     code: 'DISPATCH_NOTE_PO_LINE_UNRESOLVED',
     httpStatus: 400,
@@ -7419,25 +7443,81 @@ export const ErrorCodes = {
   },
 
   // MCP (Model Context Protocol)
-  AI_MCP_001: {
-    code: 'AI_MCP_001',
+  // Conexión de una IA externa (QUI-1385)
+  MCP_UNAUTHORIZED: {
+    code: 'MCP_UNAUTHORIZED',
     httpStatus: 401,
-    devMessage: 'MCP authentication failed',
+    devMessage: 'La llave de la conexión no es válida.',
   },
-  AI_MCP_002: {
-    code: 'AI_MCP_002',
+  MCP_DISABLED: {
+    code: 'MCP_DISABLED',
     httpStatus: 403,
-    devMessage: 'MCP authorization denied',
+    devMessage: 'La conexión con inteligencias artificiales está apagada en esta tienda.',
   },
-  AI_MCP_003: {
-    code: 'AI_MCP_003',
+  MCP_PLAN_INACTIVE: {
+    code: 'MCP_PLAN_INACTIVE',
+    httpStatus: 403,
+    devMessage: 'El plan de la tienda no está activo. Al ponerse al día, la conexión vuelve sola.',
+  },
+  MCP_ORIGIN_NOT_ALLOWED: {
+    code: 'MCP_ORIGIN_NOT_ALLOWED',
+    httpStatus: 403,
+    devMessage: 'Este sitio no puede usar la conexión.',
+  },
+  MCP_RATE_LIMITED: {
+    code: 'MCP_RATE_LIMITED',
     httpStatus: 429,
-    devMessage: 'MCP rate limit exceeded',
+    devMessage: 'Demasiadas consultas seguidas. Intenta de nuevo en un momento.',
   },
-  AI_MCP_004: {
-    code: 'AI_MCP_004',
+  MCP_UNAVAILABLE: {
+    code: 'MCP_UNAVAILABLE',
+    httpStatus: 503,
+    devMessage: 'La conexión no está disponible en este momento. Intenta de nuevo.',
+  },
+  MCP_CONNECTION_NOT_FOUND: {
+    code: 'MCP_CONNECTION_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'No se encontró la conexión.',
+  },
+  MCP_CHANGE_NOT_FOUND: {
+    code: 'MCP_CHANGE_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'No se encontró ese cambio.',
+  },
+  MCP_CHANGE_OTHER_STORE: {
+    code: 'MCP_CHANGE_OTHER_STORE',
+    httpStatus: 409,
+    devMessage: 'Ese cambio es de otra de tus tiendas. Entra a esa tienda para verlo.',
+  },
+  MCP_CHANGES_DISABLED: {
+    code: 'MCP_CHANGES_DISABLED',
+    httpStatus: 403,
+    devMessage: 'Esta tienda no permite que una inteligencia artificial proponga cambios.',
+  },
+  MCP_CONNECTION_LIMIT_USER: {
+    code: 'MCP_CONNECTION_LIMIT_USER',
+    httpStatus: 409,
+    devMessage: 'Ya tienes 5 conexiones activas en esta tienda. Desconecta una en Conectores › Inteligencia artificial (MCP) para crear otra.',
+  },
+  MCP_CONNECTION_LIMIT_STORE: {
+    code: 'MCP_CONNECTION_LIMIT_STORE',
+    httpStatus: 409,
+    devMessage: 'Esta tienda llegó al máximo de 50 conexiones activas.',
+  },
+  MCP_PASSWORD_INVALID: {
+    code: 'MCP_PASSWORD_INVALID',
     httpStatus: 400,
-    devMessage: 'Invalid MCP request format',
+    devMessage: 'La contraseña no es correcta.',
+  },
+  MCP_TOO_MANY_ATTEMPTS: {
+    code: 'MCP_TOO_MANY_ATTEMPTS',
+    httpStatus: 429,
+    devMessage: 'Demasiados intentos con la contraseña. Espera 15 minutos.',
+  },
+  MCP_AUTHORIZATION_EXPIRED: {
+    code: 'MCP_AUTHORIZATION_EXPIRED',
+    httpStatus: 410,
+    devMessage: 'Esta solicitud venció o ya se respondió. Vuelve al programa e intenta conectar de nuevo.',
   },
   // Bulk Image Upload
   BULK_IMG_ZIP_CORRUPT: {

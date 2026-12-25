@@ -62,6 +62,7 @@ import { BulkImageUploadModalComponent } from './components/bulk-image-upload-mo
 import { TaxExcelModalComponent } from './components/tax-excel-modal/tax-excel-modal.component';
 import { ArchiveWriteOffModalComponent } from './components/archive-write-off-modal/archive-write-off-modal.component';
 import { StatsComponent } from '../../../../shared/components/stats/stats.component';
+import { initialPageSize } from '../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-products',
@@ -220,7 +221,7 @@ export class ProductsComponent {
   // Pagination
   readonly pagination = signal({
     page: 1,
-    limit: PRODUCT_LIST_DEFAULT_LIMIT,
+    limit: initialPageSize(PRODUCT_LIST_DEFAULT_LIMIT),
     total: 0,
     totalPages: 0,
   });

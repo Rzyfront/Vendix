@@ -23,6 +23,7 @@ class ScreenStub {}
 describe('StartMenuService (QUI-1395)', () => {
   const item = (route: string): MenuItem => ({ label: route, icon: 'x', route });
   const settings = signal<unknown>(null);
+  let appType: string;
   let menu$: Observable<MenuItem[]>;
   let refused: number;
   let toast: jasmine.SpyObj<ToastService>;
@@ -35,6 +36,7 @@ describe('StartMenuService (QUI-1395)', () => {
 
   beforeEach(() => {
     settings.set(null);
+    appType = 'STORE_ADMIN';
     refused = 0;
     menu$ = of([item('/admin/dashboard'), item('/admin/pos'), item('/admin/vex')]);
     toast = jasmine.createSpyObj('ToastService', ['error']);
@@ -60,7 +62,7 @@ describe('StartMenuService (QUI-1395)', () => {
             ],
           },
         ]),
-        { provide: AuthFacade, useValue: { userSettings: settings, startMenuSynced: store } },
+        { provide: AuthFacade, useValue: { userSettings: settings, startMenuSynced: store, selectedAppType: () => appType } },
         {
           provide: MenuFilterService,
           useValue: {
@@ -120,6 +122,84 @@ describe('StartMenuService (QUI-1395)', () => {
       menu$ = NEVER;
       store({ home: '/admin/pos', favorites: [] });
       expect(await service.homeRoute()).toBeNull();
+    });
+  });
+
+  describe('cuando llega lo guardado en la cuenta', () => {
+    const POS = { home: '/admin/pos', favorites: [] };
+    const FACTORY = { home: null, favorites: [] };
+    const arrive = async (account: StartMenuPreference, opened = '/admin', untouched = true) => {
+      await router.navigateByUrl(opened);
+      spyOn(service, 'justOpened').and.returnValue(untouched);
+      await service.accountLoaded(account);
+      return router.url;
+    };
+
+    it('la elegida en otro equipo se abre ya en esta apertura', async () => {
+      expect(await arrive(POS)).toBe('/admin/pos');
+    });
+
+    it('reemplaza la que recordaba este equipo', async () => {
+      store({ home: '/admin/dashboard', favorites: [] });
+      expect(await arrive(POS)).toBe('/admin/pos');
+    });
+
+    it('si en otro equipo se quitó, vuelve a la de siempre', async () => {
+      store(POS);
+      expect(await arrive(FACTORY)).toBe('/admin/dashboard');
+    });
+
+    it('si ya tocó algo, se queda donde está y vale para la próxima', async () => {
+      expect(await arrive(POS, '/admin', false)).toBe('/admin/dashboard');
+      expect(service.preference().home).toBe('/admin/pos');
+    });
+
+    it('en otra pantalla, en la organización o sin cambio no mueve a nadie', async () => {
+      expect(await arrive(POS, '/admin/orders/sales')).toBe('/admin/orders/sales');
+      const navigate = spyOn(router, 'navigateByUrl').and.callThrough();
+      await service.accountLoaded(POS);
+      expect(navigate).not.toHaveBeenCalled();
+      store(FACTORY);
+      appType = 'ORG_ADMIN';
+      await router.navigateByUrl('/admin/dashboard');
+      navigate.calls.reset();
+      await service.accountLoaded(POS);
+      expect(navigate).not.toHaveBeenCalled();
+    });
+
+    it('si su menú no la muestra, no se mueve', async () => {
+      expect(await arrive({ home: '/admin/payroll', favorites: [] })).toBe('/admin/dashboard');
+    });
+
+    it('solo cuenta como recién abierto por la entrada, sin toques y en los primeros segundos', () => {
+      const entry = spyOn(performance, 'getEntriesByType');
+      const now = spyOn(performance, 'now').and.returnValue(800);
+      const activation = (hasBeenActive: boolean | undefined) =>
+        Object.defineProperty(navigator, 'userActivation', {
+          configurable: true,
+          value: hasBeenActive === undefined ? undefined : { hasBeenActive },
+        });
+      const openedAt = (path: string) =>
+        entry.and.returnValue([{ name: `https://tienda.vendix.com${path}` } as PerformanceEntry]);
+      try {
+        activation(false);
+        for (const path of ['/', '/admin', '/?source=pwa']) {
+          openedAt(path);
+          expect(service.justOpened()).withContext(path).toBeTrue();
+        }
+        openedAt('/admin/dashboard');
+        expect(service.justOpened()).withContext('enlace o recarga').toBeFalse();
+        openedAt('/');
+        now.and.returnValue(20_000);
+        expect(service.justOpened()).withContext('tarde').toBeFalse();
+        now.and.returnValue(800);
+        for (const touched of [true, undefined]) {
+          activation(touched);
+          expect(service.justOpened()).withContext(`toque: ${touched}`).toBeFalse();
+        }
+      } finally {
+        delete (navigator as unknown as Record<string, unknown>)['userActivation'];
+      }
     });
   });
 

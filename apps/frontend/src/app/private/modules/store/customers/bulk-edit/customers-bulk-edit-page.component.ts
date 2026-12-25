@@ -97,6 +97,7 @@ import {
 import { CustomersBulkEditService } from './customers-bulk-edit.service';
 import { PanelHistoryService } from '../../../../../shared/services/panel-history.service';
 import { ListUrlStateService } from '../../../../../shared/services/list-url-state.service';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 /** Tamaño de página del panel de resultados. */
 const PAGE_SIZE = 20;
@@ -134,7 +135,7 @@ export class CustomersBulkEditPageComponent {
   readonly rows = signal<BulkCustomerRow[]>([]);
   readonly fetching = signal<boolean>(false);
   readonly page = signal<number>(1);
-  readonly limit = PAGE_SIZE;
+  readonly limit = initialPageSize(PAGE_SIZE);
   readonly totalItems = signal<number>(0);
   readonly totalPages = computed<number>(() =>
     Math.max(1, Math.ceil(this.totalItems() / this.limit)),

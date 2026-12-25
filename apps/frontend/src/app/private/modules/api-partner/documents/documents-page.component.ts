@@ -32,6 +32,7 @@ import {
   DOCUMENT_TYPE_OPTIONS,
 } from './document-labels.util';
 import { ListUrlConfig, ListUrlStateService, lastPageIfEmptied, urlDate, urlId, urlOneOf } from '../../../../shared/services/list-url-state.service';
+import { initialPageSize } from '../../../../shared/utils/panel-reading.util';
 
 export type DocumentRow = PartnerDocument & {
   type_text: string;
@@ -161,7 +162,7 @@ export class PartnerDocumentsPageComponent implements OnInit {
   readonly merchantList = signal<MerchantListItem[]>([]);
   readonly loading = signal(false);
   readonly totalItems = signal(0);
-  readonly filters = signal<PartnerDocumentFilters>({ page: 1, limit: 10 });
+  readonly filters = signal<PartnerDocumentFilters>({ page: 1, limit: initialPageSize(10) });
 
   readonly typeOptions = [ALL, ...DOCUMENT_TYPE_OPTIONS];
   readonly dianOptions = [ALL, ...DIAN_STATUS_OPTIONS];

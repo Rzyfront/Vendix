@@ -19,6 +19,7 @@ import type { DropdownAction, FilterConfig, FilterValues } from '../../../../sha
 import type { TableAction, TableColumn } from '../../../../shared/components/table/table.component';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency/currency.pipe';
 import { ListUrlConfig, ListUrlStateService, lastPageIfEmptied, urlOneOf } from '../../../../shared/services/list-url-state.service';
+import { initialPageSize } from '../../../../shared/utils/panel-reading.util';
 
 const LIST_URL: ListUrlConfig = {
   path: '/admin/orders/contracts',
@@ -171,7 +172,7 @@ export class ContractsComponent {
   readonly search = signal('');
   readonly statusFilter = signal('');
   readonly filterValues = signal<FilterValues>({ status: null });
-  readonly filters = signal({ page: 1, limit: 10 });
+  readonly filters = signal({ page: 1, limit: initialPageSize(10) });
   readonly page = computed(() => this.filters().page);
   readonly limit = computed(() => this.filters().limit);
   readonly totalItems = signal(0);

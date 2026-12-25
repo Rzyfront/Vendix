@@ -266,9 +266,9 @@ export class StockLevelManager {
       location_id: params.location_id,
     };
     let stock_level: any;
-    if (batch) {
-      // Con el candado tomado ANTES, una sola lectura basta.
-      await this.lockLevel(prisma, level_identity);
+    // Con el candado tomado ANTES, una sola lectura basta. Si la fila aún no
+    // existe no se tomó nada: se crea, se bloquea y se relee, como siempre.
+    if (batch && (await this.lockLevel(prisma, level_identity))) {
       stock_level = await this.getOrCreateStockLevel(
         prisma,
         params.product_id,
@@ -282,7 +282,7 @@ export class StockLevelManager {
         params.variant_id,
         params.location_id,
       );
-      await lockStockLevel(prisma, level_identity);
+      await this.lockLevel(prisma, level_identity);
       stock_level = await prisma.stock_levels.findFirst({
         where: {
           product_id: params.product_id,
@@ -1986,7 +1986,10 @@ export class StockLevelManager {
     return `level:${identity.product_id}:${identity.product_variant_id || ''}:${identity.location_id}`;
   }
 
-  /** Bloquea el saldo; con tanda abierta, una sola vez por transacción. */
+  /**
+   * Bloquea el saldo; con tanda abierta, una sola vez por transacción. Responde
+   * si quedó tomado: solo entonces se anota, para no leer después sin bloqueo.
+   */
   private async lockLevel(
     prisma: any,
     identity: {
@@ -1994,12 +1997,13 @@ export class StockLevelManager {
       product_variant_id?: number | null;
       location_id: number;
     },
-  ): Promise<void> {
+  ): Promise<boolean> {
     const batch = stockBatchOf(prisma);
     const key = this.levelKey(identity);
-    if (batch?.holds(key)) return;
-    await lockStockLevel(prisma, identity);
-    batch?.hold(key);
+    if (batch?.holds(key)) return true;
+    const locked = await lockStockLevel(prisma, identity);
+    if (locked) batch?.hold(key);
+    return locked;
   }
 
   /** Bloquea las reservas activas del documento; una sola vez por tanda. */

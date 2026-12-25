@@ -1,4 +1,3 @@
-import { DatePipe } from '@angular/common';
 import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
@@ -24,6 +23,7 @@ import type {
   IdentityDocument,
   PendingCertificateRequest,
 } from './certificates-pending.interface';
+import { PanelDatePipe } from '../../../../../shared/pipes/panel-date.pipe';
 
 const STATUS_VARIANTS: Record<CertificateProvisioningStatus, BadgeVariant> = {
   not_required: 'neutral',
@@ -56,7 +56,7 @@ const STATUS_LABELS: Record<CertificateProvisioningStatus, string> = {
   selector: 'app-certificates-pending',
   standalone: true,
   imports: [
-    DatePipe,
+    PanelDatePipe,
     FormsModule,
     StickyHeaderComponent,
     BadgeComponent,
@@ -172,7 +172,7 @@ const STATUS_LABELS: Record<CertificateProvisioningStatus, string> = {
                 Solicitado
               </dt>
               <dd class="font-mono">
-                {{ item.requested_at | date: 'dd MMM yyyy HH:mm' }}
+                {{ item.requested_at | panelDate: 'dd MMM yyyy HH:mm' }}
               </dd>
             </div>
             <div class="md:col-span-2">

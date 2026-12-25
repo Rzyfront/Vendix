@@ -8,7 +8,8 @@ import type { ReceivedEmailMessage, ReceivedEmailMessagePart, ReceivedEmailMessa
 import { RECEIVED_EMAIL_DIAN_BADGE, RECEIVED_EMAIL_WARNING_COPY, projectReceivedEmailMessage, receivedEmailReason } from './received-email-reception-projection.util';
 import { receivedInboxCanPoll, receivedInboxRefreshDelay } from './received-documents-refresh.util';
 import { ReceivedEmailReceptionService } from './received-email-reception.service';
-import { formatStoreDateTime } from '../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../shared/utils/date.util';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 const STATE_COPY: Record<ReceivedEmailState, string> = {
   received: 'Recibido', processing: 'Procesando', processed: 'Procesado', partial: 'Procesado parcialmente',
@@ -124,7 +125,7 @@ export class ReceivedEmailMessagesComponent {
   readonly configureRequested = output<void>();
   readonly forwardingRequested = output<void>();
   readonly documentRequested = output<number>();
-  readonly limit = 25;
+  readonly limit = initialPageSize(25, 50);
   private readonly rowsData = signal<ReceivedEmailMessage[]>([]);
   private readonly snapshotKey = signal('');
   readonly rows = computed(() => this.snapshotKey() === this.contextKey() ? this.rowsData() : []);
@@ -204,7 +205,7 @@ export class ReceivedEmailMessagesComponent {
     });
   }
 
-  formatTimestamp(value: unknown): string { return value ? formatStoreDateTime(String(value), this.timezone()) || 'Fecha inválida' : 'Sin registro'; }
+  formatTimestamp(value: unknown): string { return value ? formatPanelDateTime(String(value), this.timezone()) || 'Fecha inválida' : 'Sin registro'; }
   stateLabel(state: ReceivedEmailState): string { return STATE_COPY[state] ?? 'Estado no disponible'; }
   reasonFor(row: ReceivedEmailMessage): ReceivedEmailReasonCopy | null {
     const part = row.parts.find((item) => item.reason_code === row.reason_code) ?? row.parts.find((item) => item.reason_code);

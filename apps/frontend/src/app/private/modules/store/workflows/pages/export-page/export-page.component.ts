@@ -13,6 +13,7 @@ import {
   WorkflowExportStatus,
 } from '../../services/workflow-export-api.service';
 import { toWorkflowError } from '../../utils/workflow-errors.util';
+import { panelHour } from '../../../../../../shared/utils/panel-reading.util';
 
 /** How often the list refreshes while an export is pending or running. */
 export const EXPORT_POLL_MS = 5000;
@@ -33,7 +34,7 @@ const STATUS_CLASSES: Record<WorkflowExportStatus, string> = {
   expired: 'bg-border text-text-secondary',
 };
 
-const DATE_TIME = new Intl.DateTimeFormat('es-CO', { dateStyle: 'medium', timeStyle: 'short' });
+const DATE_TIME: Intl.DateTimeFormatOptions = { dateStyle: 'medium', timeStyle: 'short' };
 const UNITS = ['B', 'KB', 'MB', 'GB', 'TB'];
 
 /** Bytes as `1,5 MB` (es-CO decimals). */
@@ -182,7 +183,7 @@ export class ExportPageComponent implements OnInit {
 
   readonly statusLabel = (status: WorkflowExportStatus): string => EXPORT_STATUS_LABELS[status];
   readonly statusClass = (status: WorkflowExportStatus): string => STATUS_CLASSES[status];
-  readonly date = (iso: string): string => DATE_TIME.format(new Date(iso));
+  readonly date = (iso: string): string => new Intl.DateTimeFormat('es-CO', panelHour(DATE_TIME)).format(new Date(iso));
   readonly size = formatBytes;
 
   readonly items = signal<WorkflowExport[] | null>(null);

@@ -62,6 +62,7 @@ import { dataUrlToFile } from '../../../../shared/utils';
 import { SelectorOption } from '../../../../shared/components/selector/selector.component';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { ProductState } from '../products/interfaces';
+import { panelHour } from '../../../../shared/utils/panel-reading.util';
 
 type HomeSectionKey =
   | 'slider'
@@ -1965,10 +1966,10 @@ export class EcommerceComponent {
     const generatedAt = this.ecommerceQrGeneratedAt();
     if (!generatedAt) return '';
 
-    return new Date(generatedAt).toLocaleString('es-CO', {
+    return new Date(generatedAt).toLocaleString('es-CO', panelHour({
       dateStyle: 'medium',
       timeStyle: 'short',
-    });
+    }));
   }
 
   onHeaderAction(actionId: string): void {

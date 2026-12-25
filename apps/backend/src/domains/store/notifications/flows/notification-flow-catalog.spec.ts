@@ -86,6 +86,9 @@ const EMAIL_SENDERS_OUTSIDE_FLOWS: Record<string, string> = {
   'domains/store/customers/crm/conversations/crm-emails.service.ts': 'inbox resend of an email the store already sent, by hand (QUI-1198)',
   'domains/store/documents/signatures/signature-delivery.service.ts': 'signature link the store sends by hand',
   'domains/store/invoicing/delivery/invoice-delivery.service.ts': 'fiscal document delivery (DIAN), not a notice',
+  'domains/store/mcp/connections/mcp-connections.service.ts':
+    'mandatory account security email (an external AI key was created, QUI-1385): no store can turn it off',
+
   'domains/store/membership-access/membership-access.service.ts': 'membership_access_credentials is a locked mandatory flow',
   'domains/store/notifications/my-notifications.service.ts': 'test email the user asks for from My notifications',
   'domains/store/quotations/quotations.service.ts': 'quotation the store sends by hand',
@@ -127,6 +130,8 @@ const SENDS_GATED_BY_CALLER: Record<string, string> = {
     'asks fiscal_scope_changed of every store through emailAllowed before sending',
   'domains/store/notifications/flows/notification-flows.service.ts#sendEmailTest#send':
     '«Enviar prueba» of the flow (`test(flow_key)`): goes only to the person asking, by design even with the flow off',
+  'domains/store/notifications/notification-email.service.ts#sendReady#sendEmail':
+    'NotificationDeliveriesJob asks the flow (`email_enabled`) before sending an e-mail that waited for the quiet hours (QUI-1395)',
   'domains/store/notifications/notification-email.service.ts#send#sendEmail':
     'the hub sender itself: every caller passes the flow already resolved',
   'domains/store/service-sessions/service-sessions.service.ts#sendDefaultAccessEmail#sendEmail':
@@ -283,7 +288,8 @@ describe('notification flow catalog', () => {
       expect(enumTypes).toContain('notification_flow_attention');
       // QUI-1220: + crm_opportunity_assigned.
       // QUI-1380: + vendix_whatsapp_limit_reached.
-      expect(enumTypes.length).toBe(118);
+      // QUI-1385: + mcp_change_approval.
+      expect(enumTypes.length).toBe(119);
     });
 
     it('covers every value of notification_type_enum with a flow or a documented no-emitter entry', () => {
@@ -494,7 +500,8 @@ describe('notification flow catalog', () => {
       // voice-minutes warning split from the AI balance notice (QUI-1297).
       // plus the monthly cap of the Vendix WhatsApp (QUI-1380).
       // plus «Enviar cada cierre» of the cash registers (QUI-1379).
-      expect(adminFlows).toHaveLength(124);
+      // plus the change proposed by an external AI (QUI-1385).
+      expect(adminFlows).toHaveLength(125);
       expect(customerFlows).toHaveLength(59);
     });
   });
@@ -712,6 +719,8 @@ describe('notification flow catalog', () => {
       'subscription_suspended', 'crm_sms_spend_limit_reached', 'vexi_task_completed',
       // QUI-1380: the cap of the Vendix WhatsApp is told once a month.
       'vendix_whatsapp_limit_reached',
+      // QUI-1385: a change asked from an external AI waits for its person.
+      'mcp_change_approval',
       'vexi_task_failed',
       // QUI-1297 rule 6: the 80 % voice-minutes warning reaches the owner
       // without the store switching anything on.

@@ -10,6 +10,7 @@ import { of } from 'rxjs';
 import { ToastService } from '../../../../../../shared/components';
 import type { ScrollableTab } from '../../../../../../shared/components';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { DEFAULT_READING_PREFERENCES, panelReading } from '../../../../../../shared/utils/panel-reading.util';
 import { CrmService } from '../shared/crm.service';
 import { CrmPerson, CrmTasksQuery } from '../shared/crm.interface';
 import { TasksComponent } from './tasks.component';
@@ -94,6 +95,24 @@ describe('TasksComponent — «Todas» tab and «Personas» filter', () => {
     await settle();
     expect(lastListQuery().assigned).toBe('me');
     expect(lastStatsScope()).toBe('me');
+  });
+
+  it('QUI-1395 · asks for the page size the person chose, 30 when none', async () => {
+    await render(['store:crm_tasks:manage']);
+    page().tab.set('open');
+    await settle();
+    expect(lastListQuery().limit).toBe(30);
+
+    TestBed.resetTestingModule();
+    panelReading.set({ ...DEFAULT_READING_PREFERENCES, page_size: 50 });
+    try {
+      await render(['store:crm_tasks:manage']);
+      page().tab.set('open');
+      await settle();
+      expect(lastListQuery().limit).toBe(50);
+    } finally {
+      panelReading.set(DEFAULT_READING_PREFERENCES);
+    }
   });
 
   it('shows «Todas» first with store:crm_tasks:read_all and loads the people options', async () => {

@@ -119,6 +119,21 @@ describe('TablesManagePageComponent posiciones del plano', () => {
     expect(requests[1].positions).toEqual([{ id: 2, pos_x: 400, pos_y: 300 }]);
   });
 
+  it('refrescar mientras se guarda no devuelve la mesa a su lugar anterior', () => {
+    page.onTablesRepositioned({ positions: [{ id: 1, pos_x: 10, pos_y: 0 }], source: 'drag' });
+    page.onHeaderAction('refresh');
+    expect(places()).toEqual([[10, 0], [null, null]]);
+    answer(0);
+    expect(places()[0]).toEqual([10, 0]);
+  });
+
+  it('refrescar mientras se guarda y luego fallar la devuelve a lo guardado', () => {
+    page.onTablesRepositioned({ positions: [{ id: 1, pos_x: 10, pos_y: 0 }], source: 'drag' });
+    page.onHeaderAction('refresh');
+    requests[0].reply.error('sin conexión');
+    expect(places()[0]).toEqual([0, 0]);
+  });
+
   it('salir de la página no cancela lo que ya se soltó', () => {
     page.onTablesRepositioned({ positions: [{ id: 1, pos_x: 10, pos_y: 0 }], source: 'drag' });
     TestBed.resetTestingModule();

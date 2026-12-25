@@ -9,6 +9,7 @@ import type {
   PlatformInvoiceProfileVersion,
   PlatformInvoiceProfileVersionSummary,
 } from '../../../../subscriptions/interfaces/fiscal-billing.interface';
+import { panelHour } from '../../../../../../../shared/utils/panel-reading.util';
 
 /**
  * Historial de versiones con diff campo a campo para el perfil de plataforma.
@@ -194,10 +195,10 @@ export class PlatformProfileVersionsPanelComponent {
   formatDate(dateStr: string): string {
     if (!dateStr) return '—';
     try {
-      return new Intl.DateTimeFormat('es-CO', {
+      return new Intl.DateTimeFormat('es-CO', panelHour({
         dateStyle: 'medium',
         timeStyle: 'short',
-      }).format(new Date(dateStr));
+      })).format(new Date(dateStr));
     } catch {
       return dateStr;
     }

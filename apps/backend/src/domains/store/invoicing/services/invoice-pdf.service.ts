@@ -91,6 +91,26 @@ const INVOICE_PDF_INCLUDE = {
   },
 };
 
+/** Un documento soporte y su nota de ajuste no se titulan como factura. */
+function supportDocumentLabels(
+  invoice_type: string,
+): Pick<
+  InvoicePdfData,
+  'document_title' | 'counterparty_title' | 'document_key_label'
+> {
+  if (!['support_document', 'support_adjustment_note'].includes(invoice_type)) {
+    return {};
+  }
+  return {
+    document_title:
+      invoice_type === 'support_document'
+        ? 'DOCUMENTO SOPORTE EN ADQUISICIONES A NO OBLIGADOS A FACTURAR'
+        : 'NOTA DE AJUSTE AL DOCUMENTO SOPORTE',
+    counterparty_title: 'DATOS DEL PROVEEDOR',
+    document_key_label: 'CUDS',
+  };
+}
+
 @Injectable()
 export class InvoicePdfService {
   private readonly logger = new Logger(InvoicePdfService.name);
@@ -282,6 +302,7 @@ export class InvoicePdfService {
       // Factura
       invoice_number: invoice.invoice_number,
       invoice_type: invoice.invoice_type,
+      ...supportDocumentLabels(invoice.invoice_type),
       issue_date: this.formatDate(invoice.issue_date, tz),
       due_date: invoice.due_date
         ? this.formatDate(invoice.due_date, tz)

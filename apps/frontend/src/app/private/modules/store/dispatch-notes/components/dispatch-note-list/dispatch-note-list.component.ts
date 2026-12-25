@@ -34,6 +34,7 @@ import {
   ROUTE_DRIVER_PREVAILS_HINT,
 } from '../../utils/dispatch-shipping.util';
 import { DispatchNotesService } from '../../services/dispatch-notes.service';
+import { receiptInProgressMessage, voidBlockedMessage } from '../../utils/receipt-in-progress.util';
 import {
   STATUS_LABELS,
   STATUS_COLORS,
@@ -77,6 +78,7 @@ import {
   cardTerminalDue,
 } from '../../../planillas-rutas/utils/card-terminal-due.util';
 import { isActiveRouteStop } from '../../utils/active-route-stop.util';
+import { initialPageSize, pageSizeOptions } from '../../../../../../shared/utils/panel-reading.util';
 
 /** QUI-1331 — filtros que se conservan al abrir un detalle y volver. */
 const LIST_URL: ListUrlConfig = {
@@ -133,7 +135,8 @@ export class DispatchNoteListComponent {
   readonly collectTargetNote = signal<DispatchNote | null>(null);
 
   // Pagination
-  readonly filters = signal<{ page: number; limit: number }>({ page: 1, limit: 10 });
+  readonly filters = signal<{ page: number; limit: number }>({ page: 1, limit: initialPageSize(10) });
+  readonly limitOptions = pageSizeOptions([10, 20, 50, 100], this.filters().limit);
 
   // Filter state
   search_term = signal('');
@@ -712,7 +715,10 @@ export class DispatchNoteListComponent {
           this.toastService.success('Remisión marcada como recibida');
           this.loadDispatchNotes();
         },
-        error: () => this.toastService.error('Error al recibir la remisión'),
+        error: (err) =>
+          this.toastService.error(
+            receiptInProgressMessage(err) ?? 'Error al recibir la remisión',
+          ),
       });
   }
 
@@ -794,7 +800,10 @@ export class DispatchNoteListComponent {
           this.toastService.success('Remisión anulada');
           this.loadDispatchNotes();
         },
-        error: () => this.toastService.error('Error al anular la remisión'),
+        error: (err) =>
+          this.toastService.error(
+            voidBlockedMessage(err) ?? 'Error al anular la remisión',
+          ),
       });
   }
 

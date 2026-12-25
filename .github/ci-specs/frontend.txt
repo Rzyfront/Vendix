@@ -20,6 +20,7 @@
 **/core/app-update/*.spec.ts
 **/core/app-update/unsaved-work.service.spec.ts
 **/core/guards/auth.guard.spec.ts
+**/core/guards/landing-only.guard.spec.ts
 **/core/guards/panel-ui.guard.spec.ts
 **/core/guards/store-dashboard.guard.spec.ts
 **/core/interceptors/image-sizes.interceptor.spec.ts
@@ -30,6 +31,7 @@
 **/core/services/app-config.service.spec.ts
 **/core/services/auth.service.environment-access.spec.ts
 **/core/services/breadcrumb.service.accounting-taxes.spec.ts
+**/core/services/breadcrumb.service.orders.spec.ts
 **/core/services/breadcrumb.service.org-admin.spec.ts
 **/core/services/breadcrumb.service.super-admin.spec.ts
 **/core/services/browser-speech.service.spec.ts
@@ -44,6 +46,7 @@
 **/core/services/panel-voice-test.service.spec.ts
 **/core/services/plan-intent-redirect.service.spec.ts
 **/core/services/plan-paywall.service.spec.ts
+**/core/services/reading-preferences.service.spec.ts
 **/core/services/route-manager.service.title.spec.ts
 **/core/services/start-menu.service.spec.ts
 **/core/services/subscription-access.service.spec.ts
@@ -53,8 +56,10 @@
 **/core/services/vex-turn-activity.service.spec.ts
 **/core/services/vexi-stream-transport.spec.ts
 **/core/services/vexi-voice-consent.service.spec.ts
+**/core/store/auth/auth.effects.ai-connect.spec.ts
 **/core/store/auth/auth.effects.ui-scale.spec.ts
 **/core/store/auth/auth.reducer.spec.ts
+**/core/store/notifications/notification-sound-choice.spec.ts
 **/core/store/notifications/notifications.effects.spec.ts
 **/core/store/vexi/vexi-voice.effects.spec.ts
 **/core/utils/ai-job-error.spec.ts
@@ -96,7 +101,9 @@
 **/customers/crm/inbox/inbox.component.spec.ts
 **/customers/crm/pipeline/opportunity-form-modal.component.spec.ts
 **/customers/crm/pipeline/pipeline.component.spec.ts
+**/customers/crm/segments/campaign-detail-modal.component.spec.ts
 **/customers/crm/segments/segment-members.utils.spec.ts
+**/customers/crm/segments/segments.component.spec.ts
 **/customers/crm/sent-emails/sent-emails.component.spec.ts
 **/customers/crm/shared/crm-compact-header.component.spec.ts
 **/customers/crm/shared/crm-tags-manager-modal.component.spec.ts
@@ -124,6 +131,7 @@
 **/data-collection/utils/template-json-import.util.spec.ts
 **/data-collection/utils/template-json.contract.spec.ts
 **/dian-config/dian-config-wizard.component.identity.spec.ts
+**/dispatch-notes/components/dispatch-note-list/dispatch-note-list.component.spec.ts
 **/dispatch-notes/components/undelivered-returns/undelivered-returns.component.spec.ts
 **/dispatch-notes/components/wizard/route-step.component.spec.ts
 **/dispatch-notes/utils/active-route-stop.util.spec.ts
@@ -187,7 +195,6 @@
 **/general/components/general-settings-form/general-settings-form.component.spec.ts
 **/general/components/scheduled-orders-settings-form/scheduled-orders-settings-form.component.spec.ts
 **/general/services/general-settings.store.spec.ts
-**/global-user-modals/global-user-modals.component.spec.ts
 **/guides/sector-guide.component.spec.ts
 **/home-panel-settings-form/home-panel-settings-form.component.spec.ts
 **/hospitality/reservations/pages/front-desk-page/front-desk-page.component.spec.ts
@@ -197,6 +204,8 @@
 **/integrations/channels/embedded-signup-flow.spec.ts
 **/integrations/channels/messaging-channels/*.spec.ts
 **/integrations/channels/whatsapp-signup-bridge.spec.ts
+**/integrations/mcp/mcp-admin.component.spec.ts
+**/integrations/mcp/mcp-panel.component.spec.ts
 **/integrations/messaging-prices/messaging-prices.component.spec.ts
 **/integrations/messaging-prices/services/messaging-prices.service.spec.ts
 **/integrations/meta-whatsapp/meta-whatsapp-config.component.spec.ts
@@ -235,9 +244,6 @@
 **/memberships/access/components/access-settings-forms.spec.ts
 **/memberships/members/components/renew-membership-modal/renew-membership-modal.component.spec.ts
 **/memberships/plans/pages/plan-form-page/plan-form-page.component.spec.ts
-**/my-profile/my-profile-modal.component.spec.ts
-**/my-profile/my-profile-sections.spec.ts
-**/my-profile/my-profile-start-menu.component.spec.ts
 **/orders/bulk/orders-bulk-confirm-modal.component.spec.ts
 **/orders/bulk/orders-bulk-invoice.util.spec.ts
 **/orders/components/credit-surplus-modal/credit-surplus-modal.component.spec.ts
@@ -252,12 +258,14 @@
 **/orders/components/orders-list/orders-list.component.spec.ts
 **/orders/components/orders-list/orders-list.embedded.spec.ts
 **/orders/components/orders-list/orders-list.kds.spec.ts
+**/orders/orders/orders.component.stats.spec.ts
 **/orders/pages/order-details/can-resend.spec.ts
 **/orders/pages/order-details/cancel-order-default-disposition.spec.ts
 **/orders/pages/order-details/invoice-emit-gate.spec.ts
 **/orders/pages/order-details/lodging-order-deposit.util.spec.ts
 **/orders/pages/order-details/order-chat-origin.util.spec.ts
 **/orders/pages/order-details/order-details-page.cancel-pill.spec.ts
+**/orders/pages/order-details/order-details-page.cancelled-credit.spec.ts
 **/orders/pages/order-details/order-details-page.component.spec.ts
 **/orders/pages/order-details/order-details-page.credit-abono.spec.ts
 **/orders/pages/order-details/order-details-page.emptied-invoiced.spec.ts
@@ -327,6 +335,7 @@
 **/pos/components/pos-checkout-shell/steps/pos-payment-step.component.spec.ts
 **/pos/components/pos-checkout-shell/steps/pos-shipping-step.component.spec.ts
 **/pos/components/pos-checkout-shell/steps/pos-shipping-step.fixed-rate-immediate.spec.ts
+**/pos/components/pos-custom-item-modal/pos-custom-item-modal.component.spec.ts
 **/pos/components/pos-customer-modal.component.spec.ts
 **/pos/components/pos-customer-quick-edit/pos-customer-quick-edit.component.spec.ts
 **/pos/components/pos-customer-selector/pos-customer-selector.component.spec.ts
@@ -349,6 +358,7 @@
 **/pos/pos-checkout-shortcut.spec.ts
 **/pos/pos.component.customer-edit.spec.ts
 **/pos/pos.component.mark-saved.spec.ts
+**/pos/pos.component.order-edit-end.spec.ts
 **/pos/pos.component.settings-read.spec.ts
 **/pos/pos.component.spec.ts
 **/pos/services/pos-api.service.spec.ts
@@ -413,6 +423,7 @@
 **/products/utils/variant-stock-requirements.util.spec.ts
 **/provider-day-agenda/provider-day-agenda.component.spec.ts
 **/public/app-page/app-page-view.component.spec.ts
+**/public/auth/components/connect-ai/connect-ai.component.spec.ts
 **/public/booking-page/booking-page-home.component.spec.ts
 **/public/comparisons/comparison-page.component.spec.ts
 **/public/dynamic-landing/**/*.spec.ts
@@ -490,7 +501,10 @@
 **/restaurant-ops/tables/components/reorder-tables-modal/reorder-tables-modal.component.spec.ts
 **/restaurant-ops/tables/components/split-account-detail/split-account-detail.component.spec.ts
 **/restaurant-ops/tables/components/table-actions-menu/table-actions-menu.component.spec.ts
+**/restaurant-ops/tables/components/table-floor-map/floor-map-focus.util.spec.ts
 **/restaurant-ops/tables/components/table-floor-map/floor-map-motion.util.spec.ts
+**/restaurant-ops/tables/components/table-floor-map/floor-map-spot.util.spec.ts
+**/restaurant-ops/tables/components/table-floor-map/floor-map-travel.util.spec.ts
 **/restaurant-ops/tables/components/table-floor-map/table-floor-map.component.spec.ts
 **/restaurant-ops/tables/components/table-form-modal/table-form-modal.component.spec.ts
 **/restaurant-ops/tables/components/table-item-groups/table-item-groups.component.spec.ts
@@ -509,6 +523,7 @@
 **/restaurant-ops/tables/utils/floor-layout.util.spec.ts
 **/restaurant-ops/tables/utils/next-booking.util.spec.ts
 **/restaurant-ops/tables/utils/table-actions.util.spec.ts
+**/restaurant-ops/tables/utils/table-search.util.spec.ts
 **/reviews/review-summary.component.spec.ts
 **/routes/private/api_partner.routes.spec.ts
 **/routes/private/route-gate-coverage.spec.ts
@@ -522,7 +537,6 @@
 **/service-stations/session-page/utils/session-pre-bill.util.spec.ts
 **/session-items-panel/session-items-panel.component.spec.ts
 **/session-page/components/session-cancel-modal/session-cancel-modal.reason-chips.spec.ts
-**/settings-modal/settings-modal.ui-scale.spec.ts
 **/settings/center/**/*.spec.ts
 **/settings/general/components/hospitality-settings-form/hospitality-settings-form.component.spec.ts
 **/settings/general/components/kitchen-settings-form/kitchen-settings-form.component.spec.ts
@@ -562,9 +576,11 @@
 **/shared/components/modal/modal.component.spec.ts
 **/shared/components/module-card/module-card.component.spec.ts
 **/shared/components/multi-selector/multi-selector.search.spec.ts
+**/shared/components/my-profile/*.spec.ts
 **/shared/components/options-dropdown/options-dropdown.adaptive.spec.ts
 **/shared/components/options-dropdown/options-dropdown.component.panel-fit.ui.spec.ts
 **/shared/components/options-dropdown/options-dropdown.component.ui.spec.ts
+**/shared/components/panel-ui-modules-editor/*.spec.ts
 **/shared/components/payment-collector/payment-collector.component.spec.ts
 **/shared/components/payment-collector/payment-credit-fields.component.spec.ts
 **/shared/components/payment-collector/payment-wompi-fields.component.spec.ts
@@ -616,6 +632,7 @@
 **/shared/utils/free-service.util.spec.ts
 **/shared/utils/home-delivery-location.util.spec.ts
 **/shared/utils/option-pricing.util.spec.ts
+**/shared/utils/panel-reading.util.spec.ts
 **/shared/utils/plan-itinerary.util.spec.ts
 **/shared/utils/production-site.util.spec.ts
 **/shared/utils/role-label.util.spec.ts
@@ -642,6 +659,7 @@
 **/store/ecommerce/slider-profile-logo-save.spec.ts
 **/store/exogenous/exogenous.component.spec.ts
 **/store/integrations/connectors/*.spec.ts
+**/store/integrations/mcp-changes/*.spec.ts
 **/store/inventory/movements/**/*.spec.ts
 **/store/inventory/movements/movements.date-range.spec.ts
 **/store/inventory/pop/**/*.spec.ts
@@ -656,6 +674,7 @@
 **/store/invoicing/components/note-refund-question/note-refund-question.component.spec.ts
 **/store/invoicing/pages/invoice-create-page/invoice-create-page.component.spec.ts
 **/store/list-return-filters.spec.ts
+**/store/my-notifications/my-notice-rules.component.spec.ts
 **/store/my-notifications/my-notifications.component.spec.ts
 **/store/my-notifications/my-whatsapp.component.spec.ts
 **/store/orders/components/order-complete-modal.component.spec.ts

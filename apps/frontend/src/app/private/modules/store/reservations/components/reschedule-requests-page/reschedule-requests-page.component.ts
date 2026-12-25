@@ -7,7 +7,7 @@ import {
   OnInit,
   DestroyRef,
 } from '@angular/core';
-import { CommonModule, DatePipe } from '@angular/common';
+import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -33,6 +33,8 @@ import { CardComponent } from '../../../../../../shared/components/card/card.com
 import { InputsearchComponent } from '../../../../../../shared/components/inputsearch/inputsearch.component';
 import { OptionsDropdownComponent } from '../../../../../../shared/components/options-dropdown/options-dropdown.component';
 import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
+import { panelHour, panelClock } from '../../../../../../shared/utils/panel-reading.util';
 
 interface RescheduleStats {
   by_status: { pending: number; approved: number; rejected: number; cancelled: number; total: number };
@@ -65,6 +67,7 @@ interface RejectModalState {
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    PanelDatePipe,
     CommonModule,
     FormsModule,
     IconComponent,
@@ -75,7 +78,6 @@ interface RejectModalState {
     InputsearchComponent,
     OptionsDropdownComponent,
   ],
-  providers: [DatePipe],
   templateUrl: './reschedule-requests-page.component.html',
   styleUrls: ['./reschedule-requests-page.component.scss'],
 })
@@ -326,12 +328,12 @@ export class RescheduleRequestsPageComponent implements OnInit {
       align: 'right',
       priority: 2,
       transform: (row: RescheduleRequest) =>
-        new Date(row.requested_at).toLocaleString('es-ES', {
+        new Date(row.requested_at).toLocaleString('es-ES', panelHour({
           day: '2-digit',
           month: 'short',
           hour: '2-digit',
           minute: '2-digit',
-        }),
+        })),
     },
   ];
 
@@ -434,12 +436,12 @@ export class RescheduleRequestsPageComponent implements OnInit {
 
   formatRequestedSlot(req: RescheduleRequest): string {
     const date = this.formatDateShort(req.requested_date);
-    return `${date} · ${req.requested_start_time}–${req.requested_end_time}`;
+    return `${date} · ${panelClock(req.requested_start_time)}–${panelClock(req.requested_end_time)}`;
   }
 
   formatOriginalSlot(req: RescheduleRequest): string {
     const date = this.formatDateShort(req.booking.date);
-    return `${date} · ${req.booking.start_time}–${req.booking.end_time}`;
+    return `${date} · ${panelClock(req.booking.start_time)}–${panelClock(req.booking.end_time)}`;
   }
 
   /**

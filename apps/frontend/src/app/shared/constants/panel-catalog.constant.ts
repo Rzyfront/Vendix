@@ -1,6 +1,7 @@
 import { APP_MODULES, type AppModule } from './app-modules.constant';
 import { RECOMMENDED_PANEL_ORDER } from './panel-order';
 import { STORE_ADMIN_MENU_ITEMS } from '../../private/layouts/store-admin/store-admin-menu-items';
+import { applyAppsMenu } from '../../private/layouts/store-admin/apps-menu.util';
 import type { MenuItem } from '../components/sidebar/sidebar.component';
 
 /** An entry of the store panel as the screens that order it show it (QUI-1392). */
@@ -16,6 +17,8 @@ export interface PanelCatalogEntry {
    * own switch (Finanzas) or a screen opened by permission alone has none.
    */
   panelKeys: readonly string[];
+  /** Another `panel_ui` key that also has to be on (`panelUiSectionKey`): «Cajas» needs `settings`. */
+  sectionKey?: string;
   children: readonly PanelCatalogEntry[];
 }
 
@@ -45,6 +48,7 @@ export const PANEL_MODULE_DESCRIPTIONS: Readonly<Record<string, string>> = {
 
 /** Submodules the «Módulos del Panel» editor does not list with a line of their own. */
 const SUBMODULE_DESCRIPTIONS: Readonly<Record<string, string>> = {
+  apps: 'Catálogo de apps para tu negocio',
   orders_agenda: 'Calendario de reservas y pedidos programados',
   orders_payment_requests: 'Comprobantes de pago por aprobar',
   hospitality_front_desk: 'Llegadas, salidas y reservas del día',
@@ -89,6 +93,7 @@ function toEntry(item: MenuItem, description: string): PanelCatalogEntry {
     icon: item.icon,
     description,
     panelKeys: item.panelUiAnyOf ?? (item.panelUiKey ? [item.panelUiKey] : ownKeys),
+    sectionKey: item.panelUiSectionKey,
     children: (item.children ?? []).map((child) =>
       toEntry(
         child,
@@ -98,13 +103,22 @@ function toEntry(item: MenuItem, description: string): PanelCatalogEntry {
   };
 }
 
+function buildCatalog(items: readonly MenuItem[]): readonly PanelCatalogEntry[] {
+  return RECOMMENDED_PANEL_ORDER.flatMap(({ key }) => {
+    const item = items.find((entry) => entry.orderKey === key);
+    return item ? [toEntry(item, PANEL_MODULE_DESCRIPTIONS[key] ?? '')] : [];
+  });
+}
+
 /**
  * Modules and submodules of the store panel in the recommended order, taken
  * from the sidebar itself so a card and its menu entry can never disagree. It
  * lists every industry: what a store or a person may see is still decided by
  * `MenuFilterService`.
  */
-export const PANEL_CATALOG: readonly PanelCatalogEntry[] = RECOMMENDED_PANEL_ORDER.flatMap(({ key }) => {
-  const item = STORE_ADMIN_MENU_ITEMS.find((entry) => entry.orderKey === key);
-  return item ? [toEntry(item, PANEL_MODULE_DESCRIPTIONS[key] ?? '')] : [];
-});
+export const PANEL_CATALOG = buildCatalog(STORE_ADMIN_MENU_ITEMS);
+
+/** The same with the «Apps» group, for the stores that switched it on. */
+export const PANEL_CATALOG_WITH_APPS = buildCatalog(applyAppsMenu([...STORE_ADMIN_MENU_ITEMS], true)).map(
+  (entry) => (entry.key === 'ecommerce' ? { ...entry, description: 'Tus apps y tu tienda en línea', panelKeys: [] } : entry),
+);

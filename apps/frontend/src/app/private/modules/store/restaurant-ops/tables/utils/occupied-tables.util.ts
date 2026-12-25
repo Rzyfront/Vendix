@@ -199,10 +199,10 @@ export function occupiedHeadlineOf(card: OccupiedTableCard): { lead: string; sep
 }
 
 /** Todas las palabras deben aparecer en mesa, zona, mesero, cliente o alias. */
-export function searchOccupiedCards(
-  cards: readonly OccupiedTableCard[],
+export function searchOccupiedCards<T extends Pick<OccupiedTableCard, 'haystack'>>(
+  cards: readonly T[],
   term: string,
-): OccupiedTableCard[] {
+): T[] {
   const tokens = searchTokens(term);
   return cards.filter((card) => tokens.every((token) => card.haystack.includes(token)));
 }

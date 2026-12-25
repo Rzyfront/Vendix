@@ -29,7 +29,7 @@ const SESSION_NOTICES: Partial<Record<LogoutReason, string>> = {
   session_limit_reached:
     'Tu sesión se cerró porque la tienda alcanzó el límite de usuarios conectados a la vez de su plan.',
   session_closed_from_security:
-    'Cerraron tu sesión desde Seguridad. Inicia sesión de nuevo.',
+    'Tu sesión se cerró desde Seguridad. Inicia sesión de nuevo.',
   store_inactive:
     'Tu sesión se cerró porque la tienda está inactiva. Elige otra tienda o pide que la reactiven.',
 };
@@ -80,8 +80,9 @@ export class SessionService {
    *   - 'explicit': Usuario hizo clic en "Cerrar sesión"
    *   - 'session_expired': La sesión expiró naturalmente
    *   - 'token_refresh_failed': El refresh token falló
+   * @param destination - Ruta a la que se recarga la app al terminar
    */
-  terminateSession(reason: LogoutReason): void {
+  terminateSession(reason: LogoutReason, destination = '/'): void {
     // Evitar múltiples ejecuciones
     if (this.logoutInProgress || this._isTerminating()) {
       return;
@@ -103,7 +104,7 @@ export class SessionService {
     // 4. Limpiar user environment para que la app use el domain app_type al recargar
     this.clearUserEnvironment();
 
-    // 5. Hacer un hard redirect a "/" para reiniciar la app con el environment correcto
+    // 5. Hacer un hard redirect (a "/" si no se pide otra ruta) para reiniciar la app con el environment correcto
     //    Delay de 1.5s para que el usuario pueda ver el toast antes del redirect
     setTimeout(() => {
       this._isTerminating.set(false);
@@ -112,7 +113,7 @@ export class SessionService {
 
       // Hard redirect para reiniciar la app con el environment del dominio
       // (quien entró por el link de una mesa sigue en ella).
-      window.location.href = this.mesa_url.withVisit('/');
+      window.location.href = this.mesa_url.withVisit(destination);
     }, 1500);
   }
 

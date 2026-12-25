@@ -5498,6 +5498,21 @@ export async function seedPermissionsAndRoles(
       path: '/api/store/integrations/api-keys',
       method: 'POST',
     },
+    // QUI-1385: conectar una IA externa (solo owner/admin por ahora).
+    {
+      name: 'store:integrations:mcp',
+      description:
+        'Conectar una inteligencia artificial con los permisos propios',
+      path: '/api/store/integrations/mcp/connections',
+      method: 'GET',
+    },
+    {
+      name: 'store:integrations:mcp:manage',
+      description:
+        'Encender la conexión con inteligencias artificiales y desconectar las de todo el personal',
+      path: '/api/store/integrations/mcp/settings',
+      method: 'PUT',
+    },
     {
       name: 'store:work_groups:manage',
       description: 'Administrar grupos de trabajo y sus miembros',
@@ -5978,6 +5993,8 @@ export async function seedPermissionsAndRoles(
       p.name !== 'store:work_groups:manage' &&
       // API keys: credenciales de integración, solo owner/admin (§5.5).
       p.name !== 'store:integrations:api_keys' &&
+      // QUI-1385: conectar una IA externa saca datos de la tienda: owner/admin.
+      !p.name.startsWith('store:integrations:mcp') &&
       // Documentos recibidos en el espacio de organización requieren un rol
       // ORG_ADMIN; el gerente conserva únicamente los tres permisos de tienda.
       !p.name.startsWith('organization:invoicing:received:') &&

@@ -29,6 +29,7 @@ import { VexApiService } from '../../services/vex-api.service';
 import { VexChatStore } from '../../state/vex-chat.store';
 import { VexResponsibilityNoticeComponent } from '../vex-responsibility-notice/vex-responsibility-notice.component';
 import { VEX_COPY } from '../../vex-copy';
+import { panelHour } from '../../../../../../shared/utils/panel-reading.util';
 
 const POLL_MS = 1000;
 /** Con más cambios en un paso, el detalle queda plegado. */
@@ -398,10 +399,10 @@ export class VexBatchCardComponent {
     const date = new Date(b.undo_until);
     if (Number.isNaN(date.getTime())) return '';
     return this.copy.undo_until(
-      new Intl.DateTimeFormat('es', {
+      new Intl.DateTimeFormat('es', panelHour({
         hour: '2-digit',
         minute: '2-digit',
-      }).format(date),
+      })).format(date),
     );
   });
 

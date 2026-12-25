@@ -48,6 +48,7 @@ import type {
   TransferProductSearchFn,
 } from '../../../../store/inventory/transfers/quick-move/transfer-draft';
 import { ListUrlConfig, ListUrlStateService, lastPageIfEmptied, urlOneOf } from '../../../../../../shared/services/list-url-state.service';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 const LIST_URL: ListUrlConfig = {
   path: '/admin/inventory/transfers',
@@ -238,7 +239,7 @@ export class OrgTransfersComponent implements OnInit {
   readonly locationOptions = signal<SelectorOption[]>([]);
   readonly pagination = signal({
     page: 1,
-    limit: 25,
+    limit: initialPageSize(25),
     total: 0,
     totalPages: 0,
   });
