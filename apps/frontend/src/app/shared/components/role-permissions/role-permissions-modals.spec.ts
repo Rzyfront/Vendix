@@ -71,7 +71,7 @@ describe('pantallas de permisos de un rol (QUI-1393)', () => {
   }
 
   const cardOf = (name: string): HTMLElement =>
-    [...element.querySelectorAll<HTMLElement>('app-role-permission-card')].find(
+    [...element.querySelectorAll<HTMLElement>('app-module-card')].find(
       (card) => card.querySelector('.name')?.textContent === name,
     )!;
   const button = (root: HTMLElement, text: string): HTMLButtonElement =>

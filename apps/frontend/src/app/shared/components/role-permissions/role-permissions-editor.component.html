@@ -23,7 +23,10 @@
 </div>
 
 @for (view of cardViews(); track view.card.key) {
-  <app-role-permission-card
+  <app-module-card
+    variant="permissions"
+    expandable
+    pillUnit="permisos"
     [label]="view.card.label"
     [icon]="view.card.icon"
     [description]="view.card.description"
@@ -67,7 +70,7 @@
         }
       </section>
     }
-  </app-role-permission-card>
+  </app-module-card>
 } @empty {
   <p class="empty" role="status">
     {{ query() || filter() !== 'all' ? 'Ningún permiso coincide.' : 'No hay permisos disponibles.' }}
