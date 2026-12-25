@@ -5,7 +5,8 @@ import { DocumentPrintService } from '../../../../../shared/services/print/docum
 import { PrintGatewayClientService } from '../../../../../shared/services/print/print-gateway-client.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { DispatchTicketData } from '../models/dispatch-ticket-data.model';
-import { dispatchTicketLineTexts } from '../utils/dispatch-ticket-line.util';
+import type { CartItem } from '../../pos/models/cart.model';
+import { cartDispatchLineTexts, dispatchTicketLineTexts } from '../utils/dispatch-ticket-line.util';
 import {
   DispatchTicketPrintService,
   PosDispatchPrintContext,
@@ -459,6 +460,26 @@ describe('DispatchTicketPrintService POS auto-print policy', () => {
         products: pieces,
       }).quantityText,
     ).toBeUndefined();
+  });
+
+  it('el respaldo local recién cobrado no dice docenas con decimales', () => {
+    const textOf = (line: Partial<CartItem>) =>
+      cartDispatchLineTexts(line as CartItem).quantityText;
+    const dozen = {
+      sale_unit_code: 'doc',
+      sale_unit_dimension: 'count',
+      stock_units_per_sale_unit: 12,
+    };
+    expect(textOf({ ...dozen, quantity: 30 })).toBeUndefined();
+    expect(textOf({ ...dozen, quantity: 24 })).toBe('2 doc');
+    expect(
+      textOf({
+        quantity: 250,
+        sale_unit_code: 'lb',
+        sale_unit_dimension: 'mass',
+        stock_units_per_sale_unit: 500,
+      }),
+    ).toBe('0,5 lb');
   });
 
   it('el respaldo local de un producto simple sale como siempre (V17)', async () => {
