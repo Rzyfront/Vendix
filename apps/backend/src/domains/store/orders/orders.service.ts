@@ -2915,8 +2915,8 @@ export class OrdersService {
    *  - `activeTitularInvoice`: el mismo criterio de `findActiveTitularInvoice`.
    *  - `invoiceLocked`: el mismo criterio de `isOrderInvoiceLocked`.
    *  - `accountInvoiceRows`: las facturas por cuenta de una división.
-   * Los nombres de las cuentas solo se leen si la
-   * orden tiene pagos o facturas de una cuenta dividida.
+   * Los nombres de las cuentas solo se leen si la orden tiene pagos o facturas
+   * de una cuenta dividida.
    */
   private async loadOrderInvoiceFacts(order: {
     id: number;
