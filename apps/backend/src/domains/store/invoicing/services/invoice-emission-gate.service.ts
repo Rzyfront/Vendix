@@ -1,6 +1,7 @@
 import { Injectable, OnModuleInit, Optional } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { startRead } from '@common/utils/start-read.util';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { FiscalGateService } from '@common/services/fiscal-gate.service';
 import { FiscalStatusResolverService } from '@common/services/fiscal-status-resolver.service';
@@ -186,6 +187,19 @@ export class InvoiceEmissionGateService implements OnModuleInit {
     context: EmissionGateContext,
     opts: EmissionGateOptions = {},
   ): Promise<void> {
+    // Las cuatro compuertas solo leen: arrancan juntas y se juzgan en el orden
+    // de siempre, así que el motivo que ve la persona no cambia.
+    const area = startRead(() =>
+      this.assertInvoicingAreaEnabled(context, family),
+    );
+    const live =
+      opts.enablement !== false
+        ? startRead(() => this.assertElectronicEmissionLive(context, family))
+        : undefined;
+    const blocking =
+      opts.enablement !== false
+        ? startRead(() => this.assertNoBlockingPending(context, family))
+        : undefined;
     await this.planEmissionGate?.assertIncludes(
       family,
       {
@@ -194,11 +208,9 @@ export class InvoiceEmissionGateService implements OnModuleInit {
       },
       { document, document_number: opts.document_number },
     );
-    await this.assertInvoicingAreaEnabled(context, family);
-    if (opts.enablement !== false) {
-      await this.assertElectronicEmissionLive(context, family);
-      await this.assertNoBlockingPending(context, family);
-    }
+    await area;
+    await live;
+    await blocking;
   }
 
   /**

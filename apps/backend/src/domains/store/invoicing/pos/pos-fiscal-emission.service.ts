@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { RequestContextService } from '@common/context/request-context.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import { startRead } from '@common/utils/start-read.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { InvoicingService, CreateFromOrderOptions } from '../invoicing.service';
 import { InvoiceFlowService } from '../invoice-flow/invoice-flow.service';
@@ -141,8 +142,11 @@ export class PosFiscalEmissionService {
     // «Reintentar» manual del POS), igual que `autoSendOrderInvoice` limpia al
     // encontrar la factura aceptada.
     if (status.state === 'issued') {
-      await this.clearAutoSendFailedAlert(order_id);
-      await this.recordInvoiceIssued(order_id, status);
+      // Filas distintas (`orders` y `order_events`) y ninguna de las dos lanza.
+      await Promise.all([
+        this.clearAutoSendFailedAlert(order_id),
+        this.recordInvoiceIssued(order_id, status),
+      ]);
     }
     return status;
   }
@@ -361,6 +365,7 @@ export class PosFiscalEmissionService {
     }
 
     let invoice = existing;
+    let created_now = false;
 
     // Cuenta de reparto con borrador/validado sin emitir: `createFromFinancialAccount`
     // vuelve a evaluar el pago y refresca forma/medio de pago (idempotente, no
@@ -389,6 +394,7 @@ export class PosFiscalEmissionService {
                 ? this.invoicing.createFromOrder(order_id, opts)
                 : this.invoicing.createFromOrder(order_id))
             : await this.invoicing.createFromFinancialAccount(account_id);
+        created_now = true;
         invoice = await find();
         if (!invoice) {
           // Defensivo: `createFromOrder` acaba de escribir la fila, así que no
@@ -427,9 +433,11 @@ export class PosFiscalEmissionService {
     // cod-auto-invoicing S2 — el borrador de una orden pudo nacer antes del
     // cobro (checkout de tienda en línea, contra entrega) con forma de pago
     // «crédito» sin vencimiento. Antes de prevalidar se recalcula con el
-    // estado real de la orden. Nunca frena la emisión.
+    // estado real de la orden. Nunca frena la emisión. El borrador creado en
+    // esta misma llamada ya nació con ese estado: recalcularlo no cambia nada.
     if (
       account_id === null &&
+      !created_now &&
       (invoice.status === 'draft' || invoice.status === 'validated')
     ) {
       try {
@@ -446,10 +454,11 @@ export class PosFiscalEmissionService {
     // + prevalidación fiscal DIAN. Que falle NO tumba la venta, pero tampoco se
     // transmite: un documento que el prevalidador rechaza sería un rechazo de
     // la DIAN con consecutivo gastado.
+    let just_validated: Awaited<ReturnType<InvoiceFlowService['validate']>> | undefined;
     if (invoice.status === 'draft') {
       const draft = invoice;
       try {
-        await this.invoice_flow.validate(draft.id);
+        just_validated = await this.invoice_flow.validate(draft.id);
         const revalidated = await find();
         if (!revalidated) {
           return this.failed(
@@ -482,7 +491,10 @@ export class PosFiscalEmissionService {
       // bloqueantes NO se transmite: sería un rechazo con consecutivo gastado.
       // Si la consulta misma falla, se sigue con el flujo de siempre
       // (`validate()` ya corrió): es red de seguridad, no un nuevo punto de falla.
-      const readiness_blockers = await this.readinessBlockers(invoice.id);
+      const readiness_blockers = await this.readinessBlockers(
+        invoice.id,
+        just_validated,
+      );
       if (readiness_blockers && readiness_blockers.length > 0) {
         this.logger.warn(
           `POS: la factura #${invoice.id} del pedido #${order_id} no es emitible: ${readiness_blockers[0].problem}`,
@@ -521,6 +533,16 @@ export class PosFiscalEmissionService {
     const invoice = await this.findLatestSalesInvoice(order_id);
 
     if (!invoice) {
+      // Cuatro lecturas independientes: arrancan juntas y se juzgan en orden.
+      const billable = startRead(() =>
+        this.invoicing.orderHasBillableLines(order_id),
+      );
+      const uncovered_error = startRead(() =>
+        this.findUncoveredSaleError(order_id),
+      );
+      const in_flight = startRead(() =>
+        this.automaticEmissionInFlight(order_id),
+      );
       const eligibility =
         await this.invoicing.getElectronicEmissionEligibility('pos_equivalent');
       if (!eligibility.eligible) {
@@ -529,7 +551,7 @@ export class PosFiscalEmissionService {
       // QUI-1161: una venta 100 % en $0 nunca tendrá documento. Sin esta
       // lectura el sondeo decía «Emitiendo el documento electrónico…» para
       // siempre sobre una venta que no tiene nada que facturar.
-      if (!(await this.invoicing.orderHasBillableLines(order_id))) {
+      if (!(await billable)) {
         return this.nothingToInvoice(order_id);
       }
       // Antes de declarar «en camino»: si ya quedó constancia de que la
@@ -537,7 +559,7 @@ export class PosFiscalEmissionService {
       // llegar sola. Sin esta lectura el sondeo decía «Emitiendo el documento
       // electrónico…» indefinidamente sobre una venta cobrada que nunca tuvo
       // fila de factura — la única señal era un `logger.warn` que nadie mira.
-      const uncovered = await this.findUncoveredSaleError(order_id);
+      const uncovered = await uncovered_error;
       if (uncovered) {
         // Se reusa la MISMA rama `blocked_error ⇒ failed` de `deriveState` que
         // ya gobierna al documento bloqueado en la cola. La fila sintética sólo
@@ -563,7 +585,7 @@ export class PosFiscalEmissionService {
       // default) el oyente post-commit no hace nada y nadie va a crear el
       // documento. Decir «Emitiendo…» ahí dejaba el indicador girando y el
       // botón «Factura» del POS apagado para siempre (R4).
-      if (!(await this.automaticEmissionInFlight(order_id))) {
+      if (!(await in_flight)) {
         return this.notEmitted(order_id);
       }
 
@@ -596,9 +618,12 @@ export class PosFiscalEmissionService {
    */
   private async readinessBlockers(
     invoice_id: number,
+    just_validated?: Awaited<ReturnType<InvoiceFlowService['validate']>>,
   ): Promise<EmitReadinessFinding[] | null> {
     try {
-      const readiness = await this.invoice_flow.getEmitReadiness(invoice_id);
+      const readiness = await (just_validated
+        ? this.invoice_flow.getEmitReadiness(invoice_id, just_validated)
+        : this.invoice_flow.getEmitReadiness(invoice_id));
       return readiness.blockers ?? [];
     } catch (error) {
       this.logger.warn(
@@ -714,6 +739,9 @@ export class PosFiscalEmissionService {
       );
     }
 
+    const pending_data_token = startRead(() =>
+      this.findInvoiceDataToken(order_id),
+    );
     const retry_by_invoice = await this.retry_queue.getRetryStatusByInvoiceIds([
       invoice.id,
     ]);
@@ -764,7 +792,7 @@ export class PosFiscalEmissionService {
       blockers,
       retry: retry_alive,
       contingency_deadline: invoice.contingency_deadline,
-      invoice_data_token: await this.findInvoiceDataToken(order_id),
+      invoice_data_token: await pending_data_token,
     };
   }
 

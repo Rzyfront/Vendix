@@ -11,6 +11,7 @@ import {
   resolveTestSetProof,
   resolveTestSetWait,
 } from '../dian-config/test-set-wait.util';
+import { startRead } from '@common/utils/start-read.util';
 import { EncryptionService } from '@common/services/encryption.service';
 import { isHabilitacionResolution } from '@common/interfaces/fiscal-status.interface';
 import { resolveTenantFiscalIdentity } from '@common/helpers/fiscal-identity.helper';
@@ -663,15 +664,23 @@ export class FiscalProductionReadinessService {
     }
 
     if (requireProduction) {
+      // Tres lecturas independientes: arrancan juntas y se juzgan en orden.
+      const shared_technical_key = startRead(() =>
+        this.findResolutionsSharingTechnicalKey(params, config.environment),
+      );
+      const technical_key_uniqueness = startRead(() =>
+        this.findDuplicateTechnicalKeys(params),
+      );
+      const resolution_ready =
+        params.configuration_type !== 'payroll'
+          ? startRead(() => this.assertResolutionReady(params))
+          : undefined;
       this.assertProductionReady({
         ...config,
         // Se consulta aquí, donde hay `params` y contexto async, y se pasa como
         // dato: `assertProductionReady` y `evaluateProductionReadiness` son
         // sincrónicos a propósito para que el gate y la lista no puedan divergir.
-        shared_technical_key: await this.findResolutionsSharingTechnicalKey(
-          params,
-          config.environment,
-        ),
+        shared_technical_key: await shared_technical_key,
         // Se resuelve AQUÍ, en el gate, y no sólo en la pantalla: el daño que
         // previene —un consecutivo autorizado quemado en un rechazo— ocurre en
         // el instante de emitir, y una alarma que sólo vive en un checklist que
@@ -680,16 +689,14 @@ export class FiscalProductionReadinessService {
         // contribuyente es un error de captura en cualquier ambiente, y el rango
         // de habilitación —el único caso legítimo de clave compartida— ya queda
         // fuera por prefijo.
-        technical_key_uniqueness: await this.findDuplicateTechnicalKeys(params),
+        technical_key_uniqueness: await technical_key_uniqueness,
       });
       // La DIAN no emite resolución de numeración para la nómina electrónica
       // (el DSPNE numera con su propio consecutivo NumNE, no con una
       // invoice_resolutions), por lo que exigir una resolución activa bloquearía
       // el corte a producción de nómina de forma permanente. Facturación de venta
       // y documento soporte sí requieren resolución vigente.
-      if (params.configuration_type !== 'payroll') {
-        await this.assertResolutionReady(params);
-      }
+      await resolution_ready;
     }
 
     return config;
@@ -1052,6 +1059,7 @@ export class FiscalProductionReadinessService {
       findings.push(finding);
     };
 
+    const issuer_entity = startRead(() => this.loadIssuerEntity(params));
     let config: Awaited<
       ReturnType<FiscalProductionReadinessService['resolveOwnSoftwareConfig']>
     >;
@@ -1078,7 +1086,7 @@ export class FiscalProductionReadinessService {
     }
 
     try {
-      await this.assertIssuerIdentityResolvable(params, config);
+      await this.assertIssuerIdentityResolvable(params, config, issuer_entity);
     } catch (error) {
       push(error);
     }
@@ -1086,16 +1094,9 @@ export class FiscalProductionReadinessService {
     return findings;
   }
 
-  /**
-   * ¿Tiene el emisor razón social, municipio y departamento? Es la MISMA
-   * `resolveTenantFiscalIdentity` que usa la emisión, alimentada con la misma
-   * fuente (entidad contable → organización/tienda → dirección `billing`).
-   */
-  private async assertIssuerIdentityResolvable(
-    params: ResolveConfigParams,
-    config: { nit: string },
-  ): Promise<void> {
-    const entity = await this.prisma.withoutScope().accounting_entities.findFirst({
+  /** Entidad del emisor con lo que decide su identidad fiscal. */
+  private loadIssuerEntity(params: ResolveConfigParams) {
+    return this.prisma.withoutScope().accounting_entities.findFirst({
       where: {
         id: params.accounting_entity_id,
         organization_id: params.organization_id,
@@ -1125,6 +1126,20 @@ export class FiscalProductionReadinessService {
         },
       },
     });
+  }
+
+  /**
+   * ¿Tiene el emisor razón social, municipio y departamento? Es la MISMA
+   * `resolveTenantFiscalIdentity` que usa la emisión, alimentada con la misma
+   * fuente (entidad contable → organización/tienda → dirección `billing`).
+   */
+  private async assertIssuerIdentityResolvable(
+    params: ResolveConfigParams,
+    config: { nit: string },
+    /** Lectura de la entidad ya arrancada por el llamador. */
+    entity_read = this.loadIssuerEntity(params),
+  ): Promise<void> {
+    const entity = await entity_read;
     // Sin entidad no hay identidad que juzgar: es un problema de configuración
     // fiscal que la propia emisión reporta; aquí no se inventa un hallazgo.
     if (!entity) return;

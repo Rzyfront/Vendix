@@ -17,6 +17,7 @@ import { assertFiscalDateOpenForInvoicing } from '../accounting/fiscal-periods/f
 import { VendixHttpException, ErrorCodes, FinancialSplitErrors } from 'src/common/errors';
 import type { EmitReadinessFinding } from './invoice-flow/emit-readiness.contract';
 import { exceptionToFinding } from './utils/exception-to-finding.util';
+import { startRead } from '@common/utils/start-read.util';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { FiscalGateService } from '@common/services/fiscal-gate.service';
 import {
@@ -3613,10 +3614,11 @@ export class InvoicingService {
   async createFromOrder(order_id: number, opts?: CreateFromOrderOptions) {
     const context = this.getContext();
     await this.assertInvoicingAreaActive(context);
-    const accounting_entity_id =
-      await this.resolveAccountingEntityIdForContext(context);
+    const pending_entity = startRead(() =>
+      this.resolveAccountingEntityIdForContext(context),
+    );
 
-    const order_row = await this.prisma.orders.findFirst({
+    const pending_order = this.prisma.orders.findFirst({
       where: { id: order_id },
       include: {
         // [print-fiscal-gate / resid-fiscal] — Filtramos líneas canceladas
@@ -3634,8 +3636,10 @@ export class InvoicingService {
         order_items: {
           where: { cancelled_at: null },
           include: {
-            products: true,
-            product_variants: true,
+            // Solo lo que usa la factura: el nombre de respaldo y «excluido
+            // de IVA». El catálogo entero viajaba por cada línea.
+            products: { select: { name: true, iva_excluded: true } },
+            product_variants: { select: { name: true } },
             order_item_taxes: true,
             refund_items: KEPT_LINE_REFUNDS,
           },
@@ -3681,6 +3685,14 @@ export class InvoicingService {
         payments: COLLECTED_PAYMENT_MEANS_INCLUDE,
       },
     });
+    const [entity_read, order_read] = await Promise.allSettled([
+      pending_entity,
+      pending_order,
+    ]);
+    if (entity_read.status === 'rejected') throw entity_read.reason;
+    if (order_read.status === 'rejected') throw order_read.reason;
+    const accounting_entity_id = entity_read.value;
+    const order_row = order_read.value;
 
     if (!order_row) {
       throw new VendixHttpException(ErrorCodes.INVOICING_FIND_003);
@@ -4332,7 +4344,9 @@ export class InvoicingService {
           ? {}
           : { invoice_taxes: { create: invoiceTaxes } }),
       },
-      include: INVOICE_INCLUDE,
+      // Con impuestos por línea el documento completo se lee más abajo, ya con
+      // sus filas de impuesto: traerlo también acá era leerlo dos veces.
+      ...(split_order_line_taxes ? {} : { include: INVOICE_INCLUDE }),
     });
 
     let created = invoice;

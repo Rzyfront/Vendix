@@ -905,6 +905,33 @@ describe('PosFiscalEmissionService', () => {
       expect(invoice_flow.validate).toHaveBeenCalledWith(7);
     });
 
+    it('does not recalculate the draft created in this same call, and reuses what validate() returned', async () => {
+      const validated = { ...draft, status: 'validated', invoice_number: 'FE-7' };
+      const getEmitReadiness = jest.fn().mockResolvedValue({ blockers: [] });
+      const { service, prisma, invoicing, invoice_flow } = createService({
+        invoicing: {
+          createFromOrder: jest.fn().mockResolvedValue({ id: 7 }),
+          refreshOrderDraftPaymentMeans: jest.fn(),
+        },
+        invoice_flow: {
+          validate: jest.fn().mockResolvedValue(validated),
+          getEmitReadiness,
+        },
+      });
+      prisma.invoices.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(draft)
+        .mockResolvedValueOnce(validated)
+        .mockResolvedValue({ ...validated, status: 'accepted' });
+
+      const result = await service.emitForOrder(1);
+
+      expect(result.state).toBe('issued');
+      expect(invoicing.refreshOrderDraftPaymentMeans).not.toHaveBeenCalled();
+      expect(getEmitReadiness).toHaveBeenCalledWith(7, validated);
+      expect(invoice_flow.send).toHaveBeenCalledTimes(1);
+    });
+
     it('a refresh failure never stops the emission', async () => {
       const { service, prisma, invoice_flow } = createService({
         invoicing: {
