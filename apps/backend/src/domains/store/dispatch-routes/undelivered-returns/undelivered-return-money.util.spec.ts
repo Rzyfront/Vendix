@@ -138,6 +138,20 @@ describe('refundsByReturn (QUI-1383)', () => {
     expect(of([refund(2, 200, { invoices: [{ id: 7 }] })], [returned({ note_id: 7 })])?.amount).toBe(200);
   });
 
+  it('QUI-1376: vale cuántas dijo la persona que habían vuelto con la ruta', () => {
+    const said = (route_returned_quantity: number | null) =>
+      of([
+        refund(2, 200, {
+          refund_items: [
+            { order_item_id: 11, quantity: 2, route_returned_quantity, refund_amount: 200 },
+          ],
+        }),
+      ]);
+    expect(said(0)).toEqual({ amount: 0, is_whole: false });
+    expect(said(1)).toEqual({ amount: 100, is_whole: false });
+    expect(said(null)).toEqual({ amount: 200, is_whole: true });
+  });
+
   it('respeta lo que la persona dijo al hacer la nota', () => {
     const said = (is_included: boolean) =>
       of(
@@ -158,6 +172,14 @@ describe('refundableAfterNotes (QUI-1383)', () => {
     expect(refundableAfterNotes([], noted, line(1))).toEqual([40]);
     // La tercera sí se había entregado: vale completa.
     expect(refundableAfterNotes([], noted, line(3))).toEqual([140]);
+  });
+
+  it('QUI-1376: lo que tenía el cliente vale completo', () => {
+    const said = (route_returned_quantity: number) =>
+      refundableAfterNotes([], noted, [{ ...line(2)[0], route_returned_quantity }]);
+    expect(said(0)).toEqual([200]);
+    expect(said(1)).toEqual([140]);
+    expect(said(2)).toEqual([40]);
   });
 
   it('lo ya reembolsado no se ofrece otra vez y lo demás conserva su precio', () => {

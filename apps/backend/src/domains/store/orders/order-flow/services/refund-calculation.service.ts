@@ -159,6 +159,8 @@ export function capSliceToCharged(input: {
 export interface RefundItemRequest {
   order_item_id: number;
   quantity: number;
+  /** QUI-1376 — de ellas, cuántas ya habían vuelto con la ruta. */
+  route_returned_quantity?: number | null;
   inventory_action: 'restock' | 'write_off' | 'no_return';
   location_id?: number;
   reason?: string;
@@ -295,6 +297,11 @@ export interface CalculateRefundParams {
    * que desactiva el tope por pagos (los pagos pueden estar ya anulados).
    */
   skip_paid_cap?: boolean;
+  /**
+   * QUI-1383 — el resumen le pregunta a la persona cuántas unidades volvieron con
+   * la ruta: hasta que responda no se rechaza por falta de dinero.
+   */
+  is_route_answer_pending?: boolean;
   /**
    * QUI-1293 / QUI-1300 — compatibilidad con clientes anteriores: si llega
    * `include_tip: true` sin `tip_mode`, devuelve la propina pendiente completa
@@ -682,7 +689,12 @@ export class RefundCalculationService {
       });
     }
 
-    const debt_covered = await this.takeOutNotedDebt(order, calculatedItems, client);
+    const debt_covered = await this.takeOutNotedDebt(
+      order,
+      calculatedItems,
+      items,
+      client,
+    );
 
     const subtotal_refund = calculatedItems.reduce(
       (sum, i) => sum + i.net_amount,
@@ -789,7 +801,11 @@ export class RefundCalculationService {
     }
     let total_refund = products_refund + tip_refund_cents / 100;
 
-    if (debt_covered > 0 && Math.round(total_refund * 100) <= 0) {
+    if (
+      debt_covered > 0 &&
+      !params.is_route_answer_pending &&
+      Math.round(total_refund * 100) <= 0
+    ) {
       throw new VendixHttpException(
         ErrorCodes.REF_VALIDATE_001,
         'Estos productos volvieron con la ruta y la nota crédito ya los descontó de la deuda: no hay dinero por devolver. Si el cliente devuelve también otras unidades, súmalas a estas.',
@@ -984,6 +1000,7 @@ export class RefundCalculationService {
   private async takeOutNotedDebt(
     order: { id: number; store_id: number; payment_form: string | null },
     items: RefundItemCalculation[],
+    requested: readonly RefundItemRequest[],
     client: Prisma.TransactionClient | StorePrismaService,
   ): Promise<number> {
     if (order.payment_form !== '2' || items.length === 0) return 0;
@@ -1000,6 +1017,9 @@ export class RefundCalculationService {
       items.map((item) => ({
         order_item_id: item.order_item_id,
         quantity: item.quantity,
+        route_returned_quantity: requested.find(
+          (row) => row.order_item_id === item.order_item_id,
+        )?.route_returned_quantity,
         amount: item.refund_amount,
       })),
     );

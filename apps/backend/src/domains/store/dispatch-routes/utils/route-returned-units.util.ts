@@ -216,6 +216,12 @@ export interface RefundedRow {
   created_at?: Date | null;
 }
 
+/** Unidades de una línea reembolsada que pueden ser de las que volvieron con la ruta. */
+export const routeUnitsOf = (line: {
+  quantity: unknown;
+  route_returned_quantity?: number | null;
+}): number => Math.min(Number(line.quantity), line.route_returned_quantity ?? Infinity);
+
 /**
  * De cada reembolso, cuántas unidades son de las que volvieron con la ruta ya
  * pagadas. Vale lo que se guardó al reembolsar. Sin ese dato (reembolsos viejos)

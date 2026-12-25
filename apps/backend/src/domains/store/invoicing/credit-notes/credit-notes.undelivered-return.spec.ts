@@ -10,6 +10,7 @@ const row = (over: Partial<UndeliveredReturn> = {}): UndeliveredReturn => ({
   dispatch_number: 'DV-50',
   status: 'received',
   uncollected: false,
+  is_unpaid: false,
   settled_at: new Date('2026-12-05T15:00:00Z'),
   route: { id: 7, route_number: 'PLN-7' },
   dispatch_note: { id: 40, dispatch_number: 'RM-40' },
@@ -19,6 +20,7 @@ const row = (over: Partial<UndeliveredReturn> = {}): UndeliveredReturn => ({
   debt_applied_amount: null,
   credit_note: null,
   other_note: null,
+  is_credited: false,
   replaced: false,
   proposal: {
     invoice: { id: 9, invoice_number: 'FE-9', status: 'accepted', is_unreadable: false },
@@ -160,11 +162,11 @@ describe('returnNoteOfRefund (QUI-1383)', () => {
         earlier ? [{ refund_items: [{ order_item_id: 11, quantity: earlier }] }] : [],
     },
   });
-  const check = (quantity: number, earlier = 0, stops = 1, abono?: number) =>
+  const check = (quantity: number, earlier = 0, stops = 1, abono?: number, by_route?: number) =>
     returnNoteOfRefund(prisma(earlier, stops, abono) as never, {
       id: 55,
       order_id: 1,
-      refund_items: [{ order_item_id: 11, quantity }],
+      refund_items: [{ order_item_id: 11, quantity, route_returned_quantity: by_route }],
     });
 
   it('el reembolso de lo que volvió ya está en la nota', async () => {
@@ -173,6 +175,11 @@ describe('returnNoteOfRefund (QUI-1383)', () => {
 
   it('si reembolsa más, la nota solo cubre una parte', async () => {
     await expect(check(3)).resolves.toMatchObject({ id: 5, whole: false });
+  });
+
+  it('QUI-1376: la nota solo cubre las que volvieron con la ruta', async () => {
+    await expect(check(2, 0, 1, undefined, 0)).resolves.toBeNull();
+    await expect(check(2, 0, 1, undefined, 1)).resolves.toMatchObject({ id: 5, whole: false });
   });
 
   it('un reembolso anterior ya usó esas unidades', async () => {

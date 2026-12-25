@@ -97,6 +97,14 @@ describe('planUndeliveredReturns', () => {
     expect(result.get(50)?.lines[0].quantity).toBe(1);
   });
 
+  it('QUI-1376: la nota de un reembolso de lo que tenía el cliente no es de la ruta', () => {
+    const lines = new Map([[71, 1]]);
+    const kept = new Map([[11, 1]]);
+    const credits = [{ id: 20, is_open: false, created_at: at(7), of_refund: true, lines, kept }];
+    const result = plan({ invoices: [invoice({ credits, items: [billed(71, 11, 3, 4)] })] });
+    expect(result.get(50)?.lines[0]?.quantity).toBe(2);
+  });
+
   it('un reembolso sin nota no quita lo que falta corregir en la factura', () => {
     expect(plan({ refunds: [refund(7, 2)] }).get(50)?.lines[0].quantity).toBe(2);
   });

@@ -4,7 +4,12 @@ import {
   REFUND_NOTES_SELECT,
 } from '../../invoicing/credit-notes/undelivered-return.util';
 import { VOID_REFUND_STATES } from '../../invoicing/utils/order-kept-lines.util';
-import { ORDER_ROUTE_RETURNS, orderLineOf, paidReturnIds } from '../utils/route-returned-units.util';
+import {
+  ORDER_ROUTE_RETURNS,
+  orderLineOf,
+  paidReturnIds,
+  routeUnitsOf,
+} from '../utils/route-returned-units.util';
 
 const cents = (value: unknown): number => Math.round(Number(value ?? 0) * 100);
 
@@ -97,6 +102,8 @@ export interface RefundOfOrder {
   refund_items: ReadonlyArray<{
     order_item_id: number;
     quantity: unknown;
+    /** De ellas, las que la persona dijo que habían vuelto con la ruta. */
+    route_returned_quantity?: number | null;
     refund_amount: unknown;
   }>;
   /** Notas vivas que nacieron de este reembolso. */
@@ -127,8 +134,9 @@ interface OpenReturn {
 
 /**
  * Reparte los reembolsos entre lo que volvió por la ruta. Un reembolso posterior
- * a la entrega cubre primero esas unidades (la misma convención del inventario),
- * y primero las de una nota que ya bajó la deuda. Si tiene su propia nota
+ * a la entrega cubre las que la persona dijo que habían vuelto con ella o, sin ese
+ * dato, primero esas (la misma convención del inventario), y primero las de una
+ * nota que ya bajó la deuda. Si tiene su propia nota
  * crédito, cubre unidades pero su dinero no es de estas devoluciones.
  */
 function openReturns(
@@ -186,8 +194,10 @@ function openReturns(
       continue;
     }
     for (const line of refund.refund_items) {
-      let units = Number(line.quantity);
-      let money = cents(line.refund_amount);
+      const quantity = Number(line.quantity);
+      // La nota que incluye este reembolso ya dijo de cuáles unidades es.
+      let units = own.length ? quantity : routeUnitsOf(line);
+      let money = quantity > 0 ? Math.round((cents(line.refund_amount) * units) / quantity) : 0;
       for (const target of candidates) {
         for (const item of target.items) {
           if (item.order_item_id !== line.order_item_id || units <= 0) continue;
@@ -228,12 +238,17 @@ export function refundsByReturn(
 export function refundableAfterNotes(
   refunds: readonly RefundOfOrder[],
   returns: readonly RefundableReturn[],
-  lines: ReadonlyArray<{ order_item_id: number; quantity: number; amount: number }>,
+  lines: ReadonlyArray<{
+    order_item_id: number;
+    quantity: number;
+    route_returned_quantity?: number | null;
+    amount: number;
+  }>,
 ): number[] {
   const open = openReturns(refunds, returns);
   return lines.map((line) => {
     const full = cents(line.amount);
-    let left = Number(line.quantity);
+    let left = routeUnitsOf(line);
     let reduced = 0;
     for (const target of open) {
       for (const item of target.items) {
@@ -259,7 +274,14 @@ export const REFUND_OF_ORDER_SELECT = {
   amount: true,
   subtotal_refund: true,
   tax_refund: true,
-  refund_items: { select: { order_item_id: true, quantity: true, refund_amount: true } },
+  refund_items: {
+    select: {
+      order_item_id: true,
+      quantity: true,
+      route_returned_quantity: true,
+      refund_amount: true,
+    },
+  },
   ...REFUND_NOTES_SELECT,
 } satisfies Prisma.refundsSelect;
 

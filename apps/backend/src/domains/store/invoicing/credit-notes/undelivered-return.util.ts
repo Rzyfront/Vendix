@@ -4,6 +4,7 @@ import {
   orderLineOf,
   paidReturnIds,
   replacedReturnIds,
+  routeUnitsOf,
 } from '../../dispatch-routes/utils/route-returned-units.util';
 import { VendixHttpException } from '../../../../common/errors';
 import { VOID_REFUND_STATES } from '../utils/order-kept-lines.util';
@@ -108,6 +109,8 @@ export interface PlanInvoice {
     created_at: Date | null;
     /** Corrige un reembolso, no una corrección hecha a mano. */
     of_refund: boolean;
+    /** Por línea de la orden, las reembolsadas que NO volvieron con la ruta. */
+    kept?: ReadonlyMap<number, number>;
     lines: ReadonlyMap<number, number>;
   }>;
 }
@@ -242,7 +245,7 @@ export function planUndeliveredReturns(input: {
             if (note.of_refund && !ret.paid) continue;
             const amount = absorb(
               `credit:${note.id}:${row.id}`,
-              note.lines.get(row.id) ?? 0,
+              (note.lines.get(row.id) ?? 0) - (note.kept?.get(line_id ?? 0) ?? 0),
               left,
             );
             left -= amount;
@@ -390,8 +393,11 @@ export async function loadUndeliveredReturns(
         refunds: {
           where: { state: { notIn: [...VOID_REFUND_STATES] } },
           select: {
+            id: true,
             created_at: true,
-            refund_items: { select: { order_item_id: true, quantity: true } },
+            refund_items: {
+              select: { order_item_id: true, quantity: true, route_returned_quantity: true },
+            },
           },
         },
       },
@@ -478,9 +484,21 @@ export async function loadUndeliveredReturns(
       order_lines: order.order_items,
       refunds: order.refunds.map((refund) => ({
         created_at: refund.created_at,
-        items: refund.refund_items,
+        items: refund.refund_items.map((item) => ({
+          order_item_id: item.order_item_id,
+          quantity: routeUnitsOf(item),
+        })),
       })),
-      invoices: order_invoices.map((invoice) => plan_invoices.get(invoice.id)!),
+      invoices: order_invoices.map((invoice) => {
+        const planned = plan_invoices.get(invoice.id)!;
+        return {
+          ...planned,
+          credits: planned.credits.map((note) => ({
+            ...note,
+            kept: keptUnits(order.refunds.filter((refund) => note.refund_ids.includes(refund.id))),
+          })),
+        };
+      }),
       returns: own_stops
         .filter((stop) => !noteOf(stop) && !replaced.has(stop.return_dispatch_note!.id))
         .map((stop) => ({
@@ -562,6 +580,24 @@ export async function loadUndeliveredReturns(
   return rows;
 }
 
+/** Por línea, las unidades de esos reembolsos que tenía el cliente. */
+function keptUnits(
+  refunds: ReadonlyArray<{
+    refund_items: ReadonlyArray<{
+      order_item_id: number;
+      quantity: unknown;
+      route_returned_quantity: number | null;
+    }>;
+  }>,
+): Map<number, number> {
+  const kept = new Map<number, number>();
+  for (const item of refunds.flatMap((refund) => refund.refund_items)) {
+    const units = Number(item.quantity) - routeUnitsOf(item);
+    if (units > 0) kept.set(item.order_item_id, (kept.get(item.order_item_id) ?? 0) + units);
+  }
+  return kept;
+}
+
 async function readPlanInvoice(
   prisma: ReturnsReader,
   balance: Pick<CreditNoteBalanceService, 'credited'>,
@@ -580,7 +616,13 @@ async function readPlanInvoice(
     }>;
   },
   linked_ids: ReadonlySet<number>,
-): Promise<PlanInvoice & { is_unreadable: boolean; notes: ReturnNote[] }> {
+): Promise<
+  Omit<PlanInvoice, 'credits'> & {
+    credits: Array<PlanInvoice['credits'][number] & { refund_ids: number[] }>;
+    is_unreadable: boolean;
+    notes: ReturnNote[];
+  }
+> {
   // Antes de que la DIAN la acepte no hay notas: su saldo es lo facturado.
   let credited: Awaited<ReturnType<typeof balance.credited>> | null = null;
   let is_unreadable = false;
@@ -650,6 +692,12 @@ async function readPlanInvoice(
         is_open: note.status !== 'accepted',
         created_at: note.created_at,
         of_refund: note.refund_id != null || note.refund_answers.length > 0,
+        refund_ids: [
+          ...new Set([
+            ...(note.refund_id != null ? [note.refund_id] : []),
+            ...note.refund_answers.map((answer) => answer.refund_id),
+          ]),
+        ],
         lines,
       };
     }),
@@ -669,7 +717,8 @@ export async function hasFreeReplacement(
 
 /**
  * Nota de una devolución de ruta que ya descuenta (o va a descontar) unidades de
- * este reembolso. El reembolso cubre primero lo que volvió por la ruta, así que
+ * este reembolso. El reembolso cubre lo que la persona dijo que había vuelto por la
+ * ruta (sin ese dato, primero eso), así que
  * una nota guiada por él las descontaría dos veces. `whole` = lo cubre todo.
  */
 export async function returnNoteOfRefund(
@@ -680,7 +729,11 @@ export async function returnNoteOfRefund(
   refund: {
     id: number;
     order_id: number;
-    refund_items: ReadonlyArray<{ order_item_id: number; quantity: unknown }>;
+    refund_items: ReadonlyArray<{
+      order_item_id: number;
+      quantity: unknown;
+      route_returned_quantity?: number | null;
+    }>;
   },
 ): Promise<{
   id: number;
@@ -755,14 +808,22 @@ export async function returnNoteOfRefund(
           id: { lt: refund.id },
           state: { notIn: [...VOID_REFUND_STATES] },
         },
-        select: { refund_items: { select: { order_item_id: true, quantity: true } } },
+        select: {
+          refund_items: {
+            select: { order_item_id: true, quantity: true, route_returned_quantity: true },
+          },
+        },
       })
       .then((list) => list.flatMap((row) => row.refund_items)),
   ]);
-  const sum = (list: ReadonlyArray<{ order_item_id: number; quantity: unknown }>, id: number) =>
+  const sum = (
+    list: typeof rows,
+    id: number,
+    unitsOf: (row: (typeof rows)[number]) => number = routeUnitsOf,
+  ) =>
     list
       .filter((row) => row.order_item_id === id)
-      .reduce((total, row) => total + Number(row.quantity), 0);
+      .reduce((total, row) => total + unitsOf(row), 0);
   type LinkedNote = { id: number; invoice_number: string | null; status: string };
   let note: LinkedNote | null = null;
   let whole = true;
@@ -776,9 +837,9 @@ export async function returnNoteOfRefund(
         holder ??= stop.return_dispatch_note!.return_resolution!.credit_note;
       }
     }
-    const free = noted - sum(earlier, line_id);
-    if (free > 0) note ??= holder;
-    if (free < sum(rows, line_id)) whole = false;
+    const covered = Math.min(noted - sum(earlier, line_id), sum(rows, line_id));
+    if (covered > 0) note ??= holder;
+    if (covered < sum(rows, line_id, (row) => Number(row.quantity))) whole = false;
   }
   return note ? { ...(note as LinkedNote), whole } : null;
 }

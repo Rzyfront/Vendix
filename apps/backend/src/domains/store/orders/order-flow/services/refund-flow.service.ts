@@ -1649,9 +1649,15 @@ export class RefundFlowService {
     // otro techo que el que valida la creación es una promesa rota.
     const channelPayments = selectRefundChannelPayments(order.payments);
     const paymentType = refundPaymentType(channelPayments[0]);
+    const answered = await this.withRouteUnits(
+      this.prisma as unknown as Prisma.TransactionClient,
+      order,
+      dto.items,
+    );
     const calculated = await this.calculationService.calculate({
       order_id: orderId,
-      items: dto.items,
+      items: answered.items,
+      ...(answered.is_question ? { is_route_answer_pending: true } : {}),
       include_shipping: dto.include_shipping,
       include_pending_states: true,
       include_tip: dto.include_tip === true,
@@ -1758,7 +1764,13 @@ export class RefundFlowService {
     // in-flight partial already reserves its share before this one is sized.
     const calculationParams: CalculateRefundParams = {
       order_id: orderId,
-      items: dto.items,
+      items: (
+        await this.withRouteUnits(
+          this.prisma as unknown as Prisma.TransactionClient,
+          order,
+          dto.items,
+        )
+      ).items,
       include_shipping: dto.include_shipping,
       include_pending_states: true,
       include_tip: dto.include_tip === true,
@@ -2058,7 +2070,10 @@ export class RefundFlowService {
         // devolver de más o entregar un monto distinto al confirmado.
         // QUI-1359: al cerrar, el propio reembolso ya reservó ese techo.
         const txCalculation = gatewayClaim ? null : await this.calculationService.calculate(
-          calculationParams,
+          {
+            ...calculationParams,
+            items: (await this.withRouteUnits(tx, order, dto.items)).items,
+          },
           tx,
         );
         if (txCalculation) {
@@ -2974,6 +2989,39 @@ export class RefundFlowService {
       );
     }
     return result;
+  }
+
+  /**
+   * QUI-1383 — on a credit sale the note of a route return already lowered the
+   * debt, so the money of each line depends on which units it refunds. They are
+   * the same ones saved in `refund_items.route_returned_quantity`.
+   */
+  private async withRouteUnits<T extends CreateRefundDto['items'][number]>(
+    db: Prisma.TransactionClient,
+    order: {
+      id: number;
+      store_id: number;
+      payment_form: string | null;
+      order_items: Array<
+        Pick<RefundStockOrderItem, 'id' | 'quantity' | 'product_id' | 'product_variant_id'>
+      >;
+    },
+    items: T[],
+  ): Promise<{ items: T[]; is_question: boolean }> {
+    if (order.payment_form !== '2' || items.length === 0) return { items, is_question: false };
+    const back = await this.unitsAlreadyBackByRoute(db, {
+      orderId: order.id,
+      storeId: order.store_id,
+      items,
+      orderItems: order.order_items,
+    });
+    return {
+      items: items.map((item) => {
+        const units = back.get(item.order_item_id);
+        return units ? { ...item, route_returned_quantity: units.paid } : item;
+      }),
+      is_question: [...back.values()].some(({ min, max }) => min < max),
+    };
   }
 
   /** Marks the lines whose origin only the person knows (`route_return`). */

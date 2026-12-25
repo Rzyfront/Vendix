@@ -384,12 +384,20 @@ describeDestructiveE2E('Entregas parciales facturadas contra Postgres real (QUI-
     });
   };
   /** Lo que el formulario de reembolso ofrece por esas unidades. */
-  const quote = async (s: Sale, quantity: number) => {
+  const quote = async (
+    s: Sale,
+    quantity: number,
+    answer: { route_returned_quantity?: number; is_route_answer_pending?: boolean } = {},
+  ) => {
+    const { route_returned_quantity, is_route_answer_pending } = answer;
     const item = await db.order_items.findFirstOrThrow({ where: { order_id: s.orderId } });
     return asStaff(s, () =>
       refundMath.calculate({
         order_id: s.orderId,
-        items: [{ order_item_id: item.id, quantity, inventory_action: 'no_return' }],
+        items: [
+          { order_item_id: item.id, quantity, route_returned_quantity, inventory_action: 'no_return' },
+        ],
+        is_route_answer_pending,
         include_shipping: false,
         include_pending_states: true,
       }),
@@ -773,12 +781,31 @@ describeDestructiveE2E('Entregas parciales facturadas contra Postgres real (QUI-
     expect((await quote(s, 1)).total_refund).toBe(119);
   });
 
+  it('QUI-1376: reembolsar lo que tenía el cliente no resuelve lo que volvió con la ruta', async () => {
+    const s = await sale({ credit: true });
+    await abono(s, 595);
+    const refund = await refundUnits(s, 2);
+    await db.refund_items.updateMany({
+      where: { refund_id: refund.id },
+      data: { route_returned_quantity: 0 },
+    });
+    await otherNote(s, refund.id);
+    expect((await list(s))[0]).toMatchObject({ status: 'pending' });
+  });
+
   it('si la nota ya bajó toda la deuda, no hay dinero por devolver', async () => {
     const s = await sale({ credit: true });
     await abono(s, 300);
     await accept(s, (await createNote(s)).id);
     expect((await debt(s)).order).toBe(57);
     await expect(quote(s, 2)).rejects.toMatchObject({ errorCode: 'REF_VALIDATE_001' });
+    // QUI-1376: mientras se pregunta de cuáles son, el resumen sí se muestra.
+    expect(await quote(s, 2, { is_route_answer_pending: true })).toMatchObject({
+      total_refund: 0,
+      debt_covered: 238,
+    });
+    // Si eran de las que tenía el cliente, valen completas.
+    expect((await quote(s, 2, { route_returned_quantity: 0 })).total_refund).toBe(238);
   });
 
   it.each([
