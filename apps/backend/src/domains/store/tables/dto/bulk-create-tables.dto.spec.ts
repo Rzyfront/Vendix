@@ -1,5 +1,10 @@
 import { ValidationPipe } from '@nestjs/common';
-import { BulkCreateTablesDto, TABLE_BULK_MAX } from './table.dto';
+import {
+  BulkCreateTablesDto,
+  BulkPreviewQueryDto,
+  ReorderTablesDto,
+  TABLE_BULK_MAX,
+} from './table.dto';
 
 // QUI-899 — the batch size is bounded (1..50) and the base name follows the
 // same character rules as a single table name.
@@ -39,5 +44,32 @@ describe('BulkCreateTablesDto — batch limits', () => {
     await expect(
       validate({ quantity: 2, name_prefix: 'Mesa <script>' }),
     ).rejects.toBeDefined();
+  });
+});
+
+// QUI-1386 — vista previa del grupo y orden guardado.
+describe('BulkPreviewQueryDto y ReorderTablesDto', () => {
+  const pipe = new ValidationPipe({
+    transform: true,
+    whitelist: true,
+    forbidNonWhitelisted: true,
+  });
+  const validate = (metatype: any, body: Record<string, unknown>) =>
+    pipe.transform(body, { type: 'body', metatype });
+
+  it('la vista previa tiene los mismos límites que la creación', async () => {
+    await expect(
+      validate(BulkPreviewQueryDto, { quantity: '10', name_prefix: 'Mesa' }),
+    ).resolves.toMatchObject({ quantity: 10, name_prefix: 'Mesa' });
+    await expect(validate(BulkPreviewQueryDto, { quantity: '51' })).rejects.toThrow();
+  });
+
+  it('el orden acepta una zona o «sin zona» y rechaza listas vacías o repetidas', async () => {
+    await expect(
+      validate(ReorderTablesDto, { zone: null, table_ids: [3, 1] }),
+    ).resolves.toMatchObject({ table_ids: [3, 1] });
+    await expect(validate(ReorderTablesDto, { table_ids: [] })).rejects.toThrow();
+    await expect(validate(ReorderTablesDto, { table_ids: [1, 1] })).rejects.toThrow();
+    await expect(validate(ReorderTablesDto, { table_ids: ['x'] })).rejects.toThrow();
   });
 });
