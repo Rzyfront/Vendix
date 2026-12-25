@@ -93,6 +93,53 @@ describe('RouteSheetScannerModalComponent — entrega separada del cobro', () =>
     component = fixture.componentInstance;
   });
 
+  // QUI-1376: orden de 400 con abono de 100 y dos remisiones de 200.
+  const sameOrder = (stop_id: number, balance: number, collected: number | null = null) => {
+    const row = match({ stop_id, collected, pending: Math.min(200, balance) });
+    row.current = { ...row.current!, order_id: 9, order_balance: balance };
+    return row;
+  };
+
+  it('dos remisiones de la misma orden con abono no piden cobrar de más', () => {
+    load(sameOrder(1, 300, 200), sameOrder(2, 300, 100));
+
+    expect(component.editableStops().map((s) => component.owedFor(s))).toEqual([200, 100]);
+    expect(component.totalNet()).toBe(300);
+    expect(component.canConfirm()).toBeTrue();
+    expect(confirmAndCapture().stops.map((s) => s.collected_amount)).toEqual([200, 100]);
+  });
+
+  it('la fila que no se entrega no gasta el saldo de la orden', () => {
+    load(sameOrder(1, 300), sameOrder(2, 300));
+    selectOutcome(0, 'rejected');
+    expect(component.owedFor(component.editableStops()[1])).toBe(200);
+    selectOutcome(0, 'delivered');
+    expect(component.owedFor(component.editableStops()[1])).toBe(100);
+    component.toggleDiscard(0);
+    expect(component.owedFor(component.editableStops()[1])).toBe(200);
+  });
+
+  it('si la primera remisión ya salda la orden, la segunda viaja sin cobro', () => {
+    load(sameOrder(1, 150, 150), sameOrder(2, 150, 150));
+    const second = component.editableStops()[1];
+    expect(component.owesNothing(second)).toBeTrue();
+    expect(component.totalNet()).toBe(150);
+    expect(confirmAndCapture().stops.map((s) => s.collected_amount)).toEqual([150, 0]);
+  });
+
+  it('lo que no se entrega de la primera baja el saldo que queda para la segunda', () => {
+    load(sameOrder(1, 300), sameOrder(2, 300));
+    selectOutcome(0, 'partial');
+    component.updatePartial(0, {
+      partial_items: [],
+      partial_collection_mode: 'delivered_only',
+      undelivered_amount: 50,
+      expected_amount: 150,
+      valid: true,
+    });
+    expect(component.editableStops().map((s) => component.owedFor(s))).toEqual([150, 100]);
+  });
+
   it('la IA no marcó entrega → queda PENDIENTE (nunca rechazada) y no viaja en el confirm', () => {
     load(match({ stop_id: 1, delivered: false }), match({ stop_id: 2, collected: 200 }));
 

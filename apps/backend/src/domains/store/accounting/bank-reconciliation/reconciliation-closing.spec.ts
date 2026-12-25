@@ -1634,7 +1634,16 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
         amount: number,
         commission: number,
         method = 'card',
+        rule_type = 'payment_method',
       ) => {
+        world.tables.commission_calculations.push({
+          id: payment_id,
+          store_id: STORE,
+          source_type: 'payment',
+          source_id: payment_id,
+          calculation_detail: { rule_type },
+          commission_rule: { rule_type },
+        });
         world.payment(payment_id, `${date}T15:00:00.000Z`, amount, {
           store_payment_method: {
             display_name: 'Pago',
@@ -1737,6 +1746,15 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
         expect(balance(PAYABLE)).toBe(0);
       });
 
+      it('la comisión de un vendedor no explica lo que descontó el banco', async () => {
+        world.reconciliation({ statement_balance: 97_000 });
+        deposit(97_000);
+        sale(1, '2026-11-09', 100_000, 3_000, 'card', 'custom');
+        expect((await overview()).proposals).toMatchObject([
+          { concept: 'card_fee', amount: -3_000 },
+        ]);
+      });
+
       it('anulada, la comisión se vuelve a proponer', async () => {
         world.reconciliation({ statement_balance: 97_000 });
         deposit(97_000);
@@ -1803,6 +1821,102 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
           expect((await overview()).proposals).toMatchObject([
             { concept: 'bank_fee', amount: -3_000 },
           ]);
+        });
+
+        it('la comisión de un vendedor no es del datáfono', async () => {
+          sale(1, '2026-11-09', 60_000, 2_000, 'card', 'custom');
+          expect((await overview()).proposals).toMatchObject([
+            { concept: 'bank_fee', amount: -3_000 },
+          ]);
+          // Con el mismo valor tampoco se le paga al banco lo del vendedor.
+          sale(2, '2026-11-09', 60_000, 1_000, 'card', 'volume');
+          expect((await overview()).proposals).toMatchObject([
+            { concept: 'bank_fee', amount: -3_000 },
+          ]);
+        });
+
+        it('vale la regla con la que se calculó, aunque se edite después', async () => {
+          sale(1, '2026-11-09', 100_000, 3_000);
+          world.tables.commission_calculations[0].commission_rule = {
+            rule_type: 'custom',
+          };
+          expect((await overview()).proposals).toMatchObject([
+            { concept: 'recorded_expense', account: { id: PAYABLE } },
+          ]);
+        });
+
+        describe('registrada el mes anterior', () => {
+          it('del mismo valor: avisa y no propone', async () => {
+            sale(1, '2026-10-10', 60_000, 1_800);
+            sale(2, '2026-10-15', 40_000, 1_200);
+            expect((await overview()).proposals).toEqual([]);
+            expect(await cause()).toMatchObject({
+              kind: 'already_recorded',
+              reason: expect.stringContaining(
+                'ya registró $3.000 de comisión por las ventas con tarjeta del mes anterior',
+              ),
+            });
+            await expect(
+              world.adjustments.approve(1, [
+                {
+                  key: 'bank_fee:debit:2026-11',
+                  bank_transaction_ids: [1],
+                  account_id: FEES,
+                  amount: -3_000,
+                },
+              ]),
+            ).rejects.toMatchObject(
+              code(ErrorCodes.BANK_RECONCILIATION_ADJUSTMENT_CHANGED),
+            );
+          });
+
+          it('como dice el aviso, el gasto queda una sola vez', async () => {
+            sale(1, '2026-10-15', 100_000, 3_000);
+            await world.adjustments.createManual(1, {
+              bank_transaction_ids: [1],
+              account_id: PAYABLE,
+            });
+            expect(balance(FEES)).toBe(3_000);
+            expect(balance(PAYABLE)).toBe(0);
+          });
+
+          it('de otro valor: propone con aviso', async () => {
+            sale(1, '2026-10-15', 80_000, 2_500);
+            expect((await overview()).proposals).toMatchObject([
+              {
+                concept: 'bank_fee',
+                amount: -3_000,
+                notice: expect.stringContaining('AE-11'),
+              },
+            ]);
+          });
+
+          it('ya pagada, o de un vendedor, no avisa', async () => {
+            sale(1, '2026-10-15', 100_000, 3_000, 'card', 'custom');
+            sale(2, '2026-10-15', 100_000, 3_000);
+            world.tables.bank_reconciliation_adjustments.push({
+              id: 90,
+              reconciliation_id: 9,
+              concept: 'recorded_expense',
+              status: 'approved',
+              accounting_entry_id: 20,
+              bank_transaction_ids: [],
+              suggestion: { recorded: [{ entry_id: 21, cents: 300_000 }] },
+            });
+            const { proposals } = await overview();
+            expect(proposals).toMatchObject([
+              { concept: 'bank_fee', amount: -3_000 },
+            ]);
+            expect(proposals[0].notice).toBeUndefined();
+          });
+
+          it('la de este mes va primero', async () => {
+            sale(1, '2026-10-15', 100_000, 3_000);
+            sale(2, '2026-11-09', 100_000, 3_000);
+            expect((await overview()).proposals).toMatchObject([
+              { concept: 'recorded_expense', recorded: [{ id: 21 }] },
+            ]);
+          });
         });
 
         it('una comisión que no es de tarjetas se propone como siempre', async () => {
@@ -2005,6 +2119,19 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
         '1500',
       ]) {
         expect(sent.toLowerCase()).not.toContain(hidden);
+      }
+    });
+
+    it('una cédula, un NIT o un valor con puntos no salen de Vendix', async () => {
+      world.tables.bank_transactions[0].description = 'DEBITO CC 1.032.456.789';
+      world.tables.bank_transactions[1].description = 'CARGO NIT 900.123.456-7';
+      world.tables.bank_transactions[2].description = 'CARGO VALOR 1.250.000';
+      await world.adjustments.explain(1);
+      const [{ content }] = world.ai_calls[0].messages;
+      const { movements } = JSON.parse(content);
+      expect(movements).toHaveLength(3);
+      for (const { description } of movements) {
+        expect(description).not.toMatch(/\d/);
       }
     });
 

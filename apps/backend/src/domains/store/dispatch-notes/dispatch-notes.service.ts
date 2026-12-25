@@ -68,8 +68,8 @@ import { RouteNumberGenerator } from '../dispatch-routes/utils/route-number-gene
 import { activeStopWhere } from '../dispatch-routes/utils/active-stop';
 import {
   buildStopsData,
+  ROUTE_TOTALS_STOP_SELECT,
   computeRouteTotals,
-  resolveIsPrepaid,
   RouteStopNoteInput,
   RouteStopSequenceInput,
 } from '../dispatch-routes/utils/route-stop-calc';
@@ -2578,6 +2578,7 @@ export class DispatchNotesService {
    */
   private toRouteStopNoteInput(row: {
     id: number;
+    order_id?: number | null;
     grand_total: Prisma.Decimal | number | string | null;
     needs_collection: boolean | null;
     invoice?: { payment_date: Date | null } | null;
@@ -2585,6 +2586,7 @@ export class DispatchNotesService {
   }): RouteStopNoteInput {
     return {
       id: row.id,
+      order_id: row.order_id,
       grand_total: row.grand_total == null ? null : Number(row.grand_total),
       needs_collection: row.needs_collection,
       invoice: row.invoice ?? null,
@@ -2619,13 +2621,7 @@ export class DispatchNotesService {
     const route = await tx.dispatch_routes.findFirst({
       where: { id: route_id, store_id },
       include: {
-        stops: {
-          select: {
-            dispatch_note_id: true,
-            stop_sequence: true,
-            is_prepaid: true,
-          },
-        },
+        stops: { select: ROUTE_TOTALS_STOP_SELECT },
       },
     });
     if (!route) {
@@ -2692,6 +2688,7 @@ export class DispatchNotesService {
       where: { id: { in: existing_note_ids }, store_id },
       select: {
         id: true,
+        order_id: true,
         grand_total: true,
         needs_collection: true,
         invoice: { select: { payment_date: true } },
@@ -2704,27 +2701,10 @@ export class DispatchNotesService {
     for (const n of existing_notes_full)
       all_notes_by_id.set(n.id, this.toRouteStopNoteInput(n));
 
-    const all_stops_data = [
-      ...route.stops.map((s) => {
-        const note = all_notes_by_id.get(s.dispatch_note_id);
-        return {
-          dispatch_note_id: s.dispatch_note_id,
-          stop_sequence: s.stop_sequence,
-          is_extra_route: false,
-          is_prepaid: note ? resolveIsPrepaid(note) : s.is_prepaid,
-          collected_amount: 0,
-          anticipo_amount: 0,
-          change_amount: 0,
-          withholding_amount: 0,
-          credit_amount: 0,
-          notes: null,
-        };
-      }),
-      new_stop_data,
-    ];
     const { total_to_collect, total_prepaid } = computeRouteTotals(
-      all_stops_data,
+      [new_stop_data],
       all_notes_by_id,
+      route.stops,
     );
 
     await tx.dispatch_route_stops.create({

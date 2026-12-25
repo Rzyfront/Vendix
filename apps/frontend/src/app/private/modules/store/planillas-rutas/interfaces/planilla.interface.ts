@@ -619,6 +619,9 @@ export interface RouteSheetCurrentStop {
   is_prepaid?: boolean;
   /** Live amount still owed on the stop (0 when prepaid). */
   pending_amount?: number;
+  /** Order of the remisión and what it owes now, shared by all its rows. */
+  order_id?: number | null;
+  order_balance?: number | null;
   /** «Por cobrar con datáfono»: pending card-terminal payment (0 when none). */
   card_due_amount?: number;
 }
