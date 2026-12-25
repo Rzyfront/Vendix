@@ -1,4 +1,10 @@
 import {
+  READING_CONFIG_KEY,
+  mergeReadingPreferences,
+  toStoredReading,
+  type ReadingPreferences,
+} from './utils/reading-preferences.util';
+import {
   BANNER_DISMISSALS_CONFIG_KEY,
   BannerDismissalInput,
   BannerDismissalRecord,
@@ -641,25 +647,25 @@ export class AuthService {
   async updateSettings(userId: number, updateSettingsDto: any) {
     const { config } = updateSettingsDto;
 
-    // QUI-1286 · `banner_dismissals` solo lo escribe `PUT /auth/banner-dismissals`.
-    // El cliente manda aquí su `config` completo, que puede venir viejo de otra
-    // sesión: se ignora esa llave y se conserva la del servidor.
+    // Cada una de estas llaves tiene su propia ruta de guardado:
+    // `banner_dismissals` (QUI-1286) y `reading` (QUI-1395). El cliente manda
+    // aquí su `config` completo, que puede venir viejo de otra sesión: se
+    // ignoran esas llaves y se conservan las del servidor.
     let nextConfig = config;
     if (config && typeof config === 'object' && !Array.isArray(config)) {
       const existing = await this.prismaService.user_settings.findUnique({
         where: { user_id: userId },
         select: { config: true },
       });
-      const stored =
+      const stored: Record<string, any> =
         existing?.config && typeof existing.config === 'object'
-          ? (existing.config as Record<string, any>)[BANNER_DISMISSALS_CONFIG_KEY]
-          : undefined;
-      const { [BANNER_DISMISSALS_CONFIG_KEY]: _ignored, ...rest } = config as Record<
-        string,
-        any
-      >;
-      nextConfig =
-        stored === undefined ? rest : { ...rest, [BANNER_DISMISSALS_CONFIG_KEY]: stored };
+          ? (existing.config as Record<string, any>)
+          : {};
+      nextConfig = { ...config };
+      for (const key of [BANNER_DISMISSALS_CONFIG_KEY, READING_CONFIG_KEY]) {
+        delete nextConfig[key];
+        if (stored[key] !== undefined) nextConfig[key] = stored[key];
+      }
     }
 
     return this.prismaService.user_settings.upsert({
@@ -714,6 +720,37 @@ export class AuthService {
       },
     });
     return dismissals;
+  }
+
+  /**
+   * QUI-1395 · Guarda «Lectura y listas» de quien inició sesión: solo los
+   * campos enviados y sin tocar el resto de su configuración. La fila se
+   * bloquea para que dos toques seguidos no se pisen.
+   */
+  async saveReadingPreferences(
+    userId: number,
+    changes: Partial<ReadingPreferences>,
+  ): Promise<ReadingPreferences> {
+    return this.prismaService.$transaction(async (tx: any) => {
+      await tx.$queryRaw`SELECT 1 FROM user_settings WHERE user_id = ${userId} FOR UPDATE`;
+      const existing = await tx.user_settings.findUnique({
+        where: { user_id: userId },
+        select: { config: true },
+      });
+      const { [READING_CONFIG_KEY]: previous, ...config } = (existing?.config ??
+        {}) as Record<string, any>;
+      const next = mergeReadingPreferences(previous, changes);
+      const stored = toStoredReading(next);
+      if (!stored && previous === undefined) return next;
+
+      const updated = stored ? { ...config, [READING_CONFIG_KEY]: stored } : config;
+      await tx.user_settings.upsert({
+        where: { user_id: userId },
+        update: { config: updated, updated_at: new Date() },
+        create: { user_id: userId, config: updated },
+      });
+      return next;
+    });
   }
 
   /**
