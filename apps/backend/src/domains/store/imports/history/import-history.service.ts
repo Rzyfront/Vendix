@@ -16,6 +16,8 @@ import { IMPORT_ENABLED_SCOPE } from '../contracts/import-decisions';
 import {
   IMPORT_LEGACY_LOCK_TYPES,
   IMPORT_PERMISSIONS,
+  IMPORT_UNDOABLE_STATUSES,
+  importRunOffersUndo,
   type ImportRunStatus,
   type ImportTargetKey,
   isImportTargetKey,
@@ -124,8 +126,8 @@ export interface ImportLegacyLoad {
   loaded_at: Date;
 }
 
-/** What a row lets its viewer do. The undo joins with its own unit. */
-export type ImportHistoryActionId = 'discard';
+/** What a row lets its viewer do. */
+export type ImportHistoryActionId = 'discard' | 'revert';
 
 export interface ImportHistoryRow {
   /** Stable identity of the row across both sources. */
@@ -204,6 +206,7 @@ const RUN_SELECT = {
   needs_input_reason: true,
   close_reason: true,
   completed_at: true,
+  undo_until: true,
   counters: true,
   ai_usage: true,
   created_at: true,
@@ -492,9 +495,10 @@ export class ImportHistoryService {
             _sum: { successful_rows: true },
           })
         : null,
-      IMPORT_ENABLED_SCOPE.undo && visible
-        ? this.prisma.import_runs.count({
-            where: { AND: [visible, { status: { in: ['completed', 'partial'] }, undo_until: { gt: now } }] },
+      IMPORT_ENABLED_SCOPE.undo && visible && viewer.can(IMPORT_PERMISSIONS.revert)
+        ? this.prisma.import_runs.findMany({
+            where: { AND: [visible, { status: { in: [...IMPORT_UNDOABLE_STATUSES] }, undo_until: { gt: now } }] },
+            select: { user_id: true, status: true, undo_until: true, counters: true, ai_usage: true },
           })
         : null,
     ]);
@@ -510,7 +514,8 @@ export class ImportHistoryService {
       imports: runs.length + (logs?._count._all ?? 0),
       records,
       ai_percent: aiEnabled() && visible ? this.percent(tokens, await this.monthCap(storeId)) : null,
-      undoable,
+      // The same ones that show the action on their row.
+      undoable: undoable && undoable.filter((run) => this.canUndo(run, viewer, run.user_id === viewer.ctx.user_id)).length,
     };
   }
 
@@ -558,8 +563,26 @@ export class ImportHistoryService {
       needs_input_reason: run.needs_input_reason,
       close_reason: run.close_reason,
       can_open: true,
-      available_actions: canDiscard ? ['discard'] : [],
+      available_actions: [
+        ...(canDiscard ? (['discard'] as const) : []),
+        ...(this.canUndo(run, viewer, isMe) ? (['revert'] as const) : []),
+      ],
     };
+  }
+
+  /**
+   * Same rules as the door of `POST …/revert` (§11.1). The dialog then checks
+   * the permission of each module and whether something is left.
+   */
+  private canUndo(
+    run: Pick<RunRow, 'status' | 'undo_until' | 'counters' | 'ai_usage'>,
+    viewer: Viewer,
+    isMe: boolean,
+  ): boolean {
+    if (!IMPORT_ENABLED_SCOPE.undo) return false;
+    const { created, updated } = importRunCountersOf(run.counters, run.ai_usage);
+    const { status, undo_until } = run;
+    return importRunOffersUndo({ status, undo_until, created, updated, is_author: isMe }, viewer.can, new Date());
   }
 
   private logView(log: LogRow, viewer: Viewer): ImportHistoryRow {

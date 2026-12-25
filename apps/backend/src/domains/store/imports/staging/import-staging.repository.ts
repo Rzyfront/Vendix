@@ -303,6 +303,8 @@ export class ImportStagingRepository {
         matched_by: u.matched_by ?? null,
         errors: u.errors ?? null,
         excluded: u.excluded ?? null,
+        set_confidence: u.extraction_confidence !== undefined,
+        confidence: u.extraction_confidence ?? null,
       })),
     );
     return importScopedExecuteRaw(
@@ -318,10 +320,12 @@ export class ImportStagingRepository {
         matched_by = CASE WHEN v.set_matched THEN v.matched_by ELSE s.matched_by END,
         errors = COALESCE(v.errors, s.errors),
         excluded = COALESCE(v.excluded, s.excluded),
+        extraction_confidence = CASE WHEN v.set_confidence THEN v.confidence ELSE s.extraction_confidence END,
         updated_at = now()
       FROM jsonb_to_recordset(${payload}::jsonb)
            AS v(id bigint, data jsonb, raw jsonb, set_match_key boolean, match_key text, action text,
-                status text, set_existing boolean, existing_id int, set_matched boolean, matched_by text, errors jsonb, excluded boolean)
+                status text, set_existing boolean, existing_id int, set_matched boolean, matched_by text, errors jsonb, excluded boolean,
+                set_confidence boolean, confidence numeric)
       WHERE s.id = v.id AND s.run_id = ${runId} AND ${tenantSql(storeScope(tenant), 's')}`,
     );
   }

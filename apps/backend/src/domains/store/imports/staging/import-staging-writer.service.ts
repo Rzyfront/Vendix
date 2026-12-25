@@ -15,7 +15,8 @@ import {
 } from '../contracts/imports-contract';
 import {
   importLoadRowLimit,
-  IMPORT_ROW_LIMIT_OPTIONS,
+  importSplitAsked,
+  importRowLimitOptions,
 } from '../extract/tabular/tabular-limits';
 import { ImportRunAccessService } from './import-run-access.service';
 import { ImportStagingDecisionsService } from './import-staging-decisions.service';
@@ -93,6 +94,10 @@ export interface StagingExtractedRow {
   confidence?: number | null;
   /** Why the extractor doubts the row (kept in `raw.doubt`, shown as a warning). */
   doubt?: StagingRowDoubt;
+  /** Positions in `cells` the model was not sure of. */
+  uncertain?: number[];
+  /** Positions in `cells` with a value that could not be put back. */
+  unrecovered?: number[];
 }
 
 export interface StagingTableInput {
@@ -187,6 +192,8 @@ export class ImportStagingWriterService {
             cells: r.cells.map((c) => (c == null ? '' : String(c))),
             ...(r.file ? { file: r.file } : {}),
             ...(r.doubt ? { doubt: { code: r.doubt.code, message: r.doubt.message } } : {}),
+            ...(r.uncertain?.length ? { uncertain: r.uncertain } : {}),
+            ...(r.unrecovered?.length ? { unrecovered: r.unrecovered } : {}),
           },
           extraction_confidence: r.confidence ?? null,
         };
@@ -201,21 +208,31 @@ export class ImportStagingWriterService {
    * layout ops — the u2-02 `format_ops` included: `CascadePersistenceService`
    * stores them in `import_tables.layout_ops` as `split` / `parse` ops with
    * `suggested_by`, applied here like the manual ones —, resolves relations by batches,
-   * finds in-file duplicates in SQL and validates in pages of 500.
+   * finds in-file duplicates in SQL and validates in pages of 500. A table read
+   * from a document is not checked here but once per file, with
+   * {@link checkDocuments}, when all of them are ready.
    */
   async prepareTable(run: StagingRunRecord, tableId: bigint, checkpoint?: () => Promise<void>): Promise<void> {
-    await this.validation.revalidateTable(run, tableId, checkpoint);
+    await this.validation.revalidateTable(run, tableId, checkpoint, { documents: false });
+  }
+
+  /** Checks what the AI read so far (E4, u4-03): also when the read stops half way. */
+  async checkDocuments(run: StagingRunRecord, sourceId?: number, checkpoint?: () => Promise<void>): Promise<void> {
+    await this.validation.validateDocuments(run, sourceId, checkpoint);
   }
 
   /**
-   * After an AI read closes (§12.1): the run's rows are recounted; above
-   * `max_rows` a `row_limit` card reopens the run in
+   * After an AI read closes (§12.1): what it read is checked and the run's
+   * rows are recounted; above `max_rows` a `row_limit` card reopens the run in
    * `needs_input(decisions)`. Returns `true` when the cap was exceeded.
    */
   async closeAiRead(run: StagingRunRecord): Promise<boolean> {
+    await this.checkDocuments(run);
     const rows = await this.repo.countRunRows(this.access.tenantOf(run), run.id);
     const limit = importLoadRowLimit(rows);
-    if (!limit) {
+    // «Dividir» already asked: the cut at the end of the analysis takes these rows (u2-10).
+    const cutPending = limit?.can_split === null && (await this.splitPending(run.id));
+    if (!limit || cutPending) {
       // Back under the cap (reduced file): an old card no longer holds.
       await this.decisions.obsolete(run.id, null, 'row_limit');
       return false;
@@ -224,11 +241,21 @@ export class ImportStagingWriterService {
       kind: 'row_limit',
       table_id: null,
       impact: 'high',
-      options: [...IMPORT_ROW_LIMIT_OPTIONS],
+      options: importRowLimitOptions(limit),
       details: { ...limit },
     });
     await this.moveToDecisions(run);
     return true;
+  }
+
+  /** The run was asked to be divided and has no part 2 yet. */
+  private async splitPending(runId: number): Promise<boolean> {
+    const run = await this.prisma.import_runs.findFirst({
+      where: { id: runId },
+      select: { split_group_id: true, split_part: true },
+    });
+    if (!run || !importSplitAsked(run)) return false;
+    return (await this.prisma.import_runs.count({ where: { split_group_id: run.split_group_id, id: { not: runId } } })) === 0;
   }
 
   /**
@@ -269,7 +296,7 @@ export class ImportStagingWriterService {
     }
     const kept = await this.carryRows(run, oldTable, newTable);
     const regrouped = await this.validation.documentTables(run, oldTable);
-    await this.validation.revalidateTable(run, newTableId, checkpoint);
+    await this.validation.revalidateTable(run, newTableId, checkpoint, { documents: false });
 
     // The old table leaves the run: its rows go (they would weigh twice in the
     // store budget and in the row cap) and it stays only as a trace.

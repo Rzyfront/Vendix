@@ -55,13 +55,17 @@ export interface CanonicalPartyDocument {
 const text = (value: unknown): string =>
   value === null || value === undefined ? '' : String(value).trim();
 
-const isJuridica = (value: unknown): boolean => {
+/** Person type as the file writes it: «JURIDICA», «Jurídica» or «Persona jurídica» (Alegra, Siigo). */
+export const partyPersonType = (value: unknown): 'JURIDICA' | 'NATURAL' | null => {
   const normalized = text(value)
     .toUpperCase()
     .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '');
-  return normalized === 'JURIDICA';
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/^PERSONA\s+/, '');
+  return normalized === 'JURIDICA' || normalized === 'NATURAL' ? normalized : null;
 };
+
+const isJuridica = (value: unknown): boolean => partyPersonType(value) === 'JURIDICA';
 
 /** Canonical document of a row; `untyped` gives the type of a bare number. */
 export function canonicalPartyDocument(

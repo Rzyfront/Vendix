@@ -3,6 +3,7 @@ import {
   IMPORT_ROW_LIMIT_OPTIONS,
   importLoadRowLimit,
   importRowLimit,
+  importRunRowLimit,
   tooManySheetsError,
 } from './tabular-limits';
 import { TABULAR_WORKER_SOURCE } from './tabular-worker.source';
@@ -24,6 +25,15 @@ describe('topes de filas y hojas (§14.9 «Entrega básica»)', () => {
     expect(importRowLimit(73_000)?.reason).toBe(
       'Tu archivo tiene 73.000 filas y podemos leer hasta 50.000. Divide el archivo y súbelo por partes',
     );
+  });
+
+  it('varios archivos que suman más del máximo: el aviso habla de la suma, no de un archivo', () => {
+    expect(importRunRowLimit([30_000, 30_000])).toMatchObject({
+      rows: 60_000,
+      can_split: false,
+      reason: 'Tus 2 archivos suman 60.000 filas y podemos leer hasta 50.000 por importación. Quita alguno y súbelo en otra importación',
+    });
+    expect(importRunRowLimit([73_000, 0, null])?.reason).toContain('Tu archivo tiene 73.000 filas');
   });
 
   it('ninguna tarjeta de tope ofrece «Dividir»', () => {

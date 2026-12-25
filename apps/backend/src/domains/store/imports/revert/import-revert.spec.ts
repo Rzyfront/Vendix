@@ -37,6 +37,7 @@ import type { ImportRunMove } from '../runs/import-run-hooks';
 import type { ImportTargetRegistry } from '../registry/import-target-registry';
 import type { NotificationDispatcher } from '../../notifications/notification-dispatcher.service';
 import { ImportRevertInterruptedPages, type ImportRevertAdoption } from './import-revert-interrupted';
+import { importRevertRecordRows, importRevertRecords } from './import-revert-records';
 import { ImportRevertsController } from './import-reverts.controller';
 import type { RevertItemReference } from './posterior-activity.probe';
 import {
@@ -136,6 +137,10 @@ class MemoryRevertStore extends ImportRevertStore {
     return new Map(this.tablesMap);
   }
 
+  async affectedStoreIds() {
+    return [];
+  }
+
   async liveItems(
     _db: ImportApplyDb,
     run: ImportRevertRunRow,
@@ -150,6 +155,13 @@ class MemoryRevertStore extends ImportRevertStore {
           LIVE.has(i.revert_status) &&
           (!ids || ids.has(i.id)),
       )
+      .sort((a, b) => a.id - b.id)
+      .map((i) => structuredClone(i));
+  }
+
+  async allItems(_db: ImportApplyDb, run: ImportRevertRunRow) {
+    return [...this.state.items.values()]
+      .filter((i) => i.run_id === run.id && i.store_id === run.store_id)
       .sort((a, b) => a.id - b.id)
       .map((i) => structuredClone(i));
   }
@@ -830,11 +842,157 @@ describe('preview (§9.5 «Vista previa», read mode)', () => {
     // Somebody rejected it meanwhile: the preview reads the requests, not what was saved.
     handler.revertApprovalState = async (items) => ({ required: items.length, approved: 1, rejected: 1, pending: 0 });
     const third = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }));
-    expect(third.preview.approval).toEqual({ required: 1, requested: 2, approved: 1, rejected: 1, pending: 0 });
+    expect(third.preview.approval).toEqual({ required: 1, requested: 2, approved: 1, rejected: 1, pending: 0, unrequested: 0 });
 
     // The job leaves it blocked with that reason and undoes the rest.
     expect(await h.undo({ scope: 'all' })).toBe('partially_reverted');
     expect(h.statuses([1, 2])).toEqual(['1:blocked/approval_required', '2:reverted']);
+  });
+});
+
+describe('records as the person counts them (u5-06a)', () => {
+  const ALL = { scope: 'all' } as const;
+  const row = (target: string, over: Record<string, unknown> = {}) => ({
+    target, reverted: 0, blocked: 0, approval: 0, failed: 0, gone: 0, with_stock: 0, ...over,
+  });
+  /** Product `id` with its quantity: two items, one record. */
+  const withStock = (h: Harness, table: string, id: number, over: Partial<ImportRunItem> = {}) => {
+    h.addItem(table, id, 'products', 1000 + id, { group_key: `p${id}`, after: { name: `Camisa ${id}` }, ...over });
+    h.addItem(table, id + 5000, 'inventory_adjustments', 9000 + id, { group_key: `p${id}`, row_ref: `f${id + 1}` as never, after: null });
+    h.effect(id + 5000, { product_id: 1000 + id });
+  };
+  const see = (h: Harness, request: Parameters<ImportRevertService['preview']>[1] = ALL) =>
+    h.admin(async () => (await h.service.preview(RUN_UUID, request)).preview);
+  const soFar = (h: Harness) =>
+    h.admin(async () => (await h.service.status(RUN_UUID, lastRevert(h).public_id)).so_far);
+
+  it('398 products with quantity, 14 sold: 384 and 14, each one by its name, and the result says the same', async () => {
+    const h = new Harness();
+    h.addRun();
+    const products = h.table('products');
+    h.handler('inventory_adjustments');
+    for (let id = 1; id <= 398; id++) withStock(h, products, id);
+    for (let id = 1; id <= 14; id++) {
+      h.handler('products').blocked.set(id * 20, { reason: 'used_downstream', ref: { ref_table: 'order_items', ref_id: id } });
+    }
+    const seen = await see(h);
+    // The items stay as they were: product and stock are two.
+    expect([seen.to_revert, seen.blocked_total]).toEqual([768, 28]);
+    expect(seen.records).toEqual([row('products', { reverted: 384, blocked: 14, with_stock: 384 })]);
+    expect(seen.blocked_records?.map((b) => b.label)).toEqual(Array.from({ length: 14 }, (_, i) => `Camisa ${(i + 1) * 20}`));
+    expect(seen.blocked_records?.[0]).toMatchObject({ file_name: 'carga.xlsx', revert_reason: 'used_downstream' });
+    expect(seen.nodes).toEqual(expect.arrayContaining(['products', 'inventory_adjustments']));
+    expect(seen.so_far).toBeUndefined();
+
+    expect(await h.undo(ALL)).toBe('partially_reverted');
+    expect(await soFar(h)).toEqual(seen.records);
+    const after = await see(h);
+    expect(after.so_far).toEqual(seen.records);
+    expect(after.records).toEqual([row('products', { blocked: 14 })]);
+  });
+
+  it('the stock was sold: the product that stays says why, once', async () => {
+    const h = new Harness();
+    h.addRun();
+    withStock(h, h.table('products'), 1);
+    h.handler('inventory_adjustments').blocked.set(5001, { reason: 'stock_moved_after' });
+    const seen = await see(h);
+    expect(seen.records).toEqual([row('products', { blocked: 1 })]);
+    expect(seen.blocked_records).toEqual([expect.objectContaining({ label: 'Camisa 1', revert_reason: 'stock_moved_after' })]);
+    await h.undo(ALL);
+    expect(await soFar(h)).toEqual(seen.records);
+  });
+
+  it('only customers: the same figures as always', async () => {
+    const h = new Harness();
+    h.addRun();
+    const customers = h.table('customers');
+    for (let id = 1; id <= 30; id++) h.addItem(customers, id, 'customers', id);
+    h.handler('customers').blocked.set(7, { reason: 'changed_after_import' });
+    h.handler('customers').blocked.set(8, { reason: 'not_found' });
+    const seen = await see(h);
+    expect([seen.to_revert, seen.blocked_total, seen.already_reverted]).toEqual([28, 1, 1]);
+    expect(seen.records).toEqual([row('customers', { reverted: 28, blocked: 1, gone: 1 })]);
+    await h.undo(ALL);
+    expect(await soFar(h)).toEqual(seen.records);
+  });
+
+  it('a product whose stock waits for an approval waits with it: neither undone nor blocked', async () => {
+    const h = new Harness();
+    h.addRun();
+    const products = h.table('products');
+    withStock(h, products, 1);
+    withStock(h, products, 2);
+    const stock = h.handler('inventory_adjustments');
+    stock.blocked.set(5001, { reason: 'approval_required' });
+    stock.revertApprovalState = async () => ({ required: 3, approved: 1, rejected: 0, pending: 1 });
+    const seen = await see(h);
+    expect(seen.records).toEqual([row('products', { reverted: 1, approval: 1, with_stock: 1 })]);
+    expect(seen.blocked_records).toEqual([]);
+    expect(seen.approval).toMatchObject({ required: 1, requested: 2, unrequested: 1 });
+    await h.undo(ALL);
+    expect(await soFar(h)).toEqual(seen.records);
+  });
+
+  it('a product that goes while its stock stays is one record, and its stock is told apart by its name', () => {
+    const h = new Harness();
+    withStock(h, h.table('products'), 1, { action: 'updated' });
+    const items = [h.store.item(1), h.store.item(5001)].map((i) => ({
+      ...i, target: 'products' as const, node: 'products' as const,
+    }));
+    const records = importRevertRecords(items, new Map([[5001, [['products', 1001]]]]), ({ id }) =>
+      id === 1 ? { state: 'reverted' } : { state: 'blocked', block: { reason: 'approval_required' } },
+    );
+    expect(importRevertRecordRows(records)).toEqual([row('products', { reverted: 1 }), row('inventory_adjustments', { approval: 1 })]);
+    expect(records.find((r) => r.state === 'approval')?.named.id).toBe(1);
+  });
+
+  it('sizes and the stock of another sheet go inside their product; categories are named apart', async () => {
+    const h = new Harness();
+    h.addRun();
+    const products = h.table('products');
+    const stock = h.table('inventory_adjustments');
+    h.addItem(products, 1, 'categories', 50);
+    h.addItem(products, 2, 'products', 100, { group_key: 'p' });
+    h.addItem(products, 3, 'product_variants', 101, { group_key: 'p' });
+    h.addItem(products, 4, 'product_variants', 102, { group_key: 'other-sheet' });
+    h.ref(4, 'products', 100);
+    h.addItem(stock, 5, 'inventory_adjustments', 600);
+    h.effect(5, { product_id: 100, variant_id: 102 });
+    // Stock over a product that was already in the store: its row of the file names it.
+    h.addItem(stock, 6, 'inventory_adjustments', 601, { after: null, normalized_row: [{ row_ref: 'f7', data: { sku: 'BASE-1', quantity: 3 } }] });
+    h.effect(6, { product_id: 700 });
+    h.handler('inventory_adjustments').blocked.set(6, { reason: 'stock_moved_after' });
+    const seen = await see(h);
+    expect(seen.records).toEqual([
+      row('products', { reverted: 1, with_stock: 1 }),
+      row('inventory_adjustments', { blocked: 1 }),
+      row('categories', { reverted: 1 }),
+    ]);
+    expect(seen.blocked_records?.map((b) => b.label)).toEqual(['BASE-1']);
+
+    // Only the stock: the product stays, so what goes is its adjustment.
+    const only = await see(h, { scope: 'modules', modules: ['inventory_adjustments'] });
+    expect(only.records).toEqual([row('inventory_adjustments', { reverted: 1, blocked: 1 })]);
+    await h.undo({ scope: 'modules', modules: ['inventory_adjustments'] });
+    expect(await soFar(h)).toEqual(only.records);
+    await h.undo(ALL);
+    expect(await soFar(h)).toEqual(seen.records);
+  });
+
+  it('a size added to a product of the store is not one more product, and its stock goes out without it', async () => {
+    const h = new Harness();
+    h.addRun();
+    const products = h.table('products');
+    h.addItem(products, 1, 'product_variants', 301, { group_key: 'xl', after: { name: 'XL' } });
+    h.ref(1, 'products', 300);
+    h.addItem(products, 2, 'inventory_adjustments', 600, { group_key: 'xl', after: null });
+    h.effect(2, { product_id: 300, variant_id: 301 });
+    h.handler('inventory_adjustments');
+    h.handler('products').blocked.set(1, { reason: 'used_downstream', ref: { ref_table: 'inventory_adjustments', ref_id: 600 } });
+    const seen = await see(h);
+    expect(seen.records).toEqual([row('products', { sizes: true, blocked: 1 }), row('inventory_adjustments', { reverted: 1 })]);
+    expect(seen.blocked_records?.map((b) => b.label)).toEqual(['XL']);
   });
 });
 

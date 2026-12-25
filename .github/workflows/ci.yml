@@ -1014,6 +1014,7 @@ jobs:
           src/domains/store/imports/adapters/accounting/chart-of-accounts.import-target.spec.ts
           src/domains/store/imports/adapters/accounting/chart-of-accounts.runner.postgres.spec.ts
           src/domains/store/imports/analysis/import-table-analysis.postgres.spec.ts
+          src/domains/store/imports/analysis/ai-pause.postgres.spec.ts
           src/domains/store/imports/match/import-existing.postgres.spec.ts
           src/domains/store/imports/cleanup/import-store-purge.spec.ts
           src/domains/store/imports/runs/import-run-control.service.spec.ts
@@ -1021,6 +1022,8 @@ jobs:
           src/domains/store/imports/accounting/import-stock-entry.check.spec.ts
           src/domains/store/imports/adapters/inventory-adjustments.import-target.spec.ts
           src/domains/store/imports/ingest/import-source-remove.service.spec.ts
+          src/domains/store/imports/split/import-split.service.spec.ts
+          src/domains/store/imports/split/import-split.load.postgres.spec.ts
       # QUI-1261: validar la factura de una orden numera y guarda desde varias
       # conexiones; solo con el trigger real se ve si se espera a sí misma.
       - name: Jest — numeración de facturas de orden contra Postgres
@@ -1220,6 +1223,8 @@ jobs:
           --include='**/orders/pages/order-details/order-history-audit.util.spec.ts'
           --include='**/restaurant-ops/kds/components/kds-ticket-card/kds-ticket-card.cancelled-units.spec.ts'
           --include='**/dispatch-notes/components/wizard/route-step.component.spec.ts'
+          --include='**/dispatch-notes/components/wizard/item-picker-step.component.import-run.spec.ts'
+          --include='**/store/dispatch-notes/dispatch-notes.component.spec.ts'
           --include='**/orders/utils/fiscal-alert-dictionary.spec.ts'
           --include='**/orders/utils/cancel-credit-note.util.spec.ts'
           --include='**/pos/components/pos-checkout-shell/pos-checkout-shell.component.spec.ts'

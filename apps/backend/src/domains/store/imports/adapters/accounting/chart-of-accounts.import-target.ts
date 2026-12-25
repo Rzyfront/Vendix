@@ -118,6 +118,8 @@ import { computeImportAfterHash } from '../bulk-import-target.adapter';
 /** Columns an item of this target may change (and undo restores). */
 export const CHART_UNDO_FIELDS = ['name', 'is_active', 'accepts_entries'] as const;
 type ChartUndoField = (typeof CHART_UNDO_FIELDS)[number];
+/** Those fields as the table writes them: the text is the name, the rest are booleans. */
+type ChartFieldsWrite = Pick<Prisma.chart_of_accountsUncheckedUpdateManyInput, ChartUndoField>;
 
 /** Answers of the cards of this target (§6.2, §14.5). */
 export const CHART_DECISION_VALUES = {
@@ -2459,7 +2461,7 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
   ): Promise<void> {
     const res = await tx.chart_of_accounts.updateMany({
       where: { id: account_id, organization_id, accounting_entity_id },
-      data: { ...data, updated_at: new Date() },
+      data: { ...(data as ChartFieldsWrite), updated_at: new Date() },
     });
     if (res.count !== 1) {
       throw new Error(`chart_of_accounts ${account_id} is not of organization ${organization_id}`);
@@ -3046,7 +3048,7 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
       }
       const res = await ctx.tx.chart_of_accounts.updateMany({
         where: { id: item.entity_id, organization_id, accounting_entity_id: entityId },
-        data: { ...restore, updated_at: ctx.now },
+        data: { ...(restore as ChartFieldsWrite), updated_at: ctx.now },
       });
       outcomes.set(item.id, res.count === 1 ? { item_id: item.id, status: 'reverted' } : this.blocked(item, 'not_found'));
     }

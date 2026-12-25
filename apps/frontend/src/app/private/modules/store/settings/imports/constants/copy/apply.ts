@@ -1,7 +1,12 @@
+import { IMPORT_ENABLED_SCOPE } from '../../../../../../../shared/constants/import-decisions';
 import type { ImportRowOutcome } from '../../../../../../../shared/constants/imports-contract';
 import { importThousands } from './common';
 
-/** Texts of «Confirmar», «Cargando» and «Listo» (ODD §14.4, §14.9 «Entrega básica»). None of them says that a load can be undone. */
+/**
+ * Texts of «Confirmar», «Cargando» and «Listo» (ODD §14.4, §14.9). The ones about
+ * undoing follow the delivery: while it is off (§14.9 «Entrega básica») none of
+ * them says that a load can be undone.
+ */
 
 const plural = (n: number, one: string, many: string): string => `${importThousands(n)} ${n === 1 ? one : many}`;
 
@@ -25,10 +30,17 @@ export const IMPORT_CONFIRM_COPY = {
   leftOut: (n: number): string =>
     plural(n, 'fila queda por fuera: solo se guarda en tu archivo', 'filas quedan por fuera: solo se guardan en tu archivo'),
   stock: 'Se cargan existencias: cambia tu inventario',
-  stockEntriesStay: 'Esta versión todavía no los anula en bloque',
+  get stockEntriesStay(): string {
+    return IMPORT_ENABLED_SCOPE.undo ? 'Si deshaces la carga, también se anulan' : 'Esta versión todavía no los anula en bloque';
+  },
   stockWithoutLocation: (n: number): string =>
     `${plural(n, 'fila no tiene bodega', 'filas no tienen bodega')}: su inventario no se cargará`,
-  notUndone: 'Esta versión todavía no deshace la carga. Revisa antes de cargar: lo que ya existe no se toca',
+  /** `until`: «15 dic.» */
+  notUndone(until: string): string {
+    return IMPORT_ENABLED_SCOPE.undo
+      ? `Podrás deshacerlo hasta el ${until}, salvo lo que ya tenga ventas o movimientos`
+      : 'Esta versión todavía no deshace la carga. Revisa antes de cargar: lo que ya existe no se toca';
+  },
   // «Guardar sin cargar»
   saveTitle: '¿Guardar el archivo?',
   saveText: 'No se crea ni se cambia ningún registro',
@@ -54,7 +66,11 @@ export const IMPORT_APPLY_COPY = {
   canLeave: 'Puedes salir: te avisamos en la campana al terminar.',
   stop: 'Detener',
   stopTitle: '¿Detener la carga?',
-  stopText: 'Lo ya cargado se queda; podrás continuar después',
+  get stopText(): string {
+    return IMPORT_ENABLED_SCOPE.undo
+      ? 'Lo ya cargado se queda: podrás deshacerlo o continuar después'
+      : 'Lo ya cargado se queda; podrás continuar después';
+  },
   stopBack: 'Seguir cargando',
   stopping: 'Deteniendo la carga: termina lo que ya empezó a guardar',
   stopError: 'No pudimos detener la carga; intenta de nuevo',

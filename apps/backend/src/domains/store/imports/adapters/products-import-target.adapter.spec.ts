@@ -175,6 +175,30 @@ describe('ProductsImportTargetAdapter · page isolation', () => {
   });
 });
 
+describe('ProductsImportTargetAdapter · grupos de una tabla muy grande (u2-10)', () => {
+  it('40.000 variantes con padres distintos: ninguna consulta pasa de lo que Postgres acepta y no se pierde ningún padre', async () => {
+    const sizes: number[] = [];
+    const findMany = jest.fn(async ({ where }: { where: { OR: { sku: { equals: string } }[] } }) => {
+      sizes.push(where.OR.length);
+      return where.OR.map(({ sku }, i) => ({ id: i + 1, sku: sku.equals, name: sku.equals, base_price: 1, has_multiple_price_tiers: false }));
+    });
+    const target = new ProductsImportTargetAdapter({ entity: 'products' } as never, { products: { findMany } } as never, {} as never, parsers);
+    const rows = Array.from({ length: 40_000 }, (_, i) => ({
+      id: i + 1,
+      row_number: i + 1,
+      row_ref: `1:s1:${i + 1}`,
+      status: 'valid',
+      action: 'create',
+      errors: [],
+      data: { name: 'Camisa', sku: `V-${i}`, parent_sku: `P-${i}`, variant_size: 'S' },
+    }));
+    const groups = await target.previewTree(rows as never);
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(5_000);
+    expect(sizes.reduce((sum, n) => sum + n, 0)).toBe(40_000);
+    expect(groups.filter((g) => g.node.store_parent_id)).toHaveLength(40_000);
+  });
+});
+
 // ─── Postgres (two stores) ───────────────────────────────────────────────────
 
 let seq = 0;

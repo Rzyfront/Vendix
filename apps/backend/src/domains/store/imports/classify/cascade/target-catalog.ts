@@ -53,6 +53,8 @@ export const IMPORT_TARGET_SIGNAL_FIELDS: Partial<Record<ImportTargetKey, readon
   document_lines: ['order_ref'],
   // «SKU · Producto · Cantidad · Costo» alone is a catalogue or a count (u4-07).
   purchase_orders: ['invoice_number', 'nit'],
+  // A stock sheet without its store is of ONE store (u3-19).
+  org_inventory_adjustments: ['store'],
   // «Correo» or «Documento» alone is any list of people (u3-20).
   crm_segment_members: ['segment'],
 };
@@ -86,6 +88,8 @@ const IMPORT_TARGET_REQUIRED_GROUPS: Partial<Record<ImportTargetKey, readonly (r
  */
 export const IMPORT_TARGET_SIGNAL_NAMES: Partial<Record<ImportTargetKey, RegExp>> = {
   rooms: /\b(habitacion(es)?|cuartos?|rooms?)\b/,
+  // «Sede» and «Sucursal» already name the warehouse of a count of one store.
+  org_inventory_adjustments: /\b(tiendas?|puntos? de venta|stores?)\b/,
 };
 
 /**

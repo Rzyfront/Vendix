@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { DocumentPagesService } from '@common/ai-ingest/documents/document-pages.service';
 import { VendixHttpException } from '@common/errors';
@@ -11,7 +11,8 @@ import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.se
 import { writeNativePageTexts } from '../extract/document/page-range.preparer';
 import { pdfTextLaneOutcome } from '../extract/document/pdf-text-table.extractor';
 import {
-  IMPORT_ROW_LIMIT_OPTIONS,
+  importRowLimitOptions,
+  importSplitAsked,
   ImportExtractError,
   importRunRowLimit,
   type ImportRowLimit,
@@ -26,6 +27,7 @@ import {
   initialImportStageProgress,
   type ImportAnalysisStageKey,
 } from '../runs/import-run-state';
+import { ImportSplitStage } from '../split/import-split.rules';
 import { STAGING_IGNORED_TABLE_STATUSES, type StagingRunRecord } from '../staging/staging.types';
 import type { ImportAiWork } from './ai-estimate.port';
 import {
@@ -140,6 +142,8 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
     private readonly tables: ImportTableAnalysisService,
     private readonly cards: ImportDecisionCardsPort,
     private readonly uploads: ImportStoredSourcePort,
+    /** u2-10: «Dividir en 2» (§12.1); absent in unit specs. */
+    @Optional() private readonly split?: ImportSplitStage,
   ) {
     super();
   }
@@ -151,10 +155,18 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
     if (ctx.phase === 'after_ai') {
       // The AI lane handed its tables back (u4-02): E0–E2 already ran.
       for (const key of IMPORT_ANALYSIS_STAGES) await stage.skip(key);
-      return this.review(ctx.run.id, progress);
+      if (!importSplitAsked(ctx.run)) return this.review(ctx.run.id, progress);
+      const read = await this.runRecord(ctx);
+      return this.cutOrReview(read, progress, (await this.sourcesOf(read)).all, []);
     }
 
     const run = await this.runRecord(ctx);
+    if (importSplitAsked(run) && (await this.split?.isDivided(run))) {
+      // A worker killed after the cut: reading the file again would bring back
+      // to part 1 the rows that already are in part 2.
+      for (const key of IMPORT_ANALYSIS_STAGES) await stage.skip(key);
+      return this.cutOrReview(run, progress, (await this.sourcesOf(run)).all, []);
+    }
     const { selected, kept, all, unreadable, isStaged } = await this.sourcesOf(run);
 
     // `reading` counts bytes (its unit in `initialImportStageProgress`).
@@ -235,7 +247,8 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
         ),
         ...kept.filter((s) => !unreadable.has(s.id)).map((s) => s.row_count_estimate),
       ]);
-      if (rowLimit) {
+      // Asked to divide and it fits in two parts: everything is read, then cut.
+      if (rowLimit && !(importSplitAsked(run) && rowLimit.can_split === null)) {
         for (const key of ['classifying', 'relating', 'validating'] as const) await stage.skip(key);
         return finish(rowLimit);
       }
@@ -273,7 +286,8 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
       { ai_pages: aiWork.flatMap((w) => w.pages) },
       { aiPlanEnabled: aiWork.length ? await this.aiPlanEnabled(ctx) : true },
     );
-    if (lane.status === 'ready') return finish();
+    // With pages for the AI, the cut waits for the reading and counts its rows.
+    if (lane.status === 'ready') return this.cutOrReview(run, progress, kept, problems);
     return {
       status: 'needs_input',
       needs_input_reason: lane.reason,
@@ -281,6 +295,26 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
       stage_progress: progress,
       ...this.errorDetail(run, kept, problems),
     };
+  }
+
+  /**
+   * End of the analysis: with «Dividir» asked, part 2 is born here with its
+   * rows (§12.1 point 4). When the cut is impossible its card is open and the
+   * run waits in `needs_input(decisions)` with its rows and its original.
+   */
+  private async cutOrReview(
+    run: StagingRunRecord,
+    progress: StageProgress[],
+    kept: readonly FastLaneSourceRow[],
+    problems: readonly SourceProblem[],
+  ): Promise<ImportAnalysisResult> {
+    const cut = importSplitAsked(run) ? await this.split?.closeStructure({ id: run.id }) : undefined;
+    const rowLimit = cut?.kind === 'split' || cut?.kind === 'row_limit' ? cut.row_limit : undefined;
+    const detail = this.errorDetail(run, kept, problems, rowLimit);
+    if (cut?.kind === 'row_limit') {
+      return { status: 'needs_input', needs_input_reason: 'decisions', stage_progress: progress, ...detail };
+    }
+    return { ...(await this.review(run.id, progress)), ...detail };
   }
 
   /** `ready`, or `needs_input/decisions` while a blocking card is open (§13.2). */
@@ -395,7 +429,7 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
       kind: 'row_limit',
       table_id: null,
       impact: 'high',
-      options: [...IMPORT_ROW_LIMIT_OPTIONS],
+      options: importRowLimitOptions(limit),
       details: { ...limit },
     });
   }

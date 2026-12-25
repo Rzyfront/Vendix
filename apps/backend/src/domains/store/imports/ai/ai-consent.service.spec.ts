@@ -11,6 +11,7 @@ jest.mock('@common/services/s3.service', () => ({
 }));
 
 import { randomUUID } from 'node:crypto';
+import { importAiAcceptedMark } from '../analysis/import-analyze-ai.types';
 import { ImportAiLaneDispatcher } from '../analysis/import-ai-lane.dispatcher';
 import { pdfTextLaneOutcome } from '../extract/document/pdf-text-table.extractor';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
@@ -268,6 +269,8 @@ describe('AiConsentService (u4-04, §7.2 E2e, §8.3, §8.4)', () => {
       expect(result).toEqual({ revision: 4, status: 'analyzing', needs_input_reason: null });
       const after = fresh(w, run);
       expect(after.status).toBe('analyzing');
+      // u5-21: the sweep knows this acceptance even if Redis loses its job.
+      expect(after.ai_resume_job_id).toBe(importAiAcceptedMark(4, after.ai_pause_seq ?? 0, after.ai_consent.accepted_at));
       expect(after.ai_consent).toMatchObject({
         mode: 'range',
         ranges: [{ source_id: pdf.id, from: 1, to: 10 }],
@@ -395,6 +398,7 @@ describe('AiConsentService (u4-04, §7.2 E2e, §8.3, §8.4)', () => {
         'IMPORT_RUN_ENQUEUE_FAILED',
       );
       const after = fresh(w, run);
+      expect(fresh(w, run).ai_resume_job_id).toBeNull();
       expect(after.status).toBe('needs_input');
       expect(after.needs_input_reason).toBe('ai_consent');
       expect(after.ai_consent).toEqual({ estimate });
@@ -582,6 +586,20 @@ describe('AiConsentService (u4-04, §7.2 E2e, §8.3, §8.4)', () => {
       // all/range sin saldo → 409 y nada se encola.
       await expectError(asUser(AUTHOR, () => w.consent.read(run.public_id, { mode: 'all', revision: 3 })), 'IMPORT_AI_QUOTA_STILL_PAUSED');
       expect(w.queue.add).not.toHaveBeenCalled();
+    });
+
+    it('u4-08: saldo 0 con más de 50 páginas o más de 20 fotos → sin read_at_reset («todo» daría 422): hay que elegir', async () => {
+      const resets = new Date(Date.now() + 3_600_000).toISOString();
+      const empty = { windows: windows({ free: 0, resetsAt: resets }), topup: 0 };
+      const { view } = await viewWith(empty, 51);
+      expect(view.available_actions).toEqual(['buy_topup', 'skip_ai', 'manual_entry']);
+      expect((await viewWith(empty, 50)).view.available_actions).toContain('read_at_reset');
+
+      const w = build(empty);
+      const run = seedRun(w);
+      for (let i = 0; i < 21; i++) seedPhoto(w, run);
+      const photos = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+      expect(photos.available_actions).not.toContain('read_at_reset');
     });
 
     it('no alcanza → read_range con N precalculado, buy_topup y skip_ai', async () => {

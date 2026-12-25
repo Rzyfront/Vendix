@@ -377,15 +377,26 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
     const shape = (list: { sku: string; variants: { sku: string }[] }[]) =>
       list.map((p) => `${p.sku}: ${p.variants.map((v) => v.sku).sort().join(',')}`).sort();
     const saved = await productsOf(a, preview.map((g) => ({ sku: g.node.sku })));
-    // The writer keeps one product per name: the second shirt says so on its
-    // row instead of turning silently into a variant of the first.
-    const rejected = (await rowsOf(job)).filter((r) => r.status === 'error');
-    expect(rejected.map((r) => [r.row_number, r.errors[0].code])).toEqual([[2, 'PROD_DUP_001']]);
-    const expected = preview.map((g) => g.node).filter((node) => node.sku !== `${shirt.sku}-M`);
-    expect(expected).toHaveLength(preview.length - 1);
+    // The second shirt has its own SKU: another product, never silently a
+    // variant of the first nor a rejected row.
+    expect((await rowsOf(job)).filter((r) => r.status === 'error')).toEqual([]);
+    const expected = preview.map((g) => g.node);
     expect(shape(saved.map((p) => ({ sku: p.sku, variants: p.product_variants })))).toEqual(shape(expected));
     expect(saved.filter((p) => p.product_variants.length > 0).map((p) => p.sku)).toEqual([boot.sku]);
-    expect(await itemsOf(job, 'inventory_adjustments')).toHaveLength(rows.length - 2);
+    expect(await itemsOf(job, 'inventory_adjustments')).toHaveLength(rows.length - 1);
+  });
+
+  it('a new SKU under a name already in use is created, in the store and in the same file', async () => {
+    const [saved, second, third] = products(3);
+    await load(a, [saved]);
+    const job = await load(a, [{ ...second, name: saved.name }, { ...third, name: saved.name }]);
+    expect((await rowsOf(job)).map((r) => r.status)).toEqual(['valid', 'valid']);
+    const all = await productsOf(a, [saved, second, third]);
+    expect(all.map((p) => p.name)).toEqual([saved.name, saved.name, saved.name]);
+    const slugOf = (row: Data) => all.find((p) => p.sku === row.sku).slug as string;
+    expect(slugOf(second)).toBe(`${slugOf(saved)}-${(second.sku as string).toLowerCase()}`);
+    expect(slugOf(third)).toBe(`${slugOf(saved)}-${(third.sku as string).toLowerCase()}`);
+    expect(await itemsOf(job, 'inventory_adjustments')).toHaveLength(2);
   });
 
   it('a variant with an error does not change the shape of its product', async () => {

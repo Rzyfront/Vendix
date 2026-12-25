@@ -162,6 +162,17 @@ export async function settleRowOutcomes(tx: Db, run: Run): Promise<ImportRunTall
           AND o."row_number" BETWEEN (t."row_ledger" ->> 'first_row')::int AND (t."row_ledger" ->> 'last_row')::int)`,
   );
   await saveStagedRows(tx, run);
+  // Rows that count in the other part of «Dividir» (u2-10): here their numbers
+  // can only be of rows written by hand.
+  await importScopedExecuteRaw(
+    tx,
+    importScopedSql`DELETE FROM "import_row_outcomes" o
+      USING "import_tables" t
+      CROSS JOIN LATERAL jsonb_array_elements(COALESCE(t."row_ledger" -> 'other_part', '[]'::jsonb)) AS p(range)
+      WHERE o."run_id" = ${run.id} AND ${tenantSql(store, 'o')} AND t."run_id" = o."run_id" AND ${tenantSql(store, 't')}
+        AND t."source_id" = o."source_id" AND t."table_key" = o."table_key"
+        AND o."row_number" BETWEEN (p.range ->> 'from')::int AND (p.range ->> 'to')::int`,
+  );
   // What the file brought: every row of a retry is in its staging; of the
   // rest, every number between the first and the last one. The unique index
   // tells the rows that already have a result: a join would turn quadratic
@@ -179,10 +190,15 @@ export async function settleRowOutcomes(tx: Db, run: Run): Promise<ImportRunTall
         CROSS JOIN LATERAL jsonb_array_elements(COALESCE(t."row_ledger" -> 'discarded', '[]'::jsonb)) AS d(range)
         CROSS JOIN LATERAL generate_series((d.range ->> 'from')::int, (d.range ->> 'to')::int) AS g(n)
       ), received AS MATERIALIZED (
-        SELECT t."id" AS table_id, g.n AS row_number
+        (SELECT t."id" AS table_id, g.n AS row_number
         FROM tables t
         CROSS JOIN LATERAL generate_series((t."row_ledger" ->> 'first_row')::int, (t."row_ledger" ->> 'last_row')::int) AS g(n)
         WHERE NOT t.retry
+        EXCEPT ALL
+        SELECT t."id", g.n
+        FROM tables t
+        CROSS JOIN LATERAL jsonb_array_elements(COALESCE(t."row_ledger" -> 'other_part', '[]'::jsonb)) AS p(range)
+        CROSS JOIN LATERAL generate_series((p.range ->> 'from')::int, (p.range ->> 'to')::int) AS g(n))
         UNION ALL
         SELECT t."id", s."row_number"
         FROM tables t
