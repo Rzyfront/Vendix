@@ -126,7 +126,13 @@ export class MyProfileModulesComponent {
 
   readonly dirty = computed(() => this.touched().size > 0);
   /** The new modules stop being marked as new once the menu is saved. */
-  readonly hasNew = computed(() => this.canEdit() && this.newKeys().length > 0);
+  readonly hasNew = computed(() => {
+    if (!this.canEdit()) return false;
+    // Modules hidden by the industry or the store are not saved: nothing to keep.
+    const app = this.app();
+    const next = this.toSave(app, this.settings().config?.panel_ui?.[app] ?? {});
+    return this.newKeys().some((key) => key in next);
+  });
   /** Without a single module there would be nowhere to go. */
   readonly none = computed(() => this.emptyPanels().length > 0);
   /** Every edited panel is saved, not only the one on screen. */

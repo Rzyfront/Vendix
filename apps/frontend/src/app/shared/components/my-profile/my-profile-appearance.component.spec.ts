@@ -32,7 +32,13 @@ describe('QUI-1394 · «Apariencia» de Mi perfil', () => {
   let theme: jasmine.SpyObj<ThemeService>;
   let actions: Subject<unknown>;
 
-  async function setup({ owner = false, appType = 'STORE_ADMIN', vex = false } = {}) {
+  async function setup({
+    owner = false,
+    appType = 'STORE_ADMIN',
+    vex = false,
+    defaults = {} as Record<string, boolean>,
+    storeModules = {} as Record<string, boolean>,
+  } = {}) {
     updateUserSettings = jasmine.createSpy('updateUserSettings');
     actions = new Subject();
     theme = jasmine.createSpyObj('ThemeService', {
@@ -47,7 +53,7 @@ describe('QUI-1394 · «Apariencia» de Mi perfil', () => {
       providers: [
         provideZonelessChangeDetection(),
         { provide: Actions, useFactory: () => new Actions(actions as never) },
-        { provide: AuthService, useValue: { getSettings: () => of({ data: stored }) } },
+        { provide: AuthService, useValue: { getSettings: () => of({ data: { ...stored, default_panel_ui: { STORE_ADMIN: defaults } } }) } },
         {
           provide: AuthFacade,
           useValue: {
@@ -55,7 +61,7 @@ describe('QUI-1394 · «Apariencia» de Mi perfil', () => {
             adminFlag: signal(false),
             userSettings: signal({ app_type: appType }),
             userIndustries: signal([]),
-            storeSettings: signal(null),
+            storeSettings: signal({ panel_ui: { STORE_ADMIN: storeModules } }),
             setDefaultPanelUi: () => undefined,
             updateUserSettings,
           },
@@ -186,6 +192,14 @@ describe('QUI-1394 · «Apariencia» de Mi perfil', () => {
     expect(panel_ui.STORE_ADMIN.pos).toBeTrue();
     expect(panel_ui.STORE_ADMIN.orders).toBeTrue();
     expect(panel_ui.ORG_ADMIN).toBeUndefined();
+  });
+
+  it('un módulo nuevo se puede guardar, salvo que la tienda lo oculte', async () => {
+    const defaults = { products: true };
+    expect((await setup({ owner: true, defaults })).button('Guardar cambios')!.disabled).toBeFalse();
+    TestBed.resetTestingModule();
+    const hidden = await setup({ owner: true, defaults, storeModules: { products: false } });
+    expect(hidden.button('Guardar cambios')!.disabled).toBeTrue();
   });
 
   it('no deja guardar vacío el menú de un panel que ya no está en pantalla', async () => {

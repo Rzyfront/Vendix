@@ -9,7 +9,12 @@
         <app-icon class="text-primary-on-tint" name="smartphone" [size]="18" />
         Este dispositivo
       </h2>
-      <p class="text-sm text-text-secondary">{{ deviceStatus() }}</p>
+      <p class="text-sm text-text-secondary">
+        @if (deviceActive()) {
+          <strong class="font-semibold text-primary-on-tint">Activado.</strong>
+        }
+        {{ deviceStatus() }}
+      </p>
       @if (canActivateDevice()) {
         <app-button size="sm" variant="primary" [loading]="activating()" (clicked)="activateDevice()">
           Activar avisos en este dispositivo

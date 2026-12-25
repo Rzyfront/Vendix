@@ -85,7 +85,7 @@ export class MyNotificationsComponent implements OnInit {
       return 'Bloqueado. Habilita las notificaciones de este sitio en la configuración del navegador y recarga la página.';
     }
     if (this.deviceActive()) {
-      return 'Activo en este dispositivo.';
+      return 'Te llegan aunque no tengas Vendix abierto.';
     }
     if (this.permission() === 'granted') {
       return 'Permiso concedido, falta activar los avisos en este dispositivo.';

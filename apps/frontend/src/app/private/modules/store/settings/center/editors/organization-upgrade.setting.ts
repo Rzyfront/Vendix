@@ -11,6 +11,7 @@ import { DialogService } from '../../../../../../shared/components/dialog/dialog
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { SettingRowComponent } from '../components/setting-row.component';
 import { SettingsGroupComponent } from '../components/settings-group.component';
+import { SettingsDraftService } from '../settings-draft.service';
 
 /**
  * QUI-1394 · Turning a one-store account into an organization changes the
@@ -45,6 +46,7 @@ export class OrganizationUpgradeSetting {
   private readonly environment = inject(EnvironmentSwitchService);
   private readonly dialog = inject(DialogService);
   private readonly toast = inject(ToastService);
+  private readonly drafts = inject(SettingsDraftService);
 
   protected readonly busy = signal(false);
   protected readonly offered = computed(() => {
@@ -66,6 +68,10 @@ export class OrganizationUpgradeSetting {
     if (!confirmed) return;
 
     this.busy.set(true);
+    if (!(await this.settleDraft())) {
+      this.busy.set(false);
+      return;
+    }
     try {
       await firstValueFrom(this.context.upgradeAccountType());
     } catch (error: unknown) {
@@ -74,9 +80,32 @@ export class OrganizationUpgradeSetting {
       return;
     }
     this.toast.success('Tu cuenta ya es una organización.');
+    // Already answered: a reload must not ask again.
+    this.drafts.discard();
     // The new account type reaches the session with the new environment.
     const switched = await this.environment.performEnvironmentSwitch('ORG_ADMIN').catch(() => false);
     this.busy.set(false);
     if (!switched) window.location.reload();
+  }
+
+  /**
+   * The switch destroys this page before `settingsLeaveGuard` can ask about the
+   * store form above. `false` = stay, with the changes still on screen; without
+   * saving they are dropped only once the account is converted.
+   */
+  private async settleDraft(): Promise<boolean> {
+    if (!this.drafts.dirty()) return true;
+    const choice = await this.dialog.confirmChoice({
+      title: 'Cambios sin guardar',
+      message: '¿Quieres guardarlos antes de convertir tu cuenta?',
+      confirmText: 'Guardar y convertir',
+      cancelText: 'Convertir sin guardar',
+    });
+    if (choice !== 'confirm') return choice === 'cancel';
+    if (!this.drafts.valid()) {
+      this.toast.warning('Corrige los datos marcados para guardar');
+      return false;
+    }
+    return this.drafts.save();
   }
 }
