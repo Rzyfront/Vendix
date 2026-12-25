@@ -616,6 +616,20 @@ const RULES: Record<string, Rule> = {
         ) &&
           !!read(obs, 'export', 'export_report').s3_key)),
   },
+  'importar-datos': {
+    tool: 'import_status',
+    id: 'public_id',
+    identity: (d) => d.public_id,
+    required: ['public_id'],
+    effects: [['confirm', 'import_confirm']],
+    predicate: (d) => {
+      const loaded = record(d.result);
+      return (
+        (d.status === 'completed' || d.status === 'partial') &&
+        (positive(loaded.created) || positive(loaded.updated))
+      );
+    },
+  },
   ...Object.fromEntries(
     (
       [
