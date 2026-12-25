@@ -228,6 +228,66 @@ describe('TableSessionPageComponent waiter delivery', () => {
     expect(kitchen.markDelivered).not.toHaveBeenCalled();
   });
 
+  describe('QUI-1396: respuesta inmediata sin adelantar existencias', () => {
+    it('un plato ya descontado en cocina se ve entregado al tocar y vuelve atrás si se rechaza', () => {
+      const dish = item(101, false);
+      const response = new Subject<TableSession>();
+      api.markItemDelivered.and.returnValue(response.asObservable());
+      component.session.set(session([dish]));
+
+      component.markDelivered(dish);
+      expect(component.isDelivered(dish)).toBeTrue();
+      expect(component.canDeliver(dish)).toBeFalse();
+
+      response.error('No se pudo entregar');
+      expect(component.isDelivered(dish)).toBeFalse();
+      expect(component.canDeliver(dish)).toBeTrue();
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(toast.error).toHaveBeenCalled();
+    });
+
+    it('un producto que descuenta existencias al entregarse espera al servidor', () => {
+      const drink = { ...item(102, false), inventory_consumed_at_fire: false };
+      const response = new Subject<TableSession>();
+      api.markItemDelivered.and.returnValue(response.asObservable());
+      component.session.set(session([drink]));
+
+      component.markDelivered(drink);
+      expect(component.isDelivered(drink)).toBeFalse();
+      expect(component.deliveringItemId()).toBe(102);
+    });
+
+    it('varios avisos del mismo cobro piden los pagos dos veces como máximo y queda lo último', () => {
+      const calls: Subject<any[]>[] = [];
+      Object.assign(api, {
+        listPayments: jasmine.createSpy('listPayments').and.callFake(() => {
+          const call = new Subject<any[]>();
+          calls.push(call);
+          return call;
+        }),
+      });
+      for (let i = 0; i < 4; i++) component.loadPendingPayments(7, { silent: true });
+      expect(calls.length).toBe(1);
+
+      calls[0].next([]);
+      expect(calls.length).toBe(2);
+      calls[1].next([{ id: 1, state: 'pending' }]);
+      expect(calls.length).toBe(2);
+      expect(component.pendingPayments().length).toBe(1);
+    });
+
+    it('si la lectura de pagos falla, el siguiente aviso vuelve a pedirla', () => {
+      const listPayments = jasmine
+        .createSpy('listPayments')
+        .and.returnValues(throwError(() => 'sin red'), of([{ id: 1, state: 'pending' }]));
+      Object.assign(api, { listPayments });
+      component.loadPendingPayments(7, { silent: true });
+      component.loadPendingPayments(7, { silent: true });
+      expect(listPayments).toHaveBeenCalledTimes(2);
+      expect(component.pendingPayments().length).toBe(1);
+    });
+  });
+
   it('offers prepared delivery only after kitchen marks the item ready, regardless of takeaway', () => {
     for (const isTakeaway of [true, false]) {
       for (const status of ['pending', 'in_preparation', 'ready', 'delivered', 'cancelled', 'expired'] as const) {
