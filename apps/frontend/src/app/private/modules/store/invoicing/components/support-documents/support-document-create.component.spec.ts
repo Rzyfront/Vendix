@@ -11,6 +11,9 @@ import { ToastService } from '../../../../../../shared/components/toast/toast.se
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import type {
   PurchaseOrderSupportDraft,
+  SupportClosedDeclaration,
+  SupportDocumentDetail,
+  SupportFormOptions,
   SupportMissingField,
 } from '../../interfaces/support-document.interface';
 
@@ -78,16 +81,35 @@ describe('SupportDocumentCreateComponent — OC mode (QUI-684)', () => {
     ...overrides,
   });
 
+  const formOptions: SupportFormOptions = {
+    auto_emit: false,
+    accounts: [{ code: '513595', name: 'Otros servicios' }],
+    withholding_concepts: [
+      { id: 7, name: 'Servicios', withholding_type: 'retefuente', rate: 0.04, min_base: 0 },
+    ],
+  };
+
   let service: {
     getPurchaseOrderDraft: jasmine.Spy;
     createFromPurchaseOrder: jasmine.Spy;
     create: jasmine.Spy;
+    update: jasmine.Spy;
+    uploadAttachment: jasmine.Spy;
+    getFormOptions: jasmine.Spy;
+    getSupplierReadiness: jasmine.Spy;
+    getClosedDeclarations: jasmine.Spy;
   };
   let suppliers: { getSuppliers: jasmine.Spy; getSupplierById: jasmine.Spy; updateSupplier: jasmine.Spy };
 
   const setup = (
     draft: PurchaseOrderSupportDraft | null,
     purchaseOrderId: number | null = 9,
+    manual: {
+      options?: Partial<SupportFormOptions>;
+      missing?: SupportMissingField[];
+      closed?: SupportClosedDeclaration[];
+      inputs?: Record<string, unknown>;
+    } = {},
   ): ComponentFixture<SupportDocumentCreateComponent> => {
     service = {
       getPurchaseOrderDraft: jasmine
@@ -99,6 +121,19 @@ describe('SupportDocumentCreateComponent — OC mode (QUI-684)', () => {
           of({ success: true, data: { id: 1, emission: { attempted: true, success: true, status: 'accepted' } } }),
         ),
       create: jasmine.createSpy('create').and.returnValue(of({ success: true, data: { id: 2 } })),
+      update: jasmine.createSpy('update').and.returnValue(of({ success: true, data: { id: 30 } })),
+      uploadAttachment: jasmine.createSpy('uploadAttachment').and.returnValue(of({ success: true })),
+      getFormOptions: jasmine
+        .createSpy('getFormOptions')
+        .and.returnValue(of({ success: true, data: { ...formOptions, ...manual.options } })),
+      getSupplierReadiness: jasmine
+        .createSpy('getSupplierReadiness')
+        .and.returnValue(
+          of({ success: true, data: { ready: !manual.missing, missing: manual.missing ?? [] } }),
+        ),
+      getClosedDeclarations: jasmine
+        .createSpy('getClosedDeclarations')
+        .and.returnValue(of({ success: true, data: manual.closed ?? [] })),
     };
     suppliers = {
       getSuppliers: jasmine.createSpy('getSuppliers').and.returnValue(of({ data: [] })),
@@ -114,7 +149,11 @@ describe('SupportDocumentCreateComponent — OC mode (QUI-684)', () => {
         { provide: SuppliersService, useValue: suppliers },
         {
           provide: ToastService,
-          useValue: { success: jasmine.createSpy('success'), error: jasmine.createSpy('error') },
+          useValue: {
+            success: jasmine.createSpy('success'),
+            error: jasmine.createSpy('error'),
+            warning: jasmine.createSpy('warning'),
+          },
         },
         {
           provide: CurrencyFormatService,
@@ -133,6 +172,9 @@ describe('SupportDocumentCreateComponent — OC mode (QUI-684)', () => {
     });
     const fixture = TestBed.createComponent(SupportDocumentCreateComponent);
     fixture.componentRef.setInput('purchaseOrderId', purchaseOrderId);
+    for (const [name, value] of Object.entries(manual.inputs ?? {})) {
+      fixture.componentRef.setInput(name, value);
+    }
     fixture.componentRef.setInput('isOpen', true);
     fixture.detectChanges();
     fixture.detectChanges();
@@ -434,7 +476,8 @@ describe('SupportDocumentCreateComponent — OC mode (QUI-684)', () => {
     expect(suppliers.getSuppliers).toHaveBeenCalled();
     expect(c.isPoMode()).toBeFalse();
     expect(text(f)).toContain('Tipo de documento');
-    expect(text(f)).not.toContain('Forma de pago');
+    expect(text(f)).toContain('Forma de pago');
+    expect(text(f)).toContain('Medio de pago');
     expect(text(f)).toContain('Si pagas honorarios o arriendo, revisa antes esa retención');
 
     c.form.patchValue({ supplier_id: 5 });
@@ -445,5 +488,152 @@ describe('SupportDocumentCreateComponent — OC mode (QUI-684)', () => {
     expect(service.createFromPurchaseOrder).not.toHaveBeenCalled();
     expect(service.create).toHaveBeenCalledTimes(1);
     expect(service.create.calls.mostRecent().args[0].emit_immediately).toBeUndefined();
+  });
+
+  // ── Alta manual, corrección y nota de ajuste (QUI-1382) ──
+  const flush = () => new Promise((resolve) => setTimeout(resolve));
+  const fill = (c: SupportDocumentCreateComponent) => {
+    c.form.patchValue({ supplier_id: 5 });
+    c.addItem();
+    c.itemsArray
+      .at(0)
+      .patchValue({ description: 'Servicio', quantity: 2, unit_price: 500, tax_rate: 19 });
+  };
+
+  it('dice qué le falta al proveedor, abre su ficha y no deja crear', () => {
+    const f = setup(null, null, {
+      missing: [
+        {
+          code: 'SUPPLIER_ADDRESS_REQUIRED',
+          field: 'supplier.address_line1',
+          label: 'El proveedor no tiene dirección',
+          target: 'supplier',
+        },
+      ],
+    });
+    const c = f.componentInstance;
+    fill(c);
+    f.detectChanges();
+
+    expect(text(f)).toContain('El proveedor no tiene dirección');
+    expect(c.submitDisabled()).toBeTrue();
+    c.completeSupplier();
+    expect(suppliers.getSupplierById).toHaveBeenCalledWith(5);
+    expect(c.supplierModalOpen()).toBeTrue();
+  });
+
+  it('calcula IVA, retención y neto, y envía los conceptos elegidos', () => {
+    const f = setup(null, null);
+    const c = f.componentInstance;
+    fill(c);
+    c.form.patchValue({ withholding_mode: 'choose', expense_account_code: '513595' });
+    c.form.patchValue({ withholding_pick: 7 });
+
+    expect(c.totals()).toEqual({ subtotal: 1000, tax: 190, total: 1190, payable: 1150 });
+    c.onSubmit();
+    c.onSubmit();
+
+    const [dto] = service.create.calls.mostRecent().args;
+    expect(service.create).toHaveBeenCalledTimes(1);
+    expect(dto).toEqual(
+      jasmine.objectContaining({
+        payment_form: '1',
+        payment_means_code: '10',
+        expense_account_code: '513595',
+        withholding_concept_ids: [7],
+      }),
+    );
+    expect(dto.client_request_id).toBeTruthy();
+    expect(dto.items[0].taxes).toEqual([{ tax_name: 'IVA', tax_rate: 19, tax_type: 'iva' }]);
+  });
+
+  it('con el envío automático crea y envía en un paso', () => {
+    const f = setup(null, null, { options: { auto_emit: true } });
+    fill(f.componentInstance);
+    expect(f.componentInstance.submitLabel()).toBe('Crear y enviar a la DIAN');
+    f.componentInstance.onSubmit();
+    expect(service.create.calls.mostRecent().args[0].emit_immediately).toBeTrue();
+  });
+
+  it('un adjunto que falla no deshace el documento guardado', async () => {
+    const f = setup(null, null);
+    const c = f.componentInstance;
+    fill(c);
+    c.onFile(new File(['x'], 'cuenta.pdf', { type: 'application/pdf' }));
+    service.uploadAttachment.and.returnValue(throwError(() => new Error('S3')));
+    const created: unknown[] = [];
+    c.created.subscribe((value) => created.push(value));
+
+    c.onSubmit();
+    await flush();
+
+    expect(service.uploadAttachment).toHaveBeenCalledWith(2, jasmine.any(File));
+    expect(created.length).toBe(1);
+    expect(c.isOpen()).toBeFalse();
+  });
+
+  it('corregir un rechazado carga sus datos y usa la ruta de corrección', () => {
+    const editing = {
+      id: 30,
+      status: 'rejected',
+      invoice_type: 'support_document',
+      supplier_id: 5,
+      issue_date: '2026-12-10T00:00:00.000Z',
+      payment_form: '2',
+      payment_means_code: '47',
+      due_date: '2026-12-30T00:00:00.000Z',
+      supplier_withholdings: [{ concept_id: 7, name: 'Servicios', rate: 0.04, base: 1000, amount: 40 }],
+      invoice_items: [
+        { id: 1, description: 'Flete', quantity: 1, unit_price: '1000.00', discount_amount: '0', tax_amount: '190.00' },
+      ],
+      invoice_taxes: [{ tax_name: 'IVA', tax_rate: '19.00', tax_type: 'iva' }],
+    } as unknown as SupportDocumentDetail;
+    const f = setup(null, null, { inputs: { editing } });
+    const c = f.componentInstance;
+
+    expect(c.modalTitle()).toBe('Corregir documento soporte');
+    expect(c.totals()).toEqual({ subtotal: 1000, tax: 190, total: 1190, payable: 1150 });
+    c.removeWithholding(7);
+    c.onSubmit();
+
+    expect(service.create).not.toHaveBeenCalled();
+    const [id, dto, rejected] = service.update.calls.mostRecent().args;
+    expect([id, rejected]).toEqual([30, true]);
+    expect(dto).toEqual(
+      jasmine.objectContaining({
+        supplier_id: 5,
+        due_date: '2026-12-30',
+        payment_form: '2',
+        withholding_concept_ids: [],
+      }),
+    );
+  });
+
+  it('la nota de ajuste avisa las declaraciones cerradas y no pide retención', () => {
+    const f = setup(null, null, {
+      inputs: { adjustmentOf: { id: 100, invoice_number: 'DS100', supplier_id: 5 } },
+      closed: [
+        {
+          id: 1,
+          declaration_type: 'withholding',
+          status: 'submitted',
+          period_start: '2026-11-01T00:00:00.000Z',
+          period_end: '2026-11-30T00:00:00.000Z',
+        },
+      ],
+    });
+    f.detectChanges();
+    const c = f.componentInstance;
+
+    expect(service.getClosedDeclarations).toHaveBeenCalledWith(100);
+    expect(text(f)).toContain('Retención en la fuente');
+    c.addItem();
+    c.itemsArray.at(0).patchValue({ description: 'Devolución', quantity: 1, unit_price: 100 });
+    c.onSubmit();
+
+    const [dto] = service.create.calls.mostRecent().args;
+    expect(dto.related_invoice_id).toBe(100);
+    expect(dto.withholding_concept_ids).toBeUndefined();
+    expect(dto.withholding_amount).toBeUndefined();
   });
 });

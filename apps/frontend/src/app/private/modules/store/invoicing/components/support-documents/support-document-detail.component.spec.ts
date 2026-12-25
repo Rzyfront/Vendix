@@ -65,6 +65,8 @@ describe('SupportDocumentDetailComponent — acciones según el estado', () => {
     getDianStatus: jasmine.Spy;
     voidDocument: jasmine.Spy;
     cancelDocument: jasmine.Spy;
+    confirm: jasmine.Spy;
+    uploadAttachment: jasmine.Spy;
   };
   let invoicing: {
     validateInvoice: jasmine.Spy;
@@ -84,6 +86,10 @@ describe('SupportDocumentDetailComponent — acciones según el estado', () => {
       cancelDocument: jasmine
         .createSpy('cancelDocument')
         .and.returnValue(of({ success: true, data: { ...doc, status: 'cancelled' } })),
+      confirm: jasmine
+        .createSpy('confirm')
+        .and.returnValue(of({ success: true, data: { invoice: doc, outcome: 'accepted' } })),
+      uploadAttachment: jasmine.createSpy('uploadAttachment').and.returnValue(of({ success: true })),
     };
     invoicing = {
       validateInvoice: jasmine
@@ -109,7 +115,12 @@ describe('SupportDocumentDetailComponent — acciones según el estado', () => {
         { provide: DialogService, useValue: dialog },
         {
           provide: ToastService,
-          useValue: { success: jasmine.createSpy('success'), error: jasmine.createSpy('error') },
+          useValue: {
+            success: jasmine.createSpy('success'),
+            error: jasmine.createSpy('error'),
+            info: jasmine.createSpy('info'),
+            warning: jasmine.createSpy('warning'),
+          },
         },
         {
           provide: CurrencyFormatService,
@@ -314,7 +325,10 @@ describe('SupportDocumentDetailComponent — acciones según el estado', () => {
     expect(query(fixture, 'notes-section')).toBeNull();
   });
 
-  it('«Emitir a la DIAN» solo aparece en borrador o validado', () => {
+  it('«Emitir a la DIAN» aparece en borrador y validado; el rechazado se reenvía', () => {
+    expect(
+      query(setup(baseDocument({ status: 'rejected' })), 'action-emit')?.textContent,
+    ).toContain('Reenviar a la DIAN');
     expect(query(setup(baseDocument({ status: 'draft' })), 'action-emit')).not.toBeNull();
     expect(query(setup(baseDocument({ status: 'validated' })), 'action-emit')).not.toBeNull();
     expect(query(setup(baseDocument({ status: 'accepted' })), 'action-emit')).toBeNull();
@@ -359,11 +373,11 @@ describe('SupportDocumentDetailComponent — acciones según el estado', () => {
     expect(text(fixture)).toContain('FAB10a');
   });
 
-  it('el PDF se oculta en la nota de ajuste y se ofrece en el documento soporte', () => {
+  it('el PDF se ofrece en el documento soporte y en su nota de ajuste', () => {
     expect(query(setup(baseDocument()), 'action-pdf')).not.toBeNull();
     expect(
       query(setup(baseDocument({ invoice_type: 'support_adjustment_note' as never })), 'action-pdf'),
-    ).toBeNull();
+    ).not.toBeNull();
   });
 
   it('«Descargar PDF» pide la URL firmada al endpoint de la factura', () => {
@@ -406,5 +420,60 @@ describe('SupportDocumentDetailComponent — acciones según el estado', () => {
     const cells = query(fixture, 'fiscal-cells')?.textContent ?? '';
     expect(cells).toContain('Transmisión');
     expect(cells).toContain('Aceptado por la DIAN');
+  });
+
+  it('rechazado: «Corregir» entrega el documento al formulario (QUI-1382)', () => {
+    const doc = baseDocument({ status: 'rejected' });
+    const fixture = setup(doc);
+    const edited: SupportDocumentDetail[] = [];
+    fixture.componentInstance.edit.subscribe((value) => edited.push(value));
+
+    expect(query(fixture, 'action-edit')?.textContent).toContain('Corregir');
+    fixture.componentInstance.requestEdit();
+
+    expect(edited).toEqual([doc]);
+    expect(fixture.componentInstance.isOpen()).toBeFalse();
+  });
+
+  it('una nota de ajuste rechazada se reenvía o se anula, no se corrige', () => {
+    const fixture = setup(
+      baseDocument({ status: 'rejected', invoice_type: 'support_adjustment_note' as never }),
+    );
+    expect(query(fixture, 'action-edit')).toBeNull();
+    expect(query(fixture, 'action-emit')).not.toBeNull();
+  });
+
+  it('en proceso: consulta el estado y no deja reenviar', () => {
+    const fixture = setup(baseDocument({ status: 'sent' }));
+    expect(query(fixture, 'in-process')?.textContent).toContain('procesando');
+    expect(query(fixture, 'action-emit')).toBeNull();
+
+    fixture.componentInstance.confirmStatus();
+
+    expect(service.confirm).toHaveBeenCalledOnceWith(100);
+    expect(invoicing.sendInvoice).not.toHaveBeenCalled();
+    expect(service.getById).toHaveBeenCalledTimes(2);
+  });
+
+  it('no recibido: lo dice así, sin llamarlo rechazo', () => {
+    const fixture = setup(
+      baseDocument({ status: 'rejected', dian_status: 'error' } as Partial<SupportDocumentDetail>),
+    );
+    expect(query(fixture, 'doc-status')?.textContent).toContain('No recibido');
+    expect(query(fixture, 'not-received')).not.toBeNull();
+    expect(query(fixture, 'dian-rejection')).toBeNull();
+  });
+
+  it('muestra cada retención y lo que se le paga al proveedor', () => {
+    const fixture = setup(
+      baseDocument({
+        withholding_amount: 40,
+        supplier_withholdings: [
+          { concept_id: 7, name: 'Servicios 4 %', rate: 0.04, base: 1000, amount: 40 },
+        ],
+      }),
+    );
+    expect(text(fixture)).toContain('Servicios 4 %');
+    expect(text(fixture)).toContain('$960');
   });
 });

@@ -481,7 +481,12 @@ const DUE_DATE_CODES = new Set(['DUE_DATE_REQUIRED', 'DUE_DATE_BEFORE_ISSUE']);
                 [disabled]="submitting()"
               ></app-selector>
             }
-            @if (choosingWithholdings()) {
+            @if (!choosingWithholdings()) {
+              <p class="text-xs text-text-secondary" role="note">
+                Si tu tienda es agente de retención, al emitir se calcula con tu concepto de «Compras», si lo tienes activo.
+                Si pagas honorarios o arriendo, revisa antes esa retención con tu contador.
+              </p>
+            } @else {
               @if (withholdingOptions().length > 0) {
                 <app-selector
                   size="lg"

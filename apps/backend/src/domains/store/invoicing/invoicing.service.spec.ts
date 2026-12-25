@@ -76,7 +76,9 @@ describe('InvoicingService support adjustment notes', () => {
           invoice_type: 'support_document',
           status: 'accepted',
           cufe: 'original-cuds',
+          total_amount: 1000,
         }),
+        aggregate: jest.fn().mockResolvedValue({ _sum: { total_amount: null } }),
         create: jest.fn().mockImplementation(({ data }) => ({
           id: 200,
           invoice_number: data.invoice_number,
@@ -303,6 +305,81 @@ describe('InvoicingService support adjustment notes', () => {
       }),
     );
     expect(result.related_invoice_id).toBe(100);
+  });
+
+  // QUI-1382
+  describe('datos propios del documento soporte', () => {
+    const original = {
+      id: 100,
+      invoice_number: 'DS100',
+      invoice_type: 'support_document',
+      status: 'accepted',
+      cufe: 'original-cuds',
+      total_amount: 1000,
+      expense_account_code: '519595',
+    };
+    const document: CreateInvoiceDto = {
+      ...dto,
+      invoice_type: 'support_document',
+      related_invoice_id: undefined,
+    };
+    const concept = {
+      id: 7,
+      code: 'RF',
+      name: 'Servicios',
+      withholding_type: 'retefuente',
+      account_code: null,
+      rate: 0.04,
+      min_uvt_threshold: 0,
+      official_code: null,
+      official_since: null,
+    };
+    const run = (service: InvoicingService, body: CreateInvoiceDto) =>
+      RequestContextService.run(requestContext, () => service.create(body));
+
+    it('guarda las retenciones elegidas sin contarlas todavía en la declaración', async () => {
+      const persistWithholdingLines = jest.fn();
+      const { service, prisma } = createService({
+        prisma: { withholding_concepts: { findMany: jest.fn().mockResolvedValue([concept]) } },
+        withholdingFlow: { persistWithholdingLines },
+      });
+      await run(service, { ...document, withholding_concept_ids: [7] });
+      const { data } = prisma.invoices.create.mock.calls[0][0];
+      expect(data.supplier_withholdings).toEqual([
+        expect.objectContaining({ concept_id: 7, base: 1000, amount: 40, name: 'Servicios' }),
+      ]);
+      expect(Number(data.withholding_amount)).toBe(40);
+      expect(persistWithholdingLines).not.toHaveBeenCalled();
+    });
+
+    it('un concepto de otra tienda no gasta número', async () => {
+      const { service, generator } = createService({
+        prisma: { withholding_concepts: { findMany: jest.fn().mockResolvedValue([]) } },
+      });
+      await expect(
+        run(service, { ...document, withholding_concept_ids: [7] }),
+      ).rejects.toMatchObject({ errorCode: 'INVOICING_WITHHOLDING_002' });
+      expect(generator.generateNextNumber).not.toHaveBeenCalled();
+    });
+
+    it('la nota de ajuste lleva la cuenta del original', async () => {
+      const { service, prisma } = createService();
+      prisma.invoices.findFirst.mockResolvedValue(original);
+      await run(service, dto);
+      expect(prisma.invoices.create.mock.calls[0][0].data.expense_account_code).toBe('519595');
+    });
+
+    it('entre todas las notas no se ajusta más que el total del original', async () => {
+      const { service, prisma, generator } = createService();
+      prisma.invoices.findFirst.mockResolvedValue(original);
+      prisma.invoices.aggregate = jest
+        .fn()
+        .mockResolvedValue({ _sum: { total_amount: 600 } });
+      await expect(run(service, dto)).rejects.toMatchObject({
+        errorCode: 'INVOICING_VALIDATE_001',
+      });
+      expect(generator.generateNextNumber).not.toHaveBeenCalled();
+    });
   });
 
   describe('findAll retry_status', () => {

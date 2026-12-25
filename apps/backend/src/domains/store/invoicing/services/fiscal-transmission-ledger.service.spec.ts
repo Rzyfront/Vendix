@@ -97,6 +97,39 @@ describe('FiscalTransmissionLedgerService', () => {
     ).rejects.toMatchObject({ errorCode: 'FISCAL_IDEMPOTENCY_CONFLICT' });
   });
 
+  // QUI-1382: el documento soporte rechazado se corrige y conserva su fila.
+  it('accepts a corrected payload only when the transmission was rejected', async () => {
+    const row = (transmission_status: string) => ({
+      id: 100,
+      request_hash: 'original',
+      transmission_status,
+      retry_count: 0,
+    });
+    const send = (transmission_status: string) => {
+      const update = jest.fn(({ data }) => Promise.resolve({ id: 100, ...data }));
+      const { service } = createService({
+        fiscal_transmissions: {
+          findFirst: jest.fn().mockResolvedValue(row(transmission_status)),
+          create: jest.fn(),
+          update,
+        },
+        fiscal_evidences: { createMany: jest.fn() },
+      });
+      return service.ensureInvoiceTransmission({
+        invoice,
+        provider_data: { total: 200 },
+        allow_corrected_payload: true,
+      });
+    };
+
+    const corrected = await send('rejected');
+    expect(corrected).toMatchObject({ id: 100, transmission_status: 'queued' });
+    expect(corrected.request_hash).not.toBe('original');
+    await expect(send('queued')).rejects.toMatchObject({
+      errorCode: 'FISCAL_IDEMPOTENCY_CONFLICT',
+    });
+  });
+
   // Reproduce el defecto reportado: un documento expedido bajo contingencia
   // (Anexo Técnico 1.9 §12.2) queda con `contingency_type` vacío en el primer
   // intento y `'04'` en el reintento que declara la contingencia — es el ÚNICO

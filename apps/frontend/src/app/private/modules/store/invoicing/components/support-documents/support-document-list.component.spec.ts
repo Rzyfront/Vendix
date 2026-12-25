@@ -91,6 +91,6 @@ describe('SupportDocumentListComponent — OC de origen, proveedor y colores (QU
     const list = setup();
 
     expect(list.getStatusLabel('validated')).toBe('Validado');
-    expect(list.getStatusLabel('sent')).toBe('Enviado');
+    expect(list.getStatusLabel('sent')).toBe('En proceso');
   });
 });

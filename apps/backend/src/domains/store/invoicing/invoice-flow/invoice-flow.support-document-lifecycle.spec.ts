@@ -294,3 +294,111 @@ describe('InvoiceFlowService.getDianStatus — consulta en vivo por CUDS', () =>
     expect(body(error).message).toContain('ETIMEDOUT dian');
   });
 });
+
+describe('InvoiceFlowService.confirmSupportDocument — documento en proceso (QUI-1382)', () => {
+  const HOUR = 60 * 60 * 1000;
+  const inProcess = (overrides: InvoiceRow = {}): InvoiceRow => ({
+    id: 9,
+    organization_id: 1,
+    store_id: 2,
+    invoice_number: 'DS100',
+    invoice_type: 'support_document',
+    status: 'sent',
+    dian_status: 'pending',
+    sent_at: new Date(Date.now() - HOUR),
+    cufe: 'cuds-abc',
+    provider_response: { provider_data: { dian_status_code: '98' } },
+    ...overrides,
+  });
+
+  const setup = (invoice: InvoiceRow, status: Record<string, unknown>, claimed = true) => {
+    const provider = {
+      checkStatus: jest.fn().mockResolvedValue({ tracking_id: 't', ...status }),
+      sendSupportDocument: jest.fn(),
+    };
+    const updateMany = jest.fn().mockResolvedValue({ count: 1 });
+    const prisma = {
+      invoices: { findFirst: jest.fn().mockResolvedValue(invoice), updateMany },
+    };
+    const ledger = {
+      findInvoiceTransmission: jest.fn().mockResolvedValue({ id: 800 }),
+      claimAcceptance: jest.fn().mockResolvedValue(claimed),
+      markError: jest.fn(),
+      markRejected: jest.fn(),
+    };
+    const none = {} as never;
+    const service = new InvoiceFlowService(
+      prisma as never,
+      { resolve: jest.fn().mockResolvedValue(provider) } as never,
+      none, none, ledger as never, none, none, none, none, none, none, none,
+    );
+    const apply = jest
+      .spyOn(service as never, 'applyDianAcceptance' as never)
+      .mockResolvedValue({ ...invoice, status: 'accepted' } as never);
+    jest
+      .spyOn(service as never, 'resolveWithholdingBatches' as never)
+      .mockResolvedValue([] as never);
+    return { service, provider, ledger, updateMany, apply };
+  };
+
+  it('aceptado: aplica el resultado una vez y nunca vuelve a enviar', async () => {
+    const { service, provider, apply } = setup(inProcess(), {
+      status: 'accepted',
+      provider_data: { dian_status_code: '00' },
+    });
+    await expect(service.confirmSupportDocument(9)).resolves.toMatchObject({ outcome: 'accepted' });
+    expect(apply).toHaveBeenCalledTimes(1);
+    expect(provider.sendSupportDocument).not.toHaveBeenCalled();
+  });
+
+  it('dos consultas a la vez: la que pierde la reserva no contabiliza', async () => {
+    const { service, apply } = setup(
+      inProcess(),
+      { status: 'accepted', provider_data: { dian_status_code: '00' } },
+      false,
+    );
+    const error = await captureError(service.confirmSupportDocument(9));
+    expect(body(error).error_code).toBe('FISCAL_SEND_IN_PROGRESS');
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it('todavía en proceso: no cambia nada', async () => {
+    const { service, updateMany } = setup(inProcess(), {
+      status: 'pending',
+      provider_data: { dian_status_code: '98' },
+    });
+    await expect(service.confirmSupportDocument(9)).resolves.toMatchObject({ outcome: 'in_process' });
+    expect(updateMany).not.toHaveBeenCalled();
+  });
+
+  it('la DIAN no lo tiene: queda para reenviar, sin llamarlo rechazo', async () => {
+    const { service, updateMany, ledger } = setup(inProcess(), {
+      status: 'rejected',
+      provider_data: { dian_status_code: '66' },
+    });
+    await expect(service.confirmSupportDocument(9)).resolves.toMatchObject({ outcome: 'not_received' });
+    expect(updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 9, status: 'sent' },
+        data: expect.objectContaining({ status: 'rejected', dian_status: 'error' }),
+      }),
+    );
+    expect(ledger.markError).toHaveBeenCalled();
+    expect(ledger.markRejected).not.toHaveBeenCalled();
+  });
+
+  it('recién enviado, «no encontrado» todavía es en proceso', async () => {
+    const { service, updateMany } = setup(inProcess({ sent_at: new Date() }), {
+      status: 'rejected',
+      provider_data: { dian_status_code: '66' },
+    });
+    await expect(service.confirmSupportDocument(9)).resolves.toMatchObject({ outcome: 'in_process' });
+    expect(updateMany).not.toHaveBeenCalled();
+  });
+
+  it('un aceptado no se corrige: se ajusta con una nota', async () => {
+    const { service } = setup(inProcess({ status: 'accepted' }), {});
+    const error = await captureError(service.assertSupportCorrectable(9));
+    expect(body(error).message).toMatch(/nota de ajuste/i);
+  });
+});

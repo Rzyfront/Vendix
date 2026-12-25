@@ -423,6 +423,10 @@ jobs:
           src/domains/superadmin/invoicing/vendor-support-documents/vendor-support-fiscal.service.spec.ts
           src/domains/superadmin/invoicing/vendor-support-documents/vendor-support-pdf.service.spec.ts
           src/domains/store/invoicing/providers/dian-direct/xml/ubl-support-document.builder.spec.ts
+          src/domains/store/invoicing/support-documents/support-documents.service.spec.ts
+          src/domains/store/invoicing/support-documents/support-document-adjustment.util.spec.ts
+          src/domains/store/withholding-tax/practiced-withholding-lines.spec.ts
+          src/domains/store/invoicing/invoice-flow/invoice-flow.support-document-lifecycle.spec.ts
           src/domains/store/accounting/auto-entries/auto-entry.expense-category-account.spec.ts
 
   # Carril «Importador» (u0-07, ODD importador-universal S22): cada fase

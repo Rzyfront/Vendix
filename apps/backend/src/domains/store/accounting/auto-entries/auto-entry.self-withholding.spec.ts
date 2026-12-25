@@ -464,6 +464,43 @@ describe('AutoEntryService · autorretención (r14 H1)', () => {
     expect(support.lines.some((l: any) => l && /^2365/.test(l.account_code))).toBe(false);
   });
 
+  it('la nota de ajuste revierte el documento soporte y ambos asientos cuadran (QUI-1382)', async () => {
+    const { service, create } = build();
+    const totals = (is_adjustment_note: boolean) => {
+      create.mockClear();
+      return service
+        .onSupportDocumentAccepted({
+          invoice_id: 7,
+          organization_id: 1,
+          store_id: 2,
+          // Subtotal ya neto del descuento: antes se restaba dos veces.
+          subtotal: 900,
+          discount_amount: 100,
+          tax_amount: 171,
+          total: 1071,
+          withholding_amount: 36,
+          is_adjustment_note,
+        } as any)
+        .then(() => {
+          const { lines } = create.mock.calls[0][0] as any;
+          const sum = (key: string) =>
+            lines.reduce((acc: number, l: any) => acc + (l ? Number(l[key]) : 0), 0);
+          return { debit: sum('debit_amount'), credit: sum('credit_amount'), lines };
+        });
+    };
+    const document = await totals(false);
+    expect(document.debit).toBe(1071);
+    expect(document.credit).toBe(1071);
+    const note = await totals(true);
+    expect(note.debit).toBe(1071);
+    expect(note.credit).toBe(1071);
+    expect(
+      note.lines.map((l: any) => l && [l.account_code, l.credit_amount, l.debit_amount]),
+    ).toEqual(
+      document.lines.map((l: any) => l && [l.account_code, l.debit_amount, l.credit_amount]),
+    );
+  });
+
   it('las llaves de autorretención tienen cuenta por defecto y significado del sistema', () => {
     for (const type of ['retefuente', 'reteiva', 'reteica']) {
       for (const key of [
