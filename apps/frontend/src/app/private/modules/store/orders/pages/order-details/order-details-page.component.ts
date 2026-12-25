@@ -289,7 +289,7 @@ import {
   type RefundItemSourceCandidate,
   type RefundNoteState,
 } from './refund-note-mapping.util';
-import { orderNetTotal } from '../../utils/order-net-total.util';
+import { orderNetTotal, refundedStillOwed } from '../../utils/order-net-total.util';
 import { pendingRefundTip } from '../../utils/order-refund-tip.util';
 import { isActiveRouteStop } from '../../../dispatch-notes/utils/active-route-stop.util';
 
@@ -1917,10 +1917,20 @@ export class OrderDetailsPageComponent {
     return Math.round(sum * 100) / 100;
   });
 
+  /** QUI-1397 — lo devuelto que el cliente sigue debiendo: no baja el neto. */
+  readonly refundedOwed = computed(() =>
+    refundedStillOwed(this.orderRefunds(), this.order()?.state),
+  );
+
+  /** Lo devuelto que sí baja el neto. */
+  readonly refundedOffSale = computed(
+    () => Math.round((this.totalRefunded() - this.refundedOwed()) * 100) / 100,
+  );
+
   /** Neto derivado: lo facturado menos lo devuelto. Nunca negativo. */
   readonly netTotal = computed(() => {
     const gross = Number(this.order()?.grand_total) || 0;
-    return orderNetTotal(gross, this.orderRefunds());
+    return orderNetTotal(gross, this.orderRefunds(), this.order()?.state);
   });
 
   /**

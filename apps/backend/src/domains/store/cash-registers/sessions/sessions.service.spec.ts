@@ -1875,6 +1875,24 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
       expect(report.returns).toMatchObject({ refunds_total: 7700 });
     });
 
+    it('QUI-1397: lo que el cliente quedó debiendo no baja la venta neta; en un pedido cancelado, sí', async () => {
+      const owed = (id: number, order_id: number, amount: number) => ({
+        id, order_id, amount, tax_refund: 0, refund_method: 'cash', order_effect: 'owed', order_discount_amount: 0, refund_items: [],
+      });
+      const others = [{ id: 77, state: 'cancelled' }, { id: 78, state: 'finished' }];
+      prismaMock.orders.findMany.mockImplementation(async (args: any) =>
+        args?.where?.remaining_balance ? [] : args?.where?.id?.in?.includes(77) ? others : rows.orders);
+      prismaMock.refunds.findMany.mockResolvedValue([
+        owed(9, ORDER_A, 20000), owed(10, 77, 3000), owed(11, 78, 4000),
+      ]);
+
+      const report = await service.getCloseReport(SESSION_ID);
+
+      expect(report.net.net_sales).toBe(164000 - 3000 - 1000);
+      // El dinero que salió se sigue informando completo.
+      expect(report.returns).toMatchObject({ refunds_total: 27000 });
+    });
+
     it('pending_collection cuenta órdenes shipped/delivered con saldo', async () => {
       const report = await service.getCloseReport(SESSION_ID);
 
@@ -2119,6 +2137,18 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
       ]);
       const r = await service.getCloseReport(SESSION_ID);
       expect(r.integrity).toEqual({ sales_match: true, notes: [] });
+    });
+
+    it('QUI-1397: lo que el cliente quedó debiendo sale como saldo pendiente, y deja de salir si lo vuelve a pagar', async () => {
+      const sale = { id: 40, type: 'sale', amount: 100000, payment_method: 'cash', order_id: 1, session_id: SESSION_ID, created_at: T(14) };
+      wire(base, [{ ...ord(1, 100000), refunds: [{ amount: 20000, order_effect: 'owed', order_discount_amount: 0 }] }]);
+      prismaMock.cash_register_movements.findMany.mockResolvedValue([sale]);
+      const owing = await service.getCloseReport(SESSION_ID);
+      expect(owing.integrity.sales_match).toBe(false);
+      expect(owing.integrity.notes).toEqual([expect.stringContaining('cobrado 80000 de 100000')]);
+
+      prismaMock.cash_register_movements.findMany.mockResolvedValue([sale, { ...sale, id: 41, amount: 20000, created_at: T(15) }]);
+      expect((await service.getCloseReport(SESSION_ID)).integrity).toEqual({ sales_match: true, notes: [] });
     });
 
     it('un cobro anulado no cuenta como pagado: sin aviso de exceso, ni al volver a cobrar', async () => {

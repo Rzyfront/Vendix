@@ -78,7 +78,7 @@ describe('OrderDetailsPageComponent — venta a crédito cancelada', () => {
       ...over,
     });
 
-  async function render(order: Record<string, unknown>) {
+  async function render(order: Record<string, unknown>, refunds: unknown[] = []) {
     const dialog = jasmine.createSpyObj('DialogService', ['confirm', 'prompt']);
     dialog.confirm.and.resolveTo(false);
     TestBed.configureTestingModule({
@@ -147,6 +147,7 @@ describe('OrderDetailsPageComponent — venta a crédito cancelada', () => {
     const fixture = TestBed.createComponent(OrderDetailsPageComponent);
     const page = fixture.componentInstance;
     page.order.set(order as never);
+    page.orderRefunds.set(refunds as never);
     await fixture.whenStable();
     const el = fixture.nativeElement as HTMLElement;
     const text = (selector: string) =>
@@ -219,6 +220,16 @@ describe('OrderDetailsPageComponent — venta a crédito cancelada', () => {
     expect(summary).toContain('Total a pagar');
     expect(summary).toContain('En mora (1)');
     expect(page.remainingBalance()).toBe(11900);
+  });
+
+  it('QUI-1397: dinero devuelto que sigue debiendo — el neto es la venta completa', async () => {
+    const paid = credit({ state: 'finished', payment_form: '1', order_installments: [], remaining_balance: 2000 });
+    const owed = { id: 1, state: 'completed', amount: 2000, order_effect: 'owed', order_discount_amount: 0, refund_items: [] };
+    const { page, summary, text } = await render(paid, [owed]);
+
+    expect(page.netTotal()).toBe(11900);
+    expect(text('[data-testid="refunded-owed"]')).toMatch(/quedó debiendo.*2[.,]000/);
+    expect(summary).not.toContain('Reembolsado');
   });
 
   it('displayInstallments no cambia las cuotas guardadas ni las de otros estados', () => {

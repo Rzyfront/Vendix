@@ -1,5 +1,9 @@
 import { Prisma } from '@prisma/client';
 
+/** Un pedido con dinero devuelto que quedó como descuento no se vuelve a calcular. */
+export const RETURNED_DISCOUNT_EDIT_MESSAGE =
+  'No se pueden cambiar los productos: este pedido tiene dinero devuelto que quedó como descuento.';
+
 /** Campos de `refund_items` que necesita `refundedOnCancelledLines`. */
 export const REFUND_ITEMS_NET_SELECT = {
   select: {
@@ -61,6 +65,20 @@ export function refundedOnCancelledLines(
     }
   }
   return { amount, tax };
+}
+
+/**
+ * QUI-1397 — dinero devuelto que el cliente quedó debiendo: la venta vale lo mismo y
+ * esa plata es saldo por cobrar, así que no baja ningún neto. En un pedido cancelado o
+ * reembolsado ya nadie la debe: ahí sí se resta, como cualquier devolución.
+ */
+export function staysOwed(
+  refund: { order_effect?: string | null },
+  order_state: string | null | undefined,
+): boolean {
+  return (
+    refund.order_effect === 'owed' && !['cancelled', 'refunded'].includes(order_state ?? '')
+  );
 }
 
 /**
