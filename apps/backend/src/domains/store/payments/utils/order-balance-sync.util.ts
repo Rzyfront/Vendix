@@ -332,27 +332,11 @@ export async function forgiveCreditDebt(
   order: { id: number; store_id: number },
   cents: number,
 ): Promise<void> {
-  let left = cents;
-  for (const row of await receivablesOf(tx, order)) {
-    const part = Math.min(left, toCents(row.balance));
-    if (part <= 0) continue;
-    left -= part;
-    const balance = toCents(row.balance) - part;
-    await tx.accounts_receivable.update({
-      where: { id: row.id },
-      data: {
-        cancelled_amount: fromCents(toCents(row.cancelled_amount) + part),
-        balance: fromCents(balance),
-        ...(balance === 0 && row.status !== 'written_off' ? { status: 'paid' } : {}),
-        updated_at: new Date(),
-      },
-    });
-  }
   const installments = await tx.order_installments.findMany({
     where: { order_id: order.id, state: { in: ['pending', 'partial', 'overdue'] } },
     orderBy: { installment_number: 'asc' },
   });
-  left = cents;
+  let left = cents;
   for (const row of installments) {
     const part = Math.min(left, toCents(row.remaining_balance));
     if (part <= 0) continue;
@@ -365,6 +349,44 @@ export async function forgiveCreditDebt(
         capital_amount: fromCents(Math.max(toCents(row.capital_amount) - part, 0)),
         remaining_balance: fromCents(remaining),
         ...(remaining === 0 ? { state: 'paid', paid_at: new Date() } : {}),
+      },
+    });
+  }
+  // Al devolver, la deuda se reabrió y la cuenta pudo quedar vencida: vence otra vez con
+  // lo que falta. Si hay acuerdo de pago manda el acuerdo, como en `registerPayment`.
+  const next = await tx.order_installments.findFirst({
+    where: { order_id: order.id, state: { in: ['pending', 'partial', 'overdue'] } },
+    orderBy: { installment_number: 'asc' },
+    select: { due_date: true },
+  });
+  left = cents;
+  for (const row of await receivablesOf(tx, order)) {
+    const part = Math.min(left, toCents(row.balance));
+    if (part <= 0) continue;
+    left -= part;
+    const balance = toCents(row.balance) - part;
+    const agreed = await tx.agreement_installments.findFirst({
+      where: { payment_agreement: { accounts_receivable_id: row.id }, state: { not: 'paid' } },
+      orderBy: { installment_number: 'asc' },
+      select: { due_date: true },
+    });
+    const due_date = agreed?.due_date ?? next?.due_date ?? row.due_date;
+    const overdue = balance > 0 && due_date < new Date();
+    await tx.accounts_receivable.update({
+      where: { id: row.id },
+      data: {
+        cancelled_amount: fromCents(toCents(row.cancelled_amount) + part),
+        balance: fromCents(balance),
+        due_date,
+        // Una cuenta castigada sigue castigada.
+        ...(row.status === 'written_off'
+          ? {}
+          : {
+              status:
+                balance === 0 ? 'paid' : overdue ? 'overdue' : toCents(row.paid_amount) > 0 ? 'partial' : 'open',
+              ...(overdue ? {} : { days_overdue: 0 }),
+            }),
+        updated_at: new Date(),
       },
     });
   }

@@ -862,6 +862,63 @@ describe('QUI-1397 — devolver dinero sin que vuelva el producto', () => {
       expect(receivable(h)).toMatchObject({ due_date: past, status: 'overdue' });
     });
 
+    describe('con la primera cuota vencida y ya pagada', () => {
+      const day = 86_400_000;
+      const past = new Date(Date.now() - 30 * day);
+      const future = new Date(Date.now() + 30 * day);
+      const paidFirst = async (second = future) => {
+        const h = build({ ...SALE, credit: true });
+        await h.pay({ amount: 50000, method: 'stripe' });
+        h.rows('order_installments')[0].due_date = past;
+        h.rows('order_installments')[1].due_date = second;
+        Object.assign(receivable(h), { due_date: second, status: 'partial' });
+        return h;
+      };
+
+      it('«como descuento»: la cuenta sigue al día y vence con la segunda', async () => {
+        const h = await paidFirst();
+        await h.refund(20000, 'discount');
+        expect(receivable(h)).toMatchObject({ balance: 50000, status: 'partial', due_date: future });
+        expect(fees(h)).toEqual([[30000, 0, 'paid'], [0, 50000, 'pending']]);
+      });
+
+      it('marcarla después también quita el vencimiento y los días de mora', async () => {
+        const h = await paidFirst();
+        await h.refund(20000, 'owed');
+        expect(receivable(h)).toMatchObject({ status: 'overdue', due_date: past });
+        receivable(h).days_overdue = 30;
+        await h.mark();
+        expect(receivable(h)).toMatchObject({
+          balance: 50000, status: 'partial', due_date: future, days_overdue: 0,
+        });
+      });
+
+      it('si lo que falta sí está vencido, sigue vencida', async () => {
+        const late = new Date(Date.now() - day);
+        const h = await paidFirst(late);
+        await h.refund(20000, 'discount');
+        expect(receivable(h)).toMatchObject({ balance: 50000, status: 'overdue', due_date: late });
+      });
+
+      it('con acuerdo de pago vence con la cuota del acuerdo', async () => {
+        const h = await paidFirst();
+        const agreed = new Date(Date.now() + 10 * day);
+        h.rows('agreement_installments').push({
+          id: 1, installment_number: 1, state: 'pending', due_date: agreed,
+          payment_agreement: { accounts_receivable_id: 1 },
+        });
+        await h.refund(20000, 'discount');
+        expect(receivable(h)).toMatchObject({ status: 'partial', due_date: agreed });
+      });
+
+      it('castigada sigue castigada', async () => {
+        const h = await paidFirst();
+        receivable(h).status = 'written_off';
+        await h.refund(20000, 'discount');
+        expect(receivable(h)).toMatchObject({ balance: 50000, status: 'written_off' });
+      });
+    });
+
     it('un abono posterior de otra cuota no impide dejarla como descuento', async () => {
       const h = await credit();
       await h.refund(20000, 'owed');
