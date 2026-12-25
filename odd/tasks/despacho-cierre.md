@@ -14,6 +14,8 @@ Pasos: Órdenes → Rutas → abrir una ruta en la calle → **Liquidar** cada p
 - S6. Dos toques, dos equipos o una anulación simultánea dejan un solo resultado.
 - S7. Una diferencia de efectivo pide motivo para cerrar.
 - S8. Una remisión ya pagada con ítems devueltos avisa cuánto hay por devolver al cliente.
+- S10. Si se factura después de cobrar «solo lo entregado», la factura sale por lo entregado y no deja deuda.
+- S11. Reembolsar en la orden lo que ya volvió por la ruta devuelve el dinero sin mover la bodega otra vez.
 - S9. No hay crédito en ruta. La planilla usa los servicios y eventos que ya existen.
 
 Archivos críticos: `dispatch-routes/route-flow/{route-flow,cash-settlement}.service.ts`, `dispatch-routes/utils/route-stop-calc.ts`, `dispatch-notes/listeners/dispatch-note-events.listener.ts`, `dispatch-notes/dispatch-notes.service.ts`, `orders/order-flow/order-flow.service.ts` (`applyDispatchCodPayment`), `accounting/auto-entries/auto-entry.service.ts`, `planillas-rutas/components/*`.
@@ -89,4 +91,5 @@ Límite conocido: si la orden ya tenía factura y se cobra solo lo entregado, la
 - 2026-12-24 · Las vueltas son informativas: el recaudo ya viene neto.
 - 2026-12-24 · Pruebas permanentes: `detailed-close.postgres.integration.spec.ts` (7 casos). Con el código anterior fallan 6; el de dos toques ya pasaba. Las unitarias de cada arreglo también fallan con el código anterior.
 - 2026-12-24 · Pantalla: 38 pruebas de los modales y del detalle, en verde. No se probó a mano en un navegador ni en un celular.
+- 2026-12-24 · Corrección 1 de la revisión: factura y saldo por lo entregado (M1), reembolso sin doble bodega (M2), saldo revisado con la orden bloqueada (m1), centavos del descuento en la última remisión (m2), anular una devolución saca lo que entró (m3), el motivo se suma a las notas y se ve en el detalle y el PDF (m4), tarjeta en ruta = Datáfono (m5). La prueba de Postgres pasa de 7 a 12 casos.
 - Pendiente del cierre rápido: al leer paradas ya liquidadas debe respetar `payment_breakdown`, y al sacar parte de una línea con seriales debe enviar `serial_number_ids`.
