@@ -22,6 +22,14 @@ import {
   round2,
   sqlStateList,
 } from '../analytics-metrics.contract';
+import {
+  COLLECTOR_KIND_SQL,
+  collectorLabel,
+  orderPeopleJoins,
+  personName,
+  type CollectorKind,
+  type PaymentCollector,
+} from '../../sellers/order-people.util';
 
 /** Tope documentado del dataset de export (skill vendix-report-xlsx, regla 4). */
 export const PAYMENTS_EXPORT_LIMIT = 10000;
@@ -58,6 +66,26 @@ export interface PaymentsReportRow {
   bank_account: { id: number; name: string } | null;
   cash_register: { session_id: number; register_name: string | null } | null;
   has_receipt: boolean;
+  /** Vendedor de la orden; `null` si la orden no tiene vendedor. */
+  seller: { user_id: number; name: string } | null;
+  /** Quién recibió el pago; `null` mientras no se ha recibido. */
+  collected_by: PaymentCollector | null;
+}
+
+/** «Cobros por usuario»: lo recibido por una persona (o «En línea»). */
+export interface PaymentsByCollectorRow {
+  id: string;
+  collector_kind: CollectorKind;
+  user_id: number | null;
+  collector_name: string;
+  payments_count: number;
+  total_collected: number;
+  by_method: Array<{
+    payment_method_id: number | null;
+    display_name: string;
+    count: number;
+    collected_amount: number;
+  }>;
 }
 
 export interface PaymentsSummary {
@@ -167,6 +195,19 @@ export class PaymentsAnalyticsService {
       );
     }
 
+    if (query.seller_user_id?.length) {
+      conditions.push(
+        Prisma.sql`seller.id IN (${Prisma.join(query.seller_user_id)})`,
+      );
+    }
+
+    if (query.collected_by_user_id?.length) {
+      conditions.push(Prisma.sql`(
+        p.state IN (${sqlStateList([...CASH_INCOME_PAYMENT_STATES])})
+        AND collector.id IN (${Prisma.join(query.collected_by_user_id)})
+      )`);
+    }
+
     const search = query.search?.trim();
     if (search) {
       const like = `%${search.replace(/[\\%_]/g, '\\$&')}%`;
@@ -186,14 +227,20 @@ export class PaymentsAnalyticsService {
     return Prisma.join(conditions, ' AND ');
   }
 
-  /** Joins compartidos por lista, resumen y tendencias (el cliente se necesita para `search`). */
-  private static readonly BASE_JOINS = Prisma.sql`
+  /**
+   * Joins compartidos por todas las consultas (cliente para `search`; vendedor y
+   * cobrador para sus filtros), así el mismo filtro suma lo mismo en cada una.
+   */
+  private baseJoins(storeId: number): Prisma.Sql {
+    return Prisma.sql`
     FROM payments p
     JOIN orders o ON o.id = p.order_id
     LEFT JOIN users u ON u.id = o.customer_id
     LEFT JOIN store_payment_methods spm ON spm.id = p.store_payment_method_id
     LEFT JOIN system_payment_methods sys ON sys.id = spm.system_payment_method_id
+    ${orderPeopleJoins(storeId)}
   `;
+  }
 
   private async resolveRange(
     storeId: number,
@@ -223,7 +270,7 @@ export class PaymentsAnalyticsService {
     const [countRows, rows] = await Promise.all([
       this.raw.$queryRaw`
         SELECT COUNT(*) AS total
-        ${PaymentsAnalyticsService.BASE_JOINS}
+        ${this.baseJoins(storeId)}
         WHERE ${where}
       `,
       this.queryRows(storeId, where, query, limit, (page - 1) * limit),
@@ -245,6 +292,115 @@ export class PaymentsAnalyticsService {
     const { startDate, endDate } = await this.resolveRange(storeId, query);
     const where = this.buildWhere(storeId, startDate, endDate, query);
     return this.queryRows(storeId, where, query, PAYMENTS_EXPORT_LIMIT, 0);
+  }
+
+  // ==================== DETALLE DE VENTAS Y COBROS ====================
+
+  /** Solo pagos RECIBIDOS: la misma población que «Cobros por usuario». */
+  private collectedWhere(
+    storeId: number,
+    startDate: Date,
+    endDate: Date,
+    query: PaymentsAnalyticsQueryDto,
+  ): Prisma.Sql {
+    return Prisma.sql`${this.buildWhere(storeId, startDate, endDate, query)}
+      AND p.state IN (${sqlStateList([...CASH_INCOME_PAYMENT_STATES])})`;
+  }
+
+  /** Una fila por pago recibido, con su vendedor y su cobrador. */
+  async getCollectedPayments(query: PaymentsAnalyticsQueryDto): Promise<{
+    data: PaymentsReportRow[];
+    total: number;
+    page: number;
+    limit: number;
+  }> {
+    const storeId = this.getStoreId();
+    const { startDate, endDate } = await this.resolveRange(storeId, query);
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.min(200, Math.max(1, Number(query.limit) || 10));
+    const where = this.collectedWhere(storeId, startDate, endDate, query);
+    const [countRows, data] = await Promise.all([
+      this.raw.$queryRaw`
+        SELECT COUNT(*) AS total
+        ${this.baseJoins(storeId)}
+        WHERE ${where}
+      `,
+      this.queryRows(storeId, where, query, limit, (page - 1) * limit),
+    ]);
+    return { data, total: Number(countRows[0]?.total ?? 0), page, limit };
+  }
+
+  async getCollectedPaymentsForExport(
+    query: PaymentsAnalyticsQueryDto,
+  ): Promise<PaymentsReportRow[]> {
+    const storeId = this.getStoreId();
+    const { startDate, endDate } = await this.resolveRange(storeId, query);
+    const where = this.collectedWhere(storeId, startDate, endDate, query);
+    return this.queryRows(storeId, where, query, PAYMENTS_EXPORT_LIMIT, 0);
+  }
+
+  // ==================== COBROS POR USUARIO ====================
+
+  /**
+   * Lo recibido por cada persona, con su desglose por método. Suma lo mismo que
+   * `total_collected` de {@link getSummary} con los mismos filtros.
+   */
+  async getPaymentsByCollector(
+    query: PaymentsAnalyticsQueryDto,
+  ): Promise<PaymentsByCollectorRow[]> {
+    const storeId = this.getStoreId();
+    const { startDate, endDate } = await this.resolveRange(storeId, query);
+    const where = this.collectedWhere(storeId, startDate, endDate, query);
+
+    const rows: any[] = await this.raw.$queryRaw`
+      SELECT
+        ${COLLECTOR_KIND_SQL} AS collector_kind,
+        collector.id AS collector_id,
+        collector.first_name AS collector_first_name,
+        collector.last_name AS collector_last_name,
+        spm.id AS method_id,
+        COALESCE(NULLIF(BTRIM(spm.display_name), ''), sys.display_name, sys.name) AS method_name,
+        COUNT(*) AS collected_count,
+        SUM(p.amount) AS collected_amount
+      ${this.baseJoins(storeId)}
+      WHERE ${where}
+      GROUP BY 1, 2, 3, 4, 5, 6
+      ORDER BY collected_amount DESC, spm.id ASC
+    `;
+
+    const byCollector = new Map<string, PaymentsByCollectorRow>();
+    for (const r of rows) {
+      const kind = r.collector_kind as CollectorKind;
+      const userId = r.collector_id ? Number(r.collector_id) : null;
+      const id = userId ? String(userId) : kind;
+      const row: PaymentsByCollectorRow = byCollector.get(id) ?? {
+        id,
+        collector_kind: kind,
+        user_id: userId,
+        collector_name: collectorLabel(
+          kind,
+          r.collector_first_name,
+          r.collector_last_name,
+        ),
+        payments_count: 0,
+        total_collected: 0,
+        by_method: [],
+      };
+      const count = Number(r.collected_count ?? 0);
+      const amount = toNum(r.collected_amount);
+      row.payments_count += count;
+      row.total_collected = round2(row.total_collected + amount);
+      row.by_method.push({
+        payment_method_id: r.method_id ? Number(r.method_id) : null,
+        display_name: r.method_name ?? NO_METHOD_LABEL,
+        count,
+        collected_amount: round2(amount),
+      });
+      byCollector.set(id, row);
+    }
+    return [...byCollector.values()].sort(
+      (a, b) => b.total_collected - a.total_collected,
+    );
   }
 
   private async queryRows(
@@ -288,8 +444,15 @@ export class PaymentsAnalyticsService {
         ba.id AS bank_account_id,
         ba.name AS bank_account_name,
         crm.session_id AS cash_session_id,
-        cr.name AS cash_register_name
-      ${PaymentsAnalyticsService.BASE_JOINS}
+        cr.name AS cash_register_name,
+        seller.id AS seller_id,
+        seller.first_name AS seller_first_name,
+        seller.last_name AS seller_last_name,
+        collector.id AS collector_id,
+        collector.first_name AS collector_first_name,
+        collector.last_name AS collector_last_name,
+        ${COLLECTOR_KIND_SQL} AS collector_kind
+      ${this.baseJoins(storeId)}
       LEFT JOIN bank_accounts ba ON ba.id = p.bank_account_id
       LEFT JOIN LATERAL (
         SELECT SUM(r.amount - r.withholding_reversed) AS refunded
@@ -372,6 +535,29 @@ export class PaymentsAnalyticsService {
               }
             : null,
         has_receipt: !!r.has_receipt,
+        seller: r.seller_id
+          ? {
+              user_id: Number(r.seller_id),
+              name: personName({
+                id: Number(r.seller_id),
+                first_name: r.seller_first_name,
+                last_name: r.seller_last_name,
+              }),
+            }
+          : null,
+        collected_by: (CASH_INCOME_PAYMENT_STATES as readonly string[]).includes(
+          r.state,
+        )
+          ? {
+              kind: r.collector_kind as CollectorKind,
+              user_id: r.collector_id ? Number(r.collector_id) : null,
+              name: collectorLabel(
+                r.collector_kind,
+                r.collector_first_name,
+                r.collector_last_name,
+              ),
+            }
+          : null,
       };
     });
   }
@@ -406,7 +592,7 @@ export class PaymentsAnalyticsService {
           COALESCE(SUM(p.amount) FILTER (WHERE p.state IN (${pending})), 0) AS pending_amount,
           COUNT(*) FILTER (WHERE p.state = 'failed') AS failed_count,
           COALESCE(SUM(rf.refunded), 0) AS total_refunded
-        ${PaymentsAnalyticsService.BASE_JOINS}
+        ${this.baseJoins(storeId)}
         LEFT JOIN LATERAL (
           SELECT SUM(r.amount - r.withholding_reversed) AS refunded
           FROM refunds r
@@ -416,7 +602,7 @@ export class PaymentsAnalyticsService {
       `,
       this.raw.$queryRaw`
         SELECT COALESCE(SUM(p.amount) FILTER (WHERE p.state IN (${collected})), 0) AS total_collected
-        ${PaymentsAnalyticsService.BASE_JOINS}
+        ${this.baseJoins(storeId)}
         WHERE ${previousWhere}
       `,
       this.raw.$queryRaw`
@@ -426,14 +612,14 @@ export class PaymentsAnalyticsService {
           sys.type::text AS method_type,
           COUNT(*) FILTER (WHERE p.state IN (${collected})) AS collected_count,
           COALESCE(SUM(p.amount) FILTER (WHERE p.state IN (${collected})), 0) AS collected_amount
-        ${PaymentsAnalyticsService.BASE_JOINS}
+        ${this.baseJoins(storeId)}
         WHERE ${where}
         GROUP BY spm.id, 2, 3
         ORDER BY collected_amount DESC, spm.id ASC
       `,
       this.raw.$queryRaw`
         SELECT p.state::text AS state, COUNT(*) AS count, COALESCE(SUM(p.amount), 0) AS amount
-        ${PaymentsAnalyticsService.BASE_JOINS}
+        ${this.baseJoins(storeId)}
         WHERE ${where}
         GROUP BY p.state
         ORDER BY amount DESC, state ASC
@@ -507,7 +693,7 @@ export class PaymentsAnalyticsService {
         ${periodSql} AS period,
         COALESCE(SUM(p.amount) FILTER (WHERE p.state IN (${collected})), 0) AS collected_amount,
         COUNT(*) FILTER (WHERE p.state IN (${collected})) AS payments_count
-      ${PaymentsAnalyticsService.BASE_JOINS}
+      ${this.baseJoins(storeId)}
       WHERE ${where}
       GROUP BY 1
       ORDER BY 1 ASC

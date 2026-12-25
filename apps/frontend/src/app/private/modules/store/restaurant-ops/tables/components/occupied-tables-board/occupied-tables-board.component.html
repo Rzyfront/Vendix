@@ -1,0 +1,223 @@
+<!-- Siempre a la vista: un buscador que desaparece dejaría un filtro invisible. -->
+<div [class]="compact() ? 'px-2 py-1.5 border-b border-border' : 'px-3 py-2.5 md:px-6 md:py-4 border-b border-border'">
+  <div [class]="compact() ? 'flex flex-wrap items-center gap-2' : 'flex flex-col gap-2.5 md:flex-row md:items-center md:justify-between'">
+    <app-inputsearch
+      [class]="compact() ? 'min-w-40 flex-1 basis-40' : 'w-full md:w-72 md:shrink-0'"
+      size="sm"
+      placeholder="Buscar mesa, zona, mesero o cliente"
+      ariaLabel="Buscar mesas ocupadas"
+      [debounceTime]="150"
+      [ngModel]="search()"
+      (searchChange)="search.set($event)"
+    />
+    <div
+      class="flex items-center gap-1 p-1 rounded-xl bg-background border border-border text-xs overflow-x-auto max-w-full min-w-0 self-start md:self-auto"
+      role="group"
+      aria-label="Filtrar por estado"
+    >
+      @for (option of filters(); track option.id) {
+        <button
+          type="button"
+          data-testid="occupied-filter"
+          class="min-h-10 sm:min-h-8 px-2.5 rounded-md whitespace-nowrap shrink-0 transition-colors inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+          [attr.aria-pressed]="statusFilter() === option.id"
+          [ngClass]="statusFilter() === option.id ? 'bg-surface text-text-primary shadow-2xs font-semibold' : 'text-text-secondary font-medium'"
+          (click)="statusFilter.set(option.id)"
+        >
+          @if (option.dot) {
+            <span data-testid="occupied-filter-dot" class="w-1.5 h-1.5 rounded-full" [ngClass]="option.dot"></span>
+          }
+          {{ option.label }} <span class="tabular-nums">({{ option.count }})</span>
+        </button>
+      }
+    </div>
+  </div>
+</div>
+
+<div [class]="compact() ? 'p-2' : 'p-3 md:p-6'">
+  @if (cards().length === 0) {
+    @if (loading()) {
+      <div class="py-16 flex flex-col items-center justify-center gap-3 text-text-secondary" role="status">
+        <app-spinner size="md"></app-spinner>
+        <p class="text-sm">Cargando mesas ocupadas…</p>
+      </div>
+    } @else if (failed()) {
+      <app-empty-state
+        mode="error"
+        title="No se pudo cargar el mapa de mesas"
+        (retry)="retry.emit()"
+      />
+    } @else {
+      <app-empty-state
+        icon="table"
+        iconColor="primary"
+        title="No hay mesas ocupadas"
+        description="Aquí verás las mesas con cuenta abierta."
+        [showActionButton]="false"
+      />
+    }
+  } @else if (visibleCards().length === 0) {
+    <app-empty-state
+      mode="filtered"
+      size="sm"
+      title="Ninguna mesa ocupada coincide con la búsqueda"
+      (clearFilters)="clearFilters()"
+    />
+  } @else {
+    <div class="space-y-8">
+      @for (group of groups(); track group.zone) {
+        <section class="space-y-3" data-testid="occupied-zone" [attr.aria-label]="group.label">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <div class="w-9 h-9 rounded-xl bg-primary/10 border border-primary/25 text-primary flex items-center justify-center shrink-0">
+                <app-icon name="map-pin" [size]="18" />
+              </div>
+              <div class="min-w-0">
+                <h2 class="text-sm font-bold text-text-primary leading-tight break-words">{{ group.label }}</h2>
+                <p class="text-xs text-text-secondary tabular-nums">
+                  {{ group.cards.length }} {{ group.cards.length === 1 ? 'mesa' : 'mesas' }}
+                </p>
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5 sm:justify-end tabular-nums">
+              @for (status of group.statuses; track status.id) {
+                <app-badge data-testid="occupied-zone-status" size="sm" [variant]="statusMeta[status.id].variant">
+                  {{ status.count }} {{ statusMeta[status.id].label }}
+                </app-badge>
+              }
+            </div>
+          </div>
+
+          <ul
+            [class]="compact() ? 'grid gap-2' : 'grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 md:gap-4'"
+            [style.grid-template-columns]="compact() ? 'repeat(auto-fill, minmax(min(100%, 15rem), 1fr))' : null"
+          >
+            @for (card of group.cards; track card.sessionId) {
+              <li
+                data-testid="occupied-card"
+                class="min-w-0 p-4 rounded-2xl bg-surface border hover:shadow-sm transition flex flex-col cursor-pointer"
+                [ngClass]="statusMeta[card.status].border"
+                (click)="tableClicked.emit(card.table)"
+              >
+                <!-- El foco va aquí y no en el <li>: un role="button" no puede contener los botones del pie. -->
+                <div
+                  data-testid="occupied-card-open"
+                  class="flex-1 flex flex-col rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-4 focus-visible:ring-offset-surface"
+                  role="button"
+                  tabindex="0"
+                  [attr.aria-label]="
+                    'Abrir la cuenta de ' + card.name + ' - ' + statusMeta[card.status].label +
+                    ' - Cuenta: ' + (card.customer || 'Consumidor final') +
+                    ' - Mesero: ' + (card.waiter || 'Sin asignar')
+                  "
+                  (keydown.enter)="openFromKeyboard($event, card.table)"
+                  (keydown.space)="openFromKeyboard($event, card.table)"
+                >
+                  <!-- Cabecera: mesa y zona, con el estado a la derecha -->
+                  <div class="flex items-start justify-between gap-2 pb-3 border-b border-border">
+                    <div class="min-w-0 flex-1">
+                      <span class="block font-bold text-sm text-text-primary break-words">{{ card.name }}</span>
+                      <span class="block text-xs text-text-secondary break-words">{{ card.zone || 'Sin zona' }}</span>
+                    </div>
+                    <app-badge class="shrink-0" size="xs" [variant]="statusMeta[card.status].variant">
+                      <span class="inline-flex items-center gap-1">
+                        <span class="w-1.5 h-1.5 rounded-full motion-safe:animate-pulse" [ngClass]="statusMeta[card.status].dot"></span>
+                        {{ statusMeta[card.status].label }}
+                      </span>
+                    </app-badge>
+                  </div>
+
+                  <div class="flex-1 pt-3 space-y-3">
+                    <!-- Cliente o alias y mesero -->
+                    <div class="flex items-start gap-2.5 min-w-0">
+                      <span class="w-9 h-9 rounded-xl bg-primary/10 border border-primary/25 text-primary flex items-center justify-center shrink-0">
+                        <app-icon name="user" [size]="16" />
+                      </span>
+                      <div class="min-w-0 flex-1">
+                        <div class="font-semibold text-sm text-text-primary break-words">{{ card.customer || 'Consumidor final' }}</div>
+                        <div class="text-xs text-text-secondary break-words">Mesero: {{ card.waiter || 'Sin asignar' }}</div>
+                      </div>
+                    </div>
+
+                    @if (card.openedAt !== null) {
+                      <div class="px-3 py-2 rounded-xl bg-background border border-border flex items-center justify-between gap-2">
+                        <span class="min-w-0 text-xs font-medium text-text-secondary flex items-center gap-1.5">
+                          <app-icon name="clock" [size]="12" class="shrink-0 text-primary" /> Abierta hace
+                        </span>
+                        <span class="font-mono tabular-nums font-bold text-sm text-text-primary text-right shrink-0">{{ elapsed(card.openedAt) }}</span>
+                      </div>
+                    }
+
+                    <dl class="space-y-1.5 text-xs">
+                      <div class="flex items-baseline justify-between gap-3">
+                        <dt class="text-text-secondary shrink-0">Personas</dt>
+                        <dd class="font-semibold text-text-primary tabular-nums">{{ card.guestCount ?? '—' }}/{{ card.table.capacity ?? '∞' }}</dd>
+                      </div>
+                      <div class="flex items-baseline justify-between gap-3">
+                        <dt class="text-text-secondary shrink-0">Productos</dt>
+                        <dd class="font-semibold text-text-primary tabular-nums">{{ card.itemCount ?? '—' }}</dd>
+                      </div>
+                      @if (card.toFire > 0) {
+                        <div class="flex items-baseline justify-between gap-3">
+                          <dt class="text-text-secondary shrink-0">Sin enviar a cocina</dt>
+                          <dd class="font-semibold text-text-primary tabular-nums">{{ card.toFire }}</dd>
+                        </div>
+                      }
+                      @if (card.inKitchen > 0) {
+                        <div class="flex items-baseline justify-between gap-3">
+                          <dt class="text-text-secondary shrink-0">En cocina</dt>
+                          <dd class="font-semibold text-text-primary tabular-nums">{{ card.inKitchen }}</dd>
+                        </div>
+                      }
+                      @if (card.toDeliver > 0) {
+                        <div class="flex items-baseline justify-between gap-3">
+                          <dt class="text-text-secondary shrink-0">Por entregar</dt>
+                          <dd class="font-semibold text-text-primary tabular-nums">{{ card.toDeliver }}</dd>
+                        </div>
+                      }
+                    </dl>
+
+                    @if (card.money; as money) {
+                      <div class="px-3 py-2 rounded-xl bg-primary/10 border border-primary/25 space-y-1">
+                        <div class="flex items-baseline justify-between gap-3">
+                          <span class="text-xs font-semibold text-primary-on-tint">Total</span>
+                          <span class="font-mono tabular-nums font-bold text-sm text-text-primary text-right">{{ money.grand_total | currency }}</span>
+                        </div>
+                        <div class="flex items-baseline justify-between gap-3 text-xs">
+                          <span class="text-text-secondary">Saldo pendiente</span>
+                          <span class="font-mono tabular-nums font-semibold text-text-primary text-right">{{ card.status === 'credit' ? 'A crédito' : (money.balance_due | currency) }}</span>
+                        </div>
+                      </div>
+                    }
+                  </div>
+                </div>
+
+                <!-- El pie no propaga el toque: sus botones no abren la cuenta dos veces. -->
+                <div class="mt-4 pt-3 border-t border-border flex items-center gap-2 cursor-default" (click)="$event.stopPropagation()">
+                  <app-button
+                    variant="primary"
+                    size="sm"
+                    class="flex-1 [&_button]:w-full [&_button]:min-h-10 sm:[&_button]:min-h-0"
+                    [ariaLabel]="'Ver cuenta de ' + card.name"
+                    (clicked)="tableClicked.emit(card.table)"
+                  >
+                    <app-icon name="file-text" [size]="14" slot="icon" /> Ver cuenta
+                  </app-button>
+                  <app-button
+                    variant="ghost"
+                    size="sm"
+                    class="shrink-0 [&_button]:min-h-10 [&_button]:min-w-10 sm:[&_button]:min-h-0 sm:[&_button]:min-w-0"
+                    [ariaLabel]="'Opciones de ' + card.name"
+                    (clicked)="tableOptions.emit(card.table)"
+                  >
+                    <app-icon name="settings" [size]="14" slot="icon" />
+                  </app-button>
+                </div>
+              </li>
+            }
+          </ul>
+        </section>
+      }
+    </div>
+  }
+</div>

@@ -25,6 +25,7 @@ import {
   describeKitchenHandoffBlocker,
   canDeliverItem,
   canCancelItem,
+  isCreditSaleWithAbono,
   canReverseDeliveredItem,
   canResendItem,
   computeItemActions,
@@ -34,6 +35,9 @@ import {
   OrderItemActionSnapshot,
   isServiceOnlyOrder,
   isZeroTotalServiceOrder,
+  isZeroTotalFinishCandidate,
+  hasLiveOrderLine,
+  canFinishZeroTotalOrder,
 } from './order-action-policy.util';
 import { ErrorCodes } from 'src/common/errors/error-codes';
 
@@ -542,6 +546,18 @@ describe('order-action-policy — canCancelItem', () => {
     expect(canCancelItem(item({ cancelLeavesOrderOverpaid: true }))).toEqual({ enabled: true });
   });
 
+  it('QUI-1210: a credit sale with an abono never offers cancel, even if the abono fits', () => {
+    expect(
+      canCancelItem(
+        item({
+          creditSaleWithAbono: true,
+          orderHasSettledPayment: true,
+          cancelLeavesOrderOverpaid: false,
+        }),
+      ),
+    ).toEqual({ enabled: false, reason: 'ORD_ITEM_CANCEL_CREDIT_PAID_001' });
+  });
+
   it('rejects an already-delivered item', () => {
     expect(canCancelItem(item({ delivered_at: new Date() }))).toEqual({
       enabled: false,
@@ -561,7 +577,30 @@ describe('order-action-policy — canCancelItem', () => {
   });
 });
 
+describe('order-action-policy — isCreditSaleWithAbono (QUI-1210)', () => {
+  it.each([
+    ['crédito con abono cobrado en caja', { payment_form: '2', total_paid: 20, payments: [directPayment(20)] }, true],
+    ['crédito con abono de Cuentas por Cobrar (sin fila de pago)', { payment_form: '2', total_paid: '20.00', payments: [] }, true],
+    ['crédito sin abono', { payment_form: '2', total_paid: 0, payments: [] }, false],
+    ['crédito con un cobro que no se concretó', { payment_form: '2', total_paid: 0, payments: [{ state: 'failed', amount: 20 }] }, false],
+    ['contado con abono', { payment_form: '1', total_paid: 20, payments: [directPayment(20)] }, false],
+    ['orden sin forma de pago', { payment_form: null, total_paid: 20, payments: [directPayment(20)] }, false],
+  ])('%s → %s', (_label, snapshot, expected) => {
+    expect(isCreditSaleWithAbono(snapshot as any)).toBe(expected);
+  });
+});
+
 describe('order-action-policy — canReverseDeliveredItem', () => {
+  it('QUI-1210: a credit sale with an abono never offers the reversal, even without a payment row', () => {
+    expect(
+      canReverseDeliveredItem(item({ delivered_at: new Date(), creditSaleWithAbono: true })),
+    ).toEqual({ enabled: false, reason: 'ORD_ITEM_CANCEL_CREDIT_PAID_001' });
+    // Credit without abono keeps offering it.
+    expect(
+      canReverseDeliveredItem(item({ delivered_at: new Date(), creditSaleWithAbono: false })),
+    ).toEqual({ enabled: true });
+  });
+
   it('does not offer a second reversal after a delivered item was cancelled', () => {
     expect(canReverseDeliveredItem(item({
       delivered_at: new Date(), cancelled_at: new Date(),
@@ -730,6 +769,17 @@ describe('order-action-policy — canEditOrder', () => {
       canEditOrder(order({ state: 'draft', active_financial_split_id: 9 }), { roles: ['owner'] }),
     ).toEqual({ enabled: false, reason: SPLIT_LOCKED });
   });
+
+  // QUI-1259 — misma regla que rechazan los dos editores.
+  it.each([
+    ['crédito con abono de Cuentas por Cobrar', '2', 20, false],
+    ['crédito sin abono', '2', 0, true],
+    ['contado con pago', '1', 20, true],
+  ])('%s', (_label, payment_form, total_paid, enabled) =>
+    expect(
+      canEditOrder(order({ state: 'created', payment_form, total_paid }), { roles: ['owner'] }),
+    ).toEqual(enabled ? { enabled } : { enabled, reason: 'ORD_EDIT_CREDIT_PAID_001' }),
+  );
 });
 
 describe('order-action-policy — canReactivate', () => {
@@ -1360,6 +1410,64 @@ describe('QUI-1160 (PR #1683 P2-4) — orden de $0 solo de servicios', () => {
     expect(isZeroTotalServiceOrder({ grand_total: 0, order_items: [cancelledProduct] })).toBe(false);
     expect(isZeroTotalServiceOrder({ grand_total: 35000, order_items: [line('service')] })).toBe(false);
     expect(isZeroTotalServiceOrder({ grand_total: null, order_items: [line('service')] })).toBe(false);
+  });
+});
+
+describe('QUI-1307 — la orden de $0 (cupón del 100 %) se finaliza sin cobro', () => {
+  const zeroDraft = (
+    overrides: Partial<OrderActionSnapshot> & { delivery_type?: string | null } = {},
+  ) => ({ ...order({ state: 'draft', grand_total: '0.00' }), ...overrides });
+
+  it('borrador o creada, $0 y con una línea viva: se finaliza sin cobro', () => {
+    expect(isZeroTotalFinishCandidate(zeroDraft())).toBe(true);
+    expect(isZeroTotalFinishCandidate(zeroDraft({ state: 'created' }))).toBe(true);
+    expect(canFinishZeroTotalOrder(zeroDraft())).toEqual({ enabled: true });
+    // El cobro sigue cerrado: nada que pagar.
+    expect(canPay(zeroDraft())).toEqual({ enabled: false, reason: ALREADY_PAID });
+  });
+
+  it('con saldo, sin cargar, sin líneas vivas, domicilio u otro estado: no aplica', () => {
+    expect(isZeroTotalFinishCandidate(zeroDraft({ grand_total: 157000 }))).toBe(false);
+    expect(isZeroTotalFinishCandidate(zeroDraft({ grand_total: null }))).toBe(false);
+    expect(isZeroTotalFinishCandidate(zeroDraft({ order_items: [] }))).toBe(false);
+    expect(
+      isZeroTotalFinishCandidate(
+        zeroDraft({ order_items: [{ cancelled_at: new Date('2026-12-01T00:00:00Z') }] }),
+      ),
+    ).toBe(false);
+    expect(isZeroTotalFinishCandidate(zeroDraft({ delivery_type: 'home_delivery' }))).toBe(false);
+    expect(isZeroTotalFinishCandidate(zeroDraft({ state: 'processing' }))).toBe(false);
+    expect(canFinishZeroTotalOrder(zeroDraft({ grand_total: 157000 }))).toEqual({ enabled: false });
+  });
+
+  it('reparto financiero activo o cocina pendiente: visible pero deshabilitado con su motivo', () => {
+    expect(canFinishZeroTotalOrder(zeroDraft({ active_financial_split_id: 5 }))).toEqual({
+      enabled: false,
+      reason: SPLIT_LOCKED,
+    });
+    expect(canFinishZeroTotalOrder(zeroDraft({ hasPendingKitchen: true }))).toEqual({
+      enabled: false,
+      reason: 'ORDER_HAS_PENDING_KITCHEN_ITEMS',
+    });
+  });
+
+  it('hasLiveOrderLine exige al menos una línea sin cancelar (r3 MINOR-2)', () => {
+    expect(hasLiveOrderLine({ order_items: [{ cancelled_at: null }] })).toBe(true);
+    expect(
+      hasLiveOrderLine({
+        order_items: [
+          { cancelled_at: new Date('2026-12-01T00:00:00Z') },
+          { cancelled_at: null },
+        ],
+      }),
+    ).toBe(true);
+    expect(
+      hasLiveOrderLine({
+        order_items: [{ cancelled_at: new Date('2026-12-01T00:00:00Z') }],
+      }),
+    ).toBe(false);
+    expect(hasLiveOrderLine({ order_items: [] })).toBe(false);
+    expect(hasLiveOrderLine({ order_items: undefined })).toBe(false);
   });
 });
 

@@ -495,11 +495,12 @@ export class NotificationsEventsListener {
 
   @OnEvent('payment.received')
   async handlePaymentReceived(event: PaymentReceivedEvent) {
+    const received = event.received_amount ?? event.amount;
     await this.notifications_service.createAndBroadcast(
       event.store_id,
       'payment_received',
       'Pago Recibido',
-      `Pago de $${event.amount} ${event.currency} para orden #${event.order_number}`,
+      `Pago de $${received} ${event.currency} para orden #${event.order_number}`,
       { order_id: event.order_id, payment_method: event.payment_method },
     );
 
@@ -508,7 +509,7 @@ export class NotificationsEventsListener {
       event.order_id,
       'payment_received',
       'Recibimos tu pago',
-      `Registramos tu pago de $${event.amount} ${event.currency} para el pedido #${event.order_number}`,
+      `Registramos tu pago de $${received} ${event.currency} para el pedido #${event.order_number}`,
       { order_number: event.order_number },
     );
   }
@@ -1084,6 +1085,7 @@ export class NotificationsEventsListener {
             },
           },
           invoice_items: true,
+          related_invoice: { select: { order_id: true } },
         },
       });
 
@@ -1104,7 +1106,15 @@ export class NotificationsEventsListener {
 
       // 3. Determine customer email
       const customer = invoice.customer as any;
-      const customer_email = customer?.email;
+      // A guest's invoice carries the buyer's own data and no linked customer
+      // (`customer_id: null`): it goes to the address they typed. Its credit and
+      // debit notes store no order; the order is the source invoice's.
+      const order_id = invoice.order_id ?? invoice.related_invoice?.order_id;
+      const customer_email =
+        customer?.email ??
+        (invoice.customer_id == null && order_id != null
+          ? invoice.customer_email?.trim()
+          : undefined);
 
       if (!customer_email) {
         this.logger.log(

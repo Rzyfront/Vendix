@@ -1,0 +1,1019 @@
+import { ForbiddenException, Logger } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { RequestContextService } from '@common/context/request-context.service';
+import { VendixHttpException } from '@common/errors/vendix-http.exception';
+import type {
+  BulkImportApplyOptions,
+  BulkImportApplyRowResult,
+  BulkImportDryRunContext,
+  BulkImportHandlerDryRunOutput,
+  BulkImportMode,
+  BulkImportSessionRecord,
+  BulkPreparedRow,
+} from '../../../bulk-import/bulk-import.types';
+import type { MembershipsApplyRowResult } from '../../../bulk-import/handlers/memberships-bulk-import.handler';
+import type { CommitPlanDto } from '../../../memberships/dto/scan-roster.dto';
+import type {
+  ImportApplyPageCtx,
+  ImportApplyRowEffect,
+  ImportApplyRowResult,
+} from '../../apply/import-apply.types';
+import {
+  importScopedQueryRaw,
+  importScopedSql,
+  tenantSql,
+} from '../../common/import-tenant-sql';
+import type {
+  ApplyCtx,
+  ImportTargetHandler,
+  ImportValidateScope,
+  RevertCtx,
+} from '../../contracts/import-target-handler.types';
+import type {
+  FieldSpec,
+  ImportRowValidation,
+  ImportRunEffect,
+  ImportRunItem,
+  ImportStagingRow,
+  ImportTargetKey,
+  LaterActivity,
+  MovementKind,
+  RelationSpec,
+  RevertOutcome,
+} from '../../contracts/imports-contract';
+import { nameKey } from '../../match/import-existing.core';
+import { customerNames } from '../../match/import-existing.reader';
+import { isWhole, type AdoptedRows, type ImportAdoptionHook, type InterruptedRows } from '../../match/import-interrupted';
+import type { ImportExistingHooks, ImportHomonym, ImportMatchRow, ImportTogetherScope } from '../../match/import-existing.types';
+import {
+  CUSTOMER_DOCUMENT,
+  type CustomersImportTargetAdapter,
+} from './customers-import-target.adapter';
+import {
+  canonicalPartyDocument,
+  isEmptyValue,
+  withCanonicalDocument,
+} from './import-party-document';
+import {
+  MEMBER_PROFILE_TABLE,
+  type MembershipsImportTargetAdapter,
+  membershipCollateralItems,
+} from './memberships-import-target.adapter';
+import type { PartyImportTargetAdapter } from './party-import-target.adapter';
+import type { SuppliersImportTargetAdapter } from './suppliers-import-target.adapter';
+
+/**
+ * Item the runner of u6-25 stores as is (same shape as the products adapter).
+ * Only the plans carry it: no registered target reads their `after`.
+ */
+export interface PartyRunItem {
+  entity: string;
+  entity_id: number;
+  action: 'created';
+  before: null;
+  after: Record<string, unknown>;
+  after_hash: string;
+}
+
+export type PartyApplyRowResult = ImportApplyRowResult & {
+  items?: PartyRunItem[];
+};
+
+/** The row changed in the store between «Revisar» and the load. */
+export const PARTY_CHANGED_SINCE_PREVIEW_CODE = 'changed_since_preview';
+
+/** The page ran out of time before the writer reached this row. */
+export const PARTY_PAGE_TIME_CODE = 'page_time_exhausted';
+
+/** Rows per call of the legacy writer; the page time is checked between calls. */
+const WRITER_CHUNK = 10;
+
+/**
+ * Time the writer may use of the page transaction (15 s,
+ * `IMPORT_LIMITS.tx.applyPage`). A new customer costs one bcrypt hash (about
+ * 0.3 s): a page of 100 does not fit. Past the window the runner would lose
+ * the items of customers the writer already committed.
+ */
+const WRITER_BUDGET_MS = 8_000;
+
+/**
+ * Customers and members create a user with a password hash per row: 100 do
+ * not fit in the writer budget of one page. 25 take about 5.6 s of the 8 s
+ * (measured on a laptop); a slower server leaves the rest retryable.
+ */
+const PERSON_ROWS_PER_PAGE = 25;
+
+type RowResults = Map<number, PartyApplyRowResult[]>;
+
+type PageOptions = Pick<ImportValidateScope, 'decisions'> & {
+  movement: MovementKind | null;
+};
+
+type RawClient = { $queryRaw<T>(query: Prisma.Sql): Promise<T> };
+
+const rowError = (
+  row: ImportStagingRow,
+  code: string,
+  message: string,
+  field?: string,
+): PartyApplyRowResult => ({
+  row_id: BigInt(row.id),
+  status: 'error',
+  error: { code, message, ...(field ? { field } : {}) },
+});
+
+/** Staging value as the legacy mapper hands it to the writers (text). */
+function cellText(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === 'boolean') return value ? 'Sí' : 'No';
+  if (typeof value === 'object') return JSON.stringify(value);
+  return String(value);
+}
+
+/**
+ * v2 handler of the party targets (§3.5, §18.4) over the adapter that knows
+ * the target (preview, probe and undo) and, through it, the legacy writer
+ * (untouched, D4). Same pattern as `ProductsImportTargetAdapter`.
+ *
+ * - `atomicity: 'page'`, `undo: 'best_effort'`: the writers
+ *   (`uploadCustomers`, `SuppliersService`, `commitRoster`) do not take
+ *   `ctx.tx` and commit on their own connection; a load cut in the middle is
+ *   reconciled by u6-26. The page runs in READ COMMITTED (the default), so
+ *   `ctx.tx` reads back what the writer committed.
+ * - Every row gets its own result: a rejected row, or a writer that throws,
+ *   never fails the page. Only an error of `ctx.tx` propagates (it already
+ *   aborted the page transaction).
+ * - A row that points to an inactive record never reaches the writer (it
+ *   would create a duplicate): it is reactivated in `ctx.tx`
+ *   (`applyReactivations`) and only `state` enters its `before`/`after`.
+ */
+export abstract class PartyImportTarget<
+  A extends PartyImportTargetAdapter = PartyImportTargetAdapter,
+> implements ImportTargetHandler {
+  readonly key: ImportTargetKey;
+  readonly movements: readonly MovementKind[];
+  readonly fields: readonly FieldSpec[];
+  readonly relations: readonly RelationSpec[];
+  readonly dependsOn: readonly ImportTargetKey[];
+  readonly matchKeys: readonly (readonly string[])[];
+  readonly requiredPermission: Readonly<
+    Partial<Record<MovementKind, readonly string[]>>
+  >;
+  readonly revertPermission: readonly string[] | null;
+  readonly atomicity = 'page' as const;
+  readonly undo = 'best_effort' as const;
+  readonly maxRowsPerPage?: number;
+  protected readonly logger: Logger;
+  protected readonly writerBudgetMs: number = WRITER_BUDGET_MS;
+
+  /** Records each page reactivated, by its context (the handler is shared). */
+  private readonly reactivated = new WeakMap<ApplyCtx, ReadonlySet<number>>();
+
+  /** When each page started (`Date.now()`), by its context. */
+  private readonly startedAt = new WeakMap<ApplyCtx, number>();
+
+  constructor(protected readonly adapter: A) {
+    this.key = adapter.key;
+    this.movements = adapter.movements;
+    this.fields = adapter.fields;
+    this.relations = adapter.relations;
+    this.dependsOn = adapter.dependsOn;
+    this.matchKeys = adapter.matchKeys;
+    this.requiredPermission = adapter.movementPermissions;
+    this.revertPermission = adapter.revertPermission;
+    this.logger = new Logger(`ImportTarget:${adapter.key}`);
+  }
+
+  /** D13: only stock and accounting are high impact. */
+  impact(): 'low' {
+    return 'low';
+  }
+
+  // ── Preview (§4.2) ─────────────────────────────────────────────────────────
+
+  validateRows(
+    rows: ImportStagingRow[],
+    scope: ImportValidateScope,
+  ): Promise<ImportRowValidation[]> {
+    return this.adapter.validateRows(rows, scope);
+  }
+
+  // ── Load ───────────────────────────────────────────────────────────────────
+
+  async applyPage(
+    rows: ImportStagingRow[],
+    ctx: ApplyCtx,
+  ): Promise<PartyApplyRowResult[]> {
+    this.assertTenant(ctx);
+    this.startedAt.set(ctx, Date.now());
+    const results: RowResults = new Map();
+    const loadable: ImportStagingRow[] = [];
+    for (const row of rows) {
+      if (row.action === 'skip' || row.status === 'excluded') {
+        results.set(row.id, [{ row_id: BigInt(row.id), status: 'skipped' }]);
+      } else if (row.action === 'error' || row.status === 'error') {
+        results.set(row.id, [
+          rowError(row, 'invalid_row', 'La fila tiene errores; corrígela en Revisar.'),
+        ]);
+      } else {
+        loadable.push(row);
+      }
+    }
+    const options = pageOptions(ctx);
+    const pending = await this.reactivate(loadable, options, ctx, results);
+    if (pending.length > 0) await this.write(pending, options, ctx, results);
+    return rows.flatMap(
+      (row) =>
+        results.get(row.id) ?? [
+          rowError(row, 'no_result', 'La carga no respondió por esta fila.'),
+        ],
+    );
+  }
+
+  /** Hands `rows` to the legacy writer and sets the results of each one. */
+  protected abstract write(
+    rows: ImportStagingRow[],
+    options: PageOptions,
+    ctx: ApplyCtx,
+    results: RowResults,
+  ): Promise<void>;
+
+  /**
+   * Resolves the rows that point to an inactive record and returns the rest:
+   * reactivated when an import undo archived it or the person chose
+   * «Reactivar»; an error when someone deactivated it after the preview.
+   */
+  private async reactivate(
+    rows: ImportStagingRow[],
+    options: PageOptions,
+    ctx: ApplyCtx,
+    results: RowResults,
+  ): Promise<ImportStagingRow[]> {
+    const ids = rows.flatMap((row) => (row.existing_id ? [row.existing_id] : []));
+    const { reactivate, rejected } = await this.adapter.resolveInactive(
+      ids,
+      { movement: options.movement ?? undefined, decisions: options.decisions },
+      ctx,
+    );
+    const written = await this.adapter.applyReactivations([...reactivate], ctx);
+    this.reactivated.set(ctx, new Set(Object.keys(written).map(Number)));
+    return rows.filter((row) => {
+      const id = row.existing_id;
+      if (!id || (!reactivate.has(id) && !rejected.has(id))) return true;
+      results.set(row.id, [
+        written[id]
+          ? { row_id: BigInt(row.id), status: 'updated', entity_id: id }
+          : rowError(
+              row,
+              PARTY_CHANGED_SINCE_PREVIEW_CODE,
+              'Este registro se desactivó después de la revisión. Vuelve a Revisar para reactivarlo u omitir la fila.',
+            ),
+      ]);
+      return false;
+    });
+  }
+
+  /**
+   * Rows prepared by the writer's own dry run (same mapping and rules as the
+   * legacy path). Row numbers are positional: `row_number` of staging repeats
+   * across the sources of a run. A row the dry run rejects gets its error.
+   */
+  protected async prepare(
+    rows: ImportStagingRow[],
+    options: PageOptions,
+    ctx: ApplyCtx,
+    results: RowResults,
+  ): Promise<{
+    ready: { row: ImportStagingRow; prepared: BulkPreparedRow }[];
+    output: BulkImportHandlerDryRunOutput | null;
+  }> {
+    const mode: BulkImportMode =
+      options.movement === 'create' || options.movement === 'update'
+        ? options.movement
+        : 'upsert';
+    const output = await this.callWriter(rows, results, () =>
+      this.adapter.dryRun({
+        store_id: ctx.snapshot.store_id,
+        organization_id: ctx.snapshot.organization_id,
+        user_id: ctx.snapshot.user_id,
+        permissions: ctx.snapshot.permissions,
+        raw_rows: rows.map((row, index) => {
+          const mapped = Object.fromEntries(
+            Object.entries(row.data)
+              .map(([field, value]) => [field, cellText(value)])
+              .filter(([, value]) => value.trim() !== ''),
+          ) as Record<string, string>;
+          return { row_number: index + 1, raw: mapped, mapped };
+        }),
+        headers: [],
+        mapped_columns: [],
+        unmapped_with_data: [],
+        missing_required: [],
+        untrusted_warnings: [],
+        input: {
+          entity: this.adapter.entity,
+          mode,
+          row_offset: 0,
+          row_limit: rows.length,
+          uniqueness_rule: 'reject',
+          orphan_variant_policy: 'ask',
+        } as BulkImportDryRunContext['input'],
+      }),
+    );
+    if (!output) return { ready: [], output: null };
+    const byNumber = new Map(output.rows.map((row) => [row.row_number, row]));
+    const ready: { row: ImportStagingRow; prepared: BulkPreparedRow }[] = [];
+    rows.forEach((row, index) => {
+      const prepared = byNumber.get(index + 1);
+      if (!prepared) return;
+      if (prepared.action === 'skip') {
+        results.set(row.id, [{ row_id: BigInt(row.id), status: 'skipped' }]);
+      } else if (prepared.action === 'error') {
+        const issue = prepared.issues.find((i) => i.severity === 'error');
+        results.set(row.id, [
+          rowError(
+            row,
+            issue?.code ?? 'invalid_row',
+            issue?.message ?? 'La fila tiene errores; corrígela en Revisar.',
+            issue?.field,
+          ),
+        ]);
+      } else {
+        ready.push({ row, prepared });
+      }
+    });
+    return { ready, output };
+  }
+
+  /**
+   * Legacy writer over prepared rows, in chunks of {@link WRITER_CHUNK}; the
+   * rows of a chunk that threw are already answered and are not in the map.
+   * Stops when the page has used `writerBudgetMs`: the rows left get a
+   * retryable error and nothing of them is written. `handlerMeta` builds the
+   * session data of each chunk from what the previous ones returned.
+   */
+  protected async callApply(
+    ready: { row: ImportStagingRow; prepared: BulkPreparedRow }[],
+    ctx: ApplyCtx,
+    results: RowResults,
+    handlerMeta: (
+      written: ReadonlyMap<number, BulkImportApplyRowResult>,
+    ) => Record<string, unknown> = () => ({}),
+  ): Promise<Map<number, BulkImportApplyRowResult>> {
+    const written = new Map<number, BulkImportApplyRowResult>();
+    const startedAt = this.startedAt.get(ctx) ?? Date.now();
+    for (let from = 0; from < ready.length; from += WRITER_CHUNK) {
+      if (from > 0 && Date.now() - startedAt >= this.writerBudgetMs) {
+        for (const { row } of ready.slice(from)) {
+          results.set(row.id, [
+            rowError(
+              row,
+              PARTY_PAGE_TIME_CODE,
+              'Esta fila no se alcanzó a cargar. Reintenta las filas con error.',
+            ),
+          ]);
+        }
+        break;
+      }
+      const chunk = ready.slice(from, from + WRITER_CHUNK);
+      const session = {
+        session_id: ctx.run_public_id,
+        store_id: ctx.snapshot.store_id,
+        organization_id: ctx.snapshot.organization_id,
+        user_id: ctx.snapshot.user_id,
+        entity: this.adapter.entity,
+        file_name: 'importador',
+        file_hash: ctx.run_public_id,
+        handler_meta: handlerMeta(written),
+      } as unknown as BulkImportSessionRecord;
+      const options: BulkImportApplyOptions = {
+        offset: 0,
+        limit: chunk.length,
+        idempotency_key: ctx.run_public_id,
+        skip_invalid: true,
+      };
+      const out = await this.callWriter(
+        chunk.map(({ row }) => row),
+        results,
+        () =>
+          this.adapter.applyPage(
+            session,
+            chunk.map(({ prepared }) => prepared),
+            options,
+          ),
+      );
+      for (const result of out ?? []) written.set(result.row, result);
+    }
+    return written;
+  }
+
+  /**
+   * Runs `call` on the writer's own connection. A throw becomes the error of
+   * its rows: outside `undo: 'exact'` the runner does not retry a page, and
+   * rethrowing would drop the items of what the page already wrote.
+   */
+  private async callWriter<T>(
+    rows: ImportStagingRow[],
+    results: RowResults,
+    call: () => Promise<T>,
+  ): Promise<T | null> {
+    try {
+      return await call();
+    } catch (error) {
+      this.logger.warn(
+        `writer of "${this.key}" failed for ${rows.length} rows: ${(error as Error)?.message ?? String(error)}`,
+      );
+      // Only business errors carry a message meant for the person.
+      const message =
+        error instanceof VendixHttpException
+          ? error.message
+          : 'No se pudo cargar esta fila. Inténtalo de nuevo.';
+      for (const row of rows) {
+        results.set(row.id, [rowError(row, 'writer_failed', message)]);
+      }
+      return null;
+    }
+  }
+
+  // ── Records the writer created ─────────────────────────────────────────────
+
+  /**
+   * Highest ids of the tenant before the writer runs: a customer or a link
+   * above them was created while the page was being written.
+   */
+  protected async watermark(
+    ctx: ApplyCtx,
+  ): Promise<{ user_id: number; link_id: number; profile_id: number }> {
+    const store = { store_id: ctx.snapshot.store_id };
+    const [found] = await importScopedQueryRaw<
+      { user_id: number; link_id: number; profile_id: number }[]
+    >(
+      ctx.tx as unknown as RawClient,
+      importScopedSql`
+        SELECT
+          (SELECT COALESCE(MAX(u."id"), 0) FROM "users" u
+            WHERE ${tenantSql({ organization_id: ctx.snapshot.organization_id }, 'u')})::int AS user_id,
+          (SELECT COALESCE(MAX(su."id"), 0) FROM "store_users" su
+            WHERE ${tenantSql(store, 'su')})::int AS link_id,
+          (SELECT COALESCE(MAX(p."id"), 0) FROM "membership_profiles" p
+            WHERE ${tenantSql(store, 'p')})::int AS profile_id`,
+    );
+    return found;
+  }
+
+  /** Customers among `ids` linked to the run's store after `linkId`. */
+  protected async linkedSince(
+    ids: number[],
+    linkId: number,
+    ctx: ApplyCtx,
+  ): Promise<Set<number>> {
+    if (ids.length === 0) return new Set();
+    const rows = await importScopedQueryRaw<{ user_id: number }[]>(
+      ctx.tx as unknown as RawClient,
+      importScopedSql`
+        SELECT su."user_id"::int AS user_id FROM "store_users" su
+        WHERE su."user_id" = ANY(${[...new Set(ids)]}::int[])
+          AND su."id" > ${linkId}
+          AND ${tenantSql({ store_id: ctx.snapshot.store_id }, 'su')}`,
+    );
+    return new Set(rows.map((row) => Number(row.user_id)));
+  }
+
+  /**
+   * Customer the writer created for a row it did not report as created (its
+   * address or its membership failed afterwards): same document or email, in
+   * this store, above the watermark. Without it that customer would stay
+   * outside the run and its undo.
+   */
+  protected async customerCreatedFor(
+    row: ImportStagingRow,
+    userId: number,
+    ctx: ApplyCtx,
+  ): Promise<number | null> {
+    const doc = canonicalPartyDocument(row.data, CUSTOMER_DOCUMENT, 'by_person_type');
+    const email = isEmptyValue(row.data.email)
+      ? null
+      : String(row.data.email).trim().toLowerCase();
+    if (!doc.number && !email) return null;
+    const [found] = await importScopedQueryRaw<{ id: number }[]>(
+      ctx.tx as unknown as RawClient,
+      importScopedSql`
+        SELECT u."id"::int AS id FROM "users" u
+        JOIN "store_users" su ON su."user_id" = u."id"
+          AND ${tenantSql({ store_id: ctx.snapshot.store_id }, 'su')}
+        WHERE ${tenantSql({ organization_id: ctx.snapshot.organization_id }, 'u')}
+          AND u."id" > ${userId}
+          AND ((${doc.number}::text IS NOT NULL AND UPPER(u."document_number") = UPPER(${doc.number}::text))
+            OR (${email}::text IS NOT NULL AND LOWER(u."email") = ${email}::text))
+        ORDER BY u."id" LIMIT 1`,
+    );
+    return found ? Number(found.id) : null;
+  }
+
+  // ── Capture (contract) ─────────────────────────────────────────────────────
+
+  /**
+   * Columns the undo restores, whatever staging fields the runner asks for. Of
+   * an inactive record only `state`: its row can only reactivate it, and the
+   * undo compares `after_hash` over the columns of `before`.
+   */
+  async snapshotBefore(
+    ids: number[],
+    _fields: string[],
+    ctx: ApplyCtx,
+  ): Promise<Record<number, object>> {
+    const inactive = await this.adapter.inactiveStates(ids, ctx);
+    const result: Record<number, object> = await this.adapter.snapshotBefore(
+      ids.filter((id) => !inactive.has(id)),
+      [...this.adapter.trackedColumns],
+      ctx,
+    );
+    for (const [id, state] of inactive) result[id] = { state };
+    return result;
+  }
+
+  async captureAfter(
+    ids: number[],
+    _fields: string[],
+    ctx: ApplyCtx,
+  ): Promise<Record<number, object>> {
+    const reactivated = this.reactivated.get(ctx) ?? new Set<number>();
+    const whole = await this.adapter.captureAfter(
+      ids.filter((id) => !reactivated.has(id)),
+      [...this.adapter.trackedColumns],
+      ctx,
+    );
+    const onlyState = await this.adapter.captureAfter(
+      ids.filter((id) => reactivated.has(id)),
+      ['state'],
+      ctx,
+    );
+    return { ...whole, ...onlyState };
+  }
+
+  // ── Undo (§9.3, §9.4) ──────────────────────────────────────────────────────
+
+  laterActivity(items: ImportRunItem[], ctx: RevertCtx): Promise<LaterActivity[]> {
+    return this.adapter.laterActivity(items, ctx);
+  }
+
+  revert(
+    items: ImportRunItem[],
+    effects: ImportRunEffect[],
+    ctx: RevertCtx,
+  ): Promise<RevertOutcome[]> {
+    return this.adapter.revertItems(items, effects, ctx);
+  }
+
+  /** The writers take the tenant from the request context: it must be the run's. */
+  private assertTenant(ctx: ApplyCtx): void {
+    const context = RequestContextService.asyncLocalStorage.getStore();
+    if (
+      context?.store_id !== ctx.snapshot.store_id ||
+      context?.organization_id !== ctx.snapshot.organization_id
+    ) {
+      throw new ForbiddenException(
+        `Load of "${this.key}" outside the run's store context`,
+      );
+    }
+  }
+}
+
+/** Movement and decisions the runner adds to the contract context. */
+function pageOptions(ctx: ApplyCtx): PageOptions {
+  const options = (ctx as Partial<ImportApplyPageCtx>).options;
+  return {
+    movement: options?.movement ?? null,
+    decisions: options?.decisions as PageOptions['decisions'],
+  };
+}
+
+/**
+ * Party target whose repeated rows are detected (§18.4.1): customers and
+ * suppliers. The rule lives in the adapter; memberships have none.
+ */
+abstract class MatchedPartyImportTarget<
+  A extends PartyImportTargetAdapter & ImportExistingHooks,
+> extends PartyImportTarget<A> implements ImportExistingHooks, ImportAdoptionHook {
+  readonly derivedFields: readonly string[] = this.adapter.derivedFields;
+
+  deriveKeys(data: Record<string, unknown>) {
+    return this.adapter.deriveKeys(data);
+  }
+
+  findExisting(rows: ImportMatchRow[], scope: ImportValidateScope) {
+    return this.adapter.findExisting(rows, scope);
+  }
+
+  recheckExisting(rows: ImportMatchRow[], ctx: ApplyCtx) {
+    return this.adapter.recheckExisting(rows, ctx);
+  }
+
+  rowsTogether(rows: ImportMatchRow[], scope: ImportTogetherScope) {
+    return this.adapter.rowsTogether(rows, scope);
+  }
+
+  describeExisting(rows: Parameters<ImportExistingHooks['describeExisting']>[0], ctx: ApplyCtx) {
+    return this.adapter.describeExisting(rows, ctx);
+  }
+
+  /** Records an interrupted page left whole (§13.4): the runner captures them like any created one. */
+  async adoptCreated({ matched }: InterruptedRows, ctx: ApplyCtx): Promise<AdoptedRows> {
+    const whole = await this.wholeRecords(matched, ctx);
+    return new Map(
+      matched.map(({ row, record_id }) => [
+        row.id,
+        whole.has(row.id) ? { row_id: BigInt(row.id), status: 'created' as const, entity_id: record_id } : null,
+      ]),
+    );
+  }
+
+  /** Rows whose record has everything the writer was given for them. */
+  protected abstract wholeRecords(matched: InterruptedRows['matched'], ctx: ApplyCtx): Promise<Set<number>>;
+}
+
+/** Customers (writer `CustomersBulkService.uploadCustomers`). */
+export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImportTargetAdapter> {
+  override readonly maxRowsPerPage = PERSON_ROWS_PER_PAGE;
+
+  homonymOf(data: Record<string, unknown>): ImportHomonym {
+    return this.adapter.homonymOf(data);
+  }
+
+  /**
+   * The writer splits and capitalises the names, drops the ones that are not
+   * of the person type and saves the address after the customer: the names
+   * count as one and the address has to be there. The type of document goes
+   * with its number, which is compared with it. A row with only a document has
+   * no name to compare.
+   */
+  protected async wholeRecords(matched: InterruptedRows['matched'], ctx: ApplyCtx): Promise<Set<number>> {
+    if (matched.length === 0) return new Set();
+    const { store_id, organization_id } = ctx.snapshot;
+    const details = await this.adapter.describeExisting(
+      matched.map(({ row, record_id }) => ({ id: row.id, existing_id: record_id, data: row.data })),
+      ctx,
+    );
+    const records = await ctx.tx.users.findMany({
+      where: { id: { in: matched.map(({ record_id }) => record_id) }, organization_id, store_users: { some: { store_id } } },
+      select: {
+        id: true,
+        first_name: true,
+        last_name: true,
+        legal_name: true,
+        addresses: { where: { store_id }, select: { address_line1: true, city: true } },
+      },
+    });
+    const byId = new Map(records.map((record) => [record.id, record]));
+    return new Set(
+      matched.flatMap(({ row, record_id }) => {
+        const record = byId.get(record_id);
+        const changes = details.get(row.id)?.changes;
+        if (!record || !changes || !isWhole(changes, ['first_name', 'last_name', 'full_name', 'legal_name', 'document_type'])) return [];
+        const [names, stored] = [customerNames(row.data), customerNames(record)];
+        if (names.length > 0 && !names.some((name) => stored.includes(name))) return [];
+        const line = nameKey(row.data.address_line_1);
+        const saved = record.addresses.some((a) => nameKey(a.address_line1) === line && nameKey(a.city) === nameKey(row.data.city));
+        return line && !saved ? [] : [row.id];
+      }),
+    );
+  }
+
+  protected async write(
+    rows: ImportStagingRow[],
+    options: PageOptions,
+    ctx: ApplyCtx,
+    results: RowResults,
+  ): Promise<void> {
+    // Canonical document: the form customers are stored in and matched by.
+    const { ready } = await this.prepare(
+      rows.map((row) => withCanonicalDocument(row, CUSTOMER_DOCUMENT, 'by_person_type')),
+      options,
+      ctx,
+      results,
+    );
+    if (ready.length === 0) return;
+    // The legacy dry run does not map the contact permissions the writer takes.
+    for (const { row, prepared } of ready) {
+      for (const field of ['contact_consent', 'smart_ads_consent']) {
+        if (!isEmptyValue(row.data[field])) {
+          prepared.data[field] = cellText(row.data[field]);
+        }
+      }
+    }
+    const before = await this.watermark(ctx);
+    const written = await this.callApply(ready, ctx, results);
+    const linked = await this.linkedSince(
+      ready.flatMap(({ row, prepared }) => {
+        const id = written.get(prepared.row_number)?.id ?? row.existing_id;
+        return id ? [id] : [];
+      }),
+      before.link_id,
+      ctx,
+    );
+    const reported = new Set<number>();
+    for (const { row, prepared } of ready) {
+      const result = written.get(prepared.row_number);
+      if (!result) continue;
+      const row_id = BigInt(row.id);
+      if (result.status === 'failed') {
+        results.set(row.id, [
+          rowError(row, result.code ?? 'writer_rejected', result.message ?? 'No se pudo guardar el cliente.'),
+        ]);
+        continue;
+      }
+      // `skipped` also covers «created, but its address failed».
+      const created =
+        result.status === 'created'
+          ? (result.id ?? null)
+          : result.status === 'skipped'
+            ? await this.customerCreatedFor(row, before.user_id, ctx)
+            : null;
+      if (created !== null) {
+        reported.add(created);
+        results.set(row.id, [
+          {
+            row_id,
+            status: 'created',
+            entity_id: created,
+            ...(result.status === 'skipped' && result.message
+              ? { warnings: [result.message] }
+              : {}),
+          },
+        ]);
+        continue;
+      }
+      const id = result.id ?? row.existing_id ?? null;
+      const out: PartyApplyRowResult[] = [];
+      // The link of a customer this page created goes with its own item.
+      if (id !== null && linked.has(id) && !reported.has(id)) {
+        reported.add(id);
+        out.push({ row_id, status: 'updated', entity_id: id, item_action: 'linked' });
+      }
+      out.push(
+        result.status === 'updated' && id !== null
+          ? { row_id, status: 'updated', entity_id: id }
+          : {
+              row_id,
+              status: 'skipped',
+              ...(result.message ? { warnings: [result.message] } : {}),
+            },
+      );
+      results.set(row.id, out);
+    }
+  }
+}
+
+/** Suppliers (writer `SuppliersService.create` / `update`). */
+export class SuppliersImportTarget extends MatchedPartyImportTarget<SuppliersImportTargetAdapter> {
+  /** The code may come from the NIT, row by row: no column of its own is needed. */
+  headerCoveredFields(): readonly string[] {
+    return this.derivedFields;
+  }
+
+  /**
+   * Compared with what the writer's own dry run makes of the row («5.0» days
+   * are 5, «Bienes» is `goods`), not with its cells. The writer saves the
+   * supplier and its address together.
+   */
+  protected async wholeRecords(matched: InterruptedRows['matched'], ctx: ApplyCtx): Promise<Set<number>> {
+    if (matched.length === 0) return new Set();
+    const { store_id, organization_id } = ctx.snapshot;
+    const { output } = await this.prepare(matched.map(({ row }) => row), { movement: 'create' }, ctx, new Map());
+    const sent = new Map(output?.rows.map(({ row_number, data }) => [row_number, data] as const));
+    const records = await ctx.tx.suppliers.findMany({
+      where: { id: { in: matched.map(({ record_id }) => record_id) }, organization_id, OR: [{ store_id: null }, { store_id }] },
+      include: { addresses: true },
+    });
+    const byId = new Map(records.map((record) => [record.id, record]));
+    const has = (saved: object | null | undefined, values: object): boolean =>
+      !!saved &&
+      Object.entries(values).every(([key, value]) => value === undefined || nameKey((saved as Record<string, unknown>)[key]) === nameKey(value));
+    return new Set(
+      matched.flatMap(({ row, record_id }, index) => {
+        const data = sent.get(index + 1);
+        if (!data) return [];
+        const { address, ...fields } = data as { address?: object };
+        const record = byId.get(record_id);
+        return has(record, fields) && (!address || has(record?.addresses, address)) ? [row.id] : [];
+      }),
+    );
+  }
+
+  protected async write(
+    rows: ImportStagingRow[],
+    options: PageOptions,
+    ctx: ApplyCtx,
+    results: RowResults,
+  ): Promise<void> {
+    const { ready } = await this.prepare(rows, options, ctx, results);
+    // The writer resolves the supplier again by code. When it is not the one
+    // of the preview there is no `before` to restore: back to «Revisar» (D2).
+    const same = ready.filter(({ row, prepared }) => {
+      if ((prepared.existing_id ?? null) === (row.existing_id ?? null)) return true;
+      results.set(row.id, [
+        rowError(
+          row,
+          PARTY_CHANGED_SINCE_PREVIEW_CODE,
+          'Este proveedor cambió después de la revisión. Vuelve a Revisar esta fila.',
+          'code',
+        ),
+      ]);
+      return false;
+    });
+    if (same.length === 0) return;
+    const written = await this.callApply(same, ctx, results);
+    for (const { row, prepared } of same) {
+      const result = written.get(prepared.row_number);
+      if (!result) continue;
+      results.set(row.id, [
+        (result.status === 'created' || result.status === 'updated') && result.id
+          ? { row_id: BigInt(row.id), status: result.status, entity_id: result.id }
+          : rowError(row, result.code ?? 'writer_rejected', result.message ?? 'No se pudo guardar el proveedor.'),
+      ]);
+    }
+  }
+}
+
+/** Members (writer `MemberBulkScannerService.commitRoster`). */
+export class MembershipsImportTarget extends PartyImportTarget<MembershipsImportTargetAdapter> {
+  override readonly maxRowsPerPage = PERSON_ROWS_PER_PAGE;
+
+  protected async write(
+    rows: ImportStagingRow[],
+    options: PageOptions,
+    ctx: ApplyCtx,
+    results: RowResults,
+  ): Promise<void> {
+    const { ready, output } = await this.prepare(rows, options, ctx, results);
+    if (ready.length === 0) return;
+    const plans = (output?.handler_meta?.commit_plans ?? []) as CommitPlanDto[];
+    const codes = await this.planCodes(ctx);
+    const before = await this.watermark(ctx);
+    const planOf = ({ prepared }: { prepared: BulkPreparedRow }): number =>
+      Number(prepared.data.plan_ref_index);
+    // One call per plan: the writer creates the plans of a call all or
+    // nothing, so a rejected plan would fail the rows of the other plans.
+    for (const ref of [...new Set(ready.map(planOf))]) {
+      const group = ready.filter((entry) => planOf(entry) === ref);
+      const plan = plans.find((candidate) => candidate.ref_index === ref);
+      const code = plan?.status === 'new' ? nextPlanCode(plan.name, codes) : undefined;
+      const written = await this.callApply(group, ctx, results, (previous) => {
+        if (!plan) return { commit_plans: [] };
+        if (plan.status !== 'new') return { commit_plans: [plan] };
+        // The first chunk created the plan: the next ones reuse it.
+        const planId = [...(previous.values() as Iterable<MembershipsApplyRowResult>)].find(
+          (result) => result.plan_id,
+        )?.plan_id;
+        return {
+          commit_plans: [
+            planId
+              ? { ...plan, status: 'existing', plan_id: planId }
+              : { ...plan, code },
+          ],
+        };
+      });
+      await this.collect(group, written, before, ctx, results);
+    }
+  }
+
+  /**
+   * Results of a group: per row, first what the writer created besides the
+   * membership (plan, customer, link), then the membership, so the undo in
+   * reverse order withdraws the membership first.
+   */
+  private async collect(
+    group: { row: ImportStagingRow; prepared: BulkPreparedRow }[],
+    written: ReadonlyMap<number, MembershipsApplyRowResult>,
+    before: { user_id: number; profile_id: number },
+    ctx: ApplyCtx,
+    results: RowResults,
+  ): Promise<void> {
+    const outcomes: { row: ImportStagingRow; result: MembershipsApplyRowResult }[] = [];
+    for (const { row, prepared } of group) {
+      let result = written.get(prepared.row_number);
+      if (!result) continue;
+      if (result.status === 'failed' && prepared.data.existing_customer_id == null) {
+        // The customer goes before the membership: it may exist without it.
+        const id = await this.customerCreatedFor(row, before.user_id, ctx);
+        if (id !== null) result = { ...result, customer_id: id, customer_created: true };
+      }
+      outcomes.push({ row, result });
+    }
+    const planIds = outcomes.flatMap(({ result }) =>
+      result.plan_created && result.plan_id ? [result.plan_id] : [],
+    );
+    const planAfter = await this.adapter.captureCollateralAfter(
+      'membership_plans',
+      planIds,
+      ctx,
+    );
+    const profiles = await this.profilesSince(
+      outcomes.flatMap(({ result }) => (result.customer_id ? [result.customer_id] : [])),
+      before.profile_id,
+      ctx,
+    );
+    const seen = new Set<string>();
+    for (const { row, result } of outcomes) {
+      const row_id = BigInt(row.id);
+      const out: PartyApplyRowResult[] = [];
+      for (const item of membershipCollateralItems(result)) {
+        const key = `${item.entity}:${item.entity_id}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const after = item.entity === 'membership_plans' ? planAfter[item.entity_id] : undefined;
+        out.push({
+          row_id,
+          status: item.action === 'created' ? 'created' : 'updated',
+          entity: item.entity,
+          entity_id: item.entity_id,
+          item_action: item.action,
+          ...(after
+            ? {
+                items: [
+                  {
+                    entity: item.entity,
+                    entity_id: item.entity_id,
+                    action: 'created' as const,
+                    before: null,
+                    ...after,
+                  },
+                ],
+              }
+            : {}),
+        });
+      }
+      if ((result.status === 'created' || result.status === 'updated') && result.id) {
+        const profile = result.customer_id ? profiles.get(result.customer_id) : undefined;
+        const effects: ImportApplyRowEffect[] =
+          profile === undefined
+            ? []
+            : [{ kind: 'relation_link', ref_table: MEMBER_PROFILE_TABLE, ref_id: profile }];
+        // The writer says `updated` when the member existed; the record of
+        // this target, the membership, is always new.
+        out.push({
+          row_id,
+          status: 'created',
+          entity_id: result.id,
+          ...(effects.length > 0 ? { effects } : {}),
+        });
+      } else if (result.status === 'skipped') {
+        out.push({ row_id, status: 'skipped' });
+      } else {
+        out.push(
+          rowError(row, result.code ?? 'writer_rejected', result.message ?? 'No se pudo registrar el socio.'),
+        );
+      }
+      results.set(row.id, out);
+    }
+  }
+
+  /** Codes of the store's plans, upper case (`UNIQUE (store_id, code)`). */
+  private async planCodes(ctx: ApplyCtx): Promise<Set<string>> {
+    const rows = await importScopedQueryRaw<{ code: string }[]>(
+      ctx.tx as unknown as RawClient,
+      importScopedSql`
+        SELECT p."code" FROM "membership_plans" p
+        WHERE ${tenantSql({ store_id: ctx.snapshot.store_id }, 'p')}`,
+    );
+    return new Set(rows.map((row) => row.code.toUpperCase()));
+  }
+
+  /** Profiles of `customerIds` created after `profileId`, by customer. */
+  private async profilesSince(
+    customerIds: number[],
+    profileId: number,
+    ctx: ApplyCtx,
+  ): Promise<Map<number, number>> {
+    if (customerIds.length === 0) return new Map();
+    const rows = await importScopedQueryRaw<{ id: number; customer_id: number }[]>(
+      ctx.tx as unknown as RawClient,
+      importScopedSql`
+        SELECT p."id"::int AS id, p."customer_id"::int AS customer_id
+        FROM "membership_profiles" p
+        WHERE p."customer_id" = ANY(${customerIds}::int[]) AND p."id" > ${profileId}
+          AND ${tenantSql({ store_id: ctx.snapshot.store_id }, 'p')}`,
+    );
+    return new Map(rows.map((row) => [Number(row.customer_id), Number(row.id)]));
+  }
+}
+
+/**
+ * Code of a plan the load creates (the writer requires one and the file only
+ * has the name): the name in capitals, with a suffix while it is taken.
+ */
+export function nextPlanCode(name: string | undefined, taken: Set<string>): string {
+  const base =
+    String(name ?? '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase()
+      .replace(/[^A-Z0-9]+/g, '-')
+      .slice(0, 50)
+      .replace(/^-+|-+$/g, '') || 'PLAN';
+  let code = base;
+  for (let n = 2; taken.has(code); n += 1) code = `${base}-${n}`;
+  taken.add(code);
+  return code;
+}

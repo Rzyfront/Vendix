@@ -156,6 +156,28 @@ import { SubscriptionAdminService } from '../../services/subscription-admin.serv
                     {{ s.grace_period_end ? (s.grace_period_end | date: 'mediumDate') : 'Sin gracia activa' }}
                   </p>
                 </div>
+
+                @if (voiceUsage(); as voice) {
+                  <div
+                    class="bg-surface border border-border rounded-lg p-3.5 sm:col-span-2 lg:col-span-3"
+                    data-testid="superadmin-modal-voice-usage"
+                  >
+                    <span class="text-xs font-medium text-text-secondary">
+                      Consumo de voz este mes (compartido entre Vex, Vexi y cocina)
+                    </span>
+                    <p class="text-sm font-semibold text-text-primary mt-1">
+                      @if (!voice.enabled) {
+                        No incluido en el plan
+                      } @else if (voice.cap_seconds === null) {
+                        {{ formatVoiceMinutes(voice.used_seconds) }} usados · Sin límite
+                      } @else {
+                        {{ formatVoiceMinutes(voice.used_seconds) }} usados ·
+                        {{ formatVoiceMinutes(voice.remaining_seconds ?? 0) }} disponibles de
+                        {{ formatVoiceMinutes(voice.cap_seconds) }}
+                      }
+                    </p>
+                  </div>
+                }
               </div>
 
               <!-- Invoices Section (if available from backend) -->
@@ -295,6 +317,20 @@ export class SubscriptionDetailModalComponent {
     if (raw?.invoices?.length) return raw.invoices;
     return [];
   });
+
+  readonly voiceUsage = computed(() => {
+    const detailed = this.detailedData();
+    if (detailed?.voice_usage) return detailed.voice_usage;
+    return this.sub()?.voice_usage ?? this.sub()?.raw?.voice_usage ?? null;
+  });
+
+  formatVoiceMinutes(seconds: number): string {
+    if (!Number.isFinite(seconds) || seconds <= 0) return '0 min';
+    const minutes = seconds / 60;
+    if (minutes < 1) return 'menos de 1 min';
+    const shown = minutes < 10 ? Math.round(minutes * 10) / 10 : Math.round(minutes);
+    return `${shown.toLocaleString('es-CO', { maximumFractionDigits: 1 })} min`;
+  }
 
   constructor() {
     effect(

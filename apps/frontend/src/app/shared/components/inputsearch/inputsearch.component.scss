@@ -9,14 +9,15 @@
 }
 
 .inputsearch-wrapper-modern {
-  // Mobile-first: md size as default for modern
-  height: constants.$height-md-mobile; // 40px mobile
+  // Mobile-first: md size as default for modern.
+  // `--inputsearch-height` (opcional): iguala el alto al de la barra que lo contiene.
+  height: var(--inputsearch-height, #{constants.$height-md-mobile}); // 40px mobile
   border-radius: constants.$modern-border-radius;
   padding: 0 constants.$modern-padding-x;
   background-color: var(--color-background);
 
   @media (min-width: 640px) {
-    height: constants.$height-md-desktop; // 44px desktop
+    height: var(--inputsearch-height, #{constants.$height-md-desktop}); // 44px desktop
   }
 
   &.inputsearch-wrapper-focused {

@@ -7,41 +7,24 @@
     class="bg-surface rounded-card shadow-card border border-border overflow-visible"
   >
     <div class="p-2 md:px-6 md:py-4 border-b border-border">
-      <div class="flex flex-col gap-2 md:gap-4">
-        <!-- Title and Filters -->
-        <div
-          class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 md:gap-4"
-        >
-          <div class="flex-1 min-w-0">
-            <h2 class="text-lg font-semibold text-text-primary">
-              Orders ({{ totalItems() }})
-            </h2>
-          </div>
-
-          <div
-            class="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full sm:w-auto overflow-x-hidden"
-          >
-            <!-- Search Input -->
-            <app-inputsearch
-              class="w-full sm:w-64"
-              size="sm"
-              placeholder="Search orders..."
-              [debounceTime]="1000"
-              (searchChange)="onSearchChange($event)"
-            ></app-inputsearch>
-
-            <app-options-dropdown
-              [filters]="filterConfigs"
-              [filterValues]="filterValues"
-              [actions]="dropdownActions"
-              [isLoading]="isLoading()"
-              (filterChange)="onFilterChange($event)"
-              (clearAllFilters)="clearFilters()"
-              (actionClick)="onActionClick($event)"
-            ></app-options-dropdown>
-          </div>
-        </div>
-      </div>
+      <app-list-search-bar
+        class="!p-0"
+        offset="none"
+        [desktopRow]="false"
+        label="Órdenes"
+        [total]="totalItems()"
+        itemsName="órdenes"
+        placeholder="Buscar órdenes..."
+        [debounceTime]="1000"
+        (searchChange)="onSearchChange($event)"
+        [filters]="filterConfigs"
+        [filterValues]="filterValues"
+        [actions]="dropdownActions"
+        [isLoading]="isLoading()"
+        (filterChange)="onFilterChange($event)"
+        (clearAllFilters)="clearFilters()"
+        (actionClick)="onActionClick($event)"
+      />
 
       <!-- Loading State -->
       @if (isLoading()) {

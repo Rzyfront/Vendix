@@ -12,7 +12,9 @@
  *   title is never taken for the header.
  * - Several tables in one sheet: after a gap, a new row of labels followed
  *   by values starts another table (`<key>.t2`, «tabla 2 de Hoja1»).
- * - Totals, blank rows and repeated headers are dropped and reported.
+ * - Totals, footers, blank rows and repeated headers are dropped and
+ *   reported: with them and the rows handed back, every row after the header
+ *   up to the last one with a value is accounted for (`rowLedgerOf`).
  * - Each column gets a semantic type from a sample of its first rows
  *   (`sampleRows`); every cell is then read by that type (numbers only with
  *   `parseMoneyCell`, NIT DV derived and checked, phones, dates, units).
@@ -31,6 +33,7 @@ import {
   buildHeaderNames,
   findHeaderIndex,
   isBlankLine,
+  isFooterLine,
   isHeaderBand,
   isTotalLine,
   lineKey,
@@ -63,11 +66,14 @@ export const NORMALIZER_SAMPLE_ROWS = 200;
  * of being buffered.
  */
 const MAX_BUFFERED_LINES = 1_000;
+/** A one-cell row of a narrower table is data, not a footer. */
+const FOOTER_MIN_COLUMNS = 3;
 
 interface Segment {
   table_key: string;
   header_source: NormalizedTable['header_source'];
   header_row_number: number | null;
+  header_band_row_number: number | null;
   /** `lineKey` of the header row, to drop repeated headers. */
   header_key: string | null;
   /** Names by source column. */
@@ -80,8 +86,13 @@ interface Segment {
   columns: NormalizedColumn[] | null;
   sample: SourceLine[];
   skipped: NormalizeSkippedRow[];
-  /** Blank rows seen since the last data row (reported only if data follows). */
+  /** Blank rows since the last row with a value (reported only if another one of this table follows). */
   pending_blanks: number[];
+  /**
+   * One-cell rows right after a total, without a gap: footers when the table
+   * ends there, records when more rows follow. `null` before a total.
+   */
+  after_total: SourceLine[] | null;
 }
 
 interface MergeState extends NormalizeMergedRange {
@@ -170,7 +181,10 @@ export class TableNormalizerSession {
       if (this.mode === 'seek') this.resolveHeader();
       // Rows fed while resolving a gap may open another gap.
       while (this.mode === 'gap') this.resolveGap(true);
-      for (const segment of this.segments) this.decide(segment);
+      for (const segment of this.segments) {
+        this.closeAfterTotal(segment);
+        this.decide(segment);
+      }
       this.finished = true;
     }
     return { batches: this.drain(), tables: this.layouts() };
@@ -187,6 +201,7 @@ export class TableNormalizerSession {
         : this.meta.locator,
       header_source: s.header_source,
       header_row_number: s.header_row_number,
+      header_band_row_number: s.header_band_row_number,
       columns: s.columns ? s.columns.map((c) => ({ ...c })) : [],
       rows: [],
       skipped: [...s.skipped].sort((a, b) => a.row_number - b.row_number),
@@ -332,6 +347,7 @@ export class TableNormalizerSession {
       table_key: n === 1 ? this.meta.table_key : `${this.meta.table_key}.t${n}`,
       header_source: source,
       header_row_number: headerRow,
+      header_band_row_number: null,
       header_key: headerKeyValue,
       names,
       base_names: baseNames,
@@ -339,6 +355,7 @@ export class TableNormalizerSession {
       sample: [],
       skipped: [],
       pending_blanks: [],
+      after_total: null,
     };
   }
 
@@ -394,6 +411,7 @@ export class TableNormalizerSession {
       names,
       bandLine ? header.cells : [],
     );
+    segment.header_band_row_number = bandLine?.row_number ?? null;
     for (let i = 0; i < index; i++) {
       if (lines[i] !== bandLine && !isBlankLine(lines[i].cells)) {
         segment.skipped.push({
@@ -403,16 +421,18 @@ export class TableNormalizerSession {
       }
     }
     this.segments.push(segment);
-    // Skip the blank rows between the header and its first data row.
+    // The blank rows between the header and its first data row open no gap.
     let from = index + 1;
-    while (from < lines.length && isBlankLine(lines[from].cells)) from++;
+    while (from < lines.length && isBlankLine(lines[from].cells))
+      segment.pending_blanks.push(lines[from++].row_number);
     for (const line of lines.slice(from)) this.acceptLine(line);
   }
 
   /**
    * Decides the rows read after a gap: another table, or more rows of the
    * current one. At the end of the source, one-cell rows of a wider table
-   * after the gap are footers («Generado por…») and reported as `title`.
+   * after the gap are footers («Generado por…») and reported as such; so are
+   * the ones right after a total (`after_total`).
    */
   private resolveGap(final: boolean): void {
     const lines = this.gapBuffer;
@@ -428,26 +448,42 @@ export class TableNormalizerSession {
             this.looksLikeDataRow(segment, cells),
           );
     if (start !== null) {
+      this.closeAfterTotal(segment);
+      // «Generado por…» between two tables closes the one above.
+      const closes = start === 1 && isFooterLine(filled[0].cells);
+      if (closes) this.skip(segment, filled[0], 'footer');
       this.decide(segment);
       segment.pending_blanks = [];
-      const sub = lines.slice(lines.indexOf(filled[0]));
+      const sub = lines.slice(lines.indexOf(filled[closes ? 1 : 0]));
       this.openSegment(sub, sub.indexOf(filled[start]));
       return;
     }
-    const width = segment.columns?.length ?? segment.names.length;
     const allFooters =
-      final && width >= 3 && filled.every((l) => nonEmptyCount(l.cells) === 1);
+      final &&
+      this.widthOf(segment) >= FOOTER_MIN_COLUMNS &&
+      filled.every((l) => nonEmptyCount(l.cells) === 1);
     for (const line of lines) {
-      if (allFooters) {
-        if (!isBlankLine(line.cells))
-          segment.skipped.push({
-            row_number: line.row_number,
-            reason: 'title',
-          });
-      } else {
-        this.acceptLine(line);
-      }
+      if (!allFooters) this.acceptLine(line);
+      else if (isBlankLine(line.cells))
+        segment.pending_blanks.push(line.row_number);
+      else this.skip(segment, line, 'footer');
     }
+  }
+
+  /** Drops a row with values; the blank ones before it are inside the table. */
+  private skip(
+    segment: Segment,
+    line: SourceLine,
+    reason: 'total' | 'footer' | 'repeated_header',
+  ): void {
+    this.reportBlanks(segment);
+    segment.skipped.push({ row_number: line.row_number, reason });
+  }
+
+  private reportBlanks(segment: Segment): void {
+    for (const row of segment.pending_blanks)
+      segment.skipped.push({ row_number: row, reason: 'blank' });
+    segment.pending_blanks = [];
   }
 
   private dataLine(segment: Segment, buffered: BufferedLine): void {
@@ -456,19 +492,44 @@ export class TableNormalizerSession {
       segment.header_key !== null &&
       lineKey(line.cells) === segment.header_key
     ) {
-      segment.skipped.push({
-        row_number: line.row_number,
-        reason: 'repeated_header',
-      });
+      this.skip(segment, line, 'repeated_header');
       return;
     }
     if (isTotalLine(line.cells)) {
-      segment.skipped.push({ row_number: line.row_number, reason: 'total' });
+      this.skip(segment, line, 'total');
+      segment.after_total ??= [];
       return;
     }
-    for (const row of segment.pending_blanks)
-      segment.skipped.push({ row_number: row, reason: 'blank' });
-    segment.pending_blanks = [];
+    this.reportBlanks(segment);
+    const held = segment.after_total;
+    if (held) {
+      if (
+        this.widthOf(segment) >= FOOTER_MIN_COLUMNS &&
+        nonEmptyCount(line.cells) === 1 &&
+        held.length < MAX_BUFFERED_LINES
+      ) {
+        held.push(line);
+        return;
+      }
+      // The table goes on: they were rows of it.
+      segment.after_total = null;
+      for (const row of held) this.record(segment, row);
+    }
+    this.record(segment, line);
+  }
+
+  /** The table ends: what followed its total is a footer. */
+  private closeAfterTotal(segment: Segment): void {
+    for (const line of segment.after_total ?? [])
+      segment.skipped.push({ row_number: line.row_number, reason: 'footer' });
+    segment.after_total = null;
+  }
+
+  private widthOf(segment: Segment): number {
+    return segment.columns?.length ?? segment.names.length;
+  }
+
+  private record(segment: Segment, line: SourceLine): void {
     if (!segment.columns) {
       segment.sample.push(line);
       if (segment.sample.length >= this.sampleRows) this.decide(segment);

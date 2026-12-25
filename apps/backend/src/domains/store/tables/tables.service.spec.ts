@@ -134,10 +134,124 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
       expect(map[1].active_session?.waiter).toEqual({ id: 1, first_name: 'Ana', last_name: 'Rojas' });
       expect(prismaMock.table_sessions.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          include: { opener: { select: { id: true, first_name: true, last_name: true } } },
+          include: expect.objectContaining({
+            opener: { select: { id: true, first_name: true, last_name: true } },
+          }),
         }),
       );
       expect(prismaMock.table_sessions.findMany).toHaveBeenCalledTimes(1);
+    });
+
+    // QUI-1316 — la tarjeta de la mesa muestra a quién pertenece la cuenta.
+    it.each([
+      [
+        'the alias when the table was opened with one',
+        { customer_alias: '  Señora de rojo ', users: null },
+        'Señora de rojo',
+      ],
+      [
+        'the registered customer name',
+        { customer_alias: null, users: { first_name: 'Luisa', last_name: 'Pérez' } },
+        'Luisa Pérez',
+      ],
+      [
+        'nothing for consumidor final',
+        { customer_alias: null, users: null },
+        null,
+      ],
+    ])('labels the account with %s', async (_case, order, expected) => {
+      prismaMock.tables.findMany.mockResolvedValueOnce([{
+        id: 4, store_id: STORE_ID, name: 'Mesa 4', zone: null,
+        capacity: 4, status: 'occupied', pos_x: null, pos_y: null,
+        created_at: null, updated_at: null,
+      }]);
+      prismaMock.table_sessions.findMany.mockResolvedValueOnce([{
+        id: 52, table_id: 4, order_id: 9003, opened_by: 1,
+        opener: null, opened_at: new Date(), paid_at: null,
+        closed_at: null, guest_count: null,
+        order: { ...order, state: 'draft', grand_total: 0, payments: [], order_items: [] },
+      }]);
+
+      const map = await service.floorMap();
+
+      expect(map[0].active_session?.customer_label).toBe(expected);
+      expect(prismaMock.table_sessions.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          include: expect.objectContaining({
+            order: {
+              select: expect.objectContaining({
+                customer_alias: true,
+                users: { select: { first_name: true, last_name: true } },
+              }),
+            },
+          }),
+        }),
+      );
+      expect(prismaMock.table_sessions.findMany).toHaveBeenCalledTimes(1);
+    });
+
+    // QUI-1326 — resumen de la cuenta para las tarjetas de «Ocupadas».
+    describe('account summary', () => {
+      const line = (patch: Record<string, unknown> = {}) => ({
+        quantity: 1,
+        item_type: 'physical',
+        skip_kds: false,
+        fulfillment_destination: null,
+        delivered_at: null,
+        kitchen_ticket_items: [],
+        ...patch,
+      });
+      const summaryOf = async (order: Record<string, unknown>) => {
+        prismaMock.tables.findMany.mockResolvedValueOnce([{ id: 4, store_id: STORE_ID, name: 'Mesa 4', status: 'occupied' }]);
+        prismaMock.table_sessions.findMany.mockResolvedValueOnce([{
+          id: 52, table_id: 4, order_id: 9003, opened_by: 1, opener: null,
+          opened_at: new Date(), paid_at: null, closed_at: null, guest_count: null,
+          order: {
+            customer_alias: null, users: null, state: 'draft', grand_total: '50000',
+            remaining_balance: '0', payment_form: null, payments: [], order_items: [],
+            ...order,
+          },
+        }]);
+        const [table] = await service.floorMap();
+        return table.active_session!.account!;
+      };
+
+      it('counts units by phase, with the latest kitchen row winning', async () => {
+        const account = await summaryOf({
+          order_items: [
+            line({ quantity: 2, item_type: 'prepared' }),
+            line({ quantity: 3, item_type: 'prepared', kitchen_ticket_items: [{ status: 'in_preparation' }] }),
+            line({ item_type: 'prepared', kitchen_ticket_items: [{ status: 'ready' }] }),
+            line({ quantity: 4 }),
+            line({ item_type: 'prepared', skip_kds: true }),
+            line({ delivered_at: new Date() }),
+          ],
+        });
+        expect(account).toMatchObject({
+          item_count: 12, to_fire_count: 2, in_kitchen_count: 3, to_deliver_count: 6,
+        });
+        // Las líneas canceladas no llegan: se filtran en la consulta.
+        const include = prismaMock.table_sessions.findMany.mock.calls.at(-1)[0].include;
+        expect(include.order.select.order_items.where).toEqual({ cancelled_at: null });
+      });
+
+      it.each([
+        ['nothing paid', { payments: [] }, 50000, 'unpaid'],
+        ['a pending payment', { payments: [{ state: 'pending', amount: 50000, withheld_amount: 0 }] }, 50000, 'unpaid'],
+        ['a partial payment', { remaining_balance: '30000', payments: [{ state: 'succeeded', amount: 20000, withheld_amount: 0 }] }, 30000, 'partial'],
+        ['the full payment', { payments: [{ state: 'succeeded', amount: 50000, withheld_amount: 0 }] }, 0, 'paid'],
+        ['a credit sale', { payment_form: '2', remaining_balance: '50000' }, 0, 'credit'],
+      ])('reports the balance with %s', async (_case, order, balance_due, payment_state) => {
+        const account = await summaryOf(order);
+        expect(account.money).toEqual({ grand_total: 50000, balance_due, payment_state });
+      });
+
+      it('never sends money to the kitchen role (ADR-10)', async () => {
+        context.roles = ['kitchen'];
+        const account = await summaryOf({ order_items: [line()] });
+        expect(account.money).toBeNull();
+        expect(account.item_count).toBe(1);
+      });
     });
 
     it('leaves the waiter empty for anonymous QR sessions without another query', async () => {
@@ -160,6 +274,44 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
     });
   });
 
+  describe('meseros asignados en las lecturas', () => {
+    const row = {
+      id: 7,
+      store_id: STORE_ID,
+      name: 'Mesa 7',
+      status: 'available',
+      table_waiters: [{ user_id: 21 }, { user_id: 34 }],
+    };
+
+    it('findAll devuelve waiter_user_ids de cada mesa', async () => {
+      prismaMock.tables.findMany.mockResolvedValueOnce([row]);
+      const { data } = await service.findAll({} as any);
+      expect(prismaMock.tables.findMany.mock.calls[0][0].include).toHaveProperty(
+        'table_waiters',
+      );
+      expect(data[0].waiter_user_ids).toEqual([21, 34]);
+      expect(data[0]).not.toHaveProperty('table_waiters');
+    });
+
+    it('findOne devuelve waiter_user_ids', async () => {
+      prismaMock.tables.findFirst.mockResolvedValue(row);
+      prismaMock.table_sessions.findFirst.mockResolvedValueOnce(null);
+      const table = await service.findOne(7);
+      expect(table.waiter_user_ids).toEqual([21, 34]);
+    });
+
+    it('floorMap devuelve waiter_user_ids de cada mesa', async () => {
+      prismaMock.tables.findMany.mockResolvedValueOnce([row]);
+      prismaMock.table_sessions.findMany.mockResolvedValueOnce([]);
+      const [table] = await service.floorMap();
+      expect(prismaMock.tables.findMany.mock.calls[0][0].include).toHaveProperty(
+        'table_waiters',
+      );
+      expect(table.waiter_user_ids).toEqual([21, 34]);
+      expect(table).not.toHaveProperty('table_waiters');
+    });
+  });
+
   describe('remove', () => {
     it('rejects when sessions exist (audit trail protection)', async () => {
       prismaMock.tables.findFirst.mockResolvedValueOnce({ id: 1 });
@@ -168,6 +320,119 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
         VendixHttpException,
       );
       expect(prismaMock.tables.delete).not.toHaveBeenCalled();
+    });
+  });
+
+  // QUI-1313 — «No permitir cerrar mesa sin pago» también protege «Liberar».
+  describe('update — liberar mesa con el flag «No permitir cerrar mesa sin pago»', () => {
+    let settingsMock: { getSettings: jest.Mock };
+    let guarded: TablesService;
+
+    const unpaidOrder = {
+      state: 'created',
+      grand_total: 12500.5,
+      remaining_balance: null,
+      payment_form: '1',
+      payments: [],
+    };
+    const lastSession = { order_id: 30, paid_at: null };
+
+    beforeEach(() => {
+      prismaMock.orders = { findFirst: jest.fn() };
+      settingsMock = {
+        getSettings: jest.fn().mockResolvedValue({
+          restaurant: { block_close_without_payment: true },
+        }),
+      };
+      guarded = new TablesService(
+        prismaMock as any,
+        { generateDataUrl: jest.fn() } as any,
+        { push: jest.fn() } as any,
+        undefined,
+        settingsMock as any,
+      );
+      prismaMock.tables.update.mockResolvedValue({
+        id: 1,
+        name: 'Mesa 1',
+        status: 'available',
+      });
+    });
+
+    const tableIn = (status: string) =>
+      prismaMock.tables.findFirst.mockResolvedValueOnce({
+        id: 1,
+        name: 'Mesa 1',
+        status,
+      });
+
+    it('con saldo por cobrar NO libera la mesa y dice cuánto falta', async () => {
+      tableIn('cleaning');
+      prismaMock.table_sessions.findFirst
+        .mockResolvedValueOnce(null) // sin cuenta abierta
+        .mockResolvedValueOnce(lastSession) // última cuenta de la mesa
+        .mockResolvedValueOnce(null); // la orden no sigue en otra mesa
+      prismaMock.orders.findFirst.mockResolvedValueOnce(unpaidOrder);
+
+      const err = await guarded
+        .update(1, { status: 'available' } as any)
+        .catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(VendixHttpException);
+      const response = (err as VendixHttpException).getResponse() as {
+        error_code: string;
+        message: string;
+      };
+      expect(response.error_code).toBe('TABLE_SESSION_UNPAID_BALANCE');
+      expect(response.message).toContain('$12.500,50 por cobrar');
+      expect(prismaMock.tables.update).not.toHaveBeenCalled();
+    });
+
+    it('con la cuenta pagada libera como hoy', async () => {
+      tableIn('cleaning');
+      prismaMock.table_sessions.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ order_id: 30, paid_at: new Date() });
+
+      await guarded.update(1, { status: 'available' } as any);
+
+      expect(prismaMock.orders.findFirst).not.toHaveBeenCalled();
+      expect(prismaMock.tables.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('si la orden sigue abierta en otra mesa (traslado), esta mesa se libera', async () => {
+      tableIn('cleaning');
+      prismaMock.table_sessions.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(lastSession)
+        .mockResolvedValueOnce({ id: 88 });
+
+      await guarded.update(1, { status: 'available' } as any);
+
+      expect(prismaMock.orders.findFirst).not.toHaveBeenCalled();
+      expect(prismaMock.tables.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('una mesa que ya está libre pasa a reservada sin revisar cuentas viejas', async () => {
+      tableIn('available');
+      prismaMock.table_sessions.findFirst.mockResolvedValueOnce(null);
+
+      await guarded.update(1, { status: 'reserved' } as any);
+
+      expect(settingsMock.getSettings).not.toHaveBeenCalled();
+      expect(prismaMock.tables.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('con el flag apagado libera aunque haya saldo', async () => {
+      settingsMock.getSettings.mockResolvedValue({
+        restaurant: { block_close_without_payment: false },
+      });
+      tableIn('cleaning');
+      prismaMock.table_sessions.findFirst.mockResolvedValueOnce(null);
+
+      await guarded.update(1, { status: 'available' } as any);
+
+      expect(prismaMock.orders.findFirst).not.toHaveBeenCalled();
+      expect(prismaMock.tables.update).toHaveBeenCalledTimes(1);
     });
   });
 

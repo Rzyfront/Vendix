@@ -1,4 +1,4 @@
-import {Component, OnInit, OnDestroy, inject, signal, DestroyRef} from '@angular/core';
+import {Component, OnInit, OnDestroy, inject, signal, computed, DestroyRef} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DOCUMENT } from '@angular/common';
 import { Meta, Title } from '@angular/platform-browser';
@@ -14,8 +14,10 @@ import {
   ValidationErrors,
 } from '@angular/forms';
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
+import * as AuthActions from '../../../../core/store/auth/auth.actions';
 import { ToastService } from '../../../../shared/components/toast/toast.service';
 import { tap } from 'rxjs/operators';
+import { Actions, ofType } from '@ngrx/effects';
 import { extractApiErrorMessage } from '../../../../core/utils/api-error-handler';
 import { CardComponent } from '../../../../shared/components/card/card.component';
 import { InputComponent } from '../../../../shared/components/input/input.component';
@@ -71,11 +73,35 @@ export function passwordsMatchValidator(
             >
             Restablecer Contraseña
           </h2>
-          <p class="mt-2 text-sm text-[var(--color-text-secondary)]">
-            Ingresa tu nueva contraseña.
-          </p>
+          @if (!completed()) {
+            <p class="mt-2 text-sm text-[var(--color-text-secondary)]">
+              Ingresa tu nueva contraseña.
+            </p>
+          }
         </div>
     
+        @if (completed()) {
+          <!-- QUI-1264: confirmación en la misma página -->
+          <app-card shadow="md" [animateOnLoad]="true">
+            <div class="space-y-6 text-center" role="status">
+              <p class="text-base font-semibold text-[var(--color-text-primary)]">
+                Tu contraseña se cambió
+              </p>
+              <p class="text-sm text-[var(--color-text-secondary)]">
+                Ya puedes ingresar con tu contraseña nueva. Por seguridad cerramos
+                las demás sesiones abiertas.
+              </p>
+              <app-button
+                type="button"
+                variant="primary"
+                size="md"
+                [fullWidth]="true"
+                (clicked)="goToLogin()"
+                >Iniciar sesión</app-button
+              >
+            </div>
+          </app-card>
+        } @else {
         <!-- Card with form -->
         <app-card shadow="md" class="mt-20" [animateOnLoad]="true">
           <form
@@ -85,7 +111,7 @@ export function passwordsMatchValidator(
             >
             <div class="space-y-4">
               <!-- Error message display -->
-              @if (error) {
+              @if (errorMessage()) {
                 <div
                   class="rounded-md bg-[rgba(239, 68, 68, 0.1)] p-4 border border-[rgba(239, 68, 68, 0.2)]"
                   >
@@ -107,8 +133,17 @@ export function passwordsMatchValidator(
                       <h3
                         class="text-sm font-medium text-[var(--color-destructive)]"
                         >
-                        {{ error }}
+                        {{ errorMessage() }}
                       </h3>
+                      @if (linkInvalid()) {
+                        <button
+                          type="button"
+                          class="mt-2 text-sm font-medium underline text-[var(--color-primary)]"
+                          (click)="requestNewLink()"
+                        >
+                          Pedir un enlace nuevo
+                        </button>
+                      }
                     </div>
                   </div>
                 </div>
@@ -179,6 +214,7 @@ export function passwordsMatchValidator(
             </div>
           </form>
         </app-card>
+        }
       </div>
     </div>
     `,
@@ -198,15 +234,34 @@ export class ResetOwnerPasswordComponent implements OnInit, OnDestroy {
 
   private destroyRef = inject(DestroyRef);
   resetPasswordForm: FormGroup;
-  readonly isLoading = signal(false);
   token: string | null = null;
-  error: string | null = null;
 
   private toast = inject(ToastService);
+  private readonly actions$ = inject(Actions);
+  private readonly authFacade = inject(AuthFacade);
+
+  readonly isLoading = this.authFacade.authLoading;
+  readonly errorMessage = computed<string | null>(() => {
+    const error = this.authFacade.authError();
+    if (!error) return null;
+    return typeof error === 'string' ? error : extractApiErrorMessage(error);
+  });
+
+  /** QUI-1264: la contraseña ya se cambió; la página lo confirma. */
+  readonly completed = signal(false);
+
+  /** El enlace venció, ya se usó o fue reemplazado: se ofrece pedir otro. */
+  readonly linkInvalid = computed(() => {
+    const error = this.authFacade.authError();
+    return (
+      !!error &&
+      typeof error !== 'string' &&
+      error.error_code === 'AUTH_RESET_TOKEN_001'
+    );
+  });
 
   constructor(
     private fb: FormBuilder,
-    private authFacade: AuthFacade,
     private router: Router,
     private route: ActivatedRoute,
   ) {
@@ -228,6 +283,13 @@ export class ResetOwnerPasswordComponent implements OnInit, OnDestroy {
     // Clear any previous error state when component initializes to avoid showing old errors
     this.authFacade.setAuthError(null);
 
+    this.actions$
+      .pipe(
+        ofType(AuthActions.resetOwnerPasswordSuccess),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe(() => this.completed.set(true));
+
     this.route.queryParamMap
       .pipe(
         tap((params) => {
@@ -241,52 +303,23 @@ export class ResetOwnerPasswordComponent implements OnInit, OnDestroy {
         }),
       )
       .pipe(takeUntilDestroyed(this.destroyRef)).subscribe();
+  }
 
-    // Subscribe to error changes to display them on screen
-    this.authFacade.error$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((error) => {
-      if (error) {
-        const errorMessage =
-          typeof error === 'string' ? error : extractApiErrorMessage(error);
-        this.error = errorMessage;
-      } else {
-        this.error = null;
-      }
-    });
+  goToLogin(): void {
+    this.router.navigate(['/auth/login']);
+  }
+
+  requestNewLink(): void {
+    this.router.navigate(['/auth/forgot-owner-password']);
   }
 
   onSubmit(): void {
     // Clear any previous error state before making the request
     this.authFacade.setAuthError(null);
-    this.error = null;
 
     if (this.resetPasswordForm.valid && this.token) {
       const { new_password } = this.resetPasswordForm.value;
       this.authFacade.resetOwnerPassword(this.token, new_password);
-
-      // Subscribe to loading state
-      const loadingSubscription = this.authFacade.loading$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(
-        (isLoading) => {
-          this.isLoading.set(isLoading);
-        },
-      );
-
-      // Subscribe to error state - only handle errors with on-screen display (toast is handled by effects)
-      const errorSubscription = this.authFacade.error$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((error) => {
-        if (error) {
-          // Error is already handled in ngOnInit for on-screen display
-          // Normalize error to handle both string and NormalizedApiPayload types
-          const errorMessage =
-            typeof error === 'string' ? error : extractApiErrorMessage(error);
-          this.error = errorMessage;
-
-          // Unsubscribe to prevent memory leaks
-          loadingSubscription.unsubscribe();
-          errorSubscription.unsubscribe();
-        } else {
-          // Only clear the error if there was a previous error
-          this.error = null;
-        }
-      });
     } else {
       this.resetPasswordForm.markAllAsTouched();
     }

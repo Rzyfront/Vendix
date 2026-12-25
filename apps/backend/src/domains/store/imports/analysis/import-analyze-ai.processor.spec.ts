@@ -128,7 +128,7 @@ const fakeJob = <T>(data: T) => ({ data, moveToDelayed: jest.fn(async () => unde
  * is proven by execution, not by a spy on a class nobody instantiated.
  */
 const fakePool = () => ({
-  consume: jest.fn(async () => ({ ok: true })),
+  consume: jest.fn(async (_storeId: number) => ({ ok: true })),
   check: jest.fn(async () => ({ ok: true })),
   getStatus: jest.fn(async () => null),
 });
@@ -164,6 +164,7 @@ describe('ImportAnalyzeAiProcessor (carril IA, u2-03)', () => {
       { add: jest.fn(), getJob: jest.fn() } as any,
       {} as any,
       { log: jest.fn() } as any,
+      undefined as any,
     );
     slots = {
       acquire: jest.fn(async () => true),

@@ -91,7 +91,7 @@ function setup() {
     // `import_run_effects` of the run (the undo reads them back by run).
     $queryRaw: jest.fn().mockResolvedValue([]),
     withoutScope: () => ({ $queryRaw: jest.fn().mockResolvedValue([]) }),
-  } as Record<string, ReturnType<typeof delegate>> & {
+  } as unknown as Record<string, ReturnType<typeof delegate>> & {
     $transaction: jest.Mock;
     $queryRaw: jest.Mock;
     withoutScope: () => unknown;

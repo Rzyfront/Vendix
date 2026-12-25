@@ -1,7 +1,8 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { signal } from '@angular/core';
-import { Subject, of } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
+import { HttpErrorResponse } from '@angular/common/http';
 
 import { AddressFormFieldsComponent } from './address-form-fields.component';
 import { DianMunicipalityLookupService } from '../../services/dian-municipality-lookup.service';
@@ -1390,5 +1391,94 @@ describe('AddressFormFieldsComponent — retrocompatibilidad de addressChange/va
       'address:Carrera 7 # 32-16|Riohacha|11.6', 'valid:true',
       'address:Carrera 7 # 32-16|Riohacha|11.6',
     ]);
+  });
+});
+
+/**
+ * Hotfix POS «No pudimos cargar los departamentos DANE»: un 403 explica el
+ * permiso y no ofrece un «Reintentar» inútil; un fallo de red sí lo ofrece y
+ * al tocarlo vuelve a pedir el catálogo.
+ */
+describe('AddressFormFieldsComponent — error del catálogo DANE', () => {
+  let fixture: ComponentFixture<AddressFormFieldsComponent>;
+  let component: AddressFormFieldsComponent;
+  let listDepartments: jasmine.Spy;
+  let listByDepartment: jasmine.Spy;
+
+  const httpError = (status: number) =>
+    throwError(() => new HttpErrorResponse({ status, statusText: 'x' }));
+  const retryButton = () =>
+    fixture.debugElement
+      .queryAll(By.css('button.field-hint'))
+      .find((b) => (b.nativeElement as HTMLElement).textContent?.trim() === 'Reintentar');
+
+  beforeEach(() => {
+    listDepartments = jasmine.createSpy('listDepartments');
+    listByDepartment = jasmine.createSpy('listByDepartment');
+    TestBed.configureTestingModule({
+      imports: [AddressFormFieldsComponent],
+      providers: [
+        {
+          provide: DianMunicipalityLookupService,
+          useValue: {
+            listDepartments, listByDepartment,
+            resolveByName: () => of(null), resolveByCode: () => of(null), setBaseUrl: () => {},
+          },
+        },
+        {
+          provide: GeocodingService,
+          useValue: { forward: () => of(null), municipalityCenter: () => of(null), reverse: () => of(null) },
+        },
+        {
+          provide: CurrencyFormatService,
+          useValue: {
+            currencySymbol: signal('$'), currencyFormatStyle: () => 'comma_dot',
+            currencyDecimals: () => 0, loadCurrency: () => {}, format: (v: number) => `$${v}`,
+          },
+        },
+      ],
+    });
+    fixture = TestBed.createComponent(AddressFormFieldsComponent);
+    component = fixture.componentInstance;
+  });
+
+  it('403: mensaje de permiso y sin «Reintentar»', async () => {
+    listDepartments.and.returnValue(httpError(403));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(component.departmentCatalogError()).toContain('Tu rol no tiene permiso');
+    expect(retryButton()).toBeUndefined();
+  });
+
+  it('error de red: «Reintentar» vuelve a pedir y carga los departamentos', async () => {
+    listDepartments.and.returnValues(httpError(0), of(ADDRESS_TEST_DEPARTMENTS));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(component.departmentCatalogError()).toContain('intenta de nuevo');
+    const button = retryButton();
+    expect(button).toBeDefined();
+    (button!.nativeElement as HTMLButtonElement).click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(listDepartments).toHaveBeenCalledTimes(2);
+    expect(component.departmentCatalogError()).toBeNull();
+    expect(component.departmentOptions()).toEqual([{ value: '44', label: 'La Guajira' }]);
+  });
+
+  it('ciudades con 403: mensaje de permiso y sin «Reintentar»', async () => {
+    listDepartments.and.returnValue(of(ADDRESS_TEST_DEPARTMENTS));
+    listByDepartment.and.returnValue(httpError(403));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    component.onDepartmentChange('44');
+    fixture.detectChanges();
+
+    expect(component.municipalityCatalogError()).toContain('Tu rol no tiene permiso');
+    expect(retryButton()).toBeUndefined();
   });
 });

@@ -43,6 +43,7 @@ import { PullToRefreshDirective } from '../../../shared/directives/pull-to-refre
 import { PlanIntentRedirectService } from '../../../core/services/plan-intent-redirect.service';
 import { ORG_ADMIN_MENU_ITEMS } from './organization-admin-menu-items';
 import { PlanPaywallOutletComponent } from '../../../core/components/plan-paywall-outlet.component';
+import { UiScaleService } from '../../../core/services/ui-scale.service';
 
 /**
  * Optional shell config passed through the route `data` under
@@ -224,6 +225,9 @@ export class OrganizationAdminLayoutComponent {
   private readonly actions$ = inject(Actions);
 
   constructor() {
+    // QUI-1229: tamaño de la interfaz elegido por el usuario, solo en el panel.
+    inject(UiScaleService).applyWhile(this.destroyRef);
+
     // S2: si el onboarding terminó con «Pagar» y el cambio de entorno recargó
     // la página, el checkout del plan elegido se abre aquí (una sola vez).
     void inject(PlanIntentRedirectService).openAfterOnboarding();

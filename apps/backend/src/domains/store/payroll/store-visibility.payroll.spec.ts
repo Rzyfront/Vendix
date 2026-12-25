@@ -119,6 +119,7 @@ describe('Nómina y retenciones de tienda por tienda (F1 T1.3)', () => {
         withholding_calculations: model(),
         withholding_concepts: model(),
         uvt_values: model(),
+        official_uvt_values: model(),
       };
       const service = new WithholdingTaxService(
         prisma,

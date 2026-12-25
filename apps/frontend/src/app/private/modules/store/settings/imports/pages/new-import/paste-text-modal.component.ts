@@ -5,7 +5,7 @@ import { toSignal } from '@angular/core/rxjs-interop';
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
 import { ModalComponent } from '../../../../../../../shared/components/modal/modal.component';
 import { TextareaComponent } from '../../../../../../../shared/components/textarea/textarea.component';
-import { IMPORT_LIMITS } from '../../../../../../../shared/constants/import-decisions';
+import { IMPORT_ENABLED_SCOPE, IMPORT_LIMITS } from '../../../../../../../shared/constants/import-decisions';
 import { IMPORT_UPLOAD_COPY, importThousands as thousands } from '../../constants/copy/common';
 
 /**
@@ -29,7 +29,7 @@ import { IMPORT_UPLOAD_COPY, importThousands as thousands } from '../../constant
       <app-textarea
         [formControl]="text"
         [label]="copy.pasteModalLabel"
-        [placeholder]="copy.pasteModalPlaceholder"
+        [placeholder]="placeholder"
         [rows]="10"
       />
       <p class="mt-2 text-xs tabular-nums" [class.text-text-secondary]="!overLimit()" [class.text-error]="overLimit()">
@@ -49,6 +49,9 @@ export class ImportPasteTextModalComponent {
   readonly submitted = output<string>();
 
   readonly copy = IMPORT_UPLOAD_COPY;
+  readonly placeholder = IMPORT_ENABLED_SCOPE.free_text
+    ? IMPORT_UPLOAD_COPY.pasteModalPlaceholder
+    : IMPORT_UPLOAD_COPY.pasteModalPlaceholderColumns;
   readonly text = new FormControl<string>('', { nonNullable: true });
   private readonly value = toSignal(this.text.valueChanges, {
     initialValue: this.text.value,

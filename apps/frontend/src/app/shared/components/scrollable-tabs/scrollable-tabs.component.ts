@@ -18,6 +18,13 @@ export interface ScrollableTab {
   id: string;
   label: string;
   icon?: string;
+  /** Draws a thin divider before this tab, to separate groups in one row. */
+  dividerBefore?: boolean;
+  /**
+   * Caps a long label (e.g. a category name) with an ellipsis; the full label
+   * goes to the tooltip (`title`).
+   */
+  truncate?: boolean;
 }
 
 export type ScrollableTabSize = 'xs' | 'sm' | 'md' | 'lg';
@@ -44,6 +51,13 @@ export class ScrollableTabsComponent implements AfterViewInit {
   readonly panelId = input<string | null>(null);
   /** `data-testid` of each tab: prefix + tab id (none when null). */
   readonly tabTestIdPrefix = input<string | null>(null);
+  /**
+   * Ids shown as active besides `activeTab`, for a row that combines two
+   * filters (e.g. product nature + one category). Keyboard and ARIA tablist
+   * logic keep following `activeTab`; without `panelId`, `aria-pressed`
+   * announces every active tab.
+   */
+  readonly extraActiveTabs = input<ReadonlyArray<string>>([]);
 
   readonly tabChange = output<string>();
 
@@ -56,6 +70,7 @@ export class ScrollableTabsComponent implements AfterViewInit {
   readonly show_right_arrow = signal(false);
 
   private resize_observer: ResizeObserver | null = null;
+  private mutation_observer: MutationObserver | null = null;
   private destroyRef = inject(DestroyRef);
 
   readonly tab_icon_size = computed(() => {
@@ -80,6 +95,14 @@ export class ScrollableTabsComponent implements AfterViewInit {
 
   readonly wrapper_class = computed(() => `scrollable-tabs--${this.size()}`);
 
+  private readonly active_ids = computed(
+    () => new Set([this.activeTab(), ...this.extraActiveTabs()]),
+  );
+
+  isActive(tab_id: string): boolean {
+    return this.active_ids().has(tab_id);
+  }
+
   constructor() {
     effect(() => {
       const active_id = this.activeTab();
@@ -90,6 +113,8 @@ export class ScrollableTabsComponent implements AfterViewInit {
     this.destroyRef.onDestroy(() => {
       this.resize_observer?.disconnect();
       this.resize_observer = null;
+      this.mutation_observer?.disconnect();
+      this.mutation_observer = null;
     });
   }
 
@@ -98,6 +123,16 @@ export class ScrollableTabsComponent implements AfterViewInit {
 
     this.resize_observer = new ResizeObserver(() => this.checkOverflow());
     this.resize_observer.observe(el);
+
+    // The ResizeObserver only sees the box of the row, not its content: tabs
+    // that arrive later (async data, counters, projected content) grow the
+    // scroll width without resizing the row, and the arrows went stale.
+    this.mutation_observer = new MutationObserver(() => this.checkOverflow());
+    this.mutation_observer.observe(el, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
 
     this.checkOverflow();
   }

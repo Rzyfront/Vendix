@@ -151,4 +151,18 @@ describe('FixedAssetCategoriesModalComponent · cuentas de la categoría', () =>
     expect(text).toContain('Activo: Por defecto: no sirve, va a Partidas por clasificar');
     expect(fixture.nativeElement.querySelectorAll('p.text-error[role="alert"]').length).toBe(3);
   });
+
+  it('QUI-1246: en la lista, rojo solo en las cuentas por defecto que no sirven', () => {
+    const rows = defaultRows.map((r, i) => (i === 0 ? { ...r, account_status: 'missing' } : r));
+    const { fixture } = setup(rows);
+    fixture.componentRef.setInput('categories', [
+      { ...category, id: 8, expense_account_code: null, asset_account_code: null },
+      category,
+    ]);
+    fixture.detectChanges();
+    const red = Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('span'))
+      .filter((s) => getComputedStyle(s).color === 'rgb(239, 68, 68)')
+      .map((s) => s.textContent!.trim());
+    expect(red).toEqual(['Gasto: Por defecto: no sirve, va a Partidas por clasificar']);
+  });
 });

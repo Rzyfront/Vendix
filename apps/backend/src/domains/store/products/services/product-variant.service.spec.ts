@@ -318,6 +318,33 @@ describe('ProductVariantService', () => {
     });
   });
 
+  describe('updateVariant — fijar el stock con saldo negativo (QUI-1365)', () => {
+    it.each([
+      { rows: [{ location_id: 5, total: -10 }], change: 18, at: 5 },
+      { rows: [{ location_id: 5, total: -3 }, { location_id: 6, total: 5 }], change: 6, at: 6 },
+      { rows: [{ location_id: 5, total: 2 }], change: 6, at: 5 },
+    ])('contar 8 con $rows ajusta $change', async ({ rows, change, at }) => {
+      const variant = {
+        id: 1, product_id: 10, sku: 'V-1', is_on_sale: false, track_inventory_override: null,
+        products: { id: 10, store_id: 1, product_type: 'physical', base_price: 100 },
+      };
+      mockPrismaService.product_variants.findUnique.mockResolvedValue(variant);
+      mockPrismaService.product_variants.update.mockResolvedValue(variant);
+      (mockPrismaService as any).$queryRaw = jest.fn().mockResolvedValue(rows);
+      // Sin flujos que gobiernen el ajuste.
+      (mockPrismaService as any).workflow_definitions = { findMany: jest.fn().mockResolvedValue([]) };
+
+      jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ user_id: 1 } as any);
+
+      await service.updateVariant(1, { stock_quantity: 8 } as any);
+
+      expect(mockStockLevelManager.updateStock).toHaveBeenCalledWith(
+        expect.objectContaining({ location_id: at, quantity_change: change }),
+        expect.anything(),
+      );
+    });
+  });
+
   describe('findUniqueVariantBySlug', () => {
     it('should find a variant by store ID and slug successfully', async () => {
       const expectedVariant = {

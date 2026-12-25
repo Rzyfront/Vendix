@@ -43,7 +43,7 @@ describe('CustomersService — Task 1 identidad persona/documento + Task 2 compl
       return results;
     }),
     roles: { findFirst: jest.fn() },
-    orders: { groupBy: jest.fn() },
+    orders: { groupBy: jest.fn(), findFirst: jest.fn() },
   };
 
   const mockEventEmitter = { emit: jest.fn() };

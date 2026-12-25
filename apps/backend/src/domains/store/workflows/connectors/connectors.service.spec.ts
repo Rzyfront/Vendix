@@ -1,10 +1,12 @@
 jest.mock('../../../../messaging/messaging.service', () => ({ MessagingService: class {} }));
 jest.mock('../../../../email/email.service', () => ({ EmailService: class {} }));
+jest.mock('../../payment-links/payment-links.service', () => ({ PaymentLinksService: class {} }));
 
 import { RequestContextService } from '@common/context/request-context.service';
 import { WORKFLOW_CONNECTOR_CATALOG } from '@common/workflows/contract';
 import { VendixHttpException } from '@common/errors';
 import { WorkflowConnectorsService } from './connectors.service';
+import { HttpCallError } from '../engine/actions/http.actions';
 
 const SENDER = ['store:workflows:manage', 'store:crm_campaigns:send'];
 const inStore = <T>(store_id: number, fn: () => Promise<T>, permissions: string[] = SENDER) =>
@@ -22,6 +24,11 @@ interface World {
   resolution?: Record<string, unknown> | null;
   fiscalScope?: string;
   userEmail?: string | null;
+  /** QUI-1225 (F6): API key names per allowed host. */
+  apiKeys?: Record<string, string[]>;
+  wompi?: boolean;
+  /** The environment receives email (default yes). */
+  reception?: boolean;
 }
 
 function build(world: World = {}) {
@@ -64,8 +71,47 @@ function build(world: World = {}) {
     isDryRun: jest.fn().mockReturnValue(false),
     sendTemplate: jest.fn().mockResolvedValue({ status: 'sent', provider: 'meta_cloud', retryable: false }),
   };
-  const service = new WorkflowConnectorsService(prisma as never, email as never, messaging as never);
-  return { service, prisma, global, email, messaging, wheres };
+  const secrets = {
+    apiKeyNamesForHost: jest.fn(async (_store: number, host: string) => world.apiKeys?.[host] ?? []),
+  };
+  const external = {
+    telegramCheck: jest.fn().mockResolvedValue('@tienda_bot'),
+    sheetsCheck: jest.fn().mockResolvedValue('Ventas 2026'),
+    emailApiCheck: jest.fn().mockResolvedValue('Resend aceptó la credencial "RESEND" (solo envío).'),
+    smtpCheck: jest.fn().mockResolvedValue('El servidor SMTP smtp.tienda.co aceptó el usuario ventas@tienda.co.'),
+    alegraCheck: jest.fn().mockResolvedValue('Alegra aceptó la credencial "ALEGRA" de la empresa «Mi Tienda».'),
+    enviaCheck: jest.fn().mockResolvedValue('Envía aceptó la credencial "ENVIA".'),
+    mercadoPagoCheck: jest.fn().mockResolvedValue('Mercado Pago aceptó la credencial "MP".'),
+  };
+  const paymentLinks = {
+    isConfigured: jest.fn().mockResolvedValue(world.wompi ?? false),
+    checkConnection: jest.fn().mockResolvedValue({
+      environment: 'sandbox',
+      checks: [
+        { key: 'public_key', ok: true, message: 'Wompi reconoce la llave pública.' },
+        { key: 'private_key', ok: true, message: 'Wompi acepta la llave privada.' },
+      ],
+    }),
+  };
+  const env: Record<string, string> =
+    world.reception === false
+      ? {}
+      : {
+          EMAIL_RECEPTION_SNS_TOPIC_ARN: 'arn:aws:sns:us-east-1:123456789012:email-reception',
+          EMAIL_RECEPTION_RAW_BUCKET: 'vendix-email-raw',
+          EMAIL_RECEPTION_SQS_QUEUE_URL: 'https://sqs.us-east-1.amazonaws.com/123456789012/email-reception',
+        };
+  const config = { get: (key: string, fallback?: string) => env[key] ?? fallback };
+  const service = new WorkflowConnectorsService(
+    prisma as never,
+    email as never,
+    messaging as never,
+    secrets as never,
+    external as never,
+    paymentLinks as never,
+    config as never,
+  );
+  return { service, prisma, global, email, messaging, wheres, secrets, external, paymentLinks };
 }
 
 const futureDate = new Date(Date.now() + 90 * 86_400_000);
@@ -92,7 +138,19 @@ describe('WorkflowConnectorsService.list', () => {
     expect(email.actions[0].inputs.map((i) => i.key)).toEqual(['to', 'subject', 'body']);
     expect(email.actions[0].inputs.every((i) => i.required)).toBe(true);
     expect(list.find((c) => c.key === 'email_in')!.triggers).toEqual(['email']);
-    expect(list.filter((c) => c.testable).map((c) => c.key).sort()).toEqual(['dian', 'email_out', 'whatsapp']);
+    expect(list.filter((c) => c.testable).map((c) => c.key).sort()).toEqual([
+      'alegra',
+      'dian',
+      'email_api',
+      'email_out',
+      'envia',
+      'google_sheets',
+      'mercadopago',
+      'smtp',
+      'telegram',
+      'whatsapp',
+      'wompi',
+    ]);
   });
 
   it('reports a connected store from its own rows', async () => {
@@ -113,6 +171,15 @@ describe('WorkflowConnectorsService.list', () => {
     expect(status.email_in).toMatchObject({ state: 'connected', details: { mailboxes: 1, domain: 'in.vendix.test' } });
     expect(status.whatsapp).toMatchObject({ state: 'connected', details: { phone: '+57 300 111 2222' } });
     expect(status.dian).toMatchObject({ state: 'connected', missing: null });
+  });
+
+  it('incoming email is not connected without reception, even with saved mailboxes', async () => {
+    const { service } = build({ mailboxes: 1, reception: false });
+    const list = await inStore(1, () => service.list());
+    expect(list.find((c) => c.key === 'email_in')!.status).toMatchObject({
+      state: 'not_connected',
+      details: { mailboxes: 0, domain: null },
+    });
   });
 
   it('reports what is missing for an empty store', async () => {
@@ -255,7 +322,7 @@ describe('WorkflowConnectorsService.test', () => {
     expect(await inStore(1, () => ok.service.test('dian'))).toMatchObject({ ok: true });
   });
 
-  it.each(['http', 'inbound_webhook', 'email_in'])('%s is tested from its flow (422)', async (key) => {
+  it.each(['http', 'outbound_webhook', 'inbound_webhook', 'email_in'])('%s is tested from its flow (422)', async (key) => {
     const k = build();
     await expect(inStore(1, () => k.service.test(key))).rejects.toMatchObject({
       status: 422,
@@ -267,5 +334,158 @@ describe('WorkflowConnectorsService.test', () => {
     const k = build();
     await expect(inStore(1, () => k.service.test('nope'))).rejects.toMatchObject({ status: 404 });
     await expect(inStore(1, () => k.service.test('constructor'))).rejects.toMatchObject({ status: 404 });
+  });
+});
+
+describe('QUI-1225 (F6): external connectors of the first batch', () => {
+  const ALL = [
+    'store:workflows:manage',
+    'store:payments:view',
+  ];
+
+  it('lists Wompi, Telegram, Google Sheets, Resend/SendGrid and SMTP with their actions', async () => {
+    const { service } = build();
+    const list = await inStore(1, () => service.list(), ALL);
+    const actions = Object.fromEntries(list.map((c) => [c.key, c.actions.map((a) => a.name)]));
+    expect(actions.wompi).toEqual(['vendix.payment_link.create', 'vendix.wompi.payment_status']);
+    expect(actions.telegram).toEqual(['vendix.telegram.send_message']);
+    expect(actions.google_sheets).toEqual(['vendix.google_sheets.append_row']);
+    expect(actions.email_api).toEqual(['vendix.email_api.send']);
+    expect(actions.smtp).toEqual(['vendix.smtp.send']);
+  });
+
+  it('is connected when the store has an API key for the service domain, and says what is missing otherwise', async () => {
+    const connected = build({
+      wompi: true,
+      apiKeys: { 'api.telegram.org': ['TELEGRAM_BOT'], 'api.sendgrid.com': ['SENDGRID'] },
+    });
+    const on = Object.fromEntries((await inStore(1, () => connected.service.list(), ALL)).map((c) => [c.key, c.status]));
+    expect(on.wompi.state).toBe('connected');
+    expect(on.telegram).toMatchObject({ state: 'connected', summary: 'Credencial: TELEGRAM_BOT' });
+    expect(on.email_api).toMatchObject({ state: 'connected', summary: 'Credencial: SENDGRID' });
+    expect(on.google_sheets).toMatchObject({ state: 'not_connected' });
+    expect(on.google_sheets.missing).toContain('script.google.com');
+    expect(connected.secrets.apiKeyNamesForHost).toHaveBeenCalledWith(1, 'api.telegram.org');
+
+    const empty = build();
+    const off = Object.fromEntries((await inStore(1, () => empty.service.list(), ALL)).map((c) => [c.key, c.status]));
+    expect(off.wompi).toMatchObject({ state: 'not_connected', missing: expect.stringContaining('Ajustes > Pagos') });
+    expect(off.telegram.missing).toContain('api.telegram.org');
+    expect(off.smtp.state).toBe('available');
+  });
+
+  it('Probar checks each credential without sending anything real', async () => {
+    const k = build({ wompi: true });
+    expect(await inStore(1, () => k.service.test('telegram', { credential: 'TELEGRAM_BOT' }), ALL)).toMatchObject({
+      ok: true,
+      message: expect.stringContaining('@tienda_bot'),
+    });
+    expect(k.external.telegramCheck).toHaveBeenCalledWith(1, 'TELEGRAM_BOT');
+    expect(await inStore(1, () => k.service.test('google_sheets'), ALL)).toMatchObject({
+      ok: true,
+      message: 'El Apps Script respondió desde la hoja «Ventas 2026».',
+    });
+    expect(k.external.sheetsCheck).toHaveBeenCalledWith(1, undefined);
+    await inStore(1, () => k.service.test('email_api', { provider: 'sendgrid', credential: 'SENDGRID' }), ALL);
+    expect(k.external.emailApiCheck).toHaveBeenCalledWith(1, 'sendgrid', 'SENDGRID');
+    await inStore(
+      1,
+      () => k.service.test('smtp', { credential: 'SMTP_PASS', smtp_user: 'ventas@tienda.co', smtp_port: 465 }),
+      ALL,
+    );
+    expect(k.external.smtpCheck).toHaveBeenCalledWith(1, 'SMTP_PASS', 'ventas@tienda.co', 465);
+    expect(await inStore(1, () => k.service.test('wompi'), ALL)).toMatchObject({
+      ok: true,
+      message: expect.stringContaining('sandbox'),
+    });
+  });
+
+  it('a refused credential is a failed test with the service reason, not an error', async () => {
+    const k = build();
+    k.external.telegramCheck.mockRejectedValue(
+      new HttpCallError('invalid', 'Telegram rechazó la credencial "TELEGRAM_BOT" (401): Unauthorized.', false),
+    );
+    expect(await inStore(1, () => k.service.test('telegram'), ALL)).toEqual({
+      ok: false,
+      simulated: false,
+      message: 'Telegram rechazó la credencial "TELEGRAM_BOT" (401): Unauthorized.',
+    });
+  });
+
+  it('Wompi without configuration fails the test and never calls Wompi', async () => {
+    const k = build({ wompi: false });
+    expect(await inStore(1, () => k.service.test('wompi'), ALL)).toMatchObject({ ok: false });
+    expect(k.paymentLinks.checkConnection).not.toHaveBeenCalled();
+  });
+
+  it('SMTP needs the credential and the user (422)', async () => {
+    const k = build();
+    await expect(inStore(1, () => k.service.test('smtp', { credential: 'SMTP_PASS' }), ALL)).rejects.toMatchObject({
+      status: 422,
+    });
+    expect(k.external.smtpCheck).not.toHaveBeenCalled();
+  });
+
+  it('each test is 403 without the permission of its action', async () => {
+    const k = build({ wompi: true });
+    await expect(inStore(1, () => k.service.test('telegram'), ['store:workflows:design'])).rejects.toMatchObject({
+      status: 403,
+    });
+    await expect(inStore(1, () => k.service.test('wompi'), ['store:workflows:manage'])).rejects.toMatchObject({
+      status: 403,
+    });
+    expect(k.external.telegramCheck).not.toHaveBeenCalled();
+    expect(k.paymentLinks.checkConnection).not.toHaveBeenCalled();
+  });
+});
+
+describe('QUI-1225 (F6): external connectors of the second batch (Alegra, Envía, Mercado Pago)', () => {
+  const ALL = ['store:workflows:manage'];
+
+  it('lists them with their actions and their API key status', async () => {
+    const k = build({ apiKeys: { 'api.alegra.com': ['ALEGRA'], 'envia.com': ['ENVIA'] } });
+    const list = await inStore(1, () => k.service.list(), ALL);
+    const by = Object.fromEntries(list.map((c) => [c.key, c]));
+    expect(by.alegra.actions.map((a) => a.name)).toEqual([
+      'vendix.alegra.create_contact',
+      'vendix.alegra.create_invoice',
+    ]);
+    expect(by.envia.actions.map((a) => a.name)).toEqual(['vendix.envia.quote', 'vendix.envia.create_guide']);
+    expect(by.mercadopago.actions.map((a) => a.name)).toEqual([
+      'vendix.mercadopago.payment_link',
+      'vendix.mercadopago.payment_status',
+    ]);
+    expect(by.alegra.status).toMatchObject({ state: 'connected', summary: 'Credencial: ALEGRA' });
+    expect(by.envia.status).toMatchObject({ state: 'connected', summary: 'Credencial: ENVIA' });
+    expect(by.mercadopago.status).toMatchObject({ state: 'not_connected' });
+    expect(by.mercadopago.status.missing).toContain('api.mercadopago.com');
+    expect([by.alegra.testable, by.envia.testable, by.mercadopago.testable]).toEqual([true, true, true]);
+  });
+
+  it('Probar checks the credential (Envía in the chosen environment)', async () => {
+    const k = build();
+    expect(await inStore(1, () => k.service.test('alegra', { credential: 'ALEGRA' }), ALL)).toMatchObject({
+      ok: true,
+      message: expect.stringContaining('Mi Tienda'),
+    });
+    expect(k.external.alegraCheck).toHaveBeenCalledWith(1, 'ALEGRA');
+    await inStore(1, () => k.service.test('envia', { environment: 'sandbox' }), ALL);
+    expect(k.external.enviaCheck).toHaveBeenCalledWith(1, undefined, 'sandbox');
+    await inStore(1, () => k.service.test('envia'), ALL);
+    expect(k.external.enviaCheck).toHaveBeenLastCalledWith(1, undefined, 'production');
+    await inStore(1, () => k.service.test('mercadopago', { credential: 'MP' }), ALL);
+    expect(k.external.mercadoPagoCheck).toHaveBeenCalledWith(1, 'MP');
+  });
+
+  it('a refused credential is a failed test; without permission it is 403 and nothing is called', async () => {
+    const k = build();
+    k.external.mercadoPagoCheck.mockRejectedValue(
+      new HttpCallError('invalid', 'Mercado Pago rechazó la credencial "MP" (401).', false),
+    );
+    expect(await inStore(1, () => k.service.test('mercadopago'), ALL)).toMatchObject({ ok: false });
+    await expect(inStore(1, () => k.service.test('alegra'), ['store:workflows:design'])).rejects.toMatchObject({
+      status: 403,
+    });
+    expect(k.external.alegraCheck).not.toHaveBeenCalled();
   });
 });

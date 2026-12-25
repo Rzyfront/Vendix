@@ -31,26 +31,26 @@ describe('ButtonComponent variants', () => {
   }
 
   const outlineCases: Array<[ButtonVariant, string, string]> = [
-    ['outline', 'btn-outline-border', 'text-[var(--color-primary)]'],
+    ['outline', 'btn-outline-border', 'text-[color:var(--btn-outline-text)]'],
     [
       'outline-secondary',
       'btn-outline-secondary-border',
-      'text-[var(--color-secondary)]',
+      'text-[color:var(--btn-outline-text)]',
     ],
     [
       'outline-danger',
       'btn-outline-danger-border',
-      'text-[var(--color-destructive)]',
+      'text-[color:var(--btn-outline-text)]',
     ],
     [
       'outline-warning',
       'btn-outline-warning-border',
-      'text-[var(--color-warning)]',
+      'text-[color:var(--btn-outline-text)]',
     ],
     [
       'outline-success',
       'btn-outline-success-border',
-      'text-[var(--color-success)]',
+      'text-[color:var(--btn-outline-text)]',
     ],
   ];
 
@@ -87,8 +87,22 @@ describe('ButtonComponent variants', () => {
         'secondary',
         ['bg-[var(--color-secondary)]', 'btn-shadow-secondary'],
       ],
-      ['danger', ['bg-[var(--color-destructive)]', 'btn-shadow-danger']],
-      ['success', ['bg-[var(--color-success)]', 'btn-shadow-success']],
+      [
+        'danger',
+        [
+          'bg-[var(--vx-danger-fill,var(--color-destructive))]',
+          'hover:brightness-[var(--vx-semantic-hover,1.1)]',
+          'btn-shadow-danger',
+        ],
+      ],
+      [
+        'success',
+        [
+          'bg-[var(--vx-success-fill,var(--color-success))]',
+          'hover:brightness-[var(--vx-semantic-hover,1.1)]',
+          'btn-shadow-success',
+        ],
+      ],
       [
         'ghost',
         [
@@ -135,5 +149,22 @@ describe('ButtonComponent variants', () => {
     const classes = classesFor('outline');
     expect(classes).toContain('bg-surface');
     expect(classes).toContain('btn-outline-fill');
+  });
+
+  describe('iconPosition', () => {
+    it('defaults to left: no icon-right class, icon before the text', () => {
+      fixture.detectChanges();
+      const host = fixture.nativeElement as HTMLElement;
+      expect(fixture.componentInstance.iconPosition()).toBe('left');
+      expect(host.classList).not.toContain('icon-right');
+    });
+
+    it('"right" sets the host class that moves the icon after the text', () => {
+      fixture.componentRef.setInput('iconPosition', 'right');
+      fixture.detectChanges();
+      const host = fixture.nativeElement as HTMLElement;
+      expect(host.classList).toContain('icon-right');
+      expect(getComputedStyle(host.querySelector('.btn-icon')!).order).toBe('1');
+    });
   });
 });

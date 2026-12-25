@@ -66,7 +66,7 @@ import { VariableBarcodeSegment } from '../../../../../../shared/utils/variable-
       .vb-seg--product {
         background: var(--color-primary-50);
         border-color: var(--color-primary-100);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
       .vb-seg--weight {
         background: var(--color-success-50);

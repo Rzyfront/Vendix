@@ -21,8 +21,8 @@ import {
  *   consecutivo ante la DIAN.
  *
  * «Mismo emisor» dentro de la organización = misma `accounting_entity_id`, o
- * entidad que comparte un NIT normalizado (sin puntos ni DV) de
- * `accounting_entities.tax_id` o de `dian_configurations.nit` — la misma
+ * entidad que comparte el NIT emisor normalizado (sin puntos ni DV): el de su
+ * configuración DIAN o, si no tiene, `accounting_entities.tax_id` — la misma
  * definición que la guarda 017 (`issuerNitsOf`). Sin NIT legible, solo la
  * propia entidad.
  *

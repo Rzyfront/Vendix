@@ -22,6 +22,8 @@ describe('WorkflowPurchasingActions', () => {
     approve: jest.fn(),
     cancel: jest.fn(),
     registerPayment: jest.fn(),
+    findOne: jest.fn(),
+    receive: jest.fn(),
   };
   const accountsPayable = { registerPayment: jest.fn() };
   let actions: WorkflowPurchasingActions;
@@ -94,6 +96,7 @@ describe('WorkflowPurchasingActions', () => {
         'vendix.purchase_order.approve',
         'vendix.purchase_order.cancel',
         'vendix.purchase_order.create_draft',
+        'vendix.purchase_order.receive',
         'vendix.purchase_order.register_payment',
       ].sort(),
     );
@@ -313,6 +316,81 @@ describe('WorkflowPurchasingActions', () => {
         ).rejects.toBeInstanceOf(WorkflowActionInputError);
       }
       expect(purchaseOrders.registerPayment).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('QUI-1225 · recibir orden de compra', () => {
+    beforeEach(() => {
+      purchaseOrders.findOne.mockImplementation(async () => (snapshot(), {
+        id: 77,
+        purchase_order_items: [
+          { id: 1, quantity_ordered: 10, quantity_received: 4 },
+          { id: 2, quantity_ordered: 5, quantity_received: 5 },
+          { id: 3, quantity_ordered: 2, quantity_received: 0 },
+        ],
+      }));
+      purchaseOrders.receive.mockImplementation(async () => (snapshot(), { id: 77 }));
+    });
+
+    it('recibe todo lo pendiente de cada línea por PurchaseOrdersService, como quien publicó', async () => {
+      const result = await run('vendix.purchase_order.receive', {
+        purchase_order_id: '77',
+        supplier_invoice_number: 'FV-123',
+        supplier_invoice_date: '2026-12-10',
+      });
+      expect(result).toEqual({ record_id: 77 });
+      expect(purchaseOrders.findOne).toHaveBeenCalledWith(77);
+      expect(purchaseOrders.receive).toHaveBeenCalledWith(77, {
+        items: [
+          { id: 1, quantity_received: 6 },
+          { id: 3, quantity_received: 2 },
+        ],
+        notes: 'Recibida por el flujo FLU-000001',
+        supplier_invoice_number: 'FV-123',
+        supplier_invoice_date: '2026-12-10',
+      });
+      expectPublisherContext();
+      expect(seen[1]).toMatchObject({ user_id: 5, store_id: 1 });
+    });
+
+    it('sin unidades pendientes falla sin llamar a recibir (nunca un éxito falso)', async () => {
+      purchaseOrders.findOne.mockResolvedValueOnce({
+        id: 77,
+        purchase_order_items: [{ id: 2, quantity_ordered: 5, quantity_received: 5 }],
+      });
+      await expect(
+        run('vendix.purchase_order.receive', { purchase_order_id: '77' }),
+      ).rejects.toBeInstanceOf(WorkflowActionInputError);
+      expect(purchaseOrders.receive).not.toHaveBeenCalled();
+    });
+
+    it('con una línea pendiente de un producto serializado falla sin recibir (no crea seriales de relleno)', async () => {
+      purchaseOrders.findOne.mockResolvedValueOnce({
+        id: 77,
+        purchase_order_items: [
+          { id: 1, quantity_ordered: 10, quantity_received: 4, products: { name: 'Tornillo', requires_serial_numbers: false } },
+          { id: 3, quantity_ordered: 2, quantity_received: 0, products: { name: 'Celular X', requires_serial_numbers: true } },
+        ],
+      });
+      const failure = run('vendix.purchase_order.receive', { purchase_order_id: '77' });
+      await expect(failure).rejects.toBeInstanceOf(WorkflowActionInputError);
+      await expect(failure).rejects.toThrow(/Celular X/);
+      expect(purchaseOrders.receive).not.toHaveBeenCalled();
+    });
+
+    it('una línea serializada ya recibida por completo no impide recibir lo demás', async () => {
+      purchaseOrders.findOne.mockResolvedValueOnce({
+        id: 77,
+        purchase_order_items: [
+          { id: 1, quantity_ordered: 10, quantity_received: 4, products: { name: 'Tornillo', requires_serial_numbers: false } },
+          { id: 2, quantity_ordered: 2, quantity_received: 2, products: { name: 'Celular X', requires_serial_numbers: true } },
+        ],
+      });
+      await run('vendix.purchase_order.receive', { purchase_order_id: '77' });
+      expect(purchaseOrders.receive).toHaveBeenCalledWith(
+        77,
+        expect.objectContaining({ items: [{ id: 1, quantity_received: 6 }] }),
+      );
     });
   });
 

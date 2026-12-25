@@ -1,4 +1,5 @@
 import {
+  IsBoolean,
   IsOptional,
   IsString,
   IsArray,
@@ -66,6 +67,16 @@ export class WhatsappCheckoutDto {
   @Min(1)
   shipping_rate_id?: number;
 
+  /**
+   * Dirección guardada que eligió el comprador con sesión. Tiene prioridad
+   * sobre `shipping_address`; sin ninguna de las dos se usa la principal.
+   * Prohibida para invitados.
+   */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  shipping_address_id?: number;
+
   @IsOptional()
   @ValidateNested()
   @Type(() => CheckoutShippingAddressDto)
@@ -75,6 +86,16 @@ export class WhatsappCheckoutDto {
   @ValidateNested()
   @Type(() => GuestCheckoutCustomerDto)
   guest_customer?: GuestCheckoutCustomerDto;
+
+  /** QUI-1217 · «Permiso para comunicarnos contigo». Ausente = sin cambio. */
+  @IsOptional()
+  @IsBoolean()
+  contact_consent?: boolean;
+
+  /** QUI-1217 · «Publicidad inteligente a tu medida». Ausente = sin cambio. */
+  @IsOptional()
+  @IsBoolean()
+  smart_ads_consent?: boolean;
 
   /**
    * Optional coupon code applied to the WhatsApp checkout. Backend validates

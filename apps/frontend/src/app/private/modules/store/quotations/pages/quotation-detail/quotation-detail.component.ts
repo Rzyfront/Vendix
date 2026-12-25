@@ -258,7 +258,7 @@ interface ContractEconomicLineDisplay {
               <app-card shadow="sm" [responsivePadding]="true">
                 <div class="rounded-xl p-3 sm:p-4" style="background: var(--color-accent-light); border: 1px solid rgba(var(--color-primary-rgb), 0.2);">
                   <h3 class="text-xs font-bold uppercase tracking-wider mb-3 flex items-center gap-2" style="color: var(--color-secondary);">
-                    <app-icon name="check-circle" size="14" style="color: var(--color-primary);"></app-icon>
+                    <app-icon name="check-circle" size="14" style="color: var(--vx-primary-text, var(--color-primary));"></app-icon>
                     Orden Generada
                   </h3>
                   <dl class="space-y-2 text-sm">
@@ -268,7 +268,7 @@ interface ContractEconomicLineDisplay {
                         <a
                           [routerLink]="['/admin/orders', quotation()!.converted_order!.id]"
                           class="hover:underline font-medium"
-                          style="color: var(--color-primary);"
+                          style="color: var(--vx-primary-text, var(--color-primary));"
                           aria-label="Ver orden {{ quotation()!.converted_order!.order_number }}">
                           {{ quotation()!.converted_order!.order_number }}
                           <app-icon name="arrow-right" [size]="14" class="inline-block ml-1"></app-icon>

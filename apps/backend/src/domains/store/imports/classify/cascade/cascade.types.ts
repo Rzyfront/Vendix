@@ -24,6 +24,7 @@ import type {
 } from '../../contracts/imports-contract';
 import type { ClassifierPayload } from '../../contracts/import-target-handler.types';
 import type { NormalizedTable } from '../../normalize/normalize.types';
+import type { ImportRowLedger } from '../../normalize/row-ledger';
 
 /** One table of the run, as the analysis lane hands it to the cascade. */
 export interface CascadeTableInput {
@@ -38,6 +39,7 @@ export interface CascadeTableInput {
   /**
    * Normalized table (stage 3). `null` for pages without legible text,
    * photos and free text without delimiters: mandatory L work (§3.3).
+   * A hidden sheet only brings rows (the first ones) when it has no header.
    */
   table: Pick<NormalizedTable, 'columns' | 'rows'> | null;
   /** Sheet name, used by source profiles only (never sent to K). */
@@ -47,6 +49,20 @@ export interface CascadeTableInput {
    * the format signatures of R only. Never stored nor sent to K.
    */
   head_text?: string;
+  /**
+   * Table of the file this one corrects (`import_tables.id`): what the
+   * person decided there (module, movement, columns, «No importar») is their
+   * answer here too.
+   */
+  corrects?: bigint;
+  /** Rows it brought and which ones are not records (§18.1), stored as it comes. */
+  row_ledger?: ImportRowLedger;
+  /**
+   * Registered without classifying it (u6-21a): no level, card nor staging.
+   * `hidden_sheet` · a hidden sheet with data; `totals` · every row it brought
+   * was discarded.
+   */
+  set_aside?: 'hidden_sheet' | 'totals';
 }
 
 /** One run handed to the cascade. */
@@ -124,8 +140,9 @@ export type CascadeUserReason =
  * Table outcome. `classified`: has (or will have, once its open decisions
  * are answered) a target and goes to staging. `pending_ai`: mandatory L
  * work. `deferred` / `unsupported`: no staging, no L, outside `can_confirm`.
+ * `skipped`: the table has no record (`ignored_reason`).
  */
-export type CascadeTableStatus = 'classified' | 'pending_ai' | 'deferred' | 'unsupported';
+export type CascadeTableStatus = 'classified' | 'pending_ai' | 'deferred' | 'unsupported' | 'skipped';
 
 /** One decision card the cascade opens (or creates already resolved). */
 export interface CascadeDecisionDraft {
@@ -188,18 +205,6 @@ export interface CascadeCacheHit {
   remembered_at: string;
 }
 
-/** A table derived from a column of another one (Proveedor → suppliers). */
-export interface CascadeDerivation {
-  /** `table_id` of the table the column belongs to. */
-  from_table_id: string;
-  /** Header of the column(s) whose distinct values form the table. */
-  from_columns: string[];
-  /** Fields of the derived target matched against existing records, in order. */
-  match_by: string[];
-  /** What happens to a value without a match. */
-  on_missing: 'create';
-}
-
 /**
  * One column of `column_map` (§4: `{column_index, header, field, confidence,
  * decided_by}`). `column_index: null` for the second column of an accepted
@@ -208,6 +213,8 @@ export interface CascadeDerivation {
 export interface CascadeColumnDecision extends ImportColumnDecision {
   column_index: number | null;
   split_of?: number;
+  /** The one column kept of a table set aside: its header says it is history (§18.3). */
+  history?: true;
 }
 
 /** Classification of one table. */
@@ -227,7 +234,10 @@ export interface CascadeTableResult {
   source_system?: string;
   /** One entry per column, in column order (`field: null` = ignored / open). */
   column_map: CascadeColumnDecision[];
-  /** Resolved `format` answers, applied deterministically by u2-04. */
+  /**
+   * Resolved `format` answers, applied deterministically by u2-04, plus the
+   * order a still doubtful date column was read with.
+   */
   format_ops: CascadeFormatOp[];
   /** Columns flagged «Formato dudoso» that no level resolved. */
   doubtful_columns: string[];
@@ -235,10 +245,18 @@ export interface CascadeTableResult {
   /** Label and route of today's «Carga con plantilla» of a deferred table. */
   deferred?: ImportDeferredKindEntry;
   unsupported_kind?: ImportUnsupportedKind;
+  row_ledger?: ImportRowLedger;
+  /** Set aside with headers of employees or payroll: downloading the original asks for that permission (§18.2). */
+  is_payroll?: boolean;
+  /** Why a `skipped` table does not load. */
+  ignored_reason?: 'totals';
+  /** §18.3: whether the classified table is history; Revisar and `confirm` read it instead of the rows. */
+  stock_history?: boolean;
   decisions: CascadeDecisionDraft[];
   notices: CascadeNotice[];
+  /** Columns with data the `supplier_column_not_loaded` notice is about. */
+  supplier_columns?: number[];
   cache_hit?: CascadeCacheHit;
-  derived?: CascadeDerivation;
   /** The masked payload sent to K for this table, if any (D8, §3.4 rule 12). */
   classifier_payload: ClassifierPayload | null;
   classifier_payload_sha256: string | null;

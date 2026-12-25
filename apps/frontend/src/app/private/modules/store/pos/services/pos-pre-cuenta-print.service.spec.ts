@@ -7,41 +7,63 @@ import { DocumentPrintService } from '../../../../../shared/services/print';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import type { CartState } from './pos-cart.service';
+import { PosTicketService } from './pos-ticket.service';
+import type { TicketData } from '../models/ticket.model';
 
 /**
- * QUI-1080 — la pre-cuenta imprime la línea pesada en su unidad ("300 g x")
- * y la línea por unidad igual que siempre ("2 x").
+ * QUI-1080 — la pre-cuenta imprime la línea pesada en su unidad ("300 g")
+ * y la línea por unidad igual que siempre ("2").
+ *
+ * QUI-1324 — el carrito sin orden imprime el TIQUETE POS «Pre-cuenta»
+ * (`PosTicketService.printPreBillTicket`); con orden, el tiquete de la orden.
  */
 describe('PosPreCuentaPrintService — cantidad por línea (QUI-1080)', () => {
   let service: PosPreCuentaPrintService;
+  let posTicket: jasmine.SpyObj<PosTicketService>;
+  let tipPolicy: ReturnType<typeof signal<unknown>>;
 
   beforeEach(() => {
+    posTicket = jasmine.createSpyObj<PosTicketService>('PosTicketService', ['printOrderTicket', 'printPreBillTicket']);
+    posTicket.printPreBillTicket.and.resolveTo();
+    posTicket.printOrderTicket.and.resolveTo({ documents: 1, pages: 1, copies: 1, format: 'thermal_80' });
+    tipPolicy = signal<unknown>({ suggested: null });
     TestBed.configureTestingModule({
       providers: [
         PosPreCuentaPrintService,
         { provide: CurrencyFormatService, useValue: { format: (n: number) => `$${n}` } },
         { provide: DocumentPrintService, useValue: { print: () => Promise.resolve() } },
-        { provide: AuthFacade, useValue: { user: signal(null) } },
-        { provide: StoreSettingsFacade, useValue: { tipPolicy: signal({ suggested: null }) } },
+        { provide: AuthFacade, useValue: { user: signal({ first_name: 'Ana', last_name: 'Pérez' }) } },
+        { provide: StoreSettingsFacade, useValue: { tipPolicy } },
+        { provide: PosTicketService, useValue: posTicket },
       ],
     });
     service = TestBed.inject(PosPreCuentaPrintService);
   });
 
-  const cart = (items: unknown[]): CartState =>
+  const cart = (items: unknown[], extra: Record<string, unknown> = {}): CartState =>
     ({
       items,
       customer: null,
       summary: { subtotal: 0, discountAmount: 0, taxAmount: 0, total: 0 },
+      linkedOrderId: null,
+      ...extra,
     }) as unknown as CartState;
+
+  /** Cantidad tal como la imprime el renderer del tiquete POS. */
+  const qtyOf = (ticket: TicketData): string[] =>
+    ticket.items.map((item) =>
+      item.saleUnitCode && item.saleQuantity != null
+        ? `${item.saleQuantity.toLocaleString('es-CO', { maximumFractionDigits: 3 })} ${item.saleUnitCode}`
+        : String(item.quantity),
+    );
 
   const qtyCells = (html: string): string[] => {
     const doc = new DOMParser().parseFromString(html, 'text/html');
     return Array.from(doc.querySelectorAll('td.qty')).map((td) => td.textContent!.trim());
   };
 
-  it('línea pesada en gramos: "300 g x"', () => {
-    const html = service.buildBody(
+  it('línea pesada en gramos: "300 g" con precio por kg', () => {
+    const ticket = service.buildTicketData(
       cart([
         {
           product: { name: 'Carne' },
@@ -53,11 +75,12 @@ describe('PosPreCuentaPrintService — cantidad por línea (QUI-1080)', () => {
         },
       ]),
     );
-    expect(qtyCells(html)).toEqual(['300 g x']);
+    expect(qtyOf(ticket)).toEqual(['300 g']);
+    expect(ticket.items[0].priceUnitCode).toBe('kg');
   });
 
-  it('28A: 2 docenas se imprimen "2 docena x", no "24 x"', () => {
-    const html = service.buildBody(
+  it('28A: 2 docenas se imprimen "2 docena", no "24"', () => {
+    const ticket = service.buildTicketData(
       cart([
         {
           product: { name: 'Huevos' },
@@ -69,11 +92,11 @@ describe('PosPreCuentaPrintService — cantidad por línea (QUI-1080)', () => {
         },
       ]),
     );
-    expect(qtyCells(html)).toEqual(['2 docena x']);
+    expect(qtyOf(ticket)).toEqual(['2 docena']);
   });
 
-  it('QUI-1096: producto de balanza antiguo pesado 0,3 kg imprime "0,3 kg x", no "1 x"', () => {
-    const html = service.buildBody(
+  it('QUI-1096: producto de balanza antiguo pesado 0,3 kg imprime "0,3 kg", no "1"', () => {
+    const ticket = service.buildTicketData(
       cart([
         {
           product: { name: 'Queso' },
@@ -85,17 +108,108 @@ describe('PosPreCuentaPrintService — cantidad por línea (QUI-1080)', () => {
         },
       ]),
     );
-    expect(qtyCells(html)).toEqual(['0,3 kg x']);
+    expect(qtyOf(ticket)).toEqual(['0,3 kg']);
   });
 
-  it('línea por unidad: "2 x", igual que antes', () => {
-    const html = service.buildBody(
+  it('línea por unidad: "2", igual que antes', () => {
+    const ticket = service.buildTicketData(
       cart([{ product: { name: 'Gaseosa' }, quantity: 2, totalPrice: 6000 }]),
     );
-    expect(qtyCells(html)).toEqual(['2 x']);
+    expect(qtyOf(ticket)).toEqual(['2']);
+    expect(ticket.items[0].saleUnitCode).toBeUndefined();
   });
 
-  it('una pre-cuenta neutra (mesa) sin qtyLabel imprime la cantidad numérica', async () => {
+  describe('QUI-1324 — Imprimir ticket', () => {
+    const items = [
+      {
+        id: 'l1',
+        product: { name: 'Hamburguesa', sku: 'HB-1' },
+        quantity: 2,
+        finalPrice: 29750,
+        totalPrice: 59500,
+        taxAmount: 9500,
+        option_labels: ['Sin cebolla'],
+      },
+    ];
+    const summary = { subtotal: 50000, discountAmount: 2000, taxAmount: 9500, total: 57500, withholdingAmount: 0 };
+
+    it('carrito sin orden: imprime el tiquete POS «Pre-cuenta» con los datos del carrito', async () => {
+      await service.printTicket(cart(items, { summary }));
+
+      expect(posTicket.printOrderTicket).not.toHaveBeenCalled();
+      expect(posTicket.printPreBillTicket).toHaveBeenCalledTimes(1);
+      const ticket = posTicket.printPreBillTicket.calls.mostRecent().args[0];
+      expect(ticket.preBill).toBeTrue();
+      expect(ticket.id).toBe('');
+      expect(ticket.electronicInvoice).toBeUndefined();
+      expect(ticket.items[0]).toEqual(jasmine.objectContaining({
+        name: 'Hamburguesa', sku: 'HB-1', quantity: 2, unitPrice: 29750, totalPrice: 59500, tax: 9500,
+      }));
+      expect(ticket.subtotal).toBe(50000);
+      expect(ticket.discount).toBe(2000);
+      expect(ticket.tax).toBe(9500);
+      expect(ticket.total).toBe(57500);
+      expect(ticket.cashier).toBe('Ana Pérez');
+      expect(ticket.customer?.name).toBe('Consumidor Final');
+      expect(ticket.suggestedTip).toBeUndefined();
+      expect(ticket.withholding).toBeUndefined();
+    });
+
+    it('carrito espejo de una orden: imprime por el camino del detalle de la orden', async () => {
+      await service.printTicket(cart(items, { summary, linkedOrderId: 4312 }));
+
+      expect(posTicket.printOrderTicket).toHaveBeenCalledOnceWith(4312);
+      expect(posTicket.printPreBillTicket).not.toHaveBeenCalled();
+    });
+
+    it('carrito espejo con cambios sin guardar: imprime la pre-cuenta del carrito, no la orden guardada', async () => {
+      const edited = [{ ...items[0], quantity: 3, totalPrice: 89250 }];
+      await service.printTicket(cart(edited, { summary, linkedOrderId: 4312, hasUnsavedChanges: true }));
+
+      expect(posTicket.printOrderTicket).not.toHaveBeenCalled();
+      expect(posTicket.printPreBillTicket).toHaveBeenCalledTimes(1);
+      const ticket = posTicket.printPreBillTicket.calls.mostRecent().args[0];
+      expect(ticket.preBill).toBeTrue();
+      expect(ticket.items[0]).toEqual(
+        jasmine.objectContaining({ name: 'Hamburguesa', quantity: 3, totalPrice: 89250 }),
+      );
+    });
+
+    it('carrito espejo guardado (hasUnsavedChanges false): imprime la orden', async () => {
+      await service.printTicket(cart(items, { summary, linkedOrderId: 4312, hasUnsavedChanges: false }));
+
+      expect(posTicket.printOrderTicket).toHaveBeenCalledOnceWith(4312);
+      expect(posTicket.printPreBillTicket).not.toHaveBeenCalled();
+    });
+
+    it('mantiene la propina sugerida sobre productos brutos (subtotal + impuestos)', () => {
+      tipPolicy.set({ suggested: { type: 'percentage', value: 10 } });
+      const ticket = service.buildTicketData(cart(items, { summary }));
+      expect(ticket.suggestedTip).toEqual({ label: 'Propina sugerida (10%)', amount: 5950 });
+    });
+
+    it('descuenta la retención del TOTAL y la imprime aparte', () => {
+      const ticket = service.buildTicketData(
+        cart(items, { summary: { ...summary, withholdingAmount: 1250 } }),
+      );
+      expect(ticket.withholding).toBe(1250);
+      expect(ticket.total).toBe(56250);
+    });
+
+    it('lleva el cliente y su documento', () => {
+      const ticket = service.buildTicketData(
+        cart(items, { summary, customer: { name: 'Laura Gómez', document_number: '1020' } }),
+      );
+      expect(ticket.customer).toEqual({ name: 'Laura Gómez', taxId: '1020' });
+    });
+
+    it('lleva las adiciones de la línea', () => {
+      const ticket = service.buildTicketData(cart(items, { summary }));
+      expect(ticket.items[0].addons).toEqual(['Sin cebolla']);
+    });
+  });
+
+  it('la pre-cuenta de estaciones imprime la cantidad numérica', async () => {
     const spy = spyOn(TestBed.inject(DocumentPrintService), 'print').and.resolveTo(
       undefined as never,
     );

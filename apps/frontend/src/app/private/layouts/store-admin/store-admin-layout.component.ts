@@ -24,10 +24,6 @@ import { HeaderComponent } from '../../../shared/components/header/header.compon
 import { IconComponent } from '../../../shared/components/icon/icon.component';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import { ConfigFacade } from '../../../core/store/config';
-import { TourModalComponent } from '../../../shared/components/tour/tour-modal/tour-modal.component';
-import { TourService } from '../../../shared/components/tour/services/tour.service';
-import { POS_TOUR_CONFIG } from '../../../shared/components/tour/configs/pos-tour.config';
-import { TOUR_CONFIG_MAP } from '../../../shared/components/tour/configs/tour-registry';
 import { MenuFilterService } from '../../../core/services/menu-filter.service';
 import { StoreSettingsFacade } from '../../../core/store/store-settings/store-settings.facade';
 import { SubscriptionBannerComponent } from '../../../shared/components/subscription-banner/subscription-banner.component';
@@ -53,6 +49,7 @@ import { STORE_ADMIN_MENU_ITEMS } from './store-admin-menu-items';
 import { combineLatest } from 'rxjs';
 import { map, distinctUntilChanged, skip, switchMap, filter, startWith } from 'rxjs/operators';
 import { PlanIntentRedirectService } from '../../../core/services/plan-intent-redirect.service';
+import { UiScaleService } from '../../../core/services/ui-scale.service';
 
 @Component({
   selector: 'app-store-admin-layout',
@@ -62,7 +59,6 @@ import { PlanIntentRedirectService } from '../../../core/services/plan-intent-re
     SidebarComponent,
     HeaderComponent,
     IconComponent,
-    TourModalComponent,
     SubscriptionBannerComponent,
     FiscalObligationBannerComponent,
     ResolutionMissingBannerComponent,
@@ -257,10 +253,6 @@ import { PlanIntentRedirectService } from '../../../core/services/plan-intent-re
       ></app-weekly-report-stories>
     }
 
-    <!-- Tour Modal -->
-    <app-tour-modal [(isOpen)]="showTourModal" [tourConfig]="activeTourConfig()">
-    </app-tour-modal>
-
     <!-- Subscription paywall (driven by interceptor + access service) -->
     <app-paywall-outlet />
 
@@ -283,7 +275,6 @@ export class StoreAdminLayoutComponent {
   private router = inject(Router);
   private authFacade = inject(AuthFacade);
   private configFacade = inject(ConfigFacade);
-  private tourService = inject(TourService);
   private menuFilterService = inject(MenuFilterService);
   private subscriptionFacade = inject(SubscriptionFacade);
   private ambientAccess = inject(MembershipAmbientAccessService);
@@ -334,7 +325,6 @@ export class StoreAdminLayoutComponent {
   // --- UI state signals ---
   readonly sidebarCollapsed = signal(false);
   readonly sidebarReady = signal(false);
-  readonly showTourModal = signal(false);
   readonly sidebarShimmer = signal(false);
 
   // ─── Weekly Report (Tu Semana en Vendix) ───────────────────────────────
@@ -548,21 +538,6 @@ export class StoreAdminLayoutComponent {
     { initialValue: [] as MenuItem[] },
   );
 
-  /**
-   * The tour the modal shows (U-3).
-   *
-   * Resolved from the injectable registry by the id `TourService` activated:
-   * the first-visit flow activates `pos-first-sale` and behaves exactly as
-   * before, while `ui_start_tour` activates any registered tour and the same
-   * modal renders it. The layout stays the owner of `isOpen`.
-   */
-  readonly activeTourConfig = computed(() => {
-    const currentId = this.tourService.state().currentTourId;
-    return (
-      (currentId ? TOUR_CONFIG_MAP[currentId] : undefined) ?? POS_TOUR_CONFIG
-    );
-  });
-
   breadcrumb = {
     parent: 'Tienda',
     current: 'Panel Principal',
@@ -575,6 +550,9 @@ export class StoreAdminLayoutComponent {
   };
 
   constructor() {
+    // QUI-1229: tamaño de la interfaz elegido por el usuario, solo en el panel.
+    inject(UiScaleService).applyWhile(this.destroyRef);
+
     // S2: si el onboarding terminó con «Pagar» y el cambio de entorno recargó
     // la página, el checkout del plan elegido se abre aquí (una sola vez).
     void inject(PlanIntentRedirectService).openAfterOnboarding();
@@ -707,22 +685,6 @@ export class StoreAdminLayoutComponent {
         }, 950);
       });
 
-    this.checkAndStartPosTour();
-
-    // Opens the modal when `TourService` activates a tour behind our back
-    // (U-3 `ui_start_tour`). The first-visit flow above opens it directly and
-    // never activates the service, so this only fires for agent starts — and
-    // completing/skipping deactivates the service, which this ignores.
-    effect(
-      () => {
-        const state = this.tourService.state();
-        if (state.isActive && state.currentTourId && !this.showTourModal()) {
-          this.showTourModal.set(true);
-        }
-      },
-      { allowSignalWrites: true },
-    );
-
     // S1.2 — Notify the subscription feature about store-context changes
     // (including initial). This wipes any stale data from the previous
     // store and triggers a fresh `loadCurrent()` via the effect — so the
@@ -736,35 +698,6 @@ export class StoreAdminLayoutComponent {
       .subscribe((storeId) => {
         this.subscriptionFacade.contextChanged(storeId);
       });
-  }
-
-  /**
-   * Check and start POS first sale tour for new users
-   */
-  private checkAndStartPosTour(): void {
-    const tourId = 'pos-first-sale';
-
-    // Gate: the welcome/POS tour is an OWNER-only, post-onboarding flow.
-    // - It must NEVER overlay the onboarding wizard. An owner with pending
-    //   onboarding is held on /admin/onboarding by onboardingGuard, but this
-    //   STORE_ADMIN layout still mounts underneath the overlay and would
-    //   otherwise fire the tour on top of it.
-    // - It must NEVER reach a non-owner (store staff share this layout).
-    // Mirrors onboardingGuard exactly: owner = hasAnyRole(['owner','OWNER']),
-    // done = organizations.onboarding === true (fail-closed when the flag is
-    // absent, so an unknown state never leaks the tour).
-    const isOwner = this.authFacade.hasAnyRole(['owner', 'OWNER']);
-    const onboardingDone =
-      this.authFacade.getCurrentUser()?.organizations?.onboarding === true;
-    if (!isOwner || !onboardingDone) {
-      return;
-    }
-
-    if (this.tourService.canShowTour(tourId)) {
-      setTimeout(() => {
-        this.showTourModal.set(true);
-      }, 1500);
-    }
   }
 
   toggleSidebar() {

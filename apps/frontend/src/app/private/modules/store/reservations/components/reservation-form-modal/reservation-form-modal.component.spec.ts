@@ -865,8 +865,8 @@ describe('ReservationFormModalComponent — aviso de choque al agendar sin verif
 describe('ReservationFormModalComponent — anticipo de estación (QUI-1166)', () => {
   let quote: jasmine.Spy;
 
-  const create = (station: Record<string, unknown>, charge: Record<string, unknown>) => {
-    quote = jasmine.createSpy('getRentalQuote').and.returnValue(of({ amount: 400000, charge }));
+  const create = (station: Record<string, unknown>, charge: Record<string, unknown>, extra: Record<string, unknown> = {}) => {
+    quote = jasmine.createSpy('getRentalQuote').and.returnValue(of({ amount: 400000, charge, ...extra }));
     TestBed.configureTestingModule({
       imports: [ReservationFormModalComponent],
       providers: [
@@ -893,6 +893,8 @@ describe('ReservationFormModalComponent — anticipo de estación (QUI-1166)', (
     const c = create({ deposit_policy: 'required', deposit_amount: 200000 }, { mode: 'rental', min_amount: 200000, max_amount: 400000 });
     expect(quote).toHaveBeenCalledWith(3, { product_id: 9, variant_id: null, date: '2026-12-12', start_time: '19:00' });
     expect(c.rentalCharge()).toEqual({ mode: 'rental', min_amount: 200000, max_amount: 400000 } as any);
+    // QUI-1283: the deposit is part of the value of the booking.
+    expect(c.stationChargeLegend()).toEqual(jasmine.objectContaining({ title: 'Anticipo obligatorio', amount: 200000 }));
     expect(c.stationCharges()).toBeTrue();
     expect(c.depositInvalid()).toBeFalse();
     expect(c.prepayAmount()).toBe(200000);
@@ -918,6 +920,11 @@ describe('ReservationFormModalComponent — anticipo de estación (QUI-1166)', (
     expect(c.depositInvalid()).toBeTrue();
     c.depositAmount.set(300000);
     expect(c.depositInvalid()).toBeFalse();
+    // QUI-1283: the station rules were not read here: name and amount, no promise.
+    expect(c.stationChargeLegend()).toEqual({ title: 'Anticipo obligatorio', amount: 300000, purpose: 'para reservar', text: '' });
+    c.selectedStation.update((station) => ({ ...station, leftover_policy: 'minimum_spend', accumulates_consumption: true }) as any);
+    TestBed.tick();
+    expect(c.stationChargeLegend()).toEqual(jasmine.objectContaining({ title: 'Consumo mínimo', amount: 300000 }));
   });
 
   it('«Cobrar ahora» exige registrar el anticipo en el modal de cobro, con su método y cuenta (QUI-1195)', () => {
@@ -942,6 +949,37 @@ describe('ReservationFormModalComponent — anticipo de estación (QUI-1166)', (
     expect(c.depositPayment()).toBeNull();
     c.depositMode.set('desk');
     expect(c.depositInvalid()).toBeTrue();
+  });
+
+  describe('anticipo opcional por porcentaje (QUI-1283)', () => {
+    const percent = { deposit_policy: 'optional', deposit_amount: null, deposit_amount_mode: 'percent', deposit_percent: 30, leftover_policy: 'refund_or_credit', accumulates_consumption: true };
+    const none = { mode: 'none', min_amount: 0, max_amount: null };
+
+    it('muestra en pesos el mínimo que cotiza el servidor, sin tocar modo, montos ni validación', () => {
+      const c = create(percent, none, { optional_deposit_minimum: 30000 });
+      expect(quote).toHaveBeenCalledTimes(1);
+      expect(c.stationChargeLegend()).toEqual(jasmine.objectContaining({ title: 'Anticipo opcional', amount: 30000, purpose: '' }));
+
+      // The quote only explains: everything the form decides stays as without it.
+      expect(c.stationQuote()).toBeNull();
+      expect(c.depositMode()).toBe('none');
+      expect(c.depositAmount()).toBe(0);
+      expect(c.depositMinimum()).toBe(0);
+      expect(c.prepayAmount()).toBeNull();
+      expect(c.stationCharges()).toBeFalse();
+      expect(c.depositInvalid()).toBeFalse();
+      c.depositMode.set('link');
+      expect(c.depositAmount()).toBe(0);
+      expect(c.depositInvalid()).toBeTrue();
+      c.depositAmount.set(10000);
+      expect(c.depositInvalid()).toBeFalse();
+      expect(c.stationChargeLegend()!.amount).toBe(30000);
+    });
+
+    it('sin monto calculado sigue diciendo «opcional», sin cifra', () => {
+      const c = create(percent, none);
+      expect(c.stationChargeLegend()).toEqual(jasmine.objectContaining({ title: 'Anticipo opcional', amount: null }));
+    });
   });
 
   it('no regresión: una estación sin anticipo ni cobro no se cotiza ni cambia el formulario', () => {

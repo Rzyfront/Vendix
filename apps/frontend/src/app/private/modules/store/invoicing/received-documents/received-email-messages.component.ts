@@ -34,7 +34,7 @@ const STATE_COPY: Record<ReceivedEmailState, string> = {
             @if (view() === 'history') {
               <app-button variant="outline" customClasses="min-h-11" [ariaPressed]="archived()" [disabled]="protectedState()" (clicked)="toggleArchived()">{{ archived() ? 'Ver no archivados' : 'Ver archivados' }}</app-button>
             }
-            <app-button variant="outline" customClasses="min-h-11" [disabled]="loading() || busy() || !available()" (clicked)="refresh()"><app-icon name="refresh-cw" [size]="16" /> Actualizar</app-button>
+            <app-button variant="outline" customClasses="min-h-11" [disabled]="loading() || busy() || !available()" (clicked)="refresh()"><app-icon name="refresh-cw" [size]="16" slot="icon"></app-icon> Actualizar</app-button>
           </div>
         </div>
         @if (!online()) { <p role="status" class="rounded-lg border border-border p-3 text-sm text-text-secondary">Sin conexión. Mostramos el último estado consultado; las acciones se reanudarán cuando vuelvas a conectarte.</p> }

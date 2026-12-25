@@ -54,6 +54,8 @@ describe('WorkflowAiUsageService', () => {
       { purpose: 'document_read', calls: 0, tokens: 0 },
       { purpose: 'insights_summary', calls: 1, tokens: 20 },
       { purpose: 'vex_design', calls: 0, tokens: 0 },
+      // QUI-1215: WhatsApp nodes of the flows.
+      { purpose: 'wa_agent', calls: 0, tokens: 0 },
     ]);
   });
 
@@ -74,7 +76,7 @@ describe('WorkflowAiUsageService', () => {
     const { service } = build();
     const report = await service.report('2026-10', NOW);
     expect(report).toMatchObject({ flows_tokens: 0, calls: 0, skipped: 0, by_flow: [] });
-    expect(report.by_purpose).toHaveLength(5);
+    expect(report.by_purpose).toHaveLength(6);
   });
 
   it('carries the plan quota only for the current month', async () => {

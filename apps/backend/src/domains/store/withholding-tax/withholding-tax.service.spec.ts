@@ -268,7 +268,17 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
       findFirst: conceptFindFirst,
       update,
     },
-    uvt_values: { findFirst: jest.fn().mockResolvedValue(null) },
+    uvt_values: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findFirst: jest.fn().mockResolvedValue(null),
+      updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+      create: jest.fn(async ({ data }: any) => data),
+    },
+    official_uvt_values: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findFirst: jest.fn().mockResolvedValue(null),
+    },
     accounting_account_mappings: { findFirst: mappingFindFirst },
     stores: {
       findFirst: jest.fn().mockResolvedValue({ id: 2 }),
@@ -370,6 +380,187 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
     for (const [args] of aggregate.mock.calls) {
       expect(args.where.role).toBe('practiced');
     }
+  });
+
+  it('QUI-1207: getStats marca que usa la UVT del año anterior', async () => {
+    const year = new Date().getFullYear();
+    mock_prisma.official_uvt_values.findFirst.mockResolvedValueOnce({
+      year: year - 1,
+      value_cop: 52374,
+    });
+    await expect(inContext(() => service.getStats())).resolves.toMatchObject({
+      current_uvt_value: 52374,
+      current_uvt_year: year - 1,
+      current_uvt_is_fallback: true,
+    });
+  });
+
+  it('QUI-1207: la lista combina las oficiales con el valor propio', async () => {
+    const own = { accounting_entity_id: null, year: 2025, value_cop: 50000 };
+    const officials: Record<number, number> = { 2025: 49799, 2026: 52374 };
+    mock_prisma.uvt_values.findMany.mockImplementation(async ({ where }: any) =>
+      !where.year || where.year.lte >= 2025 ? [own] : [],
+    );
+    mock_prisma.official_uvt_values.findMany.mockResolvedValueOnce(
+      Object.entries(officials).map(([y, v]) => ({ year: Number(y), value_cop: v })),
+    );
+    mock_prisma.official_uvt_values.findFirst.mockImplementation(
+      async ({ where }: any) => ({
+        year: where.year.lte,
+        value_cop: officials[where.year.lte],
+      }),
+    );
+
+    const list = await inContext(() => service.findAllUvt());
+
+    mock_prisma.uvt_values.findMany.mockResolvedValue([]);
+    mock_prisma.official_uvt_values.findFirst.mockResolvedValue(null);
+    expect(list).toEqual([
+      { year: 2026, value_cop: 52374, source: 'official', official_value_cop: 52374 },
+      { year: 2025, value_cop: 50000, source: 'organization', official_value_cop: 49799 },
+    ]);
+  });
+
+  it('QUI-1207: sobrescribir y volver a heredar solo tocan la propia organización', async () => {
+    await inContext(() => service.createUvt({ year: 2025, value_cop: 50000 }));
+    expect(mock_prisma.uvt_values.updateMany.mock.calls[0][0].where).toEqual({
+      organization_id: 1,
+      year: 2025,
+    });
+    expect(mock_prisma.uvt_values.create.mock.calls[0][0].data).toMatchObject({
+      organization_id: 1,
+      accounting_entity_id: null,
+      year: 2025,
+    });
+
+    await inContext(() => service.removeUvt(2025));
+    expect(mock_prisma.uvt_values.deleteMany).toHaveBeenCalledWith({
+      where: { organization_id: 1, year: 2025 },
+    });
+  });
+
+  it('QUI-1207: con un NIT por tienda, guardar o quitar el valor propio alcanza las filas de todas las tiendas', async () => {
+    const other_org = { id: 9, organization_id: 7, accounting_entity_id: null, year: 2026, value_cop: 70000 };
+    let rows: any[] = [
+      { id: 1, organization_id: 1, accounting_entity_id: 11, year: 2026, value_cop: 61000 },
+      other_org,
+    ];
+    const matches = (row: any, where: any) =>
+      Object.entries(where).every(([key, value]) => row[key] === value);
+    const base = {
+      uvt_values: {
+        updateMany: async ({ where, data }: any) => {
+          rows = rows.map((row) => (matches(row, where) ? { ...row, ...data } : row));
+        },
+        findFirst: async ({ where }: any) => rows.find((row) => matches(row, where)) ?? null,
+        create: async ({ data }: any) => {
+          rows.push({ id: rows.length + 10, ...data });
+          return data;
+        },
+        deleteMany: async ({ where }: any) => {
+          const before = rows.length;
+          rows = rows.filter((row) => !matches(row, where));
+          return { count: before - rows.length };
+        },
+      },
+    };
+    const spy = jest.spyOn(mock_prisma, 'withoutScope').mockReturnValue(base);
+    try {
+      await inContext(() => service.createUvt({ year: 2026, value_cop: 60000 }));
+      expect(
+        rows
+          .filter((row) => row.organization_id === 1)
+          .map((row) => [row.accounting_entity_id, Number(row.value_cop)]),
+      ).toEqual([
+        [11, 60000],
+        [null, 60000],
+      ]);
+
+      await expect(inContext(() => service.removeUvt(2026))).resolves.toEqual({
+        year: 2026,
+        removed: 2,
+      });
+      expect(rows).toEqual([other_org]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('QUI-1207: si otra persona guardó a la vez el primer valor, corrige esa fila en vez de fallar', async () => {
+    const row = { id: 5, organization_id: 1, accounting_entity_id: null, year: 2026, value_cop: 60000 };
+    const uvt_values = {
+      updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      findFirst: jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(row),
+      create: jest.fn().mockRejectedValue({ code: 'P2002' }),
+    };
+    const spy = jest
+      .spyOn(mock_prisma as any, 'withoutScope')
+      .mockReturnValue({ uvt_values });
+    try {
+      const save = () =>
+        inContext(() => service.createUvt({ year: 2026, value_cop: 60000 }));
+      await expect(save()).resolves.toEqual(row);
+      expect(uvt_values.updateMany).toHaveBeenCalledTimes(2);
+
+      uvt_values.findFirst.mockResolvedValue(null);
+      uvt_values.create.mockRejectedValue(new Error('sin conexión'));
+      await expect(save()).rejects.toThrow('sin conexión');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('QUI-1207: el 31 de diciembre de noche las tarjetas y la calculadora siguen en el año de la tienda', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2027-01-01T01:00:00Z'));
+    try {
+      await inContext(() => service.getStats());
+      const [monthly, yearly] = aggregate.mock.calls.map(([args]) => args.where);
+      expect(monthly.year).toBe(2026);
+      expect(monthly.created_at.gte.toISOString()).toBe('2026-12-01T05:00:00.000Z');
+      expect(yearly.year).toBe(2026);
+
+      const calculateWithholding = jest.fn().mockResolvedValue({ applies: false });
+      const manual = new WithholdingTaxService(
+        mock_prisma as any,
+        { calculateWithholding } as any,
+        undefined as any,
+        undefined as any,
+        undefined as any,
+        undefined as any,
+        undefined as any,
+      );
+      await inContext(() => manual.calculateWithholding(1_000_000, 'COMPRAS'));
+      expect(calculateWithholding.mock.calls[0][0].year).toBe(2026);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('QUI-1207: aplicar retención a un documento de 2025 usa la UVT 2025', async () => {
+    const calculateWithholding = jest.fn().mockResolvedValue({ applies: false });
+    const prisma: any = {
+      invoices: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 3,
+          subtotal_amount: 1_000_000,
+          issue_date: new Date('2025-12-31T00:00:00Z'),
+        }),
+      },
+      store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
+    };
+    const own = new WithholdingTaxService(
+      prisma,
+      { calculateWithholding } as any,
+      undefined as any,
+      fiscalScope as any,
+      undefined as any,
+      undefined as any,
+      undefined as any,
+    );
+    await inContext(() => own.applyWithholding(3, 'RTE_COMPRAS'));
+    expect(calculateWithholding).toHaveBeenCalledWith(
+      expect.objectContaining({ organization_id: 1, year: 2025 }),
+    );
   });
 
   it('art. 381 certificate only sums practiced withholdings', async () => {

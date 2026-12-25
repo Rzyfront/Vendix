@@ -30,8 +30,14 @@ import { ExistingCustomerSummary } from '../../models/customer.model';
       @if (existing(); as c) {
         <div class="space-y-4">
           <p class="text-sm text-text-primary">
-            Ya hay un cliente registrado con {{ matchText() }}. No se creará un
-            cliente duplicado.
+            @if (otherStore()) {
+              Ya hay un cliente con {{ matchText() }} en otra tienda de la
+              organización. Agrégalo a esta tienda para usarlo aquí: no se creará
+              un cliente duplicado.
+            } @else {
+              Ya hay un cliente registrado con {{ matchText() }}. No se creará un
+              cliente duplicado.
+            }
           </p>
           <div class="rounded-xl border border-border bg-surface p-3 space-y-1">
             <p class="text-sm font-semibold text-text-primary">{{ name() }}</p>
@@ -82,9 +88,15 @@ import { ExistingCustomerSummary } from '../../models/customer.model';
         <app-button variant="ghost" [disabled]="loading()" (clicked)="cancelled.emit()">
           Cancelar
         </app-button>
-        <app-button variant="outline" [disabled]="loading()" (clicked)="editExisting.emit()">
-          Editar cliente existente
-        </app-button>
+        @if (otherStore()) {
+          <app-button variant="outline" [disabled]="loading()" (clicked)="addToStore.emit()">
+            Agregar a esta tienda
+          </app-button>
+        } @else {
+          <app-button variant="outline" [disabled]="loading()" (clicked)="editExisting.emit()">
+            Editar cliente existente
+          </app-button>
+        }
         <app-button
           variant="primary"
           [disabled]="!hasAddress() || loading()"
@@ -105,14 +117,21 @@ export class DuplicateCustomerDialogComponent {
   readonly loading = input(false);
 
   readonly editExisting = output<void>();
+  /** QUI-1265 — el cliente es de otra tienda: enlazarlo a la actual. */
+  readonly addToStore = output<void>();
   /** Emite el nombre de sede escrito (puede ser cadena vacía). */
   readonly addLocation = output<string>();
   readonly cancelled = output<void>();
 
   readonly siteName = signal('');
 
+  readonly otherStore = computed(() => this.existing()?.in_store === false);
+
   readonly name = computed(() =>
-    customerDisplayName(this.existing(), 'Cliente existente'),
+    customerDisplayName(
+      this.existing(),
+      this.otherStore() ? 'Cliente de otra tienda' : 'Cliente existente',
+    ),
   );
 
   readonly documentLine = computed(() => {

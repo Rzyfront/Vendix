@@ -26,6 +26,12 @@ import {
 import { PoolQueryDto } from './dto/pool-query.dto';
 import { RouteHistoryQueryDto } from './dto/route-history-query.dto';
 import { poolMembershipWhere } from './carrier-pool.contract';
+import {
+  CARD_TERMINAL_DUE_ORDER_SELECT,
+  CardTerminalDueOrder,
+  resolveCardTerminalDue,
+  resolveNoteCardTerminalDue,
+} from '../dispatch-routes/utils/card-terminal-due';
 
 /**
  * A single order sitting in the carrier pool (published by the admin, not yet
@@ -36,6 +42,8 @@ export interface PoolItem {
   order_number: string;
   customer_name: string | null;
   total_to_collect: string;
+  /** «Por cobrar con datáfono» ('0' when it does not apply). */
+  card_due_amount: string;
   address: string | null;
   pooled_at: string;
   delivery_type: string;
@@ -89,6 +97,13 @@ export class CarrierDeliveryService {
     'in_transit',
   ];
 
+  /** Remisión de la parada + pagos de su orden (solo para el datáfono pendiente). */
+  private static readonly STOP_INCLUDE = {
+    dispatch_note: {
+      include: { order: { select: CARD_TERMINAL_DUE_ORDER_SELECT } },
+    },
+  } satisfies Prisma.dispatch_route_stopsInclude;
+
   /**
    * La UI de Mi Ruta (F4) lee cliente/dirección/remisión/total de la remisión
    * asociada a cada parada; sin este include las celdas quedan vacías y el gate
@@ -97,7 +112,7 @@ export class CarrierDeliveryService {
   private static readonly ACTIVE_ROUTE_INCLUDE = {
     stops: {
       orderBy: { stop_sequence: 'asc' },
-      include: { dispatch_note: true },
+      include: CarrierDeliveryService.STOP_INCLUDE,
     },
   } satisfies Prisma.dispatch_routesInclude;
 
@@ -220,9 +235,10 @@ export class CarrierDeliveryService {
       currency: tariff.currency,
       estimated,
     };
+    const projected = route ? this.withCardTerminalDue(route) : null;
     return {
-      route,
-      stops: route?.stops ?? [],
+      route: projected,
+      stops: projected?.stops ?? [],
       payout,
     };
   }
@@ -479,7 +495,7 @@ export class CarrierDeliveryService {
       include: {
         stops: {
           orderBy: { stop_sequence: 'asc' },
-          include: { dispatch_note: true },
+          include: CarrierDeliveryService.STOP_INCLUDE,
         },
         vehicle: true,
       },
@@ -487,7 +503,30 @@ export class CarrierDeliveryService {
     if (!route) {
       throw new NotFoundException(`Ruta #${id} no encontrada`);
     }
-    return route;
+    return this.withCardTerminalDue(route);
+  }
+
+  /**
+   * Proyecta «Por cobrar con datáfono» en cada parada. La orden que se lee para
+   * calcularlo no viaja en la respuesta.
+   */
+  private withCardTerminalDue<
+    S extends {
+      dispatch_note?:
+        | { grand_total?: unknown; order?: CardTerminalDueOrder | null }
+        | null;
+    },
+    R extends { stops: S[] },
+  >(route: R) {
+    return {
+      ...route,
+      stops: route.stops.map((stop) => {
+        const card_due_amount = resolveNoteCardTerminalDue(stop.dispatch_note);
+        if (!stop.dispatch_note) return { ...stop, card_due_amount };
+        const { order: _order, ...dispatch_note } = stop.dispatch_note;
+        return { ...stop, dispatch_note, card_due_amount };
+      }),
+    };
   }
 
   // ── Helpers de ejecución (Fase B7) ────────────────────────────────────────
@@ -716,7 +755,7 @@ export class CarrierDeliveryService {
           id: true,
           order_number: true,
           delivery_type: true,
-          remaining_balance: true,
+          ...CARD_TERMINAL_DUE_ORDER_SELECT,
           dispatch_pool_at: true,
           shipping_address_snapshot: true,
           users: { select: { first_name: true, last_name: true } },
@@ -739,6 +778,8 @@ export class CarrierDeliveryService {
       customer_name: this.buildCustomerName(o.users),
       // Lo que el repartidor cobra al entregar (COD). Prepago → '0'.
       total_to_collect: o.remaining_balance.toString(),
+      // Datáfono pendiente: saldo 0, pero la orden aún no está pagada.
+      card_due_amount: String(resolveCardTerminalDue(o)),
       address: this.buildAddressLine(
         o.shipping_address_snapshot,
         o.addresses_orders_shipping_address_idToaddresses,

@@ -4,7 +4,9 @@ import {
   ForbiddenException,
   BadRequestException,
   InternalServerErrorException,
+  Optional,
 } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { AccessValidationService } from '@common/services/access-validation.service';
@@ -18,12 +20,17 @@ import {
 import {
   Prisma,
   address_type_enum,
+  identification_type_enum,
   user_state_enum,
 } from '@prisma/client';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 // Función pura del catálogo Divipola (sin DI): valida que el código exista de
 // verdad en la lista que la DIAN acepta, no solo que tenga 5 dígitos.
 import { findDianMunicipality } from '../invoicing/providers/dian-direct/constants/dian-geography';
+import {
+  CUSTOMER_CONTACT_CHANGED,
+  CustomerContactChangedEvent,
+} from '../customers/customer-contact.events';
 
 const ADDRESS_SORT_FIELDS = new Set([
   'id',
@@ -36,11 +43,43 @@ const ADDRESS_SORT_FIELDS = new Set([
   'label',
 ]);
 
+/**
+ * Permiso que exige tocar una dirección de la PROPIA tienda (local, bodega,
+ * emisor DIAN). En los roles base solo lo tienen dueño, administrador y
+ * gerente. `store:addresses:*` lo tienen además cajero y mesero, para guardar
+ * las direcciones de los clientes desde el POS.
+ */
+export const STORE_ADDRESS_ADMIN_PERMISSION = 'store:settings:update';
+
+const STORE_ADDRESS_DENIED_MESSAGE =
+  'Solo el dueño, un administrador o un gerente pueden cambiar las direcciones de la tienda.';
+
+/** Únicos tipos que puede llevar la dirección de un cliente. */
+const CUSTOMER_ADDRESS_TYPES: ReadonlySet<string> = new Set([
+  address_type_enum.shipping,
+  address_type_enum.billing,
+]);
+
+/**
+ * Tipos que el sistema lee como dirección de la tienda (retiro, «Dirección del
+ * local», bodega) sin mirar si la fila tiene cliente. `billing` no está aquí
+ * porque también es de clientes: el emisor DIAN las descarta al leer.
+ */
+const STORE_ADDRESS_TYPES: ReadonlySet<string> = new Set([
+  address_type_enum.store_physical,
+  address_type_enum.headquarters,
+  address_type_enum.branch_office,
+  address_type_enum.warehouse,
+  address_type_enum.legal,
+  address_type_enum.pickup,
+]);
+
 @Injectable()
 export class AddressesService {
   constructor(
     private prisma: StorePrismaService,
     private accessValidation: AccessValidationService,
+    @Optional() private eventEmitter?: EventEmitter2,
   ) {}
 
   /**
@@ -69,6 +108,77 @@ export class AddressesService {
     return trimmed;
   }
 
+  private canManageStoreAddresses(): boolean {
+    const context = RequestContextService.getContext();
+    return !!(
+      context?.is_super_admin ||
+      context?.is_owner ||
+      context?.permissions?.includes(STORE_ADDRESS_ADMIN_PERMISSION)
+    );
+  }
+
+  /**
+   * Sin permiso de administración solo se crean direcciones de clientes. La
+   * entrega de una venta sin ficha de cliente (nombre de referencia) también
+   * es de un cliente: no lleva dueño y siempre es `shipping`.
+   */
+  private assertCanCreateAddress(dto: CreateAddressDto): void {
+    const type = dto.type ?? address_type_enum.shipping;
+    const isCustomerAddress = dto.customer_id
+      ? CUSTOMER_ADDRESS_TYPES.has(type)
+      : type === address_type_enum.shipping;
+    if (isCustomerAddress || this.canManageStoreAddresses()) return;
+    throw new VendixHttpException(
+      ErrorCodes.ADDR_STORE_MANAGED_001,
+      STORE_ADDRESS_DENIED_MESSAGE,
+    );
+  }
+
+  /**
+   * Sin permiso de administración solo se cambian direcciones de clientes, y
+   * ninguna puede pasar a ser de la tienda cambiándole el tipo.
+   */
+  private async assertCanChangeAddress(
+    address: { id: number; user_id: number | null; type: address_type_enum },
+    nextType?: string,
+  ): Promise<void> {
+    if (this.canManageStoreAddresses()) return;
+    const ownedByCustomer =
+      address.user_id != null
+        ? !STORE_ADDRESS_TYPES.has(address.type) &&
+          (!nextType || CUSTOMER_ADDRESS_TYPES.has(nextType))
+        : (!nextType || nextType === address_type_enum.shipping) &&
+          (await this.isCustomerlessDelivery(address.id));
+    if (!ownedByCustomer) {
+      throw new VendixHttpException(
+        ErrorCodes.ADDR_STORE_MANAGED_001,
+        STORE_ADDRESS_DENIED_MESSAGE,
+      );
+    }
+  }
+
+  /**
+   * Dirección de entrega de una venta sin ficha de cliente: no tiene dueño,
+   * igual que las de la tienda. La distingue estar en una orden como entrega y
+   * no ser la principal, ni de la organización, una bodega o un proveedor.
+   */
+  private async isCustomerlessDelivery(id: number): Promise<boolean> {
+    const delivery = await this.prisma.addresses.findFirst({
+      where: {
+        id,
+        user_id: null,
+        organization_id: null,
+        type: address_type_enum.shipping,
+        is_primary: false,
+        orders_orders_shipping_address_idToaddresses: { some: {} },
+        inventory_locations: { none: {} },
+        suppliers: { none: {} },
+      },
+      select: { id: true },
+    });
+    return delivery !== null;
+  }
+
   async create(createAddressDto: CreateAddressDto, user: any) {
     const context = RequestContextService.getContext();
     const store_id = context?.store_id;
@@ -91,6 +201,8 @@ export class AddressesService {
         'Para asociar una dirección a un cliente usa «customer_id», no «user_id»: la dirección se resuelve contra los clientes de esta tienda y «user_id» apuntaría a un usuario del panel.',
       );
     }
+
+    this.assertCanCreateAddress(createAddressDto);
 
     // If customer_id is provided, resolve the user_id from the customer in this store
     let resolvedUserId: number | null = null;
@@ -273,6 +385,8 @@ export class AddressesService {
       }
     }
 
+    await this.assertCanChangeAddress(address, updateAddressDto.type);
+
     const update_data: Prisma.addressesUpdateInput = {};
     if (updateAddressDto.address_line_1)
       update_data.address_line1 = updateAddressDto.address_line_1;
@@ -335,6 +449,8 @@ export class AddressesService {
   async remove(id: number, user: any) {
     const address = await this.findOne(id, user);
 
+    await this.assertCanChangeAddress(address);
+
     // `orders`, `sales_orders` y `bookings` apuntan a la dirección con FK
     // Restrict (sin snapshot completo): borrarla rompería esa historia.
     const [orderCount, salesOrderCount, bookingCount] = await Promise.all([
@@ -395,7 +511,8 @@ export class AddressesService {
    * Registra una nueva ubicación (establecimiento) de un cliente existente de
    * la organización. Si el cliente aún no está enlazado a esta tienda, lo
    * enlaza. Una dirección idéntica (misma línea 1 y ciudad) ya registrada en
-   * la tienda no se duplica: se devuelve con `created: false`.
+   * la tienda no se duplica: se devuelve con `created: false`. Si su documento
+   * ya es de otro cliente de esta tienda, no lo enlaza (409).
    *
    * La primera ubicación del cliente en la tienda queda como principal.
    */
@@ -420,7 +537,12 @@ export class AddressesService {
         state: { not: user_state_enum.archived },
         user_roles: { some: { roles: { name: 'customer' } } },
       },
-      select: { id: true },
+      select: {
+        id: true,
+        document_type: true,
+        document_number: true,
+        store_users: { where: { store_id }, select: { id: true } },
+      },
     });
     if (!customer) {
       throw new VendixHttpException(
@@ -428,11 +550,14 @@ export class AddressesService {
         `El cliente #${customerId} no existe en esta organización.`,
       );
     }
+    if (customer.store_users.length === 0) {
+      await this.assertDocumentFreeInStore(customer, organization_id, store_id);
+    }
 
     const line1Key = this.addressKey(dto.address_line_1);
     const cityKey = this.addressKey(dto.city);
 
-    return this.prisma.$transaction(async (tx) => {
+    const location = await this.prisma.$transaction(async (tx) => {
       // Mismo candado que `unsetOtherDefaults`: serializa altas concurrentes
       // del mismo cliente (carga masiva + UI) para que solo una sea principal.
       await tx.$executeRawUnsafe(
@@ -502,6 +627,52 @@ export class AddressesService {
       });
       return { address, created: true };
     });
+    // QUI-1256: un cliente de la organización pudo entrar hoy a esta tienda; la
+    // Bandeja vincula sus conversaciones sin cliente.
+    const joined: CustomerContactChangedEvent = { store_id, customer_id: customer.id };
+    this.eventEmitter?.emit(CUSTOMER_CONTACT_CHANGED, joined);
+    return location;
+  }
+
+  /**
+   * QUI-1265: el documento es único por tienda. Un cliente de otra tienda no se
+   * enlaza a esta si aquí otro cliente ya tiene su mismo documento.
+   */
+  private async assertDocumentFreeInStore(
+    customer: {
+      id: number;
+      document_type: identification_type_enum | null;
+      document_number: string | null;
+    },
+    organization_id: number,
+    store_id: number,
+  ): Promise<void> {
+    if (!customer.document_type || !customer.document_number) return;
+    const owner = await this.prisma.users.findFirst({
+      where: {
+        id: { not: customer.id },
+        organization_id,
+        document_type: customer.document_type,
+        document_number: {
+          equals: customer.document_number,
+          mode: 'insensitive',
+        },
+        state: { not: user_state_enum.archived },
+        user_roles: { some: { roles: { name: 'customer' } } },
+        store_users: { some: { store_id } },
+      },
+      select: { id: true, first_name: true, last_name: true, legal_name: true },
+    });
+    if (!owner) return;
+    const name =
+      owner.legal_name?.trim() ||
+      [owner.first_name, owner.last_name].filter(Boolean).join(' ').trim() ||
+      `Cliente #${owner.id}`;
+    throw new VendixHttpException(
+      ErrorCodes.SYS_CONFLICT_001,
+      `Ya existe un cliente con este documento en esta tienda: ${name}`,
+      { kind: 'document', existing_customer_id: owner.id },
+    );
   }
 
   private normalizeText(value: string | null | undefined): string | null {

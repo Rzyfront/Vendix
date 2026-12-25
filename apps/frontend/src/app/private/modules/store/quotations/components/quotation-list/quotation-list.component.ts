@@ -1,12 +1,10 @@
 import { Component, input, output, computed, inject } from '@angular/core';
 import { customerDisplayName } from '../../../../../../shared/utils/customer-display-name.util';
-import { FormsModule } from '@angular/forms';
 
 import { CardComponent } from '../../../../../../shared/components/card/card.component';
 import { AlertBannerComponent } from '../../../../../../shared/components/alert-banner/alert-banner.component';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
-import { InputsearchComponent } from '../../../../../../shared/components/inputsearch/inputsearch.component';
-import { OptionsDropdownComponent } from '../../../../../../shared/components/options-dropdown/options-dropdown.component';
+import { ListSearchBarComponent } from '../../../../../../shared/components/list-search-bar/list-search-bar.component';
 import { ResponsiveDataViewComponent } from '../../../../../../shared/components/responsive-data-view/responsive-data-view.component';
 import {
   TableColumn,
@@ -31,53 +29,28 @@ import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
     CardComponent,
     AlertBannerComponent,
     ButtonComponent,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     PaginationComponent,
     EmptyStateComponent,
-    FormsModule,
 ],
   template: `
     <app-card [responsive]="true" [padding]="false" overflow="visible">
       <!-- Search Section (inside card) -->
-      <div
-        class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px]
-               md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
-      >
-        <div
-          class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4"
-        >
-          <h2
-            class="text-[13px] font-semibold text-text-secondary tracking-wide md:text-lg md:text-text-primary"
-          >
-            Cotizaciones ({{ paginationData().total }})
-          </h2>
-
-          <div class="flex flex-wrap items-center gap-2 w-full md:w-auto">
-            <app-inputsearch
-              class="min-w-0 flex-1 md:w-64 shadow-[var(--shadow-sm)] md:shadow-none rounded-[10px]"
-              size="sm"
-              placeholder="Buscar cotización..."
-              ariaLabel="Buscar cotizaciones"
-              [debounceTime]="300"
-              [ngModel]="searchTerm()"
-              (searchChange)="search.emit($event)"
-            />
-
-            <app-options-dropdown
-              class="shadow-[var(--shadow-sm)] md:shadow-none rounded-[10px]"
-              [actions]="dropdownActions()"
-              [filters]="filterOptions"
-              [filterValues]="filterValues()"
-              [isLoading]="loading()"
-              (actionClick)="onActionClick($event)"
-              (filterChange)="filterChange.emit($event)"
-              (clearAllFilters)="clearAllFilters.emit()"
-            />
-          </div>
-        </div>
-      </div>
+      <app-list-search-bar
+        label="Cotizaciones"
+        placeholder="Buscar cotización..."
+        searchLabel="Buscar cotizaciones"
+        [searchValue]="searchTerm()"
+        (searchChange)="search.emit($event)"
+        [actions]="dropdownActions()"
+        [filters]="filterOptions"
+        [filterValues]="filterValues()"
+        [isLoading]="loading()"
+        (actionClick)="onActionClick($event)"
+        (filterChange)="filterChange.emit($event)"
+        (clearAllFilters)="clearAllFilters.emit()"
+      />
 
       <!-- Loading State -->
       @if (loading()) {

@@ -53,33 +53,26 @@
 
   <!-- Main card with header (title + search + acciones + filtros) + grid -->
   <app-card [responsive]="true" [padding]="false" overflow="visible">
-    <!-- Header inline: title left, search + dropdowns right -->
-    <div class="pa-toolbar">
-      <h2 class="pa-toolbar__title">
-        Proveedores
-        <span class="pa-toolbar__count">({{ providers().length }})</span>
-      </h2>
-
-      <div class="pa-toolbar__controls">
-        <app-inputsearch
-          class="pa-toolbar__search"
-          size="sm"
-          placeholder="Buscar proveedor..."
-          [debounceTime]="300"
-          [ngModel]="providerSearch()"
-          (ngModelChange)="providerSearch.set($event)"
-        />
-        <app-options-dropdown
-          class="pa-toolbar__action"
-          [filters]="dropdownFilters"
-          [filterValues]="filterValues()"
-          [showActions]="false"
-          triggerLabel="Filtros"
-          triggerIcon="filter"
-          (filterChange)="onFilterChange($event)"
-        />
-      </div>
-    </div>
+    <app-list-search-bar
+      offset="none"
+      label="Proveedores"
+      [total]="providers().length"
+      itemsName="proveedores"
+      placeholder="Buscar proveedor..."
+      [searchValue]="providerSearch()"
+      (termChange)="providerSearch.set($event)"
+      [showOptions]="false"
+    >
+      <app-options-dropdown
+        class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
+        [filters]="dropdownFilters"
+        [filterValues]="filterValues()"
+        [showActions]="false"
+        triggerLabel="Filtros"
+        triggerIcon="filter"
+        (filterChange)="onFilterChange($event)"
+      />
+    </app-list-search-bar>
 
     <!-- Loading state -->
     @if (loading() && !overview()) {

@@ -22,6 +22,8 @@ const VENDIX_SAME_AS = [
   'https://www.tiktok.com/@vendix.online',
   'https://www.youtube.com/@VENDIX.ONLINE',
   'https://www.facebook.com/people/Vendix-App-Multitienda/61587350788405/',
+  // Perfil de producto en G2, aprobado el 18-dic-2026 (cuenta admin@vendix.online).
+  'https://www.g2.com/products/vendix/reviews',
 ];
 
 /** Descripción de la organización: qué es, de quién y desde dónde. */

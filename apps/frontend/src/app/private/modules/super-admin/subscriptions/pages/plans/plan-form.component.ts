@@ -17,6 +17,7 @@ import {
 } from '../../interfaces/subscription-admin.interface';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import {
+  ConfirmationModalComponent,
   InputComponent,
   TextareaComponent,
   ToggleComponent,
@@ -127,6 +128,7 @@ function emissionValueFor(option: ElectronicEmissionOption): boolean | null {
     TextareaComponent,
     ToggleComponent,
     SelectorComponent,
+    ConfirmationModalComponent,
     StickyHeaderComponent,
     AIPlanMatrixComponent,
     PlanIncludesEditorComponent,
@@ -482,6 +484,8 @@ function emissionValueFor(option: ElectronicEmissionOption): boolean | null {
               [(entitlements)]="aiEntitlements"
               [otherPlans]="otherPlans()"
               (copyFromPlan)="onCopyAIFromPlan($event)"
+              [voiceTierCapSeconds]="voiceTierCapSeconds()"
+              (sharedVoiceInvalidChange)="sharedVoiceInvalid.set($event)"
             ></app-ai-plan-matrix>
           </div>
         }
@@ -622,6 +626,28 @@ function emissionValueFor(option: ElectronicEmissionOption): boolean | null {
         }
       </form>
     </div>
+
+    @if (pendingTierVoiceChange(); as pending) {
+      <app-confirmation-modal
+        title="Actualizar tope mensual de voz"
+        [message]="
+          'El nivel «' +
+          pending.tierLabel +
+          '» incluye ' +
+          pending.nextMinutes +
+          ' min/mes de voz. Este plan tiene configurado ' +
+          (pending.currentMinutes === null ? 'Sin límite' : pending.currentMinutes + ' min/mes') +
+          '. ¿Quieres ajustarlo a ' +
+          pending.nextMinutes +
+          ' min/mes?'
+        "
+        confirmText="Actualizar tope"
+        cancelText="Conservar actual"
+        (confirm)="confirmTierVoiceCapChange()"
+        (cancel)="dismissTierVoiceCapChange()"
+        (isOpenChange)="onTierVoiceModalOpenChange($event)"
+      ></app-confirmation-modal>
+    }
   `,
 })
 export class PlanFormComponent {
@@ -641,6 +667,20 @@ export class PlanFormComponent {
   readonly isFreePlan = signal(false);
   /** The complete list of AI capability rows (catalog order); sent on every save. */
   readonly aiEntitlements = signal<AIEntitlement[]>(defaultNewPlanAIEntitlements());
+  /** true cuando el campo «Minutos de voz al mes» quedó vacío o menor a 1. */
+  readonly sharedVoiceInvalid = signal(false);
+  /** Propuesta al cambiar `ai_tier` en edición cuando el tope de voz era personalizado. */
+  readonly pendingTierVoiceChange = signal<{
+    tier: 'esencial' | 'potenciada' | 'turbo';
+    tierLabel: string;
+    nextMinutes: number;
+    currentMinutes: number | null;
+  } | null>(null);
+  private readonly lastAiTier = signal<'esencial' | 'potenciada' | 'turbo'>('esencial');
+  /** QUI-1297: tope de voz del nivel elegido; la matriz lo usa al encender la voz. */
+  readonly voiceTierCapSeconds = computed(
+    () => PlanFormComponent.VOICE_CAP_BY_TIER[this.lastAiTier()] ?? 1800,
+  );
   /** Other plans offered by «Copiar de otro plan». */
   readonly otherPlans = signal<AIPlanMatrixPlanOption[]>([]);
   readonly pricing = signal<PlanPricing[] | undefined>(undefined);
@@ -794,10 +834,63 @@ export class PlanFormComponent {
       // code es identificador inmutable post-creación
       this.form.controls.code.disable({ emitEvent: false });
       this.loadPlan(id);
+    } else {
+      // QUI-1297: todo plan nuevo arranca con el tope de voz de su nivel de IA.
+      this.applyTierDefaultVoiceCap('esencial');
     }
 
     this.loadOtherPlans();
     this.bindFormRules();
+  }
+
+  private static readonly VOICE_CAP_BY_TIER: Record<'esencial' | 'potenciada' | 'turbo', number> = {
+    esencial: 1800,
+    potenciada: 9000,
+    turbo: 18000,
+  };
+
+  private static readonly AI_TIER_LABELS: Record<'esencial' | 'potenciada' | 'turbo', string> = {
+    esencial: 'IA Esencial',
+    potenciada: 'IA Potenciada',
+    turbo: 'IA Turbo',
+  };
+
+  private applyTierDefaultVoiceCap(tier: 'esencial' | 'potenciada' | 'turbo'): void {
+    const nextCap = PlanFormComponent.VOICE_CAP_BY_TIER[tier] ?? 1800;
+    this.sharedVoiceInvalid.set(false);
+    this.aiEntitlements.set(
+      completeAIEntitlements(this.aiEntitlements()).map((row) =>
+        row.capability_key === 'voice_readout'
+          ? { ...row, cap_value: nextCap, on_limit: 'block' }
+          : row,
+      ),
+    );
+  }
+
+  private currentVoiceCapSeconds(): number | null | undefined {
+    const enabledRows = completeAIEntitlements(this.aiEntitlements()).filter(
+      (r) => r.capability_key === 'voice_readout' && r.enabled,
+    );
+    if (!enabledRows.length) return undefined;
+    const finite = enabledRows
+      .map((r) => r.cap_value)
+      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0);
+    return finite.length > 0 ? Math.min(...finite) : null;
+  }
+
+  confirmTierVoiceCapChange(): void {
+    const pending = this.pendingTierVoiceChange();
+    this.pendingTierVoiceChange.set(null);
+    if (!pending) return;
+    this.applyTierDefaultVoiceCap(pending.tier);
+  }
+
+  dismissTierVoiceCapChange(): void {
+    this.pendingTierVoiceChange.set(null);
+  }
+
+  onTierVoiceModalOpenChange(open: boolean): void {
+    if (!open) this.pendingTierVoiceChange.set(null);
   }
 
   private bindFormRules(): void {
@@ -824,6 +917,37 @@ export class PlanFormComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((isFree) => {
         this.applyFreePlanState(isFree);
+      });
+
+    this.form.controls.ai_tier.valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((tier) => {
+        const previousTier = this.lastAiTier();
+        this.lastAiTier.set(tier);
+        if (!this.isEdit()) {
+          this.applyTierDefaultVoiceCap(tier);
+          return;
+        }
+        if (tier === previousTier) return;
+        const currentCap = this.currentVoiceCapSeconds();
+        // Si la voz está apagada en este plan, mantenemos los rows coherentes con el nivel.
+        if (currentCap === undefined) {
+          this.applyTierDefaultVoiceCap(tier);
+          return;
+        }
+        const prevDefault = PlanFormComponent.VOICE_CAP_BY_TIER[previousTier] ?? 1800;
+        const nextDefault = PlanFormComponent.VOICE_CAP_BY_TIER[tier] ?? 1800;
+        if (currentCap === nextDefault) return;
+        if (currentCap === prevDefault) {
+          this.applyTierDefaultVoiceCap(tier);
+          return;
+        }
+        this.pendingTierVoiceChange.set({
+          tier,
+          tierLabel: PlanFormComponent.AI_TIER_LABELS[tier],
+          nextMinutes: Math.round(nextDefault / 60),
+          currentMinutes: currentCap === null ? null : Math.round((currentCap / 60) * 100) / 100,
+        });
       });
   }
 
@@ -963,6 +1087,9 @@ export class PlanFormComponent {
           },
           { emitEvent: false },
         );
+        this.lastAiTier.set((plan.ai_tier ?? 'esencial') as 'esencial' | 'potenciada' | 'turbo');
+        this.sharedVoiceInvalid.set(false);
+        this.pendingTierVoiceChange.set(null);
         this.aiEntitlements.set(completeAIEntitlements(plan.ai_entitlements));
         this.limitsForm.setValue(workflowLimitsToForm(plan.workflow_limits));
         this.isFreePlan.set(plan.is_free);
@@ -1021,6 +1148,15 @@ export class PlanFormComponent {
   onSubmit(): void {
     if (this.form.invalid) {
       this.form.markAllAsTouched();
+      return;
+    }
+
+    if (this.sharedVoiceInvalid()) {
+      this.activeTab.set('ai-matrix');
+      this.toast.error(
+        'Revisa «Minutos de voz al mes»: ingresa al menos 1 minuto o activa «Sin límite».',
+        'Capacidades de IA',
+      );
       return;
     }
 

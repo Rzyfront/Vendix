@@ -110,8 +110,9 @@ describe('PayrollFlowService fiscal accounting gate', () => {
           rate: 0.01,
         }),
       },
-      uvt_values: {
-        findFirst: jest.fn().mockResolvedValue({ value_cop: 49799 }),
+      uvt_values: { findMany: jest.fn().mockResolvedValue([]) },
+      official_uvt_values: {
+        findFirst: jest.fn().mockResolvedValue({ year: 2026, value_cop: 49799 }),
       },
       withholding_calculations: {
         create: jest.fn().mockResolvedValue({ id: 900 }),
@@ -701,7 +702,8 @@ describe('PayrollFlowService fiscal accounting gate', () => {
           ),
         },
         withholding_concepts: { findFirst: jest.fn().mockResolvedValue({ id: 33, rate: 0.01 }) },
-        uvt_values: { findFirst: jest.fn().mockResolvedValue({ value_cop: 49799 }) },
+        uvt_values: { findMany: jest.fn().mockResolvedValue([]) },
+        official_uvt_values: { findFirst: jest.fn().mockResolvedValue({ year: 2026, value_cop: 49799 }) },
         withholding_calculations: { create: jest.fn().mockResolvedValue({ id: 900 }) },
       };
       const eventEmitter = { emit: jest.fn(), emitAsync: jest.fn().mockResolvedValue([]) };

@@ -400,7 +400,7 @@ function build() {
     topups as any,
     pause,
   );
-  const view = new ImportRunViewService(prisma, repo as any, fakeRegistry([]), decisions, access, capabilities, consent, pause);
+  const view = new ImportRunViewService(prisma, repo as any, fakeRegistry([]), decisions, access, capabilities, consent, undefined, undefined, pause);
   const response = { success: (data: unknown, message: string) => ({ success: true, data, message }) };
   const controller = new ImportAiController(consent, response as any, access, pause);
 

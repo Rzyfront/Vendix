@@ -1,6 +1,7 @@
 import { normalizeEmail } from '@common/utils/email.util';
 import { Transform } from 'class-transformer';
 import {
+  IsBoolean,
   IsEmail,
   IsNotEmpty,
   IsString,
@@ -82,4 +83,20 @@ export class RegisterCustomerDto {
   @IsNumber({}, { message: 'El ID de la tienda debe ser un número' })
   @IsNotEmpty({ message: 'El ID de la tienda es requerido' })
   store_id: number;
+
+  @ApiProperty({
+    required: false,
+    description: 'QUI-1217 · «Permiso para comunicarnos contigo» (WhatsApp, SMS y correo).',
+  })
+  @IsOptional()
+  @IsBoolean()
+  contact_consent?: boolean;
+
+  @ApiProperty({
+    required: false,
+    description: 'QUI-1217 · «Publicidad inteligente a tu medida».',
+  })
+  @IsOptional()
+  @IsBoolean()
+  smart_ads_consent?: boolean;
 }

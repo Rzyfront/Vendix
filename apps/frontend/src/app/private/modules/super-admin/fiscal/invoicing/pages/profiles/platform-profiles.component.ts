@@ -14,7 +14,7 @@ import {
   ButtonComponent,
   CardComponent,
   ConfirmationModalComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ResponsiveDataViewComponent,
   StatsComponent,
   TableAction,
@@ -44,7 +44,7 @@ import { PlatformInvoicingStore } from '../../platform-invoicing.store';
     CardComponent,
     ButtonComponent,
     ConfirmationModalComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     StatsComponent,
   ],
@@ -102,18 +102,15 @@ import { PlatformInvoicingStore } from '../../platform-invoicing.store';
         el componente en el sticky-header del shell; acá queda sólo lo que de
         verdad filtra la tabla.
       -->
-      <div class="px-2 py-1.5 md:px-4 md:py-4 md:border-b md:border-border">
-        <div class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4">
-          <app-inputsearch
-            class="w-full md:w-72"
-            placeholder="Buscar por nombre…"
-            [debounceTime]="300"
-            (searchChange)="onSearch($event)"
-          ></app-inputsearch>
-        </div>
-
+      <app-list-search-bar
+        offset="none"
+        label="Perfiles de facturación"
+        placeholder="Buscar por nombre…"
+        (searchChange)="onSearch($event)"
+        [showOptions]="false"
+      >
         <!-- Chips de filtro -->
-        <div class="mt-2 flex flex-wrap items-center gap-1.5 md:mt-3">
+        <div barBelow class="mt-2 flex flex-wrap items-center gap-1.5 md:mt-3">
           @for (chip of state_chips; track chip.value) {
             <button
               type="button"
@@ -144,7 +141,7 @@ import { PlatformInvoicingStore } from '../../platform-invoicing.store';
             </button>
           }
         </div>
-      </div>
+      </app-list-search-bar>
 
       <div class="relative p-2 md:p-4">
         <app-responsive-data-view

@@ -83,10 +83,10 @@ export interface ServiceSessionDetailsData {
   styles: [`
     :host { display: block; }
     .order-section { padding: 1.25rem; border: 1px solid var(--color-border); border-radius: var(--radius-lg, 0.75rem); background: var(--color-surface); }
-    .section-header { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.75rem; color: var(--color-primary); }
+    .section-header { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.75rem; color: var(--vx-primary-text, var(--color-primary)); }
     .section-header h2 { margin: 0; font-size: var(--fs-lg, 1.125rem); font-weight: var(--fw-semibold, 600); color: var(--color-text-primary); }
     .status-pill { margin-left: auto; padding: 0.15rem 0.6rem; border-radius: 999px; font-size: 0.75rem; font-weight: 700; background: color-mix(in srgb, var(--color-warning, #f59e0b) 15%, transparent); color: var(--color-warning, #b45309); }
-    .status-pill.is-done { background: color-mix(in srgb, var(--color-success, #16a34a) 15%, transparent); color: var(--color-success, #15803d); }
+    .status-pill.is-done { background: color-mix(in srgb, var(--color-success, #16a34a) 15%, transparent); color: var(--vx-success-text, var(--color-success, #15803d)); }
     .extras-list { display: flex; flex-direction: column; gap: 0.75rem; }
     .extra-row { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.875rem 1rem; border: 1px solid var(--color-border); border-radius: var(--radius-md, 0.5rem); background: var(--color-background); }
     .extra-row-main { display: flex; flex-direction: column; gap: 0.15rem; min-width: 0; }

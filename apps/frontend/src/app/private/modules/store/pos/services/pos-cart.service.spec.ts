@@ -1,7 +1,8 @@
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { UnsavedWorkService } from '../../../../../core/app-update/unsaved-work.service';
 import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
-import { Subject, of, throwError } from 'rxjs';
+import { Subject, firstValueFrom, of, throwError } from 'rxjs';
 import { switchMap } from 'rxjs/operators';
 
 import {
@@ -28,6 +29,9 @@ import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { PosStationBookingService } from './pos-station-booking.service';
 import { PLAN_PAX_LOCKED_MESSAGE, PLAN_PAX_MIN_MESSAGE, planLinePax } from '../utils/plan-pax.util';
+import { PosPreCuentaPrintService } from './pos-pre-cuenta-print.service';
+import { PosTicketService } from './pos-ticket.service';
+import { DocumentPrintService } from '../../../../../shared/services/print';
 
 /**
  * PosCartService injects PosStationBookingService (HttpClient-backed). These
@@ -129,6 +133,79 @@ describe('PosCartService — loadFromOrder (editor hydration)', () => {
     service = TestBed.inject(PosCartService);
   });
 
+  describe('recarga por versión nueva (QUI-1332)', () => {
+    const work = () => TestBed.inject(UnsavedWorkService);
+    const edited = async () => {
+      await firstValueFrom(service.loadFromOrder(buildOrder([buildItem(11, embeddedProduct(11))])));
+      const state = service.getCurrentState();
+      service.cartState.set({
+        ...state,
+        notes: 'cambio sin guardar',
+        items: [{ ...state.items[0], quantity: 7 }],
+        hasUnsavedChanges: true,
+      });
+    };
+    // Karma toma cualquier `beforeunload` como una recarga de la página de pruebas.
+    const karmaUnload = window.onbeforeunload;
+    beforeEach(() => (window.onbeforeunload = null));
+    afterEach(() => {
+      window.onbeforeunload = karmaUnload;
+      localStorage.removeItem('vendix_pos_cart_1');
+      sessionStorage.removeItem('vendix_pos_edit_before_update');
+    });
+
+    it('un carrito vacío no cuenta como trabajo pendiente', () => {
+      expect(work().hasWork()).toBeFalse();
+      expect(work().preserve()).toEqual([]);
+    });
+
+    it('guarda la venta de inmediato, sin esperar los 250 ms', async () => {
+      await edited();
+      expect(work().hasWork()).toBeTrue();
+      expect(work().preserve()).toEqual([]);
+      expect(JSON.parse(localStorage.getItem('vendix_pos_cart_1')!).state.items[0].quantity).toBe(7);
+    });
+
+    it('repone una sola vez los cambios sin guardar de la orden en edición', async () => {
+      await edited();
+      work().preserve();
+      await firstValueFrom(service.loadFromOrder(buildOrder([buildItem(11, embeddedProduct(11))])));
+      expect(service.getCurrentState().items[0].quantity).toBe(2);
+      expect(service.restoreEditAfterUpdate(500)).toBeTrue();
+      const state = service.getCurrentState();
+      expect([state.items[0].quantity, state.notes, state.hasUnsavedChanges]).toEqual([7, 'cambio sin guardar', true]);
+      expect(state.updatedAt instanceof Date).toBeTrue();
+      expect(service.restoreEditAfterUpdate(500)).toBeFalse();
+    });
+
+    it('si la recarga no ocurrió, una orden ya guardada no vuelve a las cantidades viejas', async () => {
+      await edited();
+      work().preserve();
+      work().discardPreserved();
+      expect(service.restoreEditAfterUpdate(500)).toBeFalse();
+      expect(service.getCurrentState().items[0].quantity).toBe(7);
+    });
+
+    it('guardar la orden borra la copia', async () => {
+      await edited();
+      work().preserve();
+      service.markSaved();
+      expect(service.restoreEditAfterUpdate(500)).toBeFalse();
+    });
+
+    it('no mezcla los cambios con otra orden', async () => {
+      await edited();
+      work().preserve();
+      expect(service.restoreEditAfterUpdate(501)).toBeFalse();
+    });
+
+    it('si el navegador no deja guardar, lo dice antes de recargar', async () => {
+      await edited();
+      spyOn(Storage.prototype, 'setItem').and.throwError('quota');
+      expect(work().preserve()).toEqual(['la venta en curso']);
+    });
+  });
+
   it('blocks a named shortage with the switch OFF, but allows and warns with ON', () => {
     const product = { id: '11', name: 'Gaseosa', sku: 'GAS', price: 1000, stock: 0, track_inventory: true } as any;
     const request = { product, quantity: 1 } as any;
@@ -139,6 +216,22 @@ describe('PosCartService — loadFromOrder (editor hydration)', () => {
     const item = { id: 'line-1', itemType: 'product', product, quantity: 1 } as any;
     service.cartState.set({ ...service.cartState(), items: [item] });
     expect(service.getOversellWarningForItem(item)).toContain('Sobreventa de Gaseosa');
+  });
+
+  it('QUI-1355: el tooltip de «Sobreventa» dice lo justo y sigue la misma regla', () => {
+    inventorySettings.set({ inventory: { allow_negative_stock: true } });
+    const detail = (stock: number, quantity: number) => {
+      const product = { id: '11', name: 'Gaseosa', sku: 'GAS', price: 1000, stock, track_inventory: true } as any;
+      const item = { id: 'line-1', itemType: 'product', product, quantity } as any;
+      service.cartState.set({ ...service.cartState(), items: [item] });
+      return service.getOversellDetailForItem(item);
+    };
+    expect(detail(0, 1)).toBe('Pides 1 y hay 0 disponibles. Actualiza el inventario.');
+    expect(detail(1, 3)).toBe('Pides 3 y hay 1 disponible. Actualiza el inventario.');
+    expect(detail(-4, 1)).toBe('Pides 1 y hay 0 disponibles. Actualiza el inventario.');
+    expect(detail(3, 3)).toBeNull();
+    inventorySettings.set({ inventory: { allow_negative_stock: false } });
+    expect(detail(0, 1)).toBeNull();
   });
 
   it('treats absent or null policy as strict OFF', () => {
@@ -2304,6 +2397,124 @@ describe('PosCartService — tarifa de cliente con impuesto incluido (C.8, terce
 });
 
 /**
+ * QUI-1277 — código de una presentación escaneado con adiciones: la línea
+ * cobra la presentación MÁS la adición, igual que el servidor (tarifa +
+ * adición). Antes el precio de la tarifa pisaba la adición.
+ */
+describe('PosCartService — presentación escaneada con adiciones (QUI-1277)', () => {
+  let service: PosCartService;
+
+  const sixPackTier = {
+    id: 5,
+    name: 'Six-pack',
+    discount_percentage: 0,
+    is_package_unit: true,
+    units_per_package: 6,
+  } as any;
+  const product = {
+    id: 8001,
+    name: 'Cerveza',
+    sku: 'CER-01',
+    price: 6000,
+    final_price: 6000,
+    stock: 0,
+    track_inventory: false,
+    isActive: true,
+    has_variants: false,
+    has_multiple_price_tiers: true,
+    enabled_price_tier_ids: [5],
+    product_variants: [],
+    tax_assignments: [],
+  } as any;
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      providers: [
+        PosCartService,
+        PriceResolverService,
+        { provide: PosProductService, useValue: { getProductById: () => of(null) } },
+        { provide: PosApiService, useValue: {} },
+        {
+          provide: PosSaleUnitService,
+          useValue: {
+            configFor: () => ({ priceUnitQuantity: 1, unitsPerCapture: 1, captureUnit: null }),
+          },
+        },
+        {
+          provide: PriceTierCacheService,
+          useValue: {
+            getActiveTiers: () => of([sixPackTier]),
+            getProductOverrides: () =>
+              of([{ variant_id: null, price_tier_id: 5, override_price: 30000, override_units_per_package: null }]),
+          },
+        },
+        {
+          provide: WithholdingTaxService,
+          useValue: { previewWithholding: () => of({ lines: [], total_withholding: 0 }) },
+        },
+        { provide: CurrencyFormatService, useValue: {} },
+        { provide: AuthFacade, useValue: { userStore: () => ({ id: 1 }) } },
+        { provide: StoreSettingsFacade, useValue: { settings: () => ({ inventory: { allow_negative_stock: false } }) } },
+        { provide: PosStationBookingService, useValue: stationBookingsStub() },
+      ],
+    });
+    service = TestBed.inject(PosCartService);
+  });
+
+  it('el total de la línea suma la adición por unidad al precio de la presentación', (done) => {
+    service
+      .addToCart({
+        product,
+        quantity: 1,
+        option_ids: [11],
+        option_delta: 2000,
+        option_delta_parts: { per_unit: 2000, per_line: 0 },
+        scannedPriceTierId: 5,
+      } as any)
+      .subscribe((state) => {
+        const item = state.items[0];
+        expect(item.applied_price_tier_id).toBe(5);
+        expect(item.finalPrice).toBe(32000);
+        expect(item.totalPrice).toBe(32000);
+        expect(item.option_delta).toBe(2000);
+        // El cobro manda `unit_price` sin la adición: queda el de la tarifa.
+        expect(item.unitPrice - (item.option_delta ?? 0)).toBe(30000);
+        expect(state.summary.total).toBe(32000);
+        done();
+      });
+  });
+
+  it('la adición por línea se reparte entre los paquetes de la línea', (done) => {
+    service
+      .addToCart({
+        product,
+        quantity: 2,
+        option_ids: [12],
+        option_delta: 1500,
+        option_delta_parts: { per_unit: 0, per_line: 3000 },
+        scannedPriceTierId: 5,
+      } as any)
+      .subscribe((state) => {
+        const item = state.items[0];
+        expect(item.finalPrice).toBe(31500);
+        expect(item.totalPrice).toBe(63000);
+        done();
+      });
+  });
+
+  it('sin adiciones la presentación cobra solo su precio (regresión)', (done) => {
+    service
+      .addToCart({ product, quantity: 1, scannedPriceTierId: 5 } as any)
+      .subscribe((state) => {
+        const item = state.items[0];
+        expect(item.totalPrice).toBe(30000);
+        expect(item.option_delta).toBeUndefined();
+        done();
+      });
+  });
+});
+
+/**
  * Tarifa preferencial del cliente aplicada a varias líneas a la vez desde el
  * aviso del POS. Spec: odd/tasks/price-tier-adjustments-customers.md S6.
  */
@@ -2731,6 +2942,185 @@ describe('PosCartService — updateCartItem preserva/borra notas por línea (pas
             });
         });
     });
+  });
+});
+
+/**
+ * QUI-1324 — «Imprimir ticket» del carrito espejo de una orden. Lo guardado
+ * se imprime por el camino del detalle de la orden; un cambio local que el
+ * cajero no guardó (p. ej. la cantidad) imprime la «Pre-cuenta» del carrito,
+ * que es lo que tiene en pantalla.
+ */
+describe('PosCartService — cambios sin guardar del carrito espejo (QUI-1324)', () => {
+  let service: PosCartService;
+  let printer: PosPreCuentaPrintService;
+  let posTicket: jasmine.SpyObj<PosTicketService>;
+
+  const order = () => ({
+    id: 500,
+    order_number: 'ORD202612190001',
+    users: { id: 99, first_name: 'Juan', last_name: 'Pérez' },
+    order_promotions: [],
+    coupon_uses: [],
+    order_items: [
+      {
+        id: 9001,
+        product_id: 21,
+        product_name: 'Hamburguesa',
+        quantity: 2,
+        unit_price: 1000,
+        final_unit_price: 1000,
+        total_price: 2000,
+        tax_amount_item: 0,
+        products: {
+          id: '21',
+          name: 'Hamburguesa',
+          sku: 'HB-21',
+          price: 1000,
+          base_price: 1000,
+          final_price: 1000,
+          track_inventory: false,
+          tax_assignments: [],
+        },
+      },
+    ],
+  });
+
+  beforeEach(() => {
+    posTicket = jasmine.createSpyObj<PosTicketService>('PosTicketService', [
+      'printOrderTicket',
+      'printPreBillTicket',
+    ]);
+    posTicket.printPreBillTicket.and.resolveTo();
+    posTicket.printOrderTicket.and.resolveTo({ documents: 1, pages: 1, copies: 1, format: 'thermal_80' });
+
+    TestBed.configureTestingModule({
+      providers: [
+        PosCartService,
+        PosPreCuentaPrintService,
+        { provide: PosProductService, useValue: { getProductById: () => of(null) } },
+        { provide: PosApiService, useValue: {} },
+        {
+          provide: PosSaleUnitService,
+          useValue: {
+            configFor: () => ({ priceUnitQuantity: 1, unitsPerCapture: 1, captureUnit: null }),
+          },
+        },
+        {
+          provide: PriceResolverService,
+          useValue: {
+            resolve: (product: any, variant?: any) => ({
+              unitPrice: Number(variant?.price_override ?? product?.base_price ?? 0),
+            }),
+          },
+        },
+        { provide: PriceTierCacheService, useValue: {} },
+        {
+          provide: WithholdingTaxService,
+          useValue: { previewWithholding: () => of({ lines: [], total_withholding: 0 }) },
+        },
+        { provide: CurrencyFormatService, useValue: { format: (n: number) => `$${n}` } },
+        { provide: AuthFacade, useValue: { userStore: () => ({ id: 1 }), user: signal(null) } },
+        {
+          provide: StoreSettingsFacade,
+          useValue: {
+            settings: () => ({ inventory: { allow_negative_stock: true } }),
+            tipPolicy: signal({ suggested: null }),
+          },
+        },
+        { provide: PosStationBookingService, useValue: stationBookingsStub() },
+        { provide: DocumentPrintService, useValue: { print: () => Promise.resolve() } },
+        { provide: PosTicketService, useValue: posTicket },
+      ],
+    });
+    service = TestBed.inject(PosCartService);
+    printer = TestBed.inject(PosPreCuentaPrintService);
+  });
+
+  const load = (): Promise<void> =>
+    new Promise((resolve, reject) =>
+      service.loadFromOrder(order()).subscribe({ next: () => resolve(), error: reject }),
+    );
+  const setQuantity = (quantity: number): Promise<void> =>
+    new Promise((resolve, reject) =>
+      service
+        .updateCartItem({ itemId: service.cartState().items[0].id, quantity })
+        .subscribe({ next: () => resolve(), error: reject }),
+    );
+
+  it('sin cambios: imprime la orden guardada (printOrderTicket)', async () => {
+    await load();
+    expect(service.cartState().hasUnsavedChanges).toBeFalsy();
+
+    await printer.printTicket(service.cartState());
+
+    expect(posTicket.printOrderTicket).toHaveBeenCalledOnceWith(500);
+    expect(posTicket.printPreBillTicket).not.toHaveBeenCalled();
+  });
+
+  it('cantidad editada sin guardar: imprime la pre-cuenta del carrito con la cantidad editada', async () => {
+    await load();
+    await setQuantity(3);
+    expect(service.cartState().hasUnsavedChanges).toBeTrue();
+
+    await printer.printTicket(service.cartState());
+
+    expect(posTicket.printOrderTicket).not.toHaveBeenCalled();
+    expect(posTicket.printPreBillTicket).toHaveBeenCalledTimes(1);
+    const ticket = posTicket.printPreBillTicket.calls.mostRecent().args[0];
+    expect(ticket.preBill).toBeTrue();
+    expect(ticket.items.length).toBe(1);
+    expect(ticket.items[0].name).toBe('Hamburguesa');
+    expect(ticket.items[0].quantity).toBe(3);
+  });
+
+  it('cambio de cliente sin guardar también imprime la pre-cuenta del carrito', async () => {
+    await load();
+    await new Promise<void>((resolve) =>
+      service
+        .setCustomer({ id: 7, first_name: 'Ana', last_name: 'Gómez', email: '' } as any)
+        .subscribe(() => resolve()),
+    );
+
+    await printer.printTicket(service.cartState());
+
+    expect(posTicket.printOrderTicket).not.toHaveBeenCalled();
+    expect(posTicket.printPreBillTicket.calls.mostRecent().args[0].customer?.name).toBe('Ana Gómez');
+  });
+
+  it('tras guardar (markSaved) vuelve a imprimir la orden', async () => {
+    await load();
+    await setQuantity(3);
+
+    service.markSaved();
+    expect(service.cartState().hasUnsavedChanges).toBeFalse();
+    expect(service.cartState().items[0].quantity).toBe(3);
+    await printer.printTicket(service.cartState());
+
+    expect(posTicket.printOrderTicket).toHaveBeenCalledOnceWith(500);
+    expect(posTicket.printPreBillTicket).not.toHaveBeenCalled();
+  });
+
+  it('recargar la orden (loadFromOrder) descarta la marca', async () => {
+    await load();
+    await setQuantity(3);
+
+    await load();
+
+    expect(service.cartState().hasUnsavedChanges).toBeFalsy();
+    expect(service.cartState().items[0].quantity).toBe(2);
+  });
+
+  it('el carrito libre (sin orden) no lleva la marca', async () => {
+    await new Promise<void>((resolve) =>
+      service
+        .addToCart({ product: order().order_items[0].products as any, quantity: 1 })
+        .subscribe(() => resolve()),
+    );
+    await setQuantity(2);
+
+    expect(service.cartState().linkedOrderId).toBeNull();
+    expect(service.cartState().hasUnsavedChanges).toBeUndefined();
   });
 });
 
@@ -3385,5 +3775,109 @@ describe('PosCartService — QUI-1158 precio editado en paquete/plan y orden ado
             done();
           });
       });
+  });
+});
+
+/**
+ * QUI-1255 — «Editar» del cliente en el checkout del POS: el cliente vuelve al
+ * carrito con el MISMO id y otro `updated_at`. Si cambió su condición de
+ * agente de retención o su régimen, la retención sufrida debe pedirse otra
+ * vez; antes solo se pedía al cambiar de id.
+ */
+describe('PosCartService — retención al editar el mismo cliente (QUI-1255)', () => {
+  let service: PosCartService;
+  let preview: jasmine.Spy;
+
+  const waitDebounce = (): Promise<void> =>
+    new Promise((resolve) => setTimeout(resolve, 350));
+
+  beforeEach(() => {
+    preview = jasmine
+      .createSpy('previewWithholding')
+      .and.returnValue(of({ lines: [], total_withholding: 0 }));
+    TestBed.configureTestingModule({
+      providers: [
+        PosCartService,
+        { provide: PosProductService, useValue: {} },
+        { provide: PosApiService, useValue: {} },
+        { provide: PosSaleUnitService, useValue: {} },
+        { provide: PriceResolverService, useValue: {} },
+        { provide: PriceTierCacheService, useValue: {} },
+        { provide: WithholdingTaxService, useValue: { previewWithholding: preview } },
+        { provide: CurrencyFormatService, useValue: {} },
+        { provide: AuthFacade, useValue: { userStore: () => ({ id: 1 }) } },
+        { provide: StoreSettingsFacade, useValue: { settings: () => ({ inventory: { allow_negative_stock: false } }) } },
+        { provide: PosStationBookingService, useValue: stationBookingsStub() },
+      ],
+    });
+    service = TestBed.inject(PosCartService);
+  });
+
+  const loadSale = async (): Promise<void> => {
+    service
+      .loadFromOrder({
+        id: 777,
+        order_number: 'ORD-1255',
+        notes: '',
+        users: { id: 99, first_name: 'Camila', last_name: 'Torres' },
+        order_promotions: [],
+        coupon_uses: [],
+        order_items: [
+          {
+            product_id: 1,
+            product_name: 'Producto 1',
+            quantity: 1,
+            unit_price: 75000,
+            final_unit_price: 75000,
+            total_price: 75000,
+            tax_amount_item: 0,
+            products: { id: '1', name: 'Producto 1', sku: 'SKU-1', price: 75000, final_price: 75000 },
+          },
+        ],
+      })
+      .subscribe();
+    TestBed.tick();
+    await waitDebounce();
+  };
+
+  const camila = (updatedAt: string) =>
+    ({
+      id: 99,
+      email: 'camila@test.co',
+      first_name: 'Camila',
+      last_name: 'Torres',
+      created_at: new Date('2026-01-01'),
+      updated_at: new Date(updatedAt),
+    }) as Parameters<PosCartService['setCustomer']>[0];
+
+  it('vuelve a pedir la retención cuando el mismo cliente llega editado (otro updated_at)', async () => {
+    await loadSale();
+    service.setCustomer(camila('2026-12-01T10:00:00Z')).subscribe();
+    TestBed.tick();
+    await waitDebounce();
+    preview.calls.reset();
+
+    service.setCustomer(camila('2026-12-14T17:45:00Z')).subscribe();
+    TestBed.tick();
+    await waitDebounce();
+
+    expect(preview).toHaveBeenCalledTimes(1);
+    expect(preview.calls.mostRecent().args[0]).toEqual(
+      jasmine.objectContaining({ role: 'suffered', customer_id: 99 }),
+    );
+  });
+
+  it('el mismo cliente sin cambios (mismo updated_at) no vuelve a pedirla', async () => {
+    await loadSale();
+    service.setCustomer(camila('2026-12-01T10:00:00Z')).subscribe();
+    TestBed.tick();
+    await waitDebounce();
+    preview.calls.reset();
+
+    service.setCustomer(camila('2026-12-01T10:00:00Z')).subscribe();
+    TestBed.tick();
+    await waitDebounce();
+
+    expect(preview).not.toHaveBeenCalled();
   });
 });

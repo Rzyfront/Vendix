@@ -7,8 +7,15 @@ import {
   WorkflowAiTask,
   WorkflowStageType,
   WorkflowTransitionDef,
+  WorkflowTriggerDef,
 } from '../../../../../../../shared/workflows/contract/workflow-contract';
 import { stageOutcomes } from '../../../../../../../shared/workflows/contract/workflow-runtime';
+import {
+  triggerCatalogKey,
+  triggerLabel,
+  triggerStage,
+} from '../../../../../../../shared/workflows/contract/workflow-triggers';
+import { triggerDetail, triggerIcon } from '../library/trigger-library.utils';
 import {
   STAGE_TYPE_ICON,
   STAGE_TYPE_LABEL,
@@ -39,6 +46,7 @@ export const STAGE_TONE: Record<WorkflowStageType, { chip: string; text: string 
   review: { chip: 'bg-info/10 text-info', text: 'text-info' },
   automatic: { chip: 'bg-warning/10 text-warning', text: 'text-warning' },
   ai: { chip: 'bg-primary/10 text-primary', text: 'text-primary' },
+  ai_agent: { chip: 'bg-primary/10 text-primary', text: 'text-primary' },
   parallel: { chip: 'bg-info/10 text-info', text: 'text-info' },
   subflow: { chip: 'bg-primary/10 text-primary', text: 'text-primary' },
   wait: { chip: 'bg-warning/10 text-warning', text: 'text-warning' },
@@ -52,12 +60,20 @@ const PALETTE_HINT: Record<WorkflowStageType, string> = {
   review: 'Aprobar, rechazar o devolver',
   automatic: 'Se resuelve sola: decide y ejecuta acciones',
   ai: 'Clasifica, extrae, resume, redacta o decide con IA',
+  ai_agent: 'Responde al cliente en el chat de WhatsApp con tus reglas, recursos y herramientas',
   parallel: 'Varias ramas a la vez',
   subflow: 'Inicia otros flujos',
   wait: 'Espera un tiempo o una fecha',
   loop: 'Repite mientras se cumpla una condición',
   end: 'Cierra la solicitud',
 };
+
+/**
+ * MIME type of a library item being dragged onto the canvas. The payload is
+ * the item id: a palette id (`wait`, `ai:draft`), `cap:<capability key>`,
+ * `logic:switch`, `trigger` or `ext:<extension node id>`.
+ */
+export const PALETTE_DRAG_TYPE = 'application/x-vendix-stage-type';
 
 export interface PaletteEntry {
   /** Unique id of the entry (drag payload): the type, or `ai:<task>`. */
@@ -155,8 +171,27 @@ export interface CanvasEdge {
   text: string;
 }
 
+/** QUI-1258: a trigger on the canvas. */
+export interface CanvasTrigger extends CanvasPoint {
+  /** Canvas key (see `triggerNodeKey`): never equal to a stage key. */
+  key: string;
+  id: string;
+  label: string;
+  detail: string;
+  icon: string;
+  /** Stage where its requests enter, or null (the flow has no start stage). */
+  entryKey: string | null;
+  entryName: string;
+  /** Arrow to that stage, or null without one. */
+  path: string | null;
+  /** A public form always starts in the start stage: it has no output port. */
+  connectable: boolean;
+  placed: boolean;
+}
+
 export interface CanvasModel {
   nodes: CanvasNode[];
+  triggers: CanvasTrigger[];
   edges: CanvasEdge[];
   width: number;
   height: number;
@@ -171,10 +206,95 @@ export function clampPoint(point: CanvasPoint): CanvasPoint {
   return { x: clampCoordinate(point.x), y: clampCoordinate(point.y) };
 }
 
+// ─── Triggers (QUI-1258) ──────────────────────────────────────────────
+
+export const TRIGGER_NODE_W = 184;
+export const TRIGGER_NODE_H = 56;
+const TRIGGER_GAP_X = 64;
+const TRIGGER_GAP_Y = 16;
+const TRIGGER_PREFIX = 'trigger:';
+
+/** Canvas key of a trigger; a stage key never has «:». */
+export function triggerNodeKey(id: string): string {
+  return `${TRIGGER_PREFIX}${id}`;
+}
+
+/** Id of the trigger behind a canvas key, or null for a stage. */
+export function triggerIdOf(key: string): string | null {
+  return key.startsWith(TRIGGER_PREFIX) ? key.slice(TRIGGER_PREFIX.length) : null;
+}
+
+/** Triggers with the saved canvas positions (keys of `triggerNodeKey`) applied. */
+export function withTriggerPositions(
+  triggers: readonly WorkflowTriggerDef[] | undefined,
+  positions: Readonly<Record<string, CanvasPoint>>,
+): WorkflowTriggerDef[] | undefined {
+  return triggers?.map((t) => {
+    const p = t.id ? positions[triggerNodeKey(t.id)] : undefined;
+    return p ? { ...t, ui: { x: p.x, y: p.y } } : t;
+  });
+}
+
+interface Box extends CanvasPoint {
+  w: number;
+  h: number;
+}
+
+const touches = (a: Box, b: Box, gap: number): boolean =>
+  a.x < b.x + b.w + gap && b.x < a.x + a.w + gap && a.y < b.y + b.h + gap && b.y < a.y + a.h + gap;
+
 /**
- * Nodes and edges of the canvas. A stage with `ui` keeps its position; the
- * others get the BFS level layout of the route map. `drag` overrides one node
- * while it is being moved.
+ * Places of the triggers without a saved one: stacked at the left of the step
+ * where each enters, centered on it and off the other nodes. `x` may come out
+ * negative: the canvas then moves everything right (see `computeCanvas`).
+ */
+function autoTriggerPlaces(def: WorkflowDefinitionV1, nodes: readonly CanvasNode[]): Map<number, CanvasPoint> {
+  const triggers = def.triggers ?? [];
+  const taken: Box[] = [
+    ...nodes.map((n) => ({ x: n.x, y: n.y, w: CANVAS_NODE_W, h: CANVAS_NODE_H })),
+    ...triggers.flatMap((t) => (t.ui ? [{ ...t.ui, w: TRIGGER_NODE_W, h: TRIGGER_NODE_H }] : [])),
+  ];
+  const groups = new Map<string, number[]>();
+  triggers.forEach((t, index) => {
+    if (t.ui) return;
+    const entry = triggerStage(def, t)?.key ?? '';
+    groups.set(entry, [...(groups.get(entry) ?? []), index]);
+  });
+  const places = new Map<number, CanvasPoint>();
+  for (const [entry, members] of groups) {
+    const node = nodes.find((n) => n.key === entry);
+    const step = TRIGGER_NODE_H + TRIGGER_GAP_Y;
+    const center = (node?.y ?? SLOT_START) + CANVAS_NODE_H / 2;
+    const x = node ? node.x - TRIGGER_GAP_X - TRIGGER_NODE_W : SLOT_START;
+    let y = Math.max(SLOT_START, Math.round(center - (members.length * step - TRIGGER_GAP_Y) / 2));
+    for (const index of members) {
+      const box = () => ({ x, y, w: TRIGGER_NODE_W, h: TRIGGER_NODE_H });
+      while (taken.some((b) => touches(box(), b, TRIGGER_GAP_Y / 2))) y += TRIGGER_GAP_Y;
+      taken.push(box());
+      places.set(index, { x, y });
+      y += step;
+    }
+  }
+  return places;
+}
+
+/** Arrow from the output port of a trigger to the input port of a step. */
+function triggerPath(trigger: CanvasPoint, stage: CanvasPoint): string {
+  const x1 = trigger.x + TRIGGER_NODE_W;
+  const y1 = trigger.y + TRIGGER_NODE_H / 2;
+  const x2 = stage.x;
+  const y2 = stage.y + CANVAS_NODE_H / 2;
+  const reach = x2 >= x1 ? Math.max(24, (x2 - x1) / 2) : Math.max(64, (x1 - x2) / 2);
+  return `M ${x1} ${y1} C ${x1 + reach} ${y1}, ${x2 - reach} ${y2}, ${x2} ${y2}`;
+}
+
+/**
+ * Nodes and edges of the canvas. A stage or trigger with `ui` keeps its
+ * position; the other stages get the BFS level layout of the route map and the
+ * other triggers go left of the step where they enter. When there is no room
+ * there (flows saved before QUI-1258 start at the left edge) everything moves
+ * right together, so the drawing of the steps stays the same. `drag` overrides
+ * one node while it is being moved.
  */
 export function computeCanvas(
   def: WorkflowDefinitionV1,
@@ -184,12 +304,9 @@ export function computeCanvas(
   const nodes: CanvasNode[] = def.stages.map((s) => {
     const base = auto.get(s.key);
     const saved = s.ui;
-    const point =
-      drag && drag.key === s.key
-        ? { x: drag.x, y: drag.y }
-        : saved
-          ? { x: saved.x, y: saved.y }
-          : { x: base?.x ?? SLOT_START, y: base?.y ?? SLOT_START };
+    const point = saved
+      ? { x: saved.x, y: saved.y }
+      : { x: base?.x ?? SLOT_START, y: base?.y ?? SLOT_START };
     return {
       key: s.key,
       name: s.name,
@@ -200,7 +317,37 @@ export function computeCanvas(
       ...point,
     };
   });
+  const places = autoTriggerPlaces(def, nodes);
+  const shift = Math.max(0, ...[...places.values()].map((p) => SLOT_START - p.x));
+  if (shift > 0) {
+    for (const n of nodes) {
+      n.x += shift;
+      n.placed = false;
+    }
+  }
+  const moving = drag ? nodes.find((n) => n.key === drag.key) : undefined;
+  if (drag && moving) Object.assign(moving, { x: drag.x, y: drag.y });
   const byKey = new Map(nodes.map((n) => [n.key, n]));
+  const triggers = (def.triggers ?? []).map((t, index): CanvasTrigger => {
+    const id = t.id ?? String(index);
+    const key = triggerNodeKey(id);
+    const own = t.ui ?? places.get(index) ?? { x: SLOT_START, y: SLOT_START };
+    const point = drag?.key === key ? { x: drag.x, y: drag.y } : { x: own.x + shift, y: own.y };
+    const entry = byKey.get(triggerStage(def, t)?.key ?? '');
+    return {
+      key,
+      id,
+      label: triggerLabel(t),
+      detail: triggerDetail(t),
+      icon: triggerIcon(triggerCatalogKey(t)),
+      entryKey: entry?.key ?? null,
+      entryName: entry?.name ?? '',
+      path: entry ? triggerPath(point, entry) : null,
+      connectable: t.kind !== 'public_form',
+      placed: !!t.ui && shift === 0,
+      ...point,
+    };
+  });
   const edges: CanvasEdge[] = [];
   for (const s of def.stages) {
     const from = byKey.get(s.key);
@@ -222,10 +369,11 @@ export function computeCanvas(
       });
     });
   }
-  const right = Math.max(0, ...nodes.map((n) => n.x + CANVAS_NODE_W));
-  const bottom = Math.max(0, ...nodes.map((n) => n.y + CANVAS_NODE_H));
+  const right = Math.max(0, ...nodes.map((n) => n.x + CANVAS_NODE_W), ...triggers.map((t) => t.x + TRIGGER_NODE_W));
+  const bottom = Math.max(0, ...nodes.map((n) => n.y + CANVAS_NODE_H), ...triggers.map((t) => t.y + TRIGGER_NODE_H));
   return {
     nodes,
+    triggers,
     edges,
     width: Math.max(CANVAS_MIN_W, right + CANVAS_MARGIN),
     height: Math.max(CANVAS_MIN_H, bottom + CANVAS_MARGIN),
@@ -273,10 +421,10 @@ export function edgeGeometry(
   };
 }
 
-/** Positions to save for the nodes that still use the automatic layout. */
+/** Positions to save for the nodes that still use the automatic layout (or moved to make room for the triggers). */
 export function missingPositions(model: CanvasModel): Record<string, CanvasPoint> {
   const out: Record<string, CanvasPoint> = {};
-  for (const n of model.nodes) if (!n.placed) out[n.key] = clampPoint(n);
+  for (const n of [...model.nodes, ...model.triggers]) if (!n.placed) out[n.key] = clampPoint(n);
   return out;
 }
 
@@ -376,4 +524,114 @@ export function connectStages(
   const index = lastIsDefault ? lastOfOutcome : lastOfOutcome >= 0 ? lastOfOutcome + 1 : current.length;
   const transitions = [...current.slice(0, index), { on: outcome, to }, ...current.slice(index)];
   return { transitions, index };
+}
+
+/**
+ * QUI-1225 · Stages after adding `added` (already chained among themselves,
+ * first to last) to `stages`, optionally right after `afterKey`:
+ * - the selected stage has exactly one transition: it is spliced
+ *   (selected → first … last → its previous target);
+ * - otherwise, when its first outcome has exactly one default (no `when`)
+ *   transition, that one is spliced the same way, so no existing route is
+ *   shadowed; when that outcome has no default yet, a transition
+ *   selected → first is added as its default;
+ * - in any other case (several defaults, at the transition limit, no outcome
+ *   such as `end`) nothing is connected: see `insertedAfter` to warn about it;
+ * - without `afterKey` (or an unknown one) the stages are only appended.
+ */
+export function insertStagesAfter(
+  stages: readonly WorkflowStageDef[],
+  afterKey: string | null,
+  added: readonly WorkflowStageDef[],
+): WorkflowStageDef[] {
+  const appended = [...stages, ...added];
+  const selected = afterKey ? stages.find((s) => s.key === afterKey) : undefined;
+  if (!selected || added.length === 0) return appended;
+  const first = added[0];
+  const last = added[added.length - 1];
+  const current = selected.transitions ?? [];
+
+  let nextSelected: WorkflowStageDef = selected;
+  let nextLast: WorkflowStageDef = last;
+  const splice = (at: number) => {
+    const previous = current[at];
+    nextSelected = {
+      ...selected,
+      transitions: current.map((t, i) => (i === at ? { ...previous, to: first.key } : t)),
+    };
+    const outcome = stageOutcomes(last)[0];
+    if (outcome && !(last.transitions ?? []).length) {
+      nextLast = { ...last, transitions: [{ on: outcome, to: previous.to }] };
+    }
+  };
+  if (current.length === 1) {
+    splice(0);
+  } else {
+    const outcome = outcomesOf(selected)[0];
+    const defaults = current.map((t, i) => ({ t, i })).filter((o) => o.t.on === outcome && !o.t.when);
+    if (defaults.length === 1) {
+      splice(defaults[0].i);
+    } else if (outcome && defaults.length === 0) {
+      const connected = connectStages(selected, outcome, first.key);
+      if (connected) nextSelected = { ...selected, transitions: connected.transitions };
+    }
+  }
+  return appended.map((s) => (s === selected ? nextSelected : s === last ? nextLast : s));
+}
+
+/**
+ * QUI-1225 · After an insertion right after `afterKey`: true when the selected
+ * stage now leads to `firstKey`. False means the new stages were left
+ * unconnected (see `insertStagesAfter`) and the designer should be told.
+ */
+export function insertedAfter(
+  stages: readonly WorkflowStageDef[],
+  afterKey: string,
+  firstKey: string,
+): boolean {
+  const selected = stages.find((s) => s.key === afterKey);
+  return !!selected?.transitions?.some((t) => t.to === firstKey);
+}
+
+/**
+ * QUI-1225 · «Switch» of the library: two example conditional exits plus the
+ * «si no» (default, last) on the first outcome of `stage`. The example exits
+ * have no destination and an empty condition, so the validator marks them as
+ * incomplete until the designer fills them in. A default the insertion
+ * already spliced (towards the previous target) is kept as the «si no».
+ */
+export function withSwitchBranches(stage: WorkflowStageDef): WorkflowStageDef {
+  const outcome = stageOutcomes(stage)[0];
+  if (!outcome) return stage;
+  const current = stage.transitions ?? [];
+  const others = current.filter((t) => t.on !== outcome);
+  const own = current.filter((t) => t.on === outcome);
+  const fallback = own.find((t) => !t.when) ?? { on: outcome, to: '' };
+  const example = (): WorkflowTransitionDef => ({ on: outcome, to: '', when: { all: [] } });
+  return {
+    ...stage,
+    transitions: [...own.filter((t) => t.when), example(), example(), fallback, ...others],
+  };
+}
+
+/**
+ * Canvas positions for `count` new nodes: the first at `point` (a drop) or the
+ * next free slot, the rest to its right (drop) or in the next free slots.
+ */
+export function positionsForNew(
+  existing: readonly CanvasPoint[],
+  count: number,
+  point?: CanvasPoint,
+): CanvasPoint[] {
+  const placed: CanvasPoint[] = [];
+  for (let i = 0; i < count; i++) {
+    const next =
+      point && i > 0
+        ? clampPoint({ x: point.x + i * (CANVAS_NODE_W + SLOT_GAP_X), y: point.y })
+        : point && i === 0
+          ? clampPoint(point)
+          : nextFreePosition([...existing, ...placed]);
+    placed.push(next);
+  }
+  return placed;
 }

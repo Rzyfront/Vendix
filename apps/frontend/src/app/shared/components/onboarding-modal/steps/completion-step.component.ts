@@ -157,7 +157,7 @@ import { IconComponent } from '../../index';
       }
 
       .stat-number.primary {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .stat-label {
@@ -226,7 +226,7 @@ import { IconComponent } from '../../index';
       }
 
       .summary-card-icon app-icon {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .summary-card-info {
@@ -247,7 +247,7 @@ import { IconComponent } from '../../index';
       }
 
       .summary-card-check app-icon {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       /* ============================================

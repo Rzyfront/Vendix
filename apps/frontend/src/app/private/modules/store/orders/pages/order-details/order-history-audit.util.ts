@@ -24,12 +24,15 @@ export const ORDER_HISTORY_FILTERS: ReadonlyArray<{
 const CATEGORY_BY_TYPE: Record<string, Exclude<OrderHistoryFilter, 'all'>> = {
   order_created: 'state',
   order_scheduled: 'state',
+  order_continued: 'state',
   state_changed: 'state',
   state_forced: 'state',
   item_added: 'items',
   item_removed: 'items',
   item_updated: 'items',
+  item_price_overridden: 'items',
   item_cancelled: 'items',
+  item_ready: 'items',
   item_delivered: 'items',
   item_delivery_reverted: 'items',
   kitchen_fired: 'items',
@@ -44,6 +47,7 @@ const CATEGORY_BY_TYPE: Record<string, Exclude<OrderHistoryFilter, 'all'>> = {
   lodging_deposit_retained: 'payments',
   order_updated: 'edits',
   customer_changed: 'edits',
+  seller_changed: 'edits',
   shipping_assigned: 'edits',
   shipping_price_overridden: 'edits',
 };
@@ -233,6 +237,10 @@ export function orderEventReason(
   return typeof reason === 'string' && reason.trim() ? reason.trim() : null;
 }
 
+function sellerLabel(raw: unknown): string | null {
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
+}
+
 /**
  * Título de los eventos del historial de auditoría. Devuelve null para los
  * tipos que ya titula `orderEventLabel`.
@@ -251,6 +259,13 @@ export function auditEventLabel(
       const channel = typeof payload['channel'] === 'string' ? payload['channel'] : '';
       const channelLabel = CHANNEL_LABELS[channel] ?? channel;
       return channelLabel ? `Orden creada — ${channelLabel}` : 'Orden creada';
+    }
+    case 'seller_changed': {
+      const from = sellerLabel(payload['from_label']);
+      const to = sellerLabel(payload['to_label']);
+      if (from && to) return `Vendedor cambiado de ${from} a ${to}`;
+      if (to) return `Vendedor asignado: ${to}`;
+      return 'Vendedor cambiado';
     }
     case 'order_scheduled': {
       const start = payload['scheduled_start'];
@@ -272,6 +287,19 @@ export function auditEventLabel(
         ? `Ítem agregado — ${qty} × ${productName}`
         : `Ítem agregado — ${productName}`;
     }
+    case 'item_cancelled': {
+      // QUI-1333 — cancelación parcial: cuántas de cuántas. La línea entera
+      // conserva el título de siempre («Ítem cancelado»).
+      if (payload['partial'] !== true) return null;
+      const cancelled = payload['quantity_cancelled'];
+      const before = payload['quantity_before'];
+      const after = payload['quantity_after'];
+      if (typeof cancelled !== 'number' || typeof before !== 'number') {
+        return 'Ítem cancelado parcialmente';
+      }
+      const rest = typeof after === 'number' ? ` (quedan ${after})` : '';
+      return `Ítem cancelado parcialmente — ${cancelled} de ${before} × ${productName}${rest}`;
+    }
     case 'item_removed':
       return `Ítem quitado — ${productName}`;
     case 'item_updated':
@@ -279,6 +307,28 @@ export function auditEventLabel(
     default:
       return null;
   }
+}
+
+/**
+ * QUI-1357 — título del precio de un ítem cambiado a mano: producto, precio
+ * cobrado y el anterior si quedó guardado. El motivo y quién lo hizo los pinta
+ * la línea del historial. `null` para otros tipos.
+ */
+export function itemPriceOverrideEventLabel(
+  evt: Pick<OrderEvent, 'event_type' | 'amount' | 'payload'>,
+  formatAmount: (amount: number | string | null | undefined) => string,
+): string | null {
+  if (evt.event_type !== 'item_price_overridden') return null;
+  const payload = evt.payload ?? {};
+  const name = payload['product_name'];
+  const previous = payload['previous_price'];
+  const product = typeof name === 'string' && name ? ` — ${name}` : '';
+  const charged = evt.amount != null ? `: ${formatAmount(evt.amount)}` : '';
+  const before =
+    typeof previous === 'number' || (typeof previous === 'string' && previous !== '')
+      ? ` (antes ${formatAmount(previous)})`
+      : '';
+  return `Precio modificado${product}${charged}${before}`;
 }
 
 /**

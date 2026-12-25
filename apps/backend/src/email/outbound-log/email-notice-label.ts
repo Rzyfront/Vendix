@@ -31,6 +31,7 @@ const NOTICE_LABELS: Record<string, string> = {
   pqr_status: 'Cambio de estado de PQR',
   account_welcome: 'Bienvenida',
   account_password_reset: 'Recuperación de contraseña',
+  account_locked: 'Cuenta bloqueada por intentos fallidos',
   order_created: 'Pedido creado',
   order_paid: 'Pedido pagado',
   order_shipped: 'Pedido enviado',

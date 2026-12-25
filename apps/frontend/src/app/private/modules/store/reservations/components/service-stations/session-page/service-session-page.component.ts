@@ -85,6 +85,8 @@ interface SessionOrder {
   grand_total: number | string;
   subtotal_amount: number | string;
   tax_amount?: number | string | null;
+  /** Tip already inside `grand_total` (e.g. from a voided charge). */
+  tip_amount?: number | string | null;
   remaining_balance?: number | string | null;
   customer?: { id?: number } | null;
   customer_id?: number | null;
@@ -1464,6 +1466,8 @@ export class ServiceSessionPageComponent {
       if (submit.tipType != null) dto.tip_type = submit.tipType;
       if (submit.tipValue != null) dto.tip_value = submit.tipValue;
       if (submit.tipWaiterId != null) dto.tip_waiter_id = submit.tipWaiterId;
+    } else if (submit.removesPriorTip) {
+      dto.tip_amount = 0; // QUI-1362 — quita la propina del cobro anulado.
     }
 
     this.paying.set(true);

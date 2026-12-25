@@ -15,6 +15,7 @@ import type {
   VexWriteBatchStep,
 } from '../../models/vex.models';
 import { VexApiService } from '../../services/vex-api.service';
+import { VexChatStore } from '../../state/vex-chat.store';
 import { VEX_COPY } from '../../vex-copy';
 import { VexResponsibilityNoticeComponent } from '../vex-responsibility-notice/vex-responsibility-notice.component';
 import { VexBatchCardComponent } from './vex-batch-card.component';
@@ -118,5 +119,107 @@ describe('VexBatchCardComponent · aviso de responsabilidad (TV0.2)', () => {
   it('lote ya aplicado: el aviso no se repite', async () => {
     const el = await render(batch([batchStep(1, 'strict')], 'applied'));
     expect(notice(el)).toBeNull();
+  });
+});
+
+describe('VexBatchCardComponent · continuación automática (QUI-1295)', () => {
+  function setup(overrides: {
+    initial?: VexWriteBatch;
+    approveResult?: { batch: VexWriteBatch; replayed: boolean };
+    rejectResult?: { batch: VexWriteBatch; replayed: boolean };
+  }) {
+    const initial =
+      overrides.initial ?? batch([batchStep(1), batchStep(2)], 'proposed');
+    const api = {
+      getBatch: jasmine.createSpy('getBatch').and.returnValue(of(initial)),
+      approveBatch: jasmine
+        .createSpy('approveBatch')
+        .and.returnValue(
+          of(
+            overrides.approveResult ?? {
+              batch: { ...initial, conversation_id: 445, status: 'applied' },
+              replayed: false,
+            },
+          ),
+        ),
+      rejectBatch: jasmine
+        .createSpy('rejectBatch')
+        .and.returnValue(
+          of(
+            overrides.rejectResult ?? {
+              batch: { ...initial, conversation_id: 445, status: 'rejected' },
+              replayed: false,
+            },
+          ),
+        ),
+    };
+    const toast = {
+      error: jasmine.createSpy('error'),
+      warning: jasmine.createSpy('warning'),
+      info: jasmine.createSpy('info'),
+    };
+    const chatStore = {
+      continueBatchDecision: jasmine.createSpy('continueBatchDecision'),
+    };
+    TestBed.configureTestingModule({
+      imports: [VexBatchCardComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: VexApiService, useValue: api },
+        { provide: ToastService, useValue: toast },
+        { provide: VexChatStore, useValue: chatStore },
+      ],
+    })
+      .overrideComponent(VexBatchCardComponent, {
+        set: {
+          imports: [IconComponent, ButtonComponent, VexResponsibilityNoticeComponent],
+          schemas: [NO_ERRORS_SCHEMA],
+        },
+      });
+    const fixture = TestBed.createComponent(VexBatchCardComponent);
+    fixture.componentRef.setInput('block', {
+      block_id: 'blk-1',
+      kind: 'write_batch',
+      spec: {},
+      data: {
+        batch_id: 'b-1',
+        goal: initial.goal,
+        part_index: 1,
+        part_total: 1,
+        step_count: initial.steps.length,
+      },
+    } as unknown as VexUiBlock);
+    fixture.detectChanges();
+    return { fixture, api, toast, chatStore };
+  }
+
+  it('al aprobar notifica a VexChatStore para continuar el turno', () => {
+    const { fixture, chatStore } = setup({});
+    (fixture.componentInstance as any).approve();
+    expect(chatStore.continueBatchDecision).toHaveBeenCalledOnceWith(
+      'b-1',
+      'approved',
+      445,
+    );
+  });
+
+  it('al cancelar notifica a VexChatStore con decisión rejected', () => {
+    const { fixture, chatStore } = setup({});
+    (fixture.componentInstance as any).reject();
+    expect(chatStore.continueBatchDecision).toHaveBeenCalledOnceWith(
+      'b-1',
+      'rejected',
+      445,
+    );
+  });
+
+  it('una tarjeta vencida o replayed informa y no reactiva la continuación', () => {
+    const expired = batch([batchStep(1)], 'expired');
+    const { fixture, chatStore, toast } = setup({
+      approveResult: { batch: expired, replayed: true },
+    });
+    (fixture.componentInstance as any).approve();
+    expect(chatStore.continueBatchDecision).not.toHaveBeenCalled();
+    expect(toast.warning).toHaveBeenCalledWith(VEX_COPY.blocks.write_batch.expired);
   });
 });

@@ -10,6 +10,13 @@ import {
   viewChild,
 } from '@angular/core';
 
+const TRIGGER_CLASS =
+  'inline-flex w-full items-center justify-center gap-x-1.5 rounded-lg bg-[var(--color-background)] px-3 py-1.5 text-sm font-semibold text-[var(--color-text-primary)] shadow-sm ring-1 ring-inset ring-[var(--color-border)] hover:bg-[var(--color-surface)] active:scale-95 transition-all min-h-[44px] min-w-[44px] md:min-h-[36px] md:min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]';
+
+/** `size="sm"`: 32 px pill, same as the compact chips it sits next to. */
+const COMPACT_TRIGGER_CLASS =
+  'inline-flex h-8 items-center justify-center gap-x-1.5 rounded-full border border-border bg-surface px-3 text-xs font-semibold text-text-secondary hover:bg-primary/5 hover:text-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20';
+
 @Component({
   selector: 'app-dropdown',
   standalone: true,
@@ -25,7 +32,7 @@ import {
         type="button"
         aria-haspopup="menu"
         [attr.aria-expanded]="open()"
-        class="inline-flex w-full items-center justify-center gap-x-1.5 rounded-lg bg-[var(--color-background)] px-3 py-1.5 text-sm font-semibold text-[var(--color-text-primary)] shadow-sm ring-1 ring-inset ring-[var(--color-border)] hover:bg-[var(--color-surface)] active:scale-95 transition-all min-h-[44px] min-w-[44px] md:min-h-[36px] md:min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]"
+        [class]="size() === 'sm' ? compactTriggerClass : triggerClass"
         (click)="toggle($event)"
       >
         <ng-content select="[dropdown-trigger]"></ng-content>
@@ -52,6 +59,10 @@ import {
 export class DropdownComponent {
   private readonly injector = inject(Injector);
   readonly align = input<'right' | 'left'>('right');
+  /** `md` (default) keeps the classic trigger; `sm` is a compact pill. */
+  readonly size = input<'md' | 'sm'>('md');
+  protected readonly triggerClass = TRIGGER_CLASS;
+  protected readonly compactTriggerClass = COMPACT_TRIGGER_CLASS;
   open = signal(false);
   readonly isOpenChange = output<boolean>();
 

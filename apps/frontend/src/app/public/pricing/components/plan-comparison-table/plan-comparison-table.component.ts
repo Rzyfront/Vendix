@@ -191,6 +191,7 @@ export class PlanComparisonTableComponent {
       'tool_agents',
       'rag_embeddings',
       'async_queue',
+      'realtime_voice',
     ];
 
     const seenAiKeys = new Set<string>();
@@ -263,17 +264,25 @@ export class PlanComparisonTableComponent {
    * se topan por tienda (decisión del dueño, 2026-11-24).
    */
   private buildAISubRows(featureKey: string, plans: PublicPlan[]): ComparisonRow[] {
-    const subFieldsByFeature: Record<string, Array<{ field: keyof AIFeatureValue; suffix?: string }>> = {
+    const subFieldsByFeature: Record<
+      string,
+      Array<{ field: keyof AIFeatureValue; suffix?: string; divisor?: number }>
+    > = {
       text_generation: [{ field: 'monthly_tokens_cap', suffix: 'tokens/mes' }],
       streaming_chat: [{ field: 'daily_messages_cap', suffix: 'msj/día' }],
       conversations: [{ field: 'retention_days', suffix: 'días' }],
       async_queue: [{ field: 'monthly_jobs_cap', suffix: 'jobs/mes' }],
+      realtime_voice: [
+        { field: 'monthly_voice_seconds_cap', suffix: 'min/mes', divisor: 60 },
+      ],
     };
 
     const subFields = subFieldsByFeature[featureKey] ?? [];
     return subFields.map((sub) => ({
       label: FEATURE_LABELS[sub.field as string] ?? humanizeFeatureKey(sub.field as string),
-      cells: plans.map((p) => this.toCapCell(p.ai_features?.[featureKey], sub.field, sub.suffix)),
+      cells: plans.map((p) =>
+        this.toCapCell(p.ai_features?.[featureKey], sub.field, sub.suffix, sub.divisor),
+      ),
     }));
   }
 
@@ -281,6 +290,7 @@ export class PlanComparisonTableComponent {
     value: AIFeatureValue | undefined,
     field: keyof AIFeatureValue,
     suffix?: string,
+    divisor?: number,
   ): ComparisonCell {
     if (!value || value.enabled === false) {
       return { kind: 'x' };
@@ -302,7 +312,8 @@ export class PlanComparisonTableComponent {
     }
 
     if (typeof raw === 'number') {
-      const formatted = this.formatNumber(raw);
+      const shown = divisor ? Math.round(raw / divisor) : raw;
+      const formatted = this.formatNumber(shown);
       return {
         kind: 'value',
         display: suffix ? `${formatted} ${suffix}` : formatted,

@@ -365,39 +365,19 @@
   <!-- ══════════════════ Bitácora ══════════════════ -->
   @if (activeTab() === 'logs') {
     <app-card [responsive]="true" [padding]="false" overflow="visible">
-      <div
-        class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px] md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
-      >
-        <div
-          class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4"
-        >
-          <h2
-            class="text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:font-semibold md:text-text-primary"
-          >
-            Bitácora ({{ logsTotal() }})
-          </h2>
-          <div class="flex items-center gap-2 w-full md:w-auto md:justify-end flex-wrap">
-            <app-inputsearch
-              class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-              size="sm"
-              placeholder="Buscar socio..."
-              [debounceTime]="300"
-              [ngModel]="logsSearch()"
-              (ngModelChange)="onLogsSearch($event)"
-            />
-            <app-options-dropdown
-              class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px] self-end"
-              [filters]="logsFilterConfigs"
-              [filterValues]="logsFilterValues"
-              [actions]="logsActions()"
-              [isLoading]="isLoading()"
-              (filterChange)="onLogsFilterChange($event)"
-              (clearAllFilters)="clearLogsFilters()"
-              (actionClick)="onHeaderAction($event)"
-            />
-          </div>
-        </div>
-      </div>
+      <app-list-search-bar
+        label="Bitácora"
+        placeholder="Buscar socio..."
+        [searchValue]="logsSearch()"
+        (termChange)="onLogsSearch($event)"
+        [filters]="logsFilterConfigs"
+        [filterValues]="logsFilterValues"
+        [actions]="logsActions()"
+        [isLoading]="isLoading()"
+        (filterChange)="onLogsFilterChange($event)"
+        (clearAllFilters)="clearLogsFilters()"
+        (actionClick)="onHeaderAction($event)"
+      />
 
       @if (isLoading()) {
         <div class="p-4 md:p-6 text-center">
@@ -453,36 +433,16 @@
   <!-- ══════════════════ Credenciales ══════════════════ -->
   @if (activeTab() === 'credentials') {
     <app-card [responsive]="true" [padding]="false" overflow="visible">
-      <div
-        class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px] md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
-      >
-        <div
-          class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4"
-        >
-          <h2
-            class="text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:font-semibold md:text-text-primary"
-          >
-            Credenciales ({{ credsTotal() }})
-          </h2>
-          <div class="flex items-center gap-2 w-full md:w-auto md:justify-end flex-wrap">
-            <app-inputsearch
-              class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-              size="sm"
-              placeholder="Buscar socio..."
-              [debounceTime]="300"
-              [ngModel]="credsSearch()"
-              (ngModelChange)="onCredsSearch($event)"
-            />
-            <app-options-dropdown
-              class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px] self-end"
-              [filters]="credsFilterConfigs"
-              [filterValues]="credsFilterValues"
-              (filterChange)="onCredsFilterChange($event)"
-              (clearAllFilters)="clearCredsFilters()"
-            />
-          </div>
-        </div>
-      </div>
+      <app-list-search-bar
+        label="Credenciales"
+        placeholder="Buscar socio..."
+        [searchValue]="credsSearch()"
+        (termChange)="onCredsSearch($event)"
+        [filters]="credsFilterConfigs"
+        [filterValues]="credsFilterValues"
+        (filterChange)="onCredsFilterChange($event)"
+        (clearAllFilters)="clearCredsFilters()"
+      />
 
       @if (isLoading()) {
         <div class="p-4 md:p-6 text-center">

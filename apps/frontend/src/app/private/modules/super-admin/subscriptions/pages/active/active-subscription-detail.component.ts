@@ -111,6 +111,22 @@ import { ActivatePlanModalComponent } from '../../components/activate-plan-modal
                 </div>
               </div>
             }
+            @if (sub.voice_usage; as voice) {
+              <div class="md:col-span-2 p-3 bg-background rounded-lg border border-border" data-testid="superadmin-store-voice-usage">
+                <div class="text-text-secondary text-xs mb-1">Consumo de voz este mes (Vex, Vexi y cocina)</div>
+                <div class="font-medium text-text-primary">
+                  @if (!voice.enabled) {
+                    No incluido en el plan
+                  } @else if (voice.cap_seconds === null) {
+                    {{ formatVoiceMinutes(voice.used_seconds) }} usados · Sin límite
+                  } @else {
+                    {{ formatVoiceMinutes(voice.used_seconds) }} usados ·
+                    {{ formatVoiceMinutes(voice.remaining_seconds ?? 0) }} disponibles de
+                    {{ formatVoiceMinutes(voice.cap_seconds) }}
+                  }
+                </div>
+              </div>
+            }
           </div>
         </app-card>
 
@@ -186,6 +202,14 @@ export class ActiveSubscriptionDetailComponent {
   onPlanActivated(): void {
     const id = this.subscription()?.id ?? this.route.snapshot.paramMap.get('id');
     if (id) this.load(String(id));
+  }
+
+  formatVoiceMinutes(seconds: number): string {
+    if (!Number.isFinite(seconds) || seconds <= 0) return '0 min';
+    const minutes = seconds / 60;
+    if (minutes < 1) return 'menos de 1 min';
+    const shown = minutes < 10 ? Math.round(minutes * 10) / 10 : Math.round(minutes);
+    return `${shown.toLocaleString('es-CO', { maximumFractionDigits: 1 })} min`;
   }
 
   goToEvents(): void {

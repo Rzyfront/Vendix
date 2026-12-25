@@ -26,6 +26,8 @@ import {
   KdsDisplayService,
   KDS_TICKET_SIZES,
   KdsStationsService,
+  KdsVoicePreferencesService,
+  KdsVoiceService,
 } from '../../services';
 import type { KdsTicketSize } from '../../services';
 import type {
@@ -34,7 +36,20 @@ import type {
   KdsSession,
   KdsStation,
 } from '../../interfaces';
+import { KDS_VOICE_KINDS, type KdsVoiceKind } from '../../utils/kds-voice-phrases.util';
+import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
+import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
+import {
+  SubscriptionAccessService,
+  type AgentUsageMeter,
+} from '../../../../../../../core/services/subscription-access.service';
+import type {
+  KdsDeliveryMode,
+  RestaurantSettings,
+} from '../../../../../../../core/models/store-settings.interface';
+import { StoreSettingsService } from '../../../../settings/general/services/store-settings.service';
 import { KDS_COLUMNS, KdsColumn } from '../../interfaces/kitchen-ticket.interface';
+import { VoiceModeSelectorComponent } from '../../../../../../../shared/components/voice-mode-selector/voice-mode-selector.component';
 
 /**
  * Gestión de estaciones de KDS y sus turnos — QUI-651.
@@ -68,6 +83,7 @@ import { KDS_COLUMNS, KdsColumn } from '../../interfaces/kitchen-ticket.interfac
     ModalComponent,
     SpinnerComponent,
     ToggleComponent,
+    VoiceModeSelectorComponent,
   ],
   templateUrl: './kds-manage-page.component.html',
   styleUrl: './kds-manage-page.component.scss',
@@ -166,8 +182,131 @@ export class KdsManagePageComponent implements OnInit {
     this.display.setTicketSize(size);
   }
 
+  // ------------------------------------------------------ voz (QUI-1272)
+  private readonly authFacade = inject(AuthFacade);
+  private readonly storeSettings = inject(StoreSettingsFacade);
+  private readonly storeSettingsService = inject(StoreSettingsService);
+  private readonly subscriptionAccess = inject(SubscriptionAccessService);
+  readonly voice = inject(KdsVoiceService);
+  readonly voicePreferences = inject(KdsVoicePreferencesService);
+  readonly voiceKinds = KDS_VOICE_KINDS;
+  /** QUI-1297: minutos de voz del plan (compartido entre Vex, Vexi y cocina). */
+  readonly voiceQuotaMeter = signal<AgentUsageMeter | null>(null);
+
+  readonly isVirtualKitchen = computed(
+    () => this.storeSettings.settings()?.restaurant?.kitchen_mode !== 'physical',
+  );
+  /** Mismo permiso que exige `PATCH /store/settings`. */
+  readonly canConfigureVoice = computed(() =>
+    this.authFacade.hasPermission('store:settings:update'),
+  );
+  /** Valor en vuelo mientras se guarda; `null` = manda lo guardado. */
+  private readonly pendingVoice = signal<boolean | null>(null);
+  readonly savingVoice = computed(() => this.pendingVoice() !== null);
+  readonly voiceSwitch = computed(() => this.pendingVoice() ?? this.voice.available());
+
+  voiceKindLabel(kind: KdsVoiceKind): string {
+    switch (kind) {
+      case 'new':
+        return 'Nuevo';
+      case 'preparing':
+        return 'En preparación';
+      case 'ready':
+        return 'Listo';
+      case 'delivered':
+        return 'Entregado';
+      case 'cancelled':
+        return 'Cancelado';
+      case 'reverted':
+        return 'Devuelto a un estado anterior';
+      case 'delayed':
+        return 'Demorado';
+      case 'expired':
+        return 'Vencido al cerrar el día';
+    }
+  }
+
+  /** Interruptor de la TIENDA: el servidor solo genera voz si está encendido. */
+  setStoreVoice(enabled: boolean): void {
+    if (this.savingVoice()) return;
+    this.pendingVoice.set(enabled);
+    const restaurant: Partial<RestaurantSettings> = { kds_voice_enabled: enabled };
+    this.storeSettingsService
+      .saveSettingsNow({ restaurant: restaurant as RestaurantSettings })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => this.pendingVoice.set(null),
+        error: (e) => {
+          this.pendingVoice.set(null);
+          this.fail(e, 'No se pudo guardar la voz del KDS');
+        },
+      });
+  }
+
+  // ------------------------------------------- entrega por KDS (QUI-1278)
+  readonly deliveryModes: ReadonlyArray<{ id: KdsDeliveryMode; label: string }> = [
+    { id: 'off', label: 'No' },
+    { id: 'selected', label: 'Solo los que yo elija' },
+    { id: 'all', label: 'Todos los productos físicos' },
+  ];
+  private readonly pendingDelivery = signal<KdsDeliveryMode | null>(null);
+  readonly savingDelivery = computed(() => this.pendingDelivery() !== null);
+  readonly deliveryModeValue = computed<KdsDeliveryMode>(
+    () =>
+      this.pendingDelivery() ??
+      this.storeSettings.settings()?.restaurant?.kds_delivery_mode ??
+      'off',
+  );
+
+  setDeliveryMode(mode: KdsDeliveryMode): void {
+    if (this.savingDelivery() || mode === this.deliveryModeValue()) return;
+    this.pendingDelivery.set(mode);
+    const restaurant: Partial<RestaurantSettings> = { kds_delivery_mode: mode };
+    this.storeSettingsService
+      .saveSettingsNow({ restaurant: restaurant as RestaurantSettings })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => this.pendingDelivery.set(null),
+        error: (e) => {
+          this.pendingDelivery.set(null);
+          this.fail(e, 'No se pudo guardar la entrega por KDS');
+        },
+      });
+  }
+
+  setVoiceVolume(volume: number): void {
+    this.voicePreferences.setVolume(volume);
+  }
+
   ngOnInit(): void {
     this.reload();
+    void this.loadVoiceQuota();
+  }
+
+  private async loadVoiceQuota(): Promise<void> {
+    try {
+      const report = await this.subscriptionAccess.getAiUsageReport();
+      const meter =
+        report?.agent_usage?.vexi?.meters?.find((m) => m.kind === 'voice_seconds') ??
+        report?.agent_usage?.vex?.meters?.find((m) => m.kind === 'voice_seconds') ??
+        null;
+      this.voiceQuotaMeter.set(meter);
+    } catch {
+      this.voiceQuotaMeter.set(null);
+    }
+  }
+
+  formatVoiceMinutes(seconds: number): string {
+    if (!Number.isFinite(seconds) || seconds <= 0) return '0 min';
+    const minutes = seconds / 60;
+    if (minutes < 1) return 'menos de 1 min';
+    const shown = minutes < 10 ? Math.round(minutes * 10) / 10 : Math.round(minutes);
+    return `${shown.toLocaleString('es-CO', { maximumFractionDigits: 1 })} min`;
+  }
+
+  voiceQuotaRemaining(meter: AgentUsageMeter): number {
+    if (meter.cap === null) return 0;
+    return Math.max(0, meter.cap - meter.used);
   }
 
   reload(): void {

@@ -475,6 +475,7 @@ export interface VexWriteBatchSummary {
 /** Mirror of the backend `WriteBatchView` (fields the card uses). */
 export interface VexWriteBatch {
   id: string;
+  conversation_id?: number | null;
   goal: string;
   status: VexWriteBatchStatus;
   part_index: number;

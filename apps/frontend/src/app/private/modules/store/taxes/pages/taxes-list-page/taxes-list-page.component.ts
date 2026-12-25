@@ -6,7 +6,6 @@ import {
   OnInit,
   signal,
 } from '@angular/core';
-import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
@@ -15,9 +14,8 @@ import {
   DialogService,
   DropdownAction,
   EmptyStateComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   PaginationComponent,
   ResponsiveDataViewComponent,
   StatsComponent,
@@ -58,15 +56,13 @@ type TaxesStats = TaxCategoryStats;
   selector: 'app-taxes-list-page',
   standalone: true,
   imports: [
-    FormsModule,
     OrgFiscalScopeSelectorComponent,
     OrgFiscalSetupNoticeComponent,
     FiscalModuleNoticeComponent,
     StickyHeaderComponent,
     StatsComponent,
     CardComponent,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     PaginationComponent,
     EmptyStateComponent,
@@ -406,7 +402,7 @@ export class TaxesListPageComponent implements OnInit {
             ?.categories_processed;
           if (created === 0) {
             this.toastService.info(
-              'No se creó ningún impuesto base: tu RUT no te declara responsable de IVA ni de INC y falta el municipio para el ICA. Revisa tu configuración fiscal.',
+              'No se creó ningún impuesto base: tu RUT no te declara responsable de IVA ni de INC. Revisa tu configuración fiscal.',
               undefined,
               6000,
             );
@@ -505,7 +501,7 @@ export class TaxesListPageComponent implements OnInit {
     return this.hasFilters
       ? 'Ajusta la búsqueda para encontrar impuestos.'
       : this.readOnly
-        ? 'Aquí verás las categorías de impuesto de la organización (IVA, INC, ICA, exentos) en cuanto se registren.'
+        ? 'Aquí verás las categorías de impuesto de la organización (IVA, INC, exentos) en cuanto se registren.'
         : 'Carga los impuestos colombianos base o crea el primero manualmente.';
   }
 }

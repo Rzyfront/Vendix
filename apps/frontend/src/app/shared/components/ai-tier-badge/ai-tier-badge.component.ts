@@ -63,6 +63,13 @@ export function approxAiMessages(tokens: number): number {
           <span class="text-[11px] text-text-secondary">
             Hasta {{ l.week }} por semana y {{ l.window }} cada 5 horas
           </span>
+          @if (voiceMinutes(); as mins) {
+            @if (mins > 0) {
+              <span class="text-[11px] text-text-secondary" data-testid="ai-tier-voice-minutes">
+                {{ mins }} min de voz IA al mes (compartidos)
+              </span>
+            }
+          }
         }
       </div>
     }
@@ -75,6 +82,8 @@ export class AiTierBadgeComponent {
   readonly tierOnly = input<AiTier | null | undefined>(null);
   /** Show «50 M tokens al mes (~250 mensajes)» under the badge. */
   readonly showLimits = input<boolean>(false);
+  /** QUI-1297: minutos mensuales de voz incluidos en el plan. */
+  readonly voiceMinutes = input<number | null | undefined>(null);
 
   readonly tier = computed<AiTier | null>(
     () => this.pool()?.tier ?? this.tierOnly() ?? null,

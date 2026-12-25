@@ -187,6 +187,12 @@ export interface AccountMapping {
   concept_label?: string;
   account_name?: string | null;
   reason_text?: string | null;
+  /**
+   * Suspense account the engine uses when the row has no usable account
+   * (`null` = the plan has no place for it: the entries stay pending).
+   */
+  suspense_account_code?: string | null;
+  suspense_account_name?: string | null;
   /** PUC classes the account picker may offer for this key (empty = any). */
   allowed_prefixes?: string[];
 }

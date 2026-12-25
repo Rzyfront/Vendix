@@ -54,12 +54,21 @@ import { AiPoolMeterComponent } from '../../../../../shared/components/ai-tier-b
                   } @else if (meter.cap === null) {
                     {{ format(meter, meter.used) }} · Sin límite ·
                     {{ periodLabel(meter) }}
+                  } @else if (meter.unit === 'seconds') {
+                    {{ format(meter, meter.used) }} usados ·
+                    {{ format(meter, remaining(meter)) }} disponibles de
+                    {{ format(meter, meter.cap) }} · {{ periodLabel(meter) }}
                   } @else {
                     {{ format(meter, meter.used) }} /
                     {{ format(meter, meter.cap) }} · {{ periodLabel(meter) }}
                   }
                 </span>
               </div>
+              @if (meter.unit === 'seconds' && meter.enabled) {
+                <p class="text-xs text-[var(--color-text-secondary)] mt-0.5">
+                  Cupo compartido entre Vex, Vexi y la voz de cocina.
+                </p>
+              }
               @if (meter.enabled && meter.cap !== null) {
                 <div
                   class="mt-2 h-2 rounded-full bg-[var(--color-border)] overflow-hidden"
@@ -114,6 +123,11 @@ export class AgentUsageMetersComponent {
     } finally {
       this.loaded.set(true);
     }
+  }
+
+  remaining(meter: AgentUsageMeter): number {
+    if (meter.cap === null) return 0;
+    return Math.max(0, meter.cap - meter.used);
   }
 
   percent(meter: AgentUsageMeter): number {

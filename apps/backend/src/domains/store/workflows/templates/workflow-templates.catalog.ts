@@ -727,6 +727,78 @@ const PAYMENT: WorkflowTemplate = {
   ),
 };
 
+/**
+ * QUI-1215 B (P5 A) · «Atención inicial por WhatsApp»: built only from the
+ * configurable WhatsApp nodes, with no goal or tone of its own. The rules are
+ * an editable example; the read tools and the hand-off run by themselves and
+ * nothing that writes is included (the owner adds it with the mode they want).
+ * The chat goes to a person when the AI reaches the reply cap, runs out of
+ * tokens or fails.
+ */
+const WHATSAPP_FIRST_CARE_DESCRIPTION =
+  'Responde con IA los chats de WhatsApp sin asignar con tus reglas, recursos y herramientas, y pasa a una persona lo que la necesita.';
+const WHATSAPP_FIRST_CARE: WorkflowTemplate = {
+  key: 'atencion-inicial-whatsapp',
+  name: 'Atención inicial por WhatsApp',
+  category: 'Servicio al cliente',
+  description: WHATSAPP_FIRST_CARE_DESCRIPTION,
+  icon: 'message-circle',
+  definition: {
+    schema: WORKFLOW_SCHEMA_V1,
+    key: 'atencion-inicial-whatsapp',
+    name: 'Atención inicial por WhatsApp',
+    description: WHATSAPP_FIRST_CARE_DESCRIPTION,
+    fields: [],
+    triggers: [
+      {
+        kind: 'event',
+        event: 'whatsapp.message_received',
+        whatsapp: {
+          only_unassigned: true,
+          debounce_seconds: 10,
+          silence: { after_human_reply: 'minutes', after_human_minutes: 120, when_assigned: true },
+        },
+      },
+    ],
+    stages: [
+      {
+        key: 'responder',
+        name: 'Responder con IA',
+        type: 'ai_agent',
+        start: true,
+        agent: {
+          rules:
+            'Saluda y responde con amabilidad, en pocas palabras. Ayuda al cliente con productos, precios, disponibilidad, sus pedidos, reservas y saldo usando solo los datos de las herramientas. No prometas descuentos, plazos ni nada que no esté en los datos. Si no sabes algo, el cliente pide hablar con una persona o está molesto, pasa el chat a una persona con un resumen. Cuando la conversación quede resuelta, termina tu turno.',
+          replies_cap: 10,
+          history_messages: 20,
+          max_tool_calls: 5,
+          tools: [
+            { capability: 'vendix.catalog.search_products', mode: 'auto' },
+            { capability: 'vendix.customer.orders_status', mode: 'auto' },
+            { capability: 'vendix.customer.bookings_status', mode: 'auto' },
+            { capability: 'vendix.customer.balance', mode: 'auto' },
+            { capability: 'vendix.whatsapp.handoff', mode: 'auto' },
+            { capability: 'vendix.whatsapp.end_turn', mode: 'auto' },
+          ],
+        },
+        transitions: [
+          { on: 'limit', to: 'pasar' },
+          { on: 'error', to: 'pasar' },
+          { on: 'replied', to: 'fin' },
+        ],
+      },
+      {
+        key: 'pasar',
+        name: 'Pasar el chat a una persona',
+        type: 'automatic',
+        on_enter: [{ action: 'vendix.whatsapp.handoff', map: { summary_mode: 'auto' } }],
+        transitions: [{ on: 'auto', to: 'fin' }],
+      },
+      end('fin', 'Turno atendido', 'completed'),
+    ],
+  },
+};
+
 export const WORKFLOW_TEMPLATES: readonly WorkflowTemplate[] = [
   PURCHASE,
   EXPENSES,
@@ -740,6 +812,7 @@ export const WORKFLOW_TEMPLATES: readonly WorkflowTemplate[] = [
   CASH,
   RECONCILIATION,
   PAYMENT,
+  WHATSAPP_FIRST_CARE,
 ];
 
 export const WORKFLOW_TEMPLATE_CATEGORIES: readonly string[] = [

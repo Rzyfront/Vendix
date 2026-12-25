@@ -1,6 +1,7 @@
 import { Routes } from '@angular/router';
 import { AuthGuard } from '../../core/guards/auth.guard';
 import { mesaCartGuard } from '../../core/guards/mesa-cart.guard';
+import { ORDER_FLOW_ROUTE_DATA } from '../../private/modules/ecommerce/utils/store-order-flow.util';
 
 /**
  * E-commerce public routes - accessible without authentication.
@@ -48,6 +49,8 @@ export const storeEcommercePublicRoutes: Routes = [
           import('../../private/modules/ecommerce/pages/product-detail/product-detail.component').then(
             (c) => c.ProductDetailComponent,
           ),
+        // QUI-1309: «Agregar a la orden» (vuelve a la lista) + «Pagar».
+        data: ORDER_FLOW_ROUTE_DATA,
       },
       {
         path: 'products/:slug',
@@ -55,6 +58,8 @@ export const storeEcommercePublicRoutes: Routes = [
           import('../../private/modules/ecommerce/pages/product-detail/product-detail.component').then(
             (c) => c.ProductDetailComponent,
           ),
+        // QUI-1309: «Agregar a la orden» (vuelve a la lista) + «Pagar».
+        data: ORDER_FLOW_ROUTE_DATA,
       },
       {
         path: 'productos/:slug',
@@ -62,6 +67,8 @@ export const storeEcommercePublicRoutes: Routes = [
           import('../../private/modules/ecommerce/pages/product-detail/product-detail.component').then(
             (c) => c.ProductDetailComponent,
           ),
+        // QUI-1309: «Agregar a la orden» (vuelve a la lista) + «Pagar».
+        data: ORDER_FLOW_ROUTE_DATA,
       },
       {
         path: 'novedades',

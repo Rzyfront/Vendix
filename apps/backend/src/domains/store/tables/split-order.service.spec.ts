@@ -519,6 +519,26 @@ describe('SplitOrderService financial ledger', () => {
     expect(registerAppliedInTx).toHaveBeenCalledWith(db, 100);
   });
 
+  it('QUI-1277: las adiciones viajan con su línea y las cuentas suman el total', async () => {
+    // Pizza $45.000 + 2 adiciones de $5.000 = $55.000; la otra línea, $20.000.
+    sourcePayments.length = 0;
+    Object.assign(source, {
+      subtotal_amount: '75000.00', tax_amount: '0.00', shipping_cost: '0.00',
+      tip_amount: '0.00', grand_total: '75000.00', total_paid: '0.00',
+    });
+    ['55000.00', '20000.00'].forEach((total, i) =>
+      Object.assign(source.order_items[i], {
+        unit_price: total, total_price: total, order_item_taxes: [],
+      }),
+    );
+
+    const { accounts: byItems } = await service.preview(100, {
+      mode: 'items',
+      item_groups: [{ order_item_ids: [1] }, { order_item_ids: [2] }],
+    });
+    expect(byItems.map((a) => a.grand_total)).toEqual(['55000.00', '20000.00']);
+  });
+
   it('supports items and custom remainder, rejecting duplicate/omitted items', async () => {
     expect(
       (

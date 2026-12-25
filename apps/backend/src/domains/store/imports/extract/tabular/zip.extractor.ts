@@ -7,7 +7,6 @@ import type {
   ExtractorInput,
   ImportSourceMeta,
 } from '../../contracts/import-target-handler.types';
-import type { RawTableChunk } from '../../contracts/imports-contract';
 import { readWholeSource, throwIfAborted } from './byte-source';
 import { isBlankRow } from './csv-stream.extractor';
 import {
@@ -18,6 +17,7 @@ import {
   zipUncompressedTooLargeError,
 } from './tabular-limits';
 import type {
+  TabularChunk,
   TabularExtractor,
   TabularExtractorContext,
   TabularExtractorDeps,
@@ -177,7 +177,7 @@ export class ZipExtractor implements TabularExtractor {
   async *extract(
     input: ExtractorInput,
     ctx: TabularExtractorContext,
-  ): AsyncGenerator<RawTableChunk> {
+  ): AsyncGenerator<TabularChunk> {
     const buffer = await readWholeSource(
       input,
       this.deps,
@@ -212,7 +212,8 @@ export class ZipExtractor implements TabularExtractor {
         )) {
           const isFreeText = chunk.headers?.[0] === IMPORT_FREE_TEXT_HEADER;
           const isStructural = Array.isArray(chunk.headers) && !isFreeText;
-          if (!isFreeText) {
+          // A hidden sheet is out of the cap (u6-21a).
+          if (!isFreeText && !chunk.hidden) {
             for (const row of chunk.rows) {
               if (isBlankRow(row)) continue;
               // Structural tables (JSON, XML, UBL) carry headers separately: every

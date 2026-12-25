@@ -353,7 +353,7 @@ import { parseApiError } from '../../../../../core/utils/parse-api-error';
       padding: 0.1rem 0.4rem;
       border-radius: 999px;
       background: var(--color-primary, #4f46e5);
-      color: #fff;
+      color: var(--color-text-on-primary, #fff);
     }
 
     .tw-back {

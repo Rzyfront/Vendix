@@ -75,6 +75,7 @@ export const reportsRoutes: Routes = [
           { path: 'reservation-fees-retained', data: { reportId: 'reservation-fees-retained' }, loadComponent: () => import('./pages/generic-report-page/generic-report-page.component').then(c => c.GenericReportPageComponent) },
           { path: 'sales-by-user',         data: { reportId: 'sales-by-user' },         loadComponent: () => import('./pages/generic-report-page/generic-report-page.component').then(c => c.GenericReportPageComponent) },
           { path: 'sales-tips-by-waiter',  data: { reportId: 'sales-tips-by-waiter' },  canActivate: [reportIndustryGuard], loadComponent: () => import('./pages/generic-report-page/generic-report-page.component').then(c => c.GenericReportPageComponent) },
+          { path: 'kds-deliveries',       data: { reportId: 'kds-deliveries' },       canActivate: [reportIndustryGuard], loadComponent: () => import('./pages/generic-report-page/generic-report-page.component').then(c => c.GenericReportPageComponent) },
           { path: 'sales-trends',          data: { reportId: 'sales-trends' },          loadComponent: () => import('./pages/generic-report-page/generic-report-page.component').then(c => c.GenericReportPageComponent) },
           // Ventas por proveedor/marca — reusan SalesByDimensionComponent de
           // página propia de Reportes (tabla + filtro por entidad + vistas +
@@ -253,6 +254,8 @@ export const reportsRoutes: Routes = [
             path: 'payments-list',
             loadComponent: () => import('./pages/payments/payments-report-page.component').then(c => c.PaymentsReportPageComponent),
           },
+          { path: 'payments-by-collector', data: { reportId: 'payments-by-collector' }, loadComponent: () => import('./pages/generic-report-page/generic-report-page.component').then(c => c.GenericReportPageComponent) },
+          { path: 'payments-sales-detail',  data: { reportId: 'payments-sales-detail' },  loadComponent: () => import('./pages/generic-report-page/generic-report-page.component').then(c => c.GenericReportPageComponent) },
         ],
       },
       {

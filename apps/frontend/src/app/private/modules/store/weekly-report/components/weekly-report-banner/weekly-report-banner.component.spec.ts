@@ -1,5 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { computed, provideZonelessChangeDetection, signal } from '@angular/core';
+import { chooseInBannerModal } from '../../../../../../shared/testing/banner-dismiss-modal.testing';
 
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import {
@@ -100,17 +101,16 @@ describe('WeeklyReportBannerComponent', () => {
     expect(opened[0].week_start_date).toBe(WEEK);
   });
 
-  it('X snoozes it for the session under a key with user and store', async () => {
+  it('X opens the remind modal; "Mañana" snoozes it under a key with user and store', async () => {
     const { fixture, el } = await render();
-    (el.querySelector('.dismissible-banner__close') as HTMLButtonElement).click();
+    chooseInBannerModal(() => fixture.detectChanges(), el, { remind: 'Mañana' });
     await settle(fixture);
     expect(el.querySelector('.dismissible-banner')).toBeNull();
     const key = `${BANNER_DISMISS_KEY_PREFIX}:7:store-3:${WEEKLY_REPORT_BANNER_ID}`;
     expect(TestBed.inject(BannerDismissService).storageKey(WEEKLY_REPORT_BANNER_ID)).toBe(key);
-    const raw = JSON.parse(sessionStorage.getItem(key)!);
+    const raw = JSON.parse(localStorage.getItem(key)!);
     expect(raw.type).toBe('snoozed');
     expect(raw.version).toBe(WEEK);
-    expect(localStorage.getItem(key)).toBeNull();
   });
 
   it('"No volver a mostrar" hides it for good (this week) and the old week key is gone', async () => {
@@ -118,7 +118,7 @@ describe('WeeklyReportBannerComponent', () => {
     (el.querySelector('.dismissible-banner__toggle') as HTMLButtonElement).click();
     await settle(fixture);
     expect(el.querySelector('.wr-banner__cta')).not.toBeNull();
-    (el.querySelector('.dismissible-banner__forever') as HTMLButtonElement).click();
+    chooseInBannerModal(() => fixture.detectChanges(), el, { forever: true });
     await settle(fixture);
     expect(el.querySelector('.dismissible-banner')).toBeNull();
     const key = `${BANNER_DISMISS_KEY_PREFIX}:7:store-3:${WEEKLY_REPORT_BANNER_ID}`;
@@ -160,9 +160,7 @@ describe('WeeklyReportBannerComponent', () => {
 
   it('another user on the same browser still sees it', async () => {
     const { fixture, el } = await render();
-    (el.querySelector('.dismissible-banner__toggle') as HTMLButtonElement).click();
-    await settle(fixture);
-    (el.querySelector('.dismissible-banner__forever') as HTMLButtonElement).click();
+    chooseInBannerModal(() => fixture.detectChanges(), el, { forever: true });
     await settle(fixture);
     expect(el.querySelector('.dismissible-banner')).toBeNull();
     userId.set(8);

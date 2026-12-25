@@ -21,6 +21,8 @@ export interface FireOrderItemsResult {
   kitchen_ticket_id: number;
   /** One ticket per KDS station; primary first. */
   kitchen_ticket_ids?: number[];
+  /** Líneas que de verdad fueron a cocina; el backend omite, p. ej., las producidas por lotes. */
+  fired_item_ids?: number[];
   cogs_total: number;
   order_id: number;
   ticket?: KitchenTicket;
@@ -94,9 +96,12 @@ export class KitchenTicketsService {
 
   getSnapshot(
     windowMinutes: number = 120,
+    /** QUI-1329 — cuántos cerrados completos por estación y estado. */
+    closedLimit?: number,
   ): Observable<KdsSnapshotResponse> {
     let params = new HttpParams();
     params = params.set('windowMinutes', String(windowMinutes));
+    if (closedLimit !== undefined) params = params.set('closedLimit', String(closedLimit));
 
     return this.http
       .get<ApiResponse<KdsSnapshotResponse>>(
@@ -105,6 +110,18 @@ export class KitchenTicketsService {
       )
       .pipe(
         map((res) => res.data),
+        catchError(this.handleError),
+      );
+  }
+
+  /** QUI-1329 — tickets completos por id: «Ver más» y enlaces a tickets ya cerrados. */
+  getTicketsByIds(ids: number[]): Observable<KitchenTicket[]> {
+    return this.http
+      .get<ApiResponse<KitchenTicket[]>>(`${this.apiUrl}${this.basePath}/tickets/lookup`, {
+        params: new HttpParams().set('ids', ids.join(',')),
+      })
+      .pipe(
+        map((res) => res.data ?? []),
         catchError(this.handleError),
       );
   }
@@ -121,6 +138,68 @@ export class KitchenTicketsService {
 
   markDelivered(ticketId: number): Observable<KitchenTicket> {
     return this.mutateTicket(ticketId, 'delivered');
+  }
+
+  /**
+   * QUI-1278 — entrega UNA línea «Por entregar» (un toque). Devuelve el ticket
+   * completo; el tablero lo reconcilia igual que el resto de mutaciones.
+   */
+  deliverItem(itemId: number): Observable<KitchenTicket> {
+    return this.mutateItem(itemId, 'deliver');
+  }
+
+  /** QUI-1327 — marca (o desmarca) UN plato como listo. Devuelve el ticket completo. */
+  setItemReady(itemId: number, ready: boolean): Observable<KitchenTicket> {
+    return this.mutateItem(itemId, ready ? 'ready' : 'undo-ready');
+  }
+
+  private mutateItem(
+    itemId: number,
+    action: 'deliver' | 'ready' | 'undo-ready',
+  ): Observable<KitchenTicket> {
+    return this.http
+      .post<ApiResponse<KitchenTicket>>(
+        `${this.apiUrl}${this.basePath}/ticket-items/${itemId}/${action}`,
+        {},
+      )
+      .pipe(
+        map((res) => res.data),
+        catchError(this.handleMutationError),
+      );
+  }
+
+  /**
+   * QUI-1301 — cocina híbrida «Al enviar a cocina»: pide al backend qué
+   * comandas debe imprimir ESTE equipo. El reclamo es atómico por ticket, así
+   * un doble clic, un reintento u otra pantalla no imprimen dos veces.
+   */
+  claimFirePrint(ticketIds: number[]): Observable<number[]> {
+    return this.http
+      .post<ApiResponse<{ ticket_ids: number[] }>>(
+        `${this.apiUrl}${this.basePath}/tickets/print-claim`,
+        { ticket_ids: ticketIds },
+      )
+      .pipe(
+        map((res) => res.data?.ticket_ids ?? []),
+        catchError(this.handleError),
+      );
+  }
+
+  /**
+   * QUI-1333 — la comanda se imprimió a mano («Imprimir comanda»): el backend
+   * deja `manual_printed_at`, así en híbrida una cancelación parcial posterior
+   * genera la hoja de corrección. Devuelve los ids marcados ahora.
+   */
+  markManualPrint(ticketIds: number[]): Observable<number[]> {
+    return this.http
+      .post<ApiResponse<{ ticket_ids: number[] }>>(
+        `${this.apiUrl}${this.basePath}/tickets/print-mark`,
+        { ticket_ids: ticketIds },
+      )
+      .pipe(
+        map((res) => res.data?.ticket_ids ?? []),
+        catchError(this.handleError),
+      );
   }
 
   cancel(ticketId: number, disposition?: 'reuse' | 'waste'): Observable<KitchenTicket> {

@@ -211,7 +211,28 @@ export class ScheduledOrderProductionService implements OnModuleInit {
       where: kitchenPendingItemsWhere(schedule.order_id, store_id),
       select: { id: true },
     });
-    if (!items.length) throw new VendixHttpException(ErrorCodes.SCHED_NOTHING_TO_SEND);
+    if (!items.length) {
+      // QUI-1278 — un pedido programado sin platos pero con productos de
+      // entrega por KDS (bebidas) los envía a su estación como «Por entregar»,
+      // con el mismo paso a `in_production` en la misma transacción.
+      let deliveryUpdated: Awaited<ReturnType<ScheduledOrdersService['transitionInTx']>> | null = null;
+      const delivered = await this.kitchenFire.sendPendingDeliveryLines(schedule.order_id, {
+        allowScheduled: true,
+        withinTx: async (tx, afterCommit) => {
+          if (schedule.status === 'scheduled') {
+            deliveryUpdated = await this.scheduledOrders.transitionInTx(
+              tx,
+              schedule.id,
+              'in_production',
+              afterCommit,
+              'Enviado a cocina',
+            );
+          }
+        },
+      });
+      if (!delivered) throw new VendixHttpException(ErrorCodes.SCHED_NOTHING_TO_SEND);
+      return { schedule: deliveryUpdated ?? schedule, fired: delivered };
+    }
 
     // One transaction: the fire (ticket, dish recipe, add-ons) and the move to
     // `in_production` commit together. A failure in either leaves neither, so a

@@ -54,6 +54,13 @@ type RoleRow = {
   store_id: number | null;
 };
 
+/** Rol ya autorizado para un actor, con la tienda en la que debe asignarse. */
+export interface AuthorizedRole {
+  id: number;
+  name: string;
+  store_id: number | null;
+}
+
 @Injectable()
 export class UserRoleAssignmentService {
   constructor(private readonly prisma: GlobalPrismaService) {}
@@ -341,6 +348,22 @@ export class UserRoleAssignmentService {
     }
   }
 
+  /**
+   * QUI-1276 — Autoriza el rol con el que va a NACER un usuario.
+   *
+   * Misma autorización que `assign`/`replaceUserRoles`, menos la pertenencia del
+   * usuario destino: todavía no existe y nace en el tenant del actor. No escribe;
+   * el llamador crea usuario y asignación en una sola transacción.
+   */
+  async authorizeRoleForNewUser(
+    role_id: number,
+    actor: RoleActor,
+  ): Promise<AuthorizedRole> {
+    const role = await this.loadAssignableRole(role_id, actor);
+    const store_id = await this.resolveTargetStore(role, { actor });
+    return { id: role.id, name: role.name, store_id };
+  }
+
   // ===== PRIVATE =====
 
   /**
@@ -448,31 +471,7 @@ export class UserRoleAssignmentService {
   ): Promise<{ role: RoleRow; target_store_id: number | null }> {
     void options;
 
-    const role = await this.loadVisibleRole(input.role_id, input.actor);
-
-    // 1. Roles núcleo: nunca por API de gestión, sólo por seed/superadmin.
-    if (
-      HIDDEN_ROLE_NAMES.includes(role.name.toLowerCase()) &&
-      input.actor.level !== 'superadmin'
-    ) {
-      throw new VendixHttpException(ErrorCodes.ROLE_ASSIGN_002);
-    }
-
-    // 2. Roles de sistema: sólo los que la matriz de ASIGNACIÓN abre para el nivel
-    //    efectivo del actor (QUI-581). Antes se rechazaba TODO `scope === 'system'`,
-    //    y como el seed crea los diez roles canónicos con `is_system_role: true,
-    //    organization_id: null`, eso bloqueaba el catálogo operativo completo y con
-    //    él la gestión de personal. La escalada de privilegios que preocupaba a
-    //    QUI-72 la cierra el paso 1 con `HIDDEN_ROLE_NAMES`, no este paso: `owner` y
-    //    `super_admin` siguen siendo inasignables para cualquier actor no-superadmin,
-    //    incluido un `owner`.
-    if (deriveRoleScope(role) === 'system' && !canAssignRole(role, input.actor)) {
-      throw new VendixHttpException(ErrorCodes.ROLE_ASSIGN_003, undefined, {
-        role: role.name,
-        actor_level: input.actor.level,
-        assignment_level: resolveAssignmentLevel(input.actor),
-      });
-    }
+    const role = await this.loadAssignableRole(input.role_id, input.actor);
 
     // 3. El usuario destino debe existir y pertenecer al tenant del actor.
     const user = await this.prisma.users.findUnique({
@@ -510,6 +509,53 @@ export class UserRoleAssignmentService {
       throw new VendixHttpException(ErrorCodes.ROLE_ASSIGN_001);
     }
 
+    const target_store_id = await this.resolveTargetStore(role, input);
+
+    return { role, target_store_id };
+  }
+
+  /**
+   * Pasos 1 y 2 de la autorización: el rol es visible para el actor y la matriz
+   * de asignación lo permite. No depende del usuario destino.
+   */
+  private async loadAssignableRole(
+    role_id: number,
+    actor: RoleActor,
+  ): Promise<RoleRow> {
+    const role = await this.loadVisibleRole(role_id, actor);
+
+    // 1. Roles núcleo: nunca por API de gestión, sólo por seed/superadmin.
+    if (
+      HIDDEN_ROLE_NAMES.includes(role.name.toLowerCase()) &&
+      actor.level !== 'superadmin'
+    ) {
+      throw new VendixHttpException(ErrorCodes.ROLE_ASSIGN_002);
+    }
+
+    // 2. Roles de sistema: sólo los que la matriz de ASIGNACIÓN abre para el nivel
+    //    efectivo del actor (QUI-581). Antes se rechazaba TODO `scope === 'system'`,
+    //    y como el seed crea los diez roles canónicos con `is_system_role: true,
+    //    organization_id: null`, eso bloqueaba el catálogo operativo completo y con
+    //    él la gestión de personal. La escalada de privilegios que preocupaba a
+    //    QUI-72 la cierra el paso 1 con `HIDDEN_ROLE_NAMES`, no este paso: `owner` y
+    //    `super_admin` siguen siendo inasignables para cualquier actor no-superadmin,
+    //    incluido un `owner`.
+    if (deriveRoleScope(role) === 'system' && !canAssignRole(role, actor)) {
+      throw new VendixHttpException(ErrorCodes.ROLE_ASSIGN_003, undefined, {
+        role: role.name,
+        actor_level: actor.level,
+        assignment_level: resolveAssignmentLevel(actor),
+      });
+    }
+
+    return role;
+  }
+
+  /** Pasos 5 y 6: tienda en la que queda la asignación, validada contra el tenant. */
+  private async resolveTargetStore(
+    role: RoleRow,
+    input: Pick<AssignRoleInput, 'actor' | 'store_id'>,
+  ): Promise<number | null> {
     // 5. Resolver la tienda de la asignación.
     const requested = this.resolveScopeStoreId(input.actor, input.store_id);
     let target_store_id: number | null;
@@ -547,6 +593,6 @@ export class UserRoleAssignmentService {
       }
     }
 
-    return { role, target_store_id };
+    return target_store_id;
   }
 }

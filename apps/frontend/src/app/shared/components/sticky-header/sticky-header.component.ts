@@ -58,7 +58,7 @@ export interface StickyHeaderTab {
   visible?: boolean;
 }
 
-export type StickyHeaderVariant = 'default' | 'glass';
+export type StickyHeaderVariant = 'default' | 'glass' | 'solid';
 export type StickyHeaderBadgeColor =
   | 'green'
   | 'blue'

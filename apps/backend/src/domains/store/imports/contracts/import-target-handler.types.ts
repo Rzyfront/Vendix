@@ -52,6 +52,11 @@ export interface ImportValidateScope {
    * `{ duplicate: 'keep_first' }`). Absent kinds count as unresolved.
    */
   decisions?: Partial<Record<ImportDecisionKind, string>>;
+  /**
+   * What the handler read of the other tables of the run, kept by it while one
+   * pass validates the pages of this table.
+   */
+  pass?: Map<string, unknown>;
 }
 
 /**
@@ -116,6 +121,17 @@ export interface PreparedRunItem {
   group_key: string | null;
 }
 
+/** Rows of a table that make one record (a product and its variants). */
+export interface RowGroup {
+  /** Row of the record itself: without it the others have no parent. */
+  head_row_id: number;
+  /** `row_ref` of the head row (§4.6). */
+  group_key: string;
+  row_ids: number[];
+  /** `store_parent_id`: the parent is a record of the store, not the head row. */
+  node?: { store_parent_id?: number | null };
+}
+
 /** A row a handler derives for another target (e.g. «Cantidad» → stock). */
 export interface DerivedTargetRow {
   /** Source staging row: the runner keeps its `row_ref` and `group_key`. */
@@ -157,6 +173,13 @@ export interface ImportTargetHandler {
   readonly revertPermission: readonly string[] | null;
   /** `'table'` for chart of accounts, opening balances and journal entries (D9). */
   readonly atomicity: 'page' | 'table';
+  /**
+   * Most rows a page of this target may carry, when 100
+   * (`IMPORT_LIMITS.applyPageSize`) do not fit in the page transaction. The
+   * runner takes the lower of the two. A group is never split: one bigger
+   * than the page travels alone.
+   */
+  readonly maxRowsPerPage?: number;
   /** Declared per target in §5.3.1. */
   readonly undo: 'exact' | 'best_effort';
 
@@ -191,6 +214,13 @@ export interface ImportTargetHandler {
     rows: ImportStagingRow[],
     scope: ImportValidateScope,
   ): Promise<ImportRowValidation[]>;
+
+  /**
+   * Groups the rows of a whole table form, for a target where several rows
+   * make one record. The runner stores each `group_key` on its staging rows
+   * before the first page, so a page always carries whole groups.
+   */
+  previewTree?(rows: ImportStagingRow[]): Promise<readonly RowGroup[]>;
 
   /**
    * Catalog phase of a page, for a target whose writer runs on its own

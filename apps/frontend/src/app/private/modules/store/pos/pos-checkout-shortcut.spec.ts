@@ -301,6 +301,94 @@ describe('POS Enter abre el cobro (R7 · Enter 1)', () => {
   });
 });
 
+/**
+ * QUI-1325 — con el selector de adiciones abierto y el foco en `body`, ni el
+ * type-to-search ni el Enter de cobro deben actuar sobre el POS de detrás.
+ * Usa el `hasAnyModalOpen` real.
+ */
+describe('POS con el selector de adiciones abierto (QUI-1325)', () => {
+  const SHELL_FLAGS = [
+    'showCartModal',
+    'customItemModalOpen',
+    'showCustomerModal',
+    'showCheckoutModal',
+    'showOrderConfirmation',
+    'showSessionOpenModal',
+    'showSessionCloseModal',
+    'showAISummaryModal',
+    'showCashMovementModal',
+    'showSessionDetailModal',
+    'showScheduleModal',
+    'showReservationModal',
+    'showLayawayConfigModal',
+    'kitchenConfirmOpen',
+    'chargeModalOpen',
+    'loading',
+    'isQuotationMode',
+    'isLayawayMode',
+    'isCharging',
+  ];
+
+  const setup = () => {
+    const optionSelector = signal<unknown>(null);
+    const focusSearch = jasmine.createSpy('focusSearch');
+    const onCheckout = jasmine.createSpy('onCheckout');
+    const catalog = (selector: () => unknown, visible: boolean) => ({
+      optionSelector: selector,
+      isVisible: () => visible,
+      consumedQuery: () => null,
+      focusSearch,
+    });
+    const pos = Object.create(PosComponent.prototype) as {
+      hasAnyModalOpen(): boolean;
+      onWindowKeydown(event: KeyboardEvent): void;
+    };
+    Object.assign(pos, {
+      ...Object.fromEntries(SHELL_FLAGS.map((flag) => [flag, () => false])),
+      cartState: () => ({ items: [{}] }),
+      productSelectionList: () => [
+        catalog(() => null, false),
+        catalog(optionSelector, true),
+      ],
+      onCheckout,
+    });
+    const press = (key: string): KeyboardEvent => {
+      const event = new KeyboardEvent('keydown', { key, cancelable: true });
+      Object.defineProperty(event, 'target', { value: document.body });
+      pos.onWindowKeydown(event);
+      return event;
+    };
+    (document.activeElement as HTMLElement | null)?.blur();
+    return { pos, optionSelector, focusSearch, onCheckout, press };
+  };
+
+  it('hasAnyModalOpen reconoce el selector abierto y cerrado', () => {
+    const { pos, optionSelector } = setup();
+    expect(pos.hasAnyModalOpen()).toBeFalse();
+    optionSelector.set({ groups: [] });
+    expect(pos.hasAnyModalOpen()).toBeTrue();
+    optionSelector.set(null);
+    expect(pos.hasAnyModalOpen()).toBeFalse();
+  });
+
+  it('abierto: escribir no busca en el catálogo y Enter no abre el cobro', () => {
+    const { optionSelector, focusSearch, onCheckout, press } = setup();
+    optionSelector.set({ groups: [] });
+    expect(press('q').defaultPrevented).toBeFalse();
+    expect(press('Enter').defaultPrevented).toBeFalse();
+    expect(focusSearch).not.toHaveBeenCalled();
+    expect(onCheckout).not.toHaveBeenCalled();
+  });
+
+  it('cerrado: ambos atajos siguen funcionando', () => {
+    const { focusSearch, onCheckout, press } = setup();
+    press('q');
+    press('Enter');
+    expect(focusSearch).toHaveBeenCalledOnceWith('q');
+    expect(onCheckout).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('trackConsumedSearch', () => {
   it('no marca nada con la cantidad inicial del carrito (carrito restaurado)', () => {
     const qty = signal(3);

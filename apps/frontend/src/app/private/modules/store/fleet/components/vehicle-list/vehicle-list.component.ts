@@ -1,13 +1,11 @@
 import { Component, input, output, signal } from '@angular/core';
-import { FormsModule } from '@angular/forms';
 
 import {
   TableColumn,
   TableAction,
   ResponsiveDataViewComponent,
   ItemListCardConfig,
-  InputsearchComponent,
-  OptionsDropdownComponent,
+  ListSearchBarComponent,
   FilterConfig,
   FilterValues,
   DropdownAction,
@@ -26,10 +24,8 @@ import {
   selector: 'app-vehicle-list',
   standalone: true,
   imports: [
-    FormsModule,
     ResponsiveDataViewComponent,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     PaginationComponent,
     EmptyStateComponent,
     CardComponent,

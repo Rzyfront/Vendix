@@ -14,7 +14,7 @@ describe('AutoEntryService.validateProductAccountCodes — regla de ingreso (S9)
     const service = new AutoEntryService(
       prisma as any,
       {} as any,
-      {} as any,
+      { findFiscalAccountingEntityId: jest.fn().mockResolvedValue(null) } as any,
       {} as any,
       {} as any,
     );

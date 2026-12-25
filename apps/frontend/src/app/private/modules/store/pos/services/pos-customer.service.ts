@@ -300,9 +300,37 @@ export class PosCustomerService {
     updates: Partial<CreatePosCustomerRequest>,
     previous?: PosCustomer | null,
   ): Observable<PosCustomer> {
+    return this.patchCustomer(`${this.apiUrl}/${id}`, id, updates, previous);
+  }
+
+  /**
+   * QUI-1255 — «Editar» del cliente desde el checkout del POS
+   * (`PATCH /store/customers/:id/quick-edit`). Misma escritura y mismo
+   * refresco local que {@link updateCustomer}; el servidor además rechaza el
+   * «Consumidor final» compartido (409 `CUST_GENERIC_READONLY_001`).
+   */
+  quickEditCustomer(
+    id: number,
+    updates: Partial<CreatePosCustomerRequest>,
+    previous?: PosCustomer | null,
+  ): Observable<PosCustomer> {
+    return this.patchCustomer(
+      `${this.apiUrl}/${id}/quick-edit`,
+      id,
+      updates,
+      previous,
+    );
+  }
+
+  private patchCustomer(
+    url: string,
+    id: number,
+    updates: Partial<CreatePosCustomerRequest>,
+    previous?: PosCustomer | null,
+  ): Observable<PosCustomer> {
     this.loading.set(true);
 
-    return this.http.patch<any>(`${this.apiUrl}/${id}`, updates).pipe(
+    return this.http.patch<any>(url, updates).pipe(
       map((response) => {
         const raw = response?.data ?? response;
         const fresh = this.mapApiCustomerToPosCustomer(raw);
@@ -370,18 +398,14 @@ export class PosCustomerService {
   ): CustomerValidationError[] {
     const errors: CustomerValidationError[] = [];
 
-    if (!request.email?.trim()) {
-      errors.push({ field: 'email', message: 'Email es requerido' });
-    } else if (!this.isValidEmail(request.email)) {
+    // QUI-1320 — only the name is required; the email is checked if given.
+    const email = request.email?.trim() ?? '';
+    if (email && !this.isValidEmail(email)) {
       errors.push({ field: 'email', message: 'Email no es válido' });
     }
 
     if (!request.first_name?.trim()) {
       errors.push({ field: 'firstName', message: 'Nombre es requerido' });
-    }
-
-    if (!request.last_name?.trim()) {
-      errors.push({ field: 'lastName', message: 'Apellido es requerido' });
     }
 
     // Document fields are optional for quick POS customer creation
@@ -395,9 +419,11 @@ export class PosCustomerService {
     }
 
     // Check for duplicate email
-    const existingCustomer = this.customers().find(
-      (c) => c.email.toLowerCase() === request.email.toLowerCase(),
-    );
+    const existingCustomer = email
+      ? this.customers().find(
+          (c) => c.email?.toLowerCase() === email.toLowerCase(),
+        )
+      : undefined;
     if (existingCustomer) {
       errors.push({
         field: 'email',
@@ -428,7 +454,7 @@ export class PosCustomerService {
 
     return {
       id: this.generateCustomerId(),
-      email: request.email.trim().toLowerCase(),
+      email: request.email?.trim().toLowerCase() ?? '',
       first_name: firstName,
       last_name: lastName,
       name: name,
@@ -448,7 +474,7 @@ export class PosCustomerService {
   }
 
   /**
-   * Lookup customer by document number across the organization
+   * Lookup customer by document number in the current store (QUI-1265)
    */
   lookupByDocument(documentNumber: string, documentType?: string): Observable<PosCustomer | null> {
     let params = new HttpParams().set('document_number', documentNumber);
@@ -495,6 +521,8 @@ export class PosCustomerService {
       // send the regime empty and the withholding flag as false.
       tax_regime: apiCustomer.tax_regime ?? null,
       is_withholding_agent: apiCustomer.is_withholding_agent,
+      contact_consent: apiCustomer.contact_consent,
+      smart_ads_consent: apiCustomer.smart_ads_consent,
       addresses: (apiCustomer.addresses || []).map((addr: any) => ({
         id: addr.id,
         address_line1: addr.address_line1,
@@ -514,6 +542,22 @@ export class PosCustomerService {
         // Branch name ("Sede Norte"): the address selector shows it in bold.
         label: addr.label ?? null,
       })),
+      // QUI-1255 — fiscal address (`type='billing'`), only sent by
+      // `GET /store/customers/:id`; the checkout quick edit prefills it.
+      billing_address: apiCustomer.billing_address
+        ? {
+            id: apiCustomer.billing_address.id,
+            address_line1: apiCustomer.billing_address.address_line1,
+            address_line2: apiCustomer.billing_address.address_line2 ?? undefined,
+            city: apiCustomer.billing_address.city,
+            state_province: apiCustomer.billing_address.state_province ?? undefined,
+            postal_code: apiCustomer.billing_address.postal_code ?? undefined,
+            country_code: apiCustomer.billing_address.country_code,
+            municipality_code: apiCustomer.billing_address.municipality_code ?? null,
+            type: 'billing',
+            is_primary: !!apiCustomer.billing_address.is_primary,
+          }
+        : undefined,
       created_at: new Date(apiCustomer.created_at),
       updated_at: new Date(apiCustomer.updated_at),
     };

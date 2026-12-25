@@ -75,7 +75,7 @@
       }
 
       a {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         text-decoration: underline;
         font-weight: 500;
 

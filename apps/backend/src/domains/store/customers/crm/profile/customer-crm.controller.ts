@@ -15,12 +15,15 @@ import { PermissionsGuard } from '../../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../../auth/decorators/permissions.decorator';
 import { ResponseService } from '@common/responses/response.service';
 import { CustomerCrmService } from './customer-crm.service';
+import { CustomerCrmOutreachService } from './customer-crm-outreach.service';
 import { CrmSegmentMembersService } from '../segments/crm-segment-members.service';
 import { CrmSegmentChangeOriginDto } from '../segments/dto/crm-segments.dto';
 import {
   CreateCrmCustomerNoteDto,
   CrmNotesQueryDto,
   CustomerCrmTimelineQueryDto,
+  OpenCustomerConversationDto,
+  SendCustomerTemplateEmailDto,
   SetCustomerTagsDto,
   UpdateCrmCustomerNoteDto,
   UpdateCustomerCrmProfileDto,
@@ -41,6 +44,10 @@ import {
  *   GET   /store/customers/:customerId/crm/notes
  *   POST  /store/customers/:customerId/crm/notes
  *   PATCH /store/customers/:customerId/crm/notes/:noteId author or see-all
+ *   POST  /store/customers/:customerId/crm/conversations  opens/reuses the
+ *     WhatsApp chat of the customer (QUI-1219, crm_inbox:manage)
+ *   POST  /store/customers/:customerId/crm/email          sends a library email
+ *     template to the customer (QUI-1219, crm_inbox:manage)
  */
 @Controller('store/customers/:customerId/crm')
 @UseGuards(PermissionsGuard)
@@ -48,8 +55,30 @@ export class CustomerCrmController {
   constructor(
     private readonly service: CustomerCrmService,
     private readonly members: CrmSegmentMembersService,
+    private readonly outreach: CustomerCrmOutreachService,
     private readonly response: ResponseService,
   ) {}
+
+  @Post('conversations')
+  @Permissions('store:crm_inbox:manage')
+  async openConversation(
+    @Param('customerId', ParseIntPipe) customerId: number,
+    @Body() _dto: OpenCustomerConversationDto,
+  ) {
+    return this.response.success(await this.outreach.openWhatsapp(customerId));
+  }
+
+  @Post('email')
+  @Permissions('store:crm_inbox:manage')
+  async sendEmail(
+    @Param('customerId', ParseIntPipe) customerId: number,
+    @Body() dto: SendCustomerTemplateEmailDto,
+  ) {
+    return this.response.success(
+      await this.outreach.sendTemplateEmail(customerId, dto.email_template_id),
+      'Correo enviado',
+    );
+  }
 
   @Get('profile')
   @Permissions('store:customers:read')
@@ -67,6 +96,12 @@ export class CustomerCrmController {
       await this.service.updateProfile(customerId, dto),
       'Perfil CRM actualizado',
     );
+  }
+
+  @Get('consents/history')
+  @Permissions('store:customers:read')
+  async consentHistory(@Param('customerId', ParseIntPipe) customerId: number) {
+    return this.response.success(await this.service.consentHistory(customerId));
   }
 
   @Get('timeline')

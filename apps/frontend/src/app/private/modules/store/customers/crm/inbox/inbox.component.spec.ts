@@ -1,13 +1,19 @@
-import { CUSTOM_ELEMENTS_SCHEMA, provideZonelessChangeDetection, signal } from '@angular/core';
+import {
+  CUSTOM_ELEMENTS_SCHEMA,
+  WritableSignal,
+  provideZonelessChangeDetection,
+  signal,
+} from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, convertToParamMap } from '@angular/router';
-import { Subject, of } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 import { ToastService } from '../../../../../../shared/components';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { CrmInboxService } from './crm-inbox.service';
 import { CrmInboxStreamService, CrmStreamSignal } from './crm-inbox-stream.service';
-import { CrmConversation } from './crm-inbox.interface';
+import { CrmAgentStateView, CrmConversation } from './crm-inbox.interface';
+import { InboxConnection, InboxFigure } from './components/inbox-header.component';
 import { InboxComponent } from './inbox.component';
 
 /**
@@ -151,5 +157,462 @@ describe('InboxComponent deep link', () => {
   it('a malformed `m` opens no email', async () => {
     await setup({ c: '3', m: 'abc' });
     expect(emailModal().isOpen).toBeFalse();
+  });
+});
+
+/**
+ * QUI-1215 r4 H5: the AI state of each chat (pause/resume and the pending
+ * permission count from the SSE) only touches the chat it belongs to.
+ */
+describe('InboxComponent AI agent state', () => {
+  const base: CrmConversation = {
+    id: 1,
+    channel: 'whatsapp',
+    contact_address: '+573000000001',
+    status: 'open',
+    customer: null,
+    assigned_user: null,
+    social_channel_id: null,
+    unread_count: 0,
+    last_message_at: null,
+    last_inbound_at: null,
+    snoozed_until: null,
+    closed_at: null,
+    created_at: '2026-12-08T15:00:00.000Z',
+    window_open: true,
+    window_expires_at: null,
+    pending_actions: 0,
+  };
+  const chatA: CrmConversation = { ...base, id: 1 };
+  const chatB: CrmConversation = { ...base, id: 2, contact_address: '+573000000002' };
+
+  const agentState = (conversationId: number, status: CrmAgentStateView['status']): CrmAgentStateView => ({
+    conversation_id: conversationId,
+    status,
+    pause_reason: null,
+    paused_by_user_id: null,
+    paused_at: null,
+    silenced_until: null,
+    human_replied_at: null,
+    resumed_at: null,
+    replies_count: 0,
+    replies_cap: null,
+    definition_id: 4,
+    last_instance_id: null,
+    handoff_summary: null,
+    handoff_to_user_id: null,
+    handed_off_at: null,
+  });
+
+  let fixture: ComponentFixture<InboxComponent>;
+  let component: InboxComponent;
+  let signals: Subject<CrmStreamSignal>;
+  let toast: { error: jasmine.Spy; success: jasmine.Spy; info: jasmine.Spy };
+  let inbox: Record<string, jasmine.Spy>;
+
+  async function settle(): Promise<void> {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await new Promise((resolve) => setTimeout(resolve));
+    fixture.detectChanges();
+  }
+
+  beforeEach(async () => {
+    signals = new Subject<CrmStreamSignal>();
+    toast = {
+      error: jasmine.createSpy('error'),
+      success: jasmine.createSpy('success'),
+      info: jasmine.createSpy('info'),
+    };
+    inbox = {
+      list: jasmine
+        .createSpy('list')
+        .and.returnValue(of({ data: [chatA, chatB], total: 2, page: 1, totalPages: 1 })),
+      stats: jasmine
+        .createSpy('stats')
+        .and.returnValue(of({ open: 2, unassigned: 0, mine: 0, unread: 0 })),
+      get: jasmine
+        .createSpy('get')
+        .and.callFake((id: number) => of(id === 1 ? chatA : chatB)),
+      messages: jasmine
+        .createSpy('messages')
+        .and.returnValue(of({ data: [], has_more: false, next_before_id: null })),
+      markRead: jasmine.createSpy('markRead').and.returnValue(of({ id: 1, unread_count: 0 })),
+      pauseAgent: jasmine.createSpy('pauseAgent'),
+      resumeAgent: jasmine.createSpy('resumeAgent'),
+    };
+    TestBed.configureTestingModule({
+      imports: [InboxComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: CrmInboxService, useValue: inbox },
+        {
+          provide: Router,
+          useValue: {
+            navigate: jasmine.createSpy('navigate').and.resolveTo(true),
+            navigateByUrl: jasmine.createSpy('navigateByUrl').and.resolveTo(true),
+          },
+        },
+        { provide: ActivatedRoute, useValue: { snapshot: { queryParamMap: convertToParamMap({ c: '1' }) } } },
+        { provide: ToastService, useValue: toast },
+        { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota' } },
+        {
+          provide: AuthFacade,
+          useValue: {
+            hasPermission: () => true,
+            isOwner: () => true,
+            userId: () => 1,
+            userStore: () => ({ id: 9 }),
+          },
+        },
+      ],
+    });
+    TestBed.overrideComponent(InboxComponent, {
+      set: {
+        imports: [],
+        schemas: [CUSTOM_ELEMENTS_SCHEMA],
+        providers: [
+          {
+            provide: CrmInboxStreamService,
+            useValue: {
+              state: signal('idle'),
+              signals: signals.asObservable(),
+              connect: jasmine.createSpy('connect'),
+              disconnect: jasmine.createSpy('disconnect'),
+            },
+          },
+        ],
+      },
+    });
+    fixture = TestBed.createComponent(InboxComponent);
+    component = fixture.componentInstance;
+    await settle();
+  });
+
+  const row = (id: number) => component['conversations']().find((c) => c.id === id);
+
+  it('an SSE with pending_actions for B while A is open only changes the row of B', async () => {
+    expect(component['selectedId']()).toBe(1);
+    signals.next({
+      kind: 'event',
+      event: { type: 'crm.conversation', conversation_id: 2, assigned_user_id: null, pending_actions: 3 },
+    });
+    expect(row(2)?.pending_actions).toBe(3);
+    expect(row(1)?.pending_actions).toBe(0);
+    expect(component['selected']()?.id).toBe(1);
+    expect(component['selected']()?.pending_actions).toBe(0);
+  });
+
+  it('an SSE with pending_actions for the open chat updates its card count too', async () => {
+    signals.next({
+      kind: 'event',
+      event: { type: 'crm.conversation', conversation_id: 1, assigned_user_id: null, pending_actions: 2 },
+    });
+    expect(row(1)?.pending_actions).toBe(2);
+    expect(component['selected']()?.pending_actions).toBe(2);
+  });
+
+  it('pausing A, switching to B and then getting the answer leaves B untouched', async () => {
+    const answer = new Subject<CrmAgentStateView>();
+    inbox['pauseAgent'].and.returnValue(answer.asObservable());
+    component['onAction']('agent-pause');
+    expect(inbox['pauseAgent']).toHaveBeenCalledWith(1);
+    await component.openConversation(2);
+    answer.next(agentState(1, 'paused'));
+    answer.complete();
+    await settle();
+    expect(component['selected']()?.id).toBe(2);
+    expect(component['selected']()?.agent_state).toBeUndefined();
+    expect(row(1)?.agent_state?.status).toBe('paused');
+    expect(row(2)?.agent_state).toBeUndefined();
+    expect(component['busy']()).toBeNull();
+  });
+
+  it('a failed pause shows an error toast and frees the buttons', async () => {
+    inbox['pauseAgent'].and.returnValue(throwError(() => new Error('boom')));
+    component['onAction']('agent-pause');
+    expect(component['busy']()).toBe('agent-pause');
+    await settle();
+    expect(toast.error).toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(component['busy']()).toBeNull();
+    expect(component['selected']()?.agent_state).toBeUndefined();
+  });
+});
+
+/** QUI-1256: the chat that was just linked shows its customer without a reload. */
+describe('InboxComponent customer of the conversation', () => {
+  const unknown: CrmConversation = {
+    id: 2,
+    channel: 'whatsapp',
+    contact_address: '+573005551234',
+    status: 'open',
+    customer: null,
+    assigned_user: null,
+    social_channel_id: null,
+    unread_count: 0,
+    last_message_at: null,
+    last_inbound_at: null,
+    snoozed_until: null,
+    closed_at: null,
+    created_at: '2026-12-15T15:00:00.000Z',
+    window_open: true,
+    window_expires_at: null,
+    last_message_preview: { text: 'Hola', direction: 'inbound' } as CrmConversation['last_message_preview'],
+  };
+  const other: CrmConversation = { ...unknown, id: 9, contact_address: '+573009998877' };
+  const linked: CrmConversation = {
+    ...unknown,
+    last_message_preview: undefined,
+    customer: { id: 90, first_name: 'Laura', last_name: 'Gómez' },
+  };
+
+  let fixture: ComponentFixture<InboxComponent>;
+  let component: InboxComponent;
+  let list: jasmine.Spy;
+
+  async function setup(permissions: string[], owner = false): Promise<void> {
+    list = jasmine
+      .createSpy('list')
+      .and.returnValue(of({ data: [unknown, other], total: 2, page: 1, totalPages: 1 }));
+    TestBed.configureTestingModule({
+      imports: [InboxComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        {
+          provide: CrmInboxService,
+          useValue: {
+            list,
+            stats: () => of({ open: 2, unassigned: 0, mine: 0, unread: 0 }),
+            get: () => of(unknown),
+            messages: () => of({ data: [], has_more: false, next_before_id: null }),
+            markRead: () => of({ id: 2, unread_count: 0 }),
+          },
+        },
+        {
+          provide: Router,
+          useValue: { navigate: () => Promise.resolve(true), navigateByUrl: () => Promise.resolve(true) },
+        },
+        { provide: ActivatedRoute, useValue: { snapshot: { queryParamMap: convertToParamMap({ c: '2' }) } } },
+        { provide: ToastService, useValue: { error: () => undefined } },
+        { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota' } },
+        {
+          provide: AuthFacade,
+          useValue: {
+            hasPermission: (permission: string) => permissions.includes(permission),
+            isOwner: () => owner,
+            userId: () => 1,
+            userStore: () => ({ id: 10 }),
+          },
+        },
+      ],
+    });
+    TestBed.overrideComponent(InboxComponent, {
+      set: {
+        imports: [],
+        schemas: [CUSTOM_ELEMENTS_SCHEMA],
+        providers: [
+          {
+            provide: CrmInboxStreamService,
+            useValue: { state: signal('idle'), signals: new Subject().asObservable(), connect: () => undefined },
+          },
+        ],
+      },
+    });
+    fixture = TestBed.createComponent(InboxComponent);
+    component = fixture.componentInstance;
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await new Promise((resolve) => setTimeout(resolve));
+    fixture.detectChanges();
+  }
+
+  const thread = () =>
+    (fixture.nativeElement as HTMLElement).querySelector('app-crm-conversation-thread') as HTMLElement & {
+      conversation: CrmConversation;
+      canCreateCustomer: boolean;
+    };
+
+  it('«Crear cliente» needs the permissions to create customers and to manage the inbox', async () => {
+    await setup(['store:crm_inbox:manage', 'store:customers:create']);
+    expect(thread().canCreateCustomer).toBeTrue();
+  });
+
+  it('without the permission to create customers the action is not offered', async () => {
+    await setup(['store:crm_inbox:manage']);
+    expect(thread().canCreateCustomer).toBeFalse();
+  });
+
+  it('without managing the inbox the action is not offered either', async () => {
+    await setup(['store:crm_inbox:read', 'store:customers:create']);
+    expect(thread().canCreateCustomer).toBeFalse();
+  });
+
+  it('the owner always has it', async () => {
+    await setup([], true);
+    expect(thread().canCreateCustomer).toBeTrue();
+  });
+
+  it('a linked chat changes in the thread and in its row, and keeps its preview', async () => {
+    await setup([], true);
+    component['onCustomerChanged'](linked);
+    fixture.detectChanges();
+    expect(thread().conversation.customer?.id).toBe(90);
+    const rows = component['conversations']();
+    expect(rows.find((row) => row.id === 2)?.customer?.id).toBe(90);
+    expect(rows.find((row) => row.id === 2)?.last_message_preview?.text).toBe('Hola');
+    expect(rows.find((row) => row.id === 9)?.customer).toBeNull();
+  });
+
+  it('a chat linked after leaving it only changes its row', async () => {
+    await setup([], true);
+    component['onCustomerChanged']({ ...other, customer: linked.customer });
+    expect(component['selected']()?.id).toBe(2);
+    expect(component['selected']()?.customer).toBeNull();
+    expect(component['conversations']().find((row) => row.id === 9)?.customer?.id).toBe(90);
+  });
+});
+
+/** QUI-1338: the figures live in the header line, not in cards. */
+describe('InboxComponent compact header (QUI-1338)', () => {
+  type Header = HTMLElement & {
+    figures: InboxFigure[];
+    connection: InboxConnection | null;
+    minimal: boolean;
+    summary: string;
+  };
+  let fixture: ComponentFixture<InboxComponent>;
+  let host: HTMLElement;
+  let list: jasmine.Spy;
+  let stats: jasmine.Spy;
+  let state: WritableSignal<string>;
+  let signals: Subject<CrmStreamSignal>;
+
+  async function settle(ms = 0): Promise<void> {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await new Promise((resolve) => setTimeout(resolve, ms));
+    fixture.detectChanges();
+  }
+
+  async function setup(
+    options: { canAssign?: boolean; c?: string; statsFail?: boolean } = {},
+  ): Promise<void> {
+    state = signal('open');
+    signals = new Subject<CrmStreamSignal>();
+    list = jasmine
+      .createSpy('list')
+      .and.returnValue(of({ data: [], total: 0, page: 1, totalPages: 1 }));
+    stats = jasmine
+      .createSpy('stats')
+      .and.returnValue(
+        options.statsFail
+          ? throwError(() => new Error('down'))
+          : of({ open: 12, unassigned: 3, mine: 1, unread: 5 }),
+      );
+    TestBed.configureTestingModule({
+      imports: [InboxComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        {
+          provide: CrmInboxService,
+          useValue: {
+            list,
+            stats,
+            get: () => throwError(() => new Error('down')),
+            messages: () => of({ data: [], has_more: false, next_before_id: null }),
+          },
+        },
+        { provide: Router, useValue: { navigate: () => Promise.resolve(true) } },
+        {
+          provide: ActivatedRoute,
+          useValue: { snapshot: { queryParamMap: convertToParamMap(options.c ? { c: options.c } : {}) } },
+        },
+        { provide: ToastService, useValue: { error: () => undefined } },
+        { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota' } },
+        {
+          provide: AuthFacade,
+          useValue: {
+            hasPermission: (permission: string) =>
+              permission === 'store:crm_inbox:assign' && (options.canAssign ?? true),
+            isOwner: () => false,
+            userId: () => 1,
+            userStore: () => ({ id: 77 }),
+          },
+        },
+      ],
+    });
+    TestBed.overrideComponent(InboxComponent, {
+      set: {
+        imports: [],
+        schemas: [CUSTOM_ELEMENTS_SCHEMA],
+        providers: [
+          {
+            provide: CrmInboxStreamService,
+            useValue: { state, signals: signals.asObservable(), connect: () => undefined },
+          },
+        ],
+      },
+    });
+    fixture = TestBed.createComponent(InboxComponent);
+    host = fixture.nativeElement as HTMLElement;
+    await settle();
+  }
+
+  const header = () => host.querySelector('app-crm-inbox-header') as Header;
+  const texts = () => header().figures.map((figure) => `${figure.value} ${figure.label}`);
+
+  it('has no figure cards: the header line shows them', async () => {
+    await setup();
+    expect(host.querySelector('app-stats')).toBeNull();
+    expect(host.querySelector('.stats-container')).toBeNull();
+    expect(texts()).toEqual(['12 abiertas', '3 sin asignar', '1 mía', '5 sin leer']);
+  });
+
+  it('«sin asignar» only shows to whoever can assign', async () => {
+    await setup({ canAssign: false });
+    expect(texts()).toEqual(['12 abiertas', '1 mía', '5 sin leer']);
+  });
+
+  it('the figures that filtered keep filtering, and «sin leer» stays informative', async () => {
+    await setup();
+    expect(header().figures.map((figure) => figure.clickable)).toEqual([true, true, true, false]);
+    for (const id of ['open', 'unassigned', 'mine'] as const) {
+      fixture.componentInstance['onFigure'](id);
+      await settle();
+      expect(fixture.componentInstance['filter']()).toBe(id);
+      expect(header().figures.filter((figure) => figure.active).map((figure) => figure.id)).toEqual([id]);
+    }
+    expect(list).toHaveBeenCalledTimes(4);
+  });
+
+  it('the figures follow the live events', async () => {
+    await setup();
+    stats.and.returnValue(of({ open: 13, unassigned: 4, mine: 1, unread: 6 }));
+    signals.next({ kind: 'resync' } as CrmStreamSignal);
+    await settle(450);
+    expect(texts()).toEqual(['13 abiertas', '4 sin asignar', '1 mía', '6 sin leer']);
+  });
+
+  it('figures that did not load read «—», never 0', async () => {
+    await setup({ statsFail: true });
+    expect(header().figures.map((figure) => figure.value)).toEqual(['—', '—', '—', '—']);
+  });
+
+  it('tells the state of the live connection', async () => {
+    await setup();
+    expect(header().connection).toEqual({ label: 'En vivo', live: true });
+    state.set('reconnecting');
+    await settle();
+    expect(header().connection).toEqual({ label: 'Reconectando…', live: false });
+  });
+
+  it('with a chat open the header goes minimal and keeps the unread count', async () => {
+    await setup({ c: '3' });
+    expect(header().minimal).toBeTrue();
+    expect(header().summary).toBe('5 sin leer');
+    fixture.componentInstance['deselect']();
+    await settle();
+    expect(header().minimal).toBeFalse();
   });
 });

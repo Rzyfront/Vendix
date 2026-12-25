@@ -12,7 +12,7 @@ import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { filter, map, startWith } from 'rxjs/operators';
 
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
-import { FiscalArea } from '../../../core/models/fiscal-status.model';
+import { canManageFiscal, FiscalArea } from '../../../core/models/fiscal-status.model';
 import { FiscalModuleNoticeComponent } from '../../../shared/components/fiscal-module-notice/fiscal-module-notice.component';
 import { FiscalManagementPanelComponent } from '../../../shared/components/fiscal-management-panel/fiscal-management-panel.component';
 import {
@@ -44,54 +44,57 @@ interface TabDefinition {
 const TAB_DEFINITIONS: TabDefinition[] = [
   {
     id: 'dashboard',
-    label: 'Dashboard',
+    label: 'Resumen',
     shortLabel: 'Inicio',
     icon: 'layout-dashboard',
     routeSuffix: 'dashboard',
   },
   {
     id: 'identity',
-    label: 'Identidad',
+    label: 'Identidad fiscal',
     shortLabel: 'Ident.',
     icon: 'landmark',
     routeSuffix: 'identity',
   },
   {
     id: 'obligations',
-    label: 'Obligaciones',
-    shortLabel: 'Oblig.',
+    label: 'Calendario de impuestos',
+    shortLabel: 'Calend.',
     icon: 'calendar-days',
     routeSuffix: 'obligations',
   },
   {
     id: 'declarations',
-    label: 'Declaraciones',
+    label: 'Declaraciones por presentar',
     shortLabel: 'Decl.',
     icon: 'file-spreadsheet',
     routeSuffix: 'declarations',
   },
   {
     id: 'close',
-    label: 'Cierre',
+    label: 'Cierre del mes',
     shortLabel: 'Cierre',
     icon: 'check-square',
     routeSuffix: 'close',
   },
   {
     id: 'audit',
-    label: 'Auditoría',
-    shortLabel: 'Audit.',
+    label: 'Historial y soportes',
+    shortLabel: 'Historial',
     icon: 'shield-check',
     routeSuffix: 'audit',
   },
   {
     id: 'rules',
-    label: 'Reglas',
-    shortLabel: 'Reglas',
+    label: 'Tarifas y topes del año',
+    shortLabel: 'Tarifas',
     icon: 'file-text',
     routeSuffix: 'rules',
   },
 ];
+
+/** C6 (Parte C): botón «Configuración fiscal» del header. */
+const FISCAL_SETTINGS_ACTION_ID = 'fiscal-settings';
 
 /** Prefijo absoluto donde el shell está montado, según el `fiscalApiScope`. */
 function basePrefixForScope(scope: FiscalApiScope): string {
@@ -283,10 +286,26 @@ export class FiscalCoreShellComponent {
     // is visible (Obligaciones). Elsewhere (e.g. Identidad) it was a dead
     // button, so it is not offered.
     const showGenerate = this.activeTabId() === 'obligations';
-    return this.headerActionsList().filter(
+    const actions = this.headerActionsList().filter(
       (action) => action.id !== 'generate-obligations' || showGenerate,
     );
+    // C6 (Parte C) — «Asistente fiscal» sale del menú: Operación fiscal es la
+    // entrada de vuelta a Activación (solo quien puede gestionar lo fiscal).
+    if (this.scope() !== 'platform' && this.canManage()) {
+      actions.push({
+        id: FISCAL_SETTINGS_ACTION_ID,
+        label: 'Configuración fiscal',
+        variant: 'outline',
+        icon: 'list-checks',
+      });
+    }
+    return actions;
   });
+
+  /** Mismo criterio que `fiscal-module-notice.component.ts`. */
+  private readonly canManage = computed<boolean>(
+    () => this.authFacade.isOwner() || canManageFiscal(this.authFacade),
+  );
 
   /**
    * Active tab id derived from the current router URL. Lets the
@@ -352,6 +371,10 @@ export class FiscalCoreShellComponent {
   }
 
   onActionClicked(actionId: string): void {
+    if (actionId === FISCAL_SETTINGS_ACTION_ID) {
+      void this.router.navigateByUrl('/admin/fiscal/activation');
+      return;
+    }
     if (this.showActivationPanel()) return;
     this.headerActionsBus.trigger(actionId);
   }

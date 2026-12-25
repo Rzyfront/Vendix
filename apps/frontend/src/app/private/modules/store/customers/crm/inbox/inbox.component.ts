@@ -13,8 +13,6 @@ import { HttpErrorResponse } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import {
   EmptyStateComponent,
-  StatsComponent,
-  StickyHeaderComponent,
   ToastService,
 } from '../../../../../../shared/components';
 import type { StickyHeaderActionButton } from '../../../../../../shared/components';
@@ -24,18 +22,14 @@ import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { CrmInboxService } from './crm-inbox.service';
 import { CrmInboxStreamService, CrmStreamSignal } from './crm-inbox-stream.service';
 import {
+  CrmAgentStateView,
   CrmConversation,
   CrmConversationStats,
   CrmConversationsQuery,
   CrmEmailResendResult,
   CrmMessage,
 } from './crm-inbox.interface';
-import {
-  INBOX_TABS,
-  SENT_EMAILS_ROUTE,
-  inboxQuery,
-  mergeMessages,
-} from './crm-inbox.utils';
+import { figureLabel, inboxQuery, mergeMessages } from './crm-inbox.utils';
 import { CrmInboxFiltersState } from './crm-inbox-filters.state';
 import {
   ConversationListComponent,
@@ -45,6 +39,12 @@ import {
   ConversationThreadComponent,
   ThreadAction,
 } from './components/conversation-thread.component';
+import {
+  InboxConnection,
+  InboxFigure,
+  InboxHeaderComponent,
+} from './components/inbox-header.component';
+import { FillScreenDirective } from './fill-screen.directive';
 import { AssignConversationModalComponent } from './components/assign-conversation-modal.component';
 import { EmailDetailModalComponent } from './components/email-detail-modal.component';
 import { EmailChannelSettingsModalComponent } from './components/email-channel-settings-modal.component';
@@ -66,10 +66,11 @@ const REFRESH_DEBOUNCE_MS = 400;
   selector: 'app-crm-inbox',
   standalone: true,
   providers: [CrmInboxStreamService],
+  hostDirectives: [FillScreenDirective],
+  host: { class: 'block w-full overflow-hidden' },
   imports: [
     EmptyStateComponent,
-    StatsComponent,
-    StickyHeaderComponent,
+    InboxHeaderComponent,
     ConversationListComponent,
     ConversationThreadComponent,
     AssignConversationModalComponent,
@@ -77,69 +78,21 @@ const REFRESH_DEBOUNCE_MS = 400;
     EmailChannelSettingsModalComponent,
     QuickRepliesManagerModalComponent,
   ],
-  styles: [
-    `
-      .inbox-panes {
-        /* Header with tabs, stats and margins (QUI-1198 adds the tabs row). */
-        height: calc(100dvh - 14rem);
-        min-height: 28rem;
-      }
-    `,
-  ],
   template: `
-    <section class="w-full">
-      <app-sticky-header
-        title="Bandeja"
-        subtitle="Conversaciones de WhatsApp, SMS y correo con tus clientes."
-        icon="inbox"
-        [tabs]="tabs"
-        activeTab="conversations"
-        tabsAriaLabel="Vista de la Bandeja"
+    <section class="flex h-full min-h-0 w-full flex-col pb-1 md:pb-2">
+      <app-crm-inbox-header
+        view="conversations"
+        [figures]="figures()"
         [actions]="headerActions()"
-        (tabChanged)="onTab($event)"
+        [connection]="connection()"
+        [minimal]="showThread()"
+        [summary]="unreadSummary()"
+        (figureClicked)="onFigure($event)"
         (actionClicked)="onHeaderAction($event)"
-      ></app-sticky-header>
-
-      <div class="stats-container mb-4">
-        <app-stats
-          title="Abiertas"
-          [value]="stats()?.open ?? 0"
-          iconName="message-circle"
-          [loading]="statsLoading()"
-          [clickable]="true"
-          (click)="filter.set('open')"
-        ></app-stats>
-        @if (canAssign()) {
-          <app-stats
-            title="Sin asignar"
-            [value]="stats()?.unassigned ?? 0"
-            iconName="user-x"
-            iconBgColor="bg-warning/10"
-            iconColor="text-warning"
-            [loading]="statsLoading()"
-            [clickable]="true"
-            (click)="filter.set('unassigned')"
-          ></app-stats>
-        }
-        <app-stats
-          title="Mías"
-          [value]="stats()?.mine ?? 0"
-          iconName="user-check"
-          [loading]="statsLoading()"
-          [clickable]="true"
-          (click)="filter.set('mine')"
-        ></app-stats>
-        <app-stats
-          title="Sin leer"
-          [value]="stats()?.unread ?? 0"
-          iconName="inbox"
-          [smallText]="streamLabel()"
-          [loading]="statsLoading()"
-        ></app-stats>
-      </div>
+      ></app-crm-inbox-header>
 
       <div
-        class="inbox-panes flex overflow-hidden rounded-2xl border border-[var(--color-border)] bg-surface"
+        class="flex min-h-0 flex-1 overflow-hidden rounded-2xl border border-[var(--color-border)] bg-surface"
       >
         <aside
           class="min-h-0 w-full flex-col border-[var(--color-border)] lg:flex lg:w-96 lg:shrink-0 lg:border-r"
@@ -185,12 +138,16 @@ const REFRESH_DEBOUNCE_MS = 400;
               [error]="messagesError()"
               [canReply]="canReply()"
               [canAssign]="canAssign()"
+              [canCreateCustomer]="canCreateCustomer()"
               [busy]="busy()"
+              [condensed]="keyboardOpen()"
               (back)="deselect()"
               (retry)="openConversation(conversation.id)"
               (loadOlder)="loadOlder()"
               (action)="onAction($event)"
               (sent)="onSent($event)"
+              (agentChanged)="onAgentChanged()"
+              (customerChanged)="onCustomerChanged($event)"
               (openEmail)="openEmail($event)"
             ></app-crm-conversation-thread>
           } @else if (selectedId() !== null && detailError()) {
@@ -257,11 +214,9 @@ export class InboxComponent {
   private readonly destroyRef = inject(DestroyRef);
   protected readonly auth = inject(AuthFacade);
   private readonly settings = inject(StoreSettingsFacade);
+  protected readonly keyboardOpen = inject(FillScreenDirective).keyboardOpen;
   /** Days of the date filter are store days, like the API reads them (r9 H11). */
   protected readonly timezone = computed(() => this.settings.timezone());
-
-  /** «Conversaciones» and «Correos enviados» (QUI-1198). */
-  protected readonly tabs = INBOX_TABS;
 
   // List
   protected readonly filter = signal<InboxFilter>('all');
@@ -312,6 +267,12 @@ export class InboxComponent {
     () =>
       this.auth.hasPermission('store:crm_inbox:assign') || this.auth.isOwner(),
   );
+  /** QUI-1256 · «Crear cliente» needs both permissions, like the API. */
+  protected readonly canCreateCustomer = computed(
+    () =>
+      this.canReply() &&
+      (this.auth.hasPermission('store:customers:create') || this.auth.isOwner()),
+  );
   protected readonly showThread = computed(() => this.selectedId() !== null);
   /** The reply-to-inbox switch is a store setting (D45). */
   protected readonly canConfigureEmail = computed(
@@ -319,17 +280,51 @@ export class InboxComponent {
       this.auth.hasPermission('store:settings:update') || this.auth.isOwner(),
   );
 
-  protected readonly streamLabel = computed(() => {
+  protected readonly connection = computed<InboxConnection | null>(() => {
     switch (this.stream.state()) {
       case 'open':
-        return 'En vivo';
+        return { label: 'En vivo', live: true };
       case 'reconnecting':
-        return 'Reconectando…';
+        return { label: 'Reconectando…', live: false };
       case 'connecting':
-        return 'Conectando…';
+        return { label: 'Conectando…', live: false };
       default:
-        return '';
+        return null;
     }
+  });
+
+  /** QUI-1338 · The figures of the header line; the same ones filter as before. */
+  protected readonly figures = computed<InboxFigure[]>(() => {
+    const stats = this.stats();
+    const figure = (
+      id: keyof CrmConversationStats,
+      one: string,
+      many: string,
+      hint = '',
+    ): InboxFigure => {
+      // Not loaded is «—», never a 0 that reads as «none».
+      const value = stats?.[id] ?? (this.statsLoading() ? '…' : '—');
+      return {
+        id,
+        value,
+        label: figureLabel(value, one, many),
+        clickable: hint !== '',
+        active: this.filter() === id,
+        hint,
+      };
+    };
+    return [
+      figure('open', 'abierta', 'abiertas', 'Ver las conversaciones abiertas'),
+      ...(this.canAssign()
+        ? [figure('unassigned', 'sin asignar', 'sin asignar', 'Ver las conversaciones sin asignar')]
+        : []),
+      figure('mine', 'mía', 'mías', 'Ver mis conversaciones'),
+      figure('unread', 'sin leer', 'sin leer'),
+    ];
+  });
+  protected readonly unreadSummary = computed(() => {
+    const unread = this.stats()?.unread ?? 0;
+    return unread > 0 ? `${unread} sin leer` : '';
   });
 
   protected readonly headerActions = computed<StickyHeaderActionButton[]>(() => [
@@ -401,8 +396,8 @@ export class InboxComponent {
     });
   }
 
-  protected onTab(id: string): void {
-    if (id === 'emails') void this.router.navigateByUrl(SENT_EMAILS_ROUTE);
+  protected onFigure(id: string): void {
+    if (id === 'open' || id === 'unassigned' || id === 'mine') this.filter.set(id);
   }
 
   protected onHeaderAction(id: string): void {
@@ -635,6 +630,20 @@ export class InboxComponent {
       case 'close':
         void this.runAction('close', () => firstValueFrom(this.inbox.close(id)), 'Conversación cerrada');
         return;
+      case 'agent-pause':
+        void this.runAgentAction(
+          'agent-pause',
+          () => firstValueFrom(this.inbox.pauseAgent(id)),
+          'IA en pausa en este chat',
+        );
+        return;
+      case 'agent-resume':
+        void this.runAgentAction(
+          'agent-resume',
+          () => firstValueFrom(this.inbox.resumeAgent(id)),
+          'IA retomada en este chat',
+        );
+        return;
       case 'reopen':
         void this.runAction('reopen', () => firstValueFrom(this.inbox.reopen(id)), 'Conversación reabierta');
         return;
@@ -673,6 +682,55 @@ export class InboxComponent {
     }
   }
 
+  /** QUI-1215 · Pause or resume the AI of the chat, then refresh its state. */
+  private async runAgentAction(
+    action: ThreadAction,
+    request: () => Promise<CrmAgentStateView>,
+    success: string,
+  ): Promise<void> {
+    this.busy.set(action);
+    try {
+      const state = await request();
+      this.patchAgentState(state);
+      this.toast.success(success);
+      this.scheduleRefresh();
+    } catch (error) {
+      this.toast.error(parseApiError(error).userMessage);
+    } finally {
+      this.busy.set(null);
+    }
+  }
+
+  private patchAgentState(state: CrmAgentStateView): void {
+    const id = state.conversation_id;
+    const current = this.selected();
+    if (current?.id === id) this.selected.set({ ...current, agent_state: state });
+    this.conversations.update((list) =>
+      list.map((c) => (c.id === id ? { ...c, agent_state: state } : c)),
+    );
+  }
+
+  /** An AI action was approved or rejected: re-read the chat and the list. */
+  protected onAgentChanged(): void {
+    this.pendingThreadRefresh = true;
+    this.scheduleRefresh();
+  }
+
+  /** QUI-1256 · The chat has a customer now: name and profile link, no reload. */
+  protected onCustomerChanged(conversation: CrmConversation): void {
+    if (this.selectedId() === conversation.id) this.selected.set(conversation);
+    this.patchRow(conversation);
+    this.scheduleRefresh();
+  }
+
+  private patchPending(id: number, count: number): void {
+    const current = this.selected();
+    if (current?.id === id) this.selected.set({ ...current, pending_actions: count });
+    this.conversations.update((list) =>
+      list.map((c) => (c.id === id ? { ...c, pending_actions: count } : c)),
+    );
+  }
+
   private async markRead(id: number, quiet: boolean): Promise<void> {
     if (!quiet) this.busy.set('read');
     try {
@@ -705,8 +763,14 @@ export class InboxComponent {
   private onStream(signal: CrmStreamSignal): void {
     if (signal.kind === 'resync') {
       this.pendingThreadRefresh = true;
-    } else if (signal.event.conversation_id === this.selectedId()) {
-      this.pendingThreadRefresh = true;
+    } else {
+      const event = signal.event;
+      if (typeof event.pending_actions === 'number') {
+        this.patchPending(event.conversation_id, event.pending_actions);
+      }
+      if (event.conversation_id === this.selectedId()) {
+        this.pendingThreadRefresh = true;
+      }
     }
     this.scheduleRefresh();
   }

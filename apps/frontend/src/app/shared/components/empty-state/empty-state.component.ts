@@ -180,7 +180,7 @@ import { IconComponent } from '../icon/icon.component';
       }
 
       .empty-state-link {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         font-size: 0.875rem;
         font-weight: 600;
         text-decoration: underline;

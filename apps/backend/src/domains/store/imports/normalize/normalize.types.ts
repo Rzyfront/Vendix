@@ -90,6 +90,8 @@ export type NormalizeSkipReason =
   | 'blank'
   /** «Total», «Subtotal», «Gran total»… with figures. */
   | 'total'
+  /** One-cell text after the data («Generado por…»). */
+  | 'footer'
   /** The header repeated (page breaks of an export). */
   | 'repeated_header';
 
@@ -218,6 +220,8 @@ export interface NormalizedTable {
   header_source: 'detected' | 'given' | 'positional';
   /** 1-based source row of the detected header; `null` otherwise. */
   header_row_number: number | null;
+  /** Row of the group titles joined to the header; `null` without one. */
+  header_band_row_number: number | null;
   columns: NormalizedColumn[];
   rows: NormalizedRow[];
   skipped: NormalizeSkippedRow[];

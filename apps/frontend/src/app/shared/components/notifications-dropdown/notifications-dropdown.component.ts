@@ -142,6 +142,14 @@ export class NotificationsDropdownComponent {
 
   private getRouteForNotification(n: AppNotification): string | null {
     const d = n.data;
+    // QUI-1351 — quien maneja caja sin acceso a Mesas confirma desde la orden.
+    if (
+      (n.type === 'table_payment_pending' || n.type === 'table_payment_confirmed') &&
+      d?.order_id &&
+      !this.authFacade.hasPermission('store:table_sessions:read')
+    ) {
+      return `/admin/orders/${d.order_id}`;
+    }
     const explicitRoute = this.getSafeRoute(d?.route ?? d?.url);
     if (explicitRoute) return explicitRoute;
 

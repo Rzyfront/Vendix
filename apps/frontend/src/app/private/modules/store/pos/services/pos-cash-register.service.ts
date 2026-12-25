@@ -248,7 +248,71 @@ export interface CashSessionCloseReport {
     cancelled?: { count: number; total: number };
   };
   integrity?: { sales_match: boolean; notes: string[] };
+  /** QUI-1288 — solo con «Incluir productos vendidos en el cierre» activa. */
+  products_sold?: {
+    rows: { name: string; unit: string | null; net_quantity: number; net_amount: number }[];
+    /** `net_quantity` null cuando las filas mezclan unidades (und y kg). */
+    totals: { net_quantity: number | null; net_amount: number };
+  };
   generated_at: string;
+}
+
+/** QUI-1288 — una fila de «Productos vendidos» de la sesión (producto + variante). */
+export interface SessionProductRow {
+  row_key: string;
+  product_id: number | null;
+  product_variant_id: number | null;
+  product_name: string;
+  variant_name: string | null;
+  sku: string | null;
+  /** Unidad de los productos por peso; null = unidades. */
+  unit: string | null;
+  sold_quantity: number;
+  returned_quantity: number;
+  net_quantity: number;
+  gross_amount: number;
+  discount_amount: number;
+  tax_amount: number;
+  net_amount: number;
+  sold_amount: number;
+  returned_amount: number;
+}
+
+export type SessionProductTotals = Omit<
+  SessionProductRow,
+  'row_key' | 'product_id' | 'product_variant_id' | 'product_name' | 'variant_name' | 'sku' | 'unit'
+> & {
+  /** true si las filas mezclan unidades: las cantidades totales no se muestran. */
+  mixed_units: boolean;
+};
+
+export type SessionProductReconciliationKind =
+  | 'registered_here_not_collected'
+  | 'collected_here_registered_elsewhere'
+  | 'fully_refunded_orders'
+  | 'service_deposit_orders'
+  | 'other';
+
+export interface SessionProductsResult {
+  session: { id: number; status: string; register: { id: number; name: string } | null };
+  rows: SessionProductRow[];
+  visible_totals: SessionProductTotals;
+  totals: SessionProductTotals;
+  orders_count: number;
+  reconciliation: {
+    close_sales_amount: number;
+    products_sold_amount: number;
+    difference: number;
+    matches: boolean;
+    causes: { kind: SessionProductReconciliationKind; count: number; amount: number }[];
+  };
+}
+
+export type SessionProductSort = 'quantity_desc' | 'quantity_asc' | 'amount_desc' | 'amount_asc';
+
+export interface SessionProductsQuery {
+  search?: string;
+  sort?: SessionProductSort;
 }
 
 export interface CashReportConsolidatedRow {
@@ -558,6 +622,38 @@ export class PosCashRegisterService {
     return this.http
       .get<any>(`${this.baseUrl}/sessions/${session_id}/close-report`)
       .pipe(map((res) => res.data));
+  }
+
+  /** QUI-1288 — productos vendidos en la sesión (búsqueda y orden en servidor). */
+  getSessionProducts(
+    session_id: number,
+    query: SessionProductsQuery = {},
+  ): Observable<SessionProductsResult> {
+    return this.http
+      .get<{ data: SessionProductsResult }>(
+        `${this.baseUrl}/sessions/${session_id}/products`,
+        { params: this.productsParams(query) },
+      )
+      .pipe(map((res) => res.data));
+  }
+
+  /** QUI-1288 — Excel de «Productos vendidos» con la misma búsqueda y orden. */
+  exportSessionProducts(
+    session_id: number,
+    query: SessionProductsQuery = {},
+  ): Observable<Blob> {
+    return this.http.get(
+      `${this.baseUrl}/sessions/${session_id}/products/export`,
+      { params: this.productsParams(query), responseType: 'blob' },
+    );
+  }
+
+  private productsParams(query: SessionProductsQuery): Record<string, string> {
+    const params: Record<string, string> = {};
+    const search = query.search?.trim();
+    if (search) params['search'] = search;
+    if (query.sort) params['sort'] = query.sort;
+    return params;
   }
 
   /** Suspend the active session */

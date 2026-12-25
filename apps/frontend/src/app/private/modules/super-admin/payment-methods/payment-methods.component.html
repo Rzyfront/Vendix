@@ -8,78 +8,59 @@
   <!-- Main Content Card -->
   <app-card [padding]="false" overflow="hidden">
     <!-- Table Header (Title, Description, Controls) -->
-    <div
-      class="p-2 md:px-6 md:py-4 border-b border-[var(--color-border)] flex flex-col sm:flex-row gap-4 items-start sm:items-center justify-between"
+    <app-list-search-bar
+      offset="none"
+      label="Métodos de pago"
+      [total]="totalItems()"
+      itemsName="métodos"
+      placeholder="Buscar métodos..."
+      (searchChange)="onSearchChange($event)"
+      [showOptions]="false"
     >
-      <!-- Left: Title & Description -->
-      <div class="flex-1 min-w-0">
-        <h3 class="text-lg font-semibold text-text-primary">
-          Listado de Métodos de Pago
-        </h3>
-        <p class="hidden sm:block text-xs text-text-secondary mt-0.5">
-          Gestiona los métodos de pago disponibles en la plataforma
-        </p>
+      <!-- Filter Tipo -->
+      <div class="order-last w-[calc(50%-0.25rem)] md:order-none md:w-32 lg:w-44">
+        <app-selector
+          placeholder="Todos los Tipos"
+          [options]="paymentMethodTypes"
+          [formControl]="$any(filterForm.get('type'))"
+          size="sm"
+          variant="outline"
+        ></app-selector>
       </div>
 
-      <!-- Right: Controls (Search, Filters, Actions) -->
-      <div
-        class="flex flex-col sm:flex-row items-stretch sm:items-center gap-4 w-full sm:w-auto"
-      >
-        <!-- Search -->
-        <div class="w-full sm:w-60">
-          <app-inputsearch
-            placeholder="Buscar métodos..."
-            (searchChange)="onSearchChange($event)"
-            size="sm"
-          >
-          </app-inputsearch>
-        </div>
-
-        <!-- Filter Tipo -->
-        <div class="w-full sm:w-48">
-          <app-selector
-            placeholder="Todos los Tipos"
-            [options]="paymentMethodTypes"
-            [formControl]="$any(filterForm.get('type'))"
-            size="sm"
-            variant="outline"
-          ></app-selector>
-        </div>
-
-        <!-- Filter Estado -->
-        <div class="w-full sm:w-48">
-          <app-selector
-            placeholder="Todos los Estados"
-            [options]="activeStates"
-            [formControl]="$any(filterForm.get('is_active'))"
-            size="sm"
-            variant="outline"
-          ></app-selector>
-        </div>
-
-        <div class="flex gap-2 items-center sm:ml-auto">
-          <app-button
-            variant="outline"
-            size="sm"
-            (clicked)="refreshPaymentMethods()"
-            [disabled]="isLoading()"
-            title="Actualizar"
-          >
-            <app-icon name="refresh" [size]="16" slot="icon" ></app-icon>
-          </app-button>
-          <app-button
-            variant="primary"
-            size="sm"
-            (clicked)="createPaymentMethod()"
-            title="Nuevo Método"
-          >
-            <app-icon name="plus" [size]="16" slot="icon" ></app-icon>
-            <span class="hidden sm:inline">Nuevo Método</span>
-            <span class="sm:hidden">Nuevo</span>
-          </app-button>
-        </div>
+      <!-- Filter Estado -->
+      <div class="order-last w-[calc(50%-0.25rem)] md:order-none md:w-32 lg:w-44">
+        <app-selector
+          placeholder="Todos los Estados"
+          [options]="activeStates"
+          [formControl]="$any(filterForm.get('is_active'))"
+          size="sm"
+          variant="outline"
+        ></app-selector>
       </div>
-    </div>
+
+      <div class="flex gap-2 items-center">
+        <app-button
+          variant="outline"
+          size="sm"
+          (clicked)="refreshPaymentMethods()"
+          [disabled]="isLoading()"
+          title="Actualizar"
+        >
+          <app-icon name="refresh" [size]="16" slot="icon" ></app-icon>
+        </app-button>
+        <app-button
+          variant="primary"
+          size="sm"
+          (clicked)="createPaymentMethod()"
+          title="Nuevo Método"
+        >
+          <app-icon name="plus" [size]="16" slot="icon" ></app-icon>
+          <span class="hidden sm:inline">Nuevo Método</span>
+          <span class="sm:hidden">Nuevo</span>
+        </app-button>
+      </div>
+    </app-list-search-bar>
 
     <!-- Table Content Wrapper -->
     <div class="relative min-h-[400px] p-2 md:p-4">

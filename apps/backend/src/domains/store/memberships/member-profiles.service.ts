@@ -3,7 +3,9 @@ import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { CustomersService } from '../customers/customers.service';
 import { UpsertMemberProfileDto } from './dto';
+import { NOT_STORE_CUSTOMER_MESSAGE } from './store-member.message';
 
 /**
  * MemberProfilesService
@@ -19,7 +21,10 @@ import { UpsertMemberProfileDto } from './dto';
  */
 @Injectable()
 export class MemberProfilesService {
-  constructor(private readonly prisma: StorePrismaService) {}
+  constructor(
+    private readonly prisma: StorePrismaService,
+    private readonly customersService: CustomersService,
+  ) {}
 
   private requireStoreId(): number {
     const storeId = RequestContextService.getContext()?.store_id;
@@ -50,17 +55,12 @@ export class MemberProfilesService {
   async upsert(customerId: number, dto: UpsertMemberProfileDto) {
     const storeId = this.requireStoreId();
 
-    // Customer must exist.
-    const customer = await this.prisma.users.findFirst({
-      where: { id: customerId },
-      select: { id: true },
-    });
-    if (!customer) {
-      throw new VendixHttpException(
-        ErrorCodes.SYS_NOT_FOUND_001,
-        'El cliente (socio) no existe',
-      );
-    }
+    // Customer must be a customer of this store (404 otherwise).
+    await this.customersService.assertStoreCustomer(
+      storeId,
+      customerId,
+      NOT_STORE_CUSTOMER_MESSAGE,
+    );
 
     const fields = {
       date_of_birth: dto.date_of_birth ? new Date(dto.date_of_birth) : undefined,

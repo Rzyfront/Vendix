@@ -5,9 +5,9 @@ import { environment } from '../../../../../../../environments/environment';
 import { ApiResponse } from '../../interfaces/workflow.interfaces';
 import {
   ConnectorKey,
+  ConnectorTestBody,
   ConnectorTestResult,
   ConnectorView,
-  WhatsappTestBody,
 } from '../interfaces/connectors.interfaces';
 
 /** Typed client of `store/workflows/connectors` (list needs `design`, test needs `manage`). */
@@ -22,7 +22,7 @@ export class ConnectorsApiService {
       .pipe(map((res) => res.data ?? []));
   }
 
-  test(key: ConnectorKey, body?: WhatsappTestBody): Observable<ConnectorTestResult> {
+  test(key: ConnectorKey, body?: ConnectorTestBody): Observable<ConnectorTestResult> {
     return this.http
       .post<ApiResponse<ConnectorTestResult>>(`${this.base}/${key}/test`, body ?? {})
       .pipe(map((res) => res.data));

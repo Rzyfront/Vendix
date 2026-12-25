@@ -1604,6 +1604,23 @@ describe('PurchaseOrdersService.getCostPreview()', () => {
       expect(result.items[0].resulting_margin).toBe(25);
     });
 
+    it('QUI-1365: comprar 4 sobre −10 anuncia −10 → −6 y el costo recibido', async () => {
+      const service = await buildPreviewService({
+        taxResponsibilities: ['O-48'],
+        isIngredient: false,
+        purchaseToStockFactor: null,
+        scopedAggregate: { quantity: 0, cost_per_unit: 0 },
+      });
+      (service as any).prisma.stock_levels.findMany.mockResolvedValue([
+        { product_id: PRODUCT_ID, product_variant_id: null, quantity_on_hand: -10, cost_per_unit: 600 },
+      ]);
+      const result: any = await service.getCostPreview({
+        location_id: LOCATION_ID,
+        items: [{ product_id: PRODUCT_ID, quantity: 4, unit_cost: 900 }],
+      } as any);
+      expect(result.items[0]).toMatchObject({ global_stock: -10, new_stock: -6, new_cost_per_unit: 900 });
+    });
+
     it('sin unidad en la línea conserva el comportamiento previo (no consulta unidades)', async () => {
       const service = await buildPreviewService({
         taxResponsibilities: ['O-48'],
@@ -3340,6 +3357,121 @@ describe('PurchaseOrdersService.create() — nacimiento de la orden', () => {
       arrangeCategories();
       const tx: any = await runCreate(dtoWithTaxes([1]));
       expect(tx.purchase_orders.create).toHaveBeenCalledTimes(1);
+    });
+
+    /**
+     * H18 · C3 (D6): una ICA que el producto YA tenía asignada se conserva al
+     * pasar por la OC; solo se rechaza una ICA nueva. Misma regla que
+     * products update / bulk-edit (`existingTaxCategoryIds`).
+     */
+    describe('ICA legada del producto (C3 · D6)', () => {
+      const ica = {
+        id: 5,
+        name: 'ICA Bogotá',
+        tax_type: 'ica',
+        tax_rates: [{ store_id: null }],
+      };
+      const arrangeWithIca = (assigned: Record<number, number[]>) => {
+        const all = [...categories, ica];
+        const findMany = jest.fn(({ where }: any) =>
+          Promise.resolve(all.filter((c) => where.id.in.includes(c.id))),
+        );
+        const productFindFirst = jest.fn(({ where }: any) => {
+          if (where.id === PRODUCT_ID) return Promise.resolve({ id: PRODUCT_ID });
+          if (where.sku?.in?.includes('RON-ICA')) return Promise.resolve({ id: 5 });
+          return Promise.resolve(null);
+        });
+        const assignmentsFindMany = jest.fn(({ where }: any) =>
+          Promise.resolve(
+            (assigned[where.product_id] ?? []).map((id) => ({
+              tax_category_id: id,
+            })),
+          ),
+        );
+        prismaService.withoutScope = jest.fn().mockReturnValue({
+          tax_categories: { findMany },
+          products: { findFirst: productFindFirst },
+          product_tax_assignments: { findMany: assignmentsFindMany },
+        });
+        return { productFindFirst, assignmentsFindMany };
+      };
+      const expectIcaRejection = async (dto: any) => {
+        let caught: any = null;
+        try {
+          await service.create(dto);
+        } catch (err) {
+          caught = err;
+        }
+        expect(caught?.errorCode).toBe('TAX_ICA_NOT_SALES_TAX_001');
+        expect(caught.getStatus()).toBe(400);
+        expect(caught.getResponse().details.reason).toBe('ica_not_assignable');
+        expect(prismaService.$transaction).not.toHaveBeenCalled();
+      };
+
+      it('producto existente con ICA legada asignada: la orden nace', async () => {
+        arrangeWithIca({ [PRODUCT_ID]: [1, 5] });
+        const tx: any = await runCreate(dtoWithTaxes([1, 5]));
+        expect(tx.purchase_orders.create).toHaveBeenCalledTimes(1);
+      });
+
+      it('línea por SKU de un producto con ICA legada: conserva la asignación', async () => {
+        arrangeWithIca({ 5: [1, 5] });
+        const tx: any = mockCreateTx();
+        tx.products.findFirst = jest
+          .fn()
+          .mockResolvedValue({ id: 5, name: 'Ron', weight: 0 });
+        tx.products.update = jest.fn().mockResolvedValue({ id: 5 });
+        tx.products.create = jest.fn();
+        prismaService.$transaction.mockImplementation((cb: any) => cb(tx));
+
+        await service.create({
+          ...baseDto(),
+          items: [
+            {
+              product_name: 'Ron',
+              sku: 'RON-ICA',
+              quantity: 1,
+              unit_price: 1000,
+              tax_category_ids: [1, 5],
+            },
+          ],
+        } as any);
+
+        expect(tx.products.update).toHaveBeenCalledTimes(1);
+        expect(
+          tx.products.update.mock.calls[0][0].data.product_tax_assignments,
+        ).toEqual({
+          deleteMany: {},
+          create: [{ tax_category_id: 1 }, { tax_category_id: 5 }],
+        });
+      });
+
+      it('ICA que el producto NO tenía: 400 TAX_ICA_NOT_SALES_TAX_001', async () => {
+        arrangeWithIca({ [PRODUCT_ID]: [1] });
+        await expectIcaRejection(dtoWithTaxes([1, 5]));
+      });
+
+      it('ICA en una línea de producto nuevo: 400 TAX_ICA_NOT_SALES_TAX_001', async () => {
+        arrangeWithIca({});
+        await expectIcaRejection({
+            ...baseDto(),
+            items: [
+              {
+                product_name: 'Nuevo',
+                sku: 'NUEVO-1',
+                quantity: 1,
+                unit_price: 1000,
+                tax_category_ids: [5],
+              },
+            ],
+          });
+      });
+
+      it('sin ICA en la línea no consulta asignaciones del producto', async () => {
+        const { assignmentsFindMany } = arrangeWithIca({});
+        await runCreate(dtoWithTaxes([1]));
+        expect(assignmentsFindMany).not.toHaveBeenCalled();
+      });
     });
   });
 

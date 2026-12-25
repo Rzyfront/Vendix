@@ -168,6 +168,9 @@ describe('customers.tools · contrato T4', () => {
 
       const answer = await run(tools, 'find_customer', { query: 'Martinez' });
 
+      expect(
+        deps.customersService.findCustomerCitiesForAgent,
+      ).toHaveBeenCalledWith(expect.any(Number), [501]);
       expect(answer).toEqual({
         query: 'Martinez',
         matched_by: 'nombre',

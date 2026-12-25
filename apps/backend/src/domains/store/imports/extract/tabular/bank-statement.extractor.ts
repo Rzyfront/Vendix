@@ -16,14 +16,15 @@ import type {
   ExtractorInput,
   ImportSourceMeta,
 } from '../../contracts/import-target-handler.types';
-import type { RawTableChunk } from '../../contracts/imports-contract';
 import { readWholeSource } from './byte-source';
+import { isBlankRow } from './csv-stream.extractor';
 import {
   IMPORT_EXTRACT_CHUNK_ROWS,
   ImportExtractError,
   ImportRowLimitError,
 } from './tabular-limits';
 import type {
+  TabularChunk,
   TabularExtractor,
   TabularExtractorContext,
   TabularExtractorDeps,
@@ -262,7 +263,7 @@ export class BankStatementExtractor implements TabularExtractor {
   async *extract(
     input: ExtractorInput,
     ctx: ExtractorContext | TabularExtractorContext,
-  ): AsyncIterable<RawTableChunk> {
+  ): AsyncIterable<TabularChunk> {
     const maxBytes = IMPORT_LIMITS.maxBytesByFormat.text;
     const buffer = await readWholeSource(input, this.deps, maxBytes, ctx.signal);
     const head = buffer.toString('utf-8', 0, Math.min(buffer.length, 8192));
@@ -301,17 +302,20 @@ export class BankStatementExtractor implements TabularExtractor {
 
     const locator = 'Extracto';
     if (rows.length === 0) {
-      yield { table_key: 'b1', locator, headers: [...BANK_STATEMENT_TABLE_HEADERS], rows: [], first_row_number: 1, done: true };
+      yield { table_key: 'b1', locator, headers: [...BANK_STATEMENT_TABLE_HEADERS], rows: [], first_row_number: 1, done: true, value_rows: 0 };
       return;
     }
+    const withValue = rows.filter((row) => !isBlankRow(row)).length;
     for (let at = 0; at < rows.length; at += IMPORT_EXTRACT_CHUNK_ROWS) {
+      const done = at + IMPORT_EXTRACT_CHUNK_ROWS >= rows.length;
       yield {
         table_key: 'b1',
         locator,
         headers: [...BANK_STATEMENT_TABLE_HEADERS],
         rows: rows.slice(at, at + IMPORT_EXTRACT_CHUNK_ROWS),
         first_row_number: at + 1,
-        done: at + IMPORT_EXTRACT_CHUNK_ROWS >= rows.length,
+        done,
+        ...(done ? { value_rows: withValue } : {}),
       };
     }
   }

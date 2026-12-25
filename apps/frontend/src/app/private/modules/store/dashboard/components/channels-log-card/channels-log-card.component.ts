@@ -55,6 +55,7 @@ export const CHANNELS_CARD_ROTATION_MS = 5000;
   template: `
     <div
       class="h-full bg-surface rounded-xl shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:border md:border-border overflow-hidden flex flex-col"
+      [class.dashboard-chart-card]="view() === 'channels'"
       data-testid="channels-card"
       (mouseenter)="onEnter('hover')"
       (mouseleave)="onLeave('hover')"
@@ -89,7 +90,7 @@ export const CHANNELS_CARD_ROTATION_MS = 5000;
         <app-reminders-log />
       </div>
       <div
-        class="channels-card-panel p-4 flex-1"
+        class="channels-card-panel dashboard-chart-body p-4 flex-1"
         data-testid="channels-card-channels"
         [class.hidden]="view() !== 'channels'"
       >

@@ -7,6 +7,9 @@ import {
   inject,
   signal,
   effect,
+  ElementRef,
+  afterNextRender,
+  viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
@@ -31,6 +34,7 @@ import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { TenantFacade } from '../../../../../core/store/tenant/tenant.facade';
 import { ProductCardComponent } from '../../components/product-card/product-card.component';
 import { ProductQuickViewModalComponent } from '../../components/product-quick-view-modal';
+import { CategoriesShowcaseComponent } from '../../components/categories-showcase/categories-showcase.component';
 import { ShareModalComponent } from '../../components/share-modal/share-modal.component';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { InputComponent } from '../../../../../shared/components/input/input.component';
@@ -51,6 +55,8 @@ import {
   PromotionScope,
 } from '../../../../../shared/components/promotion-stack/promotion-stack.component';
 import { StoreSeoService, catalogCanonicalPath } from '../../services/store-seo';
+import { StoreScrollMemoryService } from '../../services/store-scroll-memory.service';
+import { isAllCategoriesView } from '../../utils/all-categories-view.util';
 
 interface CatalogSettings {
   products_per_page: number;
@@ -62,6 +68,13 @@ interface CatalogSettings {
 }
 
 type CatalogSortBy = 'name' | 'price_asc' | 'price_desc' | 'newest' | 'oldest';
+const CATALOG_SORT_VALUES: readonly CatalogSortBy[] = [
+  'name',
+  'price_asc',
+  'price_desc',
+  'newest',
+  'oldest',
+];
 
 const DEFAULT_CATALOG_SETTINGS: CatalogSettings = {
   products_per_page: 12,
@@ -80,6 +93,7 @@ const DEFAULT_CATALOG_SETTINGS: CatalogSettings = {
     FormsModule,
     ProductCardComponent,
     ProductQuickViewModalComponent,
+    CategoriesShowcaseComponent,
     ShareModalComponent,
     ButtonComponent,
     InputComponent,
@@ -110,7 +124,15 @@ export class CatalogComponent implements OnInit {
 
   readonly products = signal<EcommerceProduct[]>([]);
   readonly categories = signal<Category[]>([]);
+  readonly categories_loading = signal(true);
   readonly brands = signal<Brand[]>([]);
+
+  /** QUI-1335: se entró por «Ver todo» y aún no hay filtros (sale de la URL). */
+  readonly all_categories_view = signal(false);
+  /** Vive aquí para que «atrás» desde una categoría conserve la lista abierta. */
+  readonly all_categories_expanded = signal(false);
+  /** La tienda muestra su carta en el inicio (restaurantes). */
+  readonly menus_enabled = signal(false);
 
   // Filters
   readonly search_term = signal('');
@@ -246,6 +268,19 @@ export class CatalogComponent implements OnInit {
   });
 
   private destroyRef = inject(DestroyRef);
+
+  // En computador la lista desplaza dentro de `.catalog-main`, no en la
+  // ventana: se registra para que «atrás» vuelva a su misma altura.
+  private readonly scroll_memory = inject(StoreScrollMemoryService, { optional: true });
+  private readonly catalog_main = viewChild<ElementRef<HTMLElement>>('catalogMain');
+  private readonly catalog_header = viewChild<ElementRef<HTMLElement>>('catalogHeader');
+  private readonly scrollContainerRegistration = afterNextRender(() => {
+    const element = this.catalog_main()?.nativeElement;
+    if (!element || !this.scroll_memory) return;
+    const unregister = this.scroll_memory.registerScrollContainer(element);
+    this.destroyRef.onDestroy(unregister);
+  });
+
   private search_subject = new Subject<string>(); // LEGÍTIMO — debounceTime+distinctUntilChanged search stream
 
   // Wishlist state
@@ -323,8 +358,10 @@ export class CatalogComponent implements OnInit {
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe(() => {
+        // La búsqueda también queda en la URL (sin ensuciar el historial)
+        // para que «atrás» desde un producto vuelva al mismo término.
         this.current_page.set(1);
-        this.loadProducts();
+        this.updateUrl({ replaceUrl: true });
       });
 
     // Handle route data and query params
@@ -341,6 +378,7 @@ export class CatalogComponent implements OnInit {
     this.route.queryParams
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((params) => {
+        this.all_categories_view.set(isAllCategoriesView(params));
         // Siempre actualizar search_term (vacío si no existe)
         this.search_term.set(params['search'] || '');
 
@@ -358,6 +396,10 @@ export class CatalogComponent implements OnInit {
         this.selected_brand_ids.set(this.parseIdsParam(brandParam));
         this.min_price.set(this.parsePriceParam(params['min_price']));
         this.max_price.set(this.parsePriceParam(params['max_price']));
+        // Orden y página también viven en la URL, así «atrás»
+        // desde un producto vuelve a la misma página del catálogo.
+        this.sort_by.set(this.parseSortParam(params['sort']) ?? this.defaultSort());
+        this.current_page.set(this.parsePageParam(params['page']));
         this.loadProducts();
       });
 
@@ -462,6 +504,7 @@ export class CatalogComponent implements OnInit {
     });
     this.shipping_badge_enabled.set(this.hasConfiguredShipping(ecommerce));
     this.limit.set(productsPerPage);
+    this.menus_enabled.set(ecommerce?.home_sections?.menus?.enabled === true);
 
     if (catalog.enable_filters !== true) {
       this.show_filters.set(false);
@@ -486,7 +529,9 @@ export class CatalogComponent implements OnInit {
           if (response.success) {
             this.categories.set(response.data);
           }
+          this.categories_loading.set(false);
         },
+        error: () => this.categories_loading.set(false),
       });
   }
 
@@ -530,6 +575,23 @@ export class CatalogComponent implements OnInit {
     this.search_subject.next(this.search_term());
   }
 
+  /** Tarjeta de la vista «Ver todo»: mismo destino que las del inicio. */
+  async openCategory(category: Category): Promise<void> {
+    await this.router.navigate(['/catalog'], { queryParams: { category: category.id } });
+    // Misma ruta: el layout no sube la página. Después de navegar, para que la
+    // memoria de scroll guarde primero la altura a la que vuelve «atrás».
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    this.catalog_main()?.nativeElement.scrollTo({ top: 0, behavior: 'instant' });
+  }
+
+  scrollToProducts(): void {
+    this.catalog_header()?.nativeElement.scrollIntoView({ block: 'start' });
+  }
+
+  goToMenus(): void {
+    this.router.navigate(['/cartas']);
+  }
+
   onCategoriesChange(category_ids: (string | number)[]): void {
     this.selected_category_ids.set(this.toNumberArray(category_ids));
     this.current_page.set(1);
@@ -549,7 +611,8 @@ export class CatalogComponent implements OnInit {
       this.sort_by.set(value as CatalogSortBy);
     }
     this.current_page.set(1);
-    this.loadProducts();
+    // `updateUrl` dispara `queryParams`, que recarga los productos.
+    this.updateUrl();
   }
 
   onMinPriceChange(value: string | number | null): void {
@@ -585,7 +648,8 @@ export class CatalogComponent implements OnInit {
   goToPage(page: number): void {
     if (page >= 1 && page <= this.total_pages()) {
       this.current_page.set(page);
-      this.loadProducts();
+      // `updateUrl` dispara `queryParams`, que recarga los productos.
+      this.updateUrl();
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   }
@@ -659,7 +723,7 @@ export class CatalogComponent implements OnInit {
     this.shareProduct.set(null);
   }
 
-  private updateUrl(): void {
+  private updateUrl(options: { replaceUrl?: boolean } = {}): void {
     const queryParams: Record<string, string | number | null> = {
       category: null,
       category_id: null,
@@ -672,6 +736,8 @@ export class CatalogComponent implements OnInit {
       min_price: null,
       max_price: null,
       search: null,
+      sort: null,
+      page: null,
     };
     if (this.selected_category_ids().length > 0)
       queryParams['category_ids'] = this.selected_category_ids().join(',');
@@ -680,12 +746,32 @@ export class CatalogComponent implements OnInit {
     if (this.min_price() !== null) queryParams['min_price'] = this.min_price();
     if (this.max_price() !== null) queryParams['max_price'] = this.max_price();
     if (this.search_term()) queryParams['search'] = this.search_term();
+    if (this.sort_by() !== this.defaultSort()) queryParams['sort'] = this.sort_by();
+    if (this.current_page() > 1) queryParams['page'] = this.current_page();
 
     this.router.navigate([], {
       relativeTo: this.route,
       queryParams,
       queryParamsHandling: 'merge',
+      replaceUrl: options.replaceUrl === true,
     });
+  }
+
+  /** Orden de la ruta (`defaultFilters.sort_by`, p. ej. ofertas) o «newest». */
+  private defaultSort(): CatalogSortBy {
+    return (
+      this.parseSortParam(this.route.snapshot.data['defaultFilters']?.sort_by) ??
+      'newest'
+    );
+  }
+
+  private parseSortParam(value: unknown): CatalogSortBy | null {
+    return CATALOG_SORT_VALUES.find((sort) => sort === value) ?? null;
+  }
+
+  private parsePageParam(value: unknown): number {
+    const page = Number(value);
+    return Number.isInteger(page) && page > 1 ? page : 1;
   }
 
   private parseIdsParam(value: unknown): number[] {

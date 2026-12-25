@@ -30,6 +30,8 @@ export interface CrmInboxEvent {
   /** Message status (`queued`, `sent`, …) or conversation status. */
   status?: string;
   direction?: 'inbound' | 'outbound';
+  /** QUI-1215: tool calls of the flows' AI waiting for a person in this chat. */
+  pending_actions?: number;
   at: string;
 }
 

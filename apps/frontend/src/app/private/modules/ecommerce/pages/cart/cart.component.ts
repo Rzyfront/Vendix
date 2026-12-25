@@ -6,11 +6,13 @@ import {
   signal,
   computed,
   ChangeDetectionStrategy,
+  viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { CommonModule } from '@angular/common';
 import { RouterModule, Router } from '@angular/router';
 import { CartService, Cart, CartItem } from '../../services/cart.service';
+import { CartLineEditService } from '../../services/cart-line-edit.service';
 import { cartLineKey } from '../../utils/cart-line-key.util';
 import { TableContextService } from '../../services/table-context.service';
 import { AuthFacade } from '../../../../../core/store';
@@ -23,6 +25,8 @@ import {
 } from '../../services/catalog.service';
 
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
+import { WhatsappLogoComponent } from '../../components/whatsapp-logo/whatsapp-logo.component';
+import { WhatsappDirectCheckoutComponent } from '../../components/whatsapp-direct-checkout/whatsapp-direct-checkout.component';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { ProductCarouselComponent } from '../../components/product-carousel/product-carousel.component';
 import { ProductQuickViewModalComponent } from '../../components/product-quick-view-modal/product-quick-view-modal.component';
@@ -37,7 +41,7 @@ import {
 } from '../../utils/booking-schedule.util';
 import { isDateOnlyBookingService } from '../../../store/reservations/utils/service-duration.util';
 import { fromEvent, merge } from 'rxjs';
-import { CartMobileFooterComponent } from '../../components/cart-mobile-footer/cart-mobile-footer.component';
+import { cartTaxIncluded } from '../../utils/cart-tax.util';
 import {
   CurrencyPipe,
   CurrencyFormatService,
@@ -51,12 +55,13 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
     CommonModule,
     RouterModule,
     IconComponent,
+    WhatsappLogoComponent,
+    WhatsappDirectCheckoutComponent,
     ButtonComponent,
     ProductCarouselComponent,
     ProductQuickViewModalComponent,
     CartPromotionsComponent,
     OrderLineItemComponent,
-    CartMobileFooterComponent,
     CurrencyPipe,
   ],
   templateUrl: './cart.component.html',
@@ -112,13 +117,21 @@ export class CartComponent implements OnInit {
   readonly quickViewOpen = signal(false);
   readonly selectedProductSlug = signal<string | null>(null);
 
-  // `is_whatsapp_loading` eliminado en CP-tienda-checkout-whatsapp: ya no hay
-  // POST directo a /whatsapp desde el cart (ver `finalizeViaWhatsApp`).
-
+  /** Misma regla que la barra del carrito: activo Y con número configurado. */
   whatsappEnabled(): boolean {
-    const config = this.tenantFacade.getCurrentDomainConfig();
-    return !!config?.customConfig?.ecommerce?.checkout?.whatsapp_checkout;
+    const checkout =
+      this.tenantFacade.getCurrentDomainConfig()?.customConfig?.ecommerce?.checkout;
+    return !!checkout?.whatsapp_checkout && !!checkout.whatsapp_number?.trim();
   }
+
+  /** QUI-1227 · 13A: impuestos en el resumen (ajuste de tienda, oculto por defecto). */
+  showTaxes(): boolean {
+    const config = this.tenantFacade.getCurrentDomainConfig();
+    return config?.customConfig?.ecommerce?.checkout?.show_tax_breakdown === true;
+  }
+
+  /** Impuestos ya incluidos en el total (informativo). */
+  readonly taxIncluded = computed(() => cartTaxIncluded(this.cart()));
 
   requiresRegistration(): boolean {
     const config = this.tenantFacade.getCurrentDomainConfig();
@@ -144,6 +157,7 @@ export class CartComponent implements OnInit {
   private tableContext = inject(TableContextService);
   private currencyService = inject(CurrencyFormatService);
   private toast = inject(ToastService);
+  private lineEdit = inject(CartLineEditService);
   private storeSettingsService = inject(StoreSettingsService);
 
   /**
@@ -267,48 +281,11 @@ export class CartComponent implements OnInit {
   }
 
   updateQuantity(item: CartItem, new_quantity: number): void {
-    if (new_quantity <= 0) {
-      this.removeItem(item);
-      return;
-    }
-
-    if (new_quantity === item.quantity) return;
-    const maxQuantity = this.maxQuantityPerItem();
-    if (maxQuantity && new_quantity > maxQuantity) {
-      this.toast.warning(
-        `Puedes agregar máximo ${maxQuantity} unidades por producto.`,
-      );
-      return;
-    }
-
-    this.updating_line_key.set(this.lineKey(item));
-
-    const result = this.cart_service.updateCartItem(
-      {
-        item_id: item.id,
-        product_id: item.product_id,
-        product_variant_id: item.product_variant_id || undefined,
-        price_tier_id: item.price_tier?.id,
-      },
-      new_quantity,
-    );
-
-    if (result) {
-      result.subscribe({
-        next: () => {
-          this.updating_line_key.set(null);
-        },
-        error: (err: any) => {
-          this.updating_line_key.set(null);
-          this.toast.error(
-            this.extractErrorMessage(err),
-            'Error al actualizar',
-          );
-        },
-      });
-    } else {
-      this.updating_line_key.set(null);
-    }
+    const key = this.lineKey(item);
+    this.lineEdit.changeQuantity(item, new_quantity, {
+      maxQuantity: this.maxQuantityPerItem(),
+      onBusy: (busy) => this.updating_line_key.set(busy ? key : null),
+    });
   }
 
   /**
@@ -323,6 +300,7 @@ export class CartComponent implements OnInit {
         item.product_id,
         item.product_variant_id,
         item.price_tier?.id ?? null,
+        item.options?.option_ids,
       )
     );
   }
@@ -344,15 +322,7 @@ export class CartComponent implements OnInit {
   }
 
   removeItem(item: CartItem): void {
-    const result = this.cart_service.removeCartItem({
-      item_id: item.id,
-      product_id: item.product_id,
-      product_variant_id: item.product_variant_id || undefined,
-      price_tier_id: item.price_tier?.id,
-    });
-    if (result) {
-      result.subscribe();
-    }
+    this.lineEdit.remove(item);
   }
 
   clearCart(): void {
@@ -374,23 +344,26 @@ export class CartComponent implements OnInit {
     this.router.navigate(['/catalog']);
   }
 
+  private readonly whatsappDirect = viewChild(WhatsappDirectCheckoutComponent);
+
   /**
-   * CP-tienda-checkout-whatsapp (anotación 2): "Finalizar por WhatsApp" YA NO
-   * crea la orden aquí. Navega al checkout con `?channel=whatsapp`, que
-   * recorre EXACTAMENTE el mismo flujo que "Finalizar compra" (entrega,
-   * dirección, pago) y al finalizar muestra el resumen + abre el WhatsApp de
-   * la tienda con el automensaje. El endpoint legacy `POST /whatsapp` queda
-   * solo por compatibilidad y el storefront no lo llama.
+   * «Finalizar por WhatsApp»: pedido DIRECTO, como antes (registro
+   * obligatorio → login; invitado → datos cortos; crea la orden, copia el
+   * pedido y abre el chat de la tienda). Ver `WhatsappDirectCheckoutComponent`.
    */
   finalizeViaWhatsApp(): void {
-    if (this.requiresRegistration() && !this.is_authenticated()) {
-      this.store_ui_service.openLoginModal();
-      return;
-    }
-    this.router.navigate(['/checkout'], {
-      queryParams: { channel: 'whatsapp' },
-    });
+    this.whatsappDirect()?.start();
   }
+
+  /**
+   * Pedido por WhatsApp en curso (deshabilita el botón). r8 n2: también si
+   * la orden la envió otra instancia (el «en vuelo» vive en el servicio).
+   */
+  readonly whatsappBusy = computed(
+    () =>
+      this.store_ui_service.whatsappOrderInFlight() ||
+      (this.whatsappDirect()?.busy() ?? false),
+  );
 
   onQuickView(product: EcommerceProduct): void {
     this.selectedProductSlug.set(product.slug);
