@@ -352,6 +352,12 @@ jobs:
           src/domains/store/data-collection/template-json/template-json.contract.spec.ts
           src/domains/auth/permission-role-coverage.guard.spec.ts
           src/domains/auth/store-security-permission.spec.ts
+          src/domains/auth/mcp-connections-permission.spec.ts
+          src/domains/store/mcp/mcp.protocol.spec.ts
+          src/domains/store/mcp/catalog/mcp-catalog.spec.ts
+          src/domains/store/mcp/catalog/mcp-output.spec.ts
+          src/domains/store/mcp/connections/mcp-connections.service.spec.ts
+          src/domains/store/integrations/api-keys/store-api-keys.service.spec.ts
           src/domains/store/shipping/controllers/shipping-write-permissions.spec.ts
           src/domains/store/shipping/shipping-zone-management.spec.ts
           src/domains/store/shipping/services/store-shipping-zones.service.spec.ts
