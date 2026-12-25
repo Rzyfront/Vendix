@@ -1,0 +1,27 @@
+# Aceptación de la entrega básica del importador (u6-qa1, B1)
+
+> Como dueño de una tienda que viene de otro sistema, quiero subir mis productos, clientes y proveedores en Excel y ver cuáles ya tengo, para empezar a trabajar en Vendix sin digitarlos y sin dañar lo que ya había.
+
+Los casos recorren el importador **por HTTP**, como la pantalla, contra el `main.ts` real levantado dentro del propio spec (mismos guards, pipes, colas y workers). La base se comprueba con SQL aparte. Ninguna pieza es la de desarrollo: Postgres y Redis son contenedores desechables y S3 es un simulador que habla el protocolo de AWS.
+
+- Resultados y mediciones: [`INFORME.md`](INFORME.md)
+- Lo que falta de personas y de AWS antes de publicar: [`PUERTA-B1.md`](PUERTA-B1.md)
+
+## Correrlo
+
+```bash
+cd apps/backend/scripts/imports-e2e/b1
+./preparar.sh                       # contenedores, migraciones, seed y cliente Prisma de la rama (en /tmp)
+./correr.sh aceptacion.e2e-spec.ts  # C01–C23 · un archivo por turno del cerrojo de pruebas
+./correr.sh compuerta.e2e-spec.ts   # G01–G06 · nada de O2–O4, vías viejas, menú
+./correr.sh retencion.e2e-spec.ts   # R01–R05 · la purga con dos conexiones y fugas de datos personales
+B1_DB=vendix_db_test ./correr.sh h1.e2e-spec.ts            # H1 · base solo con migraciones
+B1_MEDIR=M1 ./correr.sh mediciones-carga.e2e-spec.ts       # M1 | M2 | M3 | M4, una por proceso
+./correr.sh mediciones-busqueda.e2e-spec.ts                # M5, M6
+./correr.sh mediciones-archivos.e2e-spec.ts                # M7, M8, M9
+./limpiar.sh                        # borra contenedores y temporales
+```
+
+La evidencia de cada caso queda en `/tmp/b1-aceptacion/evidencia-<archivo>.jsonl`. Con `B1_LOGS=1` se ven los errores de la app y cada vista de la importación.
+
+`levantar()` se niega a arrancar si la base no es una de las desechables permitidas (`src/testing/destructive-e2e.guard.ts`).

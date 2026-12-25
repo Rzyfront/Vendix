@@ -1,0 +1,483 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import { clientesAlegra, clientesPropios, excel, filasProducto, hojaProductos, hojaProveedores, hojaVentas, leerExcel, productosSiigo, ruido } from './archivos';
+import { cortarCarga } from './corte';
+import { anotarEvidencia, espera, levantar, sha256, type EntornoB1 } from './entorno';
+import { Base, crearPersona, crearTienda, exigirCuadre, Importacion, type Tienda } from './tienda';
+
+/**
+ * u6-qa1 · aceptación de la entrega básica (ODD §18.4; D21; S26, S27).
+ *
+ * Como dueño de una tienda que viene de otro sistema, quiero subir mis
+ * productos, clientes y proveedores en Excel y ver cuáles ya tengo, para
+ * empezar a trabajar en Vendix sin digitarlos y sin dañar lo que ya había.
+ *
+ * Pasos en pantalla: Configuración → Importación inteligente → subir el
+ * archivo → Revisar → Cargar → el recuento cuadra → Descargar el original.
+ *
+ * Todas las cifras esperadas están escritas a mano desde el archivo.
+ */
+describe('B1 · archivos realistas', () => {
+  let e: EntornoB1;
+  beforeAll(async () => {
+    e = await levantar();
+  });
+  afterAll(async () => e?.cerrar());
+
+  const nueva = async (o: Parameters<typeof crearTienda>[1] = {}): Promise<{ t: Tienda; base: Base }> => {
+    const t = await crearTienda(e, o);
+    return { t, base: new Base(e, t) };
+  };
+  const abrir = async (t: Tienda, ...archivos: { nombre: string; contenido: Buffer }[]): Promise<Importacion> => {
+    const imp = await new Importacion(e, t).crear();
+    for (const a of archivos) await imp.subir(a);
+    await imp.analizar();
+    return imp;
+  };
+  const anotar = (caso: string, imp: Importacion, mas: Record<string, unknown> = {}): void =>
+    anotarEvidencia(caso, { estado: imp.vista.status, recuento: imp.vista.tally?.total, tiempos_ms: imp.tiempos, ...mas });
+
+  it('C00 · crear la importación y subir el archivo un momento después, como la pantalla', async () => {
+    const { t } = await nueva();
+    e.sinAnalisisVacio = false;
+    try {
+      const imp = await new Importacion(e, t).crear();
+      await espera(500); // la pantalla navega a la importación antes de subir
+      const { rows } = await e.sql.query('SELECT status, failure_code FROM import_runs WHERE public_id = $1', [imp.id]);
+      anotarEvidencia('C00', { medio_segundo_despues_de_crear: rows[0] });
+      await imp.subir(await excel('primero.xlsx', [hojaProductos(filasProducto(2, 'PM'))]));
+      await imp.analizar();
+      expect(imp.tabla('products').counts.create).toBe(2);
+    } finally {
+      e.sinAnalisisVacio = true;
+    }
+  });
+
+  it('C01 · productos de Siigo: títulos arriba, categorías y marca nuevas creadas', async () => {
+    const { t, base } = await nueva();
+    const archivo = await productosSiigo(7);
+    const imp = await abrir(t, archivo);
+    await imp.cargar();
+    await exigirCuadre(imp, { recibidas: 7, created: 7 });
+    expect(await base.productos()).toBe(7);
+    expect((await e.sql.query('SELECT name FROM categories WHERE store_id = $1 ORDER BY name', [t.store_id])).rows.map((r) => r.name)).toEqual(['Abarrotes', 'Aseo', 'Bebidas']);
+    const p = (await e.sql.query('SELECT base_price::float8 AS precio, cost_price::float8 AS costo FROM products WHERE store_id = $1 AND sku = $2', [t.store_id, 'SG-0001'])).rows[0];
+    expect(p).toEqual({ precio: 4500.5, costo: 3100.25 });
+
+    // El original se descarga idéntico, también para el dueño que vuelve después.
+    const original = await imp.exigir('GET', `/sources/${imp.vista.sources[0].source_id}/original`);
+    expect(sha256(original.raw)).toBe(sha256(archivo.contenido));
+    expect(imp.vista.sources[0].original).toBe('kept');
+    anotar('C01', imp, { original_identico: true });
+  });
+
+  it('C02 · clientes de Alegra', async () => {
+    const { t, base } = await nueva();
+    const imp = await abrir(t, await clientesAlegra(30));
+    const prometido = imp.tabla('customers').counts;
+    const celular = imp.tabla('customers').columns.some((c: any) => c.column === '7' && c.field === 'phone');
+    await imp.cargar();
+    anotar('C02', imp, { prometido, celular_importado: celular, motivos: [...new Set((await imp.resultados()).map((r) => r.failure_code))] });
+    // La vista previa y la carga dicen lo mismo (DEFECTOS D2 y D3, INFORME.md).
+    expect(prometido).toMatchObject({ create: 30, error: 0 });
+    expect(celular).toBe(true);
+    await exigirCuadre(imp, { recibidas: 30, created: 30 });
+    expect(await base.clientes()).toBe(30);
+  });
+
+  it('C02b · clientes de un Excel propio, personas con cédula', async () => {
+    const { t, base } = await nueva();
+    const imp = await abrir(t, await clientesPropios(30));
+    await imp.cargar();
+    await exigirCuadre(imp, { recibidas: 30, created: 30 });
+    expect(await base.clientes()).toBe(30);
+    anotar('C02b', imp);
+  });
+
+  it('C03 · proveedores y stock en un Excel propio: asientos iguales a los mostrados', async () => {
+    const { t, base } = await nueva();
+    const imp = await abrir(t, await excel('mi-negocio.xlsx', [
+      { ...hojaProveedores(4), nombre: 'Proveedores' },
+      hojaProductos(filasProducto(6, 'PR', 2_000, 5)),
+    ]));
+    // 6 productos × 5 unidades × 2.000 = 60.000
+    expect(imp.vista.stock_entry).toMatchObject({ applies: true, entries_count: 6, total: '60000.00', without_cost: 0, block: null });
+    await imp.cargar();
+    await exigirCuadre(imp, { recibidas: 10, created: 10 });
+    expect(await base.proveedores()).toBe(4);
+    expect(await base.existencias()).toBe(30);
+    expect(await base.asentados(6)).toEqual({ n: 6, total: 60_000, descuadrados: 0 });
+    await imp.ver();
+    expect(imp.vista.stock_entry).toMatchObject({ entries_count: 6, created: 6, missing: 0, total: '60000.00' });
+    anotar('C03', imp, { asientos: await base.asientos() });
+  });
+
+  it('C04 · libro con hojas que aún no se cargan y una oculta', async () => {
+    const { t, base } = await nueva();
+    const imp = await abrir(t, await excel('libro.xlsx', [
+      hojaProductos(filasProducto(3, 'LB')),
+      hojaVentas(12),
+      { nombre: 'Borrador viejo', oculta: true, filas: [['Código', 'Nombre', 'Precio'], ['X1', 'No va', 1], ['X2', 'Tampoco', 2]] },
+    ]));
+    await imp.cargar();
+    // 3 productos + 12 ventas + 2 de la hoja oculta
+    await exigirCuadre(imp, { recibidas: 17, created: 3, out_of_scope: 14 });
+    expect(await base.productos()).toBe(3);
+    anotar('C04', imp);
+  });
+
+  it('C05 · un archivo solo con Ventas se guarda sin cargar nada', async () => {
+    const { t, base } = await nueva();
+    const imp = await abrir(t, await excel('ventas.xlsx', [hojaVentas(25)]));
+    expect(imp.vista.confirm_mode).toBe('save_only');
+    await imp.cargar();
+    expect(imp.vista.status).toBe('completed');
+    await exigirCuadre(imp, { recibidas: 25, out_of_scope: 25 });
+    expect(await base.productos()).toBe(0);
+    expect((await imp.pedir('GET', `/sources/${imp.vista.sources[0].source_id}/original`)).status).toBe(200);
+    anotar('C05', imp);
+  });
+
+  it('C06 · todo repetido: nada cambia', async () => {
+    const { t, base } = await nueva();
+    const primera = await abrir(t, await excel('uno.xlsx', [hojaProductos(filasProducto(5, 'RP'))]));
+    await primera.cargar();
+    await base.asentados(5);
+    const consulta = 'SELECT * FROM products WHERE store_id = $1 ORDER BY id';
+    const antes = await base.huella(consulta);
+    // Mismos códigos con otro precio y otra cantidad.
+    const otra = filasProducto(5, 'RP').map((f) => [f[0], f[1], 9_999, 3_000, 80]);
+    const imp = await abrir(t, await excel('dos.xlsx', [hojaProductos(otra)]));
+    expect((await imp.filas(imp.tabla('products').table_id, '&match=existing')).length).toBe(5);
+    expect(imp.vista.confirm_mode).toBe('save_only');
+    await imp.cargar();
+    await exigirCuadre(imp, { recibidas: 5, existing: 5 });
+    expect(await base.huella(consulta)).toBe(antes);
+    expect(await base.existencias()).toBe(25);
+    expect((await base.asientos()).n).toBe(5);
+    anotar('C06', imp, { huella_igual: true });
+  });
+
+  it('C07 · 500 productos y 12.000 ventas', async () => {
+    const { t, base } = await nueva();
+    const imp = await abrir(t, await excel('grande.xlsx', [hojaProductos(filasProducto(500, 'GR')), hojaVentas(12_000)]));
+    await imp.cargar();
+    await exigirCuadre(imp, { recibidas: 12_500, created: 500, out_of_scope: 12_000 });
+    expect(await base.productos()).toBe(500);
+    expect(await base.existencias()).toBe(2_500);
+    // 500 × 5 × 2.000
+    expect(await base.asentados(500)).toEqual({ n: 500, total: 5_000_000, descuadrados: 0 });
+    anotar('C07', imp, { asientos: await base.asientos() });
+  });
+
+  it('C08 · con código de barras y sin SKU: el código de barras queda de SKU', async () => {
+    const { t } = await nueva();
+    const imp = await abrir(t, await excel('barras.xlsx', [
+      hojaProductos([['7701234500017', 'Arroz', 4_500], ['7701234500024', 'Panela', 3_000]], ['Código de barras', 'Nombre', 'Precio']),
+    ]));
+    await imp.cargar();
+    await exigirCuadre(imp, { recibidas: 2, created: 2 });
+    expect((await e.sql.query('SELECT sku, barcode FROM products WHERE store_id = $1 ORDER BY sku', [t.store_id])).rows).toEqual([
+      { sku: '7701234500017', barcode: '7701234500017' },
+      { sku: '7701234500024', barcode: '7701234500024' },
+    ]);
+    anotar('C08', imp);
+  });
+
+  it('C09 · proveedores solo con Nombre y NIT, sin corregir el módulo: nunca salen como clientes', async () => {
+    const { t, base } = await nueva();
+    const imp = await abrir(t, await excel('lista.xlsx', [hojaProveedores(5)]));
+    const tabla = imp.vista.tables[0];
+    const pregunta = (await imp.decisiones()).find((d) => d.kind === 'target' && d.status === 'open');
+    anotar('C09-analisis', imp, { destino: tabla.target, pregunta: pregunta ? pregunta.options.map((o: any) => o.value) : null });
+    // Se escribe a mano: o ya dice Proveedores, o pregunta.
+    expect(tabla.target === 'suppliers' || !!pregunta).toBe(true);
+    if (tabla.target !== 'suppliers') {
+      const sin = await imp.confirmar();
+      expect(sin.status).toBeGreaterThanOrEqual(400);
+      await imp.decidir('target', () => 'suppliers');
+      await imp.asentar();
+    }
+    await imp.cargar();
+    await exigirCuadre(imp, { recibidas: 5, created: 5 });
+    expect(await base.clientes()).toBe(0);
+    // Sin código: el NIT sin puntos ni dígito de verificación.
+    expect((await e.sql.query('SELECT code, tax_id FROM suppliers WHERE store_id = $1 ORDER BY code LIMIT 1', [t.store_id])).rows[0]).toMatchObject({ code: '800000000' });
+    anotar('C09', imp);
+  });
+
+  it('C10 · «Proveedor» sin NIT en la hoja de productos: 0 proveedores, 0 errores y su aviso', async () => {
+    const { t, base } = await nueva();
+    const imp = await abrir(t, await excel('con-proveedor.xlsx', [
+      hojaProductos(
+        [['CP-1', 'Tornillo', 200, 100, 10, 'Ferretería', 'Aceros del Sur'], ['CP-2', 'Tuerca', 150, 80, 20, 'Ferretería', 'Aceros del Sur'], ['CP-3', 'Pala', 30_000, 18_000, 3, 'Jardín', 'Herramax']],
+        ['Código', 'Nombre', 'Precio', 'Costo', 'Cantidad', 'Categoría', 'Proveedor'],
+      ),
+    ]));
+    const tabla = imp.tabla('products');
+    expect(tabla.notices.map((n: any) => n.key)).toContain('imports.notice.supplier_column_not_loaded');
+    expect(tabla.counts.error).toBe(0);
+    await imp.cargar();
+    await exigirCuadre(imp, { recibidas: 3, created: 3 });
+    expect(await base.proveedores()).toBe(0);
+    expect(await base.numero('SELECT count(*) FROM categories WHERE store_id = $1', [t.store_id])).toBe(2);
+    expect(await base.existencias()).toBe(33);
+    anotar('C10', imp);
+  });
+
+  it('C11 · corregir y reintentar las filas con error', async () => {
+    const { t, base } = await nueva();
+    const imp = await abrir(t, await excel('errores.xlsx', [
+      hojaProductos([['ER-1', 'Bueno', 1_000, 500, 1], ['ER-2', 'Sin precio', null, 500, 1], ['ER-3', 'Precio raro', 'mucho', 500, 1]]),
+    ]));
+    expect(imp.tabla('products').counts).toMatchObject({ total: 3, error: 2 });
+    await imp.cargar({ skip_invalid: true });
+    await exigirCuadre(imp, { recibidas: 3, created: 1, error: 2 });
+
+    // Lo no cargado se descarga, con su motivo.
+    const hojas = await leerExcel((await imp.exigir('GET', '/export/errors')).raw);
+    const texto = JSON.stringify(hojas);
+    expect(texto).toContain('ER-2');
+    expect(texto).toContain('ER-3');
+
+    await imp.ver();
+    const res = await imp.exigir('POST', '/retry-errors', { revision: imp.vista.revision });
+    const hijo = new Importacion(e, t);
+    hijo.id = res.data.public_id;
+    await hijo.asentar();
+    const tabla = hijo.tabla('products');
+    const columnas = (await hijo.exigir('GET', `/tables/${tabla.table_id}/columns`)).data;
+    const precio = (columnas.columns ?? columnas).find((c: any) => c.field === 'base_price');
+    for (const fila of await hijo.filas(tabla.table_id)) {
+      await hijo.ver();
+      await hijo.exigir('PATCH', `/tables/${tabla.table_id}/rows/${encodeURIComponent(fila.row_ref)}`, {
+        revision: hijo.vista.revision,
+        cells: { [precio.ref ?? precio.column]: '2500' },
+      });
+    }
+    await hijo.cargar();
+    await exigirCuadre(hijo, { recibidas: 2, created: 2 });
+    expect(await base.productos()).toBe(3);
+    await imp.ver();
+    await exigirCuadre(imp, { recibidas: 3, created: 1, error: 2 });
+    expect(imp.vista.retries.map((r: any) => r.rows)).toEqual([2]);
+    anotar('C11', hijo);
+  });
+
+  it('C12 · la carga se corta a mitad de la segunda página y «Continuar» la termina', async () => {
+    const { t, base } = await nueva();
+    const imp = await abrir(t, await excel('corte.xlsx', [hojaProductos(filasProducto(250, 'CO'))]));
+    // La página 2 ya escribió sus productos, pero su transacción se pierde.
+    await cortarCarga(e, imp, async () => (await base.productos()) >= 200);
+    const alCorte = await base.productos();
+    expect(alCorte).toBeGreaterThanOrEqual(200);
+    expect(alCorte).toBeLessThan(250);
+    expect(imp.vista.status).toBe('partial');
+    const parcial = imp.vista.tally?.total ?? null;
+
+    await imp.exigir('POST', '/continue', { revision: imp.vista.revision });
+    await imp.asentar();
+    expect(imp.vista.status).toBe('completed');
+    await exigirCuadre(imp, { recibidas: 250, created: 250 });
+    expect(await base.productos()).toBe(250);
+    expect(await base.existencias()).toBe(1_250);
+    expect(await base.asentados(250)).toEqual({ n: 250, total: 2_500_000, descuadrados: 0 });
+    anotar('C12', imp, { al_corte: alCorte, parcial });
+  });
+
+  it('C13 · variantes en una celda: el producto queda creado y sin inventario', async () => {
+    const { t, base } = await nueva();
+    const imp = await abrir(t, await excel('tallas.xlsx', [
+      hojaProductos([['TA-1', 'Camiseta', 40_000, 20_000, 9, 'S;M;L'], ['TA-2', 'Gorra', 25_000, 12_000, 4, null]], ['Código', 'Nombre', 'Precio', 'Costo', 'Cantidad', 'Talla']),
+    ]));
+    await imp.cargar();
+    await exigirCuadre(imp, { recibidas: 2, created: 2 });
+    expect(imp.vista.tally.total.created_without_stock).toBe(1);
+    expect(await base.numero('SELECT count(*) FROM product_variants v JOIN products p ON p.id = v.product_id WHERE p.store_id = $1', [t.store_id])).toBe(3);
+    expect(await base.existencias()).toBe(4);
+    expect(await base.asentados(1)).toEqual({ n: 1, total: 48_000, descuadrados: 0 });
+    const descarga = JSON.stringify(await leerExcel((await imp.exigir('GET', '/export/errors')).raw));
+    expect(descarga).toContain('TA-1');
+    expect(descarga).not.toContain('TA-2');
+    anotar('C13', imp, { motivos: imp.vista.tally.tables[0].stock_reasons });
+  });
+
+  it('C14 · hoja de existencias de productos ya cargados: `stock_of_existing`', async () => {
+    const { t, base } = await nueva();
+    await (await abrir(t, await excel('uno.xlsx', [hojaProductos(filasProducto(3, 'SE'))]))).cargar();
+    const imp = await abrir(t, await excel('existencias.xlsx', [
+      { nombre: 'Existencias', filas: [['Código', 'Cantidad'], ['SE-00001', 50], ['SE-00002', 60], ['SE-00003', 70]] },
+    ]));
+    anotar('C14-analisis', imp, { tabla: imp.vista.tables[0], decisiones: await imp.decisiones() });
+    await imp.cargar();
+    await exigirCuadre(imp, { recibidas: 3, existing: 3 });
+    expect([...new Set((await imp.resultados()).map((r) => r.failure_code))]).toEqual(['stock_of_existing']);
+    expect(await base.existencias()).toBe(15);
+    anotar('C14', imp);
+  });
+
+  it('C15 · clientes homónimos sin documento', async () => {
+    const { t, base } = await nueva();
+    const imp = await abrir(t, await excel('clientes.xlsx', [
+      {
+        nombre: 'Clientes',
+        filas: [
+          ['Nombre completo', 'Celular', 'Ciudad'],
+          ['Ana Torres', '3001112233', 'Cali'],
+          ['Ana Torres', '3009998877', 'Bogotá'], // otro teléfono: se crean las dos
+          ['Luis Peña', '3105550000', 'Cali'],
+          ['Luis Peña', '3105550000', 'Neiva'], // mismo teléfono: posible repetido
+        ],
+      },
+    ]));
+    await imp.cargar();
+    await exigirCuadre(imp, { recibidas: 4, created: 3, existing: 1 });
+    expect(await base.clientes()).toBe(3);
+    anotar('C15', imp);
+  });
+
+  it('C16 · dos bodegas y «Cantidad» sin columna de bodega: pregunta cuál y carga en esa', async () => {
+    const { t, base } = await nueva({ bodegas: ['Principal', 'Norte'] });
+    const imp = await abrir(t, await excel('dos-bodegas.xlsx', [hojaProductos(filasProducto(4, 'DB'))]));
+    expect(imp.vista.stock_entry.without_location).toBe(4);
+    await imp.decidir('location', (d) => d.options.find((o: any) => o.label.includes('Norte')).value);
+    await imp.asentar();
+    expect(imp.vista.stock_entry).toMatchObject({ entries_count: 4, total: '40000.00', without_location: 0 });
+    await imp.cargar();
+    await exigirCuadre(imp, { recibidas: 4, created: 4 });
+    expect(await base.existencias(t.bodegas[1].id)).toBe(20);
+    expect(await base.existencias(t.bodegas[0].id)).toBe(0);
+    anotar('C16', imp);
+  });
+
+  it.each(['crear', 'desactivar'] as const)('C17 · %s una bodega entre Revisar y Cargar no pierde ni inventa inventario', async (accion) => {
+    const { t, base } = await nueva({ bodegas: accion === 'crear' ? ['Principal'] : ['Principal', 'Norte'] });
+    const imp = await abrir(t, await excel('cambio.xlsx', [hojaProductos(filasProducto(3, accion === 'crear' ? 'BC' : 'BD'))]));
+    if (accion === 'crear') {
+      await e.sql.query(
+        `INSERT INTO inventory_locations (organization_id, store_id, name, code, type, is_active, created_at, updated_at) VALUES ($1, $2, 'Nueva', $3, 'store', true, now(), now())`,
+        [t.organization_id, t.store_id, `N-${t.store_id}`],
+      );
+    } else {
+      await imp.decidir('location', (d) => d.options.find((o: any) => o.label.includes('Norte')).value);
+      await imp.asentar();
+      await e.sql.query('UPDATE inventory_locations SET is_active = false WHERE id = $1', [t.bodegas[1].id]);
+    }
+    const res = await imp.confirmar();
+    if (res.status === 200) await imp.asentar();
+    else await imp.ver();
+    const evidencia = {
+      accion,
+      confirmar: res.status,
+      codigo: res.body?.error_code ?? res.body?.error?.code,
+      abiertas: (await imp.decisiones()).filter((d) => d.status === 'open').map((d) => d.kind),
+      sin_inventario: imp.vista.tally?.total.created_without_stock ?? null,
+      existencias: await base.existencias(),
+      productos: await base.productos(),
+      asientos: (await base.asientos()).n,
+    };
+    anotar(`C17-${accion}`, imp, evidencia);
+    // O no cargó nada y pide elegir, o lo cargado y lo dicho coinciden: 5 unidades por producto con inventario.
+    if (res.status !== 200) expect([evidencia.productos, evidencia.existencias]).toEqual([0, 0]);
+    else expect(evidencia.existencias).toBe(5 * (3 - evidencia.sin_inventario));
+  });
+
+  it('C18 · quitar uno de dos archivos antes de analizar', async () => {
+    const { t, base } = await nueva();
+    const imp = await new Importacion(e, t).crear();
+    await imp.subir(await excel('se-va.xlsx', [hojaProductos(filasProducto(2, 'VA'))]));
+    await imp.subir(await excel('se-queda.xlsx', [hojaProductos(filasProducto(3, 'QU'))]));
+    await imp.ver();
+    const id = imp.vista.sources.find((s: any) => s.file_name === 'se-va.xlsx').source_id;
+    await imp.exigir('DELETE', `/sources/${id}?revision=${imp.vista.revision}`);
+    await imp.analizar();
+    await imp.cargar();
+    await exigirCuadre(imp, { recibidas: 3, created: 3 });
+    expect(await base.productos('VA%')).toBe(0);
+    anotar('C18', imp);
+  });
+
+  it('C19 · quitar un archivo ya analizado que pasa el máximo, analizar el que queda y cargarlo', async () => {
+    const { t, base } = await nueva();
+    const imp = await abrir(
+      t,
+      await excel('muchos.xlsx', [hojaProductos(filasProducto(10_001, 'MU').map((f) => f.slice(0, 3)), ['Código', 'Nombre', 'Precio'])]),
+      await excel('pocos.xlsx', [hojaProductos(filasProducto(4, 'PO'))]),
+    );
+    const bloqueada = await imp.confirmar();
+    expect(bloqueada.status).toBeGreaterThanOrEqual(400);
+    await imp.ver();
+    const id = imp.vista.sources.find((s: any) => s.file_name === 'muchos.xlsx').source_id;
+    await imp.exigir('DELETE', `/sources/${id}?revision=${imp.vista.revision}`);
+    await imp.asentar();
+    if (imp.vista.available_actions.includes('analyze') || !imp.vista.can_confirm) await imp.analizar();
+    await imp.cargar();
+    await exigirCuadre(imp, { recibidas: 4, created: 4 });
+    expect(await base.productos()).toBe(4);
+    anotar('C19', imp, { antes: { estado: bloqueada.status, codigo: bloqueada.body?.error_code } });
+  });
+
+  it('C20 · un .xlsx de más de 5 MB por el enlace directo, de verdad', async () => {
+    const { t, base } = await nueva();
+    const filas = filasProducto(900, 'XL').map((f) => [...f, ruido(9_000)]);
+    const archivo = await excel('pesado.xlsx', [hojaProductos(filas, ['Código', 'Nombre', 'Precio', 'Costo', 'Cantidad', 'Ficha'])]);
+    expect(archivo.contenido.length).toBeGreaterThan(5 * 1024 * 1024);
+    const imp = await abrir(t, archivo);
+    await imp.cargar();
+    await exigirCuadre(imp, { recibidas: 900, created: 900 });
+    expect(await base.productos()).toBe(900);
+    const original = await imp.exigir('GET', `/sources/${imp.vista.sources[0].source_id}/original`);
+    expect(sha256(original.raw)).toBe(sha256(archivo.contenido));
+    anotar('C20', imp, { mb: +(archivo.contenido.length / 1048576).toFixed(1) });
+  });
+
+  it('C21 · permisos: el gerente importa y no descarga el original; el cajero no entra', async () => {
+    const { t } = await nueva();
+    const gerente = await crearPersona(e, t, 'manager');
+    const cajero = await crearPersona(e, t, 'cashier');
+    const imp = await new Importacion(e, t, gerente).crear();
+    await imp.subir(await excel('gerente.xlsx', [hojaProductos(filasProducto(2, 'GE'))]));
+    await imp.analizar();
+    await imp.cargar();
+    await exigirCuadre(imp, { recibidas: 2, created: 2 });
+    const ruta = `/sources/${imp.vista.sources[0].source_id}/original`;
+    expect((await imp.pedir('GET', ruta)).status).toBe(403);
+    expect((await imp.pedir('DELETE', ruta, { typed_confirmation: 'ELIMINAR' })).status).toBe(403);
+    expect((await e.llamar('GET', `store/imports/${imp.id}${ruta}`, { token: t.dueno.token })).status).toBe(200);
+    expect((await e.llamar('POST', 'store/imports', { token: cajero.token, json: {} })).status).toBe(403);
+    expect((await e.llamar('GET', `store/imports/${imp.id}`, { token: cajero.token })).status).toBe(403);
+    expect((await e.llamar('GET', `store/imports/${imp.id}`)).status).toBe(401);
+    anotar('C21', imp);
+  });
+
+  it('C22 · dos tiendas: ni se ven ni se mezclan', async () => {
+    const { t: a } = await nueva();
+    const { t: b, base: baseB } = await nueva();
+    const archivo = await excel('igual.xlsx', [hojaProductos(filasProducto(3, 'DT'))]);
+    const deA = await abrir(a, archivo);
+    await deA.cargar();
+    const ruta = `store/imports/${deA.id}`;
+    for (const [metodo, sufijo] of [['GET', ''], ['GET', '/outcomes'], ['GET', '/export/imported'], ['GET', `/sources/${deA.vista.sources[0].source_id}/original`]]) {
+      expect([sufijo, (await e.llamar(metodo, ruta + sufijo, { token: b.dueno.token })).status]).toEqual([sufijo, 404]);
+    }
+    // Los mismos códigos en la otra tienda son nuevos.
+    const deB = await abrir(b, archivo);
+    await deB.cargar();
+    await exigirCuadre(deB, { recibidas: 3, created: 3 });
+    expect(await baseB.productos()).toBe(3);
+    anotar('C22', deB);
+  });
+
+  it('C23 · cliente de otra tienda de la organización: ni sus datos ni un enlace', async () => {
+    const { t: a } = await nueva();
+    const { t: b, base } = await nueva({ organization_id: a.organization_id });
+    const archivo = await clientesPropios(3);
+    await (await abrir(a, archivo)).cargar();
+    const imp = await abrir(b, archivo);
+    const filas = await imp.filas(imp.tabla('customers').table_id, '&match=other_store');
+    expect(filas.length).toBe(3);
+    await imp.cargar();
+    await exigirCuadre(imp, { recibidas: 3, existing: 3 });
+    expect(await base.clientes()).toBe(0);
+    anotar('C23', imp);
+  });
+});

@@ -1,0 +1,153 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import { IMPORT_DEFERRED_KINDS, IMPORT_TARGET_KEYS } from 'src/domains/store/imports/contracts/imports-contract';
+import { DefaultPanelUIService } from 'src/common/services/default-panel-ui.service';
+import { excel, filasProducto, hojaProductos } from './archivos';
+import { anotarEvidencia, levantar, sha256, type EntornoB1 } from './entorno';
+import { Base, crearTienda, exigirCuadre, Importacion, mimeDe, type Tienda } from './tienda';
+
+/**
+ * u6-qa1 · nada de O2, O3 ni O4 se usa en B1, tampoco llamando la API
+ * directamente (ODD §16.1, §18.4), y las vías viejas siguen igual (D4).
+ */
+describe('B1 · compuerta y vías viejas', () => {
+  let e: EntornoB1;
+  let t: Tienda;
+  let base: Base;
+  beforeAll(async () => {
+    e = await levantar();
+    t = await crearTienda(e);
+    base = new Base(e, t);
+  });
+  afterAll(async () => e?.cerrar());
+
+  const archivos = () => new Base(e, t).numero('SELECT count(*) FROM import_sources WHERE store_id = $1', [t.store_id]);
+
+  it('G01 · formatos de otras entregas: cerrados por el formulario y por el enlace directo', async () => {
+    const imp = await new Importacion(e, t).crear();
+    const pdf = Buffer.from('%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF');
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+    const casos: [string, Buffer][] = [
+      ['factura.pdf', pdf],
+      ['foto.png', png],
+      ['datos.json', Buffer.from('[{"nombre":"a"}]')],
+      ['factura.xml', Buffer.from('<?xml version="1.0"?><Invoice/>')],
+      ['fotos.zip', Buffer.from('504b0506000000000000000000000000000000000000', 'hex')],
+      ['extracto.ofx', Buffer.from('OFXHEADER:100\n<OFX></OFX>')],
+      ['mensaje.txt', Buffer.from('Hola, buenas tardes.\nTe paso la lista mañana, gracias.\n')],
+      // El nombre no engaña a la compuerta.
+      ['disfrazado.xlsx', pdf],
+      ['disfrazado.csv', png],
+    ];
+    const visto: Record<string, unknown> = {};
+    for (const [nombre, contenido] of casos) {
+      const form = new FormData();
+      form.append('file', new Blob([new Uint8Array(contenido)], { type: mimeDe({ nombre, contenido }) }), nombre);
+      form.append('sha256', sha256(contenido));
+      const res = await e.llamar('POST', imp.ruta('/sources'), { token: t.dueno.token, form });
+      visto[nombre] = [res.status, res.body?.error_code];
+      expect([nombre, res.status]).toEqual([nombre, 415]);
+    }
+    for (const [nombre, contenido] of casos.slice(0, 6)) {
+      const res = await imp.pedir('POST', '/upload-url', { file_name: nombre, size_bytes: 6_000_000, mime: mimeDe({ nombre, contenido }), sha256: sha256(contenido) });
+      expect([nombre, res.status]).toEqual([nombre, 415]);
+    }
+    expect(await archivos()).toBe(0);
+    anotarEvidencia('G01', visto);
+  });
+
+  it('G02 · destinos y movimientos de otras entregas: cerrados al crear, mover y cambiar', async () => {
+    const imp = await new Importacion(e, t).crear();
+    await imp.subir(await excel('g2.xlsx', [hojaProductos(filasProducto(2, 'G2'))]));
+    await imp.analizar();
+    const id = imp.tabla('products').table_id;
+    const apagados = Object.keys(IMPORT_DEFERRED_KINDS).filter((k) => (IMPORT_TARGET_KEYS as readonly string[]).includes(k));
+    // Escrito a mano: lo único encendido en B1.
+    expect(IMPORT_TARGET_KEYS.filter((k) => !apagados.includes(k)).sort()).toEqual(['customers', 'inventory_adjustments', 'products', 'suppliers']);
+    const motivos: Record<string, unknown> = {};
+    for (const target_key of apagados) {
+      const mover = await imp.pedir('PATCH', `/tables/${id}/target`, { revision: imp.vista.revision, target_key });
+      expect([target_key, mover.status]).toEqual([target_key, 422]);
+      motivos[target_key] = [mover.body?.details?.reason ?? null, mover.body?.message];
+      const manual = await imp.pedir('POST', '/tables', { revision: imp.vista.revision, target_key });
+      expect([target_key, manual.status]).toEqual([target_key, 422]);
+    }
+    for (const movement of ['update', 'upsert', 'price_update']) {
+      const res = await imp.pedir('PATCH', `/tables/${id}/movement`, { revision: imp.vista.revision, movement });
+      expect([movement, res.status]).toEqual([movement, 422]);
+      expect((await imp.pedir('PATCH', `/tables/${id}/target`, { revision: imp.vista.revision, target_key: 'products', movement })).status).toBe(422);
+    }
+    for (const movement of ['stock_count', 'stock_adjustment']) {
+      expect((await imp.pedir('PATCH', `/tables/${id}/target`, { revision: imp.vista.revision, target_key: 'inventory_adjustments', movement })).status).toBe(422);
+    }
+    const ia = await imp.pedir('POST', '/ai-read', { revision: imp.vista.revision, mode: 'all' });
+    expect([ia.status, ia.body?.details?.reason]).toEqual([409, 'ai_off']);
+    await imp.ver();
+    expect(imp.vista.tables.map((x: any) => [x.target, x.movement])).toEqual([['products', 'create']]);
+    anotarEvidencia('G02', { motivos });
+  });
+
+  it('G03 · deshacer: cerrado en la vista previa y al pedirlo', async () => {
+    const imp = await new Importacion(e, t).crear();
+    await imp.subir(await excel('g3.xlsx', [hojaProductos(filasProducto(2, 'G3'))]));
+    await imp.analizar();
+    await imp.cargar();
+    await exigirCuadre(imp, { recibidas: 2, created: 2 });
+    expect(imp.vista.available_actions.filter((a: string) => /undo|revert/.test(a))).toEqual([]);
+    for (const ruta of ['/revert/preview', '/revert']) {
+      const res = await imp.pedir('POST', ruta, { scope: 'all', typed_confirmation: 'DESHACER' });
+      expect([ruta, res.status]).toEqual([ruta, 409]);
+      expect(res.body.details.reason).toBe('undo_off');
+    }
+    expect(await base.productos('G3%')).toBe(2);
+    expect(await base.numero('SELECT count(*) FROM import_reverts WHERE store_id = $1', [t.store_id])).toBe(0);
+    anotarEvidencia('G03', { acciones: imp.vista.available_actions });
+  });
+
+  it('G04 · una hoja de otra entrega (platos, saldos) queda fuera de alcance, no se carga', async () => {
+    const imp = await new Importacion(e, t).crear();
+    await imp.subir(await excel('g4.xlsx', [
+      hojaProductos(filasProducto(2, 'G4')),
+      { nombre: 'Balance de prueba', filas: [['Código cuenta contable', 'Nombre cuenta contable', 'Saldo inicial', 'Movimiento débito', 'Movimiento crédito', 'Saldo final'], ['110505', 'Caja general', 100, 0, 0, 100], ['310505', 'Capital', 100, 0, 0, 100]] },
+      { nombre: 'Empleados', filas: [['Empleado', 'Cédula', 'Cargo', 'Salario', 'Fecha de ingreso', 'EPS', 'Fondo de pensiones'], ['Rosa Díaz', '1020304050', 'Cajera', 1_500_000, '01/02/2026', 'Sura', 'Porvenir']] },
+    ]));
+    await imp.analizar();
+    const asientos = (await base.asientos()).n;
+    await imp.cargar();
+    await exigirCuadre(imp, { recibidas: 5, created: 2, out_of_scope: 3 });
+    expect(await base.numero('SELECT count(*) FROM employees WHERE organization_id = $1', [t.organization_id])).toBe(0);
+    // Solo los dos del inventario de los productos.
+    expect((await base.asentados(asientos + 2)).n).toBe(asientos + 2);
+    anotarEvidencia('G04', { recuento: imp.vista.tally.total });
+  });
+
+  it('G05 · las vías viejas de productos y clientes siguen igual (D4)', async () => {
+    const productos = await e.llamar('POST', 'store/products/bulk/upload', {
+      token: t.dueno.token,
+      json: { products: [{ name: 'Vía vieja', base_price: 1_000, sku: 'VV-1', cost_price: 400, stock_quantity: 6 }] },
+    });
+    expect([productos.status, productos.data?.successful]).toEqual([201, 1]);
+    // La vía vieja SÍ actualiza lo que existe; el importador no la cambió.
+    const otra = await e.llamar('POST', 'store/products/bulk/upload', { token: t.dueno.token, json: { products: [{ name: 'Vía vieja', base_price: 1_500, sku: 'VV-1' }] } });
+    expect(otra.status).toBe(201);
+    expect(await base.numero(`SELECT base_price FROM products WHERE store_id = $1 AND sku = 'VV-1'`, [t.store_id])).toBe(1_500);
+    const clientes = await e.llamar('POST', 'store/customers/bulk/upload', {
+      token: t.dueno.token,
+      json: { customers: [{ first_name: 'Marta', last_name: 'Vieja', email: `marta-${t.slug}@vieja.test`, document_type: 'CC', document_number: '1098765432', phone: '3001234567' }] },
+    });
+    expect([clientes.status, clientes.data?.successful]).toEqual([201, 1]);
+    expect(await base.clientes()).toBe(1);
+    for (const ruta of ['store/products/bulk/template/download', 'store/customers/bulk/template/download', 'store/inventory/adjustments/bulk/template/download']) {
+      const res = await e.llamar('GET', ruta, { token: t.dueno.token });
+      expect([ruta, res.status, res.raw.subarray(0, 2).toString()]).toEqual([ruta, 200, 'PK']);
+    }
+    anotarEvidencia('G05', { productos: productos.data, clientes: clientes.data });
+  });
+
+  it('G06 · la ruta del menú viene encendida en el panel_ui por defecto', async () => {
+    const panel = await e.servicio(DefaultPanelUIService).generatePanelUI('STORE_ADMIN');
+    expect((panel as any).STORE_ADMIN?.settings_imports ?? (panel as any).panel_ui?.STORE_ADMIN?.settings_imports).toBe(true);
+    const historial = await e.llamar('GET', 'store/imports/history', { token: t.dueno.token });
+    expect(historial.status).toBe(200);
+    anotarEvidencia('G06', { panel: 'settings_imports', historial: historial.status });
+  });
+});
