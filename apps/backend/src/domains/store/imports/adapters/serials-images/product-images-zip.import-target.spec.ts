@@ -12,7 +12,7 @@ import { IMPORT_TARGET_PERMISSIONS, importHandlerPermissionProblems, type Import
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
 import { ProductImagesZipImportTarget } from './product-images-zip.import-target';
 import { readProductImagesZip } from '../../extract/tabular/product-images-zip.reader';
-import { MemoryS3, createProduct, forbidden, inStore, loadPage, photo, revertCtx, sha256, stagingRow, unique, zipOf } from './serials-images.fakes-spec';
+import { MemoryS3, createProduct, forbidden, inStore, itemOf, loadPage, photo, revertCtx, sha256, stagingRow, unique, zipOf } from './serials-images.fakes-spec';
 
 /**
  * u3-17 · imágenes por ZIP (odd/tasks/importador-universal.md §5.3.1
@@ -151,6 +151,136 @@ describeTwoStores('ProductImagesZipImportTarget · dos tiendas (Postgres)', () =
       expect((await imagesOf(h, product.id)).map((i) => i.id).sort()).toEqual([reordered, replaced, variantOwned].sort());
       expect(s3.deleted).toHaveLength(2);
       expect(free).toBeGreaterThan(0);
+    });
+  });
+
+  /**
+   * What the product page does when the images change (`ProductsService.update`):
+   * deletes every row no variant uses and creates the list again, with new ids
+   * and the same S3 keys.
+   */
+  const saveInProductPage = async (h: TwoStoreHarness, productId: number, keys: string[]) => {
+    await h.tx.product_images.deleteMany({ where: { product_id: productId, product_variants: { none: {} } } });
+    await h.tx.product_images.createMany({ data: keys.map((image_url, i) => ({ product_id: productId, image_url, is_main: i === 0, sort_order: i })) });
+  };
+
+  it('en la ficha se elige otra principal y se quita una foto: deshacer no dice «deshecha» de las que siguen puestas', async () => {
+    await withTwoStores(async (h) => {
+      const { s3, target } = setup(h);
+      const product = await createProduct(h, h.a);
+      const { run, rows } = await upload(
+        h,
+        h.a,
+        s3,
+        zipOf({ [`${product.sku}/1.png`]: await photo(1), [`${product.sku}/2.png`]: await photo(2), [`${product.sku}/3.png`]: await photo(3) }),
+      );
+      const { items } = await loadPage(h, h.a, run, target, rows);
+      const [first, second, third] = (await imagesOf(h, product.id)).map((i) => i.image_url);
+      await saveInProductPage(h, product.id, [third, first]);
+      const saved = await imagesOf(h, product.id);
+
+      const outcomes = await undo(h, h.a, target, items);
+      expect(outcomes.map((o) => [o.status, o.reason, (o.ref as { ref_id?: number } | undefined)?.ref_id])).toEqual([
+        ['blocked', 'changed_after_import', saved[1].id],
+        ['reverted', 'already_reverted', undefined],
+        ['blocked', 'changed_after_import', saved[0].id],
+      ]);
+      expect(await imagesOf(h, product.id)).toEqual(saved);
+      expect(s3.deleted).toEqual([]);
+      expect(second).not.toBe(first);
+
+      // The same object in another product does not keep the item of this one.
+      const copy = await createProduct(h, h.a);
+      await saveInProductPage(h, copy.id, [first]);
+      await saveInProductPage(h, product.id, []);
+      expect((await undo(h, h.a, target, [items[0]])).map((o) => o.reason)).toEqual(['already_reverted']);
+    });
+  });
+
+  it('se quita la principal importada y queda otra foto: esa pasa a ser la principal, sin tocar las que faltan por deshacer', async () => {
+    await withTwoStores(async (h) => {
+      const { s3, target } = setup(h);
+      const product = await createProduct(h, h.a);
+      const { run, rows } = await upload(h, h.a, s3, zipOf({ [`${product.sku}/1.png`]: await photo(1), [`${product.sku}/2.png`]: await photo(2) }));
+      const { items } = await loadPage(h, h.a, run, target, rows);
+      const later = (await h.insert('product_images', { product_id: product.id, image_url: 'despues.webp', is_main: false, sort_order: 5 })) as number;
+      // It came in another import: what THAT one has to undo does not hold it.
+      await itemOf(h, await h.createRun(h.a), 'product_images_zip', '1:s1:1', later, { image_url: 'despues.webp' });
+
+      expect((await undo(h, h.a, target, [items[0]])).map((o) => o.status)).toEqual(['reverted']);
+      expect((await imagesOf(h, product.id)).map((i) => [i.id, i.is_main])).toEqual([[items[1].entity_id, false], [later, true]]);
+      expect((await undo(h, h.a, target, [items[1]])).map((o) => o.status)).toEqual(['reverted']);
+      expect((await imagesOf(h, product.id)).map((i) => [i.id, i.is_main])).toEqual([[later, true]]);
+    });
+  });
+
+  it('SKU con «_» o «%» que el writer confunde con otro: se dice en Revisar y ninguna foto queda en el producto equivocado', async () => {
+    await withTwoStores(async (h) => {
+      const { s3, target } = setup(h);
+      const tag = unique('w');
+      const wanted = await createProduct(h, h.a, { sku: `${tag}_01`, updated_at: '2026-01-01 00:00:00' });
+      const other = await createProduct(h, h.a, { sku: `${tag}-01`, updated_at: '2026-02-01 00:00:00' });
+      const percent = await createProduct(h, h.a, { sku: `${tag}%`, updated_at: '2026-01-01 00:00:00' });
+      // Not confused: nothing else of the store looks like it (the one of store B does not count).
+      const clear = await createProduct(h, h.a, { sku: `X${tag}_02`, updated_at: '2026-01-01 00:00:00' });
+      await createProduct(h, h.b, { sku: `X${tag}-02`, updated_at: '2026-02-01 00:00:00' });
+      const { run, rows } = await upload(
+        h,
+        h.a,
+        s3,
+        zipOf({
+          [`${wanted.sku}/1.png`]: await photo(1),
+          [`${other.sku}/1.png`]: await photo(2),
+          [`${percent.sku}/1.png`]: await photo(3),
+          [`${clear.sku}/1.png`]: await photo(4),
+        }),
+      );
+      const { validations, results } = await loadPage(h, h.a, run, target, rows);
+      const answer = (list: { row_id: number | bigint }[], sku: string) =>
+        list.find((x) => Number(x.row_id) === rows.find((r) => r.data.folder_sku === sku)?.id) as never as { issues: { code: string; message: string }[]; status: string; error?: { code: string } };
+      for (const sku of [wanted.sku, percent.sku]) {
+        expect(answer(validations, sku).issues).toEqual([expect.objectContaining({ code: 'ambiguous_sku', message: expect.stringContaining(`«${other.sku}»`) })]);
+        expect(answer(results, sku).error?.code).toBe('ambiguous_sku');
+      }
+      expect([answer(results, other.sku).status, answer(results, clear.sku).status]).toEqual(['created', 'created']);
+      expect(await imagesOf(h, wanted.id)).toEqual([]);
+      expect(await imagesOf(h, percent.id)).toEqual([]);
+      expect(await imagesOf(h, other.id)).toHaveLength(1);
+      expect(await imagesOf(h, clear.id)).toHaveLength(1);
+    });
+  });
+
+  it('entre Revisar y Cargar, o durante la carga, el parecido pasa a ganar: la fila lo dice y no queda foto suelta', async () => {
+    await withTwoStores(async (h) => {
+      const s3 = new MemoryS3();
+      const real = new ProductsBulkImageService(h.tx as never, s3 as never, new S3PathHelper());
+      const tag = unique('w');
+      const wanted = await createProduct(h, h.a, { sku: `${tag}_01`, updated_at: '2026-02-01 00:00:00' });
+      const other = await createProduct(h, h.a, { sku: `${tag}-01`, updated_at: '2026-01-01 00:00:00' });
+      const own = (await h.insert('product_images', { product_id: other.id, image_url: 'x-bulk-1-0.webp', is_main: true, sort_order: 0 })) as number;
+      const touchOther = (date: string) => h.tx.products.updateMany({ where: { id: other.id }, data: { updated_at: new Date(date) } });
+      const writer = {
+        // Someone saves the other product right before the writer looks the SKU up.
+        processImageZip: async (zip: Buffer, storeId: number) => {
+          await touchOther('2026-03-01T00:00:00Z');
+          return real.processImageZip(zip, storeId);
+        },
+      };
+      const target = new ProductImagesZipImportTarget({ withoutScope: () => h.tx } as never, writer, s3, [0, 1]);
+      const { run, rows } = await upload(h, h.a, s3, zipOf({ [`${wanted.sku}/1.png`]: await photo(1) }));
+
+      const during = await loadPage(h, h.a, run, target, rows);
+      await target.cleanupsSettled();
+      expect(during.validations[0].status).toBe('valid');
+      expect(during.results[0]).toMatchObject({ status: 'error', error: { code: 'writer_rejected', message: expect.stringContaining('se confunde') } });
+      expect((await imagesOf(h, other.id)).map((i) => i.id)).toEqual([own]);
+      expect(await imagesOf(h, wanted.id)).toEqual([]);
+      expect(stored(s3)).toEqual([]);
+
+      await touchOther('2026-01-01T00:00:00Z');
+      const before = await loadPage(h, h.a, run, target, rows, () => touchOther('2026-03-01T00:00:00Z'));
+      expect([before.validations[0].status, before.results[0].error?.code]).toEqual(['valid', 'ambiguous_sku']);
+      expect(stored(s3)).toEqual([]);
     });
   });
 

@@ -40,6 +40,16 @@ describe('readProductImagesZip', () => {
     expect(zip?.skipped.sort()).toEqual(['A-1/ficha.pdf', 'suelta.jpg']);
   });
 
+  it('una nota (.txt, .docx) al lado de las fotos no cambia el tipo de ZIP: se dice que no se carga', () => {
+    const zip = readProductImagesZip(zipOf({ 'A-1/1.jpg': PNG, 'A-1/descripcion.txt': 'Azul', 'B-2/frente/1.jpg': PNG, 'B-2/ficha.docx': 'x' }));
+    expect(zip?.images.map((i) => i.folder)).toEqual(['A-1', 'B-2']);
+    expect(zip?.skipped.sort()).toEqual(['A-1/descripcion.txt', 'B-2/ficha.docx']);
+    // Data stays data: loose, in a folder without photos, or an XML or a table anywhere.
+    for (const name of ['clientes.txt', 'datos/clientes.txt', 'A-1/factura.xml', 'A-1/precios.xlsx']) {
+      expect(listOf({ 'A-1/1.jpg': PNG, [name]: 'x' })).toBeNull();
+    }
+  });
+
   it('con una tabla adentro, o sin fotos en carpetas, es otro tipo de ZIP', () => {
     expect(listOf({ 'A-1/1.jpg': PNG, 'productos.csv': 'sku\nA1' })).toBeNull();
     expect(listOf({ 'A-1/1.jpg': PNG, 'otro.zip': 'x' })).toBeNull();

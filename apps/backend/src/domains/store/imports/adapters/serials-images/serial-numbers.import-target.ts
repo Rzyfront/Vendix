@@ -215,7 +215,7 @@ const parityIssue = (serials: number, units: number): ImportRowIssue =>
   issue(
     'serial_number',
     SERIAL_PARITY_CODE,
-    `No puedes registrar más seriales (${serials}) que unidades en stock (${units}) de este producto en esta bodega. No se carga ninguno: ajusta el inventario o quita los seriales que sobran`,
+    `No puedes registrar más seriales (${serials}) que unidades en stock (${units}) de este producto en esta bodega. Estas filas no se cargan: ajusta el inventario o quita los seriales que sobran`,
   );
 
 // ─── Handler ────────────────────────────────────────────────────────────────

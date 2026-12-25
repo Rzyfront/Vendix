@@ -58,8 +58,13 @@ import { blockedOutcome } from './serial-numbers.import-target';
  *   undo is `best_effort` and an interrupted page is recognised afterwards
  *   (§13.4). It stops at the first image that fails: what it created are
  *   always the first ones of the list, in `sort_order`.
+ *   It looks the SKU up with `ILIKE`, where `_` and `%` stand for anything:
+ *   a product whose folder would reach another one is rejected.
  * - Undo: deletes the row while it is what the load left and no variant uses
- *   it; its S3 object goes once that delete is committed.
+ *   it; its S3 object goes once that delete is committed. The product page
+ *   saves its images by deleting and creating them again with the same
+ *   object: an item without its row is undone only if its object is not in
+ *   the product either.
  */
 
 /** Same cap as the writer (`MAX_IMAGES_PER_PRODUCT`). */
@@ -135,6 +140,8 @@ interface ProductRef {
   sku: string;
   state: string;
   images: number;
+  /** SKU of the product the writer would pick for this folder, when it is another one. */
+  taken_by: string | null;
 }
 
 interface ImageRow {
@@ -207,7 +214,9 @@ export class ProductImagesZipImportTarget implements ImportTargetHandler, Import
 
   /**
    * Products by lower-case SKU, the same one the writer picks: not archived
-   * first, then the last changed. `variants`: SKUs that are of a variant.
+   * first, then the last changed. `taken_by` asks the writer's own question
+   * (`ILIKE`, same order) for the SKUs with wildcards. `variants`: SKUs that
+   * are of a variant.
    */
   private async loadProducts(
     db: unknown,
@@ -222,8 +231,16 @@ export class ProductImagesZipImportTarget implements ImportTargetHandler, Import
       db,
       importScopedSql`
         SELECT p."id", p."sku", p."state"::text AS state,
-          (SELECT COUNT(*)::int FROM "product_images" i WHERE i."product_id" = p."id") AS images
+          (SELECT COUNT(*)::int FROM "product_images" i WHERE i."product_id" = p."id") AS images,
+          CASE WHEN w."id" <> p."id" THEN w."sku" END AS taken_by
         FROM "products" p
+        LEFT JOIN LATERAL (
+          SELECT o."id", o."sku" FROM "products" o
+          WHERE p."sku" ~ '[%_]' AND strpos(p."sku", chr(92)) = 0
+            AND ${tenantSql(store, 'o')} AND o."sku" ILIKE p."sku"
+          ORDER BY o."state" ASC, o."updated_at" DESC
+          LIMIT 1
+        ) w ON true
         WHERE ${tenantSql(store, 'p')} AND lower(p."sku") = ANY(${wanted}::text[])
         ORDER BY p."state" ASC, p."updated_at" DESC, p."id"`,
     );
@@ -273,6 +290,12 @@ export class ProductImagesZipImportTarget implements ImportTargetHandler, Import
           ? []
           : [issue('folder_sku', 'product_not_active', product.state === 'archived' ? 'El producto está archivado' : 'El producto está inactivo', 'warning')],
     };
+  }
+
+  /** The folder of this product would leave its images in another one. */
+  private takenIssue({ sku, taken_by }: ProductRef): ImportRowIssue | null {
+    if (taken_by === null) return null;
+    return issue('folder_sku', 'ambiguous_sku', `El SKU «${sku}» se confunde con «${taken_by}» al cargar por ZIP; sube sus imágenes desde la ficha del producto`);
   }
 
   /** Rows of a product past the images it can still take, with their message. */
@@ -340,6 +363,11 @@ export class ProductImagesZipImportTarget implements ImportTargetHandler, Import
         const resolution = this.resolve(row, catalog);
         issues.set(row.id, resolution.issues);
         if (!resolution.ok) continue;
+        const taken = this.takenIssue(resolution.value.product);
+        if (taken) {
+          issues.set(row.id, [taken]);
+          continue;
+        }
         if (seen.has(resolution.value.path)) {
           issues.set(row.id, [issue('zip_path', 'duplicate_in_file', 'La imagen se repite en otra fila')]);
           continue;
@@ -523,8 +551,9 @@ export class ProductImagesZipImportTarget implements ImportTargetHandler, Import
     const resolved: ImageRow[] = [];
     for (const row of live) {
       const resolution = this.resolve(row, catalog);
-      if (resolution.ok) resolved.push(resolution.value);
-      else fail(row.id, resolution.issues[0]);
+      const error = resolution.ok ? this.takenIssue(resolution.value.product) : resolution.issues[0];
+      if (error) fail(row.id, error);
+      else if (resolution.ok) resolved.push(resolution.value);
     }
     let zip: OpenZip | null = null;
     if (resolved.length > 0) {
@@ -565,7 +594,9 @@ export class ProductImagesZipImportTarget implements ImportTargetHandler, Import
    */
   private async write(images: readonly { row: ImageRow; data: Buffer }[], ctx: ApplyCtx): Promise<{ created: number[]; message: string }> {
     const { product } = images[0].row;
-    const before = new Set((await this.writtenImages(ctx, product.id)).map((image) => image.id));
+    // Every product the writer could pick, asked as it asks.
+    const reachable = { sku: { equals: product.sku, mode: 'insensitive' } } satisfies Prisma.productsWhereInput;
+    const before = new Set((await this.writtenImages(ctx, reachable)).map((image) => image.id));
     const zip = new AdmZip();
     images.forEach(({ row, data }, i) => {
       // Already compressed formats: stored as they are. The name keeps the order.
@@ -573,11 +604,18 @@ export class ProductImagesZipImportTarget implements ImportTargetHandler, Import
       if (entry?.header) entry.header.method = 0;
     });
     const { results } = await this.writer.processImageZip(zip.toBuffer(), ctx.snapshot.store_id);
-    const created = (await this.writtenImages(ctx, product.id)).filter((image) => !before.has(image.id)).map((image) => image.id);
+    const [result] = results;
+    const appeared = (await this.writtenImages(ctx, reachable)).filter((image) => !before.has(image.id));
+    if (result?.product_id !== undefined && result.product_id !== product.id) {
+      // Someone changed the other product after the check: its images are taken back.
+      await this.takeBack(appeared.filter((image) => image.product_id === result.product_id), ctx);
+      this.logger.warn(`run=${ctx.run_public_id} product=${product.id}: the writer picked product ${result.product_id}`);
+      return { created: [], message: `El SKU «${product.sku}» se confunde con el de otro producto; sube sus imágenes desde la ficha del producto` };
+    }
+    const created = appeared.filter((image) => image.product_id === product.id).map((image) => image.id);
     if (created.length > images.length) {
       throw new Error(`product images import: ${created.length} images appeared in product ${product.id} for ${images.length} rows`);
     }
-    const [result] = results;
     if (created.length < images.length) {
       this.logger.warn(`run=${ctx.run_public_id} product=${product.id}: ${created.length}/${images.length} images; ${result?.status}: ${result?.message}`);
     }
@@ -590,11 +628,18 @@ export class ProductImagesZipImportTarget implements ImportTargetHandler, Import
     };
   }
 
-  /** Images of a product this writer created, in the order it creates them. */
-  private async writtenImages(ctx: ApplyCtx, productId: number): Promise<{ id: number }[]> {
+  /** Deletes images this call of the writer left in another product. */
+  private async takeBack(images: readonly { id: number; image_url: string }[], ctx: ApplyCtx): Promise<void> {
+    const { store_id, organization_id } = ctx.snapshot;
+    await ctx.tx.product_images.deleteMany({ where: { id: { in: images.map((image) => image.id) }, products: { store_id } } });
+    for (const image of images) this.deleteObjectAfterCommit(image.id, image.image_url, { store_id, organization_id });
+  }
+
+  /** Images this writer created in the products of `where`, in the order it creates them. */
+  private async writtenImages(ctx: ApplyCtx, where: Prisma.productsWhereInput): Promise<{ id: number; product_id: number | null; image_url: string }[]> {
     const found = await ctx.tx.product_images.findMany({
-      where: { product_id: productId, products: { store_id: ctx.snapshot.store_id }, image_url: { contains: '-bulk-' } },
-      select: { id: true, image_url: true },
+      where: { products: { ...where, store_id: ctx.snapshot.store_id }, image_url: { contains: '-bulk-' } },
+      select: { id: true, product_id: true, image_url: true },
       orderBy: [{ sort_order: 'asc' }, { id: 'asc' }],
     });
     return found.filter((image) => WRITER_KEY.test(image.image_url));
@@ -616,7 +661,7 @@ export class ProductImagesZipImportTarget implements ImportTargetHandler, Import
     const refs = new Map(unmatched.map((row) => [row.id, row.row_ref]));
     let zip: OpenZip | null = null;
     for (const [productId, group] of byProduct(resolved)) {
-      const written = await this.writtenImages(ctx, productId);
+      const written = await this.writtenImages(ctx, { id: productId });
       const own = await createdByPage(this.key, written.map((image) => image.id));
       const created = written.filter((image) => own.has(image.id));
       if (created.length === 0) continue;
@@ -678,12 +723,39 @@ export class ProductImagesZipImportTarget implements ImportTargetHandler, Import
         probe.outOfRun(items),
         unknown(items.filter((item) => item.entity !== this.key || item.action !== 'created')),
         probe.windowExpired(items),
+        await this.recreated(own, probe.run.store_id, ctx),
         // Someone already deleted it: there is nothing left to undo (§5.3.1).
         await probe.alreadyGone(own, PRODUCT_IMAGES_ENTITY_TABLE),
         await this.used(own, probe.run.store_id, ctx),
         await probe.changedAfterImport(own, PRODUCT_IMAGES_ENTITY_TABLE),
       ),
     };
+  }
+
+  /**
+   * Images whose row is gone but whose object is still in the product: saving
+   * the images in the product page (another main one, another order, one more)
+   * deletes the rows and creates them again with the same object.
+   */
+  private async recreated(items: readonly ImportRunItem[], storeId: number, ctx: RevertCtx): Promise<LaterActivity[]> {
+    const left = items.flatMap((item) => {
+      const { product_id, image_url } = (item.after ?? {}) as { product_id?: unknown; image_url?: unknown };
+      return typeof product_id === 'number' && typeof image_url === 'string' ? [{ item, product_id, image_url }] : [];
+    });
+    if (left.length === 0) return [];
+    const found = await ctx.tx.product_images.findMany({
+      where: {
+        products: { store_id: storeId },
+        product_id: { in: [...new Set(left.map((x) => x.product_id))] },
+        image_url: { in: [...new Set(left.map((x) => x.image_url))] },
+      },
+      select: { id: true, product_id: true, image_url: true },
+    });
+    return left.flatMap(({ item, product_id, image_url }): LaterActivity[] => {
+      const same = found.filter((image) => image.product_id === product_id && image.image_url === image_url);
+      if (same.length === 0 || same.some((image) => image.id === item.entity_id)) return [];
+      return [{ item_id: item.id, reason: 'changed_after_import', ref: { ref_table: 'product_images', ref_id: same[0].id } }];
+    });
   }
 
   /** Images a variant or an ad shows: deleting them would leave it without its image. */
@@ -716,6 +788,7 @@ export class ProductImagesZipImportTarget implements ImportTargetHandler, Import
     const { probe, blocks } = await this.assess(items, ctx);
     const blocked = new Map(blocks.map((block) => [block.item_id, block]));
     const outcomes: RevertOutcome[] = [];
+    const touched = new Set<number>();
     for (const item of items) {
       if (item.revert_status === 'reverted' || item.revert_status === 'not_applicable') {
         outcomes.push({
@@ -738,16 +811,46 @@ export class ProductImagesZipImportTarget implements ImportTargetHandler, Import
         product_variants: { none: {} },
         marketing_ad_creative_images: { none: {} },
       } satisfies Prisma.product_imagesWhereInput;
-      const image = await ctx.tx.product_images.findFirst({ where, select: { image_url: true } });
+      const image = await ctx.tx.product_images.findFirst({ where, select: { image_url: true, product_id: true } });
       const { count } = image ? await ctx.tx.product_images.deleteMany({ where }) : { count: 0 };
       if (!image || count === 0) {
         outcomes.push(blockedOutcome(item, 'used_downstream', { ref_table: 'product_images', ref_id: id }));
         continue;
       }
+      if (image.product_id !== null) touched.add(image.product_id);
       this.deleteObjectAfterCommit(id, image.image_url, { store_id, organization_id });
       outcomes.push({ item_id: item.id, status: 'reverted', message_key: PRODUCT_IMAGES_REVERT_MESSAGE_KEYS.removed });
     }
+    if (probe) for (const productId of touched) await this.keepMain(productId, items, probe.run, ctx);
     return outcomes;
+  }
+
+  /**
+   * The lists, the POS and the e-commerce only show the main image: a product
+   * left with images and no main one gets the first (as `ProductsService`
+   * does). The ones this undo still has to delete do not count: changing them
+   * would block them.
+   */
+  private async keepMain(productId: number, items: readonly ImportRunItem[], run: { run_id: number; store_id: number }, ctx: RevertCtx): Promise<void> {
+    const images = await ctx.tx.product_images.findMany({
+      where: { product_id: productId, products: { store_id: run.store_id } },
+      select: { id: true, is_main: true },
+      orderBy: [{ sort_order: 'asc' }, { id: 'asc' }],
+    });
+    if (images.length === 0 || images.some((image) => image.is_main)) return;
+    const waiting = await ctx.tx.import_run_items.findMany({
+      where: {
+        run_id: run.run_id,
+        store_id: run.store_id,
+        entity: this.key,
+        entity_id: { in: images.map((image) => image.id) },
+        revert_status: 'pending',
+        id: { notIn: items.map((item) => BigInt(item.id)) },
+      },
+      select: { entity_id: true },
+    });
+    const next = images.find((image) => !waiting.some((item) => item.entity_id === image.id));
+    if (next) await ctx.tx.product_images.updateMany({ where: { id: next.id, products: { store_id: run.store_id } }, data: { is_main: true } });
   }
 
   // ── S3 objects of the undone images ───────────────────────────────────────
