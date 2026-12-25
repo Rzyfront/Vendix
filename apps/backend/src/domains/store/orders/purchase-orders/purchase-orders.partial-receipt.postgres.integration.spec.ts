@@ -184,7 +184,8 @@ describeDestructiveE2E('Recibir una compra en partes contra Postgres', () => {
     );
     await db.purchase_orders.update({
       where: { id: created.id },
-      data: { status: 'approved' },
+      // El número que pone `create` es al azar y entre tantas órdenes se repite.
+      data: { status: 'approved', order_number: `PR-${run}-${created.id}` },
     });
     events = [];
     return db.purchase_orders.findUniqueOrThrow({
