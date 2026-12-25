@@ -71,6 +71,12 @@ const outcomeLabel = (value: unknown): string =>
 const documentStatusLabel = (value: unknown): string =>
   DOCUMENT_STATUS_LABELS[value as VendorSupportDocument['status']] ?? '—';
 
+const NOTE_ENDPOINTS = {
+  confirm: 'confirm',
+  'discard-note': 'discard',
+  'post-note': 'post-entry',
+} as const;
+
 interface VendorSupportFiscalFormControls {
   is_enabled: FormControl<boolean>;
   auto_transmit: FormControl<boolean>;
@@ -549,17 +555,24 @@ export class PlatformSupportDocumentComponent {
         );
         return;
       }
+      if (action === 'discard-note' && !(await this.confirmDiscard(note))) {
+        return;
+      }
       const current = await firstValueFrom(
         this.fiscal.runVendorSupportAdjustmentAction(
           doc.id,
           note.id,
-          action === 'confirm' ? 'confirm' : 'post-entry',
+          NOTE_ENDPOINTS[action],
         ),
       );
       if (action === 'confirm') {
         this.announceNote(current.notes.find((own) => own.id === note.id));
       } else {
-        this.toast.success('Nota de ajuste contabilizada');
+        this.toast.success(
+          action === 'discard-note'
+            ? 'Nota de ajuste descartada'
+            : 'Nota de ajuste contabilizada',
+        );
       }
       this.refreshAfterChange();
       await this.refreshDetail(doc.id);
@@ -570,6 +583,15 @@ export class PlatformSupportDocumentComponent {
       this.busy.set(null);
       this.busyNote.set(null);
     }
+  }
+
+  private confirmDiscard(note: VendorSupportAdjustmentNote): Promise<boolean> {
+    return this.dialog.confirm({
+      title: 'Descartar nota de ajuste',
+      message: `Se descartará la nota ${note.document_number}. El documento soporte sigue igual y ese número no se vuelve a usar.`,
+      confirmText: 'Descartar',
+      confirmVariant: 'danger',
+    });
   }
 
   /** La DIAN ya respondió por la nota: se muestra cómo quedó todo. */

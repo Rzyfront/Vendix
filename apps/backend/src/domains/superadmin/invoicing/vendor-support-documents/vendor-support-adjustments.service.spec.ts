@@ -228,7 +228,7 @@ describe('VendorSupportAdjustmentsService (QUI-1381)', () => {
         ),
       },
       accounting_entry_lines: { findMany: jest.fn(async () => approval_lines) },
-      tax_declaration_drafts: { findMany: jest.fn(async () => []) },
+      tax_declaration_drafts: { findMany: jest.fn(async (_args: any): Promise<any[]> => []) },
     };
     db.$transaction = jest.fn((work: any) => work(db));
     /** Los libros: cada asiento de nota, con las líneas que arma el motor. */
@@ -403,7 +403,91 @@ describe('VendorSupportAdjustmentsService (QUI-1381)', () => {
     });
   });
 
+  it('pagar justo cuando la DIAN acepta la nota no la descuenta dos veces', async () => {
+    const ctx = build();
+    // El pago entra con la aceptación guardada y sin aplicar todavía.
+    const docs = ctx.db.vendor_support_documents;
+    let release!: () => void;
+    const answer = new Promise<void>((resolve) => (release = resolve));
+    ctx.dian.sendSupportAdjustmentNote.mockImplementationOnce(async () => {
+      await answer;
+      return accepted();
+    });
+    const sending = ctx.send(partial(10000));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const claim = docs.updateMany.getMockImplementation()!;
+    docs.updateMany.mockImplementationOnce(async (args: any) => {
+      const result = await claim(args);
+      Object.assign(ctx.transmissions[1], {
+        transmission_status: 'accepted',
+        provider_response: { environment: 'production' },
+      });
+      return result;
+    });
+    await ctx.documents.markPaid(7, 4);
+    release();
+    const result = await sending;
+
+    const [, payment] = ctx.emitAsync.mock.calls.find(([name]) => name === 'expense.paid')!;
+    expect(payment.amount).toBe(106151.17);
+    expect(result.notes[0].refund_due).toBe('10615.00');
+    expect(ctx.balance()['133005']).toBe(10615);
+    expect(ctx.balance()['220505']).toBe(-payment.amount);
+  });
+
   describe('respuesta de la DIAN', () => {
+    it('rechazada: se puede descartar y su número no se repite', async () => {
+      const ctx = build();
+      ctx.dian.sendSupportAdjustmentNote.mockResolvedValueOnce(rejected);
+      const { notes } = await ctx.send();
+      const discarded = await ctx.service.discard(7, notes[0].id);
+      expect(discarded).toMatchObject({ open_note_id: null, blocked_reason: null });
+      expect(discarded.notes[0].outcome).toBe('cancelled');
+      // El cierre del mes cuenta «rechazada», «con error» y «pendiente».
+      expect(ctx.transmissions[1].dian_status).toBe('not_applicable');
+      expect(ctx.doc().status).toBe('approved');
+      expect(ctx.emitAsync).not.toHaveBeenCalled();
+      await ctx.send(partial(500));
+      expect(ctx.sent().map((data) => data.invoice_number)).toEqual(['NASV1', 'NASV2']);
+    });
+
+    it.each([
+      ['aceptada', () => accepted()],
+      ['por confirmar', () => no_answer],
+    ])('una %s no se descarta', async (_name, answer) => {
+      const ctx = build();
+      ctx.dian.sendSupportAdjustmentNote.mockResolvedValueOnce(answer());
+      const { notes } = await ctx.send(partial(500));
+      const before = ctx.transmissions[1].transmission_status;
+      await expect(ctx.service.discard(7, notes[0].id)).rejects.toThrow(/Solo se puede descartar/);
+      expect(ctx.transmissions[1].transmission_status).toBe(before);
+    });
+
+    it('por confirmar: avisa si el mes de la nota ya se declaró sin ella', async () => {
+      const ctx = build();
+      ctx.dian.sendSupportAdjustmentNote.mockResolvedValueOnce(no_answer);
+      const { notes } = await ctx.send(partial(500));
+      expect(notes[0].missed_declarations).toEqual([]);
+      expect(notes[0].error_message).toContain('Confirmar con la DIAN');
+      ctx.db.tax_declaration_drafts.findMany.mockResolvedValue([{ id: 3 }]);
+      const { where } = ctx.db.tax_declaration_drafts.findMany.mock.calls.at(-1)[0];
+      const day = new Date(`${notes[0].issue_date}T00:00:00.000Z`);
+      expect(where).toMatchObject({
+        accounting_entity_id: 5,
+        declaration_type: { in: ['withholding', 'reteiva', 'vat'] },
+        period_start: { lte: day },
+        period_end: { gte: day },
+        lines: { none: { source_type: 'vendor_support_adjustment', source_id: notes[0].id } },
+      });
+      expect((await ctx.service.overview(7)).notes[0].missed_declarations).toEqual([{ id: 3 }]);
+      ctx.dian.checkStatus.mockResolvedValue({ status: 'accepted' });
+      const confirmed = await ctx.service.confirm(7, notes[0].id, 4);
+      expect(confirmed.notes[0]).toMatchObject({
+        outcome: 'accepted',
+        missed_declarations: [{ id: 3 }],
+      });
+    });
+
     it('rechazada: el original sigue vigente y se corrige con el mismo número', async () => {
       const ctx = build();
       ctx.dian.sendSupportAdjustmentNote.mockResolvedValueOnce(rejected);

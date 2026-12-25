@@ -91,6 +91,7 @@ const note = (over: Partial<VendorSupportAdjustmentNote> = {}) =>
     withholdings: [],
     refund_due: null,
     can_post_entry: false,
+    missed_declarations: [],
     ...over,
   }) as VendorSupportAdjustmentNote;
 
@@ -555,6 +556,7 @@ describe('Documento soporte de la plataforma', () => {
       expect(shown).toContain('El proveedor debe devolver $100000');
       expect(shown).toContain('IVA del 01/11/2026 al 30/11/2026');
       expect(shown).toContain('220505 Nacionales');
+      expect(shown).not.toContain('Queda por pagar');
 
       const sends = [modal.send(), modal.send()];
       pending.next(adjustments());
@@ -566,6 +568,59 @@ describe('Documento soporte de la plataforma', () => {
         version: 'approved:0:0:0',
       });
       expect(modal.isOpen()).toBeFalse();
+    });
+
+    it('sin pagar, muestra cuánto queda por pagar después de las retenciones', async () => {
+      api.previewVendorSupportAdjustment.and.returnValue(
+        of({
+          ...preview,
+          refund_due: null,
+          remaining: { ...preview.remaining, total: '90000.00', net_amount: '80500.00' },
+        }),
+      );
+      const fixture = await openModal();
+      fixture.componentInstance.reason.set('Descuento acordado');
+      await fixture.componentInstance.review();
+      await fixture.whenStable();
+      expect(document.body.textContent).toMatch(/Queda por pagar\s*\$80500/);
+    });
+
+    it('avisa que el mes de la nota ya se declaró sin ella', async () => {
+      api.getVendorSupportAdjustments.and.returnValue(
+        of(
+          adjustments({
+            notes: [
+              note({
+                outcome: 'uncertain',
+                issue_date: '2026-11-30',
+                missed_declarations: preview.closed_declarations,
+              }),
+            ],
+          }),
+        ),
+      );
+      const fixture = await render();
+      fixture.componentInstance.openDetail(accepted);
+      await fixture.whenStable();
+      const shown = document.body.textContent ?? '';
+      expect(shown).toContain('ya se declaró sin ella');
+      expect(shown).toContain('IVA del 01/11/2026 al 30/11/2026');
+    });
+
+    it('descartar una rechazada pregunta primero', async () => {
+      const rejected = note({ outcome: 'rejected' });
+      api.runVendorSupportAdjustmentAction.and.returnValue(
+        of(adjustments({ notes: [note({ outcome: 'cancelled' })] })),
+      );
+      const { componentInstance: view } = await render();
+      dialog.confirm.and.resolveTo(false);
+      await view.runNote('discard-note', rejected, accepted);
+      expect(api.runVendorSupportAdjustmentAction).not.toHaveBeenCalled();
+      expect(view.busy()).toBeNull();
+      dialog.confirm.and.resolveTo(true);
+      await view.runNote('discard-note', rejected, accepted);
+      expect(api.runVendorSupportAdjustmentAction).toHaveBeenCalledOnceWith(7, 91, 'discard');
+      expect(toast.success).toHaveBeenCalled();
     });
 
     it('si cambió en otro equipo, vuelve a pedir la revisión', async () => {

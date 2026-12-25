@@ -125,19 +125,34 @@ const DECLARATION_LABELS: Record<string, string> = {
   income_tax_precierre: 'Pre-cierre de renta',
 };
 
+const declarationNames = (
+  declarations: VendorSupportClosedDeclaration[],
+): string =>
+  [
+    ...new Set(
+      declarations.map(
+        (item) =>
+          `${DECLARATION_LABELS[item.declaration_type] ?? 'Declaración'} del ${formatDateOnly(item.period_start)} al ${formatDateOnly(item.period_end)}`,
+      ),
+    ),
+  ].join('; ');
+
+/** Aviso de una nota cuyo mes se declaró sin ella; vacío si no pasa. */
+export const missedDeclarationsWarning = (
+  issue_date: string,
+  declarations: VendorSupportClosedDeclaration[] | undefined,
+): string =>
+  declarations?.length
+    ? `Atención: la fecha de esta nota (${formatDateOnly(issue_date)}) es de un período que ya se declaró sin ella (${declarationNames(declarations)}). Ese valor no se descuenta en ninguna declaración: revisa con tu contador si hay que corregirla.`
+    : '';
+
 /** Aviso al anular una compra ya declarada; vacío si no lo está. */
 export const closedDeclarationsWarning = (
   declarations: VendorSupportClosedDeclaration[] | undefined,
   change = 'Anularla',
 ): string => {
   if (!declarations?.length) return '';
-  const names = new Set(
-    declarations.map(
-      (item) =>
-        `${DECLARATION_LABELS[item.declaration_type] ?? 'Declaración'} del ${formatDateOnly(item.period_start)} al ${formatDateOnly(item.period_end)}`,
-    ),
-  );
-  return ` Atención: esta compra ya entró en una declaración aprobada o presentada (${[...names].join('; ')}). ${change} no cambia esa declaración: revisa con tu contador si hay que corregirla.`;
+  return ` Atención: esta compra ya entró en una declaración aprobada o presentada (${declarationNames(declarations)}). ${change} no cambia esa declaración: revisa con tu contador si hay que corregirla.`;
 };
 
 /** Tabla 16.2.4 de la DIAN, sin la anulación, que es de todo el documento. */

@@ -825,7 +825,10 @@ export class VendorSupportDocumentsService {
         ...base,
         // Al proveedor se le paga el total menos lo que se le retuvo y menos
         // las notas de ajuste que ya bajaron la deuda.
-        amount: (await this.unpaidAdjustments(doc))
+        // Una aceptada sin aplicar no resta aquí: al aplicarse verá el documento
+        // pagado y ese valor lo devuelve el proveedor.
+        amount: (await this.acceptedAdjustments(doc))
+          .filter((note) => note.snapshot.applied?.paid === false)
           .reduce(
             (left, note) => left.minus(note.snapshot.net_amount),
             new Prisma.Decimal(doc.total).minus(doc.withholding_amount ?? 0),
@@ -849,8 +852,7 @@ export class VendorSupportDocumentsService {
     });
   }
 
-  /** Notas aceptadas antes del pago: bajaron lo que se debía. */
-  private async unpaidAdjustments(
+  private async acceptedAdjustments(
     doc: Pick<VendorSupportDocument, 'id' | 'organization_id'>,
   ) {
     const notes = await loadAdjustments(
@@ -858,19 +860,17 @@ export class VendorSupportDocumentsService {
       doc.organization_id,
       [doc.id],
     );
-    return notes.filter(
-      (note) => isAcceptedAdjustment(note) && !note.snapshot.applied?.paid,
-    );
+    return notes.filter(isAcceptedAdjustment);
   }
 
   async markPaid(id: number, userId: number | null) {
     const ctx = await this.requirePlatformContext();
-    const pending = await this.unpaidAdjustments({
+    const accepted = await this.acceptedAdjustments({
       id,
       organization_id: ctx.organization_id,
     });
     // Una nota aceptada que no alcanzó a aplicarse (reinicio) va antes del pago.
-    if (pending.some((note) => !note.snapshot.applied)) {
+    if (accepted.some((note) => !note.snapshot.applied)) {
       await this.withLockedDocument(id, ctx.organization_id, (tx, doc) =>
         applyAcceptedAdjustments(tx, doc),
       );

@@ -500,7 +500,7 @@ export class FiscalBillingAdminService {
   runVendorSupportAdjustmentAction(
     document_id: number,
     note_id: number,
-    action: 'confirm' | 'post-entry',
+    action: 'confirm' | 'discard' | 'post-entry',
   ): Observable<VendorSupportAdjustments> {
     return this.http
       .post<

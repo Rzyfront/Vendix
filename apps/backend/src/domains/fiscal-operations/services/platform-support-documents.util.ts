@@ -1,10 +1,11 @@
-import { Prisma } from '@prisma/client';
+import { Prisma, tax_declaration_type_enum } from '@prisma/client';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { PlatformOrgService } from '@common/services/platform-org.service';
 import { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
 import { vendorSupportTransmissionOutcome } from '../../superadmin/invoicing/vendor-support-documents/vendor-support-transmission-state';
 import {
   ADJUSTMENT_SOURCE_TYPE,
+  AdjustmentRecord,
   isAcceptedAdjustment,
   loadAdjustments,
 } from '../../superadmin/invoicing/vendor-support-documents/vendor-support-adjustment.records';
@@ -176,6 +177,51 @@ async function adjustmentRows(
   });
 }
 
+const closed_declaration_select = {
+  id: true,
+  declaration_type: true,
+  status: true,
+  period_start: true,
+  period_end: true,
+} as const;
+
+/** Qué declaración baja con cada retención de la nota. */
+const WITHHOLDING_DECLARATIONS: Record<string, tax_declaration_type_enum> = {
+  retefuente: 'withholding',
+  reteiva: 'reteiva',
+  reteica: 'reteica',
+};
+
+/**
+ * Declaraciones ya aprobadas o presentadas del período de la nota que no la
+ * incluyen: pasa cuando la DIAN la confirma tarde. La nota conserva su fecha,
+ * así que su IVA y sus retenciones no restan en ninguna otra.
+ */
+export async function findClosedDeclarationsMissingAdjustment(
+  client: Pick<Prisma.TransactionClient, 'tax_declaration_drafts'>,
+  { id, row, snapshot }: AdjustmentRecord,
+) {
+  const types = snapshot.withholdings
+    .filter((line) => line.amount > 0)
+    .flatMap((line) => WITHHOLDING_DECLARATIONS[line.withholding_type] ?? []);
+  if (Number(snapshot.tax_amount) > 0) types.push('vat');
+  if (!types.length) return [];
+  const day = new Date(`${snapshot.issue_date}T00:00:00.000Z`);
+  return client.tax_declaration_drafts.findMany({
+    where: {
+      organization_id: row.organization_id,
+      accounting_entity_id: row.accounting_entity_id,
+      status: { in: LOCKED_DECLARATION_STATUSES },
+      declaration_type: { in: types },
+      period_start: { lte: day },
+      period_end: { gte: day },
+      lines: { none: { source_type: ADJUSTMENT_SOURCE_TYPE, source_id: id } },
+    },
+    select: closed_declaration_select,
+    orderBy: [{ period_start: 'asc' }, { id: 'asc' }],
+  });
+}
+
 /**
  * Declaraciones aprobadas o presentadas que ya incluyen la compra: anularla no
  * las recalcula. Se buscan por sus renglones guardados, no por la fecha. IVA y
@@ -215,13 +261,7 @@ export async function findClosedDeclarationsOfSupportDocument(
         },
       },
     },
-    select: {
-      id: true,
-      declaration_type: true,
-      status: true,
-      period_start: true,
-      period_end: true,
-    },
+    select: closed_declaration_select,
     orderBy: [{ period_start: 'asc' }, { id: 'asc' }],
   });
 }

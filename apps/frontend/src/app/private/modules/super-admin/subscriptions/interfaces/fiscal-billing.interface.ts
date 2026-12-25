@@ -597,6 +597,8 @@ export interface VendorSupportAdjustmentNote
   refund_due: string | null;
   /** Aceptada, pero falta su asiento: se puede repetir. */
   can_post_entry: boolean;
+  /** Declaraciones de su período que ya se cerraron sin ella. */
+  missed_declarations: VendorSupportClosedDeclaration[];
 }
 
 /** Lo que queda de un documento soporte aceptado y sus notas de ajuste. */

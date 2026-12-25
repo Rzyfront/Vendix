@@ -12,7 +12,10 @@ import {
   localTimeString,
 } from '../../../../common/utils/store-timezone.util';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
-import { findClosedDeclarationsOfSupportDocument } from '../../../fiscal-operations/services/platform-support-documents.util';
+import {
+  findClosedDeclarationsMissingAdjustment,
+  findClosedDeclarationsOfSupportDocument,
+} from '../../../fiscal-operations/services/platform-support-documents.util';
 import {
   SUPPORT_ADJUSTMENT_ENTRY_SOURCE,
   SupportAdjustmentAmounts,
@@ -121,11 +124,18 @@ export class VendorSupportAdjustmentsService {
           remaining: line.base.toFixed(2),
         })),
       },
-      notes: notes.map((note) =>
-        this.present(
-          note,
-          entries.find((entry) => entry.source_id === note.id) ?? null,
-        ),
+      notes: await Promise.all(
+        notes.map(async (note) => ({
+          ...this.present(
+            note,
+            entries.find((entry) => entry.source_id === note.id) ?? null,
+          ),
+          /** Su mes ya se declaró sin ella: no resta en ninguna declaración. */
+          missed_declarations:
+            !state.is_test && ['accepted', 'uncertain'].includes(note.outcome)
+              ? await findClosedDeclarationsMissingAdjustment(client, note)
+              : [],
+        })),
       ),
     };
   }
@@ -330,6 +340,37 @@ export class VendorSupportAdjustmentsService {
         return note.row;
       });
     return this.deliver(document_id, claimed, true, user_id);
+  }
+
+  /**
+   * Cierra una nota que la DIAN no tiene cuando no se va a corregir: si no,
+   * frenaría el cierre del mes. Su número no se reutiliza y el documento sigue
+   * igual.
+   */
+  async discard(document_id: number, note_id: number) {
+    const platform = await this.platformOrgService.requirePlatformContext();
+    await this.prisma.withoutScope().$transaction(async (tx) => {
+      await this.lock(tx, document_id);
+      const note = this.note(
+        await loadAdjustments(tx, platform.organization_id, [document_id]),
+        note_id,
+      );
+      if (note.outcome === 'cancelled') return;
+      if (note.outcome !== 'rejected' && note.outcome !== 'failed') {
+        throw conflict(
+          'Solo se puede descartar una nota de ajuste que la DIAN rechazó o que no se envió.',
+        );
+      }
+      await tx.fiscal_transmissions.update({
+        where: { id: note.id },
+        data: {
+          transmission_status: 'cancelled',
+          dian_status: 'not_applicable',
+          updated_at: new Date(),
+        },
+      });
+    });
+    return this.overview(document_id);
   }
 
   /** Termina una nota aceptada cuyo asiento no alcanzó a registrarse. */

@@ -121,7 +121,7 @@
                 <div class="flex justify-between gap-3">
                   <span class="min-w-0">
                     <span class="font-medium">{{ note.document_number }}</span>
-                    · {{ outcomeLabels[note.outcome] }}
+                    · {{ note.outcome === 'cancelled' ? 'Descartada' : outcomeLabels[note.outcome] }}
                   </span>
                   <span class="whitespace-nowrap">−{{ +note.total | currency }}</span>
                 </div>
@@ -138,7 +138,10 @@
                     El proveedor debe devolver {{ +note.refund_due | currency }}
                   </p>
                 }
-                @if (noteAccepted(note) || note.outcome === 'uncertain') {
+                @if (missedWarning(note); as warning) {
+                  <p class="break-words text-warning">{{ warning }}</p>
+                }
+                @if (noteAccepted(note) || noteRejected(note)) {
                   <div class="flex flex-wrap gap-2">
                     @if (noteAccepted(note)) {
                       <app-button variant="outline" size="sm" [ariaLabel]="'Descargar PDF de ' + note.document_number" [disabled]="!!busy()" [loading]="busy() === 'note-pdf' && busyNote() === note.id" (clicked)="noteAction.emit({ action: 'note-pdf', note })">
@@ -148,6 +151,11 @@
                     @if (note.outcome === 'uncertain') {
                       <app-button variant="outline" size="sm" [disabled]="!!busy()" [loading]="busy() === 'confirm' && busyNote() === note.id" (clicked)="noteAction.emit({ action: 'confirm', note })">
                         Confirmar con la DIAN
+                      </app-button>
+                    }
+                    @if (note.outcome === 'rejected' || note.outcome === 'failed') {
+                      <app-button variant="outline" size="sm" [ariaLabel]="'Descartar ' + note.document_number" [disabled]="!!busy()" [loading]="busy() === 'discard-note' && busyNote() === note.id" (clicked)="noteAction.emit({ action: 'discard-note', note })">
+                        Descartar
                       </app-button>
                     }
                     @if (note.can_post_entry) {

@@ -196,6 +196,17 @@ export class VendorSupportDocumentsController {
     );
   }
 
+  /** Cierra una nota rechazada o sin enviar que no se va a corregir. */
+  @Post(':id/adjustment-notes/:noteId/discard')
+  @Permissions('superadmin:fiscal:invoicing')
+  @HttpCode(HttpStatus.OK)
+  async discardAdjustment(
+    @Param('id', ParseIntPipe) id: number,
+    @Param('noteId', ParseIntPipe) note_id: number,
+  ) {
+    return this.response.success(await this.adjustments.discard(id, note_id));
+  }
+
   @Post(':id/adjustment-notes/:noteId/post-entry')
   @Permissions('superadmin:fiscal:invoicing')
   @HttpCode(HttpStatus.OK)

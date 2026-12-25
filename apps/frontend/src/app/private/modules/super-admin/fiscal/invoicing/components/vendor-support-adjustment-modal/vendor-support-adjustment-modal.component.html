@@ -53,6 +53,12 @@
               <dt class="text-text-secondary">Queda del documento, con IVA</dt>
               <dd>{{ +change.remaining.total | currency }}</dd>
             </div>
+            @if (document()?.status !== 'paid' && !change.refund_due) {
+              <div class="flex justify-between gap-3 font-semibold">
+                <dt>Queda por pagar</dt>
+                <dd>{{ +change.remaining.net_amount | currency }}</dd>
+              </div>
+            }
           </dl>
         </section>
 

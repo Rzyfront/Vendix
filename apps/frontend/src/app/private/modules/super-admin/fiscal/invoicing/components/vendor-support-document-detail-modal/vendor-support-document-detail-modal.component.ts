@@ -27,6 +27,7 @@ import {
   FISCAL_OUTCOME_LABELS,
   VENDOR_DOCUMENT_TYPE_OPTIONS,
   countryName,
+  missedDeclarationsWarning,
   supportLineAmount,
 } from '../../vendor-support-document.constants';
 
@@ -42,7 +43,11 @@ export type VendorSupportDetailAction =
   | 'attachment'
   | 'adjust';
 
-export type VendorSupportNoteAction = 'note-pdf' | 'confirm' | 'post-note';
+export type VendorSupportNoteAction =
+  | 'note-pdf'
+  | 'confirm'
+  | 'discard-note'
+  | 'post-note';
 
 @Component({
   selector: 'app-vendor-support-document-detail-modal',
@@ -133,6 +138,9 @@ export class VendorSupportDocumentDetailModalComponent {
 
   readonly noteRejected = (note: VendorSupportAdjustmentNote): boolean =>
     ['rejected', 'failed', 'uncertain'].includes(note.outcome);
+
+  readonly missedWarning = (note: VendorSupportAdjustmentNote): string =>
+    missedDeclarationsWarning(note.issue_date, note.missed_declarations);
 
   readonly noteAccepted = (note: VendorSupportAdjustmentNote): boolean =>
     note.outcome === 'accepted' || note.outcome === 'accepted_test';
