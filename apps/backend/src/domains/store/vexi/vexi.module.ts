@@ -80,6 +80,8 @@ import { VexiVoiceConfirmationService } from './vexi-voice-confirmation.service'
     VexiEnabledGuard,
   ],
   exports: [
+    // QUI-1380: audios que llegan por el WhatsApp de Vendix.
+    VexiVoiceService,
     VexiVoiceConfirmationService,
     VexiRealtimeService,
     VexiContextService,

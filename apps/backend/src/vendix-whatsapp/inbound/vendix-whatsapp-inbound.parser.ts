@@ -4,7 +4,7 @@ import { isOptOutKeyword } from '../../messaging/utils/opt-out-keywords.util';
 import { toE164 } from '../../messaging/utils/mask-address.util';
 import { isWhatsappUserId } from '../../common/utils/whatsapp-username.util';
 import { findLinkCode, hashLinkCode } from '../links/link-code.util';
-import { InboundIntent, VendixWhatsappInboundJob } from './vendix-whatsapp-inbound.types';
+import { AssistantInput, InboundIntent, VendixWhatsappInboundJob } from './vendix-whatsapp-inbound.types';
 
 type Json = Record<string, unknown>;
 
@@ -17,6 +17,8 @@ const KEYWORDS: Record<string, InboundIntent['kind'] & ('start' | 'unlink' | 'ca
 };
 /** Un mensaje más largo no trae un código ni una palabra clave. */
 const MAX_TEXT = 500;
+/** Una pregunta más larga se recorta. */
+const MAX_QUESTION = 1000;
 const STATUSES = ['sent', 'delivered', 'read', 'failed'] as const;
 /** Meta: la persona bloqueó los mensajes de la empresa. */
 const META_OPTED_OUT = 131050;
@@ -43,7 +45,7 @@ export function readIntent(text: string): InboundIntent {
  */
 export function parseWebhook(
   payload: unknown,
-  own: { phone_number_id: string; waba_id: string | null },
+  own: { phone_number_id: string; waba_id: string | null; assistant?: boolean },
 ): VendixWhatsappInboundJob[] {
   const jobs: VendixWhatsappInboundJob[] = [];
   for (const entry of list(record(payload).entry)) {
@@ -55,7 +57,9 @@ export function parseWebhook(
         continue;
       }
       if (str(record(value.metadata).phone_number_id) !== own.phone_number_id) continue;
-      for (const message of list(value.messages)) jobs.push(...messageJob(message));
+      for (const message of list(value.messages)) {
+        jobs.push(...messageJob(message, own.assistant === true));
+      }
       for (const status of list(value.statuses)) jobs.push(...statusJob(status));
     }
   }
@@ -71,7 +75,7 @@ export function inboundJobId(job: VendixWhatsappInboundJob): string {
   return `vendix-whatsapp-${createHash('sha256').update(key).digest('hex')}`;
 }
 
-function messageJob(message: Json): VendixWhatsappInboundJob[] {
+function messageJob(message: Json, assistant: boolean): VendixWhatsappInboundJob[] {
   const message_id = str(message.id);
   if (!message_id) return [];
   const raw_from = str(message.from);
@@ -86,7 +90,20 @@ function messageJob(message: Json): VendixWhatsappInboundJob[] {
     str(record(message.button).text) ??
     str(record(interactive.button_reply).title) ??
     '';
-  return [{ type: 'message', message_id, from: { phone, meta_user_id }, intent: readIntent(text) }];
+  const intent = readIntent(text);
+  const input = assistant && intent.kind === 'other' ? readInput(message, text) : null;
+  return [
+    { type: 'message', message_id, from: { phone, meta_user_id }, intent, ...(input ? { input } : {}) },
+  ];
+}
+
+function readInput(message: Json, text: string): AssistantInput | null {
+  const interactive = record(message.interactive);
+  const id = str(record(interactive.button_reply).id) ?? str(record(interactive.list_reply).id);
+  if (id) return { type: 'choice', id: id.slice(0, 200) };
+  const media_id = str(record(message.audio).id);
+  if (media_id) return { type: 'audio', media_id };
+  return text ? { type: 'text', text: text.slice(0, MAX_QUESTION) } : null;
 }
 
 function statusJob(status: Json): VendixWhatsappInboundJob[] {

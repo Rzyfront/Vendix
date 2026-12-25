@@ -54,6 +54,11 @@ export type OutboundCarouselCard = {
   buttons: { index: number; sub_type: 'quick_reply' | 'url'; value: string }[];
 };
 
+/** WhatsApp: botones de respuesta (máx. 3) o una lista (máx. 10 filas). */
+export type OutboundInteractive =
+  | { type: 'buttons'; buttons: { id: string; title: string }[] }
+  | { type: 'list'; button: string; rows: { id: string; title: string; description?: string }[] };
+
 export interface OutboundMessage {
   store_id: number;
   channel: MessagingChannel;
@@ -63,6 +68,8 @@ export interface OutboundMessage {
    */
   to: string;
   body?: string;
+  /** WhatsApp only: choices shown under `body`. */
+  interactive?: OutboundInteractive;
   /**
    * Email only: ready-made, already sanitized HTML (a campaign rendered from a
    * library template). `body` stays the plain-text alternative. Absent means

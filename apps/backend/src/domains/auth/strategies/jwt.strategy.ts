@@ -3,7 +3,7 @@ import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { ConfigService } from '@nestjs/config';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
-import { buildActiveUserRolesWhere } from '@common/utils/role-scope.util';
+import { loadActiveUserRoles } from '@common/utils/user-store-permissions.util';
 import {
   checkStoreAdminSession,
   isClosedFromSecurity,
@@ -75,20 +75,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       // devuelve este método, así que scopear aquí scopea toda la request.
       const [user, userRoles] = await Promise.all([
         this.prismaService.users.findUnique({ where: { id: userId } }),
-        this.prismaService.user_roles.findMany({
-          where: buildActiveUserRolesWhere(userId, payload.store_id ?? null),
-          include: {
-            roles: {
-              include: {
-                role_permissions: {
-                  include: {
-                    permissions: true,
-                  },
-                },
-              },
-            },
-          },
-        }),
+        loadActiveUserRoles(this.prismaService, userId, payload.store_id ?? null),
       ]);
 
       if (!user) {

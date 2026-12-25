@@ -3,7 +3,13 @@ import { Injectable, Logger } from '@nestjs/common';
 import { platform_whatsapp_links } from '@prisma/client';
 import { applyNoticeWhatsappStatus } from '../../domains/store/notifications/external/notice-delivery-status';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
-import { INVALID_CODES_PER_HOUR, LINK_CANCEL_HOURS } from '../vendix-whatsapp.constants';
+import {
+  ASSISTANT_QUESTIONS_PER_HOUR,
+  INVALID_CODES_PER_HOUR,
+  LINK_CANCEL_HOURS,
+} from '../vendix-whatsapp.constants';
+import { VendixWhatsappAccessService } from '../assistant/vendix-whatsapp-access.service';
+import { VendixWhatsappAssistantQueue } from '../assistant/vendix-whatsapp-assistant.queue';
 import { VendixWhatsappLinksService, WhatsappSender } from '../links/vendix-whatsapp-links.service';
 import { VendixWhatsappSenderService } from '../sender/vendix-whatsapp-sender.service';
 import { VendixWhatsappTemplatesService } from '../templates/vendix-whatsapp-templates.service';
@@ -35,6 +41,7 @@ const TEXT = {
     'Listo, no recibirás más avisos por WhatsApp. Tus correos y la campana de Vendix siguen igual. Escribe ALTA para volver a recibirlos.',
   started: 'Listo, vuelves a recibir tus avisos por WhatsApp. Escribe BAJA cuando quieras parar.',
   unlinked: 'Listo, este celular ya no está conectado a Vendix.',
+  too_many: 'Llevas muchas preguntas en poco tiempo. Vuelve a escribirme en una hora.',
   cancelled: 'Listo, este celular no se conectará a esa cuenta.',
 };
 
@@ -53,6 +60,8 @@ export class VendixWhatsappInboundService {
     private readonly sender: VendixWhatsappSenderService,
     private readonly templates: VendixWhatsappTemplatesService,
     private readonly usage: VendixWhatsappUsageService,
+    private readonly access: VendixWhatsappAccessService,
+    private readonly assistant: VendixWhatsappAssistantQueue,
   ) {}
 
   /** `false`: un estado cuyo mensaje aún no está guardado. */
@@ -116,8 +125,43 @@ export class VendixWhatsappInboundService {
         await this.links.close(link, 'chat', link.user_id);
         return this.answer(job, 'unlinked', TEXT.unlinked, link);
       default:
+        if (link && (await this.ask(job, link, sender_key))) return;
         return this.help(job, link, sender_key);
     }
+  }
+
+  /**
+   * Una pregunta de quien puede hacerlas pasa a su propia cola. `false`: quien
+   * escribe no puede preguntar y recibe la guía de siempre.
+   */
+  private async ask(
+    job: MessageJob,
+    link: platform_whatsapp_links,
+    sender_key: string,
+  ): Promise<boolean> {
+    const to = job.from.phone ?? job.from.meta_user_id;
+    if (!job.input || !to || !link.user_id) return false;
+    if ((await this.access.storesFor(link.user_id)).length === 0) return false;
+    const since = new Date(Date.now() - HOUR_MS);
+    const [asked, warned] = await Promise.all([
+      this.prisma.platform_whatsapp_messages.count({
+        where: { sender_key, kind: 'in:ask', created_at: { gt: since } },
+      }),
+      this.prisma.platform_whatsapp_messages.count({
+        where: { sender_key, kind: 'in:ask_limit', created_at: { gt: since } },
+      }),
+    ]);
+    const limited = asked >= ASSISTANT_QUESTIONS_PER_HOUR;
+    await this.prisma.platform_whatsapp_messages.updateMany({
+      where: { provider_message_id: job.message_id },
+      data: { kind: limited ? 'in:ask_limit' : 'in:ask' },
+    });
+    if (!limited) {
+      await this.assistant.enqueue({ message_id: job.message_id, link_id: link.id, to, input: job.input });
+    } else if (warned === 0) {
+      await this.answer(job, 'ask_limit', TEXT.too_many, link);
+    }
+    return true;
   }
 
   private async handleCode(job: MessageJob, code_hash: string, sender_key: string): Promise<void> {

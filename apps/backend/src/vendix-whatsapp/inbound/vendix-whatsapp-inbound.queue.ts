@@ -21,8 +21,13 @@ export class VendixWhatsappInboundQueue {
         attempts: 5,
         backoff: { type: 'exponential', delay: 5_000 },
         // Llevan el celular de la persona: no se conservan más de lo necesario.
-        removeOnComplete: { age: 24 * 3600, count: 1000 },
-        removeOnFail: { age: 7 * 24 * 3600, count: 1000 },
+        // Con una pregunta, ni un momento: Meta repetida la corta la base.
+        ...('input' in job
+          ? { removeOnComplete: true, removeOnFail: true }
+          : {
+              removeOnComplete: { age: 24 * 3600, count: 1000 },
+              removeOnFail: { age: 7 * 24 * 3600, count: 1000 },
+            }),
       });
     }
   }

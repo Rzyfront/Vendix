@@ -21,6 +21,11 @@ export class UpdateVendixWhatsappConfigDto {
   @IsBoolean()
   enabled?: boolean;
 
+  /** Consultas por el chat. */
+  @IsOptional()
+  @IsBoolean()
+  assistant_enabled?: boolean;
+
   @IsOptional()
   @Matches(META_ID, { message: META_ID_MESSAGE })
   app_id?: string;

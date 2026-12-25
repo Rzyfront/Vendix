@@ -33,6 +33,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { SendResult } from '../messaging/interfaces/messaging.interface';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../testing/destructive-e2e.guard';
+import { VendixWhatsappAccessService } from './assistant/vendix-whatsapp-access.service';
 import { VendixWhatsappConfigService } from './config/vendix-whatsapp-config.service';
 import { VendixWhatsappInboundService } from './inbound/vendix-whatsapp-inbound.service';
 import { InboundIntent } from './inbound/vendix-whatsapp-inbound.types';
@@ -121,7 +122,15 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
     email as never,
     redis as never,
   );
-  const inbound = new VendixWhatsappInboundService(prisma, links, sender, templates, usage);
+  const inbound = new VendixWhatsappInboundService(
+    prisma,
+    links,
+    sender,
+    templates,
+    usage,
+    new VendixWhatsappAccessService(prisma, config),
+    { enqueue: async () => undefined } as never,
+  );
   const mine = new MyNotificationsService(
     prisma,
     {} as never,

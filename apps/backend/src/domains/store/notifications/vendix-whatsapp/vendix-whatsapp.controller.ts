@@ -109,6 +109,17 @@ export class VendixWhatsappController {
     );
   }
 
+  /** Preguntar por la tienda desde el chat (dueños y administradores). */
+  @Patch('store/assistant')
+  @Permissions('store:settings:update')
+  async setAssistant(@Body() dto: UpdateVendixWhatsappSwitchDto) {
+    const { store_id, user_id } = this.context();
+    return this.response.success(
+      await this.stores.setAssistant(store_id, dto.enabled, user_id),
+      'Tienda actualizada',
+    );
+  }
+
   @Get('people')
   @Permissions('store:users:update')
   async people() {
