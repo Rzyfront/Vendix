@@ -42,6 +42,12 @@ const TOTALS: CashCloseReversals = {
   more: 6,
 };
 
+const NONE = { count: 0, total: 0, tax: 0 };
+const NOTHING: CashCloseReversals = {
+  ...TOTALS, cancellations: NONE, refunds: NONE, in_both: 0, unexplained: NONE, rows: [], more: 0,
+  money: { cash_out: 0, other_out: 0, never_entered: 0, unrecorded_cash: 0, to_return: 0, cash_due: 0 },
+};
+
 const order = (partial: Partial<SessionReversalGroup> = {}): SessionReversalGroup => ({
   key: 'cancelled:8', kind: 'cancellation', order_id: 8, order_number: 'POS-0008',
   at: '2026-12-10T17:40:00.000Z', customer_name: 'Marta', table_name: 'Mesa 4', amount: 25000,
@@ -133,6 +139,32 @@ describe('CashSessionReversalsComponent (QUI-1378)', () => {
     ]) {
       expect(text()).toContain(part);
     }
+  });
+
+  it('sin canceladas ni devueltas dice 0, sin flecha ni listado que abrir', async () => {
+    await open();
+    fixture.componentRef.setInput('totals', NOTHING);
+    fixture.componentRef.setInput('open', ['cancellation']);
+    await fixture.whenStable();
+    expect(text()).toContain('Canceladas (0)$ 0');
+    expect(text()).toContain('Devueltas (0)$ 0');
+    for (const kind of ['cancellation', 'refund']) {
+      const toggle = byId(`reversals-toggle-${kind}`) as HTMLButtonElement;
+      expect(toggle.disabled).toBeTrue();
+      expect(getComputedStyle(toggle.querySelector('.crv-chevron')!).visibility).toBe('hidden');
+    }
+    expect(host().querySelector('.crv-list, .crv-money')).toBeNull();
+  });
+
+  it('con solo canceladas, «Devueltas» sale en 0; si no se puede asegurar, no sale', async () => {
+    await open();
+    fixture.componentRef.setInput('totals', { ...TOTALS, refunds: NONE });
+    await fixture.whenStable();
+    expect(text()).toContain('Canceladas (21)$ 90000');
+    expect(text()).toContain('Devueltas (0)$ 0');
+    fixture.componentRef.setInput('totals', { ...TOTALS, refunds: NONE, uncertain: ['refund'] });
+    await fixture.whenStable();
+    expect(text()).not.toContain('Devueltas (');
   });
 
   it('avisa las canceladas del turno sin caja identificada', async () => {
@@ -382,8 +414,23 @@ describe('Tiquete local del cierre: canceladas y devueltas (QUI-1378)', () => {
     expect(body).not.toContain('y 6 más');
   });
 
-  it('sin nada cancelado ni devuelto el tiquete no cambia', () => {
+  it('sin nada cancelado ni devuelto dice 0, sin impuesto ni tablas vacías', () => {
+    const body = service.buildBody(report(NOTHING));
+    const section = body.split('Canceladas y devueltas')[1].split('Descuentos')[0];
+    expect(section).toMatch(/Canceladas \(0\)<\/td><td[^>]*>\$ 0<.*Devueltas \(0\)<\/td><td[^>]*>\$ 0</);
+    expect(section).not.toContain('Impuesto');
+    expect(body).not.toContain('<table></table>');
+  });
+
+  it('con solo devueltas, «Canceladas» sale en 0', () => {
+    const body = service.buildBody(report({ ...TOTALS, cancellations: NONE }));
+    expect(body).toContain('Canceladas (0)');
+    expect(body).toContain('Devueltas (1)');
+  });
+
+  it('un cierre viejo sin datos no inventa un 0', () => {
     expect(service.buildBody(report())).not.toContain('Canceladas y devueltas');
+    expect(service.buildBody(report({ ...TOTALS, refunds: NONE, uncertain: ['refund'] }))).not.toContain('Devueltas (');
   });
 
   it('dice si no se pudieron cargar y si alguna no tiene caja', () => {

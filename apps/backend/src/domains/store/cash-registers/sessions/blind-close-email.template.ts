@@ -130,7 +130,9 @@ function reversalLines(
                 )
             : []),
         ]
-      : [];
+      : rv.uncertain?.includes(kind)
+        ? []
+        : [`${label} (0): ${money(0)}`];
   return [
     '',
     'CANCELADAS Y DEVUELTAS',
@@ -178,6 +180,29 @@ export function buildBlindCloseEmail(
   const diffLabel =
     diff == null ? 'Diferencia' : diff > 0 ? 'Sobrante' : diff < 0 ? 'Faltante' : 'Diferencia';
 
+  // «Canceladas (0)» y «Devueltas (0)» ya lo dicen: aquí los ceros se repetirían.
+  const nothing_reversed =
+    !!r.reversals && !r.reversals.cancellations.count && !r.reversals.refunds.count;
+  const voided_payments = r.returns.payments_cancelled_count;
+  const voided_orders = r.sales_summary?.cancelled?.count ?? 0;
+  const voided = [
+    // «Devueltas» ya las trae, con su impuesto: dos cifras se contradirían.
+    ...(r.reversals
+      ? []
+      : [
+          `Devoluciones (${r.returns.refunds_count}): ${money(r.returns.refunds_total)}`,
+          `Impuesto reembolsado: ${money(r.returns.refunds_tax)}`,
+        ]),
+    ...(nothing_reversed && !voided_payments
+      ? []
+      : [`Pagos anulados (${voided_payments}): ${money(r.returns.payments_cancelled_total)}`]),
+    ...(nothing_reversed && !voided_orders
+      ? []
+      : [
+          `${r.reversals ? 'Cobradas y luego anuladas' : 'Órdenes canceladas'} (${voided_orders}): ${money(r.sales_summary?.cancelled?.total)}`,
+        ]),
+  ];
+
   const title = input.title ?? 'Cierre de caja ciego';
   const lines: string[] = [
     `${title} · Sesión #${r.session.id}`,
@@ -224,17 +249,9 @@ export function buildBlindCloseEmail(
     '',
     ...productLines(r, money),
     ...discountLines(r, money),
-    'DEVOLUCIONES Y CANCELACIONES',
-    // «Devueltas» ya las trae, con su impuesto: dos cifras se contradirían.
-    ...(r.reversals
-      ? []
-      : [
-          `Devoluciones (${r.returns.refunds_count}): ${money(r.returns.refunds_total)}`,
-          `Impuesto reembolsado: ${money(r.returns.refunds_tax)}`,
-        ]),
-    `Pagos anulados (${r.returns.payments_cancelled_count}): ${money(r.returns.payments_cancelled_total)}`,
-    `${r.reversals ? 'Cobradas y luego anuladas' : 'Órdenes canceladas'} (${r.sales_summary?.cancelled?.count ?? 0}): ${money(r.sales_summary?.cancelled?.total)}`,
-    ...reversalLines(r, money),
+    ...(voided.length > 0 ? ['DEVOLUCIONES Y CANCELACIONES', ...voided] : []),
+    // Sin renglones arriba, su línea en blanco sobra.
+    ...reversalLines(r, money).slice(voided.length > 0 ? 0 : 1),
     '',
     'MOVIMIENTOS DE CAJA',
     ...(r.inflows.length + r.outflows.length > 0

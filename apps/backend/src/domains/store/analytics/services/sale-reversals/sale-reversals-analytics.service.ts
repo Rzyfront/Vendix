@@ -660,6 +660,39 @@ export class SaleReversalsAnalyticsService {
   }
 
   /**
+   * An order of the session is cancelled and nothing says when: neither its
+   * history, its notes nor its products. It was touched after the closing, so its
+   * last change places it in another shift and here it would look like none.
+   */
+  async hasUndatedCancellation(session: CashSessionScope): Promise<boolean> {
+    if (!session.closed_at) return false;
+    const [row] = await this.read<{ found: boolean }>(Prisma.sql`
+      SELECT EXISTS (
+        SELECT 1 FROM orders o
+        WHERE o.store_id = ${session.store_id} AND o.state = 'cancelled'
+          AND o.updated_at > ${session.closed_at}
+          AND o.id IN (
+            SELECT m.order_id FROM cash_register_movements m WHERE m.session_id = ${session.id}
+            UNION
+            SELECT i.id FROM orders i
+            WHERE i.store_id = ${session.store_id} AND i.origin_cash_session_id = ${session.id}
+          )
+          AND substring(o.internal_notes from ${META_CANCELLED_AT}::text) IS NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM order_events e
+            WHERE e.order_id = o.id AND e.event_type = 'state_changed' AND e.to_state = 'cancelled'
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM order_items oi WHERE oi.order_id = o.id AND oi.cancelled_at IS NOT NULL
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM lodging_room_charges rc WHERE rc.source_order_id = o.id
+          )
+      ) AS found`);
+    return row?.found === true;
+  }
+
+  /**
    * Cash of those refunds that waits for an open cash session to be written down
    * (`MovementsService`): no closing has subtracted it yet. Marks in the rows of a
    * cancellation the cash that will never leave one, because it never came in.

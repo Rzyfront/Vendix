@@ -251,14 +251,42 @@ describe('CashSessionCloseDataProvider', () => {
       more: 3,
     });
 
-    it('sin reversals el cierre no cambia (sin «Canceladas y devueltas»)', async () => {
-      expect(await render(() => undefined)).not.toContain('Canceladas y devueltas');
+    const none = { count: 0, total: 0, tax: 0 };
+    const zero = (label: string) =>
+      `<tr class="csr-strong"><td class="csr-label">${label} (0)</td><td class="csr-amt">$0</td></tr>`;
+
+    it('sin nada cancelado ni devuelto dice 0, sin impuesto, listado ni tablas vacías', async () => {
+      const html = await render(() => undefined);
+      const [, section] = html.split('Canceladas y devueltas');
+      expect(section).toContain(zero('Canceladas'));
+      expect(section).toContain(zero('Devueltas'));
+      expect(section.split('Descuentos')[0]).not.toMatch(/Impuesto|Sin motivo|más/);
+      expect(html).not.toContain('<table class="csr-table"></table>');
+    });
+
+    it('con solo canceladas o solo devueltas, la otra sale en 0', async () => {
+      const cancelled = await render((cr) => (cr.reversals = { ...reversals(), refunds: none }));
+      expect(cancelled).toContain('Canceladas (17)');
+      expect(cancelled).toContain(zero('Devueltas'));
+      const refunded = await render((cr) => (cr.reversals = { ...reversals(), cancellations: none }));
+      expect(refunded).toContain(zero('Canceladas'));
+      expect(refunded).toContain('Devueltas (1)');
+    });
+
+    it('un cierre viejo sin datos no inventa un 0', async () => {
+      expect(await render((cr) => delete cr.reversals)).not.toContain('Canceladas y devueltas');
+      expect(
+        await render((cr) => (cr.reversals = { ...reversals(), refunds: none, uncertain: ['refund'] })),
+      ).not.toContain('Devueltas (');
     });
 
     it('dice si no se pudieron cargar y si alguna no tiene caja', async () => {
-      expect(await render((cr) => (cr.reversals_failed = true))).toContain(
-        'No se pudieron cargar las canceladas y devueltas',
-      );
+      const failed = await render((cr) => {
+        delete cr.reversals;
+        cr.reversals_failed = true;
+      });
+      expect(failed).toContain('No se pudieron cargar las canceladas y devueltas');
+      expect(failed).not.toMatch(/Canceladas \(|Devueltas \(/);
       expect(await render((cr) => (cr.reversals = { ...reversals(), unassigned: 2 }))).toContain(
         '2 cancelaciones o devoluciones de este turno no tienen caja identificada',
       );

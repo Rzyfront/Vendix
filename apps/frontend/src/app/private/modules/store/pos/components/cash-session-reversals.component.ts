@@ -96,7 +96,7 @@ const OUTCOMES: { value: ReversalOutcome; label: string }[] = [
             type="button"
             class="crv-toggle"
             [attr.data-testid]="'reversals-toggle-' + s.kind"
-            [attr.aria-expanded]="isOpen(s.kind)"
+            [attr.aria-expanded]="s.count > 0 ? isOpen(s.kind) : null"
             [attr.aria-controls]="'crv-list-' + s.kind"
             [disabled]="s.count === 0"
             (click)="toggle(s.kind)"
@@ -110,7 +110,7 @@ const OUTCOMES: { value: ReversalOutcome; label: string }[] = [
               [class.crv-chevron-open]="isOpen(s.kind)"
             ></app-icon>
           </button>
-          @if (isOpen(s.kind)) {
+          @if (isOpen(s.kind) && s.count > 0) {
             <div [id]="'crv-list-' + s.kind" class="crv-list">
               @let list = lists()[s.kind];
               @for (g of list.rows; track g.key) {
@@ -391,7 +391,7 @@ export class CashSessionReversalsComponent {
     const all = [
       { kind: 'cancellation' as const, label: 'Canceladas', ...t.cancellations },
       { kind: 'refund' as const, label: 'Devueltas', ...t.refunds },
-    ];
+    ].filter((s) => s.count > 0 || !t.uncertain?.includes(s.kind));
     // Lo devuelto ya dice qué se hizo con el producto: nunca queda pendiente.
     return this.onlyUnexplained() ? all.slice(0, 1) : all;
   });

@@ -16,8 +16,14 @@ import {
   countOrders,
   groupReversals,
   type MoneyOutMovement,
+  type ReversalKind,
 } from './cash-session-reversals.util';
 import type { CashSessionCloseReport } from './interfaces/cash-session-close-report.interface';
+import {
+  CANCELLATION_CASH_OUT,
+  cashSessionRefundsWhere,
+  linkedRefundIds,
+} from './session-refunds.util';
 import { cashMethodLabel } from './sales-by-method.util';
 
 const SCOPE_SELECT = {
@@ -45,7 +51,7 @@ export class SessionReversalsService {
     private readonly order_history: OrderHistoryService,
   ) {}
 
-  /** Block of the closing report; empty = nothing was cancelled or refunded. */
+  /** Block of the closing report; empty = old closing without enough data. */
   async closeBlock(
     session: CashSessionScope,
     movements: readonly MoneyOutMovement[],
@@ -55,7 +61,8 @@ export class SessionReversalsService {
         this.analytics.forCashSession(session),
         this.showDetailInClose(session.store_id),
       ]);
-      const reversals = buildCloseReversals(data, movements, show_detail);
+      const uncertain = await this.uncertainKinds(session, data, movements);
+      const reversals = buildCloseReversals({ ...data, uncertain }, movements, show_detail);
       return reversals ? { reversals } : {};
     } catch (error) {
       // Informative block: the closing is delivered without it, and says so.
@@ -65,6 +72,42 @@ export class SessionReversalsService {
       );
       return { reversals_failed: true };
     }
+  }
+
+  /** Kinds without rows although something else in the session says there were some. */
+  private async uncertainKinds(
+    session: CashSessionScope,
+    data: Awaited<ReturnType<SaleReversalsAnalyticsService['forCashSession']>>,
+    movements: readonly MoneyOutMovement[],
+  ): Promise<ReversalKind[]> {
+    const empty = (kind: ReversalKind) => !data.rows.some((r) => r.kind === kind);
+    const cancellation = async () =>
+      empty('cancellation') &&
+      (data.truncated ||
+        movements.some(
+          ({ reference }) =>
+            reference === CANCELLATION_CASH_OUT.reference ||
+            reference?.startsWith('Cancelación orden'),
+        ) ||
+        (await this.analytics.hasUndatedCancellation(session)));
+    const refund = async () => {
+      // What is still to be given back is said apart: 0 refunded is true.
+      if (!empty('refund') || data.to_return > 0) return false;
+      if (data.truncated) return true;
+      const linked = linkedRefundIds(
+        movements.map(({ reference }) => ({ type: 'refund', reference })),
+      );
+      // The refunds the closing itself reports.
+      return (
+        linked.length > 0 ||
+        (await this.prisma.refunds.count({ where: cashSessionRefundsWhere(session, []) })) > 0
+      );
+    };
+    const [no_cancellation, no_refund] = await Promise.all([cancellation(), refund()]);
+    return [
+      ...(no_cancellation ? (['cancellation'] as const) : []),
+      ...(no_refund ? (['refund'] as const) : []),
+    ];
   }
 
   /** One page of the list of a kind, with its products. */

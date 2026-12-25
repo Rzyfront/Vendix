@@ -47,7 +47,7 @@ describe('contenido del cierre (QUI-1379)', () => {
     const content = await buildCloseNotice(data);
     expect(content.whatsapp_variables[2]).toBe('$40.000');
     expect(content.summary_html).toContain('$40.000');
-    for (const line of ['Órdenes: 1', 'Subtotal: $85.000', 'Envíos: $10.000', 'Propinas: $5.000', 'Total cobrado: $40.000', 'Órdenes canceladas (1): $30.000']) {
+    for (const line of ['Órdenes: 1', 'Subtotal: $85.000', 'Envíos: $10.000', 'Propinas: $5.000', 'Total cobrado: $40.000', 'Cobradas y luego anuladas (1): $30.000']) {
       expect(content.text.split('\n')).toContain(line);
     }
     expect(content.text + content.summary_html + content.detail_html).not.toContain('$130.000');
@@ -79,6 +79,11 @@ describe('contenido del cierre (QUI-1379)', () => {
     expect(text).toContain('PRODUCTOS VENDIDOS\n3 Combo:café: $30.000\n1,25 kg Queso: $25.000\nTotal productos: $55.000\n');
     expect(text).toContain('Las ventas no cuadran con los pagos de la sesión.');
     expect(detail_html).toMatch(/3 Combo:café<\/td><td[^>]*>\$30\.000</);
+  });
+
+  it('sin canceladas ni devueltas el detalle dice 0 en su propia sección', async () => {
+    const { detail_html } = await buildCloseNotice(await input());
+    expect(detail_html).toMatch(/>CANCELADAS Y DEVUELTAS<.*?>Canceladas \(0\)<\/td><td[^>]*>\$0<.*?>Devueltas \(0\)<\/td><td[^>]*>\$0</);
   });
 
   it('adjunta un PDF', async () => {

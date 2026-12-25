@@ -2537,7 +2537,7 @@ export class PrintLayoutComposerService {
     const row = (label: string, amount: string, cls = ''): string =>
       `<tr class="${cls}"><td class="csr-label">${esc(label)}</td><td class="csr-amt">${amount}</td></tr>`;
     const table = (rows: string): string =>
-      `<table class="csr-table">${rows}</table>`;
+      rows ? `<table class="csr-table">${rows}</table>` : '';
     const empty = (text: string): string =>
       `<div class="csr-empty">${esc(text)}</div>`;
     // Mantener alineado con `cashMovementDetail` del frontend
@@ -2783,8 +2783,8 @@ export class PrintLayoutComposerService {
           )
         : '';
 
-    // QUI-1378 — solo llega si hubo algo cancelado o devuelto; sin ella el
-    // cierre no cambia. Mantener alineado con `reversalsSection` del frontend
+    // QUI-1378 — en 0 si no hubo nada cancelado ni devuelto; no llega si no se
+    // sabe (cierres viejos). Mantener alineado con `reversalsSection` del frontend
     // (apps/frontend/.../pos/services/cash-session-report-print.service.ts).
     const rv = r.reversals;
     const reversalRows = (kind: string): string =>
@@ -2802,7 +2802,9 @@ export class PrintLayoutComposerService {
             row(`${label} (${group.count})`, fmt(group.total), 'csr-strong') +
               row('Impuesto', fmt(group.tax), 'csr-sub'),
           ) + (rv.show_detail ? reversalRows(kind) : '')
-        : '';
+        : rv.uncertain?.includes(kind)
+          ? ''
+          : table(row(`${label} (0)`, fmt(0), 'csr-strong'));
     const reversalsHtml = rv
       ? block(
           'Canceladas y devueltas',

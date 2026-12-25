@@ -191,8 +191,23 @@ describe('QUI-1378 · dinero que salió por las órdenes del listado', () => {
 });
 
 describe('QUI-1378 · bloque del cierre', () => {
-  it('sin nada cancelado ni devuelto no hay bloque', () => {
-    expect(buildCloseReversals({ rows: [], sales: new Map() }, [], true)).toBeNull();
+  it('sin nada cancelado ni devuelto dice 0', () => {
+    const block = buildCloseReversals({ rows: [], sales: new Map() }, [], true)!;
+    expect(block).toMatchObject({
+      cancellations: { count: 0, total: 0, tax: 0 }, refunds: { count: 0, total: 0, tax: 0 },
+      in_both: 0, unassigned: 0, rows: [], more: 0,
+    });
+    expect(Object.values(block.money).every((value) => value === 0)).toBe(true);
+    expect(block).not.toHaveProperty('uncertain');
+  });
+
+  it('un 0 que no se puede asegurar no se muestra', () => {
+    const uncertain = ['refund' as const];
+    expect(buildCloseReversals({ rows: [], sales: new Map(), uncertain }, [], true)).toBeNull();
+    // With something else to show, only that group is left out.
+    expect(buildCloseReversals({ rows: [row()], sales: sales(), uncertain }, [], true)).toMatchObject({
+      cancellations: { count: 1 }, uncertain,
+    });
   });
 
   it('una cancelación sin caja identificada avisa, aunque no haya nada más', () => {

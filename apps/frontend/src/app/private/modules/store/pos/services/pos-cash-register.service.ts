@@ -256,7 +256,7 @@ export interface CashSessionCloseReport {
     /** `net_quantity` null cuando las filas mezclan unidades (und y kg). */
     totals: { net_quantity: number | null; net_amount: number };
   };
-  /** QUI-1378 — ausente si no hubo nada cancelado ni devuelto. */
+  /** QUI-1378 — en 0 si no hubo; ausente si no se sabe (cierres viejos). */
   reversals?: CashCloseReversals;
   /** Hubo un error al leerlas: no es lo mismo que «no hubo nada». */
   reversals_failed?: true;
@@ -288,6 +288,8 @@ export interface CashCloseReversals {
   unexplained: { count: number; total: number };
   /** Órdenes canceladas en el turno sin caja identificable: fuera de estos totales. */
   unassigned: number;
+  /** Grupos en 0 que otros datos de la sesión contradicen (cierres viejos): no se muestran. */
+  uncertain?: SessionReversalKind[];
   show_detail: boolean;
   rows: {
     kind: SessionReversalKind;

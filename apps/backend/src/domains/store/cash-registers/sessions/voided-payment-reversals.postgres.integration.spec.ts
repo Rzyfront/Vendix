@@ -102,6 +102,47 @@ describeDestructiveE2E('Pagos anulados en «Canceladas y devueltas» contra Post
     return { total: reversals?.cancellations.total, ...reversals?.money };
   }
 
+  it('orden cancelada sin fecha y tocada después: el cierre no dice «Canceladas (0)»', async () => {
+    const block = async (state: 'cancelled' | 'finished', internal_notes: string | null) => {
+      const tag = `ceros-${run}-${++sequence}`;
+      const organization = await db.organizations.create({
+        data: { name: tag, slug: tag, email: `${tag}@example.com` },
+      });
+      const store = await db.stores.create({ data: { name: tag, slug: tag, organization_id: organization.id } });
+      const user = await db.users.create({
+        data: {
+          username: tag, email: `${tag}@example.com`, password: 'x', first_name: 'Ana', last_name: 'Demo',
+          state: 'active', organization_id: organization.id,
+        },
+      });
+      const register = await db.cash_registers.create({
+        data: { store_id: store.id, name: 'Caja', code: tag.slice(-20) },
+      });
+      const session = await db.cash_register_sessions.create({
+        data: {
+          store_id: store.id, cash_register_id: register.id, opened_by: user.id, closed_by: user.id,
+          status: 'closed', opening_amount: 0, opened_at: ago(120), closed_at: ago(60),
+        },
+      });
+      await db.orders.create({
+        data: {
+          store_id: store.id, order_number: tag, state, currency: 'COP', subtotal_amount: 5000,
+          grand_total: 5000, created_at: ago(90), origin_cash_session_id: session.id, internal_notes,
+        },
+      });
+      return RequestContextService.run(
+        { store_id: store.id, organization_id: organization.id, user_id: user.id, is_super_admin: false, is_owner: true },
+        () => service.closeBlock(session, []),
+      );
+    };
+    expect(await block('cancelled', null)).toEqual({});
+    const zeros = { reversals: { cancellations: { count: 0, total: 0 }, refunds: { count: 0, total: 0 } } };
+    expect(await block('finished', null)).toMatchObject(zeros);
+    // Cancelled in a later shift, and it says when: here it is a true 0.
+    const later = JSON.stringify({ _flow_metadata: { cancelled_at: ago(30).toISOString() } });
+    expect(await block('cancelled', later)).toMatchObject(zeros);
+  });
+
   it('cobrada, anulada y cancelada: salió de la caja y no dice «nunca entró»', async () => {
     expect(await closing({ amount: 105000, entered: true })).toMatchObject({
       total: 105000, cash_out: 105000, never_entered: 0,
