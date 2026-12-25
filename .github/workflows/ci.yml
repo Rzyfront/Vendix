@@ -322,6 +322,13 @@ jobs:
           src/domains/ecommerce/checkout/checkout.service.spec.ts
           src/domains/ecommerce/checkout/dto/checkout.dto.spec.ts
           src/domains/ecommerce/wishlist/wishlist.service.spec.ts
+      # QUI-1385: la conexión MCP inicial sigue retirada (recorre AppModule).
+      - name: Jest — conexión MCP inicial retirada
+        working-directory: apps/backend
+        run: >-
+          npx jest --ci --runInBand --config jest.isolated.config.js
+          --runTestsByPath
+          src/domains/store/mcp/mcp-retired.spec.ts
       # Sin typecheck en ts-jest (jest.isolated.config.js, como el resto de
       # pasos de Jest): con el cliente Prisma generado, el typecheck por
       # archivo de ts-jest pasaba los ~4 GB de heap por defecto en CADA spec
@@ -423,6 +430,7 @@ jobs:
           src/domains/superadmin/invoicing/vendor-support-documents/vendor-support-documents.flow.spec.ts
           src/domains/superadmin/invoicing/vendor-support-documents/vendor-support-fiscal.service.spec.ts
           src/domains/superadmin/invoicing/vendor-support-documents/vendor-support-pdf.service.spec.ts
+          src/domains/superadmin/invoicing/vendor-support-documents/vendor-support-adjustments.service.spec.ts
           src/domains/store/invoicing/providers/dian-direct/xml/ubl-support-document.builder.spec.ts
           src/domains/store/accounting/auto-entries/auto-entry.expense-category-account.spec.ts
 
@@ -921,6 +929,9 @@ jobs:
           src/domains/store/kitchen-fire/kitchen-fire-table-note.spec.ts
           src/domains/store/kitchen-fire/kitchen-table-note.util.spec.ts
           src/domains/store/tables/utils/table-line-remove-block.util.spec.ts
+          src/domains/store/tables/utils/table-order.util.spec.ts
+          src/domains/store/tables/tables.service.spec.ts
+          src/domains/store/tables/dto/bulk-create-tables.dto.spec.ts
           src/domains/store/kitchen-fire/kitchen-ticket-times.spec.ts
           src/domains/store/kitchen-fire/kitchen-fire-hybrid-print.spec.ts
           src/domains/store/kitchen-fire/kitchen-mode.util.spec.ts
@@ -1186,6 +1197,13 @@ jobs:
         run: >-
           npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
           src/domains/store/tables/table-charge-lock.postgres.integration.spec.ts
+      # QUI-1386: dos personas crean o reordenan mesas a la vez; solo con el
+      # bloqueo real se ve que no se repiten nombres ni quedan grupos a medias.
+      - name: Jest — orden y creación simultánea de mesas contra Postgres
+        working-directory: apps/backend
+        run: >-
+          npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
+          src/domains/store/tables/tables-order.postgres.integration.spec.ts
       # QUI-1365: con sobreventa, el disponible nace de sumar reserva, entrega y
       # cancelación sobre la misma fila; solo la base real muestra si cuadra.
       - name: Jest — disponible con sobreventa contra Postgres
@@ -1592,6 +1610,7 @@ jobs:
           --include='**/restaurant-ops/tables/utils/next-booking.util.spec.ts'
           --include='**/settings/general/components/restaurant-settings-form/restaurant-settings-form.component.spec.ts'
           --include='**/restaurant-ops/tables/components/table-form-modal/table-form-modal.component.spec.ts'
+          --include='**/restaurant-ops/tables/components/reorder-tables-modal/reorder-tables-modal.component.spec.ts'
           --include='**/shared/components/store-user-multi-select/store-user-multi-select.component.spec.ts'
           --include='**/manufacturing/orders/pages/order-detail-page/order-detail-page.component.spec.ts'
           --include='**/manufacturing/orders/pages/orders-list-page/orders-list-page.plant-url.spec.ts'
