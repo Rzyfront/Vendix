@@ -6848,7 +6848,7 @@ export class ProductCreatePageComponent {
     this.inventoryService.batchCreateAdjustments(dto).subscribe({
       next: () => {
         this.toastService.success(
-          'Ajustes de inventario creados como borrador',
+          'Existencias actualizadas. Solo falta la aprobación.',
         );
         this.isAdjusting = false;
         this.closeAdjustmentModal();
@@ -6868,7 +6868,7 @@ export class ProductCreatePageComponent {
     this.isAdjusting = true;
     this.inventoryService.batchCreateAndComplete(dto).subscribe({
       next: () => {
-        this.toastService.success('Ajustes creados y aplicados correctamente');
+        this.toastService.success('Existencias actualizadas y ajuste aprobado.');
         this.isAdjusting = false;
         this.closeAdjustmentModal();
         if (this.productId) {

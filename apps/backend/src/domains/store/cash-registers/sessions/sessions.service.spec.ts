@@ -294,6 +294,26 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
     });
   });
 
+  describe('getDifferenceTotal', () => {
+    it('suma en la base todos los cierres y conserva el signo del faltante', async () => {
+      prismaMock.cash_register_sessions.aggregate = jest
+        .fn()
+        .mockResolvedValue({ _sum: { difference: '-22552826.00' } });
+      expect(await service.getDifferenceTotal()).toEqual({ total: -22552826 });
+      // Sin límite ni página: son todos, no los últimos 50.
+      expect(prismaMock.cash_register_sessions.aggregate).toHaveBeenCalledWith({
+        _sum: { difference: true },
+      });
+    });
+
+    it('sin cierres es cero', async () => {
+      prismaMock.cash_register_sessions.aggregate = jest
+        .fn()
+        .mockResolvedValue({ _sum: { difference: null } });
+      expect(await service.getDifferenceTotal()).toEqual({ total: 0 });
+    });
+  });
+
   describe('suspendSession — B27', () => {
     it('busca la sesión acotada por store_id', async () => {
       prismaMock.cash_register_sessions.findFirst

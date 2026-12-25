@@ -249,6 +249,7 @@ src/domains/store/orders/item-changes/order-item-changes.service.spec.ts
 src/domains/store/orders/order-flow/order-action-policy.util.spec.ts
 src/domains/store/orders/order-flow/order-flow-forced-state.spec.ts
 src/domains/store/orders/order-flow/order-flow.cancel-item-in-tx.spec.ts
+src/domains/store/orders/order-flow/order-flow.cod-promise.spec.ts
 src/domains/store/orders/order-flow/order-flow.controller.spec.ts
 src/domains/store/orders/order-flow/order-flow.credit-item-cancel.spec.ts
 src/domains/store/orders/order-flow/order-flow.credit-payment-legs.spec.ts

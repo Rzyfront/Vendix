@@ -110,11 +110,11 @@ export function takeCashSessionReturnParam(): number | null {
           </div>
           <div>
             <span class="sd-meta-label">Apertura:</span>
-            <span class="sd-meta-value">{{ session()?.opened_at | panelDate: 'short' }}</span>
+            <span class="sd-meta-value">{{ session()?.opened_at | panelDate: 'd/MM/y, h:mm a' : undefined : 'es-CO' }}</span>
           </div>
           <div>
             <span class="sd-meta-label">Cierre:</span>
-            <span class="sd-meta-value">{{ session()?.closed_at ? (session()?.closed_at | panelDate: 'short') : '—' }}</span>
+            <span class="sd-meta-value">{{ session()?.closed_at ? (session()?.closed_at | panelDate: 'd/MM/y, h:mm a' : undefined : 'es-CO') : '—' }}</span>
           </div>
           @if (!blindView()) {
           <div>
@@ -354,7 +354,7 @@ export function takeCashSessionReturnParam(): number | null {
                       }
                     </p>
                     <p class="sd-row-sub">
-                      {{ mov.created_at | panelDate: 'shortTime' }}
+                      {{ mov.created_at | panelDate: 'h:mm a' : undefined : 'es-CO' }}
                       @if (mov.payment_method && mov.type === 'sale') {
                         · {{ paymentMethodLabel(mov.payment_method) }}
                       }
