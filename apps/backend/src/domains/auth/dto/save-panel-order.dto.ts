@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { ArrayUnique, IsArray, IsIn } from 'class-validator';
+import { ArrayMaxSize, ArrayUnique, IsArray, IsIn } from 'class-validator';
 import {
   IsPanelSubmoduleOrder,
   PANEL_MODULE_KEYS,
@@ -7,13 +7,14 @@ import {
 
 /**
  * QUI-1392 · Cuerpo de `PUT /auth/panel-order` (orden propio) y de
- * `PUT /store/settings/panel-order` (orden de la tienda). Claves del catálogo
- * y sin repetir, así que el tamaño queda acotado por el propio catálogo. Con
- * las listas vacías se vuelve al orden de la capa siguiente.
+ * `PUT /store/settings/panel-order` (orden de la tienda). Solo
+ * claves del catálogo y sin repetir. Con las listas vacías se vuelve al orden
+ * de la capa siguiente.
  */
 export class SavePanelOrderDto {
   @ApiProperty({ type: [String], example: ['dashboard', 'orders', 'pos'] })
   @IsArray()
+  @ArrayMaxSize(50)
   @ArrayUnique()
   @IsIn(PANEL_MODULE_KEYS, { each: true })
   modules: string[];
