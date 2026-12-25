@@ -14,6 +14,7 @@ import {
   isImportMovementKind,
   isImportTargetKey,
   type FieldSpec,
+  type ImportDecisionView,
   type ImportRelationTarget,
   type ImportRunView,
   type ImportTargetKey,
@@ -139,7 +140,7 @@ export class ImportStagingService {
   }
 
   /** Stock without a warehouse that no open card asks about, or an open card that offers other ones. */
-  private async locationsChanged(run: StagingRunRecord, seen: Pick<ImportRunView, 'decisions' | 'stock_entry'>): Promise<boolean> {
+  private async locationsChanged(run: StagingRunRecord, seen: Pick<ImportRunView, 'stock_entry'> & { decisions: ImportDecisionView[] }): Promise<boolean> {
     const cards = (seen.decisions ?? []).filter((d) => d.kind === 'location' && d.status === 'open');
     if (cards.length === 0 && !seen.stock_entry?.without_location) return false;
     const active = await this.prisma.inventory_locations.findMany({

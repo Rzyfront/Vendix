@@ -504,7 +504,7 @@ export class SerialNumbersImportTarget implements ImportTargetHandler, ImportExi
   }
 
   describeExisting(): Promise<Map<number, never>> {
-    return Promise.resolve(new Map());
+    return Promise.resolve(new Map<number, never>());
   }
 
   // ── Load ──────────────────────────────────────────────────────────────────

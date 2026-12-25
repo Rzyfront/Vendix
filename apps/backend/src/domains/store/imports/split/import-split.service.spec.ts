@@ -567,6 +567,16 @@ describe('ImportSplitController y guardas en ImportsController', () => {
     expect(Reflect.getMetadata(PERMISSIONS_KEY, handler)).toEqual(['store:imports:use']);
   });
 
+  it('la ruta llega al servicio: ninguna propiedad del controlador tapa su método', async () => {
+    const service = { requestSplit: jest.fn(async () => ({ status: 'analyzing' })) };
+    const response = { success: jest.fn((data: unknown) => ({ success: true, data })) };
+    const controller = new ImportSplitController(service as any, response as any);
+    // Nest registers `instance[method]`, not the method of the prototype.
+    expect(controller.split).toBe(ImportSplitController.prototype.split);
+    await expect(controller.split(PUBLIC_ID)).resolves.toEqual({ success: true, data: { status: 'analyzing' } });
+    expect(service.requestSplit).toHaveBeenCalledWith(PUBLIC_ID);
+  });
+
   it('ImportsController.confirm y analyze delegan las guardas de split antes del ciclo de vida', async () => {
     const split = {
       assertConfirmOrder: jest.fn(async (): Promise<number | undefined> => undefined),

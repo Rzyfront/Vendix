@@ -15,7 +15,8 @@ import { ImportSplitService } from './import-split.service';
 @UseGuards(PermissionsGuard)
 export class ImportSplitController {
   constructor(
-    private readonly split: ImportSplitService,
+    /** Not `split`: a property with the name of the route would replace its method. */
+    private readonly splitter: ImportSplitService,
     private readonly responseService: ResponseService,
   ) {}
 
@@ -25,7 +26,7 @@ export class ImportSplitController {
   @Permissions(IMPORT_PERMISSIONS.use)
   async split(@Param('public_id') publicId: string) {
     return this.responseService.success(
-      await this.split.requestSplit(publicId),
+      await this.splitter.requestSplit(publicId),
       'La importación se dividirá en 2 al terminar el análisis',
     );
   }
