@@ -29,13 +29,13 @@ const LINES = {
   cap: { id: 4, product_name: 'Gorra', quantity: 3 },
 };
 
-/** Factores del catálogo `units_of_measure`. */
+/** Unidades del catálogo `units_of_measure`. */
 const UNITS = new Map([
-  ['g', 1],
-  ['kg', 1000],
-  ['lb', 500],
-  ['unit', 1],
-  ['doc', 12],
+  ['g', { factor: 1, isCount: false }],
+  ['kg', { factor: 1000, isCount: false }],
+  ['lb', { factor: 500, isCount: false }],
+  ['unit', { factor: 1, isCount: true }],
+  ['doc', { factor: 12, isCount: true }],
 ]);
 
 function modelOf(order_items: object[], dispatched: Record<number, number> = {}): any {
@@ -138,6 +138,67 @@ describe('tiquete de despacho · detalle de cada línea (V17)', () => {
     expect((await load(dozens)).text).toBe('2 doc');
     expect((await load({ ...dozens, quantity: 12 })).text).toBe('12');
     expect((await load(LINES.cap)).findMany).not.toHaveBeenCalled();
+  });
+
+  describe('unidades de conteo en el despacho', () => {
+    const print = async (line: object, sent: number) => {
+      const units = [
+        ['doc', '12', 'count'],
+        ['par', '2', 'count'],
+        ['ciento', '100', 'count'],
+        ['lb', '500', 'mass'],
+        ['L', '1000', 'volume'],
+      ].map(([code, factor_to_base, dimension]) => ({ code, factor_to_base, dimension }));
+      const order = {
+        id: 1,
+        stores: {},
+        order_items: [{ ...LINES.cap, products: PIECES, ...line }],
+        dispatch_notes: [
+          { dispatch_note_items: [{ sales_order_item_id: 4, dispatched_quantity: sent }] },
+        ],
+      };
+      const prisma = {
+        orders: { findFirst: jest.fn().mockResolvedValue(order) },
+        store_settings: { findFirst: jest.fn() },
+        units_of_measure: { findMany: jest.fn().mockResolvedValue(units) },
+      };
+      const model = await new DispatchTicketDataProvider(prisma as any).fetchDocumentData(10, 1);
+      const item = model.items[0] as any;
+      expect(item).toMatchObject({ quantity: (line as any).quantity, dispatched_qty: sent });
+      return [item.quantity_formatted, item.dispatched_qty_formatted];
+    };
+    const sold = (quantity: number, code: string, amount: string, more: object = {}) => ({
+      quantity,
+      sale_unit_code_snapshot: code,
+      sale_quantity_snapshot: amount,
+      ...more,
+    });
+
+    it.each([
+      ['2 docenas, salen 20', sold(24, 'doc', '2'), 20, ['24', '20']],
+      ['2 docenas, salen 5', sold(24, 'doc', '2'), 5, ['24', '5']],
+      ['3 pares, salen 5', sold(6, 'par', '3'), 5, ['6', '5']],
+      ['2 cientos, salen 150', sold(200, 'ciento', '2'), 150, ['200', '150']],
+      ['docena y media, salen todas', sold(18, 'doc', '1.5'), 18, ['18', '18']],
+      ['docena y media, sale una docena', sold(18, 'doc', '1.5'), 12, ['18', '12']],
+    ])('%s: piezas en las dos columnas', async (_name, line, sent, texts) => {
+      expect(await print(line, sent)).toEqual(texts);
+    });
+
+    it.each([
+      ['2 docenas completas', sold(24, 'doc', '2'), 24, ['2 doc', '2 doc']],
+      ['2 docenas, sale una', sold(24, 'doc', '2'), 12, ['2 doc', '1 doc']],
+      ['2 docenas sin despachar', sold(24, 'doc', '2'), 0, ['2 doc', '0']],
+      ['peso', sold(250, 'lb', '0.5', { products: GRAMS }), 125, ['0,5 lb', '0,25 lb']],
+      [
+        'volumen',
+        sold(1500, 'L', '1.5', { products: { stock_uom: { code: 'ml', dimension: 'volume' } } }),
+        500,
+        ['1,5 L', '0,5 L'],
+      ],
+    ])('%s: conserva la unidad', async (_name, line, sent, texts) => {
+      expect(await print(line, sent)).toEqual(texts);
+    });
   });
 
   it('despacho parcial de cajas: dice también las que salieron', () => {

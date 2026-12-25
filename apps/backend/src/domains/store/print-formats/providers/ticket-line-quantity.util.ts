@@ -74,8 +74,15 @@ export function formatTicketLineQuantity(
   return undefined;
 }
 
-/** Catálogo `units_of_measure`: código en minúsculas → `factor_to_base`. */
-export type UnitFactors = ReadonlyMap<string, number>;
+/** Catálogo `units_of_measure`, por código en minúsculas. */
+export type UnitCatalog = ReadonlyMap<
+  string,
+  { factor: number; /** Docena, par, ciento… */ isCount: boolean }
+>;
+
+function catalogUnit(units: UnitCatalog, code?: string | null) {
+  return units.get(code?.trim().toLowerCase() ?? '');
+}
 
 /**
  * Quita la unidad anotada al vender cuando ya no equivale a la línea. Cancelar
@@ -85,10 +92,10 @@ export type UnitFactors = ReadonlyMap<string, number>;
  */
 export function withCurrentSaleUnit<T extends TicketLineQuantitySource>(
   item: T,
-  unitFactors: UnitFactors,
+  units: UnitCatalog,
 ): T {
   const factorOf = (code?: string | null) =>
-    unitFactors.get(code?.trim().toLowerCase() ?? '');
+    catalogUnit(units, code)?.factor;
   const saleFactor = factorOf(item.sale_unit_code_snapshot);
   const saleQuantity = toFiniteNumber(item.sale_quantity_snapshot);
   const weight = toFiniteNumber(item.weight) ?? 0;
@@ -136,6 +143,26 @@ export function formatTicketPortionQuantity(
     sale_quantity_snapshot: scale(item.sale_quantity_snapshot),
     weight: scale(item.weight),
   });
+}
+
+/**
+ * `true` si lo pedido o lo despachado no completa la unidad de conteo en que se
+ * vendió: 20 piezas de 2 docenas serían «1,667 doc», que nadie puede contar.
+ * Entonces las dos columnas van en piezas (24 y 20) para poder compararlas.
+ */
+export function hasPartialCountUnit(
+  item: TicketLineQuantitySource,
+  dispatched: number,
+  units: UnitCatalog,
+): boolean {
+  if (!catalogUnit(units, item.sale_unit_code_snapshot)?.isCount) return false;
+  const saleQuantity = toFiniteNumber(item.sale_quantity_snapshot);
+  const sold = toFiniteNumber(item.quantity) ?? 0;
+  if (saleQuantity === null || sold <= 0) return false;
+  return (
+    !Number.isInteger(saleQuantity) ||
+    !Number.isInteger((saleQuantity * dispatched) / sold)
+  );
 }
 
 /**
