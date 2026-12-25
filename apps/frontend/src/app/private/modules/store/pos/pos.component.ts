@@ -781,7 +781,7 @@ const DOCUMENT_SHORTCUT_KEYS = new Set([
         @defer (when showSessionDetailModal()) {
           <app-pos-session-detail-modal
             [isOpen]="showSessionDetailModal()"
-            [session]="activeSession()"
+            [session]="returnedSession() ?? activeSession()"
             [applyBlindClose]="true"
             (isOpenChange)="onSessionDetailChange($event)"
           ></app-pos-session-detail-modal>
@@ -1287,6 +1287,8 @@ export class PosComponent {
   showSessionCloseModal = signal(false);
   showCashMovementModal = signal(false);
   showSessionDetailModal = signal(false);
+  /** QUI-1378 — cierre al que se vuelve desde una orden (ya no es la caja activa). */
+  readonly returnedSession = signal<CashRegisterSession | null>(null);
   showAISummaryModal = signal(false);
   closedSessionIdForSummary = signal<number | null>(null);
 
@@ -1583,6 +1585,23 @@ export class PosComponent {
         });
       }
     });
+    // QUI-1378 — si la orden se abrió desde el resumen del cierre, la caja ya no
+    // está activa: se vuelve a ese mismo cierre.
+    const closedId = untracked(returnSessionId);
+    if (closedId != null) {
+      this.cashRegisterService
+        .getSessionDetail(closedId)
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe({
+          next: (session) => {
+            if (session?.status !== 'closed') return;
+            returnSessionId.set(null);
+            this.returnedSession.set(session);
+            this.showSessionDetailModal.set(true);
+          },
+          error: () => undefined,
+        });
+    }
 
     // Vexi reaches the POS through this handle while the screen is mounted.
     // Registering here rather than letting the command service query the URL
@@ -5782,6 +5801,7 @@ export class PosComponent {
 
   onSessionDetailChange(open: boolean): void {
     this.showSessionDetailModal.set(open);
+    if (!open) this.returnedSession.set(null);
     if (!open) this.focusSearchSoon();
   }
 

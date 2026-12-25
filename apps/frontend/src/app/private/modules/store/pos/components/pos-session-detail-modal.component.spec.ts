@@ -10,6 +10,7 @@ import {
 } from './pos-session-detail-modal.component';
 import { PosCashRegisterService } from '../services/pos-cash-register.service';
 import { CashSessionReportPrintService } from '../services/cash-session-report-print.service';
+import { CashSessionReturn } from '../services/cash-session-return.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
@@ -319,7 +320,7 @@ describe('PosSessionDetailModalComponent — Cierre de caja ciego (QUI-1171)', (
 });
 
 describe('takeCashSessionReturnParam (QUI-1288)', () => {
-  const run = (value: string | null) => {
+  const run = (value: string | null, opened?: string) => {
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({
       providers: [
@@ -329,7 +330,11 @@ describe('takeCashSessionReturnParam (QUI-1288)', () => {
           provide: ActivatedRoute,
           useValue: {
             snapshot: {
-              queryParamMap: convertToParamMap(value == null ? {} : { cash_session: value }),
+              queryParamMap: convertToParamMap(
+                value == null
+                  ? {}
+                  : { cash_session: value, ...(opened ? { cash_session_open: opened } : {}) },
+              ),
             },
           },
         },
@@ -340,6 +345,11 @@ describe('takeCashSessionReturnParam (QUI-1288)', () => {
 
   it('devuelve la sesión a reabrir al volver de una orden', () => {
     expect(run('7')).toBe(7);
+  });
+
+  it('los listados que estaban desplegados vuelven desplegados (QUI-1378)', () => {
+    expect(run('7', 'cancellation')).toBe(7);
+    expect(TestBed.inject(CashSessionReturn).take(7)).toEqual(['cancellation']);
   });
 
   it('sin parámetro o con basura no reabre nada', () => {

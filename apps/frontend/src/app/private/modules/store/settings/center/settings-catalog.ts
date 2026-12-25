@@ -602,6 +602,10 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
             labels: ['Incluir productos vendidos en el cierre'],
           },
           {
+            id: 'canceladas-cierre', name: 'Canceladas y devueltas en el cierre', hint: 'Imprime el listado; apagado, solo los totales',
+            labels: ['Imprimir el listado de canceladas y devueltas en el cierre'],
+          },
+          {
             id: 'enviar-cierre', name: 'Enviar cada cierre', hint: 'Por correo o WhatsApp a quien elijas',
             keywords: 'cierre de caja automático pdf destinatarios contador resumen',
           },

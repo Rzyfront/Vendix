@@ -6,6 +6,7 @@ import {
   MessageEvent,
   Logger,
   Inject,
+  Optional,
 } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { order_state_enum, Prisma } from '@prisma/client';
@@ -49,6 +50,13 @@ import {
 } from '../../orders/order-flow/order-action-policy.util';
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
 import { computeSalesByMethod } from './sales-by-method.util';
+import {
+  BLIND_CLOSE_OPEN_REPORT_MESSAGE,
+  cashSessionRefundsWhere,
+  linkedRefundIds,
+} from './session-refunds.util';
+import { SessionReversalsService } from './session-reversals.service';
+import type { MoneyOutMovement } from './cash-session-reversals.util';
 import {
   DEFAULT_STORE_TIMEZONE,
   localInstantFilter,
@@ -209,6 +217,22 @@ function classifyMovement(
   }
 }
 
+/** QUI-1378 — reembolsos y anulaciones, con la misma clasificación del arqueo. */
+function moneyOutMovements(movements: readonly any[]): MoneyOutMovement[] {
+  return movements.flatMap((m) => {
+    const c = classifyMovement(m);
+    if (c?.kind !== 'refund' && c?.kind !== 'cancellation') return [];
+    return [
+      {
+        order_id: m.order_id ?? null,
+        reference: m.reference ?? null,
+        amount: Number(m.amount),
+        is_cash: c.method === CASH_PAYMENT_METHOD,
+      },
+    ];
+  });
+}
+
 /**
  * QUI-784 — token de inyección para el `SettingsService` dentro del dominio de
  * cajas. `sessions.service` ↔ `settings.service` tienen dependencia mutua real
@@ -258,9 +282,7 @@ export interface CashSummary {
   cash_breakdown: CashBreakdown;
 }
 
-/** QUI-1171 — mensaje al pedir el reporte de una caja abierta en cierre ciego. */
-export const BLIND_CLOSE_OPEN_REPORT_MESSAGE =
-  'El cierre de caja ciego está activo: el reporte de una caja abierta no se muestra. Cuando la caja se cierre, el detalle queda en Cajas registradoras y llega por correo al dueño.';
+export { BLIND_CLOSE_OPEN_REPORT_MESSAGE };
 
 /**
  * QUI-1171 — movimientos de una caja abierta que siguen visibles con el
@@ -304,6 +326,8 @@ export class SessionsService {
     private readonly event_emitter: EventEmitter2,
     private readonly aiEngine: AIEngineService,
     @Inject(SETTINGS_SERVICE) private readonly settingsService: SettingsService,
+    // Opcional: sin ella el reporte del cierre sale igual, sin este bloque.
+    @Optional() private readonly session_reversals?: SessionReversalsService,
   ) {}
 
   async getActiveSession(user_id?: number) {
@@ -1544,32 +1568,8 @@ export class SessionsService {
     }
 
     // --- Reembolsos ---
-    // Vínculo exacto por `refunds.cash_session_id` (B03) o `refund:<id>`; solo los
-    // refunds sin sesión registrada (legacy) caen en la heurística por ventana y
-    // cajero. Dedupe por id.
-    const linked_ids = movements
-      .filter((m) => m.type === 'refund' && m.reference?.startsWith('refund:'))
-      .map((m) => Number(m.reference!.slice('refund:'.length)))
-      .filter((n) => Number.isInteger(n));
-    const cashier_ids = [
-      ...new Set([session.opened_by, session.closed_by].filter((v) => !!v)),
-    ] as number[];
-    const window_end = session.closed_at ?? new Date();
     const refunds_rows = await this.prisma.refunds.findMany({
-      where: {
-        // Solo reembolsos con salida de dinero en curso o hecha: una solicitud
-        // pendiente de aprobación aún no sale de la caja ni del medio de pago.
-        state: { in: ['approved', 'processing', 'completed'] },
-        OR: [
-          ...(linked_ids.length ? [{ id: { in: linked_ids } }] : []),
-          { cash_session_id: session.id },
-          {
-            cash_session_id: null,
-            processed_at: { gte: session.opened_at, lte: window_end },
-            processed_by_user_id: { in: cashier_ids },
-          },
-        ],
-      },
+      where: cashSessionRefundsWhere(session, linkedRefundIds(movements)),
       select: {
         id: true,
         amount: true,
@@ -1699,6 +1699,11 @@ export class SessionsService {
     const products_sold = (await this.includeProductsInClose(session.store_id))
       ? await this.buildCloseProductsSummary(session.store_id, session.id)
       : null;
+    // QUI-1378 — informativo: se calcula aparte y no toca ninguna cifra de arriba.
+    const reversals = await this.session_reversals?.closeBlock(
+      session,
+      moneyOutMovements(movements),
+    );
 
     return {
       session: {
@@ -1804,6 +1809,7 @@ export class SessionsService {
         },
       },
       ...(products_sold ? { products_sold } : {}),
+      ...reversals,
       generated_at: new Date().toISOString(),
     };
   }

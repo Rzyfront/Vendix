@@ -3,6 +3,9 @@ import { CashRegistersController } from './cash-registers.controller';
 import { CashRegistersService } from './cash-registers.service';
 import { SessionsController } from './sessions/sessions.controller';
 import { SessionsService, SETTINGS_SERVICE } from './sessions/sessions.service';
+import { SessionReversalsService } from './sessions/session-reversals.service';
+import { SaleReversalsAnalyticsService } from '../analytics/services/sale-reversals/sale-reversals-analytics.service';
+import { OrderHistoryModule } from '../orders/order-history/order-history.module';
 import { MovementsService } from './movements/movements.service';
 import { ResponseModule } from '../../../common/responses/response.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
@@ -18,6 +21,7 @@ import { StoreModuleGateService } from '../../../common/access/store-module-gate
   imports: [
     ResponseModule,
     PrismaModule,
+    OrderHistoryModule,
     forwardRef(() => SettingsModule),
   ],
   controllers: [SessionsController, CashRegistersController],
@@ -25,6 +29,8 @@ import { StoreModuleGateService } from '../../../common/access/store-module-gate
     CashRegistersService,
     SessionsService,
     MovementsService,
+    SessionReversalsService,
+    SaleReversalsAnalyticsService,
     { provide: SETTINGS_SERVICE, useExisting: SettingsService },
   ],
   exports: [SessionsService, MovementsService],
