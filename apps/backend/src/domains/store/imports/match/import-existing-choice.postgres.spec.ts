@@ -828,8 +828,9 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
   });
 
   it.each([
-    { s: 50_000, m: 50_000, shown: [['1000', '50000'], ['1000', '50000']] },
-    { s: 50_000, m: 1_000, shown: [['1000', '50000'], undefined] },
+    // The first row also carries the product: its price says whose it is.
+    { s: 50_000, m: 50_000, shown: [['S: 1000', 'S: 50000'], ['1000', '50000']] },
+    { s: 50_000, m: 1_000, shown: [['S: 1000', 'S: 50000'], undefined] },
   ])('una fila por talla, sin la del producto: el precio de la primera también se muestra y se escribe ($s y $m)', async ({ s, m, shown }) => {
     const a = await createStore('A');
     const parent = await shirt(a, ['S', 'M']);
@@ -935,7 +936,7 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     await chooseAll(a, p, 'update');
     const [row] = await rowsOf(a, p);
     expect([row.action, codes(row).includes('reference_missing')]).toEqual(['error', true]);
-    expect(changed(row)).not.toHaveProperty('brand_name');
+    expect(row.issues.find((i) => i.code === 'reference_missing')).toMatchObject({ field: 'brand_name', message: expect.stringContaining(`«${name}» está archivada`) });
     await db().brands.update({ where: { id: brand.id }, data: { state: 'active' } });
     await inStore(a, () => validation.revalidateTable(p.run, p.table_id));
     expect((await load(a, p)).counters).toMatchObject({ updated: 1, errors: 0 });
