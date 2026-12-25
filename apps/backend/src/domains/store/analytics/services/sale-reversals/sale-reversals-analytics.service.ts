@@ -676,7 +676,7 @@ export class SaleReversalsAnalyticsService {
         AND f.event_payload->>'payment_method' = ${CANCELLATION_CASH_OUT.payment_method}
         AND (f.event_payload->>'refund_id' <> '0'
           OR f.event_payload->>'reference' = ${CANCELLATION_CASH_OUT.reference})
-        AND f.event_payload->>'order_id' = ANY(${unique(refunds.map((r) => String(r.order_id)))}::text[])`);
+        AND f.event_payload->>'order_id' = ANY(${unique(refunds.map((r) => r.order_id)).map(String)}::text[])`);
     // The one of a cancellation does not name its refund: they were written together.
     const listed = queued.filter((q) =>
       refunds.some((r) =>
