@@ -130,6 +130,47 @@ describe('ReservationsService — state machine (appointments redesign)', () => 
       await (without.service as any).transition(1, 'cancelled');
       expect(without.announceTableChanged).not.toHaveBeenCalled();
     });
+
+    it('cancelar con anticipo también avisa, y la retención ya anunciada igual', async () => {
+      for (const closed of [{ closed: true }, { closed: true, emitted: true }]) {
+        const built = buildWithTables({ table_id: 7 });
+        (built.service as any).reservationDeposits = { cancelWithDeposit: jest.fn().mockResolvedValue(closed) };
+        jest.spyOn(built.service, 'findOne').mockResolvedValue({
+          id: 1, store_id: 1, table_id: 7, date: new Date('2030-01-10T00:00:00Z'),
+        } as any);
+        jest.spyOn(built.service as any, 'releaseBookingOrder').mockResolvedValue(undefined);
+        await built.service.cancel(1);
+        expect(built.announceTableChanged.mock.calls).toEqual([[1, 7]]);
+      }
+    });
+
+    it('check-in avisa después de guardar; sin mesa, no', async () => {
+      const withTable = buildWithTables({ table_id: 7 });
+      withTable.bookings[0].status = 'confirmed';
+      withTable.prisma.bookings.update = jest.fn(({ data }: any) =>
+        Promise.resolve({ id: 1, store_id: 1, table_id: 7, date: new Date('2030-01-10T00:00:00Z'), ...data }),
+      );
+      await withTable.service.checkIn(1, 'customer');
+      expect(withTable.announceTableChanged.mock.calls).toEqual([[1, 7]]);
+      expect(withTable.announceTableChanged.mock.invocationCallOrder[0]).toBeGreaterThan(
+        withTable.prisma.bookings.update.mock.invocationCallOrder[0],
+      );
+
+      const without = buildWithTables({ table_id: null });
+      without.bookings[0].status = 'confirmed';
+      await without.service.checkIn(1, 'customer');
+      expect(without.announceTableChanged).not.toHaveBeenCalled();
+    });
+
+    it('un fallo del aviso no tumba la acción', async () => {
+      const built = buildWithTables({ table_id: 7 });
+      built.announceTableChanged.mockImplementation(() => {
+        throw new Error('sse');
+      });
+      await expect((built.service as any).transition(1, 'cancelled')).resolves.toMatchObject({
+        status: 'cancelled',
+      });
+    });
   });
 
   it('findOne returns the series position and size of a recurring booking (S19 "Serie i/n")', async () => {

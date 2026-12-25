@@ -128,6 +128,7 @@
 **/data-collection/utils/template-json-import.util.spec.ts
 **/data-collection/utils/template-json.contract.spec.ts
 **/dian-config/dian-config-wizard.component.identity.spec.ts
+**/dispatch-notes/components/dispatch-note-list/dispatch-note-list.component.spec.ts
 **/dispatch-notes/components/undelivered-returns/undelivered-returns.component.spec.ts
 **/dispatch-notes/components/wizard/route-step.component.spec.ts
 **/dispatch-notes/utils/active-route-stop.util.spec.ts

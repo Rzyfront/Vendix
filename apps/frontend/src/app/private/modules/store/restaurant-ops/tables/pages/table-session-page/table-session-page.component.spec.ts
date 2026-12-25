@@ -276,6 +276,25 @@ describe('TableSessionPageComponent waiter delivery', () => {
       expect(component.pendingPayments().length).toBe(1);
     });
 
+    it('si la lectura de pagos se queda colgada, se suelta y se repite', () => {
+      jasmine.clock().install();
+      try {
+        const listPayments = jasmine
+          .createSpy('listPayments')
+          .and.returnValues(new Subject<any[]>(), of([{ id: 1, state: 'pending' }]));
+        Object.assign(api, { listPayments });
+        component.loadPendingPayments(7, { silent: true });
+        component.loadPendingPayments(7, { silent: true });
+        jasmine.clock().tick(14_999);
+        expect(listPayments).toHaveBeenCalledTimes(1);
+        jasmine.clock().tick(1);
+        expect(listPayments).toHaveBeenCalledTimes(2);
+        expect(component.pendingPayments().length).toBe(1);
+      } finally {
+        jasmine.clock().uninstall();
+      }
+    });
+
     it('si la lectura de pagos falla, el siguiente aviso vuelve a pedirla', () => {
       const listPayments = jasmine
         .createSpy('listPayments')

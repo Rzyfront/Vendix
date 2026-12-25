@@ -913,6 +913,30 @@ export class OrderLineBookingsService {
   }
 
   /**
+   * QUI-1396 — avisa al plano las mesas de las reservas canceladas junto con
+   * su orden. Solo tras guardar la transacción; nunca lanza.
+   */
+  async announceCancelledTables(bookingIds: number[], db: Pick<Prisma.TransactionClient, 'bookings'>): Promise<void> {
+    if (bookingIds.length === 0) return;
+    try {
+      const rows = await db.bookings.findMany({
+        where: { id: { in: bookingIds }, table_id: { not: null } },
+        select: { store_id: true, table_id: true },
+      });
+      if (rows.length === 0) return;
+      const { TablesService } = await import('../tables/tables.service');
+      const tables = this.resolveOptional(TablesService);
+      for (const row of rows) {
+        if (row.table_id != null) tables?.announceTableChanged(row.store_id, row.table_id);
+      }
+    } catch (error: unknown) {
+      this.logger.warn(
+        `Table change not announced for bookings ${bookingIds.join(',')}: ${error instanceof Error ? error.message : error}`,
+      );
+    }
+  }
+
+  /**
    * `booking.created` (notification "Nueva Reserva") for bookings created in
    * a transaction that has COMMITTED. Never throws: the sale is already done.
    */

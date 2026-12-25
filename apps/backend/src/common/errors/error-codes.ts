@@ -210,6 +210,7 @@ export const ErrorCodes = {
   WORKFLOW_EXPORT_NOT_READY: { code: 'WORKFLOW_EXPORT_NOT_READY', httpStatus: 409, devMessage: 'La exportación todavía no está lista.' },
   WORKFLOW_EXPORT_EXPIRED: { code: 'WORKFLOW_EXPORT_EXPIRED', httpStatus: 410, devMessage: 'La exportación venció. Solicita una nueva.' },
   REPORT_EXPORT_EMPTY: { code: 'REPORT_EXPORT_EMPTY', httpStatus: 422, devMessage: 'No hay datos para descargar con los filtros seleccionados.' },
+  REPORT_EXPORT_TIMEOUT: { code: 'REPORT_EXPORT_TIMEOUT', httpStatus: 504, devMessage: 'El Excel tardó demasiado en armarse. Prueba con un rango de fechas más corto.' },
   // Documental D1 (flujos-documental S5)
   DOCUMENT_TOO_LARGE: { code: 'DOCUMENT_TOO_LARGE', httpStatus: 413, devMessage: 'El archivo supera el tamaño máximo permitido.' },
   DOCUMENT_TYPE_NOT_ALLOWED: { code: 'DOCUMENT_TYPE_NOT_ALLOWED', httpStatus: 415, devMessage: 'Este tipo de archivo no está permitido.' },
@@ -7097,6 +7098,12 @@ export const ErrorCodes = {
   },
 
   // Dispatch Notes (Remisiones)
+  DSP_RECEIVE_IN_PROGRESS_001: {
+    code: 'DSP_RECEIVE_IN_PROGRESS_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta remisión ya se está recibiendo. Espera unos segundos y actualiza la pantalla.',
+  },
   DSP_FIND_001: {
     code: 'DSP_FIND_001',
     httpStatus: 404,
