@@ -1,6 +1,6 @@
 import { Injectable } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
-import { Observable } from 'rxjs';
+import { Observable, share } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
 
 @Injectable({
@@ -8,6 +8,13 @@ import { environment } from '../../../../../../environments/environment';
 })
 export class PosApiService {
   private readonly apiUrl = environment.apiUrl;
+
+  /**
+   * QUI-1396 — al abrir el POS, el carrito y la lista de productos piden las
+   * promociones a la vez: comparten la petición en curso. Al terminar no queda
+   * nada guardado; la siguiente vuelve a consultar.
+   */
+  private activePromotions$?: Observable<any>;
 
   constructor(private http: HttpClient) {}
 
@@ -164,7 +171,9 @@ export class PosApiService {
 
   // Promotion endpoints
   getActivePromotions(): Observable<any> {
-    return this.http.get(`${this.apiUrl}/store/promotions/active`);
+    return (this.activePromotions$ ??= this.http
+      .get(`${this.apiUrl}/store/promotions/active`)
+      .pipe(share()));
   }
 
   validateCoupon(

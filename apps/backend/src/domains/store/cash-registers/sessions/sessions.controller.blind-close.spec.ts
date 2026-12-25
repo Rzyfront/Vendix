@@ -40,6 +40,7 @@ describe('SessionsController — Cierre de caja ciego (QUI-1171)', () => {
       getCashSummary: jest.fn().mockResolvedValue({ expected_cash_total: 910000 }),
       findOne: jest.fn(),
       getSessionStatus: jest.fn(),
+      getVisibleSessionMovements: jest.fn(),
       assertCloseReportAvailable: jest.fn().mockResolvedValue(undefined),
       visibleMovements: jest.fn(
         async (status: string, movements: { type: string }[]) =>
@@ -123,21 +124,15 @@ describe('SessionsController — Cierre de caja ciego (QUI-1171)', () => {
     expect(res.data.movements).toHaveLength(5);
   });
 
-  it('GET :sessionId/movements de una caja abierta con el flag: solo manuales', async () => {
+  it('GET :sessionId/movements entrega solo lo que la regla del cierre ciego deja ver', async () => {
     const { controller, sessions, movementsService } = build(true);
-    sessions.getSessionStatus.mockResolvedValue('open');
-    movementsService.findBySession.mockResolvedValue(MOVEMENTS);
+    const visible = MOVEMENTS.filter((m) => m.type.startsWith('cash_'));
+    sessions.getVisibleSessionMovements.mockResolvedValue(visible);
     const res: any = await controller.getMovements('80');
-    expect(sessions.getSessionStatus).toHaveBeenCalledWith(80);
-    expect(res.data.map((m: any) => m.type)).toEqual(['cash_in', 'cash_out']);
-  });
-
-  it('GET :sessionId/movements con el flag apagado: todos, como hoy', async () => {
-    const { controller, sessions, movementsService } = build(false);
-    sessions.getSessionStatus.mockResolvedValue('open');
-    movementsService.findBySession.mockResolvedValue(MOVEMENTS);
-    const res: any = await controller.getMovements('80');
-    expect(res.data).toEqual(MOVEMENTS);
+    expect(sessions.getVisibleSessionMovements).toHaveBeenCalledWith(80);
+    expect(res.data).toEqual(visible);
+    // Nunca la lista cruda.
+    expect(movementsService.findBySession).not.toHaveBeenCalled();
   });
 
   it('canceladas y devueltas: con la caja abierta y el flag, ni se leen ni se aclaran (QUI-1378)', async () => {
