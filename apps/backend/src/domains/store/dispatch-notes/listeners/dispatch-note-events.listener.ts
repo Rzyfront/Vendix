@@ -1471,12 +1471,19 @@ export class DispatchNoteEventsListener {
             { notes: { contains: originalMarker } },
           ],
         },
-        select: { id: true, notes: true },
+        select: {
+          id: true,
+          notes: true,
+          product_id: true,
+          product_variant_id: true,
+          to_location_id: true,
+          quantity: true,
+        },
       });
-    const originalMovement = originalCandidates.find((m) =>
+    const originalMovements = originalCandidates.filter((m) =>
       this.matchesDispatchMarker(m.notes, id, originalMarker),
     );
-    if (!originalMovement) {
+    if (originalMovements.length === 0) {
       this.logger.warn(
         `[voided] Remisión #${dispatch_number}: sin movimiento original (${originalMarker}) — ` +
           `stock no movido por este listener (recepción delegada a PO o líneas de servicio); no se revierte stock`,
@@ -1497,20 +1504,28 @@ export class DispatchNoteEventsListener {
           null;
 
     // La reversa mueve exactamente lo que movió el commit o la devolución:
-    // paquetes en sus unidades y combos en sus componentes.
-    const stockMoves = await this.resolveStockMoves(dispatch_note);
+    // paquetes en sus unidades y combos en sus componentes. Una devolución de
+    // cliente sale por lo que dice su movimiento: lo desechado nunca entró
+    // (QUI-1127) y las recibidas antes de QUI-1376 repusieron la cantidad
+    // comercial (1 caja = 1 unidad).
+    const stockMoves: Array<{
+      item: { location_id: number | null };
+      product_id: number;
+      product_variant_id: number | null;
+      quantity: number;
+    }> =
+      subtype === 'customer_return'
+        ? originalMovements.map((m) => ({
+            item: { location_id: m.to_location_id },
+            product_id: m.product_id,
+            product_variant_id: m.product_variant_id,
+            quantity: Math.abs(m.quantity),
+          }))
+        : await this.resolveStockMoves(dispatch_note);
 
     let reversedLines = 0;
     let reversedCost = 0;
     for (const { item, product_id, product_variant_id, quantity: qty } of stockMoves) {
-      // QUI-1127: a discarded line of a customer return was never restocked
-      // (handleReceived skips it), so voiding the return must not take it out.
-      if (
-        subtype === 'customer_return' &&
-        item.return_disposition === 'discard'
-      ) {
-        continue;
-      }
       const location_id = resolveLoc(item);
       if (!location_id) continue;
       if (!qty || qty <= 0) continue;

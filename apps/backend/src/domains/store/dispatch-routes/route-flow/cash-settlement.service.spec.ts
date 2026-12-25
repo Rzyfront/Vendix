@@ -78,6 +78,26 @@ describe('CashSettlementService.emitPaymentReceived — close-session lock', () 
     expect(eventEmitter.emit).toHaveBeenCalledTimes(1);
   });
 
+  it('QUI-1376: contabilidad recibe lo que saldó la orden, no lo digitado', async () => {
+    const { service, eventEmitter, input } = createHarness([{ id: SESSION_ID }]);
+    await service.emitPaymentReceived({
+      ...input,
+      registered: {
+        payment_id: 9,
+        already_registered: false,
+        order_id: 1,
+        order_number: 'ORD-1',
+        amount: 5000,
+        withheld: 0,
+        sale: null,
+      },
+    });
+    expect(eventEmitter.emit).toHaveBeenCalledWith(
+      'payment.received',
+      expect.objectContaining({ payment_id: 9, amount: 5000, subtotal_amount: 5000 }),
+    );
+  });
+
   it('credit order (payment_form 2): payment.received is flagged credit_order_collection so accounting does not book a second entry', async () => {
     const { service, prisma, eventEmitter, input } = createHarness([{ id: SESSION_ID }]);
     prisma.dispatch_notes.findFirst.mockResolvedValue({ order: { payment_form: '2' } });

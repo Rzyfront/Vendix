@@ -20,6 +20,9 @@ import { StockValidatorService } from '../../inventory/shared/services/stock-val
 import { InventoryTransactionsService } from '../../inventory/transactions/inventory-transactions.service';
 import { PaymentFromDispatchRouteListener } from '../../orders/order-flow/listeners/payment-from-dispatch-route.listener';
 import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
+import { RefundCalculationService } from '../../orders/order-flow/services/refund-calculation.service';
+import { RefundFlowService } from '../../orders/order-flow/services/refund-flow.service';
+import { InvoicingService } from '../../invoicing/invoicing.service';
 import { OrderHistoryService } from '../../orders/order-history/order-history.service';
 import { CashSettlementService } from './cash-settlement.service';
 import { RouteFlowService } from './route-flow.service';
@@ -114,6 +117,36 @@ describeDestructiveE2E('Cierre detallado de ruta contra Postgres real (QUI-1376)
   on('dispatch_note.delivered', (e) => notes.handleDelivered(e));
   on('dispatch_note.received', (e) => notes.handleReceived(e));
 
+  const refunds = new RefundFlowService(
+    prisma,
+    events,
+    new RefundCalculationService(prisma),
+    stock,
+    {} as any,
+    session,
+    { recordRefundMovement: async () => ({ status: 'recorded' }) } as any,
+    { isSerialized: async () => false } as any,
+    serials,
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any,
+  );
+  let accounting_entity_id: number;
+  const invoicing = new InvoicingService(
+    prisma,
+    {} as any,
+    { emit: jest.fn() } as any,
+    { resolveAccountingEntityForFiscal: async () => ({ id: accounting_entity_id }) } as any,
+    {} as any,
+    {} as any,
+    { assertAreaActive: async () => undefined } as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any,
+  );
+
   type Trip = Awaited<ReturnType<typeof openRoute>>;
 
   const asStaff = <T>(store_id: number, fn: () => Promise<T>): Promise<T> =>
@@ -130,7 +163,7 @@ describeDestructiveE2E('Cierre detallado de ruta contra Postgres real (QUI-1376)
     );
 
   /** Tienda propia con la caja abierta y una ruta en la calle: 5 × 1.000. */
-  async function openRoute(options: { box_units?: number; serials?: number } = {}) {
+  async function openRoute(options: { box_units?: number; serials?: number; paid?: boolean } = {}) {
     sequence += 1;
     const tag = `d${run}-${sequence}`;
     const store = await db.stores.create({
@@ -174,7 +207,11 @@ describeDestructiveE2E('Cierre detallado de ruta contra Postgres real (QUI-1376)
         delivery_type: 'home_delivery',
         subtotal_amount: 5000,
         grand_total: 5000,
-        remaining_balance: 5000,
+        remaining_balance: options.paid ? 0 : 5000,
+        total_paid: options.paid ? 5000 : 0,
+        ...(options.paid
+          ? { payments: { create: { amount: 5000, state: 'succeeded', currency: 'COP' } } }
+          : {}),
         order_items: {
           create: {
             product_id: product.id,
@@ -256,6 +293,7 @@ describeDestructiveE2E('Cierre detallado de ruta contra Postgres real (QUI-1376)
       route_id: route.id,
       stop_id: stop.id,
       order_id: order.id,
+      order_item_id: order.order_items[0].id,
       product_id: product.id,
       session_id: cash.id,
       line_id,
@@ -338,6 +376,11 @@ describeDestructiveE2E('Cierre detallado de ruta contra Postgres real (QUI-1376)
       });
     user_id = (await person('conductor')).id;
     customer_id = (await person('cliente')).id;
+    accounting_entity_id = (
+      await db.accounting_entities.create({
+        data: { organization_id, scope: 'ORGANIZATION', name: `Detallado ${run}`, legal_name: 'Detallado' },
+      })
+    ).id;
   });
 
   afterEach(async () => {
@@ -418,6 +461,104 @@ describeDestructiveE2E('Cierre detallado de ruta contra Postgres real (QUI-1376)
     expect(rows.map((r) => r.status)).toEqual([
       'sold', 'in_stock', 'sold', 'in_stock', 'sold',
     ]);
+  });
+
+  it('la factura posterior sale por lo entregado, no por el total de la orden', async () => {
+    const trip = await openRoute();
+    await settle(trip, partial(trip));
+    await close(trip, 3000);
+    const invoice = await asStaff(trip.store_id, () =>
+      invoicing.createFromOrder(trip.order_id),
+    );
+    expect(Number(invoice.total_amount)).toBe(3000);
+    expect(invoice.invoice_items.map((i: any) => Number(i.quantity))).toEqual([3]);
+  });
+
+  it('reembolsar lo que ya volvió por la ruta no repone la bodega otra vez', async () => {
+    const trip = await openRoute({ paid: true });
+    await settle(trip, {
+      ...partial(trip),
+      partial_collection_mode: undefined,
+      collected_amount: 0,
+      payment_method: undefined,
+    });
+    await close(trip, 0);
+    const refund = (quantity: number) =>
+      asStaff(trip.store_id, () =>
+        refunds.createRefund(trip.order_id, {
+          items: [
+            { order_item_id: trip.order_item_id, quantity, inventory_action: 'restock' },
+          ],
+          include_shipping: false,
+          reason: 'No se entregó',
+          refund_method: 'cash',
+        } as any),
+      );
+    expect((await outcome(trip)).on_hand).toBe(997);
+    await refund(2);
+    expect((await outcome(trip)).on_hand).toBe(997);
+    // Una de las que sí recibió el cliente vuelve de verdad.
+    await refund(1);
+    expect((await outcome(trip)).on_hand).toBe(998);
+  });
+
+  it('un pago en línea que entra mientras se liquida no se cobra dos veces', async () => {
+    const trip = await openRoute();
+    let settling: Promise<unknown> | undefined;
+    await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${trip.order_id} FOR UPDATE`;
+      settling = settle(trip, {
+        result: 'delivered',
+        collected_amount: 5000,
+        payment_method: 'cash',
+      }).catch((error) => error);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      await tx.orders.update({
+        where: { id: trip.order_id },
+        data: { remaining_balance: 0, total_paid: 5000 },
+      });
+    });
+    expect(await settling).toMatchObject({
+      errorCode: 'DISPATCH_ROUTE_COLLECTION_MISMATCH',
+    });
+    expect((await outcome(trip)).payments).toEqual([]);
+  });
+
+  it('la tarjeta cobrada en ruta queda como Datáfono, no como Stripe', async () => {
+    const trip = await openRoute();
+    const method = async (type: 'card' | 'voucher') => {
+      const system = await db.system_payment_methods.create({
+        data: { name: `${type}-${run}`, display_name: type, type, provider: 'test' },
+      });
+      return db.store_payment_methods.create({
+        data: { store_id: trip.store_id, system_payment_method_id: system.id, state: 'enabled' },
+      });
+    };
+    await method('card');
+    const terminal = await method('voucher');
+    await settle(trip, { result: 'delivered', collected_amount: 5000, payment_method: 'card' });
+    await close(trip, 0);
+    const [payment] = await db.payments.findMany({ where: { order_id: trip.order_id } });
+    expect(payment.store_payment_method_id).toBe(terminal.id);
+  });
+
+  it('el motivo del cierre se suma a las notas de la ruta', async () => {
+    const trip = await openRoute();
+    await db.dispatch_routes.update({
+      where: { id: trip.route_id },
+      data: { notes: 'Salida temprano' },
+    });
+    await settle(trip, { result: 'rejected', collected_amount: 0 });
+    await drain();
+    await asStaff(trip.store_id, () =>
+      routes.close(trip.route_id, {
+        declared_cash: 100,
+        cash_register_session_id: trip.session_id,
+        notes: 'Sobró del cambio',
+      }),
+    );
+    const route = await db.dispatch_routes.findUniqueOrThrow({ where: { id: trip.route_id } });
+    expect(route.notes).toBe('Salida temprano\nCierre: Sobró del cambio');
   });
 
   it('dos toques a la vez dejan una entrega, un pago y una devolución', async () => {

@@ -103,6 +103,7 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
   beforeEach(() => {
     prismaMock = {
       $queryRaw: jest.fn().mockResolvedValue([{ id: 3000, state: 'shipped' }]),
+      orders: { findFirst: jest.fn().mockResolvedValue({ remaining_balance: 200 }) },
       dispatch_routes: {
         findFirst: jest.fn().mockResolvedValue(buildRoute()),
         findFirstOrThrow: jest.fn(),
@@ -328,6 +329,15 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
     });
 
     describe('order balance of the undelivered value (P1 review)', () => {
+      it('si la orden se pagó mientras se liquidaba, no cobra de nuevo', async () => {
+        prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(codStop());
+        prismaMock.orders.findFirst.mockResolvedValue({ remaining_balance: 0 });
+        await expect(
+          settle(partialDto({ partial_collection_mode: 'delivered_only', collected_amount: 150 })),
+        ).rejects.toMatchObject({ errorCode: 'DISPATCH_ROUTE_COLLECTION_MISMATCH' });
+        expect(orderFlowMock.applyDispatchCodPayment).not.toHaveBeenCalled();
+      });
+
       // A contra entrega order of 200 linked to the remisión, nothing paid yet.
       const codStop = () =>
         buildStop({
@@ -710,6 +720,12 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
         payment_id: 77,
         already_registered: true,
       });
+      await settle(delivered());
+      expect(cashSettlementMock.emitPaymentReceived).not.toHaveBeenCalled();
+    });
+
+    it('si otro pago ya saldó la orden, no se avisa una venta repetida', async () => {
+      orderFlowMock.applyDispatchCodPayment.mockResolvedValue({ ...registered, amount: 0 });
       await settle(delivered());
       expect(cashSettlementMock.emitPaymentReceived).not.toHaveBeenCalled();
     });

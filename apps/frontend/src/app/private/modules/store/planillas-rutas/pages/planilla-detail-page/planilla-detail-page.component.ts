@@ -297,6 +297,12 @@ type StopCollectionState = 'prepaid' | 'collected' | 'pending_cod' | 'pending_ca
                 </div>
               }
 
+              @if (r.notes) {
+                <p class="mt-3 text-sm text-text-primary whitespace-pre-line break-words" data-testid="route_notes">
+                  <span class="text-text-secondary">Notas:</span> {{ r.notes }}
+                </p>
+              }
+
               <p class="mt-3 text-sm text-text-secondary">
                 {{ settlementCashLabel() }}
               </p>

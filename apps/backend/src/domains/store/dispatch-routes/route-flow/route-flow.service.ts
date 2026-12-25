@@ -1521,6 +1521,8 @@ export class RouteFlowService {
     ) {
       const { state } = await lockOrderLifecycle(tx, creditOrder.order_id, plan.store_id);
       assertCreditSaleTakesPayments({ state, payment_form: '2' }, CLOSED_CREDIT_STOP_MESSAGE);
+    } else if (plan.paymentInput && creditOrder.order_id != null) {
+      await this.assertBalanceStillOwedInTx(tx, plan, creditOrder.order_id);
     }
 
     // QUI-1127: a partial delivery creates its customer-return remisión in the
@@ -1881,6 +1883,8 @@ export class RouteFlowService {
         );
       }
       if (registered?.already_registered) continue;
+      // Otro pago saldó la orden un instante antes: no hay venta que asentar.
+      if (registered && !(registered.amount + registered.withheld > 0)) continue;
       await this.cashSettlement.emitPaymentReceived(
         { ...payment, ...(registered ? { registered } : {}) },
         { cashMovementHandled: true },
@@ -1889,6 +1893,16 @@ export class RouteFlowService {
     // Con el saldo de la orden ya abonado: lo pagado antes de la ruta deja de
     // contarse como pendiente de recaudo.
     await this.refreshRouteTotals(this.prisma, plan.route_id);
+  }
+
+  /** El motivo del cierre se agrega a las notas de la ruta; no las reemplaza. */
+  private closingNotes(
+    current: string | null | undefined,
+    closing: string | null | undefined,
+  ): string | null {
+    const added = closing?.trim();
+    if (!added) return current ?? null;
+    return current?.trim() ? `${current.trim()}\nCierre: ${added}` : added;
   }
 
   /** Desglose de la retención de la parada; sin él, todo es retefuente. */
@@ -1984,6 +1998,34 @@ export class RouteFlowService {
       from_status: stop.status,
       reason,
     };
+  }
+
+  /**
+   * El saldo se revisa otra vez con la orden bloqueada: si el cliente pagó en
+   * línea mientras se liquidaba la parada, no se le cobra de nuevo (QUI-1376).
+   */
+  private async assertBalanceStillOwedInTx(
+    tx: Prisma.TransactionClient,
+    plan: PreparedStopSettle,
+    order_id: number,
+  ): Promise<void> {
+    await lockOrderLifecycle(tx, order_id, plan.store_id);
+    const order = await tx.orders.findFirst({
+      where: { id: order_id, store_id: plan.store_id },
+      select: { remaining_balance: true },
+    });
+    if (order?.remaining_balance == null) return;
+    const cents = (value: unknown) => Math.round(Number(value || 0) * 100);
+    const undelivered =
+      plan.partial?.collection_mode === 'delivered_only'
+        ? cents(plan.partial.undelivered_amount)
+        : 0;
+    const owed = Math.max(cents(order.remaining_balance) - undelivered, 0);
+    if (cents(plan.collected + plan.anticipo + plan.withholding) <= owed) return;
+    throw new VendixHttpException(
+      ErrorCodes.DISPATCH_ROUTE_COLLECTION_MISMATCH,
+      `El saldo de esta orden cambió mientras la liquidabas: ahora se deben ${owed / 100}. Actualiza la ruta y revisa el recaudo.`,
+    );
   }
 
   /**
@@ -2471,7 +2513,7 @@ export class RouteFlowService {
           total_credit,
           declared_cash,
           cash_variance,
-          notes: dto.notes ?? fresh.notes,
+          notes: this.closingNotes(fresh.notes, dto.notes),
           ...(session_id
             ? {
                 settlement_cash_session_id: session_id,

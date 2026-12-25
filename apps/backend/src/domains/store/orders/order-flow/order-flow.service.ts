@@ -655,11 +655,14 @@ function kitchenReadyMark(status: string | null | undefined): { kitchen_ready?: 
   return status === 'ready' ? { kitchen_ready: true } : {};
 }
 
-/** Códigos de medio de pago de la planilla → tipo del catálogo de medios. */
+/**
+ * Códigos de medio de pago de la planilla → tipo del catálogo de medios. La
+ * tarjeta en ruta se cobra con «Datáfono» (`voucher`); `card` es Stripe.
+ */
 const ROUTE_PAYMENT_METHOD_TYPES: Record<string, payment_methods_type_enum> = {
   cash: 'cash',
   transfer: 'bank_transfer',
-  card: 'card',
+  card: 'voucher',
 };
 
 /** Lo que dejó registrado `applyDispatchCodPayment`. */

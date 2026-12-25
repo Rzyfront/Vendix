@@ -71,7 +71,9 @@ describe('RouteFlowService — settleStop (cash settlement event fan-out)', () =
       $queryRaw: jest.fn((strings: TemplateStringsArray) =>
         strings.join('?').includes('FROM dispatch_routes')
           ? [{ id: ROUTE_ID, status: prismaMock.lockedRouteStatus }]
-          : prismaMock.lockedSessionRows,
+          : strings.join('?').includes('FROM orders')
+            ? [{ id: 7777, state: 'shipped' }]
+            : prismaMock.lockedSessionRows,
       ),
       dispatch_route_stops: {
         findFirst: jest.fn(),

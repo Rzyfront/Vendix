@@ -1414,9 +1414,24 @@ describe('DispatchNoteEventsListener — handleReceived customer_return (QUI-112
     prismaMock.dispatch_notes.findFirst.mockResolvedValue(note);
     // No previous VOID-REV, but the original return movement exists.
     prismaMock.inventory_movements.findFirst = jest.fn().mockResolvedValue(null);
+    // QUI-1376 — a return received before the presentation fix put back 2 units
+    // for 2 boxes: voiding takes out what that movement says.
     prismaMock.inventory_movements.findMany.mockResolvedValue([
-      { id: 5, notes: `Customer return remisión #${note.id}` },
+      {
+        id: 5,
+        notes: `Customer return remisión #${note.id}`,
+        product_id: 72,
+        product_variant_id: null,
+        to_location_id: 10,
+        quantity: 2,
+      },
     ]);
+    prismaMock.dispatch_notes.findFirst.mockResolvedValue({ ...note, order_id: 7777 });
+    prismaMock.order_items = {
+      findMany: jest.fn().mockResolvedValue([
+        { id: 1, product_id: 72, product_variant_id: null, quantity: 2, stock_units_consumed: 100 },
+      ]),
+    };
 
     await listener.handleVoided({
       dispatch_note_id: note.id,

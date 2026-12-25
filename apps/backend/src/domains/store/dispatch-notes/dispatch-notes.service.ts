@@ -1483,6 +1483,51 @@ export class DispatchNotesService {
     }
   }
 
+  /** Lo que las remisiones vigentes de la orden ya llevan de cada línea. */
+  private async loadSentLineValues(
+    order_id: number,
+    order_item_ids: number[],
+  ): Promise<
+    Map<number, { units: number; notes: number; discount: number; tax: number }>
+  > {
+    const notes = await this.prisma.dispatch_notes.findMany({
+      where: { order_id, status: { not: 'voided' } },
+      select: {
+        dispatch_note_items: {
+          where: { sales_order_item_id: { in: order_item_ids } },
+          select: {
+            sales_order_item_id: true,
+            dispatched_quantity: true,
+            discount_amount: true,
+            tax_amount: true,
+          },
+        },
+      },
+    });
+    const sent = new Map<
+      number,
+      { units: number; notes: number; discount: number; tax: number }
+    >();
+    for (const note of notes ?? []) {
+      for (const item of note.dispatch_note_items) {
+        if (item.sales_order_item_id == null) continue;
+        const line = sent.get(item.sales_order_item_id) ?? {
+          units: 0,
+          notes: 0,
+          discount: 0,
+          tax: 0,
+        };
+        sent.set(item.sales_order_item_id, {
+          units: line.units + Number(item.dispatched_quantity ?? 0),
+          notes: line.notes + 1,
+          discount: line.discount + Number(item.discount_amount ?? 0),
+          tax: line.tax + Number(item.tax_amount ?? 0),
+        });
+      }
+    }
+    return sent;
+  }
+
   /**
    * Create a customer return dispatch note (inbound, subtype customer_return).
    *
@@ -2086,6 +2131,13 @@ export class DispatchNotesService {
       });
     }
 
+    // Lo ya remitido de cada línea: la última remisión toma el resto del
+    // descuento y del impuesto, así juntas valen lo mismo que la orden.
+    const sent = await this.loadSentLineValues(
+      order_id,
+      effective_items.map((item) => item.order_item_id),
+    );
+
     // Build items from order items
     const dispatch_items: any[] = [];
     for (const dto_item of effective_items) {
@@ -2121,14 +2173,29 @@ export class DispatchNotesService {
       const dispatchedQuantity = Number(dto_item.dispatched_quantity) || 0;
       // Guarda de división por cero: si la cantidad ordenada es 0 o inválida,
       // se toma el impuesto de línea completo (factor completo).
+      const before = sent.get(order_item.id) ?? { units: 0, notes: 0, discount: 0, tax: 0 };
+      const closesLine =
+        before.notes > 0 && before.units + dispatchedQuantity === orderQuantity;
+      // Solo centavos de redondeo: una remisión anterior con otro valor (hecha
+      // sin descuento, o editada) no se compensa en la última.
+      const share = (line_total: number, already: number): number => {
+        const prorated = roundMoney2((line_total * dispatchedQuantity) / orderQuantity);
+        const rest = roundMoney2(line_total - already);
+        const drift = Math.abs(Math.round((rest - prorated) * 100));
+        return closesLine && rest >= 0 && drift <= before.notes + 1 ? rest : prorated;
+      };
       const proratedTax =
         orderQuantity > 0
-          ? roundMoney2((lineTaxTotal * dispatchedQuantity) / orderQuantity)
+          ? share(lineTaxTotal, before.tax)
           : roundMoney2(lineTaxTotal);
       const lineDiscount =
-        lineValue && orderQuantity > 0
-          ? roundMoney2((lineValue.discount * dispatchedQuantity) / orderQuantity)
-          : 0;
+        lineValue && orderQuantity > 0 ? share(lineValue.discount, before.discount) : 0;
+      sent.set(order_item.id, {
+        units: before.units + dispatchedQuantity,
+        notes: before.notes + 1,
+        discount: before.discount + lineDiscount,
+        tax: before.tax + proratedTax,
+      });
 
       dispatch_items.push({
         product_id: order_item.product_id,

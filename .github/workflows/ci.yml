@@ -1032,6 +1032,10 @@ jobs:
           src/domains/store/dispatch-routes/route-flow/route-sheet-scanner.service.spec.ts
           src/domains/store/dispatch-routes/route-flow/route-flow.service.spec.ts
           src/domains/store/dispatch-routes/route-flow/route-flow.partial-delivery.spec.ts
+          src/domains/store/dispatch-routes/route-flow/cash-settlement.service.spec.ts
+          src/domains/store/dispatch-routes/utils/route-returned-units.util.spec.ts
+          src/domains/store/dispatch-notes/dispatch-notes-create-from-order.spec.ts
+          src/domains/store/dispatch-notes/listeners/dispatch-note-events.listener.spec.ts
           src/domains/store/dispatch-notes/dispatch-notes.receipt-scan.ingest.spec.ts
           src/domains/store/dispatch-notes/receipt-scan.processor.spec.ts
           src/domains/store/orders/purchase-orders/purchase-orders.multi-tax.spec.ts

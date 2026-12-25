@@ -401,6 +401,8 @@ export class CashSettlementService {
     // el POS: base, impuesto por tipo, flete y descuento de lo que se cobró.
     const registered = input.registered ?? null;
     const sale = registered?.sale ?? null;
+    // Lo que de verdad saldó la orden: si otro pago llegó primero, es menos.
+    const amount = registered?.amount ?? input.amount;
 
     this.eventEmitter.emit('payment.received', {
       payment_id: registered?.payment_id ?? null,
@@ -416,13 +418,13 @@ export class CashSettlementService {
       ...(input.correlation_key
         ? { correlation_key: input.correlation_key }
         : {}),
-      amount: input.amount,
+      amount,
       // With withholding the sale value is cash + retention; without it the
       // payload stays byte-identical to the legacy one.
       subtotal_amount:
         withholdingTotal > 0
-          ? Math.round((input.amount + withholdingTotal) * 100) / 100
-          : input.amount,
+          ? Math.round((amount + withholdingTotal) * 100) / 100
+          : amount,
       tax_amount: 0,
       tax_breakdown: [],
       withholding_breakdown: withholdingLines,

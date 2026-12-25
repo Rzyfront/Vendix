@@ -83,6 +83,7 @@ describe('DispatchNotesService — createFromOrder prorratea el impuesto de lín
     const txMock = { dispatch_notes: { create: txCreate } };
     prismaMock = {
       orders: { findFirst: jest.fn() },
+      dispatch_notes: { findMany: jest.fn().mockResolvedValue([]) },
       stock_reservations: {
         findFirst: jest.fn().mockResolvedValue({ location_id: LOCATION_ID }),
       },
@@ -275,6 +276,41 @@ describe('DispatchNotesService — createFromOrder prorratea el impuesto de lín
    * aviso `dispatch_route.carrier_route_updated` (`stops_added`) que con
    * `DispatchRoutesService.addStops`, y solo después del commit.
    */
+  it('QUI-1376: la última remisión de la línea toma los centavos del descuento', async () => {
+    const line = {
+      quantity: 3,
+      unit_price: 100,
+      total_price: 300,
+      tax_amount_item: 0,
+      order_item_taxes: [],
+    };
+    const order = {
+      ...orderWith([orderItem(line)]),
+      discount_amount: 2,
+      subtotal_amount: 300,
+      grand_total: 298,
+    };
+    const sent: any[] = [];
+    let total = 0;
+    for (let n = 0; n < 3; n++) {
+      prismaMock.orders.findFirst.mockResolvedValue(order);
+      prismaMock.dispatch_notes.findMany.mockResolvedValue([...sent]);
+      txCreate.mockClear();
+      await service.createFromOrder(ORDER_ID, {
+        items: [
+          { order_item_id: ORDER_ITEM_ID, dispatched_quantity: 1, location_id: LOCATION_ID },
+        ],
+      } as any);
+      const persisted = txCreate.mock.calls[0][0].data;
+      const [item] = persisted.dispatch_note_items.create;
+      total += Math.round(Number(persisted.grand_total) * 100);
+      sent.push({
+        dispatch_note_items: [{ ...item, sales_order_item_id: ORDER_ITEM_ID }],
+      });
+    }
+    expect(total).toBe(29800);
+  });
+
   it('QUI-1376: el descuento de la orden viaja en la remisión, prorrateado a lo despachado', async () => {
     const discounted = {
       ...orderWith([
