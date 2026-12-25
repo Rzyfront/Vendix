@@ -4,14 +4,17 @@ import { Router, provideRouter } from '@angular/router';
 import { Observable, of, throwError } from 'rxjs';
 
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
+import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { ToastService } from '../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency/currency.pipe';
 import { SETTINGS_ENTRIES } from '../../settings/center/settings-catalog';
+import { settingsTabOf } from '../../settings/center/settings-link';
 import type { MetaReadiness, WhatsappChannel } from '../channels/channels.interface';
 import { ChannelsService } from '../channels/channels.service';
 import { FacebookSdkService } from '../channels/facebook-sdk.service';
 import type { MessagingChannels } from '../channels/messaging-channels/messaging-channels.interface';
 import { MessagingChannelsService } from '../channels/messaging-channels/messaging-channels.service';
+import { McpService } from '../mcp/mcp.service';
 import { ConnectorsComponent } from './connectors.component';
 import { CONNECTORS, requestedConnector, whatsappConnectionState } from './connectors.list';
 
@@ -39,6 +42,10 @@ const MESSAGING: MessagingChannels = {
 describe('Conectores (QUI-1384)', () => {
   let whatsappApi: jasmine.SpyObj<ChannelsService>;
   let messagingApi: jasmine.SpyObj<MessagingChannelsService>;
+  let mcpApi: jasmine.SpyObj<McpService>;
+  let allowed: string[];
+
+  beforeEach(() => (allowed = ['store:integrations:mcp']));
 
   async function mount(
     url = '/',
@@ -49,6 +56,11 @@ describe('Conectores (QUI-1384)', () => {
     whatsappApi.getWhatsappChannel.and.returnValue(whatsapp);
     messagingApi = jasmine.createSpyObj<MessagingChannelsService>('MessagingChannelsService', ['list']);
     messagingApi.list.and.returnValue(of(MESSAGING));
+    mcpApi = jasmine.createSpyObj<McpService>('McpService', ['settings', 'connections', 'guide']);
+    mcpApi.settings.and.returnValue(
+      of({ platform_enabled: true, enabled: false, blocked: false, can_manage: true, consent: { version: '1', text: '' } }),
+    );
+    mcpApi.connections.and.returnValue(of([]));
     TestBed.configureTestingModule({
       imports: [ConnectorsComponent],
       providers: [
@@ -57,9 +69,11 @@ describe('Conectores (QUI-1384)', () => {
         { provide: ChannelsService, useValue: whatsappApi },
         { provide: MessagingChannelsService, useValue: messagingApi },
         { provide: CurrencyFormatService, useValue: { currencyFormatStyle: () => 'comma_dot', currencyDecimals: () => 2 } },
+        { provide: McpService, useValue: mcpApi },
+        { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota' } },
         { provide: FacebookSdkService, useValue: {} },
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']) },
-        { provide: AuthFacade, useValue: { hasPermission: () => true, isOwner: () => true } },
+        { provide: AuthFacade, useValue: { hasPermission: (name: string) => allowed.includes(name), isOwner: () => true } },
       ],
     });
     await TestBed.inject(Router).navigateByUrl(url);
@@ -107,8 +121,25 @@ describe('Conectores (QUI-1384)', () => {
   it('el buscador de Configuración abre el tipo que se buscó', async () => {
     const f = await mount('/?ajuste=conector-mensajes');
     expect(find(f, 'connector-mensajes').getAttribute('aria-current')).toBe('true');
-    const settings = SETTINGS_ENTRIES.filter(({ group }) => group.id === 'conexiones').map(({ id }) => id);
+    const settings = SETTINGS_ENTRIES.filter(({ group }) => settingsTabOf(group).id === 'conexiones').map(({ id }) => id);
     expect(settings).toEqual(CONNECTORS.map(({ settingId }) => settingId));
+  });
+
+  it('con el permiso, la inteligencia artificial se abre como las demás', async () => {
+    const f = await mount('/?ajuste=conector-ia');
+    expect(find(f, 'connector-ia').textContent).toContain('Sin conectar');
+    expect(find(f, 'panel-ia').classList).not.toContain('hidden');
+  });
+
+  it('sin el permiso no aparece, no se pide nada, y el enlace directo dice que no hay acceso', async () => {
+    allowed = [];
+    const f = await mount('/?tipo=ia');
+    expect(find(f, 'connector-ia')).toBeNull();
+    expect(find(f, 'panel-ia')).toBeNull();
+    expect((f.nativeElement as HTMLElement).textContent).toContain('No tienes acceso a esta conexión');
+    expect(mcpApi.settings).not.toHaveBeenCalled();
+    expect(mcpApi.connections).not.toHaveBeenCalled();
+    expect(mcpApi.guide).not.toHaveBeenCalled();
   });
 
   it('una dirección sin tipo, o con uno que no existe, abre WhatsApp', () => {

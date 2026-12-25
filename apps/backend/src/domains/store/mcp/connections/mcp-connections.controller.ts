@@ -50,6 +50,13 @@ export class McpConnectionsController {
     );
   }
 
+  /** La guía no va en la web pública: solo la recibe quien puede conectar. */
+  @Get('guide')
+  @Permissions(MCP_CONNECT_PERMISSION)
+  guide() {
+    return this.response.success(this.connections.guide());
+  }
+
   @Get('connections')
   @Permissions(MCP_CONNECT_PERMISSION)
   async list() {

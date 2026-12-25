@@ -60,7 +60,7 @@ const stateColor = (current: boolean): string =>
           <app-button
             variant="outline-danger"
             size="sm"
-            [disabled]="closing() || totalItems() < 2"
+            [disabled]="closing()"
             (clicked)="closeOthers()"
           >
             Cerrar todas las demás
@@ -250,7 +250,7 @@ export class SecuritySessionsComponent {
   closePerson(row: StaffSession): Promise<void> {
     return this.confirmAndClose(
       'Cerrar todas sus sesiones',
-      `${row.user_name} tendrá que entrar de nuevo en todos sus equipos de esta tienda.`,
+      `${row.user_name} tendrá que entrar de nuevo en todos sus equipos de esta tienda. Si conectó una inteligencia artificial, también se desconecta.`,
       () => this.security.closeUserSessions(row.user_id),
     );
   }
@@ -258,7 +258,7 @@ export class SecuritySessionsComponent {
   closeOthers(): Promise<void> {
     return this.confirmAndClose(
       'Cerrar todas las demás',
-      'Todo el equipo tendrá que entrar de nuevo. Tu sesión sigue abierta.',
+      'Todo el equipo tendrá que entrar de nuevo. Tu sesión sigue abierta. También se desconectan las inteligencias artificiales, incluida la tuya.',
       () => this.security.closeOtherSessions(),
     );
   }
@@ -297,9 +297,14 @@ export class SecuritySessionsComponent {
       });
   }
 
-  private closedMessage({ closed, skipped }: CloseSessionsResult): string {
-    const done =
+  private closedMessage({ closed, skipped, disconnected }: CloseSessionsResult): string {
+    const sessions =
       closed === 1 ? '1 sesión cerrada' : `${closed} sesiones cerradas`;
+    const cut =
+      disconnected === 1
+        ? '1 inteligencia artificial desconectada'
+        : `${disconnected} inteligencias artificiales desconectadas`;
+    const done = !disconnected ? sessions : closed ? `${sessions} y ${cut}` : cut;
     if (!skipped) return done;
     return `${done}. ${skipped === 1 ? 'Sigue abierta 1' : `Siguen abiertas ${skipped}`} de alguien con un rol superior al tuyo.`;
   }

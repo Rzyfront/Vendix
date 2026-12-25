@@ -115,6 +115,19 @@ describe('Seguridad de la tienda', () => {
     );
   });
 
+  it('dice cuántas inteligencias artificiales se desconectaron', async () => {
+    dialog.confirm.and.resolveTo(true);
+    const page = create(SecuritySessionsComponent);
+    security.closeOtherSessions.and.returnValue(of({ closed: 0, skipped: 0, disconnected: 1 }));
+    await page.closeOthers();
+    expect(toast.success).toHaveBeenCalledWith('1 inteligencia artificial desconectada');
+    security.closeOtherSessions.and.returnValue(of({ closed: 1, skipped: 0, disconnected: 2 }));
+    await page.closeOthers();
+    expect(toast.success).toHaveBeenCalledWith(
+      '1 sesión cerrada y 2 inteligencias artificiales desconectadas',
+    );
+  });
+
   it('las acciones salen solo donde el servidor deja cerrar', () => {
     const page = create(SecuritySessionsComponent);
     for (const action of page.actions) {
