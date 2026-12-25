@@ -41,6 +41,7 @@ import {
   type ImportRunEffect,
   type ImportRunItem,
   type ImportStagingRow,
+  type ImportTargetKey,
   type LaterActivity,
   type MovementKind,
   type RelationSpec,
@@ -97,6 +98,10 @@ import {
  * - {@link requestApprovals} / {@link requestRevertApprovals} open the
  *   approval requests BEFORE the transaction (SP21), never reopen a rejected
  *   one, and throw {@link ImportApprovalRequiredError} while any is pending.
+ *
+ * The organization adjustments (u3-19, `./org-adjustments/`) extend this
+ * class: same writer, effects and undo, in the store of each location. Their
+ * seams are the `protected` members under «Tenant of a row».
  */
 
 // ─── Public constants and types ─────────────────────────────────────────────
@@ -290,10 +295,10 @@ const COUNT_FALLBACK_WARNING =
 
 // ─── Internal shapes ────────────────────────────────────────────────────────
 
-type Db = Prisma.TransactionClient;
+export type Db = Prisma.TransactionClient;
 type RawDb = Pick<Db, '$queryRaw' | '$executeRaw'>;
 
-interface ParsedRow {
+export interface ParsedRow {
   sku: string;
   location: string | null;
   quantity: number;
@@ -303,13 +308,13 @@ interface ParsedRow {
   has_batch: boolean;
 }
 
-interface ProductRef {
+export interface ProductRef {
   product_id: number;
   variant_id: number | null;
   name: string;
 }
 
-interface LocationRow {
+export interface LocationRow {
   id: number;
   name: string;
   code: string;
@@ -340,7 +345,7 @@ type ApprovalState =
   | { state: 'free' | 'missing' }
   | { state: 'approved' | 'pending' | 'rejected'; decision: GateDecision; gate: GateRow };
 
-interface Catalog {
+export interface Catalog {
   products: Map<string, ProductRef | { error: string }>;
   locations: LocationRow[];
 }
@@ -365,14 +370,14 @@ function rowErrorMessage(error: unknown): string | null {
   return null;
 }
 
-const issue = (
+export const issue = (
   field: string | undefined,
   code: string,
   message: string,
   severity: 'error' | 'warning' = 'error',
 ): ImportRowIssue => ({ ...(field ? { field } : {}), code, message, severity });
 
-function text(value: unknown): string | null {
+export function text(value: unknown): string | null {
   if (value === null || value === undefined) return null;
   const out = String(value).trim();
   return out === '' ? null : out;
@@ -399,7 +404,7 @@ function stockKey(product: ProductRef, locationId: number): string {
   return `${product.product_id}:${product.variant_id ?? 'base'}:${locationId}`;
 }
 
-function looseKey(value: string): string {
+export function looseKey(value: string): string {
   return value
     .normalize('NFD')
     .replace(/[̀-ͯ]/g, '')
@@ -412,13 +417,13 @@ function looseKey(value: string): string {
 export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
   private readonly logger = new Logger(InventoryAdjustmentsImportTarget.name);
 
-  readonly key = 'inventory_adjustments' as const;
+  readonly key: ImportTargetKey = 'inventory_adjustments';
   readonly movements: readonly MovementKind[] = MOVEMENTS;
-  readonly fields = INVENTORY_ADJUSTMENT_IMPORT_FIELDS;
+  readonly fields: readonly FieldSpec[] = INVENTORY_ADJUSTMENT_IMPORT_FIELDS;
   readonly relations = RELATIONS;
   readonly dependsOn = ['products'] as const;
-  readonly matchKeys = [['sku', 'location']] as const;
-  readonly requiredPermission =
+  readonly matchKeys: readonly (readonly string[])[] = [['sku', 'location']];
+  readonly requiredPermission: ImportTargetHandler['requiredPermission'] =
     IMPORT_TARGET_PERMISSIONS.inventory_adjustments.load;
   readonly revertPermission =
     IMPORT_TARGET_PERMISSIONS.inventory_adjustments.revert as readonly string[];
@@ -426,7 +431,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
   readonly undo = 'exact' as const;
 
   constructor(
-    private readonly prisma: StorePrismaService,
+    protected readonly prisma: StorePrismaService,
     private readonly adjustments: InventoryAdjustmentsService,
     private readonly reversal: ImportEntryReversalAdapter = new ImportEntryReversalAdapter(),
   ) {}
@@ -436,9 +441,59 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     return 'high';
   }
 
+  // ── Tenant of a row (seams of the organization adjustments, u3-19) ─────────
+
+  /** Runs `fn` with the tenant of the location's store. Here it is the run's. */
+  protected inStoreTenant<T>(_locationStoreId: number | null, fn: () => Promise<T>): Promise<T> {
+    return fn();
+  }
+
+  /** Store whose flows govern the adjustment. Here it is the run's. */
+  protected gateStoreId(runStoreId: number): number {
+    return runStoreId;
+  }
+
+  /** Store that owns the product of a row. Here it is the run's. */
+  protected async productStoreId(
+    _db: Pick<Db, '$queryRaw'>,
+    _organizationId: number,
+    _productId: number,
+    runStoreId: number,
+  ): Promise<number> {
+    return runStoreId;
+  }
+
+  /** §9.3 «Regla de costo» over the columns of the products of the run. */
+  protected costRule(
+    probe: PosteriorActivityProbe,
+    items: ImportRunItem[],
+    costEffects: ImportRunEffect[],
+    _ctx: RevertCtx,
+  ): Promise<LaterActivity[]> {
+    return probe.costRule(items, costEffects);
+  }
+
+  /** Product and location of a row, or why it has none. */
+  protected async resolvePlace(
+    _db: Db,
+    catalog: Catalog,
+    parsed: ParsedRow,
+    decided: string | null | undefined,
+  ): Promise<{ product: ProductRef; location: LocationRow } | { issue: ImportRowIssue }> {
+    const product = catalog.products.get(parsed.sku);
+    if (!product) {
+      return { issue: issue('sku', 'not_found', `Producto con SKU «${parsed.sku}» no encontrado`) };
+    }
+    if ('error' in product) return { issue: issue('sku', 'invalid', product.error) };
+    const found = this.resolveLocation(catalog, parsed.location, decided);
+    return found.location
+      ? { product, location: found.location }
+      : { issue: found.issue ?? issue('location', 'not_found', 'Bodega inválida') };
+  }
+
   // ── Parsing and catalog ────────────────────────────────────────────────────
 
-  private parse(
+  protected parse(
     data: Record<string, unknown>,
     movement: MovementKind,
   ): { parsed?: ParsedRow; issues: ImportRowIssue[] } {
@@ -506,7 +561,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
   }
 
   /** SKU → product or variant of the store, and the store's active locations. */
-  private async loadCatalog(
+  protected async loadCatalog(
     db: Pick<Db, '$queryRaw'>,
     storeId: number,
     skus: string[],
@@ -626,7 +681,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     };
   }
 
-  private async stockOf(
+  protected async stockOf(
     db: Pick<Db, '$queryRaw'>,
     organizationId: number,
     productId: number,
@@ -808,21 +863,12 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       };
       out.push(result);
       if (!parsed) continue;
-      const product = catalog.products.get(parsed.sku);
-      if (!product) {
-        result.issues.push(issue('sku', 'not_found', `Producto con SKU «${parsed.sku}» no encontrado`));
+      const place = await this.resolvePlace(db, catalog, parsed, scope.decisions?.location);
+      if ('issue' in place) {
+        result.issues.push(place.issue);
         continue;
       }
-      if ('error' in product) {
-        result.issues.push(issue('sku', 'invalid', product.error));
-        continue;
-      }
-      const location = this.resolveLocation(catalog, parsed.location, scope.decisions?.location);
-      if (location.issue) {
-        result.issues.push(location.issue);
-        continue;
-      }
-      const loc = location.location as LocationRow;
+      const { product, location: loc } = place;
       if (movement !== 'stock_adjustment') {
         const key = `${product.product_id}:${product.variant_id ?? 'base'}:${loc.id}`;
         const first = seen.get(key);
@@ -908,7 +954,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     );
     const gate = (await db.workflow_approval_gates.findFirst({
       where: {
-        store_id: storeId,
+        store_id: this.gateStoreId(storeId),
         operation: input.operation,
         entity_type: entityType,
         entity_id: input.entity_id,
@@ -970,10 +1016,9 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     const dtos: CreateAdjustmentDto[] = [];
     const running = new Map<string, number>();
     for (const p of parsed) {
-      const product = catalog.products.get(p.sku);
-      if (!product || 'error' in product) continue;
-      const location = this.resolveLocation(catalog, p.location, scope.decisions?.location).location;
-      if (!location) continue;
+      const place = await this.resolvePlace(db, catalog, p, scope.decisions?.location);
+      if ('issue' in place) continue;
+      const { product, location } = place;
       const current = await this.runningStock(running, db, organizationId, product, location.id);
       const plan = this.plan(p, movement, product, location.id, current);
       if ('dto' in plan) {
@@ -1002,13 +1047,16 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     for (const dto of await this.plannedDtos(stagingRows, scope, db)) {
       if (await this.gateInputOf(dto)) governed += 1;
     }
-    if (governed === 0) return null;
+    return governed === 0 ? null : this.approvalCardOf(governed, 'Esta tienda exige');
+  }
+
+  protected approvalCardOf(governed: number, who: string): InventoryApprovalCard {
     const rowsLabel = governed === 1 ? '1 fila' : `${governed} filas`;
     return {
       kind: 'approval',
       impact: 'high',
       governed,
-      message: `Esta tienda exige aprobación para ajustes de inventario: ${rowsLabel}`,
+      message: `${who} aprobación para ajustes de inventario: ${rowsLabel}`,
       options: [
         {
           value: INVENTORY_APPROVAL_DECISION.request,
@@ -1071,7 +1119,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
    * reach the row. Pending wins over rejected: while any request is pending,
    * the run waits.
    */
-  private async requestGate(
+  protected async requestGate(
     dtos: CreateAdjustmentDto[],
     db: Db,
     storeId: number,
@@ -1228,21 +1276,12 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
         fail(first?.code ?? 'invalid', first?.message ?? 'Fila inválida', first?.field);
         continue;
       }
-      const product = catalog.products.get(parsed.sku);
-      if (!product) {
-        fail('not_found', `Producto con SKU «${parsed.sku}» no encontrado`, 'sku');
+      const place = await this.resolvePlace(tx, catalog, parsed, decided('location', tableId));
+      if ('issue' in place) {
+        fail(place.issue.code, place.issue.message, place.issue.field);
         continue;
       }
-      if ('error' in product) {
-        fail('invalid', product.error, 'sku');
-        continue;
-      }
-      const location = this.resolveLocation(catalog, parsed.location, decided('location', tableId));
-      if (!location.location) {
-        fail(location.issue?.code ?? 'not_found', location.issue?.message ?? 'Bodega inválida', 'location');
-        continue;
-      }
-      const loc = location.location;
+      const { product, location: loc } = place;
       if (movement !== 'stock_adjustment') {
         // Same rule as the preview: a count or an initial load sets the
         // quantity, so a repeated (product, location) in the page is an error.
@@ -1411,7 +1450,10 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
   }> {
     const { organizationId, storeId, product, locationId, plan } = input;
     const org: ImportTenantScope = { organization_id: organizationId };
-    const scope = { organizationId, storeId };
+    const scope = {
+      organizationId,
+      storeId: await this.productStoreId(tx, organizationId, product.product_id, storeId),
+    };
     const layersBefore = await this.layersOf(tx, organizationId, product.product_id, product.variant_id, locationId);
     const costBefore = await this.costColumns(tx, scope, product.product_id, product.variant_id, locationId);
     const watermark = toId(
@@ -1593,10 +1635,12 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     );
     let emitted = 0;
     for (const effect of pending) {
-      await this.adjustments.emitInventoryAdjustedAndWait(
-        this.rebuildAdjustedEvent(effect),
-        snapshot.organization_id,
-        snapshot.user_id ?? null,
+      await this.inStoreTenant(effect.location_store_id, () =>
+        this.adjustments.emitInventoryAdjustedAndWait(
+          this.rebuildAdjustedEvent(effect),
+          snapshot.organization_id,
+          snapshot.user_id ?? null,
+        ),
       );
       emitted += 1;
       await importScopedExecuteRaw(
@@ -1690,7 +1734,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
    * `reason_code = 'import_revert'`. `null` when the item has no live stock
    * effect (already compensated or never written).
    */
-  private async compensationFor(
+  protected async compensationFor(
     item: ImportRunItem,
     db: Db,
     effects?: ImportRunEffect[],
@@ -1796,7 +1840,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       await probe.costLayerConsumed(probed, effects),
       await probe.reservationsShort(probed, effects),
       entry,
-      await probe.costRule(probed, costEffects),
+      await this.costRule(probe, probed, costEffects, ctx),
       approval,
     );
   }
@@ -1945,7 +1989,9 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       target.set(layer.ref_id as number, left + Math.abs(Number(layer.qty ?? 0)));
     }
     const costEffects = live('cost_price_change').sort((a, b) => b.id - a.id);
-    const scope = { organizationId, storeId: item.store_id };
+    const productStoreId = await this.productStoreId(tx, organizationId, productId, item.store_id);
+    const productStore: ImportTenantScope = { store_id: productStoreId };
+    const scope = { organizationId, storeId: productStoreId };
     const costNow = await this.costColumns(tx, scope, productId, variantId, locationId);
     for (const effect of costEffects) {
       const now = costNow.find((c) => c.ref_table === effect.ref_table && c.ref_id === effect.ref_id);
@@ -2002,13 +2048,13 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
           tx,
           importScopedSql`UPDATE "product_variants" v SET "cost_price" = ${value}::numeric
             FROM "products" p
-            WHERE v."id" = ${effect.ref_id} AND p."id" = v."product_id" AND ${tenantSql(store, 'p')}`,
+            WHERE v."id" = ${effect.ref_id} AND p."id" = v."product_id" AND ${tenantSql(productStore, 'p')}`,
         );
       } else if (effect.ref_table === 'products') {
         await importScopedExecuteRaw(
           tx,
           importScopedSql`UPDATE "products" SET "cost_price" = ${value}::numeric
-            WHERE "id" = ${effect.ref_id} AND ${tenantSql(store)}`,
+            WHERE "id" = ${effect.ref_id} AND ${tenantSql(productStore)}`,
         );
       }
     }

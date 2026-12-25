@@ -1,0 +1,714 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { Prisma } from '@prisma/client';
+import { RequestContextService } from '@common/context/request-context.service';
+import { OperatingScopeService } from '@common/services/operating-scope.service';
+import {
+  closeTwoStoreHarness,
+  describeTwoStores,
+  withTwoStores,
+  type HarnessRun,
+  type HarnessStore,
+  type HarnessValue,
+  type TwoStoreHarness,
+} from '../../../../../../test/imports/two-store.harness';
+import { OrgAdjustmentsService } from '../../../../organization/inventory/adjustments/org-adjustments.service';
+import { BulkUploadJobLockService } from '../../../bulk-uploads/bulk-upload-job-lock.service';
+import { InventoryAdjustmentsService } from '../../../inventory/adjustments/inventory-adjustments.service';
+import { CostingService } from '../../../inventory/shared/services/costing.service';
+import { StockLevelManager } from '../../../inventory/shared/services/stock-level-manager.service';
+import { InventoryTransactionsService } from '../../../inventory/transactions/inventory-transactions.service';
+import { ImportApplyLockService } from '../../apply/import-apply-lock.service';
+import { ImportApplyRepository } from '../../apply/import-apply.repository';
+import { ImportApplyRunner } from '../../apply/import-apply.runner';
+import {
+  FakeClock,
+  FakeRedis,
+  FixedPermissions,
+  ManualSignals,
+  SavepointTransactions,
+} from '../../apply/import-apply.fakes-spec';
+import {
+  IMPORT_TARGET_PERMISSIONS,
+  importHandlerPermissionProblems,
+  importRevertSourceModule,
+  importSourceModule,
+  type ImportRunItem,
+  type ImportStagingRow,
+  type MovementKind,
+} from '../../contracts/imports-contract';
+import { ImportTargetRegistry } from '../../registry/import-target-registry';
+import { ImportApprovalRequiredError } from '../inventory-adjustments.import-target';
+import { OrgAdjustmentsImportTargetsRegistrar } from './org-adjustments-import-targets.registrar';
+import {
+  ORG_SCOPE_REQUIRED_MESSAGE,
+  OrgInventoryAdjustmentsImportTarget,
+} from './org-inventory-adjustments.import-target';
+
+/**
+ * u3-19 · ajustes de inventario de organización (odd/tasks/
+ * importador-universal.md §5.3.2 «Ajustes de organización», §9.3, §9.4; R7,
+ * D2, D10, D11).
+ *
+ * Como administrador de una organización con varias tiendas, quiero cargar en
+ * un solo archivo los ajustes de las bodegas de todas mis tiendas y de la
+ * bodega central para no repetir la carga tienda por tienda; y si me equivoco,
+ * deshacerla dejando cada bodega como estaba.
+ *
+ * Pasos en pantalla (cuando exista el botón de u5-19): panel de la
+ * organización → Inventario → Ajustes de Stock → «Importar» → elegir la tienda
+ * → subir el Excel con Tienda, Bodega, SKU y Cantidad → Cargar → Historial →
+ * «Deshacer». Lo que se ve: cambia la existencia de cada bodega; al deshacer,
+ * cada una vuelve a la de antes con «Reversión de importación #N».
+ *
+ * Tiendas A y C son de la misma organización; B es de otra. Corre el runner,
+ * el writer y la guarda de bodegas REALES sobre Postgres; solo se simulan
+ * Redis, el método de costo y la reversión contable de u3-02.
+ */
+
+// ─── Contract (no database) ─────────────────────────────────────────────────
+
+describe('OrgInventoryAdjustmentsImportTarget · contrato', () => {
+  const registry = new ImportTargetRegistry();
+  new OrgAdjustmentsImportTargetsRegistrar(registry, {} as never, {} as never, {} as never).onModuleInit();
+  const target = registry.get('org_inventory_adjustments') as unknown as OrgInventoryAdjustmentsImportTarget;
+
+  it('el registrar lo registra con los permisos de organización (§5.5)', () => {
+    expect(target).toBeInstanceOf(OrgInventoryAdjustmentsImportTarget);
+    expect(importHandlerPermissionProblems(target)).toEqual([]);
+    expect(target.requiredPermission).toBe(IMPORT_TARGET_PERMISSIONS.org_inventory_adjustments.load);
+    for (const movement of ['initial_stock', 'stock_count', 'stock_adjustment'] as const) {
+      expect(target.requiredPermission[movement]).toEqual(['organization:inventory:adjustments:create']);
+    }
+    expect(target.revertPermission).toEqual(['organization:inventory:adjustments:create']);
+  });
+
+  it('mismo modo que el stock de tienda: exacto, por página, alto impacto; pide Tienda además de Bodega', () => {
+    expect([target.undo, target.atomicity, target.impact()]).toEqual(['exact', 'page', 'high']);
+    expect(target.fields.map((f) => f.key)).toEqual([
+      'sku', 'store', 'location', 'quantity', 'unit_cost', 'adjustment_type', 'description', 'batch', 'expiration_date',
+    ]);
+    expect(target.fields.find((f) => f.key === 'location')?.synonyms).not.toEqual(expect.arrayContaining(['sucursal']));
+  });
+});
+
+// ─── Postgres (stores A, B and C) ───────────────────────────────────────────
+
+const JOB = 'import-apply-u319-l1';
+const HOUR = 3_600_000;
+let seq = 0;
+const uid = () => `${process.pid}${Date.now().toString(36)}${++seq}`;
+
+/** Prisma cannot express these partial indexes: read from the real migration, as the runner spec does. */
+const PARTIAL_INDEXES =
+  fs
+    .readFileSync(
+      path.resolve(__dirname, '../../../../../../prisma/migrations/20270315090000_import_gateway_tables_v2/migration.sql'),
+      'utf8',
+    )
+    .match(/CREATE (?:UNIQUE )?INDEX IF NOT EXISTS "import_[^"]+"[^;]*WHERE[^;]*;/g) ?? [];
+
+interface World {
+  h: TwoStoreHarness;
+  central: number;
+  target: OrgInventoryAdjustmentsImportTarget;
+  adjustments: InventoryAdjustmentsService;
+  legacy: OrgAdjustmentsService;
+  redis: FakeRedis;
+  legacyLocks: BulkUploadJobLockService;
+  perms: FixedPermissions;
+  runner: ImportApplyRunner;
+  /** Store of the context of each write of the shared writer. */
+  writes: { store_id: number | undefined; location_id: number; organization_id: number | undefined }[];
+  /** `inventory.adjusted` events, with the store of the context that emitted them. */
+  events: { store_id: number | null | undefined; context_store_id: number | undefined; adjustment_id: number }[];
+  reversal: { check: jest.Mock; revert: jest.Mock };
+  as<T>(store: HarnessStore, fn: () => Promise<T>): Promise<T>;
+  product(store: HarnessStore, sku: string, values?: Record<string, HarnessValue>): Promise<number>;
+  stock(productId: number, locationId: number, qty: number, cost?: number): Promise<void>;
+  onHand(productId: number, locationId: number): Promise<number | null>;
+  open(movement: MovementKind, rows: Record<string, unknown>[], context?: object | null): Promise<Load>;
+  items(run: HarnessRun): Promise<ImportRunItem[]>;
+  undo(run: HarnessRun, items?: ImportRunItem[]): Promise<{ outcomes: Awaited<ReturnType<OrgInventoryAdjustmentsImportTarget['revert']>>; mark: string }>;
+  q<T>(sql: Prisma.Sql): Promise<T[]>;
+}
+
+interface Load {
+  run: HarnessRun;
+  rows: ImportStagingRow[];
+  execute(attempt?: number): Promise<string>;
+  errors(): Promise<(string | null)[]>;
+  validate(): ReturnType<OrgInventoryAdjustmentsImportTarget['validateRows']>;
+}
+
+const ORG_CONTEXT = { module: 'org_inventory_adjustments', scope: 'organization' };
+
+async function world(h: TwoStoreHarness, operating: 'ORGANIZATION' | 'STORE' = 'ORGANIZATION'): Promise<World> {
+  const { tx } = h;
+  for (const sql of PARTIAL_INDEXES) await tx.$executeRawUnsafe(sql);
+  const organizationId = h.a.organization_id;
+  await tx.organizations.update({ where: { id: organizationId }, data: { operating_scope: operating } });
+  const rename = (store: HarnessStore, name: string, location: string) =>
+    Promise.all([
+      tx.stores.update({ where: { id: store.store_id }, data: { name } }),
+      tx.inventory_locations.update({ where: { id: store.location_id }, data: { name: location } }),
+    ]);
+  await rename(h.a, 'Tienda Norte', 'Bodega Norte');
+  await rename(h.c, 'Tienda Sur', 'Bodega Sur');
+  await rename(h.b, 'Tienda Ajena', 'Bodega Ajena');
+  const central = (await h.insert('inventory_locations', {
+    organization_id: organizationId,
+    name: 'Bodega Central',
+    code: 'CENTRAL',
+    is_central_warehouse: true,
+  })) as number;
+
+  const inline = (arg: unknown) =>
+    typeof arg === 'function' ? (arg as (t: unknown) => unknown)(tx) : Promise.all(arg as unknown[]);
+  const prisma: never = new Proxy(tx as object, {
+    get: (target, key) => {
+      if (key === '$transaction') return inline;
+      if (key === 'withoutScope') return () => prisma;
+      const value = Reflect.get(target, key);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  }) as never;
+  const operatingScope = new OperatingScopeService(prisma);
+  const resolver = { resolveCostingMethod: jest.fn(async () => 'weighted_average') };
+  const costing = new CostingService(prisma, prisma, operatingScope);
+  const emitter = new EventEmitter2();
+  const events: World['events'] = [];
+  emitter.on('inventory.adjusted', (event) =>
+    events.push({ store_id: event.store_id, context_store_id: RequestContextService.getStoreId(), adjustment_id: event.adjustment_id }),
+  );
+  const stockLevels = new StockLevelManager(
+    prisma, new InventoryTransactionsService(prisma), emitter, operatingScope, costing, resolver as never,
+  );
+  const adjustments = new InventoryAdjustmentsService(prisma, stockLevels, emitter, {} as never, costing, resolver as never);
+  const writes: World['writes'] = [];
+  const write = adjustments.createAdjustmentInTransaction.bind(adjustments);
+  jest.spyOn(adjustments, 'createAdjustmentInTransaction').mockImplementation((db, dto, options) => {
+    writes.push({
+      store_id: RequestContextService.getStoreId(),
+      organization_id: RequestContextService.getOrganizationId(),
+      location_id: dto.location_id,
+    });
+    return write(db, dto, options);
+  });
+  const reversal = {
+    check: jest.fn(async () => ({ kind: 'revertible', placement: {} })),
+    revert: jest.fn(async () => ({ status: 'reverted', compensation: { ref_table: 'accounting_entries', ref_id: 999 } })),
+  };
+  const target = new OrgInventoryAdjustmentsImportTarget(prisma, adjustments, operatingScope, reversal as never);
+  const registry = new ImportTargetRegistry();
+  registry.register(target);
+  const redis = new FakeRedis();
+  const perms = new FixedPermissions('all');
+  const runner = new ImportApplyRunner(
+    new ImportApplyRepository(),
+    new ImportApplyLockService(redis as never),
+    registry,
+    new SavepointTransactions(tx),
+    perms,
+    new ManualSignals(),
+    new FakeClock(Date.now()),
+  );
+  const as = <T>(store: HarnessStore, fn: () => Promise<T>) =>
+    RequestContextService.runIsolated(
+      {
+        organization_id: store.organization_id,
+        store_id: store.store_id,
+        user_id: store.user_id,
+        is_super_admin: false,
+        is_owner: true,
+      } as never,
+      fn,
+    );
+  const q = <T>(sql: Prisma.Sql) => tx.$queryRaw<T[]>(sql);
+
+  const w: World = {
+    h, central, target, adjustments, redis, perms, runner, writes, events, reversal, as, q,
+    legacy: new OrgAdjustmentsService(prisma, operatingScope, adjustments, { log: jest.fn() } as never),
+    legacyLocks: new BulkUploadJobLockService(redis as never),
+    product: async (store, sku, values = {}) =>
+      (await h.insert('products', {
+        store_id: store.store_id,
+        name: `Café ${sku}`,
+        slug: `cafe-${uid()}`,
+        sku,
+        base_price: 20,
+        cost_price: 10,
+        track_inventory: true,
+        state: 'active',
+        product_type: 'physical',
+        ...values,
+      })) as number,
+    stock: async (productId, locationId, qty, cost = 10) => {
+      await h.insert('stock_levels', {
+        product_id: productId,
+        location_id: locationId,
+        quantity_on_hand: qty,
+        quantity_reserved: 0,
+        quantity_available: qty,
+        cost_per_unit: cost,
+      });
+      await h.insert('inventory_cost_layers', {
+        organization_id: organizationId,
+        product_id: productId,
+        location_id: locationId,
+        quantity_remaining: qty,
+        unit_cost: cost,
+        received_at: new Date(Date.now() - 48 * HOUR),
+      });
+    },
+    onHand: async (productId, locationId) => {
+      const [row] = await q<{ quantity_on_hand: number }>(
+        Prisma.sql`SELECT quantity_on_hand FROM stock_levels WHERE product_id = ${productId} AND location_id = ${locationId}`,
+      );
+      return row ? Number(row.quantity_on_hand) : null;
+    },
+    open: async (movement, data, context = ORG_CONTEXT) => {
+      const run = await h.createRun(h.a, {
+        status: 'queued', apply_job_id: JOB, applied_at: null, completed_at: null, undo_until: null,
+        confirmed_revision: 0, number: ++seq, context: context as HarnessValue,
+      });
+      await tx.$executeRaw(
+        Prisma.sql`UPDATE import_tables SET target_key = 'org_inventory_adjustments', movement = ${movement}, status = 'ready' WHERE id = ${run.table_id}`,
+      );
+      const rows: ImportStagingRow[] = [];
+      for (const [i, values] of data.entries()) {
+        const row = { table_id: run.table_id, row_ref: `1:s1:${i + 2}`, row_number: i + 2, action: 'create', status: 'valid' };
+        const id = (await h.insert('import_staging_rows', {
+          ...row, run_id: run.id, store_id: h.a.store_id, organization_id: organizationId,
+          group_key: row.row_ref, data: values,
+        })) as number;
+        rows.push({ ...row, id, table_id: String(run.table_id), data: values, issues: [] } as ImportStagingRow);
+      }
+      const job = {
+        run_id: run.id, public_id: run.public_id, store_id: h.a.store_id, organization_id: organizationId,
+        user_id: h.a.user_id, roles: [], permissions: [], request_id: `import-run-${run.public_id}`,
+        kind: 'confirm' as const, queued_attempts: 0, enqueued_at: new Date().toISOString(),
+      };
+      return {
+        run,
+        rows,
+        execute: (attempt = 0) => as(h.a, () => runner.execute({ ...job, queued_attempts: attempt }, JOB)),
+        errors: async () =>
+          (await q<{ code: string | null }>(
+            Prisma.sql`SELECT errors->0->>'code' AS code FROM import_staging_rows WHERE table_id = ${run.table_id} ORDER BY id`,
+          )).map((r) => r.code),
+        validate: () => as(h.a, () => target.validateRows(rows, { table_id: String(run.table_id), run_id: run.id, movement })),
+      };
+    },
+    items: async (run) =>
+      (await q<ImportRunItem & { applied_at: unknown }>(
+        Prisma.sql`SELECT id::int AS id, run_id, store_id, table_id::text AS table_id, row_ref, entity, entity_id, action,
+            movement, revert_status, applied_at FROM import_run_items WHERE run_id = ${run.id} ORDER BY id`,
+      )).map((i) => ({ ...i, applied_at: new Date(i.applied_at as string).toISOString() })),
+    undo: async (run, items) => {
+      const revert = await h.createRevert(run, { status: 'running' });
+      const list = items ?? (await w.items(run));
+      const outcomes = await as(h.a, () => target.revert(list, [], { tx, revert_public_id: revert, now: new Date() }));
+      return { outcomes, mark: importRevertSourceModule(revert) };
+    },
+  };
+  return w;
+}
+
+/** A product of A, one of C and one in the central warehouse, 10 units each. */
+async function threePlaces(w: World) {
+  const { a, c } = w.h;
+  const skus = { norte: `NOR-${uid()}`, sur: `SUR-${uid()}`, central: `CEN-${uid()}` };
+  const norte = await w.product(a, skus.norte);
+  const sur = await w.product(c, skus.sur);
+  const central = await w.product(a, skus.central);
+  await w.stock(norte, a.location_id, 10);
+  await w.stock(sur, c.location_id, 10);
+  await w.stock(central, w.central, 10);
+  const rows = [
+    { sku: skus.norte, location: 'Bodega Norte', quantity: 7 },
+    { sku: skus.sur, location: 'bodega sur', quantity: 15 },
+    { sku: skus.central, location: 'Bodega Central', quantity: 4 },
+  ];
+  const stock = async () => [
+    await w.onHand(norte, a.location_id),
+    await w.onHand(sur, c.location_id),
+    await w.onHand(central, w.central),
+  ];
+  return { skus, norte, sur, central, rows, stock };
+}
+
+/** A published flow of `store` that governs every inventory adjustment. */
+async function govern(w: World, store: HarnessStore): Promise<void> {
+  const { tx, insert } = w.h;
+  await tx.stores.update({ where: { id: store.store_id }, data: { industries: ['administration'] } });
+  const definition = (await insert('workflow_definitions', {
+    organization_id: store.organization_id, store_id: store.store_id, key: `govern-${uid()}`,
+    created_by_user_id: store.user_id, name: 'Aprobar ajustes', status: 'active',
+  })) as number;
+  const version = (await insert('workflow_versions', {
+    store_id: store.store_id, definition_id: definition, version: 1, published_by_user_id: store.user_id,
+    schema_version: 'vendix.workflow/v1', definition_hash: 'b'.repeat(64),
+    definition: { governs: { operation: 'inventory_adjustment.create', min_amount: 0 } },
+  })) as number;
+  await tx.$executeRaw(Prisma.sql`UPDATE workflow_definitions SET published_version_id = ${version} WHERE id = ${definition}`);
+}
+
+const codes = (rows: Awaited<ReturnType<Load['validate']>>) => rows.map((r) => r.issues.find((i) => i.severity === 'error')?.code ?? null);
+
+describeTwoStores('Ajustes de organización · Postgres (tiendas A, B y C)', () => {
+  jest.setTimeout(180_000);
+  afterEach(() => jest.restoreAllMocks());
+  afterAll(() => closeTwoStoreHarness());
+
+  it('aceptación: bodegas de A, de C y la central se cargan desde el run de A y se deshacen con un ajuste compensatorio en cada una', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const { a, c } = h;
+      const p = await threePlaces(w);
+      const load = await w.open('stock_count', p.rows);
+      expect(codes(await load.validate())).toEqual([null, null, null]);
+      expect(await load.execute()).toBe('completed');
+      expect(await p.stock()).toEqual([7, 15, 4]);
+
+      // Each write with the tenant of the store of its location.
+      const organization_id = a.organization_id;
+      const places = [
+        { store_id: a.store_id, organization_id, location_id: a.location_id },
+        { store_id: c.store_id, organization_id, location_id: c.location_id },
+        { store_id: undefined, organization_id, location_id: w.central },
+      ];
+      expect(w.writes).toEqual(places);
+      const marks = await w.q<{ source_module: string }>(
+        Prisma.sql`SELECT source_module FROM inventory_movements WHERE product_id IN (${p.norte}, ${p.sur}, ${p.central})`,
+      );
+      expect(marks.map((m) => m.source_module)).toEqual(Array(3).fill(importSourceModule(load.run.public_id)));
+
+      // The run keeps its rows; its effects say the location (the undo needs it).
+      const items = await w.items(load.run);
+      expect(items.map((i) => [i.store_id, i.entity, i.action])).toEqual(
+        Array(3).fill([a.store_id, 'org_inventory_adjustments', 'stock_set']),
+      );
+      const effects = await w.q<{ location_id: number }>(
+        Prisma.sql`SELECT location_id FROM import_run_effects WHERE run_id = ${load.run.id} AND kind = 'inventory_adjustment' ORDER BY id`,
+      );
+      expect(effects.map((e) => e.location_id)).toEqual([a.location_id, c.location_id, w.central]);
+
+      // The entry of each adjustment is announced in the store that holds it.
+      expect(w.events.map((e) => [e.store_id, e.context_store_id])).toEqual([
+        [a.store_id, a.store_id],
+        [c.store_id, c.store_id],
+        [null, undefined],
+      ]);
+
+      w.writes.length = 0;
+      const { outcomes, mark } = await w.undo(load.run);
+      expect(outcomes.map((o) => o.status)).toEqual(['reverted', 'reverted', 'reverted']);
+      expect(w.writes).toEqual(places);
+      expect(await p.stock()).toEqual([10, 10, 10]);
+      const back = await w.q<{ location_id: number; quantity_change: number; reason_code: string }>(
+        Prisma.sql`SELECT location_id, quantity_change, reason_code FROM inventory_adjustments
+          WHERE id = ANY(${outcomes.map((o) => o.compensation?.ref_id as number)}::int[]) ORDER BY id`,
+      );
+      expect(back).toEqual([
+        { location_id: a.location_id, quantity_change: 3, reason_code: 'import_revert' },
+        { location_id: c.location_id, quantity_change: -5, reason_code: 'import_revert' },
+        { location_id: w.central, quantity_change: 6, reason_code: 'import_revert' },
+      ]);
+      const [{ n }] = await w.q<{ n: number }>(Prisma.sql`SELECT count(*)::int AS n FROM inventory_movements WHERE source_module = ${mark}`);
+      expect(n).toBe(3);
+      // Undone again: nothing is written twice.
+      const again = await w.undo(load.run, items);
+      expect(again.outcomes.map((o) => o.reason)).toEqual(Array(3).fill('already_reverted'));
+      expect(await p.stock()).toEqual([10, 10, 10]);
+    });
+  });
+
+  it('bodega de otra organización (por nombre, código o tienda) → not_found y cero escrituras', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const sku = `AJE-${uid()}`;
+      const foreign = await w.product(h.b, sku);
+      await w.stock(foreign, h.b.location_id, 10);
+      const own = await w.product(h.a, sku);
+      await w.stock(own, h.a.location_id, 10);
+      const [{ code }] = await w.q<{ code: string }>(Prisma.sql`SELECT code FROM inventory_locations WHERE id = ${h.b.location_id}`);
+      const load = await w.open('stock_count', [
+        { sku, location: 'Bodega Ajena', quantity: 1 },
+        { sku, location: code, quantity: 1 },
+        { sku, store: 'Tienda Ajena', quantity: 1 },
+      ]);
+      expect(codes(await load.validate())).toEqual(Array(3).fill('not_found'));
+      expect(await load.execute()).toBe('failed');
+      expect(await load.errors()).toEqual(Array(3).fill('not_found'));
+      expect(w.writes).toEqual([]);
+      expect([await w.onHand(foreign, h.b.location_id), await w.onHand(own, h.a.location_id)]).toEqual([10, 10]);
+    });
+  });
+
+  it('la guarda de bodegas de la organización manda: si la rechaza, la fila es not_found', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const p = await threePlaces(w);
+      const guard = jest.spyOn(OperatingScopeService.prototype, 'enforceLocationAccess');
+      const load = await w.open('stock_count', p.rows);
+      await load.validate();
+      expect(guard.mock.calls.map(([org, id, o]) => [org, id, o?.allowCentral])).toEqual(
+        [h.a.location_id, h.c.location_id, w.central].map((id) => [h.a.organization_id, id, true]),
+      );
+      const { ForbiddenException } = jest.requireActual('@nestjs/common');
+      guard.mockRejectedValue(new ForbiddenException('no pertenece a la organización'));
+      expect(await load.execute()).toBe('failed');
+      expect(await load.errors()).toEqual(Array(3).fill('not_found'));
+      expect(w.writes).toEqual([]);
+    });
+  });
+
+  it('job viejo de ajustes activo en C → el run queda en cola sin escribir; al liberarse, carga', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const p = await threePlaces(w);
+      const load = await w.open('stock_count', p.rows);
+      await w.legacyLocks.acquire(h.c.store_id, 'inventory_adjustments', 77);
+      expect(await load.execute()).toBe('queued');
+      expect(w.writes).toEqual([]);
+      expect(await p.stock()).toEqual([10, 10, 10]);
+      await w.legacyLocks.release(h.c.store_id, 'inventory_adjustments', 77);
+      expect(await load.execute(1)).toBe('completed');
+      expect(await p.stock()).toEqual([7, 15, 4]);
+    });
+  });
+
+  it.each([
+    ['en la tienda del run', 'a'],
+    ['en otra tienda afectada', 'c'],
+  ] as const)('sin organization:inventory:adjustments:create %s → 403 y cero escrituras', async (_name, where) => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const p = await threePlaces(w);
+      const load = await w.open('stock_count', p.rows);
+      // The permission of the store module does not open the one of the organization.
+      w.perms.byStore.set(h[where].store_id, ['store:imports:use', 'store:inventory:adjustments:create']);
+      expect(await load.execute()).toBe('failed');
+      const rows = await w.q<{ http: number }>(
+        Prisma.sql`SELECT (errors->0->>'http_status')::int AS http FROM import_staging_rows WHERE table_id = ${load.run.table_id}`,
+      );
+      expect(rows.map((r) => r.http)).toEqual([403, 403, 403]);
+      expect(w.writes).toEqual([]);
+      w.perms.byStore.set(h[where].store_id, ['store:imports:use', 'organization:inventory:adjustments:create']);
+      const granted = await w.open('stock_count', p.rows);
+      expect(await granted.execute()).toBe('completed');
+    });
+  });
+
+  it('un run que no es de organización no escribe nada: la fila dice desde dónde importarlo', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const p = await threePlaces(w);
+      const load = await w.open('stock_count', p.rows, { module: 'inventory_adjustments' });
+      const checked = await load.validate();
+      expect(checked.map((r) => [r.status, r.issues[0].message])).toEqual(Array(3).fill(['error', ORG_SCOPE_REQUIRED_MESSAGE]));
+      expect(await load.execute()).toBe('failed');
+      expect(await load.errors()).toEqual(Array(3).fill('organization_scope_required'));
+      expect(w.writes).toEqual([]);
+    });
+  });
+
+  describe('tienda C exige aprobación', () => {
+    it('la tarjeta y la solicitud cuentan solo sus filas; sin aprobar no carga; aprobada, carga; el deshacer pide la suya', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const p = await threePlaces(w);
+        await govern(w, h.c);
+        const load = await w.open('stock_count', p.rows);
+        const card = await w.as(h.a, () => w.target.approvalCard(load.rows, { movement: 'stock_count' }));
+        expect(card).toMatchObject({ governed: 1, message: 'Una tienda exige aprobación para ajustes de inventario: 1 fila' });
+        const gates = () =>
+          w.q<{ id: number; store_id: number; entity_id: number; status: string }>(
+            Prisma.sql`SELECT id, store_id, entity_id, status::text AS status FROM workflow_approval_gates ORDER BY id`,
+          );
+        const approve = () => h.tx.$executeRaw(Prisma.sql`UPDATE workflow_approval_gates SET status = 'approved' WHERE store_id = ${h.c.store_id}`);
+
+        expect(await load.execute()).toBe('needs_input');
+        expect(await gates()).toEqual([expect.objectContaining({ store_id: h.c.store_id, entity_id: p.sur, status: 'pending' })]);
+        expect(await p.stock()).toEqual([10, 10, 10]);
+
+        await approve();
+        const second = await w.open('stock_count', p.rows);
+        expect(await second.execute()).toBe('completed');
+        expect(await p.stock()).toEqual([7, 15, 4]);
+
+        // Undo: only the item of C waits for its approval.
+        const { outcomes } = await w.undo(second.run);
+        expect(outcomes.map((o) => o.reason ?? o.status)).toEqual(['reverted', 'approval_required', 'reverted']);
+        expect(await p.stock()).toEqual([10, 15, 10]);
+        const items = await w.items(second.run);
+        const asked = await w.as(h.a, () => w.target.requestRevertApprovals(items)).catch((e) => e);
+        expect(asked).toBeInstanceOf(ImportApprovalRequiredError);
+        expect(asked).toMatchObject({ status: 'pending', required: 1, approved: 0 });
+        expect((await gates()).map((g) => g.store_id)).toEqual([h.c.store_id, h.c.store_id]);
+        await approve();
+        const last = await w.undo(second.run, [items[1]]);
+        expect(last.outcomes[0].status).toBe('reverted');
+        expect(await p.stock()).toEqual([10, 10, 10]);
+      });
+    });
+  });
+
+  it('sonda con la bodega: un movimiento posterior en C bloquea solo ese ítem; el mismo producto en otra bodega no', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const p = await threePlaces(w);
+      const load = await w.open('stock_count', p.rows);
+      expect(await load.execute()).toBe('completed');
+      const move = (product: number, location: number) =>
+        h.insert('inventory_movements', {
+          organization_id: h.a.organization_id, product_id: product, from_location_id: location, quantity: 1,
+          movement_type: 'sale', created_at: new Date(Date.now() + HOUR),
+        });
+      await move(p.sur, h.c.location_id);
+      await move(p.norte, w.central); // another location: not a later movement of this item
+      const items = await w.items(load.run);
+      const signals = await w.as(h.a, () =>
+        w.target.laterActivity(items, { tx: h.tx, revert_public_id: 'x', now: new Date() }),
+      );
+      expect(signals).toEqual([expect.objectContaining({ item_id: items[1].id, reason: 'stock_moved_after' })]);
+      const { outcomes } = await w.undo(load.run);
+      expect(outcomes.map((o) => o.reason ?? o.status)).toEqual(['reverted', 'stock_moved_after', 'reverted']);
+      expect(await p.stock()).toEqual([10, 15, 10]);
+    });
+  });
+
+  it('el costo de un producto de C vuelve al de antes; si alguien lo cambió después, su ítem queda bloqueado', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const skus = [`COS-${uid()}`, `COS-${uid()}`];
+      const ids = [await w.product(h.c, skus[0]), await w.product(h.c, skus[1])];
+      const load = await w.open('initial_stock', skus.map((sku) => ({ sku, store: 'Tienda Sur', quantity: 5, unit_cost: 30 })));
+      expect(await load.execute()).toBe('completed');
+      const costs = async () =>
+        (await w.q<{ cost: string }>(Prisma.sql`SELECT cost_price::float::text AS cost FROM products WHERE id = ANY(${ids}::int[]) ORDER BY id`)).map((r) => r.cost);
+      expect(await costs()).toEqual(['30', '30']);
+      await h.tx.products.update({ where: { id: ids[1] }, data: { cost_price: 44 } });
+      const { outcomes } = await w.undo(load.run);
+      expect(outcomes.map((o) => o.reason ?? o.status)).toEqual(['reverted', 'changed_after_import']);
+      expect(await costs()).toEqual(['10', '44']);
+      expect([await w.onHand(ids[0], h.c.location_id), await w.onHand(ids[1], h.c.location_id)]).toEqual([0, 5]);
+    });
+  });
+
+  it('producto de A que un traslado dejó en la bodega de C: se ajusta allí y se deshace, con su costo', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const sku = `TRA-${uid()}`;
+      const product = await w.product(h.a, sku);
+      await w.stock(product, h.c.location_id, 10);
+      const load = await w.open('stock_adjustment', [{ sku, location: 'Bodega Sur', quantity: -4, adjustment_type: 'Daño' }]);
+      expect(await load.execute()).toBe('completed');
+      expect(await w.onHand(product, h.c.location_id)).toBe(6);
+      expect(w.writes[0].store_id).toBe(h.c.store_id);
+      const { outcomes } = await w.undo(load.run);
+      expect(outcomes[0].status).toBe('reverted');
+      expect(await w.onHand(product, h.c.location_id)).toBe(10);
+    });
+  });
+
+  describe('de qué bodega y de qué producto habla cada fila', () => {
+    it('una bodega con el mismo nombre en dos tiendas no se adivina: la dice la Tienda o el código', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const [a2, c2] = [
+          await h.insert('inventory_locations', { organization_id: h.a.organization_id, store_id: h.a.store_id, name: 'Principal', code: 'PRI-N' }),
+          await h.insert('inventory_locations', { organization_id: h.a.organization_id, store_id: h.c.store_id, name: 'Principal', code: 'PRI-S' }),
+        ] as number[];
+        const sku = `HOM-${uid()}`;
+        const [pa, pc] = [await w.product(h.a, sku), await w.product(h.c, sku)];
+        await w.stock(pa, a2, 1);
+        await w.stock(pc, c2, 1);
+        const load = await w.open('stock_count', [
+          { sku, location: 'Principal', quantity: 5 },
+          { sku, store: 'tienda sur', location: 'Principal', quantity: 6 },
+          { sku, location: 'pri-n', quantity: 7 },
+          { sku, store: 'Tienda Sur', quantity: 8 },
+          { sku, quantity: 9 },
+          { sku, store: 'Tienda Oeste', location: 'Principal', quantity: 9 },
+        ]);
+        expect(codes(await load.validate())).toEqual(['ambiguous', null, null, 'required', 'required', 'not_found']);
+        const affected = await w.as(h.a, () => w.target.affectedStoreIds(load.rows));
+        expect(affected).toEqual([h.a.store_id, h.c.store_id].sort((x, y) => x - y));
+        await load.execute();
+        // Same SKU in two stores: each one its own product.
+        expect([await w.onHand(pa, a2), await w.onHand(pc, c2)]).toEqual([7, 6]);
+        expect(await load.errors()).toEqual(['ambiguous', null, null, 'required', 'required', 'not_found']);
+      });
+    });
+
+    it('en la central, un SKU de dos tiendas pide la Tienda del producto; con ella (o con stock allí) se resuelve', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const sku = `DOS-${uid()}`;
+        const [pa, pc] = [await w.product(h.a, sku), await w.product(h.c, sku)];
+        const alone = `UNO-${uid()}`;
+        const single = await w.product(h.c, alone);
+        const load = await w.open('initial_stock', [
+          { sku, location: 'CENTRAL', quantity: 3 },
+          { sku, store: 'Tienda Sur', location: 'CENTRAL', quantity: 4 },
+          { sku: alone, location: 'CENTRAL', quantity: 5 },
+        ]);
+        expect(codes(await load.validate())).toEqual(['ambiguous', null, null]);
+        // Only the central warehouse: no other store to lock.
+        expect(await w.as(h.a, () => w.target.affectedStoreIds(load.rows))).toEqual([]);
+        await load.execute();
+        expect([await w.onHand(pa, w.central), await w.onHand(pc, w.central), await w.onHand(single, w.central)]).toEqual([null, 4, 5]);
+      });
+    });
+
+    it('SKU de otra tienda sin existencias en la bodega → not_found, no se crea stock cruzado', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const sku = `NOX-${uid()}`;
+        const product = await w.product(h.a, sku);
+        const load = await w.open('initial_stock', [{ sku, location: 'Bodega Sur', quantity: 3 }]);
+        const [row] = await load.validate();
+        expect(row.issues[0]).toMatchObject({ field: 'sku', code: 'not_found', message: expect.stringContaining('Tienda Sur') });
+        expect(await load.execute()).toBe('failed');
+        expect(await w.onHand(product, h.c.location_id)).toBeNull();
+      });
+    });
+
+    it('con inventario por tienda, la central se rechaza en la vista previa con su motivo; las tiendas cargan', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h, 'STORE');
+        const p = await threePlaces(w);
+        const load = await w.open('stock_count', p.rows);
+        const checked = await load.validate();
+        expect(codes(checked)).toEqual([null, null, 'invalid']);
+        expect(checked[2].issues[0].message).toContain('bodega central');
+        await load.execute();
+        expect(await p.stock()).toEqual([7, 15, 10]);
+      });
+    });
+  });
+
+  it('D4: la vía de hoy (POST organization/inventory/adjustments/bulk) responde y escribe igual, sin marca de importación', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const p = await threePlaces(w);
+      const bulk = (location_id: number, product_id: number) =>
+        w.as(h.a, () =>
+          w.legacy.createBulk({ location_id, items: [{ product_id, type: 'count_variance', quantity_after: 2 }] } as never),
+        );
+      const south = await bulk(h.c.location_id, p.sur);
+      expect(south).toMatchObject({ meta: { total: 1 }, data: [{ quantity_before: 10, quantity_after: 2, quantity_change: -8 }] });
+      expect((await bulk(w.central, p.central)).meta).toEqual({ total: 1 });
+      expect(w.writes.map((x) => x.store_id)).toEqual([h.c.store_id, undefined]);
+      expect(await p.stock()).toEqual([10, 2, 2]);
+      await expect(bulk(h.b.location_id, p.sur)).rejects.toThrow('no pertenece a la organización');
+      const marks = await w.q<{ source_module: string | null }>(
+        Prisma.sql`SELECT source_module FROM inventory_movements WHERE product_id IN (${p.sur}, ${p.central})`,
+      );
+      expect(marks.every((m) => !m.source_module?.startsWith('import'))).toBe(true);
+    });
+  });
+});
