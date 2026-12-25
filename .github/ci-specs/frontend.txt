@@ -292,6 +292,7 @@
 **/organization/accounting/accounting.component.spec.ts
 **/organization/accounting/fiscal/exogenous/exogenous.component.spec.ts
 **/organization/accounting/pages/fiscal-periods/fiscal-periods.component.spec.ts
+**/organization/accounting/pages/receivables/receivables.component.spec.ts
 **/organization/inventory/pages/movements/movements.server-filters.spec.ts
 **/organization/inventory/services/org-adjustments.service.spec.ts
 **/organization/invoicing/pages/dian-config/org-dian-config.component.spec.ts
@@ -393,6 +394,7 @@
 **/private/layouts/store-admin/settings-menu.util.spec.ts
 **/private/layouts/store-admin/store-admin-accountant-menu.spec.ts
 **/private/layouts/store-admin/store-admin-employee-menu.spec.ts
+**/private/layouts/store-admin/store-admin-landing.spec.ts
 **/private/layouts/store-admin/store-admin-menu-items.spec.ts
 **/private/layouts/store-admin/store-admin-supervisor-menu.spec.ts
 **/private/layouts/store-admin/store-admin-tools-menu.spec.ts
@@ -484,6 +486,7 @@
 **/restaurant-ops/kds/utils/kds-voice.util.spec.ts
 **/restaurant-ops/kds/utils/order-item-service-state.util.spec.ts
 **/restaurant-ops/menus/pages/menu-builder-page/menu-builder-page.component.spec.ts
+**/restaurant-ops/menus/pages/menus-list-page/menus-list-page.component.spec.ts
 **/restaurant-ops/production/components/production-day-supplies/production-day-supplies.component.spec.ts
 **/restaurant-ops/production/components/production-order-detail/production-order-detail.component.spec.ts
 **/restaurant-ops/production/components/production-sale-lines/production-sale-lines.component.spec.ts
@@ -606,6 +609,7 @@
 **/shared/directives/app-image.directive.spec.ts
 **/shared/directives/background-image.directive.spec.ts
 **/shared/directives/currency-input.directive.spec.ts
+**/shared/directives/no-pull-refresh-zones.spec.ts
 **/shared/directives/pull-to-refresh.directive.spec.ts
 **/shared/official-fiscal/official-fiscal.model.spec.ts
 **/shared/pipes/currency/currency.pipe.spec.ts
@@ -645,6 +649,7 @@
 **/store/accounting/components/bank-reconciliation/bank-accounts.component.spec.ts
 **/store/accounting/components/bank-reconciliation/bank-reconciliation-v2.spec.ts
 **/store/accounting/components/fiscal-periods/fiscal-periods.component.spec.ts
+**/store/accounting/components/receivables/receivables.cancelled.spec.ts
 **/store/accounting/components/reports/vex-fiscal-log/vex-fiscal-log.component.spec.ts
 **/store/apps/**/*.spec.ts
 **/store/apps/page-builder/vex-design-chat-panel.component.spec.ts

@@ -95,6 +95,7 @@ const ALIGNS = [
                 role="button"
                 [attr.aria-label]="box.label"
                 [attr.data-testid]="box.kind === 'slot' ? 'slot-box' : 'field-box'"
+                data-no-pull-refresh
                 (pointerdown)="down($event, box.sel, 'move')"
                 (pointermove)="move($event)"
                 (pointerup)="up($event)"

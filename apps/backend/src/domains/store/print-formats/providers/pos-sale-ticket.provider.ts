@@ -53,6 +53,7 @@ import {
 } from '../../../../common/utils/tip.util';
 import { storeIsRestaurant } from '../../../../common/helpers/industry-capabilities.helper';
 import { mapUserAddress } from '../lib/customer-address';
+import { printedVariantAttributes } from '../lib/printed-variant-attributes';
 import { creditUnappliedAmount, fromCents, toCents } from '../../payments/utils/credit-payment-legs.util';
 import { formatFiscalMoney } from './fiscal-document-print.mapper';
 import {
@@ -454,6 +455,11 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
       // imprimía «TOTAL: $10.000,00» y justo debajo «Recibido: $10.000»: el
       // mismo peso escrito de dos maneras, que se lee como dos cifras
       // distintas. El formato lo manda el DOCUMENTO, no el origen del dato.
+      if (model.document.amount_paid !== undefined) {
+        model.document.amount_paid_formatted = formatFiscalMoney(
+          model.document.amount_paid,
+        );
+      }
       if (model.document.amount_received !== undefined) {
         model.document.amount_received_formatted = formatFiscalMoney(
           model.document.amount_received,
@@ -1097,6 +1103,8 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
         seller_name: 'Ana Ruiz',
         pos_terminal: 'Caja 01',
         payment_method: 'Efectivo',
+        amount_paid: 87500,
+        amount_paid_formatted: '$87.500',
         amount_received: 100000,
         amount_received_formatted: '$100.000',
         change_due: 12500,
@@ -1284,6 +1292,13 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
    * campo: son las dos mitades de un único acto de entrega de efectivo, y
    * cruzar el recibido de un pago con el vuelto de otro imprimiría una cuenta
    * que nunca ocurrió.
+   *
+   * El abono a crédito guarda el recibido en la raíz de `gateway_response`, no
+   * en `metadata`: se leen los dos lugares.
+   *
+   * Con más de un cobro en efectivo (venta y abono, o varios abonos) no se
+   * emite ninguno de los dos: la tirilla suma lo pagado por todos, y el recibido
+   * de uno solo no cuadraría con esa suma.
    */
   private resolveCashTender(payments: any[]): {
     amount_received?: number;
@@ -1297,24 +1312,23 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
     const isPlainObject = (value: unknown): value is Record<string, unknown> =>
       typeof value === 'object' && value !== null && !Array.isArray(value);
 
-    for (const payment of payments || []) {
-      if (!payment || payment.state !== 'succeeded') continue;
-      // Multimétodo: sólo el tramo en efectivo entrega y devuelve billetes.
-      if (payment.store_payment_method?.system_payment_method?.type !== 'cash') {
-        continue;
-      }
+    // Multimétodo: sólo el tramo en efectivo entrega y devuelve billetes.
+    const cashPayments = (payments || []).filter(
+      (payment) =>
+        payment?.state === 'succeeded' &&
+        payment.store_payment_method?.system_payment_method?.type === 'cash',
+    );
+    if (cashPayments.length !== 1) return {};
 
-      const gateway = payment.gateway_response;
-      if (!isPlainObject(gateway)) continue;
+    const gateway = cashPayments[0].gateway_response;
+    if (!isPlainObject(gateway)) return {};
 
-      const metadata = isPlainObject(gateway.metadata) ? gateway.metadata : {};
-      const received = finite(metadata.amount_received);
-      const change = finite(gateway.change);
-      if (received === undefined && change === undefined) continue;
-
-      return { amount_received: received, change_due: change };
-    }
-    return {};
+    const metadata = isPlainObject(gateway.metadata) ? gateway.metadata : {};
+    return {
+      amount_received:
+        finite(metadata.amount_received) ?? finite(gateway.amount_received),
+      change_due: finite(gateway.change),
+    };
   }
 
   /**
@@ -1344,6 +1358,17 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
     return entries
       .map((entry) => `${entry.label} ${this.formatOrderMoney(entry.amount)}`)
       .join(' · ');
+  }
+
+  /**
+   * Lo pagado: suma de los mismos cobros que nombra `resolvePaymentBreakdown`.
+   * En un crédito con abono es el abono; en efectivo, sin contar el vuelto.
+   */
+  private resolveAmountPaid(payments: any[]): number {
+    const cents = (payments || [])
+      .filter((p) => p?.state === 'succeeded' && this.resolvePaymentLegLabel(p))
+      .reduce((sum, p) => sum + toCents(Number(p.amount || 0)), 0);
+    return fromCents(cents);
   }
 
   /**
@@ -1429,7 +1454,7 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
       // CP-POLLO-ARABE-727 ADR-7: la variante del recibo POS viaja por
       // `StandardPrintItem.variant_attributes` (column `order_items.variant_attributes`,
       // snapshot al crear la línea), no por un campo nuevo del modelo.
-      variant_attributes: it.variant_attributes || undefined,
+      variant_attributes: printedVariantAttributes(it.variant_attributes),
       quantity: Number(it.quantity || 1),
       quantity_formatted: formatTicketLineQuantity(it),
       unit_price: gross_unit_price,
@@ -1505,6 +1530,7 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
     // `undefined` se propaga tal cual: la fila no se emite. Un tiquete que dice
     // «Efectivo» por defecto afirma una entrada de caja que nadie hizo.
     const paymentMethod = this.resolvePaymentBreakdown(order.payments);
+    const amountPaid = this.resolveAmountPaid(order.payments);
     const sellerName = resolvePrintSellerName(order as any);
     const cashierNames = resolvePrintCashierNames(
       order as any,
@@ -1623,7 +1649,13 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
         // `Number(doc.amount_received) > 0`). Escribir la clave con
         // `undefined` es equivalente para él, pero deja el campo visible en el
         // JSON del editor de formatos como si el dato existiera vacío.
-        ...(paymentMethod ? { payment_method: paymentMethod } : {}),
+        ...(paymentMethod
+          ? {
+              payment_method: paymentMethod,
+              amount_paid: amountPaid,
+              amount_paid_formatted: this.formatOrderMoney(amountPaid),
+            }
+          : {}),
         ...(amount_received !== undefined
           ? {
               amount_received,
