@@ -2201,8 +2201,11 @@ describe('TableFloorMapComponent al abrir', () => {
         `display:block;position:fixed;top:0;left:0;z-index:2147483647;width:${width}px;max-width:none;--floor-map-height:500px`;
       fixture.componentRef.setInput('tables', [table(1, 0, 0), table(2, 200, 0)]);
       fixture.detectChanges();
-      await drawn();
       const find = (selector: string) => host.querySelector(selector) as HTMLElement;
+      // Los botones del control llegan a su tamaño con una transición de 200 ms.
+      await drawn();
+      await Promise.allSettled(find('.canvas-controls').getAnimations({ subtree: true }).map((a) => a.finished));
+      await drawn();
       const bar = find('app-table-floor-search');
       const field = find('app-table-floor-search input') as HTMLInputElement;
       return {
@@ -2249,6 +2252,10 @@ describe('TableFloorMapComponent al abrir', () => {
           send('input');
           send('blur');
           expect(bar.getBoundingClientRect().width).toBeCloseTo(opened.width, 1);
+          // El campo sobresale de la barra, pero no tapa la primera mesa de la lista.
+          const row = bar.querySelector('.row') as HTMLElement;
+          const { left, top, width: rowWidth } = row.getBoundingClientRect();
+          expect(row.contains(document.elementFromPoint(left + rowWidth / 2, top + 1))).toBeTrue();
         });
       }
     }

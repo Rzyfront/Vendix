@@ -92,6 +92,9 @@
 }
 
 .list {
+  // Por encima del campo, que sobresale de la barra: toda la fila recibe el clic.
+  position: relative;
+  z-index: 1;
   overflow-y: auto;
   overscroll-behavior: contain;
   border-radius: 0 0 13px 13px;
