@@ -201,6 +201,8 @@
 **/integrations/channels/embedded-signup-flow.spec.ts
 **/integrations/channels/messaging-channels/*.spec.ts
 **/integrations/channels/whatsapp-signup-bridge.spec.ts
+**/integrations/mcp/mcp-admin.component.spec.ts
+**/integrations/mcp/mcp-panel.component.spec.ts
 **/integrations/messaging-prices/messaging-prices.component.spec.ts
 **/integrations/messaging-prices/services/messaging-prices.service.spec.ts
 **/integrations/meta-whatsapp/meta-whatsapp-config.component.spec.ts

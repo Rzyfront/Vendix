@@ -274,6 +274,8 @@ export class SuperAdminLayoutComponent {
       'Integraciones / Meta / WhatsApp',
     '/super-admin/system/integrations/vendix-whatsapp':
       'Integraciones / WhatsApp de Vendix',
+    '/super-admin/system/integrations/mcp':
+      'Integraciones / Inteligencia artificial (MCP)',
     '/super-admin/system/integrations/messaging-prices':
       'Integraciones / Precios de mensajería',
     '/super-admin/system/templates': 'Plantillas',
@@ -454,6 +456,11 @@ export class SuperAdminLayoutComponent {
             label: 'Integraciones · WhatsApp de Vendix',
             icon: 'circle',
             route: '/super-admin/system/integrations/vendix-whatsapp',
+          },
+          {
+            label: 'Integraciones · Inteligencia artificial (MCP)',
+            icon: 'circle',
+            route: '/super-admin/system/integrations/mcp',
           },
           {
             label: 'Integraciones · Precios de mensajería',

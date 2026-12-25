@@ -43,6 +43,7 @@ function build(
   rows: unknown[] = [],
   place: string | null = null,
   orders: { id: number; order_number: string }[] = [],
+  connected: unknown[] = [],
 ) {
   const prisma = {
     stores: {
@@ -60,7 +61,10 @@ function build(
         Promise.resolve({ count: where.id.in.length }),
       ),
     },
-    store_api_keys: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+    store_api_keys: {
+      findMany: jest.fn().mockResolvedValue(connected),
+      updateMany: jest.fn().mockResolvedValue({ count: connected.length ? 1 : 0 }),
+    },
     audit_logs: {
       count: jest.fn().mockResolvedValue(rows.length),
       findMany: jest.fn().mockResolvedValue(rows),
@@ -187,7 +191,7 @@ describe('StoreSecurityService', () => {
       const { service, prisma, audit } = build([session(12, 3, 'cashier')]);
       await expect(
         service.closeSession(actor(1, 'owner'), 12, { ip_address: '1.1.1.1' }),
-      ).resolves.toEqual({ closed: 1, skipped: 0 });
+      ).resolves.toEqual({ closed: 1, skipped: 0, disconnected: 0 });
       expect(
         prisma.refresh_tokens.findMany.mock.calls[0][0].where,
       ).toMatchObject({ id: 12, store_id: STORE, revoked: false });
@@ -260,7 +264,7 @@ describe('StoreSecurityService', () => {
       ]);
       await expect(
         service.closeUserSessions(actor(2, 'admin'), 3, {}),
-      ).resolves.toEqual({ closed: 2, skipped: 0 });
+      ).resolves.toEqual({ closed: 2, skipped: 0, disconnected: 0 });
       expect(
         prisma.refresh_tokens.findMany.mock.calls[0][0].where,
       ).toMatchObject({ user_id: 3, store_id: STORE });
@@ -284,7 +288,7 @@ describe('StoreSecurityService', () => {
       ]);
       await expect(
         service.closeOtherSessions(actor(2, 'admin'), {}),
-      ).resolves.toEqual({ closed: 2, skipped: 1 });
+      ).resolves.toEqual({ closed: 2, skipped: 1, disconnected: 0, still_connected: 0 });
       expect(
         prisma.refresh_tokens.updateMany.mock.calls[0][0].where.id.in,
       ).toEqual([12, 13]);
@@ -304,11 +308,82 @@ describe('StoreSecurityService', () => {
       ).toEqual([12]);
     });
 
+    describe('personas con una IA conectada y ninguna sesión abierta', () => {
+      const connected = (user_id: number, roleName: string) => ({
+        acting_user_id: user_id,
+        acting_user: session(0, user_id, roleName).users,
+      });
+      const cut = (prisma: ReturnType<typeof build>['prisma']) =>
+        prisma.store_api_keys.updateMany.mock.calls.map(
+          ([{ where }]) => where.acting_user_id,
+        );
+
+      it('cerrar las de una persona desconecta su IA y queda en la auditoría', async () => {
+        const { service, prisma, audit } = build([], null, [], [connected(3, 'cashier')]);
+        await expect(
+          service.closeUserSessions(actor(1, 'owner'), 3, {}),
+        ).resolves.toEqual({ closed: 0, skipped: 0, disconnected: 1 });
+        expect(prisma.store_api_keys.findMany.mock.calls[0][0].where).toMatchObject({
+          store_id: STORE,
+          acting_user_id: 3,
+          revoked_at: null,
+          prefix: { startsWith: 'vdx_mcp_' },
+        });
+        expect(prisma.store_api_keys.updateMany.mock.calls[0][0].where).toMatchObject({
+          acting_user_id: 3,
+          store_id: STORE,
+        });
+        expect(prisma.refresh_tokens.updateMany).not.toHaveBeenCalled();
+        expect(audit.log).toHaveBeenCalledWith(
+          expect.objectContaining({
+            metadata: {
+              kind: 'person',
+              closed: 0,
+              disconnected: 1,
+              target_user_ids: [3],
+              target_name: 'P3',
+            },
+          }),
+        );
+      });
+
+      it('un administrador no desconecta la del dueño', async () => {
+        const { service, prisma } = build([], null, [], [connected(1, 'owner')]);
+        await expect(
+          codeOf(service.closeUserSessions(actor(2, 'admin'), 1, {})),
+        ).resolves.toBe('STORE_SECURITY_RANK_001');
+        // No queda en silencio: dice que hay una que sigue conectada.
+        await expect(
+          service.closeOtherSessions(actor(2, 'admin'), {}),
+        ).resolves.toEqual({ closed: 0, skipped: 0, disconnected: 0, still_connected: 1 });
+        expect(cut(prisma)).toEqual([]);
+      });
+
+      it('cerrar todas alcanza a todos hasta su rango, también a quien la pide', async () => {
+        const { service, prisma } = build(
+          [session(12, 3, 'cashier')],
+          null,
+          [],
+          [connected(1, 'owner'), connected(2, 'admin'), connected(3, 'cashier'), connected(4, 'cashier')],
+        );
+        await expect(
+          service.closeOtherSessions(actor(2, 'admin'), {}),
+        ).resolves.toEqual({ closed: 1, skipped: 0, disconnected: 3, still_connected: 1 });
+        expect(cut(prisma)).toEqual([3, 2, 4]);
+      });
+
+      it('cerrar una sola sesión no desconecta nada', async () => {
+        const { service, prisma } = build([session(12, 3, 'cashier')], null, [], [connected(3, 'cashier')]);
+        await service.closeSession(actor(1, 'owner'), 12, {});
+        expect(cut(prisma)).toEqual([]);
+      });
+    });
+
     it('sin otras sesiones no escribe nada', async () => {
       const { service, prisma, audit } = build([session(10, 1, 'owner')]);
       await expect(
         service.closeOtherSessions(actor(1, 'owner'), {}),
-      ).resolves.toEqual({ closed: 0, skipped: 0 });
+      ).resolves.toEqual({ closed: 0, skipped: 0, disconnected: 0, still_connected: 0 });
       expect(prisma.refresh_tokens.updateMany).not.toHaveBeenCalled();
       expect(audit.log).not.toHaveBeenCalled();
     });
