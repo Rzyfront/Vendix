@@ -51,7 +51,10 @@ interface Choice<T> {
 
       <div class="divide-y divide-border">
         <div class="reading-row" role="group" aria-labelledby="reading-page-size">
-          <span id="reading-page-size" class="reading-label">Registros por página</span>
+          <span class="min-w-0">
+            <span id="reading-page-size" class="reading-label">Registros por página</span>
+            <span class="reading-hint">Se aplica al abrir cada lista.</span>
+          </span>
           <div class="reading-options">
             @for (option of pageSizes; track option.testid) {
               <button

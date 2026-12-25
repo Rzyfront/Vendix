@@ -2,6 +2,9 @@
    `ReadingPreferencesService` pone los atributos en <html> solo mientras vive
    un panel interno. Suman a lo que pida el equipo: aquí nada lo apaga. */
 
+/* Los mismos campos que reapunta ui-volume.scss. */
+$text-inputs: 'input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"], [type="hidden"], .sr-only), select, textarea';
+
 /* Mismo trato que `prefers-reduced-motion` en styles.scss. */
 html[data-motion="reduce"] {
   &,
@@ -24,6 +27,17 @@ html[data-motion="reduce"] {
     --color-text-muted: color-mix(in srgb, var(--color-text-primary) 80%, var(--color-surface)) !important;
     --color-text-muted-rgb: var(--color-text-primary-rgb) !important;
     --color-border: color-mix(in srgb, var(--color-text-primary) 50%, var(--color-surface)) !important;
+  }
+
+  /* Los campos llevan el borde transparente (ui-volume.scss): aquí se ve. El de
+     error y el de «activo» siguen siendo los de cada campo. */
+  html[data-contrast="more"] :is(#{$text-inputs}, .vx-field, .inputsearch-wrapper) {
+    --color-border: color-mix(in srgb, var(--color-text-primary) 50%, var(--color-surface)) !important;
+  }
+
+  html[data-contrast="more"]
+    :is(input, select, textarea):is(.border-gray-200, .border-gray-300, .border-slate-200, .border-slate-300):not(:focus, :hover, [class*="border-red"], [class*="border-error"], [class*="border-rose"]) {
+    border-color: var(--color-border);
   }
 
   /* Grises medios escritos como texto (`text-gray-400`, `text-slate-500`…). */

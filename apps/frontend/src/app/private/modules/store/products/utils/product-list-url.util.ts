@@ -151,8 +151,11 @@ export function readProductListReturnParams(params: Params): Params | undefined 
   const fromPage = first(params['fromPage']);
   const fromFilters = first(params['fromFilters']);
   if (!fromPage && !fromFilters) return undefined;
-  const { page: _page, ...filters } = toProductListParams(
-    readProductListParams(Object.fromEntries(new URLSearchParams(fromFilters))),
-  );
-  return { ...filters, page: fromPage || 1 };
+  // La página va antes de normalizar: de ella depende la cantidad que se omite.
+  const page = fromPage || 1;
+  const filters = Object.fromEntries(new URLSearchParams(fromFilters));
+  return {
+    ...toProductListParams(readProductListParams({ ...filters, page })),
+    page,
+  };
 }

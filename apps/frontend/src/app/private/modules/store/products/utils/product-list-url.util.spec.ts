@@ -45,6 +45,9 @@ describe('product-list-url.util (QUI-1331)', () => {
       for (const [page, limit] of [[1, 50], [1, 10], [3, 50], [3, 10]]) {
         const state = { ...full, page, limit };
         expect(readProductListParams(toProductListParams(state))).toEqual(state);
+        // Y al salir a editar un producto y volver.
+        const back = readProductListReturnParams(toProductListReturnParams(state))!;
+        expect(readProductListParams(back)).toEqual(state);
       }
     } finally {
       panelReading.set(DEFAULT_READING_PREFERENCES);
