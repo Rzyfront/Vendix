@@ -143,6 +143,8 @@ export interface SlowEndpoint {
   avgDuration: number;
   p95Duration: number;
   count: number;
+  /** Respuesta en vivo: los tiempos son hasta el primer mensaje. */
+  live?: boolean;
 }
 
 export interface EventLoopStats {
