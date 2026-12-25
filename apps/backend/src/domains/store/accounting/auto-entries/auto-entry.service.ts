@@ -2241,6 +2241,7 @@ export class AutoEntryService {
           toCents(row.subtotal_refund) +
           toCents(row.tax_refund) +
           toCents(row.shipping_refund);
+        const charge = readReturnedCharge(row.gateway_response);
         const shipping_gross = toCents(row.shipping_refund);
         const shipping_cost = toCents(row.orders?.shipping_cost);
         const shipping = valueComponents(
@@ -2308,7 +2309,9 @@ export class AutoEntryService {
             : // `amount` may also carry the tip, which is not sale value.
               value > 0n
               ? value
-              : toCents(row.amount),
+              : charge
+                ? toCents(charge.amount) - toCents(charge.tip_amount)
+                : toCents(row.amount),
           lines,
         };
       });
@@ -10630,10 +10633,11 @@ export class AutoEntryService {
       const refunded_cents =
         completed.reduce(
           (sum: bigint, row: any) => {
-            // QUI-1397: while the order owes it, only its breakdown says the tip.
+            // QUI-1397: only its breakdown says the tip and the money that was never
+            // booked as a sale (a table paid twice): neither returns sale value.
             const charge = readReturnedCharge(row.gateway_response);
             const residual = charge
-              ? getCents(charge.tip_amount)
+              ? getCents(row.amount ?? 0) - getCents(charge.amount) + getCents(charge.tip_amount)
               : getCents(row.amount ?? 0) - getCents(row.subtotal_refund ?? 0)
                 - getCents(row.tax_refund ?? 0) - getCents(row.shipping_refund ?? 0);
             // Historical tip is only identifiable up to the current refund's

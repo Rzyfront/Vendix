@@ -20,6 +20,7 @@ import {
   forwardRef,
   NotFoundException,
   BadRequestException,
+  HttpException,
   ConflictException,
   InternalServerErrorException,
   Optional,
@@ -1987,6 +1988,7 @@ export class RefundFlowService {
     // B25 — tramos (pago + método + monto) calculados DENTRO de la tx: si el monto
     // no se puede asignar a los pagos, el refund se aborta antes del commit.
     let movementTramos: { payment_id: number | null; amount: number; method: string }[] = [];
+    let walletCreditError: HttpException | null = null;
 
     // QUI-1359 — a gateway refund runs this same transaction twice, with the
     // call to the gateway in between and no transaction open:
@@ -2396,6 +2398,41 @@ export class RefundFlowService {
           tx,
         );
 
+        // QUI-457 — `store_credit`: el saldo vuelve a la billetera del cliente. Vía
+        // `creditForRefund` (fila durable con reference refund; sin emisión
+        // `wallet.credited`: ver nota contable en WalletService).
+        // QUI-1397 — «Pago original» de un pago con billetera asienta el mismo
+        // saldo (2805): se acredita la parte que se pagó con ella. Va en esta
+        // transacción: la siguiente devolución de la orden ya ve este abono.
+        const walletRefund =
+          dto.refund_method === 'store_credit'
+            ? cashRefund
+            : effectiveChannel === 'store_credit'
+              ? fromCents(
+                  movementTramos
+                    .filter((tramo) => tramo.method === 'wallet')
+                    .reduce((sum, tramo) => sum + toCents(tramo.amount), 0),
+                )
+              : 0;
+        if ((dto.refund_method === 'store_credit' || walletRefund > 0) && order.customer_id) {
+          try {
+            await this.walletService.creditForRefund(
+              order.customer_id,
+              walletRefund,
+              { refund_id: completedRefund.id, order_id: orderId, user_id: userId },
+              tx,
+            );
+          } catch (error) {
+            // Billetera inactiva: se rechaza antes de escribir, así que el reembolso
+            // sigue y queda constancia. Un fallo de la base ya anuló la transacción.
+            if (!(error instanceof HttpException)) throw error;
+            walletCreditError = error;
+            this.logger.error(
+              `Failed to credit wallet for refund #${completedRefund.id} (customer=${order.customer_id}): ${error.message}`,
+            );
+          }
+        }
+
         return completedRefund;
       }, { timeout: 20_000, maxWait: 5_000 });
 
@@ -2557,48 +2594,12 @@ export class RefundFlowService {
             `${calculation.total_refund.toFixed(2)} (${calculation.is_full_refund ? 'full' : 'partial'})`,
         );
 
-        // QUI-457: If refund_method === 'store_credit', credit the customer's
-        // wallet so the refund value is actually available to them. Non-blocking
-        // because the refund row is already committed — a credit failure only
-        // means an operator alert via log; the sale refund is intact.
-        // Paso 4: vía `creditForRefund` (fila durable con reference refund;
-        // sin emisión `wallet.credited`: ver nota contable en WalletService).
-        // QUI-1397 — «Pago original» de un pago con billetera asienta el mismo
-        // saldo (2805): se acredita la parte que se pagó con ella.
-        const walletRefund =
-          dto.refund_method === 'store_credit'
-            ? cashRefund
-            : effectiveChannel === 'store_credit'
-              ? fromCents(
-                  movementTramos
-                    .filter((tramo) => tramo.method === 'wallet')
-                    .reduce((sum, tramo) => sum + toCents(tramo.amount), 0),
-                )
-              : 0;
-        if ((dto.refund_method === 'store_credit' || walletRefund > 0) && order.customer_id) {
-          try {
-            await this.walletService.creditForRefund(
-              order.customer_id,
-              walletRefund,
-              {
-                refund_id: completedRefund.id,
-                order_id: orderId,
-                user_id: userId,
-              },
-            );
-            this.logger.log(
-              `Wallet credited: customer=${order.customer_id} amount=${walletRefund} refund=#${completedRefund.id}`,
-            );
-          } catch (e) {
-            this.logger.error(
-              `Failed to credit wallet for refund #${completedRefund.id} (customer=${order.customer_id}): ${e?.message ?? e}`,
-            );
-            // Como en la cancelación: queda constancia para acreditarlo a mano.
-            await this.auditCancellationRefundIssue(
-              { id: orderId, store_id: order.store_id }, completedRefund.id,
-              channelPayments.map((p) => p.id), 'wallet_credit_failed', e,
-            );
-          }
+        // Como en la cancelación: queda constancia para acreditarlo a mano.
+        if (walletCreditError) {
+          await this.auditCancellationRefundIssue(
+            { id: orderId, store_id: order.store_id }, completedRefund.id,
+            channelPayments.map((p) => p.id), 'wallet_credit_failed', walletCreditError,
+          );
         }
 
         // Record cash register refund movement (non-blocking).

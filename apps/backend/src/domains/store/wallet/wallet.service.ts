@@ -196,20 +196,26 @@ export class WalletService {
    * `refund.completed.store_credit` (2805/2335) ya cubre la contabilidad.
    * Re-habilitar la emisión solo cuando el listener discrimine
    * `reference_type='refund'` con mapping contable aprobado.
+   *
+   * QUI-1397 — con `tx`, el abono se confirma o se deshace junto con el reembolso.
    */
   async creditForRefund(
     customerId: number,
     amount: number,
     params: { refund_id: number; order_id: number; user_id?: number },
+    tx?: Prisma.TransactionClient,
   ) {
     const wallet = await this.getOrCreateWallet(customerId);
 
-    const result = await this.walletBalance.credit(wallet.id, amount, {
+    const credit = {
       reference_type: 'refund',
       reference_id: params.refund_id,
       description: `Refund #${params.refund_id} for order #${params.order_id}`,
       created_by: params.user_id,
-    });
+    };
+    const result = tx
+      ? await this.walletBalance.creditInTransaction(tx, wallet.id, amount, credit)
+      : await this.walletBalance.credit(wallet.id, amount, credit);
 
     return { ...result, wallet_id: wallet.id };
   }

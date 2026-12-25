@@ -1053,6 +1053,47 @@ describe('QUI-1397 — devolución directa de un pago en línea', () => {
     },
   );
 
+  // Mesa de 119.000 (dos productos de 59.500) con otro pago en línea por conciliar.
+  describe.each([['sin asiento propio', false], ['asentada', true]])('mesa pagada de más, con factura %s', (_n, posted) => {
+    it.each([
+      ['el que sobra, de 119.000', 119000, 101],
+      ['el asentado, y el otro cubre toda la venta', 119000, 100],
+      ['el que sobra, de 20.000', 20000, 101],
+    ])('devolver %s; la nota crédito y la devolución de un producto lo restan una vez', async (_case, extra, returned) => {
+      const h = build({ items: WITH_SHIPPING.items });
+      if (posted) h.invoice();
+      await h.charge();
+      h.rows('payments').push({
+        ...h.rows('payments')[0], id: 101, amount: extra, transaction_id: 'tx-101',
+        gateway_response: { reconciliation_required: true, reconciliation_reason: 'table_overpaid' },
+      });
+      const before = h.balance();
+      await h.directOf(returned);
+      expect(h.balance()).toEqual(before);
+      if (!posted) {
+        h.invoice(false);
+        Object.assign(h.rows('invoices')[0], { accounting_status: 'not_applicable' });
+      }
+      await h.creditNote(0);
+      await h.returnItem(0, 'partially_refunded', true);
+      expect(h.balance()).toEqual({ banco: 59500, venta: -50000, iva: -9500 });
+    });
+  });
+
+  it('cerrada a mano antes de que la respuesta se pudiera guardar: conserva lo anotado para contabilidad', async () => {
+    const h = build();
+    await h.charge();
+    const note = { returned_charge: { amount: 119000, left_debt: false }, refund_tip_amount: 0, unbooked_amount: 5 };
+    h.processor.refundPayment.mockImplementationOnce(async () => {
+      Object.assign(h.rows('refunds')[0], { state: 'completed', gateway_response: { ...note, awaiting_gateway: true } });
+      return { success: true, status: 'succeeded', refundId: 're_9', amount: 119000, gatewayResponse: { id: 're_9' } };
+    });
+    await h.direct();
+    expect(h.rows('refunds')[0].gateway_response).toEqual({
+      ...note, gateway_reversed: true, message: null, gateway_refund_id: 're_9', gateway: { id: 're_9' },
+    });
+  });
+
   it('devolver solo la propina con el pedido debiendo no borra la deuda ni devuelve propina de más', async () => {
     const h = build({ ...SIMPLE, tip: 5000 });
     h.invoice();

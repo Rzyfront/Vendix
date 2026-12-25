@@ -47,6 +47,11 @@ import {
   MANUAL_REFUND_DELIVERY_SOURCE,
   type ManualRefundDeliveryPayload,
 } from '../../accounting/auto-entries/manual-refund-delivery.service';
+import {
+  REFUND_TIP_KEY,
+  UNBOOKED_REFUND_KEY,
+} from '../../accounting/auto-entries/manual-refund-accounting.util';
+import { RETURNED_CHARGE_KEY } from '../utils/returned-charge-parts.util';
 import { serviceBudgetBlocks, serviceOrderTxOptions } from '../../orders/utils/service-budget-cap.util';
 import type { ChargeLineTaxes } from '../interfaces/charge-line-taxes.interface';
 import { ProcessReservedPosPaymentDto } from '../dto/create-payment.dto';
@@ -1508,9 +1513,21 @@ export class PaymentGatewayService {
           });
           if (open.count > 0) return open.count;
           // Completado a mano: con la constancia, la orden avisa si salió dos veces.
+          // Lo que ese cierre anotó para la contabilidad se conserva.
+          const where = { id: claim.id, state: refunds_state_enum.completed };
+          const row = await db.refunds.findFirst({ where, select: { gateway_response: true } });
+          const saved = (row?.gateway_response ?? {}) as Prisma.JsonObject;
+          const kept = Object.fromEntries(
+            [RETURNED_CHARGE_KEY, REFUND_TIP_KEY, UNBOOKED_REFUND_KEY]
+              .filter((key) => key in saved)
+              .map((key) => [key, saved[key]]),
+          );
           const closed = await db.refunds.updateMany({
-            where: { id: claim.id, state: refunds_state_enum.completed },
-            data,
+            where,
+            data: {
+              ...data,
+              gateway_response: { ...kept, ...data.gateway_response } as Prisma.InputJsonObject,
+            },
           });
           return closed.count;
         };

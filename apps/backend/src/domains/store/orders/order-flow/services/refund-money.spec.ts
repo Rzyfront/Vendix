@@ -168,4 +168,19 @@ describe('WalletService — gate de crédito por refund (paso 4, corrección con
     expect(eventEmitter.emit).not.toHaveBeenCalled();
     expect(result).toMatchObject({ wallet_id: 8 });
   });
+
+  it('QUI-1397: con la transacción del reembolso, el abono se escribe en ella', async () => {
+    const walletBalance = { credit: jest.fn(), creditInTransaction: jest.fn().mockResolvedValue({}) };
+    const prisma = { wallets: { findFirst: jest.fn().mockResolvedValue({ id: 8, balance: 0 }) } };
+    const service = new WalletService(prisma as any, walletBalance as any, { emit: jest.fn() } as any, {} as any, {} as any);
+    const tx = {} as any;
+
+    await service.creditForRefund(21, 1000, { refund_id: 999, order_id: 1, user_id: 7 }, tx);
+
+    expect(walletBalance.creditInTransaction.mock.calls[0][0]).toBe(tx);
+    expect(walletBalance.creditInTransaction).toHaveBeenCalledWith(tx, 8, 1000, expect.objectContaining({
+      reference_type: 'refund', reference_id: 999,
+    }));
+    expect(walletBalance.credit).not.toHaveBeenCalled();
+  });
 });
