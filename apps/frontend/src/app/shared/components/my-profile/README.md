@@ -13,7 +13,7 @@ enlaza a ella.
 |---|---|---|
 | `datos` | `app-my-profile-data` | Todos los paneles |
 | `seguridad` | `app-my-profile-security` (contraseña y `auth/sessions`) | Todos |
-| `notificaciones` | `app-my-notifications` + `app-my-whatsapp` | Tienda |
+| `notificaciones` | `app-my-notifications` + `app-my-notice-rules` («Avisos a mi manera») + `app-my-whatsapp` | Tienda |
 | `panel` | Oculta hasta QUI-1392 (`MY_PANEL_SECTION_ENABLED`) | - |
 | `apariencia` | `app-my-profile-start-menu` («Inicio y menú») y `app-my-profile-appearance`, `-voice` y `-modules` | Todos; inicio y favoritos, solo tienda |
 | `asistencia` | `app-my-attendance` | Tienda que la lleva |

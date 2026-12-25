@@ -185,6 +185,7 @@ const EXCLUDED_SEND_SITES: ExcludedSite[] = [
   { file: 'domains/organization/settings/fiscal-scope-events.listener.ts', member: 'handleFiscalScopeChanged', calls: 1, reason: 'Aviso a administradores de la organización' },
   { file: 'domains/store/workflows/engine/workflow-email.service.ts', member: 'send', calls: 1, reason: 'Aviso de etapa a usuario del personal' },
   { file: 'domains/store/notifications/notification-email.service.ts', member: 'send', calls: 1, reason: 'Avisos internos y resumen al personal' },
+  { file: 'domains/store/notifications/notification-email.service.ts', member: 'sendReady', calls: 1, reason: 'Correo al personal que esperó el fin de su silencio (QUI-1395)' },
   { file: 'domains/store/notifications/notification-email.service.ts', member: 'sendWithStoreTemplate', calls: 1, reason: 'Aviso al personal con la plantilla de la tienda (QUI-1196)' },
   { file: 'domains/store/reminders/user-reminder-due.job.ts', member: 'sendEmail', calls: 1, reason: 'Recordatorio personal del usuario' },
   { file: 'domains/store/print-formats/listeners/cash-session-blind-close-email.listener.ts', member: 'send', calls: 1, reason: 'Cierre ciego de caja a los dueños' },
@@ -688,13 +689,13 @@ describe('Email send sites audit (QUI-1198)', () => {
     // mails a customer through them fails until it is classified.
     // `PqrEmailService` has no callers: it only listens to `pqr.*` events.
     const WRAPPER_CALLERS: Array<Site & { calls: number; type: string; recipient: string }> = [
-      { file: 'domains/store/notifications/notification-deliveries.job.ts', member: 'deliver', calls: 1, type: 'NotificationEmailService', recipient: 'usuario del personal (row.user_id)' },
+      { file: 'domains/store/notifications/notification-deliveries.job.ts', member: 'deliver', calls: 2, type: 'NotificationEmailService', recipient: 'usuario del personal (row.user_id)' },
       { file: 'domains/store/notifications/my-notifications.service.ts', member: '*', calls: 1, type: 'NotificationEmailService', recipient: 'el propio usuario (prueba de avisos)' },
       { file: 'domains/store/notifications/flows/notification-flows.service.ts', member: 'sendEmailTest', calls: 2, type: 'NotificationEmailService', recipient: 'el propio usuario (prueba del flujo)' },
       { file: 'domains/store/workflows/engine/workflow-outbox.dispatcher.ts', member: '*', calls: 1, type: 'WorkflowEmailService', recipient: 'usuarios del personal de la etapa' },
     ];
     const found = [
-      ...findFieldCalls('NotificationEmailService', 'send', ['domains/store/notifications/notification-email.service.ts']),
+      ...findFieldCalls('NotificationEmailService', 'send|sendReady', ['domains/store/notifications/notification-email.service.ts']),
       ...findFieldCalls('WorkflowEmailService', 'send', ['domains/store/workflows/engine/workflow-email.service.ts']),
     ];
 

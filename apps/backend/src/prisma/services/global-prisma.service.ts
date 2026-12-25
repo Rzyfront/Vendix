@@ -1051,6 +1051,12 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.user_reminders;
   }
 
+  // QUI-1395 — a held e-mail goes out only if its step is still open (cron
+  // without store context; filtered by store_id explicitly).
+  get workflow_tasks() {
+    return this.baseClient.workflow_tasks;
+  }
+
   // Subscription / SaaS billing models — global access (no tenant scope)
   // because SaaS billing operations cross stores (cron jobs, listeners,
   // platform-level webhook reconciliation, etc.).
