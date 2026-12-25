@@ -974,7 +974,7 @@ export function createCrmTaskCampaignTools(
           'enviar la campaña',
           error,
           code === 'CRM_CAMPAIGN_006'
-            ? 'La persona conecta el canal en Integraciones → Canales y luego se envía.'
+            ? 'La persona conecta el canal en Configuración → Conectores y luego se envía.'
             : code === 'CRM_CAMPAIGN_008'
               ? 'Una campaña prediseñada se lanza desde la pantalla de campañas, con «Lanzar campaña».'
               : 'Si el costo cambió, vuelve a leerlo con list_crm_campaigns y pide la aprobación otra vez.',

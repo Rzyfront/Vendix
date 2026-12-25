@@ -42,6 +42,12 @@ export interface StoreWhatsappView {
   available: boolean;
   enabled: boolean;
   blocked: boolean;
+  /** Owners and administrators can ask about the store in the chat. */
+  assistant_available: boolean;
+  assistant_enabled: boolean;
+  /** They can also approve changes in the chat. */
+  approvals_available: boolean;
+  approvals_enabled: boolean;
   usage: { period_start: string; messages: number; monthly_limit: number; limit_reached: boolean };
 }
 
@@ -99,6 +105,11 @@ export class VendixWhatsappService {
 
   setStore(enabled: boolean): Observable<StoreWhatsappView> {
     return this.data(this.http.patch<{ data: StoreWhatsappView }>(`${this.url}/store`, { enabled }));
+  }
+
+  /** What the store allows in the chat: asking, and approving changes. */
+  setChat(option: 'assistant' | 'approvals', enabled: boolean): Observable<StoreWhatsappView> {
+    return this.data(this.http.patch<{ data: StoreWhatsappView }>(`${this.url}/store/${option}`, { enabled }));
   }
 
   people(): Observable<ConnectedPerson[]> {

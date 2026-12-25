@@ -5,7 +5,7 @@ import { EmailChannelSettingsModalComponent } from '../../../customers/crm/inbox
 import { SettingRowComponent } from '../components/setting-row.component';
 import { SettingsGroupComponent } from '../components/settings-group.component';
 
-/** Canales › Correo: the same window the Bandeja opens. */
+/** Conectores › Correo de la Bandeja: the same window the Bandeja opens. */
 @Component({
   selector: 'app-inbox-email-page',
   standalone: true,

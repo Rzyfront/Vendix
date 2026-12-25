@@ -525,7 +525,7 @@ describe('NotificationsEventsListener — CRM SMS spend cap', () => {
       10,
       'crm_sms_spend_limit_reached',
       'Tope de SMS alcanzado',
-      'Los SMS de este mes se pausaron: se usaron 19.995 USD (20 USD). Sube el tope en Integraciones → Canales para seguir enviando.',
+      'Los SMS de este mes se pausaron: se usaron 19.995 USD (20 USD). Sube el tope en Configuración → Conectores → Mensajes (SMS) para seguir enviando.',
       { channel_id: 7, period_start: '2026-10-01', limit: 20, used: 19.995 },
     );
   });

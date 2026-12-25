@@ -1,5 +1,5 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
-import { provideHttpClient } from '@angular/common/http';
+import { HttpErrorResponse, provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, convertToParamMap, provideRouter } from '@angular/router';
@@ -1036,6 +1036,142 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
         expect(whatsappCheckoutSpy.calls.mostRecent().args[0]).toEqual(
           jasmine.objectContaining({ shipping_method_id: 3, shipping_rate_id: 33 }),
         );
+      });
+
+      /**
+       * QUI-1373 — Como comprador en línea, si la tienda cambia la tarifa mientras
+       * pago, quiero ver el envío nuevo y confirmar, no un rechazo que se repite.
+       */
+      describe('la tarifa cambió mientras pagaba', () => {
+        const rejection = (error_code: string, details?: object) =>
+          throwError(() => new HttpErrorResponse({
+            status: 400,
+            error: { error_code, details, message: 'La tarifa de envío seleccionada ya no cubre tu dirección' },
+          }));
+        /** La cotización real, con las opciones que da la tienda. */
+        const quoteWith = (options: object[]) => {
+          refreshQuote.and.callThrough();
+          return spyOn(TestBed.inject(CartService), 'getShippingEstimates').and.returnValue(of(options));
+        };
+        const option = (id: number, cost: number) => ({
+          id, cost, method_id: id === 21 ? 2 : 3, method_type: 'delivery', method_name: `Envío ${id}`,
+        });
+        const atConfirm = async () => {
+          await setup({ shipping: true });
+          cmp.selected_payment_method_id.set(3);
+          cmp.step.set(cmp.confirmStep);
+          cmp.shipping_cost.set(5000);
+        };
+        /** La tienda ahora ofrece otra tarifa. */
+        const newRate = async (key: string) => {
+          expect(cmp.selected_shipping_option_id).toBeNull();
+          expect(cmp.is_submitting()).toBeTrue();
+          cmp.selected_shipping_method_id = 3;
+          cmp.selected_shipping_option_id = 33;
+          cmp.shipping_cost.set(9000);
+          quoteKey().set(key);
+        };
+
+        it('recotiza sola, muestra el pago con el envío nuevo y la siguiente confirmación lo lleva', async () => {
+          await atConfirm();
+          refreshQuote.and.callFake(newRate);
+          checkoutSpy.and.returnValue(rejection('ECOM_CHECKOUT_003'));
+          cmp.placeOrder();
+          await settle();
+
+          expect(refreshQuote).toHaveBeenCalledOnceWith(addressKey() as never);
+          expect(cmp.step()).toBe(cmp.paymentStep);
+          expect(cmp.shipping_cost()).toBe(9000);
+          expect(cmp.is_submitting()).toBeFalse();
+          expect(cmp.error_message()).toContain('El envío cambió mientras pagabas');
+
+          cmp.placeOrder();
+          expect(checkoutSpy.calls.mostRecent().args[0].shipping_rate_id).toBe(33);
+        });
+
+        it('solo subió el costo: conserva la tarifa elegida, muestra el valor nuevo y la siguiente confirmación lo lleva', async () => {
+          await atConfirm();
+          quoteWith([option(33, 4000), option(21, 9000)]);
+          checkoutSpy.and.returnValue(rejection('ECOM_CHECKOUT_003', {
+            shipping_rate_id: 21, shipping_cost: 9000, products_gross: 10000,
+          }));
+          cmp.placeOrder();
+          expect(checkoutSpy.calls.mostRecent().args[0].quoted_shipping_cost).toBe(5000);
+          await settle();
+
+          expect(cmp.selected_shipping_option_id).toBe(21);
+          expect(cmp.shipping_cost()).toBe(9000);
+          expect(cmp.step()).toBe(cmp.paymentStep);
+          expect(cmp.error_message()).toContain('El envío cambió mientras pagabas');
+
+          cmp.selected_payment_method_id.set(3);
+          cmp.placeOrder();
+          expect(checkoutSpy.calls.mostRecent().args[0]).toEqual(
+            jasmine.objectContaining({ shipping_rate_id: 21, quoted_shipping_cost: 9000 }),
+          );
+        });
+
+        it('carrito con precio viejo: recotiza con el valor vigente y no repite el rechazo', async () => {
+          await atConfirm();
+          cmp.shipping_cost.set(0);
+          // La cotización sigue diciendo «gratis»: manda lo que el servidor cobra.
+          const estimates = quoteWith([option(21, 0)]);
+          checkoutSpy.and.returnValue(rejection('ECOM_CHECKOUT_003', {
+            shipping_rate_id: 21, shipping_cost: 9000, products_gross: 48000,
+          }));
+          cmp.placeOrder();
+          await settle();
+
+          expect(estimates.calls.mostRecent().args[1]).toBe(48000);
+          expect(cmp.shipping_cost()).toBe(9000);
+          expect(cmp.shipping_options()[0].cost).toBe(9000);
+          cmp.selected_payment_method_id.set(3);
+          cmp.placeOrder();
+          expect(checkoutSpy.calls.mostRecent().args[0].quoted_shipping_cost).toBe(9000);
+        });
+
+        it('misma tarifa al mismo costo: no dice que el envío cambió', async () => {
+          await atConfirm();
+          quoteWith([option(21, 5000)]);
+          checkoutSpy.and.returnValue(rejection('ECOM_CHECKOUT_003'));
+          cmp.placeOrder();
+          await settle();
+          expect(cmp.error_message()).toContain('No pudimos confirmar este envío');
+          expect(cmp.error_message()).not.toContain('El envío cambió');
+        });
+
+        it('si ya no hay envío a esa dirección, vuelve a la entrega y lo dice', async () => {
+          await atConfirm();
+          refreshQuote.and.callFake(async () => cmp.shipping_coverage.set('none'));
+          checkoutSpy.and.returnValue(rejection('ECOM_CHECKOUT_003'));
+          cmp.placeOrder();
+          await settle();
+          expect(cmp.step()).toBe(1);
+          expect(cmp.error_message()).toContain('No hay envío a domicilio para esta dirección');
+        });
+
+        it('un rechazo por otra cosa no recotiza ni mueve al comprador', async () => {
+          await atConfirm();
+          checkoutSpy.and.returnValue(rejection('ECOM_CART_003'));
+          cmp.placeOrder();
+          await settle();
+          expect(refreshQuote).not.toHaveBeenCalled();
+          expect(cmp.step()).toBe(cmp.confirmStep);
+          expect(cmp.selected_shipping_option_id).toBe(21);
+        });
+
+        it('el pedido directo por WhatsApp también recotiza, y la tarifa borrada cuenta igual', async () => {
+          await setup({ shipping: true });
+          refreshQuote.and.callFake(newRate);
+          whatsappCheckoutSpy.and.returnValue(rejection('ORD_SHIP_RATE_MISMATCH_001'));
+          cmp.shipping_cost.set(5000);
+          cmp.continueViaWhatsapp();
+          expect(whatsappCheckoutSpy.calls.mostRecent().args[0].quoted_shipping_cost).toBe(5000);
+          await settle();
+          expect(refreshQuote).toHaveBeenCalledTimes(1);
+          expect(openSpy).not.toHaveBeenCalled();
+          expect(cmp.error_message()).toContain('El envío cambió mientras pagabas');
+        });
       });
 
       it('r4 m1 · cotización al día: no recotiza', async () => {

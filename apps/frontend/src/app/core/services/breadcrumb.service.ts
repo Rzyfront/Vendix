@@ -1285,10 +1285,10 @@ export class BreadcrumbService {
       icon: 'plug',
     },
     {
-      path: '/admin/integrations/channels',
-      title: 'Canales',
-      parent: 'Integraciones',
-      icon: 'message-circle',
+      path: '/admin/integrations/connectors',
+      title: 'Conectores',
+      parent: 'Configuración',
+      icon: 'plug',
     },
 
     // Analytics
