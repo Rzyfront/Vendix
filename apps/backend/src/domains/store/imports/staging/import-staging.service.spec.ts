@@ -868,6 +868,9 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     );
     await asUser(AUTHOR, () => w.staging.moveTable(run.public_id, tableId, { revision: run.revision + 1, target_key: null }));
     expect(w.db.rows('import_tables', { id: tableId })[0].status).toBe('skipped');
+    // Revisar has to tell it from a table that loads: its rows and its module stay (u5-03a).
+    const left = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+    expect(left.tables[0]).toMatchObject({ left_out: true });
   });
 
   it('«Importar esta hoja»: una tabla ignorada recibe destino y vuelve al análisis', async () => {

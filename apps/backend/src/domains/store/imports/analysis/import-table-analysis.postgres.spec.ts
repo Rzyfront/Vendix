@@ -1420,7 +1420,9 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     const view = await review(a, run);
     expect(view).toMatchObject({ can_confirm: true, confirm_mode: 'load' });
     // The screen writes the name of that kind.
-    expect(view.tables[2]).toMatchObject({ unsupported_kind: 'hidden_sheet', target: null });
+    expect(view.tables[2]).toMatchObject({ unsupported_kind: 'hidden_sheet', target: null, received_rows: 30 });
+    // Only of what is not loaded: the rest has its `counts` (u5-03a).
+    expect((view.tables as Row[]).map((t) => t.received_rows)).toEqual([undefined, 100, 30]);
     expect(IMPORT_UNSUPPORTED_LABELS.hidden_sheet).toBe('Hoja oculta');
   });
 
