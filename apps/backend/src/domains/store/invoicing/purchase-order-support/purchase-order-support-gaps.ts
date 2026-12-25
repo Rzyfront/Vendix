@@ -65,6 +65,15 @@ export interface SupportCandidateDraft {
   items?: SupportCandidateItem[] | null;
 }
 
+/**
+ * Anexo del documento soporte (DSAJ25a, DSAJ25b): con estos tipos la DIAN
+ * rechaza y el número ya se gastó. Son los mismos que excluye Super Admin.
+ */
+const REJECTED_DOCUMENT_TYPES: Record<string, string> = {
+  '13': 'cédula',
+  '48': 'PPT',
+};
+
 const blank = (v: unknown): boolean =>
   v == null || (typeof v === 'string' && v.trim() === '');
 
@@ -92,11 +101,19 @@ export function computeSupportGaps(input: {
     });
   }
 
+  const document_type = resolveIdentificationType(supplier.document_type)?.code;
   if (blank(supplier.document_type)) {
     gaps.push({
       code: 'SUPPLIER_DOCUMENT_TYPE_REQUIRED',
       field: 'supplier.document_type',
       label: 'El proveedor no tiene tipo de documento',
+      target: 'supplier',
+    });
+  } else if (document_type && REJECTED_DOCUMENT_TYPES[document_type]) {
+    gaps.push({
+      code: 'SUPPLIER_DOCUMENT_TYPE_REQUIRED',
+      field: 'supplier.document_type',
+      label: `La DIAN no acepta ${REJECTED_DOCUMENT_TYPES[document_type]} en el documento soporte: usa el NIT del RUT del proveedor`,
       target: 'supplier',
     });
   }
@@ -108,10 +125,7 @@ export function computeSupportGaps(input: {
       target: 'supplier',
     });
   }
-  if (
-    resolveIdentificationType(supplier.document_type)?.code === '31' &&
-    blank(supplier.verification_digit)
-  ) {
+  if (document_type === '31' && blank(supplier.verification_digit)) {
     gaps.push({
       code: 'SUPPLIER_VERIFICATION_DIGIT_REQUIRED',
       field: 'supplier.verification_digit',

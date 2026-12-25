@@ -76,7 +76,9 @@ describe('InvoicingService support adjustment notes', () => {
           invoice_type: 'support_document',
           status: 'accepted',
           cufe: 'original-cuds',
+          total_amount: 1000,
         }),
+        aggregate: jest.fn().mockResolvedValue({ _sum: { total_amount: null } }),
         create: jest.fn().mockImplementation(({ data }) => ({
           id: 200,
           invoice_number: data.invoice_number,
@@ -303,6 +305,196 @@ describe('InvoicingService support adjustment notes', () => {
       }),
     );
     expect(result.related_invoice_id).toBe(100);
+  });
+
+  // QUI-1382
+  describe('datos propios del documento soporte', () => {
+    const original = {
+      id: 100,
+      invoice_number: 'DS100',
+      invoice_type: 'support_document',
+      status: 'accepted',
+      cufe: 'original-cuds',
+      total_amount: 1000,
+      expense_account_code: '519595',
+    };
+    const document: CreateInvoiceDto = {
+      ...dto,
+      invoice_type: 'support_document',
+      related_invoice_id: undefined,
+    };
+    const concept = {
+      id: 7,
+      code: 'RF',
+      name: 'Servicios',
+      withholding_type: 'retefuente',
+      account_code: null,
+      rate: 0.04,
+      min_uvt_threshold: 0,
+      official_code: null,
+      official_since: null,
+    };
+    const run = (service: InvoicingService, body: CreateInvoiceDto) =>
+      RequestContextService.run(requestContext, () => service.create(body));
+
+    it('guarda las retenciones elegidas sin contarlas todavía en la declaración', async () => {
+      const persistWithholdingLines = jest.fn();
+      const { service, prisma } = createService({
+        prisma: { withholding_concepts: { findMany: jest.fn().mockResolvedValue([concept]) } },
+        withholdingFlow: { persistWithholdingLines },
+      });
+      await run(service, { ...document, withholding_concept_ids: [7] });
+      const { data } = prisma.invoices.create.mock.calls[0][0];
+      expect(data.supplier_withholdings).toEqual([
+        expect.objectContaining({ concept_id: 7, base: 1000, amount: 40, name: 'Servicios' }),
+      ]);
+      expect(Number(data.withholding_amount)).toBe(40);
+      expect(persistWithholdingLines).not.toHaveBeenCalled();
+    });
+
+    it('un concepto de otra tienda no gasta número', async () => {
+      const { service, generator } = createService({
+        prisma: { withholding_concepts: { findMany: jest.fn().mockResolvedValue([]) } },
+      });
+      await expect(
+        run(service, { ...document, withholding_concept_ids: [7] }),
+      ).rejects.toMatchObject({ errorCode: 'INVOICING_WITHHOLDING_002' });
+      expect(generator.generateNextNumber).not.toHaveBeenCalled();
+    });
+
+    it('un valor retenido sin concepto no se acepta ni gasta número', async () => {
+      const { service, generator } = createService();
+      await expect(
+        run(service, { ...document, withholding_amount: 100 }),
+      ).rejects.toMatchObject({ errorCode: 'INVOICING_WITHHOLDING_002' });
+      expect(generator.generateNextNumber).not.toHaveBeenCalled();
+    });
+
+    it('la nota de ajuste lleva la cuenta del original', async () => {
+      const { service, prisma } = createService();
+      prisma.invoices.findFirst.mockResolvedValue(original);
+      await run(service, dto);
+      expect(prisma.invoices.create.mock.calls[0][0].data.expense_account_code).toBe('519595');
+    });
+
+    it('entre todas las notas no se ajusta más que el total del original', async () => {
+      const { service, prisma, generator } = createService();
+      prisma.invoices.findFirst.mockResolvedValue(original);
+      prisma.invoices.aggregate = jest
+        .fn()
+        .mockResolvedValue({ _sum: { total_amount: 600 } });
+      await expect(run(service, dto)).rejects.toMatchObject({
+        errorCode: 'INVOICING_VALIDATE_001',
+      });
+      expect(generator.generateNextNumber).not.toHaveBeenCalled();
+    });
+
+    describe('corregir un rechazado', () => {
+      const rejected = {
+        ...original,
+        status: 'rejected',
+        supplier_id: supplier.id,
+        issue_date: new Date('2026-06-09T00:00:00.000Z'),
+        invoice_items: [],
+        invoice_taxes: [],
+      };
+      const setup = (claimed: number, in_flight: unknown = null) => {
+        const { service, prisma, generator } = createService();
+        prisma.invoice_items = { ...prisma.invoice_items, deleteMany: jest.fn() };
+        prisma.invoice_taxes = { ...prisma.invoice_taxes, deleteMany: jest.fn() };
+        prisma.fiscal_transmissions = { findFirst: jest.fn().mockResolvedValue(in_flight) };
+        prisma.$transaction = jest.fn((run: any) => run(prisma));
+        prisma.invoices.findFirst.mockResolvedValue(rejected);
+        prisma.invoices.updateMany = jest.fn().mockResolvedValue({ count: claimed });
+        prisma.invoices.update = jest.fn().mockResolvedValue(rejected);
+        const correct = (
+          options?: { correct_support?: boolean },
+          body: Record<string, unknown> = { notes: 'corregido' },
+        ) =>
+          RequestContextService.run(requestContext, () =>
+            service.update(100, body as any, options),
+          );
+        return { prisma, generator, correct };
+      };
+
+      it('conserva el número y descarta el PDF anterior', async () => {
+        const { prisma, generator, correct } = setup(1);
+        await correct({ correct_support: true });
+        expect(prisma.invoices.updateMany).toHaveBeenCalledWith({
+          where: { id: 100, status: 'rejected' },
+          data: expect.objectContaining({ pdf_url: null }),
+        });
+        expect(prisma.invoices.update.mock.calls[0][0].data.invoice_number).toBeUndefined();
+        expect(generator.generateNextNumber).not.toHaveBeenCalled();
+      });
+
+      it('no pisa el documento si cambió mientras se corregía', async () => {
+        const { prisma, correct } = setup(0);
+        await expect(correct({ correct_support: true })).rejects.toMatchObject({
+          errorCode: 'INVOICING_REJECTED_CORRECTION_001',
+        });
+        expect(prisma.invoices.update).not.toHaveBeenCalled();
+      });
+
+      it('no guarda nada si hay un envío en curso', async () => {
+        const { prisma, correct } = setup(1, { id: 800 });
+        await expect(correct({ correct_support: true })).rejects.toMatchObject({
+          errorCode: 'FISCAL_SEND_IN_PROGRESS',
+        });
+        expect(prisma.invoices.update).not.toHaveBeenCalled();
+      });
+
+      it('quitar el IVA borra el impuesto guardado', async () => {
+        const { prisma, correct } = setup(1);
+        await correct(
+          { correct_support: true },
+          { items: [{ description: 'Flete', quantity: 1, unit_price: 1000, tax_amount: 0 }] },
+        );
+        expect(prisma.invoice_taxes.deleteMany).toHaveBeenCalledWith({
+          where: { invoice_id: 100 },
+        });
+        const { data } = prisma.invoices.update.mock.calls[0][0];
+        expect(Number(data.tax_amount)).toBe(0);
+        expect(Number(data.total_amount)).toBe(1000);
+        expect(data.invoice_taxes).toBeUndefined();
+      });
+
+      it('con el mes anterior cerrado se corrige con la fecha de hoy', async () => {
+        const { prisma, correct } = setup(1);
+        // Junio de 2026, el mes del documento, está cerrado.
+        prisma.fiscal_periods.findFirst.mockImplementation(({ where }: any) => {
+          const day = JSON.stringify(where);
+          return Promise.resolve(
+            day.includes('2026-06') ? { id: 1, name: 'Junio', status: 'closed' } : null,
+          );
+        });
+        await expect(correct({ correct_support: true })).rejects.toBeDefined();
+        await correct(
+          { correct_support: true },
+          { issue_date: '2026-07-10', notes: 'corregido' },
+        );
+        expect(prisma.invoices.update).toHaveBeenCalledTimes(1);
+      });
+
+      it('si nació de una orden de compra no cambia de proveedor', async () => {
+        const { prisma, correct } = setup(1);
+        prisma.invoices.findFirst.mockResolvedValue({ ...rejected, purchase_order_id: 9 });
+        await expect(
+          correct({ correct_support: true }, { supplier_id: 51 }),
+        ).rejects.toMatchObject({ errorCode: 'INVOICING_VALIDATE_001' });
+        expect(prisma.invoices.update).not.toHaveBeenCalled();
+        await correct({ correct_support: true }, { supplier_id: supplier.id });
+        expect(prisma.invoices.update).toHaveBeenCalledTimes(1);
+      });
+
+      it('la edición normal sigue sin tocar un rechazado', async () => {
+        const { prisma, correct } = setup(1);
+        await expect(correct()).rejects.toMatchObject({
+          errorCode: 'INVOICING_REJECTED_CORRECTION_001',
+        });
+        expect(prisma.invoices.update).not.toHaveBeenCalled();
+      });
+    });
   });
 
   describe('findAll retry_status', () => {

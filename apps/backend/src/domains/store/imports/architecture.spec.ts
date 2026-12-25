@@ -633,6 +633,8 @@ const NOT_BULK: Record<string, string> = {
     CREDENTIAL,
   'domains/store/invoicing/dian-config/dian-config.controller.ts#SuperAdminCertificatesPendingController.uploadIssuedCertificate':
     CREDENTIAL,
+  'domains/store/invoicing/invoicing.controller.ts#InvoicingController.uploadSupplierAttachment':
+    MEDIA_OR_ATTACHMENT,
   'domains/store/invoicing/resolutions/resolutions.controller.ts#ResolutionsController.create':
     SINGLE_RECORD,
   'domains/store/invoicing/resolutions/resolutions.controller.ts#ResolutionsController.update':
