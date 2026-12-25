@@ -1,11 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { createHash } from 'crypto';
-import { resolveStoreTimezoneOrDefault } from '../../../../common/utils/store-timezone.util';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { VendixWhatsappAccessService } from '../../../../vendix-whatsapp/assistant/vendix-whatsapp-access.service';
 import { VendixWhatsappSenderService } from '../../../../vendix-whatsapp/sender/vendix-whatsapp-sender.service';
 import { NotificationsService } from '../../notifications/notifications.service';
-import { quietUntil } from '../../notifications/vendix-whatsapp/quiet-hours.util';
+import { NoticeSilenceService } from '../../notifications/silence/notice-silence.service';
 import { CHOICE } from '../../vendix-whatsapp-assistant/assistant-commands';
 import { isHidden, safeReply } from '../../vendix-whatsapp-assistant/safe-reply';
 import { MCP_CHANGES_PATH } from '../mcp.constants';
@@ -37,6 +36,7 @@ export class McpChangeNoticesService {
     private readonly notifications: NotificationsService,
     private readonly access: VendixWhatsappAccessService,
     private readonly sender: VendixWhatsappSenderService,
+    private readonly silence: NoticeSilenceService,
   ) {}
 
   async pending(change: PendingChangeNotice, now = new Date()): Promise<void> {
@@ -80,8 +80,8 @@ export class McpChangeNoticesService {
       orderBy: { id: 'desc' },
     });
     if (!link || !(await this.canUseWhatsapp(user_id, store_id))) return;
-    const timezone = await resolveStoreTimezoneOrDefault(this.prisma, store_id);
-    if (quietUntil(link, timezone, now)) return;
+    // Vence en 30 minutos: no se guarda para después del silencio.
+    if (await this.silence.whatsappSilentUntil(store_id, link, now)) return;
     const recent = await this.prisma.platform_whatsapp_messages.count({
       where: {
         direction: 'inbound',

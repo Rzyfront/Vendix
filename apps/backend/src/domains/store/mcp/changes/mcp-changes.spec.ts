@@ -24,6 +24,7 @@ import { VendixWhatsappAccessService } from '../../../../vendix-whatsapp/assista
 import { VendixWhatsappSenderService } from '../../../../vendix-whatsapp/sender/vendix-whatsapp-sender.service';
 import { ApiKeyAuthService } from '../../integrations/api-keys/api-key-auth.service';
 import { NotificationsService } from '../../notifications/notifications.service';
+import { NoticeSilenceService } from '../../notifications/silence/notice-silence.service';
 import { OrdersService } from '../../orders/orders.service';
 import { SettingsService } from '../../settings/settings.service';
 import { SubscriptionGateConfig } from '../../subscriptions/config/subscription-gate.config';
@@ -83,6 +84,7 @@ describe('cambios que propone una IA externa', () => {
   let bell: jest.Mock;
   let whatsapp: jest.Mock;
   let whatsapp_on: boolean;
+  let silent_until: Date | null;
   let audit: jest.Mock;
   let secret: string;
   let clients: Client[];
@@ -104,6 +106,7 @@ describe('cambios que propone una IA externa', () => {
     bell = jest.fn();
     whatsapp = jest.fn();
     whatsapp_on = false;
+    silent_until = null;
     audit = jest.fn();
     clients = [];
 
@@ -188,6 +191,7 @@ describe('cambios que propone una IA externa', () => {
           useValue: { canAsk: async () => whatsapp_on, approvalsOn: async () => whatsapp_on },
         },
         { provide: VendixWhatsappSenderService, useValue: { reply: whatsapp } },
+        { provide: NoticeSilenceService, useValue: { whatsappSilentUntil: async () => silent_until } },
         { provide: SubscriptionAccessService, useValue: { canUseModule: async () => plan } },
         { provide: SubscriptionGateConfig, useValue: { isEnforce: () => true } },
       ],
@@ -510,6 +514,7 @@ describe('cambios que propone una IA externa', () => {
       ['no lo tiene conectado', () => (world.rows.platform_whatsapp_links[0].status = 'closed')],
       ['pidió no recibir', () => (world.rows.platform_whatsapp_links[0].opted_out_at = new Date())],
       ['la tienda no aprueba por ahí', () => (whatsapp_on = false)],
+      ['está en horario sin molestar', () => (silent_until = new Date())],
       ['no escribió en 24 horas', () => (world.rows.platform_whatsapp_messages[0].created_at = new Date(0))],
       ['trae un dato que allá se oculta', () => (product.name = 'Café de ana@correo.co')],
     ])('%s: no se le escribe, y queda en Vendix', async (_label, change) => {

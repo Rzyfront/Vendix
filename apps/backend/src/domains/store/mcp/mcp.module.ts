@@ -5,6 +5,7 @@ import { PrismaModule } from '../../../prisma/prisma.module';
 import { ApiKeysModule } from '../integrations/api-keys/api-keys.module';
 import { VendixWhatsappModule } from '../../../vendix-whatsapp/vendix-whatsapp.module';
 import { NotificationsModule } from '../notifications/notifications.module';
+import { NoticeSilenceModule } from '../notifications/silence/notice-silence.module';
 import { OrdersModule } from '../orders/orders.module';
 import { SettingsModule } from '../settings/settings.module';
 import { WithholdingTaxModule } from '../withholding-tax/withholding-tax.module';
@@ -33,6 +34,7 @@ import { McpSettingsService } from './settings/mcp-settings.service';
     EmailModule,
     ApiKeysModule,
     NotificationsModule,
+    NoticeSilenceModule,
     OrdersModule,
     SettingsModule,
     WithholdingTaxModule,
