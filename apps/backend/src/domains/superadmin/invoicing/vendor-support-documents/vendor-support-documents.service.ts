@@ -652,10 +652,16 @@ export class VendorSupportDocumentsService {
       },
     );
 
-    // Solo se reversa lo que la aprobación alcanzó a contabilizar.
+    // Solo se reversa lo que se alcanzó a contabilizar. Un asiento que entre
+    // después (aprobación en curso o reintento) se reversa solo al registrarse:
+    // `AutoEntryService.reverseVoidedSupportDocument`.
+    const was_paid = voided?.status === 'paid';
     if (
-      voided?.status === 'approved' &&
-      (await this.findEntry(ctx.organization_id, 'expense.approved', id))
+      voided &&
+      voided.status !== 'pending' &&
+      ((await this.findEntry(ctx.organization_id, 'expense.approved', id)) ||
+        (was_paid &&
+          (await this.findEntry(ctx.organization_id, 'expense.paid', id))))
     ) {
       await this.postEntry('expense.cancelled', {
         expense_id: id,
@@ -664,6 +670,7 @@ export class VendorSupportDocumentsService {
         amount: Number(voided.total),
         user_id: userId ?? undefined,
         expense_kind: EXPENSE_KIND,
+        support_document_paid: was_paid,
       });
     }
     return this.present(id, ctx.organization_id);

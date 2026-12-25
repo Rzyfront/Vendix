@@ -18,16 +18,18 @@ import {
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
-/** Códigos DIAN del documento del proveedor (tabla 13.2.1 del anexo). */
+/**
+ * Tabla 16.2.1 del anexo del documento soporte. Un residente solo se identifica
+ * con NIT; los demás son de no residentes. La cédula ('13') y el PPT ('48') no
+ * están: la DIAN los rechaza (DSAJ25a, DSAJ25b).
+ */
 export const VENDOR_DOCUMENT_TYPES = [
   '31', // NIT
-  '13', // Cédula de ciudadanía
   '22', // Cédula de extranjería
   '21', // Tarjeta de extranjería
   '41', // Pasaporte
   '42', // Documento de identificación extranjero
   '47', // PEP
-  '48', // PPT
   '50', // NIT de otro país
 ] as const;
 

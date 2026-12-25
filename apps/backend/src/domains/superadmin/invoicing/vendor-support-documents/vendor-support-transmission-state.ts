@@ -107,7 +107,9 @@ export function vendorSupportActions(
       outcome === 'uncertain')
   ) {
     void_block = outcome;
-  } else if (status === 'paid') {
+  } else if (status === 'paid' && outcome !== 'rejected') {
+    // Rechazado y pagado sí se anula: si el error está en un valor, es la única
+    // forma de corregirlo. Se reversan la compra y su pago.
     void_block = 'paid';
   }
   const retryable =

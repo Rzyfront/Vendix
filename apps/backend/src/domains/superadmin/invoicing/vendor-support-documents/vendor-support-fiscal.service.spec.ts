@@ -584,6 +584,34 @@ describe('VendorSupportFiscalService', () => {
     expect((await service.getConfig()).credentials_ready).toBe(ready);
   });
 
+  it.each([
+    ['NIT en Colombia', '31', 'CO', true],
+    ['pasaporte con dirección en Colombia', '41', 'CO', false],
+    ['NIT de otro país', '50', 'US', false],
+  ])('residencia: %s', (_name, type, country, resident) => {
+    const { service } = createService();
+    const data = service.buildProviderData(
+      {
+        ...fullDoc,
+        vendor_document_type: type,
+        vendor_country_code: country,
+      } as any,
+      'DSP101',
+    );
+    expect(data.support_seller).toEqual({ resident });
+  });
+
+  it('una compra anterior a la resolución no se envía y explica qué corregir', async () => {
+    const { service, mocks } = createService({
+      doc: { ...fullDoc, issue_date: new Date('2025-12-31T00:00:00.000Z') },
+    });
+    await expect(service.transmit(42, { manual: true })).rejects.toThrow(
+      /anterior al inicio de la resolución/,
+    );
+    expect(mocks.fiscalTransmissions.create).not.toHaveBeenCalled();
+    expect(mocks.dianProvider.sendSupportDocument).not.toHaveBeenCalled();
+  });
+
   it('declara los datos reales del proveedor, los ítems y el pago elegidos', () => {
     const { service } = createService();
     const data = service.buildProviderData(fullDoc as any, 'DSP101');

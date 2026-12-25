@@ -28,6 +28,7 @@ import {
   VendorSupportItem,
   hasCompleteVendorData,
   invalidDocument,
+  isResidentVendor,
   vendorSupportLines,
 } from './vendor-support-document.rules';
 import {
@@ -781,6 +782,7 @@ export class VendorSupportFiscalService {
             .invoice_number;
         this.assertNumberInResolution(document_number, control);
         const provider_data = this.buildProviderData(doc, document_number);
+        this.assertDateInResolution(provider_data.issue_date, control);
         const sent = {
           request_hash: this.hash(provider_data),
           transmission_status: 'submitted',
@@ -833,6 +835,19 @@ export class VendorSupportFiscalService {
         );
       }
       throw error;
+    }
+  }
+
+  /** DSAD09a: la DIAN rechaza una fecha anterior a la de la autorización. */
+  private assertDateInResolution(
+    issue_date: string,
+    control: ProviderInvoiceData['control'],
+  ): void {
+    const start = control?.authorization_start_date;
+    if (start && issue_date < start) {
+      invalidDocument(
+        `La fecha de la compra (${issue_date}) es anterior al inicio de la resolución (${start}). Corrígela antes de enviar.`,
+      );
     }
   }
 
@@ -1014,7 +1029,7 @@ export class VendorSupportFiscalService {
           country_code: doc.vendor_country_code,
           postal_code: doc.vendor_postal_code ?? undefined,
         },
-        support_seller: { resident: doc.vendor_country_code === 'CO' },
+        support_seller: { resident: isResidentVendor(doc) },
       }),
       subtotal_amount: this.money(subtotal),
       discount_amount: '0.00',

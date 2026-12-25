@@ -15473,7 +15473,9 @@ model vendor_support_documents {
   paid_journal_entry     accounting_entries? @relation("vendor_doc_paid_entry", fields: [paid_journal_entry_id], references: [id], onDelete: SetNull)
   created_by_user        users?              @relation("vendor_doc_created_by", fields: [created_by_user_id], references: [id], onDelete: SetNull)
 
-  @@unique([organization_id, vendor_nit, invoice_number], map: "vendor_support_documents_org_nit_invoice_key")
+  // Una sola compra viva por proveedor y referencia: índice único PARCIAL
+  // `vendor_support_documents_org_nit_invoice_live_key` (status <> 'void'), que
+  // vive solo en la migración 20270601090100. Un anulado libera su referencia.
   @@index([organization_id, status])
   @@index([organization_id, issue_date])
 }

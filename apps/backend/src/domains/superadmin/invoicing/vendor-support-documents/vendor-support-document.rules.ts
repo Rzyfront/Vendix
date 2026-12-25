@@ -4,6 +4,7 @@ import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import { PLATFORM_TIMEZONE } from '../../../../common/constants/platform-fiscal.constants';
 import { localDateString } from '../../../../common/utils/store-timezone.util';
 import { computeNitDv } from '../../../../common/utils/nit.util';
+import { dianCountryName } from '../../../store/invoicing/providers/dian-direct/constants/dian-country-names';
 import { resolveDianMunicipality } from '../../../store/invoicing/providers/dian-direct/constants/dian-geography';
 import {
   dianAmount,
@@ -13,6 +14,15 @@ import {
 import { CreateVendorSupportDocumentDto } from './dto/create-vendor-support-document.dto';
 
 const NIT = '31';
+const FOREIGN_NIT = '50';
+
+/**
+ * Residente en Colombia ⇔ se identifica con NIT (tabla 16.2.1 del anexo). Un
+ * extranjero no residente puede tener su dirección en Colombia.
+ */
+export const isResidentVendor = (doc: {
+  vendor_document_type?: string | null;
+}): boolean => doc.vendor_document_type === NIT;
 
 export interface VendorSupportItem {
   description: string;
@@ -94,7 +104,15 @@ export function buildVendorSupportColumns(
     );
   }
 
+  if (!dianCountryName(dto.vendor_country_code)) {
+    invalidDocument('Selecciona el país del proveedor.');
+  }
   const in_colombia = dto.vendor_country_code === 'CO';
+  if (in_colombia && dto.vendor_document_type === FOREIGN_NIT) {
+    invalidDocument(
+      'Con dirección en Colombia usa el NIT del RUT del proveedor o su documento de extranjero.',
+    );
+  }
   if (is_nit && !in_colombia) {
     invalidDocument(
       'Un proveedor del exterior no usa NIT colombiano: elige «NIT de otro país» o su documento.',

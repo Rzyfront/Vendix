@@ -1,5 +1,10 @@
 import { Prisma } from '@prisma/client';
 
+import { validate } from 'class-validator';
+import { readFileSync } from 'fs';
+import { join } from 'path';
+
+import { CreateVendorSupportDocumentDto } from './dto/create-vendor-support-document.dto';
 import { VendorSupportDocumentsService } from './vendor-support-documents.service';
 import { VendorSupportFiscalListener } from './vendor-support-fiscal.listener';
 
@@ -145,6 +150,8 @@ describe('VendorSupportDocumentsService · flujo (QUI-1377)', () => {
       ['sin ciudad', { vendor_city_code: undefined }, /ciudad/],
       ['documento con letras', { vendor_nit: 'AB12' }, /solo puede tener números/],
       ['NIT fuera de Colombia', { vendor_country_code: 'US' }, /NIT colombiano/],
+      ['país fuera de la tabla DIAN', { vendor_document_type: '41', vendor_country_code: 'XK' }, /país/],
+      ['NIT de otro país en Colombia', { vendor_document_type: '50' }, /RUT/],
       ['fecha futura', { issue_date: '2999-01-01' }, /futura/],
       ['crédito sin vencimiento', { payment_form: '2' }, /vencimiento/],
     ])('no guarda: %s', async (_name, change, message) => {
@@ -176,6 +183,22 @@ describe('VendorSupportDocumentsService · flujo (QUI-1377)', () => {
         vendor_nit_dv: null,
       });
     });
+  });
+
+  it.each([
+    ['31', true],
+    ['41', true],
+    ['13', false],
+    ['48', false],
+  ])('documento %s: la DIAN lo admite = %s', async (type, accepted) => {
+    const dto = Object.assign(new CreateVendorSupportDocumentDto(), {
+      ...form,
+      vendor_document_type: type,
+    });
+    const errors = await validate(dto);
+    expect(errors.some((e) => e.property === 'vendor_document_type')).toBe(
+      !accepted,
+    );
   });
 
   describe('aprobar', () => {
@@ -310,6 +333,43 @@ describe('VendorSupportDocumentsService · flujo (QUI-1377)', () => {
         db.fiscal_transmissions.update.mock.calls[0][0].data,
       ).toMatchObject({ transmission_status: 'cancelled' });
       expect(events(emitAsync)).toEqual(['expense.cancelled']);
+    });
+
+    it('anula uno pagado que la DIAN rechazó y reversa también el pago', async () => {
+      const { service, emitAsync } = build({ status: 'paid' }, rejected);
+      expect((await service.findOne(7)).actions.void_blocked_reason).toBeNull();
+      expect((await service.void(7, 9)).status).toBe('void');
+      expect(emitAsync).toHaveBeenCalledWith(
+        'expense.cancelled',
+        expect.objectContaining({ support_document_paid: true }),
+      );
+    });
+
+    it('uno pagado sin rechazo sigue sin poder anularse', async () => {
+      const { service, emitAsync } = build({ status: 'paid' });
+      await expect(service.void(7, 9)).rejects.toThrow(/Ya está pagado/);
+      expect(emitAsync).not.toHaveBeenCalled();
+    });
+
+    it('la referencia de uno anulado se puede volver a usar', () => {
+      const root = join(__dirname, '../../../../../prisma');
+      const sql = readFileSync(
+        join(
+          root,
+          'migrations/20270601090100_vendor_support_document_reference_reuse/migration.sql',
+        ),
+        'utf8',
+      );
+      expect(sql).toMatch(
+        /CREATE UNIQUE INDEX[^;]*\("organization_id", "vendor_nit", "invoice_number"\)\s*WHERE "status" <> 'void';/,
+      );
+      expect(sql).toContain(
+        'DROP INDEX IF EXISTS "vendor_support_documents_org_nit_invoice_key"',
+      );
+      // Si el modelo vuelve a declararlo, Prisma recrearía el índice estricto.
+      expect(readFileSync(join(root, 'schema.prisma'), 'utf8')).not.toContain(
+        '@@unique([organization_id, vendor_nit, invoice_number]',
+      );
     });
 
     it('no reversa un pendiente, que nunca se contabilizó', async () => {
