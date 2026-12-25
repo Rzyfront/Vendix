@@ -94,6 +94,13 @@ import {
 import { activeStopWhere, isActiveStop } from '../utils/active-stop';
 import { loadLineSerials } from '../utils/line-serials.util';
 import {
+  type SerialNote,
+  assignMissingSerials,
+  findMissingSerialLines,
+  stopsNeedSerials,
+} from '../utils/route-missing-serials.util';
+import type { ConfirmDispatchNoteItemSerialsDto } from '../../dispatch-notes/dto/confirm-dispatch-note.dto';
+import {
   CARD_TERMINAL_DUE_ORDER_SELECT,
   CardTerminalDueOrder,
   resolveCardTerminalDue,
@@ -433,6 +440,8 @@ const ROUTE_INCLUDE = {
           grand_total: true,
           status: true,
           sales_order_id: true,
+          // Where its serials are, for lines without a location.
+          dispatch_location_id: true,
           // QUI-1127: remisión lines for the partial-delivery editor.
           dispatch_note_items: STOP_NOTE_ITEMS_SELECT,
           // COD link: the real orders.id whose state/balance the route drives.
@@ -872,10 +881,49 @@ export class RouteFlowService {
   }
 
   /**
+   * Confirms the drafts of `notes` that may be confirmed without asking. The
+   * ones whose serials are missing stay in draft: they are asked for when the
+   * route leaves. With `serials` (a route already on the road) they are bound
+   * now, or `SERIAL_REQUIRED_001` says which ones are missing.
+   */
+  async confirmPlannedNotesInTx(
+    tx: Prisma.TransactionClient,
+    notes: ReadonlyArray<ConfirmableNote & SerialNote>,
+    user_id: number | undefined,
+    store_id: number,
+    serials?: { item_serials?: ConfirmDispatchNoteItemSerialsDto[] },
+  ): Promise<ConfirmedNotePayload[]> {
+    const missing = await findMissingSerialLines(
+      tx,
+      notes.map((dispatch_note) => ({ status: 'pending', dispatch_note })),
+      'leaving',
+    );
+    if (serials) {
+      await assignMissingSerials(
+        tx,
+        this.dispatchNoteFlow,
+        missing,
+        serials.item_serials,
+      );
+    }
+    const waiting = new Set(serials ? [] : missing.map((l) => l.dispatch_note_id));
+    return this.confirmDraftNotesInTx(
+      tx,
+      notes.filter((note) => !waiting.has(note.id)),
+      user_id,
+      store_id,
+    );
+  }
+
+  /**
    * Transition a route: draft → dispatched.
    * Locks the stops (no more add/remove) and sets dispatch_started_at.
    */
-  async dispatch(id: number, opts?: ExpectedDriverOpts) {
+  async dispatch(
+    id: number,
+    opts?: ExpectedDriverOpts,
+    item_serials?: ConfirmDispatchNoteItemSerialsDto[],
+  ) {
     const store_id = this.getStoreId();
     const user_id = RequestContextService.getContext()?.user_id;
     const route = await this.getRoute(id, store_id);
@@ -940,6 +988,20 @@ export class RouteFlowService {
 
     const updated = await this.prisma.$transaction(async (tx) => {
       await assertExpectedDriverInTx(tx, id, store_id, opts);
+      // Two taps at once would bind the serials twice: the second one waits here
+      // and finds the route already out.
+      if (stopsNeedSerials(route.stops)) {
+        const [locked] = await tx.$queryRaw<{ status: string }[]>`
+          SELECT status FROM dispatch_routes
+          WHERE id = ${id} AND store_id = ${store_id}
+          FOR UPDATE
+        `;
+        if (locked?.status !== 'draft') {
+          throw new BadRequestException(
+            `Solo se puede despachar una ruta en estado 'draft' (actual: '${locked?.status}')`,
+          );
+        }
+      }
       const updated_route = await tx.dispatch_routes.update({
         where: { id },
         data: {
@@ -957,6 +1019,13 @@ export class RouteFlowService {
       // consistent: by the time a stop settles to 'delivered', the note has a
       // reservation to consume. If all notes already arrive confirmed, no-op.
       // Reuses the SAME mechanism as route create/addStops.
+      // Units with serial never leave without saying which ones they are.
+      await assignMissingSerials(
+        tx,
+        this.dispatchNoteFlow,
+        await findMissingSerialLines(tx, updated_route.stops, 'leaving'),
+        item_serials,
+      );
       const notes: ConfirmableNote[] = updated_route.stops
         .map((stop) => stop.dispatch_note)
         .filter((note): note is NonNullable<typeof note> => !!note);
@@ -2850,6 +2919,15 @@ export class RouteFlowService {
       );
     }
 
+    // A route that left before serials were asked for: the units that stayed out
+    // are named here, so stock and serials match. Those that came back stay in.
+    await assignMissingSerials(
+      tx,
+      this.dispatchNoteFlow,
+      await findMissingSerialLines(tx, fresh.stops, 'closing'),
+      dto.item_serials,
+    );
+
     // Same pure aggregator the live-updates use, so close-time totals match
     // the per-stop refresh in `settleStop`/`releaseStop` byte-for-byte.
     const agg = aggregateRouteTotals(fresh.stops);
@@ -3728,6 +3806,7 @@ export class RouteFlowService {
       cash_register_session_id: dto.cash_register_session_id,
       // The close appends it to the notes the route already had.
       notes: difference_note,
+      item_serials: dto.item_serials,
     };
     const rowByStop = new Map(rows.map((r) => [r.stop_id, r]));
 

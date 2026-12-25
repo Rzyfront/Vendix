@@ -1,3 +1,5 @@
+import { ConfirmDispatchNoteItemSerialsDto } from '../../dispatch-notes/interfaces/dispatch-note.interface';
+
 export type DispatchRouteStatus =
   | 'draft'
   | 'dispatched'
@@ -394,6 +396,8 @@ export interface CloseDispatchRouteDto {
   /** Open cash-register session that receives the collection (D7/D9). */
   cash_register_session_id?: number;
   notes?: string;
+  /** Units that stayed out on a route that left without serials. */
+  item_serials?: ConfirmDispatchNoteItemSerialsDto[];
 }
 
 /** `GET /store/dispatch-routes/:id/close-options` → `data`. */
@@ -512,6 +516,7 @@ export interface QuickCloseDto {
   received_total: number;
   difference_reason?: string;
   cash_register_session_id?: number;
+  item_serials?: ConfirmDispatchNoteItemSerialsDto[];
 }
 
 export interface VoidDispatchRouteDto {

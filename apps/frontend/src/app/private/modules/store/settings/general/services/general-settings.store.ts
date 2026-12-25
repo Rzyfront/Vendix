@@ -25,7 +25,7 @@ import {
   confirmStoreSlugChange,
   detectStoreSlugChange,
 } from '../../../../../../shared/utils/store-slug-change-confirm';
-import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
+import { DialogService, UNSAVED_CHANGES_DIALOG } from '../../../../../../shared/components/dialog/dialog.service';
 import type {
   StickyHeaderActionButton,
   StickyHeaderBadgeColor,
@@ -494,7 +494,7 @@ export class GeneralSettingsStore {
       confirmText: 'Salir sin guardar',
       cancelText: 'Seguir editando',
       confirmVariant: 'danger',
-    });
+    }, UNSAVED_CHANGES_DIALOG);
     // The count is not reset here: another guard may still cancel the
     // navigation, and the next attempt must ask again. The flows screen sets
     // it to 0 when it is destroyed.

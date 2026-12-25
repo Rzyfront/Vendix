@@ -23,6 +23,12 @@ export interface DialogConfig {
   customClasses?: string;
 }
 
+/**
+ * Para preguntar al salir con cambios sin guardar: «Seguir editando» y «Salir
+ * sin guardar» no caben en la ventana normal (ver confirmation-modal.component.scss).
+ */
+export const UNSAVED_CHANGES_DIALOG: DialogConfig = { customClasses: 'unsaved-changes-dialog' };
+
 export interface ConfirmData {
   title: string;
   message: string;
