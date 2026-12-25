@@ -52,6 +52,8 @@ type Row = Record<string, any>;
 /** Servicio con el motor espiado (`createAutoEntry`) para leer las líneas. */
 function buildSpied(opts: {
   creditSalePosted?: boolean;
+  /** Folio hotelero cerrado a crédito sin factura (`lodging.folio_sale`). */
+  folioSalePosted?: boolean;
   realInvoice?: boolean;
   codes?: Record<string, string>;
   autoAccounting?: boolean;
@@ -67,7 +69,15 @@ function buildSpied(opts: {
     if (opts.invoiceLookupError) throw opts.invoiceLookupError;
     return opts.realInvoice ? { id: 77 } : null;
   });
-  const entriesFindFirst = jest.fn(async () => (opts.creditSalePosted ? { id: 5 } : null));
+  const entries: Row[] = [
+    ...(opts.creditSalePosted ? [{ id: 5, source_type: 'credit_sale.created' }] : []),
+    ...(opts.folioSalePosted ? [{ id: 6, source_type: 'lodging.folio_sale' }] : []),
+  ].map((row) => ({
+    ...row, organization_id: ORG, store_id: STORE, source_id: 42, status: 'posted',
+  }));
+  const entriesFindFirst = jest.fn(
+    async ({ where }: Row) => entries.find((row) => matchesWhere(row, where)) ?? null,
+  );
   const unscoped = {
     invoices: { findFirst: invoicesFindFirst },
     accounting_entries: { findFirst: entriesFindFirst },
@@ -290,6 +300,42 @@ describe('AutoEntryService.onArPaymentRegistered — asiento del abono de Carter
       );
     });
 
+    it('folio hotelero cerrado a crédito sin factura: asienta, su débito es lodging.folio_sale', async () => {
+      const { service, create, failures, entriesFindFirst } = buildSpied({ folioSalePosted: true });
+
+      await service.onArPaymentRegistered(baseEvent);
+
+      expect(failures.recordSkip).not.toHaveBeenCalled();
+      expect(linesOf(create).map((l) => [l.account_code, l.debit_amount, l.credit_amount])).toEqual([
+        ['110505', 300000, 0],
+        ['130505', 0, 300000],
+      ]);
+      expect(entriesFindFirst).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: {
+            organization_id: ORG,
+            store_id: STORE,
+            source_type: 'lodging.folio_sale',
+            source_id: 42,
+            status: 'posted',
+          },
+        }),
+      );
+    });
+
+    it('la venta de folio de otra orden o de otra tienda no cuenta como débito de esta CxC', async () => {
+      const { service, create, failures } = buildSpied({ folioSalePosted: true });
+
+      await service.onArPaymentRegistered({ ...baseEvent, source_id: 43 });
+      await service.onArPaymentRegistered({ ...baseEvent, store_id: STORE + 1 });
+
+      expect(create).not.toHaveBeenCalled();
+      expect(failures.recordSkip.mock.calls.map(([row]) => row.cause)).toEqual([
+        'SKIPPED_ORIGIN_UNPOSTED',
+        'SKIPPED_ORIGIN_UNPOSTED',
+      ]);
+    });
+
     it('venta a crédito sin credit_sale.created ni factura: sin asiento y fila SKIPPED_ORIGIN_UNPOSTED', async () => {
       const { service, create, failures } = buildSpied();
 
@@ -422,6 +468,10 @@ describe('AutoEntryService.onArPaymentRegistered — asiento del abono de Carter
       expect(failures.recordSkip).toHaveBeenCalledWith(
         expect.objectContaining({ cause: 'SKIPPED_ZERO_AMOUNT', source_type: 'ar_payment' }),
       );
+      // «Reintentar» repite el handler; nunca publica el evento como si fuera un asiento.
+      expect(
+        AutoEntryService.arPaymentReplayEvent(failures.recordSkip.mock.calls[0][0].event_payload),
+      ).toEqual(expect.objectContaining({ ar_payment_id: 900, amount: 0 }));
     });
   });
 });
@@ -455,6 +505,7 @@ function buildEngine(opts: { closedPeriod?: boolean; codes?: Record<string, stri
           },
         ]
       : [],
+    fiscal_close_sessions: [],
     accounting_entries: [],
     accounting_entry_lines: [],
     chart_of_accounts: [
@@ -485,6 +536,8 @@ function buildEngine(opts: { closedPeriod?: boolean; codes?: Record<string, stri
   });
   const client: Row = Object.fromEntries(Object.keys(tables).map((n) => [n, model(n)]));
   client.withoutScope = () => client;
+  client.$executeRaw = async () => 0;
+  client.$queryRaw = async () => [];
   client.$transaction = async (cb: (tx: unknown) => Promise<unknown>) => cb(client);
 
   const codes = opts.codes ?? CODES;
@@ -495,6 +548,7 @@ function buildEngine(opts: { closedPeriod?: boolean; codes?: Record<string, stri
     ensureSuspenseAccount: jest.fn(async () => SUSPENSE),
   };
   const failures = { recordFailure: jest.fn(), recordSkip: jest.fn() };
+  const isSubflowEnabled = jest.fn().mockResolvedValue(true);
   const service = new AutoEntryService(
     client as any,
     mapping as any,
@@ -506,13 +560,13 @@ function buildEngine(opts: { closedPeriod?: boolean; codes?: Record<string, stri
         store_id: STORE,
       })),
     } as any,
-    { isAreaEnabled: jest.fn().mockResolvedValue(true) } as any,
+    { isAreaEnabled: jest.fn().mockResolvedValue(true), isSubflowEnabled } as any,
     failures as any,
   );
   const source_documents = (service as any).source_documents;
   jest.spyOn(source_documents, 'describeForWrite').mockResolvedValue({});
   jest.spyOn(source_documents, 'thirdPartyIdentities').mockResolvedValue(new Map());
-  return { service, tables, failures };
+  return { service, tables, failures, isSubflowEnabled };
 }
 
 const openingEvent = { ...baseEvent, source_type: 'import_opening_receivable', source_id: 1234 };
@@ -714,5 +768,15 @@ describe('AutoEntryService.onArPaymentRegistered — motor real (u3-21)', () => 
     expect(failures.recordSkip).toHaveBeenCalledWith(
       expect.objectContaining({ cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK', source_id: 900 }),
     );
+  });
+
+  it('«Reintentar» con el flujo de cartera (ar_ap) ya apagado no asienta', async () => {
+    const { service, tables, isSubflowEnabled } = buildEngine();
+    isSubflowEnabled.mockResolvedValue(false);
+
+    await expect(service.replayArPaymentRegistered(openingEvent)).resolves.toBeNull();
+
+    expect(isSubflowEnabled).toHaveBeenCalledWith(ORG, STORE, 'ar_ap');
+    expect(tables.accounting_entries).toHaveLength(0);
   });
 });

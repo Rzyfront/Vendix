@@ -13341,7 +13341,9 @@ export class AutoEntryService {
    * si no, queda una fila `SKIPPED_ORIGIN_UNPOSTED` en el informe de asientos
    * no generados (con el evento como payload: «Reintentar» vuelve a comprobar
    * el origen y genera el asiento solo si ya está contabilizado) y el abono
-   * sigue registrado. Idempotente por
+   * sigue registrado. También queda esa fila si el abono llega antes de que se
+   * contabilice su venta: no se re-encola solo, se resuelve con «Reintentar».
+   * Idempotente por
    * `('ar_payment', ar_payments.id)` (chequeo de `postAutoEntry` + índice
    * `accounting_entries_source_entity_uq`). La fecha del asiento es la del
    * abono en la zona horaria de la tienda.
@@ -13389,7 +13391,7 @@ export class AutoEntryService {
         source_id: data.ar_payment_id,
         cause: 'SKIPPED_ZERO_AMOUNT',
         detail: `El abono #${data.ar_payment_id} de la CxC #${data.ar_id} no tiene monto positivo (${data.amount}).`,
-        event_payload: data,
+        event_payload: { [AutoEntryService.AR_PAYMENT_REPLAY_KEY]: data },
       });
       return null;
     }
@@ -13463,13 +13465,21 @@ export class AutoEntryService {
 
   /**
    * «Reintentar» de una fila SKIPPED_ORIGIN_UNPOSTED: vuelve a ejecutar el
-   * handler completo (compuerta del plan, origen, cuentas, avisos). Devuelve
-   * el asiento, o `null` si el origen sigue sin contabilizar (la fila queda
-   * abierta). Un periodo cerrado lanza como en el evento original.
+   * carril completo del evento: flujo de cartera (`ar_ap`, que en el evento
+   * original filtra el listener), compuerta del plan, origen, cuentas y avisos.
+   * Devuelve el asiento, o `null` si el flujo está apagado o el origen sigue sin
+   * contabilizar (la fila queda abierta). Un periodo cerrado lanza como en el
+   * evento original.
    */
   async replayArPaymentRegistered(
     event: Parameters<AutoEntryService['onArPaymentRegistered']>[0],
   ) {
+    const flow_enabled = await this.fiscal_gate.isSubflowEnabled(
+      event.organization_id,
+      event.store_id,
+      'ar_ap',
+    );
+    if (!flow_enabled) return null;
     return this.onArPaymentRegistered(event);
   }
 
@@ -13596,7 +13606,8 @@ export class AutoEntryService {
    * ¿El débito a la cartera de esta CxC está en contabilidad? Lecturas sin
    * scope con `organization_id` y `store_id` explícitos (el evento corre fuera
    * de la petición). Venta (`credit_sale`/`order`): mismo criterio que la
-   * rama «con factura» de `payment.received` (`resolvePaymentInvoiceBranch`).
+   * rama «con factura» de `payment.received` (`resolvePaymentInvoiceBranch`),
+   * más la venta de folio hotelero (`lodging.folio_sale`).
    *
    * Desvío deliberado frente a §6.8 regla 2: `dispatch_route` cae en «otro
    * origen» (sin asiento, fila SKIPPED_ORIGIN_UNPOSTED). Hoy ningún código
@@ -13635,6 +13646,20 @@ export class AutoEntryService {
         { order_id: data.source_id, organization_id: data.organization_id },
       );
       if (branch.has_invoice) return { posted: true, detail: '' };
+      // Folio hotelero cerrado a crédito sin factura: su CxC también es
+      // `credit_sale` sobre la orden, pero el débito a la cartera lo puso el
+      // check-out con `lodging.folio_sale` (`onLodgingFolioSale`).
+      const folio_sale = await db.accounting_entries.findFirst({
+        where: {
+          organization_id: data.organization_id,
+          store_id: data.store_id,
+          source_type: 'lodging.folio_sale',
+          source_id: data.source_id,
+          status: 'posted',
+        },
+        select: { id: true },
+      });
+      if (folio_sale) return { posted: true, detail: '' };
       return {
         posted: false,
         detail:
