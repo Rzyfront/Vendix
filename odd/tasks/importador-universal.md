@@ -2629,14 +2629,14 @@ Escritorio                                                         Móvil (390)
 | [circle]       Relacionar tablas                                                |
 | [sparkles IA · 4 %]  Reconocer tus columnas usa ≈ 1 % más                       |
 | Puedes salir: te avisamos en la campana cuando esté lista para revisar.         |
-| [file-plus Agregar archivo]                   [trash-2 Descartar importación]   |
+|                                               [trash-2 Descartar importación]   |
 +---------------------------------------------------------------------------------+
 ```
 
 - **Una sola barra:** `FI/components/import-progress-bar/` (**nuevo**, u5-01; la reutilizan u5-02, u5-04, u5-06 y u5-13): `div role="progressbar"` con `aria-valuenow` y `aria-valuetext` («58 %, faltan 1 a 2 minutos»), pista `bg-primary/10`, relleno `bg-primary` con `transform`. No se usa `app-ai-job-progress` (estima su propio tiempo, `FA/shared/utils/ai-job-progress.ts:86-92`, y daría dos tiempos).
 - **Datos:** tiempo de `eta_range`; sin estimado, «Calculando el tiempo…»; pasado el doble, «Está tardando más de lo normal; puedes salir, te avisamos en la campana». Etapas de `message_key`; «página 12 de 40» de `sources[].pages_done/pages_total`. Una frase por cambio de etapa. «Leer con IA» solo aparece si hay páginas que la necesitan.
 - **Línea de IA:** el chip de u5-07 y `classifier_estimate` («Reconocer tus columnas usa ≈ 1 % más»; «menos del 1 %» si < 1 %); no pide permiso. Sin ningún dato, la línea no aparece.
-- **Agregar archivo** (`file-plus`, `outline sm`): suma una fuente al run y se analiza sola.
+- **Agregar archivo** (`file-plus`, `outline sm`): se ofrece en la tarjeta de permiso y en la pausa, no mientras la barra avanza (el servidor rechaza con 409 un archivo nuevo durante el análisis, porque cambiaría lo que ya está leyendo). Suma una fuente al run y se analiza sola; con un aviso espera a «Analizar» o «Quitar», como en Subir.
 
 **Permiso de IA** (`ai_consent`; `FI/components/import-ai-consent-card/`). Solo con **lectura con IA obligatoria**: fotos, páginas sin texto nativo y texto libre sin separadores (§7.2, §8.3). Una página con texto nativo, aunque traiga imagen o su tabla salga desordenada, va por el lector sin IA y no pide permiso: llega a Revisar con IA usada 0 y se puede mejorar con «Mejorar con IA» (relectura, con su propia confirmación). En un PDF mixto la tarjeta cuenta solo las páginas sin texto. La tarjeta **reemplaza la barra** y deja arriba las etapas hechas.
 
