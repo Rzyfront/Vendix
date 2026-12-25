@@ -51,6 +51,23 @@ const NUMBERS: FieldDef<NumberField>[] = [
   { key: 'price_per_message', label: 'Costo por mensaje (USD)', hint: 'Para calcular el gasto de cada tienda' },
 ];
 
+type ChatSwitch = 'assistant_enabled' | 'approvals_enabled';
+/** What can be done by writing to the number. Each one needs the one before it. */
+const CHAT: { key: ChatSwitch; needs: 'enabled' | 'assistant_enabled'; label: string; hint: string }[] = [
+  {
+    key: 'assistant_enabled',
+    needs: 'enabled',
+    label: 'Preguntar por el chat',
+    hint: 'Dueños y administradores, en las tiendas que lo enciendan',
+  },
+  {
+    key: 'approvals_enabled',
+    needs: 'assistant_enabled',
+    label: 'Aprobar cambios por el chat',
+    hint: 'Necesita las preguntas encendidas',
+  },
+];
+
 const TEMPLATE_STATUS: Record<string, { label: string; variant: 'success' | 'warning' | 'error' | 'neutral' }> = {
   APPROVED: { label: 'Aprobada', variant: 'success' },
   PENDING: { label: 'En revisión', variant: 'warning' },
@@ -100,6 +117,7 @@ export class VendixWhatsappAdminComponent {
   protected readonly plain = PLAIN;
   protected readonly secrets = SECRETS;
   protected readonly numbers = NUMBERS;
+  protected readonly chat = CHAT;
   protected readonly webhookUrl = this.api.webhookUrl;
 
   readonly config = signal<ChannelConfig | null>(null);
@@ -199,6 +217,17 @@ export class VendixWhatsappAdminComponent {
     }
     // What is typed below stays there: this saves only the switch.
     this.run(this.api.updateConfig({ enabled }), (config) => this.config.set(config), () => this.config.set(before));
+  }
+
+  toggleChat(key: ChatSwitch, on: boolean): void {
+    const before = this.config();
+    if (!before || this.busy()) return;
+    this.config.set({ ...before, [key]: on });
+    this.run(
+      this.api.updateConfig({ [key]: on }),
+      (config) => this.config.set(config),
+      () => this.config.set(before),
+    );
   }
 
   value(key: Field): string {

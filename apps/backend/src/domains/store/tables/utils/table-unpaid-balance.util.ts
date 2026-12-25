@@ -40,9 +40,10 @@ export async function outstandingOrderCents(
     select: {
       state: true,
       grand_total: true,
+      tip_amount: true,
       remaining_balance: true,
       payment_form: true,
-      payments: { select: { state: true, amount: true, withheld_amount: true } },
+      payments: { select: { id: true, state: true, amount: true, withheld_amount: true } },
       refunds: COMPLETED_REFUNDS_NET_SELECT,
     },
   });

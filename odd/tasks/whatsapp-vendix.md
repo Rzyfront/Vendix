@@ -214,10 +214,10 @@ Alto riesgo: migraciones, accesos, separación entre tiendas y dinero.
 
 ### Entrega 3
 
-- [ ] T3.1 Permiso interno corto y limitado para las herramientas que hoy piden sesión. Requiere revisión de seguridad.
-- [ ] T3.2 Resumen, botones y aprobación de un solo uso con las piezas de Vex (S21 a S24).
-- [ ] T3.3 Lista cerrada de cambios permitidos.
-- [ ] T3.4 Probar doble toque, vencimiento, datos cambiados, permiso retirado y celular desvinculado.
+- [x] T3.1 Permiso interno corto y limitado para las herramientas que hoy piden sesión. Requiere revisión de seguridad.
+- [x] T3.2 Resumen, botones y aprobación de un solo uso con las piezas de Vex (S21 a S24).
+- [x] T3.3 Lista cerrada de cambios permitidos.
+- [x] T3.4 Probar doble toque, vencimiento, datos cambiados, permiso retirado y celular desvinculado.
 
 **Archivos críticos:** `MW/*`, `BE/messaging/*`, `ST/notifications/*`, `ST/cash-registers/sessions/*`, `BE/domains/auth/strategies/jwt.strategy.ts`, `ST/vex/*`, `SCH` y las pantallas de Mis notificaciones y Meta del súper administrador.
 
@@ -265,3 +265,10 @@ envían plantillas aprobadas como «utility».
 - 24-dic-2026 · Las cinco consultas fijas usan los servicios de los reportes, no la IA. Todo lo demás va a Vex con una lista cerrada de 19 herramientas de lectura (`consult-tools.ts`), sin aprobación de planes ni tareas durables: no tiene cómo cambiar un dato. Gasta la bolsa de IA de la tienda.
 - 24-dic-2026 · Las preguntas van en su propia cola para no demorar BAJA. El texto se borra de la cola al terminar y no entra al registro de mensajes; la conversación con Vex se guarda como la de la web, sin aparecer en su lista.
 - 24-dic-2026 · El permiso que la persona acepta ahora cubre también las respuestas a lo que pregunte (versión `2026-12-24.2`). El canal sigue apagado y nadie lo había aceptado.
+- 24-dic-2026 · Entrega 3 (T3.1 a T3.4), servidor. **T3.1 sin sesión ni llave:** el cambio guardado en `platform_whatsapp_approvals` es el permiso (10 minutos, un uso, atado a persona, celular, tienda y datos). Las herramientas que piden sesión (`write_endpoint`, `call_endpoint`) quedan fuera: el proceso que atiende el chat no tiene servidor web por donde llamarlas.
+- 24-dic-2026 · Lista cerrada en `approval-changes.ts`, comparada en una prueba con las herramientas reales de Vex. Confirmar una transferencia es propio del canal; rechazarla sigue en Vendix.
+- 24-dic-2026 · Dos interruptores más, apagados: `approvals_enabled` general y por tienda (`PATCH store/vendix-whatsapp/store/approvals`). Con #2149 unido, los cuatro interruptores (preguntar y aprobar, general y por tienda) quedaron en WhatsApp de Vendix y en Configuración › Avisos por WhatsApp. Permiso de la persona, versión `2026-12-24.3`.
+- 24-dic-2026 · Entrega 3, revisión 1. El resumen ya no depende solo de lo que muestre cada herramienta: `approval-details.ts` dice dónde ve la persona cada dato que se va a ejecutar (medio de pago con su nombre, precio y total de los renglones, precio de venta nuevo, factura del proveedor), y un dato que no esté ahí impide aprobar. Los abonos y pagos a proveedores exigen el medio, y «efectivo» llega como `cash` para que entre a la caja. Al recibir se escribe el valor de lo recibido y al cancelar, lo pagado. CANCELAR sobre un cambio vencido no desconecta el celular y responder a un cambio no gasta el límite por hora.
+- 24-dic-2026 · Entrega 3, revisión 2. «Ya pagado» y el valor que se escribe al cancelar salen de los pagos recibidos y los abonos, menos lo devuelto (`retainedMoney`), no de `orders.total_paid`. `create_pos_payment` sale de la lista: vende sin impuestos y no llega a contabilidad; se vende con `create_order` y se cobra con `pay_order`. Un medio de pago que no se reconoce o que puede ser efectivo («caja», «plata») se pregunta. Si una compra se aprueba y no se recibe, el chat lo dice.
+- 24-dic-2026 · Entrega 3, revisión 3. El valor y los impuestos de cada renglón, y el total, salen de `OrdersService.quoteLines`: el mismo cálculo con que se guarda la orden. Un renglón sin producto del catálogo y con impuesto no se deja aprobar, porque la orden quedaría sin él. Al crear o cambiar una orden se dice su número y total; si Vex propone varios cambios, se avisa que va uno; un valor escrito tarde responde que venció; la transferencia muestra concepto y cliente.
+- 25-dic-2026 · Entrega 3, revisión 4. Una orden con descuento, propina, productos por peso o con tarifa no cambia sus renglones por el chat: reemplazarlos borraría esos datos y el cliente quedaría cobrado por otro valor. Tampoco se despacha con un envío que cambie el total. Pagar una compra con retención pendiente dice cuánto se retiene y cuánto sale (`LateWithholdingService.previewOnPayment`, solo lectura). Al convertir una cotización se dice la orden creada y su total.

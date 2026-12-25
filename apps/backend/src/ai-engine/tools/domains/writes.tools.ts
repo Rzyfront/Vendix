@@ -2270,7 +2270,7 @@ export function createOrderWriteTools(
           return JSON.stringify({
             ...cautionSummary(
               !check.verificado
-                ? `${transition.label}: se pidió pasarla de «${stateLabel(transition.from)}» a «${stateLabel(transition.to)}», sin confirmar.`
+                ? `${transition.label}: se pidió pasarla de «${stateLabel(transition.from)}» a «${stateLabel(transition.to)}».`
                 : reached
                   ? `${transition.label}: ${stateLabel(transition.from)} → ${stateLabel(transition.to)}.`
                   : `${transition.label}: quedó en «${stateLabel(check.quedo.estado)}», no en «${stateLabel(transition.to)}».`,
