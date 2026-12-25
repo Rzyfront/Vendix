@@ -1,5 +1,5 @@
 <div class="bar">
-  <app-icon class="glass" name="search" [size]="17" aria-hidden="true"></app-icon>
+  <app-icon class="glass" name="search" [size]="16" aria-hidden="true"></app-icon>
   <input
     #field
     type="text"
@@ -12,7 +12,7 @@
     aria-label="Buscar mesa, persona o zona"
     aria-autocomplete="list"
     aria-controls="floor-search-list"
-    placeholder="Buscar mesa, persona o zona"
+    placeholder="Buscar mesa"
     [attr.aria-expanded]="rows().length > 0 && listRoom() > 0"
     [attr.aria-activedescendant]="activeId() !== null ? 'floor-search-' + activeId() : null"
     [value]="term()"

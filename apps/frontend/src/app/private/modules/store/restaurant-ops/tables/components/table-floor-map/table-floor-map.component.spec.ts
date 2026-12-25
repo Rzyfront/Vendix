@@ -2179,6 +2179,100 @@ describe('TableFloorMapComponent al abrir', () => {
     }
   }
 
+  describe('barra del buscador, gemela del control de acercamiento', () => {
+    const root = document.documentElement;
+    let scale: string | null;
+    let fixture: ComponentFixture<TableFloorMapComponent>;
+
+    beforeEach(() => { scale = root.getAttribute('data-ui-scale'); });
+    afterEach(() => {
+      fixture.destroy();
+      if (scale === null) root.removeAttribute('data-ui-scale');
+      else root.setAttribute('data-ui-scale', scale);
+    });
+
+    /** Dos cuadros: el control se mide después de dibujarse. */
+    const drawn = () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+    const open = async (width: number, level: string) => {
+      root.setAttribute('data-ui-scale', level);
+      fixture = TestBed.createComponent(TableFloorMapComponent);
+      const host = fixture.nativeElement as HTMLElement;
+      host.style.cssText =
+        `display:block;position:fixed;top:0;left:0;z-index:2147483647;width:${width}px;max-width:none;--floor-map-height:500px`;
+      fixture.componentRef.setInput('tables', [table(1, 0, 0), table(2, 200, 0)]);
+      fixture.detectChanges();
+      await drawn();
+      const find = (selector: string) => host.querySelector(selector) as HTMLElement;
+      const bar = find('app-table-floor-search');
+      const field = find('app-table-floor-search input') as HTMLInputElement;
+      return {
+        bar,
+        field,
+        controls: find('.canvas-controls'),
+        area: find('.floor-canvas-wrapper').getBoundingClientRect(),
+        send: (type: string) => {
+          field.dispatchEvent(new Event(type));
+          fixture.detectChanges();
+        },
+      };
+    };
+    const looks = (el: HTMLElement) => {
+      const { borderRadius, boxShadow, backgroundColor } = getComputedStyle(el);
+      return { borderRadius, boxShadow, backgroundColor };
+    };
+
+    for (const level of ['compact', 'large']) {
+      for (const width of [540, 768, 1280, 1920]) {
+        it(`${width} px, interfaz ${level}: cerrada es igual al control y abierta no lo tapa`, async () => {
+          const { bar, field, controls, area, send } = await open(width, level);
+          const control = controls.getBoundingClientRect();
+          const closed = bar.getBoundingClientRect();
+          expect(Math.abs(closed.width - control.width)).toBeLessThanOrEqual(1);
+          expect(Math.abs(closed.height - control.height)).toBeLessThanOrEqual(1);
+          expect(closed.top).toBeCloseTo(control.top, 1);
+          expect(closed.left - area.left).toBeCloseTo(area.right - control.right, 1);
+          expect(looks(bar)).toEqual(looks(controls));
+          expect(field.placeholder).toBe('Buscar mesa');
+
+          send('focus');
+          const opened = bar.getBoundingClientRect();
+          expect(opened.width).toBeGreaterThan(closed.width);
+          expect(opened.width).toBeLessThanOrEqual(320);
+          expect(opened.height).toBeCloseTo(closed.height, 1);
+          expect(opened.right).toBeLessThan(control.left);
+          expect(controls.getBoundingClientRect()).toEqual(control);
+          send('blur');
+          expect(bar.getBoundingClientRect()).toEqual(closed);
+
+          send('focus');
+          field.value = '1';
+          send('input');
+          send('blur');
+          expect(bar.getBoundingClientRect().width).toBeCloseTo(opened.width, 1);
+        });
+      }
+    }
+
+    it('en celular la lupa tiene el alto del control, se toca en 44 px y abierta ocupa el ancho', async () => {
+      const { bar, field, controls, area, send } = await open(360, 'compact');
+      const control = controls.getBoundingClientRect();
+      const closed = bar.getBoundingClientRect();
+      expect(Math.abs(closed.height - control.height)).toBeLessThanOrEqual(1);
+      expect(closed.width).toBeCloseTo(closed.height, 1);
+      expect(closed.top).toBeCloseTo(control.top, 1);
+      const [x, y] = [closed.left + closed.width / 2, closed.top + closed.height / 2];
+      for (const [dx, dy] of [[-21, 0], [21, 0], [0, -21], [0, 21]]) {
+        expect(document.elementFromPoint(x + dx, y + dy)).withContext(`${dx}, ${dy}`).toBe(field);
+      }
+      send('focus');
+      const opened = bar.getBoundingClientRect();
+      expect(opened.width).toBeCloseTo(area.width - 20, 1);
+      expect(opened.height).toBeCloseTo(closed.height, 1);
+      expect(parseFloat(getComputedStyle(field).fontSize)).toBeGreaterThanOrEqual(16);
+      expect(getComputedStyle(controls).visibility).toBe('hidden');
+    });
+  });
+
   it('al 100 % cada mesa mide entre 20 y 40 % más que antes', () => {
     for (const growth of [FLOOR_CARD.width / 216, FLOOR_CARD.height / 172]) {
       expect(growth).toBeGreaterThanOrEqual(1.2);
