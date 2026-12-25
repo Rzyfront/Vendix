@@ -10444,6 +10444,12 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Ya existe una mesa con ese nombre en la tienda',
   },
+  TABLES_CHANGED_001: {
+    code: 'TABLES_CHANGED_001',
+    httpStatus: 409,
+    devMessage:
+      'Las mesas de la tienda acaban de cambiar. Revisa y vuelve a intentarlo.',
+  },
   TABLE_INVALID_STATUS: {
     code: 'TABLE_INVALID_STATUS',
     httpStatus: 409,

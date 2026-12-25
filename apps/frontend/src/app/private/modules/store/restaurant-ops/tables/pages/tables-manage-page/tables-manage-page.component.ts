@@ -9,8 +9,8 @@ import {
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { forkJoin, of } from 'rxjs';
-import { catchError } from 'rxjs/operators';
+import { forkJoin } from 'rxjs';
+import { catchError, map } from 'rxjs/operators';
 import {
   ButtonComponent,
   CardComponent,
@@ -39,6 +39,8 @@ import { TableQrPrintService } from '../../services/table-qr-print.service';
 import { TableFloorMapComponent } from '../../components/table-floor-map/table-floor-map.component';
 import { TableFormModalComponent } from '../../components/table-form-modal/table-form-modal.component';
 import { TableQrModalComponent } from '../../components/table-qr-modal/table-qr-modal.component';
+import { ReorderTablesModalComponent } from '../../components/reorder-tables-modal/reorder-tables-modal.component';
+import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { TransferTableModalComponent } from '../../components/transfer-table-modal/transfer-table-modal.component';
 
 interface TablesStats {
@@ -79,6 +81,7 @@ interface TableRow extends Table {
     TableFloorMapComponent,
     TableFormModalComponent,
     TableQrModalComponent,
+    ReorderTablesModalComponent,
     TransferTableModalComponent,
   ],
   templateUrl: './tables-manage-page.component.html',
@@ -89,6 +92,7 @@ export class TablesManagePageComponent implements OnInit {
   private readonly qrPrint = inject(TableQrPrintService);
   private readonly toastService = inject(ToastService);
   private readonly dialogService = inject(DialogService);
+  private readonly authFacade = inject(AuthFacade);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly tables = signal<Table[]>([]);
@@ -126,6 +130,12 @@ export class TablesManagePageComponent implements OnInit {
   readonly isTransferOpen = signal(false);
   readonly transferSource = signal<Table | null>(null);
 
+  /** QUI-1386 — «Reordenar mesas». */
+  readonly isReorderOpen = signal(false);
+  readonly canReorder = computed(() =>
+    this.authFacade.userPermissions().includes('store:tables:update'),
+  );
+
   readonly floorMapKey = signal(0);
 
   readonly headerActions = computed<StickyHeaderActionButton[]>(() => [
@@ -134,6 +144,14 @@ export class TablesManagePageComponent implements OnInit {
       label: 'Refrescar',
       variant: 'ghost',
       icon: 'refresh-cw',
+    },
+    {
+      id: 'reorder',
+      label: 'Reordenar mesas',
+      variant: 'outline',
+      icon: 'arrow-up-down',
+      visible: this.canReorder(),
+      disabled: this.tables().length < 2,
     },
     {
       id: 'print-qr',
@@ -243,37 +261,22 @@ export class TablesManagePageComponent implements OnInit {
 
   load(): void {
     this.isLoading.set(true);
-    // La lista paginada (`GET /store/tables`) devuelve la fila cruda: no
-    // trae `active_session` ni `effective_status`. El floor-map sí
-    // (`tables.service.ts:FloorMapTable`), y es el mismo permiso de lectura,
-    // así que se cruzan por id para que la acción "Liberar mesa" sepa si la
-    // mesa arrastra una cuenta abierta. Si el floor-map falla, la página
-    // sigue cargando con la lista cruda (la acción se apoya entonces en
-    // `status`).
-    forkJoin({
-      page: this.tablesService.listPaginated({ page: 1, limit: 200 }),
-      floor: this.tablesService
-        .getFloorMap()
-        .pipe(catchError(() => of([] as Table[]))),
-    })
-      .pipe(takeUntilDestroyed(this.destroyRef))
+    // El floor-map trae TODAS las mesas, en orden y con `active_session` y
+    // `effective_status` (los usa «Liberar»). Si falla, la página carga con la
+    // lista paginada: misma fila y mismo orden, sin la cuenta abierta.
+    this.tablesService
+      .getFloorMap()
+      .pipe(
+        catchError(() =>
+          this.tablesService
+            .listPaginated({ page: 1, limit: 200 })
+            .pipe(map((page) => page.data ?? [])),
+        ),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
-        next: ({ page, floor }) => {
-          const live = new Map(
-            (Array.isArray(floor) ? floor : []).map((t) => [t.id, t]),
-          );
-          this.tables.set(
-            (page.data ?? []).map((t) => {
-              const l = live.get(t.id);
-              return l
-                ? {
-                    ...t,
-                    active_session: l.active_session ?? null,
-                    effective_status: l.effective_status ?? t.status,
-                  }
-                : t;
-            }),
-          );
+        next: (tables) => {
+          this.tables.set(tables);
           this.isLoading.set(false);
           this.floorMapKey.update((k) => k + 1);
         },
@@ -288,6 +291,7 @@ export class TablesManagePageComponent implements OnInit {
 
   onHeaderAction(id: string): void {
     if (id === 'refresh') this.load();
+    if (id === 'reorder') this.isReorderOpen.set(true);
     if (id === 'print-qr') this.printAllQr();
   }
 
