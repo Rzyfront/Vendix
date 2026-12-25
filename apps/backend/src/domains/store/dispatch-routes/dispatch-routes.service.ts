@@ -26,6 +26,7 @@ import {
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { RouteNumberGenerator } from './utils/route-number-generator';
 import { activeStopWhere, isActiveStop } from './utils/active-stop';
+import { loadLineSerials } from './utils/line-serials.util';
 import { RequestContextService } from '@common/context/request-context.service';
 import {
   effectiveDriverUserId,
@@ -845,21 +846,13 @@ export class DispatchRoutesService {
     const lines: any[] = stops.flatMap(
       (stop) => stop.dispatch_note?.dispatch_note_items ?? [],
     );
-    if (lines.length === 0) return;
-    const links = await this.prisma.sales_document_serials.findMany({
-      where: {
-        document_item_type: 'dispatch_note_item',
-        document_item_id: { in: lines.map((line) => line.id) },
-      },
-      select: {
-        document_item_id: true,
-        serial: { select: { id: true, serial_number: true } },
-      },
-      orderBy: { id: 'asc' },
-    });
+    const serials = await loadLineSerials(
+      this.prisma,
+      lines.map((line) => line.id),
+    );
     for (const line of lines) {
-      const own = links.filter((link) => link.document_item_id === line.id);
-      if (own.length > 0) line.serials = own.map((link) => link.serial);
+      const own = serials.get(line.id);
+      if (own) line.serials = own;
     }
   }
 

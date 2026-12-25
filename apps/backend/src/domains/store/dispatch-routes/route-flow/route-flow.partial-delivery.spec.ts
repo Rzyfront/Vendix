@@ -811,8 +811,8 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
       it('pide cuál serial vuelve si vuelve solo una parte', async () => {
         await expect(settle(withSerials())).rejects.toMatchObject({
           errorCode: 'DISPATCH_ROUTE_PARTIAL_INVALID',
-          // Nombra el producto y dice dónde seguir: el cierre rápido no los elige.
-          message: expect.stringMatching(/«Taladro».*\(1\).*desde el detalle/),
+          // Nombra el producto y cuántos hay que elegir.
+          message: expect.stringMatching(/«Taladro».*elegir cuáles vuelven \(1\)/),
         });
         expectNothingWritten();
       });

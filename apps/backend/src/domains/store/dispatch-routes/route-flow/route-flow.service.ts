@@ -92,6 +92,7 @@ import {
   undeliveredLineCents,
 } from '../utils/quick-close.util';
 import { activeStopWhere, isActiveStop } from '../utils/active-stop';
+import { loadLineSerials } from '../utils/line-serials.util';
 import {
   CARD_TERMINAL_DUE_ORDER_SELECT,
   CardTerminalDueOrder,
@@ -1595,7 +1596,7 @@ export class RouteFlowService {
             : own.filter((link) => asked.has(link.serial_number_id));
         if (back.length !== Math.min(line.undelivered_quantity, own.length)) {
           throw this.partialInvalid(
-            `De «${own[0].serial.products?.name ?? 'un producto'}» vuelve solo una parte y sus unidades tienen serial: hay que elegir cuáles vuelven (${line.undelivered_quantity}). Liquida esta parada desde el detalle de la ruta.`,
+            `De «${own[0].serial.products?.name ?? 'un producto'}» vuelve solo una parte y sus unidades tienen serial: hay que elegir cuáles vuelven (${line.undelivered_quantity}).`,
           );
         }
         return {
@@ -2711,6 +2712,7 @@ export class RouteFlowService {
         route_number: fresh.route_number,
         session_id,
         responsible_user_id: settlement_cash_user_id as number,
+        cash_variance,
         stops: fresh.stops,
       });
     }
@@ -2905,6 +2907,14 @@ export class RouteFlowService {
       }
     }
 
+    const serials = await loadLineSerials(
+      this.prisma,
+      stops.flatMap((stop) =>
+        (stop.dispatch_note?.dispatch_note_items ?? []).map(
+          (line: { id: number }) => line.id,
+        ),
+      ),
+    );
     const rows: QuickCloseRow[] = [];
     const plans: QuickCloseComputation['plans'] = [];
     for (const stop of stops) {
@@ -2919,6 +2929,10 @@ export class RouteFlowService {
         store_id,
         user_id,
       );
+      for (const item of row.items) {
+        const own = serials.get(item.id);
+        if (own) item.serials = own;
+      }
       rows.push(row);
       if (!plan) continue;
       plans.push(plan);
@@ -3392,6 +3406,9 @@ export class RouteFlowService {
                     ([dispatch_note_item_id, undelivered_quantity]) => ({
                       dispatch_note_item_id,
                       undelivered_quantity,
+                      serial_number_ids: choice?.items?.find(
+                        (i) => i.dispatch_note_item_id === dispatch_note_item_id,
+                      )?.serial_number_ids,
                       reason: 'rejected_by_customer' as const,
                       disposition: 'restock' as const,
                     }),
