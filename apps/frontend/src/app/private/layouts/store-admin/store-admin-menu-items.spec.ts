@@ -328,10 +328,10 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
       expect(configuracion?.children?.some((child) => child.route === cajas.route)).toBe(false);
     });
 
-    it('Canales vive en Configuración con su key de siempre', () => {
-      const canales = configuracion?.children?.find((child) => child.label === 'Canales');
-      expect(canales?.route).toBe('/admin/integrations/channels');
-      expect(canales?.panelUiKey).toBe('marketing_social_sales');
+    it('Conectores (antes Canales) vive en Configuración con su key de siempre', () => {
+      const conectores = configuracion?.children?.find((child) => child.label === 'Conectores');
+      expect(conectores?.route).toBe('/admin/integrations/connectors');
+      expect(conectores?.panelUiKey).toBe('marketing_social_sales');
     });
   });
 
@@ -417,13 +417,13 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
       expect(await childLabels()).toEqual(['Gastos']);
     });
 
-    it('Canales y Historial de cargas siguen sus keys en Configuración', async () => {
+    it('Conectores y Historial de cargas siguen sus keys en Configuración', async () => {
       const configuracion = async () =>
         (await filtered()).find((item) => item.label === 'Configuración')?.children?.map((child) => child.label);
-      expect(await configuracion()).toContain('Canales');
+      expect(await configuracion()).toContain('Conectores');
       expect(await configuracion()).toContain('Historial de cargas');
       setUserKeys(OWNER_KEYS.filter((key) => key !== 'marketing_social_sales' && key !== 'settings_general'));
-      expect(await configuracion()).not.toContain('Canales');
+      expect(await configuracion()).not.toContain('Conectores');
       expect(await configuracion()).not.toContain('Historial de cargas');
     });
 

@@ -1859,6 +1859,8 @@ jobs:
           --include='**/integrations/channels/embedded-signup-flow.spec.ts'
           --include='**/integrations/channels/whatsapp-signup-bridge.spec.ts'
           --include='**/integrations/channels/channels-coexistence.spec.ts'
+          --include='**/integrations/channels/messaging-channels/*.spec.ts'
+          --include='**/store/integrations/connectors/*.spec.ts'
           --include='**/whatsapp-signup-bridge/whatsapp-signup-bridge.routes.spec.ts'
           --include='**/store/apps/**/*.spec.ts'
           --include='**/store/settings/domains/components/domain-form-modal.component.spec.ts'

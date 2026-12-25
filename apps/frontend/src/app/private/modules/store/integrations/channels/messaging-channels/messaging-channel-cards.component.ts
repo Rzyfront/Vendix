@@ -1,4 +1,4 @@
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, computed, inject, input, signal } from '@angular/core';
 import {
   FormControl,
   FormGroup,
@@ -18,6 +18,7 @@ import {
 } from '../../../../../../shared/components';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import { type ConnectionState, messagingConnectionState } from '../../connectors/connectors.list';
 import { MessagingChannelsService } from './messaging-channels.service';
 import {
   EmailChannel,
@@ -25,6 +26,7 @@ import {
   SmsChannel,
 } from './messaging-channels.interface';
 import {
+  type ChannelState,
   emailChannelState,
   formatUsd,
   smsChannelState,
@@ -35,7 +37,7 @@ import {
 const MAX_MONTHLY_SMS_SPEND_USD = 10_000;
 
 /**
- * SMS and email cards of Integraciones → Canales (PLAN-CRM §7). SMS goes
+ * SMS and email cards of Conectores (PLAN-CRM §7). SMS goes
  * through the platform SNS account with a hard monthly cap per store; email
  * through the platform SES sender with the store name and Reply-To.
  */
@@ -66,8 +68,9 @@ const MAX_MONTHLY_SMS_SPEND_USD = 10_000;
       </app-alert-banner>
     }
 
-    <div class="grid gap-7 lg:grid-cols-2">
+    <div class="grid gap-7" [class]="show() ? 'max-w-3xl' : 'lg:grid-cols-2'">
       <!-- SMS -->
+      <div [class.hidden]="show() === 'email'">
       <app-card [responsivePadding]="true" overflow="visible">
         <div class="flex flex-col gap-5">
           <div class="flex items-start gap-4">
@@ -186,8 +189,10 @@ const MAX_MONTHLY_SMS_SPEND_USD = 10_000;
           }
         </div>
       </app-card>
+      </div>
 
       <!-- Email -->
+      <div [class.hidden]="show() === 'sms'">
       <app-card [responsivePadding]="true" overflow="visible">
         <div class="flex flex-col gap-5">
           <div class="flex items-start gap-4">
@@ -264,11 +269,12 @@ const MAX_MONTHLY_SMS_SPEND_USD = 10_000;
           }
         </div>
       </app-card>
+      </div>
     </div>
 
     @if (!canManage()) {
       <p class="mt-3 text-xs text-[var(--color-text-secondary)]">
-        Solo quien administra los canales de la tienda puede cambiar esta
+        Solo quien administra las conexiones de la tienda puede cambiar esta
         configuración.
       </p>
     }
@@ -278,6 +284,9 @@ export class MessagingChannelCardsComponent {
   private readonly service = inject(MessagingChannelsService);
   private readonly toast = inject(ToastService);
   private readonly auth = inject(AuthFacade);
+
+  /** Only this card; both without it. The other one stays mounted with its form. */
+  readonly show = input<'sms' | 'email' | null>(null);
 
   protected readonly maxSpend = MAX_MONTHLY_SMS_SPEND_USD;
   protected readonly loading = signal(false);
@@ -333,6 +342,9 @@ export class MessagingChannelCardsComponent {
   protected readonly emailState = computed(() =>
     emailChannelState(this.email(), this.loadError() !== null),
   );
+
+  readonly smsConnection = computed(() => this.connectionOf(this.smsState()));
+  readonly emailConnection = computed(() => this.connectionOf(this.emailState()));
 
   protected readonly spendPercent = computed(() =>
     smsSpendPercent(this.sms()?.spend),
@@ -416,6 +428,11 @@ export class MessagingChannelCardsComponent {
 
   protected usd(value: number): string {
     return formatUsd(value);
+  }
+
+  private connectionOf(state: ChannelState): ConnectionState {
+    if (this.loading()) return 'loading';
+    return this.loaded() ? messagingConnectionState(state) : 'unknown';
   }
 
   private apply(channels: MessagingChannels): void {

@@ -1343,25 +1343,37 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
     ],
   },
   {
-    id: 'canales',
-    label: 'Canales',
-    hint: 'WhatsApp, correo y redes',
-    icon: 'message-circle',
+    id: 'conectores',
+    label: 'Conectores',
+    hint: 'WhatsApp, mensajes y correo',
+    icon: 'plug',
     groups: [
       {
-        id: 'canales',
-        label: 'Canales',
+        id: 'conexiones',
+        label: 'Conexiones',
         hosted: true,
-        menu: '/admin/integrations/channels',
-        route: '/admin/integrations/channels',
-        former: ['Integraciones', 'Social Sales'],
+        menu: '/admin/integrations/connectors',
+        route: '/admin/integrations/connectors',
+        former: ['Canales', 'Integraciones', 'Social Sales'],
         settings: [
-          { id: 'canales', name: 'WhatsApp y redes', hint: 'Conecta tus cuentas', keywords: 'instagram facebook messenger meta' },
+          {
+            id: 'canales', name: 'WhatsApp y redes', hint: 'Conecta tus cuentas', keywords: 'instagram facebook messenger meta',
+            // «Canales» is what everybody called this module until QUI-1384.
+            labels: ['Conectores', 'Canales', 'WhatsApp Business'],
+          },
+          {
+            id: 'conector-mensajes', name: 'Mensajes (SMS)', hint: 'Envío y tope de gasto del mes', keywords: 'mensajes de texto',
+            labels: ['Activar SMS', 'Tope mensual (USD)', 'Remitente (Sender ID, opcional)'],
+          },
+          {
+            id: 'conector-correo', name: 'Correo de la tienda', hint: 'Remitente y a dónde te responden', keywords: 'email',
+            labels: ['Activar correo', 'Nombre del remitente (opcional)', 'Responder a (opcional)'],
+          },
         ],
       },
       {
         id: 'correo',
-        label: 'Correo',
+        label: 'Correo de la Bandeja',
         hosted: true,
         menu: '/admin/customers/inbox',
         route: '/admin/customers/inbox',
