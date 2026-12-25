@@ -49,7 +49,7 @@ interface DiscountLine extends OrderInvoiceLineSource {
   id: number;
   unit_price: unknown;
   refunded_amount?: unknown;
-  order_item_taxes: ReadonlyArray<
+  order_item_taxes: Array<
     NonNullable<OrderInvoiceLineSource['order_item_taxes']>[number] & { id: number }
   > | null;
 }
