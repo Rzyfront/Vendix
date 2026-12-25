@@ -15,7 +15,7 @@ import { IconComponent } from '../../../../../../../shared/components/icon/icon.
 import type { ImportRevertPreview } from '../../../../../../../shared/constants/imports-contract';
 import { IMPORT_REVERT_COPY } from '../../constants/copy/revert';
 import { ImportRevertApi, type ImportRevertRequest } from '../../services/revert.api';
-import { importRevertErrorText } from './import-revert-model';
+import { importRevertErrorText, importRevertTally } from './import-revert-model';
 
 /**
  * Stock of a store that approves its adjustments (§9.4, §14.4): how many wait,
@@ -33,6 +33,9 @@ import { importRevertErrorText } from './import-revert-model';
         <app-icon name="shield-alert" [size]="16" class="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
         <div class="flex min-w-0 flex-col items-start gap-1.5">
           <p>{{ copy.approvalNeeded(state.required) }}</p>
+          @if (holds(); as text) {
+            <p class="text-text-secondary" data-testid="approval-holds">{{ text }}</p>
+          }
           @if (state.pending > 0) {
             <p class="text-text-secondary">{{ copy.approvalWaiting(state.approved, state.requested) }}</p>
           }
@@ -76,7 +79,15 @@ export class ImportRevertApprovalComponent {
   readonly approval = computed(() => this.preview().approval ?? null);
   readonly unasked = computed(() => {
     const state = this.approval();
-    return !!state && state.required > state.pending + state.rejected;
+    if (!state) return false;
+    // An approved one may still wait behind another of the same product: there is nothing to ask for it.
+    return state.unrequested === undefined ? state.required > state.pending + state.rejected : state.unrequested > 0;
+  });
+  /** Products that stay with their stock: not counted among the ones that cannot be undone. */
+  readonly holds = computed(() => {
+    const rows = (this.preview().records ?? []).filter(({ target }) => target === 'products');
+    const { count, text } = importRevertTally(rows, 'approval');
+    return count > 0 ? this.copy.approvalHolds(text, count) : '';
   });
 
   ask(): void {

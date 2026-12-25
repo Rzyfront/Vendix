@@ -1,6 +1,7 @@
 import type {
   EffectKind,
   ImportRevertNode,
+  ImportRevertRecords,
   RevertBlockReason,
 } from '../../../../../../../shared/constants/imports-contract';
 import { IMPORT_TARGET_LABELS, importThousands } from './common';
@@ -8,6 +9,29 @@ import { IMPORT_TARGET_LABELS, importThousands } from './common';
 /** Texts of «Deshacer» (ODD §14.4, §14.9 «Motivos del deshacer»): dialog, result and history. */
 
 const plural = (n: number, one: string, many: string): string => `${importThousands(n)} ${n === 1 ? one : many}`;
+
+/** «1 cliente», «12 clientes»: what the person loaded, by its name. */
+const RECORD_NOUNS: Readonly<Partial<Record<ImportRevertNode, readonly [string, string]>>> = {
+  products: ['producto', 'productos'],
+  customers: ['cliente', 'clientes'],
+  suppliers: ['proveedor', 'proveedores'],
+  inventory_adjustments: ['ajuste de inventario', 'ajustes de inventario'],
+  org_inventory_adjustments: ['ajuste de inventario', 'ajustes de inventario'],
+  categories: ['categoría', 'categorías'],
+  brands: ['marca', 'marcas'],
+  membership_plans: ['plan', 'planes'],
+  employees: ['empleado', 'empleados'],
+};
+
+export function importRevertRecordText({ target, sizes }: Pick<ImportRevertRecords, 'target' | 'sizes'>, n: number): string {
+  if (sizes) return plural(n, 'talla o variante', 'tallas o variantes');
+  const noun = RECORD_NOUNS[target];
+  return noun ? plural(n, ...noun) : `${plural(n, 'registro', 'registros')} de ${IMPORT_REVERT_NODE_LABELS[target]}`;
+}
+
+/** «a», «a y b», «a, b y c». */
+export const importRevertList = (parts: readonly string[]): string =>
+  parts.length < 2 ? (parts[0] ?? '') : `${parts.slice(0, -1).join(', ')} y ${parts[parts.length - 1]}`;
 
 export const IMPORT_REVERT_COPY = {
   // Entry points
@@ -30,6 +54,11 @@ export const IMPORT_REVERT_COPY = {
   chooseOne: 'Elige al menos un módulo',
   nothing: 'No hay nada que deshacer en esta selección',
   toRevert: (n: number): string => `${n === 1 ? 'Se deshará' : 'Se desharán'} ${plural(n, 'registro', 'registros')}`,
+  toRevertText: (what: string, n: number): string => `${n === 1 ? 'Se deshará' : 'Se desharán'} ${what}`,
+  /** Categories, brands and plans: what the load created on the way. */
+  extra: (what: string): string => `También lo que se creó con la carga: ${what}`,
+  /** The stock of the products: of the only module, or of one among others. */
+  itsStock: (alone: boolean): string => (alone ? ' y su inventario' : ' con su inventario'),
   already: (n: number): string => plural(n, 'ya no existe o ya se deshizo', 'ya no existen o ya se deshicieron'),
   unavailable: (n: number, module: string): string =>
     `${module}: ${plural(n, 'registro no se puede deshacer desde aquí y se queda', 'registros no se pueden deshacer desde aquí y se quedan')}`,
@@ -37,6 +66,7 @@ export const IMPORT_REVERT_COPY = {
     `La carga se interrumpió: ${plural(n, 'fila queda', 'filas quedan')} para revisar a mano en tu tienda`,
   cancel: 'Cancelar',
   confirm: (n: number): string => `Deshacer ${plural(n, 'registro', 'registros')}`,
+  confirmText: (what: string): string => `Deshacer ${what}`,
   loading: 'Calculando qué se puede deshacer',
   loadError: 'No pudimos calcular qué se puede deshacer; intenta de nuevo',
   startError: 'No pudimos empezar a deshacer; intenta de nuevo',
@@ -44,6 +74,8 @@ export const IMPORT_REVERT_COPY = {
 
   // Blocked
   blocked: (n: number): string => plural(n, 'no se puede deshacer', 'no se pueden deshacer'),
+  blockedText: (what: string, n: number): string => `${what} no se ${n === 1 ? 'puede' : 'pueden'} deshacer`,
+  blockedExtra: (what: string): string => `También se queda lo que usan: ${what}`,
   blockedShow: 'Ver cuáles',
   blockedHide: 'Ocultar',
   blockedMore: (n: number): string => `Ver ${importThousands(n)} más`,
@@ -52,6 +84,7 @@ export const IMPORT_REVERT_COPY = {
   // Approval
   approvalNeeded: (n: number): string =>
     plural(n, 'ajuste necesita aprobación para deshacerse', 'ajustes necesitan aprobación para deshacerse'),
+  approvalHolds: (what: string, n: number): string => `Mientras tanto se ${n === 1 ? 'queda' : 'quedan'} ${what}`,
   approvalWaiting: (done: number, total: number): string =>
     `Esperando aprobación · ${importThousands(done)} de ${importThousands(total)}`,
   approvalRejected: (n: number): string =>
@@ -67,9 +100,14 @@ export const IMPORT_REVERT_COPY = {
   // Result
   sectionTitle: 'Deshacer',
   reverted: (n: number): string => (n === 1 ? 'Se deshizo 1 registro' : `Se deshicieron ${importThousands(n)} registros`),
+  revertedText: (what: string, n: number): string => `Se ${n === 1 ? 'deshizo' : 'deshicieron'} ${what}`,
+  revertedAll: 'Todo lo que cargó esta importación se deshizo',
+  revertedPart: 'Lo demás sigue en tu tienda',
+  records: (n: number): string => plural(n, 'registro', 'registros'),
   revertedNone: 'No se deshizo ningún registro',
   resultBlocked: (n: number): string => plural(n, 'bloqueado', 'bloqueados'),
   resultApproval: (n: number): string => plural(n, 'espera aprobación', 'esperan aprobación'),
+  resultGone: (n: number): string => plural(n, 'ya no existía', 'ya no existían'),
   resultFailed: (n: number): string => plural(n, 'fallido', 'fallidos'),
   retryBlocked: 'Reintentar los bloqueados',
   retryFailed: 'Reintentar los fallidos',

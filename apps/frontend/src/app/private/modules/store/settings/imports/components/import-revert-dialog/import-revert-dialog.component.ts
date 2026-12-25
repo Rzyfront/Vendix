@@ -37,7 +37,13 @@ import {
 } from '../../services/revert.api';
 import { ImportRevertApprovalComponent } from './import-revert-approval.component';
 import { ImportRevertBlockedComponent } from './import-revert-blocked.component';
-import { importRevertBoxes, importRevertErrorText, importRevertModules } from './import-revert-model';
+import {
+  type ImportRevertFound,
+  importRevertBoxes,
+  importRevertErrorText,
+  importRevertModules,
+  importRevertTally,
+} from './import-revert-model';
 
 /**
  * «Deshacer» (ODD §9.5, §14.4): what will be undone, what stays and why,
@@ -117,8 +123,11 @@ import { importRevertBoxes, importRevertErrorText, importRevertModules } from '.
                   [class]="'mt-0.5 shrink-0 ' + (result.to_revert > 0 ? 'text-success' : 'text-text-secondary')"
                   aria-hidden="true"
                 />
-                <span class="min-w-0">{{ result.to_revert > 0 ? copy.toRevert(result.to_revert) : copy.nothing }}</span>
+                <span class="min-w-0">{{ toRevertText() }}</span>
               </p>
+              @if (tally()?.extra; as extra) {
+                <p class="pl-6 text-text-secondary" data-testid="to-revert-extra">{{ copy.extra(extra) }}</p>
+              }
               @if (missing(); as modules) {
                 <p class="flex items-start gap-2 text-error" data-testid="missing-permission">
                   <app-icon name="lock" [size]="16" class="mt-0.5 shrink-0" aria-hidden="true" />
@@ -198,13 +207,28 @@ export class ImportRevertDialogComponent {
   private readonly chosen = signal<ReadonlySet<string>>(new Set());
   private readonly denied = signal<ReadonlySet<ImportTargetKey>>(new Set());
 
+  /** What was left of the whole import when the dialog opened. */
+  private readonly found = signal<ImportRevertFound | null>(null);
+
   private readonly modules = computed(() => {
     const view = this.view();
-    return view && !this.retry() ? importRevertModules(view) : [];
+    return view && !this.retry() ? importRevertModules(view, this.found()) : [];
   });
   readonly boxes = computed(() =>
-    importRevertBoxes(this.modules(), this.chosen(), this.denied(), this.preview()?.dragged ?? []),
+    importRevertBoxes(this.modules(), this.chosen(), this.denied(), this.preview(), this.found()),
   );
+
+  /** What goes, in records; `null` when the server only says items. */
+  readonly tally = computed(() => {
+    const tally = importRevertTally(this.preview()?.records ?? [], 'reverted');
+    return tally.count > 0 ? tally : null;
+  });
+  readonly toRevertText = computed(() => {
+    const items = this.preview()?.to_revert ?? 0;
+    const tally = this.tally();
+    if (items === 0) return this.copy.nothing;
+    return tally ? this.copy.toRevertText(tally.text, tally.count) : this.copy.toRevert(items);
+  });
 
   /** `null`: nothing is chosen. */
   readonly request = computed<ImportRevertRequest | null>(
@@ -242,8 +266,9 @@ export class ImportRevertDialogComponent {
   readonly stays = computed<string[]>(() => {
     const preview = this.preview();
     if (!preview) return [];
+    const gone = preview.records ? importRevertTally(preview.records, 'gone').total : preview.already_reverted;
     return [
-      ...(preview.already_reverted > 0 ? [this.copy.already(preview.already_reverted)] : []),
+      ...(gone > 0 ? [this.copy.already(gone)] : []),
       ...preview.unavailable_by_module.map(({ target, count }) =>
         this.copy.unavailable(count, IMPORT_REVERT_NODE_LABELS[target]),
       ),
@@ -260,8 +285,9 @@ export class ImportRevertDialogComponent {
       (this.preview()?.to_revert ?? 0) > 0,
   );
   readonly confirmLabel = computed(() => {
-    const count = this.canConfirm() ? this.preview()!.to_revert : 0;
-    return count > 0 ? this.copy.confirm(count) : this.copy.action;
+    if (!this.canConfirm()) return this.copy.action;
+    const tally = this.tally();
+    return tally ? this.copy.confirmText(tally.short) : this.copy.confirm(this.preview()!.to_revert);
   });
 
   constructor() {
@@ -343,6 +369,12 @@ export class ImportRevertDialogComponent {
   }
 
   private onPreview(preview: ImportRevertPreview): void {
+    if (preview.nodes && !this.found() && this.request()?.scope === 'all' && !this.retry()) {
+      this.found.set({ nodes: new Set(preview.nodes), records: preview.records ?? [] });
+      // A module undone before is not offered again; what is asked for does not change.
+      const chosen = this.chosen();
+      this.chosen.set(new Set(this.modules().flatMap(({ key }) => (chosen.has(key) ? [key] : []))));
+    }
     this.preview.set(preview);
     const denied = new Set([...this.denied(), ...preview.missing_permissions.map(({ target }) => target)]);
     this.denied.set(denied);

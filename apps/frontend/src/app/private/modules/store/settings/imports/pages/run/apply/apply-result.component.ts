@@ -6,6 +6,7 @@ import {
   effect,
   inject,
   signal,
+  viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router, RouterLink } from '@angular/router';
@@ -21,7 +22,6 @@ import { ToastService } from '../../../../../../../../shared/components/toast/to
 import {
   IMPORT_ROW_OUTCOMES,
   type ImportRowOutcome,
-  type ImportRunCounters,
   type ImportTableTallyView,
 } from '../../../../../../../../shared/constants/imports-contract';
 import { CurrencyFormatService } from '../../../../../../../../shared/pipes/currency';
@@ -294,6 +294,8 @@ export class ApplyResultComponent {
   readonly view = this.store.view;
   readonly busy = signal<'errors' | 'imported' | 'retry' | 'continue' | null>(null);
 
+  private readonly revert = viewChild(ApplyRevertComponent);
+
   readonly foreign = computed(() => {
     const view = this.view();
     return !!view && isForeignImport(view);
@@ -369,7 +371,7 @@ export class ApplyResultComponent {
   readonly stats = computed(() => {
     const view = this.view();
     if (!view || this.kind() === 'saved') return [];
-    if (this.undone()) return this.undoneStats(view.counters);
+    if (this.undone()) return this.undoneStats(this.revert()?.figures() ?? null);
     const outcomes = view.tally?.total.outcomes;
     const created = outcomes?.created ?? view.counters.created;
     const updated = outcomes?.updated ?? view.counters.updated;
@@ -417,7 +419,9 @@ export class ApplyResultComponent {
       .map((stat) => ({ ...stat, value: importThousands(stat.count) }));
   });
 
-  private undoneStats({ reverted, blocked }: ImportRunCounters) {
+  /** The same figures «Deshacer» says in words; without them, no card. */
+  private undoneStats(figures: { reverted: number; stays: number } | null) {
+    if (!figures) return [];
     const texts = IMPORT_REVERT_COPY.stats;
     return [
       {
@@ -426,7 +430,7 @@ export class ApplyResultComponent {
         icon: 'rotate-ccw',
         background: 'bg-primary/10',
         color: 'text-primary',
-        value: importThousands(reverted),
+        value: importThousands(figures.reverted),
       },
       {
         title: texts.blocked,
@@ -434,7 +438,7 @@ export class ApplyResultComponent {
         icon: 'lock',
         background: 'bg-text-secondary/10',
         color: 'text-text-secondary',
-        value: importThousands(blocked),
+        value: importThousands(figures.stays),
       },
     ];
   }

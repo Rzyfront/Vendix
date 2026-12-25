@@ -35,9 +35,10 @@ export const IMPORT_CONFIRM_COPY = {
   },
   stockWithoutLocation: (n: number): string =>
     `${plural(n, 'fila no tiene bodega', 'filas no tienen bodega')}: su inventario no se cargará`,
-  get notUndone(): string {
+  /** `until`: «15 dic.» */
+  notUndone(until: string): string {
     return IMPORT_ENABLED_SCOPE.undo
-      ? 'Podrás deshacerlo durante 7 días, salvo lo que ya tenga ventas o movimientos'
+      ? `Podrás deshacerlo hasta el ${until}, salvo lo que ya tenga ventas o movimientos`
       : 'Esta versión todavía no deshace la carga. Revisa antes de cargar: lo que ya existe no se toca';
   },
   // «Guardar sin cargar»

@@ -14,7 +14,7 @@ import { importReviewProviders, importTableFixture } from '../../pages/run/revie
 import { type ImportRevertRetry, recallImportRevert } from '../../services/revert.api';
 import { importRunViewFixture } from '../../state/import-run.testing';
 import { ImportRevertDialogComponent } from './import-revert-dialog.component';
-import { importRevertBlockedFixture, importRevertPreviewFixture } from './import-revert.testing';
+import { importRevertBlockedFixture, importRevertPreviewFixture, importRevertRecordsFixture } from './import-revert.testing';
 
 const RUN = `${environment.apiUrl}/store/imports/imp_test_1`;
 
@@ -110,6 +110,90 @@ describe('Diálogo Deshacer (u5-06a, §9.5 · §14.4)', () => {
     start.flush({ data: { public_id: 'rev-1', run_public_id: 'imp_test_1' } });
     expect(events).toEqual(['started:rev-1']);
     expect(recallImportRevert('imp_test_1')).toBe('rev-1');
+  });
+
+  it('productos con cantidad: 384 y 14, no el doble; el inventario va con su producto y las categorías, aparte', () => {
+    open(productsRun({ stock_entry: { applies: false } as ImportRunView['stock_entry'] }));
+    const preview = {
+      // The engine works by item: product and stock are two, and so is each category.
+      to_revert: 771,
+      blocked: importRevertBlockedFixture(29),
+      blocked_total: 29,
+      nodes: ['categories', 'products', 'inventory_adjustments'],
+      records: [
+        importRevertRecordsFixture('products', { reverted: 384, blocked: 14, with_stock: 384 }),
+        importRevertRecordsFixture('categories', { reverted: 3, blocked: 1 }),
+      ],
+      blocked_records: importRevertBlockedFixture(15),
+    } satisfies Partial<ImportRevertPreview>;
+    answer(preview);
+    expect(part('to-revert')).toBe('Se desharán 384 productos y su inventario');
+    expect(part('to-revert-extra')).toBe('También lo que se creó con la carga: 3 categorías');
+    expect(part('blocked')).toContain('14 productos no se pueden deshacer');
+    expect(part('blocked-extra')).toBe('También se queda lo que usan: 1 categoría');
+    expect(clean(confirmButton())).toBe('Deshacer 384 productos');
+    press('blocked-toggle');
+    expect(el().querySelectorAll('[data-testid="blocked"] li').length).toBe(15);
+    expect(clean(el())).not.toMatch(/768|771|28 |29 /);
+    // The import made no brand, so the box does not name them.
+    expect(module('products:lookups')).toBe('Categorías · 4');
+
+    // Without the categories, the box of the products says how many there are.
+    box('products:lookups').click();
+    fixture.detectChanges();
+    answer(preview);
+    expect(module('products')).toBe('Productos · 398');
+    expect(module('inventory_adjustments')).toBe('Inventario cargado · Se incluye con Productos');
+  });
+
+  it('varios módulos: cada uno con su nombre; sin categorías creadas, no hay casilla para ellas', () => {
+    open(mixedRun());
+    answer({
+      to_revert: 780,
+      nodes: ['products', 'inventory_adjustments', 'customers', 'suppliers'],
+      records: [
+        importRevertRecordsFixture('suppliers', { reverted: 1 }),
+        importRevertRecordsFixture('customers', { reverted: 12, gone: 2 }),
+        importRevertRecordsFixture('products', { reverted: 384, with_stock: 380 }),
+      ],
+    });
+    expect(part('to-revert')).toBe('Se desharán 1 proveedor, 12 clientes y 384 productos con su inventario');
+    expect(clean(confirmButton())).toBe('Deshacer 397 registros');
+    expect(part('stays')).toBe('2 ya no existen o ya se deshicieron');
+    expect(box('products:lookups')).toBeNull();
+    expect(box('products').disabled).toBeFalse();
+  });
+
+  it('un módulo ya deshecho no vuelve a salir en «lo que queda»', () => {
+    open(mixedRun());
+    answer({ to_revert: 9, nodes: ['suppliers'], records: [importRevertRecordsFixture('suppliers', { reverted: 9 })] });
+    expect(el().querySelector('fieldset')).toBeNull();
+    expect(part('to-revert')).toBe('Se desharán 9 proveedores');
+    confirmButton().click();
+    const start = http.expectOne(`${RUN}/revert`);
+    expect(start.request.body).toEqual({ scope: 'all' });
+    start.flush({ data: { public_id: 'rev-1', run_public_id: 'imp_test_1' } });
+  });
+
+  it('un producto que espera la aprobación de su inventario no cuenta como bloqueado; aprobado y en turno, no se vuelve a pedir', () => {
+    open(productsRun());
+    const waiting = {
+      to_revert: 2,
+      blocked: importRevertBlockedFixture(2, 'approval_required'),
+      blocked_total: 2,
+      records: [importRevertRecordsFixture('products', { reverted: 1, approval: 1, with_stock: 1 })],
+      blocked_records: [],
+    };
+    answer({ ...waiting, approval: { required: 1, requested: 0, approved: 0, rejected: 0, pending: 0, unrequested: 1 } });
+    expect(part('to-revert')).toBe('Se deshará 1 producto y su inventario');
+    expect(part('blocked')).toBe('');
+    expect(part('approval-holds')).toBe('Mientras tanto se queda 1 producto');
+    press('approval-request');
+    http.expectOne(`${RUN}/revert/approval`).flush({ data: {} });
+    fixture.detectChanges();
+    // Approved, but behind another one of the same product: `required` still has it.
+    answer({ ...waiting, approval: { required: 2, requested: 2, approved: 1, rejected: 0, pending: 1, unrequested: 0 } });
+    expect(part('approval-request')).toBe('');
   });
 
   it('134 bloqueados: 20 a la vista, luego los que envía el servidor y cuántos más hay', () => {

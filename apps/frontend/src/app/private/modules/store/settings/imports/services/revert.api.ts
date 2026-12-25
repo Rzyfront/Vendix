@@ -6,6 +6,7 @@ import { environment } from '../../../../../../../environments/environment';
 import type {
   ImportRevertNode,
   ImportRevertPreview,
+  ImportRevertRecords,
   ImportRunStatus,
 } from '../../../../../../shared/constants/imports-contract';
 
@@ -45,6 +46,8 @@ export interface ImportRevertView {
   stop: ImportRevertStop | null;
   /** Rows of an interrupted load nobody could recognise: they stay, to check by hand. */
   unrecognised: number;
+  /** How the undos so far left the whole import, once this one ended. */
+  so_far?: ImportRevertRecords[];
 }
 
 /** HTTP client of «Deshacer» (ODD §14.11). */

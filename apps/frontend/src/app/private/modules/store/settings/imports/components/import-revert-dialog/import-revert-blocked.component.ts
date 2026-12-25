@@ -4,6 +4,7 @@ import { ButtonComponent } from '../../../../../../../shared/components/button/b
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import type { ImportRevertPreview } from '../../../../../../../shared/constants/imports-contract';
 import { IMPORT_REVERT_COPY, importRevertReasonText } from '../../constants/copy/revert';
+import { importRevertTally } from './import-revert-model';
 
 /** Lines painted before the person asks for the rest (§14.4). */
 const FIRST_BLOCKED = 20;
@@ -24,12 +25,15 @@ const FIRST_BLOCKED = 20;
         <div class="flex flex-wrap items-center justify-between gap-2">
           <p class="flex min-w-0 items-start gap-2 text-sm text-text-primary">
             <app-icon name="lock" [size]="16" class="mt-0.5 shrink-0 text-text-secondary" aria-hidden="true" />
-            <span class="min-w-0">{{ copy.blocked(total()) }}</span>
+            <span class="min-w-0">{{ title() }}</span>
           </p>
           <app-button variant="ghost" size="sm" data-testid="blocked-toggle" (clicked)="open.set(!open())">{{
             open() ? copy.blockedHide : copy.blockedShow
           }}</app-button>
         </div>
+        @if (tally()?.extra; as extra) {
+          <p class="pl-6 text-xs text-text-secondary" data-testid="blocked-extra">{{ copy.blockedExtra(extra) }}</p>
+        }
         @if (open()) {
           <ul class="flex flex-col gap-1.5 pl-6 text-xs text-text-secondary">
             @for (line of lines(); track $index) {
@@ -59,10 +63,22 @@ export class ImportRevertBlockedComponent {
   readonly open = signal(false);
   readonly all = linkedSignal<ImportRevertPreview, boolean>({ source: this.preview, computation: () => false });
 
-  private readonly listed = computed(() =>
-    this.preview().blocked.filter((item) => item.revert_reason !== 'approval_required'),
-  );
+  /** The server counts records; without them, items. */
+  readonly tally = computed(() => {
+    const { records } = this.preview();
+    return records ? importRevertTally(records, 'blocked') : null;
+  });
+  readonly title = computed(() => {
+    const tally = this.tally();
+    return tally ? this.copy.blockedText(tally.text, tally.count) : this.copy.blocked(this.total());
+  });
+  private readonly listed = computed(() => {
+    const { blocked, blocked_records } = this.preview();
+    return blocked_records ?? blocked.filter((item) => item.revert_reason !== 'approval_required');
+  });
   readonly total = computed(() => {
+    const tally = this.tally();
+    if (tally) return tally.total;
     const { blocked_total, approval } = this.preview();
     return Math.max(this.listed().length, blocked_total - (approval?.required ?? 0));
   });

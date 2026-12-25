@@ -18,7 +18,11 @@ import { formatStoreDate } from '../../../../../../../../shared/utils/date.util'
 import { ImportRevertApprovalComponent } from '../../../components/import-revert-dialog/import-revert-approval.component';
 import { ImportRevertBlockedComponent } from '../../../components/import-revert-dialog/import-revert-blocked.component';
 import { ImportRevertDialogComponent } from '../../../components/import-revert-dialog/import-revert-dialog.component';
-import { canUndoImport } from '../../../components/import-revert-dialog/import-revert-model';
+import {
+  canUndoImport,
+  importCountersAreRecords,
+  importRevertTally,
+} from '../../../components/import-revert-dialog/import-revert-model';
 import { importShortDate } from '../../../constants/copy/history';
 import { IMPORT_REVERT_COPY } from '../../../constants/copy/revert';
 import {
@@ -64,6 +68,9 @@ const EVERYTHING: ImportRevertRequest = { scope: 'all' };
           <h2 class="text-sm font-bold text-text-primary">{{ copy.sectionTitle }}</h2>
           @if (undone()) {
             <p class="font-medium text-text-primary" role="status" data-testid="revert-summary">{{ summary() }}</p>
+            @if (tally()?.reverted?.extra; as extra) {
+              <p class="text-text-secondary" data-testid="revert-extra">{{ copy.extra(extra) }}</p>
+            }
             @if (last()?.stop; as stop) {
               <p class="flex items-start gap-2 text-text-primary" data-testid="revert-stop">
                 <app-icon name="alert-triangle" [size]="16" class="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
@@ -149,15 +156,52 @@ export class ApplyRevertComponent {
     );
   });
 
+  /** How the undos left the import, counted like the preview; `null` when the server did not say. */
+  readonly tally = computed(() => {
+    const rows = this.left()?.preview.so_far ?? this.last()?.so_far;
+    if (!rows) return null;
+    return {
+      reverted: importRevertTally(rows, 'reverted'),
+      blocked: importRevertTally(rows, 'blocked').count,
+      approval: importRevertTally(rows, 'approval').count,
+      failed: importRevertTally(rows, 'failed').count,
+      gone: importRevertTally(rows, 'gone').total,
+    };
+  });
+
+  /** The two figures of «Listo»; `null` when nobody can say them in records. */
+  readonly figures = computed<{ reverted: number; stays: number } | null>(() => {
+    const view = this.view();
+    const tally = this.tally();
+    if (tally) return { reverted: tally.reverted.count, stays: tally.blocked + tally.approval };
+    if (!view || !importCountersAreRecords(view)) return null;
+    return { reverted: view.counters.reverted, stays: view.counters.blocked };
+  });
+
   readonly summary = computed(() => {
-    const { reverted, blocked } = this.view()?.counters ?? { reverted: 0, blocked: 0 };
-    const waiting = this.left()?.preview.approval?.required ?? 0;
-    const failed = this.left()?.failed || this.last()?.counts.failed || 0;
+    const view = this.view();
+    const figures = this.figures();
+    if (!view) return '';
+    if (!figures) {
+      if (view.status === 'reverted') return this.copy.revertedAll;
+      return view.status === 'partially_reverted' ? this.copy.revertedPart : this.copy.revertedNone;
+    }
+    const tally = this.tally();
+    const left = this.left();
+    // Approved meanwhile, or out of time: it no longer waits, it is just still there.
+    const waiting = (left ? left.preview.approval : this.canUndo()) ? (tally?.approval ?? 0) : 0;
+    const stays = figures.stays - waiting;
+    const failed = tally ? tally.failed : left?.failed || this.last()?.counts.failed || 0;
     return [
-      reverted > 0 ? this.copy.reverted(reverted) : this.copy.revertedNone,
-      ...(blocked > waiting ? [this.copy.resultBlocked(blocked - waiting)] : []),
+      figures.reverted === 0
+        ? this.copy.revertedNone
+        : tally
+          ? this.copy.revertedText(tally.reverted.text, tally.reverted.count)
+          : this.copy.reverted(figures.reverted),
+      ...(stays > 0 ? [this.copy.resultBlocked(stays)] : []),
       ...(waiting > 0 ? [this.copy.resultApproval(waiting)] : []),
-      ...(failed > 0 ? [this.copy.resultFailed(failed)] : []),
+      ...(failed > 0 || view.status === 'partially_reverted' ? [this.copy.resultFailed(failed)] : []),
+      ...(tally && tally.gone > 0 ? [this.copy.resultGone(tally.gone)] : []),
     ].join(' · ');
   });
 

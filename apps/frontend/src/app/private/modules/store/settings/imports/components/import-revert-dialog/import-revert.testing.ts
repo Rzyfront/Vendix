@@ -1,4 +1,9 @@
-import type { ImportRevertPreview, RevertBlockReason } from '../../../../../../../shared/constants/imports-contract';
+import type {
+  ImportRevertNode,
+  ImportRevertPreview,
+  ImportRevertRecords,
+  RevertBlockReason,
+} from '../../../../../../../shared/constants/imports-contract';
 
 /** Data for the specs of «Deshacer». Only spec files import it; it never reaches a bundle. */
 export const importRevertPreviewFixture = (patch: Partial<ImportRevertPreview> = {}): ImportRevertPreview => ({
@@ -15,6 +20,12 @@ export const importRevertPreviewFixture = (patch: Partial<ImportRevertPreview> =
   notices: [],
   ...patch,
 });
+
+/** What the server says of one module, in records. */
+export const importRevertRecordsFixture = (
+  target: ImportRevertNode,
+  patch: Partial<ImportRevertRecords> = {},
+): ImportRevertRecords => ({ target, reverted: 0, blocked: 0, approval: 0, failed: 0, gone: 0, with_stock: 0, ...patch });
 
 export const importRevertBlockedFixture = (
   count: number,
