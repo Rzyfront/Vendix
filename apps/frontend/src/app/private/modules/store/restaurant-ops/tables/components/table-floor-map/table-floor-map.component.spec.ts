@@ -8,6 +8,8 @@ import { ToastService } from '../../../../../../../shared/components/toast/toast
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { STORE_TIMEZONE } from '../../../../../../../shared/services/store-timezone.token';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
+import { NotificationsFacade } from '../../../../../../../core/store/notifications';
+import { NotificationsDropdownComponent } from '../../../../../../../shared/components/notifications-dropdown/notifications-dropdown.component';
 import {
   TableFloorMapComponent,
   type TablesRepositionedEvent,
@@ -809,6 +811,7 @@ describe('TableFloorMapComponent información y movimiento', () => {
       providers: [
         provideZonelessChangeDetection(),
         ...DATA_PROVIDERS,
+        { provide: NotificationsFacade, useValue: { notifications: signal([]), unreadCount: signal(0) } },
         { provide: AdminTablesSseService, useValue: { paidSessionIds: signal(new Set()) } },
         { provide: TablesService, useValue: jasmine.createSpyObj('TablesService', ['releaseTable']) },
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error']) },
@@ -1182,6 +1185,412 @@ describe('TableFloorMapComponent información y movimiento', () => {
       map().resetView();
       fixture.detectChanges();
       expect(tiles().every((tile) => inside(box(tile)))).toBeTrue();
+    });
+  });
+
+  // QUI-1391 — las flechas enfocan cada parte de las mesas.
+  describe('flechas del teclado', () => {
+    // Angular también pide cuadros: cada uno se cancela por su número.
+    const frames = new Map<number, FrameRequestCallback>();
+    let frameId = 0;
+    let time: number;
+    const run = (count = 60) => {
+      for (let i = 0; i < count && frames.size; i++) {
+        const due = Array.from(frames.values());
+        frames.clear();
+        time += 16;
+        due.forEach((cb) => cb(time));
+      }
+      fixture.detectChanges();
+    };
+    const key = (name: string, target: Element = document.body, init: KeyboardEventInit = {}) => {
+      const ev = new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true, ...init });
+      target.dispatchEvent(ev);
+      fixture.detectChanges();
+      return ev;
+    };
+    const view = () => ({ x: map().panX(), y: map().panY(), zoom: map().zoom() });
+    /** Lo que de verdad está pintado. */
+    const painted = () => {
+      const m = new DOMMatrix(getComputedStyle(fixture.nativeElement.querySelector('.floor-layer')).transform);
+      return { x: m.e, y: m.f, zoom: m.a };
+    };
+    /** Mesas completas a la vista. */
+    const inView = () => {
+      const v = viewport().getBoundingClientRect();
+      return map().cells().filter((_, i) => {
+        const r = tiles()[i].getBoundingClientRect();
+        return r.left >= v.left - 1 && r.right <= v.right + 1 && r.top >= v.top - 1 && r.bottom <= v.bottom + 1;
+      }).map((cell) => cell.table.id);
+    };
+    const extra: HTMLElement[] = [];
+    const append = (html: string): HTMLElement => {
+      const holder = document.createElement('div');
+      holder.innerHTML = html;
+      document.body.appendChild(holder);
+      extra.push(holder);
+      return holder.firstElementChild as HTMLElement;
+    };
+
+    beforeEach(() => {
+      // Al frente y con tamaño fijo, sin depender de la página de pruebas.
+      const host = fixture.nativeElement as HTMLElement;
+      Object.assign(host.style, { position: 'fixed', top: '0', left: '0', width: '700px', zIndex: '99999' });
+      host.style.setProperty('--floor-map-height', '400px');
+      // 6 × 4 mesas, numeradas por fila.
+      render(Array.from({ length: 24 }, (_, i) => table(i + 1, (i % 6) * 174, Math.floor(i / 6) * 140)));
+      frames.clear();
+      time = performance.now();
+      spyOn(window, 'requestAnimationFrame').and.callFake((cb) => {
+        frames.set(++frameId, cb);
+        return frameId;
+      });
+      spyOn(window, 'cancelAnimationFrame').and.callFake((id) => { frames.delete(id); });
+    });
+
+    afterEach(() => extra.splice(0).forEach((el) => el.remove()));
+
+    const whole = () => {
+      map().resetView();
+      run();
+      return view();
+    };
+
+    it('acerca a la mitad, se combina, pasa al otro lado con igual acercamiento y Escape vuelve a todo', () => {
+      reduceMotion(false);
+      const start = whole();
+      expect(inView().length).toBe(24);
+      expect(key('ArrowUp').defaultPrevented).toBeTrue();
+      run();
+      expect(map().zoom()).toBeGreaterThanOrEqual(start.zoom * 1.39);
+      expect(inView()).toEqual(jasmine.arrayContaining([3, 4, 9, 10]));
+      key('ArrowRight');
+      run();
+      expect(inView()).toEqual(jasmine.arrayContaining([4, 5, 6, 10, 11, 12]));
+      const { zoom } = view();
+      key('ArrowDown');
+      run();
+      expect(map().zoom()).toBe(zoom);
+      expect(inView()).toEqual(jasmine.arrayContaining([16, 17, 18, 22, 23, 24]));
+      key('Escape');
+      run();
+      expect(view()).toEqual(start);
+    });
+
+    it('viaja en unos 320 ms, mueve y acerca a la vez y no se pasa del destino', () => {
+      reduceMotion(false);
+      const from = whole();
+      key('ArrowRight');
+      const to = view();
+      expect(painted().zoom).toBeCloseTo(from.zoom, 4);
+      let last = 0;
+      let count = 0;
+      while (frames.size) {
+        run(1);
+        count++;
+        const now = painted();
+        const part = (now.zoom - from.zoom) / (to.zoom - from.zoom);
+        expect((now.x - from.x) / (to.x - from.x)).toBeCloseTo(part, 2);
+        expect(part).toBeGreaterThanOrEqual(last - 0.001);
+        expect(part).toBeLessThanOrEqual(1.001);
+        last = part;
+      }
+      expect(count * 16).toBeGreaterThanOrEqual(250);
+      expect(count * 16).toBeLessThanOrEqual(350);
+      expect(painted().x).toBeCloseTo(to.x, 1);
+      expect(map().isMoving()).toBeFalse();
+    });
+
+    it('otra flecha a mitad del viaje cambia de rumbo desde donde va, directo al último destino', () => {
+      reduceMotion(false);
+      whole();
+      key('ArrowUp');
+      run();
+      key('ArrowRight');
+      run();
+      const corner = view();
+      whole();
+      key('ArrowUp');
+      run(5);
+      const before = painted();
+      key('ArrowRight');
+      expect(painted()).toEqual(before);
+      expect(frames.size).toBe(1);
+      run(1);
+      expect(Math.abs(painted().x - before.x)).toBeLessThan(80);
+      run();
+      expect(painted().x).toBeCloseTo(corner.x, 1);
+      expect(painted().zoom).toBeCloseTo(corner.zoom, 4);
+    });
+
+    it('tocar el mapa a mitad del viaje lo deja donde se ve, sin abrir la mesa', () => {
+      reduceMotion(false);
+      const clicked = jasmine.createSpy('tableClicked');
+      map().tableClicked.subscribe(clicked);
+      whole();
+      key('ArrowUp');
+      run(5);
+      const seen = painted();
+      fire(tiles()[0], 'pointerdown', 50, 50, 0);
+      fire(tiles()[0], 'pointerup', 50, 50, 20);
+      fixture.detectChanges();
+      expect(frames.size).toBe(0);
+      expect(painted().x).toBeCloseTo(seen.x, 1);
+      expect(map().zoom()).toBeCloseTo(seen.zoom, 4);
+      expect(clicked).not.toHaveBeenCalled();
+    });
+
+    it('con el movimiento reducido cambia de vista sin animación', () => {
+      reduceMotion(true);
+      const start = whole();
+      key('ArrowDown');
+      expect(frames.size).toBe(0);
+      expect(painted().zoom).toBeGreaterThan(start.zoom);
+      expect(map().isMoving()).toBeFalse();
+    });
+
+    it('en un campo, una lista, un menú o con una ventana abierta hacen lo de siempre', () => {
+      reduceMotion(true);
+      const start = whole();
+      const ignored = (target?: Element, init?: KeyboardEventInit) => {
+        for (const name of ['ArrowUp', 'ArrowLeft', 'Escape']) {
+          expect(key(name, target, init).defaultPrevented).withContext(target?.outerHTML ?? name).toBeFalse();
+        }
+        expect(view()).toEqual(start);
+      };
+      ignored(append('<input type="search">'));
+      ignored(append('<select><option>1</option></select>'));
+      ignored(append('<div contenteditable="true">x</div>'));
+      ignored(document.body, { ctrlKey: true });
+      const layers = [
+        '<div data-vendix-modal-wrapper>x</div>',
+        '<div role="menu">x</div>',
+        '<div class="user-dropdown-container open">x</div>',
+        '<div class="options-dropdown-content actions-dropdown">x</div>',
+        '<div style="position:fixed;inset:0;z-index:100000">x</div>',
+      ];
+      for (const html of layers) {
+        const layer = append(html);
+        ignored();
+        layer.remove();
+      }
+      // Un menú cerrado que sigue en la página no estorba.
+      append('<div role="menu" style="display:none">x</div>');
+      expect(key('ArrowUp').defaultPrevented).toBeTrue();
+      expect(view()).not.toEqual(start);
+    });
+
+    it('con el foco en una pestaña, ← y → son de ella; ↑, ↓ y Escape llegan al plano', () => {
+      reduceMotion(true);
+      const start = whole();
+      const tab = append('<button role="tab">x</button>');
+      for (const name of ['ArrowLeft', 'ArrowRight']) {
+        expect(key(name, tab).defaultPrevented).withContext(name).toBeFalse();
+      }
+      expect(view()).toEqual(start);
+      expect(key('ArrowUp', tab).defaultPrevented).toBeTrue();
+      expect(view()).not.toEqual(start);
+      key('Escape', tab);
+      expect(view()).toEqual(start);
+    });
+
+    it('con el foco en otra lista que se desplaza, la flecha es de ella; si no tiene a dónde, del plano', () => {
+      reduceMotion(true);
+      const start = whole();
+      const list = append(
+        '<div style="height: 60px; width: 200px; overflow-y: auto"><button type="button">Orden</button><p style="height: 400px; margin: 0"></p></div>',
+      );
+      const order = list.querySelector('button')!;
+      for (const name of ['ArrowUp', 'ArrowDown']) expect(key(name, order).defaultPrevented).withContext(name).toBeFalse();
+      expect(view()).toEqual(start);
+      expect(key('ArrowRight', order).defaultPrevented).toBeTrue();
+      key('Escape', order);
+      expect(view()).toEqual(start);
+      list.querySelector('p')!.remove();
+      expect(key('ArrowDown', order).defaultPrevented).toBeTrue();
+      expect(view()).not.toEqual(start);
+    });
+
+    it('al llegar por un enlace del menú lateral, aunque el menú se desplace, las flechas mueven el mapa', () => {
+      reduceMotion(true);
+      const start = whole();
+      const menu = append(
+        '<app-sidebar><nav style="display: block; height: 60px; width: 200px; overflow-y: auto"><a href="#" tabindex="0">Mesas</a><p style="height: 400px; margin: 0"></p></nav></app-sidebar>',
+      );
+      const nav = menu.querySelector('nav')!;
+      expect(nav.scrollHeight).toBeGreaterThan(nav.clientHeight);
+      const link = menu.querySelector('a')!;
+      link.focus();
+      expect(document.activeElement).toBe(link);
+      for (const name of ['ArrowDown', 'ArrowUp']) {
+        expect(key(name, link).defaultPrevented).withContext(name).toBeTrue();
+        expect(view()).withContext(name).not.toEqual(start);
+        key('Escape', link);
+        expect(view()).withContext(name).toEqual(start);
+      }
+    });
+
+    it('tocar el plano, en el fondo o en una mesa, suelta el foco de lo que se usó antes', () => {
+      whole();
+      const tab = append('<button role="tab">x</button>');
+      for (const target of [viewport(), tiles()[0]]) {
+        tab.focus();
+        expect(document.activeElement).toBe(tab);
+        fire(target, 'pointerdown', 50, 50, 0);
+        fire(target, 'pointerup', 50, 50, 20);
+        expect(document.activeElement).toBe(document.body);
+      }
+    });
+
+    it('con las notificaciones abiertas no mueve el mapa, y Escape solo las cierra', () => {
+      reduceMotion(true);
+      key('ArrowUp');
+      const before = view();
+      const bell = TestBed.createComponent(NotificationsDropdownComponent);
+      // TestBed quita de la página el componente anterior al crear otro.
+      document.body.appendChild(fixture.nativeElement);
+      extra.push(fixture.nativeElement);
+      fixture.detectChanges();
+      bell.detectChanges();
+      const button = bell.nativeElement.querySelector('.notif-trigger') as HTMLElement;
+      button.click();
+      bell.detectChanges();
+      for (const name of ['ArrowDown', 'ArrowRight']) {
+        expect(key(name).defaultPrevented).withContext(name).toBeFalse();
+      }
+      key('Escape', button);
+      expect(bell.componentInstance.isOpen()).toBeFalse();
+      expect(view()).toEqual(before);
+      bell.detectChanges();
+      key('ArrowDown', button);
+      expect(view()).not.toEqual(before);
+      bell.destroy();
+    });
+
+    it('sin el plano a la vista, la página se desplaza como siempre', () => {
+      reduceMotion(true);
+      const start = whole();
+      fixture.nativeElement.style.display = 'none';
+      expect(key('ArrowDown').defaultPrevented).toBeFalse();
+      fixture.nativeElement.style.display = '';
+      fixture.nativeElement.style.top = '-350px';
+      expect(key('ArrowDown').defaultPrevented).toBeFalse();
+      expect(view()).toEqual(start);
+    });
+
+    it('sostener la tecla no encadena viajes ni desplaza la página; Enter sigue abriendo la mesa enfocada', () => {
+      reduceMotion(true);
+      whole();
+      const clicked = jasmine.createSpy('tableClicked');
+      map().tableClicked.subscribe(clicked);
+      key('ArrowUp', tiles()[0]);
+      const once = view();
+      expect(key('ArrowUp', tiles()[0], { repeat: true }).defaultPrevented).toBeTrue();
+      expect(view()).toEqual(once);
+      key('Enter', tiles()[0]);
+      expect(clicked).toHaveBeenCalledOnceWith(jasmine.objectContaining({ id: 1 }));
+    });
+
+    it('tras moverlo a mano, la flecha parte de lo que se ve y conserva el acercamiento', () => {
+      reduceMotion(true);
+      map().zoom.set(1);
+      map().panX.set(-20);
+      map().panY.set(-20);
+      key('ArrowRight');
+      expect(map().zoom()).toBe(1);
+      expect(map().panX()).toBeLessThan(-20);
+      expect(inView().length).toBeGreaterThan(0);
+    });
+
+    it('tras arrastrar el plano completo sin acercarlo, ↑ conserva las columnas que se ven', () => {
+      reduceMotion(true);
+      const start = whole();
+      fire(viewport(), 'pointerdown', 690, 390, 0);
+      fire(viewport(), 'pointermove', 500, 390, 100);
+      fire(viewport(), 'pointermove', 360, 390, 200);
+      fire(viewport(), 'pointerup', 360, 390, 600);
+      fixture.detectChanges();
+      run();
+      expect(map().zoom()).toBe(start.zoom);
+      const top = inView().filter((id) => id <= 6);
+      expect(top).toContain(6);
+      expect(top).not.toContain(1);
+      key('ArrowUp');
+      expect(map().zoom()).toBeGreaterThanOrEqual(start.zoom * 1.39);
+      expect(inView()).toEqual(jasmine.arrayContaining([4, 5, 6, 10, 11, 12]));
+    });
+
+    it('en un salón incompleto, ↓ → ↑ no acerca de más: recuerda la flecha anterior', () => {
+      reduceMotion(true);
+      fixture.nativeElement.style.width = '560px';
+      fixture.nativeElement.style.setProperty('--floor-map-height', '480px');
+      render([0, 1, 2, 3].map((i) => table(i + 1, i * 174, 0)).concat(table(5, 0, 140)));
+      whole();
+      key('ArrowDown');
+      const { zoom, y } = view();
+      key('ArrowRight');
+      expect(map().panY()).toBeGreaterThan(y + 20);
+      expect(inView()).toEqual(jasmine.arrayContaining([1, 2]));
+      key('ArrowUp');
+      expect(map().zoom()).toBeCloseTo(zoom, 6);
+      expect(inView()).toEqual(jasmine.arrayContaining([1, 2]));
+    });
+
+    it('las mitades salen de las mesas visibles, y al editar no mueve ninguna', () => {
+      reduceMotion(true);
+      fixture.componentRef.setInput('editable', true);
+      const moved = jasmine.createSpy('tablesRepositioned');
+      map().tablesRepositioned.subscribe(moved);
+      render([table(7, 0, 0), table(8, 0, 140), table(9, 1000, 900)]);
+      whole();
+      key('ArrowDown');
+      expect(inView()).toEqual([9]);
+      key('ArrowUp');
+      expect(inView()).toEqual([7, 8]);
+      expect(map().cells().map(({ x, y }) => [x, y])).toEqual([[0, 0], [0, 140], [1000, 900]]);
+      expect(moved).not.toHaveBeenCalled();
+    });
+
+    it('parte de lo que se ve aunque Tab haya desplazado el recuadro', () => {
+      reduceMotion(true);
+      map().zoom.set(1);
+      fixture.detectChanges();
+      viewport().scrollLeft = 300;
+      const scrolled = viewport().scrollLeft;
+      expect(scrolled).toBeGreaterThan(0);
+      key('ArrowDown');
+      expect(viewport().scrollLeft).toBe(0);
+      expect(inView().length).toBeGreaterThan(0);
+    });
+
+    // QUI-1390 — el buscador y las flechas comparten el mapa.
+    it('tras buscar una mesa las flechas siguen desde ella; Escape cierra la búsqueda y vuelve a la vista de antes', () => {
+      reduceMotion(true);
+      const before = whole();
+      const field = fixture.nativeElement.querySelector('app-table-floor-search input') as HTMLInputElement;
+      field.focus();
+      field.value = '9';
+      field.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      jasmine.clock().tick(600);
+      fixture.detectChanges();
+      const found = view();
+      expect(found).not.toEqual(before);
+      // Escribiendo, las flechas son del buscador.
+      key('ArrowRight', field);
+      expect(view()).toEqual(found);
+      key('Enter', field);
+      const chosen = view();
+      expect(key('ArrowRight', document.activeElement!).defaultPrevented).toBeTrue();
+      const moved = view();
+      expect(moved).not.toEqual(chosen);
+      // Un cambio de tamaño ya no la devuelve a la mesa buscada.
+      window.dispatchEvent(new Event('resize'));
+      fixture.detectChanges();
+      expect(view()).toEqual(moved);
+      key('Escape');
+      expect(field.value).toBe('');
+      expect(view()).toEqual(before);
     });
   });
 
