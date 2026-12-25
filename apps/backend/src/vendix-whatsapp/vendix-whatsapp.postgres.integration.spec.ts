@@ -1142,13 +1142,18 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
     it('súper administrador encuentra por nombre una tienda que aún no lo usa, para fijarle un tope', async () => {
       const { name } = await db.stores.findUniqueOrThrow({ where: { id: other_store }, select: { name: true } });
       await db.platform_whatsapp_store_settings.deleteMany({ where: { store_id: other_store } });
-      const ids = async (search?: string) =>
-        (await stores.listForVendix(1, 100, search)).data.map((row) => row.store_id);
-      expect(await ids()).not.toContain(other_store);
-      expect(await ids(` ${name.toUpperCase()} `)).toContain(other_store);
+      // La base puede traer tiendas de otras corridas: se recorren todas las páginas.
+      const find = async (search?: string) => {
+        for (let page = 1; ; page++) {
+          const { data, total } = await stores.listForVendix(page, 100, search);
+          const row = data.find((item) => item.store_id === other_store);
+          if (row || page * 100 >= total) return row;
+        }
+      };
+      expect(await find()).toBeUndefined();
+      expect(await find(` ${name.toUpperCase()} `)).toMatchObject({ enabled: false, monthly_limit: null });
       await stores.updateByVendix(other_store, { monthly_limit: 7 }, null);
-      const row = (await stores.listForVendix(1, 100)).data.find((item) => item.store_id === other_store);
-      expect(row).toMatchObject({ enabled: false, monthly_limit: 7, effective_limit: 7 });
+      expect(await find()).toMatchObject({ enabled: false, monthly_limit: 7, effective_limit: 7 });
       await db.platform_whatsapp_store_settings.deleteMany({ where: { store_id: other_store } });
     });
 
