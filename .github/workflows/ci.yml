@@ -1800,6 +1800,7 @@ jobs:
           --include='**/products/components/sale-unit-section/*.spec.ts'
           --include='**/shared/services/pricing/price-resolver.service.spec.ts'
           --include='**/price-tiers/utils/price-tier-rule.util.spec.ts'
+          --include='**/price-tiers/services/price-tier-cache.service.spec.ts'
           --include='**/price-tier-form-page/price-tier-form-page.component.spec.ts'
           --include='**/customers/customers.component.spec.ts'
           --include='**/customers/components/customer-modal/customer-modal.component.spec.ts'
