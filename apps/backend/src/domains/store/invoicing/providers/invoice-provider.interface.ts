@@ -186,6 +186,12 @@ export interface ProviderInvoiceData {
    * `cbc:AdditionalAccountID = "3"` alongside the person-type marker.
    */
   customer_is_withholding_agent?: boolean;
+  /**
+   * Vendedor de un documento soporte con identidad y dirección propias. Presente
+   * ⇒ el XML declara SOLO sus datos (sin respaldo en los del comprador), su tipo
+   * de persona y si reside en Colombia. Ausente ⇒ el XML de siempre.
+   */
+  support_seller?: { resident: boolean };
   payment_means?: string;
   payment_form?: string; // DIAN: '1' = contado, '2' = crédito
   payment_method?: string;

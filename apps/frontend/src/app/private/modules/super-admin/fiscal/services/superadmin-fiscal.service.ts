@@ -152,6 +152,23 @@ export class SuperadminFiscalService {
     );
   }
 
+  /** Auxiliares activas de gasto y costo: las que admite un documento soporte. */
+  getSupportDocumentAccounts(): Observable<ChartAccount[]> {
+    return this.http
+      .get<PaginatedResponse<ChartAccount>>(
+        `${this.base}/accounting/chart-of-accounts`,
+        {
+          params: {
+            code_prefixes: '5,6,7,!54,!59',
+            accepts_entries: 'true',
+            is_active: 'true',
+            limit: '1000',
+          },
+        },
+      )
+      .pipe(map((res) => res.data ?? []));
+  }
+
   getChartAccountByCode(code: string): Observable<ChartAccount | null> {
     return this.http
       .get<ApiResponse<ChartAccount>>(

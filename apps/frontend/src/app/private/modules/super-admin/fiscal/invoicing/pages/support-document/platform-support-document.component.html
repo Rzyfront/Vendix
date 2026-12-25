@@ -32,6 +32,50 @@
     ></app-stats>
   </div>
 
+  <!-- Documentos -->
+  <app-card [responsive]="true" [padding]="false">
+    <app-list-search-bar
+      title="Documentos soporte"
+      placeholder="Buscar por proveedor o referencia"
+      offset="none"
+      [searchValue]="search()"
+      [filters]="filters"
+      [filterValues]="filterValues()"
+      [actions]="listActions"
+      [isLoading]="loadingDocuments()"
+      (searchChange)="onSearch($event)"
+      (filterChange)="onFilter($event)"
+      (clearAllFilters)="onFilter({})"
+      (actionClick)="openForm(null)"
+    ></app-list-search-bar>
+    <div class="p-2 md:p-4">
+      <app-responsive-data-view
+        [columns]="documentColumns"
+        [data]="documents()"
+        [cardConfig]="documentCard"
+        [actions]="documentActions"
+        [loading]="loadingDocuments()"
+        [emptyMessage]="isFiltered() ? 'Sin resultados' : 'Aún no hay documentos soporte'"
+        emptyIcon="file-text"
+        rowLabelKey="invoice_number"
+        (rowClick)="openDetail($event)"
+      ></app-responsive-data-view>
+
+      @if (documentsPage().totalPages > 1) {
+        <div class="pt-4 flex justify-center border-t border-border mt-4">
+          <app-pagination
+            [currentPage]="documentsPage().page"
+            [totalPages]="documentsPage().totalPages"
+            [total]="documentsPage().total"
+            [limit]="documentsPage().limit"
+            infoStyle="page"
+            (pageChange)="goToDocumentsPage($event)"
+          ></app-pagination>
+        </div>
+      }
+    </div>
+  </app-card>
+
   <!-- Config Card -->
   <app-card [responsive]="true" title="Configuración de Emisión" icon="settings">
     @if (loadingConfig()) {
@@ -41,7 +85,7 @@
       </div>
     } @else {
       <div class="space-y-4">
-        @if (!store.configured()) {
+        @if (config() && !config()!.credentials_ready) {
           <div class="rounded-xl border border-warning bg-warning-light px-3 py-2 flex items-start gap-2">
             <app-icon name="alert-triangle" [size]="16" class="text-warning shrink-0 mt-0.5"></app-icon>
             <p class="text-xs text-warning">
@@ -126,7 +170,6 @@
         [loading]="loadingTransmissions()"
         emptyMessage="Cuando se aprueben documentos soporte y la emisión esté activa, aparecerán aquí."
         emptyIcon="receipt"
-        (actionClick)="onTableAction($event)"
       ></app-responsive-data-view>
 
       @if (pagination().totalPages > 1) {
@@ -144,3 +187,16 @@
     </div>
   </app-card>
 </div>
+
+<app-vendor-support-document-detail-modal
+  [(isOpen)]="detailOpen"
+  [document]="selected()"
+  [busy]="busy()"
+  (action)="run($event, selected()!)"
+></app-vendor-support-document-detail-modal>
+
+<app-vendor-support-document-form-modal
+  [(isOpen)]="formOpen"
+  [document]="editing()"
+  (saved)="onSaved($event)"
+></app-vendor-support-document-form-modal>

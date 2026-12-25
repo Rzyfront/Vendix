@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
-import { AutoEntryService, AutoEntryLine, ExpenseEventKind } from './auto-entry.service';
+import { AutoEntryService, AutoEntryLine, ExpenseEventKind, SupportDocumentAmounts } from './auto-entry.service';
 import type { CreditSaleLifecycleEvent } from './auto-entry.service';
 import { AccountMappingService } from '../account-mappings/account-mapping.service';
 import { FiscalGateService } from '../../../../common/services/fiscal-gate.service';
@@ -661,6 +661,7 @@ export class AccountingEventsListener {
     amount: number;
     user_id?: number;
     expense_kind?: ExpenseEventKind;
+    support_document?: SupportDocumentAmounts;
   }) {
     try {
       // Pass organization_id so platform-scoped expenses (store_id null, e.g.
@@ -681,6 +682,7 @@ export class AccountingEventsListener {
         amount: Number(event.amount),
         user_id: event.user_id,
         expense_kind: event.expense_kind,
+        support_document: event.support_document,
       });
       this.logger.log(
         `Auto-entry created for expense.approved #${event.expense_id}`,
@@ -700,6 +702,7 @@ export class AccountingEventsListener {
     store_id?: number;
     amount: number;
     user_id?: number;
+    expense_kind?: ExpenseEventKind;
   }) {
     try {
       if (
@@ -716,6 +719,7 @@ export class AccountingEventsListener {
         store_id: event.store_id,
         amount: Number(event.amount),
         user_id: event.user_id,
+        expense_kind: event.expense_kind,
       });
       this.logger.log(
         `Auto-entry created for expense.paid #${event.expense_id}`,
@@ -3062,6 +3066,8 @@ export class AccountingEventsListener {
     store_id?: number;
     amount: number;
     user_id?: number;
+    expense_kind?: ExpenseEventKind;
+    support_document_paid?: boolean;
   }) {
     try {
       if (
@@ -3078,6 +3084,8 @@ export class AccountingEventsListener {
         store_id: event.store_id,
         amount: Number(event.amount),
         user_id: event.user_id,
+        expense_kind: event.expense_kind,
+        support_document_paid: event.support_document_paid,
       });
       this.logger.log(
         `Auto-entry created for expense.cancelled #${event.expense_id}`,

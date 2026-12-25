@@ -17,6 +17,7 @@ describe('AccountingEntryRetryProcessor.process — ruteo por handler_key', () =
       postAutoEntry: jest.fn(),
       reconcilePurchaseVatContributionEntry: jest.fn(),
       voidRetriedCreditSale: jest.fn(),
+      settleSupportDocumentEntry: jest.fn(),
       retryCreditSaleLifecycle: jest.fn(),
     };
     const failure_service = {
@@ -176,6 +177,23 @@ describe('AccountingEntryRetryProcessor.process — ruteo por handler_key', () =
       await expect(processor.process({ data: { failure_id: FAILURE_ID } } as any)).rejects.toThrow('boom');
       expect(failure_service.markResolved).not.toHaveBeenCalled();
     });
+  });
+
+  it('QUI-1377: al entrar el asiento de un documento soporte revisa si ya estaba anulado', async () => {
+    const { processor, auto_entry_service, failure_service } = createProcessor();
+    const event_payload = {
+      source_type: 'vendor_support_document.approved',
+      source_id: 7,
+      organization_id: 1,
+      expense_kind: 'vendor_support_document',
+    };
+    failure_service.findOne.mockResolvedValue({ id: FAILURE_ID, resolved_at: null, event_payload });
+    auto_entry_service.postAutoEntry.mockResolvedValue({ id: 501 });
+    await processor.process({ data: { failure_id: FAILURE_ID } } as any);
+    expect(auto_entry_service.settleSupportDocumentEntry).toHaveBeenCalledWith(
+      expect.objectContaining(event_payload),
+    );
+    expect(failure_service.markResolved).toHaveBeenCalledWith(FAILURE_ID);
   });
 
   describe('purchase_vat_contribution retry reconciliation', () => {

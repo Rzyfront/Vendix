@@ -231,6 +231,10 @@ describe('PlatformInvoicingService.listWithholdingConceptsForPlatform — tabla 
       {
         withholding_concepts: { findMany: jest.fn().mockResolvedValue(rows) },
         official_fiscal_versions: { findMany: findVersions },
+        uvt_values: { findMany: jest.fn().mockResolvedValue([]) },
+        official_uvt_values: {
+          findFirst: jest.fn().mockResolvedValue({ year: 2026, value_cop: 50000 }),
+        },
       } as never,
       ...(Array(8).fill(null) as [never, never, never, never, never, never, never, never]),
     );
@@ -246,7 +250,11 @@ describe('PlatformInvoicingService.listWithholdingConceptsForPlatform — tabla 
 
   it('un concepto que sigue la tabla trae la tarifa y la base mínima oficiales', async () => {
     const { data } = await list([linked], '2026-12-24');
-    expect(data[0]).toMatchObject({ rate: 0.03, min_uvt_threshold: 10 });
+    expect(data[0]).toMatchObject({
+      rate: 0.03,
+      min_uvt_threshold: 10,
+      min_base: 500000,
+    });
     expect(data[0]).not.toHaveProperty('official_code');
     expect(findVersions.mock.calls[0][0].where.effective_from).toEqual({
       lte: new Date('2026-12-24T00:00:00.000Z'),
@@ -269,6 +277,7 @@ describe('PlatformInvoicingService.listWithholdingConceptsForPlatform — tabla 
         withholding_type: 'retefuente',
         account_code: null,
         min_uvt_threshold: 27,
+        min_base: 1350000,
       },
     ]);
     expect(findVersions).not.toHaveBeenCalled();

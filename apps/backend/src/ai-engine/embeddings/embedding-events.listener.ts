@@ -290,7 +290,14 @@ export class EmbeddingEventsListener {
    */
   @OnEvent('expense.approved')
   @OnEvent('expense.paid')
-  async handleExpenseSettled(event: { store_id: number; expense_id: number }) {
+  async handleExpenseSettled(event: {
+    store_id: number;
+    expense_id: number;
+    expense_kind?: string;
+  }) {
+    // Un documento soporte de la plataforma usa el mismo evento con SU id: no
+    // es una fila de `expenses` y buscarla indexaría el gasto de otra tienda.
+    if (event.expense_kind === 'vendor_support_document') return;
     await this.indexEntity('expense', event.expense_id, event.store_id, 'event:expense.approved|paid', async () => {
       const expense = await this.prisma.expenses.findFirst({
         where: { id: event.expense_id },

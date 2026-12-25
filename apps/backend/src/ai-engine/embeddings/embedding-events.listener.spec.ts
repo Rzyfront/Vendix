@@ -97,3 +97,21 @@ describe('EmbeddingEventsListener - products.bulk_updated', () => {
     expect(queue.addBulk).not.toHaveBeenCalled();
   });
 });
+
+describe('EmbeddingEventsListener - expense.approved', () => {
+  it('un documento soporte de la plataforma no indexa el gasto de una tienda con el mismo id', async () => {
+    const findFirst = jest.fn();
+    const add = jest.fn();
+    const listener = new EmbeddingEventsListener(
+      { add } as any,
+      { expenses: { findFirst } } as any,
+    );
+    await listener.handleExpenseSettled({
+      store_id: undefined as any,
+      expense_id: 7,
+      expense_kind: 'vendor_support_document',
+    });
+    expect(findFirst).not.toHaveBeenCalled();
+    expect(add).not.toHaveBeenCalled();
+  });
+});
