@@ -193,12 +193,16 @@ describe('ImportAiLaneDispatcher', () => {
 
   describe('jobsOf: quién lee un run en analyzing (u4-08)', () => {
     const accepted_at = '2026-12-13T10:00:00.000Z';
-    const target = { public_id: PUBLIC_A, revision: 2, ai_pause_seq: 1, accepted_at };
+    const target = { id: 1, public_id: PUBLIC_A, revision: 2, ai_pause_seq: 1, accepted_at };
     const reading = `analyze-ai-${PUBLIC_A}-r2-p1-a${Date.parse(accepted_at)}`;
     const now = `import-ai-resume-${PUBLIC_A}-p1-now`;
     const queueOf = (jobs: Record<string, [state: string, revision?: number]>) => ({
       getJob: async (id: string) =>
         jobs[id] && { data: { revision: jobs[id][1] }, getState: async () => jobs[id][0] },
+      getJobs: async (states: string[]) =>
+        Object.values(jobs)
+          .filter(([state]) => states.includes(state))
+          .map(([, revision]) => ({ data: { run_id: 1, revision } })),
     });
     const ask = (ai: Parameters<typeof queueOf>[0], fast: Parameters<typeof queueOf>[0] = {}) =>
       new ImportAiLaneDispatcher(fakePrisma(runs) as any, queueOf(ai) as any, queueOf(fast) as any).jobsOf(target);
@@ -214,8 +218,17 @@ describe('ImportAiLaneDispatcher', () => {
       expect(await ask({ [reading]: ['failed', 2] })).toBe('finished');
       expect(await ask({ [now]: ['completed', 2] })).toBe('finished');
       expect(await ask({ [now]: ['completed', 1] })).toBe('none');
-      expect(await ask({ [reading]: ['completed', 2] }, { [`analyze-${PUBLIC_A}-r2-ai1-a${Date.parse(accepted_at)}`]: ['failed', 2] })).toBe('fast_lane');
+      expect(await ask({ [reading]: ['completed', 2] }, { [`analyze-${PUBLIC_A}-r2-ai1-a${Date.parse(accepted_at)}`]: ['failed', 2] })).toBe('after_ai');
+      expect(await ask({}, { [`analyze-${PUBLIC_A}-r2`]: ['failed', 2] })).toBe('fast_lane');
       expect(await ask({})).toBe('none');
+    });
+
+    it('u5-21: la reanudación programada de otra revisión no lee este análisis; un job vivo con otro id sí', async () => {
+      const deferred = `import-ai-resume-${PUBLIC_A}-p1`;
+      expect(await ask({ [deferred]: ['delayed', 1] })).toBe('none');
+      expect(await ask({ [deferred]: ['delayed', 2] })).toBe('alive');
+      expect(await ask({ 'otro-id': ['waiting', 2] })).toBe('alive');
+      expect(await ask({}, { 'otro-id': ['delayed', 1] })).toBe('none');
     });
   });
 });

@@ -14,6 +14,8 @@ import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../te
 import { importAiResumeJobId, importAiResumeNowJobId } from '../contracts/imports-contract';
 import { AiPauseService, IMPORT_AI_ORPHAN_SILENCE_MS } from './ai-pause.service';
 import { ImportAiLaneDispatcher } from './import-ai-lane.dispatcher';
+import { importAiAcceptedMark } from './import-analyze-ai.types';
+import { importAnalyzeJobId } from './import-analyze.types';
 
 /**
  * u4-08 · la barrera de reanudar y el barrido contra Postgres real
@@ -183,6 +185,7 @@ describeDestructiveE2E('u4-08 · barrera y barrido de la lectura con IA (Postgre
         const job = jobs.get(id);
         return job && { ...job, getState: async () => job.state, remove: async () => void jobs.delete(id) };
       },
+      getJobs: async (states: string[]) => [...jobs.values()].filter((job) => states.includes(job.state)),
     };
     pauses = new AiPauseService(
       prisma,
@@ -197,7 +200,14 @@ describeDestructiveE2E('u4-08 · barrera y barrido de la lectura con IA (Postgre
     b = await createStore('b');
   });
 
-  beforeEach(() => jobs.clear());
+  beforeEach(async () => {
+    jobs.clear();
+    // Runs of earlier cases, now without their jobs, would be swept again.
+    await db().import_runs.updateMany({
+      where: { store_id: { in: stores.map((s) => s.store_id) }, status: 'analyzing' },
+      data: { status: 'cancelled' },
+    });
+  });
 
   afterAll(async () => {
     if (!prisma) return;
@@ -321,5 +331,34 @@ describeDestructiveE2E('u4-08 · barrera y barrido de la lectura con IA (Postgre
       ai_consent: { resume_error: 'resume_failed' },
     });
     expect((await runOf(alive)).ai_consent.resume_error).toBeUndefined();
+  });
+
+  it('u5-21: un análisis sin IA que perdió su job: dos barridos a la vez encolan UNO, con la tienda de cada run; el que vuelve a morir termina una vez', async () => {
+    const mine = await seedRun(a, { status: 'analyzing', needs_input_reason: null, ai_pause_seq: 0 });
+    const other = await seedRun(b, { status: 'analyzing', needs_input_reason: null, ai_pause_seq: 0 });
+    await silence(mine);
+    await silence(other);
+    await Promise.all([pauses.sweepOrphans(), pauses.sweepOrphans()]);
+
+    const ids = [mine, other].map((r) => importAnalyzeJobId(r.public_id, 2));
+    expect([...jobs.keys()].sort()).toEqual([...ids].sort());
+    expect(jobs.get(ids[0])!.data).toMatchObject({ run_id: mine.id, store_id: a.store_id, revision: 2 });
+    expect(jobs.get(ids[1])!.data).toMatchObject({ run_id: other.id, store_id: b.store_id, revision: 2 });
+
+    jobs.get(ids[0])!.state = 'failed';
+    const sweeps = await Promise.all([pauses.sweepOrphans(), pauses.sweepOrphans()]);
+    expect(sweeps[0].failed + sweeps[1].failed).toBe(1);
+    expect(await runOf(mine)).toMatchObject({ status: 'failed', failure_code: 'analysis_infra' });
+    expect((await runOf(other)).status).toBe('analyzing');
+  });
+
+  it('u5-21: la marca de una aceptación cabe en la columna y, sin job, vuelve a pedir permiso', async () => {
+    const run = await seedRun(a, { status: 'analyzing', needs_input_reason: null });
+    const mark = importAiAcceptedMark(2, 1, run.ai_consent.accepted_at);
+    await db().import_runs.update({ where: { id: run.id }, data: { ai_resume_job_id: mark } });
+    await silence(run);
+    expect((await pauses.sweepOrphans()).asked).toBe(1);
+    expect(await runOf(run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_consent', ai_resume_job_id: null });
+    expect(jobs.size).toBe(0);
   });
 });
