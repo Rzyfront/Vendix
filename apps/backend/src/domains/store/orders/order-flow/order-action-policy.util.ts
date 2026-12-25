@@ -24,6 +24,8 @@ import {
 } from '../shared/emptied-order.util';
 import {
   getSettledOrderAmount,
+  getPaidTowardSale,
+  getReturnedChargesAmount,
   isOrderFullyPaid,
   getCompletedRefundAmount,
   refundedBeforeDelivery,
@@ -31,7 +33,6 @@ import {
 import type { ReplacementInvoiceBlock } from '../utils/invoice-lock.util';
 import type { refundedOnCancelledLines } from '../shared/refund-cancelled-lines.util';
 import { unbookedPaymentAmount } from '../../payments/utils/payment-sale-share.util';
-import { settledPaymentAmount } from '../../payments/utils/payment-settled-amount.util';
 import { routeUndeliveredAmount } from '../../payments/utils/route-undelivered-payment.util';
 
 /**
@@ -70,6 +71,9 @@ export interface OrderActionResult {
 export interface OrderActionSnapshot extends OrderCancellationSnapshot {
   active_financial_split_id?: number | null;
   grand_total?: Prisma.Decimal | number | string | null;
+  /** `orders.tip_amount`: without it a returned charge is not recognized
+   * (`returnedCharges`). */
+  tip_amount?: Prisma.Decimal | number | string | null;
   /** Persisted `orders.remaining_balance` and `orders.payment_form`; used by
    * {@link getUnpaidBalanceForFinish}. Absent means "not loaded" (permissive). */
   remaining_balance?: Prisma.Decimal | number | string | null;
@@ -91,6 +95,9 @@ export interface OrderActionSnapshot extends OrderCancellationSnapshot {
     state?: string | null;
     amount?: Prisma.Decimal | number | string;
     payment_id?: number | null;
+    subtotal_refund?: Prisma.Decimal | number | string | null;
+    tax_refund?: Prisma.Decimal | number | string | null;
+    shipping_refund?: Prisma.Decimal | number | string | null;
     notes?: string | null;
     refund_items?: Parameters<typeof refundedOnCancelledLines>[0][number]['refund_items'];
   }>;
@@ -182,11 +189,13 @@ function isFinancialSplitLocked(order: OrderActionSnapshot): boolean {
  * richer `OrderActionSnapshot`. Adapt rather than cast — keeps this the one
  * place that has to know both shapes. */
 function toSettlementSnapshot(
-  order: Pick<OrderActionSnapshot, 'grand_total' | 'payments' | 'refunds'>,
+  order: Pick<OrderActionSnapshot, 'grand_total' | 'tip_amount' | 'payments' | 'refunds'>,
 ) {
   return {
     grand_total: order.grand_total,
+    tip_amount: order.tip_amount,
     payments: (order.payments ?? []).map((p) => ({
+      id: p.id,
       state: p.state,
       amount: p.amount ?? 0,
       withheld_amount: p.withheld_amount ?? 0,
@@ -195,6 +204,10 @@ function toSettlementSnapshot(
     refunds: (order.refunds ?? []).map((r) => ({
       state: r.state ?? '',
       amount: r.amount ?? 0,
+      payment_id: r.payment_id,
+      subtotal_refund: r.subtotal_refund,
+      tax_refund: r.tax_refund,
+      shipping_refund: r.shipping_refund,
       refund_items: r.refund_items,
     })),
   };
@@ -226,8 +239,7 @@ export function canPay(order: OrderActionSnapshot): OrderActionResult {
   if (isFinancialSplitLocked(order)) {
     return { enabled: false, reason: FinancialSplitErrors.SPLIT_ACCOUNT_LOCKED.code };
   }
-  const settlement = toSettlementSnapshot(order);
-  if (isOrderFullyPaid(settlement, getSettledOrderAmount(settlement))) {
+  if (isOrderFullyPaid(toSettlementSnapshot(order))) {
     return { enabled: false, reason: ErrorCodes.ORD_PAY_ALREADY_PAID_001.code };
   }
   return { enabled: true };
@@ -557,15 +569,21 @@ function isZeroAmount(
  *  - no settled payment (succeeded/captured/partially_refunded/refunded):
  *    balance = grand_total - 0 = grand_total;
  *  - otherwise balance = remaining_balance, forced to 0 when the settled sum
- *    already covers grand_total (stale-balance safety). QUI-1360: money
- *    refunded for lines that left before delivery does not cover it, because
- *    grand_total already went down (same rule as `canPay`).
+ *    already covers grand_total (stale-balance safety), with the same rule as
+ *    `canPay` (`getPaidTowardSale`);
+ *  - a charge returned without its products is owed again even if
+ *    remaining_balance did not follow it. Only that part: the rest of the
+ *    column may have been written off on purpose (route «solo lo entregado»).
  * `resultingRemaining` (the `remaining_balance` the same write persists, e.g.
  * payOrder's `settledBalanceMetadata`) takes precedence over everything: the
  * guard judges the RESULTING balance, not the previous one.
  */
 export function getUnpaidBalanceForFinish(
-  order: Pick<OrderActionSnapshot, 'grand_total' | 'remaining_balance' | 'payment_form' | 'payments' | 'refunds'>,
+  order: Pick<
+    OrderActionSnapshot,
+    | 'grand_total' | 'tip_amount' | 'remaining_balance' | 'payment_form'
+    | 'active_financial_split_id' | 'payments' | 'refunds'
+  >,
   resultingRemaining?: Prisma.Decimal | number | string | null,
 ): number {
   if (order.payment_form === '2') return 0;
@@ -578,15 +596,16 @@ export function getUnpaidBalanceForFinish(
   if (resultingRemaining !== undefined && resultingRemaining !== null) {
     return Math.max(0, Number(resultingRemaining));
   }
-  const settled = (order.payments ?? [])
-    .filter((p) => SETTLED_PAYMENT_STATES.has(p.state))
-    // QUI-576: lo saldado incluye la retención sufrida del cobro POS.
-    .reduce((sum, p) => sum + settledPaymentAmount(p), 0);
-  const hasSettled = (order.payments ?? []).some((p) => SETTLED_PAYMENT_STATES.has(p.state));
-  if (!hasSettled) return grand;
-  const { refunded, tolerance } = refundedBeforeDelivery(toSettlementSnapshot(order).refunds);
-  if (settled - refunded.toNumber() >= grand - Math.max(tolerance, 0.01)) return 0;
-  return Math.max(0, Number(order.remaining_balance ?? 0));
+  if (!hasSettledPayment(order)) return grand;
+  const settlement = toSettlementSnapshot(order);
+  const owed = grand - getPaidTowardSale(settlement).toNumber();
+  const { tolerance } = refundedBeforeDelivery(settlement.refunds);
+  if (owed <= Math.max(tolerance, 0.01)) return 0;
+  // A split check is charged by account, never from the order.
+  const returned = order.active_financial_split_id
+    ? 0
+    : getReturnedChargesAmount(settlement).toNumber();
+  return Math.max(Number(order.remaining_balance ?? 0), Math.min(returned, owed), 0);
 }
 
 /**
@@ -1155,8 +1174,7 @@ export function canCollectViaShip(
   if (isFinancialSplitLocked(order)) {
     return { enabled: false, reason: FinancialSplitErrors.SPLIT_ACCOUNT_LOCKED.code };
   }
-  const settlement = toSettlementSnapshot(order);
-  if (isOrderFullyPaid(settlement, getSettledOrderAmount(settlement))) {
+  if (isOrderFullyPaid(toSettlementSnapshot(order))) {
     return { enabled: false, reason: ErrorCodes.ORD_PAY_ALREADY_PAID_001.code };
   }
   return { enabled: true };

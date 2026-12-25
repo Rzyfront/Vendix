@@ -119,7 +119,8 @@ describe('PrintFiscalGateService.isOrderPaymentPending — pre-cuenta', () => {
 
   // Regla canónica `isOrderFullyPaid`: el reembolso `completed` descuenta lo
   // adeudado; uno pendiente o fallido no movió dinero y no cuenta.
-  it('is not pending when a completed refund closes the balance (total 100, paid 60, refund 40)', async () => {
+  // Se devolvieron 40 de los 60 pagados: la orden todavía debe, no la cierra esa devolución.
+  it('is pending when a refund does not lower the total (total 100, paid 60, refund 40)', async () => {
     const { service } = build(
       openOrder([{ state: 'partially_refunded', amount: '60.00', withheld_amount: '0' }], {
         state: 'finished',
@@ -127,7 +128,7 @@ describe('PrintFiscalGateService.isOrderPaymentPending — pre-cuenta', () => {
         refunds: [{ state: 'completed', amount: '40.00' }],
       }),
     );
-    await expect(service.isOrderPaymentPending(STORE, ORDER)).resolves.toBe(false);
+    await expect(service.isOrderPaymentPending(STORE, ORDER)).resolves.toBe(true);
   });
 
   it('QUI-1360: is pending when a charge was voided and the refunded product already left the total', async () => {

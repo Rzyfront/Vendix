@@ -26,6 +26,7 @@ import {
 import {
   resolveLineUnits,
   resolveSaleUnitSnapshot,
+  scannedBarcodeOf,
   resolveStockUnitsConsumed,
 } from '../utils/line-units.util';
 import {
@@ -440,6 +441,7 @@ export class PosPaymentService {
       applied_price_tier_id: isCustomItem
         ? null
         : item.applied_price_tier_id || null,
+      ...(isCustomItem ? {} : scannedBarcodeOf(item)),
       // Unidades de stock reales de la línea: pesada convertida a la unidad
       // de stock, o paquetes × empaque. La unidad de venta ya viene en unidad
       // mínima y NO se vuelve a multiplicar (ver `resolveStockUnitsConsumed`).
