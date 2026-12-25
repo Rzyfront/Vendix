@@ -463,6 +463,16 @@ describe('ImportAnalyzeAiProcessor (carril IA, u2-03)', () => {
       expect(runs[0].status).toBe('analyzing');
     });
 
+    it('u4-08: sin turno y con Redis sin poder posponer el job, el run queda failed/analysis_infra y se avisa; nunca colgado en analyzing', async () => {
+      slots.acquire.mockResolvedValue(false);
+      const job = { ...fakeJob(aiSnapshot()), moveToDelayed: jest.fn(async () => Promise.reject(new Error('redis down'))) };
+
+      await expect(aiProcessorWith(chargingReader(fakePool())).process(job as any, 't')).rejects.toBeInstanceOf(UnrecoverableError);
+
+      expect(runs[0]).toMatchObject({ status: 'failed', failure_code: 'analysis_infra' });
+      expect(sse.pushToUser.mock.calls.at(-1)?.[2]).toMatchObject({ status: 'failed' });
+    });
+
     it('un error técnico del lector deja el run failed/analysis_infra, avisa al usuario y libera el lector', async () => {
       await expect(
         aiProcessorWith(

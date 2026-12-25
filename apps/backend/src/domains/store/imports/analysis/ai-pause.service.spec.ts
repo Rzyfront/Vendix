@@ -46,11 +46,11 @@ import {
   fakeRegistry,
   memoryPrisma,
 } from '../staging/testing/staging-memory.double';
-import { AiPauseService, resumeAcceptedEstimate } from './ai-pause.service';
+import { AiPauseService, IMPORT_AI_ORPHAN_SILENCE_MS, resumeAcceptedEstimate } from './ai-pause.service';
 import { ImportAiLaneDispatcher } from './import-ai-lane.dispatcher';
 import { ImportAiLaneSlotsService } from './import-ai-lane-slots.service';
 import { ImportAnalysisRunWriter } from './import-analysis-run.writer';
-import { ImportAnalyzeAiProcessor } from './import-analyze-ai.processor';
+import { IMPORT_ANALYZE_AI_INFRA_RETRIES, ImportAnalyzeAiProcessor } from './import-analyze-ai.processor';
 
 /**
  * u4-05 · pausa y reanudación por agotamiento de la cuota de IA (§8.5, §8.5.1).
@@ -345,10 +345,29 @@ function build() {
   const aiEngine = { assertVisionModelLinked: jest.fn(async () => undefined) };
 
   const queue = new FakeQueue();
-  const dispatcher = new ImportAiLaneDispatcher(prisma, queue as any);
+  // The fast lane: `add` keeps the job so that its state can be asked.
+  const fastJobs = new Map<string, { state: string }>();
+  const fastQueue = () => ({
+    add: jest.fn(async (_name: string, _data: unknown, opts: { jobId: string }) => {
+      fastJobs.set(opts.jobId, { state: 'waiting' });
+    }),
+  });
+  const fastLane = fastQueue();
+  const fastProbe = {
+    getJob: async (id: string) => {
+      const job = fastJobs.get(id);
+      return job && { data: {}, getState: async () => job.state };
+    },
+  };
+  const dispatcher = new ImportAiLaneDispatcher(prisma, queue as any, fastProbe as any);
+  const subscription = {
+    canUseModule: jest.fn(async (storeId: number, _module: string) =>
+      poolOf(storeId).suspended ? { allowed: false, mode: 'block', reason: 'SUBSCRIPTION_004' } : { allowed: true, mode: 'allow' },
+    ),
+  };
   const capabilities = new ImportPlanCapabilitiesService(poolFake as any);
   const hooks = { afterMove: jest.fn(async () => undefined) };
-  const pause = new AiPauseService(prisma, dispatcher, poolFake as any, capabilities, s3 as any, hooks as any);
+  const pause = new AiPauseService(prisma, dispatcher, poolFake as any, capabilities, s3 as any, hooks as any, subscription as any);
   const runWriter = new ImportAnalysisRunWriter(prisma);
   const staging = new ImportStagingWriterService(
     prisma,
@@ -378,7 +397,6 @@ function build() {
     confirmAnalysisStopped: jest.fn(async () => false),
   };
   const progress = { publish: jest.fn(async () => true), publishPersisted: jest.fn(async () => true) };
-  const fastLane = { add: jest.fn(async () => undefined) };
   const processor = new ImportAnalyzeAiProcessor(
     runs as any,
     slots,
@@ -404,7 +422,7 @@ function build() {
     pause,
   );
   const view = new ImportRunViewService(prisma, repo as any, fakeRegistry([]), decisions, access, capabilities, consent, undefined, undefined, undefined, pause);
-  const analyzeQueue = { add: jest.fn(async () => undefined) };
+  const analyzeQueue = fastQueue();
   const lifecycle = new ImportRunLifecycleService(prisma, analyzeQueue as any, access, view, decisions, {} as any, {} as any, {} as any);
   const response = { success: (data: unknown, message: string) => ({ success: true, data, message }) };
   const controller = new ImportAiController(consent, response as any, access, pause);
@@ -429,6 +447,9 @@ function build() {
     processor,
     progress,
     fastLane,
+    fastJobs,
+    subscription,
+    runs,
     redis,
     consent,
     view,
@@ -1588,5 +1609,440 @@ describe('AiPauseService · pausa y reanudación por cuota de IA (u4-05)', () =>
     expect(w.calls).toHaveLength(9);
     expect(sourceRow(w, source).pages_pending).toEqual(range(19, 40));
     expect(runRow(w, run)).toMatchObject({ status: 'analyzing', failure_code: null });
+  });
+
+  // ─── u4-08 ────────────────────────────────────────────────────────────────
+
+  const sweep = (w: World) => w.pause.sweepOrphans();
+  /** Nobody has written the run for longer than a live reader would. */
+  const silence = (w: World, run: { id: number }) => {
+    runRow(w, run).updated_at = new Date(Date.now() - IMPORT_AI_ORPHAN_SILENCE_MS - 1_000);
+  };
+  const paid = (w: World) => w.charges.reduce((sum, c) => sum + c.tokens, 0);
+
+  describe('u4-08 · Redis o la base fallan alrededor de la reanudación', () => {
+    it('moveToDelayed falla al aplazar la lectura (15 min o turno) → failed/analysis_infra, no analyzing', async () => {
+      const w = build();
+      const { run } = seedReading(w, AUTHOR_A, 8);
+      const job = await startReading(w, AUTHOR_A, run);
+      w.redis.eval.mockResolvedValueOnce(0);
+      job.moveToDelayed = async () => {
+        throw new Error('redis down');
+      };
+      await runJob(w, job);
+      expect(job.state).toBe('failed');
+      expect(runRow(w, run)).toMatchObject({ status: 'failed', failure_code: 'analysis_infra' });
+      expect(w.calls).toHaveLength(0);
+    });
+
+    it('la reanudación programada pasó la barrera y moveToDelayed falla → failed/analysis_infra', async () => {
+      const w = build();
+      const { run, deferred } = await scheduledPause(w);
+      w.poolOf(STORE_A).free = 1_000_000;
+      w.redis.eval.mockResolvedValueOnce(0);
+      deferred.moveToDelayed = async () => {
+        throw new Error('redis down');
+      };
+      await runJob(w, deferred);
+      expect(runRow(w, run)).toMatchObject({ status: 'failed', failure_code: 'analysis_infra' });
+    });
+
+    it('moveToDelayed falla mientras otro cambio se guarda: la pausa sigue y lo dice (resume_error), sin perderse en silencio', async () => {
+      const w = build();
+      const { run, deferred } = await scheduledPause(w);
+      const row = runRow(w, run);
+      row.context = { edit_lease: { token: randomUUID(), revision: row.revision, until: new Date(Date.now() + 60_000).toISOString() } };
+      deferred.moveToDelayed = async () => {
+        throw new Error('redis down');
+      };
+      await runJob(w, deferred);
+      expect(deferred.returnvalue).toEqual({ outcome: 'resume_refused' });
+      expect(runRow(w, run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_quota', ai_resume_job_id: null });
+      expect(runRow(w, run).ai_consent.resume_error).toBe('resume_failed');
+    });
+
+    it('la base falla una vez en la barrera → espera 30 s y al siguiente intento lee solo lo pendiente', async () => {
+      const w = build();
+      const { run, deferred } = await scheduledPause(w);
+      w.poolOf(STORE_A).free = 1_000_000;
+      jest.spyOn(w.prisma.import_runs, 'findFirst').mockRejectedValueOnce(new Error('db down'));
+      const before = Date.now();
+      await runJob(w, deferred);
+      expect(deferred.state).toBe('delayed');
+      expect(deferred.runAt).toBeGreaterThanOrEqual(before + 30_000);
+      expect(runRow(w, run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_quota' });
+
+      deferred.runAt = Date.now();
+      await drain(w);
+      expect(deferred.returnvalue).toEqual({ outcome: 'read' });
+      expect(rangesRead(w, run)).toEqual(batchesOf(1, 8));
+    });
+
+    it('la barrera sí se guardó pero la respuesta se perdió → el siguiente intento lee, una sola vez', async () => {
+      const w = build();
+      const { run, deferred } = await scheduledPause(w);
+      w.poolOf(STORE_A).free = 1_000_000;
+      const update = w.prisma.import_runs.updateMany;
+      jest.spyOn(w.prisma.import_runs, 'updateMany').mockImplementationOnce(async (args: any) => {
+        await update(args);
+        throw new Error('connection reset');
+      });
+      await runJob(w, deferred);
+      expect(runRow(w, run).status).toBe('analyzing');
+      expect(deferred.state).toBe('delayed');
+      deferred.runAt = Date.now();
+      await drain(w);
+      expect(deferred.returnvalue).toEqual({ outcome: 'read' });
+      expect(rangesRead(w, run)).toEqual(batchesOf(1, 8));
+    });
+
+    it('la barrera falla siempre → agota los intentos, no lee y deja resume_error; se puede reanudar a mano', async () => {
+      const w = build();
+      const { run, deferred } = await scheduledPause(w);
+      w.poolOf(STORE_A).free = 1_000_000;
+      const begin = jest.spyOn(w.pause, 'beginResume').mockRejectedValue(new Error('db down'));
+      const callsBefore = w.calls.length;
+      for (let i = 0; i <= IMPORT_ANALYZE_AI_INFRA_RETRIES; i++) {
+        expect(deferred.state).toBe('delayed');
+        deferred.runAt = Date.now();
+        await runJob(w, deferred);
+      }
+      expect(begin).toHaveBeenCalledTimes(IMPORT_ANALYZE_AI_INFRA_RETRIES + 1);
+      expect(deferred.returnvalue).toEqual({ outcome: 'resume_refused' });
+      expect(w.calls.length).toBe(callsBefore);
+      expect(runRow(w, run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_quota' });
+      const view = await viewOf(w, AUTHOR_A, run);
+      expect(view.ai_consent?.resume_error).toBe('resume_failed');
+      expect(view.available_actions).toContain('resume_now');
+
+      begin.mockRestore();
+      await resume(w, AUTHOR_A, run, { revision: runRow(w, run).revision });
+      await drain(w);
+      expect(rangesRead(w, run)).toEqual(batchesOf(1, 8));
+      expect(runRow(w, run).ai_consent).not.toHaveProperty('resume_error');
+    });
+
+    it('Redis falla al pedir turno → el mismo job lo intenta de nuevo; si falla siempre, failed/analysis_infra', async () => {
+      const w = build();
+      const once = seedReading(w, AUTHOR_A, 4);
+      const job = await startReading(w, AUTHOR_A, once.run);
+      w.redis.eval.mockRejectedValueOnce(new Error('redis down'));
+      await runJob(w, job);
+      expect(job.state).toBe('delayed');
+      expect(runRow(w, once.run).status).toBe('analyzing');
+      job.runAt = Date.now();
+      await drain(w);
+      expect(job.returnvalue).toEqual({ outcome: 'read' });
+      expect(rangesRead(w, once.run)).toEqual(batchesOf(1, 4));
+
+      const always = seedReading(w, AUTHOR_A, 4);
+      const stuck = await startReading(w, AUTHOR_A, always.run);
+      w.redis.eval.mockRejectedValue(new Error('redis down'));
+      for (let i = 0; i <= IMPORT_ANALYZE_AI_INFRA_RETRIES; i++) await runJob(w, stuck);
+      expect(stuck.state).toBe('failed');
+      expect(runRow(w, always.run)).toMatchObject({ status: 'failed', failure_code: 'analysis_infra' });
+    });
+
+    it('la base falla al terminar de leer → el siguiente intento solo entrega lo leído, sin pagar otra vez', async () => {
+      const w = build();
+      const { run } = seedReading(w, AUTHOR_A, 4);
+      const job = await startReading(w, AUTHOR_A, run);
+      const read = w.reader.read.bind(w.reader);
+      jest.spyOn(w.reader, 'read').mockImplementationOnce(async (ctx) => {
+        const result = await read(ctx);
+        jest.spyOn(w.runs, 'findForWorker').mockRejectedValueOnce(new Error('db down'));
+        return result;
+      });
+      await runJob(w, job);
+      expect(job.state).toBe('delayed');
+      expect(paid(w)).toBe(2 * BATCH);
+      job.runAt = Date.now();
+      await drain(w);
+      expect(job.returnvalue).toEqual({ outcome: 'read' });
+      expect(paid(w)).toBe(2 * BATCH);
+      expect(w.fastLane.add).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('u4-08 · el proceso muere: barrido de lecturas sin lector', () => {
+    /** «Reanudar ahora» passed its barrier and the process died before queueing. */
+    async function diedAfterBarrier(w: World) {
+      Object.assign(w.poolOf(STORE_A), { free: 2 * BATCH });
+      const seeded = seedReading(w, AUTHOR_A, 8);
+      await startReading(w, AUTHOR_A, seeded.run);
+      await drain(w);
+      w.poolOf(STORE_A).topup = 100_000;
+      const { id, public_id } = seeded.run;
+      await asUser(AUTHOR_A, () =>
+        w.pause.beginResume({ run_id: id, pause_seq: 1, job_id: importAiResumeNowJobId(public_id, 1) }),
+      );
+      expect(runRow(w, seeded.run).status).toBe('analyzing');
+      expect(w.queue.due()).toHaveLength(0);
+      return seeded;
+    }
+
+    it('entre la barrera y el encolado de «Reanudar ahora»: se encola una sola vez y lee solo lo pendiente', async () => {
+      const w = build();
+      const { run } = await diedAfterBarrier(w);
+      // Still within the silence of a live request: nothing is done.
+      expect(await sweep(w)).toEqual({ queued: 0, asked: 0, failed: 0, flagged: 0 });
+      silence(w, run);
+      expect((await Promise.all([sweep(w), sweep(w)])).every((r) => r.queued === 1)).toBe(true);
+      expect(w.queue.due().map((j) => j.id)).toEqual([importAiResumeNowJobId(run.public_id, 1)]);
+      // With its job waiting the reading has an owner.
+      expect(await sweep(w)).toMatchObject({ queued: 0, asked: 0 });
+
+      await drain(w);
+      expect(rangesRead(w, run)).toEqual(batchesOf(1, 8));
+      expect(paid(w)).toBe(4 * BATCH);
+      expect(w.queue.jobs.get(importAiResumeNowJobId(run.public_id, 1))?.data).toMatchObject({ store_id: STORE_A, user_id: AUTHOR_A.user_id });
+      // Handed back: the fast lane owns the run now.
+      silence(w, run);
+      expect(await sweep(w)).toMatchObject({ queued: 0, asked: 0, failed: 0 });
+    });
+
+    it('a mitad de una lectura: no se relee sola; vuelve a pedir permiso solo por lo que falta y conserva lo leído', async () => {
+      const w = build();
+      const { run, source } = seedReading(w, AUTHOR_A, 8);
+      const job = await startReading(w, AUTHOR_A, run);
+      // The worker is killed in batch 3: the job never answers.
+      let dead!: () => void;
+      const died = new Promise<void>((resolve) => (dead = resolve));
+      w.hooksOfCall.before = (n) => {
+        if (n !== 3) return;
+        dead();
+        return new Promise<void>(() => undefined);
+      };
+      void runJob(w, job);
+      await died;
+      silence(w, run);
+      expect(await sweep(w)).toMatchObject({ asked: 0 }); // BullMQ still has it active.
+      job.state = 'failed'; // «job stalled more than allowable limit»
+      const callsBefore = w.calls.length;
+      expect(await sweep(w)).toMatchObject({ queued: 0, asked: 1 });
+
+      const row = runRow(w, run);
+      expect(row).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_consent' });
+      expect(row.ai_consent).not.toHaveProperty('accepted_at');
+      expect(row.ai_consent.estimate.by_source).toEqual([
+        { source_id: source.id, pages: range(5, 8).map((n) => ({ n, mode: 'image', tokens: 75 })) },
+      ]);
+      expect(row.ai_consent.estimate).toMatchObject({ tokens: 300, tokens_with_margin: 360 });
+      expect(w.calls.length).toBe(callsBefore);
+      // The batch in flight may have been charged: accounted by its estimate.
+      expect(row.ai_usage).toMatchObject({ has_estimates: true, estimated_tokens: 2 * PAGE_ESTIMATE });
+      expect(w.hooks.afterMove).toHaveBeenCalledWith(
+        expect.objectContaining({ to: { status: 'needs_input', needs_input_reason: 'ai_consent' } }),
+      );
+
+      w.hooksOfCall.before = undefined;
+      await asUser(AUTHOR_A, () => w.controller.aiRead(run.public_id, { mode: 'all', revision: row.revision } as any));
+      await drain(w);
+      expect(rangesRead(w, run)).toEqual([...batchesOf(1, 6), ...batchesOf(5, 8)]);
+      expect(runRow(w, run).status).toBe('analyzing');
+      expect(w.fastLane.add).toHaveBeenCalledTimes(1);
+      expect(stagedRows(w, run)).toHaveLength(8);
+      expect(paid(w)).toBe(4 * BATCH);
+      expect(runRow(w, run).ai_usage.estimated_tokens).toBe(2 * PAGE_ESTIMATE);
+    });
+
+    it('con todo leído y sin entregar: el job solo entrega, sin llamar a la IA', async () => {
+      const w = build();
+      const { run } = seedReading(w, AUTHOR_A, 4);
+      const job = await startReading(w, AUTHOR_A, run);
+      await drain(w);
+      w.fastJobs.clear();
+      job.state = 'failed';
+      silence(w, run);
+      expect(await sweep(w)).toMatchObject({ queued: 1, asked: 0 });
+      await drain(w);
+      expect(w.calls).toHaveLength(2);
+      expect(w.fastLane.add).toHaveBeenCalledTimes(2);
+    });
+
+    it('«Leer todo» aceptado sin llegar a la cola: vuelve la tarjeta de permiso', async () => {
+      const w = build();
+      const { run } = seedReading(w, AUTHOR_A, 4);
+      silence(w, run);
+      runRow(w, run).ai_consent.accepted_at = runRow(w, run).updated_at.toISOString();
+      expect(await sweep(w)).toMatchObject({ asked: 1 });
+      expect(runRow(w, run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_consent' });
+    });
+
+    it('un análisis rápido con una aceptación vieja no se toca: ni con su job vivo ni si lo perdió', async () => {
+      const w = build();
+      const { run } = await diedAfterBarrier(w);
+      Object.assign(runRow(w, run), { status: 'needs_input', needs_input_reason: 'ai_quota' });
+      await asUser(AUTHOR_A, () => w.lifecycle.analyze(run.public_id, { revision: runRow(w, run).revision }));
+      const nothing = { queued: 0, asked: 0, failed: 0, flagged: 0 };
+      silence(w, run);
+      expect(await sweep(w)).toEqual(nothing);
+      w.fastJobs.clear();
+      expect(await sweep(w)).toEqual(nothing);
+      expect(runRow(w, run).status).toBe('analyzing');
+    });
+
+    it('con la cola sin responder no decide nada; un borrador vencido termina failed', async () => {
+      const w = build();
+      const { run } = await diedAfterBarrier(w);
+      silence(w, run);
+      const getJob = jest.spyOn(w.queue, 'getJob').mockRejectedValue(new Error('redis down'));
+      expect(await sweep(w)).toEqual({ queued: 0, asked: 0, failed: 0, flagged: 0 });
+      expect(runRow(w, run).status).toBe('analyzing');
+      getJob.mockRestore();
+      runRow(w, run).expires_at = new Date(Date.now() - 1_000);
+      expect(await sweep(w)).toMatchObject({ queued: 0, failed: 1 });
+      expect(runRow(w, run)).toMatchObject({ status: 'failed', failure_code: 'analysis_infra' });
+    });
+
+    it('cada lectura se recupera con la tienda de su run, nunca con otra', async () => {
+      const w = build();
+      const b = seedReading(w, AUTHOR_B, 4);
+      const job = await startReading(w, AUTHOR_B, b.run);
+      job.state = 'failed';
+      silence(w, b.run);
+      const seen: unknown[] = [];
+      w.hooks.afterMove.mockImplementation(async () => {
+        seen.push(RequestContextService.getContext()?.store_id);
+        return undefined;
+      });
+      expect(await sweep(w)).toMatchObject({ asked: 1 });
+      expect(seen).toEqual([STORE_B]);
+    });
+
+    it('la reanudación programada desapareció de la cola: pasada su hora la pausa lo dice, una sola vez', async () => {
+      const w = build();
+      const { run, deferred } = await scheduledPause(w);
+      silence(w, run);
+      expect(await sweep(w)).toMatchObject({ flagged: 0 });
+      runRow(w, run).ai_resets_at = new Date(Date.now() - 2 * IMPORT_AI_ORPHAN_SILENCE_MS);
+      expect(await sweep(w)).toMatchObject({ flagged: 0 }); // The job is still there.
+      w.queue.jobs.delete(deferred.id);
+      expect(await sweep(w)).toMatchObject({ flagged: 1 });
+      expect(runRow(w, run).ai_consent.resume_error).toBe('resume_failed');
+      silence(w, run);
+      expect(await sweep(w)).toMatchObject({ flagged: 0 });
+    });
+  });
+
+  describe('u4-08 · la suscripción se reactiva (§13.2)', () => {
+    async function suspendedPause(w: World) {
+      w.hooksOfCall.before = (n) => {
+        if (n === 2) w.poolOf(STORE_A).suspended = true;
+      };
+      const seeded = seedReading(w, AUTHOR_A, 8);
+      await startReading(w, AUTHOR_A, seeded.run);
+      await drain(w);
+      w.hooksOfCall.before = undefined;
+      expect(runRow(w, seeded.run).needs_input_reason).toBe('subscription_state');
+      return seeded;
+    }
+
+    it('aún bloqueada → 409 sin gastar; reactivada → «Reanudar ahora» lee solo las páginas pendientes', async () => {
+      const w = build();
+      const { run, source } = await suspendedPause(w);
+      const pending = [...sourceRow(w, source).pages_pending];
+      const revision = runRow(w, run).revision;
+      const callsBefore = w.calls.length;
+      await expectCode(resume(w, AUTHOR_A, run, { revision }), 'IMPORT_RUN_STATE_CONFLICT');
+      expect(runRow(w, run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'subscription_state' });
+      expect(w.queue.due()).toHaveLength(0);
+
+      w.poolOf(STORE_A).suspended = false;
+      expect((await viewOf(w, AUTHOR_A, run)).available_actions).toEqual(['resume_now', 'go_to_subscription', 'skip_ai']);
+      expect(w.queue.due()).toHaveLength(0); // Nothing resumes by itself.
+      const colleague = { ...AUTHOR_A, user_id: 101, permissions: ['store:imports:use', 'store:imports:read'] };
+      await expectCode(resume(w, colleague, run, { revision }), 'IMPORT_RUN_AUTHOR_ONLY');
+      await expectCode(resume(w, AUTHOR_A, run, { revision, at_reset: true }), 'IMPORT_RUN_STATE_CONFLICT');
+
+      const answer = await resume(w, AUTHOR_A, run, { revision });
+      expect(answer.data).toEqual({ revision, status: 'analyzing', needs_input_reason: null });
+      await drain(w);
+      expect(rangesRead(w, run).slice(callsBefore)).toEqual(batchesOf(pending[0], 8));
+      expect(new Set(rangesRead(w, run)).size).toBe(4);
+      expect(paid(w)).toBe(4 * BATCH);
+      expect(w.fastLane.add).toHaveBeenCalledTimes(1);
+    });
+
+    it('dos bloqueos en la misma revisión se reanudan los dos, cada uno con su job', async () => {
+      const w = build();
+      const { run } = await suspendedPause(w);
+      const revision = runRow(w, run).revision;
+      w.poolOf(STORE_A).suspended = false;
+      const before = w.calls.length;
+      w.hooksOfCall.before = () => {
+        if (w.calls.length === before + 1) w.poolOf(STORE_A).suspended = true;
+      };
+      await resume(w, AUTHOR_A, run, { revision });
+      await drain(w);
+      expect(runRow(w, run)).toMatchObject({ needs_input_reason: 'subscription_state', ai_pause_seq: 1 });
+      w.hooksOfCall.before = undefined;
+      w.poolOf(STORE_A).suspended = false;
+      await resume(w, AUTHOR_A, run, { revision });
+      await drain(w);
+      expect(rangesRead(w, run)).toEqual(batchesOf(1, 8));
+      expect(paid(w)).toBe(4 * BATCH);
+    });
+
+    it('reactivada con el saldo en 0: nunca ofrece recarga ahí; al reanudar pasa a la pausa por saldo sin gastar', async () => {
+      const w = build();
+      const { run } = await suspendedPause(w);
+      Object.assign(w.poolOf(STORE_A), { suspended: false, free: 0 });
+      expect((await viewOf(w, AUTHOR_A, run)).available_actions).not.toContain('buy_topup');
+      const spent = paid(w);
+      await resume(w, AUTHOR_A, run, { revision: runRow(w, run).revision });
+      await drain(w);
+      expect(paid(w)).toBe(spent);
+      expect(runRow(w, run).needs_input_reason).toBe('ai_quota');
+      expect((await viewOf(w, AUTHOR_A, run)).available_actions).toContain('buy_topup');
+    });
+
+    it('sin páginas legibles o sin poder consultar la suscripción no ofrece «Reanudar ahora»; la cola caída devuelve la misma pausa', async () => {
+      const w = build();
+      const { run, source } = await suspendedPause(w);
+      w.poolOf(STORE_A).suspended = false;
+      w.subscription.canUseModule.mockRejectedValueOnce(new Error('db down'));
+      expect((await viewOf(w, AUTHOR_A, run)).available_actions).toEqual(['go_to_subscription', 'skip_ai']);
+      sourceRow(w, source).storage_status = 'deleted';
+      expect((await viewOf(w, AUTHOR_A, run)).available_actions).toEqual(['go_to_subscription', 'skip_ai']);
+      sourceRow(w, source).storage_status = 'stored';
+
+      jest.spyOn(w.queue, 'add').mockRejectedValueOnce(new Error('redis down'));
+      const revision = runRow(w, run).revision;
+      await expectCode(resume(w, AUTHOR_A, run, { revision }), 'IMPORT_RUN_ENQUEUE_FAILED');
+      expect(runRow(w, run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'subscription_state' });
+      await resume(w, AUTHOR_A, run, { revision });
+      await drain(w);
+      expect(rangesRead(w, run)).toEqual(batchesOf(1, 8));
+    });
+  });
+
+  describe('u4-08 · estimado al reanudar', () => {
+    it('un PDF terminado y otro sin lotes: el tope usa el promedio observado, y los totales del estimado suman su desglose', async () => {
+      const w = build();
+      const { run, source } = await scheduledPause(w);
+      Object.assign(sourceRow(w, source), { pages_pending: [] });
+      const second = w.db.insert('import_sources', { ...sourceRow(w, source), id: undefined, pages_pending: [1, 2], pages_done: 0, ai_batches: null });
+      const row = runRow(w, run);
+      row.ai_consent.estimate.by_source.push({ source_id: second.id, pages: [1, 2].map((n) => ({ n, mode: 'image', tokens: PAGE_ESTIMATE })) });
+      w.poolOf(STORE_A).topup = 100_000;
+      await resume(w, AUTHOR_A, run, { revision: row.revision });
+
+      const { accepted_estimate, estimate } = runRow(w, run).ai_consent as ImportAiConsent;
+      expect(accepted_estimate).toEqual({ tokens_with_margin: 2 * 75 * 1.2 });
+      const sum = estimate.by_source.flatMap((s) => s.pages).reduce((t, p) => t + p.tokens, 0);
+      expect(estimate.tokens).toBe(sum);
+      expect(estimate.tokens).toBe(8 * PAGE_ESTIMATE + 2 * 75);
+      expect(estimate.tokens_with_margin).toBe(Math.ceil(sum * 1.2));
+    });
+
+    it('con resume_error = no_consent no se ofrece «Reanudar ahora»', async () => {
+      const w = build();
+      const { run } = await scheduledPause(w);
+      w.poolOf(STORE_A).topup = 100_000;
+      expect((await viewOf(w, AUTHOR_A, run)).available_actions).toContain('resume_now');
+      runRow(w, run).ai_consent.resume_error = 'no_consent';
+      expect((await viewOf(w, AUTHOR_A, run)).available_actions).toEqual(['continue_partial', 'manual_entry']);
+    });
   });
 });
