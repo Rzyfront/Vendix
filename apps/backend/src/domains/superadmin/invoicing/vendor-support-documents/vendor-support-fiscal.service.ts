@@ -1341,10 +1341,16 @@ export class VendorSupportFiscalService {
    * y no como rechazo: se muestra su motivo, o nadie sabría qué corregir.
    */
   private uncertainMessage(response: ProviderResponse): string {
-    const fault = response.provider_data?.soap_fault;
-    return fault
-      ? `El servicio de la DIAN devolvió un error: ${fault}. Revisa el certificado y las credenciales, y vuelve a enviarlo para confirmar el resultado.`
-      : 'La DIAN no respondió con claridad y pudo haber recibido el documento. Vuelve a enviarlo para confirmarlo.';
+    const { soap_fault, dian_status_code, dian_status_description } =
+      response.provider_data ?? {};
+    if (soap_fault) {
+      return `El servicio de la DIAN devolvió un error: ${soap_fault}. Revisa el certificado y las credenciales, y vuelve a enviarlo para confirmar el resultado.`;
+    }
+    // Con un código de la DIAN hay una respuesta que mostrar («en proceso»…).
+    if (/^\d+$/.test(dian_status_code ?? '') && dian_status_description) {
+      return `La DIAN todavía no da un resultado definitivo: ${String(dian_status_description).replace(/\.$/, '')}. Vuelve a enviarlo en unos minutos para confirmarlo.`;
+    }
+    return 'La DIAN no respondió con claridad y pudo haber recibido el documento. Vuelve a enviarlo para confirmarlo.';
   }
 
   private async createEvidences(transmission: any, response: ProviderResponse) {
