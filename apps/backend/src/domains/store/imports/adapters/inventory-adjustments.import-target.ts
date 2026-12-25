@@ -2037,7 +2037,10 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       (signal) => !silent.has(signal.item_id),
     );
     const approval: LaterActivity[] = [];
-    for (const item of probed) {
+    // Asked once, like the load: nothing to read item by item in a store
+    // without flows. If it cannot be read, every item asks (fail closed).
+    const governed = probed.length > 0 && (await this.storeIsGoverned().catch(() => true));
+    for (const item of governed ? probed : []) {
       // Never throws (contract): a gate that cannot be evaluated holds the
       // item (fail closed, retried by «Reintentar los bloqueados»).
       try {
