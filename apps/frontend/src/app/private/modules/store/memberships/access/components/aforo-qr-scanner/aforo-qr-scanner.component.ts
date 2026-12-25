@@ -42,6 +42,7 @@ export type ScannerViewMode = 'fullscreen' | 'floating';
     @if (isOpen()) {
       <div
         class="scanner-overlay"
+        [attr.data-no-pull-refresh]="displayMode() === 'floating' ? '' : null"
         [class.is-floating]="displayMode() === 'floating'"
         [class.is-minimized]="displayMode() === 'floating' && minimized()"
         [style.left.px]="displayMode() === 'floating' ? pos().x : null"
