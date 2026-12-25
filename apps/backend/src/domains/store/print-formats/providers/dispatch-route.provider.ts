@@ -207,7 +207,7 @@ export class DispatchRouteDataProvider implements IDocumentDataProvider {
     storeId: number,
     limit: number,
   ): Promise<RecentDocumentSummary[]> {
-    const rows = await this.prisma.dispatch_routes.findMany({
+    const routes = await this.prisma.dispatch_routes.findMany({
       where: { store_id: storeId },
       orderBy: { planned_date: 'desc' },
       take: limit,
@@ -215,9 +215,12 @@ export class DispatchRouteDataProvider implements IDocumentDataProvider {
         id: true,
         route_number: true,
         planned_date: true,
+        status: true,
         total_to_collect: true,
+        total_prepaid: true,
       },
     });
+    const rows = await withLiveRouteTotals(this.prisma, routes);
     const fmt = new Intl.DateTimeFormat('es-CO', {
       dateStyle: 'short',
       timeStyle: 'short',

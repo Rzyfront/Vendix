@@ -7,6 +7,10 @@ import {
   assertDisposableDatabase,
   describeDestructiveE2E,
 } from '../../../../testing/destructive-e2e.guard';
+import { DispatchAnalyticsService } from '../../analytics/services/dispatch-analytics.service';
+import { CarrierDeliveryService } from '../../carrier/carrier-delivery.service';
+import { DispatchRouteDataProvider } from '../../print-formats/providers/dispatch-route.provider';
+import { SessionsService } from '../../cash-registers/sessions/sessions.service';
 import { DispatchNoteFlowService } from '../../dispatch-notes/dispatch-note-flow/dispatch-note-flow.service';
 import { DispatchNoteEventsListener } from '../../dispatch-notes/listeners/dispatch-note-events.listener';
 import { DispatchNumberGenerator } from '../../dispatch-notes/utils/dispatch-number-generator';
@@ -113,6 +117,10 @@ describeDestructiveE2E('Cierre detallado de ruta contra Postgres real (QUI-1376)
   const payments = new PaymentFromDispatchRouteListener(orderFlow, runner);
   const notes = new DispatchNoteEventsListener(
     prisma, stock, commit, serials, events, undefined, orderFlow, runner, validator,
+  );
+  const sessions = new SessionsService(prisma, {} as any, events, {} as any);
+  const carrier = new CarrierDeliveryService(
+    prisma, {} as any, {} as any, {} as any, routes, events, {} as any,
   );
   on('payment.received', (e) => payments.handlePaymentReceived(e));
   on('dispatch_note.delivered', (e) => notes.handleDelivered(e));
@@ -314,6 +322,23 @@ describeDestructiveE2E('Cierre detallado de ruta contra Postgres real (QUI-1376)
     );
     await drain();
   };
+  /** «Cierre rápido» de la misma ruta con estas elecciones. */
+  const quickClose = async (trip: Trip, stop: object = {}, difference = 0) => {
+    const stops = [{ stop_id: trip.stop_id, action: 'deliver' as const, ...stop }];
+    const preview = await asStaff(trip.store_id, async () => {
+      const shown = await routes.previewQuickClose(trip.route_id, { stops });
+      await routes.quickClose(trip.route_id, {
+        stops,
+        preview_token: shown.token,
+        received_total: shown.summary.expected_total + difference,
+        ...(difference !== 0 ? { difference_reason: 'Prueba' } : {}),
+        cash_register_session_id: trip.session_id,
+      });
+      return shown;
+    });
+    await drain();
+    return preview;
+  };
   /** 2 de 5 unidades vuelven y solo se cobra lo entregado (3.000). */
   const partial = (trip: Trip, line: object = {}) => ({
     result: 'partial',
@@ -465,6 +490,34 @@ describeDestructiveE2E('Cierre detallado de ruta contra Postgres real (QUI-1376)
     ]);
   });
 
+  it('en el cierre rápido también se elige qué seriales vuelven', async () => {
+    const trip = await openRoute({ serials: 5 });
+    const back = [trip.serial_ids[1], trip.serial_ids[3]];
+    const items = (serial_number_ids?: number[]) => ({
+      items: [
+        { dispatch_note_item_id: trip.line_id, undelivered_quantity: 2, serial_number_ids },
+      ],
+    });
+    const [row] = (
+      await asStaff(trip.store_id, () =>
+        routes.previewQuickClose(trip.route_id, {
+          stops: [{ stop_id: trip.stop_id, action: 'deliver', ...items() }],
+        }),
+      )
+    ).stops;
+    expect(row.error).toContain('elegir cuáles vuelven (2)');
+    expect(row.items[0].serials?.map((s) => s.id)).toEqual(trip.serial_ids);
+
+    await quickClose(trip, items(back));
+    const rows = await db.inventory_serial_numbers.findMany({
+      where: { id: { in: trip.serial_ids } },
+      orderBy: { id: 'asc' },
+    });
+    expect(rows.map((r) => r.status)).toEqual([
+      'sold', 'in_stock', 'sold', 'in_stock', 'sold',
+    ]);
+  });
+
   it('la factura posterior sale por lo entregado, no por el total de la orden', async () => {
     const trip = await openRoute();
     await settle(trip, partial(trip));
@@ -513,24 +566,10 @@ describeDestructiveE2E('Cierre detallado de ruta contra Postgres real (QUI-1376)
         await settle(trip, { ...partial(trip), collected_amount: 0 });
         await close(trip, 0);
       } else {
-        await asStaff(trip.store_id, async () => {
-          const stops = [
-            {
-              stop_id: trip.stop_id,
-              action: 'deliver' as const,
-              items: [{ dispatch_note_item_id: trip.line_id, undelivered_quantity: 2 }],
-            },
-          ];
-          const preview = await routes.previewQuickClose(trip.route_id, { stops });
-          expect(preview.summary.refund_due_total).toBe(1000);
-          await routes.quickClose(trip.route_id, {
-            stops,
-            preview_token: preview.token,
-            received_total: 0,
-            cash_register_session_id: trip.session_id,
-          });
+        const preview = await quickClose(trip, {
+          items: [{ dispatch_note_item_id: trip.line_id, undelivered_quantity: 2 }],
         });
-        await drain();
+        expect(preview.summary.refund_due_total).toBe(1000);
       }
       expect(await outcome(trip)).toMatchObject({ debt: 0, on_hand: 997, cash: [] });
       const refund = (quantity: number) =>
@@ -559,12 +598,69 @@ describeDestructiveE2E('Cierre detallado de ruta contra Postgres real (QUI-1376)
 
   it('«Total a recaudar» resta el abono antes de liquidar, aunque entre después', async () => {
     const trip = await openRoute({ advance: 2000 });
-    const [live] = await withLiveRouteTotals(
-      prisma,
-      [await db.dispatch_routes.findUniqueOrThrow({ where: { id: trip.route_id } })],
-    );
-    expect(Number(live.total_to_collect)).toBe(3000);
+    // Lo guardado al planear no resta el abono: se lee del saldo vivo.
+    await db.dispatch_routes.update({
+      where: { id: trip.route_id },
+      data: { total_to_collect: 5000, is_carrier_route: true },
+    });
+    const shown = await asStaff(trip.store_id, async () => {
+      const mine = await carrier.listMyRoutes({});
+      const report = await new DispatchAnalyticsService(prisma).getPlanillas({
+        date_from: '2026-12-01',
+        date_to: '2026-12-31',
+      } as any);
+      return {
+        repartidor_lista: (mine.data[0] as any).total_to_collect,
+        repartidor_activa: (await carrier.getActiveRouteWithPayout()).route?.total_to_collect,
+        repartidor_detalle: (await carrier.getMyRouteById(trip.route_id)).total_to_collect,
+        reporte: report.data[0].total_to_collect,
+        planilla: (
+          await withLiveRouteTotals(prisma, [
+            await db.dispatch_routes.findUniqueOrThrow({ where: { id: trip.route_id } }),
+          ])
+        )[0].total_to_collect,
+      };
+    });
+    for (const [where, value] of Object.entries(shown)) {
+      expect([where, Number(value)]).toEqual([where, 3000]);
+    }
+    const [recent] = await new DispatchRouteDataProvider(prisma).listRecent(trip.store_id, 5);
+    expect(recent.total_formatted).toContain('3.000');
   });
+
+  it.each([
+    ['falta', 'detallado', 2500, 'cash_out'],
+    ['sobra', 'detallado', 3500, 'cash_in'],
+    ['falta', 'rápido', 2500, 'cash_out'],
+    ['sobra', 'rápido', 3500, 'cash_in'],
+  ])(
+    'si al entregar la ruta %s dinero (cierre %s), el arqueo de la caja no lo cuenta otra vez',
+    async (_name, path, declared, type) => {
+      const trip = await openRoute();
+      if (path === 'detallado') {
+        await settle(trip, partial(trip));
+        await close(trip, declared);
+      } else {
+        await quickClose(
+          trip,
+          { items: [{ dispatch_note_item_id: trip.line_id, undelivered_quantity: 2 }] },
+          declared - 3000,
+        );
+      }
+      const summary = await asStaff(trip.store_id, () =>
+        sessions.getCashSummary(trip.session_id),
+      );
+      // En el cajón está lo que entregó el conductor: contado eso, la caja cuadra.
+      expect(summary.expected_cash_total).toBe(declared);
+      expect(
+        (
+          await db.cash_register_movements.findMany({
+            where: { session_id: trip.session_id, type: { not: 'sale' } },
+          })
+        ).map((m) => [m.type, m.payment_method, Number(m.amount)]),
+      ).toEqual([[type, 'cash', 500]]);
+    },
+  );
 
   it('un pago en línea que entra mientras se liquida no se cobra dos veces', async () => {
     const trip = await openRoute();
