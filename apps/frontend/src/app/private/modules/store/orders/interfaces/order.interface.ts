@@ -398,7 +398,7 @@ export interface Order {
   /**
    * Release-854 follow-up: `sales_invoice` vigente de la orden, calculada
    * por el backend con el mismo filtro que la guarda de `update()`
-   * (`orders.service.ts`, helper `findActiveSalesInvoice`). `null` = sin
+   * (`orders.service.ts`, lectura única de facturas de `findOne`). `null` = sin
    * factura de venta vigente. Aditivo: `invoices[0]` sigue mostrando la
    * última factura de cualquier tipo para la tarjeta.
    */
