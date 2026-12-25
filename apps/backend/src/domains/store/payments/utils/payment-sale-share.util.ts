@@ -19,6 +19,8 @@
 import type { Prisma } from '@prisma/client';
 import type { TaxBreakdownItem } from '@common/interfaces/tax-breakdown.interface';
 import type { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
+import { COMPLETED_REFUNDS_NET_SELECT } from '../../orders/shared/refund-cancelled-lines.util';
+import { returnedCharges } from '../services/payment-validator.service';
 import { creditUnappliedAmount, isCreditOnlineMoney } from './credit-payment-legs.util';
 import { buildOrderSaleTaxPayload } from './order-sale-tax-payload.util';
 import { settledPaymentAmount } from './payment-settled-amount.util';
@@ -553,6 +555,7 @@ export async function resolvePaymentReceivedSaleFields(
       grand_total: true,
       shipping_tax_type: true,
       shipping_tax_rate: true,
+      refunds: COMPLETED_REFUNDS_NET_SELECT,
       // Descuento de orden: el impuesto de la porción sale de la MISMA
       // proyección que la factura (`buildOrderSaleTaxPayload`).
       order_items: {
@@ -585,9 +588,12 @@ export async function resolvePaymentReceivedSaleFields(
       state: { in: ['succeeded', 'captured', 'partially_refunded', 'refunded'] },
       id: { not: args.payment_id },
     },
-    select: { state: true, amount: true, withheld_amount: true, gateway_response: true },
+    select: { id: true, state: true, amount: true, withheld_amount: true, gateway_response: true },
     orderBy: { id: 'asc' },
   });
+  // La venta de un cobro devuelto sin quitar productos la paga el cobro nuevo:
+  // el devuelto solo ocupa lo que quedó en la tienda.
+  const returned = returnedCharges({ ...order, payments: prior_rows });
   // QUI-576 — un cobro POS de contado a un cliente agente retenedor cobra el
   // NETO y la retención sufrida salda el resto de su porción de la orden
   // (`gateway_response.metadata.withholding_amount`). Para repartir la venta,
@@ -595,8 +601,12 @@ export async function resolvePaymentReceivedSaleFields(
   // cobrado; sin retención es el `amount` de siempre.
   // Los que guardaron su porción van primero: se restan tal cual y los demás
   // se reparten sobre lo que queda.
+  const kept_amount = (row: any): number =>
+    fromCents(toCents(settledPaymentAmount(row)) - toCents(returned.get(row.id)?.toNumber()));
+  const returned_whole = (row: any) => returned.has(row.id) && kept_amount(row) <= 0;
   const read_prior = (row: any): PriorPayment => {
-    const amount = settledPaymentAmount(row);
+    const amount = kept_amount(row);
+    if (returned.has(row.id)) return { amount, recognized: null };
     return {
       amount,
       recognized: readRecognizedSale(row.gateway_response, amount),
@@ -606,7 +616,7 @@ export async function resolvePaymentReceivedSaleFields(
   const was_refunded = (row: any) =>
     row.state === 'partially_refunded' || row.state === 'refunded';
   const prior = prior_rows
-    .filter((row) => !was_refunded(row))
+    .filter((row) => !was_refunded(row) && !returned_whole(row))
     .map(read_prior)
     .sort((a, b) => Number(b.recognized != null) - Number(a.recognized != null));
   // Sin nota de su propina no se sabe qué asentó: no cuenta, como siempre.

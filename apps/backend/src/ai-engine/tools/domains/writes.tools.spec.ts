@@ -535,6 +535,17 @@ describe('writes.tools · update_order_status sobre un crédito cancelado (QUI-1
     expect(moved.quedo.estado).toBe('processing');
   });
 
+  it('si no se puede leer cómo quedó, «sin confirmar» no se repite', async () => {
+    const { tool, orderFlowService } = build('1');
+    const before = await orderFlowService.findOrderForStatusTransitionForAgent(7);
+    orderFlowService.findOrderForStatusTransitionForAgent
+      .mockResolvedValueOnce(before)
+      .mockRejectedValue(new Error('sin conexión'));
+    const answer = JSON.parse(String(await tool.handler!(args, ctx)));
+    expect(answer.verificado).toBe(false);
+    expect(answer.summary).toBe('Orden CR-7: se pidió pasarla de «Cancelada» a «Procesando».');
+  });
+
   it('varios avisos largos caben en la línea del plan, que dice cuántos son (QUI-1371)', async () => {
     const { tool, orderFlowService } = build('1');
     orderFlowService.forceOrderState.mockResolvedValue({ warnings: ['a'.repeat(190), 'b'.repeat(190)] });

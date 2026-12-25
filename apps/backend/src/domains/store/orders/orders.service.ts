@@ -298,6 +298,23 @@ export type PlannedOrderLine = {
   source: ServerLinePriceSource | 'custom_client' | 'preserved_snapshot';
 };
 
+/** Renglón simple para `OrdersService.quoteLines`. */
+export interface OrderLineToQuote {
+  product_id: number | null;
+  product_variant_id: number | null;
+  quantity: number;
+  unit_price: number;
+  total_price: number;
+  tax_rate: number | null;
+}
+
+export interface OrderLinesQuote {
+  /** `total` lleva los impuestos incluidos; el precio va por cada `price_unit_quantity`. */
+  lines: { total: number; tax: number; price_unit_quantity: number }[];
+  shipping: number;
+  total: number;
+}
+
 /** Fila previa de `order_items` con su desglose, candidata a conservarse. */
 type PersistedOrderLineSnapshot = {
   product_id: number | null;
@@ -1767,10 +1784,7 @@ export class OrdersService {
               },
             },
           },
-          refunds: {
-            where: { state: 'completed' },
-            select: { amount: true, refund_items: REFUND_ITEMS_NET_SELECT },
-          },
+          refunds: COMPLETED_REFUNDS_NET_SELECT,
           // Cliente para la columna "Cliente" de los listados (wizard de
           // remisiones, lista de órdenes). findAll ya FILTRA por users en la
           // búsqueda pero no los devolvía → "No data" en la lista. Select
@@ -1861,15 +1875,8 @@ export class OrdersService {
           is_partially_refunded,
           // QUI-1314 — lo que falta por cobrar (0 si está paga o anulada).
           pending_balance: computeOrderPendingBalance(order),
-          // QUI-1371 — el saldo del detalle, para Vex. La consulta ya filtra
-          // los reembolsos completados, pero no trae su estado.
-          balance_due: orderBalanceDue({
-            ...order,
-            refunds: (order.refunds ?? []).map((refund) => ({
-              ...refund,
-              state: 'completed',
-            })),
-          }),
+          // QUI-1371 — el saldo del detalle, para Vex.
+          balance_due: orderBalanceDue(order),
         };
       }),
       pagination: { total, page, limit, totalPages: Math.ceil(total / limit) },
@@ -2298,14 +2305,11 @@ export class OrdersService {
         // devueltos, que solo están en `amount`.
         refunds: {
           select: {
-            state: true,
-            amount: true,
-            payment_id: true,
+            ...COMPLETED_REFUNDS_NET_SELECT.select,
             // QUI-1360 — con esto la pantalla sabe si el pago volvió completo.
             refund_method: true,
             withholding_reversed: true,
             notes: true,
-            refund_items: REFUND_ITEMS_NET_SELECT,
           },
         },
         // QUI-576 / M1 — retenciones SUFRIDAS que el cliente agente retenedor
@@ -2512,7 +2516,12 @@ export class OrdersService {
           },
         },
         // QUI-1311 — orden anterior o nueva cuando una vaciada con dinero siguió en otra.
-        order_events: ORDER_LINK_EVENTS,
+        // Y lo que una ruta condonó por no entregado (`balance_adjusted`).
+        order_events: {
+          ...ORDER_LINK_EVENTS,
+          where: { event_type: { in: [ORDER_LINK_EVENTS.where.event_type, 'balance_adjusted'] } },
+          select: { ...ORDER_LINK_EVENTS.select, event_type: true, amount: true },
+        },
         // S23 — scheduled order: "Enviar a cocina" is offered on this page.
         // + horario para el aviso de programación del detalle.
         fulfillment_schedule: {
@@ -2898,6 +2907,10 @@ export class OrdersService {
       // QUI-1314 — mismo saldo por cobrar que la fila del listado: la fila
       // hidratada en vivo (`getOrderById`) no lo pierde.
       pending_balance: computeOrderPendingBalance(order),
+      // La ventana de cobro no pide lo que la ruta condonó.
+      written_off_amount: (order.order_events ?? [])
+        .filter((event) => event.event_type === 'balance_adjusted')
+        .reduce((sum, event) => sum + Number(event.amount ?? 0), 0),
       // `fully_reversed`: la factura aceptada fue revertida por completo por
       // notas crédito aceptadas. La fila se conserva (el bloqueo de edición
       // de ítems/envío sigue activo); solo libera titular y re-facturación.
@@ -3046,7 +3059,7 @@ export class OrdersService {
         },
         order_items: { select: { id: true } },
         // QUI-1371 — `remaining_balance` solo no es el saldo (`orderBalanceDue`).
-        payments: { select: { state: true, amount: true, withheld_amount: true } },
+        payments: { select: { id: true, state: true, amount: true, withheld_amount: true } },
         refunds: COMPLETED_REFUNDS_NET_SELECT,
       },
     });
@@ -4719,6 +4732,75 @@ export class OrdersService {
     if (continuesInNewOrder(payments)) {
       throw new VendixHttpException(ErrorCodes.ORD_EMPTIED_NEW_ORDER_001);
     }
+  }
+
+  /**
+   * QUI-1380 — lo que cobraría `create` (sin `order_id`) o `updateOrderItems`
+   * (con él) por estos renglones, con el mismo plan de precios e impuestos y
+   * sin guardar nada. Solo para renglones simples, sin tarifa, peso ni reserva.
+   * Igual que `updateOrderItems` sin `discount_amount`, no conserva descuento
+   * ni propina: quien llama debe descartar antes esas órdenes.
+   * `null`: la orden no es de esta tienda.
+   */
+  async quoteLines(
+    lines: OrderLineToQuote[],
+    order_id?: number,
+  ): Promise<OrderLinesQuote | null> {
+    const order =
+      order_id === undefined
+        ? null
+        : await this.prisma.orders.findFirst({
+            where: { id: order_id },
+            select: {
+              shipping_cost: true,
+              order_items: { include: { order_item_taxes: true } },
+            },
+          });
+    if (order_id !== undefined && !order) return null;
+    // `normalizePriceUnitLines` corrige sobre la misma línea.
+    const items = lines.map((line) => ({ ...line }));
+    const { priceUnitByIndex } = await normalizePriceUnitLines(
+      this.prisma as any,
+      items,
+    );
+    const product_ids = [
+      ...new Set(
+        items
+          .map(({ product_id }) => product_id)
+          .filter((id): id is number => typeof id === 'number'),
+      ),
+    ];
+    const rates =
+      product_ids.length > 0
+        ? await this.resolveLineTaxesForOrder(product_ids)
+        : new Map<number, ResolvedLineTax[]>();
+    const shelf = await this.resolveCatalogShelfPrices(items, rates);
+    const persisted = [
+      ...((order?.order_items ?? []) as unknown as PersistedOrderLineSnapshot[]),
+    ];
+    const planned = items.map(
+      (item, index) =>
+        this.preservePersistedOrderLine(item, priceUnitByIndex[index], persisted) ??
+        this.planServerOrderLine(
+          item,
+          priceUnitByIndex[index],
+          rates,
+          new Map(),
+          shelf.get(index),
+          'orders.quoteLines',
+        ),
+    );
+    const { subtotal, tax } = this.sumPlannedOrderLines(planned);
+    const shipping = roundMoney(Number(order?.shipping_cost ?? 0));
+    return {
+      lines: planned.map((line, index) => ({
+        total: roundMoney(line.total_price + line.line_tax_total),
+        tax: line.line_tax_total,
+        price_unit_quantity: priceUnitByIndex[index] ?? 1,
+      })),
+      shipping,
+      total: Math.max(0, roundMoney(subtotal + tax + shipping)),
+    };
   }
 
   async updateOrderItems(id: number, dto: UpdateOrderItemsDto) {

@@ -471,7 +471,8 @@ function stateNote(
 /**
  * `payOrder` solo respeta `amount` al registrar el pago de una orden pendiente
  * de pago, de contado; en las demás cobra el saldo completo sin avisar. Un
- * abono que no se va a respetar se rechaza aquí, antes de mover dinero.
+ * abono que no se va a respetar se rechaza aquí, antes de mover dinero. A
+ * crédito el abono sí existe: se recibe en Cartera.
  */
 function partialPaymentBlock(order: any, dto: PayOrderDto, balance: number) {
   const cents = (value: number) => Math.round(value * 100);
@@ -483,7 +484,9 @@ function partialPaymentBlock(order: any, dto: PayOrderDto, balance: number) {
   return {
     code,
     message: TOOL_ERROR_MESSAGES_ES[code],
-    next_step: `No se cobró nada. Di que esta orden no admite abonos y pregunta si cobra el saldo completo (${balance}); si acepta, propón el cobro sin amount.`,
+    next_step: order.payment_form === '2'
+      ? 'No se cobró nada. Es una venta a crédito: busca su cuenta con list_receivables y propón el abono con collect_receivable.'
+      : `No se cobró nada. Di que esta orden no admite abonos y pregunta si cobra el saldo completo (${balance}); si acepta, propón el cobro sin amount.`,
   };
 }
 
