@@ -77,7 +77,7 @@ export function prefersReducedMotion(): boolean {
 
 // ─── Hora de 12 o 24 ─────────────────────────────────────────────────────────
 // Solo para lo que se LEE en el panel. Documentos, tiquetes, archivos, mensajes
-// y datos que se envían usan los formatos de siempre (`formatPanelDateTime`,
+// y datos que se envían usan los formatos de siempre (`formatStoreDateTime`,
 // `DatePipe`).
 
 /** Opciones de `Intl` con la hora elegida; sin elección, o sin hora, las mismas. */
