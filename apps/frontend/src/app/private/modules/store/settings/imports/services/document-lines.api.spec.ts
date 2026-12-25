@@ -10,6 +10,7 @@ import {
   DocumentLinesApi,
   clearDocumentLinesHandoff,
   documentLinesErrorMessage,
+  documentLinesFractionNotice,
   documentLinesHandOffWarning,
   ImportDocumentLine,
   documentLinesNotice,
@@ -66,6 +67,25 @@ describe('document-lines.api (u5-20)', () => {
     });
   });
 
+  describe('documentLinesFractionNotice', () => {
+    it('names the lines with a decimal quantity', () => {
+      expect(
+        documentLinesFractionNotice([
+          { name: 'Cable', quantity: 2.5 },
+          { name: 'Tornillo', quantity: 3 },
+        ]),
+      ).toEqual({
+        title: '1 línea con cantidad decimal',
+        hint: DOCUMENT_LINES_COPY.fractionHint,
+        labels: ['Cable: 2,5'],
+      });
+    });
+
+    it('is null when every quantity is whole', () => {
+      expect(documentLinesFractionNotice([{ name: 'Tornillo', quantity: 3 }])).toBeNull();
+    });
+  });
+
   describe('mergeDocumentLines', () => {
     const line = (over: Partial<ImportDocumentLine>): ImportDocumentLine => ({
       product_id: 1,
@@ -105,6 +125,11 @@ describe('document-lines.api (u5-20)', () => {
       const unpriced = mergeDocumentLines([line({ quantity: 2 }), line({ quantity: 3 })]).lines;
       expect(unpriced).toEqual([line({ quantity: 5 })]);
       expect('unit_cost' in unpriced[0]).toBeFalse();
+    });
+
+    it('adds decimals without float noise', () => {
+      const lines = [line({ quantity: 0.1 }), line({ quantity: 0.2 }), line({ quantity: 0.7 })];
+      expect(mergeDocumentLines(lines).lines[0].quantity).toBe(1);
     });
 
     it('rounds the average cost to cents', () => {

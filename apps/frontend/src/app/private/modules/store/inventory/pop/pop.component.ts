@@ -114,7 +114,10 @@ import {
   ImportDocumentLine,
   ImportDocumentLinesHandoff,
   clearDocumentLinesHandoff,
+  documentLineKey,
+  documentLineName,
   documentLinesErrorMessage,
+  documentLinesFractionNotice,
   documentLinesHandOffWarning,
   documentLinesNotice,
   mergeDocumentLines,
@@ -168,15 +171,17 @@ function isReadOnlyPurchaseOrder(status: PurchaseOrderStatus | undefined): boole
  * the catalog product (and variant) the server matched, by its id, like a
  * product the invoice scanner matched today. Nothing re-resolves it by its
  * code, so saving the order never creates a product. Without cost the line
- * enters at 0, as a bulk row without «Precio Compra» does today.
+ * keeps `cartCost` (the cost of the same product already in the cart, which
+ * the cart would otherwise overwrite when it adds them up), else it enters at
+ * 0, as a bulk row without «Precio Compra» does today.
  */
-function documentLineCartRequest(line: ImportDocumentLine): AddToPopCartRequest {
-  const unit_cost = line.unit_cost ?? 0;
+function documentLineCartRequest(line: ImportDocumentLine, cartCost?: number): AddToPopCartRequest {
+  const unit_cost = line.unit_cost ?? cartCost ?? 0;
   const code = line.sku ?? '';
   return {
     product: {
       id: line.product_id,
-      name: line.name || code || `Producto ${line.product_id}`,
+      name: documentLineName(line),
       code,
       cost: unit_cost,
       price: 0,
@@ -219,8 +224,16 @@ function documentLineCartRequest(line: ImportDocumentLine): AddToPopCartRequest 
     <div
       class="h-full flex flex-col gap-4 overflow-hidden bg-[var(--color-background)]"
     >
-      <!-- u5-20 — líneas de «Llevar al asistente» que no entraron al carrito -->
-      @if (importLinesNotice(); as notice) {
+      <!-- u5-20 — líneas de «Llevar al asistente»: carga y avisos -->
+      @if (importLinesLoading()) {
+        <div class="flex-none flex items-center gap-2" role="status">
+          <div
+            class="w-4 h-4 border-2 border-[var(--color-primary)] border-t-transparent rounded-full animate-spin shrink-0"
+          ></div>
+          <span class="text-sm text-[var(--color-text-secondary)]">{{ importLinesCopy.loading }}</span>
+        </div>
+      }
+      @for (notice of importLinesNotices(); track notice.title) {
         <app-alert-banner
           class="flex-none"
           variant="warning"
@@ -235,7 +248,7 @@ function documentLineCartRequest(line: ImportDocumentLine): AddToPopCartRequest 
             }
           </ul>
           <div bannerActions class="mt-2">
-            <app-button variant="ghost" size="sm" (clicked)="dismissImportLinesNotice()">
+            <app-button variant="ghost" size="sm" (clicked)="dismissImportLinesNotice(notice)">
               {{ importLinesCopy.dismiss }}
             </app-button>
           </div>
@@ -489,10 +502,11 @@ export class PopComponent implements OnInit, OnDestroy {
   private injector = inject(Injector);
   readonly importLinesCopy = DOCUMENT_LINES_COPY;
   /**
-   * u5-20 — líneas de «Llevar al asistente» que no entraron al carrito
-   * («2 líneas sin producto» con su etiqueta). `null` sin `?import_run`.
+   * u5-20 — avisos de «Llevar al asistente»: «2 líneas sin producto» con su
+   * etiqueta y las cantidades decimales. Vacío sin `?import_run`.
    */
-  readonly importLinesNotice = signal<DocumentLinesNotice | null>(null);
+  readonly importLinesNotices = signal<DocumentLinesNotice[]>([]);
+  readonly importLinesLoading = signal(false);
   /**
    * PASO 1 — Acción diferida. Cuando el usuario dispara guardar/crear/recibir
    * sin proveedor+bodega, la recordamos, abrimos el config modal y la
@@ -995,15 +1009,17 @@ export class PopComponent implements OnInit, OnDestroy {
   private takeImportedLines(handoff: ImportDocumentLinesHandoff): void {
     // Se resuelve solo con `?import_run`: sin él POP no crea nada nuevo (D4).
     const api = this.injector.get(DocumentLinesApi);
+    this.importLinesLoading.set(true);
     api
       .lines(handoff)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (view) => {
-          // El carrito persiste: sin los parámetros, recargar no las repite.
-          void clearDocumentLinesHandoff(this.router, this.route);
-          this.importLinesNotice.set(documentLinesNotice(view.unmatched));
+          this.importLinesLoading.set(false);
+          const unmatched = documentLinesNotice(view.unmatched);
           if (view.lines.length === 0) {
+            void clearDocumentLinesHandoff(this.router, this.route);
+            this.importLinesNotices.set(unmatched ? [unmatched] : []);
             if (view.unmatched.length === 0) {
               this.toastService.warning(DOCUMENT_LINES_COPY.empty);
             } else {
@@ -1012,15 +1028,34 @@ export class PopComponent implements OnInit, OnDestroy {
             return;
           }
           const merged = mergeDocumentLines(view.lines);
+          // Costos ya capturados en el borrador: una línea sin costo no los borra.
+          const cartCosts = new Map<string, number>();
+          for (const item of this.popCartService.currentState.items) {
+            if (item.is_prebulk) continue;
+            const key = documentLineKey(item.product.id, item.variant?.id);
+            if (!cartCosts.has(key)) cartCosts.set(key, item.unit_cost);
+          }
+          const costInCart = (line: ImportDocumentLine): number | undefined =>
+            cartCosts.get(documentLineKey(line.product_id, line.product_variant_id));
+          const joined = merged.lines.filter((line) => costInCart(line) !== undefined).length;
+          const fractions = documentLinesFractionNotice(
+            merged.lines.map((line) => ({ name: documentLineName(line), quantity: line.quantity })),
+          );
           // Alta en lote del carrito (un solo cálculo del resumen); las líneas
           // regulares se suman a la misma línea del producto, como hoy.
           this.popCartService
-            .addPrebulkItems(merged.lines.map(documentLineCartRequest))
+            .addPrebulkItems(merged.lines.map((line) => documentLineCartRequest(line, costInCart(line))))
             .pipe(takeUntilDestroyed(this.destroyRef))
             .subscribe({
               next: () => {
+                // El carrito persiste: sin los parámetros, recargar no las
+                // repite. Si falla, se quedan para reintentar al recargar.
+                void clearDocumentLinesHandoff(this.router, this.route);
+                this.importLinesNotices.set(
+                  [unmatched, fractions].filter((notice) => notice !== null),
+                );
                 this.toastService.success(
-                  DOCUMENT_LINES_COPY.loaded(view.lines.length, merged.merged),
+                  DOCUMENT_LINES_COPY.loaded(view.lines.length, merged.merged + joined),
                 );
                 this.handOffImport(api, handoff);
               },
@@ -1028,6 +1063,7 @@ export class PopComponent implements OnInit, OnDestroy {
             });
         },
         error: (err: unknown) => {
+          this.importLinesLoading.set(false);
           void clearDocumentLinesHandoff(this.router, this.route);
           this.toastService.error(
             documentLinesErrorMessage(err, DOCUMENT_LINES_COPY.readError),
@@ -1043,8 +1079,8 @@ export class PopComponent implements OnInit, OnDestroy {
     );
   }
 
-  dismissImportLinesNotice(): void {
-    this.importLinesNotice.set(null);
+  dismissImportLinesNotice(notice: DocumentLinesNotice): void {
+    this.importLinesNotices.update((notices) => notices.filter((n) => n !== notice));
   }
 
   @HostListener('window:resize')

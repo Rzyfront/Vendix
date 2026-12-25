@@ -1,8 +1,8 @@
-import { NO_ERRORS_SCHEMA } from '@angular/core';
+import { NO_ERRORS_SCHEMA, Provider } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { HttpErrorResponse } from '@angular/common/http';
 import { ActivatedRoute, Router } from '@angular/router';
-import { Observable, of, throwError } from 'rxjs';
+import { Observable, Subject, of, throwError } from 'rxjs';
 
 import { PopComponent } from './pop.component';
 import { PopCartService } from './services/pop-cart.service';
@@ -14,6 +14,7 @@ import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { DispatchNotesService } from '../../dispatch-notes/services/dispatch-notes.service';
 import { VexiUiHostRegistry } from '../../../../../core/services/vexi-ui-host.registry';
 import { BulkUploadLogService } from '../../bulk-uploads/services/bulk-upload-log.service';
+import { WithholdingTaxService } from '../../withholding-tax/services/withholding-tax.service';
 import { UomService } from '../services/uom.service';
 import {
   DOCUMENT_LINES_COPY,
@@ -65,6 +66,7 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
   let bulkLog: { register: jasmine.Spy };
   let queryParams: Record<string, unknown>;
   let routeId: string | null;
+  let cartProvider: Provider[] | null;
 
   /**
    * `render: false` runs the entry points without the template (like
@@ -74,7 +76,7 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
   function createFixture(render = false): ComponentFixture<PopComponent> {
     TestBed.configureTestingModule({
       providers: [
-        { provide: PopCartService, useValue: cart },
+        ...(cartProvider ?? [{ provide: PopCartService, useValue: cart }]),
         { provide: PurchaseOrdersService, useValue: {} },
         { provide: ProductsService, useValue: { getProductById: () => of(null) } },
         {
@@ -87,7 +89,12 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
         { provide: Router, useValue: router },
         { provide: ToastService, useValue: toast },
         { provide: DialogService, useValue: {} },
-        { provide: AuthFacade, useValue: { getUserId: () => 1, storeSupportsIngredients: () => false } },
+        { provide: AuthFacade, useValue: {
+            getUserId: () => 1,
+            storeSupportsIngredients: () => false,
+            activeFiscalAreas: () => [],
+            userStore: () => null, // no localStorage
+          } },
         { provide: DispatchNotesService, useValue: {} },
         { provide: VexiUiHostRegistry, useValue: { register: () => undefined, unregister: () => undefined } },
         { provide: BulkUploadLogService, useValue: bulkLog },
@@ -132,6 +139,7 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
     bulkLog = { register: jasmine.createSpy('register').and.returnValue(of(true)) };
     queryParams = { import_run: PUBLIC_ID, table: '42' };
     routeId = null;
+    cartProvider = null;
   });
 
   /** The order the cart would send for these requests (regular lines). */
@@ -180,7 +188,7 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
 
       const requests = addedRequests();
       expect(requests.map((req) => req.product.id)).toEqual([55, 56]);
-      expect(component.importLinesNotice()).toBeNull();
+      expect(component.importLinesNotices()).toEqual([]);
       const order = orderItemsOf(requests);
       expect(order[0]).toEqual(jasmine.objectContaining({ product_id: 55, quantity: 12, unit_price: 3200 }));
       expect(order[1]).toEqual(jasmine.objectContaining({ product_id: 56, quantity: 2, unit_price: 0 }));
@@ -230,12 +238,12 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
       const component = create();
       await component.ngOnInit();
 
-      const notice = component.importLinesNotice();
+      const [notice] = component.importLinesNotices();
       expect(notice?.title).toBe('2 líneas sin producto');
       expect(notice?.labels).toEqual(['Tornillo sin catálogo', 'REF-999']);
 
-      component.dismissImportLinesNotice();
-      expect(component.importLinesNotice()).toBeNull();
+      component.dismissImportLinesNotice(notice);
+      expect(component.importLinesNotices()).toEqual([]);
     });
 
     it('al tomarlas cierra la importación (handed-off) y quita los parámetros de la URL', async () => {
@@ -250,7 +258,7 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
       }));
     });
 
-    it('si el carrito no las acepta, no cierra la importación', async () => {
+    it('si el carrito no las acepta, no cierra la importación y conserva la URL para reintentar', async () => {
       cart.addPrebulkItems.and.returnValue(throwError(() => new Error('cart')));
       const component = create();
       await component.ngOnInit();
@@ -258,6 +266,31 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
       expect(api.handedOff).not.toHaveBeenCalled();
       expect(toast.success).not.toHaveBeenCalled();
       expect(toast.error).toHaveBeenCalledWith(DOCUMENT_LINES_COPY.placeError);
+      expect(router.navigate).not.toHaveBeenCalled();
+      expect(component.importLinesNotices()).toEqual([]);
+    });
+
+    it('avisa de las cantidades decimales, que la orden no puede guardar', async () => {
+      api.lines.and.returnValue(
+        of({ lines: [{ product_id: 5, sku: 'CAB', name: 'Cable', quantity: 2.5, unit_cost: 900 }], unmatched: [] }),
+      );
+      const component = create();
+      await component.ngOnInit();
+
+      expect(component.importLinesNotices()).toEqual([
+        { title: '1 línea con cantidad decimal', hint: DOCUMENT_LINES_COPY.fractionHint, labels: ['Cable: 2,5'] },
+      ]);
+    });
+
+    it('muestra que está cargando mientras llegan las líneas', async () => {
+      const pending = new Subject<ImportDocumentLines>();
+      api.lines.and.returnValue(pending);
+      const component = create();
+      await component.ngOnInit();
+      expect(component.importLinesLoading()).toBeTrue();
+
+      pending.next(importView());
+      expect(component.importLinesLoading()).toBeFalse();
     });
 
     it('no las anota en el registro de cargas masivas (su rastro es la importación)', async () => {
@@ -282,7 +315,7 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
       expect(toast.error).toHaveBeenCalledWith('Necesitas permiso para crear órdenes de compra o remisiones.');
       expect(cart.addPrebulkItems).not.toHaveBeenCalled();
       expect(api.handedOff).not.toHaveBeenCalled();
-      expect(component.importLinesNotice()).toBeNull();
+      expect(component.importLinesNotices()).toEqual([]);
       expect(router.navigate).toHaveBeenCalledTimes(1);
     });
 
@@ -315,7 +348,7 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
       const component = create();
       await component.ngOnInit();
 
-      expect(component.importLinesNotice()?.labels).toEqual(['REF-1']);
+      expect(component.importLinesNotices()[0]?.labels).toEqual(['REF-1']);
       expect(cart.addPrebulkItems).not.toHaveBeenCalled();
       expect(api.handedOff).toHaveBeenCalledOnceWith(HANDOFF);
     });
@@ -331,6 +364,52 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
       expect(router.navigate).toHaveBeenCalledOnceWith([], jasmine.objectContaining({
         queryParams: { import_run: null, table: null },
       }));
+    });
+  });
+
+  /** The real cart: its merge with a draft is what the double cannot show. */
+  describe('con un borrador en el carrito (PopCartService real)', () => {
+    let realCart: PopCartService;
+
+    async function takeOver(lines: ImportDocumentLine[]): Promise<void> {
+      cartProvider = [
+        PopCartService,
+        {
+          provide: WithholdingTaxService,
+          useValue: { previewWithholding: () => of({ lines: [], total_withholding: 0 }) },
+        },
+      ];
+      api.lines.and.returnValue(of({ lines, unmatched: [] }));
+      const component = create();
+      realCart = TestBed.inject(PopCartService);
+      const product = { id: 55, name: 'Tornillo', code: 'T-1', cost: 5000, price: 0, stock: 0, is_active: true };
+      realCart.addToCart({ product, quantity: 10, unit_cost: 5000 }).subscribe();
+      realCart.addToCart({ product, variant: { id: 8, sku: 'T-1-M' }, quantity: 1, unit_cost: 7000 }).subscribe();
+      await component.ngOnInit();
+    }
+
+    const cartLines = () =>
+      realCart.currentState.items.map((i) => [i.product.id, i.variant?.id ?? null, i.quantity, i.unit_cost]);
+
+    it('una línea sin costo suma la cantidad y conserva el costo ya capturado, por variante', async () => {
+      await takeOver([
+        { product_id: 55, sku: 'T-1', name: 'Tornillo', quantity: 2 },
+        { product_id: 55, product_variant_id: 8, sku: 'T-1-M', name: 'Tornillo', quantity: 3 },
+        { product_id: 60, sku: 'N-1', name: 'Nuevo', quantity: 4 },
+      ]);
+
+      expect(cartLines()).toEqual([
+        [60, null, 4, 0],
+        [55, 8, 4, 7000],
+        [55, null, 12, 5000],
+      ]);
+      expect(toast.success).toHaveBeenCalledWith(DOCUMENT_LINES_COPY.loaded(3, 2));
+    });
+
+    it('una línea con costo actualiza el del borrador', async () => {
+      await takeOver([{ product_id: 55, sku: 'T-1', name: 'Tornillo', quantity: 2, unit_cost: 5200 }]);
+
+      expect(cartLines()).toContain([55, null, 12, 5200]);
     });
   });
 
@@ -382,7 +461,7 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
       expect(api.handedOff).not.toHaveBeenCalled();
       expect(cart.addPrebulkItems).not.toHaveBeenCalled();
       expect(router.navigate).not.toHaveBeenCalled();
-      expect(component.importLinesNotice()).toBeNull();
+      expect(component.importLinesNotices()).toEqual([]);
     });
 
     it('parámetros mal formados se ignoran', async () => {

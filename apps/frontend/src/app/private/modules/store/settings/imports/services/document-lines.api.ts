@@ -78,7 +78,9 @@ const lineCount = (count: number): string => (count === 1 ? '1 línea' : `${coun
 /** Texts of the receivers (POP and Remisiones). */
 export const DOCUMENT_LINES_COPY = {
   unmatchedTitle: (count: number): string => `${lineCount(count)} sin producto`,
-  unmatchedHint: 'No las encontramos en tu catálogo: agrégalas a mano.',
+  unmatchedHint: 'No están en tu catálogo, o su cantidad o su costo no se pudo leer: agrégalas a mano.',
+  fractionTitle: (count: number): string => `${lineCount(count)} con cantidad decimal`,
+  fractionHint: 'Aquí solo se guardan cantidades enteras: ajústalas antes de guardar.',
   loaded: (count: number, merged = 0): string => {
     const loaded =
       count === 1 ? '1 línea de la importación cargada' : `${count} líneas de la importación cargadas`;
@@ -87,7 +89,7 @@ export const DOCUMENT_LINES_COPY = {
   loading: 'Cargando las líneas de la importación…',
   empty: 'La importación no trae líneas para cargar.',
   readError: 'No pudimos traer las líneas de la importación.',
-  placeError: 'No pudimos cargar las líneas de la importación en la orden.',
+  placeError: 'No pudimos cargar las líneas de la importación en la orden. Recarga la página para volver a intentarlo.',
   handOffError: 'Las líneas quedaron cargadas, pero la importación no se pudo cerrar.',
   existingOrder: 'Las líneas de la importación solo se cargan en una orden de compra nueva.',
   dispatchHint:
@@ -95,7 +97,7 @@ export const DOCUMENT_LINES_COPY = {
   dismiss: 'Cerrar aviso',
 } as const;
 
-/** The notice of the lines that did not enter the assistant. */
+/** A notice about lines the person still has to look at. */
 export interface DocumentLinesNotice {
   title: string;
   hint: string;
@@ -114,7 +116,35 @@ export function documentLinesNotice(
   };
 }
 
+/**
+ * «1 línea con cantidad decimal»: the purchase order and the dispatch note
+ * only save whole quantities, so the person is told before saving fails.
+ */
+export function documentLinesFractionNotice(
+  lines: readonly { name: string; quantity: number }[],
+): DocumentLinesNotice | null {
+  const fractions = lines.filter((line) => !Number.isInteger(line.quantity));
+  if (fractions.length === 0) return null;
+  return {
+    title: DOCUMENT_LINES_COPY.fractionTitle(fractions.length),
+    hint: DOCUMENT_LINES_COPY.fractionHint,
+    labels: fractions.map((line) => `${line.name}: ${String(line.quantity).replace('.', ',')}`),
+  };
+}
+
+/** The name shown for a line: its product, else its code. */
+export function documentLineName(line: ImportDocumentLine): string {
+  return line.name || line.sku || `Producto ${line.product_id}`;
+}
+
+/** Identity of a product (and variant) in an assistant. */
+export function documentLineKey(productId: number, variantId?: number | null): string {
+  return `${productId}:${variantId ?? ''}`;
+}
+
 const roundMoney = (value: number): number => Math.round(value * 100) / 100;
+/** Drops the float noise of a sum (1.1 + 2.2), so 5 whole units stay whole. */
+export const sumQuantities = (a: number, b: number): number => Math.round((a + b) * 1e6) / 1e6;
 
 /**
  * One line per product and variant, in the order of their first appearance:
@@ -130,7 +160,7 @@ export function mergeDocumentLines(lines: readonly ImportDocumentLine[]): {
 } {
   const groups = new Map<string, ImportDocumentLine[]>();
   for (const line of lines) {
-    const key = `${line.product_id}:${line.product_variant_id ?? ''}`;
+    const key = documentLineKey(line.product_id, line.product_variant_id);
     const group = groups.get(key);
     if (group) group.push(line);
     else groups.set(key, [line]);
@@ -142,7 +172,7 @@ export function mergeDocumentLines(lines: readonly ImportDocumentLine[]): {
       merged.push(first);
       continue;
     }
-    const quantity = group.reduce((sum, line) => sum + line.quantity, 0);
+    const quantity = group.reduce((sum, line) => sumQuantities(sum, line.quantity), 0);
     const priced = group.filter((line) => line.unit_cost != null);
     const pricedQuantity = priced.reduce((sum, line) => sum + line.quantity, 0);
     merged.push({
