@@ -8,19 +8,26 @@ import {
 import { PRINTERS_ROUTE } from '../../modules/store/settings/center/settings-center.constant';
 
 /**
- * Every possible entry of the STORE_ADMIN sidebar, in render order. A plain
- * literal (no component state), so the menu filter and its specs can run the
- * real tree without mounting the layout. Visibility is decided by
+ * Every possible entry of the STORE_ADMIN sidebar. A plain literal (no
+ * component state), so the menu filter and its specs can run the real tree
+ * without mounting the layout.
+ *
+ * QUI-1392: this is NOT the render order (that is `RECOMMENDED_PANEL_ORDER` and
+ * what the store or the person saved, by `orderKey`). Do not move groups here:
+ * `findItemByModuleKey` answers with the first entry that carries a key, so the
+ * position decides what the URL guard and Vex say about a module. Visibility is decided by
  * `MenuFilterService`; the Apps regrouping by `applyAppsMenu`.
  */
 export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
   {
     label: 'Panel Principal',
+    orderKey: 'dashboard',
     icon: 'home',
     route: '/admin/dashboard',
   },
   {
     label: 'Punto de Venta',
+    orderKey: 'pos',
     icon: 'store',
     route: '/admin/pos',
   },
@@ -30,30 +37,36 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
     // stores; visible only when the store's industry includes `restaurant`.
     // Industry gating runs upstream in MenuFilterService.getModulesHiddenByIndustries.
     label: 'Operaciones de Restaurante',
+    orderKey: 'restaurant_ops',
     icon: 'utensils-crossed',
     children: [
       {
         label: 'Mesas',
+        orderKey: 'restaurant_ops_tables',
         icon: 'square-stack',
         route: '/admin/restaurant-ops/tables',
       },
       {
         label: 'Comandas',
+        orderKey: 'restaurant_ops_kds',
         icon: 'flame',
         route: '/admin/restaurant-ops/kds',
       },
       {
         label: 'Producción',
+        orderKey: 'restaurant_ops_production',
         icon: 'chef-hat',
         route: '/admin/restaurant-ops/production',
       },
       {
         label: 'Recetas',
+        orderKey: 'restaurant_ops_recipes',
         icon: 'book-open',
         route: '/admin/restaurant-ops/recipes',
       },
       {
         label: 'Cartas',
+        orderKey: 'restaurant_ops_menus',
         icon: 'menu-square',
         route: '/admin/restaurant-ops/menus',
       },
@@ -66,20 +79,24 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
     // manufacturing_formulas, 'Órdenes de producción' → manufacturing_orders,
     // 'Planta' → manufacturing_settings).
     label: 'Manufactura',
+    orderKey: 'manufacturing',
     icon: 'factory',
     children: [
       {
         label: 'Fórmulas',
+        orderKey: 'manufacturing_formulas',
         icon: 'flask-conical',
         route: '/admin/manufacturing/formulas',
       },
       {
         label: 'Órdenes de producción',
+        orderKey: 'manufacturing_orders',
         icon: 'clipboard-list',
         route: '/admin/manufacturing/orders',
       },
       {
         label: 'Planta',
+        orderKey: 'manufacturing_settings',
         icon: 'settings',
         route: '/admin/manufacturing/settings',
       },
@@ -93,20 +110,24 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
     // memberships_access, Miembros → memberships_members, Planes →
     // memberships_plans).
     label: 'Zona Fit',
+    orderKey: 'memberships',
     icon: 'dumbbell',
     children: [
       {
         label: 'Accesos',
+        orderKey: 'memberships_access',
         icon: 'door-open',
         route: '/admin/memberships/access',
       },
       {
         label: 'Miembros',
+        orderKey: 'memberships_members',
         icon: 'users',
         route: '/admin/memberships/members',
       },
       {
         label: 'Planes',
+        orderKey: 'memberships_plans',
         icon: 'tag',
         route: '/admin/memberships/plans',
       },
@@ -123,11 +144,13 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
     // Agenda F2: hotel reservations are the main tab of Recepción
     // (?tab=reservations); the old "Reservas de hotel" entry left the menu.
     label: 'Hotelería',
+    orderKey: 'hospitality',
     icon: 'hotel',
     children: [
       {
         // H3.3 — front desk board of the day.
         label: 'Recepción',
+        orderKey: 'hospitality_front_desk',
         icon: 'concierge-bell',
         route: '/admin/hospitality/front-desk',
         panelUiKey: 'hospitality_reservations',
@@ -135,6 +158,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       {
         // H1.3 — occupancy rack.
         label: 'Rack',
+        orderKey: 'hospitality_rack',
         icon: 'layout-grid',
         route: '/admin/hospitality/rack',
         panelUiKey: 'hospitality_reservations',
@@ -146,18 +170,21 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         // industry) and a receptionist may lack the Órdenes group. The URL
         // answers to either key (`MODULE_ROUTE_ANY_OF`).
         label: 'Solicitudes de pago',
+        orderKey: 'hospitality_payment_requests',
         icon: 'receipt',
         route: '/admin/reservations/payment-requests',
         panelUiKey: 'hospitality_reservations',
       },
       {
         label: 'Habitaciones',
+        orderKey: 'hospitality_rooms',
         icon: 'bed-double',
         route: '/admin/hospitality/rooms',
       },
       {
         // H2.1 — rate plans and nightly prices.
         label: 'Tarifas',
+        orderKey: 'hospitality_rates',
         icon: 'tag',
         route: '/admin/hospitality/rates',
         panelUiKey: 'hospitality_rates',
@@ -166,6 +193,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         // H5.1 — room status board: same panel_ui key as Habitaciones, so
         // the Camarera preset (hospitality_rooms) already shows it.
         label: 'Limpieza',
+        orderKey: 'hospitality_housekeeping',
         icon: 'sparkles',
         route: '/admin/hospitality/housekeeping',
         panelUiKey: 'hospitality_rooms',
@@ -176,6 +204,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         // receptionist runs without the `reports` key: it keeps its entry
         // here, on the hotel key, and opens the report in its new home.
         label: 'Cierre del día',
+        orderKey: 'hospitality_night_audit',
         icon: 'moon',
         route: '/admin/reports/hospitality/hotel-night-audit',
         panelUiKey: 'hospitality_reservations',
@@ -183,6 +212,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       {
         // H4.1 — TRA (MinCIT) guest reports.
         label: 'Cumplimiento',
+        orderKey: 'hospitality_compliance',
         icon: 'shield-check',
         route: '/admin/hospitality/compliance',
         panelUiKey: 'hospitality_reservations',
@@ -198,11 +228,13 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
     // (`ADMINISTRATION_PERMISSION_ROUTES`); the sticky header no longer
     // navigates between them.
     label: 'Flujos',
+    orderKey: 'flows',
     icon: 'git-branch',
     panelUiKey: 'flows',
     children: [
       {
         label: 'Todos los flujos',
+        orderKey: 'flows_list',
         icon: 'git-branch',
         route: '/admin/workflows',
         panelUiKey: 'flows_list',
@@ -210,66 +242,77 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       },
       {
         label: 'Mis tareas',
+        orderKey: 'flows_inbox',
         icon: 'inbox',
         route: '/admin/workflows/inbox',
         panelUiKey: 'flows_inbox',
       },
       {
         label: 'Tablero general',
+        orderKey: 'flows_board',
         icon: 'layout-dashboard',
         route: '/admin/workflows/board',
         panelUiKey: 'flows_board',
       },
       {
         label: 'Analítica IA',
+        orderKey: 'flows_insights',
         icon: 'sparkles',
         route: '/admin/workflows/insights',
         panelUiKey: 'flows_insights',
       },
       {
         label: 'Galería de plantillas',
+        orderKey: 'flows_templates',
         icon: 'layout-template',
         route: '/admin/workflows/templates',
         panelUiKey: 'flows_templates',
       },
       {
         label: 'Registros',
+        orderKey: 'flows_records',
         icon: 'database',
         route: '/admin/workflows/records',
         panelUiKey: 'flows_records',
       },
       {
         label: 'Conectores',
+        orderKey: 'flows_connectors',
         icon: 'zap',
         route: '/admin/workflows/connectors',
         panelUiKey: 'flows_connectors',
       },
       {
         label: 'Integraciones',
+        orderKey: 'flows_integrations',
         icon: 'plug',
         route: '/admin/workflows/integrations',
         panelUiKey: 'flows_integrations',
       },
       {
         label: 'Uso del plan',
+        orderKey: 'flows_usage',
         icon: 'gauge',
         route: '/admin/workflows/usage',
         panelUiKey: 'flows_usage',
       },
       {
         label: 'Auditoría',
+        orderKey: 'flows_audit',
         icon: 'shield-check',
         route: '/admin/workflows/audit',
         panelUiKey: 'flows_audit',
       },
       {
         label: 'Exportación',
+        orderKey: 'flows_exports',
         icon: 'download',
         route: '/admin/workflows/exports',
         panelUiKey: 'flows_exports',
       },
       {
         label: 'Ayuda',
+        orderKey: 'flows_help',
         icon: 'help-circle',
         route: '/admin/workflows/help',
         panelUiKey: 'flows_help',
@@ -278,11 +321,13 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
   },
   {
     label: 'Documentos',
+    orderKey: 'documents',
     icon: 'folder-open',
     panelUiKey: 'documents',
     children: [
       {
         label: 'Expedientes',
+        orderKey: 'documents_dossiers',
         icon: 'folder-open',
         route: '/admin/documents',
         panelUiKey: 'documents_dossiers',
@@ -290,24 +335,28 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       },
       {
         label: 'Búsqueda',
+        orderKey: 'documents_search',
         icon: 'search',
         route: '/admin/documents/search',
         panelUiKey: 'documents_search',
       },
       {
         label: 'Carpetas',
+        orderKey: 'documents_folders',
         icon: 'folder',
         route: '/admin/documents/folders',
         panelUiKey: 'documents_folders',
       },
       {
         label: 'Por vencer',
+        orderKey: 'documents_expiring',
         icon: 'calendar-clock',
         route: '/admin/documents/expiring',
         panelUiKey: 'documents_expiring',
       },
       {
         label: 'Retención',
+        orderKey: 'documents_retention',
         icon: 'archive',
         route: '/admin/documents/retention',
         panelUiKey: 'documents_retention',
@@ -316,6 +365,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         // QUI-1199 (D1): renamed so it does not clash with Configuración →
         // Plantillas (print, email and WhatsApp).
         label: 'Plantillas de documentos',
+        orderKey: 'documents_templates',
         icon: 'file-text',
         route: '/admin/documents/templates',
         panelUiKey: 'documents_templates',
@@ -324,10 +374,12 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
   },
   {
     label: 'Órdenes',
+    orderKey: 'orders',
     icon: 'cart',
     children: [
       {
         label: 'Ordenes de Venta',
+        orderKey: 'orders_sales',
         icon: 'circle',
         route: '/admin/orders/sales',
       },
@@ -335,27 +387,32 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         // QUI-1197: módulo Pagos (todas las industrias). La clave explícita
         // evita el choque de etiqueta con «Analíticas/Reportes > Pagos».
         label: 'Pagos',
+        orderKey: 'payments',
         icon: 'wallet',
         route: '/admin/payments',
         panelUiKey: 'payments',
       },
       {
         label: 'Ordenes de Compra',
+        orderKey: 'orders_purchase_orders',
         icon: 'circle',
         route: '/admin/orders/purchase-orders',
       },
       {
         label: 'Cotizaciones',
+        orderKey: 'orders_quotations',
         icon: 'circle',
         route: '/admin/orders/quotations',
       },
       {
         label: 'Contratos',
+        orderKey: 'orders_contracts',
         icon: 'circle',
         route: '/admin/orders/contracts',
       },
       {
         label: 'Plan Separe',
+        orderKey: 'orders_layaway',
         icon: 'circle',
         route: '/admin/orders/layaway',
       },
@@ -365,6 +422,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         // «Equipo de Servicio» (sus URLs redirigen a la pestaña que les
         // corresponde). Se ve si la tienda tiene cualquiera de los dos módulos.
         label: 'Agenda',
+        orderKey: 'orders_agenda',
         icon: 'calendar-days',
         route: '/admin/orders/agenda',
         panelUiAnyOf: ['orders_reservations', 'orders_scheduled'],
@@ -372,12 +430,14 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       {
         // Same panel_ui module as reservations (`orders_reservations`): the payment requests belong to its flow.
         label: 'Solicitudes de pago',
+        orderKey: 'orders_payment_requests',
         icon: 'receipt',
         route: '/admin/reservations/payment-requests',
         panelUiKey: 'orders_reservations',
       },
       {
         label: 'Estaciones de Servicio',
+        orderKey: 'orders_service_stations',
         icon: 'warehouse',
         route: '/admin/services/stations',
       },
@@ -385,25 +445,30 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
   },
   {
     label: 'Despacho',
+    orderKey: 'dispatch',
     icon: 'truck',
     children: [
       {
         label: 'Remisiones',
+        orderKey: 'orders_dispatch_notes',
         icon: 'circle',
         route: '/admin/orders/dispatch-notes',
       },
       {
         label: 'Rutas',
+        orderKey: 'orders_dispatch_routes',
         icon: 'truck',
         route: '/admin/orders/rutas',
       },
       {
         label: 'Métodos de Envío',
+        orderKey: 'settings_shipping',
         icon: 'circle',
         route: '/admin/settings/shipping',
       },
       {
         label: 'Flota',
+        orderKey: 'dispatch_fleet',
         icon: 'circle',
         route: '/admin/orders/fleet',
       },
@@ -411,17 +476,20 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
   },
   {
     label: 'Productos',
+    orderKey: 'products',
     icon: 'package',
     children: [
-      { label: 'Lista', icon: 'list', route: '/admin/products' },
+      { label: 'Lista', orderKey: 'products_list', icon: 'list', route: '/admin/products' },
       {
         label: 'Categorías',
+        orderKey: 'products_categories',
         icon: 'layers',
         route: '/admin/products/categories',
       },
-      { label: 'Marcas', icon: 'tag', route: '/admin/products/brands' },
+      { label: 'Marcas', orderKey: 'products_brands', icon: 'tag', route: '/admin/products/brands' },
       {
         label: 'Adiciones',
+        orderKey: 'products_option_groups',
         icon: 'plus-circle',
         route: '/admin/products/option-groups',
         // Restaurant-only module (RESTAURANT in module-industries); the key
@@ -430,6 +498,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       },
       {
         label: 'Precios y Tarifas',
+        orderKey: 'settings_price_tiers',
         icon: 'circle',
         route: '/admin/price-tiers',
       },
@@ -437,40 +506,48 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
   },
   {
     label: 'Inventario',
+    orderKey: 'inventory',
     icon: 'warehouse',
     children: [
       {
         label: 'Punto de Compra',
+        orderKey: 'inventory_pop',
         icon: 'circle',
         route: '/admin/inventory/pop',
       },
       {
         label: 'Ajustes de Stock',
+        orderKey: 'inventory_adjustments',
         icon: 'circle',
         route: '/admin/inventory/adjustments',
       },
       {
         label: 'Transferencias',
+        orderKey: 'inventory_transfers',
         icon: 'circle',
         route: '/admin/inventory/transfers',
       },
       {
         label: 'Movimientos',
+        orderKey: 'inventory_movements',
         icon: 'circle',
         route: '/admin/inventory/movements',
       },
       {
         label: 'Ubicaciones',
+        orderKey: 'inventory_locations',
         icon: 'circle',
         route: '/admin/inventory/locations',
       },
       {
         label: 'Proveedores',
+        orderKey: 'inventory_suppliers',
         icon: 'circle',
         route: '/admin/inventory/suppliers',
       },
       {
         label: 'Números de Serie',
+        orderKey: 'inventory_serials',
         icon: 'fingerprint',
         route: '/admin/inventory/serials',
       },
@@ -478,10 +555,12 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
   },
   {
     label: 'Clientes',
+    orderKey: 'customers',
     icon: 'users',
     children: [
       {
         label: 'Todos los Clientes',
+        orderKey: 'customers_all',
         icon: 'circle',
         route: '/admin/customers/all',
       },
@@ -489,24 +568,28 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         // Opt-out panel_ui key (DEFAULT_ON_PANEL_KEYS, apps-module T0) on top
         // of the permission gate in MenuFilterService.
         label: 'Bandeja',
+        orderKey: 'customers_inbox',
         icon: 'inbox',
         route: '/admin/customers/inbox',
         panelUiKey: 'customers_inbox',
       },
       {
         label: 'Pipeline',
+        orderKey: 'customers_pipeline',
         icon: 'trending-up',
         route: '/admin/customers/pipeline',
         panelUiKey: 'customers_pipeline',
       },
       {
         label: 'Tareas',
+        orderKey: 'customers_tasks',
         icon: 'check-square',
         route: '/admin/customers/tasks',
         panelUiKey: 'customers_tasks',
       },
       {
         label: 'Segmentos',
+        orderKey: 'customers_segments',
         icon: 'users',
         route: '/admin/customers/segments',
         panelUiKey: 'customers_segments',
@@ -514,17 +597,20 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       {
         // Same panel_ui key as the CRM segments entry (QUI-1216).
         label: 'Anuncios',
+        orderKey: 'customers_ads',
         icon: 'megaphone',
         route: '/admin/customers/ads',
         panelUiKey: 'customers_segments',
       },
       {
         label: 'Reseñas',
+        orderKey: 'customers_reviews',
         icon: 'star',
         route: '/admin/customers/reviews',
       },
       {
         label: 'Recolección de Datos',
+        orderKey: 'customers_data_collection',
         icon: 'circle',
         route: '/admin/data-collection',
       },
@@ -534,6 +620,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         // (S4) its view lives in Apps; with Apps on, `applyAppsMenu` moves
         // this entry out of Clientes (with Apps off it stays here).
         label: 'Landing de captación',
+        orderKey: 'customers_crm',
         icon: 'sparkles',
         route: '/admin/apps/landing',
         panelUiKey: 'customers_crm',
@@ -542,25 +629,30 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
   },
   {
     label: 'Tienda en línea',
+    orderKey: 'ecommerce',
     icon: 'shopping-bag',
     route: '/admin/ecommerce',
   },
   {
     label: 'Marketing',
+    orderKey: 'marketing',
     icon: 'megaphone',
     children: [
       {
         label: 'Promociones',
+        orderKey: 'marketing_promotions',
         icon: 'circle',
         route: '/admin/marketing/promotions',
       },
       {
         label: 'Cupones',
+        orderKey: 'marketing_coupons',
         icon: 'circle',
         route: '/admin/marketing/coupons',
       },
       {
         label: 'Anuncios',
+        orderKey: 'marketing_anuncios',
         icon: 'image',
         route: '/admin/marketing/anuncios',
       },
@@ -572,10 +664,12 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
     // does not get entries that answer 403. `permissionAnyOf` never hides what
     // the user's own panel_ui explicitly shows (DT-33).
     label: 'Analíticas',
+    orderKey: 'analytics',
     icon: 'chart-line',
     children: [
       {
         label: 'Resumen',
+        orderKey: 'analytics_overview',
         icon: 'circle',
         route: '/admin/analytics/overview',
         panelUiKey: 'analytics_overview',
@@ -584,6 +678,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       },
       {
         label: 'Ventas',
+        orderKey: 'analytics_sales',
         icon: 'circle',
         route: '/admin/analytics/sales',
         panelUiKey: 'analytics_sales',
@@ -592,6 +687,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       },
       {
         label: 'Inventario',
+        orderKey: 'analytics_inventory',
         icon: 'circle',
         route: '/admin/analytics/inventory',
         panelUiKey: 'analytics_inventory',
@@ -600,6 +696,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       },
       {
         label: 'Productos',
+        orderKey: 'analytics_products',
         icon: 'circle',
         route: '/admin/analytics/products',
         panelUiKey: 'analytics_products',
@@ -608,6 +705,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       },
       {
         label: 'Compras',
+        orderKey: 'analytics_purchases',
         icon: 'shopping-cart',
         route: '/admin/analytics/purchases',
         panelUiKey: 'analytics_purchases',
@@ -616,6 +714,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       },
       {
         label: 'Clientes',
+        orderKey: 'analytics_customers',
         icon: 'circle',
         route: '/admin/analytics/customers',
         panelUiKey: 'analytics_customers',
@@ -624,6 +723,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       },
       {
         label: 'Reseñas',
+        orderKey: 'analytics_reviews',
         icon: 'star',
         route: '/admin/analytics/reviews',
         panelUiKey: 'analytics_reviews',
@@ -632,6 +732,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       },
       {
         label: 'Financiero',
+        orderKey: 'analytics_financial',
         icon: 'circle',
         route: '/admin/analytics/financial',
         panelUiKey: 'analytics_financial',
@@ -640,6 +741,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       },
       {
         label: 'Pagos',
+        orderKey: 'analytics_payments',
         icon: 'circle',
         route: '/admin/analytics/payments',
         panelUiKey: 'analytics_payments',
@@ -648,6 +750,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       },
       {
         label: 'Despachos',
+        orderKey: 'analytics_dispatch',
         icon: 'circle',
         route: '/admin/analytics/dispatch',
         // Two sidebar children are labeled "Despachos" (this one and the
@@ -668,10 +771,12 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
     // store/reports/payroll/** → store:payroll:read; store/hospitality/reports/**
     // → store:lodging:reports:read (night audit: store:lodging:night_audit:close).
     label: 'Reportes',
+    orderKey: 'reports',
     icon: 'file-bar-chart',
     children: [
       {
         label: 'Resumen',
+        orderKey: 'reports_overview',
         icon: 'circle',
         route: '/admin/reports/overview',
         panelUiKey: 'reports_overview',
@@ -680,6 +785,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       },
       {
         label: 'Ventas',
+        orderKey: 'reports_sales',
         icon: 'circle',
         route: '/admin/reports/sales',
         panelUiKey: 'reports_sales',
@@ -688,6 +794,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       },
       {
         label: 'Inventario',
+        orderKey: 'reports_inventory',
         icon: 'circle',
         route: '/admin/reports/inventory',
         panelUiKey: 'reports_inventory',
@@ -696,6 +803,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       },
       {
         label: 'Productos',
+        orderKey: 'reports_products',
         icon: 'circle',
         route: '/admin/reports/products',
         panelUiKey: 'reports_products',
@@ -704,6 +812,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       },
       {
         label: 'Compras',
+        orderKey: 'reports_purchases',
         icon: 'circle',
         route: '/admin/reports/purchases',
         panelUiKey: 'reports_purchases',
@@ -712,6 +821,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       },
       {
         label: 'Clientes',
+        orderKey: 'reports_customers',
         icon: 'circle',
         route: '/admin/reports/customers',
         panelUiKey: 'reports_customers',
@@ -720,6 +830,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       },
       {
         label: 'Reseñas',
+        orderKey: 'reports_reviews',
         icon: 'circle',
         route: '/admin/reports/reviews',
         panelUiKey: 'reports_reviews',
@@ -728,6 +839,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       },
       {
         label: 'Financiero',
+        orderKey: 'reports_financial',
         icon: 'circle',
         route: '/admin/reports/financial',
         panelUiKey: 'reports_financial',
@@ -739,6 +851,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       },
       {
         label: 'Pagos',
+        orderKey: 'reports_payments',
         icon: 'circle',
         route: '/admin/reports/payments',
         panelUiKey: 'reports_payments',
@@ -747,6 +860,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       },
       {
         label: 'Contabilidad',
+        orderKey: 'reports_accounting',
         icon: 'circle',
         route: '/admin/reports/accounting',
         panelUiKey: 'reports_accounting',
@@ -755,6 +869,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       },
       {
         label: 'Nómina',
+        orderKey: 'reports_payroll',
         icon: 'circle',
         route: '/admin/reports/payroll',
         panelUiKey: 'reports_payroll',
@@ -765,6 +880,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       {
         // QUI-1375 · Only with the feature on (`MenuFilterService`).
         label: 'Asistencia',
+        orderKey: 'reports_attendance',
         icon: 'circle',
         route: '/admin/reports/attendance',
         panelUiKey: 'reports_attendance',
@@ -773,6 +889,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       },
       {
         label: 'Despachos',
+        orderKey: 'reports_dispatch',
         icon: 'circle',
         route: '/admin/reports/dispatch',
         // Same label collision as the Analíticas → Despachos entry above;
@@ -787,6 +904,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         // without hotel reservations; the label "Hotelería" alone would map
         // to the parent `hospitality` key, so the explicit key wins.
         label: 'Hotelería',
+        orderKey: 'reports_hospitality',
         icon: 'hotel',
         route: '/admin/reports/hospitality',
         panelUiKey: 'hospitality_reservations',
@@ -810,12 +928,14 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
     // under an ORGANIZATION fiscal scope keeps today's menu and URLs (the
     // read-only «Documentos recibidos» fallback included).
     label: 'Finanzas',
+    orderKey: 'finance',
     icon: 'landmark',
     children: [
       {
         // QUI-1228: moved from Configuración («Caja Registradora»). Same key
         // and route; `panelUiSectionKey` keeps the closing it inherited there.
         label: 'Cajas',
+        orderKey: 'settings_cash_registers',
         icon: 'monitor',
         route: '/admin/cash-registers',
         panelUiKey: 'settings_cash_registers',
@@ -823,11 +943,13 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       },
       {
         label: 'Gastos',
+        orderKey: 'expenses',
         icon: 'wallet',
         route: '/admin/expenses',
       },
       {
         label: 'Impuestos de venta',
+        orderKey: 'taxes',
         icon: 'receipt',
         route: '/admin/taxes',
       },
@@ -835,12 +957,14 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         // Before any area is active the hub shows the setup band above its
         // tabs (F3-R4); it never replaces the module.
         label: 'Operación fiscal',
+        orderKey: 'fiscal_operations',
         icon: 'clipboard-list',
         route: '/admin/fiscal',
         requiredFiscalScope: 'STORE',
       },
       {
         label: 'Facturación',
+        orderKey: 'invoicing',
         icon: 'file-text',
         route: '/admin/invoicing',
         requiredFiscalScope: 'STORE',
@@ -852,6 +976,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       },
       {
         label: 'Contabilidad',
+        orderKey: 'accounting',
         icon: 'book-open',
         route: '/admin/accounting',
         requiredFiscalScope: 'STORE',
@@ -860,12 +985,14 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         // QUI-1113: Cartera is its own module; visibility keeps the existing
         // `cartera_*` panel_ui keys (label map in MenuFilterService).
         label: 'Cartera',
+        orderKey: 'cartera_dashboard',
         icon: 'wallet',
         route: '/admin/cartera',
         requiredFiscalScope: 'STORE',
       },
       {
         label: 'Nómina',
+        orderKey: 'payroll',
         icon: 'banknote',
         route: '/admin/payroll',
         requiredFiscalScope: 'STORE',
@@ -880,6 +1007,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         // (MODULE_ROUTE_ALIASES.settings, fiscalManagementGuard); hidden from
         // whoever cannot manage fiscal setup (DT-20).
         label: 'Asistente fiscal',
+        orderKey: 'fiscal_wizard',
         icon: 'list-checks',
         route: '/admin/fiscal/wizard',
         panelUiKey: 'settings',
@@ -891,25 +1019,30 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
   },
   {
     label: 'Ayuda',
+    orderKey: 'help',
     icon: 'help-circle',
     children: [
       {
         label: 'Soporte',
+        orderKey: 'help_support',
         icon: 'circle',
         route: '/admin/help/support',
       },
       {
         label: 'PQRS',
+        orderKey: 'help_pqrs',
         icon: 'message-square',
         route: '/admin/pqrs',
       },
       {
         label: 'Centro de Ayuda',
+        orderKey: 'help_center',
         icon: 'circle',
         route: '/admin/help/center',
       },
       {
         label: 'Videos de Capacitación',
+        orderKey: 'help_videos',
         icon: 'video',
         route: '/admin/help/videos',
         panelUiOptOut: true,
@@ -925,6 +1058,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
     // to manage users and undo a block. Usuarios keeps its role gate
     // (`canManageUsers`).
     label: 'Configuración',
+    orderKey: 'settings',
     icon: 'settings',
     panelUiKey: 'settings',
     panelUiOptOut: true,
@@ -932,23 +1066,27 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
     children: [
       {
         label: 'General',
+        orderKey: 'settings_general',
         icon: 'circle',
         route: '/admin/settings/general',
         ownerAlwaysVisible: true,
       },
       {
         label: 'Usuarios',
+        orderKey: 'settings_users',
         icon: 'circle',
         route: '/admin/settings/users',
         ownerAlwaysVisible: true,
       },
       {
         label: 'Roles',
+        orderKey: 'settings_roles',
         icon: 'circle',
         route: '/admin/settings/roles',
       },
       {
         label: 'Métodos de Pago',
+        orderKey: 'settings_payments',
         icon: 'circle',
         route: '/admin/settings/payments',
       },
@@ -958,6 +1096,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         // «Plantillas WhatsApp»; the key is opt-out and inherits from theirs
         // (D4), and any read permission of a tab opens it (D3).
         label: 'Plantillas',
+        orderKey: 'settings_templates',
         icon: 'layout-template',
         route: TEMPLATES_ROUTE,
         panelUiKey: TEMPLATES_PANEL_KEY,
@@ -968,6 +1107,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         // (`ADMINISTRATION_PERMISSION_ROUTES`), aunque tenga apagada Configuración o Plantillas. El resto del personal resuelve las
         // fallas desde el aviso del panel (`app-print-issues-notice`).
         label: 'Impresoras',
+        orderKey: 'settings_printers',
         icon: 'printer',
         route: PRINTERS_ROUTE,
         permissionOnly: true,
@@ -977,6 +1117,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         // once. Reuses the persisted panel_ui key of the former "Social Sales"
         // entry so stores keep their visibility without a data migration.
         label: 'Conectores',
+        orderKey: 'marketing_social_sales',
         icon: 'plug',
         route: '/admin/integrations/connectors',
         panelUiKey: 'marketing_social_sales',
@@ -986,6 +1127,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         // defensive fallback (only groups with children survive), so it
         // reuses the general-settings key.
         label: 'Historial de cargas',
+        orderKey: 'settings_bulk_uploads',
         icon: 'circle',
         route: '/admin/settings/bulk-uploads',
         panelUiKey: 'settings_general',
@@ -995,6 +1137,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         // QUI-1228: sessions and audit of the staff; without the permission the
         // screen has nothing to show, so the entry is not offered.
         label: 'Seguridad',
+        orderKey: 'settings_security',
         icon: 'circle',
         route: '/admin/settings/security',
         permissionAnyOf: ['store:security:read'],
@@ -1006,6 +1149,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         // Its real gate is still `passesAuthorizationGates` (owner/admin),
         // which runs before every case.
         label: 'Agentes IA',
+        orderKey: 'settings_ai_agents',
         icon: 'bot',
         route: '/admin/settings/ai-agents',
         panelUiKey: 'settings_ai_agents',
@@ -1013,11 +1157,13 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       },
       {
         label: 'Dominios',
+        orderKey: 'settings_domains',
         icon: 'circle',
         route: '/admin/settings/domains',
       },
       {
         label: 'Documentos Legales',
+        orderKey: 'settings_legal_documents',
         icon: 'circle',
         route: '/admin/settings/legal-documents',
       },

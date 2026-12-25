@@ -448,6 +448,8 @@ describe('QUI-1359 — «Pago original» de una venta pagada toda por Wompi', ()
     expect(h.history.record).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       type: 'refund_resolved', payload: expect.objectContaining({ target_state: 'failed' }),
     }));
+    // QUI-1383: la nota de una entrega parcial que esperaba este reembolso se aplica.
+    expect(h.events('refund.failed')).toHaveLength(1);
 
     h.remote.onVoid = accept;
     expect((await h.refund()).state).toBe('completed');
@@ -528,6 +530,7 @@ describe('QUI-1359 — «Pago original» de una venta pagada toda por Wompi', ()
     await h.resolve('failed');
     expect(h.db().refunds[0].state).toBe('failed');
     expect(h.db().stockReturned).toBe(0);
+    expect(h.events('refund.failed')).toHaveLength(1);
     intact(h);
 
     h.remote.onVoid = accept;

@@ -73,6 +73,23 @@ interface CalculateProductTaxesResult {
   resolved_from: string;
 }
 
+const PRODUCT_TAX_ASSIGNMENT_INCLUDE = {
+  tax_categories: {
+    include: {
+      tax_rates: {
+        where: {
+          // In a multi-tenant environment, rates should belong to the store or be global.
+          // StorePrismaService filters by store_id automatically.
+        },
+      },
+    },
+  },
+} satisfies Prisma.product_tax_assignmentsInclude;
+
+type ProductTaxAssignment = Prisma.product_tax_assignmentsGetPayload<{
+  include: typeof PRODUCT_TAX_ASSIGNMENT_INCLUDE;
+}>;
+
 @Injectable()
 export class TaxesService {
   constructor(
@@ -166,29 +183,22 @@ export class TaxesService {
     options?: {
       client?: { product_tax_assignments: { findMany: (args: any) => any } };
       store_id?: number;
+      /** Filas ya leídas con {@link loadProductTaxAssignments}. */
+      assignments?: ProductTaxAssignment[];
     },
   ): Promise<CalculateProductTaxesResult> {
     const db = options?.client ?? this.prisma;
-    const assignments = await db.product_tax_assignments.findMany({
-      where: {
-        product_id: productId,
-        ...(options?.store_id != null
-          ? { products: { store_id: options.store_id } }
-          : {}),
-      },
-      include: {
-        tax_categories: {
-          include: {
-            tax_rates: {
-              where: {
-                // In a multi-tenant environment, rates should belong to the store or be global.
-                // StorePrismaService filters by store_id automatically.
-              },
-            },
-          },
+    const assignments =
+      options?.assignments ??
+      (await db.product_tax_assignments.findMany({
+        where: {
+          product_id: productId,
+          ...(options?.store_id != null
+            ? { products: { store_id: options.store_id } }
+            : {}),
         },
-      },
-    });
+        include: PRODUCT_TAX_ASSIGNMENT_INCLUDE,
+      }));
 
     const rows: {
       tax_rate_id: number;
@@ -262,6 +272,35 @@ export class TaxesService {
       // comentario en `payments.service.ts` junto a `catalogTaxInfo`.
       resolved_from: 'catalog',
     };
+  }
+
+  /** Asignaciones de impuesto de varios productos, en una sola lectura. */
+  async loadProductTaxAssignments(
+    productIds: number[],
+    options?: {
+      client?: { product_tax_assignments: { findMany: (args: any) => any } };
+      store_id?: number;
+    },
+  ): Promise<Map<number, ProductTaxAssignment[]>> {
+    const db = options?.client ?? this.prisma;
+    const rows: ProductTaxAssignment[] =
+      await db.product_tax_assignments.findMany({
+        where: {
+          product_id: { in: productIds },
+          ...(options?.store_id != null
+            ? { products: { store_id: options.store_id } }
+            : {}),
+        },
+        include: PRODUCT_TAX_ASSIGNMENT_INCLUDE,
+        orderBy: [{ product_id: 'asc' }, { tax_category_id: 'asc' }],
+      });
+    const byProduct = new Map<number, ProductTaxAssignment[]>();
+    for (const row of rows) {
+      const own = byProduct.get(row.product_id) ?? [];
+      own.push(row);
+      byProduct.set(row.product_id, own);
+    }
+    return byProduct;
   }
 
   /**

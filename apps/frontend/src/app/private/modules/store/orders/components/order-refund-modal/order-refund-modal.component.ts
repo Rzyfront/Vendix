@@ -522,6 +522,13 @@ interface RefundItemState {
               }
             </div>
 
+            @if (preview()!.debt_covered; as covered) {
+              <p class="text-xs text-text-secondary" data-testid="refund-debt-covered">
+                La nota crédito ya bajó {{ covered | currency }} de la deuda por lo que no se entregó.
+                {{ effectiveTotalRefund() > 0 ? 'Solo se devuelve el resto.' : 'No queda dinero por devolver.' }}
+              </p>
+            }
+
             @if (isTipOnlyRefund()) {
               <p class="text-xs text-text-secondary">
                 Reembolso solo de propina: no incluye productos.
@@ -1123,6 +1130,8 @@ export class OrderRefundModalComponent {
       (this.preview()?.items ?? []).every(
         (item) => !item.route_return || this.routeReturnOf(item) !== null,
       ) &&
+      // QUI-1383 — la nota ya descontó todo de la deuda: no sale dinero.
+      !(this.preview()?.debt_covered && this.effectiveTotalRefund() <= 0) &&
       // Sin productos, el reembolso solo existe si devuelve propina.
       (!this.isTipOnlyRefund() || this.effectiveTipRefund() > 0) &&
       (this.withholdingReversal() <= 0 || this.previewMatchesTip()),
@@ -1625,6 +1634,12 @@ export class OrderRefundModalComponent {
       const { [orderItemId]: _previous, ...rest } = all;
       return value === '' ? rest : { ...rest, [orderItemId]: Number(value) };
     });
+    // QUI-1383 — a crédito, la nota pudo bajar la deuda de las que volvieron con
+    // la ruta: la respuesta cambia cuánto dinero sale.
+    if (this.order()?.payment_form === '2') {
+      this.clearPreviewDebounce();
+      this.loadPreview();
+    }
   }
 
   private buildDto(): CreateRefundRequest {

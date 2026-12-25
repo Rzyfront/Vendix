@@ -166,10 +166,24 @@ export class OrgRolesService {
   }
 
   getRolePermissions(roleId: number): Observable<number[]> {
+    return this.getRoleAccess(roleId).pipe(
+      map(({ permission_ids }) => permission_ids),
+    );
+  }
+
+  /** Permissions of the role and how many people have it. */
+  getRoleAccess(
+    roleId: number,
+  ): Observable<{ permission_ids: number[]; people_count?: number }> {
     return this.http
-      .get<any>(`${this.apiUrl}/organization/roles/${roleId}/permissions`)
+      .get<{ data?: { permission_ids?: number[]; people_count?: number } }>(
+        `${this.apiUrl}/organization/roles/${roleId}/permissions`,
+      )
       .pipe(
-        map((response) => response.data?.permission_ids || []),
+        map(({ data }) => ({
+          permission_ids: data?.permission_ids ?? [],
+          people_count: data?.people_count,
+        })),
         catchError((error) => {
           console.error('Error getting role permissions:', error);
           return throwError(() => error);
