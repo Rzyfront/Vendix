@@ -66,6 +66,11 @@ function setup(opts: {
     ar_payments: {
       create: jest.fn(async ({ data }: Row) => ({ id: 900, ...data, payment_date: PAYMENT_DATE })),
     },
+    order_items: { findMany: jest.fn().mockResolvedValue([]) },
+    payments: {
+      findFirst: jest.fn().mockResolvedValue({ state: 'succeeded' }),
+      findMany: jest.fn().mockResolvedValue([]),
+    },
     order_installments: {
       findMany: jest.fn().mockResolvedValue([]),
       findFirst: jest.fn().mockResolvedValue(null),
