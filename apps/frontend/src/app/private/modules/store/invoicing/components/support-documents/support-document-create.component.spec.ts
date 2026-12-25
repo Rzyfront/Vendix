@@ -802,7 +802,8 @@ describe('SupportDocumentCreateComponent — OC mode (QUI-684)', () => {
   });
 
   it('con el original escrito a mano también avisa las declaraciones cerradas', () => {
-    jasmine.clock().install();
+    // `debounceTime` mira también la fecha, no solo el temporizador.
+    jasmine.clock().install().mockDate(new Date(2026, 11, 25));
     try {
       const c = setup(null, null).componentInstance;
       c.form.controls['invoice_type'].setValue('support_adjustment_note');
@@ -836,7 +837,8 @@ describe('SupportDocumentCreateComponent — OC mode (QUI-684)', () => {
     });
 
     it('con el original escrito a mano, y los quita si se escribe otro', () => {
-      jasmine.clock().install();
+      // `debounceTime` mira también la fecha, no solo el temporizador.
+      jasmine.clock().install().mockDate(new Date(2026, 11, 25));
       try {
         const c = setup(null, null).componentInstance;
         service.getById.and.returnValue(
