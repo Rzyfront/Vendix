@@ -1948,6 +1948,7 @@ model inventory_transactions {
   production_plant   manufacturing_plants?           @relation("inventory_transactions_production_plant", fields: [production_plant_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
 
   @@index([organization_id, created_at(sort: Desc)])
+  @@index([order_item_id])
   @@index([kds_session_id])
   @@index([production_session_id])
   @@index([production_plant_id, production_business_date], map: "inventory_transactions_production_plant_date_idx")

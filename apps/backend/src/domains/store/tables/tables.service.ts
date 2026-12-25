@@ -16,6 +16,8 @@ import {
 import {
   buildTableAccountSummary,
   TABLE_ACCOUNT_ORDER_SELECT,
+  TableAccountLineGroup,
+  tableAccountLinesQuery,
   TableAccountSummary,
 } from './utils/table-account-summary.util';
 import {
@@ -418,6 +420,15 @@ export class TablesService {
       })),
       skipDuplicates: true,
     });
+  }
+
+  /**
+   * QUI-1396 — algo que el plano muestra de esta mesa cambió fuera de este
+   * servicio (su reserva, el cliente de su cuenta): las pantallas releen solo
+   * esa mesa. Siempre después de guardar; un fallo del aviso no rompe nada.
+   */
+  announceTableChanged(storeId: number, tableId: number): void {
+    this.emitTableEvent(storeId, 'table_status_changed', { table_id: tableId });
   }
 
   private emitTableEvent(
@@ -1190,36 +1201,74 @@ export class TablesService {
     return name || null;
   }
 
-  async floorMap(): Promise<FloorMapTable[]> {
+  /**
+   * Próximas reservas por mesa (pending o confirmed). `bookings.date` es solo
+   * fecha, en el día de la tienda: con el día UTC, desde las 7 p. m. de
+   * Colombia se perdían las reservas de esa noche.
+   */
+  private async upcomingTableBookings(storeId: number, tableIds?: number[]) {
+    const timezone = await resolveStoreTimezoneOrDefault(this.prisma, storeId, (error) =>
+      this.logger.warn(
+        `No se pudo leer la zona horaria de la tienda ${storeId}: ${(error as Error)?.message}`,
+      ),
+    );
+    return this.prisma.bookings.findMany({
+      where: {
+        table_id: tableIds ? { in: tableIds } : { not: null },
+        status: { in: ['pending', 'confirmed'] },
+        date: { gte: new Date(localDateString(new Date(), timezone)) },
+      },
+      orderBy: [{ date: 'asc' }, { start_time: 'asc' }, { id: 'asc' }],
+      select: {
+        id: true,
+        table_id: true,
+        booking_number: true,
+        date: true,
+        start_time: true,
+        end_time: true,
+        status: true,
+        customer: {
+          select: { id: true, first_name: true, last_name: true, phone: true },
+        },
+        product: { select: { id: true, name: true } },
+      },
+    });
+  }
+
+  /**
+   * `tableIds` limita la lectura a esas mesas: con un aviso en vivo la pantalla
+   * pide solo la que cambió. Cada fila sale igual que en el plano completo.
+   */
+  async floorMap(tableIds?: number[]): Promise<FloorMapTable[]> {
     const storeId = this.requireStoreId();
 
     // Fetch all tables (no pagination — the floor view shows the whole
     // floor). Operators with >500 tables can add a `?zone=` filter later.
-    const tables = sortTables(
-      await this.prisma.tables.findMany({ include: TABLE_WAITERS_INCLUDE }),
-    );
-
-    if (tables.length === 0) {
-      return [];
-    }
-
-    const tableIds = tables.map((t) => t.id);
-    // Active sessions: closed_at IS NULL.
-    // We use the scoped client's `findMany` to keep the where simple
-    // and join by table_id IN (...) — the relational scope is still
-    // applied automatically.
-    const sessions = await this.prisma.table_sessions.findMany({
-      where: {
-        table_id: { in: tableIds },
-        closed_at: null,
-      },
-      orderBy: { opened_at: 'desc' },
-      include: {
-        opener: { select: { id: true, first_name: true, last_name: true } },
-        // QUI-1316 / QUI-1326 — a quién pertenece la cuenta y cómo va.
-        order: { select: TABLE_ACCOUNT_ORDER_SELECT },
-      },
-    });
+    // Every read is store-scoped on its own, so they run together.
+    const [rows, sessions, accountLines, bookings] = await Promise.all([
+      this.prisma.tables.findMany({
+        ...(tableIds ? { where: { id: { in: tableIds } } } : {}),
+        include: TABLE_WAITERS_INCLUDE,
+      }),
+      // Active sessions: closed_at IS NULL.
+      this.prisma.table_sessions.findMany({
+        where: {
+          ...(tableIds ? { table_id: { in: tableIds } } : {}),
+          closed_at: null,
+        },
+        orderBy: { opened_at: 'desc' },
+        include: {
+          opener: { select: { id: true, first_name: true, last_name: true } },
+          // QUI-1316 / QUI-1326 — a quién pertenece la cuenta y cómo va.
+          order: { select: TABLE_ACCOUNT_ORDER_SELECT },
+        },
+      }),
+      this.prisma.$queryRaw<TableAccountLineGroup[]>(
+        tableAccountLinesQuery(storeId, tableIds),
+      ),
+      this.upcomingTableBookings(storeId, tableIds),
+    ]);
+    const tables = sortTables(rows);
 
     // Latest open session per table (if more than one — should never
     // happen given the service's invariants, but defensive).
@@ -1230,29 +1279,13 @@ export class TablesService {
       }
     }
 
-    // Próximas reservas por mesa (pending o confirmed). `bookings.date` es solo
-    // fecha, en el día de la tienda: con el día UTC, desde las 7 p. m. de
-    // Colombia se perdían las reservas de esa noche.
-    const timezone = await resolveStoreTimezoneOrDefault(this.prisma, storeId, (error) =>
-      this.logger.warn(
-        `No se pudo leer la zona horaria de la tienda ${storeId}: ${(error as Error)?.message}`,
-      ),
-    );
-    const storeToday = localDateString(new Date(), timezone);
-    const bookings = await this.prisma.bookings.findMany({
-      where: {
-        table_id: { in: tableIds },
-        status: { in: ['pending', 'confirmed'] },
-        date: { gte: new Date(storeToday) },
-      },
-      orderBy: [{ date: 'asc' }, { start_time: 'asc' }],
-      include: {
-        customer: {
-          select: { id: true, first_name: true, last_name: true, phone: true },
-        },
-        product: { select: { id: true, name: true } },
-      },
-    });
+    const linesBySession = new Map<number, TableAccountLineGroup[]>();
+    for (const line of accountLines) {
+      const arr = linesBySession.get(line.session_id) ?? [];
+      arr.push(line);
+      linesBySession.set(line.session_id, arr);
+    }
+
     const bookingsByTable = new Map<number, typeof bookings>();
     for (const b of bookings) {
       const arr = bookingsByTable.get(b.table_id!) ?? [];
@@ -1291,7 +1324,11 @@ export class TablesService {
               guest_count: active.guest_count,
               customer_label: TablesService.accountLabel(active.order),
               account: active.order
-                ? buildTableAccountSummary(active.order, { includeMoney })
+                ? buildTableAccountSummary(
+                    active.order,
+                    linesBySession.get(active.id) ?? [],
+                    { includeMoney },
+                  )
                 : null,
             }
           : null,

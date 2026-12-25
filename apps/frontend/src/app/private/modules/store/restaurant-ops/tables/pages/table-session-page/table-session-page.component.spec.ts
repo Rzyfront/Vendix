@@ -6,6 +6,7 @@ import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { PosTicketService } from '../../../../pos/services/pos-ticket.service';
 import { ActivatedRoute, Router } from '@angular/router';
 import { of, Subject, throwError } from 'rxjs';
+import { LIVE_RELOAD_WINDOW_MS } from '../../account/table-account-actions.base';
 import { TableSessionPageComponent } from './table-session-page.component';
 import { TablesService, InformalNotesConflictError } from '../../services/tables.service';
 import { AdminTablesSseService } from '../../services/admin-tables-sse.service';
@@ -1538,6 +1539,8 @@ describe('TableSessionPageComponent waiter delivery', () => {
     });
 
     it('otro equipo cobra y luego anula: la mesa abierta vuelve sola a «Cobrar»', () => {
+      // El segundo aviso llega pegado al primero: se lee al cerrar la ventana.
+      jasmine.clock().install();
       live();
       component.session.set(account(false, 20000));
       api.getSession.and.returnValue(of(account(true, 0)));
@@ -1550,6 +1553,9 @@ describe('TableSessionPageComponent waiter delivery', () => {
       const voided = account(true, 20000);
       api.getSession.and.returnValue(of({ ...voided, order: { ...voided.order!, has_settled_payment: false } }));
       sseEvent.set({ type: 'order.list_updated', data: { order_id: 30, reason: 'payment' } });
+      TestBed.tick();
+      jasmine.clock().tick(LIVE_RELOAD_WINDOW_MS);
+      jasmine.clock().uninstall();
       TestBed.tick();
       expect(action('pay').disabled).toBeFalse();
       expect(component.showsAsPaid()).toBeFalse();

@@ -945,6 +945,7 @@ export class ReservationsService {
       } catch {
         // No-op: la mesa puede no existir o estar en otro estado.
       }
+      this.tablesService.announceTableChanged(store_id, dto.table_id);
     }
 
     // 7. Emitir evento
@@ -2051,7 +2052,19 @@ export class ReservationsService {
         data: { status: 'reserved', updated_at: new Date() },
       });
     }
+    // La mesa anterior deja de mostrar la reserva.
+    if (booking.table_id !== tableId) this.announceBookingTable(booking);
+    this.tablesService.announceTableChanged(store_id, tableId);
     return updated;
+  }
+
+  /** QUI-1396 — el plano muestra las próximas reservas de cada mesa. */
+  private announceBookingTable(booking: {
+    store_id: number;
+    table_id?: number | null;
+  }): void {
+    if (booking.table_id == null) return;
+    this.tablesService.announceTableChanged(booking.store_id, booking.table_id);
   }
 
   /**
@@ -2850,6 +2863,7 @@ export class ReservationsService {
       }
       return this.mapBooking(saved);
     });
+    this.announceBookingTable(booking);
 
     // Side-effect opcional: si el cliente lo pide (`reopen_order=true` desde
     // ecommerce) y el pedido asociado está cancelado, lo reactivamos a
@@ -3099,6 +3113,7 @@ export class ReservationsService {
       }
       return this.mapBooking(saved);
     });
+    this.announceBookingTable(booking);
 
     this.eventEmitter.emit('booking.rescheduled', {
       store_id: updated.store_id,
@@ -3667,6 +3682,8 @@ export class ReservationsService {
       }));
     });
 
+    this.announceBookingTable(booking);
+
     // Quien estaba en la cola y cambia a cualquier estado que la abandona
     // (atención, en curso, cancelada, no-show) deja de ocupar una posición: hay
     // que recalcular y avisar al nuevo primero. Antes solo lo hacía el check-in.
@@ -3712,6 +3729,7 @@ export class ReservationsService {
         await tx.bookings.delete({ where: { id } });
       }
     });
+    this.announceBookingTable(booking);
   }
 
   /**
