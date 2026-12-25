@@ -470,6 +470,8 @@ describe('TableFloorMapComponent edición del plano', () => {
   });
 
   it('un segundo dedo cancela el arrastre y la mesa vuelve a su lugar', () => {
+    // El navegador no conoce un segundo dedo simulado.
+    spyOn(Element.prototype, 'setPointerCapture');
     render([table(1, 0, 0), table(2, 600, 0)]);
     drag(1, 200, 200, false);
     el().querySelector('.floor-viewport')!.dispatchEvent(pointer('pointerdown', 5, 5, 2));
