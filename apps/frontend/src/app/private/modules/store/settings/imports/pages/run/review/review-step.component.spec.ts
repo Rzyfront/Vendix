@@ -353,6 +353,71 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
     expect(asked).toEqual(['save_only']);
   });
 
+  it('todo repetido y sin una columna obligatoria: «Guardar archivo» guarda y no pide esa columna', async () => {
+    server.columns['10'] = importColumnsFixture({ required_missing: ['base_price'] });
+    await open({
+      confirm_mode: 'save_only',
+      tables: [
+        importTableFixture({
+          counts: importCountsFixture({ total: 40, skip: 40, warning: 40 }),
+          existing: { existing: 40, possible: 0, other_store: 0 },
+        }),
+      ],
+    });
+    const asked: string[] = [];
+    fixture.componentInstance.confirmRequested.subscribe((mode) => asked.push(mode));
+    expect(el().querySelector('[data-pending^="required:"]')).toBeNull();
+    expect(byText('Siguiente pendiente')).toBeUndefined();
+    const line = el().querySelector<HTMLElement>('[data-testid="missing-column"]')!;
+    expect(line.textContent).toContain('Tu archivo no trae «Precio». Para guardarlo no hace falta');
+    expect(line.classList).not.toContain('text-error');
+    // Los repetidos no se cuentan otra vez como dudas.
+    expect(pill('warning')).toBeNull();
+    primary().click();
+    await settle();
+    expect(asked).toEqual(['save_only']);
+  });
+
+  it('con filas por cargar, la columna obligatoria que falta sí frena', async () => {
+    server.columns['10'] = importColumnsFixture({ required_missing: ['base_price'] });
+    await open({ can_confirm: false });
+    const asked = jasmine.createSpy('confirmRequested');
+    fixture.componentInstance.confirmRequested.subscribe(asked);
+    primary().click();
+    await settle();
+    expect(document.activeElement).toBe(el().querySelector('[data-pending="required:10"]'));
+    expect(asked).not.toHaveBeenCalled();
+  });
+
+  it('el servidor no deja cargar y nada en pantalla lo explica: no dice que se está guardando', async () => {
+    await open({ can_confirm: false });
+    primary().click();
+    await answerReads();
+    expect(toast.info).toHaveBeenCalledTimes(1);
+    expect(toast.info.calls.mostRecent().args[0]).toContain('Todavía no podemos cargar esta importación');
+  });
+
+  it('la hoja que la persona dejó por fuera no se cuenta como fuera de alcance', async () => {
+    await open({ tables: [importTableFixture(), importTableFixture({ table_id: '11', left_out: true, received_rows: 8 })] });
+    expect(text('[data-summary="left_out"]')).toContain('8 en hojas que dejaste por fuera');
+    expect(text('[data-summary="left_out"]')).not.toContain('fuera de alcance');
+  });
+
+  it('«Con dudas» cuenta y pide solo las filas que no repiten nada', async () => {
+    await open({
+      tables: [
+        importTableFixture({
+          counts: importCountsFixture({ total: 5, create: 3, skip: 2, warning: 3 }),
+          existing: { existing: 1, possible: 1, other_store: 0 },
+        }),
+      ],
+    });
+    expect(pill('warning')!.textContent).toMatch(/Con dudas\s*1/);
+    pill('warning')!.click();
+    await answerReads();
+    expect(lastRowsQuery.value).toContain('status=warning&match=none');
+  });
+
   it('solo Ventas: un único botón sólido «Guardar archivo», el motivo y «Subir otro archivo»', async () => {
     await open({
       confirm_mode: 'save_only',

@@ -52,6 +52,13 @@ describe('ImportFilesPanel (u5-03a, §14.4 «Archivos», D21)', () => {
     expect(button('Importar esta hoja')).toBeUndefined();
   });
 
+  it('columnas recortadas en una hoja que no se carga: lo dice aquí; la que se carga lo dice en su tabla', () => {
+    const notices = [{ key: 'imports.notice.columns_truncated', params: { max: '200' } }];
+    show([out({ table_id: '11', unsupported_kind: 'historical_sales', notices }), importTableFixture({ notices })]);
+    expect(line('11').textContent).toContain('Se leyeron las primeras 200 columnas. Las demás quedan en tu archivo guardado');
+    expect(line('10').textContent).not.toContain('Se leyeron las primeras');
+  });
+
   it('una hoja dejada por fuera vuelve: se elige el módulo y se envía', () => {
     show([importTableFixture({ left_out: true })]);
     expect(line('10').textContent).toContain('No se importa: la dejaste por fuera');

@@ -101,7 +101,8 @@ export interface ImportRowsQuery {
   status?: ImportRowStatus;
   action?: ImportRowAction;
   error_code?: string;
-  match?: 'existing' | 'possible' | 'other_store';
+  /** `none`: the rows that repeat nothing. */
+  match?: 'existing' | 'possible' | 'other_store' | 'none';
 }
 
 export interface ImportReviewColumn {

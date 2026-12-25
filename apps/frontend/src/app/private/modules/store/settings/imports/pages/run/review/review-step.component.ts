@@ -68,6 +68,7 @@ import {
   importReviewSummary,
   importTableName,
   importTableStaysOut,
+  importTruncatedText,
 } from './review-model';
 import { type ImportErrorGroup, ReviewStore } from './review.store';
 
@@ -105,7 +106,7 @@ interface ActionCard {
  *
  * Where others join: u5-03 puts the document header above «Módulo», the page
  * viewer beside the table and «Dividir» in the files; u6-18 projects its
- * choice into `app-import-existing-match`; u5-04a listens to
+ * choices, by row and for all, into `app-import-table-editor`; u5-04a listens to
  * `confirmRequested`, emitted once nothing blocks the primary.
  */
 @Component({
@@ -461,11 +462,13 @@ interface ActionCard {
           @for (missing of missingColumns(); track missing.key) {
             <div
               tabindex="-1"
-              class="flex flex-wrap items-center gap-2 text-sm text-error focus:outline-none"
-              [attr.data-pending]="'required:' + table.table_id"
+              class="flex flex-wrap items-center gap-2 text-sm focus:outline-none"
+              [class]="saveOnly() ? 'text-text-secondary' : 'text-error'"
+              [attr.data-pending]="saveOnly() ? null : 'required:' + table.table_id"
+              data-testid="missing-column"
             >
-              <app-icon name="alert-circle" [size]="14" aria-hidden="true" />
-              {{ copy.missingColumn(missing.label) }}
+              <app-icon [name]="saveOnly() ? 'info' : 'alert-circle'" [size]="14" aria-hidden="true" />
+              {{ saveOnly() ? copy.optionalColumn(missing.label) : copy.missingColumn(missing.label) }}
               @if (!review.readOnly()) {
                 <app-button variant="outline" size="sm" (clicked)="openColumns(table.table_id, null)">{{
                   copy.choose
@@ -654,7 +657,7 @@ export class ReviewStepComponent {
   readonly summaryItems = computed<SummaryItem[]>(() => {
     const sum = this.summary();
     const labels = this.copy.summary;
-    const leftOut = sum.errors + sum.excluded + sum.skipped + sum.out_of_scope;
+    const leftOut = sum.errors + sum.excluded + sum.skipped + sum.left_out + sum.out_of_scope;
     const items: SummaryItem[] = [
       { key: 'create', label: labels.create, count: sum.create, hint: '' },
       { key: 'existing', label: labels.existing, count: sum.existing, hint: '' },
@@ -673,6 +676,7 @@ export class ReviewStepComponent {
           errors: sum.errors,
           excluded: sum.excluded,
           skipped: sum.skipped,
+          leftOut: sum.left_out,
           outOfScope: sum.out_of_scope,
         }),
       },
@@ -688,7 +692,9 @@ export class ReviewStepComponent {
       !!view && view.tables.length > 0 && view.tables.every(importTableStaysOut) && this.pendingAnalysis().length === 0 && !this.rowLimits().length
     );
   });
-  readonly nothingToLoad = computed(() => this.review.view()?.confirm_mode === 'save_only' && this.pendingAnalysis().length === 0);
+  /** Nothing loads: the file is only kept, and the server asks for no required column nor account. */
+  readonly saveOnly = computed(() => this.review.view()?.confirm_mode === 'save_only');
+  readonly nothingToLoad = computed(() => this.saveOnly() && this.pendingAnalysis().length === 0);
   readonly nothingText = computed(() => {
     const sum = this.summary();
     return this.copy.nothingToLoad(
@@ -696,7 +702,7 @@ export class ReviewStepComponent {
         existing: sum.existing + sum.possible + sum.other_store,
         outOfScope: sum.out_of_scope,
         errors: sum.errors,
-        leftOut: sum.excluded + sum.skipped,
+        leftOut: sum.excluded + sum.skipped + sum.left_out,
       }),
     );
   });
@@ -725,7 +731,7 @@ export class ReviewStepComponent {
 
   readonly subscriptionOff = computed(() => this.review.view()?.needs_input_reason === 'subscription_state');
   readonly stockBlock = computed(() =>
-    this.review.view()?.confirm_mode === 'save_only' ? null : (this.review.view()?.stock_entry?.block ?? null),
+    this.saveOnly() ? null : (this.review.view()?.stock_entry?.block ?? null),
   );
   readonly permissions = computed(() =>
     (this.review.view()?.missing_permissions ?? []).map((missing) => ({
@@ -845,11 +851,12 @@ export class ReviewStepComponent {
     if (!table) return [];
     const lines: { icon: string; text: string }[] = [];
     const detected = importDetectedText(table);
+    const truncated = importTruncatedText(table);
     if (detected) lines.push({ icon: 'check-circle', text: detected });
     for (const { key, params } of table.notices ?? []) {
       switch (key) {
         case 'imports.notice.columns_truncated':
-          lines.push({ icon: 'alert-triangle', text: this.copy.columnsTruncated(params?.['max'] ?? '200') });
+          if (truncated) lines.push({ icon: 'alert-triangle', text: truncated });
           break;
         case 'imports.notice.supplier_column_not_loaded':
           lines.push({ icon: 'info', text: this.copy.supplierColumn });
@@ -931,7 +938,7 @@ export class ReviewStepComponent {
       ...this.pendingColumns().map((group) => ({ key: `columns:${group.table_id}` })),
       ...this.review
         .tables()
-        .filter((table) => (columns[table.table_id]?.required_missing.length ?? 0) > 0)
+        .filter((table) => !this.saveOnly() && (columns[table.table_id]?.required_missing.length ?? 0) > 0)
         .map((table) => ({ key: `required:${table.table_id}`, table_id: table.table_id })),
     ];
   });
@@ -939,7 +946,7 @@ export class ReviewStepComponent {
   readonly primary = computed<{ kind: 'analyze' | 'save' | 'load'; label: string }>(() => {
     const waiting = this.pendingAnalysis().length;
     if (waiting > 0 && this.rowLimits().length === 0) return { kind: 'analyze', label: IMPORT_UPLOAD_COPY.analyze(waiting) };
-    if (this.review.view()?.confirm_mode === 'save_only') return { kind: 'save', label: this.copy.saveFile };
+    if (this.saveOnly()) return { kind: 'save', label: this.copy.saveFile };
     return { kind: 'load', label: this.copy.load(this.summary().create + this.summary().update) };
   });
 
@@ -961,7 +968,7 @@ export class ReviewStepComponent {
     if (!this.review.view()?.can_confirm) await this.run.refresh();
     const view = this.review.view();
     if (view?.can_confirm) this.confirmRequested.emit(view.confirm_mode);
-    else if (this.blockers().length === 0) this.toast.info(this.copy.busy);
+    else if (this.blockers().length === 0) this.toast.info(this.review.saving() ? this.copy.busy : this.copy.cannotConfirm);
   }
 
   /** Walks what blocks and then the tables with rows to fix, one after another. */

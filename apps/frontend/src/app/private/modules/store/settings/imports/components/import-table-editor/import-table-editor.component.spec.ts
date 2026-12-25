@@ -1,4 +1,4 @@
-import { signal } from '@angular/core';
+import { Component, signal } from '@angular/core';
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 
@@ -11,6 +11,25 @@ import {
 import type { ImportReviewRow } from '../../services/review.api';
 import { ImportTableEditorComponent } from './import-table-editor.component';
 import { IMPORT_WIDE_SCREEN, type ImportCellsEdit } from './table-editor-model';
+
+/** Como lo usará u6-18: una elección por fila repetida y otra para todas. */
+@Component({
+  standalone: true,
+  imports: [ImportTableEditorComponent],
+  template: `
+    <app-import-table-editor [page]="page" [tableColumns]="columns" target="products" label="Productos">
+      <p choiceForAll>Para todos</p>
+      <ng-template #rowChoice let-row><button type="button">Elegir {{ row.row_number }}</button></ng-template>
+    </app-import-table-editor>
+  `,
+})
+class ChoiceHostComponent {
+  readonly columns = importColumnsFixture();
+  readonly page = importRowsFixture([
+    importRowFixture(2),
+    importRowFixture(3, { action: 'skip', status: 'warning', match: { by: 'sku', value: 'CR-1', existing_id: 9 } }),
+  ]);
+}
 
 const settle = async (rounds = 4): Promise<void> => {
   for (let i = 0; i < rounds; i++) await new Promise((resolve) => setTimeout(resolve, 0));
@@ -185,6 +204,61 @@ describe('ImportTableEditor (u5-03a, §14.4 «Tabla» · §14.8)', () => {
     fixture.detectChanges();
     await settle();
     expect(document.activeElement).toBe(cell(1, 2));
+  });
+
+  it('si la persona pulsa un lugar vacío, la siguiente lectura no le devuelve el foco a la celda', async () => {
+    show([importRowFixture(2), importRowFixture(3)]);
+    cell(1, 1).focus();
+    cell(1, 1).blur();
+    await settle();
+    fixture.componentRef.setInput('page', importRowsFixture([importRowFixture(2)]));
+    fixture.detectChanges();
+    await settle();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('«Qué hacer» recibe la elección por fila repetida y la de todas, en la cuadrícula y en el teléfono', () => {
+    for (const isWide of [true, false]) {
+      wide.set(isWide);
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({
+        providers: [provideRouter([]), ...importReviewProviders(), { provide: IMPORT_WIDE_SCREEN, useValue: wide }],
+      });
+      const host = TestBed.createComponent(ChoiceHostComponent);
+      host.detectChanges();
+      const el: HTMLElement = host.nativeElement;
+      expect(el.textContent).toContain('Para todos');
+      expect(el.textContent).toContain('Elegir 3');
+      expect(el.textContent).not.toContain('Elegir 2');
+      expect(el.querySelector('[data-testid="match-choice"]')).toBeNull();
+    }
+  });
+
+  it('en el teléfono: «Ver N campos más» también cuando se puede corregir; una fila excluida solo se lee', async () => {
+    wide.set(false);
+    const cells = Array.from({ length: 6 }, (_, i) => ({ column: String(i), value: `v${i}` }));
+    const el = show([importRowFixture(2, { cells, excluded: true, status: 'excluded' })]);
+    fixture.componentRef.setInput(
+      'tableColumns',
+      importColumnsFixture({
+        columns: cells.map(({ column }) => ({
+          column,
+          header: `Dato ${column}`,
+          samples: [],
+          field: column === '0' ? 'name' : `f${column}`,
+          decided_by: 'rule',
+        })),
+      }),
+    );
+    fixture.detectChanges();
+    const more = el.querySelector<HTMLButtonElement>('[data-more] button')!;
+    expect(more.textContent).toContain('Ver 2 campos más');
+    more.click();
+    await settle();
+    fixture.detectChanges();
+    const form = el.querySelector<HTMLElement>('app-import-row-form')!;
+    expect(form.querySelectorAll('input').length).toBe(6);
+    expect(form.textContent).not.toContain('Guardar cambios');
   });
 
   it('más de una página: se pide la siguiente al servidor', () => {

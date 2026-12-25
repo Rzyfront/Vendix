@@ -1,4 +1,5 @@
-import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
+import { ChangeDetectionStrategy, Component, type TemplateRef, computed, input } from '@angular/core';
 import { RouterLink } from '@angular/router';
 
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
@@ -11,6 +12,8 @@ const RECORD_ROUTES: Partial<Record<ImportTargetKey, (id: number) => string>> = 
   products: (id) => `/admin/products/edit/${id}`,
   customers: (id) => `/admin/customers/${id}`,
   suppliers: (id) => `/admin/inventory/suppliers/${id}`,
+  // Stock of a product the store already had: the match is that product.
+  inventory_adjustments: (id) => `/admin/products/edit/${id}`,
 };
 
 /**
@@ -18,13 +21,13 @@ const RECORD_ROUTES: Partial<Record<ImportTargetKey, (id: number) => string>> = 
  * it matched and what the file brings different. A customer of another store
  * of the organization says only that: no name, no values, no link.
  *
- * «Qué hacer» is a fixed text in the basic delivery; the content projected
- * here takes its place when the person can choose (u6-18).
+ * «Qué hacer» is a fixed text in the basic delivery; `choice` takes its place
+ * when the person can choose (u6-18).
  */
 @Component({
   selector: 'app-import-existing-match',
   standalone: true,
-  imports: [IconComponent, RouterLink],
+  imports: [IconComponent, NgTemplateOutlet, RouterLink],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
@@ -64,16 +67,22 @@ const RECORD_ROUTES: Partial<Record<ImportTargetKey, (id: number) => string>> = 
           } @else if (compared()) {
             <p data-testid="match-changes">{{ copy.noChanges }}</p>
           }
-          <ng-content><p data-testid="match-choice">{{ copy.keep }}</p></ng-content>
+          @if (choice(); as template) {
+            <ng-container [ngTemplateOutlet]="template" [ngTemplateOutletContext]="{ $implicit: row() }" />
+          } @else {
+            <p data-testid="match-choice">{{ copy.keep }}</p>
+          }
         }
       </div>
     }
   `,
 })
 export class ImportExistingMatchComponent {
-  readonly row = input.required<Pick<ImportReviewRow, 'match' | 'changes' | 'issues' | 'action'>>();
+  readonly row = input.required<ImportReviewRow>();
   readonly target = input.required<ImportTargetKey | null>();
   readonly fields = input<readonly ImportReviewField[]>([]);
+  /** What the person chooses for this row, instead of the fixed text. */
+  readonly choice = input<TemplateRef<{ $implicit: ImportReviewRow }> | null>(null);
   /** Inside the grid the link is reached with the arrows. */
   readonly linkTabindex = input<number | null>(null);
 

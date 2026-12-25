@@ -3,8 +3,10 @@ import {
   Component,
   ElementRef,
   Injector,
+  TemplateRef,
   afterNextRender,
   computed,
+  contentChild,
   effect,
   inject,
   input,
@@ -43,6 +45,9 @@ interface EditingCell {
  * the tab order from 1024 px on, one card per row below. Paged by the server;
  * every edit goes out and the counts come back from there.
  *
+ * u6-18 puts the choice of each repeated row in `<ng-template #rowChoice let-row>`
+ * and the one for all of them in `[choiceForAll]`, above the rows.
+ *
  * u5-03 adds the confidence of a cell next to its `note` (`table-editor-model.ts`)
  * and the page of the document beside the grid (`review-step.component.ts`).
  */
@@ -60,6 +65,7 @@ interface EditingCell {
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
+    <ng-content select="[choiceForAll]" />
     @if (wide()) {
       <p class="sr-only" [id]="helpId">{{ copy.gridHelp }}</p>
       <div class="overflow-x-auto rounded-2xl border border-border bg-surface">
@@ -120,7 +126,7 @@ interface EditingCell {
             @for (line of lines(); track line.row.row_ref; let r = $index) {
               <tr
                 class="border-b border-border align-top last:border-b-0"
-                [class.opacity-60]="line.row.excluded"
+                [class.bg-background]="line.row.excluded"
                 [attr.aria-rowindex]="firstRow() + r + 1"
                 [attr.data-row]="line.row.row_ref"
               >
@@ -199,8 +205,9 @@ interface EditingCell {
                       [target]="target()"
                       [fields]="fields()"
                       [linkTabindex]="-1"
+                      [choice]="rowChoice() ?? null"
                     />
-                    @for (issue of line.issues; track issue.code) {
+                    @for (issue of line.issues; track $index) {
                       <p class="text-xs" [class]="issue.severity === 'error' ? 'text-error' : 'text-text-secondary'">
                         {{ issue.message }}
                       </p>
@@ -233,8 +240,8 @@ interface EditingCell {
         @for (line of lines(); track line.row.row_ref) {
           <div
             role="listitem"
-            class="flex flex-col gap-2 rounded-2xl border border-border bg-surface p-3"
-            [class.opacity-60]="line.row.excluded"
+            class="flex flex-col gap-2 rounded-2xl border border-border p-3"
+            [class]="line.row.excluded ? 'bg-background' : 'bg-surface'"
             [attr.data-row]="line.row.row_ref"
           >
             <div class="flex items-start justify-between gap-2">
@@ -262,20 +269,24 @@ interface EditingCell {
                 </div>
               }
             </dl>
-            <app-import-existing-match [row]="line.row" [target]="target()" [fields]="fields()" />
-            @for (issue of line.issues; track issue.code) {
+            <app-import-existing-match
+              [row]="line.row"
+              [target]="target()"
+              [fields]="fields()"
+              [choice]="rowChoice() ?? null"
+            />
+            @for (issue of line.issues; track $index) {
               <p class="text-xs" [class]="issue.severity === 'error' ? 'text-error' : 'text-text-secondary'">
                 {{ issue.message }}
               </p>
             }
             <div class="flex flex-wrap justify-end gap-2">
-              @if (readOnly()) {
-                @if (line.cells.length > 3) {
-                  <app-button variant="ghost" size="sm" (clicked)="openForm(line)">{{
-                    copy.moreFields(line.cells.length - 3)
-                  }}</app-button>
-                }
-              } @else {
+              @if (hiddenCells(line); as hidden) {
+                <app-button variant="ghost" size="sm" data-more (clicked)="openForm(line)">{{
+                  copy.moreFields(hidden)
+                }}</app-button>
+              }
+              @if (!readOnly()) {
                 <app-button
                   variant="ghost"
                   size="sm"
@@ -304,7 +315,7 @@ interface EditingCell {
       <app-import-row-form
         [(isOpen)]="formOpen"
         [row]="formRow()"
-        [readOnly]="readOnly()"
+        [readOnly]="readOnly() || !!formRow()?.row?.excluded"
         (edited)="cellsEdited.emit($event)"
       />
     }
@@ -343,6 +354,8 @@ export class ImportTableEditorComponent {
   readonly openColumns = output<string>();
   /** Alt+↓. */
   readonly nextPending = output<void>();
+
+  readonly rowChoice = contentChild<TemplateRef<{ $implicit: ImportReviewRow }>>('rowChoice');
 
   readonly copy = IMPORT_REVIEW_COPY;
   readonly cardCells = importCardCells;
@@ -435,6 +448,12 @@ export class ImportTableEditorComponent {
     this.excludedChange.emit({ row, excluded: !row.excluded });
   }
 
+  /** Cells the card of a row does not show; its name is already the title. */
+  hiddenCells(line: ImportEditorRow): number {
+    const shown = new Set(importCardCells(line));
+    return line.cells.filter((cell) => !shown.has(cell) && cell.value !== line.name).length;
+  }
+
   openForm(line: ImportEditorRow): void {
     this.formRef.set(line.row.row_ref);
     this.formOpen.set(true);
@@ -464,9 +483,16 @@ export class ImportTableEditorComponent {
   }
 
   onFocusOut(event: FocusEvent): void {
-    // Without a destination, the focused row was taken away.
     const next = event.relatedTarget as Node | null;
-    if (next && !this.host.nativeElement.contains(next)) this.focusInside = false;
+    if (next) {
+      if (!this.host.nativeElement.contains(next)) this.focusInside = false;
+      return;
+    }
+    // Without a destination, the focused row was taken away or the person pressed on an empty place.
+    const left = event.target as HTMLElement;
+    queueMicrotask(() => {
+      if (left.isConnected && document.activeElement === document.body) this.focusInside = false;
+    });
   }
 
   onKeydown(event: KeyboardEvent): void {

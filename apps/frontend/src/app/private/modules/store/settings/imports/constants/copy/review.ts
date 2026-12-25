@@ -27,6 +27,8 @@ export const IMPORT_REVIEW_COPY = {
   loadError: 'No pudimos cargar las filas; intenta de nuevo',
   retry: 'Reintentar',
   busy: 'Estamos guardando un cambio. Intenta de nuevo en unos segundos',
+  cannotConfirm:
+    'Todavía no podemos cargar esta importación. Vuelve a intentarlo; si sigue igual, deja por fuera la hoja con problemas o sube otra vez el archivo',
   subscriptionState: 'Tu suscripción no está activa: no podemos cargar datos',
   goToSubscription: 'Ir a mi suscripción',
   noPermission: (module: string): string => `No tienes permiso para cargar ${module}: no se cargarán`,
@@ -46,11 +48,12 @@ export const IMPORT_REVIEW_COPY = {
     left_out: 'Quedan por fuera',
   },
   otherStoreSummary: (n: number): string => `${plural(n, 'ya existe', 'ya existen')} en otra tienda`,
-  leftOutParts: (parts: { errors: number; excluded: number; skipped: number; outOfScope: number }): string =>
+  leftOutParts: (parts: { errors: number; excluded: number; skipped: number; leftOut: number; outOfScope: number }): string =>
     [
       parts.errors && `${importThousands(parts.errors)} con error`,
       parts.excluded && plural(parts.excluded, 'excluida', 'excluidas'),
       parts.skipped && plural(parts.skipped, 'omitida', 'omitidas'),
+      parts.leftOut && `${importThousands(parts.leftOut)} en hojas que dejaste por fuera`,
       parts.outOfScope && `${importThousands(parts.outOfScope)} fuera de alcance`,
     ]
       .filter(Boolean)
@@ -147,6 +150,8 @@ export const IMPORT_REVIEW_COPY = {
   movementPlaceholder: 'Elige',
   columns: 'Columnas',
   missingColumn: (field: string): string => `Falta elegir la columna de «${field}»`,
+  optionalColumn: (field: string): string =>
+    `Tu archivo no trae «${field}». Para guardarlo no hace falta; si está en otra columna, elígela`,
   choose: 'Elegir',
   columnsTruncated: (max: string): string =>
     `Se leyeron las primeras ${max} columnas. Las demás quedan en tu archivo guardado`,

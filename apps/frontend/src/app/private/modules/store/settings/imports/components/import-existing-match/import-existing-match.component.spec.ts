@@ -71,6 +71,11 @@ describe('ImportExistingMatch (u5-03a, §18.4.1 · §14.9)', () => {
     expect(el.querySelector('a')).toBeNull();
   });
 
+  it('existencias de un producto que ya estaba: enlaza al producto', () => {
+    const el = show({ match: { by: 'sku', existing_id: 21 } }, 'inventory_adjustments');
+    expect(el.querySelector('a')!.getAttribute('href')).toBe('/admin/products/edit/21');
+  });
+
   it('una fila que no repite nada no pinta nada', () => {
     expect(show({ action: 'create' }).textContent!.trim()).toBe('');
   });

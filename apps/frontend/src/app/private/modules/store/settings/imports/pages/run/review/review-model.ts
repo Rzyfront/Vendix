@@ -31,7 +31,8 @@ export interface ImportFilterPill {
 const FILTER_QUERIES: Readonly<Record<ImportRowFilter, ImportRowsQuery>> = {
   all: {},
   error: { action: 'error' },
-  warning: { status: 'warning' },
+  // A repeated row also arrives as a warning: it has its own filters.
+  warning: { status: 'warning', match: 'none' },
   create: { action: 'create' },
   update: { action: 'update' },
   existing: { match: 'existing' },
@@ -54,12 +55,17 @@ export function importTableName(table: ImportReviewTable, sources: readonly Impo
   return table.locator || sources.find((source) => source.source_id === table.source_id)?.file_name || '';
 }
 
+/** Rows that repeat a record or another row, whatever they matched. */
+const importRepeatedRows = ({ existing }: ImportReviewTable): number =>
+  (existing?.existing ?? 0) + (existing?.possible ?? 0) + (existing?.other_store ?? 0);
+
 /** The filters worth showing: some of the rows, never none nor all of them. */
 export function importRowFilters(table: ImportReviewTable): ImportFilterPill[] {
   const { counts, existing } = table;
+  const repeated = importRepeatedRows(table);
   const byFilter: [ImportRowFilter, number][] = [
     ['error', counts.error],
-    ['warning', counts.warning],
+    ['warning', Math.max(0, counts.warning - repeated)],
     ['create', counts.create],
     ['update', counts.update],
     ['existing', existing?.existing ?? 0],
@@ -86,7 +92,9 @@ export interface ImportReviewSummary {
   excluded: number;
   /** Repeated inside the file and the rest that does not load. */
   skipped: number;
-  /** Rows of the tables that do not load. */
+  /** Rows of the sheets the person left out. */
+  left_out: number;
+  /** Rows of the other tables that do not load. */
   out_of_scope: number;
 }
 
@@ -107,9 +115,14 @@ export function importReviewSummary(
     errors: 0,
     excluded: 0,
     skipped: 0,
+    left_out: 0,
     out_of_scope: 0,
   };
   for (const table of view.tables) {
+    if (table.left_out) {
+      sum.left_out += importTableRows(table);
+      continue;
+    }
     if (importTableStaysOut(table) || blocked.has(table.table_id)) {
       sum.out_of_scope += importTableRows(table);
       continue;
@@ -117,7 +130,6 @@ export function importReviewSummary(
     // Nobody said yet what this table is: its rows are a pending decision, not a result.
     if (!table.target) continue;
     const { counts, existing } = table;
-    const repeated = (existing?.existing ?? 0) + (existing?.possible ?? 0) + (existing?.other_store ?? 0);
     sum.create += counts.create;
     sum.update += counts.update;
     sum.existing += existing?.existing ?? 0;
@@ -125,7 +137,7 @@ export function importReviewSummary(
     sum.other_store += existing?.other_store ?? 0;
     sum.errors += counts.error;
     sum.excluded += counts.excluded;
-    sum.skipped += Math.max(0, counts.skip - repeated);
+    sum.skipped += Math.max(0, counts.skip - importRepeatedRows(table));
   }
   return sum;
 }
@@ -141,6 +153,12 @@ export function importDetectedText(table: ImportReviewTable): string | null {
   if (!system) return null;
   const module = table.target ? IMPORT_TARGET_LABELS[table.target] : (notice.params?.['target'] ?? '');
   return IMPORT_REVIEW_COPY.detected(system, module);
+}
+
+/** «Se leyeron las primeras 200 columnas», when the sheet brought more. */
+export function importTruncatedText(table: ImportReviewTable): string | null {
+  const notice = table.notices?.find((entry) => entry.key === 'imports.notice.columns_truncated');
+  return notice ? IMPORT_REVIEW_COPY.columnsTruncated(notice.params?.['max'] ?? '200') : null;
 }
 
 /**

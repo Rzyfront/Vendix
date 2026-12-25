@@ -35,7 +35,13 @@ import {
   importThousands,
 } from '../../constants/copy/common';
 import { IMPORT_REVIEW_COPY, IMPORT_UNSUPPORTED_LABELS } from '../../constants/copy/review';
-import { importDetectedText, importTableName, importTableRows, importTableStaysOut } from '../../pages/run/review/review-model';
+import {
+  importDetectedText,
+  importTableName,
+  importTableRows,
+  importTableStaysOut,
+  importTruncatedText,
+} from '../../pages/run/review/review-model';
 import type { ImportReviewTable } from '../../services/review.api';
 import type { ImportLocalFile } from '../../state/import-run.store';
 import { IMPORT_ACCEPT_ATTRIBUTE } from '../import-dropzone/import-dropzone.component';
@@ -48,6 +54,8 @@ interface FileTableLine {
   /** Where it goes, or why it does not load. */
   text: string;
   out: boolean;
+  /** Columns cut off in a sheet without a tab of its own to say it. */
+  truncated: string | null;
   /** «Importar esta hoja». */
   canImport: boolean;
   templateRoute: string | null;
@@ -189,6 +197,9 @@ interface FileTableLine {
                       }
                       <span>{{ table.text }}</span>
                     </p>
+                    @if (table.truncated) {
+                      <p class="text-xs text-text-secondary">{{ table.truncated }}</p>
+                    }
                     @if (table.templateRoute) {
                       <a
                         class="inline-flex w-fit items-center gap-1 rounded-md text-xs font-semibold text-primary-on-tint underline underline-offset-2"
@@ -315,6 +326,7 @@ export class ImportFilesPanelComponent {
       detected: importTableStaysOut(table) ? null : importDetectedText(table),
       text: this.textOf(table),
       out: importTableStaysOut(table),
+      truncated: importTableStaysOut(table) ? importTruncatedText(table) : null,
       // A hidden sheet and a table of totals have nothing to load by hand.
       canImport:
         !table.unsupported_kind &&
