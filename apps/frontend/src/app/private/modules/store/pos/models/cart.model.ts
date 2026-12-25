@@ -89,6 +89,8 @@ export interface CartItem {
   // Multi-tarifa (Phase 5) + Empaque por tarifa.
   applied_price_tier_id?: number | null;
   applied_price_tier_name?: string | null;
+  /** Orden guardada: promoción de categoría que descontó esta línea. */
+  saved_category_promotion_id?: number;
   /** Código propio de la presentación, si entró leyéndolo. Viaja al guardar y al cobrar. */
   scanned_barcode?: string;
   // `is_package_unit` is true when the applied tier resolves a pack size > 1.

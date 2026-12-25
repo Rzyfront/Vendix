@@ -1549,6 +1549,7 @@ export class PosCartService {
       }
       return cartItem;
     });
+    this.markSavedCategoryPromotion(order, cartItems, discounts);
 
     return {
       items: cartItems,
@@ -1691,6 +1692,26 @@ export class PosCartService {
     if (productIds.length === 0) return undefined;
     const own = productIds.filter((id: number) => mine?.includes(id) ?? !others.includes(id));
     return { product_ids: own.length > 0 ? own : productIds };
+  }
+
+  /**
+   * Los productos de la orden no traen categorías: los que quedaron con el
+   * descuento de su única promoción, si es de categoría, la recuerdan para
+   * poder recalcularla al cambiar cantidades.
+   */
+  private markSavedCategoryPromotion(
+    order: any,
+    items: CartItem[],
+    discounts: CartDiscount[],
+  ): void {
+    const rows = order?.order_promotions ?? [];
+    if (rows.length !== 1 || rows[0].promotions?.scope !== 'category') return;
+    const productIds = discounts[0]?.line_scope?.product_ids ?? [];
+    for (const item of items) {
+      if (productIds.includes(Number(item.product.id))) {
+        item.saved_category_promotion_id = Number(rows[0].promotion_id);
+      }
+    }
   }
 
   /**
@@ -2877,8 +2898,11 @@ export class PosCartService {
         // Remove previously auto-applied promotion discounts
         const manualDiscounts = currentState.appliedDiscounts.filter(d => !d.is_auto_applied);
 
-        // Calculate cart total for order-level eligibility
-        const subtotal = this.calculateSubtotal(currentState.items);
+        // Compra mínima: el motor no recibe los ítems libres.
+        const subtotal = this.calculateSubtotal(
+          currentState.items.filter((item) => item.itemType !== 'custom'),
+        );
+        const quotedIds = new Set<number>();
 
         // Discounts evaluated this pass — only the single winner (highest
         // priority, lowest id on ties) ends up in `promoDiscounts`. All
@@ -2918,6 +2942,7 @@ export class PosCartService {
 
           const priority = Number(promo.priority ?? 0);
           const id = Number(promo.id);
+          quotedIds.add(id);
           if (
             winner !== null &&
             (priority > winner.priority || (priority === winner.priority && id >= winner.id))
@@ -2952,7 +2977,25 @@ export class PosCartService {
           promoDiscounts.push(winner.discount);
         }
 
-        const updatedDiscounts = [...manualDiscounts, ...promoDiscounts];
+        // La orden sin tocar conserva los montos que guardó el servidor.
+        const winnerId: number | null = promoDiscounts[0]?.promotion_id ?? null;
+        const saved = manualDiscounts.filter((d) => this.isSavedPromotion(d));
+        if (
+          currentState.linkedOrderId != null &&
+          !currentState.hasUnsavedChanges &&
+          saved.length > 0 &&
+          manualDiscounts.length === currentState.appliedDiscounts.length &&
+          (winnerId === null || saved.some((d) => Number(d.promotion_id) === Number(winnerId)))
+        ) {
+          return currentState;
+        }
+
+        const kept = manualDiscounts.filter(
+          (d) =>
+            !this.isSavedPromotion(d) ||
+            this.keepsSavedPromotion(d, promotions, currentState.items, winnerId, quotedIds),
+        );
+        const updatedDiscounts = [...kept, ...promoDiscounts];
 
         return {
           ...currentState,
@@ -2962,6 +3005,38 @@ export class PosCartService {
         } as CartState;
       }),
       tap((newState) => this.cartState.set(newState)),
+    );
+  }
+
+  /** Promoción que la orden abierta ya traía guardada. */
+  private isSavedPromotion(discount: CartDiscount): boolean {
+    return discount.id.startsWith('ORDER_PROMO_');
+  }
+
+  /**
+   * Al recalcular, una automática vigente ya compitió con las demás: conservar
+   * también la guardada la sumaría dos veces. Se queda si no está vigente, si se
+   * puso a mano, si no se puede recalcular (categoría desconocida) o si la
+   * tienda acumula y todavía aplica.
+   */
+  private keepsSavedPromotion(
+    saved: CartDiscount,
+    promotions: any[],
+    items: CartItem[],
+    winnerId: number | null,
+    quotedIds: ReadonlySet<number>,
+  ): boolean {
+    const id = Number(saved.promotion_id);
+    if (id === Number(winnerId)) return false;
+    const promo = promotions.find((p) => Number(p.id) === id);
+    if (!promo?.is_auto_apply) return true;
+    if (quotedIds.has(id)) return this.promotionRules().stacking === true;
+    return (
+      promo.scope === 'category' &&
+      !items.some((item) => item.saved_category_promotion_id === id) &&
+      items.some(
+        (item) => item.itemType !== 'custom' && this.getItemCategoryIds(item).length === 0,
+      )
     );
   }
 
@@ -2981,8 +3056,14 @@ export class PosCartService {
     items: CartItem[],
   ): { amount: number; items: CartItem[]; line_scope?: PromotionLineScope; tier?: any } | null {
     const totalOf = (list: CartItem[]) => list.reduce((sum, item) => sum + item.totalPrice, 0);
-    const scope = promotionLineScope(promo);
     let lines = this.getPromotionApplicableItems(promo, items);
+    // Líneas de una orden guardada, sin categorías: el alcance son sus productos.
+    const scope = lines.some((item) => item.saved_category_promotion_id === Number(promo.id))
+      ? {
+          product_ids: lines.map((item) => Number(item.product.id)),
+          priority: Number(promo.priority ?? 0),
+        }
+      : promotionLineScope(promo);
     let raw = 0;
     let line_scope = scope;
     let tier: any;
@@ -3098,9 +3179,17 @@ export class PosCartService {
 
   /**
    * Pick the items that fall inside the promotion's scope (product, category,
-   * or order-wide).
+   * or order-wide). Como el motor: sin ítems libres y, si la tienda lo pide, sin
+   * precio mayorista en las de producto o categoría.
    */
-  private getPromotionApplicableItems(promo: any, items: CartItem[]): CartItem[] {
+  private getPromotionApplicableItems(promo: any, allItems: CartItem[]): CartItem[] {
+    const excludeTierPriced =
+      promo.scope !== 'order' && this.promotionRules().excludeTierPricedLines === true;
+    const items = allItems.filter(
+      (item) =>
+        item.itemType !== 'custom' &&
+        !(excludeTierPriced && Number(item.applied_price_tier_id) > 0),
+    );
     if (promo.scope === 'product') {
       const promoProductIds = (promo.promotion_products || [])
         .map((pp: any) => Number(pp.product_id))
@@ -3114,10 +3203,12 @@ export class PosCartService {
       const promoCategoryIds = (promo.promotion_categories || [])
         .map((pc: any) => Number(pc.category_id))
         .filter((id: number) => Number.isFinite(id));
-      return items.filter((item) =>
-        this.getItemCategoryIds(item).some((categoryId) =>
-          promoCategoryIds.includes(categoryId),
-        ),
+      return items.filter(
+        (item) =>
+          item.saved_category_promotion_id === Number(promo.id) ||
+          this.getItemCategoryIds(item).some((categoryId) =>
+            promoCategoryIds.includes(categoryId),
+          ),
       );
     }
 
