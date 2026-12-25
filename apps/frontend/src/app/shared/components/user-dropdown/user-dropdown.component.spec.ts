@@ -10,6 +10,7 @@ import { EnvironmentSwitchService } from '../../../core/services/environment-swi
 import { EnvironmentContextService } from '../../../core/services/environment-context.service';
 import { FullscreenService } from '../../services/fullscreen.service';
 import { UserUiService } from '../../services/user-ui.service';
+import { ReadingPreferencesService } from '../../../core/services/reading-preferences.service';
 import { UiScaleService } from '../../../core/services/ui-scale.service';
 
 describe('QUI-1214 · desplegable del usuario', () => {
@@ -20,6 +21,9 @@ describe('QUI-1214 · desplegable del usuario', () => {
   const newModuleCount = signal(0);
   const userSettings = signal<any>(null);
   let updateUserSettings: jasmine.Spy;
+  let accountSettings: unknown;
+  let syncReading: jasmine.Spy;
+  let startMenuSynced: jasmine.Spy;
 
   async function render(): Promise<HTMLElement> {
     userUi = jasmine.createSpyObj<UserUiService>('UserUiService', [
@@ -40,9 +44,11 @@ describe('QUI-1214 · desplegable del usuario', () => {
             logout: jasmine.createSpy('logout'),
             userSettings,
             updateUserSettings,
+            startMenuSynced,
           },
         },
-        { provide: AuthService, useValue: { getSettings: () => of({}) } },
+        { provide: AuthService, useValue: { getSettings: () => of(accountSettings) } },
+        { provide: ReadingPreferencesService, useValue: { beginSync: () => syncReading } },
         {
           provide: GlobalFacade,
           useValue: {
@@ -87,6 +93,9 @@ describe('QUI-1214 · desplegable del usuario', () => {
     newModuleCount.set(0);
     userSettings.set(null);
     updateUserSettings = jasmine.createSpy('updateUserSettings');
+    accountSettings = {};
+    syncReading = jasmine.createSpy('syncReading');
+    startMenuSynced = jasmine.createSpy('startMenuSynced');
     localStorage.removeItem('vendix_auth_state');
   });
 
@@ -99,6 +108,19 @@ describe('QUI-1214 · desplegable del usuario', () => {
       'Administrar organización',
       'Cerrar sesión',
     ]);
+  });
+
+  it('QUI-1395: al cargar trae inicio y lectura elegidos en otro equipo', async () => {
+    const reading = { page_size: 50, time_format: '24h' };
+    accountSettings = { config: { reading, start_menu: { STORE_ADMIN: { home: '/admin/pos', favorites: [] } } } };
+    await render();
+    expect(syncReading).toHaveBeenCalledOnceWith(reading);
+    expect(startMenuSynced).toHaveBeenCalledOnceWith({ home: '/admin/pos', favorites: [] });
+  });
+
+  it('QUI-1395: sin ajustes en la cuenta no toca los de este equipo', async () => {
+    await render();
+    expect(syncReading).not.toHaveBeenCalled();
   });
 
   it('en la organización cambia a «Ir a tienda»', async () => {

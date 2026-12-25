@@ -58,3 +58,18 @@ html[data-motion="reduce"] {
     outline-offset: 2px;
   }
 }
+
+/* «Lista compacta» en las listas que dibujan su propia tabla; mismo aire que la
+   tabla compartida (table.component.scss). */
+html[data-list-density="compact"] .panel-list-table {
+  thead th {
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+
+  /* El mensaje de lista vacía (una celda de lado a lado) conserva su espacio. */
+  tbody td:not([colspan]) {
+    padding-top: 5px;
+    padding-bottom: 5px;
+  }
+}

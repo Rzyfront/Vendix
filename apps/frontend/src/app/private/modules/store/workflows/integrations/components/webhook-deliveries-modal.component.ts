@@ -22,6 +22,7 @@ import {
   truncate,
   webhookEventLabel,
 } from '../utils/integrations-labels.util';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 interface DeliveryView extends WebhookDeliveryRow {
   badge: string;
@@ -94,7 +95,7 @@ export class WebhookDeliveriesModalComponent {
   readonly isOpen = model<boolean>(false);
   readonly webhook = input<WebhookRow | null>(null);
 
-  readonly limit = 10;
+  readonly limit = initialPageSize(10);
   readonly page = signal(1);
   readonly total = signal(0);
   readonly status = signal('all');

@@ -114,7 +114,7 @@ const PAGE_SIZE = 20;
           </app-alert-banner>
         } @else {
           <div class="overflow-x-auto">
-            <table class="min-w-full divide-y divide-[var(--color-border)]">
+            <table class="panel-list-table min-w-full divide-y divide-[var(--color-border)]">
               <thead class="bg-[var(--color-surface-secondary)]">
                 <tr>
                   <th class="px-4 py-3 text-left text-xs font-medium text-text-secondary uppercase">Municipio</th>

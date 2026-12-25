@@ -82,4 +82,31 @@ describe('ReadingPreferencesService (QUI-1395)', () => {
     request().flush({ success: true, data: { reading: { time_format: '24h', high_contrast: true } } });
     expect(service.preferences()).toEqual({ ...DEFAULT_READING_PREFERENCES, time_format: '24h', high_contrast: true });
   });
+
+  it('trae lo elegido en otro equipo y lo deja en la sesión guardada', () => {
+    service.beginSync()({ page_size: 50, time_format: '24h' });
+    const reading = { ...DEFAULT_READING_PREFERENCES, page_size: 50 as const, time_format: '24h' as const };
+    expect(panelReading()).toEqual(reading);
+    expect(service.isFactory()).toBeFalse();
+    expect(dispatch).toHaveBeenCalledWith(readingPreferencesSynced({ reading }));
+  });
+
+  it('si se eligió algo aquí mientras llegaba la respuesta, manda lo de aquí', async () => {
+    const sync = service.beginSync();
+    service.save({ density: 'compact' }).subscribe();
+    await next();
+    request().flush({ success: true, data: { reading: { density: 'compact' } } });
+    sync({ density: 'comfortable' });
+    expect(service.preferences().density).toBe('compact');
+  });
+
+  it('refresh pide los ajustes a la cuenta; si falla, no cambia nada', () => {
+    const settings = () => http.expectOne((r) => r.method === 'GET' && r.url.endsWith('/auth/settings'));
+    service.refresh();
+    settings().flush({ success: true, data: { config: { reading: { high_contrast: true } } } });
+    expect(service.preferences().high_contrast).toBeTrue();
+    service.refresh();
+    settings().flush(null, { status: 500, statusText: 'x' });
+    expect(service.preferences().high_contrast).toBeTrue();
+  });
 });

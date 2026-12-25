@@ -130,7 +130,7 @@ export function verificationMessage(v: WorkflowAuditVerification): string {
           </p>
         } @else {
           <div class="hidden overflow-x-auto md:block">
-            <table class="w-full text-sm" data-testid="audit-table">
+            <table class="panel-list-table w-full text-sm" data-testid="audit-table">
               <thead>
                 <tr class="border-b border-border text-left text-text-secondary">
                   <th class="px-2 py-2">Fecha</th>

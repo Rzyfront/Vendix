@@ -1,4 +1,4 @@
-import { signal } from '@angular/core';
+import { effect, signal, untracked } from '@angular/core';
 
 /**
  * QUI-1395 · «Lectura y listas»: cómo prefiere leer el panel cada persona.
@@ -56,6 +56,21 @@ export function normalizeReading(value: unknown): ReadingPreferences {
 export function initialPageSize(own: number, max = 100): number {
   const chosen = panelReading().page_size;
   return chosen === null ? own : Math.min(chosen, max);
+}
+
+/**
+ * Recarga la lista abierta cuando la persona cambia la cantidad por página, para
+ * las que la leen en cada consulta. Va en el constructor de la pantalla: solo
+ * recarga mientras esté abierta.
+ */
+export function reloadOnPageSizeChange(reload: () => void): void {
+  let current = panelReading().page_size;
+  effect(() => {
+    const next = panelReading().page_size;
+    if (next === current) return;
+    current = next;
+    untracked(reload);
+  });
 }
 
 /**
@@ -122,8 +137,12 @@ const NAMED_FORMATS: Readonly<Record<string, string>> = {
 export function panelDateFormat(format: string): string {
   const chosen = panelReading().time_format;
   if (!chosen) return format;
+  if (chosen === '24h') {
+    const pattern = NAMED_FORMATS[format] ?? format;
+    // Solo si lleva hora: `shortDate` también tiene «h» y es un nombre, no un patrón.
+    if (!/h:mm/.test(pattern)) return format;
+    return pattern.replace(/hh?(?=:mm)/g, 'HH').replace(/\s*\ba\b/g, '');
+  }
   // Los formatos con nombre ya salen de 12.
-  const pattern = chosen === '24h' ? (NAMED_FORMATS[format] ?? format) : format;
-  if (chosen === '24h') return pattern.replace(/hh?/g, 'HH').replace(/\s*\ba\b/g, '');
-  return pattern.replace(/HH?(:mm(?::ss)?)/g, 'h$1 a');
+  return format.replace(/HH?(:mm(?::ss)?)/g, 'h$1 a');
 }

@@ -497,7 +497,9 @@ export class StoreDeliveryLayoutComponent {
   constructor() {
     // QUI-1229: tamaño de la interfaz elegido por el usuario, solo en el panel.
     inject(UiScaleService).applyWhile(this.destroyRef);
-    inject(ReadingPreferencesService).applyWhile(this.destroyRef);
+    const reading = inject(ReadingPreferencesService);
+    reading.applyWhile(this.destroyRef);
+    reading.refresh();
 
     // Hidrata "mi ruta" al montar la cáscara (idempotente).
     this.activeRouteStore.resolve();

@@ -1,4 +1,9 @@
-import { provideZonelessChangeDetection } from '@angular/core';
+import {
+  EnvironmentInjector,
+  createEnvironmentInjector,
+  provideZonelessChangeDetection,
+  runInInjectionContext,
+} from '@angular/core';
 import { DatePipe } from '@angular/common';
 import { TestBed } from '@angular/core/testing';
 
@@ -10,6 +15,7 @@ import {
   initialPageSize,
   normalizeReading,
   pageSizeOptions,
+  reloadOnPageSizeChange,
   panelClock,
   panelDateFormat,
   panelHour,
@@ -37,6 +43,24 @@ describe('Lectura del panel (QUI-1395)', () => {
     expect(initialPageSize(15, 50)).toBe(50);
     expect(pageSizeOptions([10, 20, 50, 100], 25)).toEqual([10, 20, 25, 50, 100]);
     expect(pageSizeOptions([10, 20, 50, 100], 50)).toEqual([10, 20, 50, 100]);
+  });
+
+  it('la lista abierta se recarga solo cuando cambia la cantidad, y no después de cerrarla', () => {
+    TestBed.configureTestingModule({ providers: [provideZonelessChangeDetection()] });
+    const reload = jasmine.createSpy('reload');
+    const screen = createEnvironmentInjector([], TestBed.inject(EnvironmentInjector));
+    runInInjectionContext(screen, () => reloadOnPageSizeChange(reload));
+    TestBed.tick();
+    choose({ time_format: '24h' });
+    TestBed.tick();
+    expect(reload).not.toHaveBeenCalled();
+    choose({ time_format: '24h', page_size: 50 });
+    TestBed.tick();
+    expect(reload).toHaveBeenCalledTimes(1);
+    screen.destroy();
+    choose({ page_size: 10 });
+    TestBed.tick();
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 
   it('sin elección las opciones de hora son las mismas', () => {
@@ -67,6 +91,9 @@ describe('Lectura del panel (QUI-1395)', () => {
     choose({ time_format: '24h' });
     expect(panelDateFormat('short')).toBe('M/d/yy, HH:mm');
     expect(panelDateFormat('d MMM y, h:mm a')).toBe('d MMM y, HH:mm');
+    for (const format of ['shortDate', 'mediumDate', 'longDate', 'fullDate', 'dd/MM/yyyy', 'dd/MM/yyyy HH:mm']) {
+      expect(panelDateFormat(format)).toBe(format);
+    }
     choose({ time_format: '12h' });
     expect(panelDateFormat('HH:mm:ss')).toBe('h:mm:ss a');
     expect(panelDateFormat('dd/MM/yyyy HH:mm')).toBe('dd/MM/yyyy h:mm a');
@@ -101,6 +128,8 @@ describe('Lectura del panel (QUI-1395)', () => {
     expect(pipe.transform(null, 'short')).toBeNull();
     choose({ time_format: '24h' });
     expect(pipe.transform(at, 'short')).toBe('12/10/26, 14:30');
+    expect(pipe.transform(at, 'shortDate')).toBe('12/10/26');
+    expect(pipe.transform(at, 'mediumDate')).toBe('Dec 10, 2026');
     choose({ time_format: '12h' });
     expect(pipe.transform(at, 'dd/MM/yyyy HH:mm')).toBe('10/12/2026 2:30 PM');
   });

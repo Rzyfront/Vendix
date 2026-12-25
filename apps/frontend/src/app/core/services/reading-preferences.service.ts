@@ -40,6 +40,8 @@ export class ReadingPreferencesService {
   private readonly chosen = signal<ReadingPreferences>(this.confirmed);
   private activeLayouts = 0;
   private pending = 0;
+  /** Cuántas veces se ha elegido algo en esta sesión. */
+  private choices = 0;
   private readonly saves = new Subject<PendingSave>();
 
   /** Lo elegido: se ve al instante, antes de que responda la cuenta. */
@@ -73,11 +75,40 @@ export class ReadingPreferencesService {
     if (this.pending === 0) this.show(this.confirmed);
   }
 
+  /**
+   * Antes de pedir los ajustes a la cuenta; con la respuesta se llama a lo que
+   * devuelve, y queda al día lo elegido en otro equipo. Si mientras tanto se
+   * eligió algo aquí, esa respuesta ya es vieja y se ignora.
+   */
+  beginSync(): (value: unknown) => void {
+    const at = this.choices;
+    return (value) => {
+      if (at !== this.choices) return;
+      this.setSaved(value);
+      this.store.dispatch(readingPreferencesSynced({ reading: this.confirmed }));
+    };
+  }
+
+  /** Para el panel sin menú del usuario, que es quien pide los ajustes en los demás. */
+  refresh(): void {
+    const sync = this.beginSync();
+    this.http
+      .get<{ data?: { config?: { reading?: unknown } } | null }>(`${environment.apiUrl}/auth/settings`)
+      .subscribe({
+        next: ({ data }) => {
+          if (data?.config) sync(data.config.reading);
+        },
+        // Sin respuesta sigue lo guardado en este equipo.
+        error: () => undefined,
+      });
+  }
+
   /** Aplica y guarda solo lo que cambia. Si falla, vuelve a lo guardado. */
   save(changes: Partial<ReadingPreferences>): Observable<ReadingPreferences> {
     const done = new Subject<ReadingPreferences>();
     return defer(() => {
       this.pending += 1;
+      this.choices += 1;
       this.show({ ...this.chosen(), ...changes });
       // Tras devolver `done`, para que quien llama ya esté escuchando.
       queueMicrotask(() => this.saves.next({ changes, done }));

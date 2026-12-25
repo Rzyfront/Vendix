@@ -45,7 +45,7 @@ import {
     selectProfileTemplatesError,
     selectProfileTemplatesLoading,
 } from '../../state/selectors/invoice-profile.selectors';
-import { panelHour } from '../../../../../../shared/utils/panel-reading.util';
+import { panelHour, reloadOnPageSizeChange } from '../../../../../../shared/utils/panel-reading.util';
 
 /**
  * Qué plantilla DIAN se recomienda según la industria de la tienda.
@@ -1041,6 +1041,7 @@ export class InvoiceProfilesPageComponent {
         // Carga inicial. En el constructor y no en `ngOnInit`: el componente es
         // standalone y lazy, así que se instancia cuando la ruta se activa.
         this.store.dispatch(ProfileActions.loadProfiles({}));
+        reloadOnPageSizeChange(() => this.store.dispatch(ProfileActions.loadProfiles({})));
 
         // PANEL DE SALUD F.13 — primera consulta y reconsultas.
         // El disparador es la FIRMA del listado (id:versión:estado por perfil):

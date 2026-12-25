@@ -527,6 +527,7 @@ export const authReducer = createReducer(
 
   // QUI-1395: solo cambia «Lectura y listas»; el resto de la config queda.
   on(AuthActions.readingPreferencesSynced, (state, { reading }) => {
+    if (!state.user) return state;
     const currentSettings = state.user_settings || {};
     const newState = {
       ...state,
