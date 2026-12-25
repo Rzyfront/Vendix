@@ -8,6 +8,7 @@ import {
   type StageProgress,
 } from '../contracts/imports-contract';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
+import type { ImportApplyDb } from '../apply/import-apply.repository';
 import { ImportApplyLockService } from '../apply/import-apply-lock.service';
 import {
   ImportApplyClock,
@@ -39,6 +40,8 @@ import {
   importRevertMissingPermissions,
   importRevertPages,
   importRevertRunTarget,
+  importRevertStage,
+  withImportRevertStage,
   withRevertPermissions,
   type ImportRevertCounts,
   type ImportRevertCursor,
@@ -46,6 +49,7 @@ import {
   type ImportRevertItemMark,
   type ImportRevertJobData,
   type ImportRevertPlanData,
+  type ImportRevertReopened,
   type ImportRevertRow,
   type ImportRevertRunRow,
   type ImportRevertStopCode,
@@ -264,12 +268,20 @@ export class ImportRevertRunner {
 
     // What an earlier undo left blocked or failed is tried again from zero:
     // the probes read its state from the database.
-    const again = left.filter((i) => i.revert_status !== 'pending').map((i) => i.id);
+    const again = left.filter((i) => i.revert_status !== 'pending');
     if (again.length > 0) {
+      const reopened = again.flatMap((i): ImportRevertReopened[] =>
+        i.revert_id === null || i.revert_status === 'pending'
+          ? []
+          : [{ item_id: i.id, status: i.revert_status, reason: i.revert_reason, message: i.revert_message, ref: i.revert_ref, revert_id: i.revert_id }],
+      );
+      const scope_detail = { ...revert.scope_detail, reopened: [...(revert.scope_detail.reopened ?? []), ...reopened] };
       await this.tx.run(async (tx) => {
         if (!(await this.store.isOwner(tx, run, state.jobId))) throw new ImportRevertOwnershipLostError();
-        await this.store.reopenItems(tx, run, again, revert.id);
+        await this.store.reopenItems(tx, run, again.map((i) => i.id), revert.id);
+        await this.store.updateRevert(tx, revert, ['running'], { scope_detail });
       }, IMPORT_LIMITS.tx.revertItem);
+      state.revert = { ...revert, scope_detail };
     }
 
     // Pre-pass (§9.3): read-mode probes of what is left; what this undo
@@ -392,14 +404,26 @@ export class ImportRevertRunner {
     let target: ImportRunStatus = revert.scope_detail.previous_status;
     try {
       move = await this.tx.run(async (tx) => {
+        const { reopened, ...detail } = revert.scope_detail;
+        if (stop && reopened) await this.giveBack(tx, run, reopened, now);
         const counts = { ...(await this.store.revertTally(tx, run, revert.id)), total: state.total };
         const tally = await this.store.tally(tx, run);
         target = importRevertRunTarget({
           previous: revert.scope_detail.previous_status,
           reverted_now: counts.reverted + counts.already_reverted,
-          reverted_total: tally.reverted,
           live: tally.live,
         });
+        // Before the move: the progress is only written while the run is `reverting`.
+        const nothing = counts.reverted + counts.already_reverted === 0;
+        const saved = await this.store.saveRunProgress(tx, run, withImportRevertStage(
+          state.stage,
+          importRevertStage(state, counts, {
+            status: stop && nothing ? 'failed' : 'done',
+            message: stop ? stopMessage(stop) : nothing && tally.live > 0 ? 'No se deshizo nada' : 'Deshecho',
+            finished_at: now.toISOString(),
+          }),
+        ));
+        if (!saved) throw new ImportRevertOwnershipLostError();
         const moved = await this.store.moveRun(tx, run, { status: 'reverting', job_id: state.jobId || null }, { status: target }, now);
         if (!moved) throw new ImportRevertOwnershipLostError();
         await this.store.updateRevert(tx, revert, ['queued', 'running'], {
@@ -407,17 +431,9 @@ export class ImportRevertRunner {
           counts,
           cursor: state.cursor,
           finished_at: now,
-          ...(stop ? { scope_detail: { ...revert.scope_detail, stop } } : {}),
+          ...(stop || reopened ? { scope_detail: { ...detail, ...(stop ? { stop } : {}) } } : {}),
         });
         await this.store.saveRunCounters(tx, run, { reverted: tally.reverted, blocked: tally.blocked });
-        await this.store.saveRunProgress(tx, run, [
-          ...state.stage.filter((s) => s.stage !== 'revert'),
-          revertStage(state, counts, {
-            status: stop && counts.reverted + counts.already_reverted === 0 ? 'failed' : 'done',
-            message: stop ? stopMessage(stop) : 'Deshecho',
-            finished_at: now.toISOString(),
-          }),
-        ]);
         return moved;
       }, IMPORT_LIMITS.tx.revertItem);
     } catch (error) {
@@ -438,6 +454,29 @@ export class ImportRevertRunner {
     }
     this.logger.log(`[ImportRevert] run=${run.public_id} revert=${revert.public_id} → ${target}${stop ? ` (${stop})` : ''}`);
     return target as ImportRevertOutcome;
+  }
+
+  /**
+   * A stop before reaching what was being tried again: those records keep
+   * the reason of the earlier undo, so «Reintentar los bloqueados» still
+   * finds them.
+   */
+  private async giveBack(
+    tx: ImportApplyDb,
+    run: ImportRevertRunRow,
+    reopened: readonly ImportRevertReopened[],
+    now: Date,
+  ): Promise<void> {
+    const live = await this.store.liveItems(tx, run, { ids: reopened.map((m) => m.item_id), full: false });
+    const untouched = new Set(live.filter((i) => i.revert_status === 'pending').map((i) => i.id));
+    const byRevert = new Map<number, ImportRevertItemMark[]>();
+    for (const { revert_id, ...mark } of reopened) {
+      if (!untouched.has(mark.item_id)) continue;
+      const list = byRevert.get(revert_id) ?? [];
+      list.push(mark);
+      byRevert.set(revert_id, list);
+    }
+    for (const [revertId, marks] of byRevert) await this.store.markItems(tx, run, revertId, marks, now);
   }
 
   /** Recovery: closes an undo whose job is gone for good (no live job, attempts exhausted). */
@@ -480,10 +519,10 @@ export class ImportRevertRunner {
   /** The undo's bar (§13.1): rows done of the scope, current module, ETA from the cadence. */
   private async progress(state: RevertState, target: ImportRevertItem['target'] | undefined): Promise<void> {
     try {
-      const step = state.cadence.step([
-        ...state.stage.filter((s) => s.stage !== 'revert'),
-        revertStage(state, state.counts, { status: 'running', message: 'Deshaciendo', ...(target ? { target } : {}) }),
-      ]);
+      const step = state.cadence.step(withImportRevertStage(
+        state.stage,
+        importRevertStage(state, state.counts, { status: 'running', message: 'Deshaciendo', ...(target ? { target } : {}) }),
+      ));
       state.stage = step.progress;
       if (step.persist) await this.store.saveRunProgress(this.tx.base(), state.run, state.stage);
       await this.progressPublisher?.publish(state.run, 'reverting', state.stage);
@@ -495,38 +534,13 @@ export class ImportRevertRunner {
   private async saveStage(state: RevertState, patch: Partial<StageProgress>): Promise<void> {
     try {
       const counts = await this.counts(state);
-      state.stage = [...state.stage.filter((s) => s.stage !== 'revert'), revertStage(state, counts, patch)];
+      state.stage = withImportRevertStage(state.stage, importRevertStage(state, counts, patch));
       await this.store.saveRunProgress(this.tx.base(), state.run, state.stage);
       await this.progressPublisher?.publish(state.run, 'reverting', state.stage);
     } catch (error) {
       this.logger.warn(`[ImportRevert] progress run=${state.run.public_id}: ${(error as Error)?.message ?? error}`);
     }
   }
-}
-
-function revertStage(
-  state: Pick<RevertState, 'total' | 'cursor'>,
-  counts: ImportRevertCounts,
-  patch: Partial<StageProgress>,
-): StageProgress {
-  const processed = counts.reverted + counts.already_reverted + counts.blocked + counts.failed + counts.not_applicable;
-  return {
-    stage: 'revert',
-    phase: 'revert',
-    status: 'running',
-    unit: 'rows',
-    done: Math.min(state.total, Math.max(processed, state.cursor.items_done)),
-    total: state.total,
-    counts: {
-      total: state.total,
-      processed,
-      created: 0,
-      updated: counts.reverted + counts.already_reverted,
-      failed: counts.failed,
-      skipped: counts.blocked + counts.not_applicable,
-    },
-    ...patch,
-  };
 }
 
 function stopMessage(stop: ImportRevertStopCode): string {

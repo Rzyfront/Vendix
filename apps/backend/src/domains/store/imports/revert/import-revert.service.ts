@@ -72,6 +72,7 @@ import {
 import type { ImportRunMove } from '../runs/import-run-hooks';
 import { importRunDetailUrl } from '../runs/import-run-outcomes.service';
 import { importRowLocation, rowNumberOfRef } from '../reports/import-report-cells';
+import { importCanReadTarget } from '../reports/import-report-permissions';
 import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
 import {
   PROBE_VARIANT_ENTITY,
@@ -200,7 +201,17 @@ export interface ImportRevertScopeDetail {
   reason?: 'replaced';
   /** Why the undo stopped without finishing its scope. */
   stop?: ImportRevertStopCode;
+  /** Rows of a cut load nobody could recognise when it started: they stay, to check by hand. */
+  unrecognised?: number;
+  /**
+   * What an earlier undo had decided on the records this one tries again,
+   * while it runs: if it stops before reaching them, they get it back.
+   */
+  reopened?: ImportRevertReopened[];
 }
+
+/** Codes and ids only, like the rest of `scope_detail`. */
+export type ImportRevertReopened = ImportRevertItemMark & { revert_id: number };
 
 export type ImportRevertStopCode =
   | 'forbidden'
@@ -826,6 +837,22 @@ export function importRevertUnits(
   return units.sort((a, b) => b.rank - a.rank || maxId(b) - maxId(a));
 }
 
+/** Seconds a record adds to the transaction of its group, over the base of one item. */
+const GROUP_ITEM_MS = 1_000;
+
+/**
+ * Time of a unit's transaction: a product with many sizes falls whole with
+ * its stock, so its time grows with its records (up to the one of a table).
+ */
+export function importRevertTxOptions(unit: Pick<ImportRevertUnit, 'items' | 'kind'>): ImportTransactionOptions {
+  const { accountingTable, revertItem } = IMPORT_LIMITS.tx;
+  if (unit.kind === 'target') return accountingTable;
+  return {
+    ...revertItem,
+    timeout: Math.min(accountingTable.timeout, revertItem.timeout + (unit.items.length - 1) * GROUP_ITEM_MS),
+  };
+}
+
 /** Units cut in pages of about `size` items (a unit is never split). */
 export function importRevertPages(units: readonly ImportRevertUnit[], size: number): ImportRevertUnit[][] {
   const pages: ImportRevertUnit[][] = [];
@@ -848,10 +875,10 @@ export function importRevertPages(units: readonly ImportRevertUnit[], size: numb
 export function importRevertRunTarget(input: {
   previous: ImportRunStatus;
   reverted_now: number;
-  reverted_total: number;
   live: number;
 }): ImportRunStatus {
-  if (input.live === 0 && input.reverted_total > 0) return 'reverted';
+  // Nothing alive (§9.5): also when somebody had already deleted all of it by hand.
+  if (input.live === 0) return 'reverted';
   if (input.reverted_now > 0 || input.previous === 'partially_reverted') return 'partially_reverted';
   return input.previous;
 }
@@ -866,6 +893,42 @@ export function importRevertFinalStatus(
   if (counts.blocked + counts.failed > 0 || stop) return 'partial';
   return 'completed';
 }
+
+/** The undo's bar (§13.1): records done of the scope. */
+export function importRevertStage(
+  state: { total: number; cursor: ImportRevertCursor | null },
+  counts: ImportRevertCounts,
+  patch: Partial<StageProgress>,
+): StageProgress {
+  const processed = counts.reverted + counts.already_reverted + counts.blocked + counts.failed + counts.not_applicable;
+  return {
+    stage: 'revert',
+    phase: 'revert',
+    status: 'running',
+    unit: 'rows',
+    done: Math.min(state.total, Math.max(processed, state.cursor?.items_done ?? 0)),
+    total: state.total,
+    counts: {
+      total: state.total,
+      processed,
+      created: 0,
+      updated: counts.reverted + counts.already_reverted,
+      failed: counts.failed,
+      skipped: counts.blocked + counts.not_applicable,
+    },
+    ...patch,
+  };
+}
+
+/**
+ * The stages of the run with `stage` as the bar of its undo. The one of an
+ * earlier undo goes, and so does one a dead load left `running`: only the
+ * undo works now.
+ */
+export const withImportRevertStage = (progress: readonly StageProgress[], stage: StageProgress): StageProgress[] => [
+  ...progress.filter((s) => s.stage !== 'revert' && s.status !== 'running'),
+  stage,
+];
 
 /**
  * The instant the handlers see: an undo that started before `undo_until`
@@ -884,22 +947,23 @@ export function importRevertEffectiveNow(
   return now;
 }
 
-const BLOCK_LABELS: Readonly<Record<RevertBlockReason, string>> = {
-  used_downstream: 'en uso',
-  changed_after_import: 'modificados después',
-  window_expired: 'fuera de plazo',
-  period_closed: 'periodo cerrado',
-  payroll_settled: 'nómina liquidada',
-  user_logged_in_after_import: 'ya ingresaron',
-  not_found: 'ya no existen',
-  already_reverted: 'ya deshechos',
-  stock_moved_after: 'con movimientos posteriores',
-  cost_layer_consumed: 'costo ya consumido',
-  entry_reconciled: 'conciliados',
-  entry_pending: 'asiento pendiente',
-  declaration_presented: 'declaración presentada',
-  payment_registered: 'con pagos',
-  approval_required: 'requieren aprobación',
+/** Short reasons of the summary line: `[one, several]`. */
+const BLOCK_LABELS: Readonly<Record<RevertBlockReason, readonly [string, string]>> = {
+  used_downstream: ['en uso', 'en uso'],
+  changed_after_import: ['modificado después', 'modificados después'],
+  window_expired: ['fuera de plazo', 'fuera de plazo'],
+  period_closed: ['periodo cerrado', 'periodo cerrado'],
+  payroll_settled: ['nómina liquidada', 'nómina liquidada'],
+  user_logged_in_after_import: ['ya ingresó', 'ya ingresaron'],
+  not_found: ['ya no existe', 'ya no existen'],
+  already_reverted: ['ya deshecho', 'ya deshechos'],
+  stock_moved_after: ['con movimientos posteriores', 'con movimientos posteriores'],
+  cost_layer_consumed: ['costo ya consumido', 'costo ya consumido'],
+  entry_reconciled: ['conciliado', 'conciliados'],
+  entry_pending: ['asiento pendiente', 'asiento pendiente'],
+  declaration_presented: ['declaración presentada', 'declaración presentada'],
+  payment_registered: ['con pagos', 'con pagos'],
+  approval_required: ['requiere aprobación', 'requieren aprobación'],
 };
 
 /** Tables whose reference means «vendido» (orders and their lines). */
@@ -908,9 +972,10 @@ const SALE_REF_TABLES = new Set(['orders', 'order_items', 'sales', 'pos_sales'])
 /** Short reason of a blocked item for the summary line. */
 export function importRevertBlockLabel(
   block: Pick<LaterActivity, 'reason' | 'ref'>,
+  one = false,
 ): string {
-  if (block.ref && SALE_REF_TABLES.has(block.ref.ref_table)) return 'ya vendidos';
-  return BLOCK_LABELS[block.reason] ?? 'bloqueados';
+  if (block.ref && SALE_REF_TABLES.has(block.ref.ref_table)) return one ? 'ya vendido' : 'ya vendidos';
+  return BLOCK_LABELS[block.reason]?.[one ? 0 : 1] ?? (one ? 'bloqueado' : 'bloqueados');
 }
 
 /** «Se desharán 398 · 14 bloqueados (ya vendidos)» (§14.4, the preview's headline). */
@@ -926,7 +991,7 @@ export function importRevertPreviewSummary(
   if (preview.blocked_total === 0) return `${head}${rest}`;
   const tally = new Map<string, number>();
   for (const block of blocks) {
-    const label = importRevertBlockLabel(block);
+    const label = importRevertBlockLabel(block, preview.blocked_total === 1);
     tally.set(label, (tally.get(label) ?? 0) + 1);
   }
   const labels = [...tally.entries()]
@@ -1203,7 +1268,8 @@ export abstract class ImportRevertStore {
     run: ImportRevertRunRow,
     revertId: number,
   ): Promise<Omit<ImportRevertCounts, 'total'>>;
-  abstract saveRunProgress(db: ImportApplyDb, run: ImportRevertRunRow, progress: StageProgress[]): Promise<void>;
+  /** Only while the run is `reverting`: `false` when it was not (nothing saved). */
+  abstract saveRunProgress(db: ImportApplyDb, run: ImportRevertRunRow, progress: StageProgress[]): Promise<boolean>;
   abstract saveRunCounters(db: ImportApplyDb, run: ImportRevertRunRow, counters: { reverted: number; blocked: number }): Promise<void>;
   abstract saveRevertApproval(db: ImportApplyDb, run: ImportRevertRunRow, approval: Record<string, unknown>): Promise<void>;
   /**
@@ -1386,7 +1452,7 @@ export class ImportRevertEngine {
    * owner and infrastructure errors while recording the outcome propagate.
    */
   async revertUnit(unit: ImportRevertUnit, c: ImportRevertUnitContext): Promise<ImportRevertItemMark[]> {
-    const options = unit.kind === 'target' ? IMPORT_LIMITS.tx.accountingTable : IMPORT_LIMITS.tx.revertItem;
+    const options = importRevertTxOptions(unit);
     const backoff = IMPORT_LIMITS.p2034Backoff;
     try {
       return await withEntryReversalRetry(
@@ -1623,6 +1689,10 @@ export interface ImportRevertView {
   started_at: string | null;
   finished_at: string | null;
   run_status: ImportRunStatus;
+  /** Why it stopped before finishing its scope; `null` when it did not. */
+  stop: ImportRevertStopCode | null;
+  /** Rows of a cut load whose record we could not recognise: they stay, to check by hand. */
+  unrecognised: number;
 }
 
 /** Outcome of `revertItemsInTx`. */
@@ -1768,7 +1838,7 @@ export class ImportRevertService {
         return {
           file_name: table?.file_name ?? '',
           locator: importRowLocation(null, table?.locator ?? null, rowNumberOfRef(item?.row_ref ?? null)),
-          label: itemLabel(item, byId.get(b.item_id)?.target),
+          label: itemLabel(item, byId.get(b.item_id)?.target, caller),
           revert_reason: b.reason,
           ...(b.effect_kind ? { effect_kind: b.effect_kind as EffectKind } : {}),
         };
@@ -1799,18 +1869,23 @@ export class ImportRevertService {
     const now = new Date(this.clock.now());
     const revertPublicId = randomUUID();
     const jobId = importRevertJobId(revertPublicId, 'start', now.getTime());
-    const create = async (tx: ImportApplyDb, planned: PlannedStart): Promise<ImportRevertRow> => {
+    const create = async (tx: ImportApplyDb, planned: PlannedStart, unrecognised: number): Promise<ImportRevertRow> => {
       const created = await this.store.createRevert(tx, run, {
         public_id: revertPublicId,
         user_id: caller.user_id,
         scope: normalized.scope,
-        scope_detail: planned.detail,
+        scope_detail: { ...planned.detail, ...(unrecognised > 0 ? { unrecognised } : {}) },
         status: 'queued',
         counts: emptyCounts(planned.total),
         started_at: now,
       });
       const moved = await this.store.moveRun(tx, run, { status: run.status, job_id: null }, { status: 'reverting', job_id: jobId }, now);
       if (!moved) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
+      // The bar of an earlier undo ended as «Deshecho»: this one starts from zero.
+      await this.store.saveRunProgress(tx, run, withImportRevertStage(
+        run.stage_progress,
+        importRevertStage({ total: planned.total, cursor: null }, created.counts, { status: 'pending' }),
+      ));
       return created;
     };
     let revert: ImportRevertRow;
@@ -1819,12 +1894,14 @@ export class ImportRevertService {
       // time waits for the lock and then finds the run being undone.
       revert = await this.tx.run(async (tx) => {
         if (!(await this.store.lockRun(tx, run))) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
-        await this.adopt(tx, run, caller, true);
-        return create(tx, await this.planStart(tx, run, normalized, caller));
+        const failed = await this.interrupted.toCheck(tx, run.store_id, run.id);
+        const { unrecognised } = await this.adopt(tx, run, caller, true);
+        return create(tx, await this.planStart(tx, run, normalized, caller), unrecognised + failed);
       }, IMPORT_LIMITS.tx.accountingTable);
     } else {
       const planned = await this.planStart(base, run, normalized, caller);
-      revert = await this.tx.run((tx) => create(tx, planned), IMPORT_LIMITS.tx.revertItem);
+      const failed = await this.interrupted.toCheck(base, run.store_id, run.id);
+      revert = await this.tx.run((tx) => create(tx, planned, failed), IMPORT_LIMITS.tx.revertItem);
     }
     const detail = revert.scope_detail;
 
@@ -1854,6 +1931,7 @@ export class ImportRevertService {
         finished_at: back,
         scope_detail: { ...detail, stop: 'enqueue_failed' },
       });
+      await this.store.saveRunProgress(this.tx.base(), run, run.stage_progress);
       await this.store.moveRun(this.tx.base(), run, { status: 'reverting', job_id: jobId }, { status: run.status }, back);
       throw new VendixHttpException(
         ErrorCodes.IMPORT_RUN_ENQUEUE_FAILED,
@@ -2302,6 +2380,8 @@ export class ImportRevertService {
       started_at: revert.started_at ? revert.started_at.toISOString() : null,
       finished_at: revert.finished_at ? revert.finished_at.toISOString() : null,
       run_status: runStatus,
+      stop: revert.scope_detail.stop ?? null,
+      unrecognised: revert.scope_detail.unrecognised ?? 0,
     };
   }
 }
@@ -2370,10 +2450,18 @@ export function normalizeRequest(request: ImportRevertRequest): ImportRevertRequ
 
 const LABEL_FIELDS = ['name', 'sku', 'code', 'account_code', 'document_number', 'number', 'email', 'title'];
 
-/** Readable label of an item: its name (or code) as loaded, else module + id. */
-function itemLabel(item: ImportRunItem | undefined, target: ImportTargetKey | undefined): string {
+/**
+ * Readable label of an item: its name (or code) as loaded, else module + id.
+ * The name only for who may read that module, like the downloads (§11.1).
+ */
+function itemLabel(
+  item: ImportRunItem | undefined,
+  target: ImportTargetKey | undefined,
+  { granted }: Pick<Caller, 'granted'>,
+): string {
   if (!item) return '';
-  const source = item.after ?? item.before ?? null;
+  const readable = importCanReadTarget(target, granted === 'all' ? [] : granted, granted === 'all');
+  const source = readable ? (item.after ?? item.before ?? null) : null;
   for (const field of LABEL_FIELDS) {
     const value = source?.[field];
     if (typeof value === 'string' && value.trim()) return value.trim().slice(0, 120);
@@ -3007,11 +3095,12 @@ export class PrismaImportRevertStore extends ImportRevertStore {
     };
   }
 
-  async saveRunProgress(db: ImportApplyDb, run: ImportRevertRunRow, progress: StageProgress[]): Promise<void> {
-    await db.import_runs.updateMany({
+  async saveRunProgress(db: ImportApplyDb, run: ImportRevertRunRow, progress: StageProgress[]): Promise<boolean> {
+    const saved = await db.import_runs.updateMany({
       where: tenantWhere(storeScope(run.store_id), { id: run.id, status: 'reverting' }),
       data: { stage_progress: progress as unknown as Prisma.InputJsonValue },
     });
+    return saved.count > 0;
   }
 
   async saveRunCounters(db: ImportApplyDb, run: ImportRevertRunRow, counters: { reverted: number; blocked: number }): Promise<void> {

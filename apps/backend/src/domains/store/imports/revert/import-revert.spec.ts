@@ -21,7 +21,7 @@ import {
   type LaterActivity,
   type RevertOutcome,
 } from '../contracts/imports-contract';
-import { IMPORT_ENABLED_SCOPE, type ImportTransactionOptions } from '../contracts/import-decisions';
+import { IMPORT_ENABLED_SCOPE, IMPORT_LIMITS, type ImportTransactionOptions } from '../contracts/import-decisions';
 import type { RevertCtx } from '../contracts/import-target-handler.types';
 import { ImportApplyLockService } from '../apply/import-apply-lock.service';
 import { FakeClock, FakeRedis, FixedPermissions, ManualSignals } from '../apply/import-apply.fakes-spec';
@@ -61,7 +61,7 @@ import {
   type ImportRevertTableInfo,
   type ImportRevertTxCtx,
 } from './import-revert.service';
-import { ImportRevertRecovery, ImportRevertRunner, type ImportRevertOutcome } from './import-revert.runner';
+import { IMPORT_REVERT_MAX_ATTEMPTS, ImportRevertRecovery, ImportRevertRunner, type ImportRevertOutcome } from './import-revert.runner';
 
 const STORE = 7;
 const ORG = 3;
@@ -313,7 +313,9 @@ class MemoryRevertStore extends ImportRevertStore {
 
   async saveRunProgress(_db: ImportApplyDb, run: ImportRevertRunRow, progress: ImportRevertRunRow['stage_progress']) {
     const row = this.state.runs.get(run.id);
-    if (row && row.status === 'reverting') row.stage_progress = structuredClone(progress);
+    if (row?.status !== 'reverting') return false;
+    row.stage_progress = structuredClone(progress);
+    return true;
   }
 
   async saveRunCounters(_db: ImportApplyDb, run: ImportRevertRunRow, counters: { reverted: number; blocked: number }) {
@@ -369,8 +371,11 @@ class MemoryTransactions extends ImportRevertTransactions {
   base(): ImportApplyDb {
     return DB;
   }
-  serializable<T>(fn: (tx: ImportApplyDb) => Promise<T>, _options: ImportTransactionOptions): Promise<T> {
+  /** Timeout of each unit's transaction. */
+  readonly timeouts: number[] = [];
+  serializable<T>(fn: (tx: ImportApplyDb) => Promise<T>, options: ImportTransactionOptions): Promise<T> {
     this.serializableCalls += 1;
+    this.timeouts.push(options.timeout);
     return this.atomic(fn);
   }
   run<T>(fn: (tx: ImportApplyDb) => Promise<T>, _options: ImportTransactionOptions): Promise<T> {
@@ -768,7 +773,21 @@ describe('preview (§9.5 «Vista previa», read mode)', () => {
     expect(
       importRevertPreviewSummary({ to_revert: 3, blocked_total: 1 }, [{ reason: 'period_closed' }]),
     ).toBe('Se desharán 3 · 1 bloqueado (periodo cerrado)');
+    const sold = { reason: 'used_downstream', ref: { ref_table: 'orders', ref_id: 1 } } as const;
+    expect(importRevertPreviewSummary({ to_revert: 0, blocked_total: 1 }, [sold])).toBe('Se desharán 0 · 1 bloqueado (ya vendido)');
     expect(importRevertPreviewSummary({ to_revert: 5, blocked_total: 0 }, [])).toBe('Se desharán 5');
+  });
+
+  it('names a blocked record only to who may read its module (§11.1)', async () => {
+    const h = new Harness();
+    h.addRun();
+    h.addItem(h.table('employees'), 1, 'employees', 40, { after: { name: 'Ana Pérez', email: 'ana@tienda.co' } });
+    h.handler('employees').blocked.set(1, { reason: 'changed_after_import' });
+    const labels = async (permissions: string[]) =>
+      (await h.as({ permissions }, () => h.service.preview(RUN_UUID, { scope: 'all' }))).preview.blocked.map((b) => b.label);
+
+    expect(await labels([IMPORT_PERMISSIONS.revert])).toEqual(['Empleados #40']);
+    expect(await labels([IMPORT_PERMISSIONS.revert, 'store:payroll:employees:read'])).toEqual(['Ana Pérez']);
   });
 
   it('the adjustment item behind the approval gate returns approval_required (SP21)', async () => {
@@ -792,7 +811,7 @@ describe('preview (§9.5 «Vista previa», read mode)', () => {
     const first = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }));
     expect(first.preview.blocked[0].revert_reason).toBe('approval_required');
     expect(first.preview.approval).toEqual({ required: 1, requested: 0, approved: 0, rejected: 0, pending: 0 });
-    expect(first.summary).toBe('Se desharán 1 · 1 bloqueado (requieren aprobación)');
+    expect(first.summary).toBe('Se desharán 1 · 1 bloqueado (requiere aprobación)');
 
     // «Solicitar aprobación de la reversión».
     expect(await h.admin(() => h.service.requestApproval(RUN_UUID))).toEqual({ required: 1, approved: 0, rejected: 0, pending: 1 });
@@ -1316,6 +1335,99 @@ describe('job: transactions, retries and pages', () => {
   });
 });
 
+// ─── Result and reason (§9.5 «Progreso» and «Fallos») ───────────────────────
+
+describe('what is left written when the undo ends', () => {
+  const bars = (h: Harness) => h.store.run().stage_progress.filter((s) => s.stage === 'revert');
+  const viewOf = (h: Harness) => h.admin(() => h.service.status(RUN_UUID, lastRevert(h).public_id));
+  const apply = { stage: 'apply', phase: 'apply', unit: 'rows', done: 3, total: 3 } as const;
+
+  it('the bar ends as done with its counts, without `stop`; a load that died does not stay «running» next to it', async () => {
+    const h = new Harness();
+    h.addRun({ stage_progress: [{ ...apply, status: 'running' }] });
+    const customers = h.table('customers');
+    h.addItem(customers, 1, 'customers', 1);
+    h.addItem(customers, 2, 'customers', 2);
+    h.handler('customers').blocked.set(2, { reason: 'changed_after_import' });
+
+    expect(await h.undo({ scope: 'all' })).toBe('partially_reverted');
+    expect(h.store.run().stage_progress).toEqual([
+      expect.objectContaining({
+        stage: 'revert', status: 'done', message: 'Deshecho', done: 2, total: 2,
+        counts: expect.objectContaining({ processed: 2, updated: 1, skipped: 1 }),
+      }),
+    ]);
+    expect(await viewOf(h)).toMatchObject({ status: 'partial', run_status: 'partially_reverted', stop: null });
+
+    // A second undo starts its bar from zero, and keeps the load that did finish.
+    h.store.run().stage_progress.unshift({ ...apply, status: 'done' });
+    await h.admin(() => h.service.start(RUN_UUID, { scope: 'all', retry: 'blocked' }));
+    expect(h.store.run().stage_progress.map((s) => [s.stage, s.status, s.done])).toEqual([['apply', 'done', 3], ['revert', 'pending', 0]]);
+  });
+
+  it('the store stays busy for an hour: the run goes back and the API says why', async () => {
+    const h = new Harness();
+    h.addRun();
+    h.addItem(h.table('customers'), 1, 'customers', 1);
+    await h.locks.acquireAll('a-load', h.locks.keysFor([{ store_id: STORE, targets: ['customers'] }]));
+    await h.admin(() => h.service.start(RUN_UUID, { scope: 'all' }));
+    h.queue.jobs[0].data.queued_attempts = IMPORT_LIMITS.queuedMaxAttempts - 1;
+
+    expect(await h.drain()).toBe('completed');
+    expect(bars(h)).toEqual([
+      expect.objectContaining({ status: 'failed', message: 'No se pudo iniciar: otra operación ocupa la tienda' }),
+    ]);
+    expect(await viewOf(h)).toMatchObject({ status: 'failed', run_status: 'completed', stop: 'lock_wait_exhausted' });
+  });
+
+  it('nothing undone and all blocked: the bar does not say «Deshecho»', async () => {
+    const h = new Harness();
+    h.addRun();
+    h.addItem(h.table('customers'), 1, 'customers', 1);
+    h.handler('customers').blocked.set(1, { reason: 'changed_after_import' });
+    expect(await h.undo({ scope: 'all' })).toBe('completed');
+    expect(bars(h)).toEqual([expect.objectContaining({ status: 'done', message: 'No se deshizo nada' })]);
+  });
+
+  it('a stop before reaching what was tried again gives back its reason; what it did reach keeps the new one', async () => {
+    const h = new Harness();
+    h.addRun();
+    const customers = h.table('customers');
+    for (let id = 1; id <= 501; id++) h.addItem(customers, id, 'customers', id);
+    const handler = h.handler('customers');
+    for (const id of [1, 501]) handler.blocked.set(id, { reason: 'changed_after_import' });
+    for (let id = 2; id <= 500; id++) handler.blocked.set(id, { reason: 'payment_registered' });
+    expect(await h.undo({ scope: 'all' })).toBe('completed');
+    const first = lastRevert(h).id;
+
+    handler.blocked.clear();
+    handler.blocked.set(501, { reason: 'used_downstream' });
+    // Pages: 502 and 500 down to 2, then 1. Another operation takes the store after the first one.
+    h.addItem(customers, 502, 'customers', 502);
+    const renew = jest.spyOn(h.locks, 'renewAll').mockResolvedValue(1);
+    expect(await h.undo({ scope: 'all' })).toBe('partially_reverted');
+    renew.mockRestore();
+
+    expect(h.statuses([501, 1])).toEqual(['501:blocked/used_downstream', '1:blocked/changed_after_import']);
+    expect(h.store.item(1).revert_id).toBe(first);
+    expect(lastRevert(h).scope_detail).toMatchObject({ stop: 'lock_lost' });
+    expect(lastRevert(h).scope_detail).not.toHaveProperty('reopened');
+    // «Reintentar los bloqueados» still finds it.
+    handler.blocked.clear();
+    expect(await h.undo({ scope: 'all', retry: 'blocked' })).toBe('reverted');
+  });
+
+  it('a queue that cannot take the job leaves the bar as it was', async () => {
+    const h = new Harness();
+    h.addRun({ stage_progress: [{ ...apply, status: 'done' }] });
+    h.addItem(h.table('customers'), 1, 'customers', 1);
+    h.queue.failNext = true;
+    await failure(h.admin(() => h.service.start(RUN_UUID, { scope: 'all' })));
+    expect(h.store.run().stage_progress).toEqual([{ ...apply, status: 'done' }]);
+    expect(await viewOf(h)).toMatchObject({ status: 'failed', stop: 'enqueue_failed' });
+  });
+});
+
 // ─── Window ─────────────────────────────────────────────────────────────────
 
 describe('window (D2: 7 days from completed_at)', () => {
@@ -1496,6 +1608,54 @@ describe('recovery (never reverting → failed)', () => {
     expect(await h.drain()).toBe('reverted');
     // The recovery already counted it: starting does not count it again.
     expect(lastRevert(h).attempts).toBe(1);
+  });
+
+  /** Newest first: 4 is blocked, 3 is undone and the worker dies before 2 and 1. */
+  async function halfway(h: Harness) {
+    h.addRun();
+    const customers = h.table('customers');
+    for (const id of [1, 2, 3, 4]) h.addItem(customers, id, 'customers', id);
+    const handler = h.handler('customers');
+    handler.blocked.set(4, { reason: 'changed_after_import' });
+    await h.admin(() => h.service.start(RUN_UUID, { scope: 'all' }));
+    const isOwner = h.store.isOwner.bind(h.store);
+    handler.onRevert = () => {
+      h.store.isOwner = async () => {
+        throw new Error('worker killed');
+      };
+    };
+    const { data, jobId } = h.queue.jobs[0];
+    await expect(h.runner.execute(data, jobId)).rejects.toThrow('worker killed');
+    h.store.isOwner = isOwner;
+    handler.onRevert = undefined;
+    expect(h.statuses([1, 2, 3, 4])).toEqual(['1:pending', '2:pending', '3:reverted', '4:blocked/changed_after_import']);
+    return handler;
+  }
+  const recover = async (h: Harness) => {
+    h.clock.advance(5 * 60_000);
+    await new ImportRevertRecovery(h.runner, h.store, h.tx, h.queue, new MissingJobs(), h.clock).recover(new Date(h.clock.now()));
+  };
+
+  it('a job that dies halfway is resumed by another one: nothing twice, what was blocked is kept', async () => {
+    const h = new Harness();
+    const handler = await halfway(h);
+    await recover(h);
+    expect(h.queue.jobs[1].data.kind).toBe('chain');
+    expect(await h.drain()).toBe('partially_reverted');
+    expect(handler.calls.flatMap((c) => c.ids)).toEqual([3, 2, 1]);
+    expect(h.statuses([1, 2, 3, 4])).toEqual(['1:reverted', '2:reverted', '3:reverted', '4:blocked/changed_after_import']);
+    expect(lastRevert(h)).toMatchObject({ status: 'partial', counts: { total: 4, reverted: 3, blocked: 1 } });
+  });
+
+  it('attempts exhausted: it closes with what it did, and says why', async () => {
+    const h = new Harness();
+    await halfway(h);
+    h.store.state.reverts.get(lastRevert(h).id)!.attempts = IMPORT_REVERT_MAX_ATTEMPTS;
+    await recover(h);
+    expect(h.queue.jobs).toHaveLength(1);
+    expect(h.store.run().status).toBe('partially_reverted');
+    expect(lastRevert(h)).toMatchObject({ status: 'partial', counts: { reverted: 1, blocked: 1 }, scope_detail: { stop: 'abandoned' } });
+    expect(h.statuses([1, 2])).toEqual(['1:pending', '2:pending']);
   });
 });
 
@@ -1707,7 +1867,10 @@ describe('load cut in the middle of a page (§13.4, u6-26)', () => {
     const { preview, summary } = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }));
     expect(preview.unrecognised).toBe(1);
     expect(summary).toBe('Se desharán 2 · 1 para revisar');
-    expect(await h.undo({ scope: 'all' })).toBe('reverted');
+    expect(await h.admin(() => h.service.start(RUN_UUID, { scope: 'all' }))).toMatchObject({ unrecognised: 1 });
+    expect(await h.drain()).toBe('reverted');
+    // Still said when it ends.
+    expect(await h.admin(() => h.service.status(RUN_UUID, lastRevert(h).public_id))).toMatchObject({ unrecognised: 1, stop: null });
   });
 
   it('rows of a table that already failed are said too, so nothing stays in silence', async () => {
@@ -1846,6 +2009,26 @@ describe('what the undo writes and says', () => {
     expect(await h.undo({ scope: 'all' })).toBe('reverted');
     expect(h.statuses([1, 2])).toEqual(['1:not_applicable/not_found', '2:reverted']);
     expect(lastRevert(h).counts).toMatchObject({ reverted: 1, blocked: 0, not_applicable: 1 });
+  });
+
+  it('everything deleted by hand: nothing is alive, so the run ends undone too', async () => {
+    const h = new Harness();
+    h.addRun();
+    h.addItem(h.table('customers'), 1, 'customers', 1);
+    h.handler('customers').blocked.set(1, { reason: 'not_found' });
+    expect(await h.undo({ scope: 'all' })).toBe('reverted');
+    expect(lastRevert(h).status).toBe('completed');
+  });
+
+  it('a product with many sizes gets more time than a single record', async () => {
+    const h = new Harness();
+    h.addRun();
+    const products = h.table('products');
+    h.addItem(products, 1, 'products', 100, { group_key: 'p' });
+    for (let id = 2; id <= 61; id++) h.addItem(products, id, 'product_variants', 200 + id, { group_key: 'p' });
+    h.addItem(h.table('customers'), 70, 'customers', 1);
+    expect(await h.undo({ scope: 'all' })).toBe('reverted');
+    expect(h.tx.timeouts.sort((a, b) => a - b)).toEqual([15_000, 75_000]);
   });
 
   it('an aborted transaction (25P02) is retried', async () => {
