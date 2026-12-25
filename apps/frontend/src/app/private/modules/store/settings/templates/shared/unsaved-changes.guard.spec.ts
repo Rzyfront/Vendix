@@ -1,7 +1,7 @@
 import { Component, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import type { ActivatedRouteSnapshot, RouterStateSnapshot } from '@angular/router';
-import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
+import { DialogService, UNSAVED_CHANGES_DIALOG } from '../../../../../../shared/components/dialog/dialog.service';
 import { type UnsavedChangesAware, unsavedChangesGuard, warnOnUnload } from './unsaved-changes.guard';
 
 @Component({ standalone: true, template: '' })
@@ -49,6 +49,7 @@ describe('unsavedChangesGuard / warnOnUnload (QUI-1199 P8)', () => {
         cancelText: 'Seguir editando',
         confirmVariant: 'danger',
       }),
+      UNSAVED_CHANGES_DIALOG,
     );
   });
 

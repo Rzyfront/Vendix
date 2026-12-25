@@ -12,6 +12,7 @@ import {
   AiScanJobOptions,
   AiScanJobService,
 } from '../../../../../core/services/ai-scan-job.service';
+import { ConfirmDispatchNoteItemSerialsDto } from '../../dispatch-notes/interfaces/dispatch-note.interface';
 import {
   AddStopDto,
   CloseDispatchRouteDto,
@@ -182,13 +183,23 @@ export class PlanillasRutasService {
    * tail of the stop sequence, so callers may omit `stop_sequence`
    * (`AddStopDto`); `CreateStopDto` is still assignable for legacy callers.
    */
-  addStops(routeId: number, dto: { stops: AddStopDto[] }): Observable<DispatchRouteStop[]> {
+  addStops(
+    routeId: number,
+    dto: { stops: AddStopDto[]; item_serials?: ConfirmDispatchNoteItemSerialsDto[] },
+  ): Observable<DispatchRouteStop[]> {
     return this.http
       .post<any>(`${this.apiUrl}/store/dispatch-routes/${routeId}/stops`, dto)
       .pipe(
         map((r) => r.data as DispatchRouteStop[]),
         tap(() => this.invalidateStatsCache()),
-        catchError((e) => throwError(() => new Error(this.extractMessage(e)))),
+        // `details` says which serials are missing (`app-route-serials`).
+        catchError((e) =>
+          throwError(() =>
+            Object.assign(new Error(this.extractMessage(e)), {
+              details: e?.error?.details,
+            }),
+          ),
+        ),
       );
   }
 
@@ -214,9 +225,15 @@ export class PlanillasRutasService {
       );
   }
 
-  dispatch(id: number): Observable<DispatchRoute> {
+  dispatch(
+    id: number,
+    item_serials?: ConfirmDispatchNoteItemSerialsDto[],
+  ): Observable<DispatchRoute> {
     return this.http
-      .post<any>(`${this.apiUrl}/store/dispatch-routes/${id}/dispatch`, {})
+      .post<any>(
+        `${this.apiUrl}/store/dispatch-routes/${id}/dispatch`,
+        item_serials ? { item_serials } : {},
+      )
       .pipe(
         map((r) => r.data as DispatchRoute),
         tap(() => this.invalidateStatsCache()),

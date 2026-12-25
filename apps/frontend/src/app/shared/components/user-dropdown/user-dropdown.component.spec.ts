@@ -12,6 +12,7 @@ import { EnvironmentContextService } from '../../../core/services/environment-co
 import { StartMenuService } from '../../../core/services/start-menu.service';
 import { FullscreenService } from '../../services/fullscreen.service';
 import { UserUiService } from '../../services/user-ui.service';
+import { MenuFilterService } from '../../../core/services/menu-filter.service';
 import { ReadingPreferencesService } from '../../../core/services/reading-preferences.service';
 import { UiScaleService } from '../../../core/services/ui-scale.service';
 
@@ -22,6 +23,9 @@ describe('QUI-1214 · desplegable del usuario', () => {
   let canSwitchToStore: boolean;
   const newModuleCount = signal(0);
   const userSettings = signal<any>(null);
+  const selectedAppType = signal('STORE_ADMIN');
+  const opensUsers = signal(true);
+  let canOpenFiscalRoute: jasmine.Spy;
   let updateUserSettings: jasmine.Spy;
   let accountSettings: unknown;
   let syncReading: jasmine.Spy;
@@ -40,6 +44,7 @@ describe('QUI-1214 · desplegable del usuario', () => {
           useValue: {
             hasNewModules: signal(false),
             newModuleCount,
+            selectedAppType,
             getUserSettings: () => ({ app_type: 'STORE_ADMIN' }),
             setDefaultPanelUi: () => undefined,
             refreshUser: () => undefined,
@@ -49,6 +54,7 @@ describe('QUI-1214 · desplegable del usuario', () => {
           },
         },
         { provide: AuthService, useValue: { getSettings: () => of(accountSettings) } },
+        { provide: MenuFilterService, useValue: { canOpenFiscalRoute } },
         { provide: StartMenuService, useValue: { accountLoaded } },
         { provide: ReadingPreferencesService, useValue: { beginSync: () => syncReading } },
         {
@@ -94,6 +100,9 @@ describe('QUI-1214 · desplegable del usuario', () => {
     canSwitchToStore = false;
     newModuleCount.set(0);
     userSettings.set(null);
+    selectedAppType.set('STORE_ADMIN');
+    opensUsers.set(true);
+    canOpenFiscalRoute = jasmine.createSpy('canOpenFiscalRoute').and.callFake(() => opensUsers());
     performEnvironmentSwitch = jasmine.createSpy('performEnvironmentSwitch').and.resolveTo(true);
     logout = jasmine.createSpy('logout');
     updateUserSettings = jasmine.createSpy('updateUserSettings');
@@ -182,14 +191,42 @@ describe('QUI-1214 · desplegable del usuario', () => {
     expect(logout).toHaveBeenCalledTimes(1);
   });
 
-  it('el contador de módulos nuevos va en «Mi perfil» y el aviso apunta a Apariencia', async () => {
-    newModuleCount.set(2);
-    const host = await render();
-    const profileItem = Array.from(host.querySelectorAll('.dropdown-item')).find((b) =>
-      b.textContent?.includes('Mi perfil'),
-    );
-    expect(profileItem?.querySelector('.settings-sync-badge')?.textContent?.trim()).toBe('2');
-    expect(host.querySelector('.new-modules-banner')?.textContent).toContain('Apariencia');
+  describe('aviso de módulos nuevos', () => {
+    const notice = (host: HTMLElement) =>
+      host.querySelector('.new-modules-banner')?.textContent?.replace(/\s+/g, ' ').trim();
+
+    it('manda a donde se activan, no a Apariencia; el contador sigue en «Mi perfil»', async () => {
+      newModuleCount.set(2);
+      const host = await render();
+      const profileItem = Array.from(host.querySelectorAll('.dropdown-item')).find((b) =>
+        b.textContent?.includes('Mi perfil'),
+      );
+      expect(profileItem?.querySelector('.settings-sync-badge')?.textContent?.trim()).toBe('2');
+      expect(notice(host)).toBe(
+        'Tienes 2 módulos nuevos disponibles. Actívalos en Configuración › Equipo y acceso › Usuarios › Gestionar › Módulos.',
+      );
+      expect(canOpenFiscalRoute).toHaveBeenCalledWith('/admin/settings/users', 'store');
+    });
+
+    it('a quien no puede abrir Usuarios solo le dice cuántos hay', async () => {
+      newModuleCount.set(1);
+      opensUsers.set(false);
+      const host = await render();
+      expect(notice(host)).toBe('Tienes 1 módulo nuevo disponible.');
+      opensUsers.set(true);
+      await fixture.whenStable();
+      expect(notice(host)).toContain('Usuarios › Gestionar › Módulos');
+    });
+
+    it('fuera del panel de la tienda esa pantalla no existe: no la nombra', async () => {
+      newModuleCount.set(3);
+      for (const panel of ['ORG_ADMIN', 'VENDIX_ADMIN']) {
+        selectedAppType.set(panel);
+        const host = await render();
+        expect(notice(host)).withContext(panel).toBe('Tienes 3 módulos nuevos disponibles.');
+        TestBed.resetTestingModule();
+      }
+    });
   });
 
   describe('opción que publica un módulo (asistencia)', () => {
