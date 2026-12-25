@@ -702,6 +702,7 @@ export class AccountingEventsListener {
     store_id?: number;
     amount: number;
     user_id?: number;
+    expense_kind?: ExpenseEventKind;
   }) {
     try {
       if (
@@ -718,6 +719,7 @@ export class AccountingEventsListener {
         store_id: event.store_id,
         amount: Number(event.amount),
         user_id: event.user_id,
+        expense_kind: event.expense_kind,
       });
       this.logger.log(
         `Auto-entry created for expense.paid #${event.expense_id}`,
@@ -3065,6 +3067,7 @@ export class AccountingEventsListener {
     amount: number;
     user_id?: number;
     expense_kind?: ExpenseEventKind;
+    support_document_paid?: boolean;
   }) {
     try {
       if (
@@ -3082,6 +3085,7 @@ export class AccountingEventsListener {
         amount: Number(event.amount),
         user_id: event.user_id,
         expense_kind: event.expense_kind,
+        support_document_paid: event.support_document_paid,
       });
       this.logger.log(
         `Auto-entry created for expense.cancelled #${event.expense_id}`,

@@ -208,6 +208,7 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   'expense.paid': doc('Pago de gasto', 'expense'),
   'expense.refunded': doc('Reintegro de gasto', 'expense'),
   'expense.cancelled': doc('Gasto anulado', 'expense'),
+  'expense.payment_cancelled': doc('Pago de gasto anulado', 'expense'),
   // Compras
   'purchase_order.received': doc('Recepción de compra', 'purchase_order', 'purchase_order_reception'),
   'purchase_order.advance_reclass': doc('Anticipo de compra', 'purchase_order', 'purchase_order_reception'),

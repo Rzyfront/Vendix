@@ -145,6 +145,18 @@ type EntityFallbackNotice = {
  */
 export type ExpenseEventKind = 'expense' | 'vendor_support_document';
 
+/** Asiento de un documento soporte de la plataforma → el que lo reversa. */
+const SUPPORT_DOCUMENT_REVERSALS: Record<string, { to: string; label: string }> = {
+  'expense.approved': {
+    to: 'expense.cancelled',
+    label: 'Anulación documento soporte',
+  },
+  'expense.paid': {
+    to: 'expense.payment_cancelled',
+    label: 'Anulación pago documento soporte',
+  },
+};
+
 const roundCents = (value: number): number => Math.round(value * 100) / 100;
 
 /** IVA y retenciones de un documento soporte de la plataforma ya aprobado. */
@@ -624,6 +636,8 @@ export interface AutoEntryEventData {
    * from the engine that validates accounts (#1836). Absent = older payload.
    */
   accounts_validated?: true;
+  /** What `source_id` identifies in an `expense.*` entry; kept for retries. */
+  expense_kind?: ExpenseEventKind;
 }
 
 /**
@@ -4379,6 +4393,7 @@ export class AutoEntryService {
       cash_register_movement: 'adjustment',
       'expense.refunded': 'auto_expense',
       'expense.cancelled': 'auto_expense',
+      'expense.payment_cancelled': 'auto_expense',
       // F5 — Liquidación de IVA, su reversa y su corrección. Reutilizan el tipo
       // 'adjustment' del enum accounting_entry_type_enum (no es venta/compra/pago,
       // es un ajuste de cierre de las cuentas de IVA generado/descontable). La
@@ -8565,7 +8580,7 @@ export class AutoEntryService {
       );
     }
 
-    return this.createAutoEntry({
+    return this.createExpenseEntry(data, {
       source_type: 'expense.approved',
       source_id: data.expense_id,
       organization_id: data.organization_id,
@@ -8670,6 +8685,7 @@ export class AutoEntryService {
     user_id?: number;
     /** Snapshot del proveedor/acreedor. Ver onExpenseApproved. */
     supplier?: { id: number; name?: string; tax_id?: string };
+    expense_kind?: ExpenseEventKind;
   }) {
     const supplier_third_party: AutoEntryThirdParty | undefined = data.supplier
       ? {
@@ -8700,7 +8716,7 @@ export class AutoEntryService {
       ),
     ]);
 
-    return this.createAutoEntry({
+    return this.createExpenseEntry(data, {
       source_type: 'expense.paid',
       source_id: data.expense_id,
       organization_id: data.organization_id,
@@ -14213,17 +14229,95 @@ export class AutoEntryService {
   }
 
   /**
-   * Anulación de un documento soporte de la plataforma: el asiento de la
-   * aprobación, invertido línea por línea (gasto, IVA, retenciones y proveedor).
+   * Aprobación o pago de un gasto. Si es un documento soporte de la plataforma
+   * que se anuló mientras se contabilizaba, su asiento se reversa enseguida.
+   */
+  private async createExpenseEntry(
+    data: {
+      expense_id: number;
+      organization_id: number;
+      user_id?: number;
+      expense_kind?: ExpenseEventKind;
+    },
+    event: AutoEntryEventData,
+  ) {
+    if (data.expense_kind !== 'vendor_support_document') {
+      return this.createAutoEntry(event);
+    }
+    const entry = await this.createAutoEntry({
+      ...event,
+      expense_kind: data.expense_kind,
+    });
+    if (entry) await this.reverseVoidedSupportDocument(event);
+    return entry;
+  }
+
+  /**
+   * El asiento de un documento soporte acaba de entrar (aprobación, pago o
+   * reintento). El estado se lee después de contabilizar: si ya estaba anulado
+   * se reversa aquí, y una anulación posterior encuentra el asiento por sí sola.
+   */
+  async reverseVoidedSupportDocument(
+    posted: Pick<
+      AutoEntryEventData,
+      'source_type' | 'source_id' | 'organization_id' | 'user_id'
+    >,
+  ) {
+    const reversal = SUPPORT_DOCUMENT_REVERSALS[posted.source_type];
+    if (!reversal) return null;
+    const doc = await this.prisma
+      .withoutScope()
+      .vendor_support_documents.findFirst({
+        where: { id: posted.source_id, organization_id: posted.organization_id },
+        select: { status: true },
+      });
+    if (doc?.status !== 'void') return null;
+    return this.reverseSupportDocumentEntry(posted);
+  }
+
+  /**
+   * Anulación de un documento soporte de la plataforma: reversa la aprobación y,
+   * si se había pagado, el pago. Cada asiento tiene su propio reverso, así que
+   * repetir la anulación no duplica ninguno.
    */
   private async onSupportDocumentVoided(data: {
     expense_id: number;
     organization_id: number;
     user_id?: number;
+    support_document_paid?: boolean;
   }) {
     const origin = {
-      source_type: 'expense.approved',
       source_id: data.expense_id,
+      organization_id: data.organization_id,
+      user_id: data.user_id,
+    };
+    try {
+      return await this.reverseSupportDocumentEntry({
+        ...origin,
+        source_type: 'expense.approved',
+      });
+    } finally {
+      // Aunque el primero falle (queda en la bandeja), el pago se reversa.
+      if (data.support_document_paid) {
+        await this.reverseSupportDocumentEntry({
+          ...origin,
+          source_type: 'expense.paid',
+        });
+      }
+    }
+  }
+
+  /** El asiento original invertido línea por línea; `null` si no existe. */
+  private async reverseSupportDocumentEntry(
+    data: Pick<
+      AutoEntryEventData,
+      'source_type' | 'source_id' | 'organization_id' | 'user_id'
+    >,
+  ) {
+    const reversal = SUPPORT_DOCUMENT_REVERSALS[data.source_type];
+    const origin = {
+      source_type: data.source_type,
+      source_id: data.source_id,
     };
     const [debits, credits] = await Promise.all([
       this.postedLedger(data.organization_id, origin, 'debit'),
@@ -14236,16 +14330,16 @@ export class AutoEntryService {
       credit_amount: number,
     ): AutoEntryLine => ({
       account_code,
-      description: 'Anulación documento soporte',
+      description: reversal.label,
       debit_amount,
       credit_amount,
       posted_account: true,
     });
     return this.createAutoEntry({
-      source_type: 'expense.cancelled',
-      source_id: data.expense_id,
+      source_type: reversal.to,
+      source_id: data.source_id,
       organization_id: data.organization_id,
-      description: `Anulación documento soporte #${data.expense_id}`,
+      description: `${reversal.label} #${data.source_id}`,
       lines: [
         ...[...credits].map(([code, amount]) => line(code, amount, 0)),
         ...[...debits].map(([code, amount]) => line(code, 0, amount)),
@@ -14261,6 +14355,8 @@ export class AutoEntryService {
     amount: number;
     user_id?: number;
     expense_kind?: ExpenseEventKind;
+    /** Documento soporte ya pagado: también se reversa su pago. */
+    support_document_paid?: boolean;
   }) {
     if (data.expense_kind === 'vendor_support_document') {
       return this.onSupportDocumentVoided(data);

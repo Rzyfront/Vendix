@@ -367,6 +367,80 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
       expect(balanced(lines)).toBe(true);
     });
 
+    describe('QUI-1377: anulado mientras se contabilizaba o ya pagado', () => {
+      const doc_event = {
+        expense_id: 7,
+        organization_id: 2,
+        amount: 109000,
+        expense_kind: 'vendor_support_document' as const,
+      };
+      /** Cada asiento original con sus dos lados, por `source_type`. */
+      const LEDGER: Record<string, { debit: [string, number]; credit: [string, number] }> = {
+        'expense.approved': { debit: ['513530', 109000], credit: ['220505', 109000] },
+        'expense.paid': { debit: ['220505', 109000], credit: ['110505', 109000] },
+      };
+      const withStatus = (status: string) => {
+        const context = build(null);
+        scoped(context.db);
+        context.db.vendor_support_documents.findFirst.mockResolvedValue({
+          account_code: '513530',
+          status,
+        });
+        context.db.accounting_entry_lines.findMany.mockImplementation((async ({ where }: any) => {
+          const side = where.debit_amount ? 'debit' : 'credit';
+          const [code, amount] = LEDGER[where.entry.source_type][side];
+          return [
+            {
+              debit_amount: side === 'debit' ? amount : 0,
+              credit_amount: side === 'credit' ? amount : 0,
+              account: { code },
+            },
+          ];
+        }) as any);
+        const posted = () =>
+          context.create.mock.calls.map(([event]: any) => event.source_type);
+        return { ...context, posted };
+      };
+
+      it('la aprobación que entra después de anular se reversa sola', async () => {
+        const { service, posted, create } = withStatus('void');
+        await service.onExpenseApproved(doc_event);
+        expect(posted()).toEqual(['expense.approved', 'expense.cancelled']);
+        // El reintento necesita saber de qué documento es el asiento.
+        expect(create.mock.calls[0][0]).toMatchObject({ expense_kind: 'vendor_support_document' });
+      });
+
+      it('sin anular no reversa nada', async () => {
+        const { service, posted } = withStatus('approved');
+        await service.onExpenseApproved(doc_event);
+        expect(posted()).toEqual(['expense.approved']);
+      });
+
+      it('el pago que entra después de anular reversa solo el pago', async () => {
+        const { service, posted } = withStatus('void');
+        await service.onExpensePaid(doc_event);
+        expect(posted()).toEqual(['expense.paid', 'expense.payment_cancelled']);
+      });
+
+      it('anular uno pagado devuelve la compra y el pago a sus cuentas', async () => {
+        const { service, create, posted } = withStatus('void');
+        await service.onExpenseCancelled({ ...doc_event, support_document_paid: true });
+        expect(posted()).toEqual(['expense.cancelled', 'expense.payment_cancelled']);
+        const payment = (create.mock.calls[1][0] as any).lines;
+        expect(payment.map((l: any) => [l.account_code, l.debit_amount, l.credit_amount])).toEqual([
+          ['110505', 109000, 0],
+          ['220505', 0, 109000],
+        ]);
+      });
+
+      it('un gasto normal no consulta documentos soporte', async () => {
+        const { service, db, posted } = withStatus('void');
+        await service.onExpensePaid({ ...doc_event, expense_kind: undefined });
+        expect(posted()).toEqual(['expense.paid']);
+        expect(db.vendor_support_documents.findFirst).not.toHaveBeenCalled();
+      });
+    });
+
     it('r9 H3: cuenta del documento de agrupación → mapeo con aviso', async () => {
       const { service, create, db, failures } = build(null);
       scoped(db);
