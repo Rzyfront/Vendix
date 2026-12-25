@@ -2249,6 +2249,13 @@ export class BreadcrumbService {
       parent: 'Configuración',
       icon: 'history',
     },
+    // One import, after its two fixed tabs (u5-03a).
+    {
+      path: '/admin/settings/imports/:public_id',
+      title: 'Importación inteligente',
+      parent: 'Configuración',
+      icon: 'upload',
+    },
   ];
 
   constructor(private router: Router) {
