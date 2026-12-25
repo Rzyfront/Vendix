@@ -53,6 +53,7 @@ import { ImportSplitController } from './split/import-split.controller';
 import { ImportSplitStage } from './split/import-split.rules';
 import { ImportSplitService } from './split/import-split.service';
 import { ImportIngestModule } from './ingest/import-ingest.module';
+import { ImportDuplicateFileCheck } from './ingest/duplicate-file.check';
 import { ImportIngestService } from './ingest/import-ingest.service';
 import { IMPORT_STAGING_EXPORTS, IMPORT_STAGING_PROVIDERS } from './staging/import-staging.providers';
 import { ImportApplyLauncher } from './staging/import-apply-launcher';
@@ -76,6 +77,13 @@ import { ImportHistoryController } from './history/import-history.controller';
 import { ImportHistoryService } from './history/import-history.service';
 import { ImportReportsController } from './reports/import-reports.controller';
 import { ImportReportsService } from './reports/import-reports.service';
+import { ImportRevertsController } from './revert/import-reverts.controller';
+import {
+  IMPORT_REVERT_PROVIDERS,
+  ImportRevertEngine,
+  ImportRevertService,
+} from './revert/import-revert.service';
+import { ImportRevertRecovery, ImportRevertRunner } from './revert/import-revert.runner';
 import { AccountingModule } from '../accounting/accounting.module';
 import { ImportStockEntryCheck } from './accounting/import-stock-entry.check';
 
@@ -113,6 +121,10 @@ import { ImportStockEntryCheck } from './accounting/import-stock-entry.check';
  *   child; `ImportApplyReconciler` (every minute, worker only) recovers dead
  *   loads, approvals past their life and expired drafts.
  * - u2-08: downloads «lo importado» and «filas con error» (`reports/`).
+ * - u3-13: the undo engine (`revert/`): preview, start, status and approval
+ *   request (`ImportRevertsController`), its job inside `import-apply`
+ *   (routed by name in `ImportApplyProcessor`, same locks), the recovery of
+ *   dead undos and the D-1 notice `import_undo_expiring` (worker crons).
  * - u6-21: the result of every row and the count of a run (`outcomes/`),
  *   written by the load and never purged with the staging.
  * - u6-22: the initial stock of what the run creates and its entries
@@ -121,6 +133,8 @@ import { ImportStockEntryCheck } from './accounting/import-stock-entry.check';
  *   downloaded or deleted by `ImportSourceArchiveController`.
  * - u5-05: the one history of the store (`history/`): imports plus the
  *   legacy loads, read-only.
+ * - u5-10: the repeated file (`ImportDuplicateFileCheck`): `duplicate_of` of
+ *   the run view and the 409 of a file another open import already has.
  * - u6-25: the stock target (`inventory_adjustments`) registers here; it also
  *   loads the «Cantidad» of a Products table. Products, customers, suppliers
  *   and members register from `BulkImportModule`, which owns their writers.
@@ -160,6 +174,7 @@ import { ImportStockEntryCheck } from './accounting/import-stock-entry.check';
     ImportSplitController,
     ImportSourceArchiveController,
     ImportRowOutcomesController,
+    ImportRevertsController,
   ],
   providers: [
     ImportTargetRegistry,
@@ -197,9 +212,15 @@ import { ImportStockEntryCheck } from './accounting/import-stock-entry.check';
     { provide: ImportApplyJobProbe, useClass: BullImportApplyJobProbe },
     ImportApplyReconciler,
     ImportReportsService,
+    ...IMPORT_REVERT_PROVIDERS,
+    ImportRevertEngine,
+    ImportRevertService,
+    ImportRevertRunner,
+    ImportRevertRecovery,
     ImportRowOutcomesService,
     ImportStockEntryCheck,
     ImportHistoryService,
+    ImportDuplicateFileCheck,
     InventoryAdjustmentsImportTargetsRegistrar,
     ImportSplitService,
     { provide: ImportSplitStage, useExisting: ImportSplitService },

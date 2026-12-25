@@ -68,6 +68,7 @@ import {
   type ImportMatchIssue,
 } from '../match/import-existing.types';
 import { receivedXmlView, type ReceivedXmlView } from '../extract/xml-ubl-derive/received-xml-delivery';
+import { ImportDuplicateFileCheck, type ImportDuplicateOf } from '../ingest/duplicate-file.check';
 import { ImportRowOutcomesService } from '../outcomes/import-row-outcomes.service';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { toImportRunStatus } from '../runs/import-run.view';
@@ -152,6 +153,9 @@ export interface StagingSourceRecord {
   file_name: string;
   mime?: string | null;
   size_bytes: bigint | number;
+  sha256?: string | null;
+  content_fingerprint?: string | null;
+  s3_key?: string | null;
   format_class: string | null;
   storage_status: string;
   pages_total: number | null;
@@ -310,6 +314,8 @@ export class ImportRunViewService {
     @Optional() private readonly outcomes?: ImportRowOutcomesService,
     /** u6-22: entries of the initial stock (absent in unit specs). */
     @Optional() private readonly stockEntry?: ImportStockEntryCheck,
+    /** u5-10: files already loaded (absent in unit specs). */
+    @Optional() private readonly duplicates?: ImportDuplicateFileCheck,
   ) {}
 
   // ─── Run view ───────────────────────────────────────────────────────────
@@ -332,6 +338,7 @@ export class ImportRunViewService {
       this.repo.tableCounts(tenant, run.id),
       this.capabilities.forStore(run.store_id),
     ]);
+    const duplicates = await this.duplicates?.duplicatesOf(run, sources);
     const isAuthor = this.access.isAuthor(run);
     const status = toImportRunStatus(run.status);
     const reason = isNeedsInputReason(run.needs_input_reason) ? run.needs_input_reason : null;
@@ -443,7 +450,7 @@ export class ImportRunViewService {
       // §14.12: the cards themselves (id, options…), so the UI can answer them
       // with `PATCH …/decisions/:id`. Obsolete ones are history, not cards.
       decisions: decisions.filter((d) => d.status !== 'obsolete').map((d) => this.decisions.toView(d)),
-      sources: this.sourceViews(run, sources, this.loadRowLimit(tables, countsByTable)),
+      sources: this.sourceViews(run, sources, this.loadRowLimit(tables, countsByTable), duplicates),
       tables: tableViews,
       relations: await this.relations(run, tenant, tables, decisions),
       stock_entry: stockEntry,
@@ -1023,11 +1030,16 @@ export class ImportRunViewService {
    * The files with their `row_limit`: the one over the reading cap by itself,
    * or the biggest one when what is over the cap is the run as a whole.
    */
-  private sourceViews(run: StagingRunRecord, sources: StagingSourceRecord[], load?: ImportRowLimit): ImportSourceView[] {
+  private sourceViews(
+    run: StagingRunRecord,
+    sources: StagingSourceRecord[],
+    load?: ImportRowLimit,
+    duplicates?: ReadonlyMap<number, ImportDuplicateOf>,
+  ): ImportSourceView[] {
     const failures = sourceFailuresOf(run.error_detail);
     const pending = new Set(importPendingAnalysis(run));
     const stored = record(run.error_detail).row_limit as ImportRowLimit | undefined;
-    const views = sources.map((s) => this.sourceView(s, failures, pending.has(s.id), this.readLimitOf(run, s, stored)));
+    const views = sources.map((s) => this.sourceView(s, failures, pending.has(s.id), this.readLimitOf(run, s, stored), duplicates?.get(s.id)));
     const limit = stored ?? load;
     if (!limit || views.some((v) => v.row_limit)) return views;
     const replaced = new Set(sources.map((s) => /^replaces_source:(\d+)$/.exec(s.origin_ref ?? '')?.[1]).filter(Boolean));
@@ -1056,6 +1068,7 @@ export class ImportRunViewService {
     /** Saved and waiting for «Analizar». */
     pending: boolean,
     limit: ImportRowLimit | undefined,
+    duplicate_of?: ImportDuplicateOf,
   ): ImportSourceView {
     const format = (IMPORT_FORMAT_CLASSES as readonly string[]).includes(s.format_class ?? '')
       ? (s.format_class as ImportFormatClass)
@@ -1074,6 +1087,7 @@ export class ImportRunViewService {
       ...(failures.has(s.id)
         ? { status: 'failed', error: { code: failures.get(s.id) as ImportSourceErrorCode } }
         : { status: pending && s.storage_status === 'stored' ? 'pending_analysis' : s.storage_status }),
+      ...(duplicate_of ? { duplicate_of } : {}),
       ...(limit ? { row_limit: limit } : {}),
     };
   }

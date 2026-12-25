@@ -72,4 +72,24 @@ describe('PartyImportTargetsRegistrar', () => {
       expect(target).toMatchObject({ atomicity: 'page', undo: 'best_effort' });
     }
   });
+
+  it('what an adapter declares for the undo reaches the engine, which only sees the registered handler (§9.5)', async () => {
+    const registry = registered();
+    const declares: string[] = [];
+    for (const key of ['customers', 'suppliers', 'memberships'] as const) {
+      const target = registry.require(key) as unknown as {
+        adapter: { revertReferences?: jest.Mock };
+        revertReferences?: (items: unknown[], ctx: unknown) => Promise<unknown>;
+      };
+      if (!target.adapter.revertReferences) continue;
+      declares.push(key);
+      const used = [{ item_id: 1, entity: 'membership_plans', entity_id: 50 }];
+      target.adapter.revertReferences = jest.fn().mockResolvedValue(used);
+      const items = [{ id: 1 }];
+      const ctx = { tx: {} };
+      expect(await target.revertReferences?.(items, ctx)).toBe(used);
+      expect(target.adapter.revertReferences).toHaveBeenCalledWith(items, ctx);
+    }
+    expect(declares).toEqual(['memberships']);
+  });
 });
