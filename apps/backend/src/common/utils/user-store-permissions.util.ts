@@ -1,5 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import type { RequestContext } from '../context/request-context.service';
+import type { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import { CUSTOMER_ROLE_NAME } from './vendix-user.util';
 import { buildActiveUserRolesWhere } from './role-scope.util';
 
@@ -98,30 +99,7 @@ export async function resolveUserStorePermissions(
 }
 
 /** What {@link resolveStoreAccessContext} reads. */
-export interface StoreAccessReader extends ActiveUserRolesReader {
-  users: {
-    findUnique(args: {
-      where: { id: number };
-      select: {
-        email: true;
-        state: true;
-        locked_until: true;
-        organization_id: true;
-      };
-    }): PromiseLike<{
-      email: string;
-      state: string;
-      locked_until: Date | null;
-      organization_id: number;
-    } | null>;
-  };
-  stores: {
-    findFirst(args: {
-      where: Prisma.storesWhereInput;
-      select: { id: true; organization_id: true };
-    }): PromiseLike<{ id: number; organization_id: number } | null>;
-  };
-}
+export type StoreAccessReader = Pick<GlobalPrismaService, 'users' | 'stores' | 'user_roles'>;
 
 /**
  * The request context a person would have with a session open in that store,
@@ -171,6 +149,6 @@ export async function resolveStoreAccessContext(
     ],
     is_super_admin: false,
     is_owner: roles.includes('owner'),
-    email: user.email,
+    email: user.email ?? undefined,
   };
 }
