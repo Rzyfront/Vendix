@@ -833,7 +833,7 @@
             type="button"
             class="btn-draft"
             [disabled]="checkoutActionsLocked() || draftDeliveryBlocked()"
-            (click)="onSaveDraft()"
+            (click)="onDraftAction($event)"
           >
             <app-icon name="save" [size]="16"></app-icon>
             Guardar borrador
@@ -857,7 +857,7 @@
             class="btn-secondary"
             [disabled]="sec.disabled"
             [attr.title]="sec.hint"
-            (click)="onSecondaryAction()"
+            (click)="onSecondaryAction($event)"
             data-testid="pos-secondary-cta"
           >
             {{ sec.label }}
@@ -869,7 +869,7 @@
         <button
           type="button"
           class="btn-confirm"
-          (click)="onPrimaryAction()"
+          (click)="onPrimaryAction($event)"
           [disabled]="primaryCta().disabled"
           [class.loading]="footerProcessing()"
           data-testid="pos-primary-cta"
@@ -895,7 +895,7 @@
       <button
         type="button"
         class="btn-cta-mobile"
-        (click)="onPrimaryAction()"
+        (click)="onPrimaryAction($event)"
         [disabled]="primaryCta().disabled"
         [class.loading]="footerProcessing()"
         data-testid="pos-primary-cta-mobile"
@@ -913,7 +913,7 @@
           type="button"
           class="btn-secondary-mobile"
           [disabled]="sec.disabled"
-          (click)="onSecondaryAction()"
+          (click)="onSecondaryAction($event)"
         >
           {{ sec.label }}
         </button>
@@ -924,7 +924,7 @@
             type="button"
             class="footer-link"
             [disabled]="checkoutActionsLocked() || draftDeliveryBlocked()"
-            (click)="onSaveDraft()"
+            (click)="onDraftAction($event)"
           >Borrador</button>
         }
         @if (canChargeToRoom()) {
