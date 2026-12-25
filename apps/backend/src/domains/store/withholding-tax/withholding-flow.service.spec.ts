@@ -2,6 +2,7 @@ import {
   WithholdingFlowService,
   SufferedOperationItem,
 } from './withholding-flow.service';
+import { WithholdingCalculatorService } from './withholding-calculator.service';
 import { WithholdingResolverService } from './withholding-resolver.service';
 
 /**
@@ -586,5 +587,100 @@ describe('WithholdingFlowService.resolvePracticed por operación (QUI-1208)', ()
     await expect(
       practiced([HONORARIOS_PN], { base: 2_000_000, items }),
     ).resolves.toEqual([['HONORARIOS_PN', 2_000_000, 200_000]]);
+  });
+});
+
+/** QUI-1396 — bienes y servicios de un mismo documento comparten las lecturas. */
+describe('WithholdingFlowService — una sola lectura por documento (QUI-1396)', () => {
+  const CONCEPTS = [
+    { id: 1, code: 'RF1', applies_to: 'purchase', rate: 0.025, withholding_type: 'retefuente' },
+    { id: 2, code: 'RF2', applies_to: 'service', rate: 0.04, withholding_type: 'retefuente' },
+    { id: 3, code: 'RI1', applies_to: 'purchase', rate: 0.15, withholding_type: 'reteiva' },
+  ].map((c) => ({
+    ...c,
+    min_uvt_threshold: 0,
+    supplier_type_filter: 'any',
+    account_code: null,
+  }));
+
+  const setup = () => {
+    let in_flight = 0;
+    let max_in_flight = 0;
+    const read = (value: unknown) =>
+      jest.fn(async () => {
+        max_in_flight = Math.max(max_in_flight, ++in_flight);
+        await new Promise((resolve) => setImmediate(resolve));
+        in_flight -= 1;
+        return value;
+      });
+    const db = {
+      users: {
+        findFirst: read({ is_withholding_agent: true, tax_regime: 'COMUN', person_type: 'JURIDICA' }),
+      },
+      store_settings: { findFirst: read({ settings: {}, stores: { timezone: 'America/Bogota' } }) },
+      organization_settings: { findFirst: read(null) },
+      withholding_concepts: { findMany: read(CONCEPTS) },
+      uvt_values: {
+        findMany: read([{ accounting_entity_id: null, year: 2026, value_cop: 52_374 }]),
+      },
+    };
+    const build = (prisma: unknown) => {
+      const calculator = new WithholdingCalculatorService(prisma as any);
+      return new WithholdingFlowService(
+        prisma as any,
+        { requireFiscalScope: jest.fn().mockResolvedValue('STORE') } as any,
+        new WithholdingResolverService(prisma as any, calculator),
+        calculator,
+      );
+    };
+    return { db, build, concurrency: () => max_in_flight };
+  };
+
+  const SALE = {
+    organization_id: 1,
+    store_id: 2,
+    customer_id: 50,
+    year: 2026,
+    items: [
+      { product_type: 'physical', base: 1_000_000.37, ivaAmount: 190_000.07 },
+      { product_type: 'service', base: 500_000, ivaAmount: 95_000 },
+    ],
+  };
+  const EXPECTED = [
+    ['RF1', 1_000_000.37, 25_000.01],
+    ['RI1', 190_000.07, 28_500.01],
+    ['RF2', 500_000, 20_000],
+  ];
+  const summary = (lines: any[]) => lines.map((l) => [l.concept_code, l.base, l.amount]);
+
+  it('venta mixta: cada dato se lee una vez y los valores no cambian', async () => {
+    const { db, build, concurrency } = setup();
+    const result = await build(db).resolveSufferedByOperation(SALE);
+
+    expect(summary(result.lines)).toEqual(EXPECTED);
+    expect(result.uvt_value_used).toBe(52_374);
+    expect(db.users.findFirst).toHaveBeenCalledTimes(1);
+    expect(db.withholding_concepts.findMany).toHaveBeenCalledTimes(1);
+    expect(db.uvt_values.findMany).toHaveBeenCalledTimes(1);
+    expect(concurrency()).toBeGreaterThan(1);
+  });
+
+  it('dentro de una transacción da lo mismo, con una consulta a la vez', async () => {
+    const { db, build, concurrency } = setup();
+    const result = await build(undefined).resolveSufferedByOperation({
+      ...SALE,
+      client: db as any,
+    });
+
+    expect(summary(result.lines)).toEqual(EXPECTED);
+    expect(concurrency()).toBe(1);
+  });
+
+  it('dos documentos seguidos vuelven a leer: nada queda en memoria', async () => {
+    const { db, build } = setup();
+    const service = build(db);
+    await service.resolveSufferedByOperation(SALE);
+    await service.resolveSufferedByOperation(SALE);
+    expect(db.withholding_concepts.findMany).toHaveBeenCalledTimes(2);
   });
 });
