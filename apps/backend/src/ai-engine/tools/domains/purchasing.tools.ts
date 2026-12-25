@@ -343,7 +343,9 @@ export function createPurchasingTools(
       nextStep: `Pregunta si el proveedor cobra IVA por ellos; no lo supongas. Si lo cobra, ${
         order.status === 'draft'
           ? 'corrige el borrador con manage_purchase_orders (update, tax_rate 19 en cada línea)'
-          : 'la orden ya no es borrador: hay que cancelarla y crearla de nuevo con su impuesto'
+          : order.status === 'partial'
+            ? 'esta orden ya se recibió en parte y no se puede corregir ni cancelar: lo que falta va en otra orden de compra con su impuesto, y lo que ya se recibió lo revisa el contador'
+            : 'la orden ya no es borrador: hay que cancelarla y crearla de nuevo con su impuesto'
       }. Si dice que no lo cobra, repite con no_tax_confirmed: true.`,
       note: '',
     };

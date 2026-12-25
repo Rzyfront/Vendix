@@ -34,6 +34,7 @@ import {
 } from '../../../domains/store/taxes/dto';
 import { toolErrorMessage } from '../tool-error-guide';
 import { readBack } from './read-back';
+import { EXOGENOUS_STATUS_LABELS, statusLabel } from './status-labels';
 import { pageArgs, pageParameters, pageRows } from '../tool-page';
 import { givenArg } from '../tool-args.validator';
 
@@ -262,7 +263,7 @@ export function createWithholdingTools(
       (saved) => ({
         formato: saved.format_code,
         ano: saved.fiscal_year,
-        estado: saved.status,
+        estado: statusLabel(EXOGENOUS_STATUS_LABELS, saved.status),
         registros: toNumberOrNull(saved.total_records),
         total: toNumberOrNull(saved.total_amount),
         presentado_el: toIsoDate(saved.submitted_at),

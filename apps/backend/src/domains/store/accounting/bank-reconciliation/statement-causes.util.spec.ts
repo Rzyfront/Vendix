@@ -389,7 +389,23 @@ describe('withoutNames · lo que se le muestra a la IA', () => {
     ['ABONO PEDRO MORA', 'abono [oculto] [oculto]'],
     ['CARGO JULIO', 'cargo [oculto]'],
     ['CGO SERV 900123456', 'cgo serv [oculto]'],
-    ['Intereses de mora 12', 'intereses de mora 12'],
+    ['Intereses de mora', 'intereses de mora'],
+    ['Intereses de mora 12', 'intereses de [oculto] [oculto]'],
+    // Cédulas, NIT y valores inventados, escritos con puntos o espacios.
+    [
+      'DEBITO CC 1.032.456.789',
+      'debito [oculto] [oculto] [oculto] [oculto] [oculto]',
+    ],
+    [
+      'CARGO NIT 900.123.456-7',
+      'cargo [oculto] [oculto] [oculto] [oculto] [oculto]',
+    ],
+    ['CARGO 1 032 456', 'cargo [oculto] [oculto] [oculto]'],
+    ['CARGO POR VALOR 1.250.000', 'cargo por valor [oculto] [oculto] [oculto]'],
+    ['CARGO POR VALOR $950', 'cargo por valor [oculto]'],
+    ['COBRO BANCO 4x1000', 'cobro banco 4x1000'],
+    ['COBRO BANCO 4 X 1.000', 'cobro banco 4x1000'],
+    ['COBRO BANCO 4 por mil 1.250', 'cobro banco 4x1000 [oculto] [oculto]'],
   ])('%s → %s', (description, shown) => {
     expect(withoutNames(description)).toBe(shown);
   });

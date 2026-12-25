@@ -88,6 +88,9 @@ export interface RouteSheetMatchedStop {
     card_due_amount?: number;
     /** Live amount still owed on the stop (0 when prepaid). */
     pending_amount?: number;
+    /** Order of the remisión and what it owes now, shared by all its rows. */
+    order_id?: number | null;
+    order_balance?: number | null;
   } | null;
   /**
    * Suggested settle result derived from the extracted row.

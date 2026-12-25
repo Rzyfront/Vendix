@@ -29,6 +29,7 @@ import {
   ListUrlConfig,
   ListUrlStateService,
   urlDate,
+  urlId,
   urlOneOf,
 } from '../../../../../../shared/services/list-url-state.service';
 import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
@@ -37,6 +38,10 @@ import {
   getDefaultEndDate,
   getDefaultStartDate,
 } from '../../../../../../shared/utils/date.util';
+import {
+  CashSessionOptionRow,
+  cashSessionOptionLabel,
+} from '../../../shared/utils/cash-session-option.util';
 import { AnalyticsRefreshService, Refreshable } from '../../../shared/services/analytics-refresh.service';
 import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
 import { ExportButtonComponent } from '../../components/export-button/export-button.component';
@@ -88,8 +93,22 @@ const EXCLUDE_OPTIONS = [
   { value: 'automatic', label: 'Automáticas del sistema' },
 ];
 
-const MULTI_KEYS = ['person_user_id', 'reason_category', 'exclude'] as const;
+/** QUI-1378 */
+const DELIVERY_OPTIONS = [
+  { value: 'not_prepared', label: 'No se preparó' },
+  { value: 'prepared', label: 'Se preparó' },
+  { value: 'delivered', label: 'Se entregó' },
+];
+
+const MULTI_KEYS = ['person_user_id', 'reason_category', 'delivery_state', 'exclude'] as const;
 type MultiKey = (typeof MULTI_KEYS)[number];
+
+const noMulti = (): Record<MultiKey, string[]> => ({
+  person_user_id: [],
+  reason_category: [],
+  delivery_state: [],
+  exclude: [],
+});
 
 const DATE_PRESETS: NonNullable<DateRangeFilter['preset']>[] = [
   'today', 'yesterday', 'day', 'thisWeek', 'lastWeek', 'thisMonth', 'lastMonth', 'thisYear', 'lastYear', 'custom',
@@ -105,7 +124,10 @@ const URL_STATE: ListUrlConfig = {
     // «0» es «Sin registro».
     person_user_id: { accepts: (value) => /^\d{1,9}$/.test(value), multi: true },
     reason_category: urlOneOf(REASON_OPTIONS.map((option) => option.value), true),
+    delivery_state: urlOneOf(DELIVERY_OPTIONS.map((option) => option.value), true),
     exclude: urlOneOf(EXCLUDE_OPTIONS.map((option) => option.value), true),
+    cash_session_id: urlId(),
+    unexplained: urlOneOf(['true']),
     tab: urlOneOf(['sales', 'cancellations', 'kitchen', 'refunds', 'review']),
   },
 };
@@ -156,11 +178,11 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
 
   /** Rango compartido con las demás vistas de Analíticas y Reportes. */
   readonly dateRange = inject(DateRangeSyncService).dateRange;
-  private readonly multi = signal<Record<MultiKey, string[]>>({
-    person_user_id: [],
-    reason_category: [],
-    exclude: [],
-  });
+  private readonly multi = signal(noMulti());
+  /** QUI-1378 — with a session chosen, the period does not apply. */
+  private readonly cashSessionId = signal<string | null>(null);
+  private readonly unexplained = signal(false);
+  private readonly cashSessions = signal<CashSessionOptionRow[]>([]);
 
   readonly loading = signal(true);
   readonly summary = signal<SaleReversalsSummary | null>(null);
@@ -199,6 +221,7 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
 
   readonly rateLabel = computed(() => {
     const rate = this.summary()?.cancellations.rate;
+    if (this.cashSessionId()) return '—';
     return rate === null || rate === undefined ? 'Sin ventas' : this.percent(rate);
   });
   readonly cancelledHint = computed(() => this.growthLabel(this.summary()?.cancellations.amount_growth));
@@ -235,6 +258,29 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
         options: REASON_OPTIONS,
       },
       {
+        key: 'cash_session_id',
+        type: 'select',
+        label: 'Sesión de caja',
+        placeholder: 'Todas',
+        searchable: true,
+        options: this.sessionOptions(),
+        helpText: this.cashSessionId() ? 'Se ve toda la sesión, sin importar el período' : undefined,
+      },
+      {
+        key: 'delivery_state',
+        type: 'multi-select',
+        label: 'Estado de entrega',
+        placeholder: 'Todos',
+        options: DELIVERY_OPTIONS,
+      },
+      {
+        key: 'unexplained',
+        type: 'select',
+        label: 'Entregados sin explicación',
+        placeholder: 'Se muestran todas',
+        options: [{ value: 'true', label: 'Solo sin explicación' }],
+      },
+      {
         key: 'exclude',
         type: 'multi-select',
         label: 'Sin contar',
@@ -244,6 +290,19 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
     ];
   });
 
+  private readonly sessionOptions = computed(() => {
+    const tz = this.settingsFacade.timezone();
+    const options = this.cashSessions().map((s) => ({
+      value: String(s.id),
+      label: cashSessionOptionLabel(s, tz),
+    }));
+    // The session can come from a closing outside the period on screen.
+    const chosen = this.cashSessionId();
+    return chosen && !options.some((o) => o.value === chosen)
+      ? [{ value: chosen, label: `Sesión #${chosen}` }, ...options]
+      : options;
+  });
+
   readonly filterValues = computed<FilterValues>(() => {
     const range = this.dateRange();
     return {
@@ -251,6 +310,8 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
       date_range_end: range.end_date || null,
       date_range_preset: range.preset || null,
       ...this.multi(),
+      cash_session_id: this.cashSessionId(),
+      unexplained: this.unexplained() ? 'true' : null,
     };
   });
 
@@ -261,6 +322,8 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
     for (const key of MULTI_KEYS) {
       if (multi[key].length) query[key] = multi[key].join(',');
     }
+    if (this.cashSessionId()) query['cash_session_id'] = this.cashSessionId();
+    if (this.unexplained()) query['unexplained'] = 'true';
     return query;
   }
 
@@ -281,8 +344,12 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
     this.multi.set({
       person_user_id: list('person_user_id'),
       reason_category: list('reason_category'),
+      delivery_state: list('delivery_state'),
       exclude: list('exclude'),
     });
+    this.cashSessionId.set((values['cash_session_id'] as string | null) || null);
+    this.unexplained.set(values['unexplained'] === 'true');
+    this.loadCashSessions();
     this.loadData();
   }
 
@@ -292,7 +359,10 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
       end_date: getDefaultEndDate(),
       preset: 'thisMonth',
     });
-    this.multi.set({ person_user_id: [], reason_category: [], exclude: [] });
+    this.multi.set(noMulti());
+    this.cashSessionId.set(null);
+    this.unexplained.set(false);
+    this.loadCashSessions();
     this.loadData();
   }
 
@@ -427,6 +497,7 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
       this.reasonText(m),
       m.delivered_at ? `Entregado ${this.dateTime(m.delivered_at)}` : null,
       m.refund_method,
+      m.unexplained ? 'Sin explicación' : null,
     ]
       .filter(Boolean)
       .join(' · ');
@@ -458,7 +529,7 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
   }
 
   private growthLabel(growth: number | null | undefined): string {
-    if (!this.summary()) return '';
+    if (!this.summary() || this.cashSessionId()) return '';
     const previous = comparisonLabelFor(this.dateRange().preset);
     if (growth === null || growth === undefined) return `Sin datos de ${previous} para comparar`;
     return `${growth > 0 ? '+' : ''}${this.percent(growth)} vs ${previous}`;
@@ -484,6 +555,7 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
   ngOnInit(): void {
     this.restoreFromUrl();
     this.currencyService.loadCurrency();
+    this.loadCashSessions();
     this.loadSummary();
     this.loadList();
   }
@@ -498,8 +570,11 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
     this.multi.set({
       person_user_id: list('person_user_id'),
       reason_category: list('reason_category'),
+      delivery_state: list('delivery_state'),
       exclude: list('exclude'),
     });
+    this.cashSessionId.set((values['cash_session_id'] as string | undefined) ?? null);
+    this.unexplained.set(values['unexplained'] === 'true');
     if (tab) this.activeTab.set(tab as ReportTab);
     this.listPage.set(page);
   }
@@ -514,6 +589,8 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
         end_date,
         preset: preset ?? null,
         ...this.multi(),
+        cash_session_id: this.cashSessionId(),
+        unexplained: this.unexplained() ? 'true' : null,
         tab: this.activeTab() === 'sales' ? null : this.activeTab(),
       },
     });
@@ -528,6 +605,28 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
     this.listPage.set(1);
     this.saveToUrl();
     this.loadList();
+  }
+
+  private sessionsSub?: Subscription;
+  private sessionsRange = '';
+
+  /** Sessions of the period, for the filter. */
+  private loadCashSessions(): void {
+    const { start_date, end_date } = this.dateRange();
+    const range = `${start_date}|${end_date}`;
+    if (range === this.sessionsRange) return;
+    this.sessionsRange = range;
+    this.sessionsSub?.unsubscribe();
+    this.sessionsSub = this.analyticsService
+      .getCashSessionOptions({ date_from: start_date, date_to: end_date })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (sessions) => this.cashSessions.set(sessions),
+        error: () => {
+          this.sessionsRange = '';
+          this.cashSessions.set([]);
+        },
+      });
   }
 
   loadSummary(): void {
@@ -616,9 +715,14 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
   }
 
   exportReport(): void {
+    // Con una sesión el período no aplica: el archivo se llama como la sesión.
+    const session = this.cashSessionId();
+    const base = 'devoluciones_y_cancelaciones';
     this.downloads.download(
       this.analyticsService.exportReport('financial/reversals', this.query()),
-      { base: 'devoluciones_y_cancelaciones', range: this.dateRange() },
+      session
+        ? { base: `${base}_sesion_${session}`, range: null }
+        : { base, range: this.dateRange() },
       this.exporting,
     );
   }

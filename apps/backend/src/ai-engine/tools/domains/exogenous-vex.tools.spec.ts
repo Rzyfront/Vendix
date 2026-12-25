@@ -408,6 +408,28 @@ describe('export_exogenous_report · sin tarjeta', () => {
     }));
 });
 
+/** La configuración que se lee DESPUÉS de guardar; hasta entonces, la real. */
+function savedAs(
+  { configService, updateConcept }: ReturnType<typeof build>,
+  saved: object | Error,
+) {
+  const real = configService.getConfig.bind(configService);
+  jest.spyOn(configService, 'getConfig').mockImplementation(async (...args) => {
+    if (!updateConcept.mock.calls.length) return real(...args);
+    if (saved instanceof Error) throw saved;
+    return saved as any;
+  });
+}
+const savedRule = (account_pattern: string) => ({
+  concept_code: '5002',
+  column_code: 'pago_deducible',
+  source: 'ACCOUNTING',
+  account_pattern,
+  match_type: 'PREFIX',
+  exclude: false,
+  movement: 'DEBIT',
+});
+
 describe('configure_exogenous_mapping · vista previa + confirmación', () => {
   it('la propuesta muestra antes/después con nombres y la opción del tope, sin escribir', () =>
     scope(async () => {
@@ -451,7 +473,13 @@ describe('configure_exogenous_mapping · vista previa + confirmación', () => {
 
   it('al confirmar guarda con el servicio de la pantalla (historial) y deja la auditoría antes/después', () =>
     scope(async () => {
-      const { registry, updateConcept, updateMinorAmountBasis, audit } = build();
+      const store = build();
+      const { registry, updateConcept, updateMinorAmountBasis, audit } = store;
+      savedAs(store, {
+        version: 9,
+        minor_amount_basis: 'por_columna',
+        rules: [savedRule('511030')],
+      });
       const answer = await apply(registry, 'configure_exogenous_mapping', {
         ...MAPPING_ARGS,
         minor_amount_basis: 'por_columna',
@@ -467,15 +495,34 @@ describe('configure_exogenous_mapping · vista previa + confirmación', () => {
       expect(answer).toMatchObject({
         applied: true,
         config_version: 5,
-        minor_amount_basis: 'Por columna',
         concept: '5002 · Honorarios',
+        // Lo guardado, aunque no sea lo que se calculó antes de guardar.
+        verificado: true,
+        quedo: {
+          version: 9,
+          reglas: ['«Pago o abono en cuenta deducible» ← cuenta 511030 y subcuentas, débitos'],
+          tope_cuantias_menores: 'Por columna',
+        },
       });
+      expect(JSON.stringify(answer)).not.toContain('511025');
       expect(audit).toHaveLength(1);
       expect(audit[0].action).toBe(AI_FISCAL_WRITE_APPLIED);
       const logged = JSON.stringify(audit[0]);
       expect(logged).toContain('Sobre el total del tercero');
       expect(logged).toContain('Por columna');
       expect(logged).toContain('cuenta 511025 (exacta)');
+    }));
+
+  it('si no puede releer la configuración, lo dice y no da las reglas por guardadas', () =>
+    scope(async () => {
+      const store = build();
+      const { registry } = store;
+      savedAs(store, new Error('timeout'));
+      const answer = await apply(registry, 'configure_exogenous_mapping', MAPPING_ARGS);
+      expect(answer).toMatchObject({ applied: true, verificado: false });
+      expect(answer.error).toBeUndefined();
+      expect(answer.nota).toMatch(/No lo repitas/);
+      expect(JSON.stringify(answer)).not.toContain('511025');
     }));
 
   it('quitar una cuenta y cambiar solo el tope', () =>
@@ -525,7 +572,8 @@ describe('configure_exogenous_mapping · vista previa + confirmación', () => {
         applied: true,
         partial: true,
         config_version: 4,
-        minor_amount_basis: 'Sobre el total del tercero',
+        verificado: true,
+        quedo: { tope_cuantias_menores: 'Sobre el total del tercero' },
       });
       expect(answer.error).toBe(
         'Las cuentas del concepto 5002 sí quedaron guardadas, pero el tope de cuantías menores no cambió: sin conexión',

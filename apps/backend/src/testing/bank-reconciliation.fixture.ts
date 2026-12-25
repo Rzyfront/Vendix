@@ -72,6 +72,7 @@ export class BankReconciliationWorld {
     users: [{ id: 5, first_name: 'Ana', last_name: 'Pérez', username: 'ana' }],
     accounting_entries: [],
     payments: [],
+    commission_calculations: [],
     expenses: [],
     stores: [
       {

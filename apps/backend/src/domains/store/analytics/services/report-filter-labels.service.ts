@@ -14,6 +14,8 @@ export type ReportFilterKey =
   | 'person_user_id'
   | 'reason_category'
   | 'exclude'
+  | 'delivery_state'
+  | 'unexplained'
   | 'customer_id'
   | 'category_id'
   | 'brand_id'
@@ -55,6 +57,8 @@ const LABELS: Record<ReportFilterKey, string> = {
   person_user_id: 'Quién lo hizo',
   reason_category: 'Motivo',
   exclude: 'Sin contar',
+  delivery_state: 'Estado de entrega',
+  unexplained: 'Entregados sin explicación',
   customer_id: 'Cliente',
   category_id: 'Categoría',
   brand_id: 'Marca',
@@ -98,6 +102,11 @@ const VALUE_LABELS: Partial<Record<ReportFilterKey, Record<string, string>>> = {
     test: 'Pruebas',
     bulk: 'Masivas o de soporte',
     automatic: 'Automáticas del sistema',
+  },
+  delivery_state: {
+    not_prepared: 'No se preparó',
+    prepared: 'Se preparó',
+    delivered: 'Se entregó',
   },
   channel: {
     pos: 'POS',
@@ -206,7 +215,12 @@ export class ReportFilterLabelsService {
     values: string[],
     tz: string,
   ): Promise<string[]> {
-    if (key === 'without_supplier' || key === 'include_zero' || key === 'is_active') {
+    if (
+      key === 'without_supplier' ||
+      key === 'include_zero' ||
+      key === 'is_active' ||
+      key === 'unexplained'
+    ) {
       return values.map((v) => (v === 'false' ? 'No' : 'Sí'));
     }
     const ids = values.map(Number).filter((n) => Number.isInteger(n) && n > 0);

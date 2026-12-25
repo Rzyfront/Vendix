@@ -457,6 +457,15 @@ export class CashRegisterSettingsDto {
   @IsOptional()
   @IsBoolean()
   include_products_in_close?: boolean;
+
+  /**
+   * QUI-1378 — listado corto de canceladas y devueltas en el cierre impreso y en
+   * el correo. Apagado: solo los totales. Encendido por defecto.
+   */
+  @ApiProperty({ example: true, required: false })
+  @IsOptional()
+  @IsBoolean()
+  reversals_detail_in_close?: boolean;
 }
 
 /**

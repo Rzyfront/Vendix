@@ -26,6 +26,7 @@ import {
   TAX_REVIEW_MAX_PRODUCTS,
   TAX_REVIEW_SALES_DAYS,
   type TaxProposalInput,
+  type TaxReviewResult,
 } from '../../../domains/store/products/tax-review/product-tax-review.types';
 import {
   APPROVED_STATE_ARG,
@@ -58,6 +59,9 @@ const EMPTY_TABLE =
 
 const toolError = (error: string, next_step?: string) =>
   JSON.stringify({ error, ...(next_step && { next_step }) });
+
+const NOT_FRANCHISE_HELP =
+  'true solo si la persona dijo que su negocio NO opera bajo franquicia.';
 
 const plural = (count: number) =>
   `${count} ${count === 1 ? 'producto' : 'productos'}`;
@@ -200,6 +204,10 @@ export function createProductTaxTools({
                   description:
                     'true solo si la persona confirmó categoría y condición.',
                 },
+                not_franchise: {
+                  type: 'boolean',
+                  description: NOT_FRANCHISE_HELP,
+                },
               },
               required: ['product_id', 'fiscal_category_code', 'confidence'],
             },
@@ -314,6 +322,7 @@ export function createProductTaxTools({
             description:
               'true solo si la persona confirmó categoría y condición.',
           },
+          not_franchise: { type: 'boolean', description: NOT_FRANCHISE_HELP },
           batch_id: {
             type: 'string',
             description: 'El de la revisión, para deshacer todo junto.',
@@ -358,6 +367,8 @@ export function createProductTaxTools({
             priced.length
               ? `El precio final al cliente cambia en ${plural(priced.length)}.`
               : 'El precio final al cliente no cambia.',
+            first.not_franchise &&
+              'Al aprobar confirmas que tu negocio no opera bajo franquicia.',
             first.condition_ok &&
               `Al aprobar confirmas que ${plan.items.length === 1 ? 'es' : 'todos son'} «${suggestion?.category}».`,
             suggestion?.condition &&
@@ -651,6 +662,7 @@ export function createProductTaxTools({
         confidence: readConfidence(args.confidence) ?? 'baja',
         reason: cleanString(args.reason) ?? null,
         condition_ok: args.condition_ok === true,
+        not_franchise: args.not_franchise === true,
       })),
     );
     const ready: Array<ProductTaxReviewItem & { change: ProductTaxChange }> =
@@ -680,7 +692,10 @@ export function createProductTaxTools({
 /** Resumen, grupos, dudas y los pasos de la tarjeta. */
 function describeReview(
   items: ProductTaxReviewItem[],
-  page: { total: number; next_after_id: number | null },
+  page: Pick<
+    TaxReviewResult,
+    'total' | 'next_after_id' | 'franchise_question'
+  >,
   batch_id: string,
   can_approve: boolean,
 ) {
@@ -691,7 +706,7 @@ function describeReview(
   );
   const groups = new Map<string, typeof ready>();
   for (const item of ready) {
-    const key = `${item.suggestion.code}|${item.confidence}|${item.condition_ok}`;
+    const key = `${item.suggestion.code}|${item.confidence}|${item.condition_ok}|${item.not_franchise}`;
     groups.set(key, [...(groups.get(key) ?? []), item]);
   }
   // Sin IVA en una tienda que no lo cobra: un aviso para todos, no uno por uno.
@@ -699,19 +714,24 @@ function describeReview(
     (item) =>
       item.status === 'sin_impuesto' && item.doubt === NOT_VAT_RESPONSIBLE,
   );
-  // «¿Tu negocio es una franquicia?» se responde una vez, no plato por plato.
-  const business = new Map<string, ProductTaxReviewItem[]>();
-  for (const item of items) {
-    if (!item.asks_business || !item.suggestion) continue;
-    const { code } = item.suggestion;
-    business.set(code, [...(business.get(code) ?? []), item]);
+  // «¿Tu negocio es una franquicia?» se responde una vez para toda la carta,
+  // aunque lleve platos, cafetería y bar.
+  const business = items.filter((item) => item.asks_business);
+  const dishes = new Map<string, ProductTaxReviewItem[]>();
+  for (const item of business) {
+    const code = item.suggestion?.code ?? '';
+    dishes.set(code, [...(dishes.get(code) ?? []), item]);
   }
-  const waiting = [...business.values()].flat().length;
+  const waiting = business.length;
+  const both = business.filter((item) => item.asks_product).length;
   const doubts = items.filter(
-    (item) => item.doubt && !item.asks_business && !uncharged.includes(item),
+    (item) => item.asks_product && !uncharged.includes(item),
   );
+  const forbidden = items.filter((item) => item.vat_not_allowed);
   const unknown = items.filter((item) => item.status === 'sin_sugerencia');
-  const correct = items.filter((item) => item.status === 'correcto').length;
+  const correct = items.filter(
+    (item) => item.status === 'correcto' && !item.vat_not_allowed,
+  ).length;
   const priced = ready.filter((item) => item.change.price.changes).length;
   return {
     summary: [
@@ -722,7 +742,10 @@ function describeReview(
           : 'El precio final al cliente no cambia.'
         : '',
       waiting
-        ? `${plural(waiting)} espera${waiting === 1 ? '' : 'n'} una sola respuesta sobre tu negocio.`
+        ? `${plural(waiting)} espera${waiting === 1 ? '' : 'n'} una sola respuesta sobre tu negocio${both ? ` y ${both} de ellos, además, una propia` : ''}.`
+        : '',
+      forbidden.length
+        ? `${plural(forbidden.length)} cobra${forbidden.length === 1 ? '' : 'n'} IVA, pero tu tienda no figura como responsable de IVA: así no se ${forbidden.length === 1 ? 'puede' : 'pueden'} vender.`
         : '',
       uncharged.length
         ? `${plural(uncharged.length)} sin IVA no se toca${uncharged.length === 1 ? '' : 'n'}: tu tienda no figura como responsable de IVA.`
@@ -757,17 +780,27 @@ function describeReview(
             .join(' | '),
         ),
       })),
-      ...(business.size && {
-        business_questions: [...business.values()].map((group) => ({
-          fiscal_category_code: group[0].suggestion?.code,
-          category: group[0].suggestion?.category,
-          suggested: group[0].suggestion?.tax,
-          question: group[0].suggestion?.condition,
-          products: group.length,
-          lowers_tax: group.filter((item) => item.lowers).length,
-          examples: group.slice(0, 5).map((item) => item.name),
-          product_ids: group.map((item) => item.product_id),
-        })),
+      ...(waiting && {
+        business_question: {
+          question: page.franchise_question,
+          products: waiting,
+          lowers_tax: business.filter((item) => item.lowers).length,
+          examples: business.slice(0, 5).map((item) => item.name),
+          groups: [...dishes].map(([fiscal_category_code, group]) => ({
+            fiscal_category_code,
+            category: group[0].suggestion?.category,
+            suggested: group[0].suggestion?.tax,
+            product_ids: group.map((item) => item.product_id),
+          })),
+        },
+      }),
+      ...(forbidden.length && {
+        vat_not_allowed: {
+          products: forbidden.length,
+          examples: forbidden.slice(0, 5).map((item) => item.name),
+          product_ids: forbidden.map((item) => item.product_id),
+          note: `${NOT_VAT_RESPONSIBLE} Mientras siga así, el sistema rechaza la venta de estos productos.`,
+        },
       }),
       doubts: doubts.map((item) => ({
         product_id: item.product_id,
@@ -799,6 +832,7 @@ function describeReview(
             : undefined,
           batch_id,
           ...(group[0].condition_ok && { condition_ok: true }),
+          ...(group[0].not_franchise && { not_franchise: true }),
         },
         label: `${group[0].suggestion.category}: ${group[0].suggestion.tax} (${plural(group.length)})`,
       })),
@@ -812,10 +846,13 @@ function describeReview(
         ? 'Antes de proponer los de confianza media, comprueba que el nombre sí sea de esa categoría; si no, corrígelos con proposals.'
         : '',
       waiting
-        ? 'Lo de business_questions es sobre el negocio, no sobre cada producto: pregúntalo UNA sola vez, di cuántos productos son y a cuántos les baja el impuesto. Con la respuesta, vuelve a revisar todos sus product_ids con proposals (ese fiscal_category_code y condition_ok true, solo si su respuesta confirma que esa categoría es la suya; p. ej., que NO es franquicia). Si ya respondió en esta conversación, no lo preguntes otra vez en las páginas siguientes: usa la misma respuesta. Si no es la suya, no los cambies y di que lo resuelve el contador.'
+        ? 'business_question es sobre el negocio, no sobre cada producto: hazla UNA sola vez, di cuántos productos son y a cuántos les baja el impuesto. Si responde que NO es franquicia, vuelve a revisar los product_ids de todos sus grupos con proposals (el fiscal_category_code de su grupo, confidence media y not_franchise true). Si ya respondió en esta conversación, no la repitas en las páginas siguientes: usa la misma respuesta. Si SÍ es franquicia, no los cambies y di que lo resuelve el contador.'
+        : '',
+      forbidden.length
+        ? 'De los de vat_not_allowed no digas que están bien: el contador confirma si la tienda debe ser responsable de IVA (se actualiza en sus datos fiscales) o si se les quita el IVA. No lo decidas tú.'
         : '',
       doubts.length
-        ? 'Las dudas no se cambian. Las de «contador» no las vuelvas a enviar: di que las resuelve el contador. Las de «tienda» pregúntaselas a la persona, producto por producto; solo si las confirma, vuelve a revisar con proposals y condition_ok true.'
+        ? 'Las dudas no se cambian. Las de «contador» no las vuelvas a enviar: di que las resuelve el contador. Las de «tienda» pregúntaselas a la persona, producto por producto; solo si las confirma, vuelve a revisar con proposals y condition_ok true (y not_franchise true si ya respondió eso).'
         : '',
       unknown.length
         ? 'Clasifica los de without_suggestion con get_official_tax_table y vuelve a revisar con proposals.'
@@ -896,6 +933,7 @@ function readProposals(value: unknown): TaxProposalInput[] | string {
       confidence: readConfidence(raw.confidence) ?? 'baja',
       reason: cleanString(raw.reason) ?? null,
       condition_ok: raw.condition_ok === true,
+      not_franchise: raw.not_franchise === true,
     });
   }
   return [...rows.values()];

@@ -52,9 +52,16 @@ export function withUnconfirmedNotice(
 export function readBackLine(output: unknown): string | undefined {
   const parsed = parseOutput(output);
   if (!parsed) return undefined;
-  if (isUnconfirmedWrite(output)) {
-    const nota = typeof parsed.nota === 'string' ? ` ${parsed.nota}` : '';
-    return cut(`sin confirmar.${nota}`, READ_BACK_DETAIL_MAX);
+  if (parsed.verificado === false) {
+    // En las listas `quedo` trae lo pedido cuando no se pudo releer: nunca se
+    // cuenta como guardado, y `revisar` dice qué falta por comprobar.
+    const detail = [parsed.revisar, parsed.nota].find(
+      (text) => typeof text === 'string',
+    );
+    return cut(
+      ['sin confirmar.', detail].filter(Boolean).join(' '),
+      READ_BACK_DETAIL_MAX,
+    );
   }
   if (parsed.quedo === undefined || parsed.quedo === null) return undefined;
   return cut(`guardado: ${JSON.stringify(parsed.quedo)}`, READ_BACK_DETAIL_MAX);

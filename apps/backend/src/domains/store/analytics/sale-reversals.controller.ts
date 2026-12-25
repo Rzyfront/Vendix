@@ -16,9 +16,11 @@ import {
   type ReversalDetail,
 } from './services/sale-reversals/sale-reversals-analytics.service';
 import {
-  FOOD_OUTCOME_LABELS,
+  EXPLAINED_OUTCOME_LABELS,
   KITCHEN_STAGE_LABELS,
+  STAGE_STATE_LABELS,
 } from './services/sale-reversals/sale-reversals.types';
+import { outcomeLabel } from './services/sale-reversals/reversal-outcome.util';
 import { sumTotals, truncationNotice } from './utils/report-export.helpers';
 
 const SALE_COLUMNS: ReportColumn[] = [
@@ -35,11 +37,36 @@ const REASON_COLUMNS: ReportColumn[] = [
   { key: 'reason', header: 'Lo que se escribió', type: 'text' },
 ];
 
+/** QUI-1378 — what was delivered and what was done with it. */
+const OUTCOME_COLUMNS: ReportColumn[] = [
+  { key: 'tax', header: 'Impuesto', type: 'currency' },
+  { key: 'state_label', header: 'Estado', type: 'text' },
+  { key: 'food_label', header: 'Qué se hizo', type: 'text' },
+];
+
+const EXPLANATION_COLUMNS: ReportColumn[] = [
+  { key: 'explanation_label', header: 'Aclaración', type: 'text' },
+  { key: 'explanation_note', header: 'Detalle de la aclaración', type: 'text' },
+  { key: 'explanation_by', header: 'Aclaró', type: 'text' },
+  { key: 'explanation_at', header: 'Fecha de la aclaración', type: 'datetime' },
+];
+
+const distinct = (labels: Array<string | null>): string | null =>
+  [...new Set(labels.filter((l) => l !== null))].join(', ') || null;
+
 const withLabels = (row: ReversalDetail) => ({
   ...row,
   payment_methods: row.payment_methods.join(', '),
   stage_label: row.stage ? KITCHEN_STAGE_LABELS[row.stage] : null,
-  food_label: row.food ? FOOD_OUTCOME_LABELS[row.food] : null,
+  food_label: outcomeLabel(row),
+  state_label:
+    row.kind === 'refund'
+      ? distinct(row.items.map((i) => (i.stage ? STAGE_STATE_LABELS[i.stage] : null)))
+      : row.stage && STAGE_STATE_LABELS[row.stage],
+  explanation_label: row.explanation && EXPLAINED_OUTCOME_LABELS[row.explanation.outcome],
+  explanation_note: row.explanation?.note ?? null,
+  explanation_by: row.explanation?.by ?? null,
+  explanation_at: row.explanation?.at ?? null,
   hours_since_payment:
     row.minutes_since_payment === null
       ? null
@@ -92,7 +119,14 @@ export class SaleReversalsController {
       { label: 'Tienda', value: report.store_name },
       ...(await this.report_filter_labels_service.describe(
         query,
-        ['person_user_id', 'reason_category', 'exclude'],
+        [
+          'cash_session_id',
+          'person_user_id',
+          'reason_category',
+          'delivery_state',
+          'unexplained',
+          'exclude',
+        ],
         tz,
       )),
     ];
@@ -144,9 +178,11 @@ export class SaleReversalsController {
           ...REASON_COLUMNS,
           { key: 'person_name', header: 'Canceló', type: 'text' },
           { key: 'at', header: 'Fecha de cancelación', type: 'datetime' },
+          ...OUTCOME_COLUMNS,
+          ...EXPLANATION_COLUMNS,
         ],
-        report.cancellations,
-        ['amount'],
+        report.cancellations.map(withLabels),
+        ['amount', 'tax'],
       ),
       ...(report.is_restaurant
         ? [
@@ -182,9 +218,10 @@ export class SaleReversalsController {
           { key: 'person_name', header: 'Devolvió', type: 'text' },
           { key: 'at', header: 'Fecha de devolución', type: 'datetime' },
           { key: 'hours_since_payment', header: 'Horas desde el cobro', type: 'number' },
+          ...OUTCOME_COLUMNS,
         ],
         report.refunds.map(withLabels),
-        ['amount'],
+        ['amount', 'tax'],
       ),
       {
         ...sheet(
@@ -209,10 +246,13 @@ export class SaleReversalsController {
       },
     ];
 
-    await emitReportExport(res, 'devoluciones_y_cancelaciones', sheets, {
+    // A cash session ignores the period: the file does not name one.
+    const session = query.cash_session_id;
+    const base = 'devoluciones_y_cancelaciones';
+    await emitReportExport(res, session ? `${base}_sesion_${session}` : base, sheets, {
       title: 'Devoluciones y cancelaciones',
       tz,
-      range: query,
+      range: session ? undefined : query,
       filters,
     });
   }
