@@ -8,7 +8,7 @@ import { ToastService } from '../../../../../../shared/components/toast/toast.se
 import { ConfigFacade } from '../../../../../../core/store/config';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { InvoicingService } from '../../../invoicing/services/invoicing.service';
-import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
+import { DialogService, UNSAVED_CHANGES_DIALOG } from '../../../../../../shared/components/dialog/dialog.service';
 import { StoreSettings } from '../../../../../../core/models/store-settings.interface';
 
 /**
@@ -295,7 +295,7 @@ describe('GeneralSettingsStore · borradores de avisos (QUI-1196)', () => {
     expect(store.flowDraftCount()).toBe(3);
 
     expect(await store.confirmDiscardFlowDrafts()).toBeFalse();
-    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(confirm).toHaveBeenCalledOnceWith(jasmine.anything(), UNSAVED_CHANGES_DIALOG);
     expect(confirm.calls.mostRecent().args[0].message).toContain('3 avisos tienen cambios sin guardar');
     expect(store.hasFlowDrafts()).toBeTrue();
   });

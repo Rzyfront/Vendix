@@ -1,7 +1,7 @@
 import { inject } from '@angular/core';
 import type { CanDeactivateFn } from '@angular/router';
 
-import { DialogService } from '../../../../../shared/components/dialog/dialog.service';
+import { DialogService, UNSAVED_CHANGES_DIALOG } from '../../../../../shared/components/dialog/dialog.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { SettingsDraftService } from './settings-draft.service';
 
@@ -20,7 +20,7 @@ export const settingsLeaveGuard: CanDeactivateFn<unknown> = async () => {
     message: '¿Quieres guardarlos antes de salir?',
     confirmText: 'Guardar',
     cancelText: 'Salir sin guardar',
-  });
+  }, UNSAVED_CHANGES_DIALOG);
   if (choice === 'dismiss') return false;
   if (choice === 'confirm') {
     if (!drafts.valid()) {
