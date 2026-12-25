@@ -169,8 +169,9 @@ describe('OrderRefundModalComponent — ¿Qué hacemos con esta devolución? (QU
     modal.submitRefund();
     expect(api['decideReturn']).toHaveBeenCalledTimes(1);
     expect(sent()).toEqual(jasmine.objectContaining({
-      expected_version: '3:9', reason: 'Producto en mal estado', money: undefined,
+      expected_version: '3:9', reason: 'Producto en mal estado',
     }));
+    expect(sent().money).toBeUndefined();
     expect(sent().request_key).toBeTruthy();
     expect(sent().lines).toEqual([
       jasmine.objectContaining({
