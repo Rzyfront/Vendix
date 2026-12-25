@@ -496,6 +496,8 @@ export class NotificationsEventsListener {
   @OnEvent('payment.received')
   async handlePaymentReceived(event: PaymentReceivedEvent) {
     const received = event.received_amount ?? event.amount;
+    // Parada saldada solo con la retención del cliente: no entró dinero que avisar.
+    if (event.source_type === 'dispatch_route' && !(Number(received) > 0)) return;
     await this.notifications_service.createAndBroadcast(
       event.store_id,
       'payment_received',

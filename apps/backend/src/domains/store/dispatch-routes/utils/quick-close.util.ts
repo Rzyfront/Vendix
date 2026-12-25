@@ -93,16 +93,15 @@ export function nextOrderBalance(
     /** Value written off because it was not delivered (already capped). */
     written_off: number;
     collected: number;
+    /** What the customer withheld settles the order too, cash or credit sale. */
     withholding: number;
-    /** Only a credit sale applies the withholding to the balance. */
-    is_credit: boolean;
   },
 ): number {
   const cents =
     toCents(balance) -
     toCents(settle.written_off) -
     toCents(settle.collected) -
-    (settle.is_credit ? toCents(settle.withholding) : 0);
+    toCents(settle.withholding);
   return fromCents(Math.max(cents, 0));
 }
 

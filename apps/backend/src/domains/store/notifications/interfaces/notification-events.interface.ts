@@ -37,6 +37,8 @@ export interface PaymentReceivedEvent {
   received_amount?: number;
   currency: string;
   payment_method: string;
+  /** `dispatch_route`: collected on a delivery route stop. */
+  source_type?: string;
 }
 
 export interface NewCustomerEvent {

@@ -573,6 +573,9 @@ describeDestructiveE2E('Cierre rápido de ruta contra Postgres real (QUI-1376)',
     { order: 'l', lines: [[1, 5_000]], paid: 10_000 }, // 12 pagada, dos remisiones
     { order: 'l', lines: [[1, 5_000]], product: 1 }, // 13
     { order: 'm', lines: [[1, 8_000]] }, // 14 datáfono
+    { order: 'n', lines: [[1, 30_000]], paid: 20_000, agent: true }, // 15 retiene 1.000 en cada
+    { order: 'n', lines: [[1, 30_000]], product: 1, agent: true }, // 16 remisión, con abono
+    { order: 'o', lines: [[1, 30_000]], paid: 29_000, agent: true }, // 17 solo falta la retención
   ];
   const DECISIONS: Record<number, Decision> = {
     1: { action: 'deliver', payment_method: 'transfer' },
@@ -584,6 +587,9 @@ describeDestructiveE2E('Cierre rápido de ruta contra Postgres real (QUI-1376)',
     9: { action: 'deliver', back: [1] },
     10: { action: 'deliver', withholding_breakdown: { retefuente: 1_000 } },
     14: { action: 'deliver', payment_method: 'card' },
+    15: { action: 'deliver', withholding_breakdown: { retefuente: 1_000 } },
+    16: { action: 'deliver', withholding_breakdown: { retefuente: 1_000 } },
+    17: { action: 'deliver', withholding_breakdown: { retefuente: 1_000 } },
   };
 
   const settleFirst = async (shop: Shop) => {
@@ -663,6 +669,12 @@ describeDestructiveE2E('Cierre rápido de ruta contra Postgres real (QUI-1376)',
     await settle(12, prepaid);
     await settle(13, prepaid);
     await settle(14, { ...cashOf(8_000), payment_method: 'card' });
+    // Orden de 60.000 con abono de 20.000: 29.000 + 1.000 retenidos y quedan
+    // 10.000 para la segunda, que trae 9.000.
+    const withheld = { withholding_amount: 1_000, withholding_breakdown: { retefuente: 1_000 } };
+    await settle(15, { ...cashOf(29_000), ...withheld });
+    await settle(16, { ...cashOf(9_000), ...withheld });
+    await settle(17, { ...cashOf(0), ...withheld });
     await asStaff(shop, () =>
       routes.close(shop.routeId, {
         declared_cash,
@@ -679,7 +691,7 @@ describeDestructiveE2E('Cierre rápido de ruta contra Postgres real (QUI-1376)',
   ])('los dos caminos dejan las mismas filas y avisos: %s', async (_name, settings) => {
     const detailed = await openRoute(SEEDS, settings);
     await settleFirst(detailed);
-    await closeDetailed(detailed, 134_003, 'Faltante: Billete roto');
+    await closeDetailed(detailed, 172_003, 'Faltante: Billete roto');
     const detailedRows = await snapshot(detailed);
     const detailedEvents = eventsSeen();
 
@@ -697,13 +709,13 @@ describeDestructiveE2E('Cierre rápido de ruta contra Postgres real (QUI-1376)',
     await drain();
 
     expect(preview.summary).toMatchObject({
-      stops_count: 15,
-      delivered_count: 13,
+      stops_count: 18,
+      delivered_count: 16,
       removed_count: 2,
-      expected_cash: 136_003,
-      expected_total: 177_336,
+      expected_cash: 174_003,
+      expected_total: 215_336,
       refund_due_total: 9_500,
-      withholding_total: 1_000,
+      withholding_total: 4_000,
     });
     expect(await snapshot(fast)).toEqual(detailedRows);
     expect(eventsSeen()).toEqual(detailedEvents);
@@ -722,6 +734,23 @@ describeDestructiveE2E('Cierre rápido de ruta contra Postgres real (QUI-1376)',
     expect(Number(a.remaining_balance)).toBe(0);
     expect(c).toMatchObject({ state: 'finished' });
     expect(Number(c.total_paid)).toBe(25_003);
+    // Lo que la ruta metió en caja es lo que la orden registró: 38.000, no 39.000.
+    const withheldOrders = await db.orders.findMany({
+      where: { store_id: fast.storeId, customer_id: agentId },
+      orderBy: { id: 'asc' },
+      include: { payments: { orderBy: { id: 'asc' } } },
+    });
+    expect(
+      withheldOrders.map((o) => [
+        o.state,
+        Number(o.remaining_balance),
+        o.payments.map((p) => [Number(p.amount), Number(p.withheld_amount ?? 0)]),
+      ]),
+    ).toEqual([
+      ['finished', 0, [[39_000, 1_000]]],
+      ['finished', 0, [[20_000, 0], [29_000, 1_000], [9_000, 1_000]]],
+      ['finished', 0, [[29_000, 0], [0, 1_000]]],
+    ]);
     const route = await db.dispatch_routes.findUniqueOrThrow({ where: { id: fast.routeId } });
     expect(Number(route.cash_variance)).toBe(-2_000);
   });
@@ -995,6 +1024,30 @@ describeDestructiveE2E('Cierre rápido de ruta contra Postgres real (QUI-1376)',
         [0, 0],
         [0, 0],
       ]);
+    });
+
+    it('lo retenido en una parada ya registrada no se avisa como dinero por devolver', async () => {
+      const shop = await openRoute([
+        { order: 'a', lines: [[2, 15_000]], agent: true },
+        { order: 'a', lines: [[2, 15_000]], product: 1, agent: true },
+      ]);
+      await asStaff(shop, () =>
+        routes.settleStop(shop.routeId, shop.stopIds[0], {
+          result: 'delivered',
+          collected_amount: 29_000,
+          change_amount: 0,
+          withholding_amount: 1_000,
+          withholding_breakdown: { retefuente: 1_000 },
+          payment_method: 'cash',
+        }),
+      );
+      await drain();
+      const second: Decision = {
+        action: 'deliver',
+        back: [1],
+        withholding_breakdown: { retefuente: 500 },
+      };
+      expect(await money(shop, { 1: second })).toEqual([[0, 0], [0, 0]]);
     });
 
     it('lo devuelto antes por el detallado también cuenta, hasta que se devuelve', async () => {

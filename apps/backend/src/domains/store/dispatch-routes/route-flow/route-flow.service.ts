@@ -1316,13 +1316,10 @@ export class RouteFlowService {
     // los caminos de LECTURA, para no volver no-terminales las paradas
     // liquidadas antes de esta regla. Ver `SETTLED_RESULTS` en route-stop-calc.
 
-    // Credit orders also register a collection when only the customer's
-    // withholding settles part of the balance (collected 0, W > 0).
-    const isCreditOrderStop =
-      (stop.dispatch_note.order as { payment_form?: string | null } | null | undefined)
-        ?.payment_form === '2';
+    // A collection is also registered when only the customer's withholding
+    // settles the balance (collected 0, W > 0): without it the order kept owing.
     const paymentInput: PaymentReceivedInput | null = !stopIsPrepaid &&
-      (collected > 0 || anticipo > 0 || (isCreditOrderStop && withholding > 0))
+      (collected > 0 || anticipo > 0 || withholding > 0)
       ? {
           store_id,
           organization_id: undefined,
@@ -1570,7 +1567,9 @@ export class RouteFlowService {
       select: {
         document_item_id: true,
         serial_number_id: true,
-        serial: { select: { serial_number: true } },
+        serial: {
+          select: { serial_number: true, products: { select: { name: true } } },
+        },
       },
     });
     if (links.length === 0) return partial;
@@ -1592,7 +1591,7 @@ export class RouteFlowService {
             : own.filter((link) => asked.has(link.serial_number_id));
         if (back.length !== Math.min(line.undelivered_quantity, own.length)) {
           throw this.partialInvalid(
-            `Elige ${line.undelivered_quantity} serial(es) no entregado(s) del ítem #${line.dispatch_note_item_id}.`,
+            `De «${own[0].serial.products?.name ?? 'un producto'}» vuelve solo una parte y sus unidades tienen serial: hay que elegir cuáles vuelven (${line.undelivered_quantity}). Liquida esta parada desde el detalle de la ruta.`,
           );
         }
         return {
@@ -2935,12 +2934,11 @@ export class RouteFlowService {
         groups.set(key, group);
       }
       group.rows.push(row);
+      // A stop registered before already took its money and its withholding off
+      // the order balance: only the ones settled here still have to.
       if (quick) {
         group.owed -=
           moneyToCents(row.collected_amount) + moneyToCents(row.withholding_amount);
-      } else if (balance !== undefined && !is_credit) {
-        // Only a credit sale takes the withholding off the order balance.
-        group.owed -= moneyToCents(row.withholding_amount);
       }
       const returned = quick
         ? row.action === 'reject'
@@ -3384,7 +3382,6 @@ export class RouteFlowService {
           written_off,
           collected: paid,
           withholding: plan.paymentInput ? plan.withholding : 0,
-          is_credit,
         }),
       };
     } catch (err) {

@@ -715,6 +715,23 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
       );
     });
 
+    it('de contado, si lo único que falta es la retención, también se registra', async () => {
+      await settle(
+        delivered({
+          collected_amount: 0,
+          withholding_amount: 200,
+          withholding_breakdown: { retefuente: 200 },
+        }),
+      );
+      expect(orderFlowMock.applyDispatchCodPayment).toHaveBeenCalledWith(
+        expect.objectContaining({ amount: 0, withholdingAmount: 200 }),
+      );
+      expect(cashSettlementMock.emitPaymentReceived).toHaveBeenCalledWith(
+        expect.objectContaining({ amount: 0, withholding_breakdown: { retefuente: 200 } }),
+        { cashMovementHandled: true },
+      );
+    });
+
     it('un pago que ya estaba registrado no se vuelve a avisar', async () => {
       orderFlowMock.applyDispatchCodPayment.mockResolvedValue({
         payment_id: 77,
@@ -780,7 +797,7 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
       const serialLinks = [801, 802].map((id) => ({
         document_item_id: 11,
         serial_number_id: id,
-        serial: { serial_number: `SN-${id}` },
+        serial: { serial_number: `SN-${id}`, products: { name: 'Taladro' } },
       }));
       const withSerials = (serial_number_ids?: number[]) =>
         partialDto({
@@ -794,6 +811,8 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
       it('pide cuál serial vuelve si vuelve solo una parte', async () => {
         await expect(settle(withSerials())).rejects.toMatchObject({
           errorCode: 'DISPATCH_ROUTE_PARTIAL_INVALID',
+          // Nombra el producto y dice dónde seguir: el cierre rápido no los elige.
+          message: expect.stringMatching(/«Taladro».*\(1\).*desde el detalle/),
         });
         expectNothingWritten();
       });
