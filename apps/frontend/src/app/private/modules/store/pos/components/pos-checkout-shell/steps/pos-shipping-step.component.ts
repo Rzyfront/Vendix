@@ -1842,6 +1842,21 @@ export class PosShippingStepComponent {
     this.calculateShippingCost();
   }
 
+  /**
+   * El cobro o el borrador se rechazó por el envío (`client_shipping_cost`): las
+   * tarifas fijas guardadas ya no valen. Se borran y se vuelve a cotizar; un
+   * precio puesto a mano o el envío original de la orden no se tocan.
+   */
+  requoteRejectedShipping(error: unknown): void {
+    const details = (error as { details?: unknown } | null)?.details;
+    if (!details || typeof details !== 'object' || !('client_shipping_cost' in details)) return;
+    this.fixedQuoteResults.clear();
+    this.fixedQuoteRequests.clear();
+    if (this.manualCostOverride()) return;
+    if (this.originalShipping() && !this.hasShippingChanges()) return;
+    this.calculateShippingCost();
+  }
+
   /** Leaves custom mode and explicitly asks for a fresh configured quote. */
   useAutomaticShippingRate(): void {
     if (!this.manualCostOverride() || this.shippingRateId() != null) return;
@@ -2417,6 +2432,7 @@ export class PosShippingStepComponent {
         },
         error: (error) => {
           this.isProcessing.set(false);
+          this.requoteRejectedShipping(error);
           this.toastService.show({
             variant: 'error',
             title: 'Error',

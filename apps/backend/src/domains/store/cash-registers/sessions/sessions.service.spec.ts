@@ -1184,6 +1184,8 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
             expected_closing_amount: EXPECTED_FRESH,
             actual_closing_amount: actual,
             difference: actual - EXPECTED_FRESH,
+            // Con el cierre queda guardado que falta avisarlo y con qué modo.
+            summary: expect.objectContaining({ close_notice: { blind_close: true } }),
           }),
         }),
       );

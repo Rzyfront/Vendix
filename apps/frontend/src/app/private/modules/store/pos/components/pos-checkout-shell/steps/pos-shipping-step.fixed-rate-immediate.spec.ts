@@ -170,6 +170,31 @@ describe('PosShippingStepComponent — tarifa fija inmediata (hotfix pos-cliente
     expect(calculate).toHaveBeenCalledTimes(1);
   });
 
+  /**
+   * QUI-1373 — Como cajero, si el cobro se rechaza porque la tarifa cambió,
+   * quiero que la caja traiga la vigente en vez de repetir la misma.
+   */
+  it('cobro rechazado por el envío: olvida la tarifa guardada y vuelve a cotizar', () => {
+    mount(cart(), [fixedMethod]);
+    quotes[0].response.next([option(1, 6000)]);
+    quotes[0].response.complete();
+    component.selectShippingMethod(fixedMethod, { advance: false });
+    component.onAddressChange(typed, true);
+    fixture.detectChanges();
+    expect(calculate).toHaveBeenCalledTimes(1);
+
+    // Un rechazo por otra cosa no recotiza.
+    component.requoteRejectedShipping({ details: { field: 'pago' } });
+    expect(calculate).toHaveBeenCalledTimes(1);
+
+    component.requoteRejectedShipping({ details: { shipping_rate_id: 51, client_shipping_cost: 6000 } });
+    expect(calculate).toHaveBeenCalledTimes(2);
+    quotes[1].response.next([]);
+    quotes[1].response.complete();
+    expect(component.shippingRateId()).toBeNull();
+    expect(component.quoteError()).toContain('No hay una tarifa disponible');
+  });
+
   it('si la precarga aún no llega, el valor aparece en cuanto responde (sin dirección)', () => {
     mount(cart(), [fixedMethod]);
     component.selectShippingMethod(fixedMethod, { advance: false });
