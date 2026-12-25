@@ -5,7 +5,10 @@ import { Observable, map } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
 import type { ImportRowOutcome, ImportRunStatus } from '../../../../../../shared/constants/imports-contract';
 
-/** What the person must know of a file when the load starts without its copy. */
+/**
+ * What the person must know of a file when the load starts without its copy.
+ * «Cargar» answers it once; the screens read it from the import (`importOriginalNotices`).
+ */
 export interface ImportConfirmNotice {
   code: 'original_deleted' | 'original_unavailable' | 'upload_incomplete';
   message: string;

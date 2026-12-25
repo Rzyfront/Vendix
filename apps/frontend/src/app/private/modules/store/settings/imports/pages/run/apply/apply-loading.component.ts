@@ -16,7 +16,7 @@ import { ConfirmationModalComponent } from '../../../../../../../../shared/compo
 import { IconComponent } from '../../../../../../../../shared/components/icon/icon.component';
 import { ToastService } from '../../../../../../../../shared/components/toast/toast.service';
 import type { ImportTargetKey } from '../../../../../../../../shared/constants/imports-contract';
-import { recallConfirmNotices } from '../../../components/import-confirm-modal/import-confirm-notices';
+import { importOriginalNotices } from '../../../components/import-original-file/import-original-notices';
 import { ImportProgressBarComponent } from '../../../components/import-progress-bar/import-progress-bar.component';
 import { IMPORT_ANALYZE_COPY } from '../../../constants/copy/analyze';
 import { IMPORT_APPLY_COPY } from '../../../constants/copy/apply';
@@ -190,10 +190,7 @@ export class ApplyLoadingComponent {
     const view = this.view();
     return !!view && isForeignImport(view);
   });
-  readonly notices = computed(() => {
-    const id = this.view()?.public_id;
-    return id ? recallConfirmNotices(id) : [];
-  });
+  readonly notices = computed(() => importOriginalNotices(this.view()));
   readonly phase = computed<'queued' | 'approval' | 'loading'>(() => {
     const { status, confirm_mode } = this.view() ?? {};
     // Keeping a file waits for nobody (§18.2).

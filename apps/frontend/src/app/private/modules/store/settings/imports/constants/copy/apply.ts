@@ -26,6 +26,8 @@ export const IMPORT_CONFIRM_COPY = {
     plural(n, 'fila queda por fuera: solo se guarda en tu archivo', 'filas quedan por fuera: solo se guardan en tu archivo'),
   stock: 'Se cargan existencias: cambia tu inventario',
   stockEntriesStay: 'Esta versión todavía no los anula en bloque',
+  stockWithoutLocation: (n: number): string =>
+    `${plural(n, 'fila no tiene bodega', 'filas no tienen bodega')}: su inventario no se cargará`,
   notUndone: 'Esta versión todavía no deshace la carga. Revisa antes de cargar: lo que ya existe no se toca',
   // «Guardar sin cargar»
   saveTitle: '¿Guardar el archivo?',
@@ -63,6 +65,8 @@ export const IMPORT_APPLY_COPY = {
   done: 'Importación completada',
   partial: 'Se cargó una parte',
   partialUntil: (date: string): string => `Se cargó una parte. Puedes continuar hasta el ${date}`,
+  partialForeignUntil: (date: string): string => `Se cargó una parte. Quien la empezó puede continuar hasta el ${date}`,
+  partialForeign: 'Lo último que se estaba cargando puede estar ya en tu tienda sin aparecer todavía en este recuento',
   partialPending:
     'Lo último que se estaba cargando puede estar ya en tu tienda sin aparecer todavía en este recuento. Al continuar se completa sin repetirse',
   partialClosed: 'El plazo para continuar ya pasó. Lo que falta puedes subirlo en otra importación',
@@ -169,6 +173,12 @@ export const IMPORT_ORIGINAL_COPY = {
   confirmAction: 'Eliminar archivo',
   confirmBack: 'Cancelar',
   deleted: 'El archivo original ya se eliminó',
+  notKept: 'No quedó copia de este archivo',
+  notices: {
+    original_deleted: 'El archivo original ya se eliminó',
+    original_unavailable: 'La importación de origen no guardó su archivo original, así que no quedó copia',
+    upload_incomplete: 'Un archivo no terminó de subir: no se guardó ni se cargó. Si lo necesitas, súbelo en otra importación',
+  },
   deleteError: 'No pudimos eliminar el archivo; intenta de nuevo',
   loadError: 'No pudimos cargar los archivos; intenta de nuevo',
   loading: 'Cargando los archivos',

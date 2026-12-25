@@ -26,14 +26,15 @@ import {
 import { CurrencyFormatService } from '../../../../../../../../shared/pipes/currency';
 import { formatStoreDate } from '../../../../../../../../shared/utils/date.util';
 import { downloadBlob } from '../../../../../../../../shared/utils/download-blob.util';
-import { recallConfirmNotices } from '../../../components/import-confirm-modal/import-confirm-notices';
 import { ImportOriginalFileComponent } from '../../../components/import-original-file/import-original-file.component';
+import { importOriginalNotices } from '../../../components/import-original-file/import-original-notices';
 import { IMPORT_APPLY_COPY, IMPORT_ORIGINAL_COPY } from '../../../constants/copy/apply';
 import { IMPORT_COMMON_COPY, IMPORT_TARGET_LABELS, importThousands } from '../../../constants/copy/common';
 import { importShortDate } from '../../../constants/copy/history';
 import { IMPORT_REVIEW_COPY } from '../../../constants/copy/review';
 import { IMPORTS_BASE_ROUTE, IMPORTS_HISTORY_ROUTE, parseImportReturn } from '../../../constants/import-return';
 import { ImportApplyApi } from '../../../services/apply.api';
+import type { ImportReviewTable } from '../../../services/review.api';
 import { isForeignImport } from '../../../state/import-run-screen';
 import { ImportRunStore } from '../../../state/import-run.store';
 import { ApplyOutcomeRowsComponent } from './apply-outcome-rows.component';
@@ -285,10 +286,7 @@ export class ApplyResultComponent {
     const view = this.view();
     return !!view && isForeignImport(view);
   });
-  readonly notices = computed(() => {
-    const id = this.view()?.public_id;
-    return id ? recallConfirmNotices(id) : [];
-  });
+  readonly notices = computed(() => importOriginalNotices(this.view()));
 
   // ─── Heading ──────────────────────────────────────────────────────────────
 
@@ -318,19 +316,27 @@ export class ApplyResultComponent {
     };
     // The date goes in the title of a partial load: it is what the person has to know first.
     const until = this.continueUntil();
-    return this.kind() === 'partial' && until ? this.copy.partialUntil(until) : titles[this.kind()];
+    if (this.kind() !== 'partial' || !until) return titles[this.kind()];
+    return this.foreign() ? this.copy.partialForeignUntil(until) : this.copy.partialUntil(until);
   });
 
   readonly subtitles = computed<string[]>(() => {
-    if (this.kind() === 'partial') return [this.continueUntil() ? this.copy.partialPending : this.copy.partialClosed];
+    if (this.kind() === 'partial') {
+      if (!this.continueUntil()) return [this.copy.partialClosed];
+      return [this.foreign() ? this.copy.partialForeign : this.copy.partialPending];
+    }
     if (this.kind() === 'closed') return [this.copy.partialClosed];
     return this.kind() === 'done' && this.nothingNew() ? [this.copy.nothingNew] : [];
   });
 
-  /** Every row was already in the store: nothing was left out nor failed. */
+  /** Every row was already in this store: nothing was left out, failed, is of another store or is only a possible repeat. */
   private readonly nothingNew = computed(() => {
     const outcomes = this.view()?.tally?.total.outcomes;
     if (!outcomes) return false;
+    // Purged after 7 days: the count stays, but not what each repeated row was.
+    if (this.summaryOnly()) return false;
+    const tables = (this.view()?.tables ?? []) as ImportReviewTable[];
+    if (tables.some(({ existing }) => !!existing && existing.possible + existing.other_store > 0)) return false;
     const known = outcomes.existing + outcomes.unchanged;
     return known > 0 && known + outcomes.discarded === outcomeSum(outcomes);
   });
@@ -517,10 +523,10 @@ export class ApplyResultComponent {
     return (view.tally?.total.outcomes.error ?? view.counters.errors) > 0 && (view.retries ?? []).length === 0;
   });
 
-  /** With one file and the notice that its copy is gone, there is nothing to download. */
+  /** With no copy left and the notice that says it, there is nothing to download. */
   readonly showOriginal = computed(() => {
     const sources = this.view()?.sources ?? [];
-    return sources.length > 0 && !(sources.length === 1 && this.notices().length > 0);
+    return sources.some(({ original }) => original !== 'deleted' && original !== 'none');
   });
 
   private readonly returnTarget = computed(() =>

@@ -25,6 +25,8 @@ import { downloadBlob } from '../../../../../../../shared/utils/download-blob.ut
 import { IMPORT_ORIGINAL_COPY } from '../../constants/copy/apply';
 import { ImportSourceArchiveApi } from '../../services/source-archive.api';
 
+type OriginalSource = Pick<ImportSourceView, 'source_id' | 'file_name' | 'original'>;
+
 /**
  * «Descargar archivo original» and, for the owner, «Eliminar archivo
  * original» (ODD §18.2, u6-01), one line per file. Used by «Listo», by the
@@ -44,7 +46,7 @@ import { ImportSourceArchiveApi } from '../../services/source-archive.api';
       <ul class="flex flex-col gap-3">
         @for (source of sources(); track source.source_id) {
           <li class="flex flex-col gap-2" [attr.data-source]="source.source_id">
-            @if (gone()[source.source_id]; as reason) {
+            @if (missing(source); as reason) {
               <p class="flex items-start gap-1.5 text-xs text-text-secondary" role="status">
                 <app-icon name="info" [size]="14" class="mt-px shrink-0" aria-hidden="true" />
                 <span class="min-w-0 break-words">{{ source.file_name }}: {{ reason }}</span>
@@ -124,7 +126,7 @@ export class ImportOriginalFileComponent {
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
 
   readonly publicId = input.required<string>();
-  readonly sources = input.required<readonly Pick<ImportSourceView, 'source_id' | 'file_name'>[]>();
+  readonly sources = input.required<readonly OriginalSource[]>();
 
   readonly copy = IMPORT_ORIGINAL_COPY;
   readonly canRead = computed(() => this.auth.isOwner() || this.auth.hasPermission(IMPORT_PERMISSIONS.archive_read));
@@ -138,13 +140,19 @@ export class ImportOriginalFileComponent {
   readonly asking = signal<number | null>(null);
   readonly typed = signal('');
   readonly mismatch = signal(false);
-  /** Files without a copy anymore, and why (the server says it when asked for one). */
-  readonly gone = linkedSignal<string, Readonly<Record<number, string>>>({
+  /** Files found without a copy since the import was read, and why. */
+  private readonly gone = linkedSignal<string, Readonly<Record<number, string>>>({
     source: this.publicId,
     computation: () => ({}),
   });
 
-  download(source: Pick<ImportSourceView, 'source_id' | 'file_name'>): void {
+  /** Why the file cannot be downloaded; empty while its copy is there. */
+  missing({ source_id, original }: OriginalSource): string {
+    const known = original === 'deleted' ? this.copy.deleted : original === 'none' ? this.copy.notKept : '';
+    return this.gone()[source_id] ?? known;
+  }
+
+  download(source: OriginalSource): void {
     if (this.downloading() !== null) return;
     this.downloading.set(source.source_id);
     this.api
@@ -204,12 +212,12 @@ export class ImportOriginalFileComponent {
       });
   }
 
-  /** 404: there is no copy, and the server says why; anything else can be tried again. */
+  /** 404: there is no copy; 409 and 403: not now or not for you. The server says why; anything else can be tried again. */
   private async onError(error: unknown, sourceId: number, fallback: string): Promise<void> {
     const status = (error as { status?: number })?.status;
     const { errorCode, devMessage } = await parseApiErrorAsync(error);
     if (status === 404 && errorCode && devMessage) this.setGone(sourceId, devMessage);
-    else this.toast.error(status === 409 && devMessage ? devMessage : fallback);
+    else this.toast.error((status === 409 || status === 403) && devMessage ? devMessage : fallback);
   }
 
   private setGone(sourceId: number, reason: string): void {

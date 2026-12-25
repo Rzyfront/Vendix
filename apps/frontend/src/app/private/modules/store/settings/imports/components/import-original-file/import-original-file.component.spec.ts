@@ -25,7 +25,7 @@ describe('Archivo original (u5-04a, §18.2)', () => {
   let toast: jasmine.SpyObj<ToastService>;
   let downloaded: string[];
 
-  const render = (permissions: string[]): void => {
+  const render = (permissions: string[], original?: 'kept' | 'deleted' | 'none'): void => {
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['error', 'success']);
     TestBed.configureTestingModule({
       imports: [ImportOriginalFileComponent],
@@ -43,7 +43,7 @@ describe('Archivo original (u5-04a, §18.2)', () => {
     });
     fixture = TestBed.createComponent(ImportOriginalFileComponent);
     fixture.componentRef.setInput('publicId', 'imp_1');
-    fixture.componentRef.setInput('sources', [{ source_id: 7, file_name: 'siigo.xlsx' }]);
+    fixture.componentRef.setInput('sources', [{ source_id: 7, file_name: 'siigo.xlsx', original }]);
     fixture.detectChanges();
   };
   const el = (): HTMLElement => fixture.nativeElement;
@@ -109,6 +109,26 @@ describe('Archivo original (u5-04a, §18.2)', () => {
     expect(el().querySelector('[role="status"]')!.textContent).toContain('El archivo original ya se eliminó.');
     expect(button('Descargar archivo original')).toBeUndefined();
     expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('sin copia según la importación: lo dice de entrada, sin ofrecerla', () => {
+    render([READ, DELETE], 'deleted');
+    expect(el().querySelector('[role="status"]')!.textContent).toContain('siigo.xlsx: El archivo original ya se eliminó');
+    expect(el().querySelector('button')).toBeNull();
+    fixture.componentRef.setInput('sources', [{ source_id: 7, file_name: 'siigo.xlsx', original: 'none' }]);
+    fixture.detectChanges();
+    expect(el().querySelector('[role="status"]')!.textContent).toContain('siigo.xlsx: No quedó copia de este archivo');
+  });
+
+  it('sin permiso de nómina dice por qué, no «intenta de nuevo»', async () => {
+    render([READ], 'kept');
+    button('Descargar archivo original')!.click();
+    const message = 'Este archivo tiene datos de empleados o de nómina. Para descargarlo necesitas permiso para ver Nómina.';
+    http
+      .expectOne(ORIGINAL)
+      .flush(new Blob([JSON.stringify({ error_code: 'SYS_FORBIDDEN_001', message })]), { status: 403, statusText: 'x' });
+    await settle();
+    expect(toast.error).toHaveBeenCalledOnceWith(message);
   });
 
   it('una falla de red se puede reintentar', async () => {

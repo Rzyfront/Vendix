@@ -16,13 +16,13 @@ import {
   type ImportStockEntryView,
   type ImportTableTallyView,
 } from '../../../../../../../../shared/constants/imports-contract';
-import { rememberConfirmNotices } from '../../../components/import-confirm-modal/import-confirm-notices';
 import { IMPORT_APPLY_COPY, IMPORT_CONFIRM_COPY, IMPORT_ORIGINAL_COPY } from '../../../constants/copy/apply';
 import { ImportProgressSse } from '../../../services/import-progress.sse';
 import { ImportRunStore } from '../../../state/import-run.store';
 import { importRunViewFixture, importSourceFixture } from '../../../state/import-run.testing';
 import { importReviewProviders, importTableFixture } from '../review/review.testing';
 import { nextApplyProgress, recallApplyProgress, rememberApplyProgress } from './apply-progress';
+import { IMPORT_ENTRIES_RECHECK_MS } from './apply-result.component';
 import { ApplyStepComponent } from './apply-step.component';
 
 const RUN = `${environment.apiUrl}/store/imports/imp_test_1`;
@@ -243,6 +243,17 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(part('subtitle')).toBe('');
     });
 
+    it('con posibles repetidos o clientes de otra tienda no dice que todo ya estaba', async () => {
+      for (const existing of [
+        { existing: 39, possible: 1, other_store: 0 },
+        { existing: 39, possible: 0, other_store: 1 },
+      ]) {
+        await open(done({ tables: [importTableFixture({ existing })], tally: tallyOf(tableTally(40, { existing: 40 })) }));
+        expect(part('subtitle')).toBe('');
+        fixture.destroy();
+      }
+    });
+
     it('la fila interrumpida dice su texto tal cual, no un error genérico', async () => {
       const reason = 'Revisa este registro: la carga se interrumpió mientras se creaba';
       rows = [{ locator: 'Hoja1', row_number: 7, outcome: 'error', failure_code: 'IMPORT_ROW_INTERRUPTED', reason }];
@@ -277,7 +288,24 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       });
 
       it('en proceso: dice cuántos van y se actualiza solo', async () => {
+        const start = window.setInterval.bind(window);
+        let recheck: (() => void) | undefined;
+        const timer = 987_654;
+        spyOn(window, 'setInterval').and.callFake(((handler: () => void, ms?: number) => {
+          if (ms !== IMPORT_ENTRIES_RECHECK_MS) return start(handler, ms);
+          recheck = handler;
+          return timer;
+        }) as typeof window.setInterval);
+        const stop = spyOn(window, 'clearInterval').and.callThrough();
         expect(await entries({ created: 210, in_process: 157 })).toBe('Registrando asientos: 210 de 367');
+
+        recheck!();
+        http.expectOne(RUN).flush(ok(done({ stock_entry: stockEntry() })));
+        await settle();
+        fixture.detectChanges();
+        await settle(2);
+        expect(part('entries')).toBe('367 asientos registrados');
+        expect(stop).toHaveBeenCalledWith(timer);
       });
 
       it('los que faltan, con sus productos', async () => {
@@ -335,6 +363,8 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(solids()).toEqual(['Ver historial']);
       fixture.destroy();
       await open(done({ status: 'partial', can_continue_until: '2099-12-31T15:00:00.000Z', actor: { name: 'Ana', is_me: false } }));
+      expect(h1()).toBe('Se cargó una parte. Quien la empezó puede continuar hasta el 31 dic. 2099');
+      expect(part('subtitle')).not.toContain('Al continuar');
       expect(solids()).toEqual(['Ver historial']);
       expect(button('Reintentar filas con error')).toBeUndefined();
     });
@@ -362,10 +392,11 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
     });
 
     it('un reintento enlaza a su origen y avisa que el original ya se eliminó', async () => {
-      const message = 'El archivo original ya se eliminó. Puedes cargar estas filas, pero no quedará copia.';
-      rememberConfirmNotices('imp_test_1', [{ code: 'original_deleted', message }]);
+      // Another tab, days later: nothing but the import says it.
+      sessionStorage.clear();
       await open(
         done({
+          sources: [importSourceFixture({ original: 'deleted' })],
           retry_of: { public_id: 'imp_0', number: 120, rows: 3, text: '3 reintentadas de la importación #120' },
           tables: [importTableFixture({ target: 'inventory_adjustments' })],
           tally: tallyOf(tableTally(3, { existing: 3 }, { label: 'Ajustes de inventario' })),
@@ -374,11 +405,35 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       const link = el().querySelector<HTMLAnchorElement>('[data-testid="retry-of"]')!;
       expect(clean(link)).toBe('Reintento de la importación #120');
       expect(link.getAttribute('href')).toBe('/admin/settings/imports/imp_0');
-      expect(part('notice')).toBe(message);
+      expect(part('notice')).toBe('El archivo original ya se eliminó');
       expect(button('Descargar archivo original')).toBeUndefined();
       // Existencias de productos que creó la importación original.
       expect(part('stock-of-existing')).toContain('3 cantidades son de productos que ya existen');
       expect(part('stock-of-existing')).toContain('Inventario → Ajustes → Carga con plantilla');
+    });
+
+    it('un archivo que no terminó de subir se dice en el resultado; los demás se pueden descargar', async () => {
+      await open(
+        done({
+          sources: [
+            importSourceFixture({ original: 'kept' }),
+            importSourceFixture({ source_id: 2, file_name: 'clientes.xlsx', original: 'none' }),
+          ],
+        }),
+      );
+      expect(part('notice')).toContain('Un archivo no terminó de subir: no se guardó ni se cargó');
+      expect(clean(el().querySelector('[data-source="1"]'))).toContain('Descargar archivo original');
+      expect(clean(el().querySelector('[data-source="2"]'))).toBe('clientes.xlsx: No quedó copia de este archivo');
+    });
+
+    it('un reintento de una importación que no guardó su original lo dice', async () => {
+      await open(
+        done({
+          retry_of: { public_id: 'imp_0', number: 120, rows: 3, text: '3 reintentadas de la importación #120' },
+          sources: [importSourceFixture({ original: 'none' })],
+        }),
+      );
+      expect(part('notice')).toContain('La importación de origen no guardó su archivo original');
     });
 
     it('«Reintentar filas con error» abre la nueva; si ya hay una, solo su enlace', async () => {
@@ -504,9 +559,8 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
     });
 
     it('muestra los avisos de confirmar', async () => {
-      rememberConfirmNotices('imp_test_1', [{ code: 'upload_incomplete', message: 'Un archivo no terminó de subir.' }]);
-      await open(loading());
-      expect(part('notice')).toBe('Un archivo no terminó de subir.');
+      await open(loading({ sources: [importSourceFixture({ original: 'kept' }), importSourceFixture({ source_id: 2, original: 'none' })] }));
+      expect(part('notice')).toContain('Un archivo no terminó de subir');
     });
 
     it('la importación de otra persona no se puede detener', async () => {

@@ -13,7 +13,6 @@ import {
 } from '../../pages/run/review/review.testing';
 import type { ImportReviewView } from '../../services/review.api';
 import { ImportConfirmModalComponent } from './import-confirm-modal.component';
-import { recallConfirmNotices } from './import-confirm-notices';
 
 const CONFIRM = `${environment.apiUrl}/store/imports/imp_test_1/confirm`;
 
@@ -51,17 +50,13 @@ describe('Confirmar (u5-04a, §14.4 · §14.9 «Entrega básica»)', () => {
   let events: string[];
 
   beforeEach(() => {
-    sessionStorage.clear();
     TestBed.configureTestingModule({
       imports: [ImportConfirmModalComponent],
       providers: [provideHttpClient(), provideHttpClientTesting(), ...importReviewProviders()],
     });
     http = TestBed.inject(HttpTestingController);
   });
-  afterEach(() => {
-    http.verify();
-    sessionStorage.clear();
-  });
+  afterEach(() => http.verify());
 
   const render = (view: ImportReviewView, mode: 'load' | 'save_only' = 'load'): void => {
     fixture = TestBed.createComponent(ImportConfirmModalComponent);
@@ -117,24 +112,29 @@ describe('Confirmar (u5-04a, §14.4 · §14.9 «Entrega básica»)', () => {
     expect(line('stock:2')).toContain('Sin costo no se registra asiento');
   });
 
+  it('dice cuántas filas quedan sin inventario por no tener bodega; en 0 no se ve', () => {
+    render(file412({ stock_entry: stockEntry({ without_location: 12 }) }));
+    expect(line('stock:2')).toBe('12 filas no tienen bodega: su inventario no se cargará');
+    fixture.destroy();
+    render(file412({ stock_entry: stockEntry() }));
+    expect(text()).not.toContain('bodega');
+  });
+
   it('una tienda que no lleva la contabilidad del inventario no promete asientos', () => {
     render(file412({ stock_entry: stockEntry({ applies: false, entries_count: 0 }) }));
     expect(line('stock:0')).toContain('cambia tu inventario');
     expect(text()).not.toContain('asiento');
   });
 
-  it('«Cargar» envía la revisión que se ve y guarda los avisos de la respuesta', () => {
+  it('«Cargar» envía una sola vez la revisión que se ve', () => {
     render(file412());
     button('Cargar 369 registros').click();
     button('Cargar').click();
     const request = http.expectOne(CONFIRM);
     expect(request.request.method).toBe('POST');
     expect(request.request.body).toEqual({ revision: 5, skip_invalid: true });
-    const notices = [{ code: 'original_deleted' as const, message: 'El archivo original ya se eliminó.' }];
-    request.flush({ success: true, data: { revision: 5, confirmed_revision: 5, status: 'queued', notices } });
+    request.flush({ success: true, data: { revision: 5, confirmed_revision: 5, status: 'queued', notices: [] } });
     expect(events).toEqual(['confirmed']);
-    expect(recallConfirmNotices('imp_test_1')).toEqual(notices);
-    expect(recallConfirmNotices('otra')).toEqual([]);
   });
 
   it('guardar sin cargar: su propio modal, sin líneas ni advertencia de la carga', () => {

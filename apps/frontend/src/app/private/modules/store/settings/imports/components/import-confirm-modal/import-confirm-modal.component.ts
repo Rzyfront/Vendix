@@ -24,7 +24,6 @@ import { IMPORT_TARGET_ICONS } from '../../constants/import-target-icons';
 import { importBlockedTables, importReviewSummary, importTableStaysOut } from '../../pages/run/review/review-model';
 import { ImportApplyApi } from '../../services/apply.api';
 import type { ImportReviewView } from '../../services/review.api';
-import { rememberConfirmNotices } from './import-confirm-notices';
 
 interface ConfirmLine {
   key: string;
@@ -133,10 +132,7 @@ export class ImportConfirmModalComponent {
       .confirm(public_id, { revision, skip_invalid: this.summary().errors > 0 })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: ({ notices }) => {
-          rememberConfirmNotices(public_id, notices ?? []);
-          this.confirmed.emit();
-        },
+        next: () => this.confirmed.emit(),
         error: (error: unknown) => this.onError(error),
       });
   }
@@ -172,7 +168,7 @@ export class ImportConfirmModalComponent {
     const entry = this.view().stock_entry;
     if (!entry) return [];
     const account = (value: { code: string; name: string } | null): string => (value ? `${value.code} ${value.name}` : '');
-    const texts = [this.copy.stock];
+    const texts: string[] = [this.copy.stock];
     if (entry.applies && entry.entries_count > 0) {
       const entries = IMPORT_REVIEW_COPY.stockEntries(
         entry.entries_count,
@@ -183,6 +179,7 @@ export class ImportConfirmModalComponent {
       texts.push(`${entries}. ${this.copy.stockEntriesStay}`);
     }
     if (entry.applies && entry.without_cost > 0) texts.push(IMPORT_REVIEW_COPY.stockWithoutCost(entry.without_cost));
+    if (entry.without_location > 0) texts.push(this.copy.stockWithoutLocation(entry.without_location));
     return texts.map((text, index) => ({
       key: `stock:${index}`,
       icon: 'alert-triangle',
