@@ -214,10 +214,10 @@ Alto riesgo: migraciones, accesos, separación entre tiendas y dinero.
 
 ### Entrega 3
 
-- [ ] T3.1 Permiso interno corto y limitado para las herramientas que hoy piden sesión. Requiere revisión de seguridad.
-- [ ] T3.2 Resumen, botones y aprobación de un solo uso con las piezas de Vex (S21 a S24).
-- [ ] T3.3 Lista cerrada de cambios permitidos.
-- [ ] T3.4 Probar doble toque, vencimiento, datos cambiados, permiso retirado y celular desvinculado.
+- [x] T3.1 Permiso interno corto y limitado para las herramientas que hoy piden sesión. Requiere revisión de seguridad.
+- [x] T3.2 Resumen, botones y aprobación de un solo uso con las piezas de Vex (S21 a S24).
+- [x] T3.3 Lista cerrada de cambios permitidos.
+- [x] T3.4 Probar doble toque, vencimiento, datos cambiados, permiso retirado y celular desvinculado.
 
 **Archivos críticos:** `MW/*`, `BE/messaging/*`, `ST/notifications/*`, `ST/cash-registers/sessions/*`, `BE/domains/auth/strategies/jwt.strategy.ts`, `ST/vex/*`, `SCH` y las pantallas de Mis notificaciones y Meta del súper administrador.
 
@@ -264,3 +264,6 @@ envían plantillas aprobadas como «utility».
 - 24-dic-2026 · Las cinco consultas fijas usan los servicios de los reportes, no la IA. Todo lo demás va a Vex con una lista cerrada de 19 herramientas de lectura (`consult-tools.ts`), sin aprobación de planes ni tareas durables: no tiene cómo cambiar un dato. Gasta la bolsa de IA de la tienda.
 - 24-dic-2026 · Las preguntas van en su propia cola para no demorar BAJA. El texto se borra de la cola al terminar y no entra al registro de mensajes; la conversación con Vex se guarda como la de la web, sin aparecer en su lista.
 - 24-dic-2026 · El permiso que la persona acepta ahora cubre también las respuestas a lo que pregunte (versión `2026-12-24.2`). El canal sigue apagado y nadie lo había aceptado.
+- 24-dic-2026 · Entrega 3 (T3.1 a T3.4), servidor. **T3.1 sin sesión ni llave:** el cambio guardado en `platform_whatsapp_approvals` es el permiso (10 minutos, un uso, atado a persona, celular, tienda y datos). Las herramientas que piden sesión (`write_endpoint`, `call_endpoint`) quedan fuera: el proceso que atiende el chat no tiene servidor web por donde llamarlas.
+- 24-dic-2026 · Lista cerrada en `approval-changes.ts`, comparada en una prueba con las herramientas reales de Vex. Confirmar una transferencia es propio del canal; rechazarla sigue en Vendix.
+- 24-dic-2026 · Dos interruptores más, apagados: `approvals_enabled` general y por tienda (`PATCH store/vendix-whatsapp/store/approvals`). Sin pantalla hasta que se una #2149. Permiso de la persona, versión `2026-12-24.3`.
