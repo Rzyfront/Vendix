@@ -1441,6 +1441,7 @@ jobs:
           --include='**/pos/components/pos-session-open-modal.component.spec.ts'
           --include='**/pos/components/cash-session-reversals.component.spec.ts'
           --include='**/pos/components/pos-session-detail-modal.component.spec.ts'
+          --include='**/pos/components/pos-ai-summary-modal.component.spec.ts'
           --include='**/pos/components/pos-cash-movement-modal.component.spec.ts'
           --include='**/pos/cart/pos-cart.component.spec.ts'
           --include='**/core/utils/layout-mode.util.spec.ts'

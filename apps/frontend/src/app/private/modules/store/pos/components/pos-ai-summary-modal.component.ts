@@ -306,6 +306,8 @@ export class PosAISummaryModalComponent implements AfterViewChecked {
   readonly isOpen = input<boolean>(false);
   readonly sessionId = input<number | null>(null);
   readonly isOpenChange = output<boolean>();
+  /** Texto completo, al terminar. */
+  readonly summaryReady = output<string>();
 
   readonly status = signal<'idle' | 'loading' | 'streaming' | 'done' | 'error'>('idle');
   readonly errorMessage = signal<string | null>(null);
@@ -313,6 +315,9 @@ export class PosAISummaryModalComponent implements AfterViewChecked {
   readonly renderedHtml = computed(() => markdownToHtml(this.rawText()));
 
   private subscription: Subscription | null = null;
+  /** Texto que «Generar de nuevo» está reemplazando; null si no se pidió otro. */
+  private replacedText: string | null = null;
+  private connectionLost = false;
   private readonly cashRegisterService = inject(PosCashRegisterService);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -336,16 +341,21 @@ export class PosAISummaryModalComponent implements AfterViewChecked {
     }
   }
 
+  /**
+   * Si se cortó la conexión, sigue la generación en curso. Si falló la IA al
+   * pedir otro resumen, vuelve a pedir otro.
+   */
   retry(): void {
     const sid = this.sessionId();
     if (sid) {
-      this.startStream(sid);
+      this.startStream(sid, this.replacedText !== null && !this.connectionLost);
     }
   }
 
   regenerate(): void {
     const sid = this.sessionId();
     if (sid) {
+      this.replacedText = this.rawText();
       this.startStream(sid, true);
     }
   }
@@ -353,6 +363,7 @@ export class PosAISummaryModalComponent implements AfterViewChecked {
   onClose(): void {
     this.isOpenChange.emit(false);
     this.cleanup();
+    this.replacedText = null;
     this.status.set('idle');
     this.rawText.set('');
     this.errorMessage.set(null);
@@ -360,6 +371,7 @@ export class PosAISummaryModalComponent implements AfterViewChecked {
 
   private startStream(sessionId: number, regenerate = false): void {
     this.cleanup();
+    this.connectionLost = false;
     this.status.set('loading');
     this.errorMessage.set(null);
     this.rawText.set('');
@@ -376,9 +388,18 @@ export class PosAISummaryModalComponent implements AfterViewChecked {
             this.shouldAutoScroll = true;
           }
           if (event.type === 'done') {
+            // Se pidió otro, se cortó la conexión y volvió el de antes: el
+            // nuevo no llegó a guardarse, así que se pide de verdad.
+            if (!regenerate && this.replacedText !== null && this.rawText() === this.replacedText) {
+              this.startStream(sessionId, true);
+              return;
+            }
+            this.replacedText = null;
             this.status.set('done');
+            this.summaryReady.emit(this.rawText());
           }
           if (event.type === 'error') {
+            this.connectionLost = event.connection_lost === true;
             this.errorMessage.set(event.error || 'Error al generar el resumen');
             this.status.set('error');
           }

@@ -293,6 +293,11 @@ export const BLIND_CLOSE_VISIBLE_MOVEMENT_TYPES: readonly string[] = [
   'cash_out',
 ];
 
+/** Sin respuesta de la IA en este tiempo, el intento se da por colgado. */
+const AI_SUMMARY_STALL_MS = 60_000;
+const AI_SUMMARY_STALLED_MESSAGE =
+  'La IA tardó demasiado en responder. Toca «Reintentar» para empezar de nuevo.';
+
 /** QUI-1171 — lo único que recibe el navegador tras un cierre ciego. */
 export interface BlindCloseResult {
   id: number;
@@ -2005,7 +2010,12 @@ export class SessionsService {
           const report = await this.buildSessionReport(session);
           const fingerprint = this.aiSummaryFingerprint(report);
 
+          const key = `${session.store_id}:${sessionId}:${fingerprint}`;
+          let live = this.liveSummaries.get(key);
+
+          // Si se está generando otro, manda ese: el guardado es el que reemplaza.
           if (
+            !live &&
             !options.regenerate &&
             session.ai_summary &&
             session.ai_summary_fingerprint === fingerprint
@@ -2018,8 +2028,6 @@ export class SessionsService {
             return;
           }
 
-          const key = `${session.store_id}:${sessionId}:${fingerprint}`;
-          let live = this.liveSummaries.get(key);
           if (!live) {
             live = new ReplaySubject<MessageEvent>();
             this.liveSummaries.set(key, live);
@@ -2064,6 +2072,45 @@ export class SessionsService {
       .digest('hex');
   }
 
+  /**
+   * Espera a la IA con plazo. Al vencerse aborta la llamada y falla enseguida,
+   * aunque el proveedor no atienda la cancelación.
+   */
+  private async withStallLimit<T>(
+    work: Promise<T>,
+    abort: AbortController,
+  ): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stalled = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error(AI_SUMMARY_STALLED_MESSAGE));
+        abort.abort();
+      }, AI_SUMMARY_STALL_MS);
+    });
+    try {
+      return await Promise.race([work, stalled]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** El mismo flujo, con el plazo contado de nuevo en cada fragmento. */
+  private async *withoutStalls<T>(
+    source: AsyncGenerator<T>,
+    abort: AbortController,
+  ): AsyncGenerator<T> {
+    try {
+      while (true) {
+        const next = await this.withStallLimit(source.next(), abort);
+        if (next.done) return;
+        yield next.value;
+      }
+    } finally {
+      // Sin esperar: un proveedor colgado tampoco responde al cierre.
+      void source.return(undefined).catch(() => undefined);
+    }
+  }
+
   /** Genera, guarda y publica en `live`. Nunca lanza: el error va en el canal. */
   private async generateClosingSummary(
     sessionId: number,
@@ -2085,14 +2132,20 @@ export class SessionsService {
       return fullSummary;
     };
 
+    const abort = new AbortController();
     try {
       const variables = this.buildAISummaryVariables(report);
       try {
         // Try streaming first
         let accumulatedText = '';
-        for await (const chunk of this.aiEngine.runStream(
-          'cash_register_closing_summary',
-          variables,
+        for await (const chunk of this.withoutStalls(
+          this.aiEngine.runStream(
+            'cash_register_closing_summary',
+            variables,
+            undefined,
+            { signal: abort.signal },
+          ),
+          abort,
         )) {
           if (chunk.type === 'text' && chunk.content) {
             accumulatedText += chunk.content;
@@ -2110,11 +2163,18 @@ export class SessionsService {
           live.next(this.aiChunk({ ...withoutClientCost(chunk) }));
           if (chunk.type === 'done' || chunk.type === 'error') break;
         }
-      } catch {
+      } catch (error) {
+        // Colgada: se avisa ya, sin otra espera.
+        if (abort.signal.aborted) throw error;
         // Fallback to non-streaming
-        const result = await this.aiEngine.run(
-          'cash_register_closing_summary',
-          variables,
+        const result = await this.withStallLimit(
+          this.aiEngine.run(
+            'cash_register_closing_summary',
+            variables,
+            undefined,
+            { signal: abort.signal },
+          ),
+          abort,
         );
         const fullSummary = await save(result.content ?? '');
         live.next(this.aiChunk({ type: 'text', content: fullSummary }));

@@ -21,6 +21,8 @@ export interface AIStreamEvent {
     totalTokens: number;
   };
   error?: string;
+  /** Se cortó la conexión: la generación puede seguir en el servidor. */
+  connection_lost?: boolean;
 }
 
 export interface CashRegister {
@@ -914,6 +916,7 @@ export class PosCashRegisterService {
               subscriber.next({
                 type: 'error',
                 error: 'Stream connection lost',
+                connection_lost: true,
               });
               eventSource?.close();
               subscriber.complete();
@@ -921,7 +924,7 @@ export class PosCashRegisterService {
           },
           () => {
             if (closed) return;
-            subscriber.next({ type: 'error', error: 'Stream connection lost' });
+            subscriber.next({ type: 'error', error: 'Stream connection lost', connection_lost: true });
             subscriber.complete();
           },
         );

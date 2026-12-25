@@ -1594,6 +1594,79 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
       expect(await collect()).toEqual([{ type: 'error', error: 'Sin cupo' }]);
       expect(row.ai_summary).toBeNull();
     });
+
+    it('reconectar mientras se regenera sigue el nuevo, no el guardado', async () => {
+      await collect();
+      let release!: () => void;
+      aiAnswering(new Promise<void>((resolve) => (release = resolve)));
+
+      const cut = service.streamClosingSummary(SESSION_ID, { regenerate: true }).subscribe();
+      await settle();
+      cut.unsubscribe();
+      row.ai_summary = 'Resumen viejo';
+      const back = collect();
+      await settle();
+      release();
+
+      expect(text(await back)).toBe('Resumen 1 listo.');
+      expect(runStream).toHaveBeenCalledTimes(1);
+    });
+
+    describe('IA colgada', () => {
+      const STALLED = expect.stringContaining('tardó demasiado');
+      beforeEach(() => jest.useFakeTimers({ doNotFake: ['setImmediate'] }));
+      afterEach(() => jest.useRealTimers());
+
+      it('avisa al minuto, cancela la llamada y reintentar empieza de nuevo', async () => {
+        aiAnswering(new Promise<void>(() => undefined));
+        const run = (service as any).aiEngine.run;
+
+        const hung = collect();
+        await settle();
+        await jest.advanceTimersByTimeAsync(60_000);
+
+        expect((await hung).at(-1)).toEqual({ type: 'error', error: STALLED });
+        expect((runStream.mock.calls[0] as any[])[3].signal.aborted).toBe(true);
+        expect(run).not.toHaveBeenCalled();
+        expect(row.ai_summary).toBeNull();
+
+        aiAnswering();
+        expect(text(await collect())).toBe('Resumen 1 listo.');
+        expect(runStream).toHaveBeenCalledTimes(1);
+      });
+
+      it('el plazo vuelve a empezar con cada texto: uno lento pero vivo termina', async () => {
+        runStream = jest.fn(async function* () {
+          for (const content of ['a', 'b', 'c']) {
+            await new Promise((resolve) => setTimeout(resolve, 45_000));
+            yield { type: 'text', content };
+          }
+          yield { type: 'done' };
+        });
+        (service as any).aiEngine = { runStream, run: jest.fn() };
+
+        const slow = collect();
+        await settle();
+        await jest.advanceTimersByTimeAsync(135_000);
+
+        expect(text(await slow)).toBe('abc');
+      });
+
+      it('el intento sin streaming tiene el mismo plazo', async () => {
+        runStream = jest.fn(async function* () {
+          throw new Error('sin streaming');
+        });
+        const run = jest.fn(() => new Promise(() => undefined));
+        (service as any).aiEngine = { runStream, run };
+
+        const hung = collect();
+        await settle();
+        await jest.advanceTimersByTimeAsync(60_000);
+
+        expect(await hung).toEqual([{ type: 'error', error: STALLED }]);
+        expect(run).toHaveBeenCalledTimes(1);
+      });
+    });
   });
 
   describe('getCloseReport — cierre consolidado', () => {
