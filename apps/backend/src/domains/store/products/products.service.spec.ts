@@ -78,6 +78,7 @@ describe('ProductsService', () => {
       update: jest.fn(),
       delete: jest.fn(),
       count: jest.fn(),
+      groupBy: jest.fn().mockResolvedValue([]),
     },
     product_images: {
       create: jest.fn(),
@@ -255,6 +256,8 @@ describe('ProductsService', () => {
 
   const mockPromotionEngineService = {
     findActiveAutoPromotionsForProducts: jest.fn().mockResolvedValue(new Map()),
+    // Una promoción vigente cualquiera: sin ninguna el listado no las cruza.
+    loadActiveAutoPromotions: jest.fn().mockResolvedValue([{ id: 1 }]),
   };
 
   const mockSettingsService = {
@@ -1750,6 +1753,8 @@ describe('ProductsService', () => {
             { sku: { contains: 'laptop', mode: 'insensitive' } },
           ],
         }),
+        // Textos largos que el listado no devuelve.
+        omit: expect.objectContaining({ online_purchase_qr_code: true }),
         include: expect.any(Object),
         skip: 0,
         take: 10,
@@ -1876,12 +1881,10 @@ describe('ProductsService', () => {
         true,
         false,
       ]);
-      // One batched query: the recipe flag rides on the listing `_count`.
+      // One batched query, and nothing about recipes: POS does not return it.
       expect(mockPrismaService.products.findMany).toHaveBeenCalledTimes(1);
       const args = mockPrismaService.products.findMany.mock.calls[0][0];
-      expect(args.include._count.select.recipes).toEqual({
-        where: { is_active: true },
-      });
+      expect(args.include).not.toHaveProperty('recipes');
     });
 
     it('QUI-1160 pulido: el listado expone rental_pricing_mode y variant_count sin include_variants', async () => {
@@ -1893,9 +1896,8 @@ describe('ProductsService', () => {
           product_type: 'service',
           requires_station: true,
           rental_pricing_mode: 'station_rate',
-          _count: { product_variants: 0 },
         },
-        { id: 2, name: 'Tour', stock_levels: [], product_type: 'service', _count: { product_variants: 3 } },
+        { id: 2, name: 'Tour', stock_levels: [], product_type: 'service' },
         { id: 3, name: 'Sin conteo', stock_levels: [] },
       ];
       mockPrismaService.products.findMany.mockResolvedValue(rows);
@@ -1905,7 +1907,15 @@ describe('ProductsService', () => {
         default_location_id: 1,
       });
 
+      mockPrismaService.product_variants.groupBy.mockResolvedValueOnce([
+        { product_id: 2, _count: { _all: 3 } },
+      ]);
+
       const admin = await service.findAll({ page: 1, limit: 10 });
+      // QUI-1396: solo cuenta las variantes de los productos de la página.
+      expect(
+        mockPrismaService.product_variants.groupBy.mock.lastCall[0].where,
+      ).toEqual({ product_id: { in: [1, 2, 3] } });
       expect(admin.data.map((p: any) => p.rental_pricing_mode)).toEqual([
         'station_rate',
         null,
@@ -1919,6 +1929,14 @@ describe('ProductsService', () => {
         undefined,
       ]);
 
+      mockPrismaService.products.findMany.mockResolvedValue([
+        rows[0],
+        {
+          ...rows[1],
+          product_variants: [1, 2, 3].map((id) => ({ id, stock_levels: [] })),
+        },
+        rows[2],
+      ]);
       const pos = await service.findAll({ page: 1, limit: 10, pos_optimized: true });
       expect(pos.data.map((p: any) => p.rental_pricing_mode)).toEqual([
         'station_rate',
@@ -2002,6 +2020,93 @@ describe('ProductsService', () => {
       });
     });
 
+    describe('QUI-1396 — cada página cuesta lo suyo, no el catálogo entero', () => {
+      afterEach(() => mockPrismaService.products.findMany.mockReset());
+
+      // Catálogo de 37: destacados, vendidos, fechas nulas y repetidas.
+      const catalog = Array.from({ length: 37 }, (_, i) => ({
+        id: i + 1,
+        is_featured: i % 9 === 0 ? true : i % 5 === 0 ? null : false,
+        created_at: i % 11 === 0 ? null : new Date(2026, 0, 1 + (i % 7)),
+      }));
+      const rank = new Map([
+        [30, 0],
+        [4, 1],
+        [10, 2],
+        [17, 3],
+      ]);
+      const time = (row: any) => row.created_at?.getTime() ?? -1;
+      const byDate = (a: any, b: any) => time(b) - time(a) || b.id - a.id;
+      const place = (row: any) => rank.get(row.id) ?? 999;
+
+      it.each([true, false])(
+        'destacados y más vendidos: las páginas unidas dan el mismo orden que ordenar todo (featured_first=%s)',
+        async (featured) => {
+          const isFirst = (row: any) =>
+            rank.has(row.id) || (featured && row.is_featured === true);
+          jest
+            .spyOn(service as any, 'resolveBestSellingRank')
+            .mockResolvedValue(rank);
+          mockPrismaService.products.findMany.mockImplementation(
+            async ({ where, skip = 0, take }: any) => {
+              const rest = !!where.AND[1].NOT;
+              const rows = catalog.filter((row) => isFirst(row) !== rest);
+              if (rest) rows.sort(byDate);
+              return rows.slice(skip, take ? skip + take : undefined);
+            },
+          );
+          const expected = [...catalog]
+            .sort(
+              (a, b) =>
+                (featured
+                  ? Number(b.is_featured === true) -
+                    Number(a.is_featured === true)
+                  : 0) ||
+                place(a) - place(b) ||
+                byDate(a, b),
+            )
+            .map((row) => row.id);
+
+          for (const limit of [3, 10, 50]) {
+            const seen: number[] = [];
+            for (let skip = 0; skip < catalog.length; skip += limit) {
+              seen.push(
+                ...(await (service as any).resolveBestSellingPageIds(
+                  {},
+                  skip,
+                  limit,
+                  featured,
+                  Promise.resolve(catalog.length),
+                )),
+              );
+            }
+            expect(seen).toEqual(expected);
+          }
+        },
+      );
+
+      it('una página lejana resuelve primero los ids y conserva su orden', async () => {
+        mockPrismaService.stores.findUnique.mockResolvedValue({
+          default_location_id: 1,
+        });
+        mockPrismaService.products.count.mockResolvedValue(900);
+        mockPrismaService.products.findMany.mockReset();
+        mockPrismaService.products.findMany
+          .mockResolvedValueOnce([{ id: 9 }, { id: 5 }])
+          .mockResolvedValueOnce([
+            { id: 5, name: 'B', stock_levels: [] },
+            { id: 9, name: 'A', stock_levels: [] },
+          ]);
+        const result = await service.findAll({ page: 31, limit: 20 });
+        const [ids, full] = mockPrismaService.products.findMany.mock.calls;
+        expect(ids[0]).toMatchObject({ select: { id: true }, skip: 600, take: 20 });
+        expect(full[0].where.id).toEqual({ in: [9, 5] });
+        expect(full[0]).not.toHaveProperty('skip');
+        expect(result.data.map((p: any) => p.id)).toEqual([9, 5]);
+        expect(result.meta.total).toBe(900);
+      });
+    });
+
     describe('S13 — la subconsulta de receta corre solo donde se usa', () => {
       const list = async (
         industries: string[] | null,
@@ -2038,11 +2143,14 @@ describe('ProductsService', () => {
       ])('%s sin recetas activas: ni el listado ni el POS piden recetas y el POS conserva is_producible por is_batch_produced', async (_n, industries) => {
         for (const query of [{}, { pos_optimized: true }]) {
           const { res, args } = await list(industries, null, query);
-          expect(mockPrismaService.recipes.findFirst).toHaveBeenCalledWith({
-            where: { store_id: 1, is_active: true },
-            select: { id: true },
-          });
-          expect(args.include._count.select).not.toHaveProperty('recipes');
+          if (query.pos_optimized) {
+            expect(mockPrismaService.recipes.findFirst).not.toHaveBeenCalled();
+          } else {
+            expect(mockPrismaService.recipes.findFirst).toHaveBeenCalledWith({
+              where: { store_id: 1, is_active: true },
+              select: { id: true },
+            });
+          }
           expect(args.include).not.toHaveProperty('recipes');
           if (query.pos_optimized) {
             expect((res.data[0] as any).is_producible).toBe(true);
@@ -2053,7 +2161,6 @@ describe('ProductsService', () => {
       it('con alguna receta activa pide la subconsulta en cualquier industria, también retail', async () => {
         for (const industries of [['restaurant'], ['manufacturing'], ['retail'], []]) {
           const { args } = await list(industries, { id: 7 }, {});
-          expect(args.include._count.select.recipes).toEqual({ where: { is_active: true } });
           expect(args.include.recipes).toEqual({
             where: { is_active: true },
             select: { id: true },
@@ -3895,6 +4002,7 @@ describe('ProductsService', () => {
           brand_id: 2,
           product_categories: { some: { category_id: 1 } },
         }),
+        omit: expect.any(Object),
         include: expect.any(Object),
         skip: 0,
         take: 10,
@@ -5962,8 +6070,8 @@ describe('ProductsService', () => {
           async (sql: string, ..._params: unknown[]) => {
             void _params;
             calls.push({ method: 'query', sql });
-            if (sql.includes('COUNT(*)')) return [{ total: countTotal }];
-            return rankRows;
+            if (!sql.includes('ORDER BY score')) return [{ total: countTotal }];
+            return rankRows.map((row) => ({ ...row, total: countTotal }));
           },
         ),
       };
@@ -6063,15 +6171,13 @@ describe('ProductsService', () => {
         service.findAll({ search: 'cafe', page: 1, limit: 10 }),
       );
 
-      // Orden de tx: timeout → rank → count.
-      expect(calls.map((c) => c.method)).toEqual([
-        'exec',
-        'query',
-        'query',
-      ]);
-      expect(calls[0]?.sql).toContain('SET LOCAL statement_timeout');
+      // Orden de tx: timeout → rank. El total viaja en las filas (QUI-1396).
+      expect(calls.map((c) => c.method)).toEqual(['exec', 'query']);
+      expect(calls[0]?.sql).toBe(
+        "SELECT set_config('statement_timeout', '2000ms', true), set_config('jit', 'off', true)",
+      );
       expect(calls[1]?.sql).toContain('ORDER BY score DESC');
-      expect(calls[2]?.sql).toContain('COUNT(*)');
+      expect(calls[1]?.sql).toContain('COUNT(*) OVER()');
       // Placeholders, no interpolación: el token no aparece literal.
       expect(calls[1]?.sql).not.toContain('cafe');
       expect(tx.$queryRawUnsafe.mock.calls[0].slice(1)).toContain('%cafe%');
@@ -6097,6 +6203,17 @@ describe('ProductsService', () => {
       expect(hydrateWhere.AND).toBeUndefined();
       expect(hydrateWhere.OR).toBeUndefined();
       expect(hydrateWhere.state).toBeDefined();
+    });
+
+    it('QUI-1396: una página pasada del final conserva el total real (cuenta aparte)', async () => {
+      const { calls } = primeTx([], 37);
+      mockPrismaService.products.findMany.mockResolvedValue([]);
+      const result = await RequestContextService.run(CTX_1, () =>
+        service.findAll({ search: 'cafe', page: 9, limit: 10 }),
+      );
+      expect(calls.map((c) => c.method)).toEqual(['exec', 'query', 'query']);
+      expect(result.data).toEqual([]);
+      expect(result.meta.total).toBe(37);
     });
 
     it('F-004 negativo 1: ALS vacío (solo spy estático) → Forbidden, sin SQL', async () => {
@@ -6227,7 +6344,8 @@ describe('ProductsService', () => {
         service.findAll({ ...query, page: 1, limit: 10 } as any),
       );
       const raw = calls.filter((c) => c.method === 'query');
-      expect(raw).toHaveLength(4);
+      // El total viaja en la fila: una consulta por llamada (QUI-1396).
+      expect(raw).toHaveLength(2);
       for (const c of raw) {
         expect(c.sql).toMatch(
           /\(EXISTS \(SELECT 1 FROM public\.product_categories pc WHERE pc\.product_id = p\.id AND pc\.category_id = ANY\(\$\d+::int\[\]\)\) OR NOT EXISTS/,

@@ -1757,6 +1757,8 @@ jobs:
           --include='**/accounting/components/budgets/budget-links.spec.ts'
           --include='**/store/products/services/product-missing-photos.service.spec.ts'
           --include='**/store/products/services/products.service.bulk-images.spec.ts'
+          --include='**/store/products/services/taxes.service.spec.ts'
+          --include='**/pos/components/pos-product-selection.initial-load.spec.ts'
           --include='**/store/products/utils/lighten-image-zip.spec.ts'
           --include='**/store/products/components/bulk-image-upload-modal/bulk-image-upload-modal.component.spec.ts'
           --include='**/workflows/pages/board-all-page/board-all-page.component.spec.ts'
