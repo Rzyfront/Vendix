@@ -9,6 +9,7 @@ import { AiConsentService, composeProviderNote } from '../../ai/ai-consent.servi
 import { freeTextFallbackTokens, IMPORT_AI_FALLBACK_TOKENS, withAiMargin } from '../../ai/import-ai-cost-estimator';
 import { AiEstimatePort, type ImportAiWork } from '../../analysis/ai-estimate.port';
 import { ImportAiLaneDispatcher } from '../../analysis/import-ai-lane.dispatcher';
+import type { ImportRereadMark } from '../../analysis/import-reread-rescue.service';
 import { IMPORT_LIMITS } from '../../contracts/import-decisions';
 import {
   importAiBatchDedupId,
@@ -19,7 +20,7 @@ import {
 } from '../../contracts/imports-contract';
 import { ImportRunAccessService } from '../../staging/import-run-access.service';
 import { STAGING_IGNORED_TABLE_STATUSES, type StagingRunRecord } from '../../staging/staging.types';
-import { manualLayoutOps, nextAiBatchAttempt, stagedTablesOfPages } from './generic-document.extractor';
+import { lostLayoutOps, nextAiBatchAttempt, stagedTablesOfPages } from './generic-document.extractor';
 import { importPageS3Key, preparePhotoPage, writePageObjects, type PageObjectStore } from './page-range.preparer';
 import {
   documentPageCount,
@@ -243,7 +244,7 @@ export class PageRereadService {
         rows += found.rows.length;
         edits += found.rows.reduce((sum, r) => sum + r.edits, 0);
         // Its rows go to a table without them, also when it keeps other pages.
-        if (found.rows.length) edits += manualLayoutOps(found.table);
+        if (found.rows.length) edits += lostLayoutOps(found.table);
         if (!STAGING_IGNORED_TABLE_STATUSES.includes(found.table.status)) {
           tables.push({ id: found.table.id, status: found.table.status });
         }
@@ -341,9 +342,22 @@ export class PageRereadService {
     const acceptedAt = new Date().toISOString();
     const undo = (at: number) => this.rollback(run, at, selection, tables);
     const bumped = await this.access.edit(run, revision, async (next) => {
+      const current = (await this.prisma.import_runs.findFirst({
+        where: { id: run.id },
+        select: { ai_usage: true, ai_pause_seq: true },
+      })) as { ai_usage: unknown; ai_pause_seq: number | null } | null;
+      // From this write on, whoever finds the run without a reader knows what
+      // to put back (`ImportRereadRescueService`).
+      const reread: ImportRereadMark = {
+        accepted_at: acceptedAt,
+        revision: next.revision,
+        pause_seq: current?.ai_pause_seq ?? 0,
+        tables: Object.fromEntries(tables.map((t) => [t.id.toString(), t.status])),
+      };
+      const usage = (current?.ai_usage ?? {}) as Record<string, unknown>;
       const moved = await this.prisma.import_runs.updateMany({
-        where: { id: run.id, revision: next.revision, status: run.status },
-        data: { status: 'analyzing', needs_input_reason: null },
+        where: { id: run.id, revision: next.revision, status: run.status, ai_usage: { equals: json(usage) } },
+        data: { status: 'analyzing', needs_input_reason: null, ai_usage: json({ ...usage, reread }) },
       });
       if ((moved?.count ?? 0) === 0) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
       try {

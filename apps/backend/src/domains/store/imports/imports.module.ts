@@ -31,6 +31,7 @@ import { IMPORT_SOURCE_PROFILE_PROVIDERS } from './classify/catalog/source-profi
 import { ImportStagingDecisionsService } from './staging/import-staging-decisions.service';
 import { ImportStagingWriterService } from './staging/import-staging-writer.service';
 import { ImportAnalysisRunWriter } from './analysis/import-analysis-run.writer';
+import { ImportRereadRescueService } from './analysis/import-reread-rescue.service';
 import { AiEstimatePort } from './analysis/ai-estimate.port';
 import { ImportAiLaneReader } from './analysis/import-ai-lane-reader';
 import { AiConsentService } from './ai/ai-consent.service';
@@ -187,6 +188,7 @@ import { ImportStockEntryCheck } from './accounting/import-stock-entry.check';
     ImportAnalyzeAiProcessor,
     ImportProgressPublisher,
     ImportAnalysisRunWriter,
+    ImportRereadRescueService,
     ImportAiLaneSlotsService,
     ImportAiLaneDispatcher,
     { provide: ImportAnalysisPipeline, useClass: ImportFastLanePipeline },

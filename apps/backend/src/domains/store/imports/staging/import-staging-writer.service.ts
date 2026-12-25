@@ -11,8 +11,10 @@ import {
   importDocumentRowRef,
   importSheetRowRef,
   type ImportRunStatus,
+  type ImportTargetKey,
   type NeedsInputReason,
 } from '../contracts/imports-contract';
+import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
 import {
   importLoadRowLimit,
   importSplitAsked,
@@ -226,12 +228,13 @@ export class ImportStagingWriterService {
    * «¿A qué módulo va esta tabla?»: a table without a clear module (a page
    * read again, §7.6) never loads nor is lost in silence, because its open
    * card keeps the run in `needs_input(decisions)`. `again` replaces the
-   * answer it had: answering validates the table.
+   * answer it had: answering validates the table. Without `options` (who asks
+   * cannot reach the catalog) it offers the module it has or leaving it out.
    */
   async askTarget(
     run: StagingRunRecord,
     tableId: bigint,
-    options: { value: string; label: string }[],
+    options?: { value: string; label: string }[],
     again = false,
   ): Promise<void> {
     const table = (await this.prisma.import_tables.findFirst({
@@ -245,7 +248,12 @@ export class ImportStagingWriterService {
       kind: 'target',
       table_id: tableId,
       impact: 'high',
-      options,
+      options: options ?? [
+        ...(table.target_key
+          ? [{ value: table.target_key, label: IMPORT_TARGET_LABELS[table.target_key as ImportTargetKey] ?? table.target_key }]
+          : []),
+        { value: 'skip', label: 'No importar' },
+      ],
       ...(table.target_key ? { suggested: table.target_key } : {}),
     });
   }

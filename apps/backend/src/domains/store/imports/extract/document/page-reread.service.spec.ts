@@ -13,6 +13,8 @@ import { ImportAiController } from '../../ai/import-ai.controller';
 import { ImportAiCostEstimator } from '../../ai/import-ai-cost-estimator';
 import { ImportPlanCapabilitiesService } from '../../ai/import-plan-capabilities.service';
 import { ImportAiLaneDispatcher } from '../../analysis/import-ai-lane.dispatcher';
+import { ImportRereadRescueService } from '../../analysis/import-reread-rescue.service';
+import { IMPORT_ENABLED_SCOPE } from '../../contracts/import-decisions';
 import { useImportScope } from '../../contracts/testing/import-scope.testing';
 import { PermissionsGuard } from '../../../../auth/guards/permissions.guard';
 import { ImportRunAccessService } from '../../staging/import-run-access.service';
@@ -311,6 +313,36 @@ describe('PageRereadService (u4-06, §7.6)', () => {
       ).toMatchObject({ status: 409 });
     });
 
+    it('el proceso muere antes de encolar: la importación vuelve a como estaba, con las páginas como no releídas', async () => {
+      const w = build();
+      const run = seedRun(w, { ai_usage: { total: 150 } });
+      const source = seedPdf(w, run, ['text', 'text']);
+      const table = seedTable(w, run, source, 1, [{ edits: { '0': 'x' } }]);
+      const left = seedTable(w, run, source, 2, [{}]);
+      left.status = 'skipped';
+      let dead!: () => void;
+      const died = new Promise<void>((resolve) => (dead = resolve));
+      w.queue.add.mockImplementation(() => {
+        dead();
+        return new Promise<never>(() => undefined);
+      });
+      void asUser(AUTHOR, () => w.service.reread(run.public_id, { revision: 3, confirm_replace: true, selector: 'improvable' }));
+      await died;
+      const accepted_at = source.ai_batches[0].accepted_at;
+      expect(run.ai_usage).toEqual({
+        total: 150,
+        reread: { accepted_at, revision: 4, pause_seq: 0, tables: { [String(table.id)]: 'pending' } },
+      });
+
+      const staging = { prepareTable: jest.fn(), closeAiRead: jest.fn(async () => false) };
+      const rescue = new ImportRereadRescueService(memoryPrisma(w.db), staging as any, new ImportStagingDecisionsService(memoryPrisma(w.db)));
+      expect(await asUser(AUTHOR, () => rescue.rescue(run as any, { accepted_at }))).toBe(true);
+      expect(run).toMatchObject({ status: 'ready', revision: 4, ai_usage: { total: 150 } });
+      expect([table.status, left.status]).toEqual(['pending', 'skipped']);
+      expect(w.db.rows('import_staging_rows', { table_id: table.id })).toMatchObject([{ edited: true }]);
+      expect(source.ai_batches).toMatchObject([{ status: 'failed', reason: 'skipped', calls: 0 }]);
+    });
+
     it('36 páginas → una sola confirmación, un trabajo y 18 lotes; mientras se lee no se puede confirmar', async () => {
       const w = build();
       const run = seedRun(w);
@@ -389,6 +421,17 @@ describe('PageRereadService (u4-06, §7.6)', () => {
         expect([ids.includes('improve_pages'), ids.includes('retry_pages')]).toEqual([offered, offered]);
         expect(ids).toContain('exclude_pages');
       }
+    });
+
+    it('con la lectura con IA apagada no ofrece ninguna de las dos', async () => {
+      (IMPORT_ENABLED_SCOPE as any).formats = ['csv', 'xlsx'];
+      const w = build();
+      const run = seedRun(w);
+      seedPdf(w, run, ['text', 'image'], { pages_failed_ai: failed([2]) });
+      const ids = await actions(w, run);
+      expect(ids).not.toEqual(expect.arrayContaining(['retry_pages']));
+      expect(ids).not.toEqual(expect.arrayContaining(['improve_pages']));
+      expect(ids).toContain('exclude_pages');
     });
 
     it('la vista dice qué páginas no se pudieron volver a leer, hasta que se lean', async () => {

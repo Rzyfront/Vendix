@@ -218,4 +218,30 @@ describe('ImportAiLaneDispatcher', () => {
       expect(await ask({})).toBe('none');
     });
   });
+
+  describe('hasLiveReread: la relectura tiene quien la termine (u4-06)', () => {
+    const accepted_at = '2026-12-20T09:00:00.000Z';
+    const target = { public_id: PUBLIC_A, revision: 2, ai_pause_seq: 1, accepted_at };
+    const at = Date.parse(accepted_at);
+    const reading = `analyze-ai-${PUBLIC_A}-r2-p1-a${at}`;
+    const last = `analyze-${PUBLIC_A}-r2-ai1-a${at}`;
+    const ask = (ai: Record<string, string>, fast: Record<string, string> = {}) => {
+      const queueOf = (jobs: Record<string, string>) => ({
+        getJob: async (id: string) => jobs[id] && { data: {}, getState: async () => jobs[id] },
+      });
+      return new ImportAiLaneDispatcher(fakePrisma(runs) as any, queueOf(ai) as any, queueOf(fast) as any).hasLiveReread(target);
+    };
+
+    it('su lectura o la pasada final cuentan; terminadas, o una reanudación vieja aplazada, no', async () => {
+      expect(await ask({ [reading]: 'delayed' })).toBe(true);
+      expect(await ask({ [reading]: 'completed' }, { [last]: 'waiting' })).toBe(true);
+      expect(await ask({ [reading]: 'failed' }, { [last]: 'failed' })).toBe(false);
+      expect(await ask({ [`import-ai-resume-${PUBLIC_A}-p1`]: 'delayed' })).toBe(false);
+    });
+
+    it('si BullMQ no responde lanza: quien pregunta no decide', async () => {
+      const queue = { getJob: async () => Promise.reject(new Error('redis down')) };
+      await expect(new ImportAiLaneDispatcher(fakePrisma(runs) as any, queue as any).hasLiveReread(target)).rejects.toThrow('redis down');
+    });
+  });
 });

@@ -1,0 +1,380 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+// The real module pulls the email stack; the reader only needs `capture`.
+jest.mock('../../../../common/platform-alerts/platform-alert.service', () => ({
+  PlatformAlertService: class PlatformAlertService {},
+}));
+
+import { RequestContextService } from '@common/context/request-context.service';
+import type { ImportAiBatch } from '../contracts/imports-contract';
+import { GenericDocumentExtractor } from '../extract/document/generic-document.extractor';
+import { ImportStagingDecisionsService } from '../staging/import-staging-decisions.service';
+import { ImportStagingWriterService } from '../staging/import-staging-writer.service';
+import { MemoryDb, MemoryStagingRepository, memoryPrisma } from '../staging/testing/staging-memory.double';
+import { AiPauseService, IMPORT_AI_ORPHAN_SILENCE_MS } from './ai-pause.service';
+import { ImportAiLaneDispatcher } from './import-ai-lane.dispatcher';
+import { ImportAnalysisRunWriter } from './import-analysis-run.writer';
+import { importAnalyzeAfterAiJobId, importAnalyzeAiJobId } from './import-analyze-ai.types';
+import { ImportRereadRescueService } from './import-reread-rescue.service';
+
+/**
+ * u4-06 · «Volver a leer páginas» cuando el proceso muere (§7.6, §8.5.2).
+ *
+ * Como dueño de una tienda que ya revisó su importación y pidió volver a leer
+ * dos páginas, quiero que si el servidor se cae la importación vuelva sola a
+ * la revisión con mis filas y mis cambios, para no perder el trabajo ni
+ * quedarme mirando «Leyendo con IA».
+ *
+ * Pasos: abrir una importación lista → «Volver a leer» las páginas 1 y 2 → el
+ * proceso muere → en unos minutos la pantalla vuelve a la revisión.
+ *
+ * Criterios observables: la importación queda lista (o con sus decisiones
+ * pendientes), nunca «falló»; cada página muestra sus filas de antes o las
+ * nuevas, nunca las dos ni ninguna; la vista dice qué páginas no se
+ * releyeron; no se paga otra lectura.
+ */
+
+const STORE = 7;
+const ORG = 3;
+const PUBLIC_ID = '0b9a6f4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b';
+const AT = '2026-12-20T09:00:00.000Z';
+const CONSENT = { mode: 'all', accepted_by: 5, accepted_at: '2026-12-14T10:00:00.000Z', accepted_estimate: { tokens_with_margin: 1 } };
+
+function build(consent: unknown = null) {
+  const db = new MemoryDb();
+  const base = memoryPrisma(db);
+  const prisma = { ...base, withoutScope: () => base };
+  const run = db.insert('import_runs', {
+    id: 1,
+    public_id: PUBLIC_ID,
+    store_id: STORE,
+    organization_id: ORG,
+    user_id: 5,
+    number: 1,
+    origin: 'importer',
+    status: 'analyzing',
+    revision: 4,
+    ai_pause_seq: 0,
+    completed_at: null,
+    failure_code: null,
+    error_detail: null,
+    split_group_id: null,
+    stage_progress: [{ stage: 'reading', phase: 'analysis', status: 'running', unit: 'pages', done: 0, total: 2 }],
+    ai_consent: consent,
+    ai_usage: { total: 150, llm_tokens: 150, since_consent: 150, entries: [] },
+  });
+  const batch = (pages: number[]): ImportAiBatch => ({
+    pages,
+    mode: 'reread',
+    estimate: 9_000,
+    tokens_in: 0,
+    tokens_out: 0,
+    calls: 0,
+    dedup_id: `import:${PUBLIC_ID}:s11:${pages[0]}:1`,
+    status: 'in_flight',
+    accepted_by: 5,
+    accepted_at: AT,
+  });
+  const source = db.insert('import_sources', {
+    id: 11,
+    run_id: 1,
+    store_id: STORE,
+    organization_id: ORG,
+    storage_status: 'stored',
+    s3_key: 'original',
+    format_class: 'pdf',
+    pages_total: 2,
+    pages_done: 2,
+    ai_batches: [batch([1, 2])],
+  });
+  const table = (page: number, over: Record<string, unknown> = {}) => {
+    const row = db.insert('import_tables', {
+      run_id: 1,
+      store_id: STORE,
+      organization_id: ORG,
+      source_id: 11,
+      table_key: `p${page}`,
+      status: 'rereading',
+      target_key: 'products',
+      movement: 'create',
+      row_count: 1,
+      column_map: [{ column_index: 0, header: 'Producto', field: 'name', decided_by: 'user' }],
+      ...over,
+    });
+    db.insert('import_staging_rows', {
+      run_id: 1,
+      store_id: STORE,
+      organization_id: ORG,
+      table_id: row.id,
+      row_number: 1,
+      row_ref: `11:p${page}:f1`,
+      raw: { cells: [`viejo ${page}`], edits: { '0': `corregido ${page}` } },
+      edited: true,
+    });
+    return row;
+  };
+  const old = [table(1), table(2)];
+  run.ai_usage.reread = {
+    accepted_at: AT,
+    revision: 4,
+    pause_seq: 0,
+    tables: Object.fromEntries(old.map((t) => [String(t.id), 'pending'])),
+  };
+
+  const jobs = new Map<string, string>();
+  const queue = {
+    add: jest.fn(),
+    getJob: jest.fn(async (id: string) => (jobs.has(id) ? { data: {}, getState: async () => jobs.get(id) } : undefined)),
+  };
+  const dispatcher = new ImportAiLaneDispatcher(prisma, queue as any, queue as any);
+  const validate = jest.fn(async (_run: unknown, _table: bigint): Promise<void> => undefined);
+  const decisions = new ImportStagingDecisionsService(prisma);
+  const repo = new MemoryStagingRepository(db);
+  const staging = new ImportStagingWriterService(
+    prisma,
+    repo as never,
+    { tenantOf: () => ({ store_id: STORE, organization_id: ORG }) } as never,
+    { revalidateTable: validate, validateDocuments: async () => undefined } as never,
+    decisions,
+  );
+  const hooks = { afterMove: jest.fn(async () => undefined) };
+  const rescue = new ImportRereadRescueService(prisma, staging, decisions, hooks as any);
+  const pause = new AiPauseService(prisma, dispatcher, {} as any, {} as any, undefined, hooks as any, undefined, rescue);
+  const ask = jest.fn(async () => ({
+    data: {
+      document_kind: 'list',
+      tables: [1, 2].map((page) => ({ page, headers: ['Producto'], rows: [[`nuevo ${page}`]] })),
+    },
+    usage: { promptTokens: 90, completionTokens: 60, totalTokens: 150, calls: 1 },
+  }));
+  const reader = new GenericDocumentExtractor(
+    prisma,
+    { downloadFile: async () => Buffer.from('%PDF'), putObjectEncrypted: async () => ({ versionId: null }) } as never,
+    {
+      openPdf: async () => ({ close: async () => undefined, page_count: 2 }),
+      prepareForAi: async (_f: unknown, o: { pageRange: { from: number; to: number } }) => ({
+        source: 'pdf',
+        page_count: 2,
+        unreadable_pages: [],
+        page_range: o.pageRange,
+        pages: [1, 2].map((n) => ({ page_number: n, mode: 'image', text: '', image: 'data:image/jpeg;base64,anBn' })),
+      }),
+    } as never,
+    { extractWithUsage: ask } as never,
+    { assertVisionModelLinked: async () => undefined } as never,
+    { check: async () => ({ allowed: true }) } as never,
+    staging,
+    new ImportAnalysisRunWriter(prisma),
+    pause as never,
+    { capture: jest.fn() } as never,
+  );
+
+  /** Reads until `reached` is called: from there the process is dead. */
+  const dieAt = async (arm: (die: () => Promise<never>) => void) => {
+    let dead!: () => void;
+    const died = new Promise<void>((resolve) => (dead = resolve));
+    arm(() => {
+      dead();
+      return new Promise<never>(() => undefined);
+    });
+    void inStore(() =>
+      reader.read({
+        run: { ...run } as never,
+        consent: null,
+        reread: { accepted_at: AT },
+        signal: new AbortController().signal,
+        isCancelled: async () => false,
+        report: async () => true,
+      }),
+    );
+    await died;
+  };
+  const sweep = () => {
+    run.updated_at = new Date(Date.now() - 2 * IMPORT_AI_ORPHAN_SILENCE_MS);
+    return pause.sweepOrphans();
+  };
+  /** What the preview shows: rows of the tables still in it. */
+  const shown = () =>
+    db
+      .rows('import_tables')
+      .filter((t) => t.status !== 'skipped')
+      .flatMap((t) => db.rows('import_staging_rows', { table_id: t.id }).map((r) => r.raw.edits?.['0'] ?? r.raw.cells[0]))
+      .sort();
+  return { db, prisma, run, source, old, table, batch, jobs, queue, staging, repo, validate, hooks, rescue, ask, dieAt, sweep, shown };
+}
+
+function inStore<T>(fn: () => Promise<T>): Promise<T> {
+  return RequestContextService.runIsolated({ store_id: STORE, organization_id: ORG, user_id: 5, is_super_admin: false, is_owner: false } as never, fn);
+}
+
+const AI_JOB = importAnalyzeAiJobId(PUBLIC_ID, 4, 0, AT);
+const AFTER_JOB = importAnalyzeAfterAiJobId(PUBLIC_ID, 4, 0, AT);
+const NOTHING = { queued: 0, asked: 0, failed: 0, flagged: 0 };
+const BEFORE = ['corregido 1', 'corregido 2'];
+
+describe('ImportRereadRescueService (u4-06)', () => {
+  it.each([['sin ai_consent', null], ['con ai_consent', CONSENT]])(
+    'el proceso muere preguntando a la IA, %s: vuelve a la revisión con sus filas y sus cambios, y cuenta lo gastado',
+    async (_name, consent) => {
+      const w = build(consent);
+      await w.dieAt((die) => w.ask.mockImplementation(die));
+      w.jobs.set(AI_JOB, 'failed');
+      expect(await w.sweep()).toEqual(NOTHING);
+
+      expect(w.run).toMatchObject({ status: 'ready', needs_input_reason: null, failure_code: null, ai_consent: consent });
+      expect(w.shown()).toEqual(BEFORE);
+      expect(w.old.map((t) => t.status)).toEqual(['pending', 'pending']);
+      expect(w.source.ai_batches).toEqual([expect.objectContaining({ pages: [1, 2], status: 'failed', reason: 'skipped', calls: 1 })]);
+      expect(w.source.ai_batches[0]).not.toHaveProperty('staged_from');
+      // Its estimate, in the run's total and not in the first reading's.
+      expect(w.run.ai_usage).toMatchObject({ total: 9_150, llm_tokens: 9_150, estimated_tokens: 9_000, has_estimates: true, since_consent: 150 });
+      expect(w.run.stage_progress[0]).toMatchObject({ status: 'done' });
+      expect(w.ask).toHaveBeenCalledTimes(1);
+      expect(w.queue.add).not.toHaveBeenCalled();
+      expect(w.validate).not.toHaveBeenCalled();
+      expect(w.hooks.afterMove).toHaveBeenCalledTimes(1);
+
+      await w.sweep();
+      expect(w.hooks.afterMove).toHaveBeenCalledTimes(1);
+      expect(w.run.ai_usage.total).toBe(9_150);
+    },
+  );
+
+  it('un lote que no se llegó a pedir se cierra sin gasto', async () => {
+    const w = build();
+    await w.sweep();
+    expect(w.run).toMatchObject({ status: 'ready' });
+    expect(w.source.ai_batches).toMatchObject([{ status: 'failed', calls: 0 }]);
+    expect(w.run.ai_usage).toMatchObject({ total: 150, entries: [] });
+  });
+
+  it.each([
+    ['su job espera', AI_JOB, 'delayed'],
+    ['su job lee', AI_JOB, 'active'],
+    ['la pasada final espera', AFTER_JOB, 'waiting'],
+  ])('%s → no toca nada', async (_name, id, state) => {
+    const w = build();
+    w.jobs.set(id, state);
+    await w.sweep();
+    expect(w.run.status).toBe('analyzing');
+    expect(w.source.ai_batches).toMatchObject([{ status: 'in_flight' }]);
+    expect(w.old.map((t) => t.status)).toEqual(['rereading', 'rereading']);
+  });
+
+  it('BullMQ no responde, o la importación acaba de moverse → no decide', async () => {
+    const w = build();
+    w.queue.getJob.mockRejectedValue(new Error('redis down'));
+    await w.sweep();
+    expect(w.run.status).toBe('analyzing');
+
+    const rescued = await inStore(() =>
+      w.rescue.rescue({ ...(w.run as any) }, { accepted_at: AT, cutoff: new Date(Date.now() - 10 * IMPORT_AI_ORPHAN_SILENCE_MS) }),
+    );
+    expect(rescued).toBe(false);
+    expect(w.source.ai_batches).toMatchObject([{ status: 'in_flight' }]);
+  });
+
+  describe('el proceso muere cambiando las filas de la página', () => {
+    it('escribiendo las nuevas: se descartan y quedan las de antes, una sola vez', async () => {
+      const w = build();
+      await w.dieAt((die) => {
+        const real = w.repo.insertChunk.bind(w.repo);
+        let n = 0;
+        // The first new table is written; the second one stays without rows.
+        w.repo.insertChunk = ((...args: Parameters<typeof real>) => (++n === 2 ? die() : real(...args))) as never;
+      });
+      expect(w.db.rows('import_tables')).toHaveLength(4);
+      await w.sweep();
+
+      expect(w.run.status).toBe('ready');
+      expect(w.db.rows('import_tables')).toEqual(w.old);
+      expect(w.shown()).toEqual(BEFORE);
+      expect(w.db.rows('import_staging_rows')).toHaveLength(2);
+      // This answer did arrive: its real spend, not the estimate again.
+      expect(w.run.ai_usage).toMatchObject({ total: 300 });
+      expect(w.run.ai_usage.has_estimates).toBeUndefined();
+      expect(w.source.ai_batches).toMatchObject([{ status: 'failed', tokens_in: 90, tokens_out: 60, calls: 1 }]);
+    });
+
+    it('justo antes del cambio, que va en una sola transacción: quedan las de antes', async () => {
+      const w = build();
+      await w.dieAt((die) => void (w.prisma.$transaction = die));
+      await w.sweep();
+      expect(w.shown()).toEqual(BEFORE);
+      expect(w.db.rows('import_tables')).toHaveLength(2);
+    });
+
+    it('justo después, sin validar: quedan solo las nuevas, y se validan', async () => {
+      const w = build();
+      let dead = true;
+      await w.dieAt((die) => void w.validate.mockImplementation(() => (dead ? die() : Promise.resolve())));
+      dead = false;
+      w.validate.mockClear();
+      await w.sweep();
+
+      expect(w.run.status).toBe('ready');
+      expect(w.shown()).toEqual(['nuevo 1', 'nuevo 2']);
+      const fresh = w.db.rows('import_tables').filter((t) => t.table_key.startsWith('ai-'));
+      expect(fresh.map((t) => t.status)).toEqual(['pending', 'pending']);
+      expect(w.validate.mock.calls.map(([, id]) => id)).toEqual(fresh.map((t) => t.id));
+      expect(w.source.ai_batches).toMatchObject([{ status: 'saved', pages: [1, 2] }]);
+      expect(w.run.ai_usage.total).toBe(300);
+    });
+  });
+
+  it('todo leído y la entrega final se perdió: vuelve a la revisión sin analizar otra vez', async () => {
+    const w = build();
+    w.source.ai_batches[0].status = 'saved';
+    w.jobs.set(AI_JOB, 'completed');
+    w.jobs.set(AFTER_JOB, 'failed');
+    await w.sweep();
+    expect(w.run.status).toBe('ready');
+    expect(w.source.ai_batches).toMatchObject([{ status: 'saved' }]);
+    expect(w.queue.add).not.toHaveBeenCalled();
+  });
+
+  it('con una decisión pendiente vuelve a needs_input(decisions); una tabla «No importar» sigue igual', async () => {
+    const w = build();
+    const out = w.table(1, { table_key: 'p1t2', status: 'skipped' });
+    const card = w.db.insert('import_decisions', { run_id: 1, store_id: STORE, organization_id: ORG, table_id: w.old[0].id, kind: 'movement', impact: 'high' });
+    await w.sweep();
+    expect(w.run).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions' });
+    expect(card.status).toBe('open');
+    expect(out.status).toBe('skipped');
+  });
+
+  it('una tabla que cambió y no se puede validar pregunta su módulo: nunca se carga sin revisar', async () => {
+    const w = build();
+    w.old[0].row_count = 5; // Another page of it was already replaced.
+    w.validate.mockRejectedValue(new Error('validator down'));
+    await w.sweep();
+    expect(w.run).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions' });
+    expect(w.old.map((t) => t.status)).toEqual(['pending', 'pending']);
+    expect(w.db.rows('import_decisions')).toMatchObject([
+      { table_id: w.old[0].id, kind: 'target', status: 'open', options: [{ value: 'products', label: 'Productos' }, { value: 'skip' }] },
+    ]);
+  });
+
+  it('dos rescates a la vez: uno solo mueve la importación y el gasto se cuenta una vez', async () => {
+    const w = build();
+    w.source.ai_batches[0].staged_from = [];
+    await Promise.all([w.sweep(), w.sweep()]);
+    expect(w.run.status).toBe('ready');
+    expect(w.hooks.afterMove).toHaveBeenCalledTimes(1);
+    expect(w.run.ai_usage.total).toBe(9_150);
+  });
+
+  it('sin la marca del run reconoce la relectura por sus lotes en vuelo; cancelada o con otra revisión no la toca', async () => {
+    const w = build();
+    delete w.run.ai_usage.reread;
+    await w.sweep();
+    expect(w.run.status).toBe('ready');
+
+    const c = build();
+    const target = { id: 1, store_id: STORE, revision: 4, ai_pause_seq: 0 };
+    expect(await inStore(() => c.rescue.rescue({ ...target, revision: 3 }, { accepted_at: AT }))).toBe(false);
+    expect(await inStore(() => c.rescue.rescue({ ...target, store_id: 8 }, { accepted_at: AT }))).toBe(false);
+    c.run.status = 'cancelled';
+    expect(await inStore(() => c.rescue.rescue(target, { accepted_at: AT }))).toBe(false);
+    expect(c.source.ai_batches).toMatchObject([{ status: 'in_flight' }]);
+  });
+});

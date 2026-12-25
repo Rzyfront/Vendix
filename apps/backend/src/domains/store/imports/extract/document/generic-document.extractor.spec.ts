@@ -14,6 +14,7 @@ import {
   linkImportDocumentExtractVisionConfig,
 } from '../../../../../../prisma/seeds/import-ai.application';
 import { isSplitAiBatch, type ImportAiConsent, type ImportAiBatch, type StageProgress } from '../../contracts/imports-contract';
+import { useImportScope } from '../../contracts/testing/import-scope.testing';
 import { ImportAnalysisRunWriter } from '../../analysis/import-analysis-run.writer';
 import type { ImportAiLaneReadContext } from '../../analysis/import-ai-lane-reader';
 import { ImportStagingDecisionsService } from '../../staging/import-staging-decisions.service';
@@ -34,6 +35,7 @@ import {
   IMPORT_AI_UNRECOVERED_VALUE_REASON,
   StateImportAiReadPause,
   chunkFreeText,
+  lostLayoutOps,
   matchRereadTables,
   salvageTruncatedJson,
   type GenericExtractResult,
@@ -735,6 +737,8 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
   });
 
   describe('fallos de un lote (§7.2)', () => {
+    useImportScope({ formats: ['csv', 'xlsx', 'pdf'] });
+
     it('timeout en el lote 2 de 3: lotes 1 y 3 guardados, páginas 3–4 failed_ai, can_confirm = false con retry_pages y exclude_pages; cobra solo 1 y 3', async () => {
       const h = setup([{ id: 11, format: 'pdf', pending: pages(1, 6) }], [ok(), async () => { throw timeout(); }, ok()]);
       const result = await h.reader.read(h.ctx());
@@ -1933,6 +1937,139 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
         }
         expect(h.tables().find((t) => t.table_key === 'ai-p1')!.status).toBe('rereading');
         expect(h.batches(11)).toMatchObject([{ status: 'saved' }]);
+      });
+    });
+
+    describe('una página que falló y ahora se lee (§7.6)', () => {
+      const failedPage = (h: ReturnType<typeof setup>) => {
+        h.source(11).pages_failed_ai = [{ page: 3, code: 'provider_error' }];
+      };
+      const now = (h: ReturnType<typeof setup>) => h.tables().find((t) => t.table_key === 'ai-p3')!;
+      const targets = (h: ReturnType<typeof setup>) => h.db.rows('import_decisions', { table_id: now(h).id, kind: 'target', status: 'open' });
+
+      it('toma el módulo y el mapeo de las otras tablas del archivo con sus mismas columnas', async () => {
+        const { h, table, read } = rereading([batch([3])], ok());
+        failedPage(h);
+        table('ai-p1', 1, [['Arroz', '1.000']], { status: 'pending' });
+        table('ai-p2', 2, [['Norte', '3']], { status: 'pending', target_key: 'customers', column_map: [{ column_index: 0, header: 'Nombre' }] });
+        await read();
+        expect(now(h)).toMatchObject({ status: 'pending', target_key: 'products', movement: 'create' });
+        expect(now(h).column_map.map((c: { field: string }) => c.field)).toEqual(['name', 'base_price']);
+        expect(targets(h)).toEqual([]);
+      });
+
+      it.each([
+        ['van a módulos distintos', { target_key: 'customers' }, false],
+        ['una está en «No importar»', { status: 'skipped' }, false],
+        ['de una todavía se pregunta el módulo', {}, true],
+        ['ninguna tiene sus columnas', { column_map: [{ column_index: 0, header: 'Bodega' }] }, null],
+      ] as [string, Record<string, unknown>, boolean | null][])('si %s, pregunta', async (_name, over, asked) => {
+        const { h, table, read } = rereading([batch([3])], ok());
+        failedPage(h);
+        if (asked !== null) table('ai-p1', 1, [['Arroz', '1.000']], { status: 'pending' });
+        const other = table('ai-p2', 2, [['Sal', '2.000']], { status: 'pending', ...over });
+        if (asked) h.db.insert('import_decisions', { run_id: RUN_ID, store_id: STORE, organization_id: ORG, table_id: other.id, kind: 'target' });
+        await read();
+        expect(now(h).target_key).toBeNull();
+        expect(targets(h)).toHaveLength(1);
+      });
+    });
+
+    it('la forma sugerida de leer una columna la sigue por su nombre; los demás ajustes se pierden (y se avisan)', async () => {
+      const { h, table, read } = rereading([batch([2])], ok(150, () => ({
+        document_kind: 'list',
+        tables: [{ page: 2, headers: ['Precio', 'Producto'], rows: [['1,5', 'Arroz']] }],
+      })));
+      const layout_ops = [
+        { op: 'parse', col: 1, decimal: ',', suggested_by: 'rules' },
+        { op: 'parse', col: 0, unit: 'kg' },
+        { op: 'split', col: 0, separator: '-', suggested_by: 'rules' },
+      ];
+      table('p2', 2, [['Arroz', '1,5']], { layout_ops });
+      await read();
+      expect(h.tables().find((t) => t.table_key === 'ai-p2')!.layout_ops).toEqual([
+        { op: 'parse', col: 0, decimal: ',', suggested_by: 'rules' },
+      ]);
+      expect(lostLayoutOps({ layout_ops })).toBe(2);
+    });
+
+    it('una página releída que solo trae los totales los deja con las líneas de la página anterior', async () => {
+      const { h, table, read } = rereading([batch([2])], ok(150, () => ({
+        document_kind: 'list',
+        document_header: [{ key: 'Total', value: '5.000', page: 2 }],
+        tables: [],
+      })));
+      const lines = table('ai-p1', 1, [['Arroz', '1.000']], { status: 'pending' });
+      await read();
+      expect(lines.document_header).toMatchObject([{ key: 'Total', value: '5.000' }]);
+      expect(h.batches(11)).toMatchObject([{ status: 'saved' }]);
+    });
+
+    describe('el cambio de filas es de todo el lote o de nada', () => {
+      const rowsShown = (h: ReturnType<typeof setup>) =>
+        live(h).flatMap((t) => tableRows(h, t.table_key).map((r) => r.raw.cells[0]));
+
+      it('deja anotado que se va a pedir antes de llamar a la IA', async () => {
+        const seen: unknown[] = [];
+        const { h, read } = rereading([batch([1])], async (o) => {
+          seen.push(ref.h!.batches(11)[0].staged_from);
+          return ok()(o);
+        });
+        const ref: { h?: typeof h } = { h };
+        await read();
+        expect(seen).toEqual([[]]);
+        expect(h.batches(11)[0]).not.toHaveProperty('staged_from');
+      });
+
+      it('una tabla que solo tenía filas de las dos páginas del lote sale de la vista previa', async () => {
+        const { h, table, read } = rereading([batch([1, 2])], ok());
+        const both = table('p1', 1, [['Arroz', '1.000']]);
+        h.db.insert('import_staging_rows', { run_id: RUN_ID, store_id: STORE, organization_id: ORG, table_id: both.id, row_number: 2, row_ref: '11:p2:f1', raw: { cells: ['Sal', '2.000'] } });
+        await read();
+        expect(both).toMatchObject({ status: 'skipped', decided_by: { replaced_by: expect.any(String) } });
+        expect(rowsShown(h)).toEqual(['Producto pág 1', 'Producto pág 2']);
+        expect(live(h).map((t) => [t.status, t.target_key])).toEqual([['pending', 'products'], ['pending', 'products']]);
+      });
+
+      it('la base falla al cambiar las filas: las dos páginas conservan las suyas y dicen que no se releyeron', async () => {
+        const { h, table, read } = rereading([batch([1, 2])], ok());
+        const old = [table('p1', 1, [['Arroz', '1.000']]), table('p2', 2, [['Sal', '2.000']])];
+        const real = h.prisma.import_decisions.updateMany;
+        h.prisma.import_decisions.updateMany = jest.fn(async () => Promise.reject(new Error('db down')));
+        try {
+          expect(await read()).toEqual({ outcome: 'read' });
+        } finally {
+          h.prisma.import_decisions.updateMany = real;
+        }
+        expect(h.tables()).toEqual(old);
+        expect(old.map((t) => t.status)).toEqual(['pending', 'pending']);
+        expect(rowsShown(h)).toEqual(['Arroz', 'Sal']);
+        expect(h.batches(11)).toMatchObject([{ pages: [1, 2], status: 'failed', calls: 1 }]);
+        expect(h.run().ai_usage.total).toBe(150);
+      });
+
+      it('se guardó pero la respuesta se perdió: quedan las nuevas, no se descartan', async () => {
+        const { h, table, read } = rereading([batch([1])], ok());
+        table('p1', 1, [['Arroz', '1.000']]);
+        const real = h.prisma.$transaction;
+        let n = 0;
+        h.prisma.$transaction = async (fn: unknown) => {
+          n += 1;
+          if (n === 1) await real(fn);
+          throw new Error('connection lost');
+        };
+        await read();
+        expect(rowsShown(h)).toEqual(['Producto pág 1']);
+        expect(h.batches(11)).toMatchObject([{ status: 'saved', pages: [1] }]);
+      });
+
+      it('las nuevas no se pudieron descartar: no lo da por leído, lo entrega al rescate', async () => {
+        const { h, table, read } = rereading([batch([1])], ok());
+        table('p1', 1, [['Arroz', '1.000']]);
+        h.prisma.$transaction = async () => Promise.reject(new Error('db down'));
+        h.prisma.import_tables.deleteMany = async () => Promise.reject(new Error('db down'));
+        await expect(read()).rejects.toThrow('IMPORT_REREAD_NOT_CLOSED');
+        expect(h.batches(11)).toMatchObject([{ status: 'in_flight', staged_from: [{ table_key: 'ai-p1', after: 0 }] }]);
       });
     });
 

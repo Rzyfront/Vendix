@@ -312,6 +312,25 @@ export class ImportAiLaneDispatcher {
     return ai.some((job) => job.revision === run.revision) ? 'finished' : 'none';
   }
 
+  /**
+   * `true` while the reread accepted at `accepted_at` runs or will run, in
+   * either lane (u4-06). Only its own jobs count: a scheduled resume of an old
+   * pause reads nothing here. Throws when BullMQ cannot be read.
+   */
+  async hasLiveReread(run: {
+    public_id: string;
+    revision: number;
+    ai_pause_seq: number;
+    accepted_at: string;
+  }): Promise<boolean> {
+    const of = [run.public_id, run.revision, run.ai_pause_seq, run.accepted_at] as const;
+    const jobs = [
+      ...(await this.statesOf(this.queue, [importAnalyzeAiJobId(...of)])),
+      ...(this.fastLane ? await this.statesOf(this.fastLane, [importAnalyzeAfterAiJobId(...of)]) : []),
+    ];
+    return jobs.some((job) => !SPENT_JOB_STATES.has(job.state));
+  }
+
   /** `true` while the deferred resume of that pause runs or will run. */
   async hasLiveResume(publicId: string, pauseSeq: number): Promise<boolean> {
     const jobs = await this.statesOf(this.queue, [importAiResumeJobId(publicId, pauseSeq)]);

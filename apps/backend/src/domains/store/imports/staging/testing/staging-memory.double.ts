@@ -166,6 +166,21 @@ export class MemoryDb {
     return this.tables[model].filter((r) => matches(r, where));
   }
 
+  /** Every row as it is now; the returned function puts them back (same objects). */
+  snapshot(): () => void {
+    const before = Object.entries(this.tables).map(([model, rows]) => ({ model, rows: rows.map((r) => ({ r, was: clone({ ...r }) })) }));
+    return () => {
+      for (const { model, rows } of before) {
+        for (const { r, was } of rows) {
+          for (const k of Object.keys(r)) if (!(k in was)) delete r[k];
+          Object.assign(r, was);
+        }
+        this.tables[model].splice(0, this.tables[model].length, ...rows.map(({ r }) => r));
+        this.index.set(model, new Map(rows.map(({ r }) => [String(r.id), r])));
+      }
+    };
+  }
+
   remove(model: string, where?: Row): number {
     const doomed = new Set(this.rows(model, where));
     if (!doomed.size) return 0;
@@ -229,13 +244,24 @@ function delegate(db: MemoryDb, model: string) {
 
 /** The `StorePrismaService` subset the staging uses (store scope applied by the specs' data). */
 export function memoryPrisma(db: MemoryDb): any {
-  return {
+  const prisma: Row = {
+    /** Interactive transaction over the same delegates: an error puts every row back. */
+    $transaction: async (fn: (tx: Row) => Promise<unknown>) => {
+      const undo = db.snapshot();
+      try {
+        return await fn(prisma);
+      } catch (error) {
+        undo();
+        throw error;
+      }
+    },
     import_runs: delegate(db, 'import_runs'),
     import_sources: delegate(db, 'import_sources'),
     import_tables: delegate(db, 'import_tables'),
     import_staging_rows: delegate(db, 'import_staging_rows'),
     import_decisions: delegate(db, 'import_decisions'),
   };
+  return prisma;
 }
 
 const keyText = (v: unknown) => String(v ?? '').trim().toLowerCase();

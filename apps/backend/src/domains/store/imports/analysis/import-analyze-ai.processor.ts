@@ -21,6 +21,7 @@ import { hasRegisteredAiConsent } from './ai-consent';
 import { AiPauseService, type ImportAiResumeBegin } from './ai-pause.service';
 import { ImportAiLaneSlotsService } from './import-ai-lane-slots.service';
 import { ImportAiLaneReader } from './import-ai-lane-reader';
+import { ImportRereadRescueService } from './import-reread-rescue.service';
 import { ImportAnalysisRunWriter } from './import-analysis-run.writer';
 import { markRunningFailed } from './import-analysis-progress';
 import {
@@ -101,6 +102,8 @@ type AiLaneRunRow = ImportRunRow & {
  *   already `analyzing` ends `failed/analysis_infra`: never `analyzing`
  *   without a reader. A worker that dies is covered by
  *   `AiPauseService.sweepOrphans`.
+ * - Reread (`data.reread`, u4-06): any of those ends goes through
+ *   {@link rescueReread} instead, so the import is never `failed` by it.
  */
 @Processor(IMPORT_ANALYZE_AI_QUEUE, {
   concurrency: IMPORT_ANALYZE_AI_CONCURRENCY,
@@ -122,6 +125,8 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
     @InjectQueue(IMPORT_ANALYZE_QUEUE) private readonly fastLane: Queue,
     /** u4-05: the resume barrier of the deferred jobs (`data.resume`). */
     @Optional() private readonly pauses?: AiPauseService,
+    /** u4-06: a reread that cannot go on returns to its preview. */
+    @Optional() private readonly rereads?: ImportRereadRescueService,
   ) {
     super();
   }
@@ -420,6 +425,10 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
       this.logger.error(
         `[ImportAnalyzeAi] run=${data.public_id} failed: ${(error as Error)?.message ?? error}`,
       );
+      if (data.reread) {
+        if ((await this.rescueReread(data)) === false) return 'cancelled';
+        throw new UnrecoverableError('IMPORT_AI_LANE_FAILED');
+      }
       const progress = markRunningFailed(lastProgress, FAILED_MESSAGE);
       const failed = await this.writer.fail(run, 'analysis_infra', progress);
       if (!failed) return 'cancelled';
@@ -465,6 +474,10 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
     // Outside the reader's catch: a hiccup handing the tables back never
     // turns a finished (paid) reading into `failed` on the first error.
     if (await this.handBackWithRetry(data)) return 'read';
+    if (data.reread) {
+      if ((await this.rescueReread(data)) === false) return 'cancelled';
+      throw new UnrecoverableError('IMPORT_AI_LANE_HANDBACK_FAILED');
+    }
     const progress = markRunningFailed(lastProgress, FAILED_MESSAGE);
     const failed = await this.writer.fail(run, 'analysis_infra', progress);
     if (!failed) return 'cancelled';
@@ -503,9 +516,14 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
   /**
    * `analyzing → failed/analysis_infra` of the reading this job owns (its
    * revision, pause and acceptance). Never throws: a run that cannot be
-   * written now is left to `AiPauseService.sweepOrphans`.
+   * written now is left to `AiPauseService.sweepOrphans`. A reread is
+   * rescued: its preview was already usable.
    */
   private async failInfra(data: ImportAnalyzeAiJobData): Promise<void> {
+    if (data.reread) {
+      await this.rescueReread(data);
+      return;
+    }
     try {
       const run = (await this.runs.findForWorker(data.run_id)) as AiLaneRunRow | null;
       if (
@@ -531,6 +549,34 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
       this.logger.error(
         `[ImportAnalyzeAi] run=${data.public_id} not closed: ${(error as Error)?.message ?? error}`,
       );
+    }
+  }
+
+  /**
+   * The reread this job owns goes back to its preview (u4-06). `false`: the
+   * run is no longer this job's. Never throws: `null` leaves it to
+   * `AiPauseService.sweepOrphans`.
+   */
+  private async rescueReread(data: ImportAnalyzeAiJobData): Promise<boolean | null> {
+    try {
+      if (!this.rereads) throw new Error('ImportRereadRescueService no disponible');
+      const moved = await this.rereads.rescue(
+        { id: data.run_id, store_id: data.store_id, revision: data.revision, ai_pause_seq: data.pause_seq },
+        { accepted_at: data.accepted_at },
+      );
+      if (moved) {
+        await this.progress.publishPersisted({
+          public_id: data.public_id,
+          store_id: data.store_id,
+          revision: data.revision,
+        });
+      }
+      return moved;
+    } catch (error) {
+      this.logger.error(
+        `[ImportAnalyzeAi] run=${data.public_id} reread not rescued: ${(error as Error)?.message ?? error}`,
+      );
+      return null;
     }
   }
 

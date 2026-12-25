@@ -44,6 +44,15 @@ export abstract class ImportStagingWriterPort {
   abstract prepareTable(run: StagingRunRecord, tableId: bigint, checkpoint?: () => Promise<void>): Promise<void>;
   /** Once per file with tables of a document, after the last one was prepared. */
   abstract checkDocuments(run: StagingRunRecord, sourceId?: number, checkpoint?: () => Promise<void>): Promise<void>;
+  /** «¿A qué módulo va esta tabla?»; without `options`, the module it has or leaving it out. */
+  abstract askTarget(
+    run: StagingRunRecord,
+    tableId: bigint,
+    options?: { value: string; label: string }[],
+    again?: boolean,
+  ): Promise<void>;
+  /** Checks and recounts what the AI read; `true` when a `row_limit` card took the run to review. */
+  abstract closeAiRead(run: StagingRunRecord): Promise<boolean>;
   abstract reconcileCorrectedTable(
     run: StagingRunRecord,
     oldTableId: bigint,

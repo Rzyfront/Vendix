@@ -1206,11 +1206,11 @@ export class ImportRunViewService {
       out.add('manual_entry');
     }
     // `POST …/pages/reread` (u4-06, §7.6): only where it is accepted, with
-    // the original still stored and a plan with AI.
-    if (aiPlanEnabled && (run.status === 'ready' || (run.status === 'needs_input' && reason === 'decisions'))) {
+    // the original still stored, the AI read switched on and a plan with AI.
+    if (importAiReadOn() && aiPlanEnabled && (run.status === 'ready' || (run.status === 'needs_input' && reason === 'decisions'))) {
       const stored = sources.filter((s) => s.storage_status === 'stored');
       if (stored.some((s) => failedAiPages(s).length > 0)) out.add('retry_pages');
-      if (importAiReadOn() && stored.some((s) => improvablePages(s).length > 0)) out.add('improve_pages');
+      if (stored.some((s) => improvablePages(s).length > 0)) out.add('improve_pages');
     }
     // A page read by AI that was still cut (§7.2 «Respuesta cortada»): its
     // rows are doubtful and the person may write the rest by hand.
