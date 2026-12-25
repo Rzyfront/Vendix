@@ -71,6 +71,7 @@ import {
   weighMaxFor,
 } from '../utils/manual-weigh.util';
 import { availableStockLabel } from '../utils/product-card-stock.util';
+import { PRESENTATION_ON_TABLE_MESSAGE } from '../utils/line-units.util';
 import {
   REGISTER_REQUIRED_MESSAGE,
   isRegisterStockGateActive,
@@ -2463,6 +2464,12 @@ export class PosProductSelectionComponent {
     this.addingToCart.add(product.id);
     const tableSession = this.linkedTableSession();
     if (tableSession) {
+      if (scannedPriceTierIdOf(product) != null) {
+        // La cuenta de la mesa guarda unidades sueltas: la caja se cobraría como una.
+        this.addingToCart.delete(product.id);
+        this.toastService.warning(PRESENTATION_ON_TABLE_MESSAGE);
+        return;
+      }
       this.addOptionsToOpenTable(tableSession, product, variant, selection, quantity);
       return;
     }
@@ -2517,9 +2524,6 @@ export class PosProductSelectionComponent {
           product_id: Number(product.id),
           quantity,
           ...(variant ? { product_variant_id: Number(variant.id) } : {}),
-          ...(scannedPriceTierIdOf(product) != null
-            ? { price_tier_id: scannedPriceTierIdOf(product)! }
-            : {}),
           ...tableLineOptionIds({ option_ids: selection.option_ids, product }),
           ...(selection.option_notes?.length ? { option_notes: selection.option_notes } : {}),
         },
@@ -2567,9 +2571,13 @@ export class PosProductSelectionComponent {
 
     if (await this.openOptionSelectorIfNeeded(product, variant, quantity)) return;
 
+    const scannedTierId = scannedPriceTierIdOf(product);
+
     // If product is weight-based and scale is enabled, prompt for weight
     const isWeightProduct =
-      product.pricing_type === 'weight' && this.scaleEnabled();
+      scannedTierId == null &&
+      product.pricing_type === 'weight' &&
+      this.scaleEnabled();
     if (isWeightProduct) {
       const variantPrice =
         variant.final_price ?? variant.price_override ?? product.final_price;
@@ -2644,6 +2652,8 @@ export class PosProductSelectionComponent {
         product,
         quantity,
         variant,
+        // El código leído era el de una caja: entra la caja, no la unidad.
+        ...(scannedTierId != null ? { scannedPriceTierId: scannedTierId } : {}),
       })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({

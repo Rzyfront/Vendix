@@ -46,6 +46,25 @@ describe('PosPaymentService.processShippingSale — adopted order reference', ()
     expect(post.calls.mostRecent().args[1].order_id).toBe(41);
   });
 
+  it('el cobro lleva el código de la caja leída, y la unidad suelta no', async () => {
+    const line = (extra: object) => ({
+      itemType: 'product', product: { id: '7', name: 'Cerveza', tax_assignments: [] }, quantity: 1,
+      unitPrice: 6000, finalPrice: 6000, totalPrice: 6000, taxAmount: 0, ...extra,
+    });
+    const items = [
+      line({ unitPrice: 30000, finalPrice: 30000, totalPrice: 30000, applied_price_tier_id: 5, scanned_barcode: '7700000000066', is_package_unit: true, units_per_package: 6 }),
+      line({}),
+    ];
+    await firstValueFrom(
+      service.processShippingSale({ ...cart(null), items } as unknown as CartState, shipping, null, 'current_user'),
+    );
+    const sent = post.calls.mostRecent().args[1].items;
+    expect(sent.map((item: any) => [item.applied_price_tier_id, item.scanned_barcode ?? null])).toEqual([
+      [5, '7700000000066'],
+      [null, null],
+    ]);
+  });
+
   it('QUI-1284: venta con envío, crédito y borrador llevan el código de vendedor; sin código no viaja la llave', async () => {
     const send = async (payload: object) => {
       const withCode = new PosPaymentService(

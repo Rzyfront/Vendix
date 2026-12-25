@@ -193,36 +193,7 @@ export class LateWithholdingService {
       payment_amount: number;
     },
   ): Promise<LatePaymentDeduction> {
-    const deferred_store =
-      params.supplier_id != null
-        ? await this.deferredPayingStore(tx, params)
-        : null;
-    const candidates: LateRow[] = await LateWithholdingService.organizationWide(
-      () =>
-        tx.late_withholdings.findMany({
-          where: {
-            organization_id: params.organization_id,
-            OR: [
-              {
-                purchase_order_id: params.purchase_order_id,
-                status: 'pending',
-              },
-              ...(params.supplier_id != null && deferred_store !== null
-                ? [
-                    {
-                      supplier_id: params.supplier_id,
-                      status: 'deferred' as const,
-                      ...(deferred_store !== 'organization'
-                        ? { store_id: deferred_store }
-                        : {}),
-                    },
-                  ]
-                : []),
-            ],
-          },
-          orderBy: { id: 'asc' },
-        }),
-    );
+    const candidates = await this.paymentCandidates(tx, params);
     if (candidates.length === 0) return EMPTY_DEDUCTION;
 
     let available = round2(params.payment_amount);
@@ -295,6 +266,72 @@ export class LateWithholdingService {
     }
 
     return deduction;
+  }
+
+  /**
+   * QUI-1380 — cuánto descontaría {@link applyOnPaymentInTx} de este pago, sin
+   * escribir nada: las mismas candidatas, en el mismo orden y con el mismo tope.
+   */
+  async previewOnPayment(params: {
+    organization_id: number;
+    purchase_order_id: number;
+    supplier_id: number | null;
+    payment_amount: number;
+  }): Promise<number> {
+    const candidates = await this.paymentCandidates(
+      this.prisma as unknown as Prisma.TransactionClient,
+      params,
+    );
+    let available = round2(params.payment_amount);
+    let withheld = 0;
+    for (const late of candidates) {
+      const computed = await this.computeLines(late);
+      if (!computed || computed.amount <= 0) continue;
+      if (computed.amount > available + 0.005) continue;
+      available = round2(available - computed.amount);
+      withheld = round2(withheld + computed.amount);
+    }
+    return withheld;
+  }
+
+  /** Retenciones tardías que un pago puede descontar: ver {@link applyOnPaymentInTx}. */
+  private async paymentCandidates(
+    tx: Prisma.TransactionClient,
+    params: {
+      organization_id: number;
+      purchase_order_id: number;
+      supplier_id: number | null;
+    },
+  ): Promise<LateRow[]> {
+    const deferred_store =
+      params.supplier_id != null
+        ? await this.deferredPayingStore(tx, params)
+        : null;
+    return LateWithholdingService.organizationWide(() =>
+      tx.late_withholdings.findMany({
+        where: {
+          organization_id: params.organization_id,
+          OR: [
+            {
+              purchase_order_id: params.purchase_order_id,
+              status: 'pending',
+            },
+            ...(params.supplier_id != null && deferred_store !== null
+              ? [
+                  {
+                    supplier_id: params.supplier_id,
+                    status: 'deferred' as const,
+                    ...(deferred_store !== 'organization'
+                      ? { store_id: deferred_store }
+                      : {}),
+                  },
+                ]
+              : []),
+          ],
+        },
+        orderBy: { id: 'asc' },
+      }),
+    );
   }
 
   /** Pendientes visibles (pantalla de la compra y Retenciones). */
