@@ -27,9 +27,9 @@ describe('ImageUploadService', () => {
     return (request.request.body as FormData).get('file') as File;
   }
 
-  it('aligera fotos de productos y logos antes de enviarlas', async () => {
+  it('aligera fotos de productos y anuncios y logos antes de enviarlas', async () => {
     const photo = await photoFile(1200, 800);
-    for (const entity of ['products', 'store_logos']) {
+    for (const entity of ['products', 'marketing_ads', 'store_logos']) {
       expect((await sentFile(entity, photo)).size).toBeLessThan(photo.size);
     }
   });
