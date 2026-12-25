@@ -21,6 +21,8 @@ enlaza a ella.
 - **Agregar una sección:** una entrada en `MY_PROFILE_SECTIONS` y su `@case` en
   `MyProfilePageComponent`. Si guarda con un botón, expone `hasUnsavedChanges()`
   y lleva `#body`: la vista pregunta antes de salir.
+- **Salidas sin guarda de ruta** (cambiar de panel, cerrar sesión): quien las
+  ofrece espera antes `UserUiService.canLeave()`.
 - **Rutas:** `MY_PROFILE_ROUTE` va dentro de cada panel, antes de `**`.
 - **Enlaces viejos:** `legacyMyProfileLinkGuard` lleva `?mi-perfil=<pestaña>` a su
   sección; `/admin/my-notifications` (correos de avisos) abre Notificaciones.

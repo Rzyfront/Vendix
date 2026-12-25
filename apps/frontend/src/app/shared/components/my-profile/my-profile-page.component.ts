@@ -17,6 +17,7 @@ import { MyNotificationsComponent } from '../../../private/modules/store/my-noti
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import { GlobalFacade } from '../../../core/store/global.facade';
 import { PanelHistoryService } from '../../services/panel-history.service';
+import { UserUiService } from '../../services/user-ui.service';
 import { userRoleDisplay } from '../../utils/user-role-display.util';
 import { DialogService } from '../dialog/dialog.service';
 import { IconComponent } from '../icon/icon.component';
@@ -115,7 +116,7 @@ const WIDE_SCREEN = '(min-width: 1024px)';
                       <span class="block text-sm font-semibold text-text-primary lg:text-inherit">
                         {{ item.label }}
                       </span>
-                      <span class="block truncate text-xs text-text-secondary lg:hidden">{{ item.hint }}</span>
+                      <span class="block truncate text-xs text-text-secondary lg:hidden">{{ item.listHint ?? item.hint }}</span>
                     </span>
                     <app-icon class="text-text-secondary lg:hidden" name="chevron-right" [size]="18" />
                   </a>
@@ -260,17 +261,23 @@ export class MyProfilePageComponent {
     const update = () => this.wide.set(media.matches);
     update();
     media.addEventListener('change', update);
-    inject(DestroyRef).onDestroy(() => media.removeEventListener('change', update));
+    const destroyRef = inject(DestroyRef);
+    destroyRef.onDestroy(() => media.removeEventListener('change', update));
+    destroyRef.onDestroy(inject(UserUiService).registerLeaveCheck(() => this.canLeave()));
   }
 
   hasUnsavedChanges(): boolean {
     return this.body()?.hasUnsavedChanges() ?? false;
   }
 
+  /** Signed out, or on the way: there is nothing left to save. */
+  private wouldLoseChanges(): boolean {
+    return !this.signingOut && this.authFacade.isAuthenticated() && this.hasUnsavedChanges();
+  }
+
   /** Guard of the route: also asks when only the section changes. */
   canLeave(): boolean | Promise<boolean> {
-    // Signed out: there is nothing left to save.
-    if (this.signingOut || !this.hasUnsavedChanges() || !this.authFacade.isAuthenticated()) return true;
+    if (!this.wouldLoseChanges()) return true;
     return this.dialog.confirm({
       title: 'Cambios sin guardar',
       message: 'Si sales ahora, se perderán.',
@@ -282,7 +289,7 @@ export class MyProfilePageComponent {
 
   /** Closing or reloading the tab: the browser asks with its own words. */
   protected warnOnUnload(event: BeforeUnloadEvent): void {
-    if (!this.hasUnsavedChanges()) return;
+    if (!this.wouldLoseChanges()) return;
     event.preventDefault();
     // Older browsers still need a value to show the dialog.
     event.returnValue = '';

@@ -33,6 +33,8 @@ export interface MyProfileSection {
   label: string;
   /** One line under the title, and under the name in the phone list. */
   hint: string;
+  /** Another line for the phone list, when the title needs its own. */
+  listHint?: string;
   icon: string;
   /** `false` keeps the section out of the list and out of the URL. */
   enabled: boolean;
@@ -63,6 +65,7 @@ export const MY_PROFILE_SECTIONS: readonly MyProfileSection[] = [
     id: 'notificaciones',
     label: 'Notificaciones',
     hint: 'Qué te avisa Vendix y por dónde',
+    listHint: 'Dispositivo, correo y WhatsApp',
     icon: 'bell',
     enabled: true,
     // The notification preferences API lives in the store domain.

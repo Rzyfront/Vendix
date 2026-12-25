@@ -37,7 +37,8 @@ export const MY_PROFILE_ROUTE: Route = {
   matcher: myProfileMatcher,
   loadComponent: () =>
     import('./my-profile-page.component').then((m) => m.MyProfilePageComponent),
-  canDeactivate: [(page: MyProfilePageComponent) => page.canLeave()],
+  // `null` when switching panel: the outlet is taken down before navigating.
+  canDeactivate: [(page: MyProfilePageComponent | null) => page?.canLeave() ?? true],
 };
 
 /** URL of a section of «Mi perfil» in the panel of the current URL. */

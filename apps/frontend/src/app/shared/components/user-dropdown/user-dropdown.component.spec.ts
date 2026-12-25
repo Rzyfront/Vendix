@@ -20,9 +20,12 @@ describe('QUI-1214 · desplegable del usuario', () => {
   const newModuleCount = signal(0);
   const userSettings = signal<any>(null);
   let updateUserSettings: jasmine.Spy;
+  let performEnvironmentSwitch: jasmine.Spy;
+  let logout: jasmine.Spy;
 
   async function render(): Promise<HTMLElement> {
-    userUi = jasmine.createSpyObj<UserUiService>('UserUiService', ['openProfile']);
+    userUi = jasmine.createSpyObj<UserUiService>('UserUiService', ['openProfile', 'canLeave']);
+    userUi.canLeave.and.resolveTo(true);
     await TestBed.configureTestingModule({
       imports: [UserDropdownComponent],
       providers: [
@@ -34,7 +37,7 @@ describe('QUI-1214 · desplegable del usuario', () => {
             getUserSettings: () => ({ app_type: 'STORE_ADMIN' }),
             setDefaultPanelUi: () => undefined,
             refreshUser: () => undefined,
-            logout: jasmine.createSpy('logout'),
+            logout,
             userSettings,
             updateUserSettings,
           },
@@ -44,11 +47,11 @@ describe('QUI-1214 · desplegable del usuario', () => {
           provide: GlobalFacade,
           useValue: {
             getUserContext: () => ({
-              user: { first_name: 'Ana', last_name: 'Pérez', email: 'ana@x.co', roles: ['owner'] },
+              user: { first_name: 'Ana', last_name: 'Pérez', email: 'ana@x.co', roles: ['owner'], stores: [{ slug: 'centro' }] },
             }),
           },
         },
-        { provide: EnvironmentSwitchService, useValue: { performEnvironmentSwitch: async () => true } },
+        { provide: EnvironmentSwitchService, useValue: { performEnvironmentSwitch } },
         {
           provide: EnvironmentContextService,
           useValue: {
@@ -83,6 +86,8 @@ describe('QUI-1214 · desplegable del usuario', () => {
     canSwitchToStore = false;
     newModuleCount.set(0);
     userSettings.set(null);
+    performEnvironmentSwitch = jasmine.createSpy('performEnvironmentSwitch').and.resolveTo(true);
+    logout = jasmine.createSpy('logout');
     updateUserSettings = jasmine.createSpy('updateUserSettings');
     localStorage.removeItem('vendix_auth_state');
   });
@@ -123,6 +128,34 @@ describe('QUI-1214 · desplegable del usuario', () => {
     );
     item!.click();
     expect(userUi.openProfile).toHaveBeenCalledOnceWith();
+  });
+
+  it('cambiar de panel o cerrar sesión respeta «Seguir editando» de Mi perfil', async () => {
+    canSwitchToOrganization = true;
+    canSwitchToStore = true;
+    const host = await render();
+    const pick = async (label: string) => {
+      Array.from(host.querySelectorAll<HTMLButtonElement>('.dropdown-item'))
+        .find((b) => b.textContent?.includes(label))!
+        .click();
+      await fixture.whenStable();
+    };
+    const exits = async () => {
+      await pick('Administrar organización');
+      await pick('Ir a tienda');
+      await pick('Cerrar sesión');
+    };
+
+    userUi.canLeave.and.resolveTo(false);
+    await exits();
+    expect(userUi.canLeave).toHaveBeenCalledTimes(3);
+    expect(performEnvironmentSwitch).not.toHaveBeenCalled();
+    expect(logout).not.toHaveBeenCalled();
+
+    userUi.canLeave.and.resolveTo(true);
+    await exits();
+    expect(performEnvironmentSwitch.calls.allArgs()).toEqual([['ORG_ADMIN'], ['STORE_ADMIN', 'centro']]);
+    expect(logout).toHaveBeenCalledTimes(1);
   });
 
   it('el contador de módulos nuevos va en «Mi perfil» y el aviso apunta a Apariencia', async () => {

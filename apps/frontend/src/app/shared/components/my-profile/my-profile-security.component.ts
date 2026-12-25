@@ -96,6 +96,9 @@ function passwordsMatch(group: AbstractControl): ValidationErrors | null {
             [error]="errorOf('confirm_password')"
           />
           <app-password-requirements [control]="form.controls.new_password" />
+          <p class="text-xs text-text-secondary">
+            Se cerrará tu sesión en todos los dispositivos. En este también tendrás que volver a entrar.
+          </p>
           <div class="flex flex-wrap justify-end gap-2 pt-1">
             <app-button variant="outline" [disabled]="saving()" (clicked)="cancel()">Cancelar</app-button>
             <app-button variant="primary" type="submit" [loading]="saving()" [disabled]="form.invalid">
@@ -146,7 +149,13 @@ function passwordsMatch(group: AbstractControl): ValidationErrors | null {
               }
             </li>
           } @empty {
-            <li class="px-4 pb-4 text-sm text-text-secondary md:px-6">No hay otras sesiones abiertas.</li>
+            <li class="px-4 pb-4 text-sm text-text-secondary md:px-6">
+              {{
+                passwordChanged()
+                  ? 'Cerramos todas tus sesiones. En este dispositivo tendrás que volver a entrar con la contraseña nueva.'
+                  : 'No hay otras sesiones abiertas.'
+              }}
+            </li>
           }
         </ul>
         @if (list.length > shown().length) {
@@ -183,6 +192,9 @@ export class MyProfileSecurityComponent {
     },
     { validators: passwordsMatch },
   );
+
+  /** The server closes every session with the change, this one included. */
+  protected readonly passwordChanged = signal(false);
 
   /** `null` until they are read. */
   protected readonly sessions = signal<OwnSession[] | null>(null);
@@ -239,6 +251,7 @@ export class MyProfileSecurityComponent {
             return;
           }
           this.cancel();
+          this.passwordChanged.set(true);
           this.toast.success('Contraseña actualizada');
           this.load();
         },

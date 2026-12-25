@@ -188,6 +188,25 @@ describe('QUI-1394 · «Apariencia» de Mi perfil', () => {
     expect(panel_ui.ORG_ADMIN).toBeUndefined();
   });
 
+  it('no deja guardar vacío el menú de un panel que ya no está en pantalla', async () => {
+    const { fixture, el, pick, button } = await setup({ owner: true });
+    const modules = fixture.debugElement.query((d) => d.componentInstance instanceof MyProfileModulesComponent)
+      .componentInstance as unknown as { onChange(next: Record<string, boolean>): void };
+    await pick('modules-panel-ORG_ADMIN');
+    modules.onChange({ stores: false });
+    await pick('modules-panel-STORE_ADMIN');
+    modules.onChange({ orders: true });
+    await fixture.whenStable();
+    expect(el.textContent).toContain('Deja al menos un módulo encendido en Organización.');
+    expect(button('Guardar cambios')!.disabled).toBeTrue();
+
+    await pick('modules-panel-ORG_ADMIN');
+    expect(el.textContent).toContain('Deja al menos un módulo encendido.');
+    modules.onChange({ stores: true });
+    await fixture.whenStable();
+    expect(button('Guardar cambios')!.disabled).toBeFalse();
+  });
+
   it('el súper administrador no ve módulos; la voz es de quien puede usar a Vex', async () => {
     const admin = await setup({ owner: true, appType: 'VENDIX_ADMIN', vex: true });
     expect(admin.el.querySelector('app-my-profile-modules')).toBeNull();

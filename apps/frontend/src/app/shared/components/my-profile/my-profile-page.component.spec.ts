@@ -7,6 +7,7 @@ import { RouterTestingHarness } from '@angular/router/testing';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import { GlobalFacade } from '../../../core/store/global.facade';
 import { PanelHistoryService } from '../../services/panel-history.service';
+import { UserUiService } from '../../services/user-ui.service';
 import { DialogService } from '../dialog/dialog.service';
 import { MyProfilePageComponent } from './my-profile-page.component';
 import { MY_PROFILE_ROUTE } from './my-profile.routes';
@@ -46,6 +47,7 @@ describe('QUI-1394 · vista «Mi perfil»', () => {
   let back: jasmine.Spy;
   let confirm: jasmine.Spy;
   let logout: jasmine.Spy;
+  const authenticated = signal(true);
 
   async function open(
     url: string,
@@ -74,7 +76,7 @@ describe('QUI-1394 · vista «Mi perfil»', () => {
             userSettings: signal({ app_type: appType }),
             storeSettings: signal({ attendance: { enabled: attendance } }),
             user: signal({ first_name: 'Ana', last_name: 'Gómez', email: 'ana@tienda.co' }),
-            isAuthenticated: signal(true),
+            isAuthenticated: authenticated,
             refreshUser: () => undefined,
             logout,
           },
@@ -114,7 +116,18 @@ describe('QUI-1394 · vista «Mi perfil»', () => {
     Array.from(host.querySelectorAll('nav a')).map((a) => a.getAttribute('data-testid')?.replace('my-profile-link-', ''));
   const body = (host: HTMLElement) => host.querySelector('section');
 
-  beforeEach(() => (unsaved = false));
+  /** What the browser does when the tab closes or reloads: true = it asks. */
+  const asksOnUnload = () => {
+    // Called by hand: a real `beforeunload` makes Karma end the run.
+    const event = new Event('beforeunload', { cancelable: true });
+    (harness.routeDebugElement!.componentInstance as MyProfilePageComponent)['warnOnUnload'](event);
+    return event.defaultPrevented;
+  };
+
+  beforeEach(() => {
+    unsaved = false;
+    authenticated.set(true);
+  });
 
   it('dice el rol y dónde, también para quien administra', async () => {
     const host = await open('/admin/mi-perfil/datos', { role: 'admin' });
@@ -157,6 +170,7 @@ describe('QUI-1394 · vista «Mi perfil»', () => {
     const host = await open('/admin/mi-perfil', { wide: false });
     expect(body(host)).toBeNull();
     expect(host.querySelector('nav')?.textContent).toContain('Contraseña y dispositivos abiertos');
+    expect(host.querySelector('nav')?.textContent).toContain('Dispositivo, correo y WhatsApp');
     // «Atrás» trata lo que lleva role=tab como la misma pantalla: la lista no lo lleva.
     expect(host.querySelector('nav [role="tab"], nav [data-tab-id]')).toBeNull();
     host.querySelector<HTMLButtonElement>('[data-testid="my-profile-back"]')!.click();
@@ -182,5 +196,37 @@ describe('QUI-1394 · vista «Mi perfil»', () => {
     confirm.and.resolveTo(true);
     await router.navigateByUrl('/admin/mi-perfil/seguridad');
     expect(router.url).toBe('/admin/mi-perfil/seguridad');
+  });
+
+  it('las salidas desde la foto preguntan mientras la vista está abierta', async () => {
+    await open('/admin/mi-perfil/datos');
+    const userUi = TestBed.inject(UserUiService);
+    expect(await userUi.canLeave()).toBeTrue();
+    expect(confirm).not.toHaveBeenCalled();
+
+    unsaved = true;
+    expect(await userUi.canLeave()).toBeFalse();
+    expect(confirm).toHaveBeenCalledTimes(1);
+
+    harness.fixture.destroy();
+    expect(await userUi.canLeave()).toBeTrue();
+    expect(confirm).toHaveBeenCalledTimes(1);
+  });
+
+  it('con la sesión cerrada el navegador no vuelve a preguntar', async () => {
+    const host = await open('/admin/mi-perfil/datos');
+    unsaved = true;
+    expect(asksOnUnload()).toBeTrue();
+    // Desde la foto: la sesión termina y luego se recarga la página.
+    authenticated.set(false);
+    expect(asksOnUnload()).toBeFalse();
+
+    // Con el botón de la vista, desde que la persona acepta.
+    authenticated.set(true);
+    confirm.and.resolveTo(true);
+    host.querySelector<HTMLButtonElement>('[data-testid="my-profile-logout"]')!.click();
+    await harness.fixture.whenStable();
+    expect(logout).toHaveBeenCalledTimes(1);
+    expect(asksOnUnload()).toBeFalse();
   });
 });

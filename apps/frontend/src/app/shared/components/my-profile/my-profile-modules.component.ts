@@ -86,7 +86,7 @@ function modulesOf(app: PanelApp): AppModule[] {
       (valueChange)="onChange($event)"
     />
     @if (none()) {
-      <p class="mt-3 text-sm font-medium text-error" role="alert">Deja al menos un módulo encendido.</p>
+      <p class="mt-3 text-sm font-medium text-error" role="alert">Deja al menos un módulo encendido{{ emptyElsewhere() }}.</p>
     }
   `,
 })
@@ -128,9 +128,16 @@ export class MyProfileModulesComponent {
   /** The new modules stop being marked as new once the menu is saved. */
   readonly hasNew = computed(() => this.canEdit() && this.newKeys().length > 0);
   /** Without a single module there would be nowhere to go. */
-  readonly none = computed(
-    () => this.touched().has(this.app()) && !Object.values(this.values()[this.app()]).includes(true),
+  readonly none = computed(() => this.emptyPanels().length > 0);
+  /** Every edited panel is saved, not only the one on screen. */
+  private readonly emptyPanels = computed(() =>
+    PANELS.filter(({ id }) => this.touched().has(id) && !Object.values(this.values()[id]).includes(true)),
   );
+  /** « en Organización» when the empty panel is not the one on screen. */
+  protected readonly emptyElsewhere = computed(() => {
+    const empty = this.emptyPanels();
+    return empty.length === 0 || empty.some(({ id }) => id === this.app()) ? '' : ` en ${empty[0].label}`;
+  });
 
   /** Industry and store ceilings: only for the store panel. */
   protected readonly hiddenByIndustry = computed(() =>

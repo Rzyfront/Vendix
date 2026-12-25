@@ -589,6 +589,9 @@ export class MyProfileDataComponent implements OnInit {
 
     this.userInfo.set(user);
 
+    // The session user (/auth/me) comes without addresses: keep the ones read.
+    if (user.addresses === undefined) return;
+
     // Handle addresses array - take primary address or first one
     if (
       user.addresses &&

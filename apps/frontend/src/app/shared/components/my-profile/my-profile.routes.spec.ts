@@ -1,6 +1,6 @@
 import { Component, provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { Route, Router, Routes, provideRouter } from '@angular/router';
+import { ChildrenOutletContexts, Route, Router, Routes, provideRouter } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 
 import { apiPartnerRoutes } from '../../../routes/private/api_partner.routes';
@@ -79,6 +79,14 @@ describe('QUI-1394 · ruta de «Mi perfil»', () => {
     expect(router.url).toBe('/admin/mi-perfil/seguridad');
     await router.navigateByUrl('/admin/pos');
     expect(router.url).toBe('/admin/mi-perfil/seguridad');
+  });
+
+  it('cambiar de panel, con la vista ya desmontada, no rompe la salida', async () => {
+    await harness.navigateByUrl('/admin/mi-perfil/datos');
+    // What `RouteManagerService.suspendOutlet()` causes before navigating.
+    TestBed.inject(ChildrenOutletContexts).getContext('primary')!.outlet!.deactivate();
+    expect(await router.navigateByUrl('/admin/pos')).toBeTrue();
+    expect(router.url).toBe('/admin/pos');
   });
 
   it('la foto y los atajos la abren en el panel donde está la persona', async () => {

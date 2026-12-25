@@ -44,6 +44,7 @@ import { PlanIntentRedirectService } from '../../../core/services/plan-intent-re
 import { ORG_ADMIN_MENU_ITEMS } from './organization-admin-menu-items';
 import { PlanPaywallOutletComponent } from '../../../core/components/plan-paywall-outlet.component';
 import { UiScaleService } from '../../../core/services/ui-scale.service';
+import { UserUiService } from '../../../shared/services/user-ui.service';
 import { PanelHistoryService } from '../../../shared/services/panel-history.service';
 
 /**
@@ -151,6 +152,7 @@ export class OrganizationAdminLayoutComponent {
   private readonly storesService = inject(OrganizationStoresService);
   private readonly environmentSwitchService = inject(EnvironmentSwitchService);
   private readonly dialogService = inject(DialogService);
+  private readonly userUi = inject(UserUiService);
   private readonly toastService = inject(ToastService);
   private readonly menuFilterService = inject(MenuFilterService);
   private readonly configFacade = inject(ConfigFacade);
@@ -355,6 +357,8 @@ export class OrganizationAdminLayoutComponent {
 
   async switchToStoreEnvironment(store: StoreListItem): Promise<void> {
     try {
+      // «Mi perfil» with unsaved changes asks first.
+      if (!(await this.userUi.canLeave())) return;
       const confirmed = await this.dialogService.confirm(
         {
           title: 'Cambiar al entorno de la tienda',

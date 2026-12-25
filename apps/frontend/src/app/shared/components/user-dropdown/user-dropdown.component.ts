@@ -456,8 +456,8 @@ export class UserDropdownComponent implements OnInit {
     this.closeDropdown.emit();
   }
 
-  private logout() {
-    this.authFacade.logout();
+  private async logout(): Promise<void> {
+    if (await this.userUiService.canLeave()) this.authFacade.logout();
     this.isOpen.set(false);
     // TODO: The 'emit' function requires a mandatory void argument
     this.closeDropdown.emit();
@@ -479,6 +479,7 @@ export class UserDropdownComponent implements OnInit {
 
   private async switchToOrganization(): Promise<void> {
     try {
+      if (!(await this.userUiService.canLeave())) return;
       const success =
         await this.environmentSwitchService.performEnvironmentSwitch(
           'ORG_ADMIN',
@@ -500,6 +501,8 @@ export class UserDropdownComponent implements OnInit {
       if (availableStores.length === 0) {
         return;
       }
+
+      if (!(await this.userUiService.canLeave())) return;
 
       const firstStore = availableStores[0];
       const success =
