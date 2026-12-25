@@ -36,6 +36,7 @@ import {
   RefundItemRequest,
   CreateRefundRequest,
   RefundCalculationResult,
+  RefundItemCalculation,
 } from '../../interfaces/order.interface';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { pendingRefundTip } from '../../utils/order-refund-tip.util';
@@ -489,7 +490,7 @@ interface RefundItemState {
             <!-- Items breakdown -->
             <div class="space-y-2">
               @for (item of preview()!.items; track item.order_item_id) {
-                <div class="flex items-center justify-between gap-3 p-2.5 bg-surface rounded-xl border border-border">
+                <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 p-2.5 bg-surface rounded-xl border border-border">
                   <div class="min-w-0 flex-1">
                     <p class="text-sm font-semibold text-text-primary break-words">{{ item.product_name }}</p>
                     <p class="text-xs text-text-secondary tabular-nums">{{ item.quantity }} x {{ item.unit_price | currency }}</p>
@@ -500,6 +501,23 @@ interface RefundItemState {
                       <p class="text-xs text-muted tabular-nums whitespace-nowrap">Imp: {{ item.tax_amount | currency }}</p>
                     }
                   </div>
+                  @if (item.route_return) {
+                    <label class="flex basis-full items-center justify-between gap-3 text-sm text-text-primary">
+                      {{ item.quantity === 1 ? '¿Ya había vuelto con la ruta?' : '¿Cuántas ya habían vuelto con la ruta?' }}
+                      <select
+                        class="h-10 rounded-xl border border-border bg-surface px-2 text-sm text-text-primary"
+                        [attr.data-testid]="'route-return-' + item.order_item_id"
+                        (change)="setRouteReturn(item.order_item_id, $any($event.target).value)"
+                      >
+                        <option value="" [selected]="routeReturnOf(item) === null">Elige</option>
+                        @for (option of routeReturnOptions(item); track option.value) {
+                          <option [value]="option.value" [selected]="routeReturnOf(item) === option.value">
+                            {{ option.label }}
+                          </option>
+                        }
+                      </select>
+                    </label>
+                  }
                 </div>
               }
             </div>
@@ -1108,10 +1126,15 @@ export class OrderRefundModalComponent {
       !!this.preview() &&
       !this.isLoadingPreview() &&
       !this.isTipInputInvalid() &&
+      (this.preview()?.items ?? []).every(
+        (item) => !item.route_return || this.routeReturnOf(item) !== null,
+      ) &&
       // Sin productos, el reembolso solo existe si devuelve propina.
       (!this.isTipOnlyRefund() || this.effectiveTipRefund() > 0) &&
       (this.withholdingReversal() <= 0 || this.previewMatchesTip()),
   );
+  /** QUI-1376 — por línea, cuántas de las reembolsadas volvieron con la ruta. */
+  private readonly routeReturns = signal<Readonly<Record<number, number>>>({});
   isLoadingPreview = signal(false);
   // REFUND OVERHAUL — previewError replaces the silent swallow that
   // left step 3 empty when the POST /flow/refund/preview failed. The
@@ -1586,8 +1609,35 @@ export class OrderRefundModalComponent {
     this.currentStep.update((s) => Math.max(s - 1, 0));
   }
 
+  /** Lo respondido, si todavía cabe en la cantidad que se reembolsa. */
+  routeReturnOf(item: RefundItemCalculation): number | null {
+    const answer = this.routeReturns()[item.order_item_id];
+    const range = item.route_return;
+    return range && answer !== undefined && answer >= range.min && answer <= range.max
+      ? answer
+      : null;
+  }
+
+  routeReturnOptions(item: RefundItemCalculation): Array<{ value: number; label: string }> {
+    const { min, max } = item.route_return ?? { min: 0, max: -1 };
+    return Array.from({ length: max - min + 1 }, (_, i) => ({
+      value: min + i,
+      label: item.quantity === 1 ? (min + i === 1 ? 'Sí' : 'No') : `${min + i}`,
+    }));
+  }
+
+  setRouteReturn(orderItemId: number, value: string): void {
+    this.routeReturns.update((all) => {
+      const { [orderItemId]: _previous, ...rest } = all;
+      return value === '' ? rest : { ...rest, [orderItemId]: Number(value) };
+    });
+  }
+
   private buildDto(): CreateRefundRequest {
     const selected = this.selectedItems();
+    const answers = new Map(
+      (this.preview()?.items ?? []).map((i) => [i.order_item_id, this.routeReturnOf(i)]),
+    );
     const method = this.refundMethod();
     const selectedBankId = this.selectedBankAccountId();
     // El DTO acepta `bank_account_id` opcional; si el operador eligió
@@ -1604,6 +1654,9 @@ export class OrderRefundModalComponent {
       items: selected.map((item) => ({
         order_item_id: item.orderItem.id,
         quantity: item.quantity,
+        ...(answers.get(item.orderItem.id) != null
+          ? { route_returned_quantity: answers.get(item.orderItem.id)! }
+          : {}),
         inventory_action: item.inventoryAction,
         location_id:
           item.inventoryAction !== 'no_return'
@@ -1771,6 +1824,7 @@ export class OrderRefundModalComponent {
     this.clearPreviewDebounce();
     this.previewRequest?.unsubscribe();
     this.previewRequest = null;
+    this.routeReturns.set({});
     this.voidedPaymentConfirmed.set(false);
     this.currentStep.set(0);
     this.refundItems.set([]);

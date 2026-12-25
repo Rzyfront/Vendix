@@ -32,7 +32,7 @@ import {
 } from '../../../../../../shared/components';
 import { StickyHeaderComponent } from '../../../../../../shared/components/sticky-header/sticky-header.component';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
-import { ListUrlConfig, ListUrlStateService, urlOneOf } from '../../../../../../shared/services/list-url-state.service';
+import { ListUrlConfig, ListUrlStateService, lastPageIfEmptied, urlOneOf } from '../../../../../../shared/services/list-url-state.service';
 
 const LIST_URL: ListUrlConfig = {
   path: '/admin/pqrs',
@@ -281,6 +281,10 @@ export class PqrListPageComponent {
     }));
   }
 
+  private goToLastPage(page: number) {
+    this.query.update((q) => ({ ...q, page }));
+  }
+
   goToPage(page: number) {
     const max = this.totalPages();
     if (page < 1 || page > max) return;
@@ -303,6 +307,11 @@ export class PqrListPageComponent {
     this.errorMsg.set(null);
     this.adminService.list(q).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (res) => {
+        const last = lastPageIfEmptied(res.data.length, res.meta?.total, q.page, q.limit);
+        if (last) {
+          this.goToLastPage(last);
+          return;
+        }
         // Quick filter is a client-side post-filter (mirrors super-admin)
         // so the backend stays platform-neutral and we don't need a new
         // endpoint per filter combination. When active, we override the

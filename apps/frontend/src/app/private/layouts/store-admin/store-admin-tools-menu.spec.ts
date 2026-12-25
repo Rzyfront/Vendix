@@ -132,9 +132,16 @@ describe('STORE_ADMIN menu — Impresoras (Vendix Print)', () => {
     expect(denied.administrationPermissionBlockForUrl(PRINTERS_ROUTE)).not.toBeNull();
   });
 
-  it('no es página de llegada: con todo apagado sigue terminando en «sin acceso»', () => {
-    const filter = setUp(READ, { settings: false });
-    expect(filter.firstActiveModuleRoute([...STORE_ADMIN_MENU_ITEMS])).toBe(PANEL_UI_NO_ACCESS_ROUTE);
+  it('con todo lo demás apagado, entra a Impresoras en vez de a «sin acceso»', () => {
+    const landing = (permissions: string[], panel: Record<string, boolean>) => {
+      const route = setUp(permissions, panel).firstActiveModuleRoute([...STORE_ADMIN_MENU_ITEMS]);
+      TestBed.resetTestingModule();
+      return route;
+    };
+    expect(landing(READ, { settings: false })).toBe(PRINTERS_ROUTE);
+    expect(landing(['store:vendix_print:print'], { settings: false })).toBe(PANEL_UI_NO_ACCESS_ROUTE);
+    // Con un módulo encendido, ese sigue siendo su página de llegada.
+    expect(landing(READ, { pos: true, settings: false })).toBe('/admin/pos');
   });
 });
 

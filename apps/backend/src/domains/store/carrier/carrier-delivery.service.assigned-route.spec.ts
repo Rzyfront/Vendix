@@ -42,7 +42,10 @@ describe('CarrierDeliveryService — planillas asignadas (QUI-660)', () => {
         count: jest.fn().mockResolvedValue(0),
       },
       orders: { updateMany: jest.fn(), findFirst: jest.fn() },
-      dispatch_route_stops: { findFirst: jest.fn() },
+      dispatch_route_stops: {
+        findFirst: jest.fn(),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
       user_settings: { findFirst: jest.fn().mockResolvedValue(null) },
       store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
     };

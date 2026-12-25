@@ -34,6 +34,8 @@ interface DispatchNoteEvent {
   order_id?: number | null;
   /** See `DispatchNoteDeliveredEvent.defer_order_reconcile`. */
   defer_order_reconcile?: boolean;
+  /** See `DispatchNoteDeliveredEvent.replayed`. */
+  replayed?: boolean;
 }
 
 /** QUI-893 B3 — `dispatch_note.invoiced` carries the invoicer. */
@@ -659,7 +661,22 @@ export class DispatchNoteEventsListener {
       // ver. El writer (handleConfirmed) escribe con el mismo par: si uno de los
       // dos vuelve a 'order', el guard deja de encontrar sus propias filas y el
       // re-disparo deduce dos veces.
-      if (!dispatch_note.sales_order_id && !dispatch_note.order_id) {
+      // Repetido tras un reinicio (QUI-1376): la salida de la remisión es una sola
+      // transacción, así que un movimiento suyo prueba que ya salió completa. Se
+      // sigue con lo demás usando el costo que quedó guardado.
+      if (
+        event.replayed &&
+        dispatch_note.status !== 'delivered' &&
+        dispatch_note.status !== 'invoiced'
+      ) {
+        return;
+      }
+      const reason = `Despacho remisión #${dispatch_note.id}`;
+      const alreadyOut = event.replayed
+        ? await this.movedCost(reason, 'stock_out')
+        : null;
+
+      if (alreadyOut == null && !dispatch_note.sales_order_id && !dispatch_note.order_id) {
         const [active, consumed] = await Promise.all([
           this.prisma.withoutScope().stock_reservations.count({
             where: {
@@ -708,14 +725,16 @@ export class DispatchNoteEventsListener {
         (await this.stockValidator?.resolveInventoryPolicy(event.store_id))
           ?.allowOversell === true;
       const userId = RequestContextService.getUserId();
-      const res = await this.orderStockCommit.commitDispatchDelivery(
+      const res = alreadyOut != null
+        ? { totalCost: alreadyOut, committedItemCount: 0 }
+        : await this.orderStockCommit.commitDispatchDelivery(
         dispatch_note,
         {
           movementType: 'stock_out',
           blockOnInsufficient: false,
           allowNegativeOnShortfall: allowOversell,
           consumeSerials: false,
-          reason: `Despacho remisión #${dispatch_note.id}`,
+          reason,
           userId: userId ?? undefined,
           onShortfall: (item) => this.logger.error(
             `[delivered] Remisión #${dispatch_note.id}: faltante de ${item.product_name} ` +
@@ -824,7 +843,7 @@ export class DispatchNoteEventsListener {
       ) {
         const organization_id = await this.resolveOrgId(dispatch_note.store_id);
         if (organization_id && this.eventEmitter) {
-          this.eventEmitter.emit('dispatch_note.accounting.cogs', {
+          await this.emitAndWait('dispatch_note.accounting.cogs', {
             dispatch_note_id: dispatch_note.id,
             dispatch_number: dispatch_note.dispatch_number,
             organization_id,
@@ -844,6 +863,60 @@ export class DispatchNoteEventsListener {
         error.stack,
       );
     }
+  }
+
+  /** Emits and waits: the caller marks its work as done right after. */
+  private async emitAndWait(event: string, payload: object): Promise<void> {
+    if (typeof this.eventEmitter?.emitAsync === 'function') {
+      await this.eventEmitter.emitAsync(event, payload);
+    } else {
+      this.eventEmitter?.emit(event, payload);
+    }
+  }
+
+  /**
+   * Cost of the stock already moved under this exact reason (a combo adds its
+   * own suffix), or `null` when nothing moved.
+   */
+  private async movedCost(
+    reason: string,
+    movement_type: 'stock_out' | 'return',
+  ): Promise<number | null> {
+    const text = [{ equals: reason }, { startsWith: `${reason} ·` }];
+    const db = this.prisma.withoutScope();
+    const moved = await db.inventory_movements.findFirst({
+      where: { movement_type, OR: text.map((notes) => ({ notes })) },
+      select: { id: true },
+    });
+    if (!moved) return null;
+    const { _sum } = await db.inventory_transactions.aggregate({
+      where: { OR: text.map((notes) => ({ notes })) },
+      _sum: { total_cost: true },
+    });
+    return Math.abs(Number(_sum.total_cost ?? 0));
+  }
+
+  private async bookReceivedCost(
+    dispatch_note: {
+      id: number;
+      dispatch_number: string;
+      store_id: number;
+      subtype: string;
+    },
+    total_cost: number,
+  ): Promise<void> {
+    if (!(total_cost > 0)) return;
+    const organization_id = await this.resolveOrgId(dispatch_note.store_id);
+    if (!organization_id) return;
+    await this.emitAndWait('dispatch_note.accounting.received', {
+      dispatch_note_id: dispatch_note.id,
+      dispatch_number: dispatch_note.dispatch_number,
+      organization_id,
+      store_id: dispatch_note.store_id,
+      subtype: dispatch_note.subtype,
+      total_cost,
+      user_id: RequestContextService.getUserId() ?? undefined,
+    });
   }
 
   // ─── VOIDED ─────────────────────────────────────────────────
@@ -1037,6 +1110,17 @@ export class DispatchNoteEventsListener {
         this.logger.warn(
           `[received] Dispatch note #${event.dispatch_number}: stock already moved (inventory_movement exists) — re-fire, skipping`,
         );
+        // Quedó `confirmed` a mitad de la recepción: el asiento (idempotente por
+        // remisión) puede faltar; su costo quedó en los movimientos.
+        if (dispatch_note.subtype === 'customer_return') {
+          await this.bookReceivedCost(
+            dispatch_note,
+            (await this.movedCost(
+              `Customer return remisión #${dispatch_note.id}`,
+              'return',
+            )) ?? 0,
+          );
+        }
         return;
       }
 
@@ -1190,7 +1274,7 @@ export class DispatchNoteEventsListener {
             }
           }
 
-          this.eventEmitter.emit('dispatch_note.accounting.received', {
+          await this.emitAndWait('dispatch_note.accounting.received', {
             dispatch_note_id: dispatch_note.id,
             dispatch_number: dispatch_note.dispatch_number,
             organization_id,

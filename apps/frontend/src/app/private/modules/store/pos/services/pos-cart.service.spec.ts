@@ -2,7 +2,7 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
 import { UnsavedWorkService } from '../../../../../core/app-update/unsaved-work.service';
 import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
-import { Subject, firstValueFrom, of, throwError } from 'rxjs';
+import { Observable, Subject, firstValueFrom, of, throwError } from 'rxjs';
 import { switchMap } from 'rxjs/operators';
 
 import {
@@ -2677,6 +2677,49 @@ describe('PosCartService — presentación escaneada con adiciones (QUI-1277)', 
       expect(state.summary.total).toBe(36000);
       await expectAsync(add({ ...loose, product: tracked })).toBeRejectedWithError(/solo hay 7 unidades/);
     });
+
+    it('con 5 unidades, leer una caja de 6 la rechaza y no deja una unidad suelta', async () => {
+      const tracked = { ...product, track_inventory: true, stock: 5 };
+      const rejected = service.rejectedSaveCount();
+      await expectAsync(add({ ...pack, product: tracked })).toBeRejectedWithError(/solo hay 5 unidades/);
+      expect(service.getCurrentState().items).toEqual([]);
+      expect(service.getCurrentState().summary.total).toBe(0);
+      // «Cobrar», si esperaba el precio, no sigue solo.
+      expect(service.rejectedSaveCount()).toBe(rejected + 1);
+    });
+
+    it('con 6 unidades la caja de 6 sí cabe: $30.000', async () => {
+      const tracked = { ...product, track_inventory: true, stock: 6 };
+      expect(lines(await add({ ...pack, product: tracked }))).toEqual([[1, 30000]]);
+    });
+
+    it('leer dos cajas de una vez con existencias para una no vende una sola callada', async () => {
+      const tracked = { ...product, track_inventory: true, stock: 7 };
+      await expectAsync(add({ ...pack, quantity: 2, product: tracked })).toBeRejectedWithError(/solo hay 7 unidades/);
+      expect(service.getCurrentState().items).toEqual([]);
+    });
+
+    it('las sueltas que ya están en el carrito cuentan: 3 sueltas + caja de 6 no caben en 7', async () => {
+      const tracked = { ...product, track_inventory: true, stock: 7 };
+      await add({ ...loose, quantity: 3, product: tracked });
+      await expectAsync(add({ ...pack, product: tracked })).toBeRejectedWithError(/solo hay 7 unidades/);
+      expect(lines(service.getCurrentState())).toEqual([[3, 6000]]);
+    });
+
+    it('dos lecturas seguidas antes de cargar el precio: queda la caja que cabe y avisa', async () => {
+      const tracked = { ...product, track_inventory: true, stock: 7 };
+      const late = new Subject<any>();
+      const cache = TestBed.inject(PriceTierCacheService);
+      const overrides = await firstValueFrom(cache.getProductOverrides(8001));
+      cache.getProductOverrides = () => late;
+      const first = add({ ...pack, product: tracked });
+      void add({ ...pack, product: tracked });
+      late.next(overrides);
+      late.complete();
+      await expectAsync(first).toBeRejectedWithError(/solo hay 7 unidades/);
+      expect(lines(service.getCurrentState())).toEqual([[1, 30000]]);
+      expect(service.applyingTier()).toBeFalse();
+    });
   });
 
   it('sin adiciones la presentación cobra solo su precio (regresión)', (done) => {
@@ -3969,14 +4012,24 @@ describe('PosCartService — orden guardada con cajas y unidades sueltas (QUI-12
   let permissions: string[];
   let activeTiers: any[];
   let stock: number;
+  /** Lo que responde el catálogo al leer el producto de la orden. */
+  let catalog: any;
+  let overrides$: Observable<any>;
 
   const TIER_PERMISSION = 'store:products:apply_pricing_tier';
+  const READ_PERMISSION = 'store:price-tiers:read';
   const boxTier = {
     id: 5,
     name: 'Six-pack',
     discount_percentage: 0,
     is_package_unit: true,
     units_per_package: 6,
+  } as any;
+  const wholesaleTier = {
+    id: 6,
+    name: 'Mayorista',
+    discount_percentage: 10,
+    is_package_unit: false,
   } as any;
   /** El catálogo del POS entrega el id del producto como texto. */
   const catalogProduct = () =>
@@ -3991,7 +4044,7 @@ describe('PosCartService — orden guardada con cajas y unidades sueltas (QUI-12
       isActive: true,
       has_variants: false,
       has_multiple_price_tiers: true,
-      enabled_price_tier_ids: [5],
+      enabled_price_tier_ids: [5, 6],
       product_variants: [],
       tax_assignments: [],
     }) as any;
@@ -4014,8 +4067,8 @@ describe('PosCartService — orden guardada con cajas y unidades sueltas (QUI-12
           line.catalog_final_price != null ? String(line.catalog_final_price) : null,
         is_price_overridden: line.is_price_overridden === true,
         applied_price_tier_id: tierId,
-        applied_price_tier_name_snapshot: tierId ? 'Six-pack' : null,
-        stock_units_consumed: tierId ? String(line.quantity * 6) : null,
+        applied_price_tier_name_snapshot: tierId === 6 ? 'Mayorista' : tierId ? 'Six-pack' : null,
+        stock_units_consumed: tierId === 5 ? String(line.quantity * 6) : null,
         products: {
           id: Number(line.product_id),
           name: 'Cerveza',
@@ -4024,7 +4077,7 @@ describe('PosCartService — orden guardada con cajas y unidades sueltas (QUI-12
           stock_quantity: stock,
           track_inventory: true,
           has_multiple_price_tiers: true,
-          product_price_tier_assignments: [{ price_tier_id: 5 }],
+          product_price_tier_assignments: [{ price_tier_id: 5 }, { price_tier_id: 6 }],
           product_variants: [],
         },
       };
@@ -4071,14 +4124,18 @@ describe('PosCartService — orden guardada con cajas y unidades sueltas (QUI-12
   beforeEach(() => {
     rows = [];
     sent = [];
-    permissions = [TIER_PERMISSION];
-    activeTiers = [boxTier];
+    permissions = [TIER_PERMISSION, READ_PERMISSION];
+    activeTiers = [boxTier, wholesaleTier];
     stock = 100;
+    catalog = catalogProduct();
+    overrides$ = of([
+      { variant_id: null, price_tier_id: 5, override_price: 30000, override_units_per_package: null },
+    ]);
     TestBed.configureTestingModule({
       providers: [
         PosCartService,
         PriceResolverService,
-        { provide: PosProductService, useValue: { getProductById: () => of(null) } },
+        { provide: PosProductService, useValue: { getProductById: () => of(null), getCatalogProductById: () => of(catalog) } },
         {
           provide: PosApiService,
           useValue: {
@@ -4100,8 +4157,9 @@ describe('PosCartService — orden guardada con cajas y unidades sueltas (QUI-12
           provide: PriceTierCacheService,
           useValue: {
             getActiveTiers: () => of(activeTiers),
-            getProductOverrides: () =>
-              of([{ variant_id: null, price_tier_id: 5, override_price: 30000, override_units_per_package: null }]),
+            invalidate: () => undefined,
+            getProductOverrides: () => overrides$,
+            readProductOverrides: () => overrides$,
           },
         },
         {
@@ -4201,6 +4259,189 @@ describe('PosCartService — orden guardada con cajas y unidades sueltas (QUI-12
     const opened = await firstValueFrom(service.loadFromOrder(order()));
     await firstValueFrom(service.updateCartItem({ itemId: opened.items[0].id, quantity: 1 }));
     expect((await add()).summary.total).toBe(36000);
+  });
+
+  describe('leer una caja en una orden que aún no la tiene', () => {
+    /** Orden guardada con una unidad suelta de $6.000. */
+    const openWithLoose = async () => {
+      persist([{ product_id: 8001, quantity: 1, unit_price: 6000, final_unit_price: 6000 }]);
+      return firstValueFrom(service.loadFromOrder(order()));
+    };
+
+    it('entra como caja: $30.000 más la suelta, y aparta sus 6 unidades', async () => {
+      await openWithLoose();
+      const state = await add(box);
+      expect(lines(state)).toEqual([[1, 30000], [1, 6000]]);
+      expect(state.summary.total).toBe(36000);
+      expect(sent.map((line) => line.applied_price_tier_id ?? null)).toEqual([5, null]);
+      expect(rows.map((row) => row.stock_units_consumed)).toEqual(['6', null]);
+
+      expect(lines(await add(box))).toEqual([[2, 30000], [1, 6000]]);
+      expect(lines(await add())).toEqual([[2, 30000], [2, 6000]]);
+    });
+
+    it('si no se puede leer el precio de la caja, no agrega una suelta ni guarda nada', async () => {
+      await openWithLoose();
+      activeTiers = [];
+      await expectAsync(add(box)).toBeRejected();
+      expect(sent).toEqual([]);
+      expect(lines(service.getCurrentState())).toEqual([[1, 6000]]);
+      expect(service.loading()).toBeFalse();
+    });
+
+    it('si solo fallan los precios propios de la caja, no la guarda por la regla general ($36.000)', async () => {
+      await openWithLoose();
+      overrides$ = throwError(() => 'Error del servidor');
+      await expectAsync(add(box)).toBeRejectedWithError(/No se pudo leer el precio/);
+      expect(sent).toEqual([]);
+      expect(lines(service.getCurrentState())).toEqual([[1, 6000]]);
+      expect(service.loading()).toBeFalse();
+    });
+
+    it('sin permiso para ver las listas, lo dice y no pide reintentar', async () => {
+      permissions = [TIER_PERMISSION];
+      await openWithLoose();
+      await expectAsync(add(box)).toBeRejectedWithError(/No tienes permiso/);
+      expect(sent).toEqual([]);
+      expect(service.loading()).toBeFalse();
+    });
+
+    it('sin existencias para la caja, la rechaza y la orden queda igual', async () => {
+      stock = 5;
+      await openWithLoose();
+      await expectAsync(add(box)).toBeRejectedWithError(/solo hay 5 unidades/);
+      expect(sent).toEqual([]);
+      expect(lines(service.getCurrentState())).toEqual([[1, 6000]]);
+    });
+
+    it('si el cajero pasa a otra venta mientras carga el precio, no guarda en la orden anterior', async () => {
+      await openWithLoose();
+      const late = new Subject<any>();
+      overrides$ = late;
+      const reading = add(box);
+      await firstValueFrom(service.clearCartAfterCompletedSale());
+      late.next([]);
+      late.complete();
+      await expectAsync(reading).toBeRejected();
+      expect(sent).toEqual([]);
+      expect(service.getCurrentState().items).toEqual([]);
+    });
+  });
+
+  describe('orden guardada con la lista de precios del cliente', () => {
+    /** Una unidad a precio de lista: $5.400 en vez de $6.000. */
+    const openWithList = async () => {
+      persist([
+        { product_id: 8001, quantity: 1, unit_price: 5400, final_unit_price: 5400, applied_price_tier_id: 6 },
+      ]);
+      return firstValueFrom(service.loadFromOrder(order()));
+    };
+
+    it('agregar otra unidad conserva el precio de la lista: 2 × $5.400', async () => {
+      const opened = await openWithList();
+      expect(opened.items[0].applied_price_tier_id).toBe(6);
+      expect(opened.items[0].applied_price_tier_name).toBe('Mayorista');
+
+      const state = await add();
+      expect(lines(state)).toEqual([[2, 5400]]);
+      expect(state.summary.total).toBe(10800);
+      expect(sent).toEqual([
+        jasmine.objectContaining({ applied_price_tier_id: 6, unit_price: 5400, final_unit_price: 5400, total_price: 10800 }),
+      ]);
+      expect(lines(await add())).toEqual([[3, 5400]]);
+    });
+
+    it('la caja va aparte y ninguna de las dos pierde su lista', async () => {
+      await openWithList();
+      const state = await add(box);
+      expect(lines(state)).toEqual([[1, 30000], [1, 5400]]);
+      expect(sent.map((line) => line.applied_price_tier_id)).toEqual([5, 6]);
+    });
+
+    it('si esa lista ya no se puede aplicar, la línea guardada no cambia de precio', async () => {
+      activeTiers = [boxTier];
+      await openWithList();
+      expect(lines(await add())).toEqual([[1, 6000], [1, 5400]]);
+      expect(sent.every((line) => line.applied_price_tier_id == null)).toBeTrue();
+      const again = await add();
+      expect(lines(again)).toEqual([[2, 6000], [1, 5400]]);
+      expect(again.summary.total).toBe(17400);
+    });
+
+    describe('restaurar el precio normal al cambiar o quitar el cliente', () => {
+      const vat = (inclusive: boolean) => [
+        { is_inclusive: inclusive, tax_categories: { tax_rates: [{ rate: '0.19' }] } },
+      ];
+      /** Dos unidades a precio de lista; se restauran todas. */
+      const restore = async (row: Record<string, unknown> = {}) => {
+        persist([
+          { product_id: 8001, quantity: 2, unit_price: 5400, final_unit_price: 5400, applied_price_tier_id: 6 },
+        ]);
+        rows = rows.map((saved) => ({ ...saved, ...row }));
+        const opened = await firstValueFrom(service.loadFromOrder(order()));
+        expect(opened.items[0].applied_price_tier_id).toBe(6);
+        return firstValueFrom(service.applyTierToCartItems(opened.items.map(({ id }) => id), null));
+      };
+
+      it('vuelve al precio de catálogo, no a $0', async () => {
+        const state = await restore();
+        expect(lines(state)).toEqual([[2, 6000]]);
+        expect(state.summary.total).toBe(12000);
+        expect(state.items[0].applied_price_tier_id).toBeNull();
+        expect(service.applyingTier()).toBeFalse();
+      });
+
+      it('el selector de una sola línea hace lo mismo', async () => {
+        const opened = await openWithList();
+        const state = await firstValueFrom(service.applyTierToCartItem(opened.items[0].id, null));
+        expect(lines(state)).toEqual([[1, 6000]]);
+      });
+
+      it('IVA agregado: $6.000 + 19 %', async () => {
+        catalog = { ...catalogProduct(), tax_assignments: vat(false) };
+        const [line] = (await restore()).items;
+        expect([line.unitPrice, line.finalPrice, line.taxAmount]).toEqual([6000, 7140, 2280]);
+      });
+
+      it('IVA incluido: el precio final sigue en $6.000', async () => {
+        catalog = { ...catalogProduct(), tax_assignments: vat(true) };
+        const [line] = (await restore()).items;
+        expect([line.unitPrice, line.finalPrice, line.totalPrice]).toEqual([5042.02, 6000, 12000]);
+      });
+
+      it('producto en oferta: vuelve al precio de oferta', async () => {
+        catalog = { ...catalogProduct(), is_on_sale: true, sale_price: 5000 };
+        expect(lines(await restore())).toEqual([[2, 5000]]);
+      });
+
+      it('variante: vuelve al precio de la variante', async () => {
+        catalog = {
+          ...catalogProduct(),
+          has_variants: true,
+          product_variants: [{ id: 71, price_override: 7000, stock: 0 }],
+        };
+        expect(lines(await restore({ product_variant_id: 71 }))).toEqual([[2, 7000]]);
+      });
+
+      it('las unidades ya apartadas no se recortan: con 1 disponible siguen siendo 2', async () => {
+        stock = 1;
+        expect(lines(await restore())).toEqual([[2, 6000]]);
+        stock = 0;
+        expect(lines(await restore())).toEqual([[2, 6000]]);
+      });
+
+      it('si no se puede leer el catálogo, avisa y la línea conserva su precio', async () => {
+        catalog = null;
+        await expectAsync(restore()).toBeRejectedWithError(/No se pudo leer el precio de catálogo/);
+        expect(lines(service.getCurrentState())).toEqual([[2, 5400]]);
+        expect(service.applyingTier()).toBeFalse();
+      });
+
+      it('si la variante ya no está en el catálogo, no toma el precio del producto', async () => {
+        await expectAsync(restore({ product_variant_id: 99 })).toBeRejected();
+        expect(lines(service.getCurrentState())).toEqual([[2, 5400]]);
+      });
+    });
   });
 });
 

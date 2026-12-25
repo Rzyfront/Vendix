@@ -106,7 +106,7 @@ private route = inject(ActivatedRoute);
   constructor() {
     this.budget_id = Number(this.route.snapshot.paramMap.get('budgetId'));
     if (!this.budget_id) {
-      this.router.navigate(['/store/accounting/budgets']);
+      this.router.navigate(['/admin/accounting/budgets']);
       return;
     }
     this.loadBudget();
@@ -127,7 +127,7 @@ private loadBudget(): void {
         error: () => {
           this.toast_service.show({ variant: 'error', description: 'Error al cargar presupuesto' });
           this.loading.set(false);
-          this.router.navigate(['/store/accounting/budgets']);
+          this.router.navigate(['/admin/accounting/budgets']);
         }});
   }
 
@@ -294,7 +294,7 @@ private loadBudget(): void {
   }
 
   goToVariance(): void {
-    this.router.navigate(['/store/accounting/budgets', this.budget_id, 'variance']);
+    this.router.navigate(['/admin/accounting/budgets', this.budget_id, 'variance']);
   }
 
   formatCurrency(value: number): string {

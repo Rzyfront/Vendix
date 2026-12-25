@@ -31,7 +31,7 @@ import {
   DOCUMENT_TYPE_LABEL,
   DOCUMENT_TYPE_OPTIONS,
 } from './document-labels.util';
-import { ListUrlConfig, ListUrlStateService, urlDate, urlId, urlOneOf } from '../../../../shared/services/list-url-state.service';
+import { ListUrlConfig, ListUrlStateService, lastPageIfEmptied, urlDate, urlId, urlOneOf } from '../../../../shared/services/list-url-state.service';
 
 export type DocumentRow = PartnerDocument & {
   type_text: string;
@@ -293,6 +293,11 @@ export class PartnerDocumentsPageComponent implements OnInit {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (res) => {
+          const last = lastPageIfEmptied(res.data?.length ?? 0, res.meta?.total, this.filters().page, this.filters().limit);
+          if (last) {
+            this.onPageChange(last);
+            return;
+          }
           this.items.set(res.data ?? []);
           this.totalItems.set(res.meta?.total ?? res.data?.length ?? 0);
           this.loading.set(false);

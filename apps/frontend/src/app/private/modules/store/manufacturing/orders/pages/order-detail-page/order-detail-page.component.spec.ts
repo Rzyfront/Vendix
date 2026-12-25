@@ -138,7 +138,7 @@ describe('OrderDetailPageComponent (Planta) — S27 / S23', () => {
   it('un :id inválido vuelve a la lista sin pedir nada', () => {
     params$.next(convertToParamMap({ id: 'abc' }));
     create();
-    expect(navigate).toHaveBeenCalledWith(['/admin/manufacturing/orders']);
+    expect(navigate).toHaveBeenCalledWith(['/admin/manufacturing/orders'], { queryParams: undefined });
   });
 
   it('S23: en una tienda sin restaurante la venta ligada no usa el endpoint de restaurante', () => {

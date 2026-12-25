@@ -12,8 +12,14 @@ export const NEUTRAL_DOCUMENT_TITLE = 'Tienda en línea';
 const VENDIX_SCREEN_PATH =
   /^\/(auth|onboarding|admin|super-admin|superadmin|repartos|authenticate|integraciones)(\/|\?|#|$)/;
 
+/** Planes de Vendix: solo existe en las portadas; en una tienda en línea la dirección es suya. */
+const VENDIX_PRICING_PATH = /^\/pricing(\/|\?|#|$)/;
+
 function isVendixScreen(env: AppType, url: string): boolean {
-  return env === AppType.VENDIX_LANDING || isPanelAppType(env) || VENDIX_SCREEN_PATH.test(url);
+  if (env === AppType.VENDIX_LANDING || isPanelAppType(env) || VENDIX_SCREEN_PATH.test(url)) return true;
+  return (
+    (env === AppType.ORG_LANDING || env === AppType.STORE_LANDING) && VENDIX_PRICING_PATH.test(url)
+  );
 }
 
 /**

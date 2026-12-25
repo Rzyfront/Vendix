@@ -30,6 +30,12 @@ import {
 import { PriceTier, PriceTierKind } from '../../interfaces';
 import { PriceTiersService, PriceTierCacheService } from '../../services';
 import { describePriceTierRule } from '../../utils/price-tier-rule.util';
+import {
+  ListUrlConfig,
+  ListUrlStateService,
+  lastPageIfEmptied,
+  urlOneOf,
+} from '../../../../../../shared/services/list-url-state.service';
 
 interface PriceTiersStats {
   total: number;
@@ -37,6 +43,14 @@ interface PriceTiersStats {
   inactive: number;
   package_units: number;
 }
+
+const LIST_URL: ListUrlConfig = {
+  path: '/admin/price-tiers',
+  rules: {
+    is_active: urlOneOf(['true', 'false']),
+    kind: urlOneOf(['customer_tier', 'sale_unit']),
+  },
+};
 
 @Component({
   selector: 'app-price-tiers-list-page',
@@ -59,6 +73,7 @@ export class PriceTiersListPageComponent implements OnInit {
   private readonly toastService = inject(ToastService);
   private readonly dialogService = inject(DialogService);
   private readonly router = inject(Router);
+  private readonly listUrl = inject(ListUrlStateService);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly priceTiers = signal<PriceTier[]>([]);
@@ -220,6 +235,10 @@ export class PriceTiersListPageComponent implements OnInit {
   };
 
   ngOnInit(): void {
+    const { search, page, values } = this.listUrl.read(LIST_URL);
+    this.searchTerm.set(search);
+    this.applyFilterValues(values);
+    this.filters.update((f) => ({ ...f, page }));
     this.loadTiers();
   }
 
@@ -249,9 +268,14 @@ export class PriceTiersListPageComponent implements OnInit {
       .subscribe({
         next: (response) => {
           const data = response.data ?? [];
+          const last = lastPageIfEmptied(data.length, response.meta?.total, this.filters().page, this.filters().limit);
+          if (last) {
+            this.onPageChange(last);
+            return;
+          }
           this.priceTiers.set(data);
           this.totalItems.set(
-            response.meta?.pagination?.total ?? data.length,
+            response.meta?.total ?? data.length,
           );
           this.recalculateStats(data);
           this.isLoading.set(false);
@@ -277,10 +301,16 @@ export class PriceTiersListPageComponent implements OnInit {
   onSearch(term: string): void {
     this.searchTerm.set(term);
     this.filters.update((f) => ({ ...f, page: 1 }));
-    this.loadTiers();
+    this.saveAndLoad();
   }
 
   onFilterChange(values: FilterValues): void {
+    this.applyFilterValues(values);
+    this.filters.update((f) => ({ ...f, page: 1 }));
+    this.saveAndLoad();
+  }
+
+  private applyFilterValues(values: FilterValues): void {
     this.filterValues = values;
     const isActiveValue = values['is_active'] as string | undefined;
     if (isActiveValue === 'true') {
@@ -292,7 +322,15 @@ export class PriceTiersListPageComponent implements OnInit {
     }
     const kindValue = values['kind'] as PriceTierKind | '' | undefined;
     this.kindFilter.set(kindValue ? kindValue : null);
-    this.filters.update((f) => ({ ...f, page: 1 }));
+  }
+
+  /** Búsqueda, filtros y página en la URL: sobreviven a abrir un registro y volver. */
+  private saveAndLoad(): void {
+    this.listUrl.write(LIST_URL, {
+      search: this.searchTerm(),
+      page: this.filters().page,
+      values: this.filterValues,
+    });
     this.loadTiers();
   }
 
@@ -302,12 +340,12 @@ export class PriceTiersListPageComponent implements OnInit {
     this.kindFilter.set(null);
     this.filterValues = {};
     this.filters.update((f) => ({ ...f, page: 1 }));
-    this.loadTiers();
+    this.saveAndLoad();
   }
 
   onPageChange(page: number): void {
     this.filters.update((f) => ({ ...f, page }));
-    this.loadTiers();
+    this.saveAndLoad();
   }
 
   onActionClick(action: string): void {

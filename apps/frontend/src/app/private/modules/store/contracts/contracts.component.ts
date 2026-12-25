@@ -18,7 +18,7 @@ import type { ItemListCardConfig } from '../../../../shared/components/item-list
 import type { DropdownAction, FilterConfig, FilterValues } from '../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 import type { TableAction, TableColumn } from '../../../../shared/components/table/table.component';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency/currency.pipe';
-import { ListUrlConfig, ListUrlStateService, urlOneOf } from '../../../../shared/services/list-url-state.service';
+import { ListUrlConfig, ListUrlStateService, lastPageIfEmptied, urlOneOf } from '../../../../shared/services/list-url-state.service';
 
 const LIST_URL: ListUrlConfig = {
   path: '/admin/orders/contracts',
@@ -261,6 +261,11 @@ export class ContractsComponent {
         this.contracts.set([]);
         this.totalItems.set(0);
         this.loadError.set(result.requestError?.message ?? 'Error al cargar los contratos');
+        return;
+      }
+      const last = lastPageIfEmptied(result.data?.length ?? 0, result.pagination?.total, this.page(), this.limit());
+      if (last) {
+        this.onPageChange(last);
         return;
       }
       this.contracts.set(result.data ?? []);

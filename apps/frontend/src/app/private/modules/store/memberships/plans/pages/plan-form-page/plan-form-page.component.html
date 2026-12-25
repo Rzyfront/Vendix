@@ -79,6 +79,8 @@
           <span class="text-xs text-text-muted">
             @if (!selectedTax()) {
               Precio base del plan, sin impuestos.
+            } @else if (taxNotCharged()) {
+              <!-- El aviso de abajo ya dice qué se cobra. -->
             } @else if (taxInclusive()) {
               Ya incluye el impuesto.
             } @else {
@@ -123,7 +125,9 @@
                 [rate]="tax.rate * 100"
                 [inclusive]="taxInclusive()"
                 [hint]="
-                  taxInclusive()
+                  taxNotCharged()
+                    ? 'La tienda no puede cobrar este impuesto: se cobra solo el precio.'
+                    : taxInclusive()
                     ? 'El precio ya trae el impuesto. Clic para sumarlo.'
                     : 'El impuesto se suma al precio. Clic para incluirlo.'
                 "

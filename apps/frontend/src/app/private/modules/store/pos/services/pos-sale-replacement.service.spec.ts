@@ -102,6 +102,7 @@ describe('PosSaleReplacementService (QUI-1341)', () => {
       Object.assign(host, {
         saleReplacement: service,
         cartState: () => filled(customerId),
+        cartService: { loading: () => false, applyingTier: () => false },
         cartItems: () => filled(customerId).items,
         chargeStationStartMode: { set: () => undefined },
         showCartModal: { set: () => undefined },
@@ -176,6 +177,8 @@ describe('PosSaleReplacementService (QUI-1341)', () => {
           cartState: state,
           getCurrentState: () => state(),
           setReplacedOrder: PosCartService.prototype.setReplacedOrder,
+          loading: () => false,
+          applyingTier: () => false,
         },
       });
       runInInjectionContext(injector, () => host.setupSaleReplacement());
