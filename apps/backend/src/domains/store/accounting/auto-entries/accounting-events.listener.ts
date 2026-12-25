@@ -218,6 +218,9 @@ export class AccountingEventsListener {
     withholding_breakdown?: WithholdingLine[];
     total_amount: number;
     supplier_id?: number;
+    expense_account_code?: string;
+    tax_breakdown?: TaxBreakdownItem[];
+    written_off_amount?: number;
     user_id?: number;
   }) {
     try {
@@ -229,6 +232,13 @@ export class AccountingEventsListener {
         ))
       )
         return;
+      // Same switch as `ap.written_off`: without that entry there is no income
+      // to take back.
+      const written_off_amount =
+        event.written_off_amount &&
+        (await this.isFlowEnabled(event.store_id, 'ar_ap', event.organization_id))
+          ? event.written_off_amount
+          : 0;
       await this.auto_entry_service.onSupportDocumentAccepted({
         invoice_id: event.invoice_id,
         organization_id: event.organization_id,
@@ -241,6 +251,10 @@ export class AccountingEventsListener {
         withholding_breakdown: event.withholding_breakdown,
         total: Number(event.total_amount),
         user_id: event.user_id,
+        is_adjustment_note: event.invoice_type === 'support_adjustment_note',
+        expense_account_code: event.expense_account_code,
+        tax_breakdown: event.tax_breakdown,
+        written_off_amount,
       });
       this.logger.log(
         `Auto-entry created for support_document.accepted #${event.invoice_id}`,

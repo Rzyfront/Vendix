@@ -9607,6 +9607,14 @@ model invoices {
   /// mantenido en SQL (Prisma no expresa índices parciales).
   purchase_order_id                Int?
   related_invoice_id               Int?
+  /// QUI-1382 — solo documentos soporte. Cuenta de gasto elegida por la tienda;
+  /// NULL usa la del mapeo contable, como siempre.
+  expense_account_code             String?                         @db.VarChar(20)
+  /// QUI-1382 — retenciones elegidas en el documento soporte (`WithholdingLine[]`).
+  /// NULL: se calculan al enviar con la configuración fiscal. `[]`: sin retenciones.
+  supplier_withholdings            Json?
+  /// QUI-1382 — clave privada en S3 del soporte que entregó el proveedor.
+  supplier_attachment_key          String?                         @db.VarChar(500)
   /// CP-REFUND-FLOW-REDESIGN paso 7 — reembolso que esta NOTA CRÉDITO
   /// acredita. Sólo `invoice_type = 'credit_note'` lo puebla, vía
   /// `CreateCreditNoteDto.refund_id` (deriva ADR-03 en
