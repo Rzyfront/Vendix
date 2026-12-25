@@ -576,6 +576,7 @@
 **/shared/components/options-dropdown/options-dropdown.adaptive.spec.ts
 **/shared/components/options-dropdown/options-dropdown.component.panel-fit.ui.spec.ts
 **/shared/components/options-dropdown/options-dropdown.component.ui.spec.ts
+**/shared/components/panel-ui-modules-editor/*.spec.ts
 **/shared/components/payment-collector/payment-collector.component.spec.ts
 **/shared/components/payment-collector/payment-credit-fields.component.spec.ts
 **/shared/components/payment-collector/payment-wompi-fields.component.spec.ts

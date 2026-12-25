@@ -607,6 +607,46 @@ describe('AuthService Login Flow', () => {
       mockConfigService.get.mockReset();
     });
 
+    it.each([
+      ['con orden', { panel_order: { STORE_ADMIN: { modules: ['products'], submodules: {} } }, pos: {} }],
+      ['sin orden', { pos: {} }],
+      ['sin ajustes', null],
+    ])('QUI-1392: la renovación en el panel trae el orden de la tienda (%s)', async (_case, settings) => {
+      mockConfigService.get.mockReturnValue('1h');
+      mockJwtService.verify.mockReturnValue({
+        sub: 1,
+        organization_id: 1,
+        store_id: 2,
+        app_type: 'STORE_ADMIN',
+      });
+      mockPrismaService.refresh_tokens.findFirst.mockResolvedValue({
+        id: 9,
+        user_id: 1,
+        session_key: 'sid',
+        users: { id: 1, organization_id: 1, user_roles: [] },
+      });
+      mockPrismaService.refresh_tokens.update.mockResolvedValue({});
+      const security = jest
+        .spyOn(service as any, 'validateRefreshTokenSecurity')
+        .mockResolvedValue(undefined);
+      const generate = jest
+        .spyOn(service as any, 'generateTokens')
+        .mockResolvedValue({ access_token: 'a', refresh_token: 'r' });
+      mockPrismaService.stores.findUnique.mockResolvedValue({
+        is_active: true,
+        attendance_enabled: true,
+        store_settings: settings && { settings },
+      });
+
+      const renewed = await service.refreshToken({ refresh_token: 'rt' } as any);
+      expect(renewed.panel_order).toEqual((settings as any)?.panel_order ?? null);
+      expect(renewed).not.toHaveProperty('store_settings');
+      expect(renewed.attendance_enabled).toBe(true);
+      security.mockRestore();
+      generate.mockRestore();
+      mockConfigService.get.mockReset();
+    });
+
     it('no renueva una sesión abierta en una tienda que se desactivó', async () => {
       mockConfigService.get.mockReturnValue('secret');
       mockJwtService.verify.mockReturnValue({

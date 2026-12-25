@@ -513,16 +513,16 @@ export class AuthService {
   }
 
   /**
-   * Marca una key de panel_ui como "vista" para remover el badge "Nuevo"
+   * Marca keys de panel_ui como "vistas" para remover el badge "Nuevo"
    * del sidebar. Idempotente — el backend acepta el mismo key múltiples veces.
    *
-   * @param key Module key (ej: 'settings_price_tiers')
+   * @param keys Module keys (ej: ['settings_price_tiers'])
    * @param app_type Tipo de app (ej: 'STORE_ADMIN', 'ORG_ADMIN')
    * @returns Response con `data.config` actualizado (incluye new_keys recalculado)
    */
-  markPanelUiSeen(key: string, app_type: string): Observable<any> {
+  markPanelUiSeen(keys: string[], app_type: string): Observable<any> {
     return this.http.post(`${this.API_URL}/panel-ui/mark-seen`, {
-      key,
+      keys,
       app_type,
     });
   }

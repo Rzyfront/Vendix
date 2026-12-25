@@ -53,6 +53,7 @@ import {
   ScrollableTab,
 } from '../../../../../../shared/components/scrollable-tabs/scrollable-tabs.component';
 import { getModulesHiddenByIndustries } from '../../../../../../shared/constants/industry-modules.constant';
+import { modulesHiddenByKitchen } from '../../../../../../shared/constants/store-type-modules.constant';
 import {
   RoleScope,
   ROLE_SCOPE_COLOR_MAP,
@@ -523,7 +524,7 @@ interface RoleScopeGroup {
                     [hiddenByIndustry]="hiddenByIndustry()"
                     [hiddenByStore]="hiddenByStore()"
                     [searchable]="true"
-                    [parentSync]="true"
+                    [appsEnabled]="appsEnabled()"
                     [readOnly]="!canManageUsers()"
                     (valueChange)="onEditorValueChange($event)"
                   />
@@ -924,14 +925,18 @@ export class StoreUserEditModalComponent implements OnChanges {
     return getModulesHiddenByIndustries(this.authFacade.userIndustries());
   });
 
+  protected readonly appsEnabled = computed(
+    () => this.authFacade.storeSettings()?.apps?.enabled === true,
+  );
+
   readonly hiddenByStore = computed<string[]>(() => {
     if (this.activePanelUITab() !== 'STORE_ADMIN') return [];
-    const storePanelMap: Record<string, boolean> | undefined =
-      this.authFacade.storeSettings()?.panel_ui?.STORE_ADMIN;
-    if (!storePanelMap) return [];
-    return Object.keys(storePanelMap).filter(
-      (k) => storePanelMap[k] === false,
-    );
+    const settings = this.authFacade.storeSettings();
+    const storePanelMap: Record<string, boolean> = settings?.panel_ui?.STORE_ADMIN ?? {};
+    return [
+      ...Object.keys(storePanelMap).filter((k) => storePanelMap[k] === false),
+      ...modulesHiddenByKitchen(settings?.restaurant?.kitchen_mode),
+    ];
   });
 
   /** Per-key gating helper used by `buildPanelUIDiff` to mirror the

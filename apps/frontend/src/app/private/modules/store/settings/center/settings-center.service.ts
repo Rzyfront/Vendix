@@ -42,8 +42,9 @@ function routesOf(items: readonly MenuItem[]): string[] {
  * QUI-1228 · Who sees what in Configuración.
  *
  * It adds no access rule of its own: a setting shows when the sidebar entry it
- * lives behind shows (`MenuFilterService.filteredTree$`: panel_ui, industry,
- * permissions, fiscal scope…) and its link would pass the URL guards. The
+ * lives behind is available (`MenuFilterService.availableTree$`: panel_ui,
+ * industry, permissions, fiscal scope…; what the person hid in «Mi panel» does
+ * not count, because hiding takes no access away) and its link would pass the URL guards. The
  * Configuración group itself must be open with something of its own; without it
  * nothing shows, not even links to modules the person does have. A `standalone`
  * group (Impresoras) opens on its own, but does not open the rest.
@@ -53,7 +54,7 @@ export class SettingsCenterService {
   private readonly menuFilter = inject(MenuFilterService);
   private readonly authFacade = inject(AuthFacade);
 
-  private readonly menu$ = this.menuFilter.filteredTree$([...STORE_ADMIN_MENU_ITEMS]);
+  private readonly menu$ = this.menuFilter.availableTree$([...STORE_ADMIN_MENU_ITEMS]);
   private readonly menu = toSignal(this.menu$, { initialValue: null });
 
   readonly access = computed<SettingsAccess>(() => {

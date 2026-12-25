@@ -29,6 +29,8 @@ interface Person {
   permissions?: string[];
   industries?: string[];
   storePanel?: Record<string, boolean>;
+  /** Lo que ocultó en «Mi panel». */
+  hidden?: { modules: string[]; submodules: Record<string, string[]> };
 }
 
 const on = (...keys: string[]): Record<string, boolean> =>
@@ -54,7 +56,7 @@ const SUPERVISOR = on(
 const ACCOUNTANT = on('invoicing', 'accounting', 'taxes', 'payroll', 'reports');
 
 function setUp(person: Person): { center: SettingsCenterService; menuFilter: MenuFilterService } {
-  const { role, panel = {}, permissions = [], industries = ['retail'], storePanel = {} } = person;
+  const { role, panel = {}, permissions = [], industries = ['retail'], storePanel = {}, hidden } = person;
   const isOwner = role === 'owner';
   const settings = { general: { industries }, panel_ui: { STORE_ADMIN: storePanel } };
   const areas = ['invoicing', 'accounting', 'payroll'];
@@ -67,6 +69,7 @@ function setUp(person: Person): { center: SettingsCenterService; menuFilter: Men
         provide: AuthFacade,
         useValue: {
           getVisibleModules$: () => of(visible.filter((key) => storePanel[key] !== false)),
+          userSettings: signal({ config: hidden ? { panel_hidden: { STORE_ADMIN: hidden } } : {} }),
           userStoreType$: of('hybrid'),
           userIndustries$: of(industries),
           storeSettings$: of(settings),
@@ -208,6 +211,29 @@ describe('Acceso a Configuración por rol', () => {
       storePanel: { settings: false, settings_general: false, settings_users: false },
     });
     expect(groupIds(access)).toEqual(jasmine.arrayContaining(['datos', 'usuarios', 'modulos', 'modulo-apps']));
+  });
+
+  it('QUI-1392 · ocultar algo en «Mi panel» lo saca del menú, pero no de Configuración', async () => {
+    type Hidden = NonNullable<Person['hidden']>;
+    const whole: Hidden = { modules: ['settings', 'finance'], submodules: {} };
+    const inside: Hidden = {
+      modules: [],
+      submodules: { settings: ['settings_general', 'settings_roles', 'settings_payments'] },
+    };
+    // Al dueño el menú nunca le quita «Configuración» entera.
+    const cases: [string, Hidden[]][] = [['administrador', [whole, inside]], ['dueño', [inside]]];
+    for (const [name, hiddenSets] of cases) {
+      const before = await accessOf(PEOPLE[name]);
+      expect(groupIds(before)).withContext(name).toEqual(jasmine.arrayContaining(['datos', 'roles', 'metodos-pago']));
+      for (const hidden of hiddenSets) {
+        const { center, menuFilter } = setUp({ ...PEOPLE[name], hidden });
+        const menu = await firstValueFrom(menuFilter.filterMenuItems([...STORE_ADMIN_MENU_ITEMS]));
+        expect(routes(menu)).withContext(name).not.toContain('/admin/settings/roles');
+        const access = await center.loadAccess();
+        expect(groupIds(access)).withContext(name).toEqual(groupIds(before));
+        expect(entryIds(access)).withContext(name).toEqual(entryIds(before));
+      }
+    }
   });
 
   it('el administrador no ve lo exclusivo del dueño', async () => {
@@ -406,6 +432,12 @@ describe('settingsCenterGuard', () => {
   it('abre la portada y las secciones de quien las tiene', async () => {
     expect(await open(PEOPLE['administrador'])).toBeTrue();
     expect(await open(PEOPLE['administrador'], 'ventas')).toBeTrue();
+  });
+
+  it('QUI-1392 · quien ocultó Configuración en «Mi panel» la abre por enlace directo', async () => {
+    const hidden = { modules: ['settings'], submodules: {} };
+    expect(await open({ ...PEOPLE['administrador'], hidden })).toBeTrue();
+    expect(await open({ ...PEOPLE['administrador'], hidden }, 'negocio')).toBeTrue();
   });
 
   it('quien solo tiene Impresoras entra a Plantillas y a ninguna otra sección', async () => {

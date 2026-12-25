@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import {
   buildPracticedWithholdingLines,
   practicedWithholdingProblem,
+  supportDocumentIva,
 } from './practiced-withholding-lines';
 
 const concept = (id: number, withholding_type: string, rate: number) => ({
@@ -22,12 +23,26 @@ describe('retenciones practicadas en un documento soporte', () => {
       {} as never,
       [concept(1, 'retefuente', 0.04), concept(2, 'reteiva', 0.15)] as never,
       '2026-12-01',
-      { subtotal: new Prisma.Decimal(1000), tax_amount: new Prisma.Decimal(190) },
+      { subtotal: new Prisma.Decimal(1000), iva_amount: new Prisma.Decimal(190) },
     );
     expect(lines.map(({ base, amount, role }) => [base, amount, role])).toEqual([
       [1000, 40, 'practiced'],
       [190, 28.5, 'practiced'],
     ]);
+  });
+
+  it('el IVA no incluye el impuesto al consumo; un impuesto sin tipo es IVA', () => {
+    const iva = (tax: number, taxes: Array<{ tax_type: string | null; tax_amount: number }>) =>
+      supportDocumentIva(tax, taxes).toNumber();
+    expect(iva(80_000, [{ tax_type: 'inc', tax_amount: 80_000 }])).toBe(0);
+    expect(
+      iva(270_000, [
+        { tax_type: 'iva', tax_amount: 190_000 },
+        { tax_type: 'inc', tax_amount: 80_000 },
+      ]),
+    ).toBe(190_000);
+    expect(iva(190_000, [{ tax_type: null, tax_amount: 190_000 }])).toBe(190_000);
+    expect(iva(190_000, [])).toBe(190_000);
   });
 
   it('rechaza una retención en cero o que se lleva toda la compra', () => {

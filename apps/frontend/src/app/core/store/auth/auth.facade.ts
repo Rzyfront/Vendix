@@ -15,7 +15,7 @@ import type {
 import type { StartMenuPreference } from '../../utils/start-menu.util';
 import { resolveFiscalScope, type FiscalArea } from '../../models/fiscal-status.model';
 
-import type { PanelOrder } from '../../../shared/constants/panel-order';
+import type { HideablePanel, PanelOrder } from '../../../shared/constants/panel-order';
 import { industriesSupportIngredients } from '../../../shared/constants/industry-modules.constant';
 import { usesProductionDestinations } from '../../../shared/utils/production-site.util';
 
@@ -715,10 +715,6 @@ export class AuthFacade {
     this.store.dispatch(AuthActions.startMenuSynced({ preference }));
   }
 
-  /**
-   * Marca una key del panel_ui como vista — remueve el badge "Nuevo" del
-   * sidebar de forma persistente. Idempotente (puede llamarse múltiples veces).
-   */
   /** QUI-1286: mapa de decisiones de banners guardado en la cuenta. */
   bannerDismissalsSynced(banner_dismissals: Record<string, unknown>): void {
     this.store.dispatch(AuthActions.bannerDismissalsSynced({ banner_dismissals }));
@@ -729,8 +725,17 @@ export class AuthFacade {
     this.store.dispatch(AuthActions.panelOrderSynced({ panel_order }));
   }
 
-  markPanelUiSeen(key: string, app_type: string): void {
-    this.store.dispatch(AuthActions.markPanelUiSeen({ key, app_type }));
+  /** QUI-1392: lo que la persona ocultó de su menú, guardado en la cuenta. */
+  panelHiddenSynced(panel_hidden: Partial<Record<HideablePanel, PanelOrder>> | null): void {
+    this.store.dispatch(AuthActions.panelHiddenSynced({ panel_hidden }));
+  }
+
+  /**
+   * Marca keys del panel_ui como vistas — remueve el badge "Nuevo" de forma
+   * persistente. Idempotente (puede llamarse múltiples veces).
+   */
+  markPanelUiSeen(keys: string[], app_type: string): void {
+    this.store.dispatch(AuthActions.markPanelUiSeen({ keys, app_type }));
   }
 
   getUserId(): number | null {

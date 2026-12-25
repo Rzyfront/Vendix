@@ -1,5 +1,5 @@
 import { provideHttpClient } from '@angular/common/http';
-import { provideHttpClientTesting } from '@angular/common/http/testing';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { type Type, provideZonelessChangeDetection, signal } from '@angular/core';
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
@@ -14,6 +14,7 @@ import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { CurrencyService } from '../../../../../services/currency.service';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
 import { PanelUiModulesEditorComponent } from '../../../../../shared/components/panel-ui-modules-editor/panel-ui-modules-editor.component';
+import { RECOMMENDED_PANEL_ORDER } from '../../../../../shared/constants/panel-order';
 import { DialogService } from '../../../../../shared/components/dialog/dialog.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { WeeklyHoursEditorComponent } from '../../../../../shared/components/weekly-hours-editor/weekly-hours-editor.component';
@@ -36,6 +37,8 @@ import { SETTINGS_SECTIONS } from './settings-catalog';
 import { SettingsDraftService } from './settings-draft.service';
 import { SettingsEditorStore, writePath } from './settings-editor.store';
 import { SETTINGS_FIELDS, type SettingsFieldsGroup } from './settings-fields';
+
+const RECOMMENDED_KEYS = RECOMMENDED_PANEL_ORDER.map((node) => node.key);
 
 /** QUI-1228 (T5) · Editing here saves what the person changed and nothing else. */
 describe('Configuración · editores de General', () => {
@@ -130,8 +133,9 @@ describe('Configuración · editores de General', () => {
         {
           provide: AuthFacade,
           useValue: {
-            isRestaurant: signal(false), isOwner: signal(true), isAdmin: signal(false), hasAnyRole: () => false, hasAnyPermission: () => false,
+            isRestaurant: signal(false), isOwner: signal(true), userStoreType: signal(null), isAdmin: signal(false), hasAnyRole: () => false, hasAnyPermission: () => false,
             updateStoreLogo: () => undefined, updateStoreSlug: () => undefined,
+            storeSettings: signal({}), updateStoreSettings: () => undefined,
           },
         },
       ],
@@ -468,6 +472,83 @@ describe('Configuración · editores de General', () => {
     await store.save();
     const saved = (sent[0]['panel_ui'] as Record<string, unknown>)['STORE_ADMIN'];
     expect(saved).toEqual({ restaurant_ops: false, customers: false });
+  });
+
+  it('la vista previa respeta el tipo de tienda, y avisa que el dueño conserva Configuración (QUI-1392)', async () => {
+    server = writePath(server, 'general.store_type', 'physical') as Record<string, unknown>;
+    server = writePath(server, 'panel_ui.STORE_ADMIN', { ecommerce: false }) as Record<string, unknown>;
+    const { fixture, store, el } = await open(ModulesEditor);
+    const card = (key: string) => el.querySelector<HTMLElement>(`[data-testid="panel-card-${key}"]`)!;
+    const preview = () => [...el.querySelectorAll('.preview li')].map((item) => item.textContent!.trim());
+    expect(card('ecommerce').textContent).toContain('Tipo de tienda');
+    expect(card('ecommerce').querySelector<HTMLButtonElement>('app-toggle button')!.disabled).toBeTrue();
+    expect(preview()).not.toContain('Tienda en línea');
+    expect(preview()).toContain('Punto de Venta');
+
+    expect(card('settings').textContent).not.toContain('Visible para el dueño');
+    card('settings').querySelector<HTMLButtonElement>('app-toggle button')!.click();
+    await settle(fixture);
+    expect(card('settings').textContent).toContain('Visible para el dueño');
+    expect(card('settings').querySelector<HTMLButtonElement>('app-toggle button')!.disabled).toBeFalse();
+    // Lo que el tipo de tienda bloquea conserva lo que tenía guardado.
+    expect(store.value<Record<string, boolean>>('panel_ui.STORE_ADMIN')).toEqual(
+      jasmine.objectContaining({ ecommerce: false, settings: false }),
+    );
+  });
+
+  it('con cocina física, «Comandas» se ve apagada y conserva lo guardado (QUI-1392)', async () => {
+    server = writePath(server, 'general.industries', ['restaurant']) as Record<string, unknown>;
+    server = writePath(server, 'restaurant.kitchen_mode', 'physical') as Record<string, unknown>;
+    const { fixture, store, el } = await open(ModulesEditor);
+    const card = (key: string) => el.querySelector<HTMLElement>(`[data-testid="panel-card-${key}"]`)!;
+    card('restaurant_ops').querySelector<HTMLButtonElement>('button.main')!.click();
+    await settle(fixture);
+    expect(card('restaurant_ops-restaurant_ops_kds').textContent).toContain('Cocina física');
+    expect(card('restaurant_ops-restaurant_ops_kds').querySelector<HTMLButtonElement>('app-toggle button')!.disabled).toBeTrue();
+    card('restaurant_ops').querySelector<HTMLButtonElement>('app-toggle button')!.click();
+    await settle(fixture);
+    const next = store.value<Record<string, boolean>>('panel_ui.STORE_ADMIN');
+    expect(next['restaurant_ops']).toBeFalse();
+    expect('restaurant_ops_kds' in next).toBeFalse();
+  });
+
+  it('el orden de los módulos va en el mismo «Guardar cambios» y, si falla, no se pierde', async () => {
+    const { fixture } = await open(ModulesEditor);
+    const http = TestBed.inject(HttpTestingController);
+    const list = fixture.debugElement.query(By.directive(PanelUiModulesEditorComponent));
+    const first = () =>
+      (fixture.nativeElement as HTMLElement).querySelector('app-panel-cards .cards app-module-card .name')!.textContent;
+    const recommended = () =>
+      (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('[data-testid="recommended-order"] button')!;
+    expect(first()).toBe('Panel Principal');
+    expect(recommended().disabled).toBeTrue();
+
+    list.triggerEventHandler('orderChange', { module: null, keys: ['products', ...RECOMMENDED_KEYS.filter((key) => key !== 'products')] });
+    await settle(fixture);
+    expect(first()).toBe('Productos');
+    expect(drafts().dirty()).toBeTrue();
+
+    const failed = drafts().save();
+    http.expectOne((request) => request.url.endsWith('/store/settings/panel-order')).flush({ success: false, message: 'x' });
+    expect(await failed).toBeFalse();
+    await settle(fixture);
+    expect(first()).toBe('Productos');
+    expect(drafts().dirty()).toBeTrue();
+
+    const saved = drafts().save();
+    const request = http.expectOne((candidate) => candidate.url.endsWith('/store/settings/panel-order'));
+    expect(request.request.body.modules[0]).toBe('products');
+    expect(request.request.body.submodules).toEqual({});
+    request.flush({ success: true, data: { panel_order: { STORE_ADMIN: request.request.body } } });
+    expect(await saved).toBeTrue();
+    expect(drafts().dirty()).toBeFalse();
+    expect(sent).toEqual([]);
+
+    await settle(fixture);
+    recommended().click();
+    await settle(fixture);
+    expect(first()).toBe('Panel Principal');
+    expect(drafts().dirty()).toBeTrue();
   });
 
   it('cambiar el tipo de tienda avisa qué sale del menú; el guardado no avisa', async () => {
