@@ -218,6 +218,32 @@ describe('KDS — plato por plato', () => {
     });
   });
 
+  it('QUI-1396: «Entregar» espera a que se confirme el «Listo» de esa bebida, en la tarjeta y en el detalle', () => {
+    const t = ticket([dish(1), dish(2, { status: 'ready', is_delivery_only: true })]);
+    for (const [type, id] of [
+      [KdsTicketCardComponent, 'kds-item-deliver'],
+      [KdsTicketDetailModalComponent, 'kds-detail-item-deliver'],
+    ] as const) {
+      const { fixture } = render<KdsTicketCardComponent | KdsTicketDetailModalComponent>(type, t);
+      const delivered: number[] = [];
+      fixture.componentInstance.deliverItemClicked.subscribe((it) => delivered.push(it.id));
+      const button = () =>
+        (all(fixture.nativeElement, id)[0] ?? all(document, id)[0]).querySelector('button')!;
+
+      fixture.componentRef.setInput('mutatingItemIds', new Set([2]));
+      fixture.detectChanges();
+      expect(button().disabled).withContext(id).toBeTrue();
+      fixture.componentInstance.onDeliverItem(t.items![1]);
+      expect(delivered).withContext(id).toEqual([]);
+
+      fixture.componentRef.setInput('mutatingItemIds', new Set());
+      fixture.detectChanges();
+      button().click();
+      expect(delivered).withContext(id).toEqual([2]);
+      fixture.destroy();
+    }
+  });
+
   it('R48: lo que la Barra puede entregar va primero y con botón grande; lo que espera al mesero, al final', () => {
     const t: KitchenTicket = {
       ...ticket([

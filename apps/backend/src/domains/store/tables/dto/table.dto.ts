@@ -13,7 +13,7 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import { PickType } from '@nestjs/swagger';
 
 export const TABLE_STATUS_VALUES = [
@@ -293,4 +293,21 @@ export class TableQueryDto {
   @IsString()
   @MaxLength(100)
   zone?: string;
+}
+
+/** Tope de mesas de una lectura parcial del plano; con más, se pide completo. */
+export const FLOOR_MAP_PARTIAL_MAX = 100;
+
+/** `GET /store/tables/floor-map?table_ids=3,8` — sin el filtro, todo el plano. */
+export class FloorMapQueryDto {
+  @IsOptional()
+  @Transform(({ value }) =>
+    (Array.isArray(value) ? value : String(value).split(',')).map(Number),
+  )
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(FLOOR_MAP_PARTIAL_MAX)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  table_ids?: number[];
 }

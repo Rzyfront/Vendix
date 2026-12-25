@@ -130,6 +130,37 @@ export class DispatchNoteEventsListener {
   }
 
   /**
+   * QUI-1396 — dónde puede estar un movimiento de esta remisión: en su
+   * organización y desde que la remisión existe. El día de margen cubre
+   * diferencias de reloj o de zona; las filas sin fecha no se descartan.
+   */
+  private async movementsOfNoteWindow(note: {
+    store_id: number;
+    created_at: Date | null;
+  }): Promise<Prisma.inventory_movementsWhereInput> {
+    const organization_id = await this.resolveOrgId(note.store_id);
+    return {
+      ...(organization_id ? { organization_id } : {}),
+      ...(note.created_at
+        ? {
+            AND: [
+              {
+                OR: [
+                  {
+                    created_at: {
+                      gte: new Date(note.created_at.getTime() - 86_400_000),
+                    },
+                  },
+                  { created_at: null },
+                ],
+              },
+            ],
+          }
+        : {}),
+    };
+  }
+
+  /**
    * Token de idempotencia DELIMITADO de la recepción de una remisión.
    *
    * Espeja la convención `[VOID-REV#N]` que ya usa `reverseStockOnVoid`: sin
@@ -1087,11 +1118,15 @@ export class DispatchNoteEventsListener {
       // token delimitado nuevo O la glosa legada, y `matchesDispatchMarker`
       // confirma en JS. Antes, `remisión #1` casaba dentro de `remisión #12` y el
       // guard cortaba en falso → HTTP 200 sin recibir nada.
+      //
+      // QUI-1396 — acotado a la organización y a la vida de la remisión: sin eso
+      // el texto se buscaba en los movimientos de TODAS las tiendas.
       const legacyMovementMarker = `remisión #${dispatch_note.id}`;
       const candidateMovements = await this.prisma
         .withoutScope()
         .inventory_movements.findMany({
           where: {
+            ...(await this.movementsOfNoteWindow(dispatch_note)),
             OR: [
               { notes: { contains: this.receiptTag(dispatch_note.id) } },
               { notes: { contains: legacyMovementMarker } },

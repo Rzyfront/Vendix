@@ -1945,6 +1945,7 @@ model inventory_transactions {
   production_plant   manufacturing_plants?           @relation("inventory_transactions_production_plant", fields: [production_plant_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
 
   @@index([organization_id, created_at(sort: Desc)])
+  @@index([order_item_id])
   @@index([kds_session_id])
   @@index([production_session_id])
   @@index([production_plant_id, production_business_date], map: "inventory_transactions_production_plant_date_idx")
@@ -2516,6 +2517,7 @@ model product_categories {
   products    products   @relation(fields: [product_id], references: [id], onUpdate: NoAction)
 
   @@id([product_id, category_id])
+  @@index([category_id])
 }
 
 model product_images {
@@ -2529,6 +2531,7 @@ model product_images {
   products                     products?                      @relation(fields: [product_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   product_variants             product_variants[]
   marketing_ad_creative_images marketing_ad_creative_images[]
+  @@index([product_id])
 }
 
 model product_tax_assignments {
@@ -4617,6 +4620,8 @@ model tax_rates {
   purchase_order_item_taxes purchase_order_item_taxes[]
   // Copias congeladas del impuesto del envío en órdenes (FK RESTRICT).
   orders_shipping_tax orders[]           @relation("orders_shipping_tax_rate")
+
+  @@index([tax_category_id])
 }
 
 model api_keys {
@@ -9727,6 +9732,7 @@ model invoices {
   @@index([organization_id, issue_date])
   @@index([customer_id])
   @@index([refund_id])
+  @@index([order_id])
 }
 
 model invoice_items {
@@ -11988,6 +11994,9 @@ model cash_register_sessions {
   closing_notes           String?
   summary                 Json?
   ai_summary              String?                           @db.Text
+  /// QUI-1396: huella de los datos con que se generó `ai_summary`. Interna: el
+  /// cliente de Prisma la omite por defecto (`BasePrismaService`).
+  ai_summary_fingerprint  String?                           @db.VarChar(64)
   created_at              DateTime?                         @default(now()) @db.Timestamp(6)
   updated_at              DateTime?                         @default(now()) @db.Timestamp(6)
 
@@ -13875,6 +13884,7 @@ model accounts_receivable {
 
   @@index([store_id, customer_id])
   @@index([store_id, status])
+  @@index([store_id, source_type, source_id])
   @@index([due_date, status])
 }
 
@@ -15406,6 +15416,7 @@ model subscription_invoices {
 
   @@index([state, due_at])
   @@index([store_id])
+  @@index([store_subscription_id, state])
   @@index([partner_organization_id, state])
   @@index([from_plan_id])
   @@index([to_plan_id])
@@ -16328,6 +16339,7 @@ model table_sessions {
   @@index([store_id, order_id])
   @@index([store_id, closed_at])
   @@index([store_id, paid_at])
+  @@index([order_id])
 }
 
 /// A fire order routed to the kitchen (KDS — kitchen display system).

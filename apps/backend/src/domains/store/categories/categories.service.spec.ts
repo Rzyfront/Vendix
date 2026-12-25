@@ -1188,15 +1188,28 @@ describe('CategoriesService', () => {
   describe('getTopSelling', () => {
     const queryRaw = jest.fn();
 
-    const category = (id: number, name: string, products: number) => ({
-      id,
-      name,
-      _count: { product_categories: products },
-    });
+    const groupBy = jest.fn();
+    const productCounts = new Map<number, number>();
+
+    // El conteo llega aparte (QUI-1396); una categoría sin productos no trae fila.
+    const category = (id: number, name: string, products: number) => {
+      productCounts.set(id, products);
+      return { id, name };
+    };
 
     beforeEach(() => {
       queryRaw.mockReset();
-      (mockPrismaService as any).withoutScope = () => ({ $queryRaw: queryRaw });
+      productCounts.clear();
+      groupBy.mockReset();
+      groupBy.mockImplementation(async () =>
+        [...productCounts]
+          .filter(([, total]) => total > 0)
+          .map(([category_id, total]) => ({ category_id, _count: { _all: total } })),
+      );
+      (mockPrismaService as any).withoutScope = () => ({
+        $queryRaw: queryRaw,
+        product_categories: { groupBy },
+      });
     });
 
     afterEach(() => {
@@ -1289,20 +1302,21 @@ describe('CategoriesService', () => {
       mockPrismaService.categories.findMany.mockResolvedValue([]);
       queryRaw.mockResolvedValue([]);
 
+      jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(77);
+
       await service.getTopSelling(8);
 
-      expect(mockPrismaService.categories.findMany).toHaveBeenCalledWith(
+      expect(mockPrismaService.categories.findMany).toHaveBeenCalledWith({
+        where: { state: { not: 'archived' } },
+        select: { id: true, name: true },
+      });
+      // El conteo salta el scope: la tienda va explícita en la categoría.
+      expect(groupBy).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { state: { not: 'archived' } },
-          select: expect.objectContaining({
-            _count: {
-              select: {
-                product_categories: {
-                  where: { products: { state: { not: 'archived' } } },
-                },
-              },
-            },
-          }),
+          where: {
+            categories: { store_id: 77 },
+            products: { state: { not: 'archived' } },
+          },
         }),
       );
     });
