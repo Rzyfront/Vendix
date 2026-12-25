@@ -18,7 +18,7 @@ import {
   CdkDropList,
   moveItemInArray,
 } from '@angular/cdk/drag-drop';
-import { concatMap, from, toArray } from 'rxjs';
+import { concatMap, from, tap, toArray } from 'rxjs';
 import {
   ButtonComponent,
   IconComponent,
@@ -129,14 +129,18 @@ export class ReorderTablesModalComponent {
   save(): void {
     if (this.saving() || !this.hasChanges()) return;
     this.saving.set(true);
+    const savedZones: string[] = [];
     from(this.changed())
       .pipe(
-        concatMap((draft) =>
-          this.tablesService.saveOrder(
-            draft.zone,
-            draft.tables.map((table) => table.id),
-          ),
-        ),
+        concatMap((draft) => {
+          const ids = draft.tables.map((table) => table.id);
+          return this.tablesService.saveOrder(draft.zone, ids).pipe(
+            tap(() => {
+              savedZones.push(draft.zone ?? 'Sin zona');
+              this.markSaved(draft.zone, ids);
+            }),
+          );
+        }),
         toArray(),
         takeUntilDestroyed(this.destroyRef),
       )
@@ -149,11 +153,27 @@ export class ReorderTablesModalComponent {
         },
         error: (err: unknown) => {
           this.saving.set(false);
+          const reason =
+            typeof err === 'string' ? err : 'No se pudo guardar el orden de las mesas';
+          if (savedZones.length === 0) {
+            this.toastService.error(reason);
+            return;
+          }
+          // Cada zona se guarda aparte: lo ya guardado vale para todo el equipo.
           this.toastService.error(
-            typeof err === 'string' ? err : 'No se pudo guardar el orden de las mesas',
+            `${reason.replace(/\.$/, '')}. Sí se guardó: ${savedZones.join(', ')}.`,
           );
+          this.saved.emit();
         },
       });
+  }
+
+  private markSaved(zone: string | null, savedIds: number[]): void {
+    this.drafts.update((drafts) =>
+      drafts.map((draft) =>
+        draft.zone === zone ? { ...draft, savedIds } : draft,
+      ),
+    );
   }
 
   private setTables(

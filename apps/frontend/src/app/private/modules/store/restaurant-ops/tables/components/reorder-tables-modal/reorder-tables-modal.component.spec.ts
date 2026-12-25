@@ -110,6 +110,15 @@ describe('ReorderTablesModalComponent (QUI-1386)', () => {
     expect(service.saveOrder).toHaveBeenCalledTimes(1);
   });
 
+  it('si se sale de la página mientras guarda, no dice que quedó guardado', () => {
+    service.saveOrder.and.returnValue(new Subject<TableZoneOrder[]>());
+    component.sortByNumber();
+    component.save();
+    fixture.destroy();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(savedCount).toBe(0);
+  });
+
   it('si falla, avisa y conserva lo que la persona ordenó', () => {
     service.saveOrder.and.returnValue(throwError(() => 'Sin conexión'));
     component.sortByNumber();
@@ -118,5 +127,27 @@ describe('ReorderTablesModalComponent (QUI-1386)', () => {
     expect(toast.error).toHaveBeenCalledWith('Sin conexión');
     expect(shown()).toEqual(['Mesa 1', 'Mesa 2', 'Mesa 3']);
     expect(openChanges).toEqual([]);
+    expect(savedCount).toBe(0);
+  });
+
+  it('si una zona se guarda y otra falla, lo dice, avisa a la página y reintenta solo la que falta', () => {
+    service.saveOrder.and.callFake((zone) =>
+      zone === null ? throwError(() => 'Sin conexión') : of([]),
+    );
+    component.sortByNumber();
+    component.selectZone(1);
+    component.move(0, 1);
+    component.save();
+    expect(toast.error).toHaveBeenCalledOnceWith('Sin conexión. Sí se guardó: Salón.');
+    expect(savedCount).toBe(1);
+    expect(openChanges).toEqual([]);
+    expect(component.hasChanges()).toBeTrue();
+
+    service.saveOrder.calls.reset();
+    service.saveOrder.and.returnValue(of([]));
+    component.save();
+    expect(service.saveOrder.calls.allArgs()).toEqual([[null, [9, 8]]]);
+    expect(savedCount).toBe(2);
+    expect(openChanges).toEqual([false]);
   });
 });
