@@ -1,3 +1,5 @@
+import { PANEL_ORDER_KEY, type PanelOrder } from '@common/access/panel-order';
+import { toStoredPanelOrder, type StoredPanelOrder } from '@common/utils/panel-order.util';
 import {
   BANNER_DISMISSALS_CONFIG_KEY,
   BannerDismissalInput,
@@ -648,8 +650,10 @@ export class AuthService {
     const { config } = updateSettingsDto;
 
     // QUI-1286 · `banner_dismissals` solo lo escribe `PUT /auth/banner-dismissals`
-    // y `start_menu` (QUI-1395) solo `PUT /auth/settings/start-menu`. El cliente
-    // manda aquí su `config` completo, que puede venir viejo de otra sesión: se
+    // y las preferencias propias, cada una por su ruta: `panel_order` (QUI-1392)
+    // en `PUT /auth/panel-order` y `start_menu` (QUI-1395) en
+    // `PUT /auth/settings/start-menu`. El cliente manda aquí su `config`
+    // completo, que puede venir viejo de otra sesión: se
     // ignoran esas llaves y se conservan las del servidor.
     let nextConfig = config;
     if (config && typeof config === 'object' && !Array.isArray(config)) {
@@ -662,7 +666,7 @@ export class AuthService {
           ? (existing.config as Record<string, any>)
           : {};
       nextConfig = { ...config };
-      for (const key of [BANNER_DISMISSALS_CONFIG_KEY, START_MENU_CONFIG_KEY]) {
+      for (const key of [BANNER_DISMISSALS_CONFIG_KEY, PANEL_ORDER_KEY, START_MENU_CONFIG_KEY]) {
         delete nextConfig[key];
         if (stored[key] !== undefined) nextConfig[key] = stored[key];
       }
@@ -720,6 +724,38 @@ export class AuthService {
       },
     });
     return dismissals;
+  }
+
+  /**
+   * QUI-1392 · Guarda el orden del panel de quien inició sesión, sin tocar el
+   * resto de su configuración (`panel_ui` incluido). Sin orden que guardar se
+   * quita la llave y vuelve a seguir el de la tienda. La fila se bloquea para
+   * que dos guardados seguidos no se pisen.
+   */
+  async savePanelOrder(
+    userId: number,
+    order: PanelOrder,
+  ): Promise<StoredPanelOrder | null> {
+    const next = toStoredPanelOrder(order);
+
+    await this.prismaService.$transaction(async (tx: any) => {
+      await tx.$queryRaw`SELECT 1 FROM user_settings WHERE user_id = ${userId} FOR UPDATE`;
+      const existing = await tx.user_settings.findUnique({
+        where: { user_id: userId },
+        select: { config: true },
+      });
+      const { [PANEL_ORDER_KEY]: previous, ...config } = (existing?.config ??
+        {}) as Record<string, any>;
+      if (!next && previous === undefined) return;
+
+      const updated = next ? { ...config, [PANEL_ORDER_KEY]: next } : config;
+      await tx.user_settings.upsert({
+        where: { user_id: userId },
+        update: { config: updated, updated_at: new Date() },
+        create: { user_id: userId, config: updated },
+      });
+    });
+    return next;
   }
 
   /**

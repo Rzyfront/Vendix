@@ -358,7 +358,13 @@ jobs:
           src/domains/store/data-collection/template-json/template-json.contract.parity.spec.ts
           src/common/constants/document-types.spec.ts
           src/domains/store/data-collection/template-json/template-json.contract.spec.ts
+          src/common/access/panel-order.parity.spec.ts
+          src/domains/auth/panel-order.spec.ts
+          src/domains/store/settings/settings.service.panel-order.spec.ts
+          src/domains/store/stores/stores.panel-order.spec.ts
           src/domains/auth/permission-role-coverage.guard.spec.ts
+          src/domains/auth/permission-catalog.guard.spec.ts
+          src/domains/store/roles/role-people-count.spec.ts
           src/domains/auth/store-security-permission.spec.ts
           src/domains/store/shipping/controllers/shipping-write-permissions.spec.ts
           src/domains/store/shipping/shipping-zone-management.spec.ts
@@ -370,6 +376,8 @@ jobs:
           src/domains/store/attendance/attendance-rules.spec.ts
           src/domains/superadmin/users/users.remove.spec.ts
           src/domains/auth/strategies/jwt.strategy.spec.ts
+          src/common/audit/audit.interceptor.spec.ts
+          src/domains/superadmin/monitoring/interceptors/performance.interceptor.spec.ts
           src/domains/auth/auth.service.spec.ts
           src/domains/auth/auth.controller.session-limit.spec.ts
           src/domains/auth/auth.service.start-menu.spec.ts
@@ -916,6 +924,8 @@ jobs:
           src/domains/store/invoicing/credit-notes/credit-notes.b1-partial-kernel.spec.ts
           src/domains/store/invoicing/credit-notes/credit-notes.recalculation.spec.ts
           src/domains/store/invoicing/credit-notes/credit-notes.refund-link.spec.ts
+          src/domains/store/invoicing/credit-notes/credit-notes.undelivered-return.spec.ts
+          src/domains/store/invoicing/credit-notes/undelivered-return.util.spec.ts
           src/domains/store/invoicing/credit-notes/credit-notes.service.createnote.spec.ts
           src/domains/store/invoicing/credit-notes/credit-notes.tax-type.spec.ts
           src/domains/store/invoicing/credit-notes/credit-notes.validator-integration.spec.ts
@@ -966,6 +976,10 @@ jobs:
           src/domains/store/accounts-receivable/accounts-receivable.lifecycle.spec.ts
           src/domains/store/accounts-receivable/services/credit-surplus.service.spec.ts
           src/domains/store/analytics/services/financial-analytics.service.spec.ts
+          src/domains/store/analytics/services/sales-analytics.trends.spec.ts
+          src/domains/store/stores/stores.dashboard-stats.spec.ts
+          src/common/services/fiscal-status.checklist-sources.spec.ts
+          src/domains/fiscal-operations/services/fiscal-config-checklist.service.spec.ts
           src/domains/store/analytics/services/payments-analytics.service.spec.ts
           src/domains/store/orders/order-flow/order-flow.partial-cancel.spec.ts
           src/domains/store/orders/order-flow/order-flow.history.spec.ts
@@ -1091,6 +1105,8 @@ jobs:
           src/domains/store/dispatch-routes/route-flow/cash-settlement.service.spec.ts
           src/domains/store/dispatch-routes/utils/route-returned-units.util.spec.ts
           src/domains/store/dispatch-routes/utils/route-stop-calc.spec.ts
+          src/domains/store/dispatch-routes/undelivered-returns/undelivered-return-money.util.spec.ts
+          src/domains/store/dispatch-notes/return-replacement.service.spec.ts
           src/domains/store/dispatch-routes/utils/card-terminal-due.spec.ts
           src/domains/store/carrier/carrier-delivery.service.assigned-route.spec.ts
           src/domains/store/carrier/carrier-delivery.service.card-terminal.spec.ts
@@ -1110,6 +1126,10 @@ jobs:
           src/domains/store/payments/counter-charge-balance.spec.ts
           src/domains/store/orders/orders.service.seller.spec.ts
           src/domains/store/print-formats/providers/ticket-credit-section.spec.ts
+          src/domains/store/print-formats/services/print-gateway.early-data.spec.ts
+          src/domains/superadmin/support/support.service.stats.spec.ts
+          src/domains/store/brands/brands.service.spec.ts
+          src/common/services/fiscal-invoice-threshold.service.spec.ts
           src/domains/store/accounting/auto-entries/manual-refund-accounting.util.spec.ts
           src/domains/store/payments/payments.service.table-promo.spec.ts
           src/domains/store/payments/services/credit-online-leg-settlement.spec.ts
@@ -1226,6 +1246,13 @@ jobs:
         run: >-
           npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
           src/domains/store/dispatch-routes/route-flow/quick-close.postgres.integration.spec.ts
+      # QUI-1383: dos equipos no dejan dos notas ni una nota y una reposición, y
+      # la deuda baja una vez; solo el bloqueo real de la devolución lo muestra.
+      - name: Jest — entregas parciales facturadas contra Postgres
+        working-directory: apps/backend
+        run: >-
+          npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
+          src/domains/store/dispatch-routes/undelivered-returns/undelivered-returns.postgres.integration.spec.ts
       # QUI-1269: los límites del cambio de modo operativo los aplica la base;
       # solo con esperas reales se ve que cortan y que no queda nada a medias.
       - name: Jest — límites del cambio de modo operativo contra Postgres
@@ -1271,6 +1298,13 @@ jobs:
         run: >-
           npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
           src/common/public-images/unsaved-images.postgres.integration.spec.ts
+      # QUI-1396: la sesión de cada petición se lee en una sola tanda; solo la
+      # base real muestra que trae los mismos permisos y que un cierre vale ya.
+      - name: Jest — sesión de cada petición contra Postgres
+        working-directory: apps/backend
+        run: >-
+          npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
+          src/domains/auth/strategies/jwt.strategy.postgres.integration.spec.ts
       # Copia del catálogo público: el aviso de cada edición lo da la base al
       # confirmarse; solo Postgres muestra que ningún camino se queda sin avisar.
       - name: Jest — copia del catálogo contra Postgres
@@ -1358,6 +1392,7 @@ jobs:
           --progress=false
           --include='**/core/app-update/*.spec.ts'
           --include='**/shared/components/update-notice/update-notice.component.spec.ts'
+          --include='**/shared/components/role-permissions/*.spec.ts'
           --include='**/shared/components/list-search-bar/list-search-bar.component.spec.ts' --include='**/shared/components/table/table.component.spec.ts'
           --include='**/support-document/platform-support-document.component.spec.ts'
           --include='**/invoice-sections/invoice-section-aiu.component.spec.ts'
@@ -1365,6 +1400,9 @@ jobs:
           --include='**/interceptors/auth.interceptor.spec.ts'
           --include='**/store/settings/security/security-settings.component.spec.ts'
           --include='**/core/store/auth/auth.reducer.spec.ts'
+          --include='**/core/utils/panel-order.util.spec.ts'
+          --include='**/core/services/panel-order.service.spec.ts'
+          --include='**/shared/components/module-card/module-card.component.spec.ts'
           --include='**/core/store/notifications/notifications.effects.spec.ts'
           --include='**/core/services/environment-switch.service.spec.ts'
           --include='**/core/services/ui-scale.service.spec.ts'
@@ -1418,6 +1456,7 @@ jobs:
           --include='**/pos/components/pos-option-selector/pos-option-selector.component.spec.ts'
           --include='**/pos/services/pos-cash-register.service.spec.ts'
           --include='**/pos/services/pos-ticket.service.spec.ts'
+          --include='**/pos/pos.component.settings-read.spec.ts'
           --include='**/pos/services/pos-pre-cuenta-print.service.spec.ts'
           --include='**/pos/components/pos-order-confirmation.component.spec.ts'
           --include='**/invoicing-not-configured/invoicing-not-configured.component.spec.ts'
@@ -1474,6 +1513,7 @@ jobs:
           --include='**/orders/pages/order-details/lodging-order-deposit.util.spec.ts'
           --include='**/orders/pages/order-details/order-details-page.item-menu.spec.ts'
           --include='**/orders/pages/order-details/order-details-page.cancel-pill.spec.ts'
+          --include='**/orders/pages/order-details/order-details-page.undelivered-returns.spec.ts'
           --include='**/orders/pages/order-details/order-details-page.kitchen-live.spec.ts'
           --include='**/orders/services/order-detail-sse.service.spec.ts'
           --include='**/orders/pages/order-details/order-details-page.print-ticket.spec.ts'
@@ -1597,8 +1637,12 @@ jobs:
           --include='**/restaurant-ops/tables/services/admin-tables-sse.service.spec.ts'
           --include='**/shared/components/confirmation-modal/confirmation-modal.component.spec.ts'
           --include='**/restaurant-ops/tables/pages/tables-floor-page/tables-floor-page.component.spec.ts'
+          --include='**/restaurant-ops/tables/pages/tables-floor-page/tables-floor-page.actions.spec.ts'
           --include='**/restaurant-ops/tables/pages/tables-floor-page/tables-floor-page.embedded.spec.ts'
           --include='**/restaurant-ops/tables/components/occupied-tables-board/occupied-tables-board.component.spec.ts'
+          --include='**/restaurant-ops/tables/components/table-actions-menu/table-actions-menu.component.spec.ts'
+          --include='**/restaurant-ops/tables/components/table-quick-actions/table-quick-actions.component.spec.ts'
+          --include='**/restaurant-ops/tables/utils/table-actions.util.spec.ts'
           --include='**/restaurant-ops/tables/components/add-items-modal/add-items-modal.component.spec.ts'
           --include='**/restaurant-ops/tables/components/table-item-line/table-item-line.component.spec.ts'
           --include='**/restaurant-ops/tables/components/table-item-groups/table-item-groups.component.spec.ts'
@@ -1785,6 +1829,8 @@ jobs:
           --include='**/store/vex/components/vex-blocks/vex-block-export.util.spec.ts'
           --include='**/store/vex/components/vex-blocks/vex-block-registry.spec.ts'
           --include='**/store/settings/ai-agents/memory/store-memory.component.spec.ts'
+          --include='**/store/settings/ai-agents/vex-settings.component.spec.ts'
+          --include='**/store/settings/ai-agents/vex-whatsapp.component.spec.ts'
           --include='**/workflows/services/workflow-templates-api.service.spec.ts'
           --include='**/workflows/editor/components/tabs/config/stage-ai-config.utils.spec.ts'
           --include='**/workflows/editor/components/tabs/config/stage-ai-test.component.spec.ts'
@@ -2092,6 +2138,7 @@ jobs:
           --include='**/planillas-rutas/components/add-notes-modal/add-notes-modal.component.spec.ts'
           --include='**/planillas-rutas/utils/dispatchable-orders-picker.spec.ts'
           --include='**/dispatch-notes/utils/active-route-stop.util.spec.ts'
+          --include='**/dispatch-notes/components/undelivered-returns/undelivered-returns.component.spec.ts'
           --include='**/planillas-rutas/components/route-sheet-scanner-modal/route-sheet-scanner-modal.component.spec.ts'
           --include='**/planillas-rutas/components/stop-settle-modal/stop-settle-modal.component.spec.ts'
           --include='**/planillas-rutas/components/partial-delivery-editor/partial-delivery-editor.component.spec.ts'

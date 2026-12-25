@@ -554,6 +554,7 @@ describe('credit-notes · recalculated partial writer balance seam', () => {
       invoice_items: ['createMany', 'findMany'],
       invoice_taxes: ['createMany'],
       dian_document_events: ['findFirst'],
+      dispatch_route_stops: ['findMany'],
       fiscal_transmissions: ['findFirst'],
     });
     (prisma as unknown as { withoutScope: () => unknown }).withoutScope = () => prisma;
@@ -565,6 +566,7 @@ describe('credit-notes · recalculated partial writer balance seam', () => {
       return { ...(lastCreated ?? {}), id: 9000, invoice_items: [], invoice_taxes: [] };
     });
     prisma.dian_document_events.findFirst.mockResolvedValue(null);
+    prisma.dispatch_route_stops.findMany.mockResolvedValue([]);
     prisma.invoice_items.findMany.mockImplementation(async () => [
       { id: ++nextItemId, source_invoice_item_id: SOURCE_ITEM_ID },
     ]);

@@ -425,6 +425,7 @@ import {
   RepartosService,
   RepartosApiError,
 } from '../../../../store-delivery/services/repartos.service';
+import { UndeliveredReturnsComponent } from '../../../dispatch-notes/components/undelivered-returns/undelivered-returns.component';
 import { STATUS_LABELS as DISPATCH_NOTE_STATUS_LABELS } from '../../../dispatch-notes/constants/dispatch-note.constants';
 import {
   resolveFiscalAlert,
@@ -1415,6 +1416,9 @@ export function orderEventLabel(
     return typeof product === 'string' && product ? `${base} — ${product}` : base;
   }
   if (evt.event_type === 'balance_adjusted') {
+    if (evt.payload?.['reason'] === 'partial_delivery_credit_note') {
+      return `La deuda bajó ${formatAmount(evt.amount)} por la nota crédito ${evt.payload['credit_note_number']}`;
+    }
     // QUI-1127: partial route delivery collected only the delivered value.
     const returnNumber = evt.payload?.['return_dispatch_number'];
     const base = `Saldo ajustado por entrega parcial: −${formatAmount(evt.amount)}`;
@@ -1572,6 +1576,7 @@ export function isInternalReturnUrl(url: string | null | undefined): url is stri
     SelectorComponent,
     ProductionOrderDetailModalComponent,
     BadgeComponent,
+    UndeliveredReturnsComponent,
     ScheduledFulfillmentNoticeComponent,
     ScheduleExistingOrderModalComponent,
     OrderCancelRetentionComponent,
@@ -3973,14 +3978,22 @@ export class OrderDetailsPageComponent {
         error: () => this.electronicEmissionLive.set(false),
       });
 
-    // Umbral de 5 UVT: solo informativo. Si falla queda null y no se avisa.
-    this.invoicingService
-      .getPosUvtThreshold()
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (response) => this.uvtThreshold.set(response?.data ?? null),
-        error: () => this.uvtThreshold.set(null),
-      });
+    // Umbral de 5 UVT: solo informativo. Se pide una vez, y solo si esta orden
+    // puede mostrar el aviso. Si falla queda null y no se avisa.
+    let uvtThresholdRequested = false;
+    effect(() => {
+      if (uvtThresholdRequested || !this.uvtNoticeApplies()) return;
+      uvtThresholdRequested = true;
+      untracked(() =>
+        this.invoicingService
+          .getPosUvtThreshold()
+          .pipe(takeUntilDestroyed(this.destroyRef))
+          .subscribe({
+            next: (response) => this.uvtThreshold.set(response?.data ?? null),
+            error: () => this.uvtThreshold.set(null),
+          }),
+      );
+    });
 
     // Mismas trece acciones que `InvoicingEffects.mutationSuccess$` trata como
     // mutación. No se duplica la lista por gusto: no hay un símbolo exportado
@@ -6802,6 +6815,18 @@ export class OrderDetailsPageComponent {
       });
   }
 
+  /**
+   * QUI-1383: la tarjeta lee lo pendiente y se oculta sola si no hay nada. No
+   * depende de las remisiones: quien solo factura no las puede leer.
+   */
+  readonly showsUndeliveredReturns = this.menuFilter.industryAllowsModule('orders_dispatch_routes');
+
+  onUndeliveredReturnChanged(): void {
+    this.refreshOrder();
+    this.loadInvoiceNotes();
+    this.loadDispatchNotes();
+  }
+
   /** Human label for a dispatch-note status (reuses the shared constant). */
   dispatchNoteStatusLabel(note: DispatchNote): string {
     return DISPATCH_NOTE_STATUS_LABELS[note.status] || note.status;
@@ -9441,6 +9466,18 @@ export class OrderDetailsPageComponent {
 
   readonly uvtThreshold = signal<PosUvtThreshold | null>(null);
 
+  /** Lo que el aviso de 5 UVT exige de la orden y la tienda, sin el tope. */
+  private readonly uvtNoticeApplies = computed(() => {
+    const order = this.order();
+    return (
+      !!order &&
+      this.electronicEmissionLive() &&
+      !order.active_financial_split_id &&
+      !['cancelled', 'refunded'].includes(order.state) &&
+      this.reinvoiceable()
+    );
+  });
+
   /**
    * Aviso INFORMATIVO (nunca bloquea): facturación de producción activa, sin
    * factura de venta vigente, orden no dividida/cancelada y total sobre 5 UVT.
@@ -9451,13 +9488,7 @@ export class OrderDetailsPageComponent {
     if (!order || !threshold?.enforced) return false;
     const limit = Number(threshold.limit_cop);
     if (!(limit > 0)) return false;
-    return (
-      this.electronicEmissionLive() &&
-      !order.active_financial_split_id &&
-      !['cancelled', 'refunded'].includes(order.state) &&
-      this.reinvoiceable() &&
-      Number(order.grand_total) > limit
-    );
+    return this.uvtNoticeApplies() && Number(order.grand_total) > limit;
   });
 
   /**

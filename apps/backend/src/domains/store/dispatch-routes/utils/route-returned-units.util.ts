@@ -106,7 +106,10 @@ const partialStops = (order: OrderRouteReturns) =>
   (order.dispatch_notes ?? []).flatMap((note) => note.dispatch_route_stops ?? []);
 
 /** Las devoluciones viejas no guardaban la línea: vale el producto si es único. */
-function orderLineOf(item: ReturnedItem, lines: ReadonlyArray<OrderLineRef>): number | null {
+export function orderLineOf(
+  item: Pick<ReturnedItem, 'sales_order_item_id' | 'product_id' | 'product_variant_id'>,
+  lines: ReadonlyArray<OrderLineRef>,
+): number | null {
   if (item.sales_order_item_id != null) return item.sales_order_item_id;
   const same = lines.filter(
     (line) =>
@@ -152,6 +155,11 @@ function paidReturns(order: OrderRouteReturns) {
     excess -= cents(stop.undelivered_amount);
   }
   return paid;
+}
+
+/** Devoluciones «solo lo entregado» que el cliente ya había pagado con su abono. */
+export function paidReturnIds(order: OrderRouteReturns): Set<number> {
+  return new Set([...paidReturns(order)].flatMap((stop) => stop.return_dispatch_note?.id ?? []));
 }
 
 /** Unidades no entregadas de una línea, con la forma de una línea reembolsada. */
@@ -207,6 +215,12 @@ export interface RefundedRow {
   route_returned_quantity?: number | null;
   created_at?: Date | null;
 }
+
+/** Unidades de una línea reembolsada que pueden ser de las que volvieron con la ruta. */
+export const routeUnitsOf = (line: {
+  quantity: unknown;
+  route_returned_quantity?: number | null;
+}): number => Math.min(Number(line.quantity), line.route_returned_quantity ?? Infinity);
 
 /**
  * De cada reembolso, cuántas unidades son de las que volvieron con la ruta ya
@@ -358,7 +372,7 @@ export async function loadRouteReturnedUnits(
 }
 
 /** Devoluciones cuya mercancía se volvió a enviar (remisión u orden nueva). */
-async function replacedReturnIds(
+export async function replacedReturnIds(
   db: ReturnsReader,
   store_id: number,
   return_ids: number[],

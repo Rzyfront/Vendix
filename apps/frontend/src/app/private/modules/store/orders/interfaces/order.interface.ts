@@ -1725,6 +1725,8 @@ export interface RefundCalculationResult {
   original_payment_block?: { code: string; message: string };
   /** QUI-1359 — Wompi ya anuló un pago de la venta: por otro medio hay que confirmarlo. */
   voided_payment?: { amount: number; code: string; message: string };
+  /** QUI-1383 — lo que la nota de una entrega parcial ya bajó de la deuda. */
+  debt_covered?: number;
 }
 
 export interface RefundTicketResponse {

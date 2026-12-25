@@ -10,16 +10,18 @@ describe('PrintFiscalGateService.resolvePosPrintTarget — order → document', 
   const ORDER = 4312;
 
   function build(opts: { invoice?: { id: number; invoice_number: string } | null; canEmit?: boolean }) {
-    const findFirst = jest.fn().mockResolvedValue({
-      id: ORDER,
-      invoices: opts.invoice ? [opts.invoice] : [],
-    });
-    const storePrisma = { orders: { findFirst } } as any;
-    const findMany = jest.fn().mockResolvedValue(opts.canEmit ? [{ id: 9, accounting_entity_id: 1, store_id: STORE }] : []);
+    const findFirst = jest.fn().mockResolvedValue(opts.invoice ?? null);
+    const orderFindFirst = jest.fn().mockResolvedValue({ state: 'created', payment_form: '1', grand_total: '58000', payments: [] });
+    const storePrisma = { orders: { findFirst: orderFindFirst }, withoutScope: () => ({ invoices: { findFirst } }) } as any;
+    const findMany = jest.fn().mockResolvedValue(
+      opts.canEmit === undefined ? [] : [9, 10].map((id) => ({ id, accounting_entity_id: 1, store_id: STORE })),
+    );
     const orgPrisma = { withoutScope: () => ({ dian_configurations: { findMany } }) } as any;
-    const readiness = { resolveOwnSoftwareConfig: jest.fn().mockResolvedValue({}) } as any;
-    const service = new PrintFiscalGateService(storePrisma, orgPrisma, readiness);
-    return { service, findFirst };
+    const resolveOwnSoftwareConfig = opts.canEmit
+      ? jest.fn().mockResolvedValue({})
+      : jest.fn().mockRejectedValue(new Error('no lista'));
+    const service = new PrintFiscalGateService(storePrisma, orgPrisma, { resolveOwnSoftwareConfig } as any);
+    return { service, findFirst, orderFindFirst, resolveOwnSoftwareConfig };
   }
 
   it('prints the accepted sales invoice as electronic invoice', async () => {
@@ -36,8 +38,10 @@ describe('PrintFiscalGateService.resolvePosPrintTarget — order → document', 
   it('looks only at accepted sales invoices or POS equivalent documents of the order itself', async () => {
     const { service, findFirst } = build({ invoice: { id: 77, invoice_number: 'FE-10' } });
     await service.resolvePosPrintTarget({ storeId: STORE, organizationId: ORG, orderId: ORDER });
-    const where = findFirst.mock.calls[0][0].select.invoices.where;
+    const where = findFirst.mock.calls[0][0].where;
     expect(where).toEqual({
+      order_id: ORDER,
+      order: { store_id: STORE },
       invoice_type: { in: ['sales_invoice', 'pos_equivalent_document'] },
       dian_status: 'accepted',
       financial_account_id: null,
@@ -53,6 +57,31 @@ describe('PrintFiscalGateService.resolvePosPrintTarget — order → document', 
       reason: 'no_fiscal_activation',
       requiresInvoiceEmission: false,
     });
+  });
+
+  it('QUI-1396: checks each accounting entity once and reads the payment only when asked', async () => {
+    const params = { storeId: STORE, organizationId: ORG, orderId: ORDER };
+    const plain = build({ canEmit: false });
+    const target = await plain.service.resolvePosPrintTarget(params);
+    expect(target.reason).toBe('no_fiscal_activation');
+    expect(target).not.toHaveProperty('paymentPending');
+    expect(plain.orderFindFirst).not.toHaveBeenCalled();
+    expect(plain.resolveOwnSoftwareConfig).toHaveBeenCalledTimes(1);
+
+    const asked = build({ canEmit: true });
+    await expect(asked.service.resolvePosPrintTarget({ ...params, includePaymentStatus: true })).resolves.toEqual({
+      formatType: 'pos_sale_ticket',
+      documentId: ORDER,
+      reason: 'fe_pending_emission',
+      requiresInvoiceEmission: true,
+      paymentPending: true,
+    });
+
+    // Ya facturada: sale la FE, sin leer el pago ni rotular.
+    const invoiced = build({ invoice: { id: 77, invoice_number: 'FE-10' }, canEmit: true });
+    const fe = await invoiced.service.resolvePosPrintTarget({ ...params, includePaymentStatus: true });
+    expect(fe).not.toHaveProperty('paymentPending');
+    expect(invoiced.orderFindFirst).not.toHaveBeenCalled();
   });
 
   it('keeps the explicit invoice id path unchanged', async () => {

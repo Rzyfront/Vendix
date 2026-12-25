@@ -1,6 +1,7 @@
 import type { StartMenuPreference } from '../../utils/start-menu.util';
 import { createAction, props } from '@ngrx/store';
 import { NormalizedApiPayload } from '../../utils/api-error-handler';
+import type { PanelOrder } from '../../../shared/constants/panel-order';
 
 export const login = createAction(
   '[Auth] Login',
@@ -360,6 +361,12 @@ export const startMenuSynced = createAction(
 export const bannerDismissalsSynced = createAction(
   '[Auth] Banner Dismissals Synced',
   props<{ banner_dismissals: Record<string, unknown> }>(),
+);
+
+/** QUI-1392 · Own panel order already saved in the account; `null` = follows the store. */
+export const panelOrderSynced = createAction(
+  '[Auth] Panel Order Synced',
+  props<{ panel_order: { STORE_ADMIN: PanelOrder } | null }>(),
 );
 
 export const markPanelUiSeenFailure = createAction(

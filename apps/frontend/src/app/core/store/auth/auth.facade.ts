@@ -15,6 +15,7 @@ import type {
 import type { StartMenuPreference } from '../../utils/start-menu.util';
 import { resolveFiscalScope, type FiscalArea } from '../../models/fiscal-status.model';
 
+import type { PanelOrder } from '../../../shared/constants/panel-order';
 import { industriesSupportIngredients } from '../../../shared/constants/industry-modules.constant';
 import { usesProductionDestinations } from '../../../shared/utils/production-site.util';
 
@@ -721,6 +722,11 @@ export class AuthFacade {
   /** QUI-1286: mapa de decisiones de banners guardado en la cuenta. */
   bannerDismissalsSynced(banner_dismissals: Record<string, unknown>): void {
     this.store.dispatch(AuthActions.bannerDismissalsSynced({ banner_dismissals }));
+  }
+
+  /** QUI-1392: orden propio del panel guardado en la cuenta (`null` = el de la tienda). */
+  panelOrderSynced(panel_order: { STORE_ADMIN: PanelOrder } | null): void {
+    this.store.dispatch(AuthActions.panelOrderSynced({ panel_order }));
   }
 
   markPanelUiSeen(key: string, app_type: string): void {

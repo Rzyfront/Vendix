@@ -215,4 +215,15 @@ describe('FiscalEmissionPendingService', () => {
     await service.all({ organization_id: 1, store_id: 10 });
     expect(fiscalStatus.readEmissionPendingSources).toHaveBeenCalledTimes(2);
   });
+
+  it('QUI-1396: con las fuentes que ya leyó quien llama da la misma lista sin releer', async () => {
+    const own = build(emptySources());
+    const shared = build(emptySources());
+    const ctx = { organization_id: 1, store_id: 10 };
+
+    expect(await shared.service.all(ctx, async () => emptySources() as any)).toEqual(
+      await own.service.all(ctx),
+    );
+    expect(shared.fiscalStatus.readEmissionPendingSources).not.toHaveBeenCalled();
+  });
 });
