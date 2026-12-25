@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
+import { SUPPORT_ADJUSTMENT_ENTRY_SOURCE } from './support-document-entry';
 import { AutoEntryService, AutoEntryLine, ExpenseEventKind, SupportDocumentAmounts } from './auto-entry.service';
 import type { CreditSaleLifecycleEvent } from './auto-entry.service';
 import { AccountMappingService } from '../account-mappings/account-mapping.service';
@@ -690,6 +691,29 @@ export class AccountingEventsListener {
     } catch (error) {
       this.logger.error(
         `Failed to create auto-entry for expense.approved #${event.expense_id}: ${error.message}`,
+        error.stack,
+      );
+    }
+  }
+
+  /** QUI-1381: nota de ajuste a un documento soporte de la plataforma. */
+  @OnEvent(SUPPORT_ADJUSTMENT_ENTRY_SOURCE)
+  async handleSupportDocumentAdjusted(
+    event: Parameters<AutoEntryService['onSupportDocumentAdjusted']>[0],
+  ) {
+    try {
+      if (
+        !(await this.isFlowEnabled(
+          undefined,
+          'expenses',
+          event.organization_id,
+        ))
+      )
+        return;
+      await this.auto_entry_service.onSupportDocumentAdjusted(event);
+    } catch (error) {
+      this.logger.error(
+        `Failed to create auto-entry for support adjustment #${event.adjustment_id}: ${error.message}`,
         error.stack,
       );
     }

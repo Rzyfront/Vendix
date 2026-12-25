@@ -1623,6 +1623,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // QR Table dine-in (comensal — cuenta de mesa)
   TABLE_NOT_FOUND:
     'No encontramos esta mesa. Vuelve a escanear el código QR.',
+  TABLES_CHANGED_001:
+    'Las mesas de la tienda acaban de cambiar. Revisa y vuelve a intentarlo.',
   TABLE_SESSION_NOT_FOUND:
     'Aún no hay una cuenta abierta para esta mesa. Llama al mesero para que la abra.',
   TABLE_SESSION_ALREADY_OPEN:

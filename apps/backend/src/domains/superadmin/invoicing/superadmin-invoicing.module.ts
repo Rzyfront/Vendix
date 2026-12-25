@@ -11,6 +11,7 @@ import { VendorSupportDocumentsService } from './vendor-support-documents/vendor
 import { VendorSupportFiscalService } from './vendor-support-documents/vendor-support-fiscal.service';
 import { PlatformInvoicePdfService } from '../subscriptions/fiscal/platform-invoice-pdf.service';
 import { VendorSupportPdfService } from './vendor-support-documents/vendor-support-pdf.service';
+import { VendorSupportAdjustmentsService } from './vendor-support-documents/vendor-support-adjustments.service';
 import { VendorSupportFiscalListener } from './vendor-support-documents/vendor-support-fiscal.listener';
 
 @Module({
@@ -21,6 +22,7 @@ import { VendorSupportFiscalListener } from './vendor-support-documents/vendor-s
     VendorSupportFiscalService,
     VendorSupportFiscalListener,
     VendorSupportPdfService,
+    VendorSupportAdjustmentsService,
     // Sin estado: solo arma el PDF con el emisor de la plataforma.
     PlatformInvoicePdfService,
     PlatformOrgService,
