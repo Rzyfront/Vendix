@@ -1502,6 +1502,10 @@ export type OrderEventType =
   | 'refund_resolved'
   // QUI-1397 — una devolución que dejó deuda pasó a ser descuento.
   | 'refund_discounted'
+  // QUI-1402 — qué se decidió con lo devuelto y qué pasó con lo que quedó por reponer.
+  | 'return_decided'
+  | 'replacement_delivered'
+  | 'replacement_cancelled'
   // QUI-1127 — saldo reducido sin pago (entrega parcial, solo lo entregado).
   | 'balance_adjusted'
   | 'customer_changed'
@@ -1841,6 +1845,111 @@ export interface RefundCoverageResult {
    * usan el banner FE→NC y la sugerencia por reembolso.
    */
   pending_nc_refund_ids: number[];
+}
+
+/** QUI-1402 — qué se hace con cada producto devuelto. Siempre lo elige la persona. */
+export type ReturnDecision =
+  | 'refund'
+  | 'partial_refund'
+  | 'store_credit'
+  | 'replace'
+  | 'customer_assumes';
+
+export interface ReturnSerial {
+  id: number;
+  serial_number: string;
+}
+
+export interface ReturnLineOptions {
+  order_item_id: number;
+  /** Unidades que todavía se pueden devolver o decidir. */
+  available: number;
+  /** De esas, las que pueden volver a la tienda. */
+  returnable: number;
+  /** De esas, las que se pueden reponer o las puede asumir el cliente. */
+  decidable: number;
+  /** De esas, las que todavía pueden volver a la tienda. */
+  held: number;
+  pending_replacement: number;
+  is_delivered: boolean;
+  /** Existencias para reponer; `null` si no limitan o no se saben antes. */
+  replaceable: number | null;
+  is_serialized: boolean;
+  serials_per_unit: number;
+  sold_serials: ReturnSerial[];
+  available_serials: ReturnSerial[];
+}
+
+/** `GET /store/orders/:orderId/flow/returns` */
+export interface ReturnOptions {
+  version: string;
+  is_open: boolean;
+  lines: ReturnLineOptions[];
+}
+
+export interface ReturnDecisionLineRequest {
+  order_item_id: number;
+  quantity: number;
+  decision: ReturnDecision;
+  inventory_action: InventoryAction;
+  location_id?: number;
+  route_returned_quantity?: number;
+  returned_serial_ids?: number[];
+  replacement_serial_ids?: number[];
+  reason?: string;
+  replace_later?: boolean;
+}
+
+export interface CreateReturnDecisionRequest {
+  request_key: string;
+  expected_version?: string;
+  reason: string;
+  notes?: string;
+  lines: ReturnDecisionLineRequest[];
+  money?: {
+    refund_method?: Exclude<RefundMethod, 'store_credit'>;
+    include_shipping: boolean;
+    tip_mode?: RefundTipMode;
+    tip_amount?: number;
+    confirm_voided_payment?: boolean;
+    bank_account_id?: number;
+  };
+  partial?: Omit<CreateMoneyRefundRequest, 'reason'>;
+}
+
+type ReturnPerson = { id: number; first_name: string | null; last_name: string | null };
+
+export interface ReturnDecisionRecord {
+  id: number;
+  order_item_id: number;
+  refund_id: number | null;
+  decision: ReturnDecision;
+  quantity: number;
+  reason: string;
+  inventory_action: InventoryAction;
+  returned_serials: string | null;
+  replacement_status: 'pending' | 'delivered' | 'cancelled' | null;
+  replacement_serials: string | null;
+  created_at: string;
+  replacement_at: string | null;
+  decided_by: ReturnPerson | null;
+  replaced_by: ReturnPerson | null;
+  /** Cómo va el dinero; `null` si no salió o no hay dinero en la decisión. */
+  refunds: { state: string } | null;
+  order_items: { product_name: string | null; variant_sku: string | null };
+}
+
+/** `money_error`: la devolución quedó registrada, pero el dinero no salió o no se confirma. */
+export interface ReturnDecisionResult {
+  is_repeated: boolean;
+  money_error: string | null;
+  decisions: ReturnDecisionRecord[];
+  refunds: {
+    id: number;
+    amount: number | string;
+    state: string;
+    gateway_response?: { stock_pending?: boolean } | null;
+  }[];
 }
 
 /** QUI-1397 — qué pasa con el pedido al devolver dinero sin que vuelva el producto. */

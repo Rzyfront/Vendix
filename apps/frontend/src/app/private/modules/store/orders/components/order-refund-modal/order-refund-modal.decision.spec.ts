@@ -1,0 +1,411 @@
+import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { Subject, throwError } from 'rxjs';
+import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
+import { InventoryService } from '../../../inventory/services/inventory.service';
+import type {
+  CreateReturnDecisionRequest,
+  Order,
+  RefundCalculationResult,
+  RefundRecord,
+  ReturnDecisionResult,
+  ReturnLineOptions,
+  ReturnOptions,
+} from '../../interfaces/order.interface';
+import { StoreOrdersService } from '../../services/store-orders.service';
+import { OrderRefundModalComponent } from './order-refund-modal.component';
+
+/**
+ * QUI-1402 — Como cajero, después de elegir los productos quiero decidir en una sola
+ * pantalla qué se hace con la devolución, para que el pedido, el dinero y el inventario
+ * digan lo que de verdad pasó.
+ */
+describe('OrderRefundModalComponent — ¿Qué hacemos con esta devolución? (QUI-1402)', () => {
+  let fixture: ComponentFixture<OrderRefundModalComponent>;
+  let answers: {
+    refunds: Subject<RefundRecord[]>;
+    options: Subject<ReturnOptions>;
+    methods: Subject<unknown>;
+    locations: Subject<unknown>;
+    preview: Subject<RefundCalculationResult>;
+    decide: Subject<ReturnDecisionResult>;
+  };
+  let api: Record<string, jasmine.Spy>;
+  let submitted: (string | undefined)[];
+  let failed: string[];
+
+  const line = (extra: Partial<ReturnLineOptions> = {}): ReturnLineOptions => ({
+    order_item_id: 1, available: 1, returnable: 1, decidable: 1, held: 1, pending_replacement: 0,
+    is_delivered: true, replaceable: 5, is_serialized: false, serials_per_unit: 0,
+    sold_serials: [], available_serials: [], ...extra,
+  });
+
+  beforeEach(async () => {
+    answers = {
+      refunds: new Subject(), options: new Subject(), methods: new Subject(),
+      locations: new Subject(), preview: new Subject(), decide: new Subject(),
+    };
+    api = {
+      getOrderRefunds: jasmine.createSpy().and.returnValue(answers.refunds),
+      getReturnOptions: jasmine.createSpy().and.returnValue(answers.options),
+      getAvailableRefundMethods: jasmine.createSpy().and.returnValue(answers.methods),
+      previewRefund: jasmine.createSpy().and.returnValue(answers.preview),
+      decideReturn: jasmine.createSpy().and.returnValue(answers.decide),
+      getMoneyRefundOptions: jasmine.createSpy().and.returnValue(new Subject()),
+    };
+    await TestBed.configureTestingModule({
+      imports: [OrderRefundModalComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: StoreOrdersService, useValue: api },
+        { provide: InventoryService, useValue: { getLocations: () => answers.locations } },
+        {
+          provide: CurrencyFormatService,
+          useValue: {
+            loadCurrency: () => Promise.resolve(null),
+            format: (value: number) => `$${value}`,
+            currencyDecimals: signal(0),
+            currencyFormatStyle: signal('dot_comma'),
+          },
+        },
+      ],
+    }).compileComponents();
+    fixture = TestBed.createComponent(OrderRefundModalComponent);
+    document.body.appendChild(fixture.nativeElement);
+    submitted = [];
+    failed = [];
+    fixture.componentInstance.refundSubmitted.subscribe((state) => submitted.push(state));
+    fixture.componentInstance.moneyFailed.subscribe((message) => failed.push(message));
+  });
+
+  afterEach(() => {
+    fixture.destroy();
+    fixture.nativeElement.remove();
+  });
+
+  const settle = async () => {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  };
+  const find = (id: string, root: ParentNode = document) =>
+    root.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`);
+  const tap = async (id: string, root: ParentNode = document) => {
+    const target = find(id, root)!;
+    (target.querySelector('button') ?? target).click();
+    await settle();
+  };
+  const summary = () => find('return-summary')?.textContent?.replace(/\s+/g, ' ') ?? '';
+  const sent = () =>
+    api['decideReturn'].calls.mostRecent().args[1] as CreateReturnDecisionRequest;
+
+  /** Abre, elige todos los productos, escribe el motivo y pasa a la decisión. */
+  async function reach(
+    lines: ReturnLineOptions[],
+    { reason = 'Producto en mal estado', order = {} as object } = {},
+  ): Promise<OrderRefundModalComponent> {
+    fixture.componentRef.setInput('order', {
+      id: 42, customer_id: 5, ...order,
+      order_items: lines.map(({ order_item_id, available }) => ({
+        id: order_item_id, product_name: `Camisa ${order_item_id}`, quantity: available,
+        unit_price: 1000, total_price: 1000 * available, products: { product_type: 'physical' },
+      })),
+    } as unknown as Order);
+    fixture.componentRef.setInput('isOpen', true);
+    await settle();
+    answers.locations.next({ data: [{ id: 7, name: 'Principal', code: 'MAIN', is_default: true }] });
+    answers.refunds.next([]);
+    answers.options.next({ version: '3:9', is_open: true, lines });
+    answers.methods.next({
+      methods: [
+        { value: 'cash', label: 'Efectivo', icon: 'banknote', available: true },
+        { value: 'store_credit', label: 'Billetera', icon: 'wallet', available: true },
+      ],
+      bank_accounts: [],
+    });
+    const modal = fixture.componentInstance;
+    modal.toggleSelectAll();
+    modal.pickReason(reason);
+    modal.nextStep();
+    await settle();
+    return modal;
+  }
+
+  it('pregunta con cuatro opciones, ninguna marcada', async () => {
+    await reach([line()]);
+    const options = Array.from(document.querySelectorAll('[data-testid^="return-choice-"]'));
+    expect(options.map((option) => option.textContent!.trim())).toEqual([
+      'Devolver el dinero', 'Reponer el producto', 'Dejar saldo a favor', 'El cliente lo asume',
+    ]);
+    expect(options.every((option) => option.getAttribute('aria-checked') === 'false')).toBeTrue();
+    expect(fixture.componentInstance.canAdvance()).toBeFalse();
+  });
+
+  for (const reason of ['Producto en mal estado', 'Cliente cambió de opinión', 'Demora']) {
+    it(`el motivo «${reason}» no marca ni bloquea ninguna opción`, async () => {
+      await reach([line()], { reason });
+      for (const choice of ['refund', 'replace', 'store_credit', 'customer_assumes']) {
+        expect(find(`return-choice-${choice}`)!.disabled).withContext(choice).toBeFalse();
+        await tap(`return-choice-${choice}`);
+        expect(find(`return-choice-${choice}`)!.getAttribute('aria-checked')).toBe('true');
+      }
+    });
+  }
+
+  it('reponer: antes de confirmar dice que no sale dinero, qué se repone y quién lo asume', async () => {
+    const modal = await reach([line()]);
+    await tap('return-choice-replace');
+    expect(modal.canAdvance()).withContext('falta decir qué pasa con el producto').toBeFalse();
+    await tap('return-product-write_off');
+    modal.nextStep();
+    await settle();
+    expect(api['previewRefund']).not.toHaveBeenCalled();
+    expect(summary()).toContain('No sale dinero.');
+    expect(summary()).toContain('Se repone: 1 × Camisa 1.');
+    expect(summary()).toContain('está dañado');
+    expect(summary()).toContain('La tienda asume el costo de reponer.');
+    expect(summary()).toContain('Queda igual');
+    modal.submitRefund();
+    modal.submitRefund();
+    expect(api['decideReturn']).toHaveBeenCalledTimes(1);
+    expect(sent()).toEqual(jasmine.objectContaining({
+      expected_version: '3:9', reason: 'Producto en mal estado', money: undefined,
+    }));
+    expect(sent().request_key).toBeTruthy();
+    expect(sent().lines).toEqual([
+      jasmine.objectContaining({
+        order_item_id: 1, quantity: 1, decision: 'replace', inventory_action: 'write_off', location_id: 7,
+      }),
+    ]);
+    answers.decide.next({ is_repeated: false, money_error: null, decisions: [], refunds: [] });
+    expect(submitted).toEqual(['settled']);
+  });
+
+  it('el cliente lo asume: se elige si se lo queda, y no sale dinero', async () => {
+    const modal = await reach([line()]);
+    await tap('return-choice-customer_assumes');
+    expect(find('return-product-no_return')!.textContent).toContain('Se lo queda el cliente');
+    await tap('return-product-no_return');
+    modal.nextStep();
+    await settle();
+    expect(summary()).toContain('El cliente asume: 1 × Camisa 1.');
+    expect(modal.canSubmit()).toBeTrue();
+  });
+
+  it('sin existencias lo dice y deja reponer cuando llegue o elegir otra opción', async () => {
+    const modal = await reach([line({ replaceable: 0 })]);
+    await tap('return-choice-replace');
+    await tap('return-product-write_off');
+    expect(find('return-short')!.textContent).toContain('No hay existencias');
+    expect(modal.canAdvance()).toBeFalse();
+    await tap('return-later');
+    expect(modal.canAdvance()).toBeTrue();
+    modal.nextStep();
+    await settle();
+    expect(summary()).toContain('Queda por reponer: 1 × Camisa 1.');
+    modal.submitRefund();
+    expect(sent().lines[0].replace_later).toBeTrue();
+  });
+
+  it('si el servidor dice que no alcanza, vuelve a la decisión sin perder lo elegido', async () => {
+    const modal = await reach([line({ replaceable: null })]);
+    await tap('return-choice-replace');
+    await tap('return-product-write_off');
+    modal.nextStep();
+    api['decideReturn'].and.returnValue(
+      throwError(() => Object.assign(new Error('No hay existencias'), {
+        errorCode: 'RET_DECISION_STOCK_001', details: { order_item_id: 1 },
+      })),
+    );
+    modal.submitRefund();
+    await settle();
+    expect(modal.currentStep()).toBe(1);
+    expect(find('return-later')).not.toBeNull();
+    expect(find('return-choice-replace')!.getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('a crédito sin pagos no hay dinero por devolver, pero se puede reponer', async () => {
+    fixture.componentRef.setInput('moneyBlockedReason', 'El pedido no tiene dinero por devolver.');
+    await reach([line()]);
+    expect(find('return-choice-refund')!.disabled).toBeTrue();
+    expect(find('return-choice-store_credit')!.disabled).toBeTrue();
+    expect(find('return-choice-refund')!.textContent).toContain('no tiene dinero por devolver');
+    expect(find('return-choice-replace')!.disabled).toBeFalse();
+  });
+
+  it('lo que no se ha entregado solo se devuelve en dinero', async () => {
+    await reach([line({ is_delivered: false })]);
+    expect(find('return-choice-replace')!.disabled).toBeTrue();
+    expect(find('return-choice-customer_assumes')!.disabled).toBeTrue();
+    expect(find('return-choice-refund')!.disabled).toBeFalse();
+  });
+
+  it('una decisión por producto: el dinero, el saldo a favor y lo repuesto van en un solo envío', async () => {
+    const modal = await reach([line(), line({ order_item_id: 2 }), line({ order_item_id: 3 })]);
+    await tap('return-per-product');
+    for (const [id, choice, action] of [
+      [1, 'refund', 'restock'], [2, 'store_credit', 'write_off'], [3, 'replace', 'no_return'],
+    ] as const) {
+      await tap(`return-choice-${choice}`, find(`return-group-${id}`)!);
+      await tap(`return-product-${action}`, find(`return-group-${id}`)!);
+    }
+    const credit = new Subject<RefundCalculationResult>();
+    api['previewRefund'].and.returnValues(answers.preview, credit);
+    modal.nextStep();
+    const quote = {
+      items: [], subtotal_refund: 1000, tax_refund: 0, shipping_refund: 0, total_refund: 1000,
+      is_full_refund: false, already_refunded: 0, max_refundable: 3000,
+    } as RefundCalculationResult;
+    answers.preview.next(quote);
+    expect(modal.canSubmit()).withContext('falta el saldo a favor').toBeFalse();
+    credit.next(quote);
+    await settle();
+    expect(summary()).toContain('Se devuelven $1000 en efectivo.');
+    expect(summary()).toContain('Quedan $1000 a favor del cliente.');
+    expect(summary()).toContain('Se repone: 1 × Camisa 3.');
+    modal.submitRefund();
+    expect(sent().lines.map((row) => row.decision)).toEqual(['refund', 'store_credit', 'replace']);
+    expect(sent().money).toEqual(jasmine.objectContaining({ refund_method: 'cash' }));
+  });
+
+  it('dinero y saldo a favor: pregunta qué volvió con la ruta y dice si juntos cierran el pedido', async () => {
+    const modal = await reach([line(), line({ order_item_id: 2 })]);
+    await tap('return-per-product');
+    for (const [id, choice] of [[1, 'refund'], [2, 'store_credit']] as const) {
+      await tap(`return-choice-${choice}`, find(`return-group-${id}`)!);
+      await tap('return-product-restock', find(`return-group-${id}`)!);
+    }
+    const quote = {
+      items: [], subtotal_refund: 1000, tax_refund: 0, shipping_refund: 0, total_refund: 1000,
+      is_full_refund: false, already_refunded: 0, max_refundable: 2000,
+    } as unknown as RefundCalculationResult;
+    const credit = new Subject<RefundCalculationResult>();
+    api['previewRefund'].and.returnValues(answers.preview, credit);
+    modal.nextStep();
+    answers.preview.next(quote);
+    credit.next({
+      ...quote,
+      items: [{ order_item_id: 2, product_name: 'Camisa 2', quantity: 1, route_return: { min: 0, max: 1 } }],
+    } as unknown as RefundCalculationResult);
+    await settle();
+    expect(modal.canSubmit()).withContext('falta decir si volvió con la ruta').toBeFalse();
+    modal.setRouteReturn(2, '1');
+    await settle();
+    expect(modal.canSubmit()).toBeTrue();
+    expect(summary()).toContain('Queda reembolsado por completo.');
+    modal.submitRefund();
+    expect(sent().lines.map((row) => row.route_returned_quantity)).toEqual([undefined, 1]);
+  });
+
+  it('reponer sin que vuelva pide decir cuál serial se repone', async () => {
+    const serials = [{ id: 10, serial_number: 'SN-10' }, { id: 11, serial_number: 'SN-11' }];
+    const modal = await reach([line({
+      is_serialized: true, serials_per_unit: 1, sold_serials: serials,
+      available_serials: [{ id: 40, serial_number: 'SN-40' }],
+    })]);
+    await tap('return-choice-replace');
+    await tap('return-product-no_return');
+    expect(find('return-serials-returnedSerialIds')!.textContent).toContain('Seriales que se reponen');
+    modal.refundItems.update((rows) => rows.map((row) => ({ ...row, replacementSerialIds: [40] })));
+    expect(modal.canAdvance()).toBeFalse();
+    modal.refundItems.update((rows) => rows.map((row) => ({ ...row, returnedSerialIds: [11] })));
+    expect(modal.canAdvance()).toBeTrue();
+  });
+
+  it('cambiar qué pasa con el producto quita «reponer cuando llegue»', async () => {
+    const modal = await reach([line({ replaceable: 0 })]);
+    await tap('return-choice-replace');
+    await tap('return-product-write_off');
+    modal.refundItems.update((rows) => rows.map((row) => ({ ...row, replaceLater: true })));
+    await tap('return-product-no_return');
+    expect(modal.refundItems()[0].replaceLater).toBeFalse();
+  });
+
+  it('«Una parte» hace la pregunta de siempre: si queda debiendo o como descuento', async () => {
+    const modal = await reach([line()]);
+    await tap('return-choice-refund');
+    await tap('return-product-restock');
+    expect(modal.canAdvance()).withContext('falta decir si es todo o una parte').toBeFalse();
+    await tap('return-part');
+    modal.nextStep();
+    await settle();
+    expect(api['getMoneyRefundOptions']).toHaveBeenCalledOnceWith('42');
+    expect(api['previewRefund']).not.toHaveBeenCalled();
+    const money = { total: 1000, paid: 1000, balance: 0 };
+    modal.partial.options.set({ now: money, payments: [
+      { id: 7, label: 'Efectivo', available: 1000, original_whole_only: false, methods: [] },
+    ], blocked_reason: null, debts: [] });
+    modal.partial.paymentId.set(7);
+    modal.partial.amount.set(400);
+    modal.partial.method.set('cash');
+    modal.partial.preview.set({
+      now: money, owed: { total: 1000, paid: 600, balance: 400 },
+      discount: { total: 600, paid: 600, balance: 0 }, cash: 400,
+      discount_blocked_reason: null, discount_closes_order: false,
+    });
+    await settle();
+    expect(find('money-refund-effect-owed')!.getAttribute('aria-checked')).toBe('false');
+    expect(find('money-refund-effect-discount')!.getAttribute('aria-checked')).toBe('false');
+    expect(modal.canSubmit()).toBeFalse();
+    await tap('money-refund-effect-discount');
+    expect(summary()).toContain('Se devuelven $400 en efectivo.');
+    expect(summary()).toContain('Queda en $600, con saldo de $0.');
+    modal.submitRefund();
+    expect(sent().lines[0].decision).toBe('partial_refund');
+    expect(sent().partial).toEqual({
+      amount: 400, payment_id: 7, refund_method: 'cash', order_effect: 'discount', expected_paid: 1000,
+    });
+    expect(sent().money).toBeUndefined();
+  });
+
+  it('con seriales se elige cuál se entrega y cuál volvió', async () => {
+    const serial = (id: number) => ({ id, serial_number: `S-${id}` });
+    const modal = await reach([line({
+      is_serialized: true, serials_per_unit: 1, replaceable: 2,
+      sold_serials: [serial(1), serial(2)], available_serials: [serial(8), serial(9)],
+    })]);
+    await tap('return-choice-replace');
+    await tap('return-product-write_off');
+    expect(modal.canAdvance()).toBeFalse();
+    find('return-serials-returnedSerialIds')!.querySelectorAll('button')[1].click();
+    await settle();
+    find('return-serials-replacementSerialIds')!.querySelectorAll('button')[0].click();
+    await settle();
+    expect(modal.canAdvance()).toBeTrue();
+    modal.nextStep();
+    modal.submitRefund();
+    expect(sent().lines[0]).toEqual(jasmine.objectContaining({
+      returned_serial_ids: [2], replacement_serial_ids: [8],
+    }));
+  });
+
+  it('si alguien más decidió primero, relee el pedido y muestra lo que queda', async () => {
+    const modal = await reach([line({ available: 2, returnable: 2, decidable: 2, held: 2 })]);
+    await tap('return-choice-replace');
+    await tap('return-product-write_off');
+    modal.nextStep();
+    api['decideReturn'].and.returnValue(
+      throwError(() => Object.assign(new Error('El pedido cambió'), { errorCode: 'RET_DECISION_CHANGED_001' })),
+    );
+    modal.submitRefund();
+    expect(api['getReturnOptions']).toHaveBeenCalledTimes(2);
+    answers.refunds.next([]);
+    answers.options.next({ version: '4:9', is_open: true, lines: [line()] });
+    expect(modal.currentStep()).toBe(0);
+    expect(modal.refundItems()[0]).toEqual(jasmine.objectContaining({ quantity: 1, decision: 'replace' }));
+    expect(modal['buildDecision']().expected_version).toBe('4:9');
+  });
+
+  it('si la devolución quedó pero el dinero no salió, lo avisa aparte', async () => {
+    const modal = await reach([line()]);
+    await tap('return-choice-replace');
+    await tap('return-product-no_return');
+    modal.nextStep();
+    modal.submitRefund();
+    answers.decide.next({
+      is_repeated: false, money_error: 'La pasarela no aceptó.', decisions: [], refunds: [],
+    });
+    expect(failed).toEqual(['La pasarela no aceptó.']);
+    expect(submitted).toEqual([]);
+  });
+});

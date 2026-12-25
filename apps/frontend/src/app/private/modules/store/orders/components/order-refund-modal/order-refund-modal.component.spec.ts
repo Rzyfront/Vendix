@@ -14,17 +14,38 @@ import type {
   Order,
   RefundCalculationResult,
   RefundRecord,
+  ReturnOptions,
 } from '../../interfaces/order.interface';
 
-describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)', () => {
+/** Lo que el servidor deja devolver de cada línea. */
+const returnOptions = (lines: { id: number; quantity: number }[]): ReturnOptions => ({
+  version: '0:0',
+  is_open: true,
+  lines: lines.map(({ id, quantity }) => ({
+    order_item_id: id, available: quantity, returnable: quantity, decidable: quantity, held: quantity,
+    pending_replacement: 0, is_delivered: true, replaceable: null, is_serialized: false,
+    serials_per_unit: 0, sold_serials: [], available_serials: [],
+  })),
+});
+
+/** Elige todo, devolver el dinero completo y que el producto vuelva a la venta. */
+const refundAll = (component: OrderRefundModalComponent): void => {
+  if (!component.allSelected()) component.toggleSelectAll();
+  component.isPart.set(false);
+  component.changeItems({ id: null, patch: { decision: 'refund', inventoryAction: 'restock' } });
+};
+
+describe('OrderRefundModalComponent — dinero y propina (QUI-1300)', () => {
   let fixture: ComponentFixture<OrderRefundModalComponent>;
   let refunds: Subject<RefundRecord[]>;
   let locations: Subject<{ data: { id: number; name: string; code: string; is_default: boolean }[] }>;
   let methods: Subject<{ methods: []; bank_accounts: [] }>;
   let previewRefund: jasmine.Spy;
+  let options: Subject<ReturnOptions>;
 
   beforeEach(async () => {
     refunds = new Subject();
+    options = new Subject();
     locations = new Subject();
     methods = new Subject();
     previewRefund = jasmine.createSpy('previewRefund').and.returnValue(new Subject());
@@ -34,12 +55,14 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
         provideZonelessChangeDetection(),
         { provide: StoreOrdersService, useValue: {
           getOrderRefunds: jasmine.createSpy().and.returnValue(refunds),
+          getReturnOptions: () => options,
           getAvailableRefundMethods: jasmine.createSpy().and.returnValue(methods),
           previewRefund,
         } },
         { provide: InventoryService, useValue: {
           getLocations: jasmine.createSpy().and.returnValue(locations),
         } },
+        { provide: CurrencyFormatService, useValue: { format: (n: number) => `$ ${n}` } },
       ],
     }).overrideComponent(OrderRefundModalComponent, {
       set: { template: '', imports: [] },
@@ -48,6 +71,8 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
   });
 
   afterEach(() => fixture.destroy());
+
+  const component = () => fixture.componentInstance;
 
   function open(count: number, extra: Partial<Order> = {}): OrderRefundModalComponent {
     fixture.componentRef.setInput('order', {
@@ -63,20 +88,27 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
     fixture.detectChanges();
     locations.next({ data: [{ id: 7, name: 'Principal', code: 'MAIN', is_default: true }] });
     refunds.next([]);
+    options.next(returnOptions(component().order()!.order_items as never));
     methods.next({ methods: [], bank_accounts: [] });
     fixture.detectChanges();
     return fixture.componentInstance;
   }
 
-  it('preselecciona reabastecer los insumos de un plato ya disparado', () => {
+  it('nada viene marcado: ni la decisión ni qué pasa con el producto; sí la bodega de siempre', () => {
     const component = open(1);
-    expect(component.refundItems()[0].isFiredDish).toBeTrue();
-    expect(component.refundItems()[0].inventoryAction).toBe('restock');
-    expect(component.refundItems()[0].locationId).toBe(7);
+    const [item] = component.refundItems();
+    expect(item.isFiredDish).toBeTrue();
+    expect(item.decision).toBeNull();
+    expect(item.inventoryAction).toBeNull();
+    expect(item.locationId).toBe(7);
+    component.toggleSelectAll();
+    component.currentStep.set(1);
+    expect(component.canAdvance()).toBeFalse();
   });
 
   it('QUI-1287: si «Pago original» no está disponible, no queda elegido ni se envía', () => {
     const component = open(1);
+    refundAll(component);
     methods.next({ methods: [
       { value: 'original_payment', label: 'Pago original', icon: 'rotate-ccw', available: false, reason_unavailable: 'Combina métodos' },
       { value: 'cash', label: 'Efectivo', icon: 'banknote', available: true },
@@ -99,7 +131,7 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
 
   it('QUI-1376: si parte volvió con la ruta, pregunta cuántas y sin respuesta no deja reembolsar', () => {
     const component = open(1);
-    component.toggleSelectAll();
+    refundAll(component);
     const line = { order_item_id: 1, quantity: 2, route_return: { min: 0, max: 2 } };
     component.preview.set({ items: [line], total_refund: 100 } as never);
     expect(component.canSubmit()).toBeFalse();
@@ -119,7 +151,7 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
 
   it('QUI-1383: a crédito la respuesta cambia el dinero; sin dinero no deja reembolsar', () => {
     const component = open(1, { payment_form: '2' } as never);
-    component.toggleSelectAll();
+    refundAll(component);
     const line = { order_item_id: 1, quantity: 2, route_return: { min: 0, max: 2 } };
     component.preview.set({ items: [line], total_refund: 0, debt_covered: 100 } as never);
     const load = spyOn(component, 'loadPreview');
@@ -135,36 +167,41 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
 
   it('envía reabastecer para todos los platos seleccionados de un reembolso múltiple', () => {
     const component = open(3);
-    component.toggleSelectAll();
+    refundAll(component);
     const dto = component['buildDto']();
     expect(dto.items).toHaveSize(3);
     expect(dto.items.every((item) => item.inventory_action === 'restock')).toBeTrue();
   });
 
-  it('respeta dar de baja o no devolver cuando el usuario cambia la selección', () => {
+  it('cada producto puede tener su propia decisión', () => {
     const component = open(2);
-    component.toggleSelectAll();
-    component.setInventoryAction(1, 'write_off');
-    component.setInventoryAction(2, 'no_return');
-    component.currentStep.set(1);
-    fixture.detectChanges();
-    expect(component['buildDto']().items.map((item) => item.inventory_action))
-      .toEqual(['write_off', 'no_return']);
+    refundAll(component);
+    component.setPerProduct(true);
+    component.changeItems({ id: 1, patch: { inventoryAction: 'write_off' } });
+    component.changeItems({ id: 2, patch: { decision: 'replace', inventoryAction: 'no_return' } });
+    const { lines, money } = component['buildDecision']();
+    expect(lines.map((line) => [line.decision, line.inventory_action])).toEqual([
+      ['refund', 'write_off'], ['replace', 'no_return'],
+    ]);
+    expect(money?.refund_method).toBe('original_payment');
+    // Solo se cotiza lo que devuelve dinero.
+    expect(component['buildDto']().items.map((item) => item.order_item_id)).toEqual([1]);
   });
 
-  it('reinicia la selección de inventario al abrir otro reembolso', () => {
+  it('al abrir otra devolución no queda nada marcado', () => {
     const component = open(1);
-    component.setInventoryAction(1, 'write_off');
+    refundAll(component);
     fixture.componentRef.setInput('isOpen', false);
     fixture.detectChanges();
     open(2);
-    expect(component.refundItems().map((item) => item.inventoryAction)).toEqual(['restock', 'restock']);
+    expect(component.refundItems().map((item) => item.decision)).toEqual([null, null]);
+    expect(component.isPart()).toBeNull();
     expect(component.selectedItems()).toHaveSize(0);
   });
 
   it('QUI-1368: releer la misma orden con la ventana abierta conserva productos, motivo, notas y paso', () => {
     const component = open(2);
-    component.toggleSelectAll();
+    refundAll(component);
     component.reason.set('Plato frío');
     component.notes = 'Avisar al cliente';
     component.currentStep.set(1);
@@ -186,7 +223,7 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
   describe('QUI-1300 — propina completa, otro valor o ninguna', () => {
     it('con propina, «Devolver completa» viene elegida por defecto y envía tip_mode=full', () => {
       const component = open(1, { tip_amount: '11300.00' } as Partial<Order>);
-      component.toggleSelectAll();
+      refundAll(component);
       expect(component.hasTip()).toBeTrue();
       expect(component.tipMode()).toBe('full');
       expect(component.tipTotal()).toBe(11300);
@@ -197,7 +234,7 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
 
     it('«Otro valor» de $5.000 actualiza el total en vivo, envía tip_mode=amount y avisa que quedan $6.300', () => {
       const component = open(1, { tip_amount: 11300 } as Partial<Order>);
-      component.toggleSelectAll();
+      refundAll(component);
       component.preview.set({
         items: [], subtotal_refund: 56500, tax_refund: 0, shipping_refund: 0,
         tip_total: 11300, tip_already_refunded: 0, tip_pending: 11300,
@@ -220,7 +257,7 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
 
     it('«No devolver propina» quita la propina del total y marca aviso de orden incompleta', () => {
       const component = open(1, { tip_amount: 11300 } as Partial<Order>);
-      component.toggleSelectAll();
+      refundAll(component);
       component.preview.set({
         items: [], subtotal_refund: 113000, tax_refund: 0, shipping_refund: 0,
         tip_total: 11300, tip_already_refunded: 0, tip_pending: 11300,
@@ -314,7 +351,7 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
 
       it('volver al paso 3 con «Otro valor» vacío cotiza sin propina y deja corregir el valor', () => {
         const component = open(1, { tip_amount: 11300 } as Partial<Order>);
-        component.toggleSelectAll();
+        refundAll(component);
         component.preview.set(quote());
         component.selectTipMode('amount');
         component.currentStep.set(1);
@@ -345,7 +382,7 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
 
       it('incluir el envío con un valor que ya no cabe recotiza sin propina y muestra el nuevo tope en el campo', () => {
         const component = open(1, { tip_amount: 11300 } as Partial<Order>);
-        component.toggleSelectAll();
+        refundAll(component);
         component.preview.set(quote({ tip_refundable: 10000 }));
         component.selectTipMode('amount');
         component.onCustomTipChange('8000');
@@ -382,7 +419,7 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
 
       it('un error que no es de propina se muestra con su mensaje y no se reintenta', () => {
         const component = open(1, { tip_amount: 11300 } as Partial<Order>);
-        component.toggleSelectAll();
+        refundAll(component);
         previewRefund.calls.reset();
         previewRefund.and.returnValue(
           throwError(() =>
@@ -404,7 +441,7 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
       jasmine.clock().install();
       try {
         const component = open(1, { tip_amount: 11300 } as Partial<Order>);
-        component.toggleSelectAll();
+        refundAll(component);
         component.preview.set({
           items: [], subtotal_refund: 56500, tax_refund: 0, shipping_refund: 0,
           tip_total: 11300, tip_already_refunded: 0, tip_pending: 11300,
@@ -412,8 +449,8 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
           is_full_refund: false, already_refunded: 0, max_refundable: 124300,
         });
         component.reason.set('Producto equivocado');
-        const createRefund = jasmine.createSpy('createRefund').and.returnValue(new Subject());
-        (TestBed.inject(StoreOrdersService) as unknown as { createRefund: jasmine.Spy }).createRefund =
+        const createRefund = jasmine.createSpy('decideReturn').and.returnValue(new Subject());
+        (TestBed.inject(StoreOrdersService) as unknown as { decideReturn: jasmine.Spy }).decideReturn =
           createRefund;
         component.selectTipMode('amount');
         component.onCustomTipChange('5000');
@@ -432,7 +469,7 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
     describe('QUI-1359 — respuesta de la pasarela', () => {
       const submit = (response: Observable<unknown>) => {
         const component = open(1);
-        component.toggleSelectAll();
+        refundAll(component);
         component.preview.set({
           items: [], subtotal_refund: 56500, tax_refund: 0, shipping_refund: 0,
           tip_total: 0, tip_already_refunded: 0, tip_pending: 0,
@@ -440,8 +477,8 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
           is_full_refund: false, already_refunded: 0, max_refundable: 124300,
         });
         component.reason.set('Producto equivocado');
-        (TestBed.inject(StoreOrdersService) as unknown as { createRefund: jasmine.Spy }).createRefund =
-          jasmine.createSpy('createRefund').and.returnValue(response);
+        (TestBed.inject(StoreOrdersService) as unknown as { decideReturn: jasmine.Spy }).decideReturn =
+          jasmine.createSpy('decideReturn').and.returnValue(response);
         const submitted: Array<string | undefined> = [];
         component.refundSubmitted.subscribe((state) => submitted.push(state));
         const stale = jasmine.createSpy('orderStale');
@@ -451,14 +488,17 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
       };
 
       it('avisa a la orden que la devolución quedó en proceso', () => {
-        const { submitted, stale } = submit(of({ state: 'processing' }));
+        const { submitted, stale } = submit(of({ money_error: null, refunds: [{ state: 'processing' }] }));
         expect(submitted).toEqual(['processing']);
         expect(stale).not.toHaveBeenCalled();
       });
 
       it('avisa a la orden que el dinero salió pero los productos no volvieron', () => {
         const { submitted } = submit(
-          of({ state: 'completed', gateway_response: { stock_pending: true } }),
+          of({
+            money_error: null,
+            refunds: [{ state: 'completed', gateway_response: { stock_pending: true } }],
+          }),
         );
         expect(submitted).toEqual(['stock_pending']);
       });
@@ -534,7 +574,7 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
 
     it('sin propina, la sección no aplica y el pedido no envía campos de propina', () => {
       const component = open(1);
-      component.toggleSelectAll();
+      refundAll(component);
       expect(component.hasTip()).toBeFalse();
       const dto = component['buildDto']();
       expect('include_tip' in dto).toBeFalse();
@@ -572,6 +612,7 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
         amount: 118000, subtotal_refund: 113000, tax_refund: 0, shipping_refund: 0,
         refund_items: [{ id: 1, order_item_id: 1, quantity: 2, refund_amount: 113000 }],
       } as RefundRecord]);
+      options.next(returnOptions([{ id: 1, quantity: 0 }]));
       methods.next({ methods: [], bank_accounts: [] });
       fixture.detectChanges();
       return fixture.componentInstance;
@@ -638,7 +679,7 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
   describe('m5 — con retención, confirmar espera la cotización de la propina elegida', () => {
     it('cambiar a «Otro valor» bloquea confirmar hasta que llega la cotización con esa propina', () => {
       const component = open(1, { tip_amount: 11300 } as Partial<Order>);
-      component.toggleSelectAll();
+      refundAll(component);
       component.preview.set({
         items: [], subtotal_refund: 56500, tax_refund: 0, shipping_refund: 0,
         tip_total: 11300, tip_already_refunded: 0, tip_pending: 11300,
@@ -725,12 +766,14 @@ describe('OrderRefundModalComponent — plantilla real (QUI-1300)', () => {
   // Respuestas asíncronas, como el HTTP real: con `of(...)` la carga correría
   // dentro del `effect` de apertura y lo volvería a disparar sin fin.
   let refunds: Subject<RefundRecord[]>;
+  let options: Subject<ReturnOptions>;
   let methods: Subject<unknown>;
   let locations: Subject<unknown>;
 
   beforeEach(async () => {
     previewRefund = jasmine.createSpy('previewRefund');
     refunds = new Subject<RefundRecord[]>();
+    options = new Subject<ReturnOptions>();
     methods = new Subject<unknown>();
     locations = new Subject<unknown>();
     await TestBed.configureTestingModule({
@@ -739,6 +782,7 @@ describe('OrderRefundModalComponent — plantilla real (QUI-1300)', () => {
         provideZonelessChangeDetection(),
         { provide: StoreOrdersService, useValue: {
           getOrderRefunds: () => refunds,
+          getReturnOptions: () => options,
           getAvailableRefundMethods: () => methods,
           previewRefund,
         } },
@@ -777,6 +821,7 @@ describe('OrderRefundModalComponent — plantilla real (QUI-1300)', () => {
       amount: 118000, subtotal_refund: 113000, tax_refund: 0, shipping_refund: 0,
       refund_items: [{ id: 1, order_item_id: 1, quantity: 2, refund_amount: 113000 }],
     } as RefundRecord]);
+    options.next(returnOptions([{ id: 1, quantity: 0 }]));
     methods.next({ methods: [
       { value: 'cash', label: 'Efectivo', icon: 'banknote', available: true },
     ], bank_accounts: [] });
