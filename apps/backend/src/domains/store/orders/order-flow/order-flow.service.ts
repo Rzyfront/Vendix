@@ -14,6 +14,11 @@ import { assertComboRestockSupported } from './utils/combo-restock.util';
 import { assertNotLodgingFolioOrder } from '../shared/lodging-folio-policy';
 import { activeStopWhere } from '../../dispatch-routes/utils/active-stop';
 import {
+  loadReturnRefunds,
+  refundsByReturn,
+  returnDebtCents,
+} from '../../dispatch-routes/undelivered-returns/undelivered-return-money.util';
+import {
   assertNoActiveFinancialSplit,
   isFinancialSplitSettled,
 } from '../shared/financial-split-policy';
@@ -14386,8 +14391,8 @@ export class OrderFlowService {
    * devolver: Vendix no mueve dinero.
    *
    * Una sola vez por nota: `debt_applied_amount` se escribe con la orden
-   * bloqueada y en la misma transacción. Devuelve lo descontado, o `null` si no
-   * había nada por aplicar.
+   * bloqueada y en la misma transacción. Lo que ya se reembolsó de esas unidades
+   * no se descuenta. Devuelve lo descontado, o `null` si no había nada por aplicar.
    */
   async applyReturnCreditNote(creditNoteId: number, storeId: number): Promise<number | null> {
     const link = await this.prisma.withoutScope().dispatch_return_resolutions.findFirst({
@@ -14426,7 +14431,17 @@ export class OrderFlowService {
       const is_open_credit =
         order?.payment_form === '2' && !['cancelled', 'refunded'].includes(state);
       const balanceCents = is_open_credit ? Math.max(toCents(order.remaining_balance), 0) : 0;
-      const cents = Math.min(toCents(credit_note.total_amount), balanceCents);
+      // Lo que ya se le devolvió en dinero de estas unidades no baja la deuda.
+      const refunded = is_open_credit
+        ? await this.refundedOfNotedReturn(tx, orderId, storeId, link.return_dispatch_note.id)
+        : 0;
+      // Un reembolso en trámite puede fallar: se aplica cuando quede resuelto.
+      if (refunded === null) return null;
+      const cents = returnDebtCents({
+        note: toCents(credit_note.total_amount),
+        refunded: toCents(refunded),
+        balance: balanceCents,
+      });
       if (cents > 0) {
         await this.reduceInstallmentsInTx(tx, orderId, cents);
         await tx.orders.update({
@@ -14487,6 +14502,45 @@ export class OrderFlowService {
       }
     }
     return fromCents(outcome.cents);
+  }
+
+  /**
+   * Lo reembolsado de una devolución de ruta con nota, contando antes las que ya
+   * bajaron la deuda. `null` = depende de un reembolso que no ha terminado.
+   */
+  private async refundedOfNotedReturn(
+    tx: Prisma.TransactionClient,
+    orderId: number,
+    storeId: number,
+    returnId: number,
+  ): Promise<number | null> {
+    const { returns, refunds } = await loadReturnRefunds(tx, {
+      store_id: storeId,
+      order_id: orderId,
+    });
+    const noted = returns.filter(
+      (row) => !row.is_unpaid && (row.id === returnId || row.debt_applied != null),
+    );
+    const amountOf = (rows: typeof refunds) =>
+      refundsByReturn(rows, noted).get(returnId)?.amount ?? 0;
+    const settled = amountOf(refunds.filter((refund) => refund.state === 'completed'));
+    return amountOf(refunds) === settled ? settled : null;
+  }
+
+  /** Al terminar un reembolso se aplican las notas de entrega que lo esperaban. */
+  async applyWaitingReturnCreditNotes(orderId: number, storeId: number): Promise<void> {
+    const waiting = await this.prisma.withoutScope().dispatch_return_resolutions.findMany({
+      where: {
+        debt_applied_amount: null,
+        credit_note: { is: { store_id: storeId, status: 'accepted' } },
+        return_dispatch_note: { related_dispatch: { is: { order_id: orderId } } },
+      },
+      orderBy: { id: 'asc' },
+      select: { credit_note_id: true },
+    });
+    for (const row of waiting) {
+      if (row.credit_note_id) await this.applyReturnCreditNote(row.credit_note_id, storeId);
+    }
   }
 
   /** Las cuotas se pagan de la primera en adelante: el descuento va desde la última. */

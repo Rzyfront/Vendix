@@ -1,3 +1,11 @@
+import type { Prisma } from '@prisma/client';
+import {
+  OPEN_RETURN_NOTE_WHERE,
+  REFUND_NOTES_SELECT,
+} from '../../invoicing/credit-notes/undelivered-return.util';
+import { VOID_REFUND_STATES } from '../../invoicing/utils/order-kept-lines.util';
+import { ORDER_ROUTE_RETURNS, orderLineOf, paidReturnIds } from '../utils/route-returned-units.util';
+
 const cents = (value: unknown): number => Math.round(Number(value ?? 0) * 100);
 
 export interface ReturnMoneyInput {
@@ -7,8 +15,6 @@ export interface ReturnMoneyInput {
     /** Lo que se debe hoy: una nota ya aplicada a la deuda no está aquí. */
     remaining_balance: unknown;
     paid: unknown;
-    /** Lo ya reembolsado de estas mismas unidades (`refundedOfReturns`). */
-    refunded: unknown;
   };
   rows: ReadonlyArray<{
     id: number;
@@ -17,7 +23,22 @@ export interface ReturnMoneyInput {
     has_note: boolean;
     /** Lo que la nota ya bajó de la deuda; `null` = todavía nada. */
     debt_applied: number | null;
+    /** Lo ya reembolsado de estas mismas unidades (`refundsByReturn`). */
+    refunded?: number;
   }>;
+}
+
+/**
+ * Cuánto baja la deuda con la nota de una devolución, en centavos. Lo que ya se
+ * le devolvió en dinero no se descuenta otra vez: el reembolso no toca la deuda,
+ * así que el cliente recuperaría lo mismo dos veces.
+ */
+export function returnDebtCents(input: {
+  note: number;
+  refunded: number;
+  balance: number;
+}): number {
+  return Math.max(0, Math.min(input.note - input.refunded, input.balance));
 }
 
 export interface ReturnMoney {
@@ -34,7 +55,8 @@ export interface ReturnMoney {
  */
 export function planReturnMoney(input: ReturnMoneyInput): Map<number, ReturnMoney> {
   const { order } = input;
-  const net_paid = cents(order.paid) - cents(order.refunded);
+  const net_paid =
+    cents(order.paid) - input.rows.reduce((sum, row) => sum + cents(row.refunded), 0);
   const result = new Map<number, ReturnMoney>();
   let debt_left = order.is_credit ? Math.max(0, cents(order.remaining_balance)) : 0;
   let noted = 0;
@@ -49,7 +71,7 @@ export function planReturnMoney(input: ReturnMoneyInput): Map<number, ReturnMone
     if (order.is_credit) {
       if (row.debt_applied != null) debt = cents(row.debt_applied);
       else {
-        debt = Math.min(total, debt_left);
+        debt = returnDebtCents({ note: total, refunded: cents(row.refunded), balance: debt_left });
         debt_left -= debt;
       }
     }
@@ -64,49 +86,254 @@ export function planReturnMoney(input: ReturnMoneyInput): Map<number, ReturnMone
   return result;
 }
 
+export interface RefundOfOrder {
+  id: number;
+  state?: string;
+  created_at: Date | null;
+  amount: unknown;
+  /** Vacíos en un reembolso solo de propina. */
+  subtotal_refund?: unknown;
+  tax_refund?: unknown;
+  refund_items: ReadonlyArray<{
+    order_item_id: number;
+    quantity: unknown;
+    refund_amount: unknown;
+  }>;
+  /** Notas vivas que nacieron de este reembolso. */
+  invoices?: ReadonlyArray<{ id: number }>;
+  /** Lo que la persona dijo de él al hacer otra nota. */
+  credit_note_answers?: ReadonlyArray<{ credit_note_id: number; is_included: boolean }>;
+}
+
+export interface RefundableReturn {
+  id: number;
+  settled_at: Date | null;
+  /** Nota viva que descuenta estas unidades. */
+  note_id: number | null;
+  /** Valor de la nota, hecha o propuesta; `null` = no se sabe. */
+  total: number | null;
+  /** Lo que la nota ya bajó de la deuda: eso no se devuelve en dinero. */
+  debt_applied: number | null;
+  items: ReadonlyArray<{ order_item_id: number | null; quantity: number }>;
+}
+
+interface OpenReturn {
+  row: RefundableReturn;
+  /** Dinero que todavía se puede devolver por ella, en centavos. */
+  room: number;
+  refunded: number;
+  items: Array<{ order_item_id: number | null; quantity: number }>;
+}
+
 /**
- * Cuánto se reembolsó de lo que volvió por la ruta. Un reembolso posterior cubre
- * primero esas unidades; el de otros productos no cuenta, y uno sin detalle sí.
+ * Reparte los reembolsos entre lo que volvió por la ruta. Un reembolso posterior
+ * a la entrega cubre primero esas unidades (la misma convención del inventario),
+ * y primero las de una nota que ya bajó la deuda. Si tiene su propia nota
+ * crédito, cubre unidades pero su dinero no es de estas devoluciones.
  */
-export function refundedOfReturns(
-  refunds: ReadonlyArray<{
-    created_at: Date | null;
-    amount: unknown;
-    refund_items: ReadonlyArray<{
-      order_item_id: number;
-      quantity: unknown;
-      refund_amount: unknown;
-    }>;
-  }>,
-  returns: ReadonlyArray<{
-    settled_at: Date | null;
-    items: ReadonlyArray<{ order_item_id: number | null; quantity: number }>;
-  }>,
-): number {
-  let refunded = 0;
-  const left = returns.map((row) => ({ ...row, items: row.items.map((item) => ({ ...item })) }));
+function openReturns(
+  refunds: readonly RefundOfOrder[],
+  returns: readonly RefundableReturn[],
+): OpenReturn[] {
+  const rank = (row: RefundableReturn) =>
+    row.debt_applied != null ? 0 : row.note_id != null ? 1 : 2;
+  const open: OpenReturn[] = [...returns]
+    .sort((a, b) => rank(a) - rank(b))
+    .map((row) => ({
+      row,
+      room:
+        row.total == null
+          ? Number.POSITIVE_INFINITY
+          : Math.max(0, cents(row.total) - cents(row.debt_applied)),
+      refunded: 0,
+      items: row.items.map((item) => ({ ...item })),
+    }));
+  const note_ids = new Set(returns.flatMap((row) => row.note_id ?? []));
+
   for (const refund of refunds) {
-    const after = left.filter(
-      (row) => row.settled_at && refund.created_at && refund.created_at > row.settled_at,
+    const answers = refund.credit_note_answers ?? [];
+    const documented = [
+      ...(refund.invoices ?? []).map((note) => note.id),
+      ...answers.filter((answer) => answer.is_included).map((answer) => answer.credit_note_id),
+    ];
+    const own = documented.filter((id) => note_ids.has(id));
+    const denied = answers
+      .filter((answer) => !answer.is_included)
+      .map((answer) => answer.credit_note_id);
+    const candidates = open.filter(({ row }) =>
+      own.length
+        ? row.note_id != null && own.includes(row.note_id)
+        : !!row.settled_at &&
+          !!refund.created_at &&
+          refund.created_at > row.settled_at &&
+          !(row.note_id != null && denied.includes(row.note_id)),
     );
-    if (after.length === 0) continue;
+    const has_other_note = documented.length > 0 && own.length === 0;
+    const take = (target: OpenReturn, wanted: number): number => {
+      const amount = Math.max(0, Math.min(wanted, target.room));
+      target.room -= amount;
+      target.refunded += amount;
+      return amount;
+    };
+
     if (refund.refund_items.length === 0) {
-      refunded += cents(refund.amount);
+      if (has_other_note) continue;
+      let money =
+        refund.subtotal_refund == null
+          ? cents(refund.amount)
+          : cents(refund.subtotal_refund) + cents(refund.tax_refund);
+      for (const target of candidates) money -= take(target, money);
       continue;
     }
     for (const line of refund.refund_items) {
-      const quantity = Number(line.quantity);
-      let open = quantity;
-      for (const item of after.flatMap((row) => row.items)) {
-        if (item.order_item_id !== line.order_item_id || open <= 0) continue;
-        const units = Math.min(item.quantity, open);
-        item.quantity -= units;
-        open -= units;
-      }
-      if (quantity > 0) {
-        refunded += Math.round((cents(line.refund_amount) * (quantity - open)) / quantity);
+      let units = Number(line.quantity);
+      let money = cents(line.refund_amount);
+      for (const target of candidates) {
+        for (const item of target.items) {
+          if (item.order_item_id !== line.order_item_id || units <= 0) continue;
+          const covered = Math.min(item.quantity, units);
+          if (covered <= 0) continue;
+          if (!has_other_note) {
+            money -= take(target, Math.round((money * covered) / units));
+          }
+          item.quantity -= covered;
+          units -= covered;
+        }
       }
     }
   }
-  return refunded / 100;
+  return open;
+}
+
+/** Cuánto se reembolsó de cada devolución y si ya se reembolsaron todas sus unidades. */
+export function refundsByReturn(
+  refunds: readonly RefundOfOrder[],
+  returns: readonly RefundableReturn[],
+): Map<number, { amount: number; is_whole: boolean }> {
+  return new Map(
+    openReturns(refunds, returns).map(({ row, refunded, items }) => [
+      row.id,
+      {
+        amount: refunded / 100,
+        is_whole: items.length > 0 && items.every((item) => item.quantity <= 0),
+      },
+    ]),
+  );
+}
+
+/**
+ * Cuánto dinero sale de verdad por cada línea de un reembolso nuevo: lo que una
+ * nota ya bajó de la deuda no se devuelve también en dinero.
+ */
+export function refundableAfterNotes(
+  refunds: readonly RefundOfOrder[],
+  returns: readonly RefundableReturn[],
+  lines: ReadonlyArray<{ order_item_id: number; quantity: number; amount: number }>,
+): number[] {
+  const open = openReturns(refunds, returns);
+  return lines.map((line) => {
+    const full = cents(line.amount);
+    let left = Number(line.quantity);
+    let reduced = 0;
+    for (const target of open) {
+      for (const item of target.items) {
+        if (item.order_item_id !== line.order_item_id || left <= 0) continue;
+        const covered = Math.min(item.quantity, left);
+        if (covered <= 0) continue;
+        const share = Math.round((full * covered) / Number(line.quantity));
+        const paid = Math.min(share, target.room);
+        reduced += share - paid;
+        target.room -= paid;
+        item.quantity -= covered;
+        left -= covered;
+      }
+    }
+    return (full - reduced) / 100;
+  });
+}
+
+export const REFUND_OF_ORDER_SELECT = {
+  id: true,
+  state: true,
+  created_at: true,
+  amount: true,
+  subtotal_refund: true,
+  tax_refund: true,
+  refund_items: { select: { order_item_id: true, quantity: true, refund_amount: true } },
+  ...REFUND_NOTES_SELECT,
+} satisfies Prisma.refundsSelect;
+
+export interface OrderReturn extends RefundableReturn {
+  /** «Solo lo entregado»: el cliente nunca pagó esas unidades. */
+  is_unpaid: boolean;
+}
+
+/** Reembolsos vivos de una orden y lo que volvió de ella por la ruta, con su nota. */
+export async function loadReturnRefunds(
+  db: Pick<Prisma.TransactionClient, 'orders' | 'refunds' | 'dispatch_route_stops'>,
+  input: { store_id: number; order_id: number },
+): Promise<{ returns: OrderReturn[]; refunds: RefundOfOrder[] }> {
+  const order = await db.orders.findFirst({
+    where: { id: input.order_id, store_id: input.store_id },
+    select: {
+      dispatch_notes: ORDER_ROUTE_RETURNS,
+      order_items: { select: { id: true, product_id: true, product_variant_id: true } },
+    },
+  });
+  const stops = (order?.dispatch_notes ?? [])
+    .flatMap((note) => note.dispatch_route_stops)
+    .filter((stop) => ['confirmed', 'received'].includes(stop.return_dispatch_note?.status ?? ''));
+  if (!order || stops.length === 0) return { returns: [], refunds: [] };
+  const [refunds, noted] = await Promise.all([
+    db.refunds.findMany({
+      where: { order_id: input.order_id, state: { notIn: [...VOID_REFUND_STATES] } },
+      orderBy: { id: 'asc' },
+      select: REFUND_OF_ORDER_SELECT,
+    }),
+    db.dispatch_route_stops.findMany({
+      where: {
+        route: { store_id: input.store_id },
+        return_dispatch_note_id: { in: stops.map((stop) => stop.return_dispatch_note!.id) },
+        return_dispatch_note: {
+          return_resolution: { is: { credit_note: { is: OPEN_RETURN_NOTE_WHERE } } },
+        },
+      },
+      select: {
+        return_dispatch_note_id: true,
+        return_dispatch_note: {
+          select: {
+            return_resolution: {
+              select: {
+                credit_note_id: true,
+                debt_applied_amount: true,
+                credit_note: { select: { total_amount: true } },
+              },
+            },
+          },
+        },
+      },
+    }),
+  ]);
+  const paid_ids = paidReturnIds(order);
+  return {
+    refunds,
+    returns: stops.map((stop) => {
+      const note = stop.return_dispatch_note!;
+      const resolution = noted.find((row) => row.return_dispatch_note_id === note.id)
+        ?.return_dispatch_note?.return_resolution;
+      return {
+        id: note.id,
+        settled_at: stop.settled_at,
+        is_unpaid: stop.partial_collection_mode === 'delivered_only' && !paid_ids.has(note.id),
+        note_id: resolution?.credit_note_id ?? null,
+        total: resolution?.credit_note ? Number(resolution.credit_note.total_amount) : null,
+        debt_applied:
+          resolution?.debt_applied_amount == null ? null : Number(resolution.debt_applied_amount),
+        items: note.dispatch_note_items.map((item) => ({
+          order_item_id: orderLineOf(item, order.order_items),
+          quantity: Number(item.dispatched_quantity),
+        })),
+      };
+    }),
+  };
 }

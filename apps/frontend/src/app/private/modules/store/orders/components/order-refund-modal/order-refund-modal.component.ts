@@ -504,6 +504,12 @@ interface RefundItemState {
               }
             </div>
 
+            @if (preview()!.debt_covered; as covered) {
+              <p class="text-xs text-text-secondary" data-testid="refund-debt-covered">
+                La nota crédito ya bajó {{ covered | currency }} de la deuda por lo que no se entregó. Solo se devuelve el resto.
+              </p>
+            }
+
             @if (isTipOnlyRefund()) {
               <p class="text-xs text-text-secondary">
                 Reembolso solo de propina: no incluye productos.

@@ -206,7 +206,7 @@ const NO_INVOICE_PERMISSION = 'La nota crédito la crea alguien con permiso de f
                   }
                   @case ('refund_due') {
                     <p class="text-sm text-text-primary" data-testid="undelivered-refund-due">
-                      Devuélvele {{ row.refund_due | currency }} al cliente y registra el reembolso en la orden.
+                      Devuélvele {{ row.refund_due | currency }} al cliente. Al registrar el reembolso en la orden, marca {{ row.products }}: el valor ya sale calculado.
                     </p>
                   }
                   @case ('replacement_open') {

@@ -103,6 +103,7 @@ export type ReturnReplacementBlockCode =
   | 'return_not_active'
   | 'already_replaced'
   | 'credited'
+  | 'refunded'
   | 'no_original_order';
 
 export type ReturnReplacementRole = 'original' | 'return' | 'replacement';
@@ -149,6 +150,7 @@ export const RETURN_REPLACEMENT_MESSAGES: Record<
     'La devolución está anulada o en borrador: no se puede reusar para la reposición.',
   already_replaced: 'Esta devolución ya tiene un envío de reposición.',
   credited: 'Estos productos ya se descontaron de la factura con una nota crédito.',
+  refunded: 'El dinero de estos productos ya se le devolvió al cliente con un reembolso.',
   no_original_order:
     'La remisión original no pertenece a una orden: elija otro destino para la reposición.',
 };
@@ -174,6 +176,8 @@ export interface ReturnReplacementRuleInput {
   active_replacement_order?: ReturnReplacementOrderRef | null;
   /** QUI-1383: a live credit note already took these units off the invoice. */
   credited?: boolean;
+  /** QUI-1383: the customer already got the money of all these units back. */
+  refunded?: boolean;
 }
 
 /**
@@ -203,6 +207,7 @@ export function evaluateReturnReplacement(
     return block('already_replaced');
   }
   if (input.credited) return block('credited');
+  if (input.refunded) return block('refunded');
   return { can_create: true, blocked_reason: null };
 }
 

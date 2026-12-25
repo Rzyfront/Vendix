@@ -6779,10 +6779,11 @@ export class OrderDetailsPageComponent {
       });
   }
 
-  /** QUI-1383: solo una orden que salió en ruta puede tener una entrega parcial. */
-  readonly hasRouteStops = computed(() =>
-    this.dispatchNotes().some((note) => !!note.dispatch_route_stops?.length),
-  );
+  /**
+   * QUI-1383: la tarjeta lee lo pendiente y se oculta sola si no hay nada. No
+   * depende de las remisiones: quien solo factura no las puede leer.
+   */
+  readonly showsUndeliveredReturns = this.menuFilter.industryAllowsModule('orders_dispatch_routes');
 
   onUndeliveredReturnChanged(): void {
     this.refreshOrder();

@@ -32,6 +32,18 @@ export const OPEN_RETURN_NOTE_WHERE = {
   status: { notIn: ['cancelled', 'voided'] },
 } satisfies Prisma.invoicesWhereInput;
 
+/** Notas vivas que documentan un reembolso: la suya o una hecha a mano que lo incluye. */
+export const REFUND_NOTES_SELECT = {
+  invoices: {
+    where: { invoice_type: 'credit_note', ...OPEN_RETURN_NOTE_WHERE },
+    select: { id: true },
+  },
+  credit_note_answers: {
+    where: { credit_note: { is: OPEN_RETURN_NOTE_WHERE } },
+    select: { credit_note_id: true, is_included: true },
+  },
+} satisfies Prisma.refundsSelect;
+
 const STOP_SELECT = {
   id: true,
   settled_at: true,
@@ -119,10 +131,12 @@ export interface PlanReturn {
 
 export interface UndeliveredPlan {
   invoice_id: number;
-  /** Vacío = otra nota ya las descuenta (`open_note_id`). */
+  /** Vacío = otra nota ya las descuenta (`open_note_id` o `is_credited`). */
   lines: Array<{ source_invoice_item_id: number; quantity: number }>;
   /** Nota sin aceptar, hecha por otro camino, que ya lleva todo lo que volvió. */
   open_note_id?: number;
+  /** Notas aceptadas, hechas por otro camino, ya descontaron todo lo que volvió. */
+  is_credited?: boolean;
 }
 
 const units = (value: number): number => Math.round(value * 10_000) / 10_000;
@@ -256,7 +270,11 @@ export function planUndeliveredReturns(input: {
               source_invoice_item_id,
               quantity,
             })),
-            ...(total <= 0 && open_note_id != null ? { open_note_id } : {}),
+            ...(total <= 0 && open_note_id != null
+              ? { open_note_id }
+              : total <= 0 && [...spent.keys()].some((key) => key.startsWith('credit:'))
+                ? { is_credited: true }
+                : {}),
           },
         };
       }
@@ -264,7 +282,7 @@ export function planUndeliveredReturns(input: {
 
     if (!best) continue;
     for (const [key, amount] of best.used) used.set(key, (used.get(key) ?? 0) + amount);
-    if (best.total <= 0 && best.plan.open_note_id == null) continue;
+    if (best.total <= 0 && best.plan.open_note_id == null && !best.plan.is_credited) continue;
     for (const line of best.plan.lines) {
       available.set(
         line.source_invoice_item_id,
@@ -288,6 +306,8 @@ export interface UndeliveredReturn {
   dispatch_number: string;
   status: string;
   uncollected: boolean;
+  /** «Solo lo entregado» y sin abono que lo cubra: un reembolso no es de aquí. */
+  is_unpaid: boolean;
   settled_at: Date | null;
   route: { id: number; route_number: string };
   /** Remisión original. */
@@ -303,6 +323,8 @@ export interface UndeliveredReturn {
    * ya lleva estas unidades: no se propone otra.
    */
   other_note: ReturnNote | null;
+  /** Notas aceptadas hechas por otro camino ya la descontaron completa. */
+  is_credited: boolean;
   /** Ya se le envió otra vez al cliente sin cobrarlo (o va en camino). */
   replaced: boolean;
   /** Lo que falta descontar de la factura; `null` = nada que decidir. */
@@ -361,6 +383,7 @@ export async function loadUndeliveredReturns(
             product_id: true,
             product_variant_id: true,
             product_name: true,
+            variant_attributes: true,
             total_price: true,
           },
         },
@@ -480,6 +503,7 @@ export async function loadUndeliveredReturns(
         dispatch_number: ret.dispatch_number,
         status: ret.status,
         uncollected: stop.partial_collection_mode === 'delivered_only',
+        is_unpaid: stop.partial_collection_mode === 'delivered_only' && !paid_ids.has(ret.id),
         settled_at: stop.settled_at,
         route: stop.route,
         dispatch_note: {
@@ -492,7 +516,9 @@ export async function loadUndeliveredReturns(
           const line = order.order_items.find((row) => row.id === order_item_id);
           return {
             order_item_id,
-            product_name: line?.product_name ?? item.product.name,
+            product_name: [line?.product_name ?? item.product.name, line?.variant_attributes]
+              .filter(Boolean)
+              .join(' · '),
             quantity: Number(item.dispatched_quantity),
           };
         }),
@@ -505,6 +531,7 @@ export async function loadUndeliveredReturns(
               .get(plan.invoice_id)
               ?.notes.find((note) => note.id === plan.open_note_id)) ||
           null,
+        is_credited: !!plan?.is_credited,
         replaced: replaced.has(ret.id),
         proposal:
           plan?.lines.length && invoice

@@ -2868,7 +2868,7 @@
           }
 
           <!-- QUI-1383: lo que volvió de una entrega parcial ya facturada. -->
-          @if (hasRouteStops()) {
+          @if (showsUndeliveredReturns) {
             <app-undelivered-returns
               class="od-o-flow"
               [orderId]="order()?.id ?? null"

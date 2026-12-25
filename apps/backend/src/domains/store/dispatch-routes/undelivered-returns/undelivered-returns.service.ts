@@ -15,7 +15,11 @@ import { VOID_REFUND_STATES } from '../../invoicing/utils/order-kept-lines.util'
 import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
 import { getSettledOrderAmount } from '../../payments/services/payment-validator.service';
 import { creditPaidAmount } from '../../payments/utils/order-balance-sync.util';
-import { planReturnMoney, refundedOfReturns } from './undelivered-return-money.util';
+import {
+  REFUND_OF_ORDER_SELECT,
+  planReturnMoney,
+  refundsByReturn,
+} from './undelivered-return-money.util';
 
 export type UndeliveredReturnStatus =
   /** Nadie ha decidido. */
@@ -199,13 +203,7 @@ export class UndeliveredReturnsService {
         refunds: {
           where: { state: { notIn: [...VOID_REFUND_STATES] } },
           orderBy: { id: 'asc' },
-          select: {
-            amount: true,
-            created_at: true,
-            refund_items: {
-              select: { order_item_id: true, quantity: true, refund_amount: true },
-            },
-          },
+          select: REFUND_OF_ORDER_SELECT,
         },
       },
     });
@@ -220,6 +218,40 @@ export class UndeliveredReturnsService {
       const is_credit = order.payment_form === '2';
       // Una nota que lleva varias devoluciones cuenta una vez en el dinero.
       const counted = new Set<number>();
+      const values = own.map(({ row, preview }) => {
+        const note = row.credit_note ?? row.other_note;
+        const is_repeated = !!note && counted.has(note.id);
+        if (note) counted.add(note.id);
+        return {
+          row,
+          note,
+          total: is_repeated
+            ? null
+            : note
+              ? Number(note.total_amount)
+              : (preview?.total_amount ?? null),
+          // La deuda solo baja con la nota de la devolución.
+          debt_applied: row.other_note
+            ? 0
+            : row.debt_applied_amount == null
+              ? null
+              : Number(row.debt_applied_amount),
+        };
+      });
+      // Lo que se repuso o nunca se pagó no es lo que cubre un reembolso.
+      const refunded = refundsByReturn(
+        order.refunds,
+        values
+          .filter(({ row }) => !row.replaced && !row.is_unpaid)
+          .map(({ row, note, total, debt_applied }) => ({
+            id: row.id,
+            settled_at: row.settled_at,
+            note_id: note?.id ?? null,
+            total,
+            debt_applied,
+            items: row.items,
+          })),
+      );
       const money = planReturnMoney({
         order: {
           is_credit,
@@ -229,27 +261,14 @@ export class UndeliveredReturnsService {
           paid: is_credit
             ? await creditPaidAmount(this.prisma as unknown as Prisma.TransactionClient, order)
             : getSettledOrderAmount(order),
-          refunded: refundedOfReturns(
-            order.refunds,
-            own.map(({ row }) => row),
-          ),
         },
-        rows: own.map(({ row, preview }) => {
-          const note = row.credit_note ?? row.other_note;
-          const is_repeated = !!note && counted.has(note.id);
-          if (note) counted.add(note.id);
-          return {
-            id: row.id,
-            total: is_repeated ? null : note ? Number(note.total_amount) : (preview?.total_amount ?? null),
-            has_note: !!note,
-            // La deuda solo baja con la nota de la devolución.
-            debt_applied: row.other_note
-              ? 0
-              : row.debt_applied_amount == null
-                ? null
-                : Number(row.debt_applied_amount),
-          };
-        }),
+        rows: values.map(({ row, note, total, debt_applied }) => ({
+          id: row.id,
+          total,
+          has_note: !!note,
+          debt_applied,
+          refunded: refunded.get(row.id)?.amount ?? 0,
+        })),
       });
 
       for (const { row, preview } of own) {
@@ -270,7 +289,6 @@ export class UndeliveredReturnsService {
         const total = note
           ? Number(note.total_amount)
           : (preview?.total_amount ?? null);
-        const refunded = refundedOfReturns(order.refunds, [row]);
         const accepted = row.proposal?.invoice.status === 'accepted';
         views.push({
           id: row.id,
@@ -305,9 +323,7 @@ export class UndeliveredReturnsService {
           can_replace:
             !note &&
             !row.replaced &&
-            !!replacement?.destinations.standalone.available &&
-            // Con el dinero ya devuelto, reponer gratis sería regalar el producto.
-            !(refunded > 0 && refunded >= (total ?? 0) - 0.05),
+            !!replacement?.destinations.standalone.available,
         });
       }
     }

@@ -11,6 +11,7 @@ import { CreditNotesService } from '../../invoicing/credit-notes/credit-notes.se
 import { InvoiceCalculatorService } from '../../invoicing/services/invoice-calculator.service';
 import { ReturnCreditNoteAcceptedListener } from '../../orders/order-flow/listeners/return-credit-note-accepted.listener';
 import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
+import { RefundCalculationService } from '../../orders/order-flow/services/refund-calculation.service';
 import { OrderHistoryService } from '../../orders/order-history/order-history.service';
 import { UndeliveredReturnsService } from './undelivered-returns.service';
 
@@ -60,7 +61,9 @@ describeDestructiveE2E('Entregas parciales facturadas contra Postgres real (QUI-
     prisma,
     new DispatchNumberGenerator(prisma),
     {} as never,
+    new CreditNoteBalanceService(prisma),
   );
+  const refundMath = new RefundCalculationService(prisma);
   const service = new UndeliveredReturnsService(prisma, creditNotes, replacements, orderFlow);
   const listener = new ReturnCreditNoteAcceptedListener(orderFlow, {
     runInStoreContext: (_id: number, fn: () => Promise<unknown>) => fn(),
@@ -122,6 +125,9 @@ describeDestructiveE2E('Entregas parciales facturadas contra Postgres real (QUI-
               quantity: 5,
               unit_price: 100,
               total_price: 500,
+              order_item_taxes: {
+                create: [{ tax_name: 'IVA 19%', tax_type: 'iva', tax_rate: 0.19, tax_amount: 95 }],
+              },
             },
           ],
         },
@@ -359,17 +365,35 @@ describeDestructiveE2E('Entregas parciales facturadas contra Postgres real (QUI-
       },
     });
   };
-  const refundTwo = async (s: Sale) => {
+  const refundTwo = (s: Sale) => refundUnits(s, 2);
+  const refundUnits = async (
+    s: Sale,
+    quantity: number,
+    amount = quantity * 119,
+    state: 'completed' | 'processing' = 'completed',
+  ) => {
     const item = await db.order_items.findFirstOrThrow({ where: { order_id: s.orderId } });
     return db.refunds.create({
       data: {
         order_id: s.orderId,
-        amount: 238,
-        state: 'completed',
-        refund_items: { create: [{ order_item_id: item.id, quantity: 2, refund_amount: 238 }] },
+        amount,
+        state,
+        refund_items: { create: [{ order_item_id: item.id, quantity, refund_amount: amount }] },
       },
       include: { refund_items: true },
     });
+  };
+  /** Lo que el formulario de reembolso ofrece por esas unidades. */
+  const quote = async (s: Sale, quantity: number) => {
+    const item = await db.order_items.findFirstOrThrow({ where: { order_id: s.orderId } });
+    return asStaff(s, () =>
+      refundMath.calculate({
+        order_id: s.orderId,
+        items: [{ order_item_id: item.id, quantity, inventory_action: 'no_return' }],
+        include_shipping: false,
+        include_pending_states: true,
+      }),
+    );
   };
   /** Abono desde Cuentas por cobrar: no deja fila en `payments`. */
   const abono = async (s: Sale, amount: number) => {
@@ -732,6 +756,103 @@ describeDestructiveE2E('Entregas parciales facturadas contra Postgres real (QUI-
     await accept(s, (await createNote(s)).id);
     expect((await list(s))[0]).toMatchObject({ status: 'refund_due', refund_due: 43 });
   });
+
+  it('el reembolso ofrece justo lo que falta devolver y deja el caso resuelto', async () => {
+    const s = await sale({ credit: true });
+    await abono(s, 400);
+    expect((await quote(s, 2)).total_refund).toBe(238);
+    await accept(s, (await createNote(s)).id);
+    const offered = await quote(s, 2);
+    expect(offered).toMatchObject({ total_refund: 43, cash_refund: 43, debt_covered: 195 });
+    expect(offered.subtotal_refund + offered.tax_refund).toBeCloseTo(43, 2);
+    // Una entregada que también devuelve sí vale completa.
+    expect((await quote(s, 3)).total_refund).toBe(162);
+    await refundUnits(s, 2, 43);
+    expect(await list(s)).toEqual([]);
+    expect((await debt(s)).order).toBe(0);
+    expect((await quote(s, 1)).total_refund).toBe(119);
+  });
+
+  it('si la nota ya bajó toda la deuda, no hay dinero por devolver', async () => {
+    const s = await sale({ credit: true });
+    await abono(s, 300);
+    await accept(s, (await createNote(s)).id);
+    expect((await debt(s)).order).toBe(57);
+    await expect(quote(s, 2)).rejects.toMatchObject({ errorCode: 'REF_VALIDATE_001' });
+  });
+
+  it.each([
+    ['antes de la nota', 'reembolso', 2, 195],
+    ['con la nota en borrador', 'nota', 2, 195],
+    ['de una sola unidad', 'reembolso', 1, 76],
+  ] as const)(
+    'a crédito, un reembolso %s no baja otra vez la deuda',
+    async (_name, first, units, expected) => {
+      const s = await sale({ credit: true });
+      await abono(s, 400);
+      let note: Awaited<ReturnType<typeof createNote>>;
+      if (first === 'nota') {
+        note = await createNote(s);
+        await refundUnits(s, units);
+      } else {
+        await refundUnits(s, units);
+        expect((await list(s))[0]).toMatchObject({
+          status: 'pending',
+          debt_reduction: 195 - expected,
+          refund_due: 0,
+        });
+        note = await createNote(s);
+      }
+      await accept(s, note.id);
+      await accept(s, note.id);
+      expect(await debt(s)).toMatchObject({ order: expected, receivable: expected });
+      expect(await list(s)).toEqual([]);
+    },
+  );
+
+  it.each([
+    ['completed', 195],
+    ['failed', 0],
+  ] as const)('con un reembolso en trámite espera: si queda «%s», la deuda es %s', async (state, expected) => {
+    const s = await sale({ credit: true });
+    await abono(s, 400);
+    const refund = await refundUnits(s, 2, 238, 'processing');
+    await accept(s, (await createNote(s)).id);
+    expect((await debt(s)).order).toBe(195);
+    const resolution = () =>
+      db.dispatch_return_resolutions.findFirstOrThrow({
+        where: { return_dispatch_note_id: s.returnId },
+      });
+    expect((await resolution()).debt_applied_amount).toBeNull();
+    await db.refunds.update({ where: { id: refund.id }, data: { state } });
+    if (state === 'completed') {
+      await asStaff(s, () => listener.handleRefund({ order_id: s.orderId, store_id: s.storeId }));
+    } else {
+      await list(s);
+    }
+    expect((await resolution()).debt_applied_amount).not.toBeNull();
+    expect((await debt(s)).order).toBe(expected);
+  });
+
+  it.each(['reembolsada', 'reembolsada y con su nota', 'con una nota manual en borrador', 'con una nota manual aceptada'])(
+    'una devolución %s no se repone gratis tampoco desde Remisiones',
+    async (kind) => {
+      const s = await sale();
+      const refund = kind.startsWith('reembolsada') ? await refundTwo(s) : null;
+      if (kind !== 'reembolsada') {
+        const note = await otherNote(s, refund?.id);
+        if (kind.endsWith('aceptada')) {
+          await db.invoices.update({ where: { id: note.id }, data: { status: 'accepted' } });
+        }
+      }
+      for (const destination of ['original_order', 'standalone', 'new_order'] as const) {
+        await expect(
+          asStaff(s, () => replacements.create(s.returnId, destination)),
+        ).rejects.toMatchObject({ errorCode: 'DISPATCH_NOTE_REPLACEMENT_NOT_ALLOWED' });
+      }
+      expect(await db.dispatch_notes.count({ where: { related_dispatch_id: s.returnId } })).toBe(0);
+    },
+  );
 
   it('borrar o anular la nota deja decidir otra vez; rechazada sigue respondiendo', async () => {
     const s = await sale();

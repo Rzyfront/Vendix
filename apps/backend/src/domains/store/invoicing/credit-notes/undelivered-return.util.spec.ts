@@ -75,7 +75,11 @@ describe('planUndeliveredReturns', () => {
 
   it('una nota hecha a mano después de la entrega ya las descontó', () => {
     const credits = [{ id: 20, is_open: false, created_at: at(6), of_refund: false, lines: new Map([[71, 2]]) }];
-    expect(plan({ invoices: [invoice({ credits, items: [billed(71, 11, 3, 3)] })] }).size).toBe(0);
+    expect(plan({ invoices: [invoice({ credits, items: [billed(71, 11, 3, 3)] })] }).get(50)).toEqual({
+      invoice_id: 9,
+      lines: [],
+      is_credited: true,
+    });
   });
 
   it('una nota anterior a la entrega es de otra cosa', () => {
@@ -115,7 +119,7 @@ describe('planUndeliveredReturns', () => {
     const invoices = [invoice({ credits, items: [billed(71, 11, 3, 3)] })];
     const quantity = (paid: boolean) =>
       plan({ invoices, returns: [back(50, 2, { uncollected: true, paid })] }).get(50)?.lines[0]
-        .quantity;
+        ?.quantity;
     expect(quantity(true)).toBeUndefined();
     expect(quantity(false)).toBe(2);
   });
