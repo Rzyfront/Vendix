@@ -731,6 +731,116 @@ describe('QUI-1397 — devolución directa de un pago en línea', () => {
     });
   });
 
+  describe.each([['sin factura', false], ['con factura', true]])('pendiente y cerrada a mano (%s)', (_n, invoiced) => {
+    const start = async (charged: number[], unbooked?: number) => {
+      const h = build();
+      if (invoiced) h.invoice();
+      await h.chargeIn(...charged);
+      if (unbooked) {
+        h.rows('payments').push({
+          ...h.rows('payments')[0], id: 101, amount: unbooked, transaction_id: 'tx-101',
+          gateway_response: { reconciliation_required: true, reconciliation_reason: 'table_overpaid' },
+        });
+      }
+      return h;
+    };
+    const byHand = async (h: Harness, payment_id: number, channel?: RefundPayoutChannel) => {
+      h.answer.status = 'pending';
+      await h.directOf(payment_id);
+      h.answer.status = 'succeeded';
+      const closed = await h.resolve('completed', h.rows('refunds').at(-1)!.id, channel);
+      expect(closed).not.toBeInstanceOf(Error);
+    };
+    const state = (h: Harness) => h.rows('orders')[0].state;
+    const payments = (h: Harness) => Object.fromEntries(h.rows('payments').map((row) => [row.id, row.state]));
+
+    it.each([
+      ['119.000', 'el asentado', 119000, 99, 101, 0],
+      ['119.000', 'el que sobra', 119000, 101, 99, 0],
+      ['20.000', 'el asentado', 20000, 99, 101, 99000],
+      ['20.000', 'el que sobra', 20000, 101, 99, 0],
+    ])('otro pago de %s: devolver %s conserva la venta, igual que si la pasarela confirma', async (_o, _w, extra, first, second, owed) => {
+      const h = await start([119000], extra);
+      const confirmed = await start([119000], extra);
+      const once = h.balance();
+      await byHand(h, first);
+      await confirmed.directOf(first);
+      expect(state(h)).toBe('finished');
+      expect(h.balance()).toEqual(confirmed.balance());
+      expect(h.balance('refund.completed').banco ?? 0).toBe(owed ? -owed : 0);
+      if (!owed) expect(h.balance()).toEqual(once);
+      expect(reported(h)).toBe(0);
+      expect(h.events('refund.completed')[0].is_full_refund).toBe(false);
+      expect(h.events('order.status_changed')).toHaveLength(0);
+      expect(payments(h)).toEqual({ [first]: 'refunded', [second]: 'succeeded' });
+      // El otro pago se puede devolver después y ahí sí se cierra la venta.
+      expect(await h.directOf(second)).toMatchObject({ status: 'succeeded' });
+      expect(state(h)).toBe('refunded');
+      expect(h.balance()).toEqual({});
+      expect(reported(h)).toBe(119000);
+    });
+
+    it.each([[119000], [20000]])('otro pago de %s: devolver los dos a mano cierra la venta en cero', async (extra) => {
+      for (const [first, second] of [[99, 101], [101, 99]]) {
+        const h = await start([119000], extra);
+        await byHand(h, first);
+        await byHand(h, second);
+        expect(state(h)).toBe('refunded');
+        expect(payments(h)).toEqual({ 99: 'refunded', 101: 'refunded' });
+        expect(h.balance()).toEqual({});
+        expect(reported(h)).toBe(119000);
+      }
+    });
+
+    it('devolver, volver a cobrar y devolver otra vez no cierra la orden si queda dinero en la tienda', async () => {
+      const h = await start([59500, 59500]);
+      await h.directOf(100);
+      await h.pay(59500, 101);
+      await byHand(h, 101);
+      expect(state(h)).toBe('finished');
+      expect(payments(h)).toMatchObject({ 99: 'succeeded', 101: 'refunded' });
+      expect(h.balance()).toEqual(
+        invoiced
+          ? { banco: 59500, venta: -100000, iva: -19000, cartera: 59500 }
+          : { banco: 59500, venta: -50000, iva: -9500 },
+      );
+      await byHand(h, 99);
+      expect(state(h)).toBe('refunded');
+      expect(h.balance()).toEqual({});
+    });
+
+    it('entregada por transferencia, el otro pago también conserva la venta', async () => {
+      const h = await start([119000], 119000);
+      const once = h.balance();
+      await byHand(h, 99, RefundPayoutChannel.BANK_TRANSFER);
+      expect(state(h)).toBe('finished');
+      expect(h.balance()).toEqual(once);
+    });
+
+    it('un solo pago devuelto completo deja la orden «Reembolsada»', async () => {
+      const h = await start([119000]);
+      await byHand(h, 99);
+      expect(state(h)).toBe('refunded');
+      expect(payments(h)).toEqual({ 99: 'refunded' });
+      expect(h.balance()).toEqual({});
+      expect(reported(h)).toBe(119000);
+      expect(h.events('refund.completed')[0].is_full_refund).toBe(true);
+      expect(h.events('order.status_changed')).toHaveLength(1);
+    });
+  });
+
+  it('una venta a crédito con abonos en Cartera no pasa a «Reembolsada» al cerrar a mano la de un pago', async () => {
+    const h = build({ ...SIMPLE, payment_form: '2' });
+    h.creditSale();
+    // 60.000 entraron por Cartera (no son un pago de la orden) y 59.000 en línea.
+    Object.assign(h.rows('payments')[0], { amount: 59000 });
+    h.answer.status = 'pending';
+    await h.direct();
+    await h.resolve('completed');
+    expect(h.rows('refunds')[0].state).toBe('completed');
+    expect(h.rows('orders')[0].state).toBe('finished');
+  });
+
   it('dos devoluciones con sus dos cobros: sigue siendo un solo cobro', async () => {
     for (const invoiced of [false, true]) {
       const h = build(MIXED);

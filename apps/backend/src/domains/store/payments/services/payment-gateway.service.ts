@@ -36,7 +36,11 @@ import {
 } from '../utils/gateway-refund-claim.util';
 import { knownWompiTransactionId, saveWompiTransactionId } from '../utils/wompi-transaction-id.util';
 import { isCancelledCreditSale } from '../../orders/order-flow/credit-sale-closed.util';
-import { addReturnedChargeToBalance, creditAbonoRefund } from '../utils/order-balance-sync.util';
+import {
+  addReturnedChargeToBalance,
+  creditAbonoRefund,
+  moneyLeftInPaymentsCents,
+} from '../utils/order-balance-sync.util';
 import {
   type ReturnedChargeSale,
   readOwedSale,
@@ -1708,29 +1712,6 @@ export class PaymentGatewayService {
       });
     }
 
-    // Un pago devuelto en parte sigue contando entero: lo devuelto se resta abajo.
-    // Uno devuelto del todo ya no tiene dinero: cuenta lo mismo que sus reembolsos.
-    const totalPaid = order.payments.reduce((sum: number, p) => {
-      if (['succeeded', 'captured', 'partially_refunded'].includes(p.state)) {
-        return sum + Number(p.amount);
-      }
-      if (p.state !== 'refunded') return sum;
-      return order.refunds
-        .filter((r) => r.payment_id === p.id && r.state === refunds_state_enum.completed)
-        .reduce((own: number, r) => own + Number(r.amount), sum);
-    }, 0);
-
-    // `refunds` no tiene columna `status`: el estado vive en `state`
-    // (`refunds_state_enum`) y el éxito terminal es `completed`. Filtrar por
-    // `r.status === 'succeeded'` dejaba `totalRefunded` siempre en 0 y la orden
-    // nunca pasaba a `refunded` por el carril de pasarela.
-    const totalRefunded = order.refunds
-      .filter((r) => r.state === refunds_state_enum.completed)
-      .reduce((sum: number, r) => sum + Number(r.amount), 0);
-
-    // En centavos: la suma decimal deja residuos y la orden devuelta completa no se cerraba.
-    const netAmount = toCents(totalPaid) - toCents(totalRefunded);
-
     // QUI-1361 — un crédito que todavía debe sigue activo: «Reembolsada» ya no
     // recibe abonos y su saldo quedaría sin forma de cobrarse. El pago devuelto
     // sí se cierra, para que cancelar la venta después no lo devuelva otra vez.
@@ -1748,7 +1729,8 @@ export class PaymentGatewayService {
     }
 
     // QUI-1361 — devolver lo abonado no saca de «Cancelada» a un crédito.
-    if (netAmount <= 0 && totalRefunded > 0 && order.state !== 'refunded' &&
+    if (moneyLeftInPaymentsCents(order) <= 0 && order.state !== 'refunded' &&
+        order.refunds.some((r) => r.state === refunds_state_enum.completed && Number(r.amount) > 0) &&
         !isCancelledCreditSale(order)) {
       const previousState = order.state;
       await db.orders.update({
