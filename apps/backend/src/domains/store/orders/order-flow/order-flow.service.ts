@@ -14382,6 +14382,145 @@ export class OrderFlowService {
   }
 
   /**
+   * QUI-1383 — venta a crédito con entrega parcial: al aceptarse la nota crédito
+   * de lo no entregado, el cliente deja de deber ese valor en la orden, en las
+   * cuotas (desde la última) y en Cartera. Lo que ya había pagado queda por
+   * devolver: Vendix no mueve dinero.
+   *
+   * Una sola vez por nota: `debt_applied_amount` se escribe con la orden
+   * bloqueada y en la misma transacción. Devuelve lo descontado, o `null` si no
+   * había nada por aplicar.
+   */
+  async applyReturnCreditNote(creditNoteId: number, storeId: number): Promise<number | null> {
+    const link = await this.prisma.withoutScope().dispatch_return_resolutions.findFirst({
+      where: {
+        credit_note_id: creditNoteId,
+        debt_applied_amount: null,
+        credit_note: { is: { store_id: storeId, status: 'accepted' } },
+      },
+      select: {
+        id: true,
+        credit_note: { select: { invoice_number: true, total_amount: true } },
+        return_dispatch_note: {
+          select: { id: true, related_dispatch: { select: { order_id: true } } },
+        },
+      },
+    });
+    const orderId = link?.return_dispatch_note.related_dispatch?.order_id;
+    if (!link?.credit_note || !orderId) return null;
+    const { credit_note } = link;
+
+    const outcome = await this.prisma.$transaction(async (tx) => {
+      const { state } = await lockOrderLifecycle(tx, orderId, storeId);
+      const pending = await tx.dispatch_return_resolutions.findFirst({
+        where: { id: link.id, credit_note_id: creditNoteId, debt_applied_amount: null },
+        select: { id: true },
+      });
+      if (!pending) return null;
+      const order = await tx.orders.findFirst({
+        where: { id: orderId, store_id: storeId },
+        select: {
+          payment_form: true,
+          remaining_balance: true,
+          stores: { select: { organization_id: true } },
+        },
+      });
+      const is_open_credit =
+        order?.payment_form === '2' && !['cancelled', 'refunded'].includes(state);
+      const balanceCents = is_open_credit ? Math.max(toCents(order.remaining_balance), 0) : 0;
+      const cents = Math.min(toCents(credit_note.total_amount), balanceCents);
+      if (cents > 0) {
+        await this.reduceInstallmentsInTx(tx, orderId, cents);
+        await tx.orders.update({
+          where: { id: orderId },
+          data: { remaining_balance: fromCents(balanceCents - cents), updated_at: new Date() },
+        });
+        const next = await tx.order_installments.findFirst({
+          where: { order_id: orderId, state: { in: ['pending', 'partial', 'overdue'] } },
+          orderBy: { installment_number: 'asc' },
+          select: { due_date: true },
+        });
+        await this.forgiveReceivableInTx(
+          tx,
+          { id: orderId, store_id: storeId },
+          cents,
+          next?.due_date ?? null,
+          `Nota crédito ${credit_note.invoice_number}`,
+        );
+        await this.orderHistoryService?.record(tx, {
+          orderId,
+          storeId,
+          organizationId: order?.stores?.organization_id ?? null,
+          type: 'balance_adjusted',
+          amount: fromCents(cents),
+          source: 'system',
+          actorUserId: null,
+          payload: {
+            reason: 'partial_delivery_credit_note',
+            from_remaining_balance: fromCents(balanceCents),
+            to_remaining_balance: fromCents(balanceCents - cents),
+            credit_note_id: creditNoteId,
+            credit_note_number: credit_note.invoice_number,
+            return_dispatch_note_id: link.return_dispatch_note.id,
+          },
+        });
+      }
+      await tx.dispatch_return_resolutions.update({
+        where: { id: link.id },
+        data: { debt_applied_amount: fromCents(cents), updated_at: new Date() },
+      });
+      return { state: state as OrderState, cents, settled: cents > 0 && balanceCents - cents <= 1 };
+    });
+    if (!outcome) return null;
+
+    // Saldada con la nota: se cierra igual que al condonar la última cuota.
+    if (
+      outcome.settled &&
+      (VALID_TRANSITIONS[outcome.state] ?? []).includes('finished') &&
+      !(await this.hasPendingKitchenItems(orderId))
+    ) {
+      try {
+        await this.updateOrderState(orderId, 'finished', { finished_at: new Date() });
+      } catch (error) {
+        // La deuda ya quedó bien: la orden se puede finalizar a mano.
+        this.logger.warn(
+          `Order #${orderId} settled by credit note #${creditNoteId} but kept open: ${(error as Error).message}`,
+        );
+      }
+    }
+    return fromCents(outcome.cents);
+  }
+
+  /** Las cuotas se pagan de la primera en adelante: el descuento va desde la última. */
+  private async reduceInstallmentsInTx(
+    tx: Prisma.TransactionClient,
+    orderId: number,
+    cents: number,
+  ): Promise<void> {
+    const rows = await tx.order_installments.findMany({
+      where: { order_id: orderId, state: { in: ['pending', 'partial', 'overdue'] } },
+      orderBy: { installment_number: 'desc' },
+    });
+    let left = cents;
+    for (const row of rows) {
+      if (left <= 0) break;
+      const rowCents = toCents(row.remaining_balance);
+      const off = Math.min(rowCents, left);
+      if (off <= 0) continue;
+      left -= off;
+      const settled = off === rowCents;
+      await tx.order_installments.update({
+        where: { id: row.id },
+        data: {
+          remaining_balance: fromCents(rowCents - off),
+          ...(settled ? { state: toCents(row.amount_paid) > 0 ? 'paid' : 'cancelled' } : {}),
+          updated_at: new Date(),
+        },
+      });
+    }
+  }
+
+  /**
    * Lo condonado tampoco se debe en Cuentas por cobrar: pasa a
    * `cancelled_amount`, igual que el saldo de una orden cancelada.
    */
@@ -14390,6 +14529,7 @@ export class OrderFlowService {
     order: { id: number; store_id: number },
     forgivenCents: number,
     nextDueDate: Date | null,
+    reason = 'Cuotas condonadas',
   ): Promise<void> {
     const ar = await tx.accounts_receivable.findFirst({
       where: {
@@ -14412,7 +14552,7 @@ export class OrderFlowService {
         balance: fromCents(balanceCents - cents),
         ...(settled ? { status: paid ? 'paid' : 'cancelled' } : {}),
         ...(settled && !paid
-          ? { cancelled_at: new Date(), cancellation_reason: 'Cuotas condonadas' }
+          ? { cancelled_at: new Date(), cancellation_reason: reason }
           : {}),
         ...(nextDueDate ? { due_date: nextDueDate } : {}),
         updated_at: new Date(),
