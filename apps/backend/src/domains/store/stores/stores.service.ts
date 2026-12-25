@@ -454,16 +454,18 @@ export class StoresService {
         // Recent orders (last 10) — store_id filter handled by scope
         this.prisma.orders.findMany({
           where: { state: { not: 'cancelled' } },
-          include: {
-            addresses_orders_billing_address_idToaddresses: {
-              select: { city: true, country_code: true },
-            },
+          select: {
+            id: true,
+            grand_total: true,
+            state: true,
+            created_at: true,
+            shipping_method_id: true,
+            delivery_type: true,
             users: {
               select: { first_name: true, last_name: true, email: true },
             },
             shipping_method: { select: { name: true } },
             payments: { select: { state: true } },
-            _count: { select: { order_items: true } },
           },
           orderBy: { created_at: 'desc' },
           take: 10,
@@ -473,9 +475,11 @@ export class StoresService {
         // (dispatchWhere) is defined alongside the real count below.
         this.prisma.orders.findMany({
           where: dispatchWhere,
-          include: {
+          select: {
+            id: true,
+            grand_total: true,
+            created_at: true,
             users: { select: { first_name: true, last_name: true } },
-            _count: { select: { order_items: true } },
           },
           orderBy: { created_at: 'asc' },
           take: 5,
@@ -492,7 +496,10 @@ export class StoresService {
               in: ['requested', 'pending_approval', 'approved', 'processing'],
             },
           },
-          include: {
+          select: {
+            id: true,
+            amount: true,
+            state: true,
             orders: {
               select: { id: true, order_number: true, grand_total: true },
             },
@@ -502,6 +509,22 @@ export class StoresService {
           take: 5,
         }),
       ]);
+
+    // QUI-1396: cuántos artículos tiene cada orden mostrada. Va aparte porque el
+    // `_count` de Prisma dentro de la lista agrupa los artículos de todas las
+    // tiendas antes de tomar las 10 órdenes.
+    const shownOrderIds = [
+      ...new Set([...recentOrders, ...dispatchPendingOrders].map((o) => o.id)),
+    ];
+    const itemCounts = new Map<number, number>();
+    if (shownOrderIds.length > 0) {
+      const groups = await this.prisma.order_items.groupBy({
+        by: ['order_id'],
+        where: { order_id: { in: shownOrderIds } },
+        _count: { id: true },
+      });
+      for (const g of groups) itemCounts.set(g.order_id, g._count.id);
+    }
 
     // Format recent orders
     const formattedRecentOrders = recentOrders.map((order) => ({
@@ -518,7 +541,7 @@ export class StoresService {
         | 'shipped'
         | 'delivered'
         | 'cancelled',
-      items: order._count?.order_items || 0,
+      items: itemCounts.get(order.id) ?? 0,
       timestamp: order.created_at,
       hasShipping: !!order.shipping_method_id,
       shippingMethodName: order.shipping_method?.name || null,
@@ -535,7 +558,7 @@ export class StoresService {
       customerName:
         `${o.users?.first_name || ''} ${o.users?.last_name || ''}`.trim() ||
         'Cliente',
-      items: o._count?.order_items || 0,
+      items: itemCounts.get(o.id) ?? 0,
       amount: Number(o.grand_total || 0),
       createdAt: o.created_at,
     }));

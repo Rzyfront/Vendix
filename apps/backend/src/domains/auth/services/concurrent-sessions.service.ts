@@ -171,8 +171,23 @@ export async function checkStoreAdminSession(
     !row.last_used ||
     now.getTime() - row.last_used.getTime() > LAST_USED_TOUCH_INTERVAL_MS
   ) {
+    // Una pantalla abre decenas de peticiones a la vez con la misma sesión. La
+    // condición hace que solo la primera escriba; las demás no tocan la fila.
     await prisma.refresh_tokens
-      .update({ where: { id: row.id }, data: { last_used: now } })
+      .updateMany({
+        where: {
+          id: row.id,
+          OR: [
+            { last_used: null },
+            {
+              last_used: {
+                lt: new Date(now.getTime() - LAST_USED_TOUCH_INTERVAL_MS),
+              },
+            },
+          ],
+        },
+        data: { last_used: now },
+      })
       .catch(() => undefined);
   }
   return 'ok';

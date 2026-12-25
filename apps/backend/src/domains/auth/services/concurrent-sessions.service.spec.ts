@@ -532,7 +532,7 @@ describe('ConcurrentSessionsService (QUI-1093)', () => {
     const prismaWith = (row: unknown) => ({
       refresh_tokens: {
         findUnique: jest.fn().mockResolvedValue(row),
-        update: jest.fn().mockReturnValue(Promise.resolve({})),
+        updateMany: jest.fn().mockReturnValue(Promise.resolve({ count: 1 })),
       },
     });
 
@@ -606,8 +606,14 @@ describe('ConcurrentSessionsService (QUI-1093)', () => {
       await expect(
         checkStoreAdminSession(prisma as never, 'sid', 90, now),
       ).resolves.toBe('ok');
-      expect(prisma.refresh_tokens.update).toHaveBeenCalledWith({
-        where: { id: 5 },
+      expect(prisma.refresh_tokens.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 5,
+          OR: [
+            { last_used: null },
+            { last_used: { lt: new Date('2026-12-02T11:59:00Z') } },
+          ],
+        },
         data: { last_used: now },
       });
     });
