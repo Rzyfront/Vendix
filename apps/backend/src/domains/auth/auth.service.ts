@@ -6,6 +6,7 @@ import {
   BannerDismissalRecord,
   mergeBannerDismissals,
 } from './utils/banner-dismissals.util';
+import { NOTICE_SILENCE_CONFIG_KEY } from '../store/notifications/silence/notice-silence.util';
 import {
   START_MENU_CONFIG_KEY,
   toStoredStartMenu,
@@ -653,8 +654,9 @@ export class AuthService {
 
     // QUI-1286 · `banner_dismissals` solo lo escribe `PUT /auth/banner-dismissals`
     // y las preferencias propias, cada una por su ruta: `panel_order` (QUI-1392)
-    // en `PUT /auth/panel-order` y `start_menu` (QUI-1395) en
-    // `PUT /auth/settings/start-menu`. El cliente manda aquí su `config`
+    // en `PUT /auth/panel-order`, `start_menu` (QUI-1395) en
+    // `PUT /auth/settings/start-menu` y `notice_silence`
+    // (QUI-1395) en la suya. El cliente manda aquí su `config`
     // completo, que puede venir viejo de otra sesión: se
     // ignoran esas llaves y se conservan las del servidor.
     let nextConfig = config;
@@ -668,7 +670,12 @@ export class AuthService {
           ? (existing.config as Record<string, any>)
           : {};
       nextConfig = { ...config };
-      for (const key of [BANNER_DISMISSALS_CONFIG_KEY, PANEL_ORDER_KEY, START_MENU_CONFIG_KEY]) {
+      for (const key of [
+        BANNER_DISMISSALS_CONFIG_KEY,
+        PANEL_ORDER_KEY,
+        START_MENU_CONFIG_KEY,
+        NOTICE_SILENCE_CONFIG_KEY,
+      ]) {
         delete nextConfig[key];
         if (stored[key] !== undefined) nextConfig[key] = stored[key];
       }

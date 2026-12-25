@@ -27,6 +27,7 @@ src/common/workflows/contract/workflow-contract.parity.spec.ts
 src/domains/auth/accountant-role.spec.ts
 src/domains/auth/attendance-permissions.spec.ts
 src/domains/auth/auth.controller.session-limit.spec.ts
+src/domains/auth/auth.service.banner-dismissals.spec.ts
 src/domains/auth/auth.service.owner-registration.spec.ts
 src/domains/auth/auth.service.spec.ts
 src/domains/auth/auth.service.start-menu.spec.ts
@@ -98,11 +99,17 @@ src/domains/store/notifications/external/notice-links.service.spec.ts
 src/domains/store/notifications/external/notice-recipients.service.spec.ts
 src/domains/store/notifications/external/notice-whatsapp-templates.spec.ts
 src/domains/store/notifications/flows/notification-flow-catalog.spec.ts
+src/domains/store/notifications/notification-deliveries.job.spec.ts
+src/domains/store/notifications/notification-dispatcher.service.spec.ts
+src/domains/store/notifications/notification-recipients.service.spec.ts
+src/domains/store/notifications/notifications-push.service.spec.ts
+src/domains/store/notifications/silence/notice-silence.spec.ts
 src/domains/store/print-formats/lib/__tests__/fit-roll-paper.spec.ts
 src/domains/store/print-formats/listeners/cash-session-blind-close-email.listener.spec.ts
 src/domains/store/products/products-bulk-image.service.spec.ts
 src/domains/store/products/products.service.variant-image.spec.ts
 src/domains/store/products/services/product-tax-combination.util.spec.ts
+src/domains/store/reminders/user-reminder-due.job.spec.ts
 src/domains/store/roles/role-people-count.spec.ts
 src/domains/store/security/store-security.service.spec.ts
 src/domains/store/settings/defaults/default-store-settings.spec.ts
@@ -124,6 +131,7 @@ src/domains/store/vendix-print/vendix-print.pairing.spec.ts
 src/domains/store/vendix-print/vendix-print.routing.spec.ts
 src/domains/store/withholding-tax/late-withholding.service.spec.ts
 src/domains/store/withholding-tax/practiced-withholding-lines.spec.ts
+src/domains/store/workflows/engine/workflow-email.service.spec.ts
 src/domains/superadmin/accounting/fiscal-periods/fiscal-periods.service.r5-h4.spec.ts
 src/domains/superadmin/accounting/fiscal-periods/fiscal-periods.service.year-lock.spec.ts
 src/domains/superadmin/accounting/journal-entries/journal-entries.service.spec.ts

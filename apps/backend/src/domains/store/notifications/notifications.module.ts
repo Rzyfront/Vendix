@@ -28,6 +28,7 @@ import { NotificationFlowsModule } from './flows/notification-flows.module';
 import { NotificationFlowAttentionListener } from './flows/notification-flow-attention.listener';
 import { NotificationFlowsController } from './flows/notification-flows.controller';
 import { NotificationFlowsService } from './flows/notification-flows.service';
+import { NoticeSilenceModule } from './silence/notice-silence.module';
 import { TemplateFlowsModule } from '../template-flows/template-flows.module';
 // La entrega PRIMARIA de facturas (`@OnEvent('invoice.pdf.generated')` en
 // `notifications-events.listener.ts`) delega en `InvoiceDeliveryService` para
@@ -63,6 +64,8 @@ import { InvoiceDeliveryModule } from '../invoicing/delivery/invoice-delivery.mo
     TemplateFlowsModule,
     // QUI-1380: canal de WhatsApp propio de Vendix.
     VendixWhatsappModule,
+    // QUI-1395: horario sin molestar y pausa de cada persona.
+    NoticeSilenceModule,
     forwardRef(() => AppointmentQueueModule),
   ],
   controllers: [
