@@ -363,7 +363,8 @@ export class PosOpenTableModalComponent {
     for (const t of this.tables()) {
       if (t.zone) set.add(t.zone);
     }
-    return Array.from(set).sort();
+    // Ya vienen en el orden del servidor, el mismo de todas las pantallas.
+    return Array.from(set);
   });
 
   readonly visibleTables = computed<Table[]>(() => {

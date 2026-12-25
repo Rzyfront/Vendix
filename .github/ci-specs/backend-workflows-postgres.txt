@@ -3,6 +3,7 @@
 # Una ruta por línea, en orden: node scripts/ci/specs.cjs ordenar
 src/common/public-images/unsaved-images.postgres.integration.spec.ts
 src/common/services/operating-scope-migration.postgres.integration.spec.ts
+src/domains/auth/strategies/jwt.strategy.postgres.integration.spec.ts
 src/domains/ecommerce/catalog/catalog-copy.postgres.integration.spec.ts
 src/domains/platform-crm/platform-crm-links.postgres.integration.spec.ts
 src/domains/store/attendance/attendance.postgres.integration.spec.ts
@@ -15,6 +16,7 @@ src/domains/store/memberships/membership-renewal-accounting.postgres.integration
 src/domains/store/orders/item-changes/emptied-order.postgres.integration.spec.ts
 src/domains/store/products/services/optimistic-price-guard.postgres.integration.spec.ts
 src/domains/store/tables/table-charge-lock.postgres.integration.spec.ts
+src/domains/store/tables/tables-order.postgres.integration.spec.ts
 src/domains/store/vendix-whatsapp-assistant/vendix-whatsapp-assistant.postgres.integration.spec.ts
 src/domains/store/workflows/engine/workflow-postgres.integration.spec.ts
 src/domains/store/workflows/gates/approval-gate.postgres.integration.spec.ts

@@ -307,10 +307,12 @@ src/domains/store/recipes/recipes.service.spec.ts
 src/domains/store/reservations/reservations.service.spec.ts
 src/domains/store/service-sessions/utils/session-order-lines.util.spec.ts
 src/domains/store/settings/rut-scanner.service.spec.ts
+src/domains/store/tables/dto/bulk-create-tables.dto.spec.ts
 src/domains/store/tables/table-sessions.controller.spec.ts
 src/domains/store/tables/table-sessions.service.spec.ts
 src/domains/store/tables/tables.service.spec.ts
 src/domains/store/tables/utils/table-line-remove-block.util.spec.ts
+src/domains/store/tables/utils/table-order.util.spec.ts
 src/domains/store/vex/services/write-batch-executor.service.spec.ts
 src/domains/store/vex/services/write-batch.service.spec.ts
 src/domains/store/vex/vex.controller.durable.spec.ts

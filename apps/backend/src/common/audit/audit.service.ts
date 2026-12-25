@@ -164,6 +164,9 @@ export class AuditService {
           ip_address: auditData.ipAddress,
           user_agent: auditData.userAgent,
         } as any,
+        // Sin esto la base devuelve la fila entera (con la respuesta completa
+        // en `new_values`) y nadie la usa.
+        select: { id: true },
       });
     } catch (error) {
       // Error registrando auditoría - log for debugging

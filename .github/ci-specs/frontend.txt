@@ -337,6 +337,7 @@
 **/pos/pos-checkout-shortcut.spec.ts
 **/pos/pos.component.customer-edit.spec.ts
 **/pos/pos.component.mark-saved.spec.ts
+**/pos/pos.component.settings-read.spec.ts
 **/pos/pos.component.spec.ts
 **/pos/services/pos-cart.service.spec.ts
 **/pos/services/pos-cash-register.service.spec.ts
@@ -472,6 +473,7 @@
 **/restaurant-ops/tables/components/add-items-modal/add-items-modal.component.spec.ts
 **/restaurant-ops/tables/components/occupied-tables-board/occupied-tables-board.component.spec.ts
 **/restaurant-ops/tables/components/open-table-modal/open-table-modal.component.spec.ts
+**/restaurant-ops/tables/components/reorder-tables-modal/reorder-tables-modal.component.spec.ts
 **/restaurant-ops/tables/components/split-account-detail/split-account-detail.component.spec.ts
 **/restaurant-ops/tables/components/table-floor-map/floor-map-motion.util.spec.ts
 **/restaurant-ops/tables/components/table-floor-map/table-floor-map.component.spec.ts
@@ -669,6 +671,8 @@
 **/store/scheduling/services/scheduling-api.service.spec.ts
 **/store/scheduling/utils/scheduling-calendar.util.spec.ts
 **/store/settings/ai-agents/memory/store-memory.component.spec.ts
+**/store/settings/ai-agents/vex-settings.component.spec.ts
+**/store/settings/ai-agents/vex-whatsapp.component.spec.ts
 **/store/settings/domains/components/domain-form-modal.component.spec.ts
 **/store/settings/security/security-settings.component.spec.ts
 **/store/settings/shipping/**/*.spec.ts
