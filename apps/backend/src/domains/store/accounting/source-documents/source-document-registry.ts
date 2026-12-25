@@ -208,7 +208,6 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   'expense.paid': doc('Pago de gasto', 'expense'),
   'expense.refunded': doc('Reintegro de gasto', 'expense'),
   'expense.cancelled': doc('Gasto anulado', 'expense'),
-  'expense.payment_cancelled': doc('Pago de gasto anulado', 'expense'),
   // Compras
   'purchase_order.received': doc('Recepción de compra', 'purchase_order', 'purchase_order_reception'),
   'purchase_order.advance_reclass': doc('Anticipo de compra', 'purchase_order', 'purchase_order_reception'),
@@ -265,6 +264,10 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   'wallet.credited': doc('Billetera', null),
   'wallet.debited': doc('Billetera', null),
   'platform_invoice.payment_received': doc('Pago de la plataforma', null),
+  'vendor_support_document.approved': doc('Documento soporte', null),
+  'vendor_support_document.paid': doc('Pago de documento soporte', null),
+  'vendor_support_document.voided': doc('Documento soporte anulado', null),
+  'vendor_support_document.payment_voided': doc('Pago de documento soporte anulado', null),
   saas_refund: doc('Plataforma', null),
   saas_bad_debt: doc('Plataforma', null),
   saas_partner_payout: doc('Plataforma', null),

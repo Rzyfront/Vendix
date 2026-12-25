@@ -351,6 +351,7 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
               { debit_amount: 0, credit_amount: 109000, account: { code: '220505' } },
               { debit_amount: 0, credit_amount: 10000, account: { code: '236515' } },
             ]) as any);
+      db.vendor_support_documents.findFirst.mockResolvedValue({ id: 7, status: 'void', total: 119000 } as any);
       await service.onExpenseCancelled({
         expense_id: 7,
         organization_id: 2,
@@ -376,19 +377,27 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
       };
       /** Cada asiento original con sus dos lados, por `source_type`. */
       const LEDGER: Record<string, { debit: [string, number]; credit: [string, number] }> = {
-        'expense.approved': { debit: ['513530', 109000], credit: ['220505', 109000] },
-        'expense.paid': { debit: ['220505', 109000], credit: ['110505', 109000] },
+        'vendor_support_document.approved': { debit: ['513530', 109000], credit: ['220505', 109000] },
+        'vendor_support_document.paid': { debit: ['220505', 109000], credit: ['110505', 109000] },
       };
-      const withStatus = (status: string) => {
+      const withStatus = (status: string, ledger = LEDGER) => {
         const context = build(null);
         scoped(context.db);
         context.db.vendor_support_documents.findFirst.mockResolvedValue({
+          id: 7,
+          total: 109000,
           account_code: '513530',
           status,
-        });
+          vendor_name: 'Proveedor SAS',
+          vendor_nit: '900123456',
+          vendor_nit_dv: '8',
+          vendor_document_type: '31',
+        } as any);
         context.db.accounting_entry_lines.findMany.mockImplementation((async ({ where }: any) => {
           const side = where.debit_amount ? 'debit' : 'credit';
-          const [code, amount] = LEDGER[where.entry.source_type][side];
+          const found = ledger[where.entry.source_type]?.[side];
+          if (!found) return [];
+          const [code, amount] = found;
           return [
             {
               debit_amount: side === 'debit' ? amount : 0,
@@ -405,7 +414,7 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
       it('la aprobación que entra después de anular se reversa sola', async () => {
         const { service, posted, create } = withStatus('void');
         await service.onExpenseApproved(doc_event);
-        expect(posted()).toEqual(['expense.approved', 'expense.cancelled']);
+        expect(posted()).toEqual(['vendor_support_document.approved', 'vendor_support_document.voided']);
         // El reintento necesita saber de qué documento es el asiento.
         expect(create.mock.calls[0][0]).toMatchObject({ expense_kind: 'vendor_support_document' });
       });
@@ -413,24 +422,65 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
       it('sin anular no reversa nada', async () => {
         const { service, posted } = withStatus('approved');
         await service.onExpenseApproved(doc_event);
-        expect(posted()).toEqual(['expense.approved']);
+        expect(posted()).toEqual(['vendor_support_document.approved']);
       });
 
       it('el pago que entra después de anular reversa solo el pago', async () => {
         const { service, posted } = withStatus('void');
         await service.onExpensePaid(doc_event);
-        expect(posted()).toEqual(['expense.paid', 'expense.payment_cancelled']);
+        expect(posted()).toEqual(['vendor_support_document.paid', 'vendor_support_document.payment_voided']);
       });
 
       it('anular uno pagado devuelve la compra y el pago a sus cuentas', async () => {
         const { service, create, posted } = withStatus('void');
         await service.onExpenseCancelled({ ...doc_event, support_document_paid: true });
-        expect(posted()).toEqual(['expense.cancelled', 'expense.payment_cancelled']);
+        expect(posted()).toEqual(['vendor_support_document.voided', 'vendor_support_document.payment_voided']);
         const payment = (create.mock.calls[1][0] as any).lines;
         expect(payment.map((l: any) => [l.account_code, l.debit_amount, l.credit_amount])).toEqual([
           ['110505', 109000, 0],
           ['220505', 0, 109000],
         ]);
+      });
+
+      it('la compra, el pago y sus reversos llevan al proveedor', async () => {
+        const { service, create } = withStatus('void');
+        await service.onExpenseApproved(doc_event);
+        await service.onExpensePaid(doc_event);
+        const lines = create.mock.calls.flatMap(([event]: any) => event.lines);
+        expect(create).toHaveBeenCalledTimes(4);
+        for (const line of lines) {
+          expect(line.third_party).toEqual({
+            id: null,
+            type: 'supplier',
+            name: 'Proveedor SAS',
+            tax_id: '900123456',
+            dv: '8',
+            document_type: 'NIT',
+          });
+        }
+      });
+
+      it('un gasto de tienda con el mismo id no se reversa', async () => {
+        // Solo hay un asiento `expense.approved` con ese id y es de una tienda.
+        const { service, posted, db } = withStatus('void', {});
+        await service.onExpenseCancelled(doc_event);
+        expect(posted()).toEqual([]);
+        const legacy = db.accounting_entry_lines.findMany.mock.calls
+          .map(([args]: any) => args.where.entry)
+          .filter((entry: any) => entry.source_type === 'expense.approved');
+        expect(legacy.length).toBeGreaterThan(0);
+        for (const entry of legacy) {
+          expect(entry.store_id).toBeNull();
+          expect(Number(entry.total_debit)).toBe(109000);
+        }
+      });
+
+      it('uno contabilizado antes del cambio también se reversa', async () => {
+        const { service, posted } = withStatus('void', {
+          'expense.approved': LEDGER['vendor_support_document.approved'],
+        });
+        await service.onExpenseCancelled(doc_event);
+        expect(posted()).toEqual(['vendor_support_document.voided']);
       });
 
       it('un gasto normal no consulta documentos soporte', async () => {

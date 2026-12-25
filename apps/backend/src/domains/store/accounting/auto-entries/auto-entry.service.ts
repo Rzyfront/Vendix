@@ -85,6 +85,13 @@ import {
   organizationWideAccountConflict,
   withholdingConceptAccountRule,
 } from '../shared/entity-account-code';
+import {
+  SUPPORT_DOCUMENT_ENTRIES,
+  SupportDocumentStep,
+  supportDocumentEntryFilters,
+  supportDocumentStep,
+  supportDocumentThirdParty,
+} from './support-document-entry';
 
 /**
  * QUI-1092: entries posted in the Vendix platform organization's own books
@@ -144,18 +151,6 @@ type EntityFallbackNotice = {
  * expense (`expenses` row, default) or a platform vendor support document.
  */
 export type ExpenseEventKind = 'expense' | 'vendor_support_document';
-
-/** Asiento de un documento soporte de la plataforma → el que lo reversa. */
-const SUPPORT_DOCUMENT_REVERSALS: Record<string, { to: string; label: string }> = {
-  'expense.approved': {
-    to: 'expense.cancelled',
-    label: 'Anulación documento soporte',
-  },
-  'expense.paid': {
-    to: 'expense.payment_cancelled',
-    label: 'Anulación pago documento soporte',
-  },
-};
 
 const roundCents = (value: number): number => Math.round(value * 100) / 100;
 
@@ -568,6 +563,11 @@ const PLATFORM_BOOK_SOURCE_TYPES: ReadonlySet<string> = new Set([
   'saas_refund',
   'saas_bad_debt',
   'saas_partner_payout',
+  // Documento soporte: compras de Vendix, no de un comercio.
+  'vendor_support_document.approved',
+  'vendor_support_document.paid',
+  'vendor_support_document.voided',
+  'vendor_support_document.payment_voided',
 ]);
 
 /**
@@ -653,7 +653,8 @@ export interface AutoEntryEventData {
  * PROHIBIDO resolverlo con un lookup por línea (N+1).
  */
 export interface AutoEntryThirdParty {
-  id: number;
+  /** `null` si el tercero no tiene ficha propia (documento soporte de la plataforma). */
+  id: number | null;
   type: 'customer' | 'supplier' | 'employee' | string;
   name?: string;
   tax_id?: string;
@@ -1086,8 +1087,8 @@ export class AutoEntryService {
    *
    * r8 H3: the expense is read inside the event's organization (and store,
    * when the event carries one), never by id alone: `withoutScope` crosses
-   * tenants. A platform vendor support document reuses `expense.approved`
-   * with ITS id as `expense_id` (`expense_kind`): it is not an `expenses`
+   * tenants. A platform vendor support document reuses the event
+   * `expense.approved` with ITS id as `expense_id` (`expense_kind`): it is not an `expenses`
    * row; r9 H3: its own `account_code` (chosen by the superadmin and shown
    * on the document) plays the category's role, with the same rule and the
    * same fallback to the mapping with notice.
@@ -4393,7 +4394,10 @@ export class AutoEntryService {
       cash_register_movement: 'adjustment',
       'expense.refunded': 'auto_expense',
       'expense.cancelled': 'auto_expense',
-      'expense.payment_cancelled': 'auto_expense',
+      'vendor_support_document.approved': 'auto_expense',
+      'vendor_support_document.paid': 'auto_expense',
+      'vendor_support_document.voided': 'auto_expense',
+      'vendor_support_document.payment_voided': 'auto_expense',
       // F5 — Liquidación de IVA, su reversa y su corrección. Reutilizan el tipo
       // 'adjustment' del enum accounting_entry_type_enum (no es venta/compra/pago,
       // es un ajuste de cierre de las cuentas de IVA generado/descontable). La
@@ -14244,12 +14248,45 @@ export class AutoEntryService {
     if (data.expense_kind !== 'vendor_support_document') {
       return this.createAutoEntry(event);
     }
-    const entry = await this.createAutoEntry({
+    const step = event.source_type === 'expense.paid' ? 'paid' : 'approved';
+    const doc = await this.supportDocument(event);
+    const own_event: AutoEntryEventData = {
       ...event,
+      source_type: SUPPORT_DOCUMENT_ENTRIES[step].source_type,
+      description: `${step === 'paid' ? 'Pago documento soporte' : 'Documento soporte'} #${data.expense_id}`,
+      lines: this.withVendor(event.lines, doc),
       expense_kind: data.expense_kind,
-    });
-    if (entry) await this.reverseVoidedSupportDocument(event);
+    };
+    const entry = await this.createAutoEntry(own_event);
+    if (entry) await this.reverseVoidedSupportDocument(own_event);
     return entry;
+  }
+
+  private supportDocument(
+    data: Pick<AutoEntryEventData, 'source_id' | 'organization_id'>,
+  ) {
+    return this.prisma.withoutScope().vendor_support_documents.findFirst({
+      where: { id: data.source_id, organization_id: data.organization_id },
+      select: {
+        id: true,
+        status: true,
+        total: true,
+        vendor_name: true,
+        vendor_nit: true,
+        vendor_nit_dv: true,
+        vendor_document_type: true,
+      },
+    });
+  }
+
+  /** Todas las líneas llevan al proveedor: el saldo y la retención son suyos. */
+  private withVendor(
+    lines: (AutoEntryLine | null)[],
+    doc: Parameters<typeof supportDocumentThirdParty>[0] | null,
+  ): (AutoEntryLine | null)[] {
+    if (!doc) return lines;
+    const third_party = supportDocumentThirdParty(doc);
+    return lines.map((line) => line && { ...line, third_party });
   }
 
   /**
@@ -14263,16 +14300,11 @@ export class AutoEntryService {
       'source_type' | 'source_id' | 'organization_id' | 'user_id'
     >,
   ) {
-    const reversal = SUPPORT_DOCUMENT_REVERSALS[posted.source_type];
-    if (!reversal) return null;
-    const doc = await this.prisma
-      .withoutScope()
-      .vendor_support_documents.findFirst({
-        where: { id: posted.source_id, organization_id: posted.organization_id },
-        select: { status: true },
-      });
+    const step = supportDocumentStep(posted.source_type);
+    if (!step) return null;
+    const doc = await this.supportDocument(posted);
     if (doc?.status !== 'void') return null;
-    return this.reverseSupportDocumentEntry(posted);
+    return this.reverseSupportDocumentEntry(posted, step);
   }
 
   /**
@@ -14292,37 +14324,32 @@ export class AutoEntryService {
       user_id: data.user_id,
     };
     try {
-      return await this.reverseSupportDocumentEntry({
-        ...origin,
-        source_type: 'expense.approved',
-      });
+      return await this.reverseSupportDocumentEntry(origin, 'approved');
     } finally {
       // Aunque el primero falle (queda en la bandeja), el pago se reversa.
       if (data.support_document_paid) {
-        await this.reverseSupportDocumentEntry({
-          ...origin,
-          source_type: 'expense.paid',
-        });
+        await this.reverseSupportDocumentEntry(origin, 'paid');
       }
     }
   }
 
   /** El asiento original invertido línea por línea; `null` si no existe. */
   private async reverseSupportDocumentEntry(
-    data: Pick<
-      AutoEntryEventData,
-      'source_type' | 'source_id' | 'organization_id' | 'user_id'
-    >,
+    data: Pick<AutoEntryEventData, 'source_id' | 'organization_id' | 'user_id'>,
+    step: SupportDocumentStep,
   ) {
-    const reversal = SUPPORT_DOCUMENT_REVERSALS[data.source_type];
-    const origin = {
-      source_type: data.source_type,
-      source_id: data.source_id,
-    };
-    const [debits, credits] = await Promise.all([
-      this.postedLedger(data.organization_id, origin, 'debit'),
-      this.postedLedger(data.organization_id, origin, 'credit'),
-    ]);
+    const doc = await this.supportDocument(data);
+    if (!doc) return null;
+    const { reversal } = SUPPORT_DOCUMENT_ENTRIES[step];
+    let debits = new Map<string, number>();
+    let credits = new Map<string, number>();
+    for (const origin of supportDocumentEntryFilters(doc, step)) {
+      [debits, credits] = await Promise.all([
+        this.postedLedger(data.organization_id, origin, 'debit'),
+        this.postedLedger(data.organization_id, origin, 'credit'),
+      ]);
+      if (debits.size && credits.size) break;
+    }
     if (!debits.size || !credits.size) return null;
     const line = (
       account_code: string,
@@ -14336,14 +14363,17 @@ export class AutoEntryService {
       posted_account: true,
     });
     return this.createAutoEntry({
-      source_type: reversal.to,
+      source_type: reversal.source_type,
       source_id: data.source_id,
       organization_id: data.organization_id,
       description: `${reversal.label} #${data.source_id}`,
-      lines: [
-        ...[...credits].map(([code, amount]) => line(code, amount, 0)),
-        ...[...debits].map(([code, amount]) => line(code, 0, amount)),
-      ],
+      lines: this.withVendor(
+        [
+          ...[...credits].map(([code, amount]) => line(code, amount, 0)),
+          ...[...debits].map(([code, amount]) => line(code, 0, amount)),
+        ],
+        doc,
+      ),
       user_id: data.user_id,
     });
   }

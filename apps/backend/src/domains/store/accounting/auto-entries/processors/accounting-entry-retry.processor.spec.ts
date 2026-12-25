@@ -182,7 +182,7 @@ describe('AccountingEntryRetryProcessor.process — ruteo por handler_key', () =
   it('QUI-1377: al entrar el asiento de un documento soporte revisa si ya estaba anulado', async () => {
     const { processor, auto_entry_service, failure_service } = createProcessor();
     const event_payload = {
-      source_type: 'expense.approved',
+      source_type: 'vendor_support_document.approved',
       source_id: 7,
       organization_id: 1,
       expense_kind: 'vendor_support_document',
