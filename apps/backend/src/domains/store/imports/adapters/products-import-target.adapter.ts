@@ -57,6 +57,7 @@ import {
   type ExistingRawClient,
   type ExistingReadScope,
 } from '../match/import-existing.reader';
+import { givesBack, takenKeys, type ImportReturnedKey } from '../match/import-taken-keys';
 import type { AdoptedRows, ImportAdoptionHook, ImportOriginals, InterruptedRows } from '../match/import-interrupted';
 import {
   IMPORT_CHOSEN_STOCK_MOVEMENT,
@@ -2461,11 +2462,11 @@ export class ProductsImportTargetAdapter
   // ── Undo (§9.3) ────────────────────────────────────────────────────────────
 
   async laterActivity(items: ImportRunItem[], ctx: RevertCtx): Promise<LaterActivity[]> {
-    return (await this.assess(items, ctx)).blocks;
+    return (await this.assess(items, ctx, false)).blocks;
   }
 
   async revert(items: ImportRunItem[], _effects: ImportRunEffect[], ctx: RevertCtx): Promise<ProductsRevertOutcome[]> {
-    const { probe, blocks, facts } = await this.assess(items, ctx);
+    const { probe, blocks, facts } = await this.assess(items, ctx, true);
     const blockOf = new Map(blocks.map((b) => [b.item_id, b]));
     const outcomes: ProductsRevertOutcome[] = [];
     // Reverse order: variants and updates before the records they hang from.
@@ -2528,6 +2529,8 @@ export class ProductsImportTargetAdapter
   private async assess(
     items: ImportRunItem[],
     ctx: RevertCtx,
+    /** Right before writing: nothing of the run is still to be undone apart from `items`. */
+    undoing: boolean,
   ): Promise<{ probe: PosteriorActivityProbe | null; blocks: LaterActivity[]; facts: RevertFacts }> {
     const empty: RevertFacts = { variants: new Map(), createdParents: new Set(), zeroed: new Set() };
     const probe = await PosteriorActivityProbe.open(items, ctx);
@@ -2557,7 +2560,7 @@ export class ProductsImportTargetAdapter
     const onForeign = createdVariants.filter((i) => !facts.createdParents.has(facts.variants.get(i.entity_id as number)!.product_id));
     const targets = (list: ImportRunItem[]) => list.map((i) => ({ item_id: i.id, variant_id: i.entity_id as number }));
 
-    const blocks = mergeLaterActivity(
+    const found = mergeLaterActivity(
       probe.outOfRun(items),
       unknown,
       probe.windowExpired(items),
@@ -2578,6 +2581,11 @@ export class ProductsImportTargetAdapter
       await probe.createdDependents(asCreated(of('categories', 'updated')), { entity_table: CATEGORIES_ENTITY_TABLE, dependents: REACTIVATED_CATEGORY_DEPENDENTS }),
       await probe.createdDependents(asCreated(of('brands', 'updated')), { entity_table: BRANDS_ENTITY_TABLE, dependents: BRAND_DEPENDENTS }),
       await this.changedAfterImport(probed, ctx, storeId, facts),
+    );
+    const held = new Set(found.map((b) => b.item_id));
+    const blocks = mergeLaterActivity(
+      found,
+      await takenKeys(ctx, probed, held, await this.returnedKeys(probed.filter((i) => !held.has(i.id)), ctx, storeId, facts), undoing),
     );
     // A run product that stays alive in this same pass keeps the categories
     // and the brand the run created for it: the probe only sees blocks the
@@ -2695,6 +2703,49 @@ export class ProductsImportTargetAdapter
     return found;
   }
 
+  /** SKU and barcode the products and variants had before, with who has them today in the store. */
+  private async returnedKeys(items: ImportRunItem[], ctx: RevertCtx, storeId: number, facts: RevertFacts): Promise<ImportReturnedKey[]> {
+    const parentOf = (item: ImportRunItem) =>
+      item.entity === PROBE_VARIANT_ENTITY ? facts.variants.get(item.entity_id as number)?.product_id : (item.entity_id ?? undefined);
+    const asked = (['sku', 'barcode'] as const).flatMap((field) =>
+      items
+        .filter((i) => (i.entity === 'products' || i.entity === PROBE_VARIANT_ENTITY) && givesBack(i, field))
+        // The variants of a product that goes back to the archive go with it.
+        .filter((i) => i.entity === 'products' || !facts.createdParents.has(parentOf(i) as number))
+        .map((item) => ({ item, field, key: textKey(item.before?.[field]) as string })),
+    );
+    if (asked.length === 0) return [];
+    const store: ImportTenantScope = { store_id: storeId };
+    const keysOf = (field: string) => [...new Set(asked.filter((a) => a.field === field).map((a) => a.key))];
+    const [skus, barcodes] = [keysOf('sku'), keysOf('barcode')];
+    const found = await rows<{ product_id: number; variant_id: number | null; sku: string | null; barcode: string | null }>(
+      ctx.tx,
+      importScopedSql`SELECT p."id"::int AS product_id, NULL::int AS variant_id, p."sku", p."barcode" FROM "products" p
+          WHERE ${tenantSql(store, 'p')} AND p."state"::text <> 'archived'
+            AND (lower(btrim(p."sku")) = ANY(${skus}::text[]) OR lower(btrim(p."barcode")) = ANY(${barcodes}::text[]))
+        UNION ALL
+        SELECT p."id"::int, v."id"::int, v."sku", v."barcode" FROM "product_variants" v JOIN "products" p ON p."id" = v."product_id"
+          WHERE ${tenantSql(store, 'p')} AND p."state"::text <> 'archived'
+            AND (lower(btrim(v."sku")) = ANY(${skus}::text[]) OR lower(btrim(v."barcode")) = ANY(${barcodes}::text[]))`,
+    );
+    return asked.map(({ item, field, key }) => ({
+      item,
+      field,
+      owners: found
+        .filter((o) => textKey(o[field]) === key)
+        // Its own record; a product and its variants may share a code, two variants may not.
+        .filter((o) =>
+          o.product_id !== parentOf(item) || (item.entity === PROBE_VARIANT_ENTITY && o.variant_id !== null && o.variant_id !== item.entity_id),
+        )
+        .map((o) => ({
+          ...(o.variant_id === null
+            ? { entity: 'products', id: o.product_id }
+            : { entity: PROBE_VARIANT_ENTITY, id: o.variant_id, parent: { entity: 'products', id: o.product_id } }),
+          ref: { ref_table: 'products', ref_id: o.product_id },
+        })),
+    }));
+  }
+
   private blockedOutcome(item: ImportRunItem, block: LaterActivity | undefined, facts: RevertFacts): ProductsRevertOutcome {
     const reason = block?.reason ?? 'not_found';
     if (reason === 'not_found') {
@@ -2725,7 +2776,7 @@ export class ProductsImportTargetAdapter
       message_key:
         reason === 'changed_after_import'
           ? PRODUCTS_REVERT_MESSAGE_KEYS.changed_after_import
-          : variant
+          : variant && reason !== 'key_taken'
             ? PRODUCTS_REVERT_MESSAGE_KEYS.variant_used
             : `import_revert.${reason}`,
     };

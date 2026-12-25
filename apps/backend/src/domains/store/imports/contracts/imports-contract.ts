@@ -2302,6 +2302,8 @@ export const IMPORT_REVERT_BLOCK_REASONS = [
   'declaration_presented',
   'payment_registered',
   'approval_required',
+  /** The code, document or email it had before is of another record now. */
+  'key_taken',
 ] as const;
 
 /** Typed reason of a blocked (or already reverted) item (§9.3). */

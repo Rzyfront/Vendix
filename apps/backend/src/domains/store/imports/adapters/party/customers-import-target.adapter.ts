@@ -32,6 +32,7 @@ import {
   phoneKey,
   sameDocument,
   textKey,
+  type ExistingCandidate,
   type ExistingKey,
   type TypedDocument,
 } from '../../match/import-existing.core';
@@ -54,6 +55,7 @@ import type {
   ImportMatchRow,
   ImportTogetherScope,
 } from '../../match/import-existing.types';
+import { givesBack, type ImportReturnedKey } from '../../match/import-taken-keys';
 import { fileRowOf, fileRowsWith, sameDocumentRows, type ImportFileRepeatHooks, type ImportFileScope } from '../../match/import-file-repeats';
 import type {
   CreatedDependentsSpec,
@@ -878,6 +880,35 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
     return [
       ...(await this.linkedElsewhere(probe, items, ctx)),
       ...(await this.linkActivity(probe, items, ctx)),
+    ];
+  }
+
+  /** Document and email the customers had before, looked for in the whole organization. */
+  protected override async returnedKeys(
+    items: ImportRunItemV2[],
+    run: PosteriorActivityProbe['run'],
+    ctx: RevertCtx,
+  ): Promise<ImportReturnedKey[]> {
+    const documentOf = (values: Record<string, unknown> | null): TypedDocument => ({
+      number: (values?.document_number as string | null) ?? null,
+      type: (values?.document_type as string | null) ?? null,
+    });
+    const documents = items.filter((item) => givesBack(item, 'document_number') && !sameDocument(documentOf(item.before), documentOf(item.after)));
+    const emails = items.filter((item) => givesBack(item, 'email'));
+    if (documents.length + emails.length === 0) return [];
+    const found = await readExistingCustomers(ctx.tx as unknown as ExistingRawClient, run, {
+      documents: documents.flatMap((item) => documentForms(documentOf(item.before))),
+      emails: emails.map((item) => textKey(item.before?.email)),
+      names: [],
+    });
+    const owners = (item: ImportRunItemV2, candidates: readonly ExistingCandidate[]) =>
+      candidates
+        .filter((c) => c.active && c.id !== item.entity_id)
+        // Of a customer of another store nothing is said, not even its id.
+        .map((c) => ({ entity: this.key, id: c.id, ...(c.here ? { ref: { ref_table: 'users', ref_id: c.id } } : {}) }));
+    return [
+      ...documents.map((item) => ({ item, field: 'document_number', owners: owners(item, partiesWithDocument(found.document, documentOf(item.before))) })),
+      ...emails.map((item) => ({ item, field: 'email', owners: owners(item, candidatesOf(found.email, [textKey(item.before?.email)])) })),
     ];
   }
 

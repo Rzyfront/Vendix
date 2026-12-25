@@ -1021,6 +1021,7 @@ const BLOCK_LABELS: Readonly<Record<RevertBlockReason, readonly [string, string]
   declaration_presented: ['declaración presentada', 'declaración presentada'],
   payment_registered: ['con pagos', 'con pagos'],
   approval_required: ['requiere aprobación', 'requieren aprobación'],
+  key_taken: ['con su código o documento en otro registro', 'con su código o documento en otro registro'],
 };
 
 /** Tables whose reference means «vendido» (orders and their lines). */

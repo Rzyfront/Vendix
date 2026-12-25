@@ -24,6 +24,7 @@ import {
   sameDocument,
   textKey,
   type TypedDocument,
+  type ExistingCandidate,
   type ExistingKey,
 } from '../../match/import-existing.core';
 import {
@@ -42,8 +43,9 @@ import {
   type ImportExistingVerdicts,
   type ImportMatchRow,
 } from '../../match/import-existing.types';
+import { givesBack, type ImportReturnedKey } from '../../match/import-taken-keys';
 import { fileRowOf, fileRowsWith, sameDocumentRows, type ImportFileRepeatHooks, type ImportFileScope } from '../../match/import-file-repeats';
-import type { CreatedDependentsSpec } from '../../revert/posterior-activity.probe';
+import type { CreatedDependentsSpec, PosteriorActivityProbe } from '../../revert/posterior-activity.probe';
 import {
   canonicalPartyDocument,
   isEmptyValue,
@@ -279,6 +281,34 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter imple
         activeState: 'active',
       },
     });
+  }
+
+  /** Code and tax id the suppliers had before; the code of an archived one is not free either. */
+  protected override async returnedKeys(
+    items: ImportRunItem[],
+    run: PosteriorActivityProbe['run'],
+    ctx: RevertCtx,
+  ): Promise<ImportReturnedKey[]> {
+    const documentOf = (values: Record<string, unknown> | null): TypedDocument => ({
+      number: (values?.tax_id as string | null) ?? null,
+      type: (values?.document_type as string | null) ?? null,
+    });
+    const codes = items.filter((item) => givesBack(item, 'code'));
+    const taxIds = items.filter((item) => givesBack(item, 'tax_id') && !sameDocument(documentOf(item.before), documentOf(item.after)));
+    if (codes.length + taxIds.length === 0) return [];
+    const found = await readExistingSuppliers(ctx.tx as unknown as ExistingRawClient, run, {
+      codes: codes.map((item) => textKey(item.before?.code)),
+      tax_ids: taxIds.flatMap((item) => documentForms(documentOf(item.before))),
+      names: [],
+    });
+    const owners = (item: ImportRunItem, candidates: readonly ExistingCandidate[]) =>
+      candidates
+        .filter((c) => c.id !== item.entity_id)
+        .map((c) => ({ entity: this.key, id: c.id, ref: { ref_table: 'suppliers', ref_id: c.id } }));
+    return [
+      ...codes.map((item) => ({ item, field: 'code', owners: owners(item, candidatesOf(found.code, [textKey(item.before?.code)])) })),
+      ...taxIds.map((item) => ({ item, field: 'tax_id', owners: owners(item, partiesWithDocument(found.tax_id, documentOf(item.before)).filter((c) => c.active)) })),
+    ];
   }
 
   override async validateRows(
