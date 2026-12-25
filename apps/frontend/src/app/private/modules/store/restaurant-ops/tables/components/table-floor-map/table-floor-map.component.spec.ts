@@ -1220,17 +1220,24 @@ describe('TableFloorMapComponent información y movimiento', () => {
       const area = viewport().getBoundingClientRect();
       return { x: box.left + box.width / 2 - area.left, y: box.top + box.height / 2 - area.top, box, area };
     };
-    /** Plano de ese tamaño, todo a la vista: no depende del alto de la ventana donde corre la prueba. */
+    let screenHeight: number;
+    /**
+     * Plano de ese tamaño, en la esquina, encima de todo y todo a la vista: no
+     * depende de la ventana ni de lo que dejaron otras pruebas en la página.
+     */
     const sized = (width: number, height: number) => {
-      spyOnProperty(VisualViewport.prototype, 'height', 'get').and.returnValue(5000);
       const host = fixture.nativeElement as HTMLElement;
-      host.style.cssText = `display:block;width:${width}px;--floor-map-height:${height}px`;
+      host.style.cssText =
+        `display:block;position:fixed;top:0;left:0;z-index:2147483647;width:${width}px;--floor-map-height:${height}px`;
       return host;
     };
     const salon = (count: number) =>
       Array.from({ length: count }, (_, i) => table(i + 1, (i % 10) * 174, Math.floor(i / 10) * 140));
 
     beforeEach(() => {
+      screenHeight = 5000;
+      spyOnProperty(VisualViewport.prototype, 'height', 'get').and.callFake(() => screenHeight);
+      sized(1000, 600);
       let nextId = 1;
       frames = new Map();
       time = performance.now();
@@ -1243,7 +1250,6 @@ describe('TableFloorMapComponent información y movimiento', () => {
 
     it('«12» viaja a la Mesa 12, la resalta y deja la 112 y la 120 en la lista', () => {
       reduceMotion(false);
-      sized(1000, 600);
       render(salon(120), 0.6);
       const before = view();
       // Con varias coincidencias espera más: alcanza a llegar la tecla siguiente.
@@ -1309,7 +1315,6 @@ describe('TableFloorMapComponent información y movimiento', () => {
     });
 
     describe('con el teclado del celular', () => {
-      let screenHeight: number;
       let page: HTMLElement;
       const resize = (height: number) => {
         screenHeight = height;
@@ -1329,7 +1334,6 @@ describe('TableFloorMapComponent información y movimiento', () => {
         reduceMotion(true);
         screenHeight = 844;
         spyOnProperty(window, 'innerHeight', 'get').and.returnValue(844);
-        spyOnProperty(VisualViewport.prototype, 'height', 'get').and.callFake(() => screenHeight);
         const host = fixture.nativeElement as HTMLElement;
         page = document.createElement('div');
         page.style.cssText = 'position:fixed;top:72px;left:0;width:358px;height:772px;overflow:hidden auto';
@@ -1422,8 +1426,8 @@ describe('TableFloorMapComponent información y movimiento', () => {
 
     it('la mesa enfocada conserva su «⋯», y Escape cierra primero el menú (QUI-1389)', () => {
       reduceMotion(true);
-      // Encima de todo y en la esquina: el punto que se mide siempre está en la ventana.
-      sized(740, 360).style.cssText += ';position:fixed;top:0;left:0;z-index:2147483647';
+      // Bajo, para que el punto que se mide esté dentro de cualquier ventana.
+      sized(740, 360);
       fixture.componentRef.setInput('actionTableIds', new Set([4]));
       render(salon(20), 0.6);
       const actions = jasmine.createSpy('tableActions');
