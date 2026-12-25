@@ -175,11 +175,14 @@
 
 ### mcp-2 · Pantalla en Conectores
 
-- [ ] Sección «Inteligencia artificial (MCP)» y su lugar en el buscador de Configuración
-- [ ] Interruptor, conexiones, crear, llave una sola vez, actividad
-- [ ] Guía por programa, entregada por el servidor con el permiso revisado
-- [ ] Interruptor general y bloqueo por tienda para el súper administrador
-- [ ] Cerrar las sesiones de una persona, o las de todos, corta también la IA de quien no tiene ninguna abierta. Va antes de encender el interruptor general
+- [x] Sección «Inteligencia artificial (MCP)» y su lugar en el buscador de Configuración
+- [x] Interruptor, conexiones, crear, llave una sola vez, actividad
+- [x] Guía por programa, entregada por el servidor con el permiso revisado. Hoy: Claude y Claude Code
+- [x] Interruptor general y bloqueo por tienda para el súper administrador
+- [x] Cerrar las sesiones de una persona, o las de todos, corta también la IA de quien no tiene ninguna abierta
+- [x] Toda lista recortada dice cuántas filas hay y se puede seguir (`filas`, `listas_recortadas`, `lista`)
+- [x] Una sola versión de `@hono/node-server`, compatible con Node 20, en los dos `package-lock.json`
+- [ ] Antes de encender el interruptor general: probar con una cuenta real de Claude y revisar los encabezados `MCP-*` por el proxy
 
 ### mcp-3 · Crear y editar
 
