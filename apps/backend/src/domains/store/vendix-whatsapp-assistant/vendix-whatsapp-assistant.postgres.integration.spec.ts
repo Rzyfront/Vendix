@@ -228,7 +228,8 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
 
   it('cada tienda responde con lo suyo y el cambio de tienda queda guardado (S17, S18)', async () => {
     await sell(norte, 150_000);
-    await sell(norte, 50_000);
+    // Con IVA: el ingreso y el impuesto van por separado.
+    await sell(norte, 59_500, { subtotal_amount: 50_000, tax_amount: 9_500 });
     await sell(norte, 999_000, { state: 'cancelled' });
     await sell(sur, 7_000);
 
@@ -236,11 +237,10 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
     expect((await tap(CHOICE.store(norte))).body).toBe('Ahora consultas *Tienda Norte*.');
     const sales = await say('¿Cuánto vendí hoy?');
     expect(sales.body).toMatch(/^\*Tienda Norte\*\nVentas de hoy, \d{2}\/\d{2}\/\d{4} a las \d{2}:\d{2}/);
-    expect(sales.body).toContain('Total: $200.000');
-    expect(sales.body).toContain('Ventas: 2');
+    expect(sales.body).toContain('Ventas sin impuestos: $200.000\nImpuestos cobrados: $9.500\nNúmero de ventas: 2');
 
     await say('tienda sur');
-    expect((await say('¿Cuánto vendí hoy?')).body).toContain('Total: $7.000');
+    expect((await say('¿Cuánto vendí hoy?')).body).toContain('Ventas sin impuestos: $7.000');
     expect(askReadOnly).not.toHaveBeenCalled();
   });
 
@@ -288,7 +288,7 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
 
   it('un permiso quitado corta en el mensaje siguiente (S16)', async () => {
     await say('tienda norte');
-    expect((await say('¿Cuánto vendí hoy?')).body).toContain('Total:');
+    expect((await say('¿Cuánto vendí hoy?')).body).toContain('Ventas sin impuestos:');
     await db.role_permissions.deleteMany({
       where: { role_id: admin, permissions: { name: 'store:analytics:read' } },
     });

@@ -3,7 +3,7 @@ import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
 import { RequestContextService } from '../../../common/context/request-context.service';
 import { CHOICE, readChoice, readCommand } from './assistant-commands';
 import { CONSULT_TOOL_NAMES, consultTools } from './consult-tools';
-import { FIXED_QUERIES } from './fixed-queries.service';
+import { FIXED_QUERIES, FixedQueriesService } from './fixed-queries.service';
 import { safeReply } from './safe-reply';
 import { VendixWhatsappAssistantService } from './vendix-whatsapp-assistant.service';
 
@@ -92,6 +92,22 @@ describe('lo que la persona escribe', () => {
     expect(readCommand('quiero hablar con una persona')).toEqual({ kind: 'support' });
     expect(readChoice('wa:store:12')).toEqual({ kind: 'choose_store', store_id: 12 });
     for (const id of ['wa:store:0', 'wa:store:abc', 'wa:query:users', 'otra']) expect(readChoice(id)).toBeNull();
+  });
+});
+
+describe('ventas de hoy', () => {
+  it('dice que la cifra va sin impuestos y muestra los impuestos aparte', async () => {
+    const queries = new FixedQueriesService(
+      { stores: { findUnique: async () => ({ timezone: 'America/Bogota' }) } } as never,
+      { currencies: { findUnique: async () => ({ symbol: '$', decimal_places: 0 }) } } as never,
+      { getSalesSummary: async () => ({ total_revenue: 100_000, total_taxes: 19_000, total_orders: 1 }) } as never,
+      {} as never,
+      {} as never,
+      { getStoreCurrency: async () => 'COP' } as never,
+    );
+    const body = await queries.answer('sales', NORTE);
+    expect(body).toContain('Ventas sin impuestos: $100.000\nImpuestos cobrados: $19.000\nNúmero de ventas: 1');
+    expect(body).not.toContain('Total');
   });
 });
 

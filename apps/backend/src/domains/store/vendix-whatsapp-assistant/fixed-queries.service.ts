@@ -77,8 +77,10 @@ export class FixedQueriesService {
       this.moneyFormat(),
     ]);
     return [
-      `Total: ${money(summary.total_revenue)}`,
-      `Ventas: ${summary.total_orders}`,
+      // `total_revenue` es el ingreso de la tienda: el IVA cobrado va aparte.
+      `Ventas sin impuestos: ${money(summary.total_revenue)}`,
+      `Impuestos cobrados: ${money(summary.total_taxes)}`,
+      `Número de ventas: ${summary.total_orders}`,
       'Cuenta las ventas entregadas o finalizadas, igual que tu reporte de ventas.',
     ];
   }
