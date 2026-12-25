@@ -349,7 +349,7 @@ export class RoomsImportTarget implements ImportTargetHandler {
         ...(zone ? { zone } : {}),
       });
       // The writer answers in the order of the codes, not of the call.
-      const ids = new Map(created.map((unit) => [unit.code as string, unit.id as number] as const));
+      const ids = new Map<string, number>(created.map((unit) => [unit.code, unit.id]));
       for (const { rowId, room } of batch) {
         const id = ids.get(room.code);
         if (id !== undefined) results.set(rowId, { row_id: BigInt(rowId), status: 'created', entity_id: id });
