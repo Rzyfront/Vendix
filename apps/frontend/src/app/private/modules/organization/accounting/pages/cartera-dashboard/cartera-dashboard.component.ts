@@ -60,7 +60,7 @@ interface CarteraDashboardBundle {
               <app-stats
                 title="Pendiente"
                 [value]="ar_total_pending()"
-                smallText="Sin contar lo vencido"
+                smallText="Súmale «Vencido» para el total"
                 iconName="wallet"
                 iconBgColor="bg-blue-100"
                 iconColor="text-blue-600"
@@ -173,7 +173,7 @@ interface CarteraDashboardBundle {
               <app-stats
                 title="Pendiente"
                 [value]="ap_total_pending()"
-                smallText="Sin contar lo vencido"
+                smallText="Súmale «Vencido» para el total"
                 iconName="wallet"
                 iconBgColor="bg-orange-100"
                 iconColor="text-orange-600"

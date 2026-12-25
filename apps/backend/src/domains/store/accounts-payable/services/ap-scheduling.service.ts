@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { ScheduleApPaymentDto } from '../dto/schedule-ap-payment.dto';
+import { AP_OWED_STATUSES, apDueWindow } from '../utils/ap-due-window.util';
 import { withPurchaseOrderNumber } from '../utils/ap-source-number.util';
 
 @Injectable()
@@ -114,13 +115,11 @@ export class ApSchedulingService {
 
   // ─── UPCOMING SCHEDULES ────────────────────────────────────
   async getUpcomingSchedules(days: number = 7) {
-    const now = new Date();
-    const future = new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
-
     const schedules = await this.prisma.ap_payment_schedules.findMany({
       where: {
         status: 'scheduled',
-        scheduled_date: { gte: now, lte: future },
+        scheduled_date: await apDueWindow(this.prisma, days),
+        accounts_payable: { status: { in: AP_OWED_STATUSES } },
       },
       include: {
         accounts_payable: {

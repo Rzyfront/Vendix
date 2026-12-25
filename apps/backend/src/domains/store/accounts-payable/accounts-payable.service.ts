@@ -9,6 +9,7 @@ import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../common/context/request-context.service';
 import { withPurchaseOrderNumber } from './utils/ap-source-number.util';
+import { AP_OWED_STATUSES, apDueWindow } from './utils/ap-due-window.util';
 import { ApQueryDto } from './dto/ap-query.dto';
 import { RegisterApPaymentDto } from './dto/register-ap-payment.dto';
 import { recordTriggerEvent } from '../workflows/engine/workflow-trigger.outbox';
@@ -169,9 +170,10 @@ export class AccountsPayableService {
     const start_of_month = new Date(now.getFullYear(), now.getMonth(), 1);
 
     // Mismo plazo que «Próximos vencimientos» (`getUpcomingSchedules`).
-    const next_seven_days = {
-      gte: now,
-      lte: new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000),
+    const next_seven_days = await apDueWindow(this.prisma, 7);
+    const owed_schedule = {
+      status: 'scheduled',
+      accounts_payable: { status: { in: AP_OWED_STATUSES } },
     };
 
     const [
@@ -193,7 +195,7 @@ export class AccountsPayableService {
         _count: true,
       }),
       this.prisma.ap_payment_schedules.aggregate({
-        where: { status: 'scheduled' },
+        where: owed_schedule,
         _sum: { amount: true, paid_amount: true },
         _count: true,
       }),
@@ -213,7 +215,7 @@ export class AccountsPayableService {
         _count: true,
       }),
       this.prisma.ap_payment_schedules.aggregate({
-        where: { status: 'scheduled', scheduled_date: next_seven_days },
+        where: { ...owed_schedule, scheduled_date: next_seven_days },
         _sum: { amount: true, paid_amount: true },
         _count: true,
       }),

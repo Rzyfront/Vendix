@@ -177,6 +177,73 @@ describe('Cuentas por pagar: lo que lee la pantalla de Cartera', () => {
   });
 });
 
+describe('Cuentas por pagar: qué cuotas cuentan en las tarjetas y en «Próximos vencimientos»', () => {
+  const dateOnly = (day: string) => new Date(`${day}T00:00:00.000Z`);
+  const account = (id: number, over: Record<string, unknown> = {}) =>
+    payable({ id, supplier_id: 5, supplier: supplier(5, 'PW-Proveedor'), document_number: `FV-${id}`, balance: '1000', due_date: dateOnly('2027-03-01'), ap_payment_schedules: [{ status: 'scheduled' }], ...over });
+  const installment = (id: number, day: string, accounts_payable: any) => ({
+    id, status: 'scheduled', scheduled_date: dateOnly(day), amount: '1000', paid_amount: '0', accounts_payable,
+  });
+
+  const read = async (schedules: any[], settings: any[] = []) => {
+    const prisma = await buildPrisma({
+      accounts_payable: schedules.map((s) => s.accounts_payable),
+      ap_payment_schedules: schedules,
+      ap_payments: [],
+      store_settings: settings,
+    });
+    return asStore(70, async () => {
+      const { due_soon, total_scheduled } = await new AccountsPayableService(prisma, { emit: jest.fn() } as any).getDashboard();
+      const upcoming = await new ApSchedulingService(prisma).getUpcomingSchedules(7);
+      return { due_soon, total_scheduled, upcoming: upcoming.map((r) => r.id) };
+    });
+  };
+
+  afterEach(() => jest.useRealTimers());
+  const at = (instant: string) =>
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'setTimeout'], now: new Date(instant) });
+
+  it('una cuenta castigada o pagada ya no suma sus cuotas; una vencida sí', async () => {
+    at('2026-12-25T15:00:00.000Z');
+    const out = await read([
+      installment(1, '2026-12-28', account(1, { status: 'written_off' })),
+      installment(2, '2026-12-28', account(2, { status: 'paid', balance: '0' })),
+      installment(3, '2026-12-28', account(3, { status: 'overdue' })),
+      installment(4, '2026-12-28', account(4, { status: 'partial' })),
+    ]);
+    expect(out).toEqual({
+      due_soon: { amount: 2000, count: 2 },
+      total_scheduled: { amount: 2000, count: 2 },
+      upcoming: [3, 4],
+    });
+  });
+
+  it.each([
+    ['en la mañana', '2026-12-25T13:00:00.000Z'],
+    // En UTC ya es 26 de diciembre.
+    ['a las 9 p. m.', '2026-12-26T02:00:00.000Z'],
+  ])('lo que vence hoy cuenta %s, y lo de ayer no', async (_name, instant) => {
+    at(instant);
+    const out = await read([
+      installment(1, '2026-12-24', account(1)),
+      installment(2, '2026-12-25', account(2)),
+      installment(3, '2027-01-01', account(3)),
+      installment(4, '2027-01-02', account(4)),
+    ]);
+    expect(out.due_soon).toEqual({ amount: 2000, count: 2 });
+    expect(out.upcoming).toEqual([2, 3]);
+  });
+
+  it('«hoy» es el día de la tienda, no el de Colombia', async () => {
+    at('2026-12-26T02:00:00.000Z');
+    const out = await read(
+      [installment(1, '2026-12-25', account(1)), installment(2, '2026-12-26', account(2))],
+      [{ store_id: 70, settings: {}, stores: { timezone: 'Europe/Madrid' } }],
+    );
+    expect(out.upcoming).toEqual([2]);
+  });
+});
+
 describe('Cuentas por cobrar: vencimientos por cliente', () => {
   const customer = (id: number) => ({ id, first_name: 'Cliente', last_name: String(id), legal_name: null });
   const receivable = (id: number, store_id: number, customer_id: number, days: number, over = {}) => ({

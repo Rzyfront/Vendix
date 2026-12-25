@@ -82,7 +82,7 @@ import { NO_SUPPLIER_NAME } from '../../../../store/accounting/utils/cartera-res
         <app-stats
           title="Total Pendiente"
           [value]="formatted_total_pending()"
-          smallText="Sin contar lo vencido"
+          smallText="Súmale «Vencido» para el total"
           iconName="wallet"
           iconBgColor="bg-blue-100"
           iconColor="text-blue-500"
