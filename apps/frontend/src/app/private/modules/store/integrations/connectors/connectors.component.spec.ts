@@ -58,7 +58,7 @@ describe('Conectores (QUI-1384)', () => {
     messagingApi.list.and.returnValue(of(MESSAGING));
     mcpApi = jasmine.createSpyObj<McpService>('McpService', ['settings', 'connections', 'guide']);
     mcpApi.settings.and.returnValue(
-      of({ platform_enabled: true, enabled: false, blocked: false, can_manage: true, consent: { version: '1', text: '' } }),
+      of({ platform_enabled: true, enabled: false, blocked: false, can_manage: true, changes_enabled: false, consent: { version: '1', text: '' } }),
     );
     mcpApi.connections.and.returnValue(of([]));
     TestBed.configureTestingModule({

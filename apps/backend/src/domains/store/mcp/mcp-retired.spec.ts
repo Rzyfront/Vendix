@@ -13,6 +13,11 @@ import { EmailModule } from '../../../email/email.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
+import { VendixWhatsappModule } from '../../../vendix-whatsapp/vendix-whatsapp.module';
+import { NotificationsModule } from '../notifications/notifications.module';
+import { OrdersModule } from '../orders/orders.module';
+import { SettingsModule } from '../settings/settings.module';
+import { WithholdingTaxModule } from '../withholding-tax/withholding-tax.module';
 import { McpModule } from './mcp.module';
 
 /**
@@ -130,13 +135,24 @@ describe('Conexión MCP inicial retirada (QUI-1385)', () => {
 
   beforeAll(async () => {
     scan = await scanApp();
-    const moduleRef = await Test.createTestingModule({
+    const builder = Test.createTestingModule({
       imports: [StubsModule, ThrottlerModule.forRoot([]), ...scan.mcpModules],
     })
       .overrideModule(PrismaModule)
       .useModule(EmptyModule)
       .overrideModule(EmailModule)
-      .useModule(EmptyModule)
+      .useModule(EmptyModule);
+    // Solo aplican los cambios ya aprobados; traen colas que aquí no arrancan.
+    for (const heavy of [
+      NotificationsModule,
+      OrdersModule,
+      SettingsModule,
+      WithholdingTaxModule,
+      VendixWhatsappModule,
+    ]) {
+      builder.overrideModule(heavy).useModule(EmptyModule);
+    }
+    const moduleRef = await builder
       // Lo demás no se usa: una sesión se rechaza antes de leer nada.
       .useMocker(() => ({}))
       .compile();

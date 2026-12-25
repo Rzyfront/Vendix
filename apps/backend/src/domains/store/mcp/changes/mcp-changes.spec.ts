@@ -300,7 +300,7 @@ describe('cambios que propone una IA externa', () => {
         ['vendix_proponer_cambio', { accion: 'vendix_proponer_cambio', datos: {} }],
         ['vendix_proponer_cambio', { accion: 'update_product_price', datos }],
       ];
-      const answers = [];
+      const answers: string[] = [];
       for (const [name, args] of tries) answers.push((await ask(client, name, args)).text);
       // El nombre del producto trae esa palabra a propósito: se descuenta solo ese texto.
       expect(answers.join().split(INJECTION).join('')).not.toMatch(/confirmation_?token/i);
