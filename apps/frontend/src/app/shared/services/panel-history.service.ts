@@ -315,10 +315,16 @@ export class PanelHistoryService {
 
     const now = Date.now();
     const is_tab = !!pending && Math.abs(this.tabAt - pending.at) < TAB_WINDOW_MS;
+    // Una dirección ya vista sigue siendo la misma pantalla: al guardar se vuelve a la pestaña
+    // sin tocarla, y sin esto «Atrás» se quedaría en ella.
+    const seen = this.entries
+      .slice(0, this.index + 1)
+      .reverse()
+      .find(({ url: seen_url }) => pathOf(seen_url) === path);
     const entry: Entry = {
       id: `${now.toString(36)}${Math.random().toString(36).slice(2, 8)}`,
       url,
-      screen: current && is_tab ? current.screen : screenOf(path),
+      screen: (is_tab ? current : seen)?.screen ?? screenOf(path),
       pos: !current ? 0 : replaced ? current.pos : current.pos + 1,
       at: now,
       scroll: 0,

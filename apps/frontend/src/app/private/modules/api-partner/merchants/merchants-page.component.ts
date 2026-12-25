@@ -24,7 +24,7 @@ import {
   merchantStatus,
   PAY_TO_EMIT_NOTICE,
 } from './merchant-status.util';
-import { ListUrlConfig, ListUrlStateService } from '../../../../shared/services/list-url-state.service';
+import { ListUrlConfig, ListUrlStateService, lastPageIfEmptied } from '../../../../shared/services/list-url-state.service';
 
 type MerchantRow = MerchantListItem & {
   nit_label: string;
@@ -196,6 +196,11 @@ export class PartnerMerchantsPageComponent implements OnInit {
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe((res) => {
+        const last = lastPageIfEmptied(res?.data?.length ?? 0, res?.meta?.total, this.filters().page, this.filters().limit);
+        if (last) {
+          this.onPageChange(last);
+          return;
+        }
         this.items.set(res?.data ?? []);
         this.totalItems.set(res ? (res.meta?.total ?? res.data?.length ?? 0) : 0);
         this.loading.set(false);

@@ -34,7 +34,7 @@ import {
 import { Recipe, RecipeProductVariant, RecipeStats } from '../../interfaces';
 import { RecipesService, RecipeMutationError } from '../../services';
 import { AppImageDirective } from '../../../../../../../shared/directives/app-image.directive';
-import { ListUrlConfig, ListUrlStateService, urlOneOf } from '../../../../../../../shared/services/list-url-state.service';
+import { ListUrlConfig, ListUrlStateService, lastPageIfEmptied, urlOneOf } from '../../../../../../../shared/services/list-url-state.service';
 
 const LIST_URL: ListUrlConfig = {
   path: '/admin/restaurant-ops/recipes',
@@ -365,6 +365,11 @@ export class RecipesListPageComponent implements OnInit {
       .subscribe({
         next: (response) => {
           const data = response.data ?? [];
+          const last = lastPageIfEmptied(data.length, response.meta?.total, this.filters().page, this.filters().limit);
+          if (last) {
+            this.onPageChange(last);
+            return;
+          }
           this.recipes.set(data);
           // `meta` es plano (`ResponseService.paginated`): `meta.total`.
           this.totalItems.set(response.meta?.total ?? data.length);
