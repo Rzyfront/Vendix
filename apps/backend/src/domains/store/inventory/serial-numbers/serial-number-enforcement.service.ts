@@ -119,7 +119,12 @@ export class SerialNumberEnforcementService {
     if (uniqueIds.length !== requested_qty) {
       throw new VendixHttpException(
         ErrorCodes.SERIAL_REQUIRED_001,
-        `Expected ${requested_qty} serial(s) but received ${uniqueIds.length}`,
+        await this.serialCountMessage(
+          product_id,
+          requested_qty,
+          uniqueIds.length,
+          tx,
+        ),
         {
           product_id,
           requested_qty,
@@ -142,7 +147,7 @@ export class SerialNumberEnforcementService {
     if (validCount !== requested_qty) {
       throw new VendixHttpException(
         ErrorCodes.SERIAL_REQUIRED_001,
-        'One or more provided serials are invalid, not in stock, or belong to another product',
+        `Hay números de serie de ${await this.productLabel(product_id, tx)} que no se pueden usar: ya salieron del inventario o son de otro producto (${validCount} de ${requested_qty} sirven).`,
         {
           product_id,
           requested_qty,
@@ -150,6 +155,32 @@ export class SerialNumberEnforcementService {
         },
       );
     }
+  }
+
+  /** Qué producto y cuántos números de serie faltan (o sobran), en español. */
+  private async serialCountMessage(
+    product_id: number,
+    requested_qty: number,
+    provided_count: number,
+    tx?: Prisma.TransactionClient,
+  ): Promise<string> {
+    const label = await this.productLabel(product_id, tx);
+    const diff = requested_qty - provided_count;
+    return diff > 0
+      ? `Faltan números de serie de ${label}: ${diff} de ${requested_qty}.`
+      : `Sobran números de serie de ${label}: se indicaron ${provided_count} y son ${requested_qty}.`;
+  }
+
+  /** Nombre del producto para el mensaje; solo se consulta cuando hay error. */
+  private async productLabel(
+    product_id: number,
+    tx?: Prisma.TransactionClient,
+  ): Promise<string> {
+    const product = await this.client(tx).products.findFirst({
+      where: { id: product_id },
+      select: { name: true },
+    });
+    return product?.name ? `«${product.name}»` : `el producto #${product_id}`;
   }
 
   /**

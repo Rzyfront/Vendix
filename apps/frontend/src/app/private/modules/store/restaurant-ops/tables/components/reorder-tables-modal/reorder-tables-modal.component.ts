@@ -3,14 +3,17 @@ import {
   computed,
   DestroyRef,
   effect,
+  ElementRef,
   inject,
   input,
   output,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
+import { CdkScrollable } from '@angular/cdk/scrolling';
 import {
   CdkDrag,
   CdkDragDrop,
@@ -36,13 +39,17 @@ interface ZoneDraft extends TableZoneOrder {
   savedIds: number[];
 }
 
+/** Valor del selector para «Todas las zonas». */
+export const ALL_ZONES = -1;
+
 const sameOrder = (tables: Array<{ id: number }>, ids: number[]): boolean =>
   tables.every((table, i) => table.id === ids[i]);
 
 /**
- * QUI-1386 — «Reordenar mesas»: por zona, se arrastran a su lugar, se mueven
- * con las flechas o se ordenan por número. Nada cambia hasta «Guardar»; el
- * orden es del servidor y vale para todo el equipo.
+ * QUI-1386 — «Reordenar mesas»: se arrastran a su lugar, se mueven con las
+ * flechas o se ordenan por número. Abre con todas las zonas y se puede elegir
+ * una; cada zona es su propia lista, así una mesa nunca pasa a otra. Nada
+ * cambia hasta «Guardar»; el orden es del servidor y vale para todo el equipo.
  */
 @Component({
   selector: 'app-reorder-tables-modal',
@@ -52,6 +59,7 @@ const sameOrder = (tables: Array<{ id: number }>, ids: number[]): boolean =>
     CdkDrag,
     CdkDragHandle,
     CdkDropList,
+    CdkScrollable,
     ButtonComponent,
     IconComponent,
     ModalComponent,
@@ -72,21 +80,26 @@ export class ReorderTablesModalComponent {
   readonly loading = signal(false);
   readonly saving = signal(false);
   readonly drafts = signal<ZoneDraft[]>([]);
-  readonly zoneIndex = signal(0);
+  readonly zoneIndex = signal(ALL_ZONES);
+  private readonly list = viewChild<ElementRef<HTMLElement>>('list');
 
-  readonly current = computed<ZoneDraft | null>(
-    () => this.drafts()[this.zoneIndex()] ?? null,
-  );
-  readonly zoneOptions = computed<SelectorOption[]>(() =>
-    this.drafts().map((draft, i) => ({
-      value: i,
-      label: draft.zone ?? 'Sin zona',
-    })),
-  );
-  readonly isByNumber = computed(() => {
-    const draft = this.current();
-    return !draft || sameOrder(draft.tables, draft.by_number);
+  /** Zonas en pantalla: todas o solo la elegida. */
+  readonly visible = computed<ZoneDraft[]>(() => {
+    const index = this.zoneIndex();
+    return this.drafts().filter((_, i) => index === ALL_ZONES || i === index);
   });
+  /** Con una sola zona en pantalla no hacen falta títulos. */
+  readonly grouped = computed(() => this.visible().length > 1);
+  readonly zoneOptions = computed<SelectorOption[]>(() => [
+    { value: ALL_ZONES, label: 'Todas las zonas' },
+    ...this.drafts().map((draft, i) => ({
+      value: i,
+      label: this.zoneName(draft.zone),
+    })),
+  ]);
+  readonly isByNumber = computed(() =>
+    this.visible().every((draft) => sameOrder(draft.tables, draft.by_number)),
+  );
   private readonly changed = computed(() =>
     this.drafts().filter((draft) => !sameOrder(draft.tables, draft.savedIds)),
   );
@@ -98,27 +111,50 @@ export class ReorderTablesModalComponent {
     });
   }
 
+  zoneName(zone: string | null): string {
+    return zone ?? 'Sin zona';
+  }
+
+  /** Con varias zonas en pantalla puede haber dos mesas con el mismo nombre. */
+  moveLabel(action: 'Subir' | 'Bajar', name: string, zone: string | null): string {
+    return this.grouped()
+      ? `${action} ${name}, ${this.zoneName(zone)}`
+      : `${action} ${name}`;
+  }
+
   selectZone(index: number | string | null): void {
-    this.zoneIndex.set(Number(index ?? 0));
+    this.zoneIndex.set(Number(index ?? ALL_ZONES));
+    const list = this.list()?.nativeElement;
+    if (list) list.scrollTop = 0;
   }
 
-  drop(event: CdkDragDrop<unknown>): void {
-    this.move(event.previousIndex, event.currentIndex);
+  drop(zone: string | null, event: CdkDragDrop<unknown>): void {
+    this.move(zone, event.previousIndex, event.currentIndex);
   }
 
-  move(fromIndex: number, toIndex: number): void {
+  move(zone: string | null, fromIndex: number, toIndex: number): void {
     if (this.saving()) return;
-    this.setTables((tables) => {
-      const next = [...tables];
-      moveItemInArray(next, fromIndex, toIndex);
-      return next;
-    });
+    this.drafts.update((drafts) =>
+      drafts.map((draft) => {
+        if (draft.zone !== zone) return draft;
+        const tables = [...draft.tables];
+        moveItemInArray(tables, fromIndex, toIndex);
+        return { ...draft, tables };
+      }),
+    );
   }
 
   sortByNumber(): void {
-    const rank = new Map(this.current()?.by_number.map((id, i) => [id, i]));
-    this.setTables((tables) =>
-      [...tables].sort((a, b) => (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0)),
+    const visible = new Set(this.visible());
+    this.drafts.update((drafts) =>
+      drafts.map((draft) => {
+        if (!visible.has(draft)) return draft;
+        const rank = new Map(draft.by_number.map((id, i) => [id, i]));
+        const tables = [...draft.tables].sort(
+          (a, b) => (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0),
+        );
+        return { ...draft, tables };
+      }),
     );
   }
 
@@ -136,7 +172,7 @@ export class ReorderTablesModalComponent {
           const ids = draft.tables.map((table) => table.id);
           return this.tablesService.saveOrder(draft.zone, ids).pipe(
             tap(() => {
-              savedZones.push(draft.zone ?? 'Sin zona');
+              savedZones.push(this.zoneName(draft.zone));
               this.markSaved(draft.zone, ids);
             }),
           );
@@ -176,20 +212,9 @@ export class ReorderTablesModalComponent {
     );
   }
 
-  private setTables(
-    change: (tables: ZoneDraft['tables']) => ZoneDraft['tables'],
-  ): void {
-    const index = this.zoneIndex();
-    this.drafts.update((drafts) =>
-      drafts.map((draft, i) =>
-        i === index ? { ...draft, tables: change(draft.tables) } : draft,
-      ),
-    );
-  }
-
   private load(): void {
     this.drafts.set([]);
-    this.zoneIndex.set(0);
+    this.zoneIndex.set(ALL_ZONES);
     this.loading.set(true);
     this.tablesService
       .getOrder()

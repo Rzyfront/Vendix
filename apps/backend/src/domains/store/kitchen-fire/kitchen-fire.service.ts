@@ -1619,7 +1619,9 @@ export class KitchenFireService {
     if (claim.count !== claimItemIds.length) {
       throw new VendixHttpException(
         ErrorCodes.KITCHEN_FIRE_ALL_ALREADY_CONSUMED,
-        'Uno o más items ya fueron enviados a cocina; actualice la orden',
+        claimItemIds.length > 1
+          ? 'Uno o más platos ya se enviaron a cocina. Actualiza la cuenta.'
+          : undefined,
       );
     }
 
