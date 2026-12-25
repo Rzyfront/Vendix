@@ -19,6 +19,7 @@ import {
   type NeedsInputReason,
   type ImportRunStatus,
 } from '../../../../../../../../shared/constants/imports-contract';
+import { importReviewProviders } from '../review/review.testing';
 import { environment } from '../../../../../../../../../environments/environment';
 
 const settle = async (rounds = 6): Promise<void> => {
@@ -82,6 +83,7 @@ describe('RunShell (u5-01, §14.3 · §14.6)', () => {
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: ImportProgressSse, useValue: { watch: () => NEVER } },
+        ...importReviewProviders(),
       ],
     });
     harness = await RouterTestingHarness.create();
@@ -89,7 +91,11 @@ describe('RunShell (u5-01, §14.3 · §14.6)', () => {
     router = TestBed.inject(Router);
   });
 
-  afterEach(() => http.verify({ ignoreCancelled: true }));
+  afterEach(() => {
+    // La lista del Historial se prueba en su propio spec.
+    http.match((req) => req.url.endsWith('/store/imports/history'));
+    http.verify({ ignoreCancelled: true });
+  });
 
   const root = (): HTMLElement => harness.fixture.nativeElement;
   const shell = (): HTMLElement => root().querySelector('app-import-run-shell')!;
@@ -191,5 +197,21 @@ describe('RunShell (u5-01, §14.3 · §14.6)', () => {
     expect(shell().textContent).toContain('No encontramos esta importación');
     buttonByText('Ir al historial', shell())!.click();
     expect(await urlBecomes(router, '/admin/settings/imports/history')).toBe('/admin/settings/imports/history');
+  });
+
+  it('descartar mientras se analiza: vuelve a Subir y su h1 recibe el foco', async () => {
+    const view = importRunViewFixture({ status: 'analyzing', public_id: 'imp_focus' });
+    await open(view);
+    buttonByText('Descartar importación', shell())!.click();
+    harness.detectChanges();
+    buttonByText('Descartar', root().querySelector('app-confirmation-modal')!)!.click();
+    http.expectOne(`${BASE}/${view.public_id}/cancel`).flush({ success: true, data: { ...view, status: 'cancelled' } });
+    expect(await urlBecomes(router, '/admin/settings/imports/new')).toBe('/admin/settings/imports/new');
+    await settle();
+    harness.detectChanges();
+    await settle();
+    const h1 = shell().querySelector('app-import-upload-step h1');
+    expect(h1).not.toBeNull();
+    expect(document.activeElement).toBe(h1);
   });
 });

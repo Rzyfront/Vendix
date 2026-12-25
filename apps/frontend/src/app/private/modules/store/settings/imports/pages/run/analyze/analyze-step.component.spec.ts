@@ -16,6 +16,7 @@ import {
   type ImportProgressEvent,
   type ImportRunView,
 } from '../../../../../../../../shared/constants/imports-contract';
+import { importReviewProviders } from '../review/review.testing';
 import { environment } from '../../../../../../../../../environments/environment';
 import { IMPORT_ANALYZE_RECHECK_MS } from './analyze-step.component';
 
@@ -54,6 +55,7 @@ describe('Analizando (u5-02a, §14.4 · §18.4)', () => {
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: ImportProgressSse, useValue: { watch: () => stream.asObservable() } },
+        ...importReviewProviders(),
       ],
     });
     harness = await RouterTestingHarness.create();
@@ -162,7 +164,8 @@ describe('Analizando (u5-02a, §14.4 · §18.4)', () => {
     emit({ stage: 'validating', message_key: 'imports.progress.validating.slow', eta_range: [20, 40] });
     expect(time()).toBe('Está tardando más de lo normal; puedes salir, te avisamos en la campana');
     expect(bar().getAttribute('aria-valuetext')).toBe('80 %, está tardando más de lo normal');
-    expect(step()!.textContent).toContain('Puedes salir: te avisamos en la campana');
+    // Un solo aviso de la campana: el del tiempo reemplaza al de abajo.
+    expect(step()!.textContent!.match(/campana/g)!.length).toBe(1);
   });
 
   it('recargar no pierde el avance', async () => {
