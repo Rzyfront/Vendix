@@ -8610,6 +8610,7 @@ export class PurchaseOrdersService {
             sku: true,
             barcode: true,
             state: true,
+            requires_serial_numbers: true,
           },
         })
       : [];
@@ -8637,7 +8638,14 @@ export class PurchaseOrdersService {
             sku: true,
             barcode: true,
             product_id: true,
-            products: { select: { name: true, sku: true, state: true } },
+            products: {
+              select: {
+                name: true,
+                sku: true,
+                state: true,
+                requires_serial_numbers: true,
+              },
+            },
           },
         })
       : [];
@@ -8668,6 +8676,7 @@ export class PurchaseOrdersService {
           product_name: match.name,
           product_sku: match.sku,
           product_state: match.state,
+          requires_serial_numbers: match.requires_serial_numbers === true,
         });
         continue;
       }
@@ -8688,6 +8697,8 @@ export class PurchaseOrdersService {
           product_name: variantMatch.products.name,
           product_sku: variantMatch.products.sku,
           product_state: variantMatch.products.state,
+          requires_serial_numbers:
+            variantMatch.products.requires_serial_numbers === true,
           is_variant: true,
           product_variant_id: variantMatch.id,
           variant_sku: variantMatch.sku,
@@ -8815,6 +8826,7 @@ export class PurchaseOrdersService {
       base_price: unknown;
       profit_margin: unknown;
       price_unit_quantity: number | null;
+      requires_serial_numbers: boolean | null;
       is_ingredient: boolean | null;
       purchase_to_stock_factor: unknown;
       stock_uom_id: number | null;
@@ -8834,6 +8846,8 @@ export class PurchaseOrdersService {
             // muestra el modal mezcla el costo del milímetro con el precio del
             // metro (ver `resolvePricingAfterReceipt`).
             price_unit_quantity: true,
+            // «Crear + Recibir» pide los números de serie antes de confirmar.
+            requires_serial_numbers: true,
             is_ingredient: true,
             purchase_to_stock_factor: true,
             stock_uom_id: true,
@@ -9042,6 +9056,8 @@ export class PurchaseOrdersService {
       current_base_price: number;
       current_profit_margin: number;
       resulting_margin: number | null;
+      /** El producto exige número de serie: hay que capturarlos para recibir. */
+      requires_serial_numbers: boolean;
       /**
        * QUI-648 — a cuántas unidades de stock corresponde `current_base_price`.
        * `resulting_margin` ya viene medido en esta escala; el campo viaja para
@@ -9275,6 +9291,7 @@ export class PurchaseOrdersService {
         current_base_price: currentBasePrice,
         current_profit_margin: currentProfitMargin,
         resulting_margin: resultingMargin,
+        requires_serial_numbers: product?.requires_serial_numbers === true,
         price_unit_quantity: resolvePricedUnits(
           null,
           product?.price_unit_quantity,

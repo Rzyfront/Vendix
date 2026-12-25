@@ -2796,6 +2796,25 @@ describe('PurchaseOrdersService.getCostPreview()', () => {
     expect(result.items[0].new_cost_per_unit).toBe(595);
   });
 
+  it('dice si el producto lleva número de serie, para pedirlos antes de recibir', async () => {
+    const previewFor = async (requires_serial_numbers: boolean) => {
+      const service = await buildPreviewService({
+        taxResponsibilities: ['O-48'],
+        isIngredient: false,
+        purchaseToStockFactor: null,
+        scopedAggregate: { quantity: 0, cost_per_unit: 0 },
+        productOverrides: { requires_serial_numbers },
+      });
+      const result = await service.getCostPreview({
+        location_id: LOCATION_ID,
+        items: [{ product_id: PRODUCT_ID, quantity: 1, unit_cost: 1000 }],
+      } as any);
+      return result.items[0].requires_serial_numbers;
+    };
+    await expect(previewFor(true)).resolves.toBe(true);
+    await expect(previewFor(false)).resolves.toBe(false);
+  });
+
   it('capitalizes IVA for O-49 but excludes it for O-48 — the exact 1.19 divergence disappears', async () => {
     // Retail product (factor 1), stock at zero (reactivation) so the CPP is the
     // incoming stock-unit cost directly, isolating the IVA treatment.
