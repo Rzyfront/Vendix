@@ -11,6 +11,7 @@ import {
   refundedOnCancelledLines,
 } from '../../orders/shared/refund-cancelled-lines.util';
 import { settledPaymentDecimal } from '../utils/payment-settled-amount.util';
+import { routeUndeliveredAmount } from '../utils/route-undelivered-payment.util';
 
 type TypedOrderValidationResult = OrderValidationResult & { errorCode?: string };
 
@@ -201,7 +202,9 @@ export function isOrderFullyPaid(
   paid = getPaidTowardSale(order),
 ): boolean {
   const { tolerance } = refundedBeforeDelivery(order.refunds);
-  return paid.gte(new Prisma.Decimal(order.grand_total ?? 0).minus(tolerance));
+  const owed = new Prisma.Decimal(order.grand_total ?? 0)
+    .minus(routeUndeliveredAmount(order.payments));
+  return paid.gte(owed.minus(tolerance));
 }
 
 @Injectable()

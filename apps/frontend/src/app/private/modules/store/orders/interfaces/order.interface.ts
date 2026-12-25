@@ -1637,6 +1637,8 @@ export interface RefundItemRequest {
   order_item_id: number;
   quantity: number;
   inventory_action: InventoryAction;
+  /** QUI-1376 — de `quantity`, cuántas ya habían vuelto con la ruta. */
+  route_returned_quantity?: number;
   location_id?: number;
   reason?: string;
   /**
@@ -1684,6 +1686,8 @@ export interface RefundItemCalculation {
   inventory_action: string;
   location_id?: number;
   reason?: string;
+  /** QUI-1376 — hay que decir cuántas ya habían vuelto con la ruta. */
+  route_return?: { min: number; max: number };
 }
 
 export interface RefundCalculationResult {

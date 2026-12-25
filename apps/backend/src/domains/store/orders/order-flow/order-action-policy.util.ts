@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { FinancialSplitErrors } from 'src/common/errors/financial-split-error-codes';
 import { ErrorCodes } from 'src/common/errors/error-codes';
 import {
@@ -33,6 +33,7 @@ import {
 import type { ReplacementInvoiceBlock } from '../utils/invoice-lock.util';
 import type { refundedOnCancelledLines } from '../shared/refund-cancelled-lines.util';
 import { unbookedPaymentAmount } from '../../payments/utils/payment-sale-share.util';
+import { routeUndeliveredAmount } from '../../payments/utils/route-undelivered-payment.util';
 
 /**
  * order-truth-and-invoice-tz plan — Step 1.
@@ -198,6 +199,7 @@ function toSettlementSnapshot(
       state: p.state,
       amount: p.amount ?? 0,
       withheld_amount: p.withheld_amount ?? 0,
+      gateway_response: p.gateway_response,
     })),
     refunds: (order.refunds ?? []).map((r) => ({
       state: r.state ?? '',
@@ -586,7 +588,10 @@ export function getUnpaidBalanceForFinish(
 ): number {
   if (order.payment_form === '2') return 0;
   if (order.grand_total === undefined || order.grand_total === null) return 0;
-  const grand = Number(order.grand_total);
+  // Lo que una ruta no entregó y salió del pago pendiente ya no se debe.
+  const grand = new Prisma.Decimal(order.grand_total)
+    .minus(routeUndeliveredAmount(order.payments))
+    .toNumber();
   if (!(grand > 0)) return 0;
   if (resultingRemaining !== undefined && resultingRemaining !== null) {
     return Math.max(0, Number(resultingRemaining));

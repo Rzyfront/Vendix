@@ -6297,6 +6297,21 @@ describe('OrderFlowService.cancelPayment — B4 (release-855) delivered/finished
     expect(Number(prismaMock.orders.update.mock.calls[0][0].data.remaining_balance)).toBe(100);
   });
 
+  it('al anular el cobro con datáfono, lo no entregado se resta una sola vez', async () => {
+    const paid = directCashPayment({
+      gateway_response: { route_undelivered: [{ stop_id: 1, dispatch_note_id: 1, amount: 30 }] },
+    });
+    const order = deliveredOrder([paid], {
+      grand_total: new Prisma.Decimal(130), remaining_balance: new Prisma.Decimal(0),
+    });
+    jest.spyOn(service as any, 'getOrder').mockResolvedValue(order);
+    prismaMock.order_events.findMany.mockResolvedValue([{ amount: new Prisma.Decimal(30) }]);
+
+    await service.cancelPayment(ORDER_ID, { reason: 'QA' } as any, 'admin');
+
+    expect(Number(prismaMock.orders.update.mock.calls[0][0].data.remaining_balance)).toBe(100);
+  });
+
   it('B1b: rejects a finished order — use a refund instead, never re-lands on delivered', async () => {
     const order = deliveredOrder([directCashPayment()], { state: 'finished' });
     jest.spyOn(service as any, 'getOrder').mockResolvedValue(order);
@@ -8728,6 +8743,18 @@ describe('OrderFlowService.payOrder — B4/B8 delivered/finished sin pago liquid
       expect(h.updateOrderState).toHaveBeenCalledWith(
         ORDER_ID, 'finished', expect.objectContaining({ total_paid: 100, remaining_balance: 0 }), { historyFromState: 'finished' },
       );
+    });
+
+    it('lo no entregado con datáfono está en el pago y en el historial: se resta una sola vez', async () => {
+      const card = {
+        id: 3, state: 'cancelled', amount: 0, withheld_amount: 0,
+        gateway_response: { route_undelivered: [{ stop_id: 1, dispatch_note_id: 1, amount: 30 }] },
+      };
+      const h = buildHarness({
+        preClaimState: 'delivered', payments: [card], sale: { grand_total: 130, remaining_balance: 0 }, writtenOff: 30,
+      });
+      await h.service.payOrder(ORDER_ID, DTO);
+      expect(h.prismaMock.payments.create.mock.calls[0][0].data.amount).toBe(100);
     });
 
     it('sin condonación, un saldo guardado viejo no rebaja el cobro', async () => {

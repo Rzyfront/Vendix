@@ -31,7 +31,12 @@ import { Order } from '../../interfaces/order.interface';
 import { ServiceStationsService, type SessionCharge } from '../../../reservations/components/service-stations/service-stations.service';
 import { heldDepositApplicable, sessionPaidLines } from '../../../reservations/components/service-stations/session-page/utils/session-pre-bill.util';
 import { OrderCouponSectionComponent } from '../order-coupon-section/order-coupon-section.component';
-import { forgivenByRoute, paidTowardSale, sumPendingOnlineAbonos } from '../../utils/order-settlement.util';
+import {
+  forgivenByRoute,
+  paidTowardSale,
+  routeUndeliveredAmount,
+  sumPendingOnlineAbonos,
+} from '../../utils/order-settlement.util';
 import { PosWalletService } from '../../../pos/services/pos-wallet.service';
 import { StorePaymentMethod } from '../../../settings/payments/interfaces/payment-methods.interface';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
@@ -342,7 +347,10 @@ export class OrderPaymentModalComponent {
       return this.creditBalance();
     }
     const order = this.order();
-    const grandTotal = Number(order?.grand_total) || 0;
+    // QUI-1376: lo que una ruta no entregó ya salió del pago pendiente.
+    const undelivered = routeUndeliveredAmount(order?.payments);
+    const saleTotal = Number(order?.grand_total) || 0;
+    const grandTotal = saleTotal - undelivered;
     const held = this.effectiveHeldDeposit();
     if (this.manualPaymentPending()) {
       // QUI-576 / M1 — la retención del cliente también salda la orden.
@@ -356,10 +364,14 @@ export class OrderPaymentModalComponent {
     // QUI-1360: with money still in force (another charge was voided) only the rest is
     // charged. The balance also knows what was given back before delivery.
     const settled = paidTowardSale(order);
-    const forgiven = forgivenByRoute(order, grandTotal - settled, this.remainingBalance());
+    // Lo no entregado con datáfono también viene en `written_off_amount`: se resta una vez.
+    const forgiven = Math.max(
+      forgivenByRoute(order, saleTotal - settled, this.remainingBalance()),
+      undelivered,
+    );
     const owed =
       forgiven > 0
-        ? grandTotal - settled - forgiven
+        ? Math.max(0, saleTotal - settled - forgiven)
         : settled > 0 && this.remainingBalance() > 0
           ? Math.min(grandTotal, Math.max(this.remainingBalance(), grandTotal - settled))
           : grandTotal;

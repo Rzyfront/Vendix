@@ -222,6 +222,18 @@ describe('OrderPaymentModalComponent Fase 2 (paso 8) — cobro manual', () => {
     expect(component.collectorRemaining()).toBe(20000);
   });
 
+  it('QUI-1376: lo que la ruta no entregó no se cobra con el datáfono', () => {
+    const component = setup(0, 100000, [
+      {
+        state: 'pending',
+        amount: 60000,
+        gateway_response: { route_undelivered: [{ stop_id: 1, amount: 40000 }] },
+      } as never,
+    ]);
+    expect(component.chargeAmount()).toBe(60000);
+    expect(component.manualAmountExceedsBalance(100000)).toBeTrue();
+  });
+
   it('usa el saldo real con centavos si el saldo persistido aún no está computado', () => {
     const component = setup(0, 38000.01, [{ state: 'succeeded', amount: 10000.02 }]);
     expect(component.chargeAmount()).toBe(27999.99);
@@ -330,6 +342,9 @@ describe('OrderPaymentModalComponent Fase 2 (paso 8) — cobro manual', () => {
     expect(show({}, 30000)).toBe(30000);
     // Sin condonación, un saldo guardado viejo no baja lo que se cobra.
     expect(show({ written_off_amount: 0 }, 30000)).toBe(60000);
+    // Con datáfono el mismo valor viene además en el pago: se resta una sola vez.
+    const gateway_response = { route_undelivered: [{ stop_id: 1, amount: 30000 }] };
+    expect(show({ refunds: [], payments: [{ id: 3, state: 'cancelled', amount: 0, gateway_response }] }, 0)).toBe(100000);
     fixture.destroy();
   });
 

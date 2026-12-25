@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { withLiveRouteTotals } from '../../dispatch-routes/utils/release-note-stops';
 import { RequestContextService } from '@common/context/request-context.service';
 import { parseDateRange, getPreviousPeriod, formatPeriodFromDate } from '../utils/date.util';
 import { fillTimeSeries } from '../utils/fill-time-series.util';
@@ -641,7 +642,13 @@ export class DispatchAnalyticsService {
     });
 
     const truncated = routes.length > DISPATCH_EXPORT_LIMIT;
-    const capped = truncated ? routes.slice(0, DISPATCH_EXPORT_LIMIT) : routes;
+    // Rutas abiertas: «A recaudar» descuenta los abonos tardíos, como la planilla.
+    // `StorePrismaService` devuelve filas sin tipo: sin esto se pierden sus columnas.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const capped = await withLiveRouteTotals<any>(
+      this.prisma,
+      truncated ? routes.slice(0, DISPATCH_EXPORT_LIMIT) : routes,
+    );
 
     const assistantIds = new Set<number>();
     for (const r of capped) {

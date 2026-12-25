@@ -214,6 +214,7 @@ import {
   summarizeOrderSettlement,
   paidTowardSale,
   returnedChargesAmount,
+  routeUndeliveredAmount,
   sumSettledPayments,
   isPendingOnlineAbono,
   onlineAbonoNextStep,
@@ -666,13 +667,27 @@ export function productionDetailTarget(
  * confirmación manual (todo lo que no es wallet/wompi ni ON_DELIVERY) o con
  * saldo parcial por cobrar. El personal REGISTRA por `flow/pay` (monto +
  * método), nunca confirma con un clic. UI advisory, API authoritative.
+ *
+ * QUI-1376 — también una orden ya enviada que se paga con datáfono al entregar:
+ * si el cliente rechazó algo, se registra lo que de verdad se cobró.
  */
 export function isManualPaymentPending(
   order:
-    | Pick<Order, 'state' | 'payments' | 'remaining_balance'>
+    | (Pick<Order, 'state' | 'payments' | 'remaining_balance'> &
+        Partial<Pick<Order, 'payment_form'>>)
     | null
     | undefined,
 ): boolean {
+  if (order?.state === 'shipped') {
+    return (
+      order.payment_form !== '2' &&
+      !!order.payments?.some(
+        (payment) =>
+          payment?.state === 'pending' &&
+          payment.store_payment_method?.system_payment_method?.type === 'voucher',
+      )
+    );
+  }
   if (!order || order.state !== 'pending_payment') return false;
   if (Number(order.remaining_balance ?? 0) > 0) return true;
   return !!order.payments?.some((payment) => {
@@ -759,7 +774,8 @@ export function hasUnregisteredOrderBalance(
   if (!order || order.payment_form === '2') return false;
   const payments = order.payments ?? [];
   if (payments.some((payment) => payment?.state === 'pending')) return false;
-  return (Number(order.grand_total) || 0) - paidTowardSale(order) >= 0.01;
+  const owed = (Number(order.grand_total) || 0) - routeUndeliveredAmount(payments);
+  return owed - paidTowardSale(order) >= 0.01;
 }
 
 export interface OrderWithholdingSettlement {
@@ -932,9 +948,9 @@ export function getUnpaidBalanceForFinish(
 ): number {
   if (order.payment_form === '2') return 0;
   if (order.grand_total === undefined || order.grand_total === null) return 0;
-  const grand = Number(order.grand_total);
-  if (!(grand > 0)) return 0;
   const payments = order.payments ?? [];
+  const grand = Number(order.grand_total) - routeUndeliveredAmount(payments);
+  if (!(grand > 0)) return 0;
   const settledPayments = payments.filter((p) =>
     SETTLED_PAYMENT_STATES_FE.has(p.state),
   );

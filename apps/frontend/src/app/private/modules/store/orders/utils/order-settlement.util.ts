@@ -153,6 +153,25 @@ export function forgivenByRoute(
   );
 }
 
+/**
+ * QUI-1376 — lo que una ruta no entregó de una orden con pago pendiente en
+ * datáfono: ya salió de ese pago y nadie lo debe. Espejo de
+ * `route-undelivered-payment.util.ts` (backend).
+ */
+export function routeUndeliveredAmount(
+  payments: ReadonlyArray<SettlementPaymentLike | null | undefined> | null | undefined,
+): number {
+  let total = 0;
+  for (const payment of payments ?? []) {
+    const entries = (
+      payment?.gateway_response as { route_undelivered?: unknown } | null | undefined
+    )?.route_undelivered;
+    if (!Array.isArray(entries)) continue;
+    for (const entry of entries) total += toFiniteNumber(entry?.amount) ?? 0;
+  }
+  return round2(total);
+}
+
 export type SufferedWithholdingType = 'retefuente' | 'reteiva' | 'reteica';
 
 export const WITHHOLDING_TYPE_LABELS: Readonly<

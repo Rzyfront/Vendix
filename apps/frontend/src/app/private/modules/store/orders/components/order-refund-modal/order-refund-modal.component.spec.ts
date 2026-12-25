@@ -97,6 +97,26 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
     });
   }
 
+  it('QUI-1376: si parte volvió con la ruta, pregunta cuántas y sin respuesta no deja reembolsar', () => {
+    const component = open(1);
+    component.toggleSelectAll();
+    const line = { order_item_id: 1, quantity: 2, route_return: { min: 0, max: 2 } };
+    component.preview.set({ items: [line], total_refund: 100 } as never);
+    expect(component.canSubmit()).toBeFalse();
+    expect(component['buildDto']().items[0].route_returned_quantity).toBeUndefined();
+
+    component.setRouteReturn(1, '0');
+    expect(component.canSubmit()).toBeTrue();
+    expect(component['buildDto']().items[0].route_returned_quantity).toBe(0);
+
+    // Con menos unidades la respuesta anterior ya no sirve.
+    component.setRouteReturn(1, '2');
+    const fewer = { ...line, quantity: 1, route_return: { min: 0, max: 1 } };
+    component.preview.set({ items: [fewer], total_refund: 50 } as never);
+    expect(component.canSubmit()).toBeFalse();
+    expect(component.routeReturnOptions(fewer as never).map((o) => o.label)).toEqual(['No', 'Sí']);
+  });
+
   it('envía reabastecer para todos los platos seleccionados de un reembolso múltiple', () => {
     const component = open(3);
     component.toggleSelectAll();
