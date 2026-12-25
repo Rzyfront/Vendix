@@ -1,3 +1,4 @@
+import { CdkScrollable } from '@angular/cdk/scrolling';
 import { DOCUMENT } from '@angular/common';
 import {
   Component,
@@ -74,6 +75,7 @@ export { ORG_FISCAL_MENU_CHILDREN } from './organization-admin-menu-items';
   selector: 'app-organization-admin-layout',
   standalone: true,
   imports: [
+    CdkScrollable,
     RouterModule,
     SidebarComponent,
     HeaderComponent,
@@ -125,6 +127,7 @@ export { ORG_FISCAL_MENU_CHILDREN } from './organization-admin-menu-items';
         <!-- Page Content (Scrollable) -->
         <main
           appPullToRefresh
+          cdkScrollable
           (pullRefresh)="reloadPage()"
           class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-1 md:px-4 transition-all duration-300 ease-in-out"
           style="background-color: var(--background);"

@@ -39,6 +39,7 @@ Tarjeta contraíble de un módulo o de un grupo de permisos: agarre, ícono, nom
 | `icon` | string | | Ícono del registro |
 | `description` | string | `''` | Una línea, se corta con puntos |
 | `pill` | string | `''` | Conteo corto; en el teléfono baja a la línea de la descripción |
+| `pillUnit` | string | `''` | Qué cuenta la píldora; en el teléfono se lee «8 de 9 submódulos» |
 | `variant` | `'modules' \| 'permissions'` | `'modules'` | Color del negocio o índigo de permisos |
 | `off` | boolean | `false` | Aspecto apagado |
 | `compact` | boolean | `false` | Fila de submódulo, sin ícono ni contenido |
@@ -48,6 +49,8 @@ Tarjeta contraíble de un módulo o de un grupo de permisos: agarre, ícono, nom
 
 `(moved)` emite `up`, `down`, `first` o `last` cuando se usan las flechas, Inicio o Fin sobre el agarre; la pantalla mueve la entrada en su lista y el foco vuelve solo al agarre.
 
-Slots: `[slot=control]` (interruptor, no abre la tarjeta) y el contenido (cuadrícula de 2 columnas en módulos y 3 en permisos; 1 en el teléfono).
+Slots: `[slot=control]` (interruptor, no abre la tarjeta), `[slot=below]` (siempre a la vista bajo el nombre, también con `compact`) y el contenido (cuadrícula de 2 columnas en módulos y 3 en permisos; 1 en el teléfono).
+
+Si los submódulos también se ordenan, van dentro de su propio `cdkDropList` (`cdkDropListOrientation="mixed"`) con `grid-column: 1 / -1` y su cuadrícula de 2 columnas: así lo hace `app-panel-cards`, que ya trae buscador, teclado, anuncio al lector de pantalla y vista previa. Úsalo antes de armar otra lista.
 
 Nombres, íconos y descripciones de los módulos: `PANEL_CATALOG` en `shared/constants/panel-catalog.constant.ts`. El orden: `core/utils/panel-order.util.ts`; se guarda con `PanelOrderService`.

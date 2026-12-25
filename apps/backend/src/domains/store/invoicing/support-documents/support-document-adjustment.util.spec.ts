@@ -40,6 +40,20 @@ describe('nota de ajuste al documento soporte', () => {
     expect(lines[0]).toMatchObject({ concept_id: 1, base: 500, amount: 20 });
   });
 
+  it('la ReteIVA se devuelve según el IVA, o según todo el impuesto si así se calculó', () => {
+    // Compra de 1.000 con IVA 190 y consumo 80; la nota devuelve solo el consumo.
+    const purchase = { subtotal_amount: 1000, tax_amount: 270, iva_amount: 190 };
+    const only_inc = { subtotal_amount: 500, tax_amount: 80, iva_amount: 0 };
+    const full = purchase;
+    const old_row = { ...reteiva, base_amount: 270, withholding_amount: 40.5 };
+    const amounts = (note: typeof full, row: typeof reteiva) =>
+      adjustmentWithholdingLines(note, purchase, [row], []).map((line) => line.amount);
+    expect(amounts(only_inc, reteiva)).toEqual([]);
+    expect(amounts(full, reteiva)).toEqual([28.5]);
+    expect(amounts(only_inc, old_row)).toEqual([12]);
+    expect(amounts(full, old_row)).toEqual([40.5]);
+  });
+
   it('entre varias notas nunca devuelve más de lo retenido', () => {
     const [line] = adjustmentWithholdingLines(
       { subtotal_amount: 1000, tax_amount: 190 },

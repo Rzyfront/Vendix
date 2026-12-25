@@ -465,7 +465,8 @@ export class VendorSupportDocumentsService {
       client,
       concepts,
       issue_date.toISOString().slice(0, 10),
-      amounts,
+      // Aquí el único impuesto posible es el IVA (`VENDOR_VAT_RATES`).
+      { subtotal: amounts.subtotal, iva_amount: amounts.tax_amount },
     );
     const problem = practicedWithholdingProblem(lines, amounts.total);
     if (problem) invalidDocument(problem);

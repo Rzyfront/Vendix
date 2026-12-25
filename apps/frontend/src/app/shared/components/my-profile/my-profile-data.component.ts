@@ -70,7 +70,7 @@ import {
             class="w-full sm:w-auto"
             variant="primary"
             [fullWidth]="true"
-            [disabled]="!userInfo() || failed()"
+            [disabled]="!userInfo() || failed() || loading()"
             (clicked)="enableEditMode()"
           >
             Editar
@@ -89,7 +89,7 @@ import {
                 <div class="min-w-0">
                   <dt class="text-xs text-text-secondary">{{ row.label }}</dt>
                   <dd class="break-words text-sm" [class]="row.value ? 'text-text-primary' : 'text-text-secondary'">
-                    {{ row.value || 'Sin registrar' }}
+                    {{ row.value || (isInitialLoad() ? '…' : 'Sin registrar') }}
                   </dd>
                 </div>
               </div>

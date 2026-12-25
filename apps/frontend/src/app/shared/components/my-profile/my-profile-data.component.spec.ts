@@ -34,6 +34,35 @@ describe('QUI-1394 · «Mis datos» de Mi perfil', () => {
     expect(page.addressInfo()).toBeNull();
   });
 
+  it('mientras llega la primera respuesta no deja editar ni dice «Sin registrar»', async () => {
+    const profile = new Subject<unknown>();
+    TestBed.configureTestingModule({
+      imports: [MyProfileDataComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: AuthService, useValue: { getToken: () => 't', getProfile: () => profile } },
+        { provide: AuthFacade, useValue: { user$: of({ first_name: 'Ana' }) } },
+        { provide: CountryService, useValue: { getCountries: () => [] } },
+        { provide: ToastService, useValue: {} },
+        { provide: ImageUploadService, useValue: {} },
+      ],
+    });
+    const fixture = TestBed.createComponent(MyProfileDataComponent);
+    await fixture.whenStable();
+    const el = fixture.nativeElement as HTMLElement;
+    const edit = () =>
+      Array.from(el.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Editar')!;
+    expect(el.textContent).toContain('Ana');
+    expect(el.textContent).not.toContain('Sin registrar');
+    expect(edit().disabled).toBeTrue();
+
+    profile.next({ success: true, data: { first_name: 'Ana', addresses: [] } });
+    profile.complete();
+    await fixture.whenStable();
+    expect(el.textContent).toContain('Sin registrar');
+    expect(edit().disabled).toBeFalse();
+  });
+
   const failures: [string, Observable<unknown>][] = [
     ['HTTP 200 con success: false', of({ success: false, message: 'x', data: null })],
     ['error de red', throwError(() => new Error('x'))],

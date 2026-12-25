@@ -1065,6 +1065,11 @@ export const ErrorCodes = {
     httpStatus: 403,
     devMessage: 'Access denied',
   },
+  AUTH_PANEL_HIDDEN_001: {
+    code: 'AUTH_PANEL_HIDDEN_001',
+    httpStatus: 400,
+    devMessage: 'Deja al menos un módulo visible en tu panel.',
+  },
   AUTH_PERM_ADJUSTMENTS_001: {
     code: 'AUTH_PERM_ADJUSTMENTS_001',
     httpStatus: 403,

@@ -4,7 +4,7 @@ import { Component, computed, inject, input, model, signal } from '@angular/core
 import { DialogService } from '../dialog/dialog.service';
 import { IconComponent } from '../icon/icon.component';
 import { InputsearchComponent } from '../inputsearch/inputsearch.component';
-import { RolePermissionCardComponent } from './role-permission-card.component';
+import { ModuleCardComponent } from '../module-card/module-card.component';
 import {
   type PermissionCard,
   type PermissionFilter,
@@ -54,7 +54,7 @@ const FILTERS: ReadonlyArray<{ value: PermissionFilter; label: string }> = [
 @Component({
   selector: 'app-role-permissions-editor',
   standalone: true,
-  imports: [NgTemplateOutlet, IconComponent, InputsearchComponent, RolePermissionCardComponent],
+  imports: [NgTemplateOutlet, IconComponent, InputsearchComponent, ModuleCardComponent],
   templateUrl: './role-permissions-editor.component.html',
   styleUrl: './role-permissions-editor.component.scss',
 })

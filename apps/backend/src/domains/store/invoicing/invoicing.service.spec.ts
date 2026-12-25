@@ -352,6 +352,68 @@ describe('InvoicingService support adjustment notes', () => {
       expect(persistWithholdingLines).not.toHaveBeenCalled();
     });
 
+    describe('la ReteIVA sale solo del IVA', () => {
+      const reteiva = { ...concept, name: 'ReteIVA', withholding_type: 'reteiva', rate: 0.15 };
+      const withConcept = () =>
+        createService({
+          prisma: { withholding_concepts: { findMany: jest.fn().mockResolvedValue([reteiva]) } },
+        });
+      const inc = { tax_name: 'INC', tax_rate: 8, tax_type: 'inc' };
+      const iva = { tax_name: 'IVA', tax_rate: 19, tax_type: 'iva' };
+      const body = (taxes: unknown[]) =>
+        ({
+          ...document,
+          taxes: undefined,
+          withholding_concept_ids: [7],
+          items: [{ description: 'Compra', quantity: 1, unit_price: 1_000_000, taxes }],
+        }) as unknown as CreateInvoiceDto;
+
+      it('con IVA y consumo retiene sobre el IVA', async () => {
+        const { service, prisma } = withConcept();
+        jest.spyOn(service as any, 'persistLineTaxes').mockResolvedValue(undefined);
+        await run(service, body([iva, inc]));
+        const { data } = prisma.invoices.create.mock.calls[0][0];
+        expect(Number(data.tax_amount)).toBe(270_000);
+        expect(data.supplier_withholdings).toEqual([
+          expect.objectContaining({ base: 190_000, amount: 28_500 }),
+        ]);
+      });
+
+      it('solo con consumo pide quitarla y no gasta número', async () => {
+        const { service, generator } = withConcept();
+        await expect(run(service, body([inc]))).rejects.toMatchObject({
+          errorCode: 'INVOICING_VALIDATE_001',
+        });
+        expect(generator.generateNextNumber).not.toHaveBeenCalled();
+      });
+
+      it('al cambiar solo la fecha usa los impuestos guardados', async () => {
+        const { service, prisma } = withConcept();
+        prisma.invoices.findFirst.mockResolvedValue({
+          ...original,
+          status: 'draft',
+          supplier_id: supplier.id,
+          issue_date: new Date('2026-06-09T00:00:00.000Z'),
+          subtotal_amount: 1_000_000,
+          tax_amount: 270_000,
+          total_amount: 1_270_000,
+          invoice_items: [],
+          invoice_taxes: [
+            { tax_type: 'iva', tax_amount: 190_000 },
+            { tax_type: 'inc', tax_amount: 80_000 },
+          ],
+          supplier_withholdings: [{ concept_id: 7 }],
+        });
+        prisma.invoices.update = jest.fn().mockResolvedValue({});
+        await RequestContextService.run(requestContext, () =>
+          service.update(100, { issue_date: '2026-06-10' } as never),
+        );
+        expect(prisma.invoices.update.mock.calls[0][0].data.supplier_withholdings).toEqual([
+          expect.objectContaining({ base: 190_000, amount: 28_500 }),
+        ]);
+      });
+    });
+
     it('un concepto de otra tienda no gasta número', async () => {
       const { service, generator } = createService({
         prisma: { withholding_concepts: { findMany: jest.fn().mockResolvedValue([]) } },

@@ -76,6 +76,25 @@ describe('InvoiceFlowService — retención pendiente por falta de UVT (R9)', ()
     });
   });
 
+  it('una nota de ajuste no se envía si no se pudo leer lo retenido en la compra', async () => {
+    const { service } = build(jest.fn());
+    service.prisma.invoices = { findFirst: jest.fn().mockResolvedValue({}) };
+    service.prisma.withholding_calculations = {
+      findMany: jest.fn().mockRejectedValue(new Error('connection reset')),
+    };
+    await expect(
+      service.resolveWithholdingBatches(
+        { ...invoice, invoice_type: 'support_adjustment_note', related_invoice_id: 9 },
+        true,
+      ),
+    ).rejects.toMatchObject({ errorCode: 'SYS_BUSY_001' });
+  });
+
+  it('un documento soporte sigue su curso si falla el cálculo automático', async () => {
+    const { service } = build(jest.fn().mockRejectedValue(new Error('connection reset')));
+    await expect(service.resolveWithholdingBatches(invoice, true)).resolves.toEqual([]);
+  });
+
   it('QUI-1207: un documento de 2025 se calcula y se guarda con el año 2025', async () => {
     const lines = [{ concept_id: 1, amount: 25_000 }];
     const { service, withholdingFlow } = build(
