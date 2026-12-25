@@ -3184,6 +3184,9 @@ export class RouteFlowService {
         !stop.payment_method || stop.payment_method === 'prepaid'
           ? 'cash'
           : stop.payment_method,
+      ...(stop.payment_breakdown
+        ? { payment_breakdown: stop.payment_breakdown }
+        : {}),
       is_prepaid,
       needs_withholding: false,
       card_due_amount: delivered ? card_due : 0,

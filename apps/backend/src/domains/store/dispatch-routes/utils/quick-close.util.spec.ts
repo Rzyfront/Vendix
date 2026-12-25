@@ -134,6 +134,25 @@ describe('Cierre rápido: reglas de cálculo (QUI-1376)', () => {
     });
   });
 
+  it('una parada cobrada en partes suma cada parte a su medio', () => {
+    const summary = summarizeQuickClose([
+      row(),
+      row({
+        source: 'registered',
+        payment_method: 'mixed',
+        payment_breakdown: { cash: 4_000, transfer: 6_000 },
+      }),
+    ]);
+    expect(summary).toMatchObject({
+      expected_total: 20_000,
+      expected_cash: 14_000,
+      by_method: [
+        { method: 'cash', amount: 14_000, stops: 2 },
+        { method: 'transfer', amount: 6_000, stops: 1 },
+      ],
+    });
+  });
+
   it('la diferencia es de efectivo, y no puede superar el efectivo esperado', () => {
     const summary = { expected_total: 100_000, expected_cash: 30_000 };
     expect(declaredCashFromReceived(100_000, summary)).toEqual({ declared_cash: 30_000, difference: 0 });

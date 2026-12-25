@@ -739,6 +739,8 @@ export class PlanillaQuickCloseComponent implements OnInit {
   }
 
   methodLabel(method: string): string {
+    // Cobrada antes con varios medios, en el cierre detallado.
+    if (method === 'mixed') return 'Combinado';
     return METHODS.find((m) => m.value === method)?.label ?? method;
   }
 
