@@ -1121,6 +1121,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         icon: 'plug',
         route: '/admin/integrations/connectors',
         panelUiKey: 'marketing_social_sales',
+        permissionOpens: 'store:integrations:mcp',
       },
       {
         // QUI-1004: a leaf without a panel key is dropped by the filter's

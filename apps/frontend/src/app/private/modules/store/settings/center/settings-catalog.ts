@@ -1354,6 +1354,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         hosted: true,
         menu: '/admin/integrations/connectors',
         route: '/admin/integrations/connectors',
+        permissionAnyOf: ['store:social_sales:read'],
         former: ['Canales', 'Integraciones', 'Social Sales'],
         settings: [
           {
@@ -1380,6 +1381,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         menu: '/admin/integrations/connectors',
         route: '/admin/integrations/connectors',
         permissionAnyOf: ['store:integrations:mcp'],
+        standalone: true,
         settings: [
           {
             id: 'conector-ia', name: 'Inteligencia artificial (MCP)', hint: 'Consulta tu tienda desde Claude y otros programas',

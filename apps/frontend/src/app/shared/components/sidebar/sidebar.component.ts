@@ -77,6 +77,13 @@ export interface MenuItem {
    * group then shows with nothing else). Never the landing page of a person.
    */
   permissionOnly?: boolean;
+  /**
+   * Whoever was given this permission opens the entry even with its module off
+   * for them; it then behaves as `permissionOnly`. The store ceiling and the
+   * industry still close it. Not for the owner nor the admins: they hold every
+   * permission, so a module they switched off stays off.
+   */
+  permissionOpens?: string;
   requiresFeature?: string;
   /**
    * Clave de panel_ui cuando el nodo viene del catálogo (no del sidebar):
