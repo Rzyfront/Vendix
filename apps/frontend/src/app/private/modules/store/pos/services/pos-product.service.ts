@@ -1030,6 +1030,21 @@ export class PosProductService {
     );
   }
 
+  /**
+   * El producto como lo entrega el catálogo del POS: precio, impuestos, listas
+   * habilitadas y variantes. `null` si no se pudo leer o llegó sin precio.
+   */
+  getCatalogProductById(id: string): Observable<Product | null> {
+    return this.getProductById(id).pipe(
+      map((response: any) => {
+        const detail = response?.data ?? response;
+        return detail?.id != null && detail.base_price != null
+          ? (this.transformProducts([detail])[0] as Product)
+          : null;
+      }),
+    );
+  }
+
   getProductByBarcode(barcode: string): Observable<Product | null> {
     // Hotelería (R5): una noche de hotel se cobra en la cuenta del huésped.
     const params = this.withRegisterScope(

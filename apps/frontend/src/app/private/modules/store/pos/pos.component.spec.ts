@@ -170,7 +170,7 @@ describe('POS Guardar al modificar un borrador', () => {
       cartState: signal({ items: [{ product: { id: '1' }, quantity: 1 }] }),
       isEditMode: signal(true),
       loading: signal(false),
-      cartService: { loading: signal(false) },
+      cartService: { loading: signal(false), applyingTier: signal(false) },
       showCartModal: signal(true),
       showCheckoutModal: signal(false),
       mode: signal<'create-draft' | 'edit' | 'create-payment'>('edit'),
@@ -245,6 +245,81 @@ describe('POS Guardar al modificar un borrador', () => {
   });
 });
 
+/** Como cajero, quiero que «Cobrar» espere el precio de la caja que acabo de leer. */
+describe('POS con tarjetas — el precio de la caja recién leída', () => {
+  const card = () => {
+    const component = Object.create(PosComponent.prototype) as any;
+    const cartService = {
+      loading: signal(false),
+      applyingTier: signal(true),
+      rejected: 0,
+      rejectedSaveCount: () => cartService.rejected,
+    };
+    Object.assign(component, {
+      cartService,
+      cartState: signal({ items: [{ product: { id: '1' }, quantity: 1 }] }),
+      selectedCustomer: signal({ id: 1 }),
+      hasFinancialSplit: signal(false),
+      isEditMode: signal(false),
+      replacedSaleUnread: signal(false),
+      loading: signal(false),
+      mode: signal(null),
+      initialEntrega: signal(null),
+      showCartModal: signal(true),
+      showCheckoutModal: signal(false),
+      showLayawayConfigModal: signal(false),
+      resolveDefaultEntrega: () => 'consumo',
+      destroyRef: { destroyed: false, onDestroy: () => () => undefined },
+      toastService: { warning: jasmine.createSpy('warning') },
+    });
+    Object.defineProperty(component, 'isEmpty', { get: () => false });
+    return { component, cartService };
+  };
+  const wait = () => new Promise((resolve) => setTimeout(resolve, 160));
+
+  for (const action of ['onCheckout', 'onCheckoutFromModal', 'onSaveDraft']) {
+    it(`${action} abre el cobro solo cuando llegó el precio, y una sola vez`, async () => {
+      const { component, cartService } = card();
+      const opened = spyOn(component.showCheckoutModal, 'set').and.callThrough();
+      component[action]();
+      component[action]();
+      await wait();
+      expect(opened).not.toHaveBeenCalled();
+      cartService.applyingTier.set(false);
+      await wait();
+      expect(opened).toHaveBeenCalledOnceWith(true);
+    });
+  }
+
+  it('«Separado» también espera', async () => {
+    const { component, cartService } = card();
+    component.onLayaway();
+    expect(component.showLayawayConfigModal()).toBeFalse();
+    cartService.applyingTier.set(false);
+    await wait();
+    expect(component.showLayawayConfigModal()).toBeTrue();
+  });
+
+  it('si la caja se rechazó mientras esperaba, el cajero revisa antes de cobrar', async () => {
+    const { component, cartService } = card();
+    component.onCheckout();
+    cartService.rejected += 1;
+    cartService.applyingTier.set(false);
+    await wait();
+    expect(component.showCheckoutModal()).toBeFalse();
+    // El siguiente toque cobra normal.
+    component.onCheckout();
+    expect(component.showCheckoutModal()).toBeTrue();
+  });
+
+  it('sin precios en camino el cobro abre de inmediato', () => {
+    const { component, cartService } = card();
+    cartService.applyingTier.set(false);
+    component.onCheckout();
+    expect(component.showCheckoutModal()).toBeTrue();
+  });
+});
+
 describe('POS cotizar: ubicación del cliente', () => {
   const quoting = (preferredId: number | null) => {
     const component = Object.create(PosComponent.prototype) as PosComponent;
@@ -257,6 +332,7 @@ describe('POS cotizar: ubicación del cliente', () => {
       cartState: signal({ items: [{ product: { id: '1' }, quantity: 1 }] }),
       editingQuotationId: signal(null),
       loading: signal(false),
+      cartService: { loading: signal(false), applyingTier: signal(false) },
       showQuoteLocationModal: signal(false),
       quoteLocations: signal([]),
       quoteLocationId: signal(null),
@@ -292,7 +368,11 @@ describe('POS editar cotización', () => {
     Object.assign(component, {
       selectedCustomer: signal({ id: 1 }),
       cartState: signal(line(11900)),
-      cartService: { getCurrentState: () => line(7000) },
+      cartService: {
+        getCurrentState: () => line(7000),
+        loading: signal(false),
+        applyingTier: signal(false),
+      },
       quotationsService: { updateQuotation },
       editingQuotationId: signal('5'),
       loading: signal(false),

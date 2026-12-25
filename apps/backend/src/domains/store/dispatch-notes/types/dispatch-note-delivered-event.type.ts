@@ -39,4 +39,9 @@ export interface DispatchNoteDeliveredEvent {
    * of the batch have taken their stock out (route quick close).
    */
   defer_order_reconcile?: boolean;
+  /**
+   * QUI-1376 — sent again because the server stopped before finishing: a
+   * listener first looks for what it already did.
+   */
+  replayed?: boolean;
 }

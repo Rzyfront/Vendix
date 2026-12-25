@@ -769,6 +769,8 @@ jobs:
           src/domains/superadmin/ai-engine/ai-engine.controller.app-health.spec.ts
           src/domains/store/memberships/member-bulk-scanner.controller.spec.ts
           src/domains/store/memberships/memberships.renew-tax.spec.ts
+          src/domains/store/payments/payments.module.processors.spec.ts
+          src/domains/store/payments/payment-gateway.service.spec.ts
           src/domains/store/membership-plans/membership-plans.service.spec.ts
           src/domains/store/membership-plans/utils/plan-charge.util.spec.ts
           src/domains/store/payments/counter-charge-taxes.spec.ts
@@ -1076,6 +1078,10 @@ jobs:
           src/domains/store/dispatch-routes/route-flow/cash-settlement.service.spec.ts
           src/domains/store/dispatch-routes/utils/route-returned-units.util.spec.ts
           src/domains/store/dispatch-routes/utils/route-stop-calc.spec.ts
+          src/domains/store/dispatch-routes/utils/card-terminal-due.spec.ts
+          src/domains/store/carrier/carrier-delivery.service.assigned-route.spec.ts
+          src/domains/store/carrier/carrier-delivery.service.card-terminal.spec.ts
+          src/domains/store/accounting/listeners/dispatch-settlement.listener.spec.ts
           src/domains/store/commissions/services/commission-events.listener.spec.ts
           src/domains/store/dispatch-notes/dispatch-notes-create-from-order.spec.ts
           src/domains/store/dispatch-notes/listeners/dispatch-note-events.listener.spec.ts
@@ -1423,6 +1429,7 @@ jobs:
           --include='**/shared/services/account-mapping-defaults.service.spec.ts'
           --include='**/orders/components/order-payment-modal/order-payment-modal.component.spec.ts'
           --include='**/orders/pages/order-details/order-details-page.credit-abono.spec.ts'
+          --include='**/orders/pages/order-details/order-details-page.component.spec.ts'
           --include='**/orders/pages/order-details/order-seller.util.spec.ts'
           --include='**/orders/services/order-ticket.service.spec.ts'
           --include='**/orders/pages/order-details/order-details-page.resolve-refund.spec.ts'
@@ -1801,6 +1808,7 @@ jobs:
           --include='**/products/components/sale-unit-section/*.spec.ts'
           --include='**/shared/services/pricing/price-resolver.service.spec.ts'
           --include='**/price-tiers/utils/price-tier-rule.util.spec.ts'
+          --include='**/price-tiers/services/price-tier-cache.service.spec.ts'
           --include='**/price-tier-form-page/price-tier-form-page.component.spec.ts'
           --include='**/customers/customers.component.spec.ts'
           --include='**/customers/components/customer-modal/customer-modal.component.spec.ts'

@@ -92,14 +92,24 @@ import {
   undeliveredLineCents,
 } from '../utils/quick-close.util';
 import { activeStopWhere, isActiveStop } from '../utils/active-stop';
+import { loadLineSerials } from '../utils/line-serials.util';
 import {
   CARD_TERMINAL_DUE_ORDER_SELECT,
   CardTerminalDueOrder,
   resolveCardTerminalDue,
   resolveNoteCardTerminalDue,
+  withoutPaymentResponses,
 } from '../utils/card-terminal-due';
 import { isAnnexedReplacementNote } from '../../dispatch-notes/utils/return-replacement.util';
 import { DispatchNoteDeliveredEvent } from '../../dispatch-notes/types/dispatch-note-delivered-event.type';
+import {
+  CloseEffectsInput,
+  PendingEffectsRow,
+  SettleEffectsInput,
+  claimEffectStep,
+  finishEffects,
+  pendingEffects,
+} from '../utils/route-effects.util';
 
 /** Campos de la orden de una parada que deciden si todavía se le cobra. */
 type LinkedOrderRef =
@@ -219,6 +229,9 @@ interface PartialReturnLine {
 /** Validated partial-delivery data of a settle (QUI-1127). */
 interface PartialSettlePlan {
   collection_mode: dispatch_route_partial_collection_enum;
+  /** The order is still to be charged with the datáfono: what came back leaves
+   * that pending payment, like it leaves the balance of a contra entrega. */
+  from_card: boolean;
   /** Σ line total × undelivered / dispatched, cents-rounded per line. */
   undelivered_amount: number;
   lines: PartialReturnLine[];
@@ -263,6 +276,24 @@ interface PreparedStopSettle {
    * settling stop by stop.
    */
   later_partial_stop_ids?: number[];
+  /** History row that notes the post-commit work (see `route-effects.util`). */
+  history_id?: number;
+  /** Set when that work is being finished after a restart: steps already done. */
+  resumed_steps?: Record<string, boolean>;
+}
+
+/** Work started after a commit: what is still running and whether it all ran. */
+class PostCommitWork {
+  complete = true;
+  private readonly running: Promise<unknown>[] = [];
+  /** A listener that fails keeps its own trace; here it only has to finish. */
+  readonly track = (work: unknown): void => {
+    this.running.push(Promise.resolve(work).catch(() => undefined));
+  };
+  async settled(): Promise<boolean> {
+    await Promise.all(this.running);
+    return this.complete;
+  }
 }
 
 /** Fills `later_partial_stop_ids` of plans written together, in their order. */
@@ -676,6 +707,7 @@ export class RouteFlowService {
         dispatch_note: stop.dispatch_note
           ? {
               ...stop.dispatch_note,
+              order: withoutPaymentResponses(stop.dispatch_note.order),
               customer_name: resolveCustomerSnapshotName(
                 stop.dispatch_note.customer_name,
                 stop.dispatch_note.customer,
@@ -1515,9 +1547,15 @@ export class RouteFlowService {
     }
 
     // A prepaid stop owes nothing: the collection choice is moot ('full').
+    // Not so with a pending datáfono payment: nobody has paid yet, so what came
+    // back is not charged. A credit sale keeps its whole debt.
+    const from_card =
+      stopIsPrepaid &&
+      stop.dispatch_note?.order?.payment_form !== '2' &&
+      resolveNoteCardTerminalDue(stop.dispatch_note) > 0;
     let collection_mode = dto.partial_collection_mode;
     if (stopIsPrepaid) {
-      collection_mode = 'full';
+      collection_mode = from_card ? 'delivered_only' : 'full';
     } else if (!collection_mode) {
       throw this.partialInvalid(
         'Elige el recaudo de la entrega parcial: total de la orden o solo lo entregado.',
@@ -1546,6 +1584,7 @@ export class RouteFlowService {
 
     return {
       collection_mode: collection_mode as dispatch_route_partial_collection_enum,
+      from_card,
       undelivered_amount: undeliveredCents / 100,
       lines,
       return_reason,
@@ -1595,7 +1634,7 @@ export class RouteFlowService {
             : own.filter((link) => asked.has(link.serial_number_id));
         if (back.length !== Math.min(line.undelivered_quantity, own.length)) {
           throw this.partialInvalid(
-            `De «${own[0].serial.products?.name ?? 'un producto'}» vuelve solo una parte y sus unidades tienen serial: hay que elegir cuáles vuelven (${line.undelivered_quantity}). Liquida esta parada desde el detalle de la ruta.`,
+            `De «${own[0].serial.products?.name ?? 'un producto'}» vuelve solo una parte y sus unidades tienen serial: hay que elegir cuáles vuelven (${line.undelivered_quantity}).`,
           );
         }
         return {
@@ -1648,6 +1687,29 @@ export class RouteFlowService {
       ? await this.createPartialReturnNoteInTx(tx, plan, plan.partial)
       : null;
 
+    const orderId = (stop.dispatch_note as { order_id?: number | null })
+      .order_id;
+    if (plan.partial?.from_card && returnNote && orderId != null) {
+      const discounted =
+        await this.orderFlowService.discountPendingCardPaymentInTx(tx, {
+          orderId,
+          storeId: plan.store_id,
+          stopId: plan.stop_id,
+          dispatchNoteId: stop.dispatch_note_id,
+          amount: plan.partial.undelivered_amount,
+          userId: plan.user_id,
+          payload: {
+            return_dispatch_note_id: returnNote.id,
+            return_dispatch_number: returnNote.dispatch_number,
+            route_id: plan.route_id,
+          },
+        });
+      // Paid in the meantime: the goods that came back are already paid.
+      if (!(discounted > 0)) {
+        plan.partial = { ...plan.partial, collection_mode: 'full' };
+      }
+    }
+
     // Conditional write: only if the stop is STILL in the status validated by
     // `prepareSettle`. A concurrent settle (another tab, the manual flow, a
     // repeated stop_id in a batch) leaves count 0 → ALREADY_SETTLED, which
@@ -1693,8 +1755,6 @@ export class RouteFlowService {
     // undelivered value (it came back on the return), so it leaves the order
     // balance here, atomically with the stop. The route payment applied
     // post-commit then settles the rest and the order can reach `finished`.
-    const orderId = (stop.dispatch_note as { order_id?: number | null })
-      .order_id;
     if (
       plan.partial?.collection_mode === 'delivered_only' &&
       returnNote &&
@@ -1725,32 +1785,6 @@ export class RouteFlowService {
       where: { id: plan.stop_id },
     });
 
-    await tx.dispatch_route_stop_history.create({
-      data: {
-        stop_id: plan.stop_id,
-        action: 'settle',
-        from_status: plan.from_status,
-        to_status: dto.result,
-        // Motivo del rechazo (opcional en el flujo manual; obligatorio en la
-        // carga con IA). Mismo campo `reason` que usa la liberación.
-        ...(dto.reason ? { reason: dto.reason } : {}),
-        metadata: {
-          collected_amount: plan.collected,
-          anticipo_amount: plan.anticipo,
-          change_amount: plan.change,
-          withholding_amount: plan.withholding,
-          payment_method: dto.payment_method,
-          ...(plan.partial && returnNote
-            ? {
-                partial_collection_mode: plan.partial.collection_mode,
-                undelivered_amount: plan.partial.undelivered_amount,
-                return_dispatch_note_id: returnNote.id,
-              }
-            : {}),
-        } as any,
-      },
-    });
-
     // Keep parent totals in sync so the detail page reflects live "Recaudado".
     if (refreshTotals) await this.refreshRouteTotals(tx, plan.route_id);
 
@@ -1778,9 +1812,75 @@ export class RouteFlowService {
       );
     }
 
+    const history = await tx.dispatch_route_stop_history.create({
+      data: {
+        stop_id: plan.stop_id,
+        action: 'settle',
+        from_status: plan.from_status,
+        to_status: dto.result,
+        // Motivo del rechazo (opcional en el flujo manual; obligatorio en la
+        // carga con IA). Mismo campo `reason` que usa la liberación.
+        ...(dto.reason ? { reason: dto.reason } : {}),
+        metadata: {
+          collected_amount: plan.collected,
+          anticipo_amount: plan.anticipo,
+          change_amount: plan.change,
+          withholding_amount: plan.withholding,
+          payment_method: dto.payment_method,
+          ...(plan.partial && returnNote
+            ? {
+                partial_collection_mode: plan.partial.collection_mode,
+                undelivered_amount: plan.partial.undelivered_amount,
+                return_dispatch_note_id: returnNote.id,
+              }
+            : {}),
+          effects: pendingEffects(
+            this.settleEffectsInput(plan, deliveredEventPayload),
+          ),
+        } as Prisma.InputJsonObject,
+      },
+    });
+    plan.history_id = history?.id;
+
     return {
       updated_stop,
       deliveredEventPayload,
+    };
+  }
+
+  /** What {@link emitSettleSideEffects} needs, to repeat it after a restart. */
+  private settleEffectsInput(
+    plan: PreparedStopSettle,
+    delivered: DeliveredNotePayload | null,
+  ): SettleEffectsInput {
+    const { stop, dto, partial, paymentInput } = plan;
+    return {
+      result: dto.result,
+      user_id: plan.user_id ?? null,
+      dispatch_note_id: stop.dispatch_note_id,
+      customer_id: stop.dispatch_note.customer_id,
+      sales_order_id: stop.dispatch_note.sales_order_id ?? null,
+      order_id: stop.dispatch_note.order_id ?? null,
+      prepaid: plan.stopIsPrepaid,
+      net: plan.net,
+      collected: plan.collected,
+      withholding: plan.withholding,
+      withholding_breakdown:
+        (dto.withholding_breakdown as Record<string, number> | undefined) ?? null,
+      payment_breakdown: dto.payment_breakdown
+        ? { ...dto.payment_breakdown }
+        : null,
+      payment: paymentInput
+        ? { amount: paymentInput.amount, method: paymentInput.payment_method }
+        : null,
+      partial: partial
+        ? {
+            collection_mode: partial.collection_mode,
+            undelivered_amount: partial.undelivered_amount,
+          }
+        : null,
+      later_partial_stop_ids: plan.later_partial_stop_ids ?? null,
+      delivered,
     };
   }
 
@@ -1889,8 +1989,9 @@ export class RouteFlowService {
      * before the next step (payment applied → stock out → order finished).
      */
     awaitListeners = false,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const { stop, dto, store_id, user_id } = plan;
+    const work = new PostCommitWork();
     const id = plan.route_id;
     const stopId = plan.stop_id;
     const { withholding, net } = plan;
@@ -1900,8 +2001,8 @@ export class RouteFlowService {
     if (!plan.stopIsPrepaid) {
       const paymentInput = plan.paymentInput;
       if (paymentInput) {
-        await this.runPostCommit(plan, 'payment.received', () =>
-          this.registerAndAnnounceCollection(plan, paymentInput, awaitListeners),
+        await this.runPostCommit(plan, work, 'payment.received', () =>
+          this.registerAndAnnounceCollection(plan, paymentInput, work, awaitListeners),
         );
       }
       // No hay rama de venta a crédito: una parada entregada está cobrada al
@@ -1910,7 +2011,7 @@ export class RouteFlowService {
       if (withholding > 0) {
         // Withholding suffered by the store: persist withholding_calculations
         // (role='suffered'). Fall back to retefuente if the breakdown is absent.
-        await this.runPostCommit(plan, 'withholding', () =>
+        await this.runPostCommit(plan, work, 'withholding', () =>
           this.cashSettlement.emitWithholding({
             store_id,
             organization_id: undefined, // resolved in cashSettlement
@@ -1927,6 +2028,7 @@ export class RouteFlowService {
                 : net,
             breakdown: this.withholdingBreakdownOf(plan),
             user_id,
+            history_id: plan.history_id,
           }),
         );
       }
@@ -1936,15 +2038,13 @@ export class RouteFlowService {
     // MUST be after the $transaction so the note's 'delivered' status is already
     // committed when the listener re-reads it.
     if (deliveredEventPayload) {
-      await this.runPostCommit(plan, 'dispatch_note.delivered', async () => {
-        if (awaitListeners) {
-          await this.eventEmitter.emitAsync(
-            'dispatch_note.delivered',
-            deliveredEventPayload,
-          );
-        } else {
-          this.eventEmitter.emit('dispatch_note.delivered', deliveredEventPayload);
-        }
+      await this.runPostCommit(plan, work, 'dispatch_note.delivered', async () => {
+        const listeners = this.emitTracked(
+          work,
+          'dispatch_note.delivered',
+          deliveredEventPayload,
+        );
+        if (awaitListeners) await listeners;
       });
     }
 
@@ -1955,6 +2055,63 @@ export class RouteFlowService {
     this.logger.log(
       `Parada #${stopId} liquidada: result=${dto.result} collected=${plan.collected} withholding=${withholding}`,
     );
+
+    // Finishing after a restart: the note is closed once the order state, which
+    // comes after every stop, is done too.
+    if (plan.resumed_steps) return work.settled();
+    const closing = this.closeEffectsNote(plan.history_id, work);
+    if (awaitListeners) await closing;
+    return work.complete;
+  }
+
+  /** Emits and keeps track of the listeners. Test doubles may only have `emit`. */
+  private emitTracked(
+    work: PostCommitWork,
+    event: string,
+    payload: object,
+  ): Promise<unknown> {
+    const listeners = Promise.resolve(
+      typeof this.eventEmitter.emitAsync === 'function'
+        ? this.eventEmitter.emitAsync(event, payload)
+        : this.eventEmitter.emit(event, payload),
+    );
+    work.track(listeners);
+    return listeners;
+  }
+
+  /** Never rejects: an open note is worked again by `RouteEffectsJob`. */
+  private async closeEffectsNote(
+    history_id: number | undefined,
+    work: PostCommitWork,
+  ): Promise<void> {
+    if (!(await work.settled()) || history_id == null) return;
+    try {
+      await finishEffects(this.prisma, history_id);
+    } catch (err) {
+      this.logger.warn(
+        `No se pudo cerrar la nota de efectos #${history_id}; el repaso la revisará: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+  }
+
+  /**
+   * An event without its payment cannot be recognized by the listeners, so it is
+   * noted BEFORE sending it: after a restart it is not sent twice.
+   */
+  private async mayAnnounceUnregistered(
+    plan: PreparedStopSettle,
+    step: string,
+  ): Promise<boolean> {
+    if (plan.resumed_steps?.[step]) return false;
+    if (plan.history_id == null) return true;
+    try {
+      return await claimEffectStep(this.prisma, plan.history_id, step);
+    } catch (err) {
+      if (plan.resumed_steps) throw err;
+      return true;
+    }
   }
 
   /**
@@ -1967,6 +2124,7 @@ export class RouteFlowService {
   private async registerAndAnnounceCollection(
     plan: PreparedStopSettle,
     paymentInput: PaymentReceivedInput,
+    work: PostCommitWork,
     /** Cierre rápido: el siguiente paso espera a que terminen los listeners. */
     awaitListeners = false,
   ): Promise<void> {
@@ -1988,7 +2146,9 @@ export class RouteFlowService {
           }))
         : [paymentInput];
 
+    const resumed = plan.resumed_steps != null;
     for (const [index, payment] of payments.entries()) {
+      const unregisteredStep = `announced_${index}`;
       let registered: DispatchCodPaymentResult | null = null;
       try {
         registered = await this.orderFlowService.applyDispatchCodPayment({
@@ -2000,6 +2160,8 @@ export class RouteFlowService {
           currency: 'COP',
           paymentMethod: payment.payment_method,
           collectedByUserId: plan.user_id ?? null,
+          track: work.track,
+          ...(resumed ? { resume: true } : {}),
           ...(plan.later_partial_stop_ids
             ? { laterPartialStopIds: plan.later_partial_stop_ids }
             : {}),
@@ -2011,6 +2173,7 @@ export class RouteFlowService {
             : {}),
         });
       } catch (err) {
+        work.complete = false;
         this.logger.error(
           `Ruta #${plan.route_id} parada #${plan.stop_id}: no se pudo registrar el pago en la orden; lo reintenta el evento: ${
             err instanceof Error ? err.message : String(err)
@@ -2021,10 +2184,18 @@ export class RouteFlowService {
       if (registered?.already_registered) continue;
       // Otro pago saldó la orden un instante antes: no hay venta que asentar.
       if (registered && !(registered.amount + registered.withheld > 0)) continue;
+      if (registered) {
+        // It already went out without its payment: contabilidad booked it.
+        if (plan.resumed_steps?.[unregisteredStep]) continue;
+      } else if (!(await this.mayAnnounceUnregistered(plan, unregisteredStep))) {
+        continue;
+      }
       await this.cashSettlement.emitPaymentReceived(
         { ...payment, ...(registered ? { registered } : {}) },
         {
           cashMovementHandled: true,
+          track: work.track,
+          ...(resumed ? { replayed: true } : {}),
           ...(awaitListeners ? { awaitListeners } : {}),
         },
       );
@@ -2069,12 +2240,14 @@ export class RouteFlowService {
    */
   private async runPostCommit(
     plan: PreparedStopSettle,
+    work: PostCommitWork,
     event: string,
     fn: () => unknown,
   ): Promise<void> {
     try {
       await fn();
     } catch (err) {
+      work.complete = false;
       this.logger.error(
         `Ruta #${plan.route_id} parada #${plan.stop_id}: falló el evento post-commit '${event}' (la parada SÍ quedó liquidada): ${
           err instanceof Error ? err.message : String(err)
@@ -2610,12 +2783,13 @@ export class RouteFlowService {
       );
     }
 
-    const { updated, totals } = await this.prisma.$transaction(async (tx) => {
+    const closed = await this.prisma.$transaction(async (tx) => {
       // QUI-660: conductor esperado bajo el mismo lock de fila (no-op sin opts).
       await assertExpectedDriverInTx(tx, id, store_id, opts);
       return this.closeRouteInTx(tx, id, dto, store_id, user_id);
     });
-    await this.emitCloseSideEffects(updated, totals, store_id, user_id);
+    const { updated } = closed;
+    await this.emitCloseSideEffects(closed, store_id, user_id);
     return this.withDerivedStopPrepaid(updated);
   }
 
@@ -2711,6 +2885,7 @@ export class RouteFlowService {
         route_number: fresh.route_number,
         session_id,
         responsible_user_id: settlement_cash_user_id as number,
+        cash_variance,
         stops: fresh.stops,
       });
     }
@@ -2749,16 +2924,37 @@ export class RouteFlowService {
       total_credit,
       cash_variance,
     };
-    return { updated: updated_route, totals };
+    // The note hangs from the last stop: a route has no history of its own.
+    const last_stop = updated_route.stops[updated_route.stops.length - 1];
+    const history = last_stop
+      ? await tx.dispatch_route_stop_history.create({
+          data: {
+            stop_id: last_stop.id,
+            action: 'close',
+            from_status: last_stop.status,
+            to_status: last_stop.status,
+            metadata: {
+              effects: pendingEffects({ ...totals, user_id: user_id ?? null }),
+            },
+          },
+        })
+      : null;
+    return { updated: updated_route, totals, history_id: history?.id };
   }
 
   /** Post-commit effects of the close (events, order state, returns). */
   private async emitCloseSideEffects(
-    updated: Awaited<ReturnType<RouteFlowService['closeRouteInTx']>>['updated'],
-    totals: ClosedRouteTotals,
+    {
+      updated,
+      totals,
+      history_id,
+    }: Awaited<ReturnType<RouteFlowService['closeRouteInTx']>>,
     store_id: number,
     user_id: number | undefined,
+    /** Finishing after a restart: nobody is looking at the route anymore. */
+    resumed = false,
   ): Promise<void> {
+    const work = new PostCommitWork();
     const id = updated.id;
     const {
       total_collected,
@@ -2775,7 +2971,7 @@ export class RouteFlowService {
       : undefined;
 
     // Emit route.closed event
-    this.eventEmitter.emit('dispatch_route.closed', {
+    void this.emitTracked(work, 'dispatch_route.closed', {
       route_id: id,
       route_number: updated.route_number,
       store_id,
@@ -2788,12 +2984,14 @@ export class RouteFlowService {
       total_credit,
       cash_variance,
     });
-    emitCarrierRouteUpdated(this.eventEmitter, store_id, updated, 'closed');
+    if (!resumed) {
+      emitCarrierRouteUpdated(this.eventEmitter, store_id, updated, 'closed');
+    }
 
     // Plan Despacho Economía — FASE 5 paso 16. Cálculo del costo del ejecutor.
     // Se emite en post-commit (fuera de la tx) para no romper el cuadre de caja
     // si algo del cálculo falla — `dispatch_route.closed` ya se emitió arriba.
-    await this.maybeEmitRouteSettlement(updated, store_id, user_id);
+    await this.maybeEmitRouteSettlement(updated, store_id, user_id, work, resumed);
 
     // COD: reconcile each linked order whose stop was ENTREGADA, AFTER the
     // transaction commits. The route is now `closed` (NOT open), so the
@@ -2814,11 +3012,15 @@ export class RouteFlowService {
       await this.orderFlowService.reconcileOrderFromDispatch(order_id, store_id);
     }
 
-    await this.receivePartialReturnsAfterClose(updated.stops, id);
+    if (!(await this.receivePartialReturnsAfterClose(updated.stops, id))) {
+      work.complete = false;
+    }
 
     this.logger.log(
       `Planilla #${id} cerrada. Recaudado=${total_collected} Variance=${cash_variance}`,
     );
+    const closing = this.closeEffectsNote(history_id, work);
+    if (resumed) await closing;
   }
 
   /**
@@ -2905,6 +3107,14 @@ export class RouteFlowService {
       }
     }
 
+    const serials = await loadLineSerials(
+      this.prisma,
+      stops.flatMap((stop) =>
+        (stop.dispatch_note?.dispatch_note_items ?? []).map(
+          (line: { id: number }) => line.id,
+        ),
+      ),
+    );
     const rows: QuickCloseRow[] = [];
     const plans: QuickCloseComputation['plans'] = [];
     for (const stop of stops) {
@@ -2919,6 +3129,10 @@ export class RouteFlowService {
         store_id,
         user_id,
       );
+      for (const item of row.items) {
+        const own = serials.get(item.id);
+        if (own) item.serials = own;
+      }
       rows.push(row);
       if (!plan) continue;
       plans.push(plan);
@@ -2946,8 +3160,9 @@ export class RouteFlowService {
    * Sets `refund_due`, `credit_undiscounted` and the datáfono figures of every
    * row. Per ORDER, not per remisión: an advance belongs to the order, so
    * rejecting one remisión while another one collects its full value leaves money
-   * to give back. Only informs; the close neither refunds nor adjusts the
-   * receivable or the pending datáfono payment.
+   * to give back. The close neither refunds nor adjusts the receivable. It does
+   * take a partial delivery off the pending datáfono payment; a rejected
+   * remisión stays in it, because it may go out again.
    */
   private async assignReturnedMoney(
     stops: ReadonlyArray<SettleStopRecord>,
@@ -3031,7 +3246,13 @@ export class RouteFlowService {
         }
       });
       if (!(card_due > 0)) continue;
-      const returned = new Map(lines.map((l) => [l.row, l.returned]));
+      const returned = new Map(
+        lines.map((l) => [
+          l.row,
+          // Already out of the pending payment when it was registered.
+          fromCents(moneyToCents(l.returned) - moneyToCents(l.written_off)),
+        ]),
+      );
       cardDueAfterReturns(
         group.rows.map((row) => ({
           due: row.card_due_amount,
@@ -3042,7 +3263,9 @@ export class RouteFlowService {
       ).forEach(({ due, undiscounted, covered }, i) => {
         const row = group.rows[i];
         row.card_due_amount = due;
-        row.card_undiscounted = undiscounted;
+        const leaves_with_close =
+          row.source === 'quick' && row.action === 'deliver' && !is_credit;
+        row.card_undiscounted = leaves_with_close ? 0 : undiscounted;
         row.already_paid = fromCents(
           moneyToCents(row.already_paid) + moneyToCents(covered),
         );
@@ -3392,6 +3615,9 @@ export class RouteFlowService {
                     ([dispatch_note_item_id, undelivered_quantity]) => ({
                       dispatch_note_item_id,
                       undelivered_quantity,
+                      serial_number_ids: choice?.items?.find(
+                        (i) => i.dispatch_note_item_id === dispatch_note_item_id,
+                      )?.serial_number_ids,
                       reason: 'rejected_by_customer' as const,
                       disposition: 'restock' as const,
                     }),
@@ -3505,6 +3731,8 @@ export class RouteFlowService {
     };
     const rowByStop = new Map(rows.map((r) => [r.stop_id, r]));
 
+    // Before writing: each settle notes it for the work after the commit.
+    markLaterPartials(plans);
     let result: Awaited<ReturnType<RouteFlowService['closeRouteInTx']>>;
     let applied: Array<AppliedSettle | null>;
     try {
@@ -3542,7 +3770,6 @@ export class RouteFlowService {
       throw err;
     }
 
-    markLaterPartials(plans);
     const effects = this.runQuickCloseEffects(
       plans,
       applied,
@@ -3593,12 +3820,7 @@ export class RouteFlowService {
       );
     }
     try {
-      await this.emitCloseSideEffects(
-        result.updated,
-        result.totals,
-        store_id,
-        user_id,
-      );
+      await this.emitCloseSideEffects(result, store_id, user_id);
     } catch (err) {
       this.logger.error(
         `[quickClose] Ruta #${result.updated.id}: falló un efecto posterior al cierre (la ruta SÍ quedó cerrada): ${
@@ -3705,7 +3927,8 @@ export class RouteFlowService {
       return_dispatch_note?: { id: number; status: string } | null;
     }>,
     route_id: number,
-  ): Promise<void> {
+  ): Promise<boolean> {
+    let received = true;
     for (const stop of stops) {
       const ret = stop.return_dispatch_note;
       if (stop.result !== 'partial' || !ret || ret.status !== 'confirmed') {
@@ -3714,6 +3937,7 @@ export class RouteFlowService {
       try {
         await this.dispatchNoteFlow.receive(ret.id);
       } catch (error) {
+        received = false;
         this.logger.error(
           `[close] Planilla #${route_id} parada #${stop.id}: no se pudo recibir la devolución #${ret.id} (queda confirmada; recíbela desde Remisiones): ${
             error instanceof Error ? error.message : String(error)
@@ -3721,6 +3945,180 @@ export class RouteFlowService {
         );
       }
     }
+    return received;
+  }
+
+  /**
+   * QUI-1376 — finishes, once, what the server did not get to do after saving
+   * these settles and the close of ONE route (`RouteEffectsJob`). Every step
+   * recognizes what was already done, so nothing is charged, booked or announced
+   * twice. Runs inside the store context of the route.
+   */
+  async resumePendingEffects(
+    route_id: number,
+    rows: ReadonlyArray<PendingEffectsRow>,
+  ): Promise<void> {
+    const store_id = this.getStoreId();
+    const route = await this.getRoute(route_id, store_id);
+    const finished: number[] = [];
+    /** Order → who settled it. */
+    const orders = new Map<number, number | null>();
+    for (const row of rows) {
+      if (row.action !== 'settle') continue;
+      const input = row.input as SettleEffectsInput;
+      const stop = route.stops.find((s: { id: number }) => s.id === row.stop_id);
+      // Undone meanwhile: applying it now would charge what no longer exists.
+      if (route.status === 'voided' || stop?.status !== input.result) {
+        this.logger.warn(
+          `Ruta #${route_id} parada #${row.stop_id}: ya no está como se liquidó; no se retoman sus efectos`,
+        );
+        await finishEffects(this.prisma, row.id, 'skipped');
+        continue;
+      }
+      const complete = await this.asSettlingUser(input.user_id, () =>
+        this.resumeSettle(row, input),
+      );
+      if (!complete) continue;
+      finished.push(row.id);
+      if (input.delivered) {
+        const order_id = await this.reconcilableOrderId(stop);
+        if (order_id != null) orders.set(order_id, input.user_id);
+      }
+    }
+    // The order goes last: it reaches `finished` with its payments and stock in.
+    for (const [order_id, user_id] of orders) {
+      await this.asSettlingUser(user_id, () =>
+        this.orderFlowService.reconcileOrderFromDispatch(order_id, store_id),
+      );
+    }
+    for (const id of finished) await finishEffects(this.prisma, id);
+
+    const close = rows.find((row) => row.action === 'close');
+    if (!close) return;
+    if (route.status !== 'closed') {
+      await finishEffects(this.prisma, close.id, 'skipped');
+      return;
+    }
+    const { user_id, ...totals } = close.input as CloseEffectsInput;
+    await this.asSettlingUser(user_id, () =>
+      this.emitCloseSideEffects(
+        { updated: route, totals, history_id: close.id },
+        store_id,
+        user_id ?? undefined,
+        true,
+      ),
+    );
+  }
+
+  /** Same person as in the original request, so every record keeps its author. */
+  private asSettlingUser<T>(user_id: number | null, fn: () => Promise<T>): Promise<T> {
+    const context = RequestContextService.getContext();
+    return context && user_id != null
+      ? RequestContextService.runIsolated({ ...context, user_id }, fn)
+      : fn();
+  }
+
+  private async isUnpaidUndoneSale(
+    row: PendingEffectsRow,
+    order_id: number | null,
+  ): Promise<boolean> {
+    if (order_id == null) return false;
+    const order = await this.prisma.orders.findFirst({
+      where: { id: order_id, store_id: row.store_id },
+      select: { state: true },
+    });
+    if (order?.state !== 'cancelled' && order?.state !== 'refunded') return false;
+    const key = `dispatch_route_stop:${row.stop_id}`;
+    const paid = await this.prisma.payments.findFirst({
+      where: {
+        order_id,
+        OR: [
+          { gateway_reference: key },
+          { gateway_reference: { startsWith: `${key}:` } },
+        ],
+      },
+      select: { id: true },
+    });
+    if (paid) return false;
+    this.logger.error(
+      `Ruta #${row.route_id} parada #${row.stop_id}: la orden #${order_id} está ${order.state} y el recaudo no alcanzó a registrarse; hay que revisarlo a mano`,
+    );
+    return true;
+  }
+
+  /** Rebuilds the settle from its note and runs its effects again. */
+  private async resumeSettle(
+    row: PendingEffectsRow,
+    input: SettleEffectsInput,
+  ): Promise<boolean> {
+    const user_id = input.user_id ?? undefined;
+    const withholding_breakdown = input.withholding_breakdown ?? undefined;
+    // The sale was undone while its payment was missing: nothing to charge.
+    const undone = await this.isUnpaidUndoneSale(row, input.order_id);
+    const paymentInput: PaymentReceivedInput | null = input.payment && !undone
+      ? {
+          store_id: row.store_id,
+          route_id: row.route_id,
+          stop_id: row.stop_id,
+          dispatch_note_id: input.dispatch_note_id,
+          customer_id: input.customer_id,
+          sales_order_id: input.sales_order_id,
+          amount: input.payment.amount,
+          payment_method: input.payment.method,
+          user_id,
+          withholding_breakdown,
+        }
+      : null;
+    const plan: PreparedStopSettle = {
+      kind: 'settle',
+      route_id: row.route_id,
+      stop_id: row.stop_id,
+      store_id: row.store_id,
+      user_id,
+      dto: {
+        result: input.result,
+        withholding_breakdown,
+        payment_breakdown: input.payment_breakdown ?? undefined,
+      } as SettleStopDto,
+      stop: {
+        dispatch_note_id: input.dispatch_note_id,
+        dispatch_note: {
+          customer_id: input.customer_id,
+          sales_order_id: input.sales_order_id,
+          order_id: input.order_id,
+        },
+      },
+      from_status: 'pending',
+      stopIsPrepaid: input.prepaid,
+      net: input.net,
+      collected: input.collected,
+      anticipo: 0,
+      change: 0,
+      withholding: undone ? 0 : input.withholding,
+      paymentInput,
+      partial: input.partial
+        ? {
+            collection_mode: input.partial
+              .collection_mode as dispatch_route_partial_collection_enum,
+            undelivered_amount: input.partial.undelivered_amount,
+            from_card: false,
+            lines: [],
+            return_reason: dispatch_note_reason_enum.cancellation,
+          }
+        : null,
+      ...(input.later_partial_stop_ids
+        ? { later_partial_stop_ids: input.later_partial_stop_ids }
+        : {}),
+      history_id: row.id,
+      resumed_steps: row.steps,
+    };
+    return this.emitSettleSideEffects(
+      plan,
+      input.delivered
+        ? { ...input.delivered, defer_order_reconcile: true, replayed: true }
+        : null,
+      true,
+    );
   }
 
   /** D12: opciones del cierre — ¿caja obligatoria? + sesiones abiertas de quien liquida (B20). */
@@ -3753,7 +4151,9 @@ export class RouteFlowService {
   private async maybeEmitRouteSettlement(
     route: any,
     store_id: number,
-    user_id?: number,
+    user_id: number | undefined,
+    work: PostCommitWork,
+    resumed: boolean,
   ): Promise<void> {
     try {
       const carrier_id = route.external_carrier_supplier_id ?? null;
@@ -3827,7 +4227,8 @@ export class RouteFlowService {
       // CxP ni retención.
       if (gross_cost <= 0) return;
 
-      this.eventEmitter.emit('dispatch_route.settlement', {
+      void this.emitTracked(work, 'dispatch_route.settlement', {
+        ...(resumed ? { replayed: true } : {}),
         route_id: route.id,
         route_number: route.route_number,
         store_id,

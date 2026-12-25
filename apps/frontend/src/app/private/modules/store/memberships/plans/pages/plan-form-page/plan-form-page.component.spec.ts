@@ -128,5 +128,7 @@ describe('MembershipPlanFormPageComponent · impuesto opcional', () => {
     await open({ tax_category_id: 7, tax_breakdown: null }, true);
     expect(summary()).toBeUndefined();
     expect(text()).toContain('se cobra solo el precio');
+    expect(text()).not.toContain('El impuesto se suma al cobrar.');
+    expect((fixture.nativeElement as HTMLElement).innerHTML).not.toContain('se suma al precio');
   });
 });

@@ -21,6 +21,8 @@ export class CommissionEventsListener {
     amount: number;
     payment_method: string;
     source_type?: string;
+    /** Repetido tras un reinicio: la comisión puede estar ya calculada. */
+    replayed?: boolean;
   }) {
     // Un aviso de cobro sin pago registrado (remisión sin orden) no tiene a qué
     // atar la comisión.
@@ -29,7 +31,10 @@ export class CommissionEventsListener {
     // comisión de valor fijo pagaría por un recaudo de $0.
     if (event.source_type === 'dispatch_route' && !(Number(event.amount) > 0)) return;
     try {
-      const result = await this.calculator.calculateForPayment({
+      const saved = event.replayed
+        ? await this.calculator.findForPayment(event.payment_id, event.store_id)
+        : null;
+      const result = saved ?? await this.calculator.calculateForPayment({
         payment_id: event.payment_id,
         financial_account_id: event.financial_account_id,
         amount: Number(event.amount),

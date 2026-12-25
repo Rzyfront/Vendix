@@ -102,6 +102,7 @@ export class RenewMembershipModalComponent {
    *   RenewMembershipDto = {
    *     store_payment_method_id: submit.storePaymentMethodId,
    *     amount: submit.amount,
+   *     expected_period_end: membership.period_end,
    *   }
    */
   onCollectorSubmit(submit: PaymentSubmit): void {
@@ -119,6 +120,7 @@ export class RenewMembershipModalComponent {
     const dto: RenewMembershipDto = {
       store_payment_method_id: submit.storePaymentMethodId,
       amount: submit.amount,
+      expected_period_end: membership.period_end,
     };
 
     this.isSubmitting.set(true);

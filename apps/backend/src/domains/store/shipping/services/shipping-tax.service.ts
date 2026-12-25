@@ -394,14 +394,19 @@ export class ShippingTaxService {
       tax_category_id: number | null | undefined;
       tax_is_inclusive: boolean;
       store_id: number;
+      /** Ya leído con `issuerContext`, para no repetirlo en cada categoría. */
+      issuer?: IssuerContext | null;
     },
   ): Promise<FullTaxRow[]> {
     const { tax_category_id, tax_is_inclusive, store_id } = args;
     if (!tax_category_id || !store_id) return [];
-    const issuer = await this.readIssuerContext(
-      client ?? this.prisma.withoutScope(),
-      store_id,
-    );
+    const issuer =
+      args.issuer !== undefined
+        ? args.issuer
+        : await this.readIssuerContext(
+            client ?? this.prisma.withoutScope(),
+            store_id,
+          );
     const skip = (reason: string): FullTaxRow[] => {
       this.logger.warn(
         `[configured-tax] store=${store_id} category=${tax_category_id} sin impuesto (${reason})`,
@@ -438,6 +443,11 @@ export class ShippingTaxService {
         is_inclusive: tax_is_inclusive,
       },
     ];
+  }
+
+  /** Datos fiscales de la tienda, para calcular varias categorías seguidas. */
+  issuerContext(store_id: number): Promise<IssuerContext | null> {
+    return this.readIssuerContext(this.prisma.withoutScope(), store_id);
   }
 
   /** Fila de desglose del envío desde la COPIA de la orden (ver util). */

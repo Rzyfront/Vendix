@@ -25,7 +25,7 @@ describe('RenewMembershipModalComponent · monto sugerido', () => {
       set: { template: '', imports: [] },
     });
     const fixture = TestBed.createComponent(RenewMembershipModalComponent);
-    fixture.componentRef.setInput('membership', { id: 7, plan });
+    fixture.componentRef.setInput('membership', { id: 7, plan, period_end: '2027-01-15T10:00:00.000Z' });
     return { modal: fixture.componentInstance, renew };
   }
 
@@ -47,7 +47,11 @@ describe('RenewMembershipModalComponent · monto sugerido', () => {
   it('cobra el monto que quedó en la ventana, también el escrito a mano', () => {
     const { modal, renew } = create({ price: '100000.00' });
     modal.onCollectorSubmit({ storePaymentMethodId: 1, amount: 80000 } as never);
-    expect(renew).toHaveBeenCalledWith(7, { store_payment_method_id: 1, amount: 80000 });
+    expect(renew).toHaveBeenCalledWith(7, {
+      store_payment_method_id: 1,
+      amount: 80000,
+      expected_period_end: '2027-01-15T10:00:00.000Z',
+    });
   });
 });
 

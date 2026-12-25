@@ -94,6 +94,8 @@ export interface GymMembershipQuery {
 export interface RenewMembershipDto {
   store_payment_method_id: number;
   amount?: number;
+  /** Vencimiento en pantalla: el servidor no cobra si ya cambió. */
+  expected_period_end?: string | null;
   currency?: string;
   customer_email?: string;
   customer_name?: string;
