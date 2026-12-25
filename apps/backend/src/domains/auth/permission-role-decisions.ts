@@ -210,6 +210,8 @@ const R = {
     'Flujos: diseñar, forzar/cancelar y administrar grupos queda para owner/admin; el gerente lee, inicia y atiende (odd flujos-ai-business §5.5).',
   API_KEYS_CREDENTIALS:
     'API keys: credenciales de integración, solo owner/admin (odd flujos-ai-business §5.5).',
+  EXTERNAL_AI_CONNECTION:
+    'Conectar una IA externa saca datos de la tienda: nace para owner/admin, y el dueño se lo da a quien quiera (QUI-1385).',
   RECEIVED_MATCH_HISTORY:
     'Documentos recibidos: las asignaciones modifican historial comercial; solo owner/admin (seed, managerPermissions).',
   RECEIVED_ORG_ADMIN:
@@ -386,6 +388,14 @@ export const NO_BASE_ROLE_ALLOWLIST: Record<string, AllowlistEntry> = {
   'store:integrations:api_keys': {
     since: SNAPSHOT,
     reason: R.API_KEYS_CREDENTIALS,
+  },
+  'store:integrations:mcp': {
+    since: '2026-12-25',
+    reason: R.EXTERNAL_AI_CONNECTION,
+  },
+  'store:integrations:mcp:manage': {
+    since: '2026-12-25',
+    reason: R.EXTERNAL_AI_CONNECTION,
   },
   'store:inventory:suppliers:create': {
     since: SNAPSHOT,

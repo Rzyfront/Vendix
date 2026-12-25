@@ -915,7 +915,7 @@ export class PosCashRegisterService {
               if (closed) return;
               subscriber.next({
                 type: 'error',
-                error: 'Stream connection lost',
+                error: 'Se perdió la conexión.',
                 connection_lost: true,
               });
               eventSource?.close();
@@ -924,7 +924,7 @@ export class PosCashRegisterService {
           },
           () => {
             if (closed) return;
-            subscriber.next({ type: 'error', error: 'Stream connection lost', connection_lost: true });
+            subscriber.next({ type: 'error', error: 'Se perdió la conexión.', connection_lost: true });
             subscriber.complete();
           },
         );

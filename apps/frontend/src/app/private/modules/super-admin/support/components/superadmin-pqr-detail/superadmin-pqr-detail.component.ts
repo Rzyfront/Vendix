@@ -18,6 +18,7 @@ import { SupportService } from '../../services/support.service';
 import { pqrSenderOriginLabel } from '../../utils/pqr-origin.util';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 /**
  * Super-admin PQR detail view.
@@ -35,7 +36,7 @@ import { PanelHistoryService } from '../../../../../../shared/services/panel-his
 @Component({
   selector: 'app-superadmin-pqr-detail',
   standalone: true,
-  imports: [CommonModule, DatePipe, FormsModule, IconComponent],
+  imports: [PanelDatePipe, CommonModule, DatePipe, FormsModule, IconComponent],
   template: `
     <div class="pqr-detail-page">
       @if (loading()) {
@@ -87,7 +88,7 @@ import { PanelHistoryService } from '../../../../../../shared/services/panel-his
              source of truth for edit entry points. -->
         <div class="header-card__meta">
           <app-icon name="calendar" [size]="14"></app-icon>
-          Radicado {{ p.created_at | date: 'medium' }}
+          Radicado {{ p.created_at | panelDate: 'medium' }}
           @if (p.organization) {
             <span class="dot">·</span>
             <app-icon name="building" [size]="14"></app-icon>
@@ -122,7 +123,7 @@ import { PanelHistoryService } from '../../../../../../shared/services/panel-his
               <li class="comment">
                 <div class="comment__head">
                   <strong>{{ c.author_name || c.author_type }}</strong>
-                  <span class="muted">{{ c.created_at | date: 'short' }}</span>
+                  <span class="muted">{{ c.created_at | panelDate: 'short' }}</span>
                   <!-- Edit button only visible to the comment author.
                        Backend enforces the same rule (SUP_COMMENT_002
                        → 403) so hiding it here is just UX, not
@@ -260,7 +261,7 @@ import { PanelHistoryService } from '../../../../../../shared/services/panel-his
                   {{ statusLabel(h.new_status) }}
                 </span>
                 <span class="muted">
-                  {{ h.created_at | date: 'short' }}
+                  {{ h.created_at | panelDate: 'short' }}
                 </span>
                 @if (h.change_reason) {
                 <span class="reason">— {{ h.change_reason }}</span>

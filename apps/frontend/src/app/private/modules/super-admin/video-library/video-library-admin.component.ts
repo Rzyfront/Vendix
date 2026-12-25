@@ -35,6 +35,7 @@ import {
 import { ConfirmationModalComponent } from '../../../../shared/components/confirmation-modal/confirmation-modal.component';
 import { CardComponent } from '../../../../shared/components/card/card.component';
 import { parseApiError } from '../../../../core/utils/parse-api-error';
+import { initialPageSize } from '../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-video-library-admin',
@@ -257,7 +258,7 @@ export class VideoLibraryAdminComponent implements OnInit {
 
   categories = signal<VideoCategory[]>([]);
   searchQuery = signal<string>('');
-  readonly limit = 10;
+  readonly limit = initialPageSize(10, 50);
   page = signal<number>(1);
   totalPages = signal<number>(0);
   totalVideos = signal<number>(0);

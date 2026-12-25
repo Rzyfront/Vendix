@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input } from '@angular/core';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { CurrencyPipe } from '../../../../../shared/pipes/currency';
-import { formatStoreDateTime } from '../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../shared/utils/date.util';
 import { CashSessionCloseReport, REVERSALS_FAILED_NOTE } from '../services/pos-cash-register.service';
 
 /**
@@ -483,11 +483,11 @@ export class CashSessionReportComponent {
   private readonly settings = inject(StoreSettingsFacade);
 
   readonly openedAt = computed(() =>
-    formatStoreDateTime(this.report().session.opened_at, this.settings.timezone()),
+    formatPanelDateTime(this.report().session.opened_at, this.settings.timezone()),
   );
   readonly closedAt = computed(() => {
     const closed = this.report().session.closed_at;
-    return closed ? formatStoreDateTime(closed, this.settings.timezone()) : '';
+    return closed ? formatPanelDateTime(closed, this.settings.timezone()) : '';
   });
   readonly hasNew = computed(() => cashReportHasNew(this.report()));
   readonly hasDiscounts = computed(() => cashReportHasDiscounts(this.report().discounts));
@@ -503,7 +503,7 @@ export class CashSessionReportComponent {
     const tz = this.settings.timezone();
     return (this.report().outflows ?? []).map((o) => ({
       id: o.id,
-      time: formatStoreDateTime(o.at, tz),
+      time: formatPanelDateTime(o.at, tz),
       kindLabel: CASH_OUTFLOW_LABELS[o.kind] ?? o.kind,
       order: o.order_number ? `#${o.order_number}` : o.order_id ? `#${o.order_id}` : '',
       methodLabel: cashMethodLabel(o.payment_method),
@@ -515,7 +515,7 @@ export class CashSessionReportComponent {
     const tz = this.settings.timezone();
     return (this.report().inflows ?? []).map((i) => ({
       id: i.id,
-      time: formatStoreDateTime(i.at, tz),
+      time: formatPanelDateTime(i.at, tz),
       methodLabel: cashMethodLabel(i.payment_method),
       amount: i.amount,
       detail: cashMovementDetail([i.reference, i.notes, i.user_name]),

@@ -19,7 +19,14 @@ describe('AccountsPayableService — retención tardía al pagar la CxP de una c
 
   const build = (deduction: { withholding_amount: number; lines: unknown[] }) => {
     const tx = {
-      $queryRaw: jest.fn().mockResolvedValue([]),
+      // El bloqueo de la cuenta devuelve su saldo; el de la orden y las cuotas, nada.
+      $queryRaw: jest.fn((sql: TemplateStringsArray) =>
+        Promise.resolve(
+          sql.join('?').includes('FROM accounts_payable')
+            ? [{ original_amount: 1_190_000, paid_amount: 0, balance: 1_190_000, status: 'open' }]
+            : [],
+        ),
+      ),
       ap_payments: { create: jest.fn().mockResolvedValue({ id: 31, amount: 1_190_000, payment_date: new Date() }) },
       accounts_payable: { update: jest.fn().mockResolvedValue({ id: 9, status: 'paid' }) },
       purchase_order_payments: {

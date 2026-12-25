@@ -1,5 +1,4 @@
 import {Component, inject, signal, effect, input, linkedSignal, output, DestroyRef} from '@angular/core';
-import { DatePipe } from '@angular/common';
 import {
   FormBuilder,
   FormGroup,
@@ -40,13 +39,14 @@ import { FileUploadDropzoneComponent } from '../../../../../../shared/components
 import { ExpenseReceiptModalComponent } from '../expense-receipt/expense-receipt-modal.component';
 import { ExpenseReceiptSectionComponent } from '../expense-receipt/expense-receipt-section.component';
 import { AccountingEntriesPanelComponent } from '../../../accounting/components/journal-entries/accounting-entries-panel/accounting-entries-panel.component';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 @Component({
   selector: 'vendix-expense-edit',
   standalone: true,
   imports: [
+    PanelDatePipe,
     AccountingEntriesPanelComponent,
-    DatePipe,
     ReactiveFormsModule,
     FormsModule,
     ModalComponent,
@@ -91,7 +91,7 @@ import { AccountingEntriesPanelComponent } from '../../../accounting/components/
             >
             <p class="text-sm text-orange-800">
               <strong>Reembolsado:</strong>
-              {{ expense()!.refunded_at | date: 'short' }}
+              {{ expense()!.refunded_at | panelDate: 'short' }}
             </p>
             @if (expense()!.refunded_by_user) {
               <p class="text-sm text-orange-700">

@@ -10,6 +10,7 @@ import {
   formatAiTokens,
 } from '../../services/ai-topup.service';
 import { AiTopupModalComponent } from './ai-topup-modal.component';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 /**
  * Cuotas de IA T7 — live top-up balance with its expiry, plus the
@@ -23,7 +24,7 @@ import { AiTopupModalComponent } from './ai-topup-modal.component';
 @Component({
   selector: 'app-ai-topup-balance',
   standalone: true,
-  imports: [ButtonComponent, IconComponent, DatePipe, AiTopupModalComponent],
+  imports: [PanelDatePipe, ButtonComponent, IconComponent, DatePipe, AiTopupModalComponent],
   template: `
     @if (variant() === 'cta') {
       <div class="flex flex-col sm:flex-row sm:items-center gap-3 rounded-xl border border-primary/20 bg-primary/5 p-3">
@@ -62,7 +63,7 @@ import { AiTopupModalComponent } from './ai-topup-modal.component';
               <p class="text-xs text-text-secondary flex items-center gap-1 mt-1">
                 <app-icon name="clock" [size]="12"></app-icon>
                 Próximo vencimiento:
-                {{ summary()!.balance.next_expires_at | date: 'd MMM y, h:mm a' }}
+                {{ summary()!.balance.next_expires_at | panelDate: 'd MMM y, h:mm a' }}
               </p>
             }
           </div>

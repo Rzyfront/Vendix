@@ -29,11 +29,16 @@ import { extractApiErrorMessage } from '../../../../../core/utils/api-error-hand
 import { DynamicFieldComponent } from '../../../ecommerce/pages/data-collection-form/components/dynamic-field/dynamic-field.component';
 import { getItemWidth, getItemWidthClass, DEFAULT_TEMPLATE_ICON, DEFAULT_SECTION_ICON, DEFAULT_TAB_ICON } from '../../data-collection/utils/item-width.util';
 import { PanelHistoryService } from '../../../../../shared/services/panel-history.service';
+import { PanelDatePipe } from '../../../../../shared/pipes/panel-date.pipe';
+import { panelClock } from '../../../../../shared/utils/panel-reading.util';
+import { PanelClockPipe } from '../../../../../shared/pipes/panel-clock.pipe';
 
 @Component({
   selector: 'app-consultation-attend',
   standalone: true,
   imports: [
+    PanelClockPipe,
+    PanelDatePipe,
     FormsModule,
     IconComponent,
     CardComponent,
@@ -640,8 +645,8 @@ import { PanelHistoryService } from '../../../../../shared/services/panel-histor
                       color="var(--color-text-muted)"
                     ></app-icon>
                     <span style="color: var(--color-text)"
-                      >{{ c.booking.start_time?.slice(0, 5) }} -
-                      {{ c.booking.end_time?.slice(0, 5) }}</span
+                      >{{ c.booking.start_time?.slice(0, 5) | panelClock }} -
+                      {{ c.booking.end_time?.slice(0, 5) | panelClock }}</span
                     >
                   </div>
                 </div>
@@ -796,7 +801,7 @@ import { PanelHistoryService } from '../../../../../shared/services/panel-histor
                       <span
                         class="shrink-0"
                         style="color: var(--color-text-muted)"
-                        >{{ b.date | date: 'shortDate' }}</span
+                        >{{ b.date | panelDate: 'shortDate' }}</span
                       >
                       <span
                         class="truncate font-medium"
@@ -902,7 +907,7 @@ export class ConsultationAttendComponent {
     }
     if (c.booking.start_time)
       parts.push(
-        `${c.booking.start_time.slice(0, 5)} - ${c.booking.end_time?.slice(0, 5) || ''}`,
+        `${panelClock(c.booking.start_time.slice(0, 5))} - ${panelClock(c.booking.end_time?.slice(0, 5) || '')}`,
       );
     return parts.filter(Boolean).join(' · ');
   });

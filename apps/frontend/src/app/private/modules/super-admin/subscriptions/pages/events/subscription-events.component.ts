@@ -15,6 +15,7 @@ import {
 } from '../../../../../../shared/components';
 import { EventDetailModalComponent } from '../../components/event-detail-modal.component';
 import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-subscription-events',
@@ -130,7 +131,7 @@ export class SubscriptionEventsComponent {
 
   readonly pagination = signal({
     page: 1,
-    limit: 20,
+    limit: initialPageSize(20),
     total: 0,
     totalPages: 0,
   });

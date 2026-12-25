@@ -42,6 +42,7 @@ import {
   ServiceRegistryRow,
   ServiceRegistryStats,
 } from './service-registry.interfaces';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 /** Fila + campos derivados para la tabla / cards (calculados una vez por carga). */
 interface RegistryViewRow extends ServiceRegistryRow {
@@ -123,7 +124,7 @@ export class ServiceRemindersPageComponent {
 
   readonly filter = signal<ServiceRegistryFilter>('all');
   readonly searchTerm = signal('');
-  readonly pageState = signal({ page: 1, limit: 20 });
+  readonly pageState = signal({ page: 1, limit: initialPageSize(20) });
   readonly totalItems = signal(0);
   readonly totalPages = computed(() => Math.ceil(this.totalItems() / this.pageState().limit) || 1);
   readonly filterValues = computed<FilterValues>(() => ({ filter: this.filter() }));

@@ -95,9 +95,7 @@ export async function findReopenInvoiceBlock(
   const invoices = await prisma.invoices.findMany({
     where: {
       order_id: orderId,
-      invoice_type: {
-        in: ['sales_invoice', 'export_invoice', 'pos_equivalent_document'],
-      },
+      invoice_type: { in: TITULAR_INVOICE_TYPES },
       status: { notIn: ['voided', 'cancelled'] },
       financial_account_id: null,
     },
@@ -122,9 +120,7 @@ export async function findReplacementInvoiceBlock(
   const invoices = await prisma.invoices.findMany({
     where: {
       order_id: order.id,
-      invoice_type: {
-        in: ['sales_invoice', 'export_invoice', 'pos_equivalent_document'],
-      },
+      invoice_type: { in: TITULAR_INVOICE_TYPES },
       status: { notIn: ['voided', 'cancelled'] },
     },
     select: { status: true, invoice_type: true },

@@ -374,6 +374,15 @@ describe('ProductOptionsService.onlineGroupsForProducts', () => {
     expect(groupsByProduct.get(5)!.map((g) => g.id)).toEqual([2, 1]);
   });
 
+  it('en empate de orden sale primero el grupo creado antes, en la ficha y en el carrito', async () => {
+    const { service, raw } = build({ enabled: true });
+    await service.onlineGroupsForProducts(1, [5, 6]);
+    await service.applicableForProduct(1, 5);
+    const calls = raw.product_option_group_assignments.findMany.mock.calls as any[];
+    expect(calls).toHaveLength(2);
+    for (const [args] of calls) expect(args.orderBy.at(-1)).toEqual({ id: 'asc' });
+  });
+
   it('consultas fijas con cualquier número de productos y atadas a la tienda', async () => {
     const { service, prisma, raw } = build({ enabled: true });
     await service.onlineGroupsForProducts(1, [5, 6, 7, 8]);

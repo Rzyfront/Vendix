@@ -42,6 +42,7 @@ import { Supplier } from '../../../inventory/interfaces/inventory.interface';
 
 import { LowStockBySupplierRow } from '../../interfaces/low-stock-by-supplier-row.interface';
 import { LowStockBySupplierAnalyticsEnvelope } from '../../../analytics/interfaces/low-stock-by-supplier-analytics.interface';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 /**
  * Stock status filter — mirrors the backend's `LowStockStatusFilter` enum.
@@ -127,7 +128,7 @@ export class InventoryLowStockBySupplierComponent {
   readonly categoryId = signal<number | null>(null);
   readonly status = signal<StatusFilter>('all');
   readonly page = signal<number>(1);
-  readonly limit = signal<number>(DEFAULT_LIMIT);
+  readonly limit = signal<number>(initialPageSize(DEFAULT_LIMIT));
 
   /**
    * Server-side sort state (Major R2-M1). The `TableComponent` emits the

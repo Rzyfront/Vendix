@@ -1,74 +1,64 @@
 import {
-  MY_MODULES_SECTION_ENABLED,
   MY_PROFILE_SECTIONS,
+  panelRootOf,
   resolveMyProfileSection,
+  sectionOfLegacyLink,
   visibleMyProfileSections,
 } from './my-profile-sections';
-import { isMyProfilePath } from '../global-user-modals/global-user-modals.component';
 
-describe('QUI-1214 · secciones de «Mi perfil»', () => {
-  it('en la tienda muestra Perfil, Notificaciones y Preferencias, en ese orden', () => {
-    expect(visibleMyProfileSections('STORE_ADMIN').map((s) => s.label)).toEqual([
-      'Perfil',
-      'Notificaciones',
-      'Preferencias',
+const ids = (appType: string | null, attendance = false) =>
+  visibleMyProfileSections(appType, undefined, attendance).map((s) => s.id);
+
+describe('QUI-1394 · secciones de «Mi perfil»', () => {
+  it('la tienda las tiene todas; «Mi asistencia» solo si la lleva', () => {
+    expect(ids('STORE_ADMIN')).toEqual(['datos', 'seguridad', 'notificaciones', 'panel', 'apariencia']);
+    expect(ids('STORE_ADMIN', true)).toEqual([
+      'datos',
+      'seguridad',
+      'notificaciones',
+      'panel',
+      'apariencia',
+      'asistencia',
     ]);
   });
 
-  it('QUI-1375: «Mi asistencia» aparece solo en la tienda que la lleva', () => {
-    const labels = (appType: string, on: boolean) =>
-      visibleMyProfileSections(appType, undefined, on).map((s) => s.label);
-    expect(labels('STORE_ADMIN', true)).toContain('Mi asistencia');
-    expect(labels('STORE_ADMIN', false)).not.toContain('Mi asistencia');
-    expect(labels('ORG_ADMIN', true)).not.toContain('Mi asistencia');
-  });
-
-  it('en organización y super admin no aparece Notificaciones (es de la tienda)', () => {
-    for (const appType of ['ORG_ADMIN', 'SUPER_ADMIN', null]) {
-      expect(visibleMyProfileSections(appType).map((s) => s.id)).toEqual([
-        'perfil',
-        'preferencias',
-      ]);
+  it('organización, súper administrador y aliados no ven lo que es de la tienda', () => {
+    expect(ids('ORG_ADMIN', true)).toEqual(['datos', 'seguridad', 'panel', 'apariencia']);
+    for (const appType of ['VENDIX_ADMIN', 'API_PARTNER_ADMIN', null]) {
+      expect(ids(appType, true)).toEqual(['datos', 'seguridad', 'apariencia']);
     }
   });
 
-  it('«Mis módulos» está declarada pero oculta hasta QUI-1213 capa 2', () => {
-    expect(MY_MODULES_SECTION_ENABLED).toBeFalse();
-    const declared = MY_PROFILE_SECTIONS.find((s) => s.id === 'mis-modulos');
-    expect(declared?.label).toBe('Mis módulos');
-    expect(declared?.enabled).toBeFalse();
-    expect(visibleMyProfileSections('STORE_ADMIN').some((s) => s.id === 'mis-modulos')).toBeFalse();
+  it('«Mi panel» es de la persona: no nombra ni enlaza la configuración de la tienda', () => {
+    const panel = MY_PROFILE_SECTIONS.find((s) => s.id === 'panel')!;
+    expect(panel.label).toBe('Mi panel');
+    expect(panel.hint).not.toMatch(/tienda|negocio/i);
   });
 
-  it('agregar una sección es una entrada en la lista', () => {
-    const extended = [
-      ...MY_PROFILE_SECTIONS,
-      { id: 'seguridad' as never, label: 'Seguridad', icon: 'lock', enabled: true },
-    ];
-    expect(visibleMyProfileSections('ORG_ADMIN', extended).map((s) => s.label)).toEqual([
-      'Perfil',
-      'Preferencias',
-      'Seguridad',
-    ]);
-  });
-
-  it('el valor de la URL elige la pestaña; uno desconocido u oculto cae en Perfil', () => {
+  it('una sección desconocida, oculta o de otro panel abre Mis datos', () => {
     const store = visibleMyProfileSections('STORE_ADMIN');
     const org = visibleMyProfileSections('ORG_ADMIN');
     expect(resolveMyProfileSection('notificaciones', store)).toBe('notificaciones');
-    expect(resolveMyProfileSection('preferencias', org)).toBe('preferencias');
-    expect(resolveMyProfileSection('notificaciones', org)).toBe('perfil');
-    expect(resolveMyProfileSection('mis-modulos', store)).toBe('perfil');
-    expect(resolveMyProfileSection('cualquiera', store)).toBe('perfil');
-    expect(resolveMyProfileSection('', store)).toBe('perfil');
+    expect(resolveMyProfileSection('notificaciones', org)).toBe('datos');
+    expect(resolveMyProfileSection('panel', store)).toBe('panel');
+    expect(resolveMyProfileSection('panel', visibleMyProfileSections('VENDIX_ADMIN'))).toBe('datos');
+    expect(resolveMyProfileSection('cualquiera', store)).toBe('datos');
+    expect(resolveMyProfileSection(null, store)).toBe('datos');
   });
 
-  it('solo se abre en los paneles administrativos, no en el storefront', () => {
-    expect(isMyProfilePath('/admin')).toBeTrue();
-    expect(isMyProfilePath('/admin/pos')).toBeTrue();
-    expect(isMyProfilePath('/super-admin/dashboard')).toBeTrue();
-    expect(isMyProfilePath('/')).toBeFalse();
-    expect(isMyProfilePath('/account')).toBeFalse();
-    expect(isMyProfilePath('/administracion')).toBeFalse();
+  it('cada pestaña de la ventana anterior tiene su sección', () => {
+    expect(sectionOfLegacyLink('perfil')).toBe('datos');
+    expect(sectionOfLegacyLink('notificaciones')).toBe('notificaciones');
+    expect(sectionOfLegacyLink('preferencias')).toBe('apariencia');
+    expect(sectionOfLegacyLink('asistencia')).toBe('asistencia');
+    expect(sectionOfLegacyLink('mis-modulos')).toBe('panel');
+    expect(sectionOfLegacyLink('')).toBe('datos');
+  });
+
+  it('reconoce el panel por la dirección', () => {
+    expect(panelRootOf('/admin/pos?mesa=4')).toBe('/admin');
+    expect(panelRootOf('/super-admin')).toBe('/super-admin');
+    expect(panelRootOf('/super-admin/stores?page=2')).toBe('/super-admin');
+    expect(panelRootOf('/super-administracion')).toBe('/admin');
   });
 });

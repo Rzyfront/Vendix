@@ -31,6 +31,7 @@ import {
 import { SubscriptionTrialService } from '../../store/subscriptions/services/subscription-trial.service';
 import { StoreBootstrapHelper } from '@common/helpers/store-bootstrap.helper';
 import { vendixUserWhere } from '@common/utils/vendix-user.util';
+import { keepStoredPanelOrder } from '@common/utils/panel-order.util';
 import {
   deriveIdentityNitDv,
   pickIdentityNit,
@@ -846,6 +847,8 @@ export class StoresService {
       { ...(settingsPatch ?? {}), ...topLevelPatch },
       NOTIFICATION_FLOW_BOUND_SETTING_PATHS,
     );
+    // QUI-1392: el orden del panel solo cambia por su propia entrada.
+    keepStoredPanelOrder(base, existing);
 
     return base as Prisma.InputJsonValue;
   }

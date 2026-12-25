@@ -27,6 +27,7 @@ import {
   lastPageIfEmptied,
   urlOneOf,
 } from '../../../../shared/services/list-url-state.service';
+import { initialPageSize } from '../../../../shared/utils/panel-reading.util';
 
 /** QUI-1331 — filtros que se conservan al abrir un detalle y volver. */
 const LIST_URL: ListUrlConfig = {
@@ -206,7 +207,7 @@ export class QuotationsComponent {
     const status = this.filterValues()['status'];
     return status ? status as QuotationStatus : undefined;
   });
-  readonly filters = signal({ page: this.restored.page, limit: 50 });
+  readonly filters = signal({ page: this.restored.page, limit: initialPageSize(50) });
   readonly page = computed(() => this.filters().page);
   readonly limit = computed(() => this.filters().limit);
   readonly totalItems = signal(0);

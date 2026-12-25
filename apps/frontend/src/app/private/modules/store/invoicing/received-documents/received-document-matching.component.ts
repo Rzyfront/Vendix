@@ -3,7 +3,7 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Subscription, finalize } from 'rxjs';
 import { CardComponent } from '../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
-import { formatDateOnlyUTC, formatStoreDateTime } from '../../../../../shared/utils/date.util';
+import { formatDateOnlyUTC, formatPanelDateTime } from '../../../../../shared/utils/date.util';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { describeApiFailure } from '../utils/invoicing-errors.util';
 import type {
@@ -231,7 +231,7 @@ export class ReceivedDocumentMatchingComponent {
   dateTime(value: string | null | undefined): string {
     if (!value) return 'Fecha no informada';
     const timezone = this.storeSettings.timezone() || 'America/Bogota';
-    return formatStoreDateTime(value, timezone, { dateStyle: 'short', timeStyle: 'short' }) || 'Fecha no disponible';
+    return formatPanelDateTime(value, timezone, { dateStyle: 'short', timeStyle: 'short' }) || 'Fecha no disponible';
   }
 
   private loadForContext(document: ReceivedDocument, scope: ReceivedDocumentsScope, storeId: number | null): void {

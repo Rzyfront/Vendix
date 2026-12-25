@@ -22,6 +22,7 @@ import { PayrollRunListComponent } from '../components/payroll-runs/payroll-run-
 import { PayrollRunCreateComponent } from '../components/payroll-runs/payroll-run-create/payroll-run-create.component';
 import { PayrollRunDetailComponent } from '../components/payroll-runs/payroll-run-detail/payroll-run-detail.component';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
+import { reloadOnPageSizeChange } from '../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'vendix-payroll-runs-page',
@@ -80,6 +81,7 @@ readonly payrollRuns = toSignal(this.store.select(selectPayrollRuns), {
   constructor() {
     this.currencyService.loadCurrency();
     this.store.dispatch(loadPayrollRuns());
+    reloadOnPageSizeChange(() => this.store.dispatch(loadPayrollRuns()));
     this.store.dispatch(loadPayrollRunStats());
 
     this.store

@@ -199,6 +199,15 @@ describe('VendixPrintPage', () => {
     expect(text()).toContain('Vence en 10:00');
   });
 
+  it('el código empieza en 10:00 aunque la página lleve rato abierta', async () => {
+    // Con este reloj, (recibido + 600000) − recibido da un poco más de 600000.
+    spyOn(performance, 'now').and.returnValue(500000.1);
+    await open();
+    button('Vincular equipo')!.click();
+    await settle();
+    expect(text()).toContain('Vence en 10:00');
+  });
+
   it('si falla el guardado, el interruptor y el papel vuelven a lo guardado', async () => {
     api.agents.and.returnValue(of([agent()]));
     api.updatePrinter.and.returnValue(throwError(() => new Error('sin internet')));

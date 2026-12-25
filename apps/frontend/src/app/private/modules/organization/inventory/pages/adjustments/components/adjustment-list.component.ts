@@ -18,6 +18,7 @@ import {
   OrgAdjustmentStatus,
   OrgAdjustmentType,
 } from '../../../interfaces/org-adjustment.interface';
+import { initialPageSize } from '../../../../../../../shared/utils/panel-reading.util';
 
 interface AdjustmentRow extends OrgAdjustment {
   computed_status: OrgAdjustmentStatus;
@@ -123,7 +124,7 @@ export class OrgAdjustmentListComponent {
   readonly canCreate = input(false);
   readonly paginationData = input({
     page: 1,
-    limit: 25,
+    limit: initialPageSize(25),
     total: 0,
     totalPages: 0,
   });

@@ -28,6 +28,7 @@ import type {
 import { InventoryService } from '../services';
 import { StockLevel } from '../interfaces';
 import { PanelHistoryService } from '../../../../../shared/services/panel-history.service';
+import { panelHour } from '../../../../../shared/utils/panel-reading.util';
 
 interface LocationStock {
   locationId: number;
@@ -303,7 +304,7 @@ export class StockDetailComponent implements OnInit {
       align: 'center',
       priority: 2,
       transform: (value: string) =>
-        value ? new Date(value).toLocaleString('es-CO') : '-',
+        value ? new Date(value).toLocaleString('es-CO', panelHour()) : '-',
     },
   ];
 

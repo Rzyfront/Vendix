@@ -70,6 +70,12 @@ describe('OrdersListComponent semantic mobile actions', () => {
   function core(): TableAction[] { return [component.viewAction, component.printAction, component.cancelAction]; }
   async function render(): Promise<void> { component.orders.set([order()]); await fixture.whenStable(); }
 
+  it('V8: los títulos de la tabla están en español', () => {
+    expect(component.columns().map((column) => column.label)).toEqual([
+      'Orden', 'Cliente', 'Canal', 'Estado', 'Neto actual', 'Saldo', 'Fecha',
+    ]);
+  });
+
   it('desktop preserves named core order and identity alongside extras', () => {
     const expectedCore = core();
     const desktopCore = component.actions.filter((action) => expectedCore.includes(action));

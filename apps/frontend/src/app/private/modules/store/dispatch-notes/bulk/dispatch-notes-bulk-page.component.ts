@@ -61,6 +61,7 @@ import { DispatchNotePrintService } from '../services/dispatch-note-print.servic
 import { DispatchNotesService } from '../services/dispatch-notes.service';
 import { PanelHistoryService } from '../../../../../shared/services/panel-history.service';
 import { ListUrlStateService } from '../../../../../shared/services/list-url-state.service';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 /** Máximo de remisiones por operación masiva. */
 export const MAX_BULK_DISPATCH_NOTES = 100;
@@ -179,7 +180,7 @@ export class DispatchNotesBulkPageComponent {
 
   readonly maxIds = MAX_BULK_DISPATCH_NOTES;
   readonly voidReasonMax = VOID_REASON_MAX;
-  readonly limit = PAGE_SIZE;
+  readonly limit = initialPageSize(PAGE_SIZE);
 
   // ── Listado (servidor) ────────────────────────────────────────────────────
   readonly notes = signal<DispatchNote[]>([]);

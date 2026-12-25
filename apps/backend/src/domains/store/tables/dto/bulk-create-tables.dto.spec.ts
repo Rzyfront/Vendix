@@ -2,6 +2,7 @@ import { ValidationPipe } from '@nestjs/common';
 import {
   BulkCreateTablesDto,
   BulkPreviewQueryDto,
+  FloorMapQueryDto,
   ReorderTablesDto,
   TABLE_BULK_MAX,
 } from './table.dto';
@@ -71,5 +72,15 @@ describe('BulkPreviewQueryDto y ReorderTablesDto', () => {
     await expect(validate(ReorderTablesDto, { table_ids: [] })).rejects.toThrow();
     await expect(validate(ReorderTablesDto, { table_ids: [1, 1] })).rejects.toThrow();
     await expect(validate(ReorderTablesDto, { table_ids: ['x'] })).rejects.toThrow();
+  });
+
+  it('QUI-1396: table_ids solo acepta ids que caben en la base', async () => {
+    await expect(validate(FloorMapQueryDto, { table_ids: '3,2147483647' })).resolves.toMatchObject({
+      table_ids: [3, 2147483647],
+    });
+    for (const metatype of [FloorMapQueryDto, ReorderTablesDto]) {
+      await expect(validate(metatype, { table_ids: [2147483648] })).rejects.toThrow();
+      await expect(validate(metatype, { table_ids: [0] })).rejects.toThrow();
+    }
   });
 });

@@ -22,6 +22,7 @@ import { FilterValues } from '../../../../../shared/components/options-dropdown/
 import { SettlementListComponent } from '../components/settlements/settlement-list/settlement-list.component';
 import { SettlementCreateComponent } from '../components/settlements/settlement-create/settlement-create.component';
 import { SettlementDetailComponent } from '../components/settlements/settlement-detail/settlement-detail.component';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'vendix-payroll-settlements-page',
@@ -125,7 +126,7 @@ export class PayrollSettlementsPageComponent {
   loading = signal(false);
 
   // Filters + pagination
-  readonly filters = signal({ page: 1, limit: 10 });
+  readonly filters = signal({ page: 1, limit: initialPageSize(10) });
   readonly totalItems = signal(0);
   readonly totalPages = computed(() =>
     Math.max(1, Math.ceil(this.totalItems() / this.filters().limit)),

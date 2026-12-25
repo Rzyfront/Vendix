@@ -18,6 +18,7 @@ import {
 import { Table, PendingBookingSummary } from '../../interfaces';
 import { ReservationsService } from '../../../../reservations/services/reservations.service';
 import { Router } from '@angular/router';
+import { PanelClockPipe } from '../../../../../../../shared/pipes/panel-clock.pipe';
 
 /**
  * Modal para sentar una reserva en una mesa. Lista las reservas
@@ -31,7 +32,7 @@ import { Router } from '@angular/router';
 @Component({
   selector: 'app-seat-booking-modal',
   standalone: true,
-  imports: [CommonModule, ModalComponent, ButtonComponent, IconComponent],
+  imports: [PanelClockPipe, CommonModule, ModalComponent, ButtonComponent, IconComponent],
   templateUrl: './seat-booking-modal.component.html',
   styleUrl: './seat-booking-modal.component.scss',
 })

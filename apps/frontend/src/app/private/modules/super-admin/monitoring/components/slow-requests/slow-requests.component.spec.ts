@@ -34,7 +34,10 @@ describe('SlowRequestsComponent (QUI-1396)', () => {
       providers: [provideZonelessChangeDetection()],
     });
     const fixture = TestBed.createComponent(SlowRequestsComponent);
-    fixture.componentRef.setInput('requests', [slow({ waitMs: 700 })]);
+    fixture.componentRef.setInput('requests', [
+      slow({ waitMs: 700 }),
+      slow({ path: '/api/store/reports', aborted: true }),
+    ]);
     fixture.componentRef.setInput('pools', [
       { name: 'a', total: 20, idle: 15, waiting: 3, max: 20 },
       { name: 'b', total: 5, idle: 5, waiting: 0, max: 20 },
@@ -42,6 +45,8 @@ describe('SlowRequestsComponent (QUI-1396)', () => {
     await fixture.whenStable();
     const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
     expect(text).toContain('GET /api/store/orders/:id');
+    expect(text).toContain('GET /api/store/reports (abandonada)');
+    expect(text).not.toContain('/api/store/orders/:id (abandonada)');
     expect(text).toContain('1000 ms');
     expect(text).toContain('Espera por conexión');
     expect(text).toContain('25 abiertas, 5 en uso, 3 en espera');

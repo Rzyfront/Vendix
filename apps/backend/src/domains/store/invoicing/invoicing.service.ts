@@ -1,5 +1,19 @@
 import { projectFinancialAccountInvoice } from './utils/split-invoice-projection.util';
-import { firstCategoryAccountCode } from '../accounting/shared/entity-account-code';
+import {
+  VENDOR_SUPPORT_DOCUMENT_ACCOUNT_RULE,
+  assertChangedAccountCode,
+  assertEntityAccountCode,
+  firstCategoryAccountCode,
+} from '../accounting/shared/entity-account-code';
+import { assertAdjustmentFitsOriginal } from './support-documents/support-document-adjustment.util';
+import {
+  PracticedWithholdingLine,
+  assertSupportWithholdingDeclared,
+  assertWithholdingHasConcept,
+  buildPracticedWithholdingLines,
+  practicedWithholdingProblem,
+  supportDocumentIva,
+} from '../withholding-tax/practiced-withholding-lines';
 import { packagingStockUnits } from '../products/services/weight-stock-units.util';
 import { assertNoActiveFinancialSplit } from '../orders/shared/financial-split-policy';
 import { isValuelessOrder } from '../orders/order-flow/order-action-policy.util';
@@ -1842,6 +1856,9 @@ export class InvoicingService {
         invoice_type: true,
         status: true,
         cufe: true,
+        total_amount: true,
+        tax_amount: true,
+        expense_account_code: true,
       },
     });
 
@@ -1866,6 +1883,72 @@ export class InvoicingService {
     }
 
     return original;
+  }
+
+  private assertSupportExpenseAccount(
+    code: string | null | undefined,
+  ): Promise<string | null> {
+    return assertEntityAccountCode(
+      this.prisma,
+      Number(this.getContext().organization_id),
+      code,
+      VENDOR_SUPPORT_DOCUMENT_ACCOUNT_RULE,
+    );
+  }
+
+  /** Retenciones elegidas en un documento soporte, con la tarifa vigente. */
+  private async resolveSupportWithholdings(
+    concept_ids: number[],
+    issue_date: Date,
+    totals: {
+      total_before_tax: Prisma.Decimal | number | string;
+      tax_amount: Prisma.Decimal | number | string;
+      total_amount: Prisma.Decimal | number | string;
+    },
+    /** Impuestos del documento: la ReteIVA sale solo del IVA. */
+    taxes: Parameters<typeof supportDocumentIva>[1],
+  ): Promise<PracticedWithholdingLine[]> {
+    const ids = [...new Set(concept_ids)];
+    if (!ids.length) return [];
+    const concepts = await this.prisma.withholding_concepts.findMany({
+      where: {
+        id: { in: ids },
+        organization_id: Number(this.getContext().organization_id),
+        is_active: true,
+      },
+    });
+    const missing = ids.filter((id) => !concepts.some((c) => c.id === id));
+    if (missing.length) {
+      throw new VendixHttpException(
+        ErrorCodes.INVOICING_WITHHOLDING_002,
+        'Una de las retenciones elegidas ya no está disponible.',
+        { missing_concept_ids: missing },
+      );
+    }
+    const lines = await buildPracticedWithholdingLines(
+      this.prisma.withoutScope(),
+      concepts,
+      issue_date.toISOString().slice(0, 10),
+      {
+        subtotal: new Prisma.Decimal(totals.total_before_tax),
+        iva_amount: supportDocumentIva(totals.tax_amount, taxes),
+      },
+    );
+    const problem = practicedWithholdingProblem(
+      lines,
+      new Prisma.Decimal(totals.total_amount),
+    );
+    if (problem) {
+      throw new VendixHttpException(ErrorCodes.INVOICING_VALIDATE_001, problem);
+    }
+    return lines;
+  }
+
+  private withheldTotal(lines: PracticedWithholdingLine[]): Prisma.Decimal {
+    return lines.reduce(
+      (sum, line) => sum.plus(line.amount),
+      new Prisma.Decimal(0),
+    );
   }
 
   async findAll(query: QueryInvoiceDto) {
@@ -2354,6 +2437,28 @@ export class InvoicingService {
           ),
         });
 
+    const is_support = dto.invoice_type === 'support_document';
+    if (is_support) assertSupportWithholdingDeclared(dto);
+    if (support_adjustment_original) {
+      await assertAdjustmentFitsOriginal(
+        this.prisma,
+        support_adjustment_original,
+        calculated.totals,
+      );
+    }
+    const expense_account_code = is_support
+      ? await this.assertSupportExpenseAccount(dto.expense_account_code)
+      : (support_adjustment_original?.expense_account_code ?? null);
+    const support_withholdings =
+      is_support && dto.withholding_concept_ids
+        ? await this.resolveSupportWithholdings(
+            dto.withholding_concept_ids,
+            issue_date,
+            calculated.totals,
+            calculated.header_taxes,
+          )
+        : null;
+
     // Generate invoice number from resolution
     const assigned_number =
       await this.invoice_number_generator.generateNextNumber({
@@ -2519,6 +2624,13 @@ export class InvoicingService {
             ? issue_date
             : null,
         related_invoice_id: support_adjustment_original?.id,
+        ...(expense_account_code ? { expense_account_code } : {}),
+        ...(support_withholdings
+          ? {
+              supplier_withholdings:
+                support_withholdings as unknown as Prisma.InputJsonValue,
+            }
+          : {}),
         resolution_id,
         // `subtotal_amount` es la BASE GRAVABLE, no el bruto capturado.
         //
@@ -2535,7 +2647,10 @@ export class InvoicingService {
         // sólo sobrevive cuando no hay nada que resolver. NO se resta de
         // `total_amount` (§11.9.1).
         withholding_amount:
-          resolved_withholding ?? new Prisma.Decimal(dto.withholding_amount || 0),
+          resolved_withholding ??
+          (support_withholdings
+            ? this.withheldTotal(support_withholdings)
+            : new Prisma.Decimal(dto.withholding_amount || 0)),
         // `PayableAmount`. NO resta la retención (Anexo 1.9 §11.9.1: la DIAN
         // valida el total sin mirar `cac:WithholdingTaxTotal`) ni el anticipo.
         total_amount: new Prisma.Decimal(calculated.totals.total_amount),
@@ -2658,7 +2773,12 @@ export class InvoicingService {
     // persisten en `withholding_calculations` y el agregado reemplaza al
     // auto-resuelto del tenant (que también queda disponible vía
     // `accepted` para facturas SIN desglose). Vacío o ausente ⇒ sin cambio.
-    if (dto.withholdings && dto.withholdings.length > 0) {
+    if (
+      dto.withholdings &&
+      dto.withholdings.length > 0 &&
+      !support_withholdings &&
+      !support_adjustment_original
+    ) {
       // Resolver el contexto de tienda/organización desde el ALS — `create()`
       // ya validó que existe vía `assertInvoicingAreaActive`, así que aquí basta
       // con derivar los ids que `applyClientDeclaredWithholdings` exige.
@@ -2675,6 +2795,7 @@ export class InvoicingService {
         customer_id:
           invoice.customer_id != null ? Number(invoice.customer_id) : null,
         declared: dto.withholdings,
+        on_document: is_support,
         ...(options.transaction ? { client: options.transaction } : {}),
         // Step 8 — año civil de emisión en la zona de la tienda.
         year: await this.resolveCivilYear(new Date(issue_date), {
@@ -5516,7 +5637,11 @@ export class InvoicingService {
     return this.findOne(id);
   }
 
-  async update(id: number, dto: UpdateInvoiceDto) {
+  async update(
+    id: number,
+    dto: UpdateInvoiceDto,
+    options: { correct_support?: boolean } = {},
+  ) {
     const invoice = await this.findOne(id);
     const attemptedType = (dto as UpdateInvoiceDto & { invoice_type?: string }).invoice_type;
     if (
@@ -5588,8 +5713,15 @@ export class InvoicingService {
       }
     }
 
+    // QUI-1382: un documento soporte rechazado se corrige entero y se reenvía con
+    // su número: hasta que la DIAN lo acepta no hay asiento ni cuenta por pagar.
+    const is_support_correction =
+      options.correct_support === true &&
+      invoice.status === 'rejected' &&
+      invoice.invoice_type === 'support_document';
+
     // Only allow editing invoices in draft state
-    if (invoice.status !== 'draft') {
+    if (invoice.status !== 'draft' && !is_support_correction) {
       // Titular de emitida: el documento ya tiene efectos fiscales y su
       // adquiriente es inmutable; la vía de corrección es la nota crédito.
       if (
@@ -5641,12 +5773,16 @@ export class InvoicingService {
       );
     }
 
-    await this.assertFiscalPeriodOpen(
-      invoice.accounting_entity_id,
-      invoice.issue_date,
-      'update',
-      Number(invoice.organization_id),
-    );
+    // Un rechazado nunca se contabilizó: si se corrige con otra fecha, el mes
+    // de la anterior puede estar cerrado. Solo cuenta la fecha nueva.
+    if (!(is_support_correction && dto.issue_date)) {
+      await this.assertFiscalPeriodOpen(
+        invoice.accounting_entity_id,
+        invoice.issue_date,
+        'update',
+        Number(invoice.organization_id),
+      );
+    }
 
     if (dto.issue_date) {
       await this.assertFiscalPeriodOpen(
@@ -5656,6 +5792,31 @@ export class InvoicingService {
         Number(invoice.organization_id),
       );
     }
+
+    // El que nació de una orden de compra sigue siendo del proveedor de la orden.
+    if (
+      invoice.invoice_type === 'support_document' &&
+      invoice.purchase_order_id != null &&
+      invoice.supplier_id != null &&
+      dto.supplier_id !== undefined &&
+      Number(dto.supplier_id) !== Number(invoice.supplier_id)
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.INVOICING_VALIDATE_001,
+        'Este documento salió de una orden de compra: su proveedor es el de la orden y no se puede cambiar.',
+        { invoice_id: id, purchase_order_id: invoice.purchase_order_id },
+      );
+    }
+
+    // El documento soporte lleva los datos que el proveedor tiene en su ficha.
+    const support_supplier =
+      invoice.invoice_type === 'support_document' &&
+      (is_support_correction || dto.supplier_id !== undefined)
+        ? await this.loadSupportDocumentSupplier({
+            invoice_type: 'support_document',
+            supplier_id: dto.supplier_id ?? invoice.supplier_id ?? undefined,
+          } as CreateInvoiceDto)
+        : null;
 
     if (
       invoice.invoice_type === 'support_adjustment_note' &&
@@ -5779,6 +5940,7 @@ export class InvoicingService {
       ...(dto.customer_id !== undefined && { customer_id: dto.customer_id }),
       ...titular_snapshot,
       ...(dto.supplier_id !== undefined && { supplier_id: dto.supplier_id }),
+      ...(support_supplier ? this.supplierSnapshot(support_supplier) : {}),
       ...(dto.customer_name !== undefined && {
         customer_name: dto.customer_name,
       }),
@@ -6050,11 +6212,24 @@ export class InvoicingService {
       update_data.total_amount = new Prisma.Decimal(
         calculated.totals.total_amount,
       );
+      if (invoice.invoice_type === 'support_adjustment_note') {
+        await assertAdjustmentFitsOriginal(
+          this.prisma,
+          await this.findAcceptedSupportDocumentOriginal(
+            dto.related_invoice_id ?? invoice.related_invoice_id!,
+            invoice.accounting_entity_id,
+          ),
+          calculated.totals,
+          id,
+        );
+      }
 
-      // Delete existing items and create new ones
-      await this.prisma.invoice_items.deleteMany({
-        where: { invoice_id: id },
-      });
+      await this.applySupportDetails(
+        update_data,
+        invoice,
+        dto,
+        calculated.header_taxes,
+      );
 
       // Mismo mapeo que `create()`, a propósito: ver la nota de
       // `buildInvoiceItemCreateInput`. Aquí se perdían `is_inclusive` y el
@@ -6070,14 +6245,19 @@ export class InvoicingService {
       };
     }
 
+    const replaces_items = Boolean(dto.items?.length);
+    if (!replaces_items) {
+      await this.applySupportDetails(update_data, invoice, dto);
+    }
+
     // La cabecera se reescribe cuando la recalculó el motor O cuando el cliente
     // mandó `dto.taxes` explícitamente. El primer caso es nuevo y necesario:
     // antes, editar las líneas dejaba intacta la cabecera de impuestos vieja.
-    if (recalculated_header_taxes.length > 0 || dto.taxes) {
-      await this.prisma.invoice_taxes.deleteMany({
-        where: { invoice_id: id },
-      });
-
+    // Con líneas nuevas SIEMPRE: si quedaron sin impuesto, conservar el IVA
+    // viejo descuadraba el documento y ya no se podía enviar (QUI-1382).
+    const replaces_taxes =
+      replaces_items || recalculated_header_taxes.length > 0 || !!dto.taxes;
+    if (replaces_taxes) {
       // `recalculated_line_taxes` no vacío = documento multi-tributo: sus filas
       // se escriben DESPUÉS del update, cuando las líneas recreadas ya tienen
       // id. Acá no se escribe nada a propósito — hacerlo dejaría el agregado Y
@@ -6134,33 +6314,151 @@ export class InvoicingService {
       update_data.aiu_contract_object = null;
     }
 
-    const updated = await this.prisma.invoices.update({
-      where: { id },
-      data: update_data,
-      include: INVOICE_INCLUDE,
-    });
+    const write = async (db: any) => {
+      if (replaces_items) {
+        await db.invoice_items.deleteMany({ where: { invoice_id: id } });
+      }
+      if (replaces_taxes) {
+        await db.invoice_taxes.deleteMany({ where: { invoice_id: id } });
+      }
+      const updated = await db.invoices.update({
+        where: { id },
+        data: update_data,
+        include: INVOICE_INCLUDE,
+      });
 
-    // Desglose por línea del documento reeditado. Va después del update porque
-    // las líneas se borraron y se recrearon dentro de él: los ids anteriores ya
-    // no existen. El borrado previo no choca contra la FK porque es
-    // `ON DELETE SET NULL` — con RESTRICT, borrar las líneas antes que los
-    // tributos habría devuelto P2003 en TODA edición de borrador.
-    let refreshed = updated;
-    if (recalculated_line_taxes.length > 0) {
+      // Desglose por línea del documento reeditado. Va después del update porque
+      // las líneas se borraron y se recrearon dentro de él: los ids anteriores ya
+      // no existen. El borrado previo no choca contra la FK porque es
+      // `ON DELETE SET NULL` — con RESTRICT, borrar las líneas antes que los
+      // tributos habría devuelto P2003 en TODA edición de borrador.
+      if (recalculated_line_taxes.length === 0) return updated;
       await this.persistLineTaxes(
         id,
         recalculated_line_taxes,
         recalculated_header_taxes,
+        db,
       );
-      refreshed =
-        (await this.prisma.invoices.findFirst({
+      return (
+        (await db.invoices.findFirst({
           where: { id },
           include: INVOICE_INCLUDE,
-        })) ?? updated;
-    }
+        })) ?? updated
+      );
+    };
+    // La corrección se guarda entera o no se guarda, y nunca durante un envío.
+    const refreshed = is_support_correction
+      ? await this.prisma.$transaction(async (tx: any) => {
+          await this.claimSupportCorrection(tx, invoice);
+          return write(tx);
+        })
+      : await write(this.prisma);
 
     this.logger.log(`Invoice #${id} (${refreshed.invoice_number}) updated`);
     return refreshed;
+  }
+
+  /** Datos del proveedor que viajan en el documento soporte. */
+  private supplierSnapshot(supplier: {
+    name: string;
+    tax_id: string | null;
+    document_type: string | null;
+    verification_digit: string | null;
+    addresses?: unknown;
+  }) {
+    const nit = this.splitInvoiceCustomerNitDv({
+      document_type: supplier.document_type,
+      document_number: supplier.tax_id,
+      verification_digit: supplier.verification_digit,
+    });
+    return {
+      customer_name: supplier.name,
+      customer_tax_id: nit.document_number,
+      customer_document_type: supplier.document_type,
+      customer_verification_digit: nit.verification_digit,
+      ...(supplier.addresses ? { customer_address: supplier.addresses } : {}),
+    };
+  }
+
+  /** Cuenta del gasto y retenciones al editar un documento soporte. */
+  private async applySupportDetails(
+    update_data: any,
+    invoice: any,
+    dto: UpdateInvoiceDto,
+    taxes = invoice.invoice_taxes,
+  ): Promise<void> {
+    if (invoice.invoice_type !== 'support_document') return;
+    const account = await assertChangedAccountCode(
+      dto.expense_account_code,
+      invoice.expense_account_code,
+      (code) => this.assertSupportExpenseAccount(code),
+    );
+    if (account !== undefined) update_data.expense_account_code = account;
+
+    const stored = Array.isArray(invoice.supplier_withholdings)
+      ? (invoice.supplier_withholdings as PracticedWithholdingLine[])
+      : null;
+    const concept_ids =
+      dto.withholding_concept_ids ??
+      (dto.items?.length || dto.issue_date
+        ? stored?.map((line) => line.concept_id!)
+        : undefined);
+    if (!concept_ids) {
+      assertWithholdingHasConcept(dto.withholding_amount);
+      // Un valor escrito a mano (documentos anteriores) no sobrevive a la
+      // edición: al aceptarse queda el de la configuración fiscal.
+      if (dto.items?.length || dto.withholding_amount !== undefined) {
+        update_data.withholding_amount = new Prisma.Decimal(0);
+      }
+      return;
+    }
+    const lines = await this.resolveSupportWithholdings(
+      concept_ids,
+      new Date(dto.issue_date ?? invoice.issue_date),
+      {
+        total_before_tax: update_data.subtotal_amount ?? invoice.subtotal_amount,
+        tax_amount: update_data.tax_amount ?? invoice.tax_amount,
+        total_amount: update_data.total_amount ?? invoice.total_amount,
+      },
+      taxes,
+    );
+    update_data.supplier_withholdings = lines;
+    update_data.withholding_amount = this.withheldTotal(lines);
+  }
+
+  /**
+   * La corrección no pisa un documento que se reenvió o anuló mientras tanto.
+   * Primero toma la fila y después mira si hay un envío en curso; `send()` hace
+   * lo contrario (reserva el envío y después toma la fila), así que de dos a la
+   * vez como mucho sigue uno.
+   */
+  private async claimSupportCorrection(
+    db: any,
+    { id, organization_id }: { id: number; organization_id: number },
+  ): Promise<void> {
+    const claimed = await db.invoices.updateMany({
+      where: { id, status: 'rejected' },
+      // El PDF guardado mostraba los datos sin corregir.
+      data: { updated_at: new Date(), pdf_url: null },
+    });
+    if (claimed.count === 1) {
+      const in_flight = await db.fiscal_transmissions.findFirst({
+        where: {
+          organization_id,
+          source_type: 'invoice',
+          source_id: id,
+          transmission_status: 'submitted',
+        },
+        select: { id: true },
+      });
+      if (!in_flight) return;
+      throw new VendixHttpException(ErrorCodes.FISCAL_SEND_IN_PROGRESS);
+    }
+    throw new VendixHttpException(
+      ErrorCodes.INVOICING_REJECTED_CORRECTION_001,
+      'El documento cambió mientras lo corregías. Recárgalo antes de volver a intentarlo.',
+      { invoice_id: id },
+    );
   }
 
   async remove(id: number) {
@@ -7729,6 +8027,11 @@ export class InvoicingService {
     declared: InvoiceWithholdingInputDto[];
     year: number;
     client?: Prisma.TransactionClient;
+    /**
+     * Documento soporte: quedan en el propio documento y se registran cuando la
+     * DIAN lo acepta. Registrarlas aquí las contaba dos veces.
+     */
+    on_document?: boolean;
   }): Promise<Prisma.Decimal> {
     if (params.declared.length === 0) {
       return new Prisma.Decimal(0);
@@ -7813,6 +8116,21 @@ export class InvoicingService {
         ),
         account_code: concept.account_code ?? null,
       });
+    }
+
+    if (params.on_document) {
+      const practiced_lines = lines.filter((l) => l.role === 'practiced');
+      await (params.client ?? this.prisma).invoices.update({
+        where: { id: params.invoice_id },
+        data: {
+          supplier_withholdings:
+            practiced_lines as unknown as Prisma.InputJsonValue,
+        },
+      });
+      return practiced_lines.reduce(
+        (sum, line) => sum.plus(line.amount),
+        new Prisma.Decimal(0),
+      );
     }
 
     // Separar practiced y suffered en dos batches: `persistWithholdingLines`

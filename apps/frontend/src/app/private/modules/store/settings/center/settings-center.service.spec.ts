@@ -29,6 +29,8 @@ interface Person {
   permissions?: string[];
   industries?: string[];
   storePanel?: Record<string, boolean>;
+  /** Lo que ocultó en «Mi panel». */
+  hidden?: { modules: string[]; submodules: Record<string, string[]> };
 }
 
 const on = (...keys: string[]): Record<string, boolean> =>
@@ -54,7 +56,7 @@ const SUPERVISOR = on(
 const ACCOUNTANT = on('invoicing', 'accounting', 'taxes', 'payroll', 'reports');
 
 function setUp(person: Person): { center: SettingsCenterService; menuFilter: MenuFilterService } {
-  const { role, panel = {}, permissions = [], industries = ['retail'], storePanel = {} } = person;
+  const { role, panel = {}, permissions = [], industries = ['retail'], storePanel = {}, hidden } = person;
   const isOwner = role === 'owner';
   const settings = { general: { industries }, panel_ui: { STORE_ADMIN: storePanel } };
   const areas = ['invoicing', 'accounting', 'payroll'];
@@ -67,6 +69,7 @@ function setUp(person: Person): { center: SettingsCenterService; menuFilter: Men
         provide: AuthFacade,
         useValue: {
           getVisibleModules$: () => of(visible.filter((key) => storePanel[key] !== false)),
+          userSettings: signal({ config: hidden ? { panel_hidden: { STORE_ADMIN: hidden } } : {} }),
           userStoreType$: of('hybrid'),
           userIndustries$: of(industries),
           storeSettings$: of(settings),
@@ -122,12 +125,13 @@ const routes = (items: readonly MenuItem[]): string[] =>
   items.flatMap((item) => [...(item.route ? [item.route] : []), ...routes(item.children ?? [])]);
 
 const PAYMENT_METHODS = 'store:payment_methods:manage';
+const CHANNELS = 'store:social_sales:read';
 
 const PEOPLE: Record<string, Person> = {
   dueño: { role: 'owner', panel: {}, industries: ['restaurant', 'hospitality'] },
-  administrador: { role: 'admin', panel: ADMIN, permissions: ['invoicing:read', 'store:payments:view', 'store:templates:read', PAYMENT_METHODS] },
+  administrador: { role: 'admin', panel: ADMIN, permissions: ['invoicing:read', 'store:payments:view', 'store:templates:read', PAYMENT_METHODS, CHANNELS] },
   'administrador sin panel de configuración': { role: 'admin', panel: { ...ADMIN, settings: false } },
-  gerente: { role: 'manager', panel: MANAGER, permissions: ['store:payments:view', PAYMENT_METHODS], industries: ['restaurant'] },
+  gerente: { role: 'manager', panel: MANAGER, permissions: ['store:payments:view', PAYMENT_METHODS, CHANNELS], industries: ['restaurant'] },
   supervisor: { role: 'supervisor', panel: SUPERVISOR, industries: ['restaurant'] },
   cajero: { role: 'cashier', panel: CASHIER },
   contador: { role: 'accountant', panel: ACCOUNTANT, permissions: ['invoicing:read'] },
@@ -208,6 +212,29 @@ describe('Acceso a Configuración por rol', () => {
       storePanel: { settings: false, settings_general: false, settings_users: false },
     });
     expect(groupIds(access)).toEqual(jasmine.arrayContaining(['datos', 'usuarios', 'modulos', 'modulo-apps']));
+  });
+
+  it('QUI-1392 · ocultar algo en «Mi panel» lo saca del menú, pero no de Configuración', async () => {
+    type Hidden = NonNullable<Person['hidden']>;
+    const whole: Hidden = { modules: ['settings', 'finance'], submodules: {} };
+    const inside: Hidden = {
+      modules: [],
+      submodules: { settings: ['settings_general', 'settings_roles', 'settings_payments'] },
+    };
+    // Al dueño el menú nunca le quita «Configuración» entera.
+    const cases: [string, Hidden[]][] = [['administrador', [whole, inside]], ['dueño', [inside]]];
+    for (const [name, hiddenSets] of cases) {
+      const before = await accessOf(PEOPLE[name]);
+      expect(groupIds(before)).withContext(name).toEqual(jasmine.arrayContaining(['datos', 'roles', 'metodos-pago']));
+      for (const hidden of hiddenSets) {
+        const { center, menuFilter } = setUp({ ...PEOPLE[name], hidden });
+        const menu = await firstValueFrom(menuFilter.filterMenuItems([...STORE_ADMIN_MENU_ITEMS]));
+        expect(routes(menu)).withContext(name).not.toContain('/admin/settings/roles');
+        const access = await center.loadAccess();
+        expect(groupIds(access)).withContext(name).toEqual(groupIds(before));
+        expect(entryIds(access)).withContext(name).toEqual(entryIds(before));
+      }
+    }
   });
 
   it('el administrador no ve lo exclusivo del dueño', async () => {
@@ -408,9 +435,22 @@ describe('settingsCenterGuard', () => {
     expect(await open(PEOPLE['administrador'], 'ventas')).toBeTrue();
   });
 
+  it('QUI-1392 · quien ocultó Configuración en «Mi panel» la abre por enlace directo', async () => {
+    const hidden = { modules: ['settings'], submodules: {} };
+    expect(await open({ ...PEOPLE['administrador'], hidden })).toBeTrue();
+    expect(await open({ ...PEOPLE['administrador'], hidden }, 'negocio')).toBeTrue();
+  });
+
   it('quien solo tiene Impresoras entra a Plantillas y a ninguna otra sección', async () => {
     const person = { ...PEOPLE['administrador sin panel de configuración'], permissions: ['store:vendix_print:read'] };
     expect(await open(person, 'plantillas')).toBeTrue();
+    expect(await open(person, 'ventas')).toBe('/admin/configuracion');
+  });
+
+  it('quien solo puede conectar su IA entra a Conectores y a ninguna otra sección', async () => {
+    const person = { ...PEOPLE['cajero'], permissions: ['store:integrations:mcp'] };
+    expect(groupIds(await accessOf(person))).toEqual(['conexion-ia']);
+    expect(await open(person, 'conectores')).toBeTrue();
     expect(await open(person, 'ventas')).toBe('/admin/configuracion');
   });
 

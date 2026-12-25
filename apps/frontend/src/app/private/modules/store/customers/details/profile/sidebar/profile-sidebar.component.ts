@@ -22,7 +22,7 @@ import {
   StoreUserSelectComponent,
 } from '../../../../../../../shared/components';
 import { getFiscalResponsibilityLabel } from '../../../../../../../shared/constants/fiscal-responsibilities.constants';
-import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../../shared/utils/date.util';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
 import {
@@ -491,7 +491,7 @@ export class CustomerProfileSidebarComponent {
   }
 
   protected adDate(iso: string | null): string {
-    return iso ? formatStoreDateTime(iso, this.settings.timezone(), CRM_SHORT_DATE_TIME) : '';
+    return iso ? formatPanelDateTime(iso, this.settings.timezone(), CRM_SHORT_DATE_TIME) : '';
   }
 
   protected adUrl(url: string | null | undefined): string | null {
@@ -499,7 +499,7 @@ export class CustomerProfileSidebarComponent {
   }
 
   protected consentDate(iso: string): string {
-    return formatStoreDateTime(iso, this.settings.timezone());
+    return formatPanelDateTime(iso, this.settings.timezone());
   }
 
   protected closeFiscalModal(): void {

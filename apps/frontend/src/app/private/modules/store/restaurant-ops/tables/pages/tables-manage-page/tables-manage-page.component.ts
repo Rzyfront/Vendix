@@ -309,6 +309,8 @@ export class TablesManagePageComponent implements OnInit {
           for (const { id, pos_x, pos_y } of this.tables()) {
             this.savedPositions.set(id, { id, pos_x, pos_y });
           }
+          // Lo que se soltó y sigue guardándose se queda donde se dejó.
+          for (const move of this.unsavedMoves) this.applyPositions(move.positions);
           this.isLoading.set(false);
           this.floorMapKey.update((k) => k + 1);
         },

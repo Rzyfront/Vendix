@@ -23,7 +23,7 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import {
   BAND_LABELS,
   BAND_VARIANTS,
@@ -36,6 +36,7 @@ import { PaymentActionsService } from '../../services/payment-actions.service';
 import { PaymentCenterService } from '../../services/payment-center.service';
 import { bankAccountLabel, methodLabel, originLabel, VARIANT_COLOR } from '../../utils/payment-center-view.util';
 import { ListUrlConfig, ListUrlStateService, lastPageIfEmptied } from '../../../../../../shared/services/list-url-state.service';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 const PAGE_SIZE = 20;
 
@@ -88,7 +89,7 @@ export class PaymentsQueuePageComponent implements OnInit {
 
   readonly filters = signal<PaymentCenterFilters>({
     page: this.restored.page,
-    limit: PAGE_SIZE,
+    limit: initialPageSize(PAGE_SIZE),
     search: this.restored.search || undefined,
   });
   readonly rows = signal<PaymentCenterItem[]>([]);
@@ -266,7 +267,7 @@ export class PaymentsQueuePageComponent implements OnInit {
   }
 
   private formatDate(value: unknown): string {
-    return typeof value === 'string' && value ? formatStoreDateTime(value, this.storeSettings.timezone()) : '—';
+    return typeof value === 'string' && value ? formatPanelDateTime(value, this.storeSettings.timezone()) : '—';
   }
 
   private saveAndLoad(): void {

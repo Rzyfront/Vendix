@@ -14,6 +14,7 @@ import { ToastService } from '../../../../../../shared/components/toast/toast.se
 import { DialogService, EmptyStateComponent } from '../../../../../../shared/components/index';
 import { CurrencyPipe, CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { ListUrlStateService } from '../../../../../../shared/services/list-url-state.service';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 /**
  * QUI-1058 — abrir el detalle de una ruta inexistente o de otra tienda dejaba
@@ -61,7 +62,7 @@ describe('PlanillaDetailPageComponent ruta no encontrada (QUI-1058)', () => {
     })
       .overrideComponent(PlanillaDetailPageComponent, {
         set: {
-          imports: [CommonModule, CurrencyPipe, EmptyStateComponent],
+          imports: [CommonModule, CurrencyPipe, PanelDatePipe, EmptyStateComponent],
           schemas: [NO_ERRORS_SCHEMA],
         },
       })

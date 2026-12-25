@@ -3,6 +3,7 @@ import {
   type ScheduledOrderStatus,
 } from '../../../scheduled-orders/interfaces/scheduled-order.interface';
 import type { OrderScheduledFulfillment } from '../../interfaces/order.interface';
+import { panelHour } from '../../../../../../shared/utils/panel-reading.util';
 
 export type { OrderScheduledFulfillment };
 
@@ -36,12 +37,12 @@ function shortDay(date: Date, tz: string): string {
 
 /** «10:00 a. m.» en la zona de la tienda. */
 function shortTime(date: Date, tz: string): string {
-  return new Intl.DateTimeFormat('es-CO', {
+  return new Intl.DateTimeFormat('es-CO', panelHour({
     timeZone: tz,
     hour: 'numeric',
     minute: '2-digit',
     hour12: true,
-  })
+  }))
     .format(date)
     .replace(/ | /g, ' ');
 }

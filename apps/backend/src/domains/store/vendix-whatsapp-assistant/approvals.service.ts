@@ -2,7 +2,6 @@ import { randomUUID } from 'crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma, platform_whatsapp_approval_status_enum, platform_whatsapp_approvals } from '@prisma/client';
 import { AIToolRegistry, toolPreviewHash } from '../../../ai-engine/tools/ai-tool-registry';
-import { withUnconfirmedNotice } from '../../../ai-engine/tools/applied-output';
 import type { ToolPreview } from '../../../ai-engine/tools/interfaces/tool.interface';
 import { RequestContext, RequestContextService } from '../../../common/context/request-context.service';
 import { VendixHttpException } from '../../../common/errors';
@@ -12,6 +11,14 @@ import { StorePrismaService } from '../../../prisma/services/store-prisma.servic
 import { AssistantStore, VendixWhatsappAccessService } from '../../../vendix-whatsapp/assistant/vendix-whatsapp-access.service';
 import { APPROVAL_AMOUNT_ATTEMPTS, APPROVAL_TTL_MINUTES, expiredAmount } from '../../../vendix-whatsapp/vendix-whatsapp.constants';
 import { AIChatService } from '../ai-chat/ai-chat.service';
+import {
+  CHANGED,
+  ChangeEngine,
+  ChangeOutcome,
+  MAX_CHANGE_RESULT,
+  NotAllowed,
+  PreparedChange,
+} from '../change-approvals/change-engine';
 import { OrdersService } from '../orders/orders.service';
 import { PaymentRequestsService } from '../payment-requests/payment-requests.service';
 import { SubscriptionGateConfig } from '../subscriptions/config/subscription-gate.config';
@@ -19,8 +26,8 @@ import { SubscriptionAccessService } from '../subscriptions/services/subscriptio
 import { LateWithholdingService } from '../withholding-tax/late-withholding.service';
 import { VexiActivityService } from '../vexi/vexi-activity.service';
 import { VexiConfirmationService } from '../vexi/vexi-confirmation.service';
-import { changeAmount, describeChange, isApprovable, readAmount, toCents } from './approval-changes';
-import { changeDetails, NotApprovable, withheldNote, withKnownMethod } from './approval-details';
+import { describeChange, isApprovable, readAmount, toCents } from './approval-changes';
+import { NotApprovable, withKnownMethod } from './approval-details';
 import { FixedQueriesService } from './fixed-queries.service';
 import { HIDDEN, isHidden, safeReply } from './safe-reply';
 
@@ -30,7 +37,6 @@ export const CONFIRM_TRANSFER_PERMISSION = 'store:payment_requests:manage';
 const ONLY_ONE = '⚠ Pediste varios cambios y aquí va uno solo. Pide los demás aparte.';
 /** Meta quita los botones si el texto pasa de 1024; se deja lugar para `ONLY_ONE`. */
 const MAX_BODY = 940;
-const MAX_RESULT = 500;
 /** Todavía se puede aprobar o descartar. */
 const OPEN: platform_whatsapp_approval_status_enum[] = ['pending', 'awaiting_amount'];
 
@@ -43,10 +49,6 @@ export interface Approver {
 /** `ask`: espera un botón. `amount`: espera el valor. `done`: terminó. */
 export type ApprovalReply = { step: 'ask' | 'amount' | 'done'; body: string; store_id?: number; id?: number };
 
-/** Dónde dice cada pago a proveedor cuánto retuvo. */
-type Withheld = { withholding_amount?: unknown; resultado?: { withholding_amount?: unknown } };
-type Outcome = { status: 'applied' | 'failed' | 'unknown' | 'changed'; text: string };
-
 const EXPIRED = 'Ese cambio venció y no se aplicó. Pídelo otra vez.';
 
 const done = (body: string, store_id?: number | null): ApprovalReply => ({
@@ -54,9 +56,6 @@ const done = (body: string, store_id?: number | null): ApprovalReply => ({
   body,
   store_id: store_id ?? undefined,
 });
-
-/** No se aplicó nada y la persona puede saber por qué. */
-class NotAllowed extends Error {}
 
 /**
  * QUI-1380, entrega 3 (S21 a S24): cambios que se aprueban desde el chat.
@@ -69,22 +68,25 @@ class NotAllowed extends Error {}
 @Injectable()
 export class VendixWhatsappApprovalsService {
   private readonly logger = new Logger(VendixWhatsappApprovalsService.name);
+  private readonly engine: ChangeEngine;
 
   constructor(
     private readonly prisma: GlobalPrismaService,
     private readonly store_prisma: StorePrismaService,
     private readonly access: VendixWhatsappAccessService,
     private readonly tools: AIToolRegistry,
-    private readonly confirmations: VexiConfirmationService,
+    confirmations: VexiConfirmationService,
     private readonly chat: AIChatService,
     private readonly activity: VexiActivityService,
     private readonly transfers: PaymentRequestsService,
     private readonly queries: FixedQueriesService,
     private readonly subscriptions: SubscriptionAccessService,
     private readonly gate: SubscriptionGateConfig,
-    private readonly orders: OrdersService,
-    private readonly withholding: LateWithholdingService,
-  ) {}
+    orders: OrdersService,
+    withholding: LateWithholdingService,
+  ) {
+    this.engine = new ChangeEngine(tools, confirmations, store_prisma, orders, withholding, () => queries.exactMoney());
+  }
 
   isOn(store_id: number): Promise<boolean> {
     return this.access.approvalsOn(store_id);
@@ -120,11 +122,9 @@ export class VendixWhatsappApprovalsService {
         store.id,
       );
     }
-    let preview: ToolPreview;
-    let args: Record<string, unknown>;
+    let change: PreparedChange;
     try {
-      // Vuelve a calcular el resumen: no depende de lo que haya escrito la IA.
-      ({ preview, arguments: args } = await this.tools.previewForConsent(proposal.tool, known));
+      change = await this.engine.prepare(proposal.tool, known);
     } catch (error) {
       if (!(error instanceof VendixHttpException)) throw error;
       return done(
@@ -134,15 +134,7 @@ export class VendixWhatsappApprovalsService {
         store.id,
       );
     }
-    const amount = await changeAmount(proposal.tool, args, preview, this.store_prisma);
-    return this.save(who, store, {
-      action: proposal.tool,
-      args,
-      preview,
-      amount: amount.needed ? amount.value : undefined,
-      amount_label: amount.needed ? amount.label : undefined,
-      conversation_id: proposal.conversation_id,
-    });
+    return this.save(who, store, { ...change, conversation_id: proposal.conversation_id });
   }
 
   /** Transferencias con comprobante que la persona puede confirmar. */
@@ -188,15 +180,7 @@ export class VendixWhatsappApprovalsService {
   private async save(
     who: Approver,
     store: AssistantStore,
-    change: {
-      action: string;
-      args: Record<string, unknown>;
-      preview: ToolPreview;
-      /** `undefined`: no es dinero. `null`: lo es y no se supo cuánto. */
-      amount: number | null | undefined;
-      amount_label?: string;
-      conversation_id?: number;
-    },
+    change: PreparedChange & { conversation_id?: number },
   ): Promise<ApprovalReply> {
     const { action, args, preview, amount, conversation_id } = change;
     if (amount === null) {
@@ -239,24 +223,13 @@ export class VendixWhatsappApprovalsService {
   }
 
   /** Lo que la persona aprueba, palabra por palabra. `null`: no se puede mostrar completo. */
-  private async summary(
-    store: AssistantStore,
-    change: {
-      action: string;
-      args: Record<string, unknown>;
-      preview: ToolPreview;
-      amount: number | null | undefined;
-      amount_label?: string;
-    },
-  ): Promise<string | null> {
-    const { action, args, preview, amount, amount_label = 'Valor' } = change;
+  private async summary(store: AssistantStore, change: PreparedChange): Promise<string | null> {
+    const { action, preview, amount, amount_label = 'Valor' } = change;
     const money = await this.queries.exactMoney();
-    const details =
-      action === CONFIRM_TRANSFER
-        ? { hides: [], lines: [] }
-        : await changeDetails(action, args, preview, this.store_prisma, money, this.orders, this.withholding);
     const effect =
-      details && describeChange(preview, details, { isTool: (name) => this.tools.get(name) !== undefined, money });
+      action === CONFIRM_TRANSFER
+        ? describeChange(preview, { hides: [], lines: [] }, { isTool: (name) => this.tools.get(name) !== undefined, money })
+        : await this.engine.effect(change);
     if (!effect) return null;
     return [
       `*${store.name}*`,
@@ -402,32 +375,21 @@ export class VendixWhatsappApprovalsService {
     from: 'pending' | 'awaiting_amount',
     now: Date,
   ): Promise<ApprovalReply> {
-    const { count } = await this.prisma.platform_whatsapp_approvals.updateMany({
-      where: { ...this.claimable(row.id, who, now), status: from },
-      data: { status: 'executing', approved_at: now },
+    const outcome = await ChangeEngine.once({
+      claim: () =>
+        this.prisma.platform_whatsapp_approvals.updateMany({
+          where: { ...this.claimable(row.id, who, now), status: from },
+          data: { status: 'executing', approved_at: now },
+        }),
+      apply: (progress) => this.apply(row, who, progress),
+      save: ({ status, text }) =>
+        this.prisma.platform_whatsapp_approvals.updateMany({
+          where: { id: row.id, status: 'executing' },
+          data: { status, result: text.slice(0, MAX_CHANGE_RESULT), finished_at: new Date() },
+        }),
+      log: (message) => this.logger.error(`Approval ${row.id} (${row.action}) ${message}`),
     });
-    if (count === 0) return this.late(row.id, now);
-
-    const progress = { started: false };
-    let outcome: Outcome;
-    try {
-      outcome = await this.apply(row, who, progress);
-    } catch (error) {
-      if (error instanceof NotAllowed) outcome = { status: 'failed', text: error.message };
-      else {
-        this.logger.error(`Approval ${row.id} (${row.action}) failed: ${(error as Error).message}`);
-        outcome = progress.started
-          ? { status: 'unknown', text: 'No pude confirmar si quedó. Revísalo en Vendix antes de pedirlo otra vez.' }
-          : { status: 'failed', text: 'No se aplicó nada. Pídelo otra vez en un momento.' };
-      }
-    }
-    await this.prisma.platform_whatsapp_approvals
-      .updateMany({
-        where: { id: row.id, status: 'executing' },
-        data: { status: outcome.status, result: outcome.text.slice(0, MAX_RESULT), finished_at: new Date() },
-      })
-      // El cambio ya pasó: que falle el registro no lo convierte en un error.
-      .catch((error: Error) => this.logger.error(`Approval ${row.id} result not saved: ${error.message}`));
+    if (!outcome) return this.late(row.id, now);
     return done(outcome.text, row.store_id);
   }
 
@@ -435,7 +397,7 @@ export class VendixWhatsappApprovalsService {
     row: platform_whatsapp_approvals,
     { user_id }: Approver,
     progress: { started: boolean },
-  ): Promise<Outcome> {
+  ): Promise<ChangeOutcome> {
     const store_id = row.store_id;
     // Desvincular el celular cancela lo pendiente (S23).
     const linked = await this.prisma.platform_whatsapp_links.count({
@@ -470,7 +432,7 @@ export class VendixWhatsappApprovalsService {
     user_id: number,
     store: AssistantStore,
     progress: { started: boolean },
-  ): Promise<Outcome> {
+  ): Promise<ChangeOutcome> {
     if (!isApprovable(this.tools, row.action)) {
       throw new NotAllowed('Ese cambio ya no se aprueba por WhatsApp. No se aplicó nada.');
     }
@@ -482,132 +444,17 @@ export class VendixWhatsappApprovalsService {
       }
       throw error;
     }
-    const args = row.arguments as Record<string, unknown>;
-    try {
-      // Una copia: los datos aprobados no se tocan.
-      const { preview, arguments: fresh } = await this.tools.previewForConsent(row.action, structuredClone(args));
-      const amount = await changeAmount(row.action, args, preview, this.store_prisma);
-      const same_amount = amount.needed
-        ? row.amount !== null && amount.value !== null && toCents(amount.value) === toCents(Number(row.amount))
-        : row.amount === null;
-      if (!same_amount || toolPreviewHash(preview) !== row.preview_hash) return CHANGED;
-      // Los datos que agrega este canal no están en esa huella: se compara lo que la persona leyó.
-      const shown = await this.summary(store, {
-        action: row.action,
-        args: fresh,
-        preview,
-        amount: amount.needed ? amount.value : undefined,
-        amount_label: amount.needed ? amount.label : undefined,
-      });
-      if (shown !== row.summary) return CHANGED;
-    } catch (error) {
-      // Después del resumen le pusieron, por ejemplo, un descuento a la orden.
-      if (error instanceof NotApprovable) {
-        return { status: 'changed', text: `No se aplicó nada. ${this.plain(error.message)}` };
-      }
-      if (!(error instanceof VendixHttpException)) throw error;
-      if (error.errorCode === 'AI_AGENT_004') {
-        throw new NotAllowed('Ya no tienes permiso para ese cambio. No se aplicó nada.');
-      }
-      return { status: 'changed', text: `No se aplicó nada: ${this.plain(error.message)}` };
-    }
-
-    const confirmationToken = await this.confirmations.issue(row.action, args, user_id);
-    progress.started = true;
-    const conversationId = row.conversation_id ?? undefined;
-    let result: Awaited<ReturnType<AIToolRegistry['executeToolResult']>>;
-    try {
-      result = await this.tools.executeToolResult(row.action, args, {
-        confirmationToken,
-        expectedPreviewHash: row.preview_hash,
-        conversationId,
-        agentKey: 'vex',
-      });
-    } catch (error) {
-      // Solo sale por aquí lo que se frenó antes de tocar nada.
-      if (error instanceof VendixHttpException && error.errorCode === 'AI_AGENT_005') return CHANGED;
-      throw error;
-    }
-    const output = JSON.stringify(result.data) ?? '';
-    const data = (result.data ?? {}) as {
-      summary?: unknown;
-      resumen?: unknown;
-      error?: unknown;
-      quedo?: { numero?: unknown; total?: unknown };
-      orden_creada?: { numero?: unknown };
-    } & Withheld;
-    if (result.status === 'ok' && result.effect_status === 'applied') {
-      // El cambio ya quedó: que falle esta lectura no lo vuelve dudoso.
-      const [order, withheld] = await Promise.all([
-        this.savedOrder(row.action, args, data),
-        this.withheld(args, data),
-      ]).catch((): [null, string] => [null, '']);
-      const said = [order, data.summary, data.resumen].find((text): text is string => typeof text === 'string' && !!text.trim());
-      const summary = withUnconfirmedNotice(output, said ? `${said.trim()}${withheld}` : null, MAX_RESULT);
-      await this.recordInVex(row, args, output, summary);
-      return { status: 'applied', text: `✅ ${summary ? this.plain(summary) : 'Listo, el cambio quedó aplicado.'}` };
-    }
-    const detail = typeof data.error === 'string' ? ` ${this.plain(data.error)}` : '';
-    if (result.effect_status === 'not_applied' && (await this.approvedWithoutReceiving(row.action, args))) {
-      return { status: 'unknown', text: `La compra quedó aprobada, pero la mercancía no se recibió.${detail}` };
-    }
-    return result.effect_status === 'not_applied'
-      ? { status: 'failed', text: `No se aplicó nada.${detail}` }
-      : {
-          status: 'unknown',
-          text: `No pude confirmar si quedó. Revísalo en Vendix antes de pedirlo otra vez.${detail}`,
-        };
-  }
-
-  /** El número y el total que quedaron: sin ellos no se sabe qué orden cobrar después. */
-  private async savedOrder(
-    action: string,
-    args: Record<string, unknown>,
-    { quedo, orden_creada }: { quedo?: { numero?: unknown; total?: unknown }; orden_creada?: { numero?: unknown } },
-  ): Promise<string | null> {
-    if (action === 'convert_quotation_to_order') return this.convertedOrder(Number(args.quotation_id));
-    if (action !== 'create_order' && action !== 'manage_order_items') return null;
-    const number = quedo?.numero ?? orden_creada?.numero;
-    if (!number) return null;
-    const total = typeof quedo?.total === 'number' ? ` Total: ${(await this.queries.exactMoney())(quedo.total)}.` : '';
-    return `${action === 'create_order' ? 'Creé' : 'Cambié'} la orden ${number}.${total}`;
-  }
-
-  private async convertedOrder(quotation_id: number): Promise<string | null> {
-    const quotation = await this.store_prisma.quotations.findFirst({
-      where: { id: quotation_id },
-      select: { grand_total: true, converted_order_id: true },
-    });
-    if (!quotation?.converted_order_id) return null;
-    const order = await this.store_prisma.orders.findFirst({
-      where: { id: quotation.converted_order_id },
-      select: { order_number: true, grand_total: true },
-    });
-    if (!order) return null;
-    const money = await this.queries.exactMoney();
-    const [quoted, total] = [Number(quotation.grand_total), Number(order.grand_total)];
-    const differs = toCents(quoted) === toCents(total) ? '' : ` ⚠ La cotización decía ${money(quoted)}.`;
-    return `Convertí la cotización en la orden ${order.order_number}. Total: ${money(total)}.${differs}`;
-  }
-
-  /** Lo que se descontó de un pago a un proveedor, según quedó guardado. */
-  private async withheld(args: Record<string, unknown>, { withholding_amount, resultado }: Withheld): Promise<string> {
-    const withheld = Number(withholding_amount ?? resultado?.withholding_amount ?? 0);
-    if (!(withheld > 0)) return '';
-    return ` ${withheldNote(Number(args.amount), withheld, await this.queries.exactMoney())}.`;
-  }
-
-  /**
-   * «Aprobar y recibir» son dos pasos: si falla el segundo, el primero ya quedó.
-   * El resumen exigía un borrador, así que «aprobada» viene de este intento.
-   */
-  private async approvedWithoutReceiving(action: string, args: Record<string, unknown>): Promise<boolean> {
-    if (action !== 'approve_receive_purchase_order' || args.action !== 'approve_and_receive') return false;
-    const order = await this.store_prisma.purchase_orders.findFirst({
-      where: { id: Number(args.purchase_order_id) },
-      select: { status: true },
-    });
-    return order?.status === 'approved';
+    return this.engine.apply(
+      row,
+      user_id,
+      {
+        summary: (change) => this.summary(store, change),
+        plain: (text) => this.plain(text),
+        execution: { conversationId: row.conversation_id ?? undefined, agentKey: 'vex' },
+        onApplied: ({ args, output, summary }) => this.recordInVex(row, args, output, summary),
+      },
+      progress,
+    );
   }
 
   /** Igual que al aprobar en la web: actividad de Vex y cupo. Nunca lanza. */
@@ -633,7 +480,7 @@ export class VendixWhatsappApprovalsService {
     row: platform_whatsapp_approvals,
     context: RequestContext,
     progress: { started: boolean },
-  ): Promise<Outcome> {
+  ): Promise<ChangeOutcome> {
     if (!context.permissions?.includes(CONFIRM_TRANSFER_PERMISSION)) {
       throw new NotAllowed('Ya no tienes permiso para confirmar pagos. No se aplicó nada.');
     }
@@ -698,8 +545,3 @@ export class VendixWhatsappApprovalsService {
 }
 
 const visible = (text: string): string => safeReply(text).split(HIDDEN).join('…').slice(0, 200);
-
-const CHANGED: Outcome = {
-  status: 'changed',
-  text: 'Los datos cambiaron después del resumen, así que no se aplicó nada. Pídelo otra vez para ver los actuales.',
-};

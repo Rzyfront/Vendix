@@ -7,7 +7,6 @@ import {
   output,
   signal,
 } from '@angular/core';
-import { DatePipe } from '@angular/common';
 
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
 import { FormBuilder, FormGroup } from '@angular/forms';
@@ -33,11 +32,14 @@ import {
   SelectorComponent,
   TextareaComponent,
 } from '../../../../../shared/components/index';
+import { PanelDatePipe } from '../../../../../shared/pipes/panel-date.pipe';
+import { panelHour } from '../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-order-details',
   standalone: true,
   imports: [
+    PanelDatePipe,
     FormsModule,
     ReactiveFormsModule,
     ModalComponent,
@@ -46,7 +48,6 @@ import {
     InputComponent,
     SelectorComponent,
     TextareaComponent,
-    DatePipe,
   ],
   templateUrl: './order-details.component.html',
 })
@@ -240,13 +241,13 @@ export class OrderDetailsComponent implements OnInit, OnDestroy {
 
   // Helper methods
   formatDate(dateString: string): string {
-    return new Date(dateString).toLocaleDateString('es-ES', {
+    return new Date(dateString).toLocaleDateString('es-ES', panelHour({
       year: 'numeric',
       month: 'long',
       day: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
-    });
+    }));
   }
 
   formatCurrency(amount: number): string {

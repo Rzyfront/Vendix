@@ -31,11 +31,13 @@ import {
   isNeverDispatched,
   receiptStoreBlock,
 } from '../advanced/transfer-advanced';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 @Component({
   selector: 'app-transfer-detail-modal',
   standalone: true,
   imports: [
+    PanelDatePipe,
     DatePipe,
     FormsModule,
     ModalComponent,
@@ -113,7 +115,7 @@ import {
               <div class="w-2 h-2 rounded-full bg-primary"></div>
               <span class="text-text-secondary w-24">Creada</span>
               <span class="text-text-primary font-medium">
-                {{ transfer()!.transfer_date | date:'dd/MM/yyyy HH:mm' }}
+                {{ transfer()!.transfer_date | panelDate: 'dd/MM/yyyy HH:mm' }}
               </span>
             </div>
             @if (transfer()!.approved_date) {
@@ -121,7 +123,7 @@ import {
                 <div class="w-2 h-2 rounded-full bg-blue-500"></div>
                 <span class="text-text-secondary w-24">Aprobada</span>
                 <span class="text-text-primary font-medium">
-                  {{ transfer()!.approved_date | date:'dd/MM/yyyy HH:mm' }}
+                  {{ transfer()!.approved_date | panelDate: 'dd/MM/yyyy HH:mm' }}
                 </span>
               </div>
             }
@@ -130,7 +132,7 @@ import {
                 <div class="w-2 h-2 rounded-full bg-emerald-500"></div>
                 <span class="text-text-secondary w-24">Completada</span>
                 <span class="text-text-primary font-medium">
-                  {{ transfer()!.completed_date | date:'dd/MM/yyyy HH:mm' }}
+                  {{ transfer()!.completed_date | panelDate: 'dd/MM/yyyy HH:mm' }}
                 </span>
               </div>
             }
@@ -139,7 +141,7 @@ import {
                 <div class="w-2 h-2 rounded-full bg-gray-400"></div>
                 <span class="text-text-secondary w-24">Cancelada</span>
                 <span class="text-text-primary font-medium">
-                  {{ transfer()!.cancelled_date | date:'dd/MM/yyyy HH:mm' }}
+                  {{ transfer()!.cancelled_date | panelDate: 'dd/MM/yyyy HH:mm' }}
                 </span>
               </div>
             }

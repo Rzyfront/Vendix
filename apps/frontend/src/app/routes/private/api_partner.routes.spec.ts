@@ -6,6 +6,7 @@ import { onboardingGuard } from '../../core/guards/onboarding.guard';
 import { ADMIN_LAYOUT_CONFIG_KEY } from '../../private/layouts/organization-admin/organization-admin-layout.component';
 import { API_PARTNER_LAYOUT } from '../../private/modules/api-partner/api-partner-layout.config';
 import { AuthFacade } from '../../core/store/auth/auth.facade';
+import { legacyMyProfileLinkGuard } from '../../shared/components/my-profile/my-profile.routes';
 import { PartnerKeysPageComponent } from '../../private/modules/api-partner/partner-keys/keys-page.component';
 
 /** S18 — the partner app (API_PARTNER_ADMIN) on the organization layout. */
@@ -18,7 +19,7 @@ describe('apiPartnerRoutes', () => {
     expect(apiPartnerRoutes.length).toBe(1);
     expect(root.path).toBe('admin');
     expect(root.canActivate).toEqual([AuthGuard, onboardingGuard]);
-    expect(root.canActivateChild).toEqual([onboardingGuard]);
+    expect(root.canActivateChild).toEqual([legacyMyProfileLinkGuard, onboardingGuard]);
     expect(root.data?.[ADMIN_LAYOUT_CONFIG_KEY]).toBe(API_PARTNER_LAYOUT);
   });
 

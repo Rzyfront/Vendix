@@ -4,6 +4,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import { assertManualAcquirerEmail } from '../../store/invoicing/utils/acquirer-email.util';
+import { assertSupportWithholdingDeclared } from '../../store/withholding-tax/practiced-withholding-lines';
 import type { CreateInvoiceDto } from '../../store/invoicing/dto/create-invoice.dto';
 import type { ApiKeyPrincipal } from '../../store/integrations/api-keys/api-key-auth.service';
 import {
@@ -398,6 +399,14 @@ export class ApiV1TestModeService {
       document_number: dto.customer_tax_id ?? inline?.document_number,
       name: dto.customer_name ?? inlineName(inline),
     });
+  }
+
+  /**
+   * Same rule the core applies before numbering a support document: a withheld
+   * amount without its concept is refused, with the same error as a live key.
+   */
+  assertSupportDocumentRules(dto: CreateInvoiceDto): void {
+    assertSupportWithholdingDeclared(dto);
   }
 
   private hashOf(store_id: number, kind: V1DocumentKind, key: string, body: unknown) {

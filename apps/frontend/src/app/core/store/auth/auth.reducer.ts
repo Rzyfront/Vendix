@@ -124,17 +124,26 @@ export const authReducer = createReducer(
     loading: true,
   })),
 
-  on(AuthActions.refreshTokenSuccess, (state, { tokens, attendance_enabled }) => {
+  on(AuthActions.refreshTokenSuccess, (state, { tokens, attendance_enabled, panel_order }) => {
     const settings = state.store_settings;
     // La configuración solo se copia si el dato cambió: quien la lee no se entera de cada renovación.
     const attendanceChanged =
       !!settings &&
       attendance_enabled !== undefined &&
       attendance_enabled !== (settings.attendance?.enabled === true);
+    // QUI-1392: la sesión abierta recibe el orden de la tienda sin volver a entrar.
+    const orderChanged =
+      !!settings &&
+      panel_order !== undefined &&
+      JSON.stringify(panel_order) !== JSON.stringify(settings.panel_order ?? null);
     const newState = {
       ...state,
-      ...(attendanceChanged && {
-        store_settings: { ...settings, attendance: { enabled: attendance_enabled } },
+      ...((attendanceChanged || orderChanged) && {
+        store_settings: {
+          ...settings,
+          ...(attendanceChanged && { attendance: { enabled: attendance_enabled } }),
+          ...(orderChanged && { panel_order: panel_order ?? undefined }),
+        },
       }),
       tokens,
       loading: false,
@@ -525,6 +534,21 @@ export const authReducer = createReducer(
     return newState;
   }),
 
+  // QUI-1395: solo cambia «Lectura y listas»; el resto de la config queda.
+  on(AuthActions.readingPreferencesSynced, (state, { reading }) => {
+    if (!state.user) return state;
+    const currentSettings = state.user_settings || {};
+    const newState = {
+      ...state,
+      user_settings: {
+        ...currentSettings,
+        config: { ...(currentSettings.config || {}), reading },
+      },
+    };
+    saveAuthState(newState);
+    return newState;
+  }),
+
   // QUI-1286: solo reemplaza el mapa de banners; el resto de la config queda.
   on(AuthActions.bannerDismissalsSynced, (state, { banner_dismissals }) => {
     const currentSettings = state.user_settings || {};
@@ -551,6 +575,21 @@ export const authReducer = createReducer(
       user_settings: {
         ...currentSettings,
         config: panel_order ? { ...config, panel_order } : config,
+      },
+    };
+    saveAuthState(newState);
+    return newState;
+  }),
+
+  // QUI-1392: solo cambia lo que la persona ocultó; `panel_ui` y el resto quedan.
+  on(AuthActions.panelHiddenSynced, (state, { panel_hidden }) => {
+    const currentSettings = state.user_settings || {};
+    const { panel_hidden: _previous, ...config } = currentSettings.config || {};
+    const newState = {
+      ...state,
+      user_settings: {
+        ...currentSettings,
+        config: panel_hidden ? { ...config, panel_hidden } : config,
       },
     };
     saveAuthState(newState);

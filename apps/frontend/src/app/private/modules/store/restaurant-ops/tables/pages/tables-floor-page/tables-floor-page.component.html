@@ -9,6 +9,7 @@
         [tabs]="headerTabs()"
         [activeTab]="view()"
         (tabChange)="onTabChanged($event)"
+        (click)="releaseTabFocus($event)"
       />
       @for (action of headerActions(); track action.id) {
         <button
@@ -37,6 +38,7 @@
     [activeTab]="view()"
     tabsAriaLabel="Mesas a mostrar"
     (tabChanged)="onTabChanged($event)"
+    (click)="releaseTabFocus($event)"
     (actionClicked)="onHeaderAction($event)"
   />
 

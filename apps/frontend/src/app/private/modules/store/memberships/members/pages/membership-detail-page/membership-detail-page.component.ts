@@ -59,6 +59,7 @@ import {
   GYM_ACCESS_RESULT_LABELS,
   GYM_CREDENTIAL_TYPE_LABELS,
 } from '../../../access/interfaces';
+import { panelHour } from '../../../../../../../shared/utils/panel-reading.util';
 
 interface MetaFormShape {
   auto_renew: FormControl<boolean>;
@@ -380,12 +381,12 @@ export class MembershipDetailPageComponent implements OnInit {
   formatAccessDateTime(value: string | Date): string {
     const d = new Date(value);
     if (Number.isNaN(d.getTime())) return '';
-    return d.toLocaleString('es-CO', {
+    return d.toLocaleString('es-CO', panelHour({
       day: '2-digit',
       month: 'short',
       hour: '2-digit',
       minute: '2-digit',
-    });
+    }));
   }
 
   credentialTypeLabel(type: GymCredentialType): string {

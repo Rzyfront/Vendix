@@ -24,6 +24,7 @@ import { WorkflowWebhooksController } from './webhooks/workflow-webhooks.control
 import { WorkflowWebhooksService } from './webhooks/workflow-webhooks.service';
 import { EmailModule } from '../../../email/email.module';
 import { NotificationsModule } from '../notifications/notifications.module';
+import { NoticeSilenceModule } from '../notifications/silence/notice-silence.module';
 import { WorkflowAdvanceService } from './engine/workflow-advance.service';
 import { WorkflowAssignmentService } from './engine/workflow-assignment.service';
 import { WorkflowCompleteService } from './engine/workflow-complete.service';
@@ -179,6 +180,8 @@ import { StoreModuleGateService } from '../../../common/access/store-module-gate
   imports: [
     PrismaModule,
     NotificationsModule,
+    // QUI-1395: the step e-mail waits in the quiet hours or pause of the person.
+    NoticeSilenceModule,
     EmailModule,
     ResponseModule,
     DocumentsModule,
