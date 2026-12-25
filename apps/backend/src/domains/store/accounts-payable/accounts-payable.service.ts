@@ -975,23 +975,27 @@ export class AccountsPayableService {
 
       let seeded = 0;
       for (const o of orphans) {
-        // 1. Upsert la fila espejo en ap_payments (idempotente por el unique
-        // parcial sobre ap_payments.purchase_order_payment_id).
-        const mirror = await tx.ap_payments.upsert({
-          where: { purchase_order_payment_id: o.id },
-          create: {
-            accounts_payable_id: params.accounts_payable_id,
-            amount: o.amount,
-            payment_date: o.payment_date,
-            payment_method: o.payment_method,
-            reference: o.reference,
-            notes: o.notes,
-            created_by: o.created_by_user_id,
-            purchase_order_payment_id: o.id,
-            source: 'advance_backfill',
-          },
-          update: {}, // ya existe, no tocar
-        });
+        // 1. Fila espejo en ap_payments. El índice único de
+        // `purchase_order_payment_id` es parcial y Prisma no lo conoce: un
+        // `upsert` por esa columna falla y la CxP no llegaba a crearse.
+        const mirror =
+          (await tx.ap_payments.findFirst({
+            where: { purchase_order_payment_id: o.id },
+            select: { id: true },
+          })) ??
+          (await tx.ap_payments.create({
+            data: {
+              accounts_payable_id: params.accounts_payable_id,
+              amount: o.amount,
+              payment_date: o.payment_date,
+              payment_method: o.payment_method,
+              reference: o.reference,
+              notes: o.notes,
+              created_by: o.created_by_user_id,
+              purchase_order_payment_id: o.id,
+              source: 'advance_backfill',
+            },
+          }));
         // 2. Enlazar el lado PO con el id del espejo (unique parcial garantiza
         // que no se duplica). Si ya estaba enlazado, el set es no-op.
         await tx.purchase_order_payments.update({

@@ -491,6 +491,17 @@ describeDestructiveE2E('Recibir una compra en partes contra Postgres', () => {
         ).toMatchObject(settled);
       });
 
+      it('un anticipo antes de recibir queda descontado de la deuda', async () => {
+        expect(
+          await play({ lines: MESAS_Y_ARROZ }, [{ pay: 200_000 }, ...TWO], booking),
+        ).toMatchObject({
+          units: 120,
+          debt: TOTAL,
+          balance: TOTAL - 200_000,
+          order: 'received/partial',
+        });
+      });
+
       it('un abono mayor que lo recibido deja debiendo solo la diferencia', async () => {
         const { po, ...state } = await play(
           { lines: MESAS_Y_ARROZ },
