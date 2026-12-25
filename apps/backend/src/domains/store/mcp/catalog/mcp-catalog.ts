@@ -179,11 +179,11 @@ const GROUPS: Record<McpActionGroup, readonly string[]> = {
     'list_settlements',
   ],
   /**
-   * Consultas retenidas tras revisar su código (QUI-1385): no salen hasta
-   * corregir lo que se anota en cada bloque.
+   * Consultas retenidas (QUI-1385): por ahora se hacen solo en Vendix. Cada
+   * bloque dice qué revisar antes de pasarlas a `read`.
    */
   held: [
-    // Devuelven datos de otras tiendas de la organización.
+    // Alcance de organización: definir qué debe mostrar una conexión de una sola tienda.
     'find_transfer_products',
     'get_employee',
     'get_employee_fiscal_profile',

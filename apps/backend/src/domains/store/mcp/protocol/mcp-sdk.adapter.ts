@@ -79,7 +79,7 @@ export function createMcpEndpoint<TSession>(
       maxSubscriptions: 0,
       onerror: onError,
       // Los avisos propios de la librería no dicen nada útil aquí.
-      logger: { warn: noop, error: noop },
+      logger: { warn: noop },
     },
   );
   const handle = toNodeHandler(handler);
