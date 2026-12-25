@@ -4,6 +4,7 @@ import { PlatformOrgService } from '@common/services/platform-org.service';
 import { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
 import { vendorSupportTransmissionOutcome } from '../../superadmin/invoicing/vendor-support-documents/vendor-support-transmission-state';
 import { FiscalOperationsContext } from './fiscal-context-resolver.service';
+import { LOCKED_DECLARATION_STATUSES } from './fiscal-declaration-status.util';
 import { buildDateRangeFilter } from './fiscal-period.util';
 
 /**
@@ -83,5 +84,55 @@ export async function loadPlatformSupportDocuments(
       dian_accepted:
         vendorSupportTransmissionOutcome(transmission) === 'accepted',
     };
+  });
+}
+
+/**
+ * Declaraciones aprobadas o presentadas que ya incluyen la compra: anularla no
+ * las recalcula. Se buscan por sus renglones guardados, no por la fecha. IVA y
+ * retenciones guardan el documento; la renta, las líneas de su asiento.
+ */
+export async function findClosedDeclarationsOfSupportDocument(
+  client: Pick<
+    Prisma.TransactionClient,
+    'tax_declaration_drafts' | 'accounting_entry_lines'
+  >,
+  document: { id: number; organization_id: number },
+  approved_entry_id: number | null,
+) {
+  const entry_lines = approved_entry_id
+    ? await client.accounting_entry_lines.findMany({
+        where: { entry_id: approved_entry_id },
+        select: { id: true },
+      })
+    : [];
+  return client.tax_declaration_drafts.findMany({
+    where: {
+      organization_id: document.organization_id,
+      status: { in: LOCKED_DECLARATION_STATUSES },
+      lines: {
+        some: {
+          OR: [
+            { source_type: 'vendor_support_document', source_id: document.id },
+            ...(entry_lines.length
+              ? [
+                  {
+                    source_type: 'accounting_entry_line',
+                    source_id: { in: entry_lines.map((line) => line.id) },
+                  },
+                ]
+              : []),
+          ],
+        },
+      },
+    },
+    select: {
+      id: true,
+      declaration_type: true,
+      status: true,
+      period_start: true,
+      period_end: true,
+    },
+    orderBy: [{ period_start: 'asc' }, { id: 'asc' }],
   });
 }
