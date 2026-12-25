@@ -174,7 +174,11 @@ export function focusFloorPart(
   const next = nextOf(band);
   if (next) {
     const halves = partsIn(band, Infinity);
+    // Si faltan mesas, el centro de la franja no es el de la mitad del salón: estar
+    // sobre esa mitad ya es haber elegido lado, y la contraria no debe acercar.
+    const onHalf = partsOf(tables, axis, Infinity).some((half) => Math.abs(middleOf(half, axis) - center[axis]) <= slack);
     const undecided =
+      !onHalf &&
       halves.length === 2 &&
       halves.every((half) => spanOf(half, axis) <= reach(axis, view.zoom) + EPSILON) &&
       middleOf(halves[0], axis) < center[axis] - slack &&

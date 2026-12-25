@@ -116,6 +116,21 @@ describe('floor-map-focus.util (QUI-1391)', () => {
     }
   });
 
+  it('si faltan mesas en la cuadrícula, la contraria conserva el acercamiento', () => {
+    const wide = { width: 1100, height: 560 };
+    const tables = grid(7, 4).filter((_, i) => ![9, 10, 17, 18].includes(i));
+    // «Encuadrar» en ese recuadro: el centro del salón en el centro de la vista.
+    const zoom = wholeFloorZoom(tables, wide);
+    const start = { x: wide.width / 2 - (108 + 3 * 250) * zoom, y: wide.height / 2 - (86 + 1.5 * 202) * zoom, zoom };
+    for (const [go, back] of [['right', 'left'], ['left', 'right']] as const) {
+      const there = focusFloorPart(tables, start, wide, go)!;
+      const again = focusFloorPart(tables, there, wide, back)!;
+      expect(again.zoom).withContext(go).toBeCloseTo(there.zoom, 6);
+      const moved = (there.x - again.x) * (go === 'right' ? -1 : 1);
+      expect(moved).withContext(go).toBeGreaterThan(100);
+    }
+  });
+
   it('arriba y luego derecha enfoca la esquina superior derecha', () => {
     const tables = grid(10, 10);
     const view = press(tables, whole(tables), 'up', 'right');

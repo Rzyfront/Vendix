@@ -1393,6 +1393,23 @@ describe('TableFloorMapComponent información y movimiento', () => {
       expect(view()).toEqual(start);
     });
 
+    it('con el foco en otra lista que se desplaza, la flecha es de ella; si no tiene a dónde, del plano', () => {
+      reduceMotion(true);
+      const start = whole();
+      const list = append(
+        '<div style="height: 60px; width: 200px; overflow-y: auto"><button type="button">Orden</button><p style="height: 400px; margin: 0"></p></div>',
+      );
+      const order = list.querySelector('button')!;
+      for (const name of ['ArrowUp', 'ArrowDown']) expect(key(name, order).defaultPrevented).withContext(name).toBeFalse();
+      expect(view()).toEqual(start);
+      expect(key('ArrowRight', order).defaultPrevented).toBeTrue();
+      key('Escape', order);
+      expect(view()).toEqual(start);
+      list.querySelector('p')!.remove();
+      expect(key('ArrowDown', order).defaultPrevented).toBeTrue();
+      expect(view()).not.toEqual(start);
+    });
+
     it('tocar el plano, en el fondo o en una mesa, suelta el foco de lo que se usó antes', () => {
       whole();
       const tab = append('<button role="tab">x</button>');

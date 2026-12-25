@@ -40,12 +40,25 @@ function isInSight(viewport: HTMLElement): boolean {
   });
 }
 
+/** El foco está en otra zona que esa flecha puede desplazar, como la lista de órdenes junto al plano. */
+function scrollsElsewhere(key: string, target: Element, viewport: HTMLElement): boolean {
+  if (!FLOOR_ARROWS[key] || viewport.contains(target)) return false;
+  const vertical = key === 'ArrowUp' || key === 'ArrowDown';
+  for (let el: Element | null = target; el && !el.contains(viewport); el = el.parentElement) {
+    if (vertical ? el.scrollHeight <= el.clientHeight : el.scrollWidth <= el.clientWidth) continue;
+    const style = getComputedStyle(el);
+    if (/auto|scroll/.test(vertical ? style.overflowY : style.overflowX)) return true;
+  }
+  return false;
+}
+
 export function floorOwnsKey(ev: KeyboardEvent, viewport: HTMLElement): boolean {
   if (ev.defaultPrevented || ev.isComposing || ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey) return false;
   if (ev.target instanceof Element) {
     if (ev.target.closest(OWN_KEYS)) return false;
     // Una pestaña solo usa ← y →: con ↑, ↓ y Escape la página no se desplaza.
     if ((ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') && ev.target.closest('[role="tab"]')) return false;
+    if (scrollsElsewhere(ev.key, ev.target, viewport)) return false;
   }
   const layers = Array.from(document.querySelectorAll<HTMLElement>(OPEN_LAYERS));
   if (layers.some((layer) => layer.checkVisibility({ visibilityProperty: true }))) return false;
