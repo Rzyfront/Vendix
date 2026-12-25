@@ -2510,13 +2510,21 @@ export class PosCheckoutShellComponent {
     this.initializedTableId = tableId;
   }
 
-  /** QUI-1224 — reabrir el mismo cobro toma el tipo de venta que se cambió en el encabezado. */
+  /**
+   * QUI-1224 — reabrir el mismo cobro toma el tipo de venta tocado en el
+   * encabezado, aunque sea el que ya estaba marcado: tocarlo es elegirlo.
+   */
   private applyHeaderEntrega(): void {
     const choice = this.headerEntrega();
-    if (choice === null || choice === this.entregaChoice()) return;
+    const changed = choice !== this.entregaChoice();
+    if (choice === null || (!changed && this.entregaPicked())) return;
     if (this.effectiveMode() === 'edit' || this.isReservation()) return;
+    if (changed) this.entregaTouched.set(true);
+    this.seededEntrega = choice;
     this.entregaChoice.set(choice);
     this.entregaPicked.set(true);
+    // El cobro abre en lo primero que falte, no en la pregunta ya respondida.
+    this.autoAdvancePending.set(true);
   }
 
   /** Resets child/shell state after success or when a genuinely new checkout replaces the current one. */
