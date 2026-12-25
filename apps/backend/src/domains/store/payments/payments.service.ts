@@ -2378,7 +2378,7 @@ export class PaymentsService {
         // en el ciclo, así que leerlo todo antes da lo mismo que línea por línea.
         // Una orden que nació en esta transacción no tiene nada apartado.
         const reservedByIdentity = new Map<string, number>();
-        const ownReservations = orderCreation.created
+        const ownReservations = orderCreation.created || demandByIdentity.size === 0
           ? []
           : await tx.stock_reservations.findMany({
               where: {
