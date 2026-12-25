@@ -212,6 +212,22 @@
                 <span class="action">{{ cell.action }}</span>
               }
             </div>
+
+            <!-- QUI-1389 — acciones de la mesa: no arrastra el plano ni abre la cuenta. -->
+            @if (showsActions(cell)) {
+              <button
+                type="button"
+                class="cell-actions"
+                aria-haspopup="menu"
+                [class.is-open]="openActionsTableId() === cell.table.id"
+                [attr.aria-expanded]="openActionsTableId() === cell.table.id"
+                [attr.aria-label]="'Opciones de ' + cell.table.name"
+                (pointerdown)="onActionsPointerDown($event)"
+                (click)="openActions($event, cell)"
+              >
+                <app-icon name="more-horizontal" [size]="16"></app-icon>
+              </button>
+            }
           </div>
         }
       </div>

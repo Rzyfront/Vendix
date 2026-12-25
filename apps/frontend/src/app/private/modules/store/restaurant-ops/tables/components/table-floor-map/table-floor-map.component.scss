@@ -419,6 +419,44 @@
   .waiter + .people::before { content: '\00a0·\00a0'; }
 }
 
+// ------------------------------------------------------------------
+// QUI-1389 — botón «⋯» de acciones, abajo a la derecha
+// ------------------------------------------------------------------
+.cell-actions {
+  --touch: -8px;
+  position: absolute;
+  right: 17px;
+  bottom: 13px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 28px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--color-surface, #fff) 72%, transparent);
+  color: var(--cell-ink);
+  cursor: pointer;
+  touch-action: manipulation;
+
+  // El área de toque es mayor que lo que se ve; crece hacia dentro de la mesa.
+  &::after {
+    content: '';
+    position: absolute;
+    inset: var(--touch) -8px -8px var(--touch);
+  }
+
+  &:hover,
+  &.is-open { background: var(--color-surface, #fff); }
+  &:focus-visible {
+    outline: 2px solid var(--color-ring, #3b82f6);
+    outline-offset: 1px;
+  }
+}
+
 .action {
   position: relative;
   padding: 0 14px;
@@ -478,6 +516,7 @@
   .notes { font-size: 14.5px; line-height: 17px; }
   .customer { font-size: 15.5px; line-height: 20px; }
   .action { font-size: 15.5px; }
+  .cell-actions { right: 14px; bottom: 11px; width: 38px; height: 32px; }
 }
 
 // De lejos: nombre, valor y estado, centrados y en grande.
@@ -527,6 +566,9 @@
   .status-rest { display: block; }
   .status-sep { display: none; }
   .action { font-size: 19px; line-height: 34px; }
+  // En la esquina, fuera de los datos centrados, y con más área de toque.
+  .cell-actions { --touch: -18px; right: 8px; bottom: 8px; width: 38px; height: 30px; border-radius: 14px; }
+  .table-cell:has(.cell-actions):not([data-tone='available'], [data-tone='cleaning']) .cell-status { padding-right: 34px; }
 
   // «Libre» y «Por limpiar» repiten el estado: de lejos basta con uno.
   .table-cell:is([data-tone='available'], [data-tone='cleaning']) .cell-main { display: none; }
