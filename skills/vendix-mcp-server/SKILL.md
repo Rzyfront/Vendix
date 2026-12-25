@@ -1,7 +1,7 @@
 ---
 name: vendix-mcp-server
 description: >
-  Conexión de una IA externa (Claude y otros) por MCP: `/api/mcp`, llaves `vdx_mcp_`, catálogo cerrado de consultas, limpieza de datos, cupos y registro. Trigger: MCP server endpoints, McpController, clasificar una acción nueva para IA externa, conexiones de IA de la tienda.
+  Conexión de una IA externa (Claude y otros) por MCP: `/api/mcp`, llaves `vdx_mcp_`, catálogo cerrado de consultas, cambios que aprueba la persona, limpieza de datos, cupos y registro. Trigger: MCP server endpoints, McpController, clasificar una acción nueva para IA externa, cambios propuestos por una IA, conexiones de IA de la tienda.
 license: Apache-2.0
 metadata:
   author: rzyfront
@@ -11,7 +11,7 @@ metadata:
 
 ## Qué es
 
-Una persona de la tienda crea una llave en Vendix y la pega en su programa de IA. La IA consulta **esa** tienda con los permisos que la persona tiene en ese momento. Solo consulta. Nace apagada por tienda y con el interruptor general apagado. Decisiones y tareas: `odd/tasks/mcp-conectores.md` (QUI-1385).
+Una persona de la tienda crea una llave en Vendix y la pega en su programa de IA. La IA consulta **esa** tienda con los permisos que la persona tiene en ese momento. Consulta y, si la tienda y la llave lo permiten, propone cambios que la persona aprueba. Nace apagada por tienda y con el interruptor general apagado. Decisiones y tareas: `odd/tasks/mcp-conectores.md` (QUI-1385).
 
 Todo vive en `apps/backend/src/domains/store/mcp/`:
 
@@ -23,6 +23,8 @@ Todo vive en `apps/backend/src/domains/store/mcp/`:
 | `catalog/mcp-catalog.ts` | Lista cerrada: cada acción del backend en un solo grupo |
 | `catalog/mcp-output.ts` | Quita secretos, oculta datos personales, corta y pagina |
 | `mcp-tools.service.ts` | Listar, buscar y ejecutar; registra antes de entregar |
+| `changes/` | Proponer, aprobar y avisar un cambio. `mcp-change-rules.ts` es la lista cerrada |
+| `../change-approvals/change-engine.ts` | Preparar, resumir y aplicar una sola vez. Lo comparte el WhatsApp de Vendix |
 | `limits/`, `activity/`, `settings/`, `connections/` | Cupos en Redis, registro, interruptores y API del panel |
 
 ## Reglas
@@ -35,6 +37,16 @@ Todo vive en `apps/backend/src/domains/store/mcp/`:
 6. **Llaves de IA, de Flujos y fiscales no se mezclan**: prefijo, alcances, topes, listados y revocación son por familia (`integrations/api-keys/api-key.util.ts`).
 7. **Lo que no se puede registrar no se entrega**, y sin Redis no se atiende.
 8. Cambiar la contraseña o cerrar todas las sesiones llama a `revokeMcpKeysOfUser`. Un camino nuevo que cambie contraseñas también debe hacerlo (los de administrador pasan por `AdminPasswordUnlockService`). Salir del panel no desconecta.
+
+## Cambios que propone la IA
+
+1. **La IA nunca aprueba.** Propone con la llave; aprobar exige la sesión de la persona en Vendix o su WhatsApp vinculado. Ninguna respuesta lleva `confirmation_token`, y la dirección de aprobar está oculta para Vex y Vexi (`NOT_FOR_AGENTS`).
+2. **La fila es el permiso:** 30 minutos, una vez, atada a persona, tienda, conexión y datos. Vendix y WhatsApp reservan la misma fila (`pending → executing`).
+3. **Al aprobar se lee todo otra vez:** llave, persona, permisos, interruptores, plan, reglas y vista previa. Si algo cambió, no se aplica.
+4. **El resumen lo escribe Vendix**, con todos los datos. Uno que no se puede mostrar completo no se propone.
+5. **Dinero, facturas, nómina, borrar, quitar o anular no van aquí**, aunque la acción sea de las permitidas: se miran los datos (`refusedArgs`, `assertChangeData`), al proponer y al aprobar.
+
+Para permitir un cambio nuevo: debe estar en el grupo `change` del catálogo, tener `preview` y confirmación; agrégalo a `MCP_CHANGES` con **cada** dato que acepta y su etiqueta (`TOLD` si el resumen ya lo dice), marca `personal` si el «antes» trae datos personales y escribe el caso en `mcp-change-rules.spec.ts`. Si cambias el motor, corre también las pruebas de `vendix-whatsapp-assistant/`, sin editarlas.
 
 ## Clasificar una acción
 

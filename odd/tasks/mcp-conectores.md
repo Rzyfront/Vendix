@@ -183,9 +183,11 @@
 
 ### mcp-3 · Crear y editar
 
-- [ ] Motor de aprobación compartido con WhatsApp, sin cambiar WhatsApp
-- [ ] Proponer un cambio y consultar su estado
-- [ ] Aprobar en Vendix o por WhatsApp
+- [x] Motor de aprobación compartido con WhatsApp, sin cambiar WhatsApp
+- [x] Proponer un cambio y consultar su estado
+- [x] Aprobar en Vendix o por WhatsApp
+- [x] Interruptor por tienda, apagado, y permiso aparte en cada conexión
+- [x] 26 cambios permitidos; los demás responden «Eso se hace en Vendix»
 
 ### mcp-4 · Iniciar sesión
 
@@ -204,3 +206,4 @@
 - 2026-12-25 · mcp-1, corrección 1: cuatro consultas más se dejan solo en Vendix (27 en total): nómina por centro de costo, envíos de PILA, estado de consolidación y personas de un segmento. El interruptor general nace apagado de verdad: sin configurar, nadie se conecta. Se ocultan también fijos, direcciones y «cédula de Ana 103…» dentro de textos, y dejan de ocultarse totales y códigos que parecen un celular. Pendiente para mcp-2: cortar la IA de quien no tiene sesiones abiertas al cerrar las suyas o las de todos, y tope de intentos con llaves inventadas.
 - 2026-12-25 · mcp-1, corrección 2: con la opción por defecto ya se ven la cartera por edades y los números de factura. Se ocultan más formas de teléfono, documento, pasaporte y dirección dentro de textos. Tope de 600 fallos por minuto e IP para llaves inventadas: no frena a las que ya entraron desde ahí. El resumen del negocio ya no trae la suscripción de Vendix.
 - 2026-12-25 · mcp-1, corrección 3: sin datos personales, la contabilidad muestra la nómina y las liquidaciones juntas por cuenta, sin decir de quién es cada pago; buscar o filtrar por una persona tampoco las trae. La base de la retención de un empleado va oculta. Si varios documentos coinciden, se ve cuál escoger. Más formas de teléfono y dirección ocultas en textos. Pendiente para mcp-2: avisar que «cerrar todas las demás sesiones» también corta la IA de quien lo hace.
+- 2026-12-25 · mcp-3: la IA propone y la persona aprueba en `/admin/integrations/mcp/cambios/:id` o en su WhatsApp vinculado. Vence a los 30 minutos y son hasta 10 sin responder por conexión. No entran por aquí, aunque la acción sea de las permitidas: quitar productos de una orden, tocar una orden con pagos, quitar productos de una marca o categoría, ni cambiar el correo de un cliente que ya existe. Se dejan solo en Vendix los cambios cuyo resumen no explica cada dato.
