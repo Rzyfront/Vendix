@@ -130,6 +130,7 @@ describe('OrdersService', () => {
       // assert the idempotency check is in place.
       findFirst: jest.fn(),
     },
+    units_of_measure: { findMany: jest.fn().mockResolvedValue([]) },
     products: {
       findMany: jest.fn(),
       findFirst: jest.fn(),
@@ -5803,6 +5804,37 @@ describe('OrdersService', () => {
             errorCode: ErrorCodes.ORD_EDIT_INVALID_SHIPPING_001.code,
           });
           expect(mockPrismaService.orders.updateMany).not.toHaveBeenCalled();
+        } finally {
+          contextSpy.mockRestore();
+        }
+      });
+
+      it.each([
+        ['3 unidades', { quantity: 3 }, null, 357, undefined],
+        ['2,5 kg de un producto por peso', { quantity: 1, weight: 2.5 }, null, 297.5, 2.5],
+        ['500 g de un precio por cada 1.000', { quantity: 500 }, 1000, 59.5, undefined],
+      ])('cotiza el envío con el valor de la línea completa: %s', async (_name, line, scale, price, weight) => {
+        setupContext();
+        const contextSpy = spyContext();
+        try {
+          arrangeEditableDraft();
+          arrangeProduct();
+          const [row] = await mockPrismaService.products.findMany();
+          mockPrismaService.products.findMany.mockResolvedValue([
+            { ...row, price_unit_quantity: scale },
+          ] as any);
+          // La cotización se corta aquí: lo que importa es con qué se pidió.
+          mockShippingCalculator.quoteRateGross.mockReset();
+          mockShippingCalculator.quoteRateGross.mockRejectedValueOnce(new Error('cotizado'));
+          await expect(
+            service.updateOrderFromEditor(500, {
+              ...fullDto,
+              items: [{ ...fullDto.items[0], final_unit_price: 119, ...line }],
+            }),
+          ).rejects.toThrow('cotizado');
+          const [quoted] = mockShippingCalculator.quoteRateGross.mock.calls[0][2];
+          expect(quoted.price).toBeCloseTo(price, 2);
+          expect(quoted.weight).toBe(weight);
         } finally {
           contextSpy.mockRestore();
         }

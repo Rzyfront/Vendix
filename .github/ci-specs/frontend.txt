@@ -274,6 +274,7 @@
 **/orders/pages/order-details/order-details-page.payment-receipt.spec.ts
 **/orders/pages/order-details/order-details-page.print-ticket.spec.ts
 **/orders/pages/order-details/order-details-page.resolve-refund.spec.ts
+**/orders/pages/order-details/order-details-page.shipping-quote.spec.ts
 **/orders/pages/order-details/order-details-page.undelivered-returns.spec.ts
 **/orders/pages/order-details/order-history-audit.util.spec.ts
 **/orders/pages/order-details/order-item-row-summary.util.spec.ts
