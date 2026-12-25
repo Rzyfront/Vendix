@@ -54,11 +54,12 @@ const PAGE_SIZE = 20;
             <li class="flex flex-col gap-3 p-4 md:flex-row md:items-center" data-testid="whatsapp-store">
               <div class="min-w-0 flex-1">
                 <p class="truncate text-sm font-semibold text-text-primary">{{ store.name }}</p>
+                <p class="truncate text-xs text-text-secondary">{{ store.organization_name }}</p>
                 <p class="text-xs text-text-secondary">
                   {{ count(store.messages) }} de {{ count(store.effective_limit) }} mensajes este mes · US$
                   {{ money(store.cost_usd) }}
                 </p>
-                @if (!store.enabled) {
+                @if (!store.enabled && !store.assistant_enabled) {
                   <p class="text-xs text-text-secondary">La tienda no lo ha encendido</p>
                 }
               </div>
@@ -68,7 +69,7 @@ const PAGE_SIZE = 20;
                   size="sm"
                   inputMode="numeric"
                   placeholder="Tope general"
-                  [ariaLabel]="'Tope mensual de ' + store.name"
+                  [ariaLabel]="'Tope mensual de ' + fullName(store)"
                   [disabled]="busy() || readOnly()"
                   [ngModel]="limit(store)"
                   (ngModelChange)="typeLimit(store, $event)"
@@ -79,7 +80,7 @@ const PAGE_SIZE = 20;
                   </app-button>
                 }
                 <app-toggle
-                  [ariaLabel]="'Permitir en ' + store.name"
+                  [ariaLabel]="'Permitir en ' + fullName(store)"
                   [checked]="!store.blocked"
                   [disabled]="busy() || readOnly()"
                   (toggled)="allow(store, $event)"
@@ -190,6 +191,10 @@ export class VendixWhatsappStoresComponent {
     if (!this.valid(store)) return;
     const typed = this.limit(store);
     this.save(store, { monthly_limit: typed === '' ? null : Number(typed) });
+  }
+
+  protected fullName({ name, organization_name }: ChannelStore): string {
+    return `${name}, ${organization_name}`;
   }
 
   protected count(value: number): string {

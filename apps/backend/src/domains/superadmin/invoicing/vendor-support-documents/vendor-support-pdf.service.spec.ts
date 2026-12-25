@@ -34,6 +34,7 @@ describe('VendorSupportPdfService (QUI-1377)', () => {
       },
       fiscal_transmissions: {
         findFirst: jest.fn().mockResolvedValue(transmission),
+        findMany: jest.fn(),
       },
     };
     const service = new VendorSupportPdfService(
@@ -45,7 +46,7 @@ describe('VendorSupportPdfService (QUI-1377)', () => {
       } as any,
       { renderIssuedDocument } as any,
     );
-    return { service, renderIssuedDocument };
+    return { service, renderIssuedDocument, db };
   };
 
   it('arma el PDF del aceptado con el proveedor, el CUDS y la resolución firmada', async () => {
@@ -91,5 +92,61 @@ describe('VendorSupportPdfService (QUI-1377)', () => {
   it('sin aceptación de la DIAN no hay PDF', async () => {
     const { service } = build(null);
     await expect(service.render(7)).rejects.toThrow(/cuando la DIAN acepta/);
+  });
+
+  it('QUI-1381: la nota de ajuste sale con su original, su motivo y sus valores', async () => {
+    const { service, renderIssuedDocument, db } = build(null);
+    db.fiscal_transmissions.findMany.mockResolvedValue([
+      {
+        id: 91,
+        source_type: 'vendor_support_adjustment',
+        source_id: 7,
+        document_number: 'NASV1',
+        cuds: 'CUDS-NOTA',
+        transmission_status: 'accepted',
+        provider_response: { environment: 'production' },
+        evidences: [
+          {
+            id: 1,
+            metadata: {
+              kind: 'vendor_support_adjustment',
+              subtotal: '1000.00',
+              tax_amount: '190.00',
+              withholding_amount: '100.00',
+              total: '1190.00',
+              withholdings: [{ name: 'Honorarios', concept_code: 'HON', amount: 100 }],
+              provider_data: {
+                issue_date: '2026-06-10',
+                issue_time: '10:20:30-05:00',
+                original_invoice_number: 'DS100',
+                original_invoice_issue_date: '2026-06-01',
+                original_invoice_cufe: 'CUDS-ORIGINAL',
+                notes: 'Rebaja o descuento: acordado',
+                items: [
+                  { description: 'Asesoría', quantity: '1', unit_price: '1000.00', tax_amount: '190.00', total_amount: '1190.00' },
+                ],
+                taxes: [
+                  { tax_name: 'IVA', tax_rate: '19.00', taxable_amount: '1000.00', tax_amount: '190.00' },
+                ],
+              },
+            },
+          },
+        ],
+      },
+    ]);
+    const { file_name } = await service.renderAdjustment(7, 91);
+    expect(file_name).toBe('NASV1.pdf');
+    const data = renderIssuedDocument.mock.calls[0][0];
+    expect(data).toMatchObject({
+      document_title: 'NOTA DE AJUSTE AL DOCUMENTO SOPORTE',
+      invoice_number: 'NASV1',
+      issue_date: '10/06/2026',
+      customer_name: 'Ana Pérez',
+      total_amount: 1190,
+      withholding_amount: 100,
+      cufe: 'CUDS-NOTA',
+    });
+    expect(data.notes).toMatch(/DS100 del 01\/06\/2026/);
+    expect(data.notes).toMatch(/Rebaja o descuento: acordado/);
   });
 });

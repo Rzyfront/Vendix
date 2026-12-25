@@ -8,6 +8,7 @@ import { StandardPrintDataModel } from '../interfaces/standard-print-data.model'
 import { PrintTokenDefinition } from '../interfaces/print-format.interface';
 import { formatTicketLineAddOns } from './pos-sale-ticket.provider';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
+import { startEarly } from '../lib/early-read.util';
 import { parseKitchenCorrectionDocumentId } from '../../kitchen-fire/kitchen-correction-document.util';
 import {
   DEAD_KITCHEN_ITEM_STATES as DEAD_ITEM_STATES,
@@ -77,6 +78,7 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
       );
     }
 
+    const kitchenModeRead = startEarly(() => resolveKitchenMode(this.prisma, storeId));
     const ticket = await this.prisma.kitchen_tickets.findFirst({
       where: { id, store_id: storeId },
       include: {
@@ -184,7 +186,7 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
 
     // Modo físico: UNA hoja por orden con todos los ítems vivos de todos los
     // tickets de la orden. Virtual: solo los del ticket pedido.
-    const kitchenMode = await resolveKitchenMode(this.prisma, storeId);
+    const kitchenMode = await kitchenModeRead;
     const isPhysical = kitchenMode === 'physical';
     let sheetItems: any[] = ticket.items || [];
     if (isPhysical && order?.id) {

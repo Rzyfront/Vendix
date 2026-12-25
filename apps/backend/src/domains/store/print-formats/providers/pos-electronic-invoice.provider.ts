@@ -15,6 +15,7 @@ import {
   resolveRawLogoKey,
 } from './fiscal-document-print.mapper';
 import { signStoreLogoUrl } from '../lib/print-logo.util';
+import { startEarly } from '../lib/early-read.util';
 import { resolveFiscalQualitiesLine } from '../services/fiscal-issuer-identity';
 // C.2 (CP-pos-exclusive-tax-double-charge, ADR-12) — G-02: tiquete factura
 // electrónica declara `money_basis: 'taxable_base'` y propaga el gate de C.1.
@@ -49,6 +50,7 @@ export class PosElectronicInvoiceDataProvider implements IDocumentDataProvider {
       throw new VendixHttpException(ErrorCodes.PRINT_DOCUMENT_NOT_FOUND_001);
     }
 
+    const tzRead = startEarly(() => resolveStoreTimezone(this.prisma, storeId));
     // Buscar por ID de factura directa o por ID de orden
     let invoice = await this.prisma.invoices.findFirst({
       where: { id, store_id: storeId },
@@ -78,7 +80,7 @@ export class PosElectronicInvoiceDataProvider implements IDocumentDataProvider {
 
     const signedLogoUrl = await signStoreLogoUrl(this.s3Service, resolveRawLogoKey(invoice), this.logger);
     // B17 — fecha/hora del documento en la zona de la tienda, no la del contenedor.
-    const tz = await resolveStoreTimezone(this.prisma, storeId);
+    const tz = await tzRead;
 
     const printData = mapFiscalDocumentToPrintData(invoice, {
       qrBase64,

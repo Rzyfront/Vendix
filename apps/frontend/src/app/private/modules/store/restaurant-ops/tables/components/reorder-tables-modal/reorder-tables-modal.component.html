@@ -1,0 +1,91 @@
+<app-modal
+  [isOpen]="isOpen()"
+  (isOpenChange)="isOpenChange.emit($event)"
+  title="Reordenar mesas"
+  size="md"
+  [fullScreenOnMobile]="true"
+>
+  @if (loading()) {
+    <div class="flex justify-center py-10"><app-spinner size="md"></app-spinner></div>
+  } @else if (current(); as zone) {
+    <div class="mb-3 flex flex-wrap items-end justify-between gap-2">
+      @if (drafts().length > 1) {
+        <app-selector
+          class="min-w-0 flex-1"
+          label="Zona"
+          [options]="zoneOptions()"
+          [ngModel]="zoneIndex()"
+          (ngModelChange)="selectZone($event)"
+        ></app-selector>
+      }
+      <app-button
+        variant="outline"
+        size="md"
+        [disabled]="isByNumber() || saving()"
+        (clicked)="sortByNumber()"
+        data-testid="sort-by-number"
+      >
+        <app-icon slot="icon" name="list-ordered" [size]="16"></app-icon>
+        Ordenar por número
+      </app-button>
+    </div>
+
+    <!-- La lista es su propio contenedor de scroll: así avanza sola al arrastrar. -->
+    <ul
+      cdkDropList
+      class="flex max-h-96 flex-col gap-2 overflow-y-auto"
+      role="list"
+      [cdkDropListDisabled]="saving()"
+      (cdkDropListDropped)="drop($event)"
+    >
+      @for (table of zone.tables; track table.id; let i = $index; let first = $first; let last = $last) {
+        <li
+          cdkDrag
+          cdkDragLockAxis="y"
+          class="flex shrink-0 items-center gap-2 rounded-xl border border-border bg-surface px-2"
+          data-testid="reorder-row"
+        >
+          <span
+            cdkDragHandle
+            class="inline-flex h-11 w-11 cursor-grab touch-none items-center justify-center text-text-secondary"
+            aria-hidden="true"
+          >
+            <app-icon name="grip-vertical" [size]="16"></app-icon>
+          </span>
+          <span class="min-w-0 flex-1 truncate text-sm font-medium text-text-primary">{{ table.name }}</span>
+          <button
+            type="button"
+            class="inline-flex h-11 w-11 items-center justify-center rounded-md text-text-secondary hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-40"
+            [disabled]="first || saving()"
+            [attr.aria-label]="'Subir ' + table.name"
+            (click)="move(i, i - 1)"
+          >
+            <app-icon name="chevron-up" [size]="16"></app-icon>
+          </button>
+          <button
+            type="button"
+            class="inline-flex h-11 w-11 items-center justify-center rounded-md text-text-secondary hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-40"
+            [disabled]="last || saving()"
+            [attr.aria-label]="'Bajar ' + table.name"
+            (click)="move(i, i + 1)"
+          >
+            <app-icon name="chevron-down" [size]="16"></app-icon>
+          </button>
+        </li>
+      }
+    </ul>
+  }
+
+  <div slot="footer" class="flex justify-end gap-2">
+    <app-button variant="ghost" [disabled]="saving()" (clicked)="close()">Cancelar</app-button>
+    <app-button
+      variant="primary"
+      [loading]="saving()"
+      [disabled]="!hasChanges()"
+      (clicked)="save()"
+      data-testid="save-order"
+    >
+      Guardar
+    </app-button>
+  </div>
+</app-modal>

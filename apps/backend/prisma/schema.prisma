@@ -1788,6 +1788,8 @@ model addresses {
   bookings_service_address                     bookings[]            @relation("booking_service_address")
   quotations_customer_address                  quotations[]          @relation("quotations_customer_address")
   contracts_customer_address                   contracts[]           @relation("contracts_customer_address")
+
+  @@index([store_id, type])
 }
 
 model brands {
@@ -2382,6 +2384,7 @@ model orders {
   fulfillment_schedule order_fulfillment_schedules?
   // QUI-995: production orders created for this sale's `production` lines.
   production_orders production_orders[]
+  @@index([store_id, created_at])
 }
 
 model order_installments {
@@ -4366,6 +4369,8 @@ model refund_items {
   credit_note_refund_items credit_note_refund_items[]
   inventory_locations     inventory_locations? @relation(fields: [location_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   bank_accounts           bank_accounts?       @relation(fields: [bank_account_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([refund_id])
 }
 
 /// CP-REFUND-FLOW-REDESIGN paso 7 — puente estructural refund↔NC POR LÍNEA.
@@ -5015,6 +5020,7 @@ model stock_reservations {
   @@index([organization_id, reserved_for_type, reserved_for_id])
   @@index([organization_id, location_id, status])
   @@index([organization_id, expires_at, status])
+  @@index([product_id, status])
 }
 
 model purchase_orders {
@@ -16245,6 +16251,8 @@ model tables {
   status       table_status_enum @default(available)
   pos_x        Int?
   pos_y        Int?
+  /// QUI-1386: lugar dentro de su zona tras «Reordenar mesas». NULL = manda el número.
+  sort_order   Int?
   public_token String            @unique @db.VarChar(64)
   created_at   DateTime?         @default(now()) @db.Timestamp(6)
   updated_at   DateTime?         @default(now()) @db.Timestamp(6)
