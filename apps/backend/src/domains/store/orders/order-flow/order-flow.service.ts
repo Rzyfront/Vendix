@@ -152,6 +152,7 @@ import {
   PosSaleCompletedEvent,
 } from '../../invoicing/pos/pos-sale-completed.event';
 import { isPresentialPosSale } from '../../invoicing/pos/presential-pos-sale';
+import { UNLINKED_SALE_NOTES_PREFIX } from '../../cash-registers/sessions/session-refunds.util';
 import { SessionsService } from '../../cash-registers/sessions/sessions.service';
 import {
   MovementsService,
@@ -619,9 +620,6 @@ type ReservationGroup = {
   demand: number; // total stock units this order needs reserved
   product_name: string;
 };
-
-/** Marcador de un `sale` ya compensado y desvinculado de su pago (BL-1). */
-const UNLINKED_SALE_NOTES_PREFIX = 'Desvinculado del pago #';
 
 /**
  * `commitCouponUseForOrder` rechazó porque el cupón ya no tiene usos: agotado
