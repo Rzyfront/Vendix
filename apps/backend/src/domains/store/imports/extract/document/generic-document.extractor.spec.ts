@@ -14,7 +14,9 @@ import {
   IMPORT_DOCUMENT_EXTRACT_F0_PROMPT,
   linkImportDocumentExtractVisionConfig,
 } from '../../../../../../prisma/seeds/import-ai.application';
-import { isSplitAiBatch, type ImportAiConsent, type ImportAiBatch, type StageProgress } from '../../contracts/imports-contract';
+import { isSplitAiBatch, type FieldSpec, type ImportAiConsent, type ImportAiBatch, type StageProgress } from '../../contracts/imports-contract';
+import { BULK_ENTITY_PROFILES } from '../../../bulk-import/services/bulk-column-mapper.service';
+import { fieldsFromBulkProfile } from '../../classify/cascade/target-catalog';
 import { useImportScope } from '../../contracts/testing/import-scope.testing';
 import { ImportAnalysisRunWriter } from '../../analysis/import-analysis-run.writer';
 import type { ImportAiLaneReadContext } from '../../analysis/import-ai-lane-reader';
@@ -137,10 +139,13 @@ function consentFor(sources: SourceSeed[], over: Partial<ImportAiConsent> = {}):
   };
 }
 
+/** The names the product columns are really recognized by. */
+const PRODUCT_FIELDS = fieldsFromBulkProfile(BULK_ENTITY_PROFILES.products);
+
 function setup(
   sources: SourceSeed[],
   script: Extract | Extract[],
-  opts: { poolAllowed?: boolean; consent?: ImportAiConsent; context?: unknown; validateDocuments?: jest.Mock } = {},
+  opts: { poolAllowed?: boolean; consent?: ImportAiConsent; context?: unknown; validateDocuments?: jest.Mock; productFields?: readonly FieldSpec[] } = {},
 ) {
   const db = new MemoryDb();
   const prisma = memoryPrisma(db);
@@ -263,7 +268,10 @@ function setup(
     runWriter,
     pauser,
     alerts as never,
-    { list: () => [{ key: 'products', fields: [] }], get: () => undefined } as never,
+    {
+      list: () => [{ key: 'products', fields: opts.productFields ?? [] }],
+      get: () => (opts.productFields ? { key: 'products', fields: opts.productFields } : undefined),
+    } as never,
     { sleep },
   );
   const consent = opts.consent ?? consentFor(sources);
@@ -1711,7 +1719,7 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
     const byPerson = (key: string) => ({ target: { key, decided_by: 'user' }, movement: { kind: 'create', decided_by: 'user' } });
 
     it('«Mejorar con IA» sobre una página raw: reemplaza solo sus filas, conserva el destino y la tabla pasa a origen L', async () => {
-      const { h, table, read } = rereading([batch([2])], ok());
+      const { h, table, read } = rereading([batch([2])], ok(), { productFields: PRODUCT_FIELDS });
       const other = table('p1', 1, [['Arroz', '1.000']], { status: 'pending' });
       const old = table('p2', 2, [['Azu car', '2.0'], ['00', '']], { column_map: unnamed(null, null), decided_by: byPerson('products') });
       const [column, target] = ['column', 'target'].map((kind) =>
@@ -1735,7 +1743,7 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       const { h, table, read } = rereading([batch([2])], ok(150, () => ({
         document_kind: 'list',
         tables: [{ page: 2, headers: ['Ref. interna', 'Precio', 'Producto'], rows: [['A-1', '2.000', 'Azúcar']] }],
-      })));
+      })), { productFields: PRODUCT_FIELDS });
       const old = table('p2', 2, [['Azúcar', '2.000']], {
         layout,
         movement: 'update',

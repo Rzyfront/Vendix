@@ -424,7 +424,7 @@ export class ImportRunViewService {
       needs_input_reason: status === 'needs_input' ? reason : null,
       failure_code: status === 'failed' ? ((run.failure_code as ImportRunFailureCode | null) ?? null) : null,
       available_actions: isAuthor
-        ? this.actionsOf(run, sources, tables, plan.ai_plan_enabled, canContinueUntil, ai?.actions ?? null, await this.pauseActions(run, sources))
+        ? this.actionsOf(run, sources, plan.ai_plan_enabled, canContinueUntil, ai?.actions ?? null, await this.pauseActions(run, sources), tables)
         : [],
       revision: run.revision,
       // While an edit is still writing its staging the preview is not whole (§7.6).
@@ -1168,13 +1168,14 @@ export class ImportRunViewService {
   private actionsOf(
     run: StagingRunRecord,
     sources: StagingSourceRecord[],
-    tables: StagingTableRecord[],
     aiPlanEnabled: boolean,
     canContinueUntil: Date | null,
     /** §8.4 actions of `ai_consent` computed with the live balance (u4-04). */
     consentActions: ImportRunActionId[] | null = null,
     /** §8.5 actions of `ai_quota` / `subscription_state` with the live pool (u4-05). */
     pauseActions: ImportRunActionId[] | null = null,
+    /** Tables of the run: a page written by hand is not offered to be read again (u4-06). */
+    tables: StagingTableRecord[] = [],
   ): ImportRunActionId[] {
     const out = new Set<ImportRunActionId>();
     const reason = run.needs_input_reason;
