@@ -430,6 +430,7 @@ jobs:
           src/domains/superadmin/invoicing/vendor-support-documents/vendor-support-documents.flow.spec.ts
           src/domains/superadmin/invoicing/vendor-support-documents/vendor-support-fiscal.service.spec.ts
           src/domains/superadmin/invoicing/vendor-support-documents/vendor-support-pdf.service.spec.ts
+          src/domains/superadmin/invoicing/vendor-support-documents/vendor-support-adjustments.service.spec.ts
           src/domains/store/invoicing/providers/dian-direct/xml/ubl-support-document.builder.spec.ts
           src/domains/store/accounting/auto-entries/auto-entry.expense-category-account.spec.ts
 
