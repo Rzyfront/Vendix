@@ -4,6 +4,8 @@ import { VENDIX_WHATSAPP_SETTINGS_KEY } from '../vendix-whatsapp.constants';
 export interface StoredVendixWhatsappConfig {
   /** Interruptor general. Sin fila, apagado. */
   enabled?: boolean;
+  /** Consultas por el chat en todas las tiendas. Sin valor, apagadas. */
+  assistant_enabled?: boolean;
   app_id?: string | null;
   app_secret_encrypted?: string | null;
   verify_token_encrypted?: string | null;

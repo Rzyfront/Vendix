@@ -7,7 +7,7 @@ import {
   WhatsappTemplatesGraphClient,
 } from '../../domains/store/customers/crm/templates/whatsapp-templates-graph.client';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
-import { OutboundTemplate, SendResult } from '../../messaging/interfaces/messaging.interface';
+import { OutboundInteractive, OutboundTemplate, SendResult } from '../../messaging/interfaces/messaging.interface';
 import { MessagingService } from '../../messaging/messaging.service';
 import { MetaCloudMessagingProvider } from '../../messaging/providers/meta-cloud.provider';
 import { BUTTON_LINK_TTL_DAYS } from '../vendix-whatsapp.constants';
@@ -55,6 +55,8 @@ export interface VendixWhatsappReply {
   kind: string;
   to: string;
   body: string;
+  /** Botones o lista debajo del texto. */
+  interactive?: OutboundInteractive;
   link_id?: number | null;
   user_id?: number | null;
   store_id?: number | null;
@@ -196,6 +198,10 @@ export class VendixWhatsappSenderService {
       const { id } = claimed;
       const result = await this.deliver(runtime, message.to, message.store_id ?? 0, id, {
         body: message.body,
+        // Meta no acepta más de 1024 caracteres junto a los botones.
+        ...(message.interactive && message.body.length <= 1024
+          ? { interactive: message.interactive }
+          : {}),
       });
       return await this.record(id, result, { cost: runtime.price_per_message });
     } catch (error) {
@@ -247,7 +253,7 @@ export class VendixWhatsappSenderService {
     to: string,
     store_id: number,
     id: number,
-    content: { template: OutboundTemplate } | { body: string },
+    content: { template: OutboundTemplate } | { body: string; interactive?: OutboundInteractive },
   ): Promise<SendResult> {
     // Fuera de producción no sale nada, igual que el resto de la mensajería.
     if (this.messaging.isDryRun()) {

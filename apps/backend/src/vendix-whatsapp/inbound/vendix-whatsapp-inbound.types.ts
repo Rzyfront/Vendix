@@ -2,7 +2,8 @@ import { WhatsappSender } from '../links/vendix-whatsapp-links.service';
 
 /**
  * Lo que la persona quiso decir. El texto se interpreta en la entrada y no
- * viaja a la cola ni se guarda; del código solo sigue su huella (S3).
+ * viaja a la cola ni se guarda, salvo una pregunta (`AssistantInput`); del
+ * código solo sigue su huella (S3).
  */
 export type InboundIntent =
   | { kind: 'code'; code_hash: string }
@@ -13,8 +14,24 @@ export type InboundIntent =
   | { kind: 'not_me' }
   | { kind: 'other' };
 
+/** Una pregunta: texto, opción que tocó en un botón o lista, o audio. */
+export type AssistantInput =
+  | { type: 'text'; text: string }
+  | { type: 'choice'; id: string }
+  | { type: 'audio'; media_id: string };
+
 export type VendixWhatsappInboundJob =
-  | { type: 'message'; message_id: string; from: WhatsappSender; intent: InboundIntent }
+  | {
+      type: 'message';
+      message_id: string;
+      from: WhatsappSender;
+      intent: InboundIntent;
+      /**
+       * Solo con las consultas encendidas y si no era un código ni una palabra
+       * clave. El trabajo se borra al terminar y el texto no se registra.
+       */
+      input?: AssistantInput;
+    }
   | {
       type: 'status';
       message_id: string;

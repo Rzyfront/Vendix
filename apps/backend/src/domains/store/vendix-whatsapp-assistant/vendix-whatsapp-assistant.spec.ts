@@ -1,0 +1,258 @@
+import { ErrorCodes, VendixHttpException } from '../../../common/errors';
+import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
+import { RequestContextService } from '../../../common/context/request-context.service';
+import { CHOICE, readChoice, readCommand } from './assistant-commands';
+import { CONSULT_TOOL_NAMES, consultTools } from './consult-tools';
+import { FIXED_QUERIES } from './fixed-queries.service';
+import { safeReply } from './safe-reply';
+import { VendixWhatsappAssistantService } from './vendix-whatsapp-assistant.service';
+
+const NORTE = { id: 1, name: 'Tienda Norte' };
+const SUR = { id: 2, name: 'Tienda Sur' };
+const ALL = Object.values(FIXED_QUERIES).map(({ permission }) => permission);
+
+function build(options: {
+  stores?: { id: number; name: string }[];
+  active_store_id?: number | null;
+  permissions?: string[];
+  linked?: boolean;
+} = {}) {
+  const { stores = [NORTE], active_store_id = null, permissions = ALL, linked = true } = options;
+  const updateMany = jest.fn();
+  const reply = jest.fn();
+  const seen: unknown[] = [];
+  const askReadOnly = jest.fn(async (_input: { tools: string[]; question: string }) => {
+    seen.push(RequestContextService.asyncLocalStorage.getStore()?.store_id);
+    return { reply: 'Vendiste **$10.000** ayer.', out_of_scope: false };
+  });
+  const assertReadOnlyAccess = jest.fn().mockResolvedValue(undefined);
+  const answer = jest.fn().mockResolvedValue('cifras');
+  const downloadAudio = jest.fn().mockResolvedValue({ status: 'ok', content: Buffer.from('x'), mimetype: 'audio/ogg' });
+  const transcribe = jest.fn().mockResolvedValue({ text: '¿Cuánto vendí hoy?' });
+  const canUseAIFeature = jest.fn().mockResolvedValue({ allowed: true });
+  const service = new VendixWhatsappAssistantService(
+    {
+      platform_whatsapp_links: {
+        findFirst: async () => (linked ? { id: 7, user_id: 9, active_store_id } : null),
+        updateMany,
+      },
+    } as never,
+    {
+      storesFor: async () => stores,
+      context: async (user_id: number, store_id: number) => ({
+        user_id,
+        store_id,
+        permissions,
+        roles: ['admin'],
+        is_super_admin: false,
+        is_owner: false,
+      }),
+    } as never,
+    { reply } as never,
+    { downloadAudio } as never,
+    { answer } as never,
+    { askReadOnly, assertReadOnlyAccess } as never,
+    { get: () => ({ readOnly: true }) } as never,
+    { transcribe } as never,
+    { canUseAIFeature } as never,
+  );
+  const send = async (input: any) => {
+    await service.handle({ message_id: 'wamid.1', link_id: 7, to: '+573000000001', input });
+    return reply.mock.calls.at(-1)?.[0];
+  };
+  return {
+    say: (text: string) => send({ type: 'text', text }),
+    tap: (id: string) => send({ type: 'choice', id }),
+    audio: () => send({ type: 'audio', media_id: '1' }),
+    updateMany, reply, askReadOnly, assertReadOnlyAccess, answer, downloadAudio, transcribe, canUseAIFeature, seen,
+  };
+}
+
+describe('lo que la persona escribe', () => {
+  it.each([
+    ['¿Cuánto vendí hoy?', 'sales'],
+    ['Hola, cuánto vendimos hoy', 'sales'],
+    ['¿Qué se está acabando?', 'low_stock'],
+    ['¿Qué cajas están abiertas?', 'cash'],
+    ['pagos por confirmar', 'payments'],
+    ['¿Hay pedidos nuevos?', 'orders'],
+  ])('«%s» es una consulta fija', (text, query) => {
+    expect(readCommand(text)).toEqual({ kind: 'query', query });
+  });
+
+  it.each(['¿Cuánto vendí ayer?', '¿Cuánto vendí hoy en línea?', '¿Cuánto vendí?', 'tengo una duda de mi tienda'])(
+    '«%s» va a Vex: no responde otra cosa',
+    (text) => expect(readCommand(text).kind).toBe('ask'),
+  );
+
+  it('reconoce AYUDA, TIENDA y SOPORTE, y descarta opciones ajenas', () => {
+    expect(readCommand('AYUDA')).toEqual({ kind: 'help' });
+    expect(readCommand('Tienda')).toEqual({ kind: 'stores', page: 1 });
+    expect(readCommand('tienda Norte')).toEqual({ kind: 'stores', page: 1, name: 'norte' });
+    expect(readCommand('quiero hablar con una persona')).toEqual({ kind: 'support' });
+    expect(readChoice('wa:store:12')).toEqual({ kind: 'choose_store', store_id: 12 });
+    for (const id of ['wa:store:0', 'wa:store:abc', 'wa:query:users', 'otra']) expect(readChoice(id)).toBeNull();
+  });
+});
+
+describe('lo que nunca sale por WhatsApp', () => {
+  it.each([
+    ['correo', 'Escríbele a ana@tienda.com', 'ana@tienda.com'],
+    ['celular', 'Llama al 300 123 4567', '4567'],
+    ['celular con indicativo', 'Su número es +573001234567.', '573001234567'],
+    ['cédula', 'La cédula 1.020.304.567 es de Ana', '304'],
+    ['NIT', 'NIT 900123456-7', '900123456'],
+    ['cuenta', 'Cuenta de ahorros 123-456789-01', '456789'],
+    ['tarjeta', 'Pagó con 4111 1111 1111 1111', '1111'],
+    ['enlace', 'Mira https://vendix.com/r/abc', 'https'],
+  ])('oculta %s', (_what, text, secret) => expect(safeReply(text)).not.toContain(secret));
+
+  it('no toca plata, fechas ni pedidos', () => {
+    const text = 'Vendiste $12.500.000 el 2026-12-24 en 35 ventas; el pedido WA20261224001 vale $ 300.123.456.';
+    expect(safeReply(text)).toBe(text);
+  });
+
+  it('usa el formato de WhatsApp y recorta', () => {
+    expect(safeReply('## Ventas\n**$10**')).toBe('*Ventas*\n*$10*');
+    expect(safeReply('hola '.repeat(2000)).length).toBeLessThan(4000);
+  });
+});
+
+describe('herramientas de Vex por WhatsApp (S19)', () => {
+  const tool = (extra: object) => ({ readOnly: true, ...extra });
+
+  it('solo pasan las de lectura, aunque alguna de la lista cambie de tipo', () => {
+    const registry: Record<string, object> = {
+      get_sales_report: tool({}),
+      list_orders: tool({ requiresConfirmation: true }),
+      find_order: tool({ clientSide: true }),
+      get_order: { readOnly: false },
+      adjust_stock: tool({}),
+    };
+    expect(consultTools({ get: (name: string) => registry[name] } as unknown as AIToolRegistry)).toEqual([
+      'get_sales_report',
+    ]);
+  });
+
+  it('no incluye clientes, nómina ni cuentas', () => {
+    expect(CONSULT_TOOL_NAMES.join()).not.toMatch(/customer|payroll|employee|bank|endpoint|create|update|delete/);
+  });
+});
+
+describe('VendixWhatsappAssistantService', () => {
+  it('una consulta fija responde sin IA y con la tienda en el contexto', async () => {
+    const t = build();
+    const sent = await t.say('¿Cuánto vendí hoy?');
+    expect(t.answer).toHaveBeenCalledWith('sales', NORTE);
+    expect(t.askReadOnly).not.toHaveBeenCalled();
+    expect(sent).toMatchObject({ kind: 'ask:sales', body: 'cifras', store_id: 1, link_id: 7, user_id: 9 });
+  });
+
+  it('sin permiso no hay dato ni opción en el menú', async () => {
+    const t = build({ permissions: ['store:orders:read'] });
+    const sent = await t.say('¿Cuánto vendí hoy?');
+    expect(t.answer).not.toHaveBeenCalled();
+    expect(sent.body).toBe('No tienes permiso para ver «Ventas de hoy» en *Tienda Norte*.');
+    const titles = (await t.say('menú')).interactive.rows.map((row: { title: string }) => row.title);
+    expect(titles).toEqual(['Pedidos nuevos', 'Hablar con soporte']);
+  });
+
+  it('con varias tiendas pide elegir y confirma la elegida', async () => {
+    const t = build({ stores: [NORTE, SUR] });
+    const asked = await t.say('¿Cuánto vendí hoy?');
+    expect(asked.body).toBe('¿Qué tienda quieres consultar?');
+    expect(asked.interactive.rows.map((row: { id: string }) => row.id)).toEqual([CHOICE.store(1), CHOICE.store(2)]);
+    expect(t.answer).not.toHaveBeenCalled();
+
+    const chosen = await t.tap(CHOICE.store(1));
+    expect(chosen.body).toBe('Ahora consultas *Tienda Norte*.');
+    expect(t.updateMany).toHaveBeenCalledWith({ where: { id: 7, status: 'active' }, data: { active_store_id: 1 } });
+    expect((await t.say('tienda sur')).body).toBe('Ahora consultas *Tienda Sur*.');
+  });
+
+  it('un botón viejo de una tienda que ya no tiene no la abre', async () => {
+    const t = build({ stores: [NORTE] });
+    expect((await t.tap(CHOICE.store(2))).body).toBe('Ya no puedes consultar esa tienda. Elige otra.');
+    expect(t.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('si perdió la tienda que consultaba no salta sola a otra', async () => {
+    const t = build({ stores: [NORTE], active_store_id: 2 });
+    expect((await t.say('¿Cuánto vendí hoy?')).body).toBe('Ya no puedes consultar la tienda que tenías. Elige otra.');
+    expect(t.answer).not.toHaveBeenCalled();
+  });
+
+  it('reparte más de diez tiendas en páginas de Meta', async () => {
+    const stores = Array.from({ length: 23 }, (_, i) => ({ id: i + 1, name: `Tienda con un nombre muy largo ${i + 1}` }));
+    const t = build({ stores });
+    const ids: string[] = [];
+    let next = CHOICE.stores();
+    for (let page = 0; page < 3; page++) {
+      const { rows } = (await t.tap(next)).interactive;
+      expect(rows.length).toBeLessThanOrEqual(10);
+      for (const row of rows) expect(row.title.length).toBeLessThanOrEqual(24);
+      next = rows.at(-1).id;
+      ids.push(...rows.slice(0, -1).map((row: { id: string }) => row.id));
+    }
+    expect(new Set(ids).size).toBe(23);
+  });
+
+  it('lo demás va a Vex, solo con herramientas de consulta y en la tienda de la persona', async () => {
+    const t = build({ stores: [NORTE, SUR], active_store_id: 2 });
+    const sent = await t.say('¿Cuánto vendí ayer?');
+    expect(t.seen).toEqual([2]);
+    expect(t.askReadOnly.mock.calls[0][0].tools).toEqual([...CONSULT_TOOL_NAMES]);
+    expect(sent).toMatchObject({ kind: 'ask:vex', body: '*Tienda Sur*\nVendiste *$10.000* ayer.' });
+  });
+
+  it('un tema ajeno se rechaza y ofrece una persona de soporte', async () => {
+    const t = build();
+    t.askReadOnly.mockResolvedValue({ reply: 'Solo te ayudo con tu negocio.', out_of_scope: true });
+    const sent = await t.say('escríbeme un poema');
+    expect(sent.body).toBe('Solo te ayudo con tu negocio.');
+    expect(sent.interactive.buttons).toContainEqual({ id: CHOICE.support, title: 'Hablar con soporte' });
+    expect((await t.tap(CHOICE.support)).body).toContain('https://wa.me/');
+  });
+
+  it.each([
+    [ErrorCodes.AI_POOL_001, 'Llegaste al tope.', 'Llegaste al tope. El menú sigue funcionando.'],
+    [ErrorCodes.AI_AGENT_004, undefined, 'Vex está apagado en *Tienda Norte*.'],
+    [ErrorCodes.SUBSCRIPTION_005, undefined, 'El plan de *Tienda Norte*'],
+  ])('explica por qué Vex no responde (%#)', async (entry, detail, expected) => {
+    const t = build();
+    t.askReadOnly.mockRejectedValue(new VendixHttpException(entry, detail));
+    expect((await t.say('¿Cuánto vendí ayer?')).body).toContain(expected);
+  });
+
+  it('un error no deja a la persona sin respuesta ni le muestra el detalle', async () => {
+    const t = build();
+    t.askReadOnly.mockRejectedValue(new Error('connect ECONNREFUSED 10.0.0.1'));
+    expect((await t.say('¿Cuánto vendí ayer?')).body).toBe('No pude responder ahora. Intenta de nuevo en un momento.');
+  });
+
+  it('desconectada o sin tiendas no recibe nada', async () => {
+    for (const options of [{ linked: false }, { stores: [] }]) {
+      const t = build(options);
+      await t.say('¿Cuánto vendí hoy?');
+      expect(t.reply).not.toHaveBeenCalled();
+    }
+  });
+
+  it('un audio se responde como texto', async () => {
+    const t = build();
+    expect(await t.audio()).toMatchObject({ kind: 'ask:sales', body: 'cifras' });
+  });
+
+  it('sin voz en el plan o sin cupo no gasta en el audio', async () => {
+    const no_plan = build();
+    no_plan.canUseAIFeature.mockResolvedValue({ allowed: false });
+    expect((await no_plan.audio()).body).toBe('No puedo oír audios con tu plan. Escríbeme la pregunta.');
+    const no_quota = build();
+    no_quota.assertReadOnlyAccess.mockRejectedValue(new VendixHttpException(ErrorCodes.AI_POOL_001, 'Sin cupo.'));
+    expect((await no_quota.audio()).body).toBe('Sin cupo. El menú sigue funcionando.');
+    for (const t of [no_plan, no_quota]) {
+      expect(t.downloadAudio).not.toHaveBeenCalled();
+      expect(t.transcribe).not.toHaveBeenCalled();
+    }
+  });
+});

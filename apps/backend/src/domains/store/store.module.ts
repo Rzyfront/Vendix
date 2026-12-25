@@ -58,6 +58,7 @@ import { SchedulingModule } from './scheduling/scheduling.module';
 import { ProductOptionsModule } from './product-options/product-options.module';
 import { ReviewsModule } from './reviews/reviews.module';
 import { AIChatModule } from './ai-chat/ai-chat.module';
+import { VendixWhatsappAssistantModule } from './vendix-whatsapp-assistant/vendix-whatsapp-assistant.module';
 import { VexiModule } from './vexi/vexi.module';
 import { VexModule } from './vex/vex.module';
 import { DispatchNotesModule } from './dispatch-notes/dispatch-notes.module';
@@ -180,6 +181,8 @@ import { AiAgentMemoryModule } from './ai-agent-memory/ai-agent-memory.module';
     ProductOptionsModule,
     ReviewsModule,
     AIChatModule,
+    // QUI-1380: preguntas por el WhatsApp de Vendix.
+    VendixWhatsappAssistantModule,
     VexiModule,
     VexModule,
     DispatchNotesModule,

@@ -1278,6 +1278,7 @@ model stores {
   notification_subscriptions  notification_subscriptions[]
   push_subscriptions          push_subscriptions[]
   notification_deliveries     notification_deliveries[]
+  platform_whatsapp_links platform_whatsapp_links[]
   platform_whatsapp_link_codes platform_whatsapp_link_codes[]
   platform_whatsapp_messages platform_whatsapp_messages[]
   platform_whatsapp_preferences platform_whatsapp_preferences[]
@@ -6429,16 +6430,20 @@ model platform_whatsapp_links {
   /// `HH:MM`, hora de la tienda de cada aviso.
   quiet_start   String                             @default("21:00") @db.VarChar(5)
   quiet_end     String                             @default("07:00") @db.VarChar(5)
+  /// Tienda que consulta desde el chat; el acceso se revisa en cada mensaje.
+  active_store_id Int?
   last_used_at  DateTime                           @default(now()) @db.Timestamp(6)
   created_at    DateTime                           @default(now()) @db.Timestamp(6)
   updated_at    DateTime                           @default(now()) @updatedAt @db.Timestamp(6)
 
   user     users?                       @relation(fields: [user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  active_store stores? @relation(fields: [active_store_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   messages platform_whatsapp_messages[]
 
   @@index([user_id, status])
   @@index([phone, status])
   @@index([meta_user_id])
+  @@index([active_store_id])
 }
 
 /// Códigos de vinculación: solo la huella (sha256), 10 minutos, un uso.
@@ -6546,6 +6551,8 @@ model platform_whatsapp_store_settings {
   blocked       Boolean  @default(false)
   /// Tope propio de mensajes al mes; null = el general.
   monthly_limit Int?
+  /// Dueños y administradores pueden preguntar por esta tienda.
+  assistant_enabled Boolean @default(false)
   updated_by    Int?
   created_at    DateTime @default(now()) @db.Timestamp(6)
   updated_at    DateTime @default(now()) @updatedAt @db.Timestamp(6)

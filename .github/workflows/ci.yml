@@ -1194,6 +1194,7 @@ jobs:
         run: >-
           npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
           src/vendix-whatsapp/vendix-whatsapp.postgres.integration.spec.ts
+          src/domains/store/vendix-whatsapp-assistant/vendix-whatsapp-assistant.postgres.integration.spec.ts
       # Limpieza de fotos sin guardar: la consulta que decide qué se borra recorre
       # unas 50 columnas; solo la base real muestra si alguna da error.
       - name: Jest — limpieza de fotos sin guardar contra Postgres

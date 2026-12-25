@@ -39,6 +39,9 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- QUI-1380 consultas por WhatsApp (20270505110000) ---
+  'platform_whatsapp_links.active_store_id',
+  'platform_whatsapp_store_settings.assistant_enabled',
   // --- Vendix Print (20270427090000) ---
   // Cada impresión consulta las reglas: sin la migración da 500.
   'print_routes.printer_id',

@@ -22,13 +22,13 @@ export class VendixWhatsappWebhookService {
 
   /** Sin firma válida no se procesa nada, en ningún ambiente. */
   async ingest(payload: unknown, raw_body?: string | Buffer, signature?: string) {
-    const { app_secret, phone_number_id, waba_id } = await this.config.runtime();
+    const { app_secret, phone_number_id, waba_id, assistant_enabled } = await this.config.runtime();
     if (!app_secret || !phone_number_id || !raw_body || !signature) {
       throw new ForbiddenException('Firma Meta requerida');
     }
     const expected = `sha256=${createHmac('sha256', app_secret).update(raw_body).digest('hex')}`;
     if (!safeEqual(signature, expected)) throw new ForbiddenException('Firma Meta inválida');
-    await this.queue.enqueue(parseWebhook(payload, { phone_number_id, waba_id }));
+    await this.queue.enqueue(parseWebhook(payload, { phone_number_id, waba_id, assistant: assistant_enabled }));
     return { received: true };
   }
 }

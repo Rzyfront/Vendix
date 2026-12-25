@@ -16,6 +16,8 @@ import { StoredVendixWhatsappConfig, readStoredVendixWhatsappConfig } from './ve
 /** Configuración con los secretos descifrados en memoria. Nunca se registra. */
 export interface VendixWhatsappRuntime {
   enabled: boolean;
+  /** Interruptor general de las consultas por el chat. */
+  assistant_enabled: boolean;
   /** Tiene todo lo necesario para enviar y recibir. */
   configured: boolean;
   app_secret: string | null;
@@ -33,6 +35,7 @@ export interface VendixWhatsappRuntime {
 
 const PLAIN_FIELDS = [
   'enabled',
+  'assistant_enabled',
   'app_id',
   'waba_id',
   'phone_number_id',
@@ -63,6 +66,7 @@ export class VendixWhatsappConfigService {
     const access_token = this.decrypt(stored.access_token_encrypted);
     return {
       enabled: stored.enabled === true,
+      assistant_enabled: stored.assistant_enabled === true,
       configured: Boolean(
         app_secret &&
           verify_token &&
@@ -84,17 +88,12 @@ export class VendixWhatsappConfigService {
     };
   }
 
-  /** El canal funciona: configurado y con el interruptor general encendido. */
-  async isOn(): Promise<boolean> {
-    const runtime = await this.runtime();
-    return runtime.enabled && runtime.configured;
-  }
-
   async masked() {
     const stored = await readStoredVendixWhatsappConfig(this.prisma);
     const runtime = this.toRuntime(stored);
     return {
       enabled: runtime.enabled,
+      assistant_enabled: runtime.assistant_enabled,
       configured: runtime.configured,
       app_id: stored.app_id ?? null,
       waba_id: runtime.waba_id,
