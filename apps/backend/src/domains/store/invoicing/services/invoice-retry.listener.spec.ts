@@ -121,6 +121,42 @@ describe('InvoiceRetryListener', () => {
     );
   });
 
+  describe.each(['support_document', 'support_adjustment_note'])(
+    'un %s en proceso (QUI-1382)',
+    (invoice_type) => {
+      it.each([
+        ['accepted', 'markSuccess'],
+        ['rejected', 'markSuccess'],
+        ['not_received', 'markSuccess'],
+        ['in_process', 'markFailed'],
+      ] as const)('con respuesta %s solo consulta, nunca reenvía', async (outcome, closes) => {
+        const { listener, invoice_flow, retry_queue } = createListener({
+          prisma: {
+            invoices: {
+              findFirst: jest.fn().mockResolvedValue({
+                id: 55,
+                status: 'sent',
+                invoice_type,
+                invoice_number: 'DS100',
+              }),
+            },
+          },
+          invoice_flow: {
+            send: jest.fn(),
+            confirmSupportDocument: jest.fn().mockResolvedValue({ outcome }),
+          },
+        });
+
+        await listener.handleInvoiceRetry(event);
+
+        expect(invoice_flow.confirmSupportDocument).toHaveBeenCalledWith(55);
+        expect(invoice_flow.send).not.toHaveBeenCalled();
+        expect(retry_queue.markSuccess).toHaveBeenCalledTimes(closes === 'markSuccess' ? 1 : 0);
+        expect(retry_queue.markFailed).toHaveBeenCalledTimes(closes === 'markFailed' ? 1 : 0);
+      });
+    },
+  );
+
   it('closes the queue item without re-sending when the invoice is already accepted', async () => {
     const { listener, invoice_flow, retry_queue } = createListener({
       prisma: {

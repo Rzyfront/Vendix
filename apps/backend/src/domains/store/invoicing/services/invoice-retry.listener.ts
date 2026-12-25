@@ -104,6 +104,7 @@ export class InvoiceRetryListener {
           select: {
             id: true,
             status: true,
+            invoice_type: true,
             invoice_number: true,
             contingency_type: true,
           },
@@ -127,6 +128,28 @@ export class InvoiceRetryListener {
             `Invoice #${invoice.id} (${invoice.invoice_number}) already accepted; closing retry item #${event.retry_queue_id}`,
           );
           await this.retry_queue.markSuccess(event.retry_queue_id);
+          return;
+        }
+
+        // «En proceso»: la DIAN ya lo recibió. Solo se le pregunta, nunca se
+        // vuelve a enviar. Con respuesta definitiva se cierra el reintento: lo
+        // rechazado o no recibido lo reenvía la persona después de revisarlo.
+        if (
+          invoice.status === 'sent' &&
+          (invoice.invoice_type === 'support_document' ||
+            invoice.invoice_type === 'support_adjustment_note')
+        ) {
+          const { outcome } = await this.invoice_flow.confirmSupportDocument(
+            invoice.id,
+          );
+          if (outcome === 'in_process') {
+            await this.retry_queue.markFailed(
+              event.retry_queue_id,
+              'La DIAN aún no responde por este documento',
+            );
+          } else {
+            await this.retry_queue.markSuccess(event.retry_queue_id);
+          }
           return;
         }
 
