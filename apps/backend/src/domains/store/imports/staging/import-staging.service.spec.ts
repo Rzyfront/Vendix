@@ -718,6 +718,22 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     expect(products.tables[0].handoff_url).toBeUndefined();
   });
 
+  it('un XML recibido no se carga con «Cargar»: sale con «Registrar en Documentos recibidos» solo para quien puede (u3-18)', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)]);
+    Object.assign(w.db.rows('import_tables', { id: tableId })[0], { target_key: 'received_documents_xml', movement: 'create' });
+    rowsOf(w, tableId).forEach((row) => (row.action = 'skip'));
+    const author = { ...AUTHOR, permissions: [...AUTHOR.permissions, 'invoicing:received:import'] };
+    const mine = await asUser(author, async () => w.view.view(await w.access.reload(run)));
+    expect(mine.tables[0].received_document).toEqual({ status: 'pending', action: 'register' });
+    expect(mine.confirm_mode).toBe('save_only');
+    const other = await asUser(COLLEAGUE, async () => w.view.view(await w.access.visible(run.public_id)));
+    expect(other.tables[0].received_document).toEqual({ status: 'pending', action: null });
+    Object.assign(w.db.rows('import_tables', { id: tableId })[0], { target_key: 'products', movement: 'upsert' });
+    const products = await asUser(author, async () => w.view.view(await w.access.reload(run)));
+    expect(products.tables[0].received_document).toBeUndefined();
+  });
+
   it('confirmar, extender y continuar por otro usuario responden 403 IMPORT_RUN_AUTHOR_ONLY', async () => {
     const w = build();
     const { run } = await analyzed(w, AUTHOR, [productRow(1)]);
