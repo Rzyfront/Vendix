@@ -30,18 +30,26 @@
   color: var(--color-text-primary);
 }
 
-.canvas-controls {
+// El buscador y el control de acercamiento son dos barras gemelas, una en cada
+// esquina. El alto y el ancho del buscador salen del control ya dibujado.
+.canvas-controls,
+app-table-floor-search {
+  --floor-bar-side: 16px;
+  --floor-bar-shadow: 0 8px 18px -10px rgba(15, 23, 42, 0.3);
   position: absolute;
   top: 16px;
-  right: 16px;
+  border-radius: 13px;
+  background: var(--color-surface, #fff);
+  box-shadow: 0 0 0 1px var(--color-border, rgba(15, 23, 42, 0.07)), var(--floor-bar-shadow);
+}
+
+.canvas-controls {
+  right: var(--floor-bar-side);
   z-index: 5;
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
   padding: 0.125rem 0.25rem;
-  border-radius: 13px;
-  background: var(--color-surface, #fff);
-  box-shadow: 0 0 0 1px var(--color-border, rgba(15, 23, 42, 0.07)), 0 8px 18px -10px rgba(15, 23, 42, 0.3);
 
   .zoom-indicator {
     min-width: 3rem;
@@ -54,7 +62,11 @@
 }
 
 @container floor (max-width: 599px) {
-  .canvas-controls { top: 12px; right: 10px; }
+  .canvas-controls,
+  app-table-floor-search { --floor-bar-side: 10px; top: 12px; }
+}
+
+@container floor (max-width: 479px) {
   // Abierto, el buscador ocupa todo el ancho.
   app-table-floor-search.is-open ~ .canvas-controls { visibility: hidden; }
 }
