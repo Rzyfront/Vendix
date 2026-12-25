@@ -253,6 +253,14 @@ describe('OrderRefundModalComponent — ¿Qué hacemos con esta devolución? (QU
     expect(find('return-choice-refund')!.disabled).toBeFalse();
   });
 
+  it('lo que no se ha entregado no puede «no volver» al devolver todo su dinero', async () => {
+    const modal = await reach([line({ is_delivered: false })]);
+    await tap('return-choice-store_credit');
+    expect(find('return-product-no_return')!.disabled).toBeTrue();
+    await tap('return-product-restock');
+    expect(modal.canAdvance()).toBeTrue();
+  });
+
   it('una decisión por producto: el dinero, el saldo a favor y lo repuesto van en un solo envío', async () => {
     const modal = await reach([line(), line({ order_item_id: 2 }), line({ order_item_id: 3 })]);
     await tap('return-per-product');

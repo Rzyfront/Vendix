@@ -425,6 +425,13 @@ export class ReturnDecisionService {
       const moved = isMoneyDecision(input.decision)
         ? null
         : await this.moveGoods(tx, order, line!, input, by_note, dto.reason, user_id, after);
+      // El reembolso puede cambiarla: lo que no salió de la tienda vuelve a la venta.
+      const applied = isMoneyDecision(input.decision)
+        ? order.refunds
+            .find((refund) => refund.id === refund_id)
+            ?.refund_items.find((item) => item.order_item_id === input.order_item_id)
+        : undefined;
+      const inventory_action = applied?.inventory_action ?? input.inventory_action;
       const row = await tx.order_return_decisions.create({
         data: {
           store_id: order.store_id,
@@ -438,8 +445,10 @@ export class ReturnDecisionService {
           quantity: input.quantity,
           reason: dto.reason,
           notes: dto.notes ?? null,
-          inventory_action: input.inventory_action,
-          location_id: input.inventory_action === 'no_return' ? null : (moved?.location_id ?? input.location_id ?? null),
+          inventory_action,
+          location_id: inventory_action === 'no_return'
+            ? null
+            : (moved?.location_id ?? applied?.location_id ?? input.location_id ?? null),
           returned_cost: moved?.returned_cost ?? 0,
           returned_serials: moved?.returned_serials ?? null,
           decided_by_user_id: user_id,

@@ -70,6 +70,12 @@ describe('resolve_return (QUI-1402)', () => {
     expect(await preview(decide({ decision: 'replace', replace_later: true }))).toMatchObject({ status: 'ok' });
   });
 
+  it('lo que vuelve a la venta cuenta como existencia para reponer', async () => {
+    const { preview } = build({ replaceable: 0 });
+    const swap = decide({ decision: 'replace', inventory_action: 'restock' });
+    expect(await preview(swap)).toMatchObject({ status: 'ok' });
+  });
+
   it('un producto con serial pide cuál se entrega y muestra su número', async () => {
     const { preview } = build({ is_serialized: true, serials_per_unit: 1, available_serials: [{ id: 40, serial_number: 'SN-40' }] });
     expect((await preview(decide({ decision: 'replace' }))).message).toContain('40: SN-40');

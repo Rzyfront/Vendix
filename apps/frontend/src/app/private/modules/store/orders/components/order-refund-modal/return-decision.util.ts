@@ -80,9 +80,12 @@ export function blockedChoice(
     : null;
 }
 
-export const blockedAction = (item: ReturnItemState, action: InventoryAction): boolean =>
-  action !== 'no_return' &&
-  ((item.isPart === true && !item.limits.is_delivered) || item.quantity > returnableOf(item));
+export function blockedAction(item: ReturnItemState, action: InventoryAction): boolean {
+  const is_back = item.quantity > returnableOf(item);
+  if (action !== 'no_return') return is_back || (item.isPart === true && !item.limits.is_delivered);
+  // Devolver todo el dinero de lo que no ha salido lo deja en la tienda: no puede «no volver».
+  return !item.limits.is_delivered && !item.isPart && !item.isPreparedDish && !is_back;
+}
 
 /** No alcanza para reponer ahora. Lo que vuelve a la venta cuenta como existencia. */
 export function isShort(item: ReturnItemState): boolean {

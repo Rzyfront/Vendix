@@ -771,8 +771,15 @@ describe('FinancialAnalyticsService', () => {
       expect(result.bottom_line.net_profit).toBe(0);
     });
 
-    it('QUI-1402: lo repuesto suma al costo y lo que volvió sin devolver dinero lo baja', async () => {
+    it('QUI-1402: lo repuesto suma al costo y lo que volvió lo baja; en caja, según lo pagado', async () => {
       mockSql(60000);
+      const sql = prisma.$queryRaw.getMockImplementation();
+      // Volvieron 300 y el pedido está pagado a la mitad.
+      prisma.$queryRaw.mockImplementation((...args: unknown[]) =>
+        /AS returned_cogs/.test(sqlOf(args))
+          ? Promise.resolve([{ income: 100000, cogs: 60000, returned_cogs: 150 }])
+          : sql(...args),
+      );
       prisma.order_return_decisions.aggregate.mockImplementation(({ where }) =>
         Promise.resolve({
           _sum: where.replacement_at ? { replacement_cost: 900 } : { returned_cost: 300 },
@@ -784,7 +791,7 @@ describe('FinancialAnalyticsService', () => {
       expect(result.costs.return_decision_cogs).toBe(600);
       expect(result.costs.cost_of_goods_sold).toBe(600);
       expect(result.bottom_line.net_profit).toBe(-600);
-      expect(result.cash.net_profit).toBe(-600);
+      expect(result.cash.net_profit).toBe(-750);
     });
 
     it('merma o sin devolución: el costo se queda (no hay reversa)', async () => {

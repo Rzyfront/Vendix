@@ -1077,6 +1077,7 @@ export class FinancialAnalyticsService {
     income: number;
     passthroughTax: number;
     cogs: number;
+    returnedCogs: number;
     coverage: CostCoverage;
     orderCount: number;
   }> {
@@ -1097,11 +1098,23 @@ export class FinancialAnalyticsService {
         AND r.order_effect = 'owed'
         AND COALESCE(r.processed_at, r.requested_at, r.created_at) <= ${endDate}`;
 
+    // QUI-1402 — goods back on the shelf without giving their money back.
+    const returnedGoods = Prisma.sql`
+      SELECT d.order_id, d.returned_cost, d.created_at AS at,
+        CASE WHEN d.replacement_status = 'delivered' THEN d.replacement_at END AS replaced_at
+      FROM order_return_decisions d
+      INNER JOIN orders o ON o.id = d.order_id
+      WHERE o.store_id = ${storeId}
+        AND o.state IN (${sqlStateList(REVENUE_STATES)})
+        AND d.returned_cost > 0
+        AND d.created_at <= ${endDate}`;
+
     const rows = await (this.prisma.withoutScope() as any).$queryRaw<
       Array<{
         income: unknown;
         passthrough_tax: unknown;
         cogs: unknown;
+        returned_cogs: unknown;
         units: unknown;
         units_without_cost: unknown;
         order_count: unknown;
@@ -1120,6 +1133,11 @@ export class FinancialAnalyticsService {
         SELECT owed.order_id
         FROM (${owedAgain}) owed
         WHERE owed.at >= ${startDate}
+        UNION
+        SELECT goods.order_id
+        FROM (${returnedGoods}) goods
+        WHERE goods.at >= ${startDate}
+          OR (goods.replaced_at >= ${startDate} AND goods.replaced_at <= ${endDate})
       ),
       movements AS (
         -- QUI-576: lo que SALDÓ cada pago = cobrado (amount, neto) + la
@@ -1148,6 +1166,10 @@ export class FinancialAnalyticsService {
         -- QUI-1397: lo devuelto que el cliente volvió a deber ya no paga la venta.
         SELECT owed.order_id, owed.at, 0, -owed.amount, 0
         FROM (${owedAgain}) owed
+        UNION ALL
+        -- QUI-1402: sin mover dinero, para que cuente también el pedido sin pagos.
+        SELECT goods.order_id, goods.at, 0, 0, 0
+        FROM (${returnedGoods}) goods
       ),
       paid_per_order AS (
         SELECT order_id,
@@ -1215,10 +1237,8 @@ export class FinancialAnalyticsService {
         SELECT
           ppo.paid_in_window,
           ppo.payments_in_window,
-          COALESCE(
-            GREATEST(LEAST(ppo.paid_to_date / sale.total, 1), 0)
-              - GREATEST(LEAST(ppo.paid_before / sale.total, 1), 0),
-          0) AS pay_ratio,
+          paid.to_date - paid.before AS pay_ratio,
+          COALESCE(back.cogs, 0) AS returned_cogs,
           -- The freight tax (IVA/INC of a taxed shipping rate) lives on the
           -- order, not in order_item_taxes: it is passthrough money too.
           COALESCE(ot.passthrough_tax, 0)
@@ -1237,11 +1257,30 @@ export class FinancialAnalyticsService {
         CROSS JOIN LATERAL (
           SELECT NULLIF(o.grand_total + COALESCE(cr.amount, 0), 0) + COALESCE(rd.amount, 0) AS total
         ) sale
+        CROSS JOIN LATERAL (
+          SELECT
+            COALESCE(GREATEST(LEAST(ppo.paid_to_date / sale.total, 1), 0), 0) AS to_date,
+            COALESCE(GREATEST(LEAST(ppo.paid_before / sale.total, 1), 0), 0) AS before
+        ) paid
+        CROSS JOIN LATERAL (
+          -- QUI-1402: el costo de la venta entra según lo pagado; el de lo que volvió
+          -- sale igual, y lo que falta cuando el cliente termine de pagar. Si ya se
+          -- repuso sale completo: compensa la unidad que se entregó en su lugar.
+          SELECT
+            SUM(goods.returned_cost
+              * CASE WHEN goods.replaced_at <= ${endDate} THEN 1 ELSE paid.to_date END)
+            - COALESCE(SUM(goods.returned_cost
+              * CASE WHEN goods.replaced_at < ${startDate} THEN 1 ELSE paid.before END)
+              FILTER (WHERE goods.at < ${startDate}), 0) AS cogs
+          FROM (${returnedGoods}) goods
+          WHERE goods.order_id = ppo.order_id
+        ) back
       )
       SELECT
         COALESCE(SUM(paid_in_window), 0) AS income,
         COALESCE(SUM(passthrough_tax * pay_ratio), 0) AS passthrough_tax,
         COALESCE(SUM(cogs * pay_ratio), 0) AS cogs,
+        COALESCE(SUM(returned_cogs), 0) AS returned_cogs,
         COALESCE(SUM(units * pay_ratio), 0) AS units,
         COALESCE(SUM(units_without_cost * pay_ratio), 0) AS units_without_cost,
         COUNT(*) FILTER (WHERE payments_in_window > 0) AS order_count
@@ -1253,6 +1292,7 @@ export class FinancialAnalyticsService {
       income: Number(row?.income ?? 0),
       passthroughTax: Number(row?.passthrough_tax ?? 0),
       cogs: Number(row?.cogs ?? 0),
+      returnedCogs: Number(row?.returned_cogs ?? 0),
       coverage: buildCostCoverage(
         Number(row?.units ?? 0),
         Number(row?.units_without_cost ?? 0),
@@ -1426,8 +1466,12 @@ export class FinancialAnalyticsService {
    * QUI-1402 — cost of the returns settled without giving the units' money back: what left
    * as a replacement minus what came back sellable. Each part counts on the day its journal
    * entry is posted (delivery / decision). Same order states as {@link aggregateCogs}.
+   * The cash basis takes `returned` from {@link aggregateCashIncome}, on the paid ratio.
    */
-  private async aggregateReturnDecisionCogs(start: Date, end: Date): Promise<number> {
+  private async aggregateReturnDecisionCogs(
+    start: Date,
+    end: Date,
+  ): Promise<{ delivered: number; returned: number }> {
     const orders = { state: { in: [...REVENUE_STATES] } };
     const window = { gte: start, lte: end };
     const [delivered, returned] = await Promise.all([
@@ -1440,7 +1484,10 @@ export class FinancialAnalyticsService {
         _sum: { returned_cost: true },
       }),
     ]);
-    return Number(delivered._sum.replacement_cost ?? 0) - Number(returned._sum.returned_cost ?? 0);
+    return {
+      delivered: Number(delivered._sum.replacement_cost ?? 0),
+      returned: Number(returned._sum.returned_cost ?? 0),
+    };
   }
 
   /**
@@ -1850,8 +1897,8 @@ export class FinancialAnalyticsService {
       expenseCashAccumulated,
       restockedCogsCash,
       previousRestockedCogsCash,
-      decisionCogs,
-      previousDecisionCogs,
+      decisionCosts,
+      previousDecisionCosts,
     ] = await Promise.all([
       this.aggregatePendingRefunds(storeId, startDate, endDate),
       this.aggregateExpenseCashOut(startDate, endDate),
@@ -1882,7 +1929,8 @@ export class FinancialAnalyticsService {
     const cashTax = cashCurrent.passthroughTax;
     const cashIncomeWithoutTax = cashIncome - cashTax;
     // QUI-1056: merchandise a refund put back on the shelf is not a cost.
-    const cashCogs = cashCurrent.cogs - restockedCogsCash + decisionCogs;
+    const cashCogs =
+      cashCurrent.cogs - restockedCogsCash + decisionCosts.delivered - cashCurrent.returnedCogs;
     // Refunds are netted OUT of profit (money handed back is not earnings) but
     // their own tax portion went back too, so only the net-of-tax part reduces it.
     const refundNetOfTax = refundCashCurrent.amount - refundCashCurrent.tax;
@@ -1914,7 +1962,10 @@ export class FinancialAnalyticsService {
     const previousCashProfit =
       cashPrevious.income -
       cashPrevious.passthroughTax -
-      (cashPrevious.cogs - previousRestockedCogsCash + previousDecisionCogs) -
+      (cashPrevious.cogs -
+        previousRestockedCogsCash +
+        previousDecisionCosts.delivered -
+        cashPrevious.returnedCogs) -
       previousRefundNetOfTax;
     const previousCashBalance =
       cashPrevious.income - refundCashPrevious.amount - expenseCashPrevious;
@@ -1948,6 +1999,7 @@ export class FinancialAnalyticsService {
     // only — write_off / no_return stay a cost), in the same period the refund
     // nets the revenue, so a sold + refunded + restocked order closes to zero.
     const grossCOGS = cogsResult.cogs;
+    const decisionCogs = decisionCosts.delivered - decisionCosts.returned;
     const totalCOGS = grossCOGS - restockedCogs + decisionCogs;
     const refundAmount = Number(refundAggregates._sum.amount || 0);
     const refundSubtotal = Number(refundAggregates._sum.subtotal_refund || 0);

@@ -153,7 +153,9 @@ export function createReturnDecisionTool(deps: {
         return { error: `«${name}» lleva serial: pregúntale cuáles ${own} son de esta devolución y pásalos en returned_serial_ids. El cliente tiene: ${has}.` };
       }
       if (item.decision === 'replace' && !item.replace_later) {
-        const problem = goodsProblem(name, line, item.quantity, item.replacement_serial_ids);
+        // Lo que vuelve a la venta cuenta como existencia, igual que en la pantalla.
+        const back = item.inventory_action === 'restock' && !line.is_serialized ? item.quantity : 0;
+        const problem = goodsProblem(name, line, item.quantity, item.replacement_serial_ids, back);
         if (problem) return { error: problem };
       }
     }
@@ -168,8 +170,9 @@ export function createReturnDecisionTool(deps: {
     line: ReturnLineOptions,
     quantity: number,
     serial_ids: number[] | undefined,
+    back = 0,
   ): string | null {
-    if (line.replaceable !== null && quantity > line.replaceable) {
+    if (line.replaceable !== null && quantity > line.replaceable + back) {
       return `No hay existencias para reponer «${name}» (hay ${line.replaceable}). Pregúntale si prefiere otra opción o reponerlo cuando llegue (replace_later).`;
     }
     const needed = line.serials_per_unit * quantity;

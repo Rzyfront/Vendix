@@ -34,7 +34,7 @@ import {
   ROUTE_DRIVER_PREVAILS_HINT,
 } from '../../utils/dispatch-shipping.util';
 import { DispatchNotesService } from '../../services/dispatch-notes.service';
-import { receiptInProgressMessage, voidBlockedMessage } from '../../utils/receipt-in-progress.util';
+import { receiveBlockedMessage, voidBlockedMessage } from '../../utils/receipt-in-progress.util';
 import {
   STATUS_LABELS,
   STATUS_COLORS,
@@ -717,7 +717,7 @@ export class DispatchNoteListComponent {
         },
         error: (err) =>
           this.toastService.error(
-            receiptInProgressMessage(err) ?? 'Error al recibir la remisión',
+            receiveBlockedMessage(err) ?? 'Error al recibir la remisión',
           ),
       });
   }

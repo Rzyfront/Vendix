@@ -822,7 +822,75 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
     });
   });
 
+  describe('Ganancias por dinero cobrado cuando el cliente todavía debe', () => {
+    const analytics = new FinancialAnalyticsService(
+      prisma, { get: async () => undefined, set: async () => undefined } as any,
+    );
+    const cashProfit = async (shop: Shop, month: number) =>
+      (await as(shop, () =>
+        analytics.getProfitLossSummary({
+          date_from: `2025-${month}-01`, date_to: `2025-${month}-30`,
+        } as any),
+      )).cash.net_profit;
+    const november = new Date('2025-11-20T15:00:00Z');
+    const december = new Date('2025-12-05T15:00:00Z');
+
+    it('pagado, vuelve una parte del dinero y la sigue debiendo: gana solo lo que quedó', async () => {
+      const shop = await openShop();
+      const sale = await sell(shop, [{ product_id: await addProduct(shop), extra: { cost_price: 600 } }]);
+      await decide(sale, [line(sale.items[0], 'partial_refund', 'restock')], {
+        partial: { amount: 400, refund_method: 'cash', order_effect: 'owed', expected_paid: 1000 },
+      });
+      await db.payments.updateMany({ where: { order_id: sale.id }, data: { paid_at: november } });
+      await db.refunds.updateMany({
+        where: { order_id: sale.id }, data: { processed_at: november, created_at: november },
+      });
+      await db.order_return_decisions.updateMany({
+        where: { order_id: sale.id }, data: { created_at: november },
+      });
+      expect(await cashProfit(shop, 11)).toBe(600);
+    });
+
+    it('a crédito sin abonos no hay ganancia hasta que el cliente paga', async () => {
+      const shop = await openShop();
+      const sale = await sell(shop, [{ product_id: await addProduct(shop), extra: { cost_price: 600 } }], { paid: 0 });
+      await decide(sale, [line(sale.items[0], 'customer_assumes', 'restock')]);
+      await db.order_return_decisions.updateMany({
+        where: { order_id: sale.id }, data: { created_at: november },
+      });
+      expect(await cashProfit(shop, 11)).toBe(0);
+      await db.payments.create({
+        data: {
+          order_id: sale.id, amount: 1000, currency: 'COP', state: 'succeeded', paid_at: december,
+        },
+      });
+      expect([await cashProfit(shop, 11), await cashProfit(shop, 12)]).toEqual([0, 1000]);
+    });
+
+    it('a crédito, cambiar uno por otro igual no da pérdida ni ganancia', async () => {
+      const shop = await openShop();
+      const sale = await sell(shop, [{ product_id: await addProduct(shop), extra: { cost_price: 600 } }], { paid: 0 });
+      await decide(sale, [line(sale.items[0], 'replace', 'restock')]);
+      // Volvió en noviembre y la reposición se entregó en diciembre.
+      await db.order_return_decisions.updateMany({
+        where: { order_id: sale.id }, data: { created_at: november, replacement_at: december },
+      });
+      expect([await cashProfit(shop, 11), await cashProfit(shop, 12)]).toEqual([0, 0]);
+    });
+  });
+
   describe('Dinero que falla o espera', () => {
+    it('lo que no se había entregado queda como vuelto a la venta, no como «no volvió»', async () => {
+      const shop = await openShop();
+      const sale = await sell(shop, [{ product_id: await addProduct(shop) }], {
+        deliver: false, state: 'processing',
+      });
+      await decide(sale, [line(sale.items[0], 'refund', 'no_return')], { money: cash });
+      const [row] = await rowsOf(sale);
+      expect(row).toMatchObject({ decision: 'refund', inventory_action: 'restock' });
+      expect(row.location_id).toBe(shop.locationId);
+    });
+
     it('si el saldo a favor falla después del dinero, lo dice, también al repetir el envío', async () => {
       const shop = await openShop();
       const ids = [await addProduct(shop), await addProduct(shop)];
