@@ -167,8 +167,12 @@ export class ImportsController {
   @HttpCode(HttpStatus.OK)
   @Permissions(IMPORT_PERMISSIONS.use)
   async confirm(@Param('public_id') publicId: string, @Body() dto: ConfirmImportRunDto) {
-    await this.split?.assertConfirmOrder(publicId, dto?.revision);
-    return this.responseService.success(await this.lifecycle.confirm(publicId, dto), 'Importación confirmada');
+    // Part 2 of «Dividir»: resolving its relations again moved the revision the person confirms.
+    const revision = await this.split?.assertConfirmOrder(publicId, dto?.revision);
+    return this.responseService.success(
+      await this.lifecycle.confirm(publicId, revision === undefined ? dto : { ...dto, revision }),
+      'Importación confirmada',
+    );
   }
 
   @ApiOperation({ summary: 'Guardar el borrador 2 días más (una vez)' })
