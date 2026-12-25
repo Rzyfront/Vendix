@@ -4,6 +4,7 @@ import { ErrorCodes } from '../../common/errors';
 import { AIToolRegistry, holdsToolPermissions, toolAccessProblem } from './ai-tool-registry';
 import { createApiBridgeTools } from './bridge/api-bridge.tools';
 import { createAiToolboxTools } from './domains/ai-toolbox.tools';
+import { importVexEnabled } from './domains/import.tools';
 import { uiTools } from './domains/ui.tools';
 import type { RegisteredTool } from './interfaces/tool.interface';
 import { collectToolCatalog, inertDeps } from './tool-catalog.test-helper';
@@ -273,8 +274,10 @@ describe('T13 role gate — the whole tool catalog', () => {
     const visible = registry.getAvailableDefinitions([]).map((d) => d.function.name).sort();
     expect(visible).toEqual(staffPublic);
     const every = [...new Set(catalog.flatMap((c) => c.tool.requiredPermissions ?? []))];
+    // The importer tools are hidden from every role until its delivery (O5).
+    const hidden = (t: RegisteredTool) => t.domain === 'storefront' || (t.domain === 'imports' && !importVexEnabled());
     expect(registry.getAvailableDefinitions(every)).toHaveLength(
-      registry.getAll().filter((t) => t.domain !== 'storefront').length,
+      registry.getAll().filter((t) => !hidden(t)).length,
     );
     expect(registry.getDeniedPermissions(every)).toEqual([]);
   });
