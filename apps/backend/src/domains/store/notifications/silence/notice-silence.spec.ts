@@ -6,6 +6,7 @@ import { NoticeSilenceService } from './notice-silence.service';
 import {
   ALWAYS_DELIVERED_NOTICE_TYPES,
   FACTORY_QUIET,
+  HELD_BY_SILENCE,
   NoticeSilence,
   QuietSchedule,
   SilenceChannel,
@@ -157,8 +158,13 @@ describe('QUI-1395 · NoticeSilenceService', () => {
       return Object.entries(saved).map(([user_id, silence]) => ({ user_id: Number(user_id), silence }));
     });
     const findUnique = jest.fn().mockResolvedValue({ timezone: BOGOTA, store_settings: null });
-    const service = new NoticeSilenceService({ $queryRaw, stores: { findUnique } } as never);
-    return { service, $queryRaw, findUnique };
+    const createMany = jest.fn().mockResolvedValue({ count: 1 });
+    const service = new NoticeSilenceService({
+      $queryRaw,
+      stores: { findUnique },
+      notification_deliveries: { createMany },
+    } as never);
+    return { service, $queryRaw, findUnique, createMany };
   }
 
   it('solo silencia a quien lo pidió', async () => {
@@ -189,6 +195,37 @@ describe('QUI-1395 · NoticeSilenceService', () => {
     expect($queryRaw).toHaveBeenCalledTimes(1);
     const critical = { ...event, type: 'auto_renew_charge_failed' };
     expect(await service.hush(10, 5, critical)).toBe(critical);
+  });
+
+  describe('correo de un emisor con envío propio', () => {
+    const notice = { store_id: 10, user_id: 5, type: 'workflow_task' as const, dedupe_key: 'workflow_outbox:70' };
+    const email = { subject: 'Aprobar', html: '<p>Hola</p>', text: 'Hola' };
+
+    it('en silencio queda en la cola hasta el final', async () => {
+      const { service, createMany } = build({ 5: { quiet: quiet() } });
+      expect(await service.holdEmail(notice, email, NOW)).toBe(true);
+      expect(createMany).toHaveBeenCalledWith({
+        data: [
+          {
+            ...notice,
+            channel: 'email',
+            next_attempt_at: bogota('2027-01-02T07:00:00'),
+            error: HELD_BY_SILENCE,
+            payload: { title: 'Aprobar', body: '', url: null, flow_key: null, email },
+          },
+        ],
+        skipDuplicates: true,
+      });
+    });
+
+    it('sin silencio, o si no se puede guardar, sale ya', async () => {
+      const free = build();
+      expect(await free.service.holdEmail(notice, email, NOW)).toBe(false);
+      expect(free.createMany).not.toHaveBeenCalled();
+      const broken = build({ 5: { quiet: quiet() } });
+      broken.createMany.mockRejectedValue(new Error('db'));
+      expect(await broken.service.holdEmail(notice, email, NOW)).toBe(false);
+    });
   });
 
   it('sin silencio el aviso en vivo pasa igual', async () => {

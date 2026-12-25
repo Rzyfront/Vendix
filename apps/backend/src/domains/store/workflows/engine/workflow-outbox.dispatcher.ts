@@ -589,6 +589,7 @@ export class WorkflowOutboxDispatcher {
       if (delivered.email.includes(userId)) continue;
       const result = await this.mailer.send({
         storeId: row.store_id,
+        outboxId: row.id,
         userId,
         instanceId: instance.id,
         subject,

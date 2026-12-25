@@ -89,12 +89,14 @@ describe('MyNoticeRulesComponent (QUI-1395)', () => {
   });
 
   it('pausa, dice hasta cuándo y reanuda', () => {
-    render();
+    const component = render();
+    expect(component.quietOn()).toBeFalse();
     const tomorrow = new Date(Date.now() + 24 * 3_600_000).toISOString();
     api.pause.and.returnValue(of(rules({ paused_until: tomorrow })));
     click(button('Hasta mañana'));
     expect(api.pause).toHaveBeenCalledOnceWith('tomorrow');
     expect(text()).toContain('En pausa hasta mañana,');
+    expect(component.quietOn()).toBeTrue();
     api.pause.and.returnValue(of(rules()));
     click(button('Reanudar'));
     expect(api.pause).toHaveBeenCalledWith(null);
@@ -160,6 +162,27 @@ describe('MyNoticeRulesComponent (QUI-1395)', () => {
     fixture.detectChanges();
     expect(text()).toContain('Volumen (55 %)');
     expect(localStorage.getItem('vendix_notice_sound:8')).toBeNull();
+  });
+
+  it('lo que cambia otra pestaña de este equipo se aplica en esta', () => {
+    render();
+    const raw = '{"enabled":false,"volume":null,"sound_id":null}';
+    localStorage.setItem(SOUND_KEY, raw);
+    window.dispatchEvent(new StorageEvent('storage', { key: 'otra' }));
+    fixture.detectChanges();
+    expect(text()).toContain('Volumen');
+    window.dispatchEvent(new StorageEvent('storage', { key: SOUND_KEY, newValue: raw }));
+    fixture.detectChanges();
+    expect(text()).not.toContain('Volumen');
+  });
+
+  it('sin tono general en la tienda, dice por qué no se puede elegir', () => {
+    render();
+    expect(text()).not.toContain('no tiene un tono general');
+    store.set({ sound_muted: false, sound_id: null, sound_volume: 55 });
+    fixture.detectChanges();
+    expect(text()).toContain('Tu tienda no tiene un tono general');
+    expect(button('Escuchar')).toBeUndefined();
   });
 
   it('si la tienda apagó el sonido, lo dice y no ofrece ajustes', () => {

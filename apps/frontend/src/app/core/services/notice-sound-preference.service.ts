@@ -1,4 +1,4 @@
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 
 import { AuthFacade } from '../store/auth/auth.facade';
 
@@ -41,7 +41,7 @@ export function readNoticeSound(raw: string | null): NoticeSoundPreference {
 @Injectable({ providedIn: 'root' })
 export class NoticeSoundPreferenceService {
   private readonly auth = inject(AuthFacade);
-  /** Bumped on every save: `localStorage` is not reactive. */
+  /** Bumped on every save, here or in another tab: `localStorage` is not reactive. */
   private readonly saved = signal(0);
 
   private readonly key = computed(() => {
@@ -59,6 +59,15 @@ export class NoticeSoundPreferenceService {
     const { enabled, volume, sound_id } = this.current();
     return enabled && volume === null && sound_id === null;
   });
+
+  constructor() {
+    // `storage` only fires in the other tabs of the device; without key, all was cleared.
+    const refresh = ({ key }: StorageEvent) => {
+      if (key === null || key === this.key()) this.saved.update((count) => count + 1);
+    };
+    window.addEventListener('storage', refresh);
+    inject(DestroyRef).onDestroy(() => window.removeEventListener('storage', refresh));
+  }
 
   update(change: Partial<NoticeSoundPreference>): void {
     const key = this.key();

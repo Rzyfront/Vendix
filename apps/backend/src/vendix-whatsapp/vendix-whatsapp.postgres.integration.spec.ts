@@ -915,6 +915,26 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
       expect(notices()).toHaveLength(1);
     });
 
+    it('el correo propio de Flujos espera una sola vez y queda listo al reanudar', async () => {
+      await silence.pause(laura, store, 'tomorrow');
+      const hold = () =>
+        silence.holdEmail(
+          { store_id: store, user_id: laura, type: 'workflow_task', dedupe_key: 'workflow_outbox:1' },
+          { subject: 'Aprobar', html: '<p>Hola</p>', text: 'Hola' },
+        );
+      expect(await hold()).toBe(true);
+      expect(await hold()).toBe(true);
+      const mails = () => db.notification_deliveries.findMany({ where: { user_id: laura, channel: 'email' } });
+      const waiting = await mails();
+      expect(waiting).toHaveLength(1);
+      expect(waiting[0]).toMatchObject({ status: 'pending', attempts: 0, error: HELD_BY_SILENCE });
+      expect(waiting[0].next_attempt_at.getTime()).toBeGreaterThan(Date.now());
+
+      await silence.pause(laura, store, null);
+      expect((await mails())[0].next_attempt_at.getTime()).toBeLessThanOrEqual(Date.now());
+      expect(await hold()).toBe(false);
+    });
+
     it('sin confirmación de Meta no se repite; un rechazo temporal sí, y no gasta cupo', async () => {
       await connect(laura, newPhone());
       await wants(laura);

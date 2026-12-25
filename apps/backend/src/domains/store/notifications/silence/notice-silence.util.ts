@@ -11,6 +11,13 @@ export const NOTICE_SILENCE_CONFIG_KEY = 'notice_silence';
 /** Marca (`error`) de una entrega que espera el fin del silencio. */
 export const HELD_BY_SILENCE = 'Horario sin mensajes';
 
+/** Correo ya armado por un emisor con envío propio (Flujos, recordatorios). */
+export interface ReadyEmail {
+  subject: string;
+  html: string;
+  text: string;
+}
+
 /**
  * Avisos que nunca se silencian: la cuenta o la tienda puede quedar sin
  * acceso. Los códigos y los correos de seguridad (ingreso, contraseña, cuenta

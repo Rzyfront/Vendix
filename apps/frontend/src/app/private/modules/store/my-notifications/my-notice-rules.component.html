@@ -157,6 +157,11 @@
             <app-button variant="outline" size="sm" (clicked)="listen()">Escuchar</app-button>
           }
         </div>
+        @if (!hasTone()) {
+          <p class="text-xs text-text-secondary">
+            Tu tienda no tiene un tono general: solo suenan los avisos con tono propio.
+          </p>
+        }
       }
     </div>
 

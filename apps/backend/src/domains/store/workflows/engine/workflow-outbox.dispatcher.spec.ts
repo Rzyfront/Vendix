@@ -285,7 +285,7 @@ describe('WorkflowOutboxDispatcher', () => {
       await dispatcher.dispatchBatch();
       expect(order).toEqual(['app1', 'app4', 'app5', 'mail1', 'mail4', 'mail5']);
       expect(mailer.send).toHaveBeenCalledWith({
-        storeId: 1, userId: 4, instanceId: 1, subject: 'FLU-000001 · Aprobación', message: 'Tienes una tarea',
+        storeId: 1, outboxId: Number(row().id), userId: 4, instanceId: 1, subject: 'FLU-000001 · Aprobación', message: 'Tienes una tarea',
       });
       expect(row()).toMatchObject({ status: 'done' });
     });
@@ -306,6 +306,13 @@ describe('WorkflowOutboxDispatcher', () => {
       expect(notifications.sendToUsers).not.toHaveBeenCalled();
       expect(mailer.send.mock.calls.map((c) => c[0].userId)).toEqual([4]);
       expect(row().payload.delivered.email.sort()).toEqual([1, 4, 5]);
+    });
+
+    it('QUI-1395: un correo que espera el fin del silencio (held) cierra la fila sin reintentos', async () => {
+      notifyRow();
+      mailer.send.mockResolvedValue('held');
+      expect(await dispatcher.dispatchBatch()).toMatchObject({ done: 1, retried: 0 });
+      expect(row().payload.delivered.email).toEqual([1, 4, 5]);
     });
 
     it('sin dirección de correo (skipped) la fila termina sin reintentos; exclude_user_ids no recibe nada', async () => {

@@ -39,7 +39,7 @@ export class MyWhatsappComponent {
   private readonly toast = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
 
-  /** Quiet hours of the person, saved in «Avisos a mi manera»; `null` = not known yet. */
+  /** Quiet hours or pause of the person, saved in «Avisos a mi manera»; `null` = not known yet. */
   readonly quietOn = input<boolean | null>(null);
   /** Inside another card: connect, state and disconnect, without the choice of notices. */
   readonly connectionOnly = input(false);
@@ -69,7 +69,7 @@ export class MyWhatsappComponent {
       : 'Recibe los avisos de tu tienda en tu celular.',
   );
   protected readonly visible = computed(() => this.canConnect() || !!this.view()?.link || !!this.view()?.pending);
-  /** «Enviar siempre» only means something with quiet hours. */
+  /** «Enviar siempre» only means something in quiet hours or a pause. */
   protected readonly silenced = computed(
     () => this.quietOn() ?? this.view()?.link?.quiet_hours.enabled ?? false,
   );

@@ -20,6 +20,7 @@ import {
 } from './flows/notification-flow-policy.service';
 import { getNotificationFlow } from './flows/notification-flow-catalog';
 import { NoticeSilenceService } from './silence/notice-silence.service';
+import { ReadyEmail } from './silence/notice-silence.util';
 import { VendixWhatsappOutboxService } from './vendix-whatsapp/vendix-whatsapp-outbox.service';
 
 /** How long the whole-staff list of a broadcast e-mail is reused. */
@@ -93,6 +94,11 @@ export interface NotificationDeliveryPayload {
    * un aviso miran aquí qué ya salió (QUI-1196).
    */
   data?: Record<string, unknown> | null;
+  /**
+   * Correo ya armado que esperó el fin del silencio de la persona (QUI-1395):
+   * sale tal cual, sin plantilla.
+   */
+  email?: ReadyEmail | null;
 }
 
 /** Correo de un aviso difundido a toda la tienda (sin destinatarios elegidos). */

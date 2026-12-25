@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { notification_type_enum, Prisma } from '@prisma/client';
+import { EmailResult } from '../../../email/interfaces/email.interface';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { NotificationRecipientsService } from './notification-recipients.service';
 import { NotificationPreferencesService } from './notification-preferences.service';
@@ -13,7 +14,7 @@ import {
 } from './flows/notification-flow-policy.service';
 import { getNotificationFlow } from './flows/notification-flow-catalog';
 import { NoticeSilenceService } from './silence/notice-silence.service';
-import { HELD_BY_SILENCE } from './silence/notice-silence.util';
+import { HELD_BY_SILENCE, ReadyEmail } from './silence/notice-silence.util';
 import {
   DELIVERY_BACKOFF_MINUTES,
   DELIVERY_BATCH,
@@ -77,6 +78,9 @@ type DeliveryOutcome =
  *
  * En el horario sin molestar o la pausa de la persona, el correo espera y sale
  * al terminar (QUI-1395): con la campana del flujo apagada es su único rastro.
+ * Flujos y los recordatorios envían su propio correo; en silencio lo dejan aquí
+ * ya armado (`payload.email`) y sale con las reglas de ese emisor: el correo del
+ * flujo, sin el maestro de tienda ni plantilla.
  */
 @Injectable()
 export class NotificationDeliveriesJob {
@@ -234,8 +238,11 @@ export class NotificationDeliveriesJob {
       flows.set(flow_id, pending);
     }
     const flow = await pending;
-    if (!flow.hub_email) {
+    if (!(payload.email ? flow.email_enabled : flow.hub_email)) {
       return { status: 'skipped', reason: 'Flow e-mail is off in the store' };
+    }
+    if (payload.email) {
+      return delivered(await this.email_service.sendReady(recipient.email, payload.email));
     }
     let master = masters.get(row.store_id);
     if (!master) {
@@ -259,7 +266,7 @@ export class NotificationDeliveriesJob {
       template_id = await template;
     }
 
-    const result = await this.email_service.send({
+    return delivered(await this.email_service.send({
       store_id: row.store_id,
       to: recipient.email,
       first_name: recipient.first_name,
@@ -269,11 +276,7 @@ export class NotificationDeliveriesJob {
       flow_key: flow.flow_key,
       created_at: row.created_at,
       template_id,
-    });
-    if (!result.success) {
-      throw new Error(result.error || 'E-mail provider rejected the message');
-    }
-    return { status: 'sent' };
+    }));
   }
 
   private async finish(row: ClaimedDelivery, outcome: DeliveryOutcome): Promise<void> {
@@ -329,6 +332,21 @@ export class NotificationDeliveriesJob {
   }
 }
 
+/** Un rechazo del proveedor se lanza para que la fila reintente. */
+function delivered(result: EmailResult): DeliveryOutcome {
+  if (!result.success) {
+    throw new Error(result.error || 'E-mail provider rejected the message');
+  }
+  return { status: 'sent' };
+}
+
+function readyEmail(value: unknown): ReadyEmail | null {
+  const { subject, html, text } = (value ?? {}) as Partial<Record<keyof ReadyEmail, unknown>>;
+  return typeof subject === 'string' && typeof html === 'string' && typeof text === 'string'
+    ? { subject, html, text }
+    : null;
+}
+
 function parsePayload(value: Prisma.JsonValue): NotificationDeliveryPayload {
   const raw =
     value && typeof value === 'object' && !Array.isArray(value)
@@ -339,5 +357,6 @@ function parsePayload(value: Prisma.JsonValue): NotificationDeliveryPayload {
     body: typeof raw.body === 'string' ? raw.body : '',
     url: typeof raw.url === 'string' ? raw.url : null,
     flow_key: typeof raw.flow_key === 'string' && raw.flow_key ? raw.flow_key : null,
+    email: readyEmail(raw.email),
   };
 }

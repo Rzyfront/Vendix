@@ -11,6 +11,7 @@ import {
 } from '../../../common/utils/store-timezone.util';
 import { NotificationsService } from '../notifications/notifications.service';
 import { NotificationFlowPolicyService } from '../notifications/flows/notification-flow-policy.service';
+import { NoticeSilenceService } from '../notifications/silence/notice-silence.service';
 import { ReminderLinkType } from './dto/reminders.dto';
 import {
   canOpenLink,
@@ -67,6 +68,9 @@ interface NoticeTarget {
  *
  * QUI-1196: the store flow `reminder_due` decides both channels. Flow off =
  * nothing (the claim stays, nothing to retry); its e-mail off = bell only.
+ *
+ * QUI-1395: in the quiet hours or pause of the owner the e-mail waits in
+ * `notification_deliveries` and goes out at the end.
  */
 @Injectable()
 export class UserReminderDueJob {
@@ -78,6 +82,7 @@ export class UserReminderDueJob {
     private readonly notifications: NotificationsService,
     private readonly email: EmailService,
     private readonly flow_policy: NotificationFlowPolicyService,
+    private readonly silence: NoticeSilenceService,
   ) {}
 
   @Cron('* * * * *')
@@ -161,7 +166,7 @@ export class UserReminderDueJob {
         continue;
       }
       sent++;
-      await this.sendEmail(reminder, target);
+      await this.sendEmail(reminder, target, now);
     }
     return sent;
   }
@@ -203,7 +208,7 @@ export class UserReminderDueJob {
   }
 
   /** E-mail to the owner, at most once (the row is already claimed). Never throws. */
-  private async sendEmail(reminder: DueReminder, target: NoticeTarget): Promise<void> {
+  private async sendEmail(reminder: DueReminder, target: NoticeTarget, now: Date): Promise<void> {
     try {
       const flow = await this.flow_policy.resolveFlow(reminder.store_id, 'reminder_due');
       if (!flow.email_enabled) return;
@@ -254,6 +259,18 @@ export class UserReminderDueJob {
           : null,
         opensRecord: target.opensRecord,
       });
+      const held = await this.silence.holdEmail(
+        {
+          store_id: reminder.store_id,
+          user_id: reminder.user_id,
+          type: REMINDER_DUE_NOTIFICATION,
+          // One per claim: a reminder moved to another time notifies again.
+          dedupe_key: `user_reminder:${reminder.id}:${now.getTime()}`,
+        },
+        { subject: message.subject, html: message.html, text: message.text },
+        now,
+      );
+      if (held) return;
       const result = await this.email.sendEmail(
         user.email,
         message.subject,

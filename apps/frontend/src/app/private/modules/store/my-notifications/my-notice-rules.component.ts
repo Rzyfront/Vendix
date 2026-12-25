@@ -96,8 +96,11 @@ export class MyNoticeRulesComponent {
 
   // ── Quiet hours and pause ─────────────────────────────────────────────────
 
-  /** For «Enviar siempre» of WhatsApp; `null` until it loads. */
-  readonly quietOn = computed(() => this.rules()?.quiet.enabled ?? null);
+  /** Quiet hours or a pause, for «Enviar siempre» of WhatsApp; `null` until it loads. */
+  readonly quietOn = computed(() => {
+    const rules = this.rules();
+    return rules && (rules.quiet.enabled || !!rules.paused_until);
+  });
   protected readonly quiet = computed(() => this.draft() ?? this.rules()?.quiet ?? null);
   readonly hasUnsavedChanges = computed(() => {
     const draft = this.draft();
@@ -133,7 +136,10 @@ export class MyNoticeRulesComponent {
 
   protected readonly storeMuted = computed(() => !!this.storeNotices()?.sound_muted);
   /** The store has a general tone: without one there is nothing to replace. */
-  protected readonly hasTone = computed(() => !!this.storeNotices()?.sound_id);
+  protected readonly hasTone = computed(() => {
+    const store = this.storeNotices();
+    return !store || !!store.sound_id;
+  });
   protected readonly volume = computed(
     () => this.soundPreference.current().volume ?? this.storeNotices()?.sound_volume ?? DEFAULT_VOLUME,
   );

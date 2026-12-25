@@ -243,6 +243,15 @@ describe('MyWhatsappComponent (QUI-1380)', () => {
     expect(api.setNotice).toHaveBeenCalledOnceWith('cash_close', { always: true });
   });
 
+  it('«Enviar siempre» encendido se ve y se puede apagar aunque no haya horario ni pausa', () => {
+    render(view({ link: LINK, notices: [{ ...ORDERS, always: true }, CLOSE] }));
+    expect(text()).toContain('también en el horario sin molestar y en pausa');
+    expect(toggle('Enviar siempre: Cierres de caja')).toBeNull();
+    api.setNotice.and.returnValue(of([ORDERS, CLOSE]));
+    click(toggle('Enviar siempre: Pedidos nuevos'));
+    expect(api.setNotice).toHaveBeenCalledOnceWith('new_order', { always: false });
+  });
+
   it('dejar de recibir oculta los avisos y se puede volver a encender', () => {
     render(view({ link: LINK }));
     api.setReceiving.and.returnValue(of(view({ link: { ...LINK, opted_out: true } })));

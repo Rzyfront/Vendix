@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { platform_whatsapp_links, Prisma } from '@prisma/client';
+import { notification_type_enum, platform_whatsapp_links, Prisma } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import { resolveTimezoneCascade } from '../../../../common/utils/store-timezone.util';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
@@ -11,6 +11,7 @@ import {
   NoticeSilence,
   PauseLength,
   QuietSchedule,
+  ReadyEmail,
   SilenceChannel,
   pauseEnd,
   quietFromWhatsapp,
@@ -74,6 +75,43 @@ export class NoticeSilenceService {
       this.logger.warn(`Store ${store_id} silence unreadable: ${(error as Error)?.message}`);
     }
     return silent;
+  }
+
+  /**
+   * Para los emisores que envían su propio correo sin pasar por la cola: si la
+   * persona está en silencio, lo deja en `notification_deliveries` hasta el
+   * final y devuelve `true` (no enviarlo ahora). `dedupe_key` identifica el
+   * aviso: un reintento no lo encola dos veces. Si no se puede guardar, sale ya.
+   */
+  async holdEmail(
+    notice: { store_id: number; user_id: number; type: notification_type_enum; dedupe_key: string },
+    email: ReadyEmail,
+    now = new Date(),
+  ): Promise<boolean> {
+    const { store_id, user_id, type, dedupe_key } = notice;
+    const until = (await this.silentPeople(store_id, [user_id], type, 'email', now)).get(user_id);
+    if (!until) return false;
+    try {
+      await this.prisma.notification_deliveries.createMany({
+        data: [
+          {
+            store_id,
+            user_id,
+            type,
+            channel: 'email',
+            dedupe_key,
+            next_attempt_at: until,
+            error: HELD_BY_SILENCE,
+            payload: { title: email.subject, body: '', url: null, flow_key: null, email: { ...email } },
+          },
+        ],
+        skipDuplicates: true,
+      });
+      return true;
+    } catch (error) {
+      this.logger.warn(`E-mail ${dedupe_key} of user ${user_id} not held: ${(error as Error)?.message}`);
+      return false;
+    }
   }
 
   /** WhatsApp de Vendix: sin horario propio, vale el que la persona guardó en ese canal. */

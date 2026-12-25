@@ -133,9 +133,9 @@
                         />
                       }
                     </div>
-                    @if (notice.enabled && silenced()) {
+                    @if (notice.enabled && (silenced() || notice.always)) {
                       <div class="flex items-center justify-between gap-4">
-                        <p class="text-xs text-text-secondary">Enviar siempre, también en el horario sin molestar</p>
+                        <p class="text-xs text-text-secondary">Enviar siempre, también en el horario sin molestar y en pausa</p>
                         <app-toggle
                           [ariaLabel]="'Enviar siempre: ' + notice.label"
                           [checked]="notice.always"

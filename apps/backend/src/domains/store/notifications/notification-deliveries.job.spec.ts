@@ -43,6 +43,7 @@ function build(opts: {
   buried?: number;
   /** Correo del flujo en la tienda (default: encendido, como hoy). */
   hubEmail?: boolean;
+  emailEnabled?: boolean;
   templateId?: number | null;
   /** Fin del horario sin molestar o de la pausa (QUI-1395). */
   silentUntil?: Date;
@@ -66,10 +67,15 @@ function build(opts: {
     .fn()
     .mockResolvedValue(new Map([[5, { push: true, email: opts.emailPref ?? true }]]));
   const send = opts.send ?? jest.fn().mockResolvedValue({ success: true });
+  const sendReady = jest.fn().mockResolvedValue({ success: true });
   const isStoreEmailEnabled = jest.fn().mockResolvedValue(opts.storeEmail ?? true);
   // Plantilla de correo asignada al flujo (default: ninguna, correo por defecto).
   const resolveFlowTemplateId = jest.fn().mockResolvedValue(opts.templateId ?? null);
-  const flowFor = (flow_key: string | null) => ({ flow_key, hub_email: opts.hubEmail ?? true });
+  const flowFor = (flow_key: string | null) => ({
+    flow_key,
+    hub_email: opts.hubEmail ?? true,
+    email_enabled: opts.emailEnabled ?? true,
+  });
   const resolveFlow = jest.fn().mockImplementation((_s, key: string) => Promise.resolve(flowFor(key)));
   const resolveEmission = jest
     .fn()
@@ -82,7 +88,7 @@ function build(opts: {
     prisma,
     { classify } as any,
     { resolveForUsers } as any,
-    { send, isStoreEmailEnabled, resolveFlowTemplateId } as any,
+    { send, sendReady, isStoreEmailEnabled, resolveFlowTemplateId } as any,
     { resolveFlow, resolveEmission } as any,
     { silentPeople } as any,
   );
@@ -92,6 +98,7 @@ function build(opts: {
     queryRaw,
     classify,
     send,
+    sendReady,
     resolveForUsers,
     resolveFlow,
     resolveEmission,
@@ -142,6 +149,40 @@ describe('NotificationDeliveriesJob.dispatchBatch', () => {
       data: { next_attempt_at: until, error: HELD_BY_SILENCE, attempts: { decrement: 1 } },
     });
     expect(summary).toMatchObject({ claimed: 1, sent: 0, held: 1, skipped: 0 });
+  });
+
+  describe('correo ya armado de Flujos o de un recordatorio que esperó el silencio', () => {
+    const email = { subject: 'FLU-1 · Aprobar', html: '<p>Hola</p>', text: 'Hola' };
+    const ready = row({
+      type: 'workflow_task' as ClaimedDelivery['type'],
+      payload: { title: email.subject, body: '', url: null, flow_key: null, email },
+    });
+
+    it('sale tal cual, aunque el correo del flujo no sea de la cola', async () => {
+      const { job, send, sendReady, resolveEmission } = build({ rows: [ready], hubEmail: false, storeEmail: false });
+      expect(await job.dispatchBatch(20, NOW)).toMatchObject({ sent: 1 });
+      expect(resolveEmission).toHaveBeenCalledWith(STORE_ID, 'workflow_task');
+      expect(sendReady).toHaveBeenCalledWith('ana@tienda.co', email);
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it('sigue esperando si la persona alargó su silencio', async () => {
+      const { job, sendReady } = build({ rows: [ready], silentUntil: new Date('2026-12-28T12:00:00Z') });
+      expect(await job.dispatchBatch(20, NOW)).toMatchObject({ held: 1, sent: 0 });
+      expect(sendReady).not.toHaveBeenCalled();
+    });
+
+    it('no sale si la tienda apagó el correo del flujo mientras esperaba', async () => {
+      const { job, sendReady } = build({ rows: [ready], emailEnabled: false });
+      expect(await job.dispatchBatch(20, NOW)).toMatchObject({ skipped: 1 });
+      expect(sendReady).not.toHaveBeenCalled();
+    });
+
+    it('un rechazo del proveedor reintenta', async () => {
+      const { job, sendReady } = build({ rows: [ready] });
+      sendReady.mockResolvedValue({ success: false, error: 'SES throttled' });
+      expect(await job.dispatchBatch(20, NOW)).toMatchObject({ retried: 1, sent: 0 });
+    });
   });
 
   it('lee el maestro de correo de la tienda una vez por lote, no por fila', async () => {

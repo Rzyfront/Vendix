@@ -2,11 +2,15 @@ import { Injectable, Logger } from '@nestjs/common';
 import { EmailService } from '../../../../email/email.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { NotificationFlowPolicyService } from '../../notifications/flows/notification-flow-policy.service';
+import { NoticeSilenceService } from '../../notifications/silence/notice-silence.service';
 
-export type WorkflowEmailResult = 'sent' | 'skipped' | 'failed';
+/** `held`: waits in `notification_deliveries` until the person's silence ends. */
+export type WorkflowEmailResult = 'sent' | 'held' | 'skipped' | 'failed';
 
 export interface WorkflowEmailInput {
   storeId: number;
+  /** Outbox row of the notice: a retry never queues a held e-mail twice. */
+  outboxId: number;
   userId: number;
   instanceId: number;
   /** `<reference> · <stage name>` style subject. */
@@ -25,6 +29,7 @@ const escapeHtml = (s: string) =>
  * with `email = false` opts the user out; without a row the e-mail is sent.
  * QUI-1196: the store flow of the notice (`workflow_step_notice`) goes first:
  * flow or its e-mail off = no e-mail for anyone in the store.
+ * QUI-1395: in the quiet hours or pause of the person the e-mail waits.
  * The caller (outbox) tracks per-recipient delivery so a retry never repeats it.
  */
 @Injectable()
@@ -35,6 +40,7 @@ export class WorkflowEmailService {
     private readonly prisma: StorePrismaService,
     private readonly email: EmailService,
     private readonly flow_policy: NotificationFlowPolicyService,
+    private readonly silence: NoticeSilenceService,
   ) {}
 
   /** Admin link of the instance, or `null` when the store has no admin domain. */
@@ -74,6 +80,16 @@ export class WorkflowEmailService {
       `<p>${greeting}</p><p>${escapeHtml(input.message)}</p>` +
       (url ? `<p><a href="${url}">Abrir la solicitud</a></p>` : '');
     const text = `${input.message}${url ? `\n\n${url}` : ''}`;
+    const held = await this.silence.holdEmail(
+      {
+        store_id: input.storeId,
+        user_id: input.userId,
+        type: NOTIFICATION_TYPE,
+        dedupe_key: `workflow_outbox:${input.outboxId}`,
+      },
+      { subject: input.subject, html, text },
+    );
+    if (held) return 'held';
     const result = await this.email.sendEmail(user.email, input.subject, html, text);
     if (!result.success) {
       this.logger.warn(`Workflow e-mail to user ${input.userId} failed: ${result.error}`);
