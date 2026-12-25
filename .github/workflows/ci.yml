@@ -605,6 +605,14 @@ jobs:
           npx jest --ci --runInBand --config jest.isolated.config.js
           --runTestsByPath
           src/domains/store/notifications/flows/notification-flow-catalog.spec.ts
+          src/domains/store/notifications/external/notice-links.service.spec.ts
+          src/domains/store/notifications/external/notice-recipients.service.spec.ts
+          src/domains/store/notifications/external/notice-deliveries.service.spec.ts
+          src/domains/store/notifications/external/notice-deliveries.job.spec.ts
+          src/domains/store/notifications/external/notice-delivery-status.spec.ts
+          src/domains/store/notifications/external/notice-whatsapp-templates.spec.ts
+          src/domains/store/cash-registers/close-notice/close-notice.spec.ts
+          src/domains/store/print-formats/listeners/cash-session-blind-close-email.listener.spec.ts
 
   # Lo que un doble en memoria no prueba del motor de Flujos: concurrencia,
   # SKIP LOCKED, idempotencia, triggers de evidencia y outbox transaccional.
@@ -893,6 +901,7 @@ jobs:
           src/domains/store/invoicing/invoicing.service.line-taxes.spec.ts
           src/domains/store/invoicing/invoicing.service.spec.ts
           src/domains/store/invoicing/invoicing.service.unclosed-residual.spec.ts
+          src/domains/store/invoicing/invoicing.service.remove-credit-note.spec.ts
           src/domains/store/kitchen-fire/kitchen-fire.service.spec.ts
           src/domains/store/kitchen-fire/kitchen-fire-item-ready.spec.ts
           src/domains/store/kitchen-fire/kitchen-fire-kds-delivery.spec.ts
@@ -919,6 +928,7 @@ jobs:
           src/domains/store/orders/order-flow/services/refund-flow.history.spec.ts
           src/domains/store/accounting/auto-entries/accounting-events.listener.spec.ts
           src/domains/store/accounting/auto-entries/auto-entry.return-lanes.spec.ts
+          src/domains/store/accounting/auto-entries/sale-return-union.util.spec.ts
           src/domains/store/accounts-receivable/accounts-receivable.lifecycle.spec.ts
           src/domains/store/accounts-receivable/services/credit-surplus.service.spec.ts
           src/domains/store/analytics/services/financial-analytics.service.spec.ts
@@ -1417,6 +1427,9 @@ jobs:
           --include='**/store/inventory/movements/movements.date-range.spec.ts'
           --include='**/organization/inventory/pages/movements/movements.server-filters.spec.ts'
           --include='**/store/invoicing/components/invoice-list/invoice-list.component.spec.ts'
+          --include='**/store/invoicing/components/invoice-note-create/invoice-note-create.component.spec.ts'
+          --include='**/store/invoicing/components/note-refund-question/note-refund-question.component.spec.ts'
+          --include='**/organization/invoicing/pages/invoices/org-invoice-list.component.spec.ts'
           --include='**/shared/components/button/button.component.icon-slot.spec.ts'
           --include='**/workflows/editor/components/vex-flow-chat-panel.component.spec.ts'
           --include='**/service-stations/catalog-search.util.spec.ts'
@@ -1805,6 +1818,8 @@ jobs:
           --include='**/store/tools/vendix-print/vendix-print.page.spec.ts'
           --include='**/store/cash-registers/cash-registers.component.spec.ts'
           --include='**/settings/center/**/*.spec.ts'
+          --include='**/settings/general/components/notice-recipients/notice-recipients.component.spec.ts'
+          --include='**/store/pos/components/pos-session-detail-modal.component.spec.ts'
           --include='**/memberships/access/components/access-settings-forms.spec.ts'
           --include='**/memberships/plans/pages/plan-form-page/plan-form-page.component.spec.ts'
           --include='**/memberships/members/components/renew-membership-modal/renew-membership-modal.component.spec.ts'

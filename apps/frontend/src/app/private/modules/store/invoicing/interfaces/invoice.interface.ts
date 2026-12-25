@@ -1159,6 +1159,23 @@ export interface CreateCreditNoteDto {
   items?: CreateInvoiceNoteItemDto[];
   refund_item_sources?: { refund_item_id: number; source_invoice_item_id: number }[];
   shipping_source_invoice_item_id?: number;
+  /** QUI-1370: qué se respondió por cada reembolso de la venta (nota manual). */
+  refund_answers?: NoteRefundAnswer[];
+}
+
+/** `GET :id/refund-options`: un reembolso que la venta ya tiene (QUI-1370). */
+export interface NoteRefundOption {
+  id: number;
+  created_at: string | null;
+  amount: string;
+  items: { product_name: string; quantity: number }[];
+  /** Nota crédito que ya lo incluye, si hay. */
+  included_in: string | null;
+}
+
+export interface NoteRefundAnswer {
+  refund_id: number;
+  is_included: boolean;
 }
 
 /** Nota débito. Mismo contrato que {@link CreateCreditNoteDto}. */

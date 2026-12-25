@@ -6,6 +6,8 @@ import {
   IsIn,
   IsArray,
   ArrayMinSize,
+  ArrayMaxSize,
+  IsBoolean,
   ValidateNested,
   ValidateIf,
   IsDateString,
@@ -197,6 +199,30 @@ export class CreateCreditNoteDto {
   @IsInt()
   @Min(1)
   shipping_source_invoice_item_id?: number;
+
+  /**
+   * QUI-1370 — sólo en la nota manual: qué respondió la persona sobre cada
+   * reembolso que ya tenía la venta. `is_included: false` en todos = «Es otra
+   * devolución». Vacío = la pantalla consultó y la venta no tenía reembolsos.
+   * Ausente = no se preguntó, y la contabilidad compara por producto y
+   * unidades. No se combina con `refund_id`.
+   */
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsArray()
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => RefundAnswerDto)
+  refund_answers?: RefundAnswerDto[];
+}
+
+export class RefundAnswerDto {
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  refund_id!: number;
+
+  @IsBoolean()
+  is_included!: boolean;
 }
 
 export class RefundNoteItemSourceDto {

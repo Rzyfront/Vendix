@@ -54,6 +54,7 @@ import {
   consumeApproval,
 } from '../../workflows/gates/approval-gate';
 import { enforceCreditNoteApproval } from '../invoice-approval-gate';
+import { findRefundOptions, resolveRefundAnswers } from './credit-note-refund-options.util';
 import {
   assertRefundBilledInInvoice,
   billsOrderLines,
@@ -338,6 +339,33 @@ export class CreditNotesService {
     });
   }
 
+  /** QUI-1370 — refunds of the sale to ask about before creating a credit note. */
+  async getRefundOptions(related_invoice_id: number) {
+    const invoice = await this.prisma.invoices.findFirst({
+      where: { id: related_invoice_id },
+      select: {
+        id: true,
+        order_id: true,
+        invoice_type: true,
+        financial_account_id: true,
+        created_at: true,
+        invoice_items: {
+          select: {
+            id: true,
+            product_id: true,
+            product_variant_id: true,
+            description: true,
+            quantity: true,
+            total_amount: true,
+            financial_source_line: { select: { source_order_item_id: true, kind: true } },
+          },
+        },
+      },
+    });
+    if (!invoice) throw new VendixHttpException(ErrorCodes.INVOICING_FIND_001);
+    return findRefundOptions(this.prisma, invoice);
+  }
+
   /** Read-only fiscal defaults for the note composer; it never reserves/creates. */
   async getNoteContext(related_invoice_id: number, note_type: NoteContextQueryDto['note_type']) {
     const context = this.getContext();
@@ -494,7 +522,7 @@ export class CreditNotesService {
     const allowedFields = new Set([
       'related_invoice_id', 'reason', 'notes', 'note_concept_code', 'issue_date',
       'currency', 'items', ...(type === 'credit_note'
-        ? ['refund_id', 'refund_item_sources', 'shipping_source_invoice_item_id']
+        ? ['refund_id', 'refund_item_sources', 'shipping_source_invoice_item_id', 'refund_answers']
         : []),
     ]);
     assertOnlyKeys(dto, allowedFields, 'note_request_contains_forbidden_fields');
@@ -526,6 +554,15 @@ export class CreditNotesService {
       for (const mapping of rawRefundMap) {
         assertOnlyKeys(mapping, new Set(['refund_item_id', 'source_invoice_item_id']), 'refund_mapping_contains_forbidden_fields');
       }
+    }
+
+    const rawAnswers: unknown = creditDto.refund_answers;
+    if (
+      rawAnswers !== undefined &&
+      (type !== 'credit_note' || creditDto.refund_id !== undefined ||
+        !Array.isArray(rawAnswers))
+    ) {
+      throw new VendixHttpException(ErrorCodes.INVOICING_NOTE_SOURCE_001, undefined, { reason: 'refund_answers_invalid' });
     }
 
     const related_invoice = await this.prisma.invoices.findFirst({
@@ -718,6 +755,17 @@ export class CreditNotesService {
     if (type === 'credit_note') {
       await this.credit_note_balance.assertCanCreate(related_invoice.id, recalculated.candidate);
     }
+    const refund_answers = creditDto.refund_answers
+      ? await resolveRefundAnswers(
+          this.prisma,
+          related_invoice,
+          creditDto.refund_answers,
+          recalculated.resolved_lines.map((line, index) => ({
+            source_invoice_item_id: line.item.source_invoice_item_id,
+            total_amount: recalculated.calculated.lines[index]?.total_amount ?? 0,
+          })),
+        )
+      : [];
     // F2 (DT-4): plan → área → habilitación, con el texto de la nota.
     await this.emissionGate.assertAreaActive(
       { organization_id: context.organization_id, store_id: context.store_id },
@@ -826,6 +874,11 @@ export class CreditNotesService {
               covered_amount: row.covered_amount,
             })),
             skipDuplicates: false,
+          });
+        }
+        if (refund_answers.length > 0) {
+          await tx.credit_note_refund_answers.createMany({
+            data: refund_answers.map((answer) => ({ ...answer, credit_note_id: created.id })),
           });
         }
         const refetched = await tx.invoices.findFirst({
@@ -988,6 +1041,23 @@ export class CreditNotesService {
         refund_id: refund.id,
         credit_note_id: live_link.id,
         credit_note_status: live_link.status,
+      });
+    }
+
+    // QUI-1370: a hand-made note already documents it, in full or in part.
+    const included_in = await this.prisma.invoices.findFirst({
+      where: {
+        refund_answers: { some: { refund_id: refund.id, is_included: true } },
+        invoice_type: 'credit_note',
+        ...LIVE_REFUND_CREDIT_NOTE_WHERE,
+      },
+      select: { id: true, invoice_number: true, status: true },
+    });
+    if (included_in) {
+      throw new VendixHttpException(ErrorCodes.INVOICING_NOTE_REFUND_003, undefined, {
+        refund_id: refund.id,
+        credit_note_id: included_in.id,
+        credit_note_status: included_in.status,
       });
     }
 

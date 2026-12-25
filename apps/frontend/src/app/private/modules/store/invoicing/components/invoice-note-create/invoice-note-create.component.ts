@@ -17,7 +17,13 @@ import { startWith } from 'rxjs/operators';
 import { Actions, ofType } from '@ngrx/effects';
 import { Store } from '@ngrx/store';
 
-import { Invoice, InvoiceItem, InvoiceNoteContext } from '../../interfaces/invoice.interface';
+import {
+  Invoice,
+  InvoiceItem,
+  InvoiceNoteContext,
+  NoteRefundAnswer,
+  NoteRefundOption,
+} from '../../interfaces/invoice.interface';
 import {
   createCreditNote,
   createCreditNoteFailure,
@@ -55,6 +61,7 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { InputComponent } from '../../../../../../shared/components/input/input.component';
 import { UNIT_CODE_OPTIONS } from '../../../../../../shared/components/invoice-sections/invoice-dian-catalogs';
 import { InvoicingService } from '../../services/invoicing.service';
+import { NoteRefundQuestionComponent } from '../note-refund-question/note-refund-question.component';
 import { remainingChars, showCharCounter } from '../../utils/char-limit.util';
 
 interface NoteLineState {
@@ -145,6 +152,7 @@ interface PendingNoteCreate {
     TextareaComponent,
     SelectorComponent,
     InputComponent,
+    NoteRefundQuestionComponent,
   ],
   template: `
     <!--
@@ -483,6 +491,20 @@ interface PendingNoteCreate {
           }
         }
 
+        <!-- QUI-1370: solo si la venta ya tiene reembolsos. -->
+        @if (refundOptionsError(); as message) {
+          <div class="rounded-lg border border-error bg-error-light p-3" role="alert">
+            <p class="text-sm text-error">No se pudieron consultar los reembolsos de la venta. {{ message }}</p>
+            <button type="button" class="mt-2 min-h-11 rounded-lg border border-error px-3 text-sm text-error" (click)="reloadRefundOptions()">Reintentar</button>
+          </div>
+        } @else if (refundOptions()?.length) {
+          <vendix-note-refund-question
+            [options]="refundOptions()!"
+            [(answers)]="refundAnswers"
+            [disabled]="submitting() || !!createdNote()"
+          />
+        }
+
         <!-- ── TOTALES DE LA NOTA ─────────────────────────────────────────
              Se pintan también en la nota TOTAL: saber por cuánto va a salir el
              documento antes de emitirlo es justo lo que evita descubrirlo
@@ -630,6 +652,12 @@ export class InvoiceNoteCreateComponent {
   readonly contextError = signal<string | null>(null);
   readonly contextErrorDetails = signal<string[]>([]);
   private readonly contextRetry = signal(0);
+  /** QUI-1370: reembolsos que la venta ya tiene; `null` = sin consultar todavía. */
+  readonly refundOptions = signal<NoteRefundOption[] | null>(null);
+  readonly refundOptionsError = signal<string | null>(null);
+  /** `null` = la persona no ha respondido. */
+  readonly refundAnswers = signal<NoteRefundAnswer[] | null>(null);
+  private readonly refundRetry = signal(0);
   private preserveLineStateOnContextRefresh = false;
   private preserveContextKey: string | null = null;
   private lastContextIdentity: string | null = null;
@@ -700,6 +728,7 @@ export class InvoiceNoteCreateComponent {
   );
 
   readonly source = computed<Invoice>(() => this.invoice());
+  private readonly sourceId = computed(() => this.invoice()?.id ?? null);
 
   readonly noteNoun = computed(() =>
     this.noteType() === 'credit' ? 'nota crédito' : 'nota débito',
@@ -890,8 +919,16 @@ export class InvoiceNoteCreateComponent {
       !this.noteContext()?.items.some((line) => line.source_invoice_item_id === row.item.id)),
   ));
 
+  /** Sin reembolsos no hay pregunta; con ellos, hay que responderla. */
+  private readonly refundsResolved = computed(
+    () =>
+      this.noteType() === 'debit' ||
+      this.refundOptions()?.length === 0 ||
+      this.refundAnswers() !== null,
+  );
+
   readonly canSubmit = computed(() => {
-    if (this.submitting() || this.formStatus() !== 'VALID') {
+    if (this.submitting() || this.formStatus() !== 'VALID' || !this.refundsResolved()) {
       return false;
     }
     if (this.scope() === 'partial') {
@@ -962,6 +999,20 @@ export class InvoiceNoteCreateComponent {
           this.contextErrorDetails.set(describeNoteIntegrityDetails(failure.errorCode, failure.details));
           this.contextLoading.set(false);
         },
+      });
+      onCleanup(() => request.unsubscribe());
+    });
+
+    effect((onCleanup) => {
+      const invoiceId = this.isOpen() && this.noteType() === 'credit' ? this.sourceId() : null;
+      this.refundRetry();
+      this.refundOptions.set(null);
+      this.refundOptionsError.set(null);
+      this.refundAnswers.set(null);
+      if (invoiceId == null) return;
+      const request = this.invoicing.getRefundOptions(invoiceId).subscribe({
+        next: (response) => this.refundOptions.set(response.data ?? []),
+        error: (error: unknown) => this.refundOptionsError.set(describeApiFailure(error).message),
       });
       onCleanup(() => request.unsubscribe());
     });
@@ -1101,6 +1152,10 @@ export class InvoiceNoteCreateComponent {
     this.contextRetry.update((value) => value + 1);
   }
 
+  reloadRefundOptions(): void {
+    this.refundRetry.update((value) => value + 1);
+  }
+
   private createLineState(values: { quantity: number; unitPrice: number; discount: number; unitCode: string }): NoteLineState {
     return {
       selected: false,
@@ -1142,6 +1197,9 @@ export class InvoiceNoteCreateComponent {
       conceptLabel: chosen.label,
       reason: this.formValue().reason ?? '',
       selections: this.selections(),
+      // Vacío = no había reembolsos que preguntar: si aparece uno mientras la
+      // nota está abierta, el servidor lo avisa y aquí se pregunta.
+      refundAnswers: this.noteType() === 'credit' ? (this.refundAnswers() ?? []) : null,
     });
     this.pendingCreate = {
       relatedInvoiceId: this.source().id,
@@ -1236,6 +1294,7 @@ export class InvoiceNoteCreateComponent {
       ...extractValidationMessages(failure.details),
       ...describeNoteIntegrityDetails(failure.errorCode, failure.details),
     ]);
+    if (failure.errorCode === 'INVOICING_NOTE_REFUND_001') this.reloadRefundOptions();
   }
 
   onClose(): void {
