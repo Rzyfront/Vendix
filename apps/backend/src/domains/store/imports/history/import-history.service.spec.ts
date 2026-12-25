@@ -275,6 +275,44 @@ describe('ImportHistoryService (u5-05)', () => {
     expect((await w.as([READ]).list()).data.flatMap((r) => r.available_actions)).toEqual([]);
   });
 
+  describe('«Deshacer» con la entrega encendida', () => {
+    const scope = IMPORT_ENABLED_SCOPE as { undo: boolean };
+    const REVERT = 'store:imports:revert';
+    const open = { undo_until: new Date('2026-12-11T00:00:00Z'), counters: { created: 398 } };
+    beforeEach(() => void (scope.undo = true));
+    afterEach(() => void (scope.undo = false));
+    const undoable = (data: { number: number | null; available_actions: string[] }[]) =>
+      data.filter((r) => r.available_actions.includes('revert')).map((r) => r.number).sort();
+
+    it('sale en lo cargado dentro de los 7 días, también si quedó a medias; nunca vencido, deshecho o sin nada cargado', async () => {
+      const w = world();
+      w.run({ status: 'completed', ...open }); // 1
+      w.run({ status: 'partial', ...open, counters: {} }); // 2: interrupted, its count may be behind
+      w.run({ status: 'partially_reverted', ...open }); // 3
+      w.run({ status: 'completed', ...open, undo_until: new Date('2026-12-10T12:00:00Z') });
+      w.run({ status: 'completed', ...open, counters: { created: 0, updated: 0 } });
+      for (const status of ['reverted', 'reverting', 'failed', 'ready', 'applying']) w.run({ status, ...open });
+      const page = await w.as([...ALL, REVERT]).list();
+      expect(undoable(page.data)).toEqual([1, 2, 3]);
+    });
+
+    it('sin el permiso no sale; lo de otra persona pide además poder ver lo de todos', async () => {
+      const w = world();
+      w.run({ status: 'completed', ...open });
+      w.run({ status: 'completed', ...open, user_id: LUIS });
+      expect(undoable((await w.as(ALL).list()).data)).toEqual([]);
+      expect(undoable((await w.as([USE, REVERT]).list()).data)).toEqual([1]);
+      expect(undoable((await w.as([READ, REVERT]).list()).data)).toEqual([1, 2]);
+    });
+
+    it('apagada en esta entrega, nunca sale', async () => {
+      scope.undo = false;
+      const w = world();
+      w.run({ status: 'completed', ...open });
+      expect(undoable((await w.as([...ALL, REVERT]).list()).data)).toEqual([]);
+    });
+  });
+
   it('los módulos suman sus tablas y no cuentan las hojas que no se cargan', async () => {
     const w = world();
     const table = (target_key: string | null, row_count: number, status = 'applied') => ({ target_key, row_count, status });
