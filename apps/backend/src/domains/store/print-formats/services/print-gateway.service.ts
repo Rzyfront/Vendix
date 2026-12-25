@@ -29,6 +29,8 @@ import { validatePrintFormatDefinition } from '../schemas/ajv-instance';
 import { normalizeDefinition } from '../schemas/definition-normalizer';
 import { normalizeRollPaper, normalizeTemplateDefinition } from '../lib/normalize-roll-paper';
 import { signStoreLogoUrl } from '../lib/print-logo.util';
+import { startEarly } from '../lib/early-read.util';
+import { RequestContextService } from '../../../../common/context/request-context.service';
 import { fitRollPaper } from '../lib/fit-roll-paper';
 import { printedItemsKey } from '../lib/printed-items-key';
 import {
@@ -191,9 +193,12 @@ export class PrintGatewayService implements PdfPrintDesignResolver {
     formatType: print_format_type_enum,
     mode: 'dummy' | 'tokenized' = 'dummy',
     preview = false,
+    timezone = this.resolveGatewayTimezone(storeId),
   ): Promise<string> {
-    const tz = await this.resolveGatewayTimezone(storeId);
-    const images = await this.resolvePrintImages(storeId, definition, preview, FISCAL_FORMATS.has(formatType as string));
+    const [tz, images] = await Promise.all([
+      timezone,
+      this.resolvePrintImages(storeId, definition, preview, FISCAL_FORMATS.has(formatType as string)),
+    ]);
     return images
       ? this.composer.compose(definition, data, mode, tz, images)
       : this.composer.compose(definition, data, mode, tz);
@@ -496,6 +501,13 @@ export class PrintGatewayService implements PdfPrintDesignResolver {
         `El motor 'pdf' no está disponible para el formato ${formatType}; formatos con motor PDF: ${pdfSupportedFormats.join(', ')}.`,
       );
     }
+    // QUI-1396 — los datos del documento no dependen de la plantilla: se leen a
+    // la vez. Se esperan más abajo, así que un formato apagado o una plantilla
+    // sin conformidad fiscal siguen respondiendo antes que un documento ausente.
+    const dataRead = startEarly(async () =>
+      this.registry.getProvider(formatType).fetchDocumentData(storeId, documentId),
+    );
+    const timezone = this.resolveGatewayTimezone(storeId);
     const profileTemplateId = await this.resolveProfileTemplateId(
       storeId,
       formatType,
@@ -591,11 +603,18 @@ export class PrintGatewayService implements PdfPrintDesignResolver {
     }
 
     // Obtener datos del provider
-    const provider = this.registry.getProvider(formatType);
-    const data = await provider.fetchDocumentData(storeId, documentId);
+    const data = await dataRead;
 
     const definition = fitRollPaper(effective.definition, rollWidthMm);
-    const html = await this.composeForStore(storeId, definition, data, formatType);
+    const html = await this.composeForStore(
+      storeId,
+      definition,
+      data,
+      formatType,
+      'dummy',
+      false,
+      timezone,
+    );
 
     const elapsed = Date.now() - start;
     this.logger.log(
@@ -611,13 +630,18 @@ export class PrintGatewayService implements PdfPrintDesignResolver {
     // sentinel label so the metric is never silently dropped.
     let organizationId = 'unknown';
     try {
-      const storeRow = await this.prisma.stores.findFirst({
-        where: { id: storeId },
-        select: { organization_id: true },
-      });
-      if (storeRow?.organization_id != null) {
-        organizationId = String(storeRow.organization_id);
-      }
+      // The request already knows the organization of its own store.
+      const context = RequestContextService.getContext();
+      const known = context?.store_id === storeId ? context.organization_id : null;
+      const owner =
+        known ??
+        (
+          await this.prisma.stores.findFirst({
+            where: { id: storeId },
+            select: { organization_id: true },
+          })
+        )?.organization_id;
+      if (owner != null) organizationId = String(owner);
     } catch {
       // Swallow — Prometheus must NEVER break a render.
     }

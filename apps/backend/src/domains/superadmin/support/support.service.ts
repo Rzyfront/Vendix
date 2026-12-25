@@ -7,10 +7,25 @@ import {
 } from '../../support/tickets/dto/ticket-status.dto';
 import { AssignTicketDto } from '../../support/tickets/dto/ticket-assignment.dto';
 import { withoutReservedCapabilityTags } from '../../support/tickets/capability-tags';
-import { ticket_status_enum, ticket_priority_enum } from '@prisma/client';
+import {
+  Prisma,
+  ticket_status_enum,
+  ticket_priority_enum,
+} from '@prisma/client';
 import { S3Service } from '@common/services/s3.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+
+interface TicketStatsRow {
+  status: string | null;
+  priority: string | null;
+  category: string | null;
+  total: number;
+  overdue: number;
+  open_tickets: number;
+  resolved: number;
+  avg_resolution_time: number | null;
+}
 
 /**
  * Superadmin Support Service
@@ -569,101 +584,44 @@ export class SuperadminSupportService {
    */
   async getGlobalStats() {
     try {
-      const [
-        total,
-        byStatus,
-        byPriority,
-        byCategory,
-        overdue,
-        avgResolutionTime,
-        openTickets,
-        resolved,
-      ] = await Promise.all([
-        this.prisma.support_tickets.count({
-          where: { NOT: { tags: { has: 'pqr' } } },
-        }),
-
-        this.prisma.support_tickets.groupBy({
-          by: ['status'],
-          where: { NOT: { tags: { has: 'pqr' } } },
-          _count: true,
-        }),
-
-        this.prisma.support_tickets.groupBy({
-          by: ['priority'],
-          where: { NOT: { tags: { has: 'pqr' } } },
-          _count: true,
-        }),
-
-        this.prisma.support_tickets.groupBy({
-          by: ['category'],
-          where: { NOT: { tags: { has: 'pqr' } } },
-          _count: true,
-        }),
-
-        this.prisma.support_tickets.count({
-          where: {
-            NOT: { tags: { has: 'pqr' } },
-            sla_deadline: { lt: new Date() },
-            status: {
-              notIn: [ticket_status_enum.RESOLVED, ticket_status_enum.CLOSED],
-            },
-          },
-        }),
-
-        this.prisma.support_tickets.aggregate({
-          where: {
-            NOT: { tags: { has: 'pqr' } },
-            resolution_time_minutes: { not: null },
-          },
-          _avg: {
-            resolution_time_minutes: true,
-          },
-        }),
-
-        this.prisma.support_tickets.count({
-          where: {
-            NOT: { tags: { has: 'pqr' } },
-            status: {
-              in: [
-                ticket_status_enum.NEW,
-                ticket_status_enum.OPEN,
-                ticket_status_enum.IN_PROGRESS,
-                ticket_status_enum.WAITING_RESPONSE,
-              ],
-            },
-          },
-        }),
-
-        this.prisma.support_tickets.count({
-          where: {
-            NOT: { tags: { has: 'pqr' } },
-            status: ticket_status_enum.RESOLVED,
-          },
-        }),
-      ]);
+      // Una sola lectura de la tabla para las ocho cifras: la fila `()` trae los
+      // totales y las demás, el desglose. Las PQR quedan por fuera, como antes.
+      const now = new Date().toISOString();
+      const rows = await this.prisma.$queryRaw<TicketStatsRow[]>(Prisma.sql`
+        SELECT status::text, priority::text, category::text,
+          count(*)::int AS total,
+          count(*) FILTER (
+            WHERE sla_deadline < (${now}::timestamptz AT TIME ZONE 'UTC')
+              AND status NOT IN ('RESOLVED', 'CLOSED')
+          )::int AS overdue,
+          count(*) FILTER (
+            WHERE status IN ('NEW', 'OPEN', 'IN_PROGRESS', 'WAITING_RESPONSE')
+          )::int AS open_tickets,
+          count(*) FILTER (WHERE status = 'RESOLVED')::int AS resolved,
+          avg(resolution_time_minutes)::float8 AS avg_resolution_time
+        FROM support_tickets
+        WHERE NOT (tags @> ARRAY['pqr']::text[])
+        GROUP BY GROUPING SETS ((), (status), (priority), (category))
+      `);
+      const countBy = (key: 'status' | 'priority' | 'category') =>
+        Object.fromEntries(
+          rows.filter((row) => row[key]).map((row) => [row[key], row.total]),
+        );
+      const { total, overdue, open_tickets, resolved, avg_resolution_time } =
+        rows.find((row) => !row.status && !row.priority && !row.category)!;
 
       return {
         success: true,
         data: {
           total,
-          open_tickets: openTickets,
+          open_tickets,
           resolved,
-          pending: total - openTickets - resolved,
-          by_status: byStatus.reduce((acc: any, item) => {
-            acc[item.status] = item._count;
-            return acc;
-          }, {}),
-          by_priority: byPriority.reduce((acc: any, item) => {
-            acc[item.priority] = item._count;
-            return acc;
-          }, {}),
-          by_category: byCategory.reduce((acc: any, item) => {
-            acc[item.category] = item._count;
-            return acc;
-          }, {}),
+          pending: total - open_tickets - resolved,
+          by_status: countBy('status'),
+          by_priority: countBy('priority'),
+          by_category: countBy('category'),
           overdue,
-          avg_resolution_time: avgResolutionTime._avg.resolution_time_minutes,
+          avg_resolution_time,
         },
       };
     } catch (error) {
