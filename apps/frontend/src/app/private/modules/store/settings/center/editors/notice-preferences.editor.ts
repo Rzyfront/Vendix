@@ -16,6 +16,7 @@ import { SettingRowComponent } from '../components/setting-row.component';
 import { SettingsEditorComponent } from '../components/settings-editor.component';
 import { SettingsEditorStore } from '../settings-editor.store';
 import type { FieldContext, SettingField } from '../settings-fields';
+import { VendixWhatsappSetting } from './vendix-whatsapp.setting';
 
 const MUTED = 'notifications.sound_muted';
 const SOUND = 'notifications.sound_id';
@@ -34,6 +35,7 @@ const VOLUME = 'notifications.sound_volume';
     SettingFieldsComponent,
     SettingRowComponent,
     SettingsEditorComponent,
+    VendixWhatsappSetting,
   ],
   template: `
     <app-settings-editor label="Preferencias">
@@ -62,6 +64,7 @@ const VOLUME = 'notifications.sound_volume';
         </app-setting-row>
       </ng-template>
     </app-settings-editor>
+    <app-vendix-whatsapp-setting />
   `,
 })
 export class NoticePreferencesEditor {

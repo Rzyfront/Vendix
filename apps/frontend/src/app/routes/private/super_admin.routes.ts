@@ -95,6 +95,13 @@ export const superAdminRoutes: Routes = [
           ).then((c) => c.MetaWhatsappConfigComponent),
       },
       {
+        path: 'system/integrations/vendix-whatsapp',
+        loadComponent: () =>
+          import(
+            '../../private/modules/super-admin/integrations/vendix-whatsapp/vendix-whatsapp-admin.component'
+          ).then((c) => c.VendixWhatsappAdminComponent),
+      },
+      {
         path: 'system/integrations/messaging-prices',
         loadComponent: () =>
           import(

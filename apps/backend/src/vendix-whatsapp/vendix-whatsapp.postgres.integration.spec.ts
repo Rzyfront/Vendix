@@ -1139,6 +1139,19 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
   });
 
   describe('tope mensual por tienda', () => {
+    it('súper administrador encuentra por nombre una tienda que aún no lo usa, para fijarle un tope', async () => {
+      const { name } = await db.stores.findUniqueOrThrow({ where: { id: other_store }, select: { name: true } });
+      await db.platform_whatsapp_store_settings.deleteMany({ where: { store_id: other_store } });
+      const ids = async (search?: string) =>
+        (await stores.listForVendix(1, 100, search)).data.map((row) => row.store_id);
+      expect(await ids()).not.toContain(other_store);
+      expect(await ids(` ${name.toUpperCase()} `)).toContain(other_store);
+      await stores.updateByVendix(other_store, { monthly_limit: 7 }, null);
+      const row = (await stores.listForVendix(1, 100)).data.find((item) => item.store_id === other_store);
+      expect(row).toMatchObject({ enabled: false, monthly_limit: 7, effective_limit: 7 });
+      await db.platform_whatsapp_store_settings.deleteMany({ where: { store_id: other_store } });
+    });
+
     it('envíos simultáneos nunca lo pasan', async () => {
       await stores.updateByVendix(store, { monthly_limit: 5 }, null);
       const period = usage.period();

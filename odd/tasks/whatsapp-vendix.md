@@ -200,7 +200,7 @@ Alto riesgo: migraciones, accesos, separación entre tiendas y dinero.
 - [x] T1.4 Botones de respuesta en plantillas y envío con el canal de Vendix (S12).
 - [x] T1.5 Avisos, preferencias, silencio, baja y reintentos (S8, S9, S13 a S15). Skill `vendix-notifications-system`.
 - [x] T1.6 Salida para el cierre sobre lo publicado por QUI-1379 (S10, S11).
-- [ ] T1.7 Pantallas: Mis notificaciones, destinatarios y súper administrador. Skill `vendix-zoneless-signals`.
+- [x] T1.7 Pantallas: Mis notificaciones, destinatarios y súper administrador. Skill `vendix-zoneless-signals`.
 - [x] T1.8 Medir mensajes y costo por tienda, con interruptores general y por tienda.
 - [ ] T1.9 Piloto con tiendas elegidas y revisión de H1 a H4.
 
@@ -260,3 +260,4 @@ envían plantillas aprobadas como «utility».
 - 24-dic-2026 · Probado contra Postgres real (25 casos) y con la aplicación completa arrancada. Sin mensajes reales ni llamadas a Meta.
 - 24-dic-2026 · T1.6 lista sobre #2135: `VendixWhatsappNoticeChannel` es otra salida de la cola de QUI-1379 (sin cola nueva). El PDF se sube a Meta y viaja en el mismo mensaje. La diferencia de caja no se manda aparte a quien ya recibe el cierre, salvo «Enviar siempre» en su horario sin mensajes.
 - 24-dic-2026 · Revisión 1: «Pedidos nuevos» ya no avisa las ventas de mostrador, CANCELAR desconecta hasta 24 horas después de conectar, un envío interrumpido queda sin confirmar y no como enviado, y un fallo pasajero que Meta informa después se reintenta en el cierre.
+- 24-dic-2026 · T1.7: «Mi WhatsApp» en Mi perfil › Notificaciones; «Le llega por» en los destinatarios del cierre; «Avisos por WhatsApp» en Configuración › Notificaciones › Preferencias (consumo, tope y celulares conectados), también en el buscador; y Súper administrador › Integraciones › WhatsApp de Vendix (número, plantillas, interruptores y topes). Mientras Vendix no ofrece el canal, la tienda no ve nada de esto. También m1 a m6 de la revisión de wa-1.

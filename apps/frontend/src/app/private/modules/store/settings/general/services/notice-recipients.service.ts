@@ -39,10 +39,13 @@ export interface NoticeRecipientsView {
   max_recipients: number;
   filter_options: { cash_registers?: { id: number; name: string; is_active: boolean }[] };
   whatsapp: NoticeWhatsappStatus;
+  /** People of the store can receive it on the WhatsApp of Vendix (QUI-1380). */
+  vendix_whatsapp?: { available: boolean };
 }
 
 export type NewNoticeRecipient =
-  | { user_id: number }
+  /** `whatsapp`: on the WhatsApp of Vendix. */
+  | { user_id: number; channel?: 'whatsapp' }
   | { channel: 'email' | 'whatsapp'; address: string };
 
 /** One send of a cash close, as its detail shows it. */

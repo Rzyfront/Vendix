@@ -33,6 +33,7 @@ describe('BreadcrumbService · Super Admin system pages', () => {
   for (const [url, label] of [
     ['/super-admin/system/ai-engine', 'AI Engine'],
     ['/super-admin/system/integrations/meta-whatsapp', 'Meta / WhatsApp'],
+    ['/super-admin/system/integrations/vendix-whatsapp', 'WhatsApp de Vendix'],
     ['/super-admin/system/integrations/messaging-prices', 'Precios de mensajería'],
     ['/super-admin/system/templates', 'Plantillas del sistema'],
     ['/super-admin/system/backups', 'Copias de Seguridad'],

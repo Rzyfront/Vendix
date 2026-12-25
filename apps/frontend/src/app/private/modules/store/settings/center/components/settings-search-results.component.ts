@@ -1,14 +1,18 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input, output } from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
 import { Router, RouterLink } from '@angular/router';
+import { catchError, map, of } from 'rxjs';
 
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { highlightTokenParts } from '../../../../../../shared/utils/highlight-parts';
+import { VendixWhatsappService } from '../../../my-notifications/vendix-whatsapp.service';
 import type { SettingEntry } from '../settings-catalog';
 import { SettingsCenterService } from '../settings-center.service';
 import { settingLink, settingsTabOf } from '../settings-link';
 import { searchSettings } from '../settings-search';
 
 const MAX_RESULTS = 12;
+const WHATSAPP_NOTICES = 'avisos-whatsapp';
 
 /** Results of the settings search; each one opens the setting directly. */
 @Component({
@@ -51,11 +55,25 @@ export class SettingsSearchResultsComponent {
   private readonly center = inject(SettingsCenterService);
   private readonly router = inject(Router);
 
+  /** Its row only exists where Vendix offers the channel (QUI-1380). */
+  private readonly whatsappOffered = toSignal(
+    inject(VendixWhatsappService).store().pipe(
+      map(({ available, enabled }) => available || enabled),
+      catchError(() => of(false)),
+    ),
+    { initialValue: false },
+  );
+  private readonly entries = computed(() =>
+    this.whatsappOffered()
+      ? this.center.entries()
+      : this.center.entries().filter(({ id }) => id !== WHATSAPP_NOTICES),
+  );
+
   readonly query = input.required<string>();
   readonly opened = output<SettingEntry>();
 
   readonly results = computed(() =>
-    searchSettings(this.center.entries(), this.query()).slice(0, MAX_RESULTS),
+    searchSettings(this.entries(), this.query()).slice(0, MAX_RESULTS),
   );
   protected readonly status = computed(() => {
     const count = this.results().length;

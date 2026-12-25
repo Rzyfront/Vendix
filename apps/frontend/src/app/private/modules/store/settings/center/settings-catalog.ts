@@ -338,6 +338,10 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
             ],
           },
           {
+            id: 'avisos-whatsapp', name: 'Avisos por WhatsApp', hint: 'Al celular de tu equipo, desde Vendix',
+            keywords: 'celular mensajes tope consumo',
+          },
+          {
             id: 'avisos-dispositivo', name: 'Avisos en el dispositivo', hint: 'Aunque Vendix esté cerrado', keywords: 'push navegador celular',
             labels: ['Notificaciones en dispositivo', 'Notificaciones en la App'],
           },

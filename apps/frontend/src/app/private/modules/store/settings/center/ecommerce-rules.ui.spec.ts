@@ -16,6 +16,7 @@ import { StoreSettingsService } from '../general/services/store-settings.service
 import { SettingsCenterShellComponent } from './components/settings-center-shell.component';
 import { EcommerceRulesPage } from './pages/ecommerce-rules.page';
 import { SETTINGS_ENTRIES, SETTINGS_SECTIONS } from './settings-catalog';
+import { VendixWhatsappService } from '../../my-notifications/vendix-whatsapp.service';
 import { SettingsCenterService } from './settings-center.service';
 
 const SECTION = SETTINGS_SECTIONS.find((section) => section.id === 'comercio')!;
@@ -78,6 +79,7 @@ describe('Configuración · Comercio electrónico', () => {
         { provide: StoreSettingsService, useValue: storeSettings },
         { provide: ProductService, useValue: { getProducts: () => of({ data: [{ id: 7, name: 'Salsa' }] }) } },
         { provide: CategoriesService, useValue: { getAllCategories: () => of([{ id: 2, name: 'Bebidas' }]) } },
+        { provide: VendixWhatsappService, useValue: { store: () => of({ available: false, enabled: false }) } },
         { provide: DialogService, useValue: {} },
         { provide: CurrencyFormatService, useValue: { currencyFormatStyle: () => 'comma_dot', currencyDecimals: () => 0 } },
         { provide: ToastService, useValue: toast },

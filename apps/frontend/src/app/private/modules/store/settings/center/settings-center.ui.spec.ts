@@ -1,3 +1,4 @@
+import { of } from 'rxjs';
 import { Component, computed, provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Router, type Routes, provideRouter } from '@angular/router';
@@ -11,6 +12,7 @@ import { SettingsSectionsModalComponent } from './components/settings-sections-m
 import { SettingsHomePage } from './pages/settings-home.page';
 import { SettingsSectionPage } from './pages/settings-section.page';
 import { SETTINGS_ENTRIES, SETTINGS_SECTIONS } from './settings-catalog';
+import { VendixWhatsappService } from '../../my-notifications/vendix-whatsapp.service';
 import { SettingsCenterService } from './settings-center.service';
 import { SettingsDraftService } from './settings-draft.service';
 import { SETTINGS_HOSTED_ROUTES } from './settings-hosted.routes';
@@ -110,6 +112,7 @@ describe('Configuración · plantilla', () => {
             loadAccess: () => Promise.resolve({ sections: SETTINGS_SECTIONS }),
           },
         },
+        { provide: VendixWhatsappService, useValue: { store: () => of({ available: false, enabled: false }) } },
         { provide: DialogService, useValue: dialog },
         { provide: ToastService, useValue: toast },
       ],

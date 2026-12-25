@@ -84,6 +84,30 @@ describe('NoticeRecipientsComponent (QUI-1379)', () => {
     expect(button('Enviar prueba')).toBeUndefined();
   });
 
+  it('a una persona le puede llegar por el WhatsApp de Vendix solo si la tienda lo encendió (QUI-1380)', async () => {
+    await render({ vendix_whatsapp: { available: false } });
+    expect(el().textContent).not.toContain('Le llega por');
+    fixture.destroy();
+
+    await render({ vendix_whatsapp: { available: true } });
+    expect(el().textContent).toContain('Le llega por');
+    api.create.and.returnValue(
+      of(recipient({ channel: 'whatsapp', user_id: 7, name: 'Laura Gil', address: '*** *** 4567' })),
+    );
+    fixture.componentInstance.newUser.set(7);
+    fixture.componentInstance.personChannel.set('whatsapp');
+    fixture.componentInstance.add();
+    await fixture.whenStable();
+    expect(api.create).toHaveBeenCalledOnceWith('cash_close_report', { user_id: 7, channel: 'whatsapp' });
+    expect(el().textContent).toContain('WhatsApp de Vendix · *** *** 4567');
+    expect(fixture.componentInstance.personChannel()).toBe('email');
+
+    api.create.calls.reset();
+    fixture.componentInstance.newUser.set(8);
+    fixture.componentInstance.add();
+    expect(api.create).toHaveBeenCalledOnceWith('cash_close_report', { user_id: 8 });
+  });
+
   it('sin WhatsApp conectado lo dice y ofrece un correo', async () => {
     await render({ whatsapp: { state: 'not_connected', templates: [] } });
     fixture.componentInstance.pick('whatsapp');
