@@ -1,9 +1,9 @@
 import { HttpErrorResponse } from '@angular/common/http';
-import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { PLATFORM_ID, provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { of, throwError } from 'rxjs';
 
-import { readNoticeSound } from '../../../../core/services/notice-sound-preference.service';
+import { NoticeSoundPreferenceService, readNoticeSound } from '../../../../core/services/notice-sound-preference.service';
 import { NotificationSoundPlayerService } from '../../../../core/services/notification-sound-player.service';
 import { NotificationSoundsCatalogService } from '../../../../core/services/notification-sounds-catalog.service';
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
@@ -174,6 +174,13 @@ describe('MyNoticeRulesComponent (QUI-1395)', () => {
     window.dispatchEvent(new StorageEvent('storage', { key: SOUND_KEY, newValue: raw }));
     fixture.detectChanges();
     expect(text()).not.toContain('Volumen');
+  });
+
+  it('al prerenderizar en el servidor no toca el navegador', () => {
+    TestBed.overrideProvider(PLATFORM_ID, { useValue: 'server' });
+    const listen = spyOn(window, 'addEventListener').and.callThrough();
+    expect(TestBed.inject(NoticeSoundPreferenceService).isFactory()).toBeTrue();
+    expect(listen.calls.allArgs().some(([type]) => (type as string) === 'storage')).toBeFalse();
   });
 
   it('sin tono general en la tienda, dice por qué no se puede elegir', () => {

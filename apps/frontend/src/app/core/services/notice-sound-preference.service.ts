@@ -1,4 +1,5 @@
-import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
+import { isPlatformBrowser } from '@angular/common';
+import { DestroyRef, Injectable, PLATFORM_ID, computed, inject, signal } from '@angular/core';
 
 import { AuthFacade } from '../store/auth/auth.facade';
 
@@ -61,6 +62,8 @@ export class NoticeSoundPreferenceService {
   });
 
   constructor() {
+    // The landing is prerendered on a server, without `window`.
+    if (!isPlatformBrowser(inject(PLATFORM_ID))) return;
     // `storage` only fires in the other tabs of the device; without key, all was cleared.
     const refresh = ({ key }: StorageEvent) => {
       if (key === null || key === this.key()) this.saved.update((count) => count + 1);
