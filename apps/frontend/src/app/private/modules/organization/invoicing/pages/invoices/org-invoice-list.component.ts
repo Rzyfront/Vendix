@@ -24,7 +24,12 @@ import {
   fiscalStatusCells,
   toneClasses,
 } from '../../../../store/invoicing/components/invoice-detail/invoice-fiscal-status.util';
-import type { Invoice } from '../../../../store/invoicing/interfaces/invoice.interface';
+import { NoteRefundQuestionComponent } from '../../../../store/invoicing/components/note-refund-question/note-refund-question.component';
+import type {
+  Invoice,
+  NoteRefundAnswer,
+  NoteRefundOption,
+} from '../../../../store/invoicing/interfaces/invoice.interface';
 import { OrgFiscalScopeSelectorComponent } from '../../../shared/components/org-fiscal-scope-selector.component';
 import { OrgInvoiceCreateModalComponent } from '../../components/org-invoice-create-modal.component';
 import {
@@ -53,6 +58,7 @@ interface PageMeta {
     StatsComponent,
     OrgFiscalScopeSelectorComponent,
     OrgInvoiceCreateModalComponent,
+    NoteRefundQuestionComponent,
   ],
   template: `
     <div class="w-full overflow-x-hidden">
@@ -229,6 +235,32 @@ interface PageMeta {
                   />
                 </label>
               }
+              @if (refundOptions().length) {
+                <vendix-note-refund-question
+                  [options]="refundOptions()"
+                  [(answers)]="refundAnswers"
+                  [disabled]="!!actionBusy()"
+                />
+                <div class="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    class="min-h-11 rounded-md bg-primary px-3 text-sm font-medium text-[var(--color-text-on-primary)] disabled:opacity-60"
+                    [disabled]="!!actionBusy() || !refundAnswers()"
+                    (click)="submitAction('credit')"
+                    data-testid="org-invoice-credit-confirm"
+                  >
+                    {{ actionBusy() ? 'Procesando…' : 'Crear nota crédito' }}
+                  </button>
+                  <button
+                    type="button"
+                    class="min-h-11 rounded-md border border-border px-3 text-sm text-text-secondary disabled:opacity-60"
+                    [disabled]="!!actionBusy()"
+                    (click)="clearRefundQuestion()"
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              } @else {
               <div class="flex flex-wrap gap-2">
                 @for (a of detailActions(); track a.id) {
                   <button
@@ -242,6 +274,7 @@ interface PageMeta {
                   </button>
                 }
               </div>
+              }
             </div>
           }
           @if (actionError(); as msg) {
@@ -466,6 +499,9 @@ export class OrgInvoiceListComponent {
   readonly actionError = signal<string | null>(null);
   readonly actionNotice = signal<string | null>(null);
   readonly noteReason = signal('');
+  /** QUI-1370: refunds the open sale already has, once «Nota crédito» is chosen. */
+  readonly refundOptions = signal<NoteRefundOption[]>([]);
+  readonly refundAnswers = signal<NoteRefundAnswer[] | null>(null);
 
   readonly dropdownActions = computed(() => [
     ...(this.canWrite() && this.kind !== 'notes'
@@ -669,6 +705,7 @@ export class OrgInvoiceListComponent {
   }
 
   selectInvoice(invoice: OrgInvoiceRow): void {
+    this.clearRefundQuestion();
     this.selectedInvoice.set(invoice);
     this.detail.set(null);
     this.pdfError.set(null);
@@ -748,6 +785,14 @@ export class OrgInvoiceListComponent {
   runDetailAction(action: string): void {
     const doc = this.detail() ?? this.selectedInvoice();
     if (!doc || this.actionBusy()) return;
+    if (action === 'credit') this.askRefunds(doc.id);
+    else this.submitAction(action);
+  }
+
+  submitAction(action: string): void {
+    const doc = this.detail() ?? this.selectedInvoice();
+    if (!doc || this.actionBusy()) return;
+    const answers = action === 'credit' ? this.refundAnswers() : null;
     const reason = this.noteReason().trim();
     const request =
       action === 'send'
@@ -756,6 +801,7 @@ export class OrgInvoiceListComponent {
           ? this.service.respondInvoice(doc.id, action)
           : this.service.createNote(doc.id, action === 'credit' ? 'credit' : 'debit', {
               ...(reason ? { reason } : {}),
+              ...(answers ? { refund_answers: answers } : {}),
             });
     const done: Record<string, string> = {
       send: 'Documento enviado a la DIAN.',
@@ -779,11 +825,44 @@ export class OrgInvoiceListComponent {
       error: (err) => {
         this.actionBusy.set(null);
         this.actionError.set(this.errors.humanize(err, 'No se pudo completar la operación.'));
+        // The refunds changed: the next click reads them again.
+        if (err?.error?.error_code === 'INVOICING_NOTE_REFUND_001') this.clearRefundQuestion();
       },
     });
   }
 
+  /** QUI-1370: without refunds the note is created right away, as before. */
+  private askRefunds(invoiceId: number): void {
+    this.actionBusy.set('credit');
+    this.actionError.set(null);
+    this.actionNotice.set(null);
+    this.service
+      .getRefundOptions(invoiceId)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res) => {
+          this.actionBusy.set(null);
+          if (this.selectedInvoice()?.id !== invoiceId) return;
+          const options = res.data ?? [];
+          if (options.length) this.refundOptions.set(options);
+          else this.submitAction('credit');
+        },
+        error: (err) => {
+          this.actionBusy.set(null);
+          this.actionError.set(
+            this.errors.humanize(err, 'No se pudieron consultar los reembolsos de la venta.'),
+          );
+        },
+      });
+  }
+
+  clearRefundQuestion(): void {
+    this.refundOptions.set([]);
+    this.refundAnswers.set(null);
+  }
+
   closeDetail(): void {
+    this.clearRefundQuestion();
     this.detailRequestId++;
     this.selectedInvoice.set(null);
     this.detail.set(null);

@@ -57,6 +57,7 @@ import { combineLatest } from 'rxjs';
 import { map, distinctUntilChanged, skip, switchMap, filter, startWith } from 'rxjs/operators';
 import { PlanIntentRedirectService } from '../../../core/services/plan-intent-redirect.service';
 import { UiScaleService } from '../../../core/services/ui-scale.service';
+import { PanelHistoryService } from '../../../shared/services/panel-history.service';
 
 @Component({
   selector: 'app-store-admin-layout',
@@ -588,6 +589,8 @@ export class StoreAdminLayoutComponent {
   constructor() {
     // QUI-1229: tamaño de la interfaz elegido por el usuario, solo en el panel.
     inject(UiScaleService).applyWhile(this.destroyRef);
+    // QUI-1374: el camino recorrido, para que «Atrás» vuelva a la pantalla anterior.
+    inject(PanelHistoryService).attach('store', this.destroyRef);
 
     // S2: si el onboarding terminó con «Pagar» y el cambio de entorno recargó
     // la página, el checkout del plan elegido se abre aquí (una sola vez).

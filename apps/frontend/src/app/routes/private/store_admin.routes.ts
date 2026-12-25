@@ -982,6 +982,14 @@ export const storeAdminRoutes: Routes = [
                   ),
               },
               {
+                // QUI-1373: antes de `:methodId`, que si no la capturaría.
+                path: 'zonas',
+                loadComponent: () =>
+                  import('../../private/modules/store/settings/shipping/pages/shipping-zones/shipping-zones-page.component').then(
+                    (c) => c.ShippingZonesPageComponent,
+                  ),
+              },
+              {
                 path: ':methodId',
                 loadComponent: () =>
                   import('../../private/modules/store/settings/shipping/pages/method-detail/method-detail.component').then(

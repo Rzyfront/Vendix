@@ -4,7 +4,6 @@ import { FormsModule } from '@angular/forms';
 import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { finalize, Observable, startWith } from 'rxjs';
-import { Router } from '@angular/router';
 import { CardComponent } from '../../../../../../shared/components/card/card.component';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
@@ -25,6 +24,7 @@ import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-h
 import { QuotationProfileFormModalComponent } from '../../components/quotation-profile-form-modal/quotation-profile-form-modal.component';
 import { QuotationProfile, QuotationProfileVersion } from '../../interfaces/quotation-profile.interface';
 import { QuotationProfilesService } from '../../services/quotation-profiles.service';
+import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 
 @Component({
   selector: 'app-quotation-profiles',
@@ -117,11 +117,11 @@ import { QuotationProfilesService } from '../../services/quotation-profiles.serv
   `,
 })
 export class QuotationProfilesComponent implements OnInit, OnDestroy {
+  private readonly panelHistory = inject(PanelHistoryService);
   private readonly profilesService = inject(QuotationProfilesService);
   private readonly auth = inject(AuthFacade);
   private readonly dialog = inject(DialogService);
   private readonly toast = inject(ToastService);
-  private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly profiles = signal<QuotationProfile[]>([]);
@@ -189,7 +189,7 @@ export class QuotationProfilesComponent implements OnInit, OnDestroy {
   readonly versionActions: TableAction[] = [{ label: 'Ver configuración', icon: 'file-text', variant: 'info', action: (version: QuotationProfileVersion) => this.openVersionConfig(version) }];
 
   readonly dropdownActions = computed<DropdownAction[]>(() => [
-    { label: 'Volver a cotizaciones', icon: 'arrow-left', action: 'back', variant: 'outline' },
+    { label: 'Volver', icon: 'arrow-left', action: 'back', variant: 'outline' },
     ...(this.canCreate() ? [{ label: 'Nuevo perfil', icon: 'plus', action: 'new', variant: 'primary' as const }] : []),
   ]);
 
@@ -233,7 +233,7 @@ export class QuotationProfilesComponent implements OnInit, OnDestroy {
 
   isPending(id: number): boolean { return this.pendingIds().has(id); }
 
-  back(): void { void this.router.navigate(['/admin/orders/quotations']); }
+  back(): void { this.panelHistory.back('/admin/orders/quotations'); }
 
   onSearch(value: string): void {
     this.search.set(value);

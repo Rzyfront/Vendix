@@ -5101,6 +5101,31 @@ export const ErrorCodes = {
     devMessage:
       'Invoice note source item is missing, ambiguous, or does not belong to the corrected invoice',
   },
+  /** QUI-1370 — reembolsos que una nota crédito manual dice incluir. */
+  INVOICING_NOTE_REFUND_001: {
+    code: 'INVOICING_NOTE_REFUND_001',
+    httpStatus: 409,
+    devMessage:
+      'Los reembolsos de esta venta cambiaron. Vuelve a elegir cuáles incluye la nota.',
+  },
+  INVOICING_NOTE_REFUND_002: {
+    code: 'INVOICING_NOTE_REFUND_002',
+    httpStatus: 422,
+    devMessage:
+      'Esas unidades ya se devolvieron en un reembolso. Marca que la nota lo incluye o corrige las cantidades.',
+  },
+  INVOICING_NOTE_REFUND_003: {
+    code: 'INVOICING_NOTE_REFUND_003',
+    httpStatus: 409,
+    devMessage:
+      'Otra nota crédito ya incluye este reembolso. Si falta una parte, crea la nota desde la factura.',
+  },
+  INVOICING_NOTE_REFUND_004: {
+    code: 'INVOICING_NOTE_REFUND_004',
+    httpStatus: 422,
+    devMessage:
+      'La nota no tiene ningún producto de ese reembolso. Desmárcalo o agrega esos productos a la nota.',
+  },
   INVOICING_REFUND_UNCONFIRMED_001: {
     code: 'INVOICING_REFUND_UNCONFIRMED_001',
     httpStatus: 409,

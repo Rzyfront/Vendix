@@ -30,6 +30,7 @@ import {
   BankAccountScopeContext,
   BankReconciliation,
 } from '../../interfaces/accounting.interface';
+import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 
 @Component({
   selector: 'vendix-reconciliation-list',
@@ -347,6 +348,7 @@ import {
   `,
 })
 export class ReconciliationListComponent {
+  private readonly panelHistory = inject(PanelHistoryService);
   private destroyRef = inject(DestroyRef);
   private reconciliationService = inject(BankReconciliationService);
   private dialogService = inject(DialogService);
@@ -612,7 +614,7 @@ export class ReconciliationListComponent {
   }
 
   goBack(): void {
-    this.router.navigate([this.basePath()]);
+    this.panelHistory.back(this.basePath());
   }
 
   /** Con el flujo nuevo: banco − libros (o lo que falta por cruzar). */

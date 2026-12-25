@@ -116,4 +116,52 @@ describe('UnsavedWorkService (QUI-1332)', () => {
     expect(work.hasMutationInFlight()).toBeFalse();
     backend.expectOne('/lista');
   });
+
+  it('validar o previsualizar no cuenta como guardar (QUI-1374)', () => {
+    const http = TestBed.inject(HttpClient);
+    const backend = TestBed.inject(HttpTestingController);
+    const post = (url: string) => {
+      http.post(url, {}).subscribe();
+      backend.expectOne(url).flush({});
+    };
+    for (const url of ['/store/invoicing/validate-draft', '/store/orders/5/split/preview',
+      '/store/service-plans/3/quote', '/store/shipping/calculate?store_id=7',
+      '/store/orders/purchase-orders/new-item-conflicts', '/store/orders/purchase-orders/scan/match',
+      '/store/orders/purchase-orders/scan/async?orderType=retail', '/store/orders/purchase-orders/resolve-lines']) {
+      post(url);
+      expect(work.savedAt).withContext(url).toBe(0);
+      expect(work.hasMutationInFlight()).withContext(url).toBeFalse();
+    }
+    // Validar una factura ya creada sí cambia su estado.
+    post('/store/invoicing/9/validate');
+    expect(work.savedAt).toBeGreaterThan(0);
+  });
+
+  it('los envíos de fondo no cuentan como guardar, ni en curso ni al terminar (QUI-1374)', () => {
+    const http = TestBed.inject(HttpClient);
+    const backend = TestBed.inject(HttpTestingController);
+    const send = (method: string, url: string, saving: boolean) => {
+      http.request(method, url, { body: {} }).subscribe();
+      expect(work.hasMutationInFlight()).withContext(url).toBeTrue();
+      expect(work.hasSaveInFlight()).withContext(url).toBe(saving);
+      backend.expectOne(url).flush({});
+      expect(work.hasSaveInFlight()).withContext(url).toBeFalse();
+    };
+    for (const [method, url] of [
+      ['POST', '/auth/stream-ticket'],
+      ['POST', '/auth/refresh'],
+      ['PATCH', '/store/notifications/12/read'],
+      ['PATCH', '/store/notifications/read-all'],
+      ['PATCH', '/store/notifications/push/subscribe'],
+      ['POST', '/store/access-gate/audit'],
+      ['POST', '/store/kds-sessions/4/heartbeat'],
+      ['POST', '/store/ai-chat/conversations/3/stream-intent'],
+    ]) {
+      send(method, url, false);
+      expect(work.savedAt).withContext(url).toBe(0);
+    }
+    // Las preferencias de notificaciones sí las guarda la persona.
+    send('PATCH', '/store/notifications/subscriptions', true);
+    expect(work.savedAt).toBeGreaterThan(0);
+  });
 });

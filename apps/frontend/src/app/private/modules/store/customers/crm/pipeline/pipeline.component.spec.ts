@@ -819,6 +819,7 @@ describe('PipelineComponent — board cards', () => {
     await setup();
     expect(stub<{ canAssign: boolean }>('app-crm-opportunity-quick-actions').canAssign).toBeFalse();
     fixture.destroy();
+    pageScroller.remove();
     TestBed.resetTestingModule();
     permissions = ['store:crm_pipeline:manage', 'store:crm_inbox:assign'];
     await setup();

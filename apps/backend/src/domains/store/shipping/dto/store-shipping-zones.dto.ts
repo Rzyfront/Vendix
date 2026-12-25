@@ -260,10 +260,14 @@ export class CreateRateDto {
     example: 2000.0,
   })
   @IsOptional()
-  @Transform(({ value }) => {
-    if (value === undefined) return undefined;
-    if (value === null || value === '' || Number(value) <= 0) return null;
-    return Number(value);
+  // 0 = envío gratis siempre (ADR-04, lo mismo que cobra el cotizador); vacío =
+  // sin umbral. Lee el crudo (`obj[key]`): con `enableImplicitConversion` un
+  // texto vacío ya llega como 0 y regalaría el envío.
+  @Transform(({ obj, key }) => {
+    const raw = obj?.[key];
+    if (raw === undefined) return undefined;
+    if (raw === null || String(raw).trim() === '') return null;
+    return Number(raw);
   })
   @ValidateIf((_, value) => value !== null)
   @IsNumber()

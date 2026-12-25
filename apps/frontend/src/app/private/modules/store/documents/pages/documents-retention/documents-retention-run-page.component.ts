@@ -1,6 +1,6 @@
 import { Component, DestroyRef, OnInit, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { ActivatedRoute, RouterLink } from '@angular/router';
+import { ActivatedRoute } from '@angular/router';
 import {
   BadgeComponent,
   CardComponent,
@@ -18,13 +18,13 @@ import {
   DocumentsLibraryApiService,
   libraryErrorMessage,
 } from '../../services/documents-library-api.service';
+import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 
 /** Report of one purge run: totals and every file it purged or skipped. */
 @Component({
   selector: 'app-documents-retention-run-page',
   standalone: true,
   imports: [
-    RouterLink,
     StickyHeaderComponent,
     StatsComponent,
     CardComponent,
@@ -42,13 +42,14 @@ import {
       />
 
       <div class="px-2 pb-2 md:px-0">
-        <a
+        <button
+          type="button"
           class="inline-flex items-center gap-1 text-sm text-primary hover:underline"
-          [routerLink]="['/admin/documents/retention']"
+          (click)="panelHistory.back('/admin/documents/retention')"
         >
           <app-icon name="chevron-left" [size]="14" />
-          Volver a Retención
-        </a>
+          Volver
+        </button>
       </div>
 
       @if (loading()) {
@@ -126,6 +127,7 @@ import {
   `,
 })
 export class DocumentsRetentionRunPageComponent implements OnInit {
+  protected readonly panelHistory = inject(PanelHistoryService);
   private readonly api = inject(DocumentsLibraryApiService);
   private readonly route = inject(ActivatedRoute);
   private readonly toast = inject(ToastService);

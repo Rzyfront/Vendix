@@ -352,6 +352,10 @@ jobs:
           src/domains/store/data-collection/template-json/template-json.contract.spec.ts
           src/domains/auth/permission-role-coverage.guard.spec.ts
           src/domains/auth/store-security-permission.spec.ts
+          src/domains/store/shipping/controllers/shipping-write-permissions.spec.ts
+          src/domains/store/shipping/shipping-zone-management.spec.ts
+          src/domains/store/shipping/services/store-shipping-zones.service.spec.ts
+          src/ai-engine/tools/domains/shipping.tools.spec.ts
           src/domains/auth/bank-reconciliation-reopen-permission.spec.ts
           src/domains/auth/fin-accesos-permissions.spec.ts
           src/domains/auth/attendance-permissions.spec.ts
@@ -901,6 +905,7 @@ jobs:
           src/domains/store/invoicing/invoicing.service.line-taxes.spec.ts
           src/domains/store/invoicing/invoicing.service.spec.ts
           src/domains/store/invoicing/invoicing.service.unclosed-residual.spec.ts
+          src/domains/store/invoicing/invoicing.service.remove-credit-note.spec.ts
           src/domains/store/kitchen-fire/kitchen-fire.service.spec.ts
           src/domains/store/kitchen-fire/kitchen-fire-item-ready.spec.ts
           src/domains/store/kitchen-fire/kitchen-fire-kds-delivery.spec.ts
@@ -927,6 +932,7 @@ jobs:
           src/domains/store/orders/order-flow/services/refund-flow.history.spec.ts
           src/domains/store/accounting/auto-entries/accounting-events.listener.spec.ts
           src/domains/store/accounting/auto-entries/auto-entry.return-lanes.spec.ts
+          src/domains/store/accounting/auto-entries/sale-return-union.util.spec.ts
           src/domains/store/accounts-receivable/accounts-receivable.lifecycle.spec.ts
           src/domains/store/accounts-receivable/services/credit-surplus.service.spec.ts
           src/domains/store/analytics/services/financial-analytics.service.spec.ts
@@ -1412,6 +1418,8 @@ jobs:
           --include='**/shared/components/date-range-filter/date-range-calendar.component.spec.ts'
           --include='**/shared/components/date-range-picker/date-range-picker.component.spec.ts'
           --include='**/shared/services/list-url-state.service.spec.ts'
+          --include='**/shared/services/panel-history.service.spec.ts'
+          --include='**/core/app-update/unsaved-work.service.spec.ts'
           --include='**/store/list-return-filters.spec.ts'
           --include='**/store/payment-center/pages/payment-center-pages.spec.ts'
           --include='**/store/customers/components/customer-list/customer-list.component.spec.ts'
@@ -1424,6 +1432,9 @@ jobs:
           --include='**/store/inventory/movements/movements.date-range.spec.ts'
           --include='**/organization/inventory/pages/movements/movements.server-filters.spec.ts'
           --include='**/store/invoicing/components/invoice-list/invoice-list.component.spec.ts'
+          --include='**/store/invoicing/components/invoice-note-create/invoice-note-create.component.spec.ts'
+          --include='**/store/invoicing/components/note-refund-question/note-refund-question.component.spec.ts'
+          --include='**/organization/invoicing/pages/invoices/org-invoice-list.component.spec.ts'
           --include='**/shared/components/button/button.component.icon-slot.spec.ts'
           --include='**/workflows/editor/components/vex-flow-chat-panel.component.spec.ts'
           --include='**/service-stations/catalog-search.util.spec.ts'
@@ -1816,6 +1827,7 @@ jobs:
           --include='**/address-map-picker/address-map-picker.component.spec.ts'
           --include='**/settings/users/components/store-user-edit-modal.component.spec.ts'
           --include='**/my-profile/my-profile-sections.spec.ts'
+          --include='**/store/settings/shipping/**/*.spec.ts'
           --include='**/settings/general/components/notice-recipients/notice-recipients.component.spec.ts'
           --include='**/store/pos/components/pos-session-detail-modal.component.spec.ts'
           --include='**/memberships/access/components/access-settings-forms.spec.ts'
