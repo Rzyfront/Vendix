@@ -65,8 +65,18 @@ export class AttendanceSettingsService {
         select: { address_line1: true, latitude: true, longitude: true },
       }),
     ]);
+    const settings = this.view(store);
     return {
-      settings: this.view(store),
+      settings: {
+        ...settings,
+        // Quien ya no trabaja aquí, o un rol borrado, no se puede ver ni quitar.
+        role_ids: settings.role_ids.filter((id) =>
+          roles.some((role) => role.id === id),
+        ),
+        user_ids: settings.user_ids.filter((id) =>
+          people.some((person) => person.id === id),
+        ),
+      },
       timezone: store.tz,
       roles,
       people: people.map(({ id, name }) => ({ id, name })),

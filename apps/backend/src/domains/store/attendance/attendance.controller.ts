@@ -23,7 +23,6 @@ import {
   ATTENDANCE_CONFIGURE_PERMISSION,
   ATTENDANCE_CORRECT_PERMISSION,
   ATTENDANCE_READ_PERMISSION,
-  ATTENDANCE_SELF_PERMISSION,
 } from './attendance.constants';
 import { AttendanceActor } from './attendance.engine';
 import { AttendanceMarksService } from './attendance-marks.service';
@@ -45,8 +44,8 @@ type StaffRequest = Request & { user: AttendanceActor };
 /**
  * QUI-1375 · Asistencia de la tienda del token.
  *
- * Estado, consentimiento y marcar no piden permiso: solo tocan lo de quien
- * llama y el servicio exige que esté en la lista de quienes marcan. Un rol
+ * Las rutas `me/*` no piden permiso: solo tocan lo de quien llama, y para
+ * marcar el servicio exige que esté en la lista de quienes marcan. Un rol
  * personalizado al que la tienda le pide marcar no puede quedar bloqueado.
  */
 @Controller('store/attendance')
@@ -95,8 +94,8 @@ export class AttendanceController {
     );
   }
 
+  /** Solo lo propio: el servicio fuerza a quien consulta. */
   @Get('me/records')
-  @Permissions(ATTENDANCE_SELF_PERMISSION)
   async mine(@Req() req: StaffRequest, @Query() query: MyAttendanceQueryDto) {
     return this.paginated(await this.report.mine(req.user, query));
   }
@@ -216,7 +215,7 @@ export class AttendanceController {
       result.limit,
       undefined,
       undefined,
-      { summary: result.summary },
+      { summary: result.summary, timezone: result.timezone },
     );
   }
 }

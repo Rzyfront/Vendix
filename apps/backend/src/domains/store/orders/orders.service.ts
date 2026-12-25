@@ -174,6 +174,7 @@ import { hasLiveDepositAdvance } from './order-flow/utils/deposit-advance-guard.
 import { findZeroTotalDraftOwner } from './order-flow/utils/zero-total-draft-owner.util';
 import {
   computeOrderPendingBalance,
+  orderBalanceDue,
   pendingBalanceOrderWhere,
 } from './shared/pending-balance.util';
 import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
@@ -251,6 +252,7 @@ import {
  * el llamador).
  */
 import {
+  COMPLETED_REFUNDS_NET_SELECT,
   REFUND_ITEMS_NET_SELECT,
   refundedOnCancelledLines,
 } from './shared/refund-cancelled-lines.util';
@@ -1859,6 +1861,15 @@ export class OrdersService {
           is_partially_refunded,
           // QUI-1314 — lo que falta por cobrar (0 si está paga o anulada).
           pending_balance: computeOrderPendingBalance(order),
+          // QUI-1371 — el saldo del detalle, para Vex. La consulta ya filtra
+          // los reembolsos completados, pero no trae su estado.
+          balance_due: orderBalanceDue({
+            ...order,
+            refunds: (order.refunds ?? []).map((refund) => ({
+              ...refund,
+              state: 'completed',
+            })),
+          }),
         };
       }),
       pagination: { total, page, limit, totalPages: Math.ceil(total / limit) },
@@ -3026,16 +3037,20 @@ export class OrdersService {
    * customer data). Lightweight projection for `compactOrder`, null when
    * missing — never throws, unlike `findOne`.
    */
-  async findOrderByIdForAgent(orderId: number) {
-    return this.prisma.orders.findFirst({
+  async findOrderByIdForAgent(orderId: number): Promise<any | null> {
+    const order = await this.prisma.orders.findFirst({
       where: { id: orderId, ...this.agentStoreAnchor() },
       include: {
         users: {
           select: { id: true, first_name: true, last_name: true, email: true },
         },
         order_items: { select: { id: true } },
+        // QUI-1371 — `remaining_balance` solo no es el saldo (`orderBalanceDue`).
+        payments: { select: { state: true, amount: true, withheld_amount: true } },
+        refunds: COMPLETED_REFUNDS_NET_SELECT,
       },
-    }) as Promise<any | null>;
+    });
+    return order && { ...order, balance_due: orderBalanceDue(order) };
   }
 
   /** `get_dispatch_status` header projection (lines + fulfillment flag). */

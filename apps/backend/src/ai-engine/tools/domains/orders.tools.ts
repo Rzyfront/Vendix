@@ -42,7 +42,10 @@ import {
   summarizeItems,
   toStockLines,
 } from '../_adapters/order.adapter';
+import { ORDER_STATE_LABELS } from '../../../domains/store/orders/utils/order-labels.util';
 import { hasApprovedOnlineCreditPayment } from '../../../domains/store/payments/utils/credit-payment-legs.util';
+import { orderBalanceDue } from '../../../domains/store/orders/shared/pending-balance.util';
+import { requiresPaymentRegistration } from '../../../domains/store/orders/order-flow/order-action-policy.util';
 import { DispatchNotesService } from '../../../domains/store/dispatch-notes/dispatch-notes.service';
 import { SessionsService } from '../../../domains/store/cash-registers/sessions/sessions.service';
 import { order_channel_enum, order_state_enum } from '@prisma/client';
@@ -58,7 +61,9 @@ import {
   toolFailure,
   toolNextStep,
 } from '../tool-error-guide';
+import { TOOL_ERROR_MESSAGES_ES } from '../tool-error-messages.es';
 import { findCashSessionBlock } from './tool-write-helpers';
+import { ReadBack, cautionSummary, readBack, warningsLine } from './read-back';
 import { withReadMany } from '../read-many';
 
 /** QUI-1171 — arqueo de una caja abierta con el cierre ciego activo. */
@@ -412,6 +417,76 @@ function voidedPaymentNotice(calc: any, method: unknown): string | null {
     : null;
 }
 
+/** Lo guardado en la orden, tal como lo muestra su pantalla. */
+function savedOrder(order: any) {
+  return {
+    numero: order.order_number ?? null,
+    estado: String(order.state),
+    total: num(order.grand_total),
+    pagado: num(order.total_paid),
+    saldo_pendiente: orderBalanceDue(order),
+  };
+}
+
+/** Guía y transportadora: `shipOrder` las guarda como JSON en `internal_notes`. */
+function savedTracking(order: any) {
+  let saved: any;
+  try {
+    saved = JSON.parse(order.internal_notes)?._flow_metadata;
+  } catch {
+    // Notas en texto libre: no hay guía guardada.
+  }
+  return {
+    guia: saved?.tracking_number ?? null,
+    transportadora: saved?.carrier ?? null,
+  };
+}
+
+function savedLines(order: any): string {
+  return summarizeItems(
+    (order.order_items ?? []).filter((line: any) => !line.cancelled_at),
+  );
+}
+
+/**
+ * `done` solo si el estado leído es uno de los esperados. Si no se pudo releer
+ * queda la nota de `readBack`; si quedó en otro estado, se dice cuál. `nota` es
+ * para Vex; `summary`, para la persona: es lo que muestra un plan de varios pasos.
+ */
+function stateNote(
+  check: ReadBack<{ estado: string }>,
+  expected: readonly string[],
+  done: string,
+): { nota: string; summary?: string } {
+  if (!check.verificado) return { nota: check.nota };
+  const { estado } = check.quedo;
+  if (expected.includes(estado)) return { nota: done };
+  const label = (state: string) => ORDER_STATE_LABELS[state] ?? state;
+  return {
+    nota: `Ojo: la orden quedó en «${estado}», no en «${expected[0]}». Dilo así; no digas que quedó hecho ni lo repitas sin mirar antes get_order.`,
+    summary: `Ojo: la orden quedó en «${label(estado)}», no en «${label(expected[0])}».`,
+  };
+}
+
+/**
+ * `payOrder` solo respeta `amount` al registrar el pago de una orden pendiente
+ * de pago, de contado; en las demás cobra el saldo completo sin avisar. Un
+ * abono que no se va a respetar se rechaza aquí, antes de mover dinero.
+ */
+function partialPaymentBlock(order: any, dto: PayOrderDto, balance: number) {
+  const cents = (value: number) => Math.round(value * 100);
+  if (dto.amount == null || cents(dto.amount) >= cents(balance)) return null;
+  if (dto.payment_type === PaymentType.DIRECT && requiresPaymentRegistration(order)) {
+    return null;
+  }
+  const { code } = ErrorCodes.PAY_PARTIAL_NOT_ALLOWED_001;
+  return {
+    code,
+    message: TOOL_ERROR_MESSAGES_ES[code],
+    next_step: `No se cobró nada. Di que esta orden no admite abonos y pregunta si cobra el saldo completo (${balance}); si acepta, propón el cobro sin amount.`,
+  };
+}
+
 export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
   const {
     ordersService,
@@ -423,6 +498,22 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
     ordersBulkService,
     adjustmentsService,
   } = deps;
+
+  /** Relee la orden con la misma lectura de su pantalla. */
+  const readOrderBack = <R>(orderId: number, project: (order: any) => R) =>
+    readBack(() => ordersService.findOne(orderId), project, 'get_order');
+
+  /**
+   * Lo que `payOrder` va a cobrar: el saldo menos el anticipo retenido de la
+   * atención, con la misma lectura que usa el cobro (y sus mismos rechazos).
+   */
+  async function chargeableBalance(orderId: number, order: any) {
+    const deposit =
+      order.service_session_id != null
+        ? await orderFlowService.previewServiceSessionHeldDeposit(orderId)
+        : 0;
+    return { deposit, balance: num(Math.max(orderBalanceDue(order) - deposit, 0)) };
+  }
 
   /**
    * A code tells Vex "nothing was applied", so it needs two proofs: the service
@@ -801,7 +892,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               propina: num(order.tip_amount),
               total: num(order.grand_total),
               pagado: num(order.total_paid),
-              saldo_pendiente: num(order.remaining_balance),
+              saldo_pendiente: orderBalanceDue(order),
             },
             items: items.map((i: any) => ({
               product_id: i.product_id ?? null,
@@ -1438,15 +1529,20 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             { id: context.user_id },
             { created_by_agent: true },
           );
+          const check = await readOrderBack(created.id, (order) => ({
+            ...savedOrder(order),
+            renglones: savedLines(order),
+          }));
           return JSON.stringify({
             orden_creada: {
               order_id: created.id,
               numero: created.order_number,
-              estado: created.state,
-              total: num(created.grand_total ?? subtotal),
             },
-            next_step:
-              'La orden quedó creada con stock reservado. Usa pay_order para cobrarla.',
+            ...check,
+            ...(check.verificado && {
+              next_step:
+                'La orden quedó creada con stock reservado. Usa pay_order para cobrarla.',
+            }),
           });
         } catch (error: any) {
           const info = describeToolError(error);
@@ -1675,18 +1771,15 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
                 'Ajusta las cantidades al disponible real (get_stock_levels) o pide al dueño activar la sobreventa.',
             });
           }
-          const updated: any = await ordersService.updateOrderItems(
-            orderId,
-            validated.dto,
-          );
+          await ordersService.updateOrderItems(orderId, validated.dto);
           return JSON.stringify({
-            orden_actualizada: {
-              order_id: updated?.id ?? orderId,
-              numero: updated?.order_number ?? null,
-              estado: updated?.state ?? null,
-              total: num(updated?.grand_total),
-            },
+            orden_actualizada: { order_id: orderId },
             nota: 'La lista de renglones se reemplazó completa y las reservas de stock se ajustaron.',
+            // Sin relectura, su nota reemplaza a la de arriba.
+            ...(await readOrderBack(orderId, (order) => ({
+              ...savedOrder(order),
+              renglones: savedLines(order),
+            }))),
           });
         } catch (error: any) {
           const info = describeToolError(error);
@@ -1740,7 +1833,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           amount: {
             type: 'number',
             description:
-              'Monto a cobrar. Si es menor que el saldo queda como pago parcial; si no viene se cobra el saldo total.',
+              'Monto a cobrar; si no viene se cobra el saldo total. Uno menor es un abono: solo con payment_type direct y la orden en pending_payment.',
           },
           amount_received: {
             type: 'number',
@@ -1817,6 +1910,32 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             message: `La orden está en estado '${order.state}': ya no acepta cobros. Revisa sus pagos con get_order.`,
           };
         }
+        let charge: Awaited<ReturnType<typeof chargeableBalance>>;
+        try {
+          charge = await chargeableBalance(orderId, order);
+        } catch (error: any) {
+          const info = describeToolError(error);
+          return {
+            status: 'error',
+            target: `Cobrar orden ${order.order_number} de ${customerName(order)}`,
+            changes: [],
+            message: info.message,
+            ...(info.code && { errorCode: info.code }),
+            domain: 'orders',
+          };
+        }
+        const { balance, deposit } = charge;
+        const partialBlock = partialPaymentBlock(order, validated.dto, balance);
+        if (partialBlock) {
+          return {
+            status: 'error',
+            target: `Cobrar orden ${order.order_number} de ${customerName(order)}`,
+            changes: [],
+            message: partialBlock.message,
+            errorCode: partialBlock.code,
+            domain: 'orders',
+          };
+        }
         const cashBlock = await findCashSessionBlock(
           sessionsService,
           context.user_id,
@@ -1830,7 +1949,6 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             domain: 'orders',
           };
         }
-        const balance = num(order.remaining_balance);
         return {
           status: 'ok',
           target: `Cobrar orden ${order.order_number} de ${customerName(order)}`,
@@ -1851,6 +1969,9 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               to: `Método #${validated.dto.store_payment_method_id} (${validated.dto.payment_type})`,
             },
           ],
+          ...(deposit > 0 && {
+            message: `El saldo ya descuenta el anticipo de ${deposit}.`,
+          }),
           domain: 'orders',
         };
       },
@@ -1898,21 +2019,46 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             });
           }
           before = orderFootprint(fresh);
+          const { balance } = await chargeableBalance(orderId, fresh);
+          const partialBlock = partialPaymentBlock(fresh, validated.dto, balance);
+          if (partialBlock) {
+            return JSON.stringify({
+              error: partialBlock.message,
+              error_code: partialBlock.code,
+              next_step: partialBlock.next_step,
+            });
+          }
           await orderFlowService.payOrder(orderId, validated.dto);
-          const paid: any = await ordersService.findOne(orderId);
+          const seen = new Set((fresh.payments ?? []).map((p: any) => p.id));
+          const check = await readOrderBack(orderId, (order) => {
+            const waiting = (order.payments ?? []).filter(
+              (p: any) =>
+                !seen.has(p.id) && ['pending', 'authorized'].includes(p.state),
+            );
+            return {
+              ...savedOrder(order),
+              ...(waiting.length && {
+                cobro_por_confirmar: num(
+                  waiting.reduce((sum: number, p: any) => sum + num(p.amount), 0),
+                ),
+              }),
+            };
+          });
           return JSON.stringify({
-            cobro: {
-              order_id: orderId,
-              numero: paid.order_number,
-              estado: paid.state,
-              total: num(paid.grand_total),
-              pagado: num(paid.total_paid),
-              saldo_pendiente: num(paid.remaining_balance),
-            },
-            next_step:
-              Number(paid.remaining_balance ?? 0) > 0
-                ? 'Quedó un saldo pendiente: es un pago parcial.'
-                : 'La orden quedó totalmente pagada. Usa ship_order para despacharla si es a domicilio.',
+            cobro: { order_id: orderId },
+            ...check,
+            ...(check.verificado && {
+              next_step: check.quedo.cobro_por_confirmar
+                ? 'El cobro quedó PENDIENTE: el dinero todavía no está confirmado. No digas que ya se pagó ni lo cobres otra vez.'
+                : check.quedo.saldo_pendiente > 0
+                  ? 'Quedó un saldo pendiente: es un pago parcial.'
+                  : 'La orden quedó totalmente pagada. Usa ship_order para despacharla si es a domicilio.',
+            }),
+            ...cautionSummary(
+              check.verificado && check.quedo.cobro_por_confirmar
+                ? 'El cobro quedó pendiente: el dinero todavía no está confirmado. No lo cobres otra vez.'
+                : null,
+            ),
           });
         } catch (error: any) {
           const info = describeToolError(error);
@@ -2111,14 +2257,21 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           }
           before = orderFootprint(fresh);
           await orderFlowService.shipOrder(orderId, validated.dto);
-          const shipped: any = await ordersService.findOne(orderId);
+          const check = await readOrderBack(orderId, (order) => ({
+            numero: order.order_number,
+            estado: String(order.state),
+            metodo_envio: order.shipping_method?.name ?? null,
+            ...(!!(validated.dto.tracking_number || validated.dto.carrier) &&
+              savedTracking(order)),
+          }));
           return JSON.stringify({
-            despacho: {
-              order_id: orderId,
-              numero: shipped.order_number,
-              estado: shipped.state,
-            },
-            nota: 'La orden quedó despachada y sus reservas de stock se consumieron.',
+            despacho: { order_id: orderId },
+            ...check,
+            ...stateNote(
+              check,
+              ['shipped', 'delivered', 'finished'],
+              'La orden quedó despachada y sus reservas de stock se consumieron.',
+            ),
           });
         } catch (error: any) {
           const info = describeToolError(error);
@@ -2288,12 +2441,33 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           );
           // Lo que no salió como se esperaba (p. ej. la pasarela no devolvió el dinero).
           const avisos: string[] = Array.isArray(cancelled?.warnings) ? cancelled.warnings : [];
+          const check = await readOrderBack(orderId, (order) => ({
+            ...savedOrder(order),
+            ...(order.refunds?.length && {
+              devoluciones: order.refunds.map((refund: any) => ({
+                estado: refund.state,
+                monto: num(refund.amount),
+              })),
+            }),
+          }));
+          const note = stateNote(
+            check,
+            ['cancelled'],
+            'La orden quedó cancelada y sus reservas se liberaron: el disponible se restauró sin tocar el físico.',
+          );
           return JSON.stringify({
-            cancelacion: { order_id: orderId, estado: 'cancelled' },
+            cancelacion: { order_id: orderId },
+            ...check,
             ...(avisos.length > 0
               ? { avisos, next_step: 'Dile al usuario estos avisos tal cual: no afirmes que el dinero ya se devolvió.' }
               : {}),
-            nota: 'La orden quedó cancelada y sus reservas se liberaron: el disponible se restauró sin tocar el físico.',
+            ...note,
+            ...(avisos.length > 0 &&
+              cautionSummary(
+                !check.verificado && 'No se pudo confirmar cómo quedó la orden.',
+                note.summary,
+                warningsLine(avisos),
+              )),
           });
         } catch (error: any) {
           const info = describeToolError(error);
@@ -2944,20 +3118,44 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             orderId,
             validated.dto,
           );
-          return JSON.stringify({
-            reembolso: {
-              refund_id: created?.id ?? null,
-              order_id: orderId,
-              monto: num(created?.total_refund ?? (calc as any).total_refund),
-              estado: created?.state ?? created?.status ?? null,
-              metodo: validated.dto.refund_method,
+          let saved: any = created;
+          const check = await readBack(
+            async () =>
+              (await refundFlowService.getOrderRefunds(orderId)).find(
+                (refund) => refund.id === created?.id,
+              ),
+            (refund: any) => {
+              saved = refund;
+              return {
+                estado: refund.state,
+                monto: num(refund.amount),
+                metodo: refund.refund_method,
+              };
             },
-            nota:
-              created?.state === 'processing'
-                ? 'El reembolso quedó EN PROCESO: la pasarela todavía no confirma que devolvió el dinero. No lo pidas otra vez; se revisa en el historial de reembolsos de la orden.'
-                : created?.gateway_response?.stock_pending
-                  ? 'El dinero ya se devolvió, pero los productos NO volvieron al inventario: hay que ajustar las existencias a mano.'
-                  : 'El reembolso quedó registrado; el dinero sale por el método elegido.',
+            'el historial de reembolsos de la orden (get_order_timeline)',
+          );
+          const caveat =
+            saved?.state === 'processing'
+              ? 'El reembolso quedó EN PROCESO: la pasarela todavía no confirma que devolvió el dinero. No lo pidas otra vez; se revisa en el historial de reembolsos de la orden.'
+              : saved?.gateway_response?.stock_pending
+                ? 'El dinero ya se devolvió, pero los productos NO volvieron al inventario: hay que ajustar las existencias a mano.'
+                : null;
+          return JSON.stringify({
+            reembolso: { refund_id: created?.id ?? null, order_id: orderId },
+            ...check,
+            nota: !check.verificado
+              ? [caveat, check.nota].filter(Boolean).join(' ')
+              : (caveat ??
+                (check.quedo.estado === 'completed'
+                  ? 'El reembolso quedó registrado; el dinero sale por el método elegido.'
+                  : `Ojo: el reembolso quedó en «${check.quedo.estado}». Dilo así; no digas que el dinero ya se devolvió ni lo pidas otra vez.`)),
+            ...cautionSummary(
+              caveat && !check.verificado && 'No se pudo confirmar.',
+              caveat ??
+                (check.verificado &&
+                  check.quedo.estado !== 'completed' &&
+                  'El reembolso no quedó completado: revísalo en el historial de reembolsos de la orden antes de pedirlo otra vez.'),
+            ),
             ...(control.off.length && {
               ...stockControlResult(control),
               next_step: offNextStep(control.off) || undefined,
@@ -3228,17 +3426,16 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
                 next_step: 'Lee la orden con get_order para ver su estado actual.',
               });
             }
-            const updated: any = await orderFlowService.deliverOrder(
-              orderId,
-              validatedDeliver.dto,
-            );
+            await orderFlowService.deliverOrder(orderId, validatedDeliver.dto);
+            const check = await readOrderBack(orderId, savedOrder);
             return JSON.stringify({
-              entrega: {
-                order_id: orderId,
-                numero: updated?.order_number ?? fresh.order_number,
-                estado: updated?.state ?? 'delivered',
-              },
-              nota: 'La orden quedó entregada. Usa confirm_delivery cuando el cliente confirme la recepción para cerrarla.',
+              entrega: { order_id: orderId },
+              ...check,
+              ...stateNote(
+                check,
+                ['delivered', 'finished'],
+                'La orden quedó entregada. Usa confirm_delivery cuando el cliente confirme la recepción para cerrarla.',
+              ),
             });
           }
           if (action === 'deliver_item') {
@@ -3265,13 +3462,33 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               });
             }
             await orderFlowService.deliverOrderItem(orderId, itemId);
-            return JSON.stringify({
-              entrega: {
-                order_id: orderId,
-                order_item_id: itemId,
-                producto: item.product_name ?? null,
+            const check = await readBack(
+              async () => {
+                const order: any = await ordersService.findOne(orderId);
+                const line = (order.order_items ?? []).find(
+                  (row: any) => Number(row.id) === itemId,
+                );
+                return line ? { order, line } : null;
               },
-              nota: 'El renglón quedó entregado.',
+              ({ order, line }) => ({
+                producto: line.product_name ?? null,
+                entregado: !!line.delivered_at,
+                estado_orden: order.state,
+              }),
+              'get_order',
+            );
+            return JSON.stringify({
+              entrega: { order_id: orderId, order_item_id: itemId },
+              ...check,
+              nota: !check.verificado
+                ? check.nota
+                : check.quedo.entregado
+                  ? 'El renglón quedó entregado.'
+                  : 'Ojo: el renglón sigue sin entregar. Dilo así y revisa la orden con get_order.',
+              ...(check.verificado &&
+                !check.quedo.entregado && {
+                  summary: `Ojo: ${check.quedo.producto ?? 'el producto'} sigue sin entregar.`,
+                }),
             });
           }
           if (
@@ -3282,15 +3499,16 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               next_step: 'Lee la orden con get_order para ver su estado actual.',
             });
           }
-          const updated: any =
-            await orderFlowService.confirmDelivery(orderId);
+          await orderFlowService.confirmDelivery(orderId);
+          const check = await readOrderBack(orderId, savedOrder);
           return JSON.stringify({
-            entrega: {
-              order_id: orderId,
-              numero: updated?.order_number ?? fresh.order_number,
-              estado: updated?.state ?? 'finished',
-            },
-            nota: 'La recepción quedó confirmada y la orden se cerró.',
+            entrega: { order_id: orderId },
+            ...check,
+            ...stateNote(
+              check,
+              ['finished'],
+              'La recepción quedó confirmada y la orden se cerró.',
+            ),
           });
         } catch (error: any) {
           const info = describeToolError(error);
@@ -3553,7 +3771,11 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           const fresh: any = await ordersBulkService.previewTransition(
             validated.dto,
           );
-          const freshItems = (fresh.items ?? []) as Array<{ status: string }>;
+          const freshItems = (fresh.items ?? []) as Array<{
+            id: number;
+            order_number?: string;
+            status: string;
+          }>;
           const applicable = freshItems.filter(
             (item) => item.status === 'ok' || item.status === 'warning',
           ).length;
@@ -3568,22 +3790,82 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           const result: any = await ordersBulkService.bulkTransition(
             validated.dto,
           );
+          const target = validated.dto.targetState;
+          const rows: any[] = result.results ?? [];
+          // La vista previa lee el estado de todo el lote en una sola consulta.
+          const check = await readBack(
+            () => ordersBulkService.previewTransition(validated.dto),
+            (saved: any) => {
+              const states = new Map<number, string>(
+                (saved.items ?? []).map((item: any) => [
+                  item.id,
+                  item.current_state,
+                ]),
+              );
+              return {
+                en_destino: [...states.values()].filter((s) => s === target)
+                  .length,
+                estados: rows.map((row) => ({
+                  order_id: row.id,
+                  estado: states.get(row.id) ?? 'desconocido',
+                })),
+              };
+            },
+            'get_order en cada orden',
+          );
+          const applied = new Set(
+            rows.filter((row) => row.status === 'ok').map((row) => row.id),
+          );
+          const elsewhere = check.verificado
+            ? check.quedo.estados.filter(
+                (row) => applied.has(row.order_id) && row.estado !== target,
+              )
+            : [];
+          const avisos = rows.flatMap((row) => row.warnings ?? []);
+          const failed = rows.filter((row) => row.status !== 'ok');
+          const numbers = new Map(
+            freshItems.map((item) => [item.id, item.order_number]),
+          );
+          const names = (list: number[]) =>
+            list
+              .slice(0, 3)
+              .map((id) => numbers.get(id) ?? `#${id}`)
+              .join(', ') + (list.length > 3 ? '…' : '');
+          const caution =
+            failed.length > 0 || elsewhere.length > 0 || avisos.length > 0;
           return JSON.stringify({
             lote: {
-              destino: validated.dto.targetState,
+              destino: target,
               total: result.total,
               aplicadas: result.successful,
               fallidas: result.failed,
             },
-            por_orden: (result.results ?? []).map((row: any) => ({
+            ...check,
+            errores: failed.map((row) => ({
               order_id: row.id,
-              estado: row.status,
               detalle: row.message ?? row.code ?? null,
             })),
+            ...(avisos.length && { avisos }),
+            ...(elsewhere.length && {
+              nota: `Ojo: ${elsewhere.map((row) => `la orden ${row.order_id} quedó en «${row.estado}»`).join('; ')}, no en «${target}». Dilo así.`,
+            }),
+            ...(caution &&
+              cautionSummary(
+                check.verificado
+                  ? `${applied.size - elsewhere.length} de ${rows.length} órdenes quedaron en «${ORDER_STATE_LABELS[target] ?? target}».`
+                  : `${applied.size} de ${rows.length} órdenes se enviaron, pero no se pudo confirmar cómo quedaron.`,
+                failed.length > 0 &&
+                  `Fallaron ${failed.length} (${names(failed.map((row) => row.id))}).`,
+                elsewhere.length > 0 &&
+                  `En otro estado: ${elsewhere.length} (${names(elsewhere.map((row) => row.order_id))}).`,
+                warningsLine(avisos),
+              )),
             next_step:
               result.failed > 0
                 ? 'Algunas órdenes fallaron: audita cada una con get_order_timeline antes de reintentar.'
-                : 'Lote aplicado. Audita cualquier orden con get_order_timeline.',
+                : check.verificado && !elsewhere.length
+                  ? 'Lote aplicado. Audita cualquier orden con get_order_timeline.'
+                  : 'Audita con get_order_timeline las que no quedaron confirmadas antes de proponer otro cambio.',
           });
         } catch (error: any) {
           const info = describeToolError(error);

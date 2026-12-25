@@ -27,3 +27,31 @@ export async function readBack<T, R>(
     nota: `El cambio se envió, pero no pude volver a leerlo para confirmarlo. No lo repitas: compruébalo con ${howToCheck} antes de decir que quedó.`,
   };
 }
+
+/** Tope de `summary`: el plan de varios pasos descarta uno más largo. */
+const SUMMARY_MAX = 200;
+
+/**
+ * `summary` es la línea que ve la persona, en su tarjeta o en un plan de varios
+ * pasos. Se envía cuando hay algo que advertir; sin avisos no se envía. Lo que
+ * va primero no se corta.
+ */
+export function cautionSummary(
+  ...parts: Array<string | null | undefined | false>
+): { summary?: string } {
+  const text = parts.filter(Boolean).join(' ');
+  if (!text) return {};
+  return {
+    summary:
+      text.length > SUMMARY_MAX
+        ? `${text.slice(0, SUMMARY_MAX - 1).trimEnd()}…`
+        : text,
+  };
+}
+
+/** Los avisos de una operación en una línea; si son varios, lo dice antes. */
+export function warningsLine(avisos: readonly unknown[]): string | null {
+  if (!avisos.length) return null;
+  const text = avisos.map(String).join(' ');
+  return avisos.length > 1 ? `Hay ${avisos.length} avisos: ${text}` : text;
+}

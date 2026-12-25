@@ -195,6 +195,7 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
     visibleModules$.next(selectVisibleModules(root));
   };
 
+  const storeSettings = signal<Record<string, unknown>>({});
   const setUserKeys = (keys: string[]) => {
     userKeys = keys;
     publish();
@@ -243,7 +244,7 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
       operatingScope,
       activeFiscalAreas: activeAreas,
       fiscalStatus: status,
-      storeSettings: signal({}),
+      storeSettings,
       userIndustries: signal(['retail']),
       userStoreType: signal<string | null>('physical'),
       currentAppPanelUi: rawPanelUi,
@@ -520,11 +521,27 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
       expect(await reportLabels()).toContain('Pagos');
     });
 
+    it('QUI-1375: «Reportes › Asistencia» existe solo con la función encendida y permiso', async () => {
+      const reportLabels = async (): Promise<string[]> =>
+        ((await filtered()).find((item) => item.label === 'Reportes')?.children ?? []).map((child) => child.label);
+      setUserKeys(['reports']);
+      permissions$.next(['store:attendance:read']);
+      owner = false;
+      storeSettings.set({});
+      expect(await reportLabels()).not.toContain('Asistencia');
+      storeSettings.set({ attendance: { enabled: true } });
+      expect(await reportLabels()).toContain('Asistencia');
+      permissions$.next(['store:analytics:read']);
+      expect(await reportLabels()).not.toContain('Asistencia');
+      storeSettings.set({});
+    });
+
     it('C5 (H5): cada entrada de Reportes y Analíticas pide el permiso del endpoint que llama su página', () => {
       // Endpoint → @Permissions del controlador backend:
       //   store/analytics/** y store/manufacturing/reports/** → store:analytics:read
       //   store/accounting/reports/**                        → store:accounting:reports:read
       //   store/reports/payroll/**                           → store:payroll:read
+      //   store/attendance/**                                → store:attendance:read
       //   store/hospitality/reports/**                       → store:lodging:reports:read
       //   store/hospitality/night-audit                      → store:lodging:night_audit:close
       const analytics = ['store:analytics:read'];
@@ -540,6 +557,7 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
           Pagos: analytics,
           Contabilidad: ['store:accounting:reports:read'],
           Nómina: ['store:payroll:read'],
+          Asistencia: ['store:attendance:read'],
           Despachos: analytics,
           Hotelería: ['store:lodging:reports:read', 'store:lodging:night_audit:close'],
         },

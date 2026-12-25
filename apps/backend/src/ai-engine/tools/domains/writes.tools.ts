@@ -12,13 +12,13 @@ import {
   TypedTaxRate,
 } from '../../../domains/store/taxes/utils/final-price.util';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
+import { cautionSummary, readBack, warningsLine } from './read-back';
 import {
   cleanString,
   describeError,
   toPositiveInt,
   toValidatedDto,
 } from './tool-write-helpers';
-import { readBack } from './read-back';
 import { ProductsService } from '../../../domains/store/products/products.service';
 import {
   CreateProductDto,
@@ -33,6 +33,9 @@ import {
   OrderFlowService,
   VALID_TRANSITIONS,
 } from '../../../domains/store/orders/order-flow/order-flow.service';
+import { orderBalanceDue } from '../../../domains/store/orders/shared/pending-balance.util';
+import { ORDER_STATE_LABELS } from '../../../domains/store/orders/utils/order-labels.util';
+import { getSettledOrderAmount } from '../../../domains/store/payments/services/payment-validator.service';
 import { isCancelledCreditSale } from '../../../domains/store/orders/order-flow/credit-sale-closed.util';
 import { DispatchNotesService } from '../../../domains/store/dispatch-notes/dispatch-notes.service';
 import { CreateFromOrderDto } from '../../../domains/store/dispatch-notes/dto/create-from-order.dto';
@@ -1895,6 +1898,8 @@ const STATE_EFFECTS: Partial<Record<order_state_enum, string>> = {
     'Finalizar descuenta definitivamente el inventario y cierra la orden; si no hay existencias suficientes, la operación falla.',
 };
 
+const stateLabel = (state: string) => ORDER_STATE_LABELS[state] ?? state;
+
 interface OrderTransition {
   orderId: number;
   orderNumber: string;
@@ -1903,6 +1908,7 @@ interface OrderTransition {
   to: order_state_enum;
   forced: boolean;
   remainingBalance: number;
+  hasCollectedMoney: boolean;
 }
 
 interface DispatchPlan {
@@ -2013,7 +2019,8 @@ export function createOrderWriteTools(
         from,
         to,
         forced: !(VALID_TRANSITIONS[from] ?? []).includes(to),
-        remainingBalance: Number(order.remaining_balance ?? 0),
+        remainingBalance: orderBalanceDue(order),
+        hasCollectedMoney: getSettledOrderAmount(order).gt(0),
       },
     };
   }
@@ -2199,7 +2206,11 @@ export function createOrderWriteTools(
             `El flujo normal no permite pasar de "${transition.from}" a "${transition.to}"; se registrará como transición forzada con tu nombre y el motivo.`,
           );
         }
-        if (transition.to === 'cancelled' && transition.remainingBalance > 0) {
+        if (
+          transition.to === 'cancelled' &&
+          transition.remainingBalance > 0 &&
+          transition.hasCollectedMoney
+        ) {
           notes.push(
             `La orden tiene un saldo pendiente de ${transition.remainingBalance}: cancelarla no devuelve dinero ya cobrado.`,
           );
@@ -2233,23 +2244,52 @@ export function createOrderWriteTools(
           const reason =
             cleanString(args.reason) ?? 'Cambio de estado solicitado al asistente IA';
 
-          await orderFlowService.forceOrderState(
+          const result: any = await orderFlowService.forceOrderState(
             transition.orderId,
             transition.to,
             { reason },
           );
+          const check = await readBack(
+            () =>
+              orderFlowService.findOrderForStatusTransitionForAgent(
+                transition.orderId,
+              ),
+            (order: any) => ({
+              estado: String(order.state),
+              saldo_pendiente: orderBalanceDue(order),
+            }),
+            'get_order',
+          );
+          const reached =
+            check.verificado && check.quedo.estado === transition.to;
+          // Lo que no salió al cancelar (p. ej. la pasarela no devolvió el dinero).
+          const avisos: unknown[] = Array.isArray(result?.warnings)
+            ? result.warnings
+            : [];
 
           return JSON.stringify({
-            summary: `${transition.label}: ${transition.from} → ${transition.to}.`,
+            ...cautionSummary(
+              !check.verificado
+                ? `${transition.label}: se pidió pasarla de «${stateLabel(transition.from)}» a «${stateLabel(transition.to)}», sin confirmar.`
+                : reached
+                  ? `${transition.label}: ${stateLabel(transition.from)} → ${stateLabel(transition.to)}.`
+                  : `${transition.label}: quedó en «${stateLabel(check.quedo.estado)}», no en «${stateLabel(transition.to)}».`,
+              warningsLine(avisos),
+            ),
             data: {
               order_id: transition.orderId,
               order_number: transition.orderNumber,
               previous_state: transition.from,
-              new_state: transition.to,
               forced: transition.forced,
               reason,
             },
-            note: STATE_EFFECTS[transition.to],
+            ...check,
+            ...(check.verificado &&
+              !reached && {
+                nota: 'Di en qué estado quedó; no digas que quedó hecho.',
+              }),
+            ...(avisos.length && { avisos }),
+            ...(reached && { note: STATE_EFFECTS[transition.to] }),
           });
         } catch (error) {
           const { message } = describeError(error);

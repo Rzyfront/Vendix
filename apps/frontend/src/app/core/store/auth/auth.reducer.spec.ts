@@ -117,3 +117,33 @@ describe('authReducer updateStoreSlug (QUI-1003)', () => {
     expect(saved.user.store.slug).toBe('tienda-norte');
   });
 });
+
+describe('authReducer · asistencia de la tienda (QUI-1375)', () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  const tokens = { access_token: 'a', refresh_token: 'r' };
+  const on = {
+    ...initialAuthState,
+    store_settings: { general: { name: 'Norte' }, attendance: { enabled: true } } as any,
+  };
+
+  it('guardar otra sección no la apaga', () => {
+    const next = authReducer(
+      on,
+      AuthActions.updateStoreSettingsSuccess({ store_settings: { general: { name: 'Sur' } } as any }),
+    );
+    expect(next.store_settings).toEqual({ general: { name: 'Sur' }, attendance: { enabled: true } } as any);
+  });
+
+  it('la renovación del token la apaga y la enciende, sin tocar los ajustes si no cambió', () => {
+    const same = authReducer(on, AuthActions.refreshTokenSuccess({ tokens, attendance_enabled: true }));
+    expect(same.store_settings).toBe(on.store_settings);
+    const older = authReducer(on, AuthActions.refreshTokenSuccess({ tokens }));
+    expect(older.store_settings).toBe(on.store_settings);
+    const off = authReducer(on, AuthActions.refreshTokenSuccess({ tokens, attendance_enabled: false }));
+    expect(off.store_settings?.attendance?.enabled).toBeFalse();
+    const again = authReducer(off, AuthActions.refreshTokenSuccess({ tokens, attendance_enabled: true }));
+    expect(again.store_settings?.attendance?.enabled).toBeTrue();
+  });
+});

@@ -1081,6 +1081,10 @@ export class OrderFlowService {
         remaining_balance: true,
         dispatch_fulfillment: true,
         payment_form: true,
+        // QUI-1371 — `remaining_balance` solo no es el saldo (`orderBalanceDue`).
+        grand_total: true,
+        payments: { select: { state: true, amount: true, withheld_amount: true } },
+        refunds: COMPLETED_REFUNDS_NET_SELECT,
       },
     });
   }
@@ -4090,7 +4094,7 @@ export class OrderFlowService {
    * Returns the amount applied (0 when nothing was held).
    */
   /** QUI-1169 r3: read-only amount `applyServiceSessionHeldDeposit` would apply now. */
-  private async previewServiceSessionHeldDeposit(orderId: number): Promise<number> {
+  async previewServiceSessionHeldDeposit(orderId: number): Promise<number> {
     if (!this.moduleRef) return 0;
     const { ServiceSessionsService: ServiceSessionsToken } = require('../../service-sessions/service-sessions.service') as typeof import('../../service-sessions/service-sessions.service');
     const serviceSessions = this.moduleRef.get(ServiceSessionsToken, { strict: false });

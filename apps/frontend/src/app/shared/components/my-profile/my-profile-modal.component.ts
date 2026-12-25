@@ -8,6 +8,7 @@ import {
 import { ProfileModalComponent } from '../profile-modal/profile-modal.component';
 import { SettingsModalComponent } from '../settings-modal/settings-modal.component';
 import { MyNotificationsComponent } from '../../../private/modules/store/my-notifications/my-notifications.component';
+import { MyAttendanceComponent } from '../../../private/modules/store/attendance/components/my-attendance.component';
 import { UserUiService } from '../../services/user-ui.service';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import {
@@ -33,6 +34,7 @@ import {
     ProfileModalComponent,
     SettingsModalComponent,
     MyNotificationsComponent,
+    MyAttendanceComponent,
   ],
   template: `
     <app-modal
@@ -63,6 +65,17 @@ import {
           @case ('perfil') {
             <app-profile-modal (closeRequested)="close()"></app-profile-modal>
           }
+          @case ('asistencia') {
+            @defer (on immediate) {
+              <app-my-attendance></app-my-attendance>
+            } @placeholder {
+              <div class="flex items-center justify-center py-12">
+                <div
+                  class="animate-spin rounded-full h-8 w-8 border-b-2 border-[var(--color-primary)]"
+                ></div>
+              </div>
+            }
+          }
           @case ('notificaciones') {
             <!-- Store module code: loaded only when this tab opens. -->
             @defer (on immediate) {
@@ -90,7 +103,11 @@ export class MyProfileModalComponent {
   private readonly authFacade = inject(AuthFacade);
 
   readonly sections = computed(() =>
-    visibleMyProfileSections(this.authFacade.getUserSettings()?.app_type),
+    visibleMyProfileSections(
+      this.authFacade.getUserSettings()?.app_type,
+      undefined,
+      this.authFacade.storeSettings?.()?.attendance?.enabled === true,
+    ),
   );
 
   readonly tabs = computed<ScrollableTab[]>(() =>

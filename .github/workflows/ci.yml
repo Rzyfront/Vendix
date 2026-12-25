@@ -1007,6 +1007,13 @@ jobs:
           src/ai-engine/tools/domains/settings-admin.tools.spec.ts
           src/domains/store/accounting/journal-entries/journal-entry-flow.service.spec.ts
           src/ai-engine/tools/domains/payments.tools.spec.ts
+          src/ai-engine/tools/domains/invoicing.tools.spec.ts
+          src/ai-engine/tools/domains/write-readback.spec.ts
+          src/domains/store/vex/vex.controller.durable.spec.ts
+          src/domains/store/ai-chat/ai-chat.batch-continuation.spec.ts
+          src/domains/store/customers/customers.service.open-balance.spec.ts
+          src/ai-engine/tools/_adapters/order.adapter.spec.ts
+          src/domains/store/orders/shared/pending-balance.util.spec.ts
           src/ai-engine/tools/domains/dispatch.tools.spec.ts
           src/ai-engine/tools/domains/reporting.tools.spec.ts
           src/ai-engine/tools/tool-sheets.spec.ts
@@ -1842,6 +1849,10 @@ jobs:
           --include='**/store/tools/vendix-print/vendix-print.page.spec.ts'
           --include='**/store/cash-registers/cash-registers.component.spec.ts'
           --include='**/settings/center/**/*.spec.ts'
+          --include='**/store/attendance/**/*.spec.ts'
+          --include='**/address-map-picker/address-map-picker.component.spec.ts'
+          --include='**/settings/users/components/store-user-edit-modal.component.spec.ts'
+          --include='**/my-profile/my-profile-sections.spec.ts'
           --include='**/store/settings/shipping/**/*.spec.ts'
           --include='**/settings/general/components/notice-recipients/notice-recipients.component.spec.ts'
           --include='**/store/pos/components/pos-session-detail-modal.component.spec.ts'

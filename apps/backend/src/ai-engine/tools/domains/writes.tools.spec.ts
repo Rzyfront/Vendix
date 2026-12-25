@@ -516,6 +516,59 @@ describe('writes.tools · update_order_status sobre un crédito cancelado (QUI-1
     await tool.handler!(args, ctx);
     expect(orderFlowService.forceOrderState).toHaveBeenCalledWith(7, 'processing', expect.anything());
   });
+
+  it('responde el estado guardado y pasa los avisos; si no cambió, no lo da por hecho (QUI-1371)', async () => {
+    const { tool, orderFlowService } = build('1');
+    orderFlowService.forceOrderState.mockResolvedValue({ warnings: ['La pasarela no devolvió el dinero.'] });
+    const stuck = JSON.parse(String(await tool.handler!(args, ctx)));
+    expect(stuck.quedo.estado).toBe('cancelled');
+    expect(stuck.summary).toBe('Orden CR-7: quedó en «Cancelada», no en «Procesando». La pasarela no devolvió el dinero.');
+    expect(stuck.nota).toContain('no digas que quedó hecho');
+    expect(stuck.avisos).toEqual(['La pasarela no devolvió el dinero.']);
+
+    const before = await orderFlowService.findOrderForStatusTransitionForAgent(7);
+    orderFlowService.findOrderForStatusTransitionForAgent
+      .mockResolvedValueOnce(before)
+      .mockResolvedValueOnce({ ...before, state: 'processing' });
+    const moved = JSON.parse(String(await tool.handler!(args, ctx)));
+    expect(moved.summary).toBe('Orden CR-7: Cancelada → Procesando. La pasarela no devolvió el dinero.');
+    expect(moved.quedo.estado).toBe('processing');
+  });
+
+  it('varios avisos largos caben en la línea del plan, que dice cuántos son (QUI-1371)', async () => {
+    const { tool, orderFlowService } = build('1');
+    orderFlowService.forceOrderState.mockResolvedValue({ warnings: ['a'.repeat(190), 'b'.repeat(190)] });
+    const { summary } = JSON.parse(String(await tool.handler!(args, ctx)));
+    expect(summary).toContain('Hay 2 avisos: ');
+    expect(summary).toHaveLength(200);
+  });
+
+  it('la tarjeta para cancelar solo habla de dinero cobrado si lo hay (QUI-1371)', async () => {
+    const { tool, orderFlowService } = build('1');
+    const card = async (order: object) => {
+      orderFlowService.findOrderForStatusTransitionForAgent.mockResolvedValue({
+        id: 7, order_number: 'CR-7', state: 'created', payment_form: '1', grand_total: 45000, ...order,
+      });
+      return tool.preview!({ order_id: 7, new_state: 'cancelled' }, ctx);
+    };
+    const unpaid = await card({ remaining_balance: 0, payments: [] });
+    expect(unpaid.message).not.toContain('dinero ya cobrado');
+    const partial = await card({ remaining_balance: 25000, payments: [{ state: 'succeeded', amount: 20000 }] });
+    expect(partial.message).toContain('saldo pendiente de 25000: cancelarla no devuelve dinero ya cobrado');
+  });
+
+  it('el saldo que responde es el real, no la columna (QUI-1371)', async () => {
+    const { tool, orderFlowService } = build('1');
+    const order = { id: 7, order_number: 'CR-7', state: 'created', remaining_balance: 0, payment_form: '1', grand_total: 45000, payments: [] };
+    const move = async (new_state: string, saved: object) => {
+      orderFlowService.findOrderForStatusTransitionForAgent
+        .mockResolvedValueOnce(order)
+        .mockResolvedValueOnce({ ...order, ...saved });
+      return JSON.parse(String(await tool.handler!({ order_id: 7, new_state }, ctx))).quedo;
+    };
+    expect(await move('processing', { state: 'processing' })).toEqual({ estado: 'processing', saldo_pendiente: 45000 });
+    expect(await move('cancelled', { state: 'cancelled', remaining_balance: 45000 })).toEqual({ estado: 'cancelled', saldo_pendiente: 0 });
+  });
 });
 
 describe('writes.tools · update_product_price con impuesto', () => {

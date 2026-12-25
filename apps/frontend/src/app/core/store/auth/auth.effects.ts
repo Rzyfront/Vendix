@@ -372,6 +372,7 @@ export class AuthEffects {
                   this.authFacade.getTokens()?.refresh_token ||
                   '',
               },
+              attendance_enabled: (response.data ?? response)?.attendance_enabled,
             });
           }),
           catchError((error) =>

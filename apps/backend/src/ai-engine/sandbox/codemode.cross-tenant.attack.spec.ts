@@ -224,7 +224,7 @@ function rig() {
     }),
     getRecentOrdersForAgent: jest.fn(async () => []),
     getFinishedAggregateForAgent: jest.fn(async () => ({ _count: { _all: 0 }, _sum: {}, _min: {}, _max: {} })),
-    getOpenBalanceForAgent: jest.fn(async () => ({ _count: { _all: 0 }, _sum: {} })),
+    getOpenBalanceForAgent: jest.fn(async () => ({ orders: 0, amount: 0 })),
     getBookingsCountForAgent: jest.fn(async () => 0),
     getTopProductsForAgent: jest.fn(async () => []),
     resolveCurrencyFromOrdersForAgent: jest.fn(async () => 'COP'),
@@ -236,6 +236,7 @@ function rig() {
       return { ...row, product_variants: [], stock_levels: [], base_price: 1 };
     }),
     getEffectiveTaxRate: jest.fn(() => 0),
+    findProductImagesForAgent: jest.fn(async () => []),
   };
   const withInert = (real: object) =>
     new Proxy(real, { get: (t, p) => (p in t ? (t as any)[p] : inertDeps()) });

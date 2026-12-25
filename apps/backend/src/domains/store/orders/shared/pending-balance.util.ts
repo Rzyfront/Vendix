@@ -40,6 +40,26 @@ export function pendingBalanceOrderWhere(): Prisma.ordersWhereInput {
 }
 
 /**
+ * QUI-1371 — saldo por cobrar tal como lo muestra el detalle de la orden:
+ *  - anulada: 0, aunque la contraentrega conserve su `remaining_balance`;
+ *  - venta a crédito: `remaining_balance`, que es la cuenta por cobrar;
+ *  - el resto: `getUnpaidBalanceForFinish`. Sin pagos saldados debe el total
+ *    actual, no la columna: nace en 0 en POS y no sigue al total cuando se
+ *    cambian los productos.
+ * La orden debe traer `payments` y `refunds`.
+ */
+export function orderBalanceDue(
+  order: { state: string } & Parameters<typeof getUnpaidBalanceForFinish>[0],
+): number {
+  if (PENDING_BALANCE_VOID_STATES.includes(order.state as order_state_enum)) return 0;
+  const balance =
+    order.payment_form === '2'
+      ? Number(order.remaining_balance ?? 0)
+      : getUnpaidBalanceForFinish(order);
+  return Math.round(balance * 100) / 100;
+}
+
+/**
  * Saldo por cobrar de una orden, en pesos. Mismo cálculo que el saldo de las
  * pendientes de caja: 0 si está anulada; si no, el mayor entre
  * `remaining_balance` y el saldo que bloquea «Finalizar»
