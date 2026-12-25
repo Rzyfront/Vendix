@@ -128,6 +128,7 @@ const DECLARATION_LABELS: Record<string, string> = {
 /** Aviso al anular una compra ya declarada; vacío si no lo está. */
 export const closedDeclarationsWarning = (
   declarations: VendorSupportClosedDeclaration[] | undefined,
+  change = 'Anularla',
 ): string => {
   if (!declarations?.length) return '';
   const names = new Set(
@@ -136,8 +137,16 @@ export const closedDeclarationsWarning = (
         `${DECLARATION_LABELS[item.declaration_type] ?? 'Declaración'} del ${formatDateOnly(item.period_start)} al ${formatDateOnly(item.period_end)}`,
     ),
   );
-  return ` Atención: esta compra ya entró en una declaración aprobada o presentada (${[...names].join('; ')}). Anularla no cambia esa declaración: revisa con tu contador si hay que corregirla.`;
+  return ` Atención: esta compra ya entró en una declaración aprobada o presentada (${[...names].join('; ')}). ${change} no cambia esa declaración: revisa con tu contador si hay que corregirla.`;
 };
+
+/** Tabla 16.2.4 de la DIAN, sin la anulación, que es de todo el documento. */
+export const ADJUSTMENT_CONCEPT_OPTIONS: SelectorOption[] = [
+  { value: '1', label: 'Devolución de una parte' },
+  { value: '3', label: 'Rebaja o descuento' },
+  { value: '4', label: 'Ajuste de precio' },
+  { value: '5', label: 'Otra corrección' },
+];
 
 /** Por qué el servidor no envió el documento. */
 export const SKIPPED_SEND_LABELS: Record<string, string> = {

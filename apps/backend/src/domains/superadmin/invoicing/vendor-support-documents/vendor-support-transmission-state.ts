@@ -127,9 +127,6 @@ export function vendorSupportActions(
     /** Corregir datos del proveedor sin tocar los valores ya contabilizados. */
     can_correct: approved && retryable,
     can_transmit: approved && (retryable || outcome === 'uncertain'),
-    /** Aceptado (o probado en Sandbox): se anula o corrige con una nota. */
-    can_adjust:
-      approved && (outcome === 'accepted' || outcome === 'accepted_test'),
     void_blocked_reason: void_block
       ? VENDOR_SUPPORT_VOID_BLOCK_MESSAGES[void_block]
       : null,

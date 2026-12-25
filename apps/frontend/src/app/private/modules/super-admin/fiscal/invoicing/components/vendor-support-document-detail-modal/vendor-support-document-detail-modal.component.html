@@ -100,7 +100,68 @@
             <dd>−{{ line.amount | currency }}</dd>
           </div>
         }
+        @if (adjustedNet() && doc.status === 'approved') {
+          <div class="flex justify-between">
+            <dt class="text-text-secondary">Notas de ajuste</dt>
+            <dd>−{{ adjustedNet() | currency }}</dd>
+          </div>
+          <div class="flex justify-between font-semibold">
+            <dt>Por pagar</dt>
+            <dd>{{ +adjustments()!.remaining.net_amount | currency }}</dd>
+          </div>
+        }
       </dl>
+
+      @if (adjustments()?.notes?.length) {
+        <section class="space-y-2">
+          <h4 class="font-semibold text-text-primary">Notas de ajuste</h4>
+          <ul class="divide-y divide-border rounded-xl border border-border">
+            @for (note of adjustments()!.notes; track note.id) {
+              <li class="space-y-2 px-3 py-2">
+                <div class="flex justify-between gap-3">
+                  <span class="min-w-0">
+                    <span class="font-medium">{{ note.document_number }}</span>
+                    · {{ outcomeLabels[note.outcome] }}
+                  </span>
+                  <span class="whitespace-nowrap">−{{ +note.total | currency }}</span>
+                </div>
+                <p class="break-words text-text-secondary">
+                  {{ note.type === 'void' ? 'Anulación' : 'Corrección' }}: {{ note.reason }}
+                </p>
+                @if (noteRejected(note) && note.error_message) {
+                  <p class="break-words" [class.text-destructive]="note.outcome !== 'uncertain'" [class.text-warning]="note.outcome === 'uncertain'">
+                    {{ note.error_message }}
+                  </p>
+                }
+                @if (note.refund_due) {
+                  <p class="font-medium">
+                    El proveedor debe devolver {{ +note.refund_due | currency }}
+                  </p>
+                }
+                @if (noteAccepted(note) || note.outcome === 'uncertain') {
+                  <div class="flex flex-wrap gap-2">
+                    @if (noteAccepted(note)) {
+                      <app-button variant="outline" size="sm" [ariaLabel]="'Descargar PDF de ' + note.document_number" [disabled]="!!busy()" [loading]="busy() === 'note-pdf' && busyNote() === note.id" (clicked)="noteAction.emit({ action: 'note-pdf', note })">
+                        PDF
+                      </app-button>
+                    }
+                    @if (note.outcome === 'uncertain') {
+                      <app-button variant="outline" size="sm" [disabled]="!!busy()" [loading]="busy() === 'confirm' && busyNote() === note.id" (clicked)="noteAction.emit({ action: 'confirm', note })">
+                        Confirmar con la DIAN
+                      </app-button>
+                    }
+                    @if (note.can_post_entry) {
+                      <app-button variant="outline" size="sm" [disabled]="!!busy()" [loading]="busy() === 'post-note' && busyNote() === note.id" (clicked)="noteAction.emit({ action: 'post-note', note })">
+                        Contabilizar
+                      </app-button>
+                    }
+                  </div>
+                }
+              </li>
+            }
+          </ul>
+        </section>
+      }
 
       @if (isAccepted() && doc.fiscal_transmission?.cuds) {
         <p class="break-all text-xs text-text-secondary">
@@ -111,6 +172,9 @@
         <p id="void-reason" class="text-xs text-text-secondary">
           No se puede anular. {{ reason }}
         </p>
+      }
+      @if (canVoid() && isAccepted() && adjustments()?.blocked_reason; as reason) {
+        <p class="text-xs text-text-secondary">Nota de ajuste: {{ reason }}</p>
       }
     </div>
   }
@@ -133,6 +197,12 @@
         <app-button variant="outline" size="sm" [disabled]="!!busy() || !!doc.actions.void_blocked_reason" [loading]="busy() === 'void'" (clicked)="action.emit('void')">
           <app-icon slot="icon" name="ban" [size]="14"></app-icon>
           Anular
+        </app-button>
+      }
+      @if (canVoid() && isAccepted()) {
+        <app-button variant="outline" size="sm" [disabled]="!!busy() || !adjustments() || !!adjustments()?.blocked_reason" (clicked)="action.emit('adjust')">
+          <app-icon slot="icon" name="file-minus" [size]="14"></app-icon>
+          {{ adjustments()?.open_note_id ? 'Corregir nota de ajuste' : 'Nota de ajuste' }}
         </app-button>
       }
       @if (doc.actions.can_edit) {

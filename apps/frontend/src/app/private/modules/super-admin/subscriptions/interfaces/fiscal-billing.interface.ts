@@ -570,6 +570,71 @@ export interface VendorSupportDocument {
   };
 }
 
+/** Valores en pesos con dos decimales, como texto. */
+export interface VendorSupportAdjustmentAmounts {
+  subtotal: string;
+  tax_amount: string;
+  total: string;
+  withholding_amount: string;
+  net_amount: string;
+}
+
+export interface VendorSupportAdjustmentNote
+  extends VendorSupportAdjustmentAmounts {
+  id: number;
+  document_number: string;
+  outcome: VendorSupportFiscalOutcome;
+  error_message: string | null;
+  cuds: string | null;
+  accepted_at: string | null;
+  type: 'void' | 'partial';
+  concept_code: string;
+  reason: string;
+  issue_date: string;
+  lines: { index: number; amount: string }[];
+  withholdings: { name: string; amount: string }[];
+  /** Ya se le había pagado: lo que el proveedor debe devolver. */
+  refund_due: string | null;
+  /** Aceptada, pero falta su asiento: se puede repetir. */
+  can_post_entry: boolean;
+}
+
+/** Lo que queda de un documento soporte aceptado y sus notas de ajuste. */
+export interface VendorSupportAdjustments {
+  version: string;
+  is_test: boolean;
+  document_number: string | null;
+  /** Rechazada o sin enviar: se corrige con el mismo número. */
+  open_note_id: number | null;
+  blocked_reason: string | null;
+  remaining: VendorSupportAdjustmentAmounts & {
+    lines: {
+      index: number;
+      description: string;
+      amount: string;
+      remaining: string;
+    }[];
+  };
+  notes: VendorSupportAdjustmentNote[];
+}
+
+export interface VendorSupportAdjustmentPayload {
+  type: 'void' | 'partial';
+  concept_code?: string;
+  reason: string;
+  lines?: { index: number; amount: number }[];
+}
+
+export interface VendorSupportAdjustmentPreview
+  extends VendorSupportAdjustmentAmounts {
+  version: string;
+  withholdings: { name: string; amount: string }[];
+  remaining: VendorSupportAdjustmentAmounts;
+  refund_due: string | null;
+  accounting: { account: string; debit: string; credit: string }[];
+  closed_declarations: VendorSupportClosedDeclaration[];
+}
+
 export interface VendorSupportDocumentQuery {
   page?: number;
   limit?: number;

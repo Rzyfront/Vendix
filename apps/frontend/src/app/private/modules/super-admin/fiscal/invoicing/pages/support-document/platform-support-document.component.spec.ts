@@ -10,6 +10,8 @@ import {
 } from '../../../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
 import type {
+  VendorSupportAdjustmentNote,
+  VendorSupportAdjustments,
   VendorSupportDocument,
   VendorSupportFiscalTransmission,
 } from '../../../../subscriptions/interfaces/fiscal-billing.interface';
@@ -17,6 +19,7 @@ import { FiscalBillingAdminService } from '../../../../subscriptions/services/fi
 import { SuperadminFiscalService } from '../../../services/superadmin-fiscal.service';
 import { PlatformInvoicingStore } from '../../platform-invoicing.store';
 import { VendorSupportDocumentFormModalComponent } from '../../components/vendor-support-document-form-modal/vendor-support-document-form-modal.component';
+import { VendorSupportAdjustmentModalComponent } from '../../components/vendor-support-adjustment-modal/vendor-support-adjustment-modal.component';
 import { PlatformSupportDocumentComponent } from './platform-support-document.component';
 
 const doc = (
@@ -72,6 +75,46 @@ const transmission = (outcome: string) =>
     vendor_support_document: { vendor_name: 'Ana Prueba', total: '100000' },
   }) as unknown as VendorSupportFiscalTransmission;
 
+const note = (over: Partial<VendorSupportAdjustmentNote> = {}) =>
+  ({
+    id: 91,
+    document_number: 'NASV1',
+    outcome: 'accepted',
+    error_message: null,
+    type: 'partial',
+    concept_code: '3',
+    reason: 'Descuento acordado',
+    lines: [{ index: 0, amount: '500.00' }],
+    total: '500.00',
+    net_amount: '500.00',
+    withholdings: [],
+    refund_due: null,
+    can_post_entry: false,
+    ...over,
+  }) as VendorSupportAdjustmentNote;
+
+const adjustments = (
+  over: Partial<VendorSupportAdjustments> = {},
+): VendorSupportAdjustments => ({
+  version: 'approved:0:0:0',
+  is_test: false,
+  document_number: 'VEDS1',
+  open_note_id: null,
+  blocked_reason: null,
+  remaining: {
+    subtotal: '100000.00',
+    tax_amount: '0.00',
+    total: '100000.00',
+    withholding_amount: '0.00',
+    net_amount: '100000.00',
+    lines: [
+      { index: 0, description: 'Diseño', amount: '100000.00', remaining: '100000.00' },
+    ],
+  },
+  notes: [],
+  ...over,
+});
+
 describe('Documento soporte de la plataforma', () => {
   let api: jasmine.SpyObj<FiscalBillingAdminService>;
   let toast: jasmine.SpyObj<ToastService>;
@@ -98,7 +141,12 @@ describe('Documento soporte de la plataforma', () => {
       'retryVendorSupportTransmission',
       'deleteVendorSupportDocument',
       'listWithholdingConcepts',
+      'getVendorSupportAdjustments',
+      'previewVendorSupportAdjustment',
+      'sendVendorSupportAdjustment',
+      'runVendorSupportAdjustmentAction',
     ]);
+    api.getVendorSupportAdjustments.and.returnValue(of(adjustments()));
     api.getVendorSupportFiscalConfig.and.callFake(
       () =>
         of({
@@ -404,6 +452,163 @@ describe('Documento soporte de la plataforma', () => {
     expect(
       buttons.some((b) => b.textContent?.trim() === 'Descargar PDF'),
     ).toBeTrue();
+  });
+
+  describe('nota de ajuste (QUI-1381)', () => {
+    const accepted = doc({ fiscal_outcome: 'accepted' });
+    const preview = {
+      ...adjustments().remaining,
+      version: 'approved:0:0:0',
+      remaining: { ...adjustments().remaining, total: '0.00' },
+      refund_due: '100000.00',
+      accounting: [{ account: '220505 Nacionales', debit: '100000.00', credit: '0.00' }],
+      closed_declarations: [
+        {
+          id: 4,
+          declaration_type: 'vat',
+          period_start: '2026-11-01T00:00:00.000Z',
+          period_end: '2026-11-30T00:00:00.000Z',
+        },
+      ],
+    };
+
+    async function openModal(current = adjustments()) {
+      const fixture = TestBed.createComponent(
+        VendorSupportAdjustmentModalComponent,
+      );
+      fixture.componentRef.setInput('document', accepted);
+      fixture.componentRef.setInput('adjustments', current);
+      fixture.componentRef.setInput('isOpen', true);
+      await fixture.whenStable();
+      return fixture;
+    }
+
+    it('un aceptado la ofrece y muestra sus notas, lo pendiente y el motivo', async () => {
+      api.getVendorSupportAdjustments.and.returnValue(
+        of(
+          adjustments({
+            open_note_id: 92,
+            notes: [
+              note(),
+              note({
+                id: 92,
+                document_number: 'NASV2',
+                outcome: 'rejected',
+                error_message: 'Regla NSBG04',
+              }),
+            ],
+          }),
+        ),
+      );
+      const fixture = await render();
+      fixture.componentInstance.openDetail(accepted);
+      await fixture.whenStable();
+      const shown = document.body.textContent ?? '';
+      expect(shown).toContain('Corregir nota de ajuste');
+      expect(shown).toContain('Por pagar');
+      expect(shown).toContain('NASV2');
+      expect(shown).toContain('Regla NSBG04');
+    });
+
+    it('si falta la numeración, dice qué hacer y no deja continuar', async () => {
+      const blocked_reason = 'Falta la numeración de las notas de ajuste.';
+      api.getVendorSupportAdjustments.and.returnValue(
+        of(adjustments({ blocked_reason })),
+      );
+      const fixture = await render();
+      fixture.componentInstance.openDetail(accepted);
+      await fixture.whenStable();
+      const button = Array.from(document.querySelectorAll('button')).find(
+        (b) => b.textContent?.trim() === 'Nota de ajuste',
+      );
+      expect(button?.disabled).toBeTrue();
+      expect(document.body.textContent).toContain(blocked_reason);
+    });
+
+    it('sin motivo o por más de lo que queda no continúa', async () => {
+      const { componentInstance: modal } = await openModal();
+      expect(modal.canContinue()).toBeFalse();
+      modal.reason.set('Descuento acordado');
+      expect(modal.canContinue()).toBeTrue();
+      modal.type.set('partial');
+      modal.concept.set('3');
+      expect(modal.canContinue()).toBeFalse();
+      modal.setAmount(0, 100000.01);
+      expect(modal.canContinue()).toBeFalse();
+      modal.setAmount(0, 500);
+      expect(modal.canContinue()).toBeTrue();
+    });
+
+    it('antes de enviar muestra lo que cambia; dos toques envían una vez', async () => {
+      api.previewVendorSupportAdjustment.and.returnValue(of(preview as never));
+      const pending = new Subject<VendorSupportAdjustments>();
+      api.sendVendorSupportAdjustment.and.returnValue(pending);
+      const fixture = await openModal();
+      const modal = fixture.componentInstance;
+      modal.reason.set('Compra que no se realizó');
+      await modal.review();
+      await fixture.whenStable();
+      expect(api.sendVendorSupportAdjustment).not.toHaveBeenCalled();
+      const shown = document.body.textContent ?? '';
+      expect(shown).toContain('El proveedor debe devolver $100000');
+      expect(shown).toContain('IVA del 01/11/2026 al 30/11/2026');
+      expect(shown).toContain('220505 Nacionales');
+
+      const sends = [modal.send(), modal.send()];
+      pending.next(adjustments());
+      pending.complete();
+      await Promise.all(sends);
+      expect(api.sendVendorSupportAdjustment).toHaveBeenCalledOnceWith(7, {
+        type: 'void',
+        reason: 'Compra que no se realizó',
+        version: 'approved:0:0:0',
+      });
+      expect(modal.isOpen()).toBeFalse();
+    });
+
+    it('si cambió en otro equipo, vuelve a pedir la revisión', async () => {
+      api.previewVendorSupportAdjustment.and.returnValue(of(preview as never));
+      api.sendVendorSupportAdjustment.and.returnValue(
+        throwError(() => ({ error: { message: 'Cambió mientras lo revisabas.' } })),
+      );
+      const { componentInstance: modal } = await openModal();
+      modal.reason.set('Compra que no se realizó');
+      await modal.review();
+      await modal.send();
+      expect(modal.preview()).toBeNull();
+      expect(modal.errorMessage()).toContain('Cambió mientras');
+      expect(modal.isOpen()).toBeTrue();
+    });
+
+    it('la rechazada sale llena para corregirla', async () => {
+      const { componentInstance: modal } = await openModal(
+        adjustments({
+          open_note_id: 91,
+          notes: [note({ outcome: 'rejected' })],
+        }),
+      );
+      expect(modal.title()).toBe('Corregir nota de ajuste NASV1');
+      expect(modal.type()).toBe('partial');
+      expect(modal.concept()).toBe('3');
+      expect(modal.amounts()).toEqual({ 0: 500 });
+    });
+
+    it('una por confirmar no se muestra como aceptada ni rechazada', async () => {
+      const uncertain = note({ outcome: 'uncertain' });
+      api.runVendorSupportAdjustmentAction.and.returnValue(
+        of(adjustments({ notes: [uncertain] })),
+      );
+      const { componentInstance: view } = await render();
+      await view.runNote('confirm', uncertain, accepted);
+      expect(api.runVendorSupportAdjustmentAction).toHaveBeenCalledOnceWith(
+        7,
+        91,
+        'confirm',
+      );
+      expect(toast.warning).toHaveBeenCalled();
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(toast.error).not.toHaveBeenCalled();
+    });
   });
 
   describe('formulario', () => {

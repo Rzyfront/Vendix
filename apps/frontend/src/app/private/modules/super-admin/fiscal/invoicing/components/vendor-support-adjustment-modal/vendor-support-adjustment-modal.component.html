@@ -1,0 +1,171 @@
+<app-modal
+  [isOpen]="isOpen()"
+  (isOpenChange)="isOpen.set($event)"
+  (cancel)="isOpen.set(false)"
+  [title]="title()"
+  [subtitle]="subtitle()"
+  size="lg"
+  [fullScreenOnMobile]="true"
+  [closeOnEscape]="!busy()"
+>
+  @if (isOpen()) {
+    <div class="space-y-4 text-sm">
+      @if (errorMessage(); as message) {
+        <app-alert-banner variant="danger">{{ message }}</app-alert-banner>
+      }
+
+      @if (preview(); as change) {
+        @if (warning()) {
+          <app-alert-banner variant="warning" heading="Ya está declarada">
+            {{ warning() }}
+          </app-alert-banner>
+        }
+        @if (change.refund_due) {
+          <app-alert-banner variant="info" heading="Ya está pagado">
+            El proveedor debe devolver {{ +change.refund_due | currency }}.
+          </app-alert-banner>
+        }
+
+        <section class="space-y-2">
+          <h4 class="font-semibold text-text-primary">
+            {{ type() === 'void' ? 'Se anula' : 'Se descuenta' }}
+          </h4>
+          <dl class="space-y-1">
+            <div class="flex justify-between gap-3">
+              <dt class="text-text-secondary">Valor sin IVA</dt>
+              <dd>{{ +change.subtotal | currency }}</dd>
+            </div>
+            <div class="flex justify-between gap-3">
+              <dt class="text-text-secondary">IVA</dt>
+              <dd>{{ +change.tax_amount | currency }}</dd>
+            </div>
+            @for (line of change.withholdings; track $index) {
+              <div class="flex justify-between gap-3">
+                <dt class="text-text-secondary">{{ line.name }}</dt>
+                <dd>−{{ +line.amount | currency }}</dd>
+              </div>
+            }
+            <div class="flex justify-between gap-3 font-semibold">
+              <dt>Neto</dt>
+              <dd>{{ +change.net_amount | currency }}</dd>
+            </div>
+            <div class="flex justify-between gap-3">
+              <dt class="text-text-secondary">Queda del documento, con IVA</dt>
+              <dd>{{ +change.remaining.total | currency }}</dd>
+            </div>
+          </dl>
+        </section>
+
+        @if (change.accounting.length) {
+          <section class="space-y-2">
+            <h4 class="font-semibold text-text-primary">Contabilidad</h4>
+            <ul class="divide-y divide-border rounded-xl border border-border">
+              @for (line of change.accounting; track $index) {
+                <li class="flex justify-between gap-3 px-3 py-2">
+                  <span class="min-w-0 break-words">{{ line.account }}</span>
+                  <span class="whitespace-nowrap">
+                    @if (+line.debit) {
+                      Débito {{ +line.debit | currency }}
+                    } @else {
+                      Crédito {{ +line.credit | currency }}
+                    }
+                  </span>
+                </li>
+              }
+            </ul>
+          </section>
+        }
+
+        <p class="text-text-secondary">
+          @if (adjustments()?.is_test) {
+            Es una prueba en Sandbox, sin validez fiscal: no cambia el documento
+            ni la contabilidad.
+          } @else {
+            Los cambios se aplican cuando la DIAN acepte la nota.
+          }
+        </p>
+      } @else {
+        <div class="flex flex-wrap gap-2" role="group" aria-label="Qué quieres hacer">
+          <app-button
+            size="sm"
+            [variant]="type() === 'void' ? 'primary' : 'outline'"
+            [ariaPressed]="type() === 'void'"
+            (clicked)="type.set('void')"
+          >
+            Anular todo
+          </app-button>
+          <app-button
+            size="sm"
+            [variant]="type() === 'partial' ? 'primary' : 'outline'"
+            [ariaPressed]="type() === 'partial'"
+            (clicked)="type.set('partial')"
+          >
+            Corregir una parte
+          </app-button>
+        </div>
+
+        @if (type() === 'partial') {
+          <app-selector
+            label="Qué corriges"
+            [required]="true"
+            [options]="conceptOptions"
+            [ngModel]="concept()"
+            (ngModelChange)="concept.set($event)"
+          ></app-selector>
+
+          @for (line of lines(); track line.index) {
+            <app-input
+              [label]="'Cuánto baja «' + line.description + '», sin IVA'"
+              [currency]="true"
+              [currencyDecimals]="2"
+              [ngModel]="amounts()[line.index]"
+              (ngModelChange)="setAmount(line.index, $event)"
+              [helperText]="'Quedan ' + (+line.remaining | currency)"
+              [error]="line.exceeded ? 'Es más de lo que queda' : undefined"
+            ></app-input>
+          }
+        }
+
+        <app-textarea
+          label="Motivo"
+          [required]="true"
+          [rows]="3"
+          [ngModel]="reason()"
+          (ngModelChange)="reason.set($event ?? '')"
+        ></app-textarea>
+      }
+    </div>
+  }
+
+  <div slot="footer" class="flex justify-end gap-2">
+    @if (preview()) {
+      <app-button variant="outline" [disabled]="busy()" (clicked)="back()">
+        Volver
+      </app-button>
+      <app-button
+        variant="primary"
+        [loading]="busy()"
+        [disabled]="busy()"
+        (clicked)="send()"
+      >
+        Enviar a la DIAN
+      </app-button>
+    } @else {
+      <app-button
+        variant="outline"
+        [disabled]="busy()"
+        (clicked)="isOpen.set(false)"
+      >
+        Cancelar
+      </app-button>
+      <app-button
+        variant="primary"
+        [loading]="busy()"
+        [disabled]="busy() || !canContinue()"
+        (clicked)="review()"
+      >
+        Continuar
+      </app-button>
+    }
+  </div>
+</app-modal>
