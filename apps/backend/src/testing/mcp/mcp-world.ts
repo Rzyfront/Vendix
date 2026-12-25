@@ -109,8 +109,8 @@ export function mcpWorld() {
     })) as Row[],
     store_api_keys: [] as Row[],
     store_mcp_settings: [
-      { store_id: STORE_A, enabled: true, blocked: false },
-      { store_id: STORE_B, enabled: true, blocked: false },
+      { store_id: STORE_A, enabled: true, blocked: false, changes_enabled: false },
+      { store_id: STORE_B, enabled: true, blocked: false, changes_enabled: false },
     ] as Row[],
     platform_settings: [
       { key: 'mcp_connections', value: { enabled: true } },
