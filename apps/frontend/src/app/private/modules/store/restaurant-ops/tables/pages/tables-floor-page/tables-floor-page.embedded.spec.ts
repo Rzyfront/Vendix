@@ -72,6 +72,8 @@ describe('TablesFloorPageComponent incrustado (QUI-1328)', () => {
           provide: TablesService,
           useValue: {
             floorTables,
+            shownFloorRead: signal(0),
+            lastFloorRead: () => 0,
             getFloorMap: () => {
               reads += 1;
               return of(floor).pipe(tap((list) => floorTables.set(list)));

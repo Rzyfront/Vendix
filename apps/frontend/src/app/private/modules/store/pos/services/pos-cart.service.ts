@@ -48,7 +48,14 @@ export type {
 } from '../models/cart.model';
 import { UnsavedWorkService } from '../../../../../core/app-update/unsaved-work.service';
 import { PosCustomer } from '../models/customer.model';
-import { PosProductService, Product, PosProductVariant } from './pos-product.service';
+import {
+  PosProductService,
+  PosProductVariant,
+  PresentationOverride,
+  PresentationTier,
+  Product,
+  ScannedPresentation,
+} from './pos-product.service';
 import {
   PosStationBookingService,
   newBookingBlock,
@@ -69,6 +76,7 @@ import { PosSaleUnitService } from './pos-sale-unit.service';
 import { PosApiService } from './pos-api.service';
 import {
   isPresentationLine,
+  scannedBarcodeOf,
   resolveLineUnits,
   resolvePromotionTierQuantity,
   WeighedAs,
@@ -594,6 +602,15 @@ export class PosCartService {
       return this.addItemToAdoptedOrder(request, adoptedId);
     }
 
+    const read = this.scannedPresentationOf(request);
+    if (read) {
+      return defer(() => {
+        const state = this.addPresentation(request, read);
+        this.cartState.set(state);
+        return of(state);
+      });
+    }
+
     return of(request).pipe(
       map((req) => {
         const before = this.cartState().items;
@@ -614,10 +631,10 @@ export class PosCartService {
    * así que la línea entra con esa presentación ya puesta. El cajero no la
    * elige: el código de barras vino justo a resolver en qué unidad se vende.
    *
-   * Si la tarifa no se puede resolver (catálogo caído, tarifa desactivada), la
-   * línea queda con la tarifa por defecto en vez de romper la venta. Si no hay
-   * existencias para la presentación, se rechaza: dejarla como unidad suelta
-   * entregaría una caja a precio de unidad.
+   * Solo corre si el servidor no entregó la presentación junto con el producto
+   * (`scannedPresentationOf`). Si no se puede leer su precio, o no hay
+   * existencias para ella, se rechaza: dejarla como unidad suelta entregaría una
+   * caja a precio de unidad.
    */
   private applyScannedPresentation(
     state: CartState,
@@ -648,7 +665,7 @@ export class PosCartService {
       map(({ tier, tierOverrides }) => {
         const line = this.cartState().items.find(({ id }) => id === target.id);
         // Vale el precio que el cajero escribió mientras se consultaba.
-        if (!tier || !line || this.repricedSince(target, line)) return this.cartState();
+        if (!line || this.repricedSince(target, line)) return this.cartState();
         const presentation = { itemId: target.id, tier, tierOverrides, scanned: true };
         try {
           this.cartState.set(this.processApplyTierToCartItem(presentation));
@@ -667,11 +684,15 @@ export class PosCartService {
         }
         return this.cartState();
       }),
-      catchError((error) =>
-        error instanceof PresentationStockError
-          ? throwError(() => error)
-          : of(this.cartState()),
-      ),
+      catchError((error) => {
+        if (error instanceof PresentationStockError) return throwError(() => error);
+        const line = this.cartState().items.find(({ id }) => id === target.id);
+        if (line && line.applied_price_tier_id == null) {
+          this.cartState.set(this.processRemoveFromCart(line.id));
+        }
+        this.rejectedSaves += 1;
+        return throwError(() => new Error(PRESENTATION_UNREADABLE_MESSAGE));
+      }),
     );
     return defer(() => {
       this.pendingPresentations.set(target.id, tierId);
@@ -686,27 +707,75 @@ export class PosCartService {
   }
 
   /**
-   * La presentación (o `null` si ya no está activa) y sus precios propios del
-   * producto. Con `strict`, si esos precios no se pueden leer, falla: seguir sin
-   * ellos calcularía la caja por la regla general.
+   * La presentación que el servidor entregó con el producto leído. `null` si el
+   * código no era de una presentación o el servidor aún no la entrega. La que ya
+   * no está activa la rechaza antes `validateAddToCartRequest`.
+   */
+  private scannedPresentationOf(request: AddToCartRequest): ScannedPresentation | null {
+    return request.scannedPriceTierId != null
+      ? (request.product.scanned_presentation ?? null)
+      : null;
+  }
+
+  /**
+   * El carrito con la presentación leída ya puesta. O entra completa, con su
+   * precio y su empaque, o falla sin tocar el carrito.
+   */
+  private addPresentation(
+    request: AddToCartRequest,
+    read: Omit<ScannedPresentation, 'barcode'> & { barcode?: string },
+  ): CartState {
+    const mergesInto = this.findMergeTarget(request);
+    const before = this.cartState().items;
+    const added = this.processAddToCart(request);
+    if (mergesInto) {
+      return {
+        ...added,
+        items: added.items.map((item) =>
+          item.id === mergesInto.id ? { ...item, scanned_barcode: read.barcode } : item,
+        ),
+      };
+    }
+    const line = added.items.find((item) => !before.includes(item))!;
+    return this.processApplyTierToCartItem(
+      {
+        itemId: line.id,
+        tier: read.tier,
+        tierOverrides: read.overrides,
+        scanned: true,
+        barcode: read.barcode,
+      },
+      added,
+    );
+  }
+
+  /**
+   * La presentación y sus precios propios del producto, leídos de las listas. Si
+   * no se pueden leer, o ya no está activa, falla: seguir sin ellos calcularía
+   * la caja por la regla general.
    */
   private loadPresentation(
     productId: number,
     tierId: number,
-    strict = false,
-  ): Observable<{ tier: PriceTier | null; tierOverrides: ProductPriceTierOverride[] }> {
+  ): Observable<{ tier: PriceTier; tierOverrides: ProductPriceTierOverride[] }> {
     return forkJoin({
       tiers: this.priceTierCache.getActiveTiers(),
-      overrides: strict
-        ? this.priceTierCache.readProductOverrides(productId)
-        : this.priceTierCache.getProductOverrides(productId),
+      overrides: this.priceTierCache.readProductOverrides(productId),
     }).pipe(
-      map(({ tiers, overrides }) => ({
-        tier: tiers.find((candidate) => candidate.id === tierId) ?? null,
-        tierOverrides: (overrides ?? []).filter(
-          (override) => override.price_tier_id === tierId,
-        ),
-      })),
+      map(({ tiers, overrides }) => {
+        const tier = tiers.find((candidate) => candidate.id === tierId);
+        if (!tier) {
+          // Pudo activarse después de leer las listas: la próxima vez se vuelven a pedir.
+          this.priceTierCache.invalidate();
+          throw new Error(PRESENTATION_UNREADABLE_MESSAGE);
+        }
+        return {
+          tier,
+          tierOverrides: (overrides ?? []).filter(
+            (override) => override.price_tier_id === tierId,
+          ),
+        };
+      }),
     );
   }
 
@@ -1759,9 +1828,10 @@ export class PosCartService {
     const assigned: Array<{ price_tier_id: number }> | undefined = (
       product as { product_price_tier_assignments?: Array<{ price_tier_id: number }> }
     ).product_price_tier_assignments;
-    const canSend =
-      restorableTiers.has(tierId) &&
-      (assigned == null || assigned.some((row) => Number(row.price_tier_id) === tierId));
+    const isAssigned =
+      assigned == null || assigned.some((row) => Number(row.price_tier_id) === tierId);
+    const canSend = restorableTiers.has(tierId) && isAssigned;
+    const savedTier: { is_active?: boolean } | null | undefined = item.applied_price_tier;
     if (packSize <= 1) {
       // Un empaque cuyo tamaño no quedó guardado no se trata como lista de cliente.
       const isPackage = Number(restorableTiers.get(tierId)?.units_per_package ?? 1) > 1;
@@ -1776,7 +1846,11 @@ export class PosCartService {
       is_package_unit: true,
       units_per_package: packSize,
       applied_price_tier_name: item.applied_price_tier_name_snapshot ?? null,
-      ...(canSend ? { applied_price_tier_id: tierId } : {}),
+      // La orden dice si la caja sigue activa: quien no puede ver las listas
+      // también la conserva, y el servidor acepta la que ya estaba guardada.
+      ...((savedTier ? savedTier.is_active === true && isAssigned : canSend)
+        ? { applied_price_tier_id: tierId }
+        : {}),
     };
   }
 
@@ -1846,11 +1920,13 @@ export class PosCartService {
     // Build the merged item list (existing items + new line) and push it to
     // the backend. processAddToCart produces the in-memory merged state; we
     // just need its `items` serialized in the shape the backend expects.
-    return this.replaceAdoptedOrderItems(orderId, () =>
-      request.scannedPriceTierId != null && !this.findMergeTarget(request)
+    const read = this.scannedPresentationOf(request);
+    return this.replaceAdoptedOrderItems(orderId, () => {
+      if (read) return this.addPresentation(request, read).items;
+      return request.scannedPriceTierId != null && !this.findMergeTarget(request)
         ? this.itemsWithPresentation(request)
-        : this.processAddToCart(request).items,
-    );
+        : this.processAddToCart(request).items;
+    });
   }
 
   /**
@@ -1863,22 +1939,12 @@ export class PosCartService {
       return throwError(() => new Error(PRESENTATION_FORBIDDEN_MESSAGE));
     }
     const tierId = Number(request.scannedPriceTierId);
-    return this.loadPresentation(Number(request.product.id), tierId, true).pipe(
+    return this.loadPresentation(Number(request.product.id), tierId).pipe(
       catchError(() => throwError(() => new Error(PRESENTATION_UNREADABLE_MESSAGE))),
-      map(({ tier, tierOverrides }) => {
-        if (!tier) {
-          // Pudo activarse después de leer las listas: la próxima vez se vuelven a pedir.
-          this.priceTierCache.invalidate();
-          throw new Error(PRESENTATION_UNREADABLE_MESSAGE);
-        }
-        const before = this.cartState().items;
-        const added = this.processAddToCart(request);
-        const line = added.items.find((item) => !before.includes(item))!;
-        return this.processApplyTierToCartItem(
-          { itemId: line.id, tier, tierOverrides, scanned: true },
-          added,
-        ).items;
-      }),
+      map(
+        ({ tier, tierOverrides }) =>
+          this.addPresentation(request, { tier, overrides: tierOverrides }).items,
+      ),
     );
   }
 
@@ -2547,6 +2613,7 @@ export class PosCartService {
         ...(it.applied_price_tier_id != null
           ? { applied_price_tier_id: it.applied_price_tier_id }
           : {}),
+        ...scannedBarcodeOf(it),
         variant_sku: it.variant_sku ?? null,
         variant_attributes: it.variant_attributes ?? null,
         // Hotfix G — the note travels in `notes`; it is no longer copied into
@@ -3463,10 +3530,12 @@ export class PosCartService {
   private processApplyTierToCartItem(
     args: {
       itemId: string;
-      tier: PriceTier | null;
-      tierOverrides: ProductPriceTierOverride[];
+      tier: PresentationTier | null;
+      tierOverrides: PresentationOverride[];
       /** La trajo el código de barras: si no cabe se rechaza, no se recorta. */
       scanned?: boolean;
+      /** Ese código, para que el servidor lo compruebe al guardar y al cobrar. */
+      barcode?: string;
     },
     currentState: CartState = this.cartState(),
   ): CartState {
@@ -3488,7 +3557,7 @@ export class PosCartService {
     const variant = product.product_variants?.find(
       (v) => v.id === item.variant_id,
     );
-    if (tier && !this.isTierEnabledForProduct(product, tier.id)) {
+    if (tier && !args.scanned && !this.isTierEnabledForProduct(product, tier.id)) {
       throw new Error('Esta tarifa no está habilitada para el producto');
     }
 
@@ -3502,7 +3571,7 @@ export class PosCartService {
         sale_price: product.sale_price ?? null,
         track_inventory: product.track_inventory ?? true,
         // Packaging is tier-owned now; the product only carries the flag.
-        has_multiple_price_tiers: product.has_multiple_price_tiers === true,
+        has_multiple_price_tiers: args.scanned || product.has_multiple_price_tiers === true,
         // QUI-1090 (P1-4): servicio por hora = neto × horas, como el backend.
         product_type: product.product_type ?? null,
         service_pricing_type: product.service_pricing_type ?? null,
@@ -3720,6 +3789,11 @@ export class PosCartService {
       taxRate,
       applied_price_tier_id: resolution.appliedPriceTierId ?? null,
       applied_price_tier_name: resolution.appliedPriceTierName ?? null,
+      scanned_barcode: args.scanned
+        ? args.barcode
+        : appliedTierId === (item.applied_price_tier_id ?? null)
+          ? item.scanned_barcode
+          : undefined,
       is_package_unit: !!resolution.isPackageUnit,
       units_per_package: resolution.unitsPerPackage ?? null,
       // Clear manual price-override flags — a tier change is system-driven.
@@ -4618,6 +4692,15 @@ export class PosCartService {
         field: 'quantity',
         message: 'Cantidad debe ser mayor a 0',
       });
+    }
+
+    const read = request.product?.scanned_presentation;
+    if (
+      request.scannedPriceTierId != null &&
+      read !== undefined &&
+      Number(read?.tier.id) !== Number(request.scannedPriceTierId)
+    ) {
+      errors.push({ field: 'presentation', message: PRESENTATION_UNREADABLE_MESSAGE });
     }
 
     // QUI-1160: un servicio «Sin costo» ($0) se vende; un producto no.

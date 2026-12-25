@@ -7,6 +7,7 @@ import { StoreSettingsFacade } from '../../../../../../../core/store/store-setti
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { DialogService, ToastService } from '../../../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import { STORE_TIMEZONE } from '../../../../../../../shared/services/store-timezone.token';
 import { PanelHistoryService } from '../../../../../../../shared/services/panel-history.service';
 import { LodgingReservationsService } from '../../../../hospitality/reservations/services/lodging-reservations.service';
 import { StoreOrdersService } from '../../../../orders/services/store-orders.service';
@@ -72,6 +73,7 @@ describe('TablesFloorPageComponent · «⋯» en el plano', () => {
         },
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']) },
         { provide: DialogService, useValue: {} },
+        { provide: STORE_TIMEZONE, useValue: () => 'America/Bogota' },
         { provide: CurrencyFormatService, useValue: { format: (v: number) => `$${v}` } },
         {
           provide: TablesService,

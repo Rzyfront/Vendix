@@ -405,7 +405,7 @@ const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
               }
               @if (est.exceeds_spend_limit) {
                 <p class="rounded-xl bg-[var(--color-error)]/10 p-3 text-sm text-[var(--color-error)]" role="alert">
-                  El costo supera lo que queda del tope mensual de SMS. Sube el tope en Integraciones → Canales o reduce el segmento.
+                  El costo supera lo que queda del tope mensual de SMS. Sube el tope en Configuración → Conectores → Mensajes (SMS) o reduce el segmento.
                 </p>
               }
               @if (est.channel === 'whatsapp') {

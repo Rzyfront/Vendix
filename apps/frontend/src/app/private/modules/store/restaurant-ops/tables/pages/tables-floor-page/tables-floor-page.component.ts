@@ -134,8 +134,8 @@ const DELIVERIES_TABLE_EVENTS = new Set<string>([
 ]);
 
 /**
- * Respaldo de «Ocupadas» en su ruta normal: se relee en silencio también a
- * intervalos. Incrustada (QUI-1328) no hay sondeo: productos, abonos y pagos
+ * Respaldo de «Ocupadas» y del plano en su ruta normal: se releen en silencio
+ * también a intervalos. Incrustada (QUI-1328) no hay sondeo: productos, abonos y pagos
  * llegan por el stream como `order.list_updated` / `order.items.updated`.
  */
 export const OCCUPIED_REFRESH_MS = 15_000;
@@ -225,7 +225,7 @@ export class TablesFloorPageComponent implements OnInit {
   readonly myTables = computed(() =>
     tablesOpenedBy(this.tables(), this.authFacade.user()?.id),
   );
-  /** Relectura inmediata del plano al entrar a «Ocupadas». */
+  /** Relectura inmediata del plano al entrar a una vista que muestra cuentas. */
   private readonly refreshOccupied$ = new Subject<void>();
   /** QUI-1326 — mesas con cuenta abierta, de cualquier mesero. */
   readonly occupiedCount = computed(() => buildOccupiedCards(this.tables()).length);
@@ -351,6 +351,7 @@ export class TablesFloorPageComponent implements OnInit {
   readonly liveCounts = computed<Map<number, AdminTablesLivePayload>>(
     () => this.adminTablesSseService.tablesLive(),
   );
+  readonly paidSessionIds = this.adminTablesSseService.paidSessionIds;
   readonly sseConnectionState = computed(
     () => this.adminTablesSseService.connectionState(),
   );
@@ -445,8 +446,8 @@ export class TablesFloorPageComponent implements OnInit {
       )
       .subscribe(() => this.loadDeliveries({ silent: true }));
 
-    // «Ocupadas» en vivo: productos, cocina y pagos releen el plano en silencio
-    // (sin «Cargando» ni avisos; si falla, queda lo que ya estaba en pantalla).
+    // «Ocupadas» y el plano en vivo: productos, cocina y pagos releen las cuentas
+    // en silencio (sin «Cargando»; si falla, queda lo que ya estaba en pantalla).
     const occupiedLive$ = merge(
       toObservable(this.adminTablesSseService.lastEvent).pipe(
         skip(1),
@@ -466,7 +467,7 @@ export class TablesFloorPageComponent implements OnInit {
         filter(() => !document.hidden),
       ),
     ).pipe(
-      filter(() => this.view() === 'occupied'),
+      filter(() => this.showsAccounts()),
       auditTime(DELIVERIES_LIVE_WINDOW_MS),
     );
     // Incrustada, al reconectar se recupera lo que pasó en el corte, en
@@ -477,7 +478,7 @@ export class TablesFloorPageComponent implements OnInit {
     );
     merge(
       merge(occupiedLive$, this.refreshOccupied$).pipe(
-        filter(() => this.view() === 'occupied'),
+        filter(() => this.showsAccounts()),
       ),
       reconnected$,
       this.refreshFloor$,
@@ -502,7 +503,8 @@ export class TablesFloorPageComponent implements OnInit {
 
   ngOnInit(): void {
     this.loadFloor();
-    if (this.needsKitchenStream()) this.connectKitchenStream();
+    // Todas las vistas muestran cómo va la cocina de cada mesa.
+    this.connectKitchenStream();
     interval(30_000)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(() => this.deliveriesNow.set(Date.now()));
@@ -721,12 +723,15 @@ export class TablesFloorPageComponent implements OnInit {
 
   onTabChanged(id: string): void {
     const view = toFloorView(id);
-    if (view === this.view()) return;
+    const previous = this.view();
+    if (view === previous) return;
     this.view.set(view);
-    if (this.needsKitchenStream()) this.connectKitchenStream();
     if (view === 'deliveries') this.loadDeliveries();
     // Entra con las cuentas al día, sin vaciar lo que ya se ve.
-    if (view === 'occupied') this.refreshOccupied$.next();
+    // Desde «Mis entregas», el plano pudo quedar atrás: ahí no se relee solo.
+    if (view === 'occupied' || (previous === 'deliveries' && this.showsAccounts())) {
+      this.refreshOccupied$.next();
+    }
     try {
       localStorage.setItem(this.viewStorageKey(), view);
     } catch {
@@ -751,8 +756,9 @@ export class TablesFloorPageComponent implements OnInit {
     this.kdsSse.connect();
   }
 
-  private needsKitchenStream(): boolean {
-    return this.view() === 'deliveries' || this.view() === 'occupied';
+  /** «Ocupadas» y el plano muestran el estado y el saldo de cada cuenta. */
+  private showsAccounts(): boolean {
+    return this.view() !== 'deliveries';
   }
 
   private viewStorageKey(): string {

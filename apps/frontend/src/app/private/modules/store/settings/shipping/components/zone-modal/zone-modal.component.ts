@@ -124,7 +124,7 @@ const savedNames = (names: string[]): Map<string, string> =>
               label="Departamentos (opcional)"
               formControlName="departments"
               [options]="departmentOptions()"
-              [placeholder]="'Todo ' + countryLabel()"
+              [placeholder]="selectedCities().length ? 'Sin departamento' : 'Todo ' + countryLabel()"
               (valueChange)="onDepartmentsChange($event)"
             ></app-multi-selector>
           }
@@ -156,7 +156,7 @@ const savedNames = (names: string[]): Map<string, string> =>
               label="Ciudades específicas (opcional)"
               formControlName="cities"
               [options]="cityOptions()"
-              [disabled]="selectedDepartments().length === 0"
+              [disabled]="selectedDepartments().length === 0 && selectedCities().length === 0"
               placeholder="Todos los municipios de esos departamentos"
               (valueChange)="onCitiesChange($event)"
             ></app-multi-selector>
@@ -165,8 +165,14 @@ const savedNames = (names: string[]): Map<string, string> =>
             class="text-[10px] text-gray-400 mt-1.5 px-1 flex items-center gap-1"
           >
             <app-icon name="info" size="10"></app-icon>
-            Selecciona primero uno o más departamentos. Dejar vacío para cubrir
-            todos sus municipios.
+            @if (selectedDepartments().length > 0) {
+              Dejar vacío para cubrir todos los municipios de esos departamentos.
+            } @else if (selectedCities().length > 0) {
+              Para agregar otras ciudades, elige su departamento.
+            } @else {
+              Selecciona primero uno o más departamentos. Dejar vacío para cubrir
+              todos sus municipios.
+            }
           </p>
         </div>
 
@@ -337,7 +343,8 @@ export class ZoneModalComponent implements OnInit {
     const deps = this.selectedDepartments();
     const cities = this.selectedCities();
 
-    if (deps.length === 0) {
+    // Una zona puede traer ciudades sin departamento: el cotizador solo cubre esas.
+    if (deps.length === 0 && cities.length === 0) {
       return `Esta zona cubrirá todo ${this.countryLabel()}. Sirve como cobertura de respaldo para las direcciones que ninguna otra zona alcance.`;
     }
     if (cities.length === 0) {

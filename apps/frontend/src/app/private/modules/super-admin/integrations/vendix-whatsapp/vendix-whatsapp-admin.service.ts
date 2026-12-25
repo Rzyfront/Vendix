@@ -7,6 +7,10 @@ import { environment } from '../../../../../../environments/environment';
 export interface ChannelConfig {
   /** Main switch: off, no store sends anything. */
   enabled: boolean;
+  /** Owners and administrators can ask about their store in the chat. */
+  assistant_enabled: boolean;
+  /** They can also approve changes in the chat. */
+  approvals_enabled: boolean;
   /** It has everything Meta asks for to send and receive. */
   configured: boolean;
   app_id: string | null;
@@ -23,6 +27,8 @@ export interface ChannelConfig {
 
 export interface ChannelConfigChanges {
   enabled?: boolean;
+  assistant_enabled?: boolean;
+  approvals_enabled?: boolean;
   app_id?: string;
   app_secret?: string;
   verify_token?: string;

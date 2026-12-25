@@ -706,7 +706,7 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
       expect(navigate).toHaveBeenCalledOnceWith(['/admin/restaurant-ops/tables/session', 20]);
     });
 
-    it('relee el plano en silencio con productos, cocina y pagos; en otra vista no', () => {
+    it('relee las cuentas en silencio con productos, cocina y pagos, también en el plano; en «Mis entregas» no', () => {
       jasmine.clock().install();
       jasmine.clock().mockDate(new Date('2026-12-20T12:00:00.000Z'));
       const read = spyOn(tablesService, 'getFloorMap').and.callThrough();
@@ -716,9 +716,18 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
         jasmine.clock().tick(DELIVERIES_LIVE_WINDOW_MS + 100);
       };
 
+      page.onTabChanged('deliveries');
       tablesLastEvent.set({ type: 'item_added', data: { session_id: 30 } });
       settle();
       expect(read).not.toHaveBeenCalled();
+
+      // El plano vuelve con las cuentas al día y sigue los eventos (QUI-1388).
+      page.onTabChanged('all');
+      expect(read).toHaveBeenCalledTimes(1);
+      tablesLastEvent.set({ type: 'item_added', data: { session_id: 30 } });
+      settle();
+      expect(read).toHaveBeenCalledTimes(2);
+      read.calls.reset();
 
       page.onTabChanged('occupied');
       expect(read).toHaveBeenCalledTimes(1);

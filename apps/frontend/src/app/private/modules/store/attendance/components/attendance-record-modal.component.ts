@@ -11,7 +11,7 @@ import {
 } from '@angular/core';
 import { rxResource, takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
-import { of } from 'rxjs';
+import { type Observable, map, of, switchMap, tap } from 'rxjs';
 
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
@@ -26,7 +26,7 @@ import {
   storeToday,
   toStoreWallClock,
 } from '../../../../../shared/utils/date.util';
-import { day, distanceText } from '../attendance-format';
+import { clock, day, distanceText } from '../attendance-format';
 import {
   ATTENDANCE_CORRECT,
   type AttendanceMark,
@@ -39,7 +39,8 @@ const KIND = { check_in: 'Entrada', check_out: 'Salida' } as const;
 
 /**
  * QUI-1375 · Historial de una asistencia y su corrección con motivo. Sin `row`
- * registra el día de alguien que no marcó.
+ * registra el día de alguien que no marcó; si resulta que ya marcó, lo dice y
+ * abre ese registro para corregirlo, sin reemplazarlo a ciegas.
  */
 @Component({
   selector: 'app-attendance-record-modal',
@@ -63,7 +64,7 @@ const KIND = { check_in: 'Entrada', check_out: 'Salida' } as const;
       (cancel)="closed.emit()"
     >
       <div class="space-y-5">
-        @if (row()?.record_id) {
+        @if (record()?.record_id) {
           <section aria-label="Historial">
             <h3 class="mb-2 text-sm font-bold text-text-primary">Historial</h3>
             @if (history.isLoading()) {
@@ -122,6 +123,16 @@ const KIND = { check_in: 'Entrada', check_out: 'Salida' } as const;
                 />
               </div>
             }
+            @if (existing(); as found) {
+              <p
+                class="rounded-xl border border-warning/30 bg-warning/10 px-4 py-3 text-sm text-text-primary"
+                role="alert"
+                data-testid="attendance-existing"
+              >
+                {{ found.user_name }} ya tiene {{ marksOf(found) }}. Si guardas, corriges ese
+                registro.
+              </p>
+            }
             <div class="grid gap-3 sm:grid-cols-2">
               <app-input
                 label="Entrada"
@@ -156,7 +167,7 @@ const KIND = { check_in: 'Entrada', check_out: 'Salida' } as const;
             [loading]="saving()"
             (clicked)="save()"
           >
-            {{ row() ? 'Guardar corrección' : 'Registrar' }}
+            {{ record() ? 'Guardar corrección' : 'Registrar' }}
           </app-button>
         }
       </div>
@@ -185,16 +196,32 @@ export class AttendanceRecordModalComponent {
 
   protected readonly person = linkedSignal<number | null>(() => this.row()?.user_id ?? null);
   protected readonly workDate = linkedSignal<string>(() => this.row()?.work_date ?? this.today());
-  protected readonly checkIn = linkedSignal(() => this.wallClock(this.row()?.check_in_at));
-  protected readonly checkOut = linkedSignal(() => this.wallClock(this.row()?.check_out_at));
+
+  /** Al registrar: lo que esa persona ya marcó ese día. */
+  private readonly lookup = rxResource({
+    params: () => {
+      const user_id = this.person();
+      const work_date = this.workDate();
+      return !this.row() && user_id && work_date ? { user_id, work_date } : undefined;
+    },
+    stream: ({ params }) => this.findMarked(params.user_id, params.work_date),
+  });
+  protected readonly existing = computed(() =>
+    this.lookup.hasValue() ? (this.lookup.value() ?? null) : null,
+  );
+  /** El registro que se corrige: el que abrieron o el que ya existía. */
+  protected readonly record = computed(() => this.row() ?? this.existing());
+
+  protected readonly checkIn = linkedSignal(() => this.wallClock(this.record()?.check_in_at));
+  protected readonly checkOut = linkedSignal(() => this.wallClock(this.record()?.check_out_at));
   protected readonly reason = signal('');
 
   /** Solo viaja lo que cambió: lo demás conserva su marca y su origen. */
   private readonly changes = computed(() => ({
     ...(this.checkIn() &&
-      this.checkIn() !== this.wallClock(this.row()?.check_in_at) && { check_in: this.checkIn() }),
+      this.checkIn() !== this.wallClock(this.record()?.check_in_at) && { check_in: this.checkIn() }),
     ...(this.checkOut() &&
-      this.checkOut() !== this.wallClock(this.row()?.check_out_at) && {
+      this.checkOut() !== this.wallClock(this.record()?.check_out_at) && {
         check_out: this.checkOut(),
       }),
   }));
@@ -204,11 +231,12 @@ export class AttendanceRecordModalComponent {
       !!this.workDate() &&
       !!this.checkIn() &&
       Object.keys(this.changes()).length > 0 &&
-      !!this.reason().trim(),
+      !!this.reason().trim() &&
+      !this.lookup.isLoading(),
   );
 
   protected readonly history = rxResource({
-    params: () => this.row()?.record_id ?? undefined,
+    params: () => this.record()?.record_id ?? undefined,
     stream: ({ params }) => (params ? this.api.history(params) : of(undefined)),
   });
   protected readonly marks = computed(() =>
@@ -232,21 +260,50 @@ export class AttendanceRecordModalComponent {
     return distance_m === null ? 'Marcada' : `Marcada a ${distanceText(distance_m)} del punto`;
   }
 
+  protected marksOf({ check_in_at, check_out_at }: AttendanceRow): string {
+    const zone = this.api.timezone();
+    return [
+      check_in_at && `entrada a las ${clock(check_in_at, zone)}`,
+      check_out_at && `salida a las ${clock(check_out_at, zone)}`,
+    ]
+      .filter(Boolean)
+      .join(' y ');
+  }
+
+  private findMarked(user_id: number, day: string): Observable<AttendanceRow | null> {
+    return this.api
+      .records({ user_id, date_from: day, date_to: day, limit: 1 })
+      .pipe(
+        map(({ rows }) => rows.find((row) => row.check_in_at || row.check_out_at) ?? null),
+      );
+  }
+
   protected save(): void {
     const user_id = this.person();
     if (!user_id || !this.ready() || this.saving()) return;
     this.saving.set(true);
-    this.api
-      .correct({
-        user_id,
-        work_date: this.workDate(),
-        ...this.changes(),
-        reason: this.reason().trim(),
-      })
-      .pipe(takeUntilDestroyed(this.destroyRef))
+    const correction = {
+      user_id,
+      work_date: this.workDate(),
+      ...this.changes(),
+      reason: this.reason().trim(),
+    };
+    const correcting = !!this.record();
+    // La persona pudo marcar con esta ventana abierta: se mira otra vez al registrar.
+    const appeared = correcting ? of(null) : this.findMarked(user_id, correction.work_date);
+    appeared
+      .pipe(
+        tap((found) => found && this.lookup.set(found)),
+        switchMap((found) => (found ? of(null) : this.api.correct(correction))),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
-        next: () => {
-          this.toast.success(this.row() ? 'Asistencia corregida' : 'Asistencia registrada');
+        next: (saved) => {
+          if (!saved) {
+            this.saving.set(false);
+            return;
+          }
+          this.toast.success(correcting ? 'Asistencia corregida' : 'Asistencia registrada');
           this.corrected.emit();
         },
         error: (error) => {

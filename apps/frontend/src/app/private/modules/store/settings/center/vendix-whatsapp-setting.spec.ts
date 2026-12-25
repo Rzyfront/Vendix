@@ -15,6 +15,7 @@ import { SettingsCenterService } from './settings-center.service';
 
 const store = (over: Partial<StoreWhatsappView> = {}): StoreWhatsappView => ({
   available: true, enabled: true, blocked: false,
+  assistant_available: false, assistant_enabled: false, approvals_available: false, approvals_enabled: false,
   usage: { period_start: '2026-12-01', messages: 340, monthly_limit: 1000, limit_reached: false }, ...over,
 });
 const LAURA = { user_id: 7, name: 'Laura Gil', phone_ending: '4567', connected_at: '', opted_out: false };
@@ -27,7 +28,7 @@ describe('Avisos por WhatsApp en Configuración (QUI-1380)', () => {
 
   beforeEach(() => {
     permissions = ['store:settings:update', 'store:users:update'];
-    api = jasmine.createSpyObj<VendixWhatsappService>('VendixWhatsappService', ['store', 'setStore', 'people', 'unlinkPerson']);
+    api = jasmine.createSpyObj<VendixWhatsappService>('VendixWhatsappService', ['store', 'setStore', 'setChat', 'people', 'unlinkPerson']);
     api.people.and.returnValue(of([LAURA]));
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error']);
     dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirm']);
@@ -97,6 +98,27 @@ describe('Avisos por WhatsApp en Configuración (QUI-1380)', () => {
     toggle(fixture).click();
     fixture.detectChanges();
     expect(fixture.componentInstance.view()!.enabled).toBeTrue();
+    expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+
+  it('preguntar y aprobar por el chat aparecen cuando Vendix los ofrece, uno tras otro', () => {
+    const option = (fixture: ComponentFixture<unknown>, name: string) =>
+      el(fixture).querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`);
+    expect(option(render(store()), 'Preguntar por el chat')).toBeNull();
+
+    const offered = store({ assistant_available: true, approvals_available: true });
+    const fixture = render(offered);
+    expect(option(fixture, 'Aprobar cambios por el chat')).toBeNull();
+    api.setChat.and.returnValue(of({ ...offered, assistant_enabled: true }));
+    option(fixture, 'Preguntar por el chat')!.click();
+    fixture.detectChanges();
+    expect(api.setChat).toHaveBeenCalledOnceWith('assistant', true);
+
+    api.setChat.and.returnValue(throwError(() => new HttpErrorResponse({ status: 500 })));
+    option(fixture, 'Aprobar cambios por el chat')!.click();
+    fixture.detectChanges();
+    expect(api.setChat).toHaveBeenCalledWith('approvals', true);
+    expect(fixture.componentInstance.view()!.approvals_enabled).toBeFalse();
     expect(toast.error).toHaveBeenCalledTimes(1);
   });
 

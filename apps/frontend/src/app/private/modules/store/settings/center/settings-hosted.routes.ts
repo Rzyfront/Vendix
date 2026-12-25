@@ -193,11 +193,11 @@ export const SETTINGS_HOSTED_ROUTES: Routes = [
     path: 'despachos',
     loadComponent: () => import('./pages/industry/dispatch-industry.page').then((c) => c.DispatchIndustryPage),
   }),
-  // Canales
+  // Conectores
   page({
-    path: 'canales',
+    path: 'conexiones',
     loadComponent: () =>
-      import('../../integrations/channels/channels.component').then((c) => c.ChannelsComponent),
+      import('../../integrations/connectors/connectors.component').then((c) => c.ConnectorsComponent),
   }),
   page({
     path: 'correo',

@@ -1,6 +1,6 @@
 import { Injectable, inject, signal } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { Observable, of, throwError } from 'rxjs';
+import { Observable, defer, of, throwError } from 'rxjs';
 import { catchError, map, switchMap, tap } from 'rxjs/operators';
 import { environment } from '../../../../../../../environments/environment';
 import {
@@ -125,6 +125,12 @@ export class TablesService {
    * Auto-refreshed whenever getFloorMap() resolves (manual load, polling fallback, or SSE push).
    */
   readonly floorTables = signal<Table[]>([]);
+  /**
+   * Lecturas del plano: número de la última pedida y de la que está en
+   * `floorTables`. Dicen si el plano a la vista es anterior a un aviso en vivo.
+   */
+  private floorReads = 0;
+  readonly shownFloorRead = signal(0);
 
   /**
    * QUI-1389 — dónde estaba el plano al salir a «Ver orden» o a revisar un pago.
@@ -152,13 +158,21 @@ export class TablesService {
   }
 
   getFloorMap(): Observable<Table[]> {
-    return this.http
-      .get<ApiResponse<Table[]>>(`${this.apiUrl}/store/tables/floor-map`)
-      .pipe(
+    return defer(() => {
+      const read = ++this.floorReads;
+      return this.http.get<ApiResponse<Table[]>>(`${this.apiUrl}/store/tables/floor-map`).pipe(
         map((res) => res.data ?? []),
-        tap((tables) => this.floorTables.set(tables)),
-        catchError(this.handleError),
+        tap((tables) => {
+          this.floorTables.set(tables);
+          this.shownFloorRead.set(read);
+        }),
       );
+    }).pipe(catchError(this.handleError));
+  }
+
+  /** Número de la última lectura del plano que se pidió. */
+  lastFloorRead(): number {
+    return this.floorReads;
   }
 
   getById(id: number): Observable<Table> {
