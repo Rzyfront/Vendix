@@ -10,6 +10,14 @@
 - `apps/frontend/src/app/core/store/auth/auth.selectors.ts` / `auth.facade.ts` (`selectUserIndustries`, `userIndustries$` / `userIndustries`, `markPanelUiSeen`)
 - Layouts: `apps/frontend/src/app/private/layouts/store-admin/store-admin-layout.component.ts`, `.../organization-admin/organization-admin-layout.component.ts`
 - `apps/frontend/src/app/core/models/store-settings.interface.ts` (`GeneralSettings.industries`)
+- Order (QUI-1392): `shared/constants/panel-order.ts`, `shared/constants/panel-catalog.constant.ts`, `core/utils/panel-order.util.ts`, `core/services/panel-order.service.ts`, `shared/components/module-card/`
+
+## `PANEL_CATALOG` — what a sorting screen must know
+
+- `key` is the `orderKey`; the switches are in `panelKeys`. They can be shared: «Asistente fiscal» borrows `settings`, «Historial de cargas» borrows `settings_general`, several hotel entries share `hospitality_reservations`. Switching one off affects the others.
+- «Finanzas» has no switch of its own (`panelKeys: []`), nor do screens opened by permission alone.
+- The third level of `APP_MODULES` (tabs of invoicing, accounting, payroll) has a switch but no order.
+- `ecommerce` is «Tienda en línea» or the «Apps» group, depending on the store.
 
 ## Industry snapshot fallback
 

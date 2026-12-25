@@ -22,12 +22,13 @@ import {
   occupiedStatusFilters,
   searchOccupiedCards,
 } from '../../utils/occupied-tables.util';
+import type { TableActionsRequest } from '../../utils/table-actions.util';
 import { rememberInHomePanel } from '../../../../dashboard/home-panels/home-panel-memory.service';
 
 /**
  * QUI-1326 — «Ocupadas»: las mesas con cuenta abierta en tarjetas, con el
  * lenguaje visual de Servicios › Estaciones (filtros por estado, secciones por zona y
- * tarjetas con «Ver cuenta» y engranaje).
+ * tarjetas con «Ver cuenta» y el menú «⋯»).
  */
 @Component({
   selector: 'app-occupied-tables-board',
@@ -56,8 +57,10 @@ export class OccupiedTablesBoardComponent {
 
   /** Abrir la cuenta: tocar la tarjeta o «Ver cuenta». */
   readonly tableClicked = output<Table>();
-  /** Engranaje: opciones rápidas de la mesa. */
-  readonly tableOptions = output<Table>();
+  /** Mesas con «⋯»: las que tienen alguna acción permitida (QUI-1389). */
+  readonly actionTableIds = input<ReadonlySet<number>>(new Set<number>());
+  /** «⋯»: el mismo menú de acciones del plano. */
+  readonly tableOptions = output<TableActionsRequest>();
   readonly retry = output<void>();
 
   /** Un solo reloj por segundo para los cronómetros de todas las tarjetas. */
@@ -97,6 +100,11 @@ export class OccupiedTablesBoardComponent {
 
   elapsed(openedAt: number): string {
     return occupiedElapsed(openedAt, this.now());
+  }
+
+  openOptions(event: Event, table: Table): void {
+    const anchor = (event.target as HTMLElement).closest('button') ?? (event.target as HTMLElement);
+    this.tableOptions.emit({ table, anchor });
   }
 
   /** Teclado sobre la tarjeta; sin `preventDefault`, Espacio desplaza la página. */

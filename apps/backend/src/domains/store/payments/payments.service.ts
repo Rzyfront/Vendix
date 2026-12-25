@@ -133,6 +133,14 @@ import { KitchenFireService } from '../kitchen-fire/kitchen-fire.service';
 import { findLinesAwaitingKitchenDelivery } from '../kitchen-fire/kitchen-superseded-rows.util';
 import { TableSessionsService } from '../tables/table-sessions.service';
 import { storeIsRestaurant } from '../../../common/helpers/industry-capabilities.helper';
+import { runStockBatch, stockBatchOf } from '../inventory/shared/helpers/stock-batch.helper';
+import {
+  createPosOrderWithLines,
+  loadPosLineCatalog,
+  POS_LINE_PRODUCT_SELECT,
+  POS_LINE_VARIANT_SELECT,
+  type PosLineCatalog,
+} from './utils/pos-order-lines.util';
 import {
   bankAccountAvailableInStoreWhere,
   collectBankTransferAccountIds,
@@ -1817,7 +1825,7 @@ export class PaymentsService {
         createPosPaymentDto.is_draft === true &&
         createPosPaymentDto.requires_payment !== true;
       if (!isPureDraft) {
-        await this.sessionsService.assertSessionForSales(user.id);
+        await this.sessionsService.assertSessionForSales(user.id, settings);
       }
 
       // ----------------------------------------------------------------
@@ -1922,7 +1930,7 @@ export class PaymentsService {
       // S7: the sale committed OPEN with a balance (abono). It is not a closed
       // sale: no `order.paid`, no fiscal emission (both happen when it settles).
       let committedPartialSale = false;
-      const result = await this.prisma.$transaction(async (tx) => {
+      const result = await this.prisma.$transaction((tx) => runStockBatch(tx, async () => {
         if (createPosPaymentDto.replaces_order_id != null) {
           replacedSale = await this.creditSaleReplacement!.lockInTx(tx, {
             orderId: createPosPaymentDto.replaces_order_id,
@@ -2218,6 +2226,7 @@ export class PaymentsService {
               .filter((id): id is number => !!id),
           ),
         );
+        stockBatchOf(tx)?.hint(order.order_items);
         const stockProductById = new Map<number, StockProductRow>(
           (stockProductIds.length
             ? await tx.products.findMany({
@@ -2365,6 +2374,27 @@ export class PaymentsService {
           const key = `${line.product_id}:${line.product_variant_id ?? 'base'}`;
           demandByIdentity.set(key, (demandByIdentity.get(key) ?? 0) + line.quantity);
         }
+        // Lo que la orden ya tenía apartado. Cada producto se aparta una sola vez
+        // en el ciclo, así que leerlo todo antes da lo mismo que línea por línea.
+        // Una orden que nació en esta transacción no tiene nada apartado.
+        const reservedByIdentity = new Map<string, number>();
+        const ownReservations = orderCreation.created || demandByIdentity.size === 0
+          ? []
+          : await tx.stock_reservations.findMany({
+              where: {
+                reserved_for_type: 'order',
+                reserved_for_id: order.id,
+                status: 'active',
+              },
+              select: { product_id: true, product_variant_id: true, quantity: true },
+            });
+        for (const row of ownReservations) {
+          const key = `${row.product_id}:${row.product_variant_id ?? 'base'}`;
+          reservedByIdentity.set(
+            key,
+            (reservedByIdentity.get(key) ?? 0) + Number(row.quantity ?? 0),
+          );
+        }
         const processedIdentities = new Set<string>();
         for (const item of order.order_items) {
           if (!item.product_id) continue;
@@ -2391,139 +2421,110 @@ export class PaymentsService {
           if (processedIdentities.has(identity)) continue;
           processedIdentities.add(identity);
 
-          const reserved = await tx.stock_reservations.aggregate({
-            where: {
-              reserved_for_type: 'order',
-              reserved_for_id: order.id,
-              product_id: item.product_id,
-              product_variant_id: item.product_variant_id ?? null,
-              status: 'active',
-            },
-            _sum: { quantity: true },
-          });
           const unitsToReserve = Math.max(
             0,
-            (demandByIdentity.get(identity) ?? 0) - Number(reserved._sum.quantity ?? 0),
+            (demandByIdentity.get(identity) ?? 0) -
+              (reservedByIdentity.get(identity) ?? 0),
           );
           if (unitsToReserve === 0) continue;
-          try {
-            // Use savepoint to isolate stock reservation errors from the main transaction.
-            // PostgreSQL aborts the entire transaction on any error; a savepoint lets us
-            // catch and rollback just the failed operation while keeping the transaction alive.
-            await tx.$executeRawUnsafe('SAVEPOINT stock_reserve_sp');
+          // A failed reservation is never optional: otherwise the draft or payment
+          // survives without the stock it promised. The error undoes the whole sale.
+          // Multi-tarifa (Fase 5.5): si el item persistió stock_units_consumed
+          // (>0), pasarlo como override al reservador para descontar la
+          // cantidad real de unidades de stock (empaque por tarifa, cuando el
+          // packSize resuelto de la tarifa/override es > 1).
+          // QUI-559: reserve ACROSS the store's sellable locations instead of
+          // picking the single one with the highest availability. The
+          // validation above approved an aggregate total; reserving from one
+          // location could only ever cover part of it, and the delivery
+          // commit then refused the sale with INV_STOCK_002 ("disponible 8,
+          // requerido 10") even though the 10 units existed and were
+          // sellable — merely split between two warehouses.
+          const allocation =
+            await this.sellableStockAllocator.allocateForLine(
+              order.store_id,
+              item.product_id,
+              item.product_variant_id || undefined,
+              unitsToReserve,
+              [],
+              tx,
+              { orderId: order.id },
+            );
 
-            // Multi-tarifa (Fase 5.5): si el item persistió stock_units_consumed
-            // (>0), pasarlo como override al reservador para descontar la
-            // cantidad real de unidades de stock (empaque por tarifa, cuando el
-            // packSize resuelto de la tarifa/override es > 1).
-            // QUI-559: reserve ACROSS the store's sellable locations instead of
-            // picking the single one with the highest availability. The
-            // validation above approved an aggregate total; reserving from one
-            // location could only ever cover part of it, and the delivery
-            // commit then refused the sale with INV_STOCK_002 ("disponible 8,
-            // requerido 10") even though the 10 units existed and were
-            // sellable — merely split between two warehouses.
-            const allocation =
-              await this.sellableStockAllocator.allocateForLine(
-                order.store_id,
+          let reserveSlices = allocation.slices;
+          if (allocation.shortfall > 0) {
+            if (!allowOversell) {
+              // §1.5 already proved the sellable set covers this line, so a gap
+              // here means another sale took the units in between. That is a
+              // real, user-facing condition — not an infrastructure hiccup — so
+              // it aborts the payment instead of leaving the order partially
+              // reserved and failing later at the delivery commit.
+              throw new VendixHttpException(
+                ErrorCodes.INV_STOCK_INSUFFICIENT_LINES,
+                `Stock insuficiente para ${product.name}: requiere ${unitsToReserve} unidades, disponible ${allocation.available}.`,
+                { items: [{
+                  product_id: item.product_id,
+                  product_variant_id: item.product_variant_id ?? null,
+                  product_name: product.name,
+                  kind: 'product',
+                  requested: unitsToReserve,
+                  available: allocation.available,
+                }] },
+              );
+            }
+            // "Permitir sobreventa" ON (step 9): reserve the FULL
+            // `unitsToReserve` anyway — the uncovered remainder lands on
+            // the largest sellable location (or the store's default one)
+            // via `allow_negative_available`, letting `quantity_available`
+            // go negative instead of blocking the sale.
+            this.logger.warn(
+              `Sobreventa permitida en POS — ${product.name}: requiere ${unitsToReserve}, disponible ${allocation.available}.`,
+            );
+            stockWarnings.push({
+              product_id: item.product_id,
+              product_variant_id: item.product_variant_id ?? null,
+              product_name: product.name,
+              kind: 'product',
+              requested: unitsToReserve,
+              available: allocation.available,
+            });
+            const fallbackLocationId =
+              allocation.slices[0]?.location_id ??
+              allocation.restricted_location_ids?.[0] ??
+              (await this.stockLevelManager.getDefaultLocationForProduct(
                 item.product_id,
-                item.product_variant_id || undefined,
-                unitsToReserve,
-                [],
+                item.product_variant_id ?? undefined,
                 tx,
-                { orderId: order.id },
-              );
+              ));
+            reserveSlices = this.sellableStockAllocator.absorbShortfall(
+              allocation,
+              fallbackLocationId,
+            );
+          }
 
-            let reserveSlices = allocation.slices;
-            if (allocation.shortfall > 0) {
-              if (!allowOversell) {
-                // §1.5 already proved the sellable set covers this line, so a gap
-                // here means another sale took the units in between. That is a
-                // real, user-facing condition — not an infrastructure hiccup — so
-                // it aborts the payment instead of leaving the order partially
-                // reserved and failing later at the delivery commit.
-                throw new VendixHttpException(
-                  ErrorCodes.INV_STOCK_INSUFFICIENT_LINES,
-                  `Stock insuficiente para ${product.name}: requiere ${unitsToReserve} unidades, disponible ${allocation.available}.`,
-                  { items: [{
-                    product_id: item.product_id,
-                    product_variant_id: item.product_variant_id ?? null,
-                    product_name: product.name,
-                    kind: 'product',
-                    requested: unitsToReserve,
-                    available: allocation.available,
-                  }] },
-                );
-              }
-              // "Permitir sobreventa" ON (step 9): reserve the FULL
-              // `unitsToReserve` anyway — the uncovered remainder lands on
-              // the largest sellable location (or the store's default one)
-              // via `allow_negative_available`, letting `quantity_available`
-              // go negative instead of blocking the sale.
-              this.logger.warn(
-                `Sobreventa permitida en POS — ${product.name}: requiere ${unitsToReserve}, disponible ${allocation.available}.`,
-              );
-              stockWarnings.push({
-                product_id: item.product_id,
-                product_variant_id: item.product_variant_id ?? null,
-                product_name: product.name,
-                kind: 'product',
-                requested: unitsToReserve,
-                available: allocation.available,
-              });
-              const fallbackLocationId =
-                allocation.slices[0]?.location_id ??
-                allocation.restricted_location_ids?.[0] ??
-                (await this.stockLevelManager.getDefaultLocationForProduct(
-                  item.product_id,
-                  item.product_variant_id ?? undefined,
-                  tx,
-                ));
-              reserveSlices = this.sellableStockAllocator.absorbShortfall(
-                allocation,
-                fallbackLocationId,
-              );
-            }
+          if (!reserveSlices.length) {
+            // Nothing to reserve (a zero-unit line).
+            continue;
+          }
 
-            if (!reserveSlices.length) {
-              // Nothing to reserve (a zero-unit line). Nothing to roll back
-              // either — release the savepoint and move on.
-              await tx.$executeRawUnsafe('RELEASE SAVEPOINT stock_reserve_sp');
-              continue;
-            }
-
-            for (const slice of reserveSlices) {
-              await this.stockLevelManager.reserveStock(
-                item.product_id,
-                item.product_variant_id || undefined,
-                slice.location_id,
-                slice.quantity,
-                'order',
-                order.id,
-                user?.id,
-                !allowOversell, // Strict floor also protects races after the aggregate check.
-                tx,
-                undefined, // expires_at
-                false, // skip_reservation
-                // The slice quantity IS the real stock-unit count: the pack
-                // multiplier was already applied when computing unitsToReserve.
-                slice.quantity,
-                allowOversell, // allow_negative_available (step 9)
-              );
-            }
-
-            await tx.$executeRawUnsafe('RELEASE SAVEPOINT stock_reserve_sp');
-          } catch (error) {
-            // Rollback to savepoint to recover the transaction from PostgreSQL's aborted state
-            try {
-              await tx.$executeRawUnsafe(
-                'ROLLBACK TO SAVEPOINT stock_reserve_sp',
-              );
-            } catch {}
-
-            // A failed reservation is never optional: otherwise the draft or
-            // payment survives without the stock it promised.
-            throw error;
+          for (const slice of reserveSlices) {
+            await this.stockLevelManager.reserveStock(
+              item.product_id,
+              item.product_variant_id || undefined,
+              slice.location_id,
+              slice.quantity,
+              'order',
+              order.id,
+              user?.id,
+              !allowOversell, // Strict floor also protects races after the aggregate check.
+              tx,
+              undefined, // expires_at
+              false, // skip_reservation
+              // The slice quantity IS the real stock-unit count: the pack
+              // multiplier was already applied when computing unitsToReserve.
+              slice.quantity,
+              allowOversell, // allow_negative_available (step 9)
+            );
           }
         }
 
@@ -3031,6 +3032,10 @@ export class PaymentsService {
 
           // La retención sufrida (`wh`) ya se resolvió arriba, antes del
           // cobro (QUI-576): en el pago directo reduce lo que se cobra.
+
+          // Lo pendiente del inventario se escribe antes de avisar: entre los
+          // eventos y la confirmación no debe quedar trabajo que se pueda adelantar.
+          await stockBatchOf(tx)?.flush();
 
           // 4a. Emit order.created event
           await recordTriggerEvent(tx, 'order.created', {
@@ -3735,7 +3740,7 @@ export class PaymentsService {
         // (`order-flow.service.ts` usa 20 s). Si un cobro necesita más que
         // esto para pasar, el problema es la transacción — subir el número la
         // deja sosteniendo locks más tiempo y empeora la contención.
-      }, { timeout: 20_000, maxWait: 5_000 }).catch(async (error) => {
+      }), { timeout: 20_000, maxWait: 5_000 }).catch(async (error) => {
         // A concurrent identical request can lose the UNIQUE claim after the
         // winner commits. Its entire order/payment/stock transaction rolls
         // back; replay the committed result instead of asking for a new debit.
@@ -5611,6 +5616,8 @@ export class PaymentsService {
     // Venta con pedido programado (ver `resolvePosLineOptions`). El cierre de
     // mesa nunca agenda.
     scheduled = false,
+    // QUI-1396: catálogo e impuestos de toda la venta, ya leídos.
+    catalog: PosLineCatalog | null = null,
   ): Promise<any> {
     const isCustomItem = item.item_type === 'custom' || !item.product_id;
     const lineUnits = this.getPosLineUnits(item);
@@ -5723,65 +5730,31 @@ export class PaymentsService {
       });
     }
 
-    const product = await tx.products.findFirst({
-      where: {
-        id: item.product_id,
-        store_id: dtoStoreId,
-      },
-      select: {
-        id: true,
-        name: true,
-        sku: true,
-        base_price: true,
-        is_on_sale: true,
-        sale_price: true,
-        product_type: true,
-        allow_pos_price_override: true,
-        // `cost_price` viaja con el producto que esta función ya carga: pedirlo
-        // aquí evita el round-trip extra que hacía `resolveCostPrice` dentro de
-        // la transacción del cobro (causa del P2028).
-        cost_price: true,
-        // QUI-648 — a cuántas unidades de stock corresponde `base_price`. Sale
-        // de la misma lectura que ya valida que el producto es de esta tienda:
-        // la escala NO puede venir del cliente, es del catálogo.
-        price_unit_quantity: true,
-        // Station rentals priced by time: the expected catalog price is the
-        // quote stored on the booking, not the "from" base price.
-        rental_pricing_mode: true,
-        // QUI-1090 (S7): un servicio por hora cobra precio × horas, igual que
-        // ecommerce y reservas (`resolveServicePriceFactor`).
-        service_pricing_type: true,
-        service_duration_minutes: true,
-        // A package is a plan only when it is booked (and not a station_rate rental).
-        requires_booking: true,
-        requires_station: true,
-      },
-    });
+    const product = catalog
+      ? catalog.products.get(item.product_id)
+      : await tx.products.findFirst({
+          where: {
+            id: item.product_id,
+            store_id: dtoStoreId,
+          },
+          select: POS_LINE_PRODUCT_SELECT,
+        });
 
     if (!product) {
       throw new BadRequestException('Producto no encontrado para esta tienda.');
     }
 
-    const variant = item.product_variant_id
-      ? await tx.product_variants.findFirst({
-          where: {
-            id: item.product_variant_id,
-            product_id: product.id,
-          },
-          select: {
-            id: true,
-            sku: true,
-            price_override: true,
-            is_on_sale: true,
-            sale_price: true,
-            // Idem: el costo de la variante sale de la misma lectura que ya
-            // valida su pertenencia al producto.
-            cost_price: true,
-            service_pricing_type: true,
-            service_duration_minutes: true,
-          },
-        })
-      : null;
+    const variant = !item.product_variant_id
+      ? null
+      : catalog
+        ? catalog.variants.get(`${product.id}:${item.product_variant_id}`)
+        : await tx.product_variants.findFirst({
+            where: {
+              id: item.product_variant_id,
+              product_id: product.id,
+            },
+            select: POS_LINE_VARIANT_SELECT,
+          });
 
     if (item.product_variant_id && !variant) {
       throw new BadRequestException('La variante no pertenece al producto.');
@@ -5893,7 +5866,13 @@ export class PaymentsService {
       ...(await this.taxes_service.calculateProductTaxes(
         product.id,
         catalogUnitPrice,
-        { client: tx, store_id: dtoStoreId },
+        {
+          client: tx,
+          store_id: dtoStoreId,
+          ...(catalog
+            ? { assignments: catalog.taxes.get(product.id) ?? [] }
+            : {}),
+        },
       )),
       resolved_from: 'catalog',
     };
@@ -6959,6 +6938,12 @@ export class PaymentsService {
             { industries: await this.storeIndustries(tx, dtoStoreId) },
           )
         : [];
+    const tableLineCatalog = await loadPosLineCatalog(
+      tx,
+      this.taxes_service,
+      dtoStoreId,
+      dto.items ?? [],
+    );
     const newItems =
       dto.items && dto.items.length > 0
         ? await Promise.all(
@@ -6971,6 +6956,8 @@ export class PaymentsService {
                 tierSnapshots[index],
                 session.order_id,
                 tableLineDestinations[index] ?? null,
+                false,
+                tableLineCatalog,
               ),
             ),
           )
@@ -8389,6 +8376,13 @@ export class PaymentsService {
       },
     );
 
+    const saleLineCatalog = await loadPosLineCatalog(
+      tx,
+      this.taxes_service,
+      dtoStoreId,
+      items,
+    );
+
     while (retries > 0) {
       try {
         // Generate order number for this store
@@ -8407,6 +8401,7 @@ export class PaymentsService {
               orderNumber,
               saleLineDestinations[index] ?? null,
               !!dto.schedule,
+              saleLineCatalog,
             ),
           ),
         );
@@ -8742,10 +8737,7 @@ export class PaymentsService {
               data: adoptedOrderData,
               include: { order_items: true, stores: true },
             })
-          : await tx.orders.create({
-              data: orderData,
-              include: { order_items: true, stores: true },
-            });
+          : await createPosOrderWithLines(tx, orderData);
 
         if (aliasDeliveryAddress) {
           if (dto.shipping_address_id != null) {

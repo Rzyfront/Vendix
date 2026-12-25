@@ -527,6 +527,21 @@ export const authReducer = createReducer(
     return newState;
   }),
 
+  // QUI-1392: solo cambia el orden propio; el resto de la config queda.
+  on(AuthActions.panelOrderSynced, (state, { panel_order }) => {
+    const currentSettings = state.user_settings || {};
+    const { panel_order: _previous, ...config } = currentSettings.config || {};
+    const newState = {
+      ...state,
+      user_settings: {
+        ...currentSettings,
+        config: panel_order ? { ...config, panel_order } : config,
+      },
+    };
+    saveAuthState(newState);
+    return newState;
+  }),
+
   /**
    * QUI-289 — parche puntual del logo dentro del snapshot de la tienda.
    *
