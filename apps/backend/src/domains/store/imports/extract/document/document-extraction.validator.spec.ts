@@ -279,13 +279,100 @@ describe('u4-03 · validateDocumentExtraction', () => {
       expect(total({ 'Propina sugerida': '3.000', Total: '30.000' })).toMatchObject({ balanced: true, adjustments: [] });
     });
 
-    it('otro total impreso que nada explica queda con duda, sin bloquear', () => {
-      const r = check(table(LINES, TWO_LINES, { header: header({ 'Total a pagar': '1.500.000', 'Valor total': '1.205.000' }) }));
-      expect(r.total()).toMatchObject({ balanced: true });
-      expect(r.view().header_doubts).toEqual([expect.objectContaining({ key: 'Total a pagar', code: DOCUMENT_DOUBT_CODES.other_total })]);
-      const row = check(table(LINES, [...TWO_LINES, ['TOTAL', '', '', '1.205.000']], { header: header({ Total: '9.000.000' }) }));
-      expect(row.total()).toMatchObject({ balanced: true });
-      expect(row.view().header_doubts.map((d) => d.key)).toEqual(['Total']);
+    describe('un total que cuadra no tapa a otro que no', () => {
+      const of = (pairs: Record<string, string>, ...totals: string[][]) => check(table(LINES, [...TWO_LINES, ...totals], { header: header(pairs) }));
+
+      it.each<[string, Record<string, string>, string[][], number]>([
+        ['fila TOTAL que cuadra y total a pagar mayor', { 'Total a pagar': '3.900.000' }, [['TOTAL', '', '', '1.205.000']], 2_695_000],
+        ['valor total que cuadra e IVA sin leer', { 'Valor total': '1.205.000', 'Total a pagar': '1.433.950' }, [], 228_950],
+        ['el que no cuadra va primero', { 'Total a pagar': '1.500.000', 'Valor total': '1.205.000' }, [], 295_000],
+        ['las dos en filas', {}, [['TOTAL', '', '', '1.205.000'], ['TOTAL A PAGAR', '', '', '1.433.950']], 228_950],
+        ['un «Total» mayor, sin decir que es a pagar', { Total: '9.000.000' }, [['TOTAL', '', '', '1.205.000']], 7_795_000],
+        ['un total a pagar menor', { Total: '1.205.000', 'Total a pagar': '1.105.000' }, [], -100_000],
+      ])('%s', (_, pairs, rows, difference) => {
+        expect(of(pairs, ...rows).total()).toMatchObject({ balanced: false, lines: 1_205_000, difference });
+      });
+
+      it('uno menor que no es el de pagar queda con duda, sin bloquear', () => {
+        const r = of({ 'Valor total': '1.205.000', 'Total compra': '900.000' });
+        expect(r.total()).toMatchObject({ balanced: true });
+        expect(r.view().header_doubts).toEqual([expect.objectContaining({ key: 'Total compra', code: DOCUMENT_DOUBT_CODES.other_total })]);
+      });
+
+      it('lo ya pagado no abre una diferencia', () => {
+        expect(of({ Total: '1.205.000', Anticipo: '500.000', 'Total a pagar': '705.000' }).total()).toMatchObject({ balanced: true, printed: 705_000 });
+        expect(of({ Total: '1.205.000', 'Total a pagar': '0' }).total()).toMatchObject({ balanced: true, printed: 1_205_000 });
+      });
+
+      it('el total a pagar de una página no compite con el del documento', () => {
+        const one = table(LINES, [TWO_LINES[0]], { page: 1, header: header({ 'Factura No.': 'FE-1', 'Total a pagar': '1.000.000' }) });
+        const two = table(LINES, [TWO_LINES[1]], { page: 2, header: header({ 'Factura No.': 'FE-1', 'Total a pagar': '1.205.000' }) });
+        expect(check(one, two).totals.map((t) => [t.total.balanced, t.total.printed])).toEqual([[true, 1_205_000]]);
+      });
+    });
+
+    describe('el rótulo y la cifra en una sola celda', () => {
+      const of = (...rows: string[][]) => check(table(LINES, [...TWO_LINES, ...rows]));
+      const SAID = [
+        'Total: $ 1.250.000', 'Total a pagar: 1.250.000', 'TOTAL $ 1.250.000', 'Total factura: $ 1.250.000', 'TOTAL 1.250.000', 'Total - 1.250.000',
+        'Total: 1250000', 'TOTAL A PAGAR COP 1.250.000', 'Total: 1.250.000 pesos m/cte', 'Total: $ 1 250 000', 'Total (IVA incluido): $1.250.000,00',
+      ];
+      it.each(SAID)('«%s»: bajo el producto o bajo el valor', (text) => {
+        for (const [row, column] of [[[text, '', '', ''], '0'], [['', '', '', text], '3']] as [string[], string][]) {
+          const r = of(row);
+          expect(r.total()).toMatchObject({ balanced: false, printed: 1_250_000, lines: 1_205_000, difference: 45_000 });
+          expect(r.doubts(2).map((d) => [d.column, d.code])).toEqual([[null, DOCUMENT_DOUBT_CODES.summary], [column, DOCUMENT_DOUBT_CODES.total]]);
+        }
+      });
+
+      it('con las unidades al lado, la cifra del rótulo es el total', () => {
+        expect(of(['Total: $ 1.250.000', '15', '', '']).total()).toMatchObject({ balanced: false, printed: 1_250_000 });
+      });
+
+      it('con más texto en la fila, el total se sigue viendo', () => {
+        for (const row of [['TOTAL', '15 und', '', '1.250.000'], ['Son: un millón doscientos cincuenta mil', '', 'TOTAL', '1.250.000'], ['Observaciones: ninguna', '', '', 'Total: $ 1.250.000']]) {
+          expect(of(row).total()).toMatchObject({ balanced: false, printed: 1_250_000, lines: 1_205_000 });
+        }
+        // A line with its quantity and its price, whatever its name.
+        const brand = check(table(['Producto', 'Marca', 'Cantidad', 'Precio'], [['Crema dental', 'Total', '2', '5.000']]));
+        expect(brand.doubts(0)).toEqual([]);
+      });
+
+      it('el subtotal, el IVA y el total, cada uno en su celda', () => {
+        const box = (total: string) => [['Subtotal: $ 1.205.000', '', '', ''], ['IVA 19%: $ 228.950', '', '', ''], [`Total: ${total}`, '', '', '']];
+        expect(of(...box('$ 1.433.950')).total()).toMatchObject({ balanced: true, line_count: 2, adjustments: [{ kind: 'tax', amount: 228_950 }] });
+        expect(of(...box('$ 1.488.950')).total()).toMatchObject({ balanced: false, difference: 55_000 });
+        const lines = table(LINES, TWO_LINES);
+        const apart = table(['Columna 1'], [['Subtotal 1.205.000'], ['IVA (19%) 228.950 COP'], ['Total 1.488.950 COP']]);
+        expect(check(lines, apart).total(lines)).toMatchObject({ balanced: false, difference: 55_000 });
+      });
+
+      it('un número suelto no es dinero, y una fecha no es una cifra', () => {
+        for (const text of ['Total 15', 'Total: 15', 'Total: 2', 'Total factura 1234', 'Total productos: 2', 'Total a 31/12/2026', 'Total a 31-12-2026']) {
+          expect(of([text, '', '', '']).total()).toBeUndefined();
+        }
+        // A product with its size, even without its figures.
+        const bag = of(['Bolsa 500', '', '', '']);
+        expect(bag.doubts(2)).toEqual([]);
+      });
+
+      it('un total que no se reconoce deja la duda', () => {
+        expect(of(['Total bodega norte $ 1.250.000', '', '', '']).doubts(2).map((d) => d.code)).toEqual([DOCUMENT_DOUBT_CODES.summary]);
+      });
+    });
+
+    it('un IVA que las líneas ya incluyen no se suma otra vez', () => {
+      const of = (Total: string) =>
+        check(table(['Producto', 'Valor total'], [['Arroz', '11.900'], ['Sal', '11.900']], { header: header({ Subtotal: '20.000', IVA: '3.800', Total }) })).total();
+      expect(of('23.800')).toMatchObject({ balanced: true, adjustments: [] });
+      expect(of('27.600')).toMatchObject({ balanced: false, expected: 23_800, difference: 3800 });
+    });
+
+    it('el ajuste al peso y el impuesto a las bolsas explican el total', () => {
+      const of = (pairs: Record<string, string>) => check(table(LINES, TWO_LINES, { header: header(pairs) })).total();
+      expect(of({ 'Ajuste al peso': '50', Total: '1.205.050' })).toMatchObject({ balanced: true });
+      expect(of({ 'Ajuste al peso': '-50', Total: '1.204.950' })).toMatchObject({ balanced: true });
+      expect(of({ 'Impuesto bolsas': '100', Total: '1.205.100' })).toMatchObject({ balanced: true, adjustments: [{ kind: 'tax', amount: 100 }] });
     });
 
     describe('varias facturas leídas como una', () => {
@@ -562,6 +649,11 @@ describe('u4-03 · validateDocumentExtraction', () => {
       expect([r.confidence(0), r.confidence(1)]).toEqual([IMPORT_AI_LOW_ROW_CONFIDENCE, IMPORT_AI_LOW_ROW_CONFIDENCE]);
     });
 
+    it('una fila de página cortada también señala el valor que se perdió', () => {
+      const r = check(table(['Cliente', 'Teléfono'], [['Ana', '']], { row: () => ({ doubt: IMPORT_AI_ROW_DOUBTS.truncated_page, unrecovered: ['1'] }) }));
+      expect(r.doubts(0)).toEqual([{ column: '1', ...IMPORT_AI_ROW_DOUBTS.unrecovered_value }, { column: null, ...IMPORT_AI_ROW_DOUBTS.truncated_page }]);
+    });
+
     it('dice qué columnas llegaron vacías', () => {
       expect(check(table(['Producto', 'Lote', 'Cantidad'], [['Arroz', '', '1'], ['Sal', ' ', '2']])).view().empty_columns).toEqual(['1']);
     });
@@ -673,6 +765,19 @@ describe('u4-03 · factura leída con IA en Revisar', () => {
       expect((await w.view.decisionsOf(await w.access.reload(run))).decisions).toEqual(view.decisions);
       // §4.2 rule 3: the card of the database has no figure of the document.
       expect(JSON.stringify(w.db.tables.import_decisions.map(({ options, suggested }) => ({ options, suggested })))).not.toMatch(/1[.]?250|1[.]?205|45[.]?000/);
+    }));
+
+  it.each([
+    ['otro total impreso sí cuadra', [{ rows: [...TWO_LINES, ['TOTAL', '', '', '1.205.000']], header: header({ 'Total a pagar': '1.250.000' }) }]],
+    ['el total viene con su rótulo en una celda', [{ rows: [...TWO_LINES, ['Total: $ 1.250.000', '', '', '']] }]],
+  ])('no deja cargar aunque %s', (_, pages) =>
+    asAuthor(async () => {
+      const w = build();
+      const { run } = await read(w, pages);
+      const view = await seen(w, run);
+      expect(view.can_confirm).toBe(false);
+      expect(view.decisions).toContainEqual(expect.objectContaining({ kind: 'document_total', status: 'open' }));
+      expect(view.tables[0].document_check!.total).toMatchObject({ balanced: false, difference: 45_000 });
     }));
 
   it('se resuelve corrigiendo la celda mal leída', () =>
