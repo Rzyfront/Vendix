@@ -116,6 +116,59 @@ describe('POS dispatch ticket after successful checkout callbacks', () => {
     expect(component.completedOrder().kitchenExpected).toBeTrue();
   });
 
+  it('sin líneas del servidor, el tiquete lleva caja, adición, nota y peso del carrito', () => {
+    const line = { product: { id: '1', name: 'Producto' }, unitPrice: 100, totalPrice: 100 };
+    const cart = [
+      { ...line, quantity: 2, units_per_package: 6, is_package_unit: true },
+      {
+        ...line,
+        quantity: 1,
+        variant_attributes: 'Talla: M',
+        option_ids: [7],
+        option_labels: ['Tocineta'],
+        option_notes: [{ option_id: 7, note: 'poca' }],
+        notes: 'Regalo',
+      },
+      { ...line, quantity: 750, sale_unit_code: 'g', stock_units_per_sale_unit: 1 },
+      { ...line, quantity: 3 },
+    ];
+    for (const complete of ['onPaymentCompleted', 'onShippingCompleted']) {
+      const { component, dispatchTicketPrint } = createCallbackHarness();
+      component.cartState.set({ items: cart });
+      const { items: _items, ...order } = settledOrder();
+
+      component[complete]({ success: true, order });
+
+      const [box, shirt, cheese, simple] =
+        dispatchTicketPrint.printFromPos.calls.mostRecent().args[0].items;
+      expect(box.orderedQty).toBe(2);
+      expect(box.details).toEqual(['2 cajas ×6 (12 unidades)']);
+      expect(shirt.details).toEqual(['Talla: M', '+ Tocineta — poca', 'Nota: Regalo']);
+      expect(cheese.quantityText).toBe('750 g');
+      expect(simple.details).toEqual([]);
+      expect(simple.quantityText).toBeUndefined();
+      // La confirmación lee las mismas líneas.
+      expect(component.completedOrder().items[0].dispatch_texts.details).toEqual(box.details);
+    }
+  });
+
+  it('al guardar la orden, la confirmación lleva caja, nota y peso del carrito', () => {
+    const line = { product: { id: '1', name: 'Producto' }, unitPrice: 100, totalPrice: 100 };
+    const { component } = createCallbackHarness();
+    component.cartState.set({
+      items: [
+        { ...line, quantity: 2, units_per_package: 6, is_package_unit: true, notes: 'Regalo' },
+        { ...line, quantity: 750, sale_unit_code: 'g', stock_units_per_sale_unit: 1 },
+      ],
+    });
+
+    component.onCreateOrderConfirmed({ order: { id: 5 }, fulfillment: null, tableId: null });
+
+    const [box, cheese] = component.completedOrder().items;
+    expect(box.dispatch_texts.details).toEqual(['2 cajas ×6 (12 unidades)', 'Nota: Regalo']);
+    expect(cheese.dispatch_texts.quantityText).toBe('750 g');
+  });
+
   it('passes the raw successful shipping snapshot and rejects a successful response without an order', () => {
     const shipping = createCallbackHarness();
     const missingPaymentOrder = createCallbackHarness();
