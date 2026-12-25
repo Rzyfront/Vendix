@@ -52,21 +52,31 @@ interface RouteRequestUser {
  * The quick close also settles and releases stops, so it asks for the same
  * permissions those endpoints ask (`PermissionsGuard` only checks one of the
  * listed names): nobody closes here a route they could not close stop by stop.
+ * The preview asks for them too, so the user finds out before filling the table.
  */
 function assertMayQuickClose(
   user: RouteRequestUser | undefined,
-  dto: QuickCloseDto,
+  dto: QuickClosePreviewDto,
 ): void {
   if (user?.roles?.includes('super_admin')) return;
-  const required = [
-    'store:dispatch_routes:settle',
-    ...(dto.stops?.some((s) => s.action === 'release')
-      ? ['store:dispatch_routes:release_stop']
-      : []),
-  ];
-  const granted = (user?.permissions ?? []).filter((p) => p.status === 'active');
-  if (!required.every((name) => granted.some((p) => p.name === name))) {
-    throw new VendixHttpException(ErrorCodes.AUTH_PERM_001);
+  const may = (name: string) =>
+    (user?.permissions ?? []).some(
+      (p) => p.status === 'active' && p.name === name,
+    );
+  if (!may('store:dispatch_routes:settle')) {
+    throw new VendixHttpException(
+      ErrorCodes.AUTH_PERM_001,
+      'No tienes permiso para registrar las paradas de la ruta, y el cierre rápido las registra todas.',
+    );
+  }
+  if (
+    dto.stops?.some((s) => s.action === 'release') &&
+    !may('store:dispatch_routes:release_stop')
+  ) {
+    throw new VendixHttpException(
+      ErrorCodes.AUTH_PERM_001,
+      'No tienes permiso para sacar remisiones y dejarlas para otra ruta.',
+    );
   }
 }
 
@@ -177,7 +187,9 @@ export class RouteFlowController {
   async previewQuickClose(
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: QuickClosePreviewDto,
+    @Req() req: { user?: RouteRequestUser },
   ) {
+    assertMayQuickClose(req?.user, dto);
     const result = await this.routeFlowService.previewQuickClose(id, dto);
     return this.responseService.success(result, 'Vista previa del cierre');
   }

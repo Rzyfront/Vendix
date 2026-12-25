@@ -264,6 +264,29 @@ describe('PlanillaQuickCloseComponent (QUI-1376)', () => {
     ).toBe(5);
   });
 
+  it('si no cargan las cajas, el aviso sigue y «Reintentar» las pide otra vez', async () => {
+    service.getCloseOptions.and.returnValue(
+      httpError('SYS_X', 'No se pudieron cargar las cajas abiertas.'),
+    );
+    await open();
+    expect(submitBtn().disabled).toBeTrue();
+    // Tocar una fila no borra el motivo por el que no se puede cerrar.
+    fixture.componentInstance.patch(1, { method: 'transfer' });
+    await settle();
+    expect(el('notice')!.textContent).toContain('cargar las cajas');
+    expect(submitBtn().disabled).toBeTrue();
+
+    service.getCloseOptions.and.returnValue(of({ cash_required: false, sessions: [] }));
+    click('retry');
+    await paint();
+    expect(el('notice')).toBeNull();
+    expect(submitBtn().disabled).toBeFalse();
+    // La elección ya hecha se conserva.
+    expect(lastStops()).toEqual([
+      { stop_id: 1, action: 'deliver', payment_method: 'transfer' },
+    ]);
+  });
+
   it('una remisión con problema bloquea el cierre y dice por qué', async () => {
     await open(previewOf([row(1, { error: 'Falta la retención' }), row(2)], 20_000));
     expect(el('error-1')!.textContent).toContain('Falta la retención');

@@ -3,8 +3,9 @@ import { RouteFlowController } from './route-flow.controller';
 
 describe('RouteFlowController.quickClose (QUI-1376)', () => {
   const quickClose = jest.fn();
+  const previewQuickClose = jest.fn();
   const controller = new RouteFlowController(
-    { quickClose } as any,
+    { quickClose, previewQuickClose } as any,
     {} as any,
     {} as any,
     {} as any,
@@ -26,6 +27,7 @@ describe('RouteFlowController.quickClose (QUI-1376)', () => {
 
   beforeEach(() => {
     quickClose.mockReset().mockResolvedValue({ already_closed: false });
+    previewQuickClose.mockReset().mockResolvedValue({ stops: [] });
   });
 
   it('no deja cerrar a quien no puede liquidar paradas', async () => {
@@ -42,6 +44,21 @@ describe('RouteFlowController.quickClose (QUI-1376)', () => {
     await controller.quickClose(7, dto('release'), userWith(SETTLE, RELEASE));
     await controller.quickClose(7, dto('reject'), userWith(SETTLE));
     expect(quickClose).toHaveBeenCalledTimes(2);
+  });
+
+  it('la vista previa avisa desde el comienzo, con los mismos permisos', async () => {
+    await expect(controller.previewQuickClose(7, {}, userWith())).rejects.toThrow(
+      'No tienes permiso para registrar las paradas',
+    );
+    const release = { stops: dto('release').stops };
+    await expect(
+      controller.previewQuickClose(7, release, userWith(SETTLE)),
+    ).rejects.toThrow('No tienes permiso para sacar remisiones');
+    expect(previewQuickClose).not.toHaveBeenCalled();
+
+    await controller.previewQuickClose(7, {}, userWith(SETTLE));
+    await controller.previewQuickClose(7, release, userWith(SETTLE, RELEASE));
+    expect(previewQuickClose).toHaveBeenCalledTimes(2);
   });
 
   it('un permiso inactivo no cuenta', async () => {

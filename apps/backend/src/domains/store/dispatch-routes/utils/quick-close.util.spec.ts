@@ -121,7 +121,8 @@ describe('Cierre rápido: reglas de cálculo (QUI-1376)', () => {
       delivered_count: 3,
       removed_count: 2,
       items_delivered: 15,
-      items_returned: 10,
+      // Solo la rechazada: la que queda para otra ruta no vuelve a bodega.
+      items_returned: 5,
       delivered_amount: 30_000,
       already_paid: 10_000,
       expected_total: 17_000.5,

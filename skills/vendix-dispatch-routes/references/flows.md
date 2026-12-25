@@ -24,7 +24,7 @@ Toda la ruta entregada y cobrada en una confirmación. Orquesta el camino detall
 - `POST /:id/quick-close/preview` `{ stops? }` (solo lee): filas, resumen y `token`. La pantalla no calcula recaudo; una parada que no viene en `stops` va entregada completa y en efectivo. Un problema de una remisión sale en su fila (`error`).
 - `POST /:id/quick-close` `{ stops, preview_token, received_total, difference_reason?, cash_register_session_id? }`: recalcula y compara el token. Distinto → 409 `DISPATCH_ROUTE_QUICK_CLOSE_STALE` y no escribe. Una remisión que falla → 409 `_FAILED` con su número. Diferencia sin motivo o mayor que el efectivo → 400 `_DIFFERENCE`. Ruta ya cerrada → 200 `already_closed: true`.
 - Todo va en UNA transacción: `applySettleInTx`/`applyReleaseInTx` por parada, un solo refresco de totales y `closeRouteInTx`. Los efectos salen después, en orden y esperados (`awaitListeners`): pago → stock de cada parada, luego el cierre. `defer_order_reconcile` evita que la orden avance antes de que salga el stock de todas sus remisiones.
-- Permisos: `close`, más `settle` (y `release_stop` si se saca alguna).
+- Permisos: `close`, más `settle` (y `release_stop` si se saca alguna), también en la vista previa.
 - Lo quitado de una fila = `partial` con `delivered_only` y `restock`; prepagada o a crédito → `full`.
 - `refund_due` (solo avisa) se calcula por ORDEN en `assignReturnedMoney`: lo que volvió menos lo que la orden aún debe, sin importar la forma de pago; incluye lo registrado antes por el detallado. A crédito, lo que volvió y sigue en la deuda va en `credit_undiscounted`.
 - La diferencia es de efectivo: `declared_cash = expected_cash + (received − expected)`; el motivo queda en las notas de la ruta.

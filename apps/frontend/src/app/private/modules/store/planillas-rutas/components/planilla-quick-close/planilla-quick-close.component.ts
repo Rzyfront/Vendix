@@ -83,7 +83,7 @@ const toCents = (value: number): number => Math.round((Number(value) || 0) * 100
       [canClose]="canClose"
       (cancel)="close.emit()"
     >
-      @if (notice(); as message) {
+      @if (notice() ?? optionsError(); as message) {
         <p
           role="alert"
           data-testid="notice"
@@ -91,8 +91,13 @@ const toCents = (value: number): number => Math.round((Number(value) || 0) * 100
         >
           <app-icon name="alert-triangle" [size]="16" class="mt-0.5 shrink-0"></app-icon>
           <span class="flex-1">{{ message }}</span>
-          @if (!synced()) {
-            <button type="button" class="shrink-0 font-semibold underline" (click)="retry()">
+          @if (!synced() || optionsError()) {
+            <button
+              type="button"
+              data-testid="retry"
+              class="shrink-0 font-semibold underline"
+              (click)="retry()"
+            >
               Reintentar
             </button>
           }
@@ -574,6 +579,8 @@ export class PlanillaQuickCloseComponent implements OnInit {
   /** Remisiones picked to change their payment method together; null = off. */
   readonly picked = signal<ReadonlySet<number> | null>(null);
   readonly options = signal<RouteCloseOptions | null>(null);
+  /** Without the cash sessions the route cannot be closed: stays until loaded. */
+  readonly optionsError = signal<string | null>(null);
   readonly sessionId = signal<number | null>(null);
   readonly notice = signal<string | null>(null);
   readonly submitting = signal(false);
@@ -661,6 +668,11 @@ export class PlanillaQuickCloseComponent implements OnInit {
 
   ngOnInit(): void {
     this.reload();
+    this.loadOptions();
+  }
+
+  private loadOptions(): void {
+    this.optionsError.set(null);
     this.service
       .getCloseOptions(this.routeId())
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -672,7 +684,7 @@ export class PlanillaQuickCloseComponent implements OnInit {
           }
         },
         error: (e) =>
-          this.notice.set(
+          this.optionsError.set(
             parseApiError(e).userMessage || 'No se pudieron cargar las cajas abiertas.',
           ),
       });
@@ -711,7 +723,8 @@ export class PlanillaQuickCloseComponent implements OnInit {
 
   retry(): void {
     this.notice.set(null);
-    this.reload();
+    if (this.optionsError()) this.loadOptions();
+    if (!this.synced()) this.reload();
   }
 
   // ===== Rows =====

@@ -230,6 +230,7 @@ export interface QuickCloseSummary {
   delivered_count: number;
   removed_count: number;
   items_delivered: number;
+  /** Units that go back to stock; those left for another route do not. */
   items_returned: number;
   delivered_amount: number;
   already_paid: number;
@@ -269,7 +270,7 @@ export function summarizeQuickClose(rows: QuickCloseRow[]): QuickCloseSummary {
       units((i) => i.undelivered_quantity, delivered) +
       units(
         (i) => i.dispatched_quantity,
-        rows.filter((r) => r.action !== 'deliver'),
+        rows.filter((r) => r.action === 'reject'),
       ),
     delivered_amount: sum(delivered, (r) => r.delivered_amount),
     already_paid: sum(delivered, (r) => r.already_paid),
