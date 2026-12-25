@@ -4566,6 +4566,57 @@ describe('OrdersService', () => {
       ] as any);
     };
 
+    it('caja leída con su código por quien no tiene listas: el editor guarda $30.000 y 6 unidades', async () => {
+      setupContext();
+      const contextSpy = spyContext(['store:orders:update']);
+      const tables = ['price_tiers', 'product_price_tier_assignments', 'product_price_tier_overrides'];
+      try {
+        arrangeEditableDraft();
+        mockPrismaService.orders.findFirst
+          .mockReset()
+          .mockResolvedValueOnce(draftOrder as any)
+          .mockResolvedValue({ ...persistedOrder, subtotal_amount: 30000, tax_amount: 0, grand_total: 30010 } as any);
+        mockPrismaService.products.findMany.mockResolvedValue([
+          { id: 1, base_price: 6000, product_tax_assignments: [] },
+        ] as any);
+        mockPrismaService.products.findUnique.mockResolvedValue({
+          id: 1, name: 'Test product', product_type: 'simple', product_variants: [],
+        } as any);
+        Object.assign(mockPrismaService, {
+          price_tiers: {
+            findMany: jest.fn().mockResolvedValue([
+              { id: 5, name: 'Caja x6', is_active: true, is_package_unit: true, units_per_package: 6, discount_percentage: 0, adjustment_type: 'percent_discount', adjustment_value: null, amount_scope: 'per_unit' },
+            ]),
+          },
+          product_price_tier_assignments: {
+            findMany: jest.fn().mockResolvedValue([{ product_id: 1, price_tier_id: 5, barcode: '770' }]),
+          },
+          product_price_tier_overrides: {
+            findMany: jest.fn().mockResolvedValue([
+              { product_id: 1, price_tier_id: 5, variant_id: null, override_price: 30000, override_units_per_package: null },
+            ]),
+          },
+        });
+        mockPrismaService.order_items.create.mockClear();
+        mockPrismaService.order_items.createMany.mockClear();
+        await service.updateOrderFromEditor(500, {
+          ...fullDto,
+          items: [
+            { product_id: 1, product_name: 'Test product', quantity: 1, unit_price: 6000, final_unit_price: 6000, total_price: 6000, applied_price_tier_id: 5, scanned_barcode: '770' },
+          ],
+        });
+        const rows = [
+          ...mockPrismaService.order_items.create.mock.calls.map(([arg]: any[]) => arg.data),
+          ...mockPrismaService.order_items.createMany.mock.calls.flatMap(([arg]: any[]) => arg.data),
+        ];
+        expect(rows).toHaveLength(1);
+        expect(rows.map((row: any) => [Number(row.final_unit_price), Number(row.total_price), Number(row.stock_units_consumed)])).toEqual([[30000, 30000, 6]]);
+      } finally {
+        contextSpy.mockRestore();
+        for (const table of tables) delete (mockPrismaService as any)[table];
+      }
+    });
+
     it('actualiza un draft con items + cliente + envío y devuelve la orden completa', async () => {
       setupContext();
       const contextSpy = spyContext();
@@ -7057,6 +7108,113 @@ describe('OrdersService', () => {
 
     // Hotfix G — PUT /items recrea las líneas: la nota de cocina de cada
     // ítem se conserva si no llega, se reemplaza si llega y se borra con ''.
+    describe('caja leída con su código: el servidor pone el precio', () => {
+      const CODE = '7700000000066';
+      let contextSpy: jest.SpyInstance;
+      let saved: any[];
+
+      const setup = (rate: number | null, inclusive = false) => {
+        arrange();
+        contextSpy = jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+          store_id: 1, organization_id: 1, is_super_admin: false, is_owner: false, user_id: 99,
+          permissions: ['store:orders:update'],
+        } as any);
+        saved = [];
+        mockPrismaService.order_items.create.mockClear();
+        mockPrismaService.order_items.findMany.mockImplementation(async () => saved);
+        mockPrismaService.products.findMany.mockResolvedValue([
+          {
+            ...productTaxRow(1, { id: 11, name: 'IVA 19%', rate: rate ?? 0, is_inclusive: inclusive }),
+            ...(rate == null ? { product_tax_assignments: [] } : {}),
+            base_price: 6000,
+          },
+        ] as any);
+        Object.assign(mockPrismaService, {
+          price_tiers: {
+            findMany: jest.fn().mockResolvedValue([
+              { id: 5, name: 'Caja x6', kind: 'sale_unit', is_active: true, is_package_unit: true, units_per_package: 6, discount_percentage: 0, adjustment_type: 'percent_discount', adjustment_value: null, amount_scope: 'per_unit' },
+            ]),
+          },
+          product_price_tier_assignments: {
+            findMany: jest.fn().mockResolvedValue([{ product_id: 1, price_tier_id: 5, barcode: CODE }]),
+          },
+          product_price_tier_overrides: {
+            findMany: jest.fn().mockResolvedValue([
+              { product_id: 1, price_tier_id: 5, variant_id: null, override_price: 30000, override_units_per_package: null },
+            ]),
+          },
+        });
+      };
+      afterEach(() => {
+        contextSpy.mockRestore();
+        mockPrismaService.order_items.findMany.mockReset();
+        for (const table of ['price_tiers', 'product_price_tier_assignments', 'product_price_tier_overrides']) {
+          delete (mockPrismaService as any)[table];
+        }
+      });
+
+      const save = (extra: Record<string, unknown> = {}) =>
+        service.updateOrderItems(700, {
+          items: [
+            {
+              product_id: 1, product_name: 'Cerveza', quantity: 2, unit_price: 6000, final_unit_price: 6000,
+              total_price: 12000, applied_price_tier_id: 5, ...extra,
+            },
+          ],
+        } as any);
+      const persisted = () => {
+        const row = mockPrismaService.order_items.create.mock.calls[0][0].data;
+        return {
+          unit: Number(row.unit_price), final: Number(row.final_unit_price),
+          total: Number(row.total_price), stock: Number(row.stock_units_consumed),
+        };
+      };
+
+      it.each([
+        ['sin impuesto', null, false, { unit: 30000, final: 30000, total: 60000, stock: 12 }],
+        ['IVA agregado', 0.19, false, { unit: 30000, final: 35700, total: 60000, stock: 12 }],
+        ['IVA incluido', 0.19, true, { unit: 25210.09, final: 30000, total: 50420.18, stock: 12 }],
+      ])('%s: no confía en los $6.000 de la pantalla', async (_name, rate, inclusive, expected) => {
+        setup(rate, inclusive);
+        await save({ scanned_barcode: CODE });
+        expect(persisted()).toEqual(expected);
+      });
+
+      it('sin el código, la rechaza y no toca la orden', async () => {
+        setup(null);
+        mockPrismaService.order_items.deleteMany.mockClear();
+        await expect(save()).rejects.toMatchObject({ errorCode: 'PRICING_TIER_PERMISSION_DENIED' });
+        expect(mockPrismaService.order_items.deleteMany).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['con permiso y producto editable, se respeta', true, ['store:pos:price_override'], 28000],
+        ['producto no editable, vale el del catálogo', false, ['store:pos:price_override'], 30000],
+        ['sin permiso, vale el del catálogo', true, [], 30000],
+      ])('precio distinto y sin motivo: %s', async (_name, editable, permissions, expected) => {
+        setup(null);
+        contextSpy.mockReturnValue({ store_id: 1, organization_id: 1, is_super_admin: false, is_owner: false, user_id: 99, permissions } as any);
+        const [product] = await mockPrismaService.products.findMany();
+        mockPrismaService.products.findMany.mockResolvedValue([{ ...product, allow_pos_price_override: editable }] as any);
+        await save({ scanned_barcode: CODE, unit_price: 28000, final_unit_price: 28000, total_price: 56000 });
+        expect(persisted()).toMatchObject({ final: expected, total: expected * 2, stock: 12 });
+      });
+
+      it('la caja ya guardada conserva el precio con el que se vendió', async () => {
+        setup(null);
+        saved = [{ product_id: 1, product_variant_id: null, applied_price_tier_id: 5, unit_price: '28000', tax_amount_item: '0', final_unit_price: '28000' }];
+        await save({ unit_price: 28000, final_unit_price: 28000, total_price: 56000 });
+        expect(persisted()).toEqual({ unit: 28000, final: 28000, total: 56000, stock: 12 });
+      });
+
+      it('la caja ya guardada no baja de precio porque la pantalla lo diga', async () => {
+        setup(null);
+        saved = [{ product_id: 1, product_variant_id: null, applied_price_tier_id: 5, unit_price: '30000', tax_amount_item: '0', final_unit_price: '30000' }];
+        await save({ unit_price: 100, final_unit_price: 100, total_price: 200 });
+        expect(persisted()).toMatchObject({ final: 30000, total: 60000 });
+      });
+    });
+
     describe('hotfix G: nota por ítem en PUT /items', () => {
       const MARKER = '[BOOKING:{"booking_id":7}]';
       const arrangeWithNote = (notes: string) => {
