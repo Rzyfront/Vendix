@@ -5,6 +5,12 @@ import {
   mergeBannerDismissals,
 } from './utils/banner-dismissals.util';
 import {
+  START_MENU_CONFIG_KEY,
+  toStoredStartMenu,
+  type StartMenuPreference,
+  type StoredStartMenu,
+} from './utils/start-menu.util';
+import {
   Injectable,
   Logger,
   ConflictException,
@@ -641,25 +647,25 @@ export class AuthService {
   async updateSettings(userId: number, updateSettingsDto: any) {
     const { config } = updateSettingsDto;
 
-    // QUI-1286 · `banner_dismissals` solo lo escribe `PUT /auth/banner-dismissals`.
-    // El cliente manda aquí su `config` completo, que puede venir viejo de otra
-    // sesión: se ignora esa llave y se conserva la del servidor.
+    // QUI-1286 · `banner_dismissals` solo lo escribe `PUT /auth/banner-dismissals`
+    // y `start_menu` (QUI-1395) solo `PUT /auth/settings/start-menu`. El cliente
+    // manda aquí su `config` completo, que puede venir viejo de otra sesión: se
+    // ignoran esas llaves y se conservan las del servidor.
     let nextConfig = config;
     if (config && typeof config === 'object' && !Array.isArray(config)) {
       const existing = await this.prismaService.user_settings.findUnique({
         where: { user_id: userId },
         select: { config: true },
       });
-      const stored =
+      const stored: Record<string, any> =
         existing?.config && typeof existing.config === 'object'
-          ? (existing.config as Record<string, any>)[BANNER_DISMISSALS_CONFIG_KEY]
-          : undefined;
-      const { [BANNER_DISMISSALS_CONFIG_KEY]: _ignored, ...rest } = config as Record<
-        string,
-        any
-      >;
-      nextConfig =
-        stored === undefined ? rest : { ...rest, [BANNER_DISMISSALS_CONFIG_KEY]: stored };
+          ? (existing.config as Record<string, any>)
+          : {};
+      nextConfig = { ...config };
+      for (const key of [BANNER_DISMISSALS_CONFIG_KEY, START_MENU_CONFIG_KEY]) {
+        delete nextConfig[key];
+        if (stored[key] !== undefined) nextConfig[key] = stored[key];
+      }
     }
 
     return this.prismaService.user_settings.upsert({
@@ -714,6 +720,37 @@ export class AuthService {
       },
     });
     return dismissals;
+  }
+
+  /**
+   * QUI-1395 · Guarda la pantalla de inicio y los favoritos de quien inició
+   * sesión, sin tocar el resto de su configuración. Todo de fábrica quita la
+   * llave. La fila se bloquea para que dos guardados seguidos no se pisen.
+   */
+  async saveStartMenu(
+    userId: number,
+    preference: StartMenuPreference,
+  ): Promise<StoredStartMenu | null> {
+    const next = toStoredStartMenu(preference);
+
+    await this.prismaService.$transaction(async (tx: any) => {
+      await tx.$queryRaw`SELECT 1 FROM user_settings WHERE user_id = ${userId} FOR UPDATE`;
+      const existing = await tx.user_settings.findUnique({
+        where: { user_id: userId },
+        select: { config: true },
+      });
+      const { [START_MENU_CONFIG_KEY]: previous, ...rest } = (existing?.config ??
+        {}) as Record<string, any>;
+      if (!next && previous === undefined) return;
+
+      const config = next ? { ...rest, [START_MENU_CONFIG_KEY]: next } : rest;
+      await tx.user_settings.upsert({
+        where: { user_id: userId },
+        update: { config, updated_at: new Date() },
+        create: { user_id: userId, config },
+      });
+    });
+    return next;
   }
 
   /**
