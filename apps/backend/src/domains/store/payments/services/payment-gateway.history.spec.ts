@@ -61,6 +61,7 @@ describe('PaymentGatewayService.refundPayment — refund_resolved', () => {
         }),
         update: jest.fn(),
       },
+      accounting_entry_failures: { create: jest.fn().mockResolvedValue({ id: 1 }) },
       $queryRaw: jest.fn().mockResolvedValue([{ id: ORDER_ID, state: 'delivered' }]),
     };
     prisma.$transaction = jest.fn((run: any) => run(prisma));

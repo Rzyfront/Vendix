@@ -7,6 +7,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { AutoEntryService } from './auto-entry.service';
 import { AccountingEntryFailureService } from './accounting-entry-failure.service';
 import { buildManualRefundFiscalPayload } from './manual-refund-accounting.util';
+import type { ReturnedChargeSale } from '../../payments/utils/returned-charge-sale.util';
 import type { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
 import {
   SUFFERED_WITHHOLDING_SELECT,
@@ -22,12 +23,21 @@ export interface ManualRefundDeliveryPayload {
   order_id: number;
   store_id: number;
   organization_id: number;
-  user_id: number;
+  /** `null`: lo pidió una automatización, sin persona. */
+  user_id: number | null;
   payout_channel: 'cash' | 'bank_transfer' | 'store_credit' | 'gateway';
   prior_refund_ids: number[];
+  /**
+   * QUI-1397 — reembolso de un cobro sin productos: su desglose, calculado al
+   * completarlo. La fila no lo dice, y después el pedido puede cambiar.
+   */
+  returned_charge?: ReturnedChargeSale;
 }
 
-/** A semantic outbox on the existing unresolved-accounting table. */
+/**
+ * A semantic outbox on the existing unresolved-accounting table. It also carries the
+ * refunds the gateway confirmed right away without products (QUI-1397).
+ */
 @Injectable()
 export class ManualRefundDeliveryService {
   private readonly logger = new Logger(ManualRefundDeliveryService.name);
@@ -109,7 +119,18 @@ export class ManualRefundDeliveryService {
         if (prior.length !== payload.prior_refund_ids.length) {
           throw new Error(`Refund #${payload.refund_id} prior snapshot is incomplete`);
         }
-        const fiscal = buildManualRefundFiscalPayload(order, refund, prior);
+        const charge = payload.returned_charge;
+        const fiscal = charge
+          ? {
+              amount: charge.amount,
+              subtotal: charge.subtotal,
+              tax_amount: charge.tax_amount,
+              tax_breakdown: charge.tax_breakdown,
+              shipping: charge.shipping,
+              tip_amount: charge.tip_amount,
+              returned_charge: charge,
+            }
+          : buildManualRefundFiscalPayload(order, refund, prior);
         if (fiscal.amount <= 0) {
           // QUI-1311 — nada de lo devuelto se había asentado: no hay qué reversar.
           await tx.accounting_entry_failures.update({ where: { id: failureId },
@@ -146,14 +167,14 @@ export class ManualRefundDeliveryService {
         }
         const entry = await RequestContextService.run({
           is_super_admin: false, is_owner: false, store_id: payload.store_id,
-          organization_id: payload.organization_id, user_id: payload.user_id,
+          organization_id: payload.organization_id, user_id: payload.user_id ?? undefined,
           request_id: `manual-refund-delivery-${failureId}`,
         }, () => this.autoEntry.onRefundCompleted({
           refund_id: payload.refund_id,
           order_id: payload.order_id,
           organization_id: payload.organization_id,
           store_id: payload.store_id,
-          user_id: payload.user_id,
+          user_id: payload.user_id ?? undefined,
           refund_method: payload.payout_channel,
           effective_channel: payload.payout_channel,
           ...fiscal,

@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { SUPPORT_ADJUSTMENT_ENTRY_SOURCE } from './support-document-entry';
 import { AutoEntryService, AutoEntryLine, ExpenseEventKind, SupportDocumentAmounts } from './auto-entry.service';
@@ -7,6 +7,7 @@ import { AccountMappingService } from '../account-mappings/account-mapping.servi
 import { FiscalGateService } from '../../../../common/services/fiscal-gate.service';
 import { PlatformOrgService } from '../../../../common/services/platform-org.service';
 import { AccountingEntryFailureService } from './accounting-entry-failure.service';
+import { ManualRefundDeliveryService } from './manual-refund-delivery.service';
 import {
   CREDIT_SURPLUS_RESOLVED_EVENT,
   type CreditSurplusResolvedEvent,
@@ -24,6 +25,7 @@ export class AccountingEventsListener {
     private readonly fiscal_gate: FiscalGateService,
     private readonly platform_org_service: PlatformOrgService,
     private readonly entry_failure_service: AccountingEntryFailureService,
+    @Optional() private readonly refund_delivery?: ManualRefundDeliveryService,
   ) {}
 
   /**
@@ -1136,11 +1138,14 @@ export class AccountingEventsListener {
     source?: 'return_order';
     /** Manual completion has a transactional delivery row; never post twice. */
     accounting_delivery?: 'manual_durable' | 'not_booked';
+    /** QUI-1397 — that row, when nobody has delivered it yet: it is posted here. */
+    delivery_id?: number;
     /** QUI-576 (P0-2) — retención sufrida reversada (CR 1355xx). */
     withholding_reversal?: WithholdingLine[];
     /** QUI-1231 — part of `amount` that returns the tip (its liability). */
     tip_amount?: number;
   }) {
+    if (event.delivery_id != null) return this.deliverRefund(event.delivery_id);
     // `not_booked` (QUI-1311): el cobro devuelto nunca se asentó, no hay qué reversar.
     if (event.accounting_delivery) return;
     try {
@@ -1183,6 +1188,20 @@ export class AccountingEventsListener {
         `Failed to create auto-entry for refund.completed #${event.refund_id}: ${error.message}`,
         error.stack,
       );
+    }
+  }
+
+  /** The row stays saved until its entry is posted: if it fails, the queue retries it. */
+  private async deliverRefund(delivery_id: number): Promise<void> {
+    try {
+      await this.refund_delivery?.deliver(delivery_id);
+    } catch (error) {
+      this.logger.error(`Refund delivery #${delivery_id} is still unposted: ${error}`);
+      await this.refund_delivery
+        ?.enqueue(delivery_id)
+        .catch((cause) =>
+          this.logger.error(`Refund delivery #${delivery_id} could not be queued: ${cause}`),
+        );
     }
   }
 

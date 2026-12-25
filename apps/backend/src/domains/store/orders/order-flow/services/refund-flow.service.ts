@@ -95,6 +95,11 @@ import {
   type GatewayVoidNoticedEvent,
   paymentFullyReturned,
 } from '../../../payments/utils/gateway-refund-claim.util';
+import {
+  readOwedSale,
+  returnsChargeOnly,
+  settleReturnedCharge,
+} from '../../../payments/utils/returned-charge-sale.util';
 import { addReturnedChargeToBalance, creditAbonoRefund } from '../../../payments/utils/order-balance-sync.util';
 import { knownWompiTransactionId, lacksGatewayTransactionId } from '../../../payments/utils/wompi-transaction-id.util';
 import {
@@ -4963,6 +4968,16 @@ export class RefundFlowService {
           targetState === 'completed' &&
           isFullRefund &&
           REFUNDABLE_STATES.includes(order.state);
+        // El dinero ya salió: sin desglose se cierra igual y su asiento queda por revisar.
+        const notSplit = (error: unknown): null => {
+          this.logger.error(`Refund #${refundId}: its sale could not be split: ${errorText(error)}`);
+          return null;
+        };
+        // QUI-1397 — devolución de un cobro sin productos: se lee antes de completarla.
+        const owed =
+          targetState === 'completed' && !returnsEarlierCharge && returnsChargeOnly(refund)
+            ? await readOwedSale(tx, orderId).catch(notSplit)
+            : null;
         const claim = await tx.refunds.updateMany({
           where: {
             id: refundId, order_id: orderId,
@@ -4991,24 +5006,6 @@ export class RefundFlowService {
           },
         });
         if (targetState === 'completed') {
-          const payload: ManualRefundDeliveryPayload = {
-            version: 1, refund_id: refundId, order_id: orderId,
-            organization_id: order.stores.organization_id,
-            store_id: order.store_id, user_id: userId,
-            payout_channel: payoutChannel!,
-            prior_refund_ids: prior.map((row) => row.id),
-          };
-          const delivery = await tx.accounting_entry_failures.create({ data: {
-            organization_id: payload.organization_id,
-            store_id: payload.store_id,
-            handler_key: MANUAL_REFUND_DELIVERY_KEY,
-            source_type: MANUAL_REFUND_DELIVERY_SOURCE,
-            source_id: refundId,
-            event_payload: payload as unknown as Prisma.InputJsonValue,
-            error_message: 'PENDING_DELIVERY: manual refund accounting not yet posted',
-          } });
-          deliveryId = delivery.id;
-
           if (movesPendingStock && !stockFailure) {
             await this.movePendingGatewayStock(tx, {
               orderId,
@@ -5084,6 +5081,31 @@ export class RefundFlowService {
           } else if (itemlessOrder) {
             await addReturnedChargeToBalance(tx, itemlessOrder, refundId);
           }
+          const returnedCharge = owed && refund.payment_id != null
+            ? await settleReturnedCharge(
+                tx,
+                { ...refund, payment_id: refund.payment_id },
+                owed,
+              ).catch(notSplit)
+            : null;
+          const payload: ManualRefundDeliveryPayload = {
+            version: 1, refund_id: refundId, order_id: orderId,
+            organization_id: order.stores.organization_id,
+            store_id: order.store_id, user_id: userId,
+            payout_channel: payoutChannel!,
+            prior_refund_ids: prior.map((row) => row.id),
+            ...(returnedCharge ? { returned_charge: returnedCharge } : {}),
+          };
+          const delivery = await tx.accounting_entry_failures.create({ data: {
+            organization_id: payload.organization_id,
+            store_id: payload.store_id,
+            handler_key: MANUAL_REFUND_DELIVERY_KEY,
+            source_type: MANUAL_REFUND_DELIVERY_SOURCE,
+            source_id: refundId,
+            event_payload: payload as unknown as Prisma.InputJsonValue,
+            error_message: 'PENDING_DELIVERY: manual refund accounting not yet posted',
+          } });
+          deliveryId = delivery.id;
         } else {
           // Release-853 (paso 7) — rama `failed`: el refund sale del ledger
           // en este mismo claim, así que el caché por línea se re-agrega

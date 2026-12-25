@@ -7,7 +7,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { AccountMappingService } from '../account-mappings/account-mapping.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { FiscalGateService } from '@common/services/fiscal-gate.service';
-import { TaxBreakdownItem } from '@common/interfaces/tax-breakdown.interface';
+import { buildTaxBreakdown, TaxBreakdownItem } from '@common/interfaces/tax-breakdown.interface';
 import {
   WithholdingLine,
   splitWithholdingByRole,
@@ -28,6 +28,7 @@ import { structuralMismatch, meaningMismatchText } from '../../../../common/serv
 import { RETEFUENTE_ACCOUNT_BY_APPLIES_TO } from '../../../../common/services/data/default-account-mappings.data';
 import { isLineClosed } from '../../orders/shared/emptied-order.util';
 import { projectOrderDiscountedTaxes } from '../../payments/utils/order-sale-tax-payload.util';
+import { type ReturnedChargeSale, readReturnedCharge } from '../../payments/utils/returned-charge-sale.util';
 import { proportionalShippingTaxCents } from '../../shipping/utils/shipping-tax.util';
 import { allocateFinancialAccountShippingTax } from '../../shipping/utils/financial-account-shipping-tax.util';
 import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
@@ -295,6 +296,11 @@ const SALE_LINE_ROLE = {
 const COVERED_BY_NOTE_LINE = 'Reverso ya contabilizado por nota crédito';
 /** QUI-1311 — money of a sale nobody recorded: it goes back to the receivable. */
 const UNSOLD_COLLECTION_LINE = 'Devuelve recaudo de una venta que no se registró';
+const addMoney = (a: unknown, b: unknown): number =>
+  Number(toCents(a as number) + toCents(b as number)) / 100;
+/** QUI-1397 — a charge given back to the receivable, and its undoing. */
+const RETURNED_COLLECTION_LINE = 'Devuelve recaudo a cartera';
+const UNCOLLECTED_LINE = 'Cartera que ya no se cobrará (devolución)';
 /** Suffix of the line that undoes an earlier reversal of that same sale. */
 const UNSOLD_REVERSAL_SUFFIX = ' · venta que no se registró';
 const RECEIVABLE_COLLECTION_ENTRY = 'Recaudo factura';
@@ -331,7 +337,11 @@ function saleReversalLine(line: {
       cents: -toCents(line.credit_amount),
     };
   }
-  if ([COVERED_BY_NOTE_LINE, REFUND_TIP_LINE, UNSOLD_COLLECTION_LINE].includes(description))
+  if (
+    [COVERED_BY_NOTE_LINE, REFUND_TIP_LINE, UNSOLD_COLLECTION_LINE, RETURNED_COLLECTION_LINE].includes(
+      description,
+    )
+  )
     return null;
   const cents = toCents(line.debit_amount);
   return cents > 0n ? { label: description, cents } : null;
@@ -2068,6 +2078,7 @@ export class AutoEntryService {
           tax_refund: true,
           shipping_refund: true,
           refund_method: true,
+          gateway_response: true,
           created_at: true,
           refund_items: {
             select: {
@@ -2171,6 +2182,22 @@ export class AutoEntryService {
 
     const billed_from = invoices[0]?.created_at ?? null;
     const billed_until = closed?.until ?? null;
+    // QUI-1397: a charge given back to the receivable returned no sale.
+    const reopened = refund_rows.filter(
+      (row) => readReturnedCharge(row.gateway_response)?.left_debt && row.id !== current.id,
+    );
+    const no_sale = new Set(
+      (reopened.length
+        ? await this.documentEntries(
+            organization_id,
+            [{ source_type: 'refund.completed', ids: reopened.map((row) => row.id) }],
+            db,
+          )
+        : []
+      )
+        .filter((entry) => entry.lines.some((line) => line.description === RETURNED_COLLECTION_LINE))
+        .map((entry) => entry.source_id),
+    );
     const covers = (date: Date | null | undefined) =>
       !date ||
       ((!billed_from || date >= billed_from) && (!billed_until || date < billed_until));
@@ -2178,6 +2205,7 @@ export class AutoEntryService {
     const isCurrent = (id: number) => current.kind === 'refund' && current.id === id;
     const billed_refunds = refund_rows.filter((row) => {
       if (isCurrent(row.id)) return true;
+      if (no_sale.has(row.id)) return false;
       // Change given back on a delivery route: no sale value returns.
       if (row.refund_method === 'cash_on_route') return false;
       return (
@@ -2840,7 +2868,9 @@ export class AutoEntryService {
       billed -
       sum(
         earlier
-          .filter((line) => line.description === UNSOLD_COLLECTION_LINE)
+          .filter((line) =>
+            [UNSOLD_COLLECTION_LINE, RETURNED_COLLECTION_LINE].includes(line.description),
+          )
           .map((line) => toCents(line.debit_amount)),
       );
     const cents = open < params.value_cents ? open : params.value_cents;
@@ -6948,11 +6978,24 @@ export class AutoEntryService {
 
     // Check if this payment's order has an associated invoice. Criterio
     // compartido con `OrderFlowService` (no retener en un cobro que cae aquí).
-    const { has_invoice, has_real_invoice, has_credit_sale } =
-      await resolvePaymentInvoiceBranch(this.prisma, {
-        order_id: data.emptied_order ? null : data.order_id,
-        organization_id: data.organization_id,
-      });
+    const branch = await resolvePaymentInvoiceBranch(this.prisma, {
+      order_id: data.emptied_order ? null : data.order_id,
+      organization_id: data.organization_id,
+    });
+    const { has_real_invoice, has_credit_sale } = branch;
+    // QUI-1397: it pays again what a refund took out of the sale, not the invoice.
+    const has_invoice =
+      branch.has_invoice &&
+      !(
+        !has_credit_sale &&
+        data.order_id &&
+        (await this.booksReturnedSaleAgain({
+          organization_id: data.organization_id,
+          order_id: data.order_id,
+          payment_id: data.payment_id,
+          cents: toCents(data.amount) + toCents(withheld_total),
+        }))
+      );
 
     const payment_desc = data.payment_method
       ? `Pago ${data.payment_method}`
@@ -7121,6 +7164,123 @@ export class AutoEntryService {
       lines,
       user_id: data.user_id,
     });
+  }
+
+  /**
+   * QUI-1397 — the charges booked this sale themselves («Venta POS») and returning
+   * one of them took its part out again. The charge that pays it books it once more,
+   * even if the order was invoiced meanwhile: that invoice booked nothing.
+   */
+  private async booksReturnedSaleAgain(params: {
+    organization_id: number;
+    order_id: number;
+    payment_id: number;
+    cents: bigint;
+  }): Promise<boolean> {
+    const { organization_id, order_id, payment_id, cents } = params;
+    const db = this.prisma.withoutScope();
+    const refunds = (
+      await db.refunds.findMany({
+        where: { order_id, state: 'completed' },
+        select: { id: true, gateway_response: true },
+      })
+    ).filter((row) => readReturnedCharge(row.gateway_response)?.left_debt);
+    if (!refunds.length) return false;
+    const payments = await db.payments.findMany({ where: { order_id }, select: { id: true } });
+    const entries = await this.documentEntries(
+      organization_id,
+      [
+        { source_type: 'refund.completed', ids: refunds.map((row) => row.id) },
+        {
+          source_type: 'payment.received',
+          ids: payments.map((row) => row.id).filter((id) => id !== payment_id),
+        },
+      ],
+      db,
+    );
+    const reversals = entries.filter(
+      (entry) =>
+        entry.source_type === 'refund.completed' &&
+        !entry.lines.some((line) => line.description === RETURNED_COLLECTION_LINE),
+    );
+    if (!reversals.length) return false;
+    const first = Math.min(...reversals.map((entry) => entry.entry_id ?? Infinity));
+    const valueOf = (rows: DocumentEntry[]) =>
+      rows
+        .flatMap((entry) => entry.lines)
+        .filter((line) => !SALE_LINE_ROLE.discounts.some((role) => line.description.startsWith(role)))
+        .reduce((sum, line) => sum + toCents(line.debit_amount), 0n);
+    const again = entries.filter(
+      (entry) => AutoEntryService.recognizesSale(entry) && (entry.entry_id ?? Infinity) > first,
+    );
+    return cents <= valueOf(reversals) - valueOf(again) + 1n;
+  }
+
+  /**
+   * QUI-1397 — a refund without products undoes what its charge booked. A charge
+   * that settled an invoice («Recaudo factura») goes back to the receivable while
+   * the order owes it, or if that sale never reached the books. `null` = the sale
+   * itself is reversed (`refund.completed` as always): the charge was the sale, the
+   * order was closed as returned, or it is a credit sale, whose debt does not grow.
+   *
+   * `uncollected`: account of the receivable that earlier refunds reopened and that
+   * closing the sale leaves uncollected.
+   */
+  private async returnedChargeLane(
+    params: {
+      organization_id: number;
+      order_id: number;
+      refund_id: number;
+      charge: ReturnedChargeSale;
+    },
+    db: ReturnReader,
+  ): Promise<{ receivable: AutoEntryLine | null; uncollected: string | null }> {
+    const { organization_id, order_id, refund_id, charge } = params;
+    const none = { receivable: null, uncollected: null };
+    if (await this.isBookedAsCreditSale(order_id, organization_id, db)) return none;
+    const [invoices, refunds] = await Promise.all([
+      db.invoices.findMany({
+        where: {
+          order_id,
+          organization_id,
+          invoice_type: { in: [...AutoEntryService.SALE_RECOGNITION_INVOICE_TYPES] },
+          status: { notIn: ['cancelled', 'voided', 'rejected'] },
+        },
+        select: { id: true },
+      }),
+      db.refunds.findMany({
+        where: { order_id, state: 'completed', id: { not: refund_id } },
+        select: { id: true },
+      }),
+    ]);
+    const entries = await this.documentEntries(
+      organization_id,
+      [
+        { source_type: 'payment.received', ids: [charge.payment_id] },
+        { source_type: 'invoice.validated', ids: invoices.map((row) => row.id) },
+        { source_type: 'refund.completed', ids: refunds.map((row) => row.id) },
+      ],
+      db,
+    );
+    const collection = entries.find((entry) => entry.source_type === 'payment.received');
+    if (!collection?.description.startsWith(RECEIVABLE_COLLECTION_ENTRY)) return none;
+    const collected = collection.lines.find(
+      (line) => line.credit_amount > 0 && line.description.startsWith(RECEIVABLE_COLLECTION_LINE),
+    );
+    if (!collected) return none;
+    if (charge.left_debt || !entries.some((entry) => entry.source_type === 'invoice.validated')) {
+      return { receivable: collected, uncollected: null };
+    }
+    const reopened = entries
+      .filter((entry) => entry.source_type === 'refund.completed')
+      .flatMap((entry) => entry.lines)
+      .filter((line) => line.description === RETURNED_COLLECTION_LINE);
+    const open = reopened.reduce((sum, line) => sum + toCents(line.debit_amount), 0n);
+    const uncollected = toCents(charge.uncollected?.amount ?? 0);
+    return {
+      receivable: null,
+      uncollected: uncollected > 0n && open >= uncollected ? reopened[0].account_code : null,
+    };
   }
 
   /**
@@ -10206,6 +10366,8 @@ export class AutoEntryService {
      * Ausente/[] ⇒ asiento histórico intacto.
      */
     withholding_reversal?: WithholdingLine[];
+    /** QUI-1397 — refund of a charge without products (`settleReturnedCharge`). */
+    returned_charge?: ReturnedChargeSale;
   }, transaction?: Prisma.TransactionClient, invoiced = false) {
     // r14 H1: an autorretención (`self`) never moves this document's counterparty balance.
     data = {
@@ -10213,7 +10375,38 @@ export class AutoEntryService {
       withholding_reversal: splitWithholdingByRole(data.withholding_reversal).others,
     };
     const from_return_order = data.source === 'return_order';
-    const withholding_reversal_cents = (data.withholding_reversal ?? []).reduce(
+    const returned = data.returned_charge;
+    const charge_lane =
+      returned && invoiced && data.order_id
+        ? await this.returnedChargeLane(
+            {
+              organization_id: data.organization_id,
+              order_id: data.order_id,
+              refund_id: data.refund_id,
+              charge: returned,
+            },
+            transaction ?? this.prisma.withoutScope(),
+          )
+        : null;
+    if (charge_lane?.receivable) {
+      return this.postReturnedCollection(data, charge_lane.receivable, transaction);
+    }
+    // Closing the sale also reverses the part earlier refunds left uncollected.
+    const uncollected = charge_lane?.uncollected ? returned?.uncollected : undefined;
+    if (uncollected) {
+      data = {
+        ...data,
+        subtotal: addMoney(data.subtotal, uncollected.subtotal),
+        shipping: addMoney(data.shipping, uncollected.shipping),
+        tax_amount: addMoney(data.tax_amount, uncollected.tax_amount),
+        tax_breakdown: buildTaxBreakdown([
+          ...(data.tax_breakdown ?? []),
+          ...uncollected.tax_breakdown,
+        ]),
+      };
+    }
+    const uncollected_cents = Number(toCents(uncollected?.amount ?? 0));
+    const withholding_reversal_cents = uncollected_cents + (data.withholding_reversal ?? []).reduce(
       (sum, line) => sum + Math.max(0, Math.round(Number(line.amount || 0) * 100)),
       0,
     );
@@ -10223,14 +10416,26 @@ export class AutoEntryService {
       withholding_reversal_cents > 0
         ? Math.round(data.amount * 100 + withholding_reversal_cents) / 100
         : data.amount;
-    const withholding_reversal_lines = async () =>
-      this.resolveWithholdingLines({
+    const withholding_reversal_lines = async (): Promise<(AutoEntryLine | null)[]> => [
+      ...(await this.resolveWithholdingLines({
         organization_id: data.organization_id,
         store_id: data.store_id,
         breakdown: data.withholding_reversal,
         side: 'credit',
         source_id: data.refund_id,
-      });
+      })),
+      ...(uncollected && charge_lane?.uncollected
+        ? [
+            {
+              account_code: charge_lane.uncollected,
+              description: UNCOLLECTED_LINE,
+              debit_amount: 0,
+              credit_amount: uncollected.amount,
+              posted_account: true as const,
+            },
+          ]
+        : []),
+    ];
     const reversal_source = from_return_order
       ? AutoEntryService.RETURN_ORDER_REFUND_SOURCE
       : 'refund.completed';
@@ -10388,8 +10593,12 @@ export class AutoEntryService {
       const refunded_cents =
         completed.reduce(
           (sum: bigint, row: any) => {
-            const residual = getCents(row.amount ?? 0) - getCents(row.subtotal_refund ?? 0)
-              - getCents(row.tax_refund ?? 0) - getCents(row.shipping_refund ?? 0);
+            // QUI-1397: while the order owes it, only its breakdown says the tip.
+            const charge = readReturnedCharge(row.gateway_response);
+            const residual = charge
+              ? getCents(charge.tip_amount)
+              : getCents(row.amount ?? 0) - getCents(row.subtotal_refund ?? 0)
+                - getCents(row.tax_refund ?? 0) - getCents(row.shipping_refund ?? 0);
             // Historical tip is only identifiable up to the current refund's
             // explicit amount. Unknown residuals must not be silently netted
             // against a credit note's sale reversal.
@@ -10674,6 +10883,61 @@ export class AutoEntryService {
       description: from_return_order
         ? `Devolución (orden de devolución) #${data.refund_id}`
         : `Devolución #${data.refund_id}`,
+      lines,
+      user_id: data.user_id,
+    }, transaction);
+  }
+
+  /**
+   * QUI-1397 — mirror of «Recaudo factura»: DR receivable (and the tip that charge
+   * booked apart) / CR the channel the money left through. The sale stays as the
+   * invoice booked it, and the next charge settles the receivable again. That lane
+   * never books a withholding, so there is none to reverse.
+   */
+  private async postReturnedCollection(
+    data: Parameters<AutoEntryService['postRefundCompleted']>[0],
+    collected: AutoEntryLine,
+    transaction?: Prisma.TransactionClient,
+  ) {
+    const tip = Math.min(Number(data.tip_amount ?? 0), data.amount);
+    const receivable = addMoney(data.amount, -tip);
+    const lines = [
+      ...(receivable > 0
+        ? [
+            {
+              account_code: collected.account_code,
+              description: RETURNED_COLLECTION_LINE,
+              debit_amount: receivable,
+              credit_amount: 0,
+              posted_account: true as const,
+              ...(collected.third_party ? { third_party: collected.third_party } : {}),
+            },
+          ]
+        : []),
+      ...(tip > 0
+        ? [
+            await this.resolveAccountLine(
+              data.organization_id, 'payment.received.tip_payable',
+              REFUND_TIP_LINE, tip, 0, data.store_id,
+            ),
+          ]
+        : []),
+      await this.resolveAccountLine(
+        data.organization_id,
+        this.resolveRefundCreditKey(data),
+        'Reembolso al cliente (Pago original)',
+        0,
+        data.amount,
+        data.store_id,
+      ),
+    ];
+    if (lines.some((line) => !line)) throw new Error('Refund accounts are not configured');
+    return this.createAutoEntry({
+      source_type: 'refund.completed',
+      source_id: data.refund_id,
+      organization_id: data.organization_id,
+      store_id: data.store_id,
+      description: `Devolución #${data.refund_id} (vuelve a cartera)`,
       lines,
       user_id: data.user_id,
     }, transaction);

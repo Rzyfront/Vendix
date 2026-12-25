@@ -1121,6 +1121,7 @@ jobs:
           src/domains/store/payments/services/webhook-credit-table.spec.ts
           src/domains/store/payments/webhook-handler.service.spec.ts
           src/domains/store/payments/services/payment-gateway.history.spec.ts
+          src/domains/store/payments/services/direct-refund-accounting.spec.ts
           src/domains/store/accounts-receivable/accounts-receivable.lifecycle.spec.ts
           src/domains/store/payments/services/webhook-handler.service.spec.ts
           src/domains/store/payments/utils/emptied-order-payment.util.spec.ts
