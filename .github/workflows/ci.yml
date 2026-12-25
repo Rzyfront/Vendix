@@ -359,6 +359,8 @@ jobs:
           src/common/constants/document-types.spec.ts
           src/domains/store/data-collection/template-json/template-json.contract.spec.ts
           src/domains/auth/permission-role-coverage.guard.spec.ts
+          src/domains/auth/permission-catalog.guard.spec.ts
+          src/domains/store/roles/role-people-count.spec.ts
           src/domains/auth/store-security-permission.spec.ts
           src/domains/store/shipping/controllers/shipping-write-permissions.spec.ts
           src/domains/store/shipping/shipping-zone-management.spec.ts
@@ -1374,6 +1376,7 @@ jobs:
           --progress=false
           --include='**/core/app-update/*.spec.ts'
           --include='**/shared/components/update-notice/update-notice.component.spec.ts'
+          --include='**/shared/components/role-permissions/*.spec.ts'
           --include='**/shared/components/list-search-bar/list-search-bar.component.spec.ts' --include='**/shared/components/table/table.component.spec.ts'
           --include='**/support-document/platform-support-document.component.spec.ts'
           --include='**/invoice-sections/invoice-section-aiu.component.spec.ts'
