@@ -213,7 +213,8 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
     event: NonNullable<ReturnType<typeof AutoEntryService.arPaymentReplayEvent>>,
   ): Promise<void> {
     try {
-      const entry = await RequestContextService.run(
+      // Worker: the tenant must not leak to code running outside the ALS.
+      const entry = await RequestContextService.runIsolated(
         {
           is_super_admin: false,
           is_owner: false,
