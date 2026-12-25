@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import type Redis from 'ioredis';
 import { REDIS_CLIENT } from '@common/redis/redis.module';
@@ -26,6 +26,7 @@ import {
   tenantSql,
 } from '../common/import-tenant-sql';
 import { renewImportDraftLife } from './import-run-draft-life';
+import { ImportAiLaneDispatcher } from '../analysis/import-ai-lane.dispatcher';
 import {
   IMPORT_RUN_LOAD_END_STATUSES,
   ImportRunTransitionHooks,
@@ -148,6 +149,8 @@ interface RunFacts {
   /** Job of the load that just ended: one per «Importar» / «Continuar». */
   apply_job_id: string | null;
   counters: unknown;
+  /** u4-05: each entry to `ai_quota` is a new pause (`ai_pause_seq`). */
+  ai_pause_seq?: number | null;
   context: unknown;
   tally: unknown;
 }
@@ -180,6 +183,9 @@ const counter = (counters: unknown, key: string): number => {
  * - A load that ends `cancelled` (nothing was ever applied) loses its
  *   staging at once (§13.3 «borra el staging»), whoever moved it: the
  *   cancel of `queued`/`needs_input(approval)`, the job or the reconciler.
+ * - An `ai_quota` pause that ends `cancelled` or `expired` loses its scheduled
+ *   resume (§13.3, u4-05). One that cannot be removed reads nothing: its
+ *   barrier no longer finds the pause (§8.5.1).
  *
  * Only the author ever gets the bell: `user_ids = [run.user_id]`, store of
  * the run. Never throws.
@@ -193,6 +199,8 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
     private readonly dispatcher: NotificationDispatcher,
     private readonly events: EventEmitter2,
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
+    /** u4-05: the scheduled resume of an `ai_quota` pause goes with its run. */
+    @Optional() private readonly aiLane?: ImportAiLaneDispatcher,
   ) {
     super();
   }
@@ -216,14 +224,29 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
     if ((fromLoad || fromApproval) && move.to.status === 'cancelled') {
       await this.step(move, 'staging', () => this.discardStaging(facts));
     }
+    if (
+      move.from.status === 'needs_input' &&
+      move.from.needs_input_reason === 'ai_quota' &&
+      (move.to.status === 'cancelled' || move.to.status === 'expired')
+    ) {
+      await this.step(move, 'ai-resume', async () => this.aiLane?.removeResume(facts.public_id, facts.ai_pause_seq ?? 0));
+    }
     if (fromLoad && move.to.status === 'ready') {
       await this.step(move, 'draft-life', () =>
         renewImportDraftLife(this.prisma.withoutScope(), facts, new Date()),
       );
     }
+    // §13.1: also every entry to `needs_input(ai_quota)` that does not come
+    // from the reading — «Leer cuando vuelva tu saldo» (`ai_consent →
+    // ai_quota`, u4-05).
+    const entersAiQuota =
+      move.to.status === 'needs_input' &&
+      move.to.needs_input_reason === 'ai_quota' &&
+      !(move.from.status === 'needs_input' && move.from.needs_input_reason === 'ai_quota');
     if (
-      move.from.status === 'analyzing' &&
-      (move.to.status === 'ready' || move.to.status === 'needs_input')
+      (move.from.status === 'analyzing' &&
+        (move.to.status === 'ready' || move.to.status === 'needs_input')) ||
+      entersAiQuota
     ) {
       await this.step(move, 'needs-review', () => this.notifyNeedsReview(facts, move));
     }
@@ -264,6 +287,7 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
         undo_until: true,
         apply_job_id: true,
         counters: true,
+        ai_pause_seq: true,
         context: true,
         tally: true,
       },
@@ -275,7 +299,10 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
       move.to.status === 'needs_input' && move.to.needs_input_reason
         ? move.to.needs_input_reason
         : 'review';
-    const dedupeKey = `import_needs_review:${run.public_id}:${run.revision}:${motive}`;
+    // A resume does not bump the revision: each `ai_quota` pause of the same
+    // revision is a new entry with its own bell (u4-05, §13.1).
+    const pause = motive === 'ai_quota' ? `:p${run.ai_pause_seq ?? 0}` : '';
+    const dedupeKey = `import_needs_review:${run.public_id}:${run.revision}:${motive}${pause}`;
     const first = await this.redis
       .set(needsReviewGuardKey(dedupeKey), '1', 'EX', NEEDS_REVIEW_GUARD_TTL_SECONDS, 'NX')
       .catch(() => 'OK');

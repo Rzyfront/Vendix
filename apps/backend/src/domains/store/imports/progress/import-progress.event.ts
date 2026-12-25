@@ -199,6 +199,19 @@ export function importProgressMessageKey(
 }
 
 /**
+ * u4-05 (§8.4): an AI reading waiting for its turn — the store's two AI
+ * readers are busy — leaves its `reading` stage (unit `pages`) `pending`
+ * with nothing running: «En cola», like a load waiting for its locks.
+ */
+function waitingAiReader(status: ImportRunStatus, stages: readonly StageProgress[]): boolean {
+  return (
+    status === 'analyzing' &&
+    !stages.some((s) => s.status === 'running' || s.status === 'failed') &&
+    stages.some((s) => s.stage === 'reading' && s.unit === 'pages' && s.status === 'pending')
+  );
+}
+
+/**
  * Builds the `import.progress` payload (§13.1): `public_id`, status, reason,
  * stage, integer percentage, the run counters (`ai_tokens` feeds «IA
  * usada»), the ETA range, the text key, the source/table in progress and,
@@ -232,7 +245,9 @@ export function buildImportProgressEvent(
       working && stage?.status === 'running'
         ? importEtaRange(stage.eta_seconds)
         : null,
-    message_key: importProgressMessageKey(state.status, reason, stage),
+    message_key: waitingAiReader(state.status, stages)
+      ? 'imports.progress.queued'
+      : importProgressMessageKey(state.status, reason, stage),
   };
   if (stage && isId(stage.source_id)) event.source_id = stage.source_id;
   if (stage && isImportTargetKey(stage.target)) event.target = stage.target;

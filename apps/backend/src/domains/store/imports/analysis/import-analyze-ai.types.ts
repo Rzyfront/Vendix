@@ -36,6 +36,13 @@ export const IMPORT_ANALYZE_AI_HANDBACK_RETRY_MS = 500;
 export const IMPORT_ANALYZE_AI_JOB_RETENTION_SECONDS = 24 * 60 * 60;
 
 /**
+ * Wait before a chained AI job (the same job, `moveToDelayed`) reads again
+ * after the 15-minute deadline (`IMPORT_LIMITS.aiJobChainAfterMs`, §3.2,
+ * §8.5 «moveToDelayed(0)»): none, it only gives its slot back first.
+ */
+export const IMPORT_ANALYZE_AI_CHAIN_DELAY_MS = 0;
+
+/**
  * Identity of one acceptance inside the job ids: the instant it was given
  * (`ai_consent.accepted_at`, epoch ms). A re-acceptance in the same pause
  * (spend-cap stop of u4-02: «vuelve a needs_input/ai_consent… tras
@@ -86,6 +93,16 @@ export interface ImportAnalyzeAiJobData extends ImportJobSnapshot {
    */
   accepted_at: string;
   enqueued_at: string;
+  /**
+   * Deferred resume of an `ai_quota` pause (`resume_at_reset`,
+   * `read_at_reset`; u4-05, §8.5.1), job id
+   * `importAiResumeJobId(public_id, pause_seq)`. Before reading, the job
+   * checks the run and its sources and passes the run to `analyzing` with the
+   * barrier on `pause_seq` (`AiPauseService.beginResume`); then the flag is
+   * cleared and `revision` / `accepted_at` take the run's current values.
+   * `resume_now` passes the barrier in the request, so its job has no flag.
+   */
+  resume?: 'at_reset';
 }
 
 export type ImportAnalyzeAiOutcome =
@@ -95,4 +112,10 @@ export type ImportAnalyzeAiOutcome =
   | 'skipped'
   /** No registered acceptance on the run: the AI was NOT called (§7.2). */
   | 'no_consent'
+  /**
+   * A deferred resume that could not read (original deleted, draft expired,
+   * nothing pending): the AI was NOT called and the run keeps its pause with
+   * `ai_consent.resume_error` (§8.5 d).
+   */
+  | 'resume_refused'
   | 'cancelled';
