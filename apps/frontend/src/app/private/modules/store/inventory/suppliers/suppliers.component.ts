@@ -34,6 +34,7 @@ import { SupplierListComponent } from './components/supplier-list/supplier-list.
 import {
   ListUrlConfig,
   ListUrlStateService,
+  lastPageIfEmptied,
   urlOneOf,
 } from '../../../../../shared/services/list-url-state.service';
 
@@ -235,10 +236,15 @@ export class SuppliersComponent implements OnInit {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response: any) => {
+          const last = lastPageIfEmptied(response.data?.length, response.meta?.total, this.filters().page, this.filters().limit);
+          if (last) {
+            this.onPageChange(last);
+            return;
+          }
           if (response.data) {
             this.suppliers.set(response.data);
             this.totalItems.set(
-              response.meta?.pagination?.total ?? response.data.length,
+              response.meta?.total ?? response.data.length,
             );
             this.calculateStats();
           }

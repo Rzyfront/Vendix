@@ -30,6 +30,7 @@ import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
 import {
   ListUrlConfig,
   ListUrlStateService,
+  lastPageIfEmptied,
   urlDate,
   urlId,
   urlOneOf,
@@ -416,6 +417,11 @@ export class PaymentsListPageComponent implements OnInit {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
+          const last = lastPageIfEmptied(result.data.length, result.total, this.filters().page, this.filters().limit);
+          if (last) {
+            this.onPageChange(last);
+            return;
+          }
           this.rows.set(result.data);
           this.total.set(result.total);
           this.totalPages.set(result.totalPages);

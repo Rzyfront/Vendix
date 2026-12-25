@@ -31,6 +31,7 @@ import { customerDisplayName } from '../../../../shared/utils/customer-display-n
 import {
   ListUrlConfig,
   ListUrlStateService,
+  lastPageIfEmptied,
   urlId,
   urlText,
 } from '../../../../shared/services/list-url-state.service';
@@ -477,16 +478,20 @@ export class CustomersComponent {
         ...this.locationFilter(),
         ...this.crmFilter(),
       })
-      .pipe(
-        takeUntilDestroyed(this.destroyRef),
-        finalize(() => this.loading.set(false)),
-      )
+      .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response) => {
+          const last = lastPageIfEmptied(response.data.length, response.meta.total, this.page(), this.limit());
+          if (last) {
+            this.onPageChange(last);
+            return;
+          }
           this.customers.set(response.data);
           this.totalItems.set(response.meta.total);
+          this.loading.set(false);
         },
         error: (error) => {
+          this.loading.set(false);
           this.toastService.error(
             translateCustomerError(error, 'No se pudieron cargar los clientes'),
             'Error al cargar clientes',

@@ -47,7 +47,7 @@ import type {
   TransferPickerRow,
   TransferProductSearchFn,
 } from '../../../../store/inventory/transfers/quick-move/transfer-draft';
-import { ListUrlConfig, ListUrlStateService, urlOneOf } from '../../../../../../shared/services/list-url-state.service';
+import { ListUrlConfig, ListUrlStateService, lastPageIfEmptied, urlOneOf } from '../../../../../../shared/services/list-url-state.service';
 
 const LIST_URL: ListUrlConfig = {
   path: '/admin/inventory/transfers',
@@ -328,6 +328,11 @@ export class OrgTransfersComponent implements OnInit {
       .subscribe({
         next: (res) => {
           const data = res.data ?? [];
+          const last = lastPageIfEmptied(data.length, res.meta?.total, pag.page, pag.limit);
+          if (last) {
+            this.onPageChange(last);
+            return;
+          }
           this.transfers.set(data);
           const total = res.meta?.total ?? data.length;
           const limit = res.meta?.limit ?? pag.limit;
