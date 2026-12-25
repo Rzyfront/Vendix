@@ -141,6 +141,7 @@ import { StoreSettingsFacade } from '../../../../core/store/store-settings/store
 import { KitchenTicketPrintService } from '../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import { DispatchTicketPrintService } from '../dispatch-ticket/services/dispatch-ticket-print.service';
 import type { DispatchTicketData } from '../dispatch-ticket/models/dispatch-ticket-data.model';
+import { dispatchTicketLineTexts } from '../dispatch-ticket/utils/dispatch-ticket-line.util';
 import { PaymentMethodsCatalogService } from '../../../../shared/services/payment-methods-catalog.service';
 import { OrderPaymentModalComponent } from '../orders/components/order-payment-modal/order-payment-modal.component';
 import type { Order } from '../orders/interfaces/order.interface';
@@ -6009,6 +6010,7 @@ export class PosComponent {
         productName: item.product_name || item.name || 'Producto',
         orderedQty: Number(item.quantity || 0),
         dispatchedQty: Number(item.quantity || 0),
+        ...dispatchTicketLineTexts(item),
       }),
     );
     const address =

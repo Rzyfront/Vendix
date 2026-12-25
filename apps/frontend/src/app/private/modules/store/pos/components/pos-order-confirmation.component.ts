@@ -55,6 +55,7 @@ import {
 import type { PrintTrigger } from '../../../../../shared/services/print';
 import type { PrintOptions } from '../models/ticket.model';
 import { DispatchTicketData } from '../../dispatch-ticket/models/dispatch-ticket-data.model';
+import { dispatchTicketLineTexts } from '../../dispatch-ticket/utils/dispatch-ticket-line.util';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import {
   DispatchMethodSelectorModalComponent,
@@ -2716,6 +2717,7 @@ private authFacade = inject(AuthFacade);
         productName: item.product_name || item.name || 'Producto',
         orderedQty: Number(item.quantity || 0),
         dispatchedQty: Number(item.quantity || 0),
+        ...dispatchTicketLineTexts(item),
       }),
     );
 

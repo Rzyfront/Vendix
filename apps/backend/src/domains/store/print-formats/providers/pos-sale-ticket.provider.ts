@@ -76,6 +76,7 @@ import {
 // `order_item_taxes`: el recibo pre-fiscal lo pinta desde esta definición.
 import { buildShippingTaxBreakdownRow } from '../../shipping/utils/shipping-tax.util';
 import {
+  formatTicketLinePackage,
   formatTicketLineQuantity,
   formatTicketUnitPrice,
 } from './ticket-line-quantity.util';
@@ -1471,6 +1472,7 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
         lineLiveBooking(it, bookingLines, liveBookings),
       ),
       addons: formatTicketLineAddOns(it.order_item_options),
+      package_label: formatTicketLinePackage(it),
       };
     });
 

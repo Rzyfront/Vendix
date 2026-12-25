@@ -5,6 +5,7 @@ import { DocumentPrintService } from '../../../../../shared/services/print/docum
 import { PrintGatewayClientService } from '../../../../../shared/services/print/print-gateway-client.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { DispatchTicketData } from '../models/dispatch-ticket-data.model';
+import { dispatchTicketLineTexts } from '../utils/dispatch-ticket-line.util';
 import {
   DispatchTicketPrintService,
   PosDispatchPrintContext,
@@ -408,5 +409,48 @@ describe('DispatchTicketPrintService POS auto-print policy', () => {
     expect(calls).toBe(2);
     expect(documentPrint.printViaGateway.calls.allArgs().map((args) => args[0].documentId))
       .toEqual([41, 42]);
+  });
+
+  it('el respaldo local dice variante, caja, adición, nota y peso (V17)', async () => {
+    const line = (item: Parameters<typeof dispatchTicketLineTexts>[0]) => ({
+      sku: '',
+      productName: 'Producto',
+      orderedQty: Number(item.quantity),
+      dispatchedQty: Number(item.quantity),
+      ...dispatchTicketLineTexts(item),
+    });
+    await service.printDispatchTicket({
+      ...data,
+      items: [
+        line({ quantity: 2, stock_units_consumed: 12 }),
+        line({
+          quantity: 1,
+          variant_attributes: '"Talla: M"',
+          order_item_options: [{ option_name: 'Tocineta', note: '<b>poca</b>' }],
+          notes: 'Regalo',
+        }),
+        line({ quantity: 750, products: { stock_uom: { code: 'g', dimension: 'mass' } } }),
+      ],
+    });
+    const body = documentPrint.printViaGateway.calls.mostRecent().args[0].fallbackRequest!.body;
+    expect(body).toContain('<div>2 cajas ×6 (12 unidades)</div>');
+    expect(body).toContain('<div>Talla: M</div>');
+    expect(body).toContain('<div>+ Tocineta — &lt;b&gt;poca&lt;/b&gt;</div>');
+    expect(body).toContain('<div>Nota: Regalo</div>');
+    expect(body).toContain('>750 g</td>');
+  });
+
+  it('el respaldo local de un producto simple sale como siempre (V17)', async () => {
+    const simple = { sku: 'A-1', productName: 'Gorra', orderedQty: 1000, dispatchedQty: 1000 };
+    await service.printDispatchTicket({ ...data, items: [simple] });
+    await service.printDispatchTicket({
+      ...data,
+      items: [{ ...simple, ...dispatchTicketLineTexts({ quantity: 1000 }) }],
+    });
+    const [before, after] = documentPrint.printViaGateway.calls
+      .allArgs()
+      .map(([params]) => params.fallbackRequest!.body);
+    expect(after).toBe(before);
+    expect(after).toContain('>1000</td>');
   });
 });

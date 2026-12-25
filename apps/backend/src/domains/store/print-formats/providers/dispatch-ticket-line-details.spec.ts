@@ -1,0 +1,214 @@
+/**
+ * V17 — el tiquete de despacho dice qué se entrega: cajas y sus unidades,
+ * variante, adiciones, nota y peso con unidad. Del proveedor real al HTML.
+ */
+import { SYSTEM_PRINT_TEMPLATES } from '../../../../../prisma/seeds/print-templates.seed';
+import { PrintLayoutComposerService } from '../services/print-layout-composer.service';
+import { PrintTemplateCompilerService } from '../services/print-template-compiler.service';
+import { DispatchTicketDataProvider } from './dispatch-ticket.provider';
+import { PosSaleTicketDataProvider } from './pos-sale-ticket.provider';
+import {
+  formatTicketLinePackage,
+  formatTicketPortionQuantity,
+} from './ticket-line-quantity.util';
+
+const GRAMS = { stock_uom: { code: 'g', dimension: 'mass' } };
+const PIECES = { stock_uom: { code: 'unit', dimension: 'count' } };
+
+const LINES = {
+  soda: { id: 1, product_name: 'Gaseosa', quantity: 2, stock_units_consumed: 12, products: PIECES },
+  shirt: {
+    id: 2,
+    product_name: 'Camiseta',
+    quantity: 1,
+    variant_attributes: '"Talla: M"',
+    order_item_options: [{ option_name: 'Tocineta', note: 'bien tostada' }],
+    notes: '[BOOKING:{"date":"2026-12-24"}] Envolver para regalo',
+  },
+  cheese: { id: 3, product_name: 'Queso', quantity: 750, products: GRAMS },
+  cap: { id: 4, product_name: 'Gorra', quantity: 3 },
+};
+
+function modelOf(order_items: object[], dispatched: Record<number, number> = {}): any {
+  return (new DispatchTicketDataProvider({} as any) as any).mapOrderToDispatchTicket({
+    id: 1,
+    order_number: 'O-1',
+    stores: {},
+    order_items,
+    dispatch_notes: [
+      {
+        dispatch_note_items: Object.entries(dispatched).map(([id, q]) => ({
+          sales_order_item_id: Number(id),
+          dispatched_quantity: q,
+        })),
+      },
+    ],
+  });
+}
+
+const composer = new PrintLayoutComposerService(new PrintTemplateCompilerService());
+const factory = () =>
+  structuredClone(
+    SYSTEM_PRINT_TEMPLATES.find((t) => String(t.format_type) === 'dispatch_ticket')!.definition,
+  ) as any;
+const compose = (model: any, change: (def: any) => void = () => undefined): string => {
+  const def = factory();
+  change(def);
+  return composer.compose(def, model);
+};
+
+describe('tiquete de despacho · detalle de cada línea (V17)', () => {
+  it('caja: dice cajas, contenido y unidades totales sin tocar la cantidad guardada', () => {
+    const [item] = modelOf([LINES.soda]).items;
+    expect(item).toMatchObject({ quantity: 2, package_label: '2 cajas ×6 (12 unidades)' });
+  });
+
+  it('variante, adiciones y nota llegan limpias, sin la marca interna de reserva', () => {
+    const [item] = modelOf([LINES.shirt]).items;
+    expect(item).toMatchObject({
+      variant_attributes: 'Talla: M',
+      addons: [{ name: 'Tocineta', note: 'bien tostada' }],
+      notes: 'Envolver para regalo',
+    });
+  });
+
+  it('línea de mesa o cotización sin copia de la variante: la toma de la variante vendida', () => {
+    const [byAttributes, byName] = modelOf([
+      { ...LINES.cap, product_variants: { name: 'x', attributes: { Talla: 'L' } } },
+      { ...LINES.cap, product_variants: { name: 'Azul', attributes: null } },
+    ]).items;
+    expect(byAttributes.variant_attributes).toBe('Talla: L');
+    expect(byName.variant_attributes).toBe('Azul');
+  });
+
+  it('peso: pedida y despachada con su unidad', () => {
+    const [item] = modelOf([LINES.cheese], { 3: 500 }).items;
+    expect(item).toMatchObject({
+      quantity: 750,
+      quantity_formatted: '750 g',
+      dispatched_qty: 500,
+      dispatched_qty_formatted: '500 g',
+    });
+  });
+
+  it('la consulta pide unidad, variante y adiciones', async () => {
+    const findFirst = jest.fn().mockResolvedValue({ id: 1, stores: {}, order_items: [] });
+    const prisma = { orders: { findFirst }, store_settings: { findFirst: jest.fn() } };
+    await new DispatchTicketDataProvider(prisma as any).fetchDocumentData(10, 1);
+    const include = findFirst.mock.calls[0][0].include.order_items.include;
+    expect(Object.keys(include).sort()).toEqual([
+      'order_item_options',
+      'product_variants',
+      'products',
+    ]);
+  });
+
+  it.each([
+    ['thermal_80', 80, true],
+    ['thermal_58', 58, true],
+    ['letter', 215.9, false],
+    ['a4', 210, false],
+    ['half_letter', 139.7, false],
+  ])('%s: imprime todos los datos', (format, width_mm, is_roll) => {
+    const html = compose(modelOf(Object.values(LINES), { 1: 1, 3: 750 }), (def) => {
+      def.paper = { ...def.paper, format, width_mm, is_roll };
+    });
+    for (const text of [
+      '2 cajas ×6 (12 unidades)',
+      'Talla: M',
+      '+ Tocineta — bien tostada',
+      'Nota: Envolver para regalo',
+      '>750 g</td>',
+    ]) {
+      expect(html).toContain(text);
+    }
+    expect(html).not.toContain('BOOKING');
+  });
+
+  it('producto simple: la fila sale igual que antes', () => {
+    const model = modelOf([LINES.cap], { 4: 1 });
+    const before = structuredClone(model);
+    before.items = [
+      { index: 1, product_name: 'Gorra', quantity: 3, dispatched_qty: 1, unit_price: 0, total_price: 0 },
+    ];
+    expect(compose(model)).toBe(compose(before));
+  });
+
+  it('formato personalizado: variante y notas apagadas no salen; la caja sí', () => {
+    const html = compose(modelOf([LINES.soda, LINES.shirt]), (def) => {
+      const items = def.sections.find((s: any) => s.type === 'items_table');
+      items.show_variant_attributes = false;
+      items.show_notes = false;
+    });
+    expect(html).not.toContain('Talla: M');
+    expect(html).not.toContain('Envolver');
+    expect(html).not.toContain('bien tostada');
+    expect(html).toContain('2 cajas ×6 (12 unidades)');
+  });
+
+  it('sección propia «dispatch_ticket»: los mismos datos, escapados', () => {
+    const model = modelOf([
+      ...Object.values(LINES),
+      { ...LINES.cap, id: 5, notes: '<b>x</b>' },
+    ]);
+    const html = (composer as any).renderDispatchTicketSection({}, model);
+    for (const text of ['2 cajas ×6 (12 unidades)', 'Talla: M', '+ Tocineta', '750 g']) {
+      expect(html).toContain(text);
+    }
+    expect(html).toContain('&lt;b&gt;x&lt;/b&gt;');
+  });
+});
+
+describe('recibo de venta (V17)', () => {
+  it('dice que la línea es una caja y una pieza sale sin ese dato', () => {
+    const { items } = (new PosSaleTicketDataProvider({} as any) as any).mapOrderToStandardModel({
+      id: 1,
+      order_number: 'POS-1',
+      created_at: new Date('2026-12-24T10:00:00Z'),
+      payments: [],
+      table_sessions: [],
+      stores: { addresses: [], store_settings: { settings: {} }, organizations: { addresses: [] } },
+      order_items: [LINES.soda, LINES.cap].map((l) => ({ ...l, unit_price: 100, total_price: 200 })),
+    });
+    expect(items[0]).toMatchObject({ quantity: 2, package_label: '2 cajas ×6 (12 unidades)' });
+    expect(items[1].package_label).toBeUndefined();
+  });
+});
+
+describe('formatTicketLinePackage', () => {
+  it('una caja va en singular', () => {
+    expect(formatTicketLinePackage({ quantity: 1, stock_units_consumed: 6 })).toBe(
+      '1 caja ×6 (6 unidades)',
+    );
+  });
+
+  it('caja de un producto guardado por peso: el total lleva su unidad', () => {
+    expect(
+      formatTicketLinePackage({ quantity: 2, stock_units_consumed: 500, products: GRAMS }),
+    ).toBe('2 cajas ×250 g (500 g)');
+  });
+
+  it('una pesada, una pieza o una línea sin contenido no son cajas', () => {
+    expect(
+      formatTicketLinePackage({ quantity: 1, weight: '0.750', stock_units_consumed: 750 }),
+    ).toBeUndefined();
+    expect(formatTicketLinePackage({ quantity: 3, stock_units_consumed: 3 })).toBeUndefined();
+    expect(formatTicketLinePackage({ quantity: 3 })).toBeUndefined();
+  });
+});
+
+describe('formatTicketPortionQuantity', () => {
+  it('reparte la unidad elegida al vender y el peso de balanza', () => {
+    const pounds = { quantity: 250, sale_unit_code_snapshot: 'lb', sale_quantity_snapshot: '0.5' };
+    expect(formatTicketPortionQuantity(pounds, 250)).toBe('0,5 lb');
+    expect(formatTicketPortionQuantity(pounds, 125)).toBe('0,25 lb');
+    expect(formatTicketPortionQuantity({ quantity: 1, weight: '0.75', weight_unit: 'kg' }, 1)).toBe(
+      '0,75 kg',
+    );
+  });
+
+  it('nada despachado o por pieza: solo el número', () => {
+    expect(formatTicketPortionQuantity({ quantity: 750, products: GRAMS }, 0)).toBeUndefined();
+    expect(formatTicketPortionQuantity({ quantity: 3 }, 1)).toBeUndefined();
+  });
+});

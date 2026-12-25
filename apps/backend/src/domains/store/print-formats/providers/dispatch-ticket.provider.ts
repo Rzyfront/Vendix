@@ -11,6 +11,14 @@ import {
   StandardPrintItem,
 } from '../interfaces/standard-print-data.model';
 import { PrintTokenDefinition } from '../interfaces/print-format.interface';
+import { stripBookingMarker } from '../../../../common/utils/booking-note-marker.util';
+import { printedVariantAttributes } from '../lib/printed-variant-attributes';
+import { formatTicketLineAddOns } from './pos-sale-ticket.provider';
+import {
+  formatTicketLinePackage,
+  formatTicketLineQuantity,
+  formatTicketPortionQuantity,
+} from './ticket-line-quantity.util';
 import { signStoreLogoUrl } from '../lib/print-logo.util';
 import {
   DEFAULT_STORE_TIMEZONE,
@@ -69,7 +77,20 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
     const order = await this.prisma.orders.findFirst({
       where: { id, store_id: storeId },
       include: {
-        order_items: true,
+        order_items: {
+          include: {
+            // Unidad de lo que se pesa y contenido de la caja (mismos datos que el recibo).
+            products: {
+              select: { stock_uom: { select: { code: true, dimension: true } } },
+            },
+            // Mesas y cotizaciones no copian la variante a la línea.
+            product_variants: { select: { name: true, attributes: true } },
+            order_item_options: {
+              select: { option_name: true, note: true },
+              orderBy: { id: 'asc' },
+            },
+          },
+        },
         users: true,
         addresses_orders_shipping_address_idToaddresses: true,
         stores: {
@@ -231,6 +252,11 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
       { token: '{{items[].product_name}}', path: 'items[].product_name', description: 'Nombre del producto despachado', example: 'Camiseta Polo Azul', insert: '{{#each items}}{{product_name}}{{/each}}' },
       { token: '{{items[].quantity}}', path: 'items[].quantity', description: 'Cantidad pedida (de la orden)', example: '3', insert: '{{#each items}}{{quantity}}{{/each}}' },
       { token: '{{items[].dispatched_qty}}', path: 'items[].dispatched_qty', description: 'Cantidad despachada (del último despacho)', example: '2', insert: '{{#each items}}{{dispatched_qty}}{{/each}}' },
+      { token: '{{items[].quantity_formatted}}', path: 'items[].quantity_formatted', description: 'Cantidad pedida con su unidad', example: '750 g', insert: '{{#each items}}{{quantity_formatted}}{{/each}}' },
+      { token: '{{items[].dispatched_qty_formatted}}', path: 'items[].dispatched_qty_formatted', description: 'Cantidad despachada con su unidad', example: '750 g', insert: '{{#each items}}{{dispatched_qty_formatted}}{{/each}}' },
+      { token: '{{items[].package_label}}', path: 'items[].package_label', description: 'Cajas y su contenido', example: '2 cajas ×6 (12 unidades)', insert: '{{#each items}}{{package_label}}{{/each}}' },
+      { token: '{{items[].variant_attributes}}', path: 'items[].variant_attributes', description: 'Variante del producto', example: 'Talla: M', insert: '{{#each items}}{{variant_attributes}}{{/each}}' },
+      { token: '{{items[].notes}}', path: 'items[].notes', description: 'Nota de la línea', example: 'Sin cebolla', insert: '{{#each items}}{{notes}}{{/each}}' },
       { token: '{{custom_variables.courier_name}}', path: 'custom_variables.courier_name', description: 'Quien lleva el pedido: conductor de la ruta o, sin ruta, domiciliario de la entrega rápida', example: 'Juan Pérez' },
       { token: '{{custom_variables.driver_name}}', path: 'custom_variables.driver_name', description: 'Conductor de la ruta (interno o externo), igual que la remisión', example: 'Carlos Gómez' },
       { token: '{{custom_variables.route_number}}', path: 'custom_variables.route_number', description: 'Número de la ruta de despacho', example: 'RUT-0001' },
@@ -332,8 +358,20 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
           index: idx + 1,
           product_name: it.product_name,
           variant_sku: it.variant_sku || undefined,
+          variant_attributes: 
+            printedVariantAttributes(it.variant_attributes) ??
+            printedVariantAttributes(it.product_variants?.attributes) ??
+            (it.product_variants?.name?.trim() || undefined),
+          package_label: formatTicketLinePackage(it),
+          addons: formatTicketLineAddOns(it.order_item_options),
+          notes: stripBookingMarker(it.notes),
           quantity: orderedQty,
+          quantity_formatted:
+            formatTicketLineQuantity(it) ?? String(orderedQty),
           dispatched_qty: dispatchedQty,
+          dispatched_qty_formatted:
+            formatTicketPortionQuantity(it, dispatchedQty) ??
+            String(dispatchedQty),
           unit_price: 0,
           unit_price_formatted: '',
           total_price: 0,

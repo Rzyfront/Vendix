@@ -1,3 +1,5 @@
+import { packagingStockUnits } from '../../products/services/weight-stock-units.util';
+
 /**
  * QUI-978 — texto de la columna "Cant." del tiquete para una línea de orden.
  *
@@ -69,6 +71,56 @@ export function formatTicketLineQuantity(
   }
 
   return undefined;
+}
+
+/**
+ * La misma cascada para una PORCIÓN de la línea (lo despachado): conserva la
+ * unidad en que se vendió, «0,25 lb» si salió la mitad de «0,5 lb».
+ * `undefined` = la porción se imprime como siempre (solo el número).
+ */
+export function formatTicketPortionQuantity(
+  item: TicketLineQuantitySource,
+  portion: number,
+): string | undefined {
+  const sold = toFiniteNumber(item.quantity) ?? 0;
+  if (portion <= 0 || sold <= 0) return undefined;
+  const scale = (value: unknown): number | null => {
+    const n = toFiniteNumber(value);
+    return n === null ? null : (n * portion) / sold;
+  };
+  return formatTicketLineQuantity({
+    ...item,
+    quantity: portion,
+    sale_quantity_snapshot: scale(item.sale_quantity_snapshot),
+    weight: scale(item.weight),
+  });
+}
+
+/**
+ * Línea vendida por caja: «2 cajas ×6 (12 unidades)». La cantidad guardada
+ * cuenta cajas y `stock_units_consumed` las unidades que salen. Si el producto
+ * se guarda por peso o medida, el total lleva esa unidad: «(500 g)».
+ * `undefined` = no es una caja y la línea se imprime como siempre.
+ */
+export function formatTicketLinePackage(
+  item: TicketLineQuantitySource,
+): string | undefined {
+  const quantity = toFiniteNumber(item.quantity) ?? 0;
+  const units = packagingStockUnits({
+    weight: item.weight,
+    stock_units_consumed: toFiniteNumber(item.stock_units_consumed),
+  });
+  if (units === null || quantity <= 0 || units <= quantity) return undefined;
+
+  const stockUom = item.products?.stock_uom;
+  const measure =
+    stockUom?.dimension === 'count' ? undefined : stockUom?.code?.trim();
+  const isMeasure = !!measure && !['unit', 'und'].includes(measure.toLowerCase());
+  const perBox = units / quantity;
+  const content = Number.isInteger(perBox)
+    ? ` ×${formatAmount(perBox)}${isMeasure ? ` ${measure}` : ''}`
+    : '';
+  return `${formatAmount(quantity)} ${quantity === 1 ? 'caja' : 'cajas'}${content} (${formatAmount(units)} ${isMeasure ? measure : 'unidades'})`;
 }
 
 /**

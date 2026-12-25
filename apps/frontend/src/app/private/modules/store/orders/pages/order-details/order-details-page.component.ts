@@ -409,6 +409,7 @@ import { DocumentPrintService } from '../../../../../../shared/services/print/do
 import { DianConfigApiService } from '../../../../../../shared/services/dian';
 import { DispatchTicketPrintService } from '../../../dispatch-ticket/services/dispatch-ticket-print.service';
 import type { DispatchTicketData } from '../../../dispatch-ticket/models/dispatch-ticket-data.model';
+import { dispatchTicketLineTexts } from '../../../dispatch-ticket/utils/dispatch-ticket-line.util';
 import { isTipPolicyActive } from '../../../../../../core/utils/tip-policy.util';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import {
@@ -6703,6 +6704,7 @@ export class OrderDetailsPageComponent {
       productName: item.product_name,
       orderedQty: Number(item.quantity || 0),
       dispatchedQty: Number(item.quantity || 0),
+      ...dispatchTicketLineTexts(item),
     }));
 
     const relationAddress =
