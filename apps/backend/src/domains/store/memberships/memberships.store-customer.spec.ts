@@ -97,6 +97,7 @@ function setup(membershipCustomer = OWN) {
     payments as never,
     {} as never,
     customers,
+    { set: async () => 'OK', eval: async () => 1 } as never,
   );
   const profilesService = new MemberProfilesService(prisma as never, customers);
   const accessService = new MembershipAccessService(

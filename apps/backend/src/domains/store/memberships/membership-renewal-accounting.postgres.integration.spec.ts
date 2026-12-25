@@ -25,6 +25,7 @@ import { RefundFlowService } from '../orders/order-flow/services/refund-flow.ser
 import { PaymentsService } from '../payments/payments.service';
 import { BankTransferProcessor } from '../payments/processors/bank-transfer/bank-transfer.processor';
 import { CashPaymentProcessor } from '../payments/processors/cash/cash.processor';
+import { VoucherPaymentProcessor } from '../payments/processors/voucher/voucher.processor';
 import { PaymentGatewayService } from '../payments/services/payment-gateway.service';
 import { PaymentValidatorService } from '../payments/services/payment-validator.service';
 import { ShippingTaxService } from '../shipping/services/shipping-tax.service';
@@ -58,6 +59,7 @@ describeDestructiveE2E(
     let sessionId: number;
     let cashId: number;
     let transferId: number;
+    let terminalId: number;
     let plainPlanId: number;
     let taxedPlanId: number;
 
@@ -139,6 +141,10 @@ describeDestructiveE2E(
       new CashPaymentProcessor(undefined as any),
     );
     gateway.registerProcessor('bank_transfer', new BankTransferProcessor());
+    gateway.registerProcessor(
+      'voucher',
+      new VoucherPaymentProcessor(undefined as any),
+    );
     const payments: PaymentsService = Object.assign(
       Object.create(PaymentsService.prototype),
       {
@@ -197,12 +203,20 @@ describeDestructiveE2E(
       none,
       refundFlow,
     );
+    const locks = new Map<string, string>();
+    const redis = {
+      set: async (key: string, owner: string) =>
+        locks.has(key) ? null : (locks.set(key, owner), 'OK'),
+      eval: async (_script: string, _n: number, key: string, owner: string) =>
+        locks.get(key) === owner && locks.delete(key) ? 1 : 0,
+    } as any;
     const memberships = new MembershipsService(
       prisma,
       new MembershipPlansService(prisma, new ShippingTaxService(prisma)),
       payments,
       orderFlow,
       { assertStoreCustomer: async () => undefined } as any,
+      redis,
     );
 
     function asStaff<T>(fn: () => Promise<T>): Promise<T> {
@@ -381,7 +395,7 @@ describeDestructiveE2E(
       userId = (await user('caja')).id;
       customerId = (await user('socio')).id;
       const method = async (
-        type: 'cash' | 'bank_transfer',
+        type: 'cash' | 'bank_transfer' | 'voucher',
         display_name: string,
       ) => {
         const system = await db.system_payment_methods.create({
@@ -390,7 +404,8 @@ describeDestructiveE2E(
             display_name,
             type,
             provider: 'internal',
-            processing_mode: 'DIRECT',
+            // El datáfono se siembra ONLINE aunque se cobre en el mostrador.
+            processing_mode: type === 'voucher' ? 'ONLINE' : 'DIRECT',
           },
         });
         return (
@@ -401,6 +416,7 @@ describeDestructiveE2E(
       };
       cashId = await method('cash', 'Efectivo');
       transferId = await method('bank_transfer', 'Transferencia Bancaria');
+      terminalId = await method('voucher', 'Datáfono');
       const register = await db.cash_registers.create({
         data: { store_id: storeId, name: 'Recepción', code: 'R1' },
       });
@@ -502,6 +518,28 @@ describeDestructiveE2E(
         expect(commission.map((c) => Number(c.commission_amount))).toEqual([
           total * 0.05,
         ]);
+      });
+
+      it('con datáfono: cobra, extiende el plan y asienta contra Bancos', async () => {
+        const { membership, result, orderId } = await renewed(
+          planId(),
+          terminalId,
+        );
+        expect(result.renewed).toBe(true);
+        expect(await book(orderId)).toEqual([
+          await sale('payment.received.bank'),
+        ]);
+        const row = await db.memberships.findUniqueOrThrow({
+          where: { id: membership.id },
+        });
+        expect(row.status).toBe('active');
+        expect(row.period_end!.getTime()).toBeGreaterThan(Date.now());
+        const cash = await db.cash_register_movements.findMany({
+          where: { order_id: orderId },
+        });
+        expect(
+          cash.map((m) => [m.type, m.payment_method, Number(m.amount)]),
+        ).toEqual([['sale', 'voucher', total]]);
       });
 
       it('por transferencia: nada mientras está pendiente; un solo asiento a Bancos al registrarla', async () => {
@@ -608,9 +646,8 @@ describeDestructiveE2E(
       });
     });
 
-    it('doble clic: un asiento por cada pago que de verdad entró, ni uno más', async () => {
+    it('dos equipos a la vez: un solo cobro, un período y un asiento', async () => {
       const membership = await newMembership(plainPlanId);
-      // Las dos órdenes compiten por el mismo número: una puede rechazarse antes de cobrar.
       const clicks = await Promise.allSettled([
         renew(membership.id, cashId),
         renew(membership.id, cashId),
@@ -622,12 +659,29 @@ describeDestructiveE2E(
           gateway_response: { path: ['membership_id'], equals: membership.id },
         },
       });
-      expect(charged).toHaveLength(
-        clicks.filter((c) => c.status === 'fulfilled').length,
-      );
-      expect(charged.length).toBeGreaterThan(0);
-      for (const payment of charged)
-        expect(await book(payment.order_id)).toHaveLength(1);
+      expect(clicks.filter((c) => c.status === 'fulfilled')).toHaveLength(1);
+      expect(clicks.find((c) => c.status === 'rejected')).toMatchObject({
+        reason: { status: 409 },
+      });
+      expect(charged).toHaveLength(1);
+      expect(await book(charged[0].order_id)).toHaveLength(1);
+
+      // El segundo equipo insiste con la pantalla vieja: tampoco cobra.
+      const orders = () => db.orders.count({ where: { store_id: storeId } });
+      const before = await orders();
+      await expect(
+        asStaff(() =>
+          memberships.renew(
+            membership.id,
+            {
+              store_payment_method_id: cashId,
+              expected_period_end: null,
+            } as any,
+            { id: userId, store_id: storeId },
+          ),
+        ),
+      ).rejects.toMatchObject({ status: 409 });
+      expect(await orders()).toBe(before);
     });
 
     it('un monto escrito a mano se asienta por lo cobrado', async () => {
