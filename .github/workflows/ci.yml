@@ -938,6 +938,7 @@ jobs:
           src/domains/store/invoicing/invoicing.service.spec.ts
           src/domains/store/invoicing/invoicing.service.unclosed-residual.spec.ts
           src/domains/store/invoicing/invoicing.service.remove-credit-note.spec.ts
+          src/domains/store/kds/sessions/kds-sessions.service.spec.ts
           src/domains/store/kitchen-fire/kitchen-fire.service.spec.ts
           src/domains/store/kitchen-fire/kitchen-fire-item-ready.spec.ts
           src/domains/store/kitchen-fire/kitchen-fire-kds-delivery.spec.ts
@@ -954,6 +955,7 @@ jobs:
           src/domains/store/kitchen-fire/partial-disposition.util.spec.ts
           src/domains/store/orders/item-changes/order-item-changes.service.spec.ts
           src/domains/store/orders/order-flow/order-action-policy.util.spec.ts
+          src/domains/store/orders/order-history/order-history.service.spec.ts
           src/domains/store/orders/order-flow/order-flow.controller.spec.ts
           src/domains/store/print-formats/services/print-fiscal-gate.service.spec.ts
           src/domains/store/orders/order-flow/order-flow.cancel-item-in-tx.spec.ts
@@ -1635,6 +1637,7 @@ jobs:
           --include='**/restaurant-ops/kds/services/kitchen-ticket-print.service.spec.ts'
           --include='**/restaurant-ops/kds/services/kds-sse.service.spec.ts'
           --include='**/restaurant-ops/kds/utils/kds-ticket-times.util.spec.ts'
+          --include='**/restaurant-ops/kds/utils/kds-touch.util.spec.ts'
           --include='**/restaurant-ops/kds/utils/kds-closed-tickets.util.spec.ts'
           --include='**/restaurant-ops/kds/components/kds-elapsed/kds-elapsed.component.spec.ts'
           --include='**/restaurant-ops/kds/components/kds-ticket-list/kds-ticket-list.component.spec.ts'
