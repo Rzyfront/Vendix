@@ -289,7 +289,7 @@ export function zipUncompressedTooLargeError(declared: number): ImportExtractErr
 export function tooManyZipEntriesError(entries: number): ImportExtractError {
   return new ImportExtractError(
     'too_many_entries',
-    `Este archivo comprimido trae demasiados archivos (${formatImportCount(entries)}; el máximo son ${formatImportCount(IMPORT_ZIP_MAX_ENTRIES)}). Descomprímelo y sube solo los archivos que necesitas.`,
+    `Este archivo comprimido trae demasiados archivos (${formatImportCount(entries)}; el máximo son ${formatImportCount(IMPORT_ZIP_MAX_ENTRIES)}), contando las carpetas. Divídelo en varios ZIP más pequeños o sube solo los archivos que necesitas.`,
   );
 }
 
