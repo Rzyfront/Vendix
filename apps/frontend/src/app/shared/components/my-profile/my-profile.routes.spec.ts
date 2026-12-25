@@ -101,6 +101,19 @@ describe('QUI-1394 · ruta de «Mi perfil»', () => {
     expect(router.url).toBe('/super-admin/mi-perfil/seguridad');
   });
 
+  it('abrirla estando ya en ella no agrega un paso para «Atrás»', async () => {
+    const navigate = spyOn(router, 'navigate').and.callThrough();
+    const service = TestBed.inject(UserUiService);
+    await router.navigateByUrl('/admin/pos');
+    service.openProfile('seguridad');
+    await harness.fixture.whenStable();
+    expect(navigate.calls.mostRecent().args[1]).toEqual({ replaceUrl: false });
+    service.openProfile();
+    await harness.fixture.whenStable();
+    expect(navigate.calls.mostRecent().args[1]).toEqual({ replaceUrl: true });
+    expect(router.url).toBe('/admin/mi-perfil');
+  });
+
   it('está en los cuatro paneles, antes de cualquier comodín, con los enlaces viejos', () => {
     const panels: [string, Routes, string][] = [
       ['tienda', storeAdminRoutes, 'admin'],

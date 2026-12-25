@@ -28,6 +28,7 @@ enlaza a ella.
   sección; `/admin/my-notifications` (correos de avisos) abre Notificaciones.
 - **Apariencia:** cada elección se ve al instante y se guarda con «Guardar
   cambios», también los módulos (`mergeInto`). `PUT auth/settings` reemplaza
-  todo `config`: siempre se guarda sobre uno recién leído.
+  todo `config`: siempre se guarda sobre uno recién leído. Una lectura que
+  responde HTTP 200 con `success: false` es un error: no se guarda sobre ella.
 - **Inicio y menú** (QUI-1395): cada elección se guarda sola; no pasa por
   «Guardar cambios» ni cuenta como cambio sin guardar.

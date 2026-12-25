@@ -1,6 +1,6 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { Subject, of } from 'rxjs';
+import { Observable, Subject, of, throwError } from 'rxjs';
 
 import { AuthService } from '../../../core/services/auth.service';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
@@ -33,4 +33,43 @@ describe('QUI-1394 · «Mis datos» de Mi perfil', () => {
     page.updateLocalUserInfo({ first_name: 'Ana', addresses: [] });
     expect(page.addressInfo()).toBeNull();
   });
+
+  const failures: [string, Observable<unknown>][] = [
+    ['HTTP 200 con success: false', of({ success: false, message: 'x', data: null })],
+    ['error de red', throwError(() => new Error('x'))],
+  ];
+  for (const [name, failure] of failures) {
+    it(`si no se pueden leer los datos (${name}), conserva los de la sesión y ofrece reintentar`, async () => {
+      const getProfile = jasmine
+        .createSpy('getProfile')
+        .and.returnValues(failure, of({ success: true, data: { first_name: 'Ana', phone: '300', addresses: [] } }));
+      spyOn(console, 'error');
+      TestBed.configureTestingModule({
+        imports: [MyProfileDataComponent],
+        providers: [
+          provideZonelessChangeDetection(),
+          { provide: AuthService, useValue: { getToken: () => 't', getProfile } },
+          { provide: AuthFacade, useValue: { user$: of({ first_name: 'Ana' }) } },
+          { provide: CountryService, useValue: { getCountries: () => [] } },
+          { provide: ToastService, useValue: {} },
+          { provide: ImageUploadService, useValue: {} },
+        ],
+      });
+      const fixture = TestBed.createComponent(MyProfileDataComponent);
+      await fixture.whenStable();
+      const el = fixture.nativeElement as HTMLElement;
+      const button = (text: string) =>
+        Array.from(el.querySelectorAll('button')).find((b) => b.textContent?.trim() === text)!;
+      expect(fixture.componentInstance.userInfo()).toEqual({ first_name: 'Ana' });
+      expect(el.textContent).toContain('No pudimos cargar tus datos.');
+      expect(el.textContent).not.toContain('Sin registrar');
+      expect(button('Editar').disabled).toBeTrue();
+
+      button('Reintentar').click();
+      await fixture.whenStable();
+      expect(el.textContent).not.toContain('No pudimos cargar');
+      expect(el.textContent).toContain('300');
+      expect(button('Editar').disabled).toBeFalse();
+    });
+  }
 });

@@ -16,7 +16,10 @@ export class UserUiService {
 
   /** Without a section: the list of sections on a phone, Mis datos on a computer. */
   openProfile(section?: MyProfileSectionId): void {
-    void this.router.navigate(myProfileCommands(this.router.url, section));
+    const commands = myProfileCommands(this.router.url, section);
+    // Already in «Mi perfil»: it is a change of section, not one more step for «Atrás».
+    const replaceUrl = this.router.url.startsWith(myProfileCommands(this.router.url).join('/'));
+    void this.router.navigate(commands, { replaceUrl });
   }
 
   /**

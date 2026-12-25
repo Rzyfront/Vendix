@@ -1,7 +1,7 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Actions } from '@ngrx/effects';
-import { Subject, of } from 'rxjs';
+import { Observable, Subject, of, throwError } from 'rxjs';
 
 import { AuthService } from '../../../core/services/auth.service';
 import { ThemeService } from '../../../core/services/theme.service';
@@ -29,6 +29,8 @@ describe('QUI-1394 · «Apariencia» de Mi perfil', () => {
     },
   };
   let updateUserSettings: jasmine.Spy;
+  let getSettings: jasmine.Spy<() => Observable<unknown>>;
+  let setDefaultPanelUi: jasmine.Spy;
   let theme: jasmine.SpyObj<ThemeService>;
   let actions: Subject<unknown>;
 
@@ -38,7 +40,12 @@ describe('QUI-1394 · «Apariencia» de Mi perfil', () => {
     vex = false,
     defaults = {} as Record<string, boolean>,
     storeModules = {} as Record<string, boolean>,
+    firstRead = null as Observable<unknown> | null,
   } = {}) {
+    const read = of({ data: { ...stored, default_panel_ui: { STORE_ADMIN: defaults } } });
+    getSettings = jasmine.createSpy('getSettings').and.returnValue(read);
+    if (firstRead) getSettings.and.returnValues(firstRead, read);
+    setDefaultPanelUi = jasmine.createSpy('setDefaultPanelUi');
     updateUserSettings = jasmine.createSpy('updateUserSettings');
     actions = new Subject();
     theme = jasmine.createSpyObj('ThemeService', {
@@ -53,7 +60,7 @@ describe('QUI-1394 · «Apariencia» de Mi perfil', () => {
       providers: [
         provideZonelessChangeDetection(),
         { provide: Actions, useFactory: () => new Actions(actions as never) },
-        { provide: AuthService, useValue: { getSettings: () => of({ data: { ...stored, default_panel_ui: { STORE_ADMIN: defaults } } }) } },
+        { provide: AuthService, useValue: { getSettings } },
         {
           provide: AuthFacade,
           useValue: {
@@ -62,7 +69,7 @@ describe('QUI-1394 · «Apariencia» de Mi perfil', () => {
             userSettings: signal({ app_type: appType }),
             userIndustries: signal([]),
             storeSettings: signal({ panel_ui: { STORE_ADMIN: storeModules } }),
-            setDefaultPanelUi: () => undefined,
+            setDefaultPanelUi,
             updateUserSettings,
           },
         },
@@ -159,6 +166,49 @@ describe('QUI-1394 · «Apariencia» de Mi perfil', () => {
     expect(page.hasUnsavedChanges()).toBeTrue();
     expect(button('Guardar cambios')!.disabled).toBeFalse();
   });
+
+  // El servidor responde HTTP 200 con `success: false` si falla por dentro.
+  const failures: [string, Observable<unknown>][] = [
+    ['HTTP 200 con success: false', of({ success: false, message: 'x', data: null })],
+    ['error de red', throwError(() => new Error('x'))],
+  ];
+  for (const [name, failure] of failures) {
+    it(`si no se pueden leer las preferencias (${name}), ofrece reintentar y no deja guardar`, async () => {
+      const { fixture, page, el, button } = await setup({ owner: true, firstRead: failure });
+      expect(el.textContent).toContain('No pudimos cargar tus preferencias.');
+      expect(button('Guardar cambios')).toBeUndefined();
+      expect(el.querySelector('app-my-profile-modules')).toBeNull();
+      expect(setDefaultPanelUi).not.toHaveBeenCalled();
+
+      button('Reintentar')!.click();
+      await fixture.whenStable();
+      expect(el.textContent).not.toContain('No pudimos cargar');
+      expect(el.querySelector('[data-testid="theme-mode-dark"]')!.getAttribute('aria-pressed')).toBe('true');
+      expect(page.hasUnsavedChanges()).toBeFalse();
+    });
+
+    it(`si falla la lectura al guardar (${name}), no guarda nada y conserva lo elegido`, async () => {
+      const { fixture, page, el, pick, button } = await setup({ owner: true });
+      await pick('theme-mode-light');
+      const works = getSettings();
+      getSettings.and.returnValue(failure);
+      button('Guardar cambios')!.click();
+      await fixture.whenStable();
+      expect(updateUserSettings).not.toHaveBeenCalled();
+      expect(el.querySelector('[role="alert"]')!.textContent).toContain('No pudimos cargar tus preferencias.');
+      expect(page.hasUnsavedChanges()).toBeTrue();
+      expect(el.querySelector('[data-testid="theme-mode-light"]')!.getAttribute('aria-pressed')).toBe('true');
+
+      getSettings.and.returnValue(works);
+      button('Reintentar')!.click();
+      await fixture.whenStable();
+      const { config } = updateUserSettings.calls.mostRecent().args[0];
+      expect(config.preferences.theme_mode).toBe('light');
+      expect(config.preferences.agenda_show_cancelled).toEqual({ calendario: true });
+      expect(config.panel_ui.STORE_ADMIN.pos).toBeTrue();
+      expect(el.querySelector('[role="alert"]')).toBeNull();
+    });
+  }
 
   it('el tamaño cambiado desde la foto no se pisa al guardar el tema', async () => {
     const { scale, pick, button } = await setup();

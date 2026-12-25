@@ -8,7 +8,7 @@ import {
 } from '@angular/forms';
 import { AuthService } from '../../../core/services/auth.service';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
-import { finalize } from 'rxjs';
+import { finalize, map } from 'rxjs';
 import { ButtonComponent } from '../button/button.component';
 import { InputComponent } from '../input/input.component';
 import {
@@ -70,25 +70,32 @@ import {
             class="w-full sm:w-auto"
             variant="primary"
             [fullWidth]="true"
-            [disabled]="!userInfo()"
+            [disabled]="!userInfo() || failed()"
             (clicked)="enableEditMode()"
           >
             Editar
           </app-button>
         </div>
-        <dl class="grid border-t border-border sm:grid-cols-2">
-          @for (row of rows(); track row.label) {
-            <div class="flex min-w-0 items-start gap-3 px-4 py-3 md:px-6">
-              <app-icon [name]="row.icon" [size]="18" class="mt-0.5 shrink-0 text-text-secondary"></app-icon>
-              <div class="min-w-0">
-                <dt class="text-xs text-text-secondary">{{ row.label }}</dt>
-                <dd class="break-words text-sm" [class]="row.value ? 'text-text-primary' : 'text-text-secondary'">
-                  {{ row.value || 'Sin registrar' }}
-                </dd>
+        @if (failed()) {
+          <div class="flex flex-wrap items-center gap-3 border-t border-border p-4 md:px-6" role="alert">
+            <p class="min-w-0 flex-1 text-sm text-text-primary">No pudimos cargar tus datos.</p>
+            <app-button variant="outline" size="sm" [loading]="loading()" (clicked)="loadProfile()">Reintentar</app-button>
+          </div>
+        } @else {
+          <dl class="grid border-t border-border sm:grid-cols-2">
+            @for (row of rows(); track row.label) {
+              <div class="flex min-w-0 items-start gap-3 px-4 py-3 md:px-6">
+                <app-icon [name]="row.icon" [size]="18" class="mt-0.5 shrink-0 text-text-secondary"></app-icon>
+                <div class="min-w-0">
+                  <dt class="text-xs text-text-secondary">{{ row.label }}</dt>
+                  <dd class="break-words text-sm" [class]="row.value ? 'text-text-primary' : 'text-text-secondary'">
+                    {{ row.value || 'Sin registrar' }}
+                  </dd>
+                </div>
               </div>
-            </div>
-          }
-        </dl>
+            }
+          </dl>
+        }
       </div>
     } @else {
       <form
@@ -281,6 +288,8 @@ export class MyProfileDataComponent implements OnInit {
   profileForm: FormGroup;
 
   readonly loading = signal(false);
+  /** The last read failed: what is missing is unknown, so nothing is edited over it. */
+  protected readonly failed = signal(false);
   readonly saving = signal(false);
   readonly isInitialLoad = signal(true); // Flag to track initial profile load
 
@@ -544,6 +553,11 @@ export class MyProfileDataComponent implements OnInit {
     this.authService
       .getProfile()
       .pipe(
+        map((response) => {
+          // The server answers HTTP 200 with `success: false` when it fails.
+          if (response?.success === false) throw new Error(this.messageOf(response) ?? undefined);
+          return response;
+        }),
         finalize(() => {
           this.loading.set(false);
           this.isInitialLoad.set(false); // Mark initial load as complete
@@ -551,11 +565,13 @@ export class MyProfileDataComponent implements OnInit {
       )
       .pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
         next: (response) => {
+          this.failed.set(false);
           const userData = response.data || response.user || response;
           this.updateLocalUserInfo(userData);
         },
         error: (err) => {
           console.error('Error loading profile:', err);
+          this.failed.set(true);
 
           // Durante carga inicial, no mostrar toasts para evitar molestar al usuario al cargar la página
           if (this.isInitialLoad()) {

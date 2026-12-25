@@ -9,6 +9,7 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Actions, ofType } from '@ngrx/effects';
+import { Observable, map } from 'rxjs';
 
 import { AuthService } from '../../../core/services/auth.service';
 import { ThemeService } from '../../../core/services/theme.service';
@@ -25,7 +26,6 @@ import { StoreSettingsFacade } from '../../../core/store/store-settings/store-se
 import { ButtonComponent } from '../button/button.component';
 import { IconComponent } from '../icon/icon.component';
 import { SpinnerComponent } from '../spinner/spinner.component';
-import { ToastService } from '../toast/toast.service';
 import {
   MyProfileModulesComponent,
   UserConfig,
@@ -183,13 +183,18 @@ function themeOf(config: UserConfig | null | undefined): Theme {
         }
 
         <div
-          class="sticky bottom-0 z-10 flex justify-end gap-2 rounded-2xl border border-border bg-surface p-3 shadow-sm"
+          class="sticky bottom-0 z-10 flex flex-wrap items-center justify-end gap-2 rounded-2xl border border-border bg-surface p-3 shadow-sm"
         >
+          @if (saveFailed()) {
+            <p class="min-w-0 flex-1 basis-60 text-sm text-text-primary" role="alert">
+              No pudimos cargar tus preferencias. Lo que elegiste sigue aquí, sin guardar.
+            </p>
+          }
           @if (hasUnsavedChanges()) {
             <app-button variant="outline" [disabled]="saving()" (clicked)="discard()">Descartar</app-button>
           }
           <app-button variant="primary" [loading]="saving()" [disabled]="!canSave()" (clicked)="save()">
-            Guardar cambios
+            {{ saveFailed() ? 'Reintentar' : 'Guardar cambios' }}
           </app-button>
         </div>
       </div>
@@ -205,7 +210,6 @@ export class MyProfileAppearanceComponent {
   private readonly storeSettings = inject(StoreSettingsFacade);
   private readonly themeService = inject(ThemeService);
   private readonly uiScaleService = inject(UiScaleService);
-  private readonly toast = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
 
   protected readonly modes = MODES;
@@ -220,6 +224,8 @@ export class MyProfileAppearanceComponent {
   /** `null` until they are read. */
   protected readonly settings = signal<UserSettingsView | null>(null);
   protected readonly failed = signal(false);
+  /** The read before saving failed: nothing was sent, what was chosen stays. */
+  protected readonly saveFailed = signal(false);
   protected readonly saving = signal(false);
   /** The save already left: closing the page no longer loses it. */
   private readonly sent = signal(false);
@@ -293,23 +299,30 @@ export class MyProfileAppearanceComponent {
     return !this.sent() && (this.themeDirty() || this.scaleDirty() || !!this.modules()?.dirty());
   }
 
+  /** The server answers HTTP 200 with `success: false` when it fails. */
+  private readSettings(): Observable<UserSettingsView> {
+    return this.authService.getSettings().pipe(
+      map((response) => {
+        if (response?.success === false) throw new Error(response.message);
+        return response.data || response;
+      }),
+      takeUntilDestroyed(this.destroyRef),
+    );
+  }
+
   protected load(): void {
     this.failed.set(false);
-    this.authService
-      .getSettings()
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (response) => {
-          const settings: UserSettingsView = response.data || response;
-          if (settings.default_panel_ui) {
-            this.authFacade.setDefaultPanelUi(settings.default_panel_ui);
-          }
-          this.settings.set(settings);
-          this.savedScale.set(normalizeUiScale(settings.config?.preferences?.['ui_scale']));
-          this.theme.set(this.savedTheme());
-        },
-        error: () => this.failed.set(true),
-      });
+    this.readSettings().subscribe({
+      next: (settings) => {
+        if (settings.default_panel_ui) {
+          this.authFacade.setDefaultPanelUi(settings.default_panel_ui);
+        }
+        this.settings.set(settings);
+        this.savedScale.set(normalizeUiScale(settings.config?.preferences?.['ui_scale']));
+        this.theme.set(this.savedTheme());
+      },
+      error: () => this.failed.set(true),
+    });
   }
 
   protected selectMode(mode: ThemeMode): void {
@@ -328,6 +341,7 @@ export class MyProfileAppearanceComponent {
   }
 
   protected discard(): void {
+    this.saveFailed.set(false);
     if (this.scaleDirty()) this.uiScaleService.cancelPreview();
     this.pickedScale.set(null);
     this.theme.set(this.savedTheme());
@@ -339,34 +353,32 @@ export class MyProfileAppearanceComponent {
   save(): void {
     if (this.saving()) return;
     this.saving.set(true);
+    this.saveFailed.set(false);
     // `PUT auth/settings` replaces the whole `config`: it goes over a fresh one.
-    this.authService
-      .getSettings()
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (response) => {
-          const config: UserConfig = (response.data || response).config ?? {};
-          const merged: UserConfig = {
-            ...config,
-            preferences: {
-              ...config.preferences,
-              language: config.preferences?.['language'] ?? 'es',
-              theme_mode: this.theme().mode,
-              theme: this.theme().style,
-              ui_scale: this.scaleDirty()
-                ? this.uiScale()
-                : normalizeUiScale(config.preferences?.['ui_scale']),
-            },
-          };
-          const next = this.modules()?.mergeInto(merged) ?? merged;
-          this.sent.set(true);
-          this.authFacade.updateUserSettings({ config: next });
-        },
-        error: () => {
-          this.saving.set(false);
-          this.toast.error('No se pudieron guardar los cambios. Intenta de nuevo.');
-        },
-      });
+    this.readSettings().subscribe({
+      next: (settings) => {
+        const config: UserConfig = settings.config ?? {};
+        const merged: UserConfig = {
+          ...config,
+          preferences: {
+            ...config.preferences,
+            language: config.preferences?.['language'] ?? 'es',
+            theme_mode: this.theme().mode,
+            theme: this.theme().style,
+            ui_scale: this.scaleDirty()
+              ? this.uiScale()
+              : normalizeUiScale(config.preferences?.['ui_scale']),
+          },
+        };
+        const next = this.modules()?.mergeInto(merged) ?? merged;
+        this.sent.set(true);
+        this.authFacade.updateUserSettings({ config: next });
+      },
+      error: () => {
+        this.saving.set(false);
+        this.saveFailed.set(true);
+      },
+    });
   }
 
   /** `silent`: another preference was stored meanwhile (size of the photo menu). */
