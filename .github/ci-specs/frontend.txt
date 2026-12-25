@@ -484,6 +484,7 @@
 **/restaurant-ops/kds/utils/kds-voice.util.spec.ts
 **/restaurant-ops/kds/utils/order-item-service-state.util.spec.ts
 **/restaurant-ops/menus/pages/menu-builder-page/menu-builder-page.component.spec.ts
+**/restaurant-ops/menus/pages/menus-list-page/menus-list-page.component.spec.ts
 **/restaurant-ops/production/components/production-day-supplies/production-day-supplies.component.spec.ts
 **/restaurant-ops/production/components/production-order-detail/production-order-detail.component.spec.ts
 **/restaurant-ops/production/components/production-sale-lines/production-sale-lines.component.spec.ts
@@ -606,6 +607,7 @@
 **/shared/directives/app-image.directive.spec.ts
 **/shared/directives/background-image.directive.spec.ts
 **/shared/directives/currency-input.directive.spec.ts
+**/shared/directives/no-pull-refresh-zones.spec.ts
 **/shared/directives/pull-to-refresh.directive.spec.ts
 **/shared/official-fiscal/official-fiscal.model.spec.ts
 **/shared/pipes/currency/currency.pipe.spec.ts

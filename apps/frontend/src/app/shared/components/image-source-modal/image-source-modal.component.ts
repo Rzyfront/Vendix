@@ -385,6 +385,7 @@ const PNG_FALLBACK_MAX_SIDE = 2048;
                    la imagen. Así el usuario ve que el fondo es transparente. -->
               <div
                 #cropWrapper
+                data-no-pull-refresh
                 class="crop-checkerboard relative inline-block max-w-full"
                 style="touch-action: none;"
               >
