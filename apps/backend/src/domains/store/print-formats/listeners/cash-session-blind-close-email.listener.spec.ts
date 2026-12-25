@@ -392,7 +392,7 @@ describe('CashSessionBlindCloseEmailListener (QUI-1171)', () => {
     await listener.handle(EVENT);
     expect(sendEmail).toHaveBeenCalledTimes(1);
     // Queda anotado antes de salir: el repaso no se lo repite a los dueños.
-    expect(executeRaw.mock.calls[0].slice(1)).toEqual([77, 10]);
+    expect(executeRaw.mock.calls[0][0].values).toEqual([77, 10]);
     expect(executeRaw.mock.invocationCallOrder[0]).toBeLessThan(sendEmail.mock.invocationCallOrder[0]);
     const known = setup();
     await known.listener.handle(EVENT);

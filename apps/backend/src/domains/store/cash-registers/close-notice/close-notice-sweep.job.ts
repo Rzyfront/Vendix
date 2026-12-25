@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
+import { Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { NoticeDeliveriesService } from '../../notifications/external/notice-deliveries.service';
 import { findOwnerEmails } from '../sessions/owner-emails';
@@ -69,7 +70,7 @@ export class CloseNoticeSweepJob {
 
   /** Cierres de las últimas 24 horas sin envíos; 3 minutos de margen para el aviso normal. */
   missed(): Promise<MissedClose[]> {
-    return this.prisma.$queryRaw<MissedClose[]>`
+    return this.prisma.$queryRaw<MissedClose[]>(Prisma.sql`
       SELECT s.id, s.store_id, st.organization_id, s.closed_at,
         COALESCE((s.summary->'close_notice'->>'blind_close')::boolean, true) AS blind_close,
         COALESCE((s.summary->'close_notice'->>'owners_emailed')::boolean, false) AS owners_emailed
@@ -92,6 +93,6 @@ export class CloseNoticeSweepJob {
           SELECT 1 FROM notice_recipient_deliveries d
           WHERE d.store_id = s.store_id AND d.flow_key = f.flow_key AND d.source_id = s.id
         )
-      ORDER BY s.closed_at`;
+      ORDER BY s.closed_at`);
   }
 }
