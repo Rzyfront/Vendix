@@ -30,8 +30,8 @@ describe('«Ítem libre» del POS: textos de mostrador', () => {
   const everything = (fixture: ComponentFixture<unknown>): string => {
     fixture.detectChanges();
     const root = fixture.nativeElement as HTMLElement;
-    const attrs = Array.from(root.querySelectorAll('[placeholder],[title]')).map(
-      (el) => `${el.getAttribute('placeholder') ?? ''} ${el.getAttribute('title') ?? ''}`,
+    const attrs = Array.from(root.querySelectorAll('[placeholder],[title],[aria-label]')).map((el) =>
+      ['placeholder', 'title', 'aria-label'].map((name) => el.getAttribute(name) ?? '').join(' '),
     );
     return `${root.textContent} ${attrs.join(' ')}`.replace(/\s+/g, ' ');
   };
@@ -72,6 +72,21 @@ describe('«Ítem libre» del POS: textos de mostrador', () => {
     ]) {
       expect(text).toContain(expected);
     }
+  });
+
+  it('el botón de otro impuesto dice «ítem» en la caja y «línea» en facturación', () => {
+    const labelWith = (counterSale: boolean) => {
+      const fixture = TestBed.createComponent(InvoiceCustomItemModalComponent);
+      fixture.componentRef.setInput('open', true);
+      fixture.componentRef.setInput('counterSale', counterSale);
+      fixture.detectChanges();
+      fixture.componentInstance.form.patchValue({
+        taxes: [{ tax_rate_id: 4, rate: 19, name: 'IVA 19%', tax_type: 'iva', is_inclusive: false }],
+      });
+      return everything(fixture);
+    };
+    expect(labelWith(true)).toContain('Agregar otro impuesto a este ítem');
+    expect(labelWith(false)).toContain('Agregar otro impuesto a esta línea');
   });
 
   it('entrega el mismo ítem, con el mismo precio e impuesto', () => {

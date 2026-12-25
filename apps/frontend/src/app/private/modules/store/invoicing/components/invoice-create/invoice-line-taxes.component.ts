@@ -192,7 +192,11 @@ const AIU_OUT_OF_BASE_NOTICE: Readonly<Record<AiuBucket, string>> = {
             "
             [disabled]="isDisabled()"
             [title]="triggerHint()"
-            aria-label="Agregar otro impuesto a esta línea"
+            [attr.aria-label]="
+              counterSale()
+                ? 'Agregar otro impuesto a este ítem'
+                : 'Agregar otro impuesto a esta línea'
+            "
             (click)="togglePanel($event)"
           >
             <app-icon name="plus" [size]="14" />
