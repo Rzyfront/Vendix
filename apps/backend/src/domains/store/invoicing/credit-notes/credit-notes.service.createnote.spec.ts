@@ -453,7 +453,10 @@ describe('CreditNotesService — createNote extremo a extremo (F-INC6)', () => {
         h.prisma.order_items.findMany.mockResolvedValue([
           { id: 11, product_id: 5, product_variant_id: null, product_name: 'Camisa', quantity: 10 },
         ]);
-        Object.assign(h.prisma, { credit_note_refund_items: { createMany: jest.fn() } });
+        Object.assign(h.prisma, {
+          credit_note_refund_items: { createMany: jest.fn() },
+          dispatch_route_stops: { findMany: jest.fn(async () => []) },
+        });
         const guided = () => h.service.createCreditNote({
           related_invoice_id: PARENT_ID, refund_id: 31, reason: 'Devolución',
         } as unknown as CreateCreditNoteDto);

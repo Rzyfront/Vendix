@@ -268,11 +268,13 @@ describeDestructiveE2E('Entregas parciales facturadas contra Postgres real (QUI-
     };
   }
 
-  /** Lo que hace `createNote`: guardar la nota y ligarla, en una transacción. */
+  /** Lo que hace `createNote`: bloquear, guardar la nota y ligarla, en una transacción. */
   const createNote = (s: Sale, status: 'draft' | 'accepted' = 'draft') =>
     asStaff(s, () =>
       db.$transaction(async (tx) => {
         sequence += 1;
+        await tx.$queryRaw`SELECT id FROM dispatch_notes WHERE id = ${s.returnId} FOR UPDATE`;
+        await tx.$queryRaw`SELECT id FROM orders WHERE id = ${s.orderId} FOR UPDATE`;
         const note = await tx.invoices.create({
           data: {
             organization_id: organizationId,

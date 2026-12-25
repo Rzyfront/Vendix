@@ -572,13 +572,21 @@ export async function hasFreeReplacement(
  * una nota guiada por él las descontaría dos veces. `whole` = lo cubre todo.
  */
 export async function returnNoteOfRefund(
-  prisma: StorePrismaService,
+  prisma: Pick<
+    Prisma.TransactionClient,
+    'dispatch_route_stops' | 'orders' | 'order_items' | 'refunds'
+  >,
   refund: {
     id: number;
     order_id: number;
     refund_items: ReadonlyArray<{ order_item_id: number; quantity: unknown }>;
   },
-): Promise<{ id: number; invoice_number: string; status: string; whole: boolean } | null> {
+): Promise<{
+  id: number;
+  invoice_number: string | null;
+  status: string;
+  whole: boolean;
+} | null> {
   const rows = refund.refund_items.filter((row) => Number(row.quantity) > 0);
   if (rows.length === 0) return null;
   const noted = await prisma.dispatch_route_stops.findMany({
@@ -654,7 +662,7 @@ export async function returnNoteOfRefund(
     list
       .filter((row) => row.order_item_id === id)
       .reduce((total, row) => total + Number(row.quantity), 0);
-  type LinkedNote = { id: number; invoice_number: string; status: string };
+  type LinkedNote = { id: number; invoice_number: string | null; status: string };
   let note: LinkedNote | null = null;
   let whole = true;
   for (const line_id of new Set(rows.map((row) => row.order_item_id))) {

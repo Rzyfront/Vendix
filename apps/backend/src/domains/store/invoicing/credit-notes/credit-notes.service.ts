@@ -305,7 +305,7 @@ export class CreditNotesService {
   }
 
   /**
-   * Con la devolución bloqueada: dos toques o dos equipos no dejan dos notas, ni
+   * Con la devolución ya bloqueada por `createNote`: dos toques o dos equipos no dejan dos notas, ni
    * una nota y una reposición sin cobro.
    */
   private async linkUndeliveredReturn(
@@ -315,11 +315,6 @@ export class CreditNotesService {
     store_id: number,
     user_id: number | undefined,
   ): Promise<void> {
-    await tx.$queryRaw`
-      SELECT id FROM dispatch_notes
-      WHERE id = ${return_id} AND store_id = ${store_id}
-      FOR UPDATE
-    `;
     const live = await tx.dispatch_return_resolutions.findFirst({
       where: {
         return_dispatch_note_id: return_id,
@@ -940,11 +935,15 @@ export class CreditNotesService {
     try {
       const note = await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
         await consumeApproval(tx, gate);
+        // QUI-1383: la devolución antes que la orden, igual que la reposición.
+        if (creditDto.return_dispatch_note_id !== undefined) {
+          await tx.$queryRaw`SELECT id FROM dispatch_notes WHERE id = ${creditDto.return_dispatch_note_id} AND store_id = ${note_store_id} FOR UPDATE`;
+        }
         // Two notes (or a note and a refund) of the same order at once: checked
         // again with the order locked, the same row every refund locks.
         if (related_invoice.order_id != null && (refund_link || creditDto.refund_answers)) {
           await tx.$queryRaw`SELECT id FROM orders WHERE id = ${related_invoice.order_id} AND store_id = ${note_store_id} FOR UPDATE`;
-          if (refund_link) await this.assertRefundWithoutNote(tx, refund_link.refund.id);
+          if (refund_link) await this.assertRefundWithoutNote(tx, refund_link.refund_snapshot);
         }
         const refund_answers = await readAnswers(tx);
         const created = await tx.invoices.create({
@@ -1196,20 +1195,7 @@ export class CreditNotesService {
       });
     }
 
-    await this.assertRefundWithoutNote(
-      this.prisma as unknown as Prisma.TransactionClient,
-      refund.id,
-    );
-
-    // QUI-1383: so does the note of a partial delivery, for the units it noted.
-    const return_note = await returnNoteOfRefund(this.prisma, refund);
-    if (return_note) {
-      throw new VendixHttpException(ErrorCodes.INVOICING_RETURN_NOTE_003, undefined, {
-        refund_id: refund.id,
-        credit_note_id: return_note.id,
-        credit_note_status: return_note.status,
-      });
-    }
+    await this.assertRefundWithoutNote(this.prisma as unknown as Prisma.TransactionClient, refund);
 
     if (billsOrderLines(related_invoice)) {
       await assertRefundBilledInInvoice(
@@ -1269,9 +1255,10 @@ export class CreditNotesService {
 
   /** No live credit note documents this refund, neither its own nor a hand-made one. */
   private async assertRefundWithoutNote(
-    client: Pick<Prisma.TransactionClient, 'invoices'>,
-    refund_id: number,
+    client: Prisma.TransactionClient,
+    refund: Parameters<typeof returnNoteOfRefund>[1],
   ): Promise<void> {
+    const refund_id = refund.id;
     const live_link = await client.invoices.findFirst({
       where: {
         refund_id,
@@ -1302,6 +1289,16 @@ export class CreditNotesService {
         refund_id,
         credit_note_id: included_in.id,
         credit_note_status: included_in.status,
+      });
+    }
+
+    // QUI-1383: nor the note of a partial delivery, for the units it noted.
+    const return_note = await returnNoteOfRefund(client, refund);
+    if (return_note) {
+      throw new VendixHttpException(ErrorCodes.INVOICING_RETURN_NOTE_003, undefined, {
+        refund_id,
+        credit_note_id: return_note.id,
+        credit_note_status: return_note.status,
       });
     }
   }

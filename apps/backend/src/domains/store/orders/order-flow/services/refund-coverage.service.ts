@@ -358,7 +358,7 @@ export class RefundCoverageService {
     const pending: PendingRefund[] = [];
     for (const row of uncovered) {
       const refund = refunds.find((item) => item.id === row.refund_id)!;
-      const note = await returnNoteOfRefund(this.prisma, { ...refund, order_id });
+      const note = await returnNoteOfRefund(this.prisma as unknown as Prisma.TransactionClient, { ...refund, order_id });
       if (!note?.whole) pending.push(row);
     }
     const fe_notice = fe ? this.buildFeNotice(fe, pending) : null;
