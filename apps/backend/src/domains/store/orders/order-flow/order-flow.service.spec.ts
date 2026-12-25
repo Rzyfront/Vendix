@@ -83,17 +83,14 @@ describe('OrderFlowService.payOrder — reserva del draft tras el claim POS (E.2
       },
       stock_reservations: {
         findFirst: jest.fn(async () => reservations.find((row) => row.status === 'active') ?? null),
-        // Step 4 (no-overselling-stock-guard-plan): promoteDraftToCreated now
-        // aggregates already-active quantity per identity instead of an
-        // existence-only check. This fixture's single line always demands 2
-        // (item.quantity); an existing active row is treated as covering the
-        // full demand, matching the old existence-based dedup semantics this
-        // harness's tests already assume.
-        aggregate: jest.fn(async () => ({
-          _sum: {
-            quantity: reservations.some((row) => row.status === 'active') ? 2 : 0,
-          },
-        })),
+        // promoteDraftToCreated reads the order's own active rows once. This
+        // fixture's single line always demands 2 (item.quantity); an existing
+        // active row is treated as covering the full demand.
+        findMany: jest.fn(async () =>
+          reservations.some((row) => row.status === 'active')
+            ? [{ product_id: 701, product_variant_id: null, quantity: 2 }]
+            : [],
+        ),
       },
       payments: paymentsMock,
     };
@@ -613,7 +610,7 @@ describe('OrderFlowService.payOrder — reserva del draft tras el claim POS (E.2
           products: { id: 701, name: 'MODELO', track_inventory: true, product_type: 'physical' } },
       ],
     });
-    h.tx.stock_reservations.aggregate.mockResolvedValueOnce({ _sum: { quantity: 2 } });
+    h.tx.stock_reservations.findMany.mockResolvedValueOnce([{ product_id: 701, product_variant_id: null, quantity: 2 }]);
     const validator = {
       assertLinesAvailable: jest.fn().mockResolvedValue([]),
       // docs/plans/no-overselling-stock-guard-plan.md step 9 — strict
@@ -861,7 +858,7 @@ describe('OrderFlowService.payOrder — reserva del draft tras el claim POS (E.2
         })),
         update: jest.fn(async ({ data }: any) => ({ id: 1, state: data.state })),
       },
-      stock_reservations: { aggregate: jest.fn(async () => ({ _sum: { quantity: 0 } })) },
+      stock_reservations: { findMany: jest.fn(async () => []) },
     };
     const prisma: any = { $transaction: jest.fn(async (cb: any) => cb(tx)) };
     const stockLevelManager: any = {
@@ -7394,7 +7391,7 @@ describe('OrderFlowService — gate de caja para cobros (CASH_SESSION_REQUIRED_0
 
     expect(error).toBeInstanceOf(VendixHttpException);
     expect(error.errorCode).toBe('CASH_SESSION_REQUIRED_001');
-    expect(sessions.assertSessionForSales).toHaveBeenCalledWith(USER_B);
+    expect(sessions.assertSessionForSales).toHaveBeenCalledWith(USER_B, undefined);
     // El gate es lo primero: ni el probe de envío, ni el claim (la orden no
     // queda varada en `processing`), ni pagos, ni transacciones.
     expect(prismaMock.orders.findFirst).not.toHaveBeenCalled();
@@ -8030,10 +8027,10 @@ describe('OrderFlowService.payOrder — cobro multimétodo de contado (Paso 3)',
     // del pago se enlaza al movimiento antes del commit.
     expect(h.cashMovement).toHaveBeenCalledTimes(2);
     expect(h.cashMovement).toHaveBeenNthCalledWith(
-      1, 4, 1, 20000, 'cash', undefined, h.prismaMock, undefined, 'DIRECT',
+      1, 4, 1, 20000, 'cash', undefined, h.prismaMock, undefined, 'DIRECT', undefined
     );
     expect(h.cashMovement).toHaveBeenNthCalledWith(
-      2, 4, 1, 80000, 'bank_transfer', undefined, h.prismaMock, undefined, 'DIRECT',
+      2, 4, 1, 80000, 'bank_transfer', undefined, h.prismaMock, undefined, 'DIRECT', undefined
     );
 
     // Orden saldada: Σ = total ⇒ finished con saldo 0.
@@ -8221,7 +8218,7 @@ describe('OrderFlowService.payOrder — cobro multimétodo de contado (Paso 3)',
       h.prismaMock.store_payment_methods.findMany,
     ).not.toHaveBeenCalled();
     expect(h.cashMovement).toHaveBeenCalledTimes(1);
-    expect(h.cashMovement).toHaveBeenCalledWith(4, 1, 100000, 'bank_transfer', undefined, h.prismaMock, undefined, 'DIRECT');
+    expect(h.cashMovement).toHaveBeenCalledWith(4, 1, 100000, 'bank_transfer', undefined, h.prismaMock, undefined, 'DIRECT', undefined);
     expect(result.payment).toEqual({ transaction_id: 'TXN-1', change: 0 });
     expect(result).not.toHaveProperty('payments');
 
@@ -9648,7 +9645,7 @@ describe('OrderFlowService.payOrder — registrar pago online manual (Fase 2 pas
       expect.anything(),
     );
     expect(h.cashMovement).toHaveBeenCalledTimes(1);
-    expect(h.cashMovement).toHaveBeenCalledWith(4, 1, GRAND, 'bank_transfer', undefined, h.prismaMock, undefined, 'DIRECT');
+    expect(h.cashMovement).toHaveBeenCalledWith(4, 1, GRAND, 'bank_transfer', undefined, h.prismaMock, undefined, 'DIRECT', undefined);
     expect(h.emitter.emitAsync).toHaveBeenCalledTimes(1);
     expect(h.emitter.emitAsync).toHaveBeenCalledWith(
       'payment.received',
@@ -9673,7 +9670,7 @@ describe('OrderFlowService.payOrder — registrar pago online manual (Fase 2 pas
       bank_account_id: null,
     });
     expectNoVoidOf51(h);
-    expect(h.cashMovement).toHaveBeenCalledWith(4, 1, GRAND, 'cash', undefined, h.prismaMock, undefined, 'DIRECT');
+    expect(h.cashMovement).toHaveBeenCalledWith(4, 1, GRAND, 'cash', undefined, h.prismaMock, undefined, 'DIRECT', undefined);
     expect(h.emitter.emitAsync).toHaveBeenCalledWith(
       'payment.received',
       expect.objectContaining({ payment_id: 51 }),
@@ -9725,7 +9722,7 @@ describe('OrderFlowService.payOrder — registrar pago online manual (Fase 2 pas
         data: expect.objectContaining({ state: 'pending_payment' }),
       }),
     );
-    expect(h.cashMovement).toHaveBeenCalledWith(4, 1, 60000, 'bank_transfer', undefined, h.prismaMock, undefined, 'DIRECT');
+    expect(h.cashMovement).toHaveBeenCalledWith(4, 1, 60000, 'bank_transfer', undefined, h.prismaMock, undefined, 'DIRECT', undefined);
     expect(h.emitter.emitAsync).toHaveBeenCalledWith(
       'payment.received',
       expect.objectContaining({ payment_id: 51 }),
@@ -9769,8 +9766,8 @@ describe('OrderFlowService.payOrder — registrar pago online manual (Fase 2 pas
     expect(result.payments).toHaveLength(2);
     expect(result.payments[0]).toEqual(expect.objectContaining({ id: 51 }));
     expect(h.cashMovement).toHaveBeenCalledTimes(2);
-    expect(h.cashMovement).toHaveBeenNthCalledWith(1, 4, 1, 40000, 'bank_transfer', undefined, h.prismaMock, undefined, 'DIRECT');
-    expect(h.cashMovement).toHaveBeenNthCalledWith(2, 4, 1, 20000, 'cash', undefined, h.prismaMock, undefined, 'DIRECT');
+    expect(h.cashMovement).toHaveBeenNthCalledWith(1, 4, 1, 40000, 'bank_transfer', undefined, h.prismaMock, undefined, 'DIRECT', undefined);
+    expect(h.cashMovement).toHaveBeenNthCalledWith(2, 4, 1, 20000, 'cash', undefined, h.prismaMock, undefined, 'DIRECT', undefined);
     const received = h.emitter.emitAsync.mock.calls
       .filter(([name]: any[]) => name === 'payment.received')
       .map(([, payload]: any[]) => payload.payment_id);
@@ -9843,7 +9840,7 @@ describe('OrderFlowService.payOrder — registrar pago online manual (Fase 2 pas
       data: expect.objectContaining({ state: 'cancelled' }),
     });
     expect(h.prismaMock.payments.findFirst).not.toHaveBeenCalled();
-    expect(h.cashMovement).toHaveBeenCalledWith(4, 1, GRAND, 'cash', undefined, h.prismaMock, undefined, 'DIRECT');
+    expect(h.cashMovement).toHaveBeenCalledWith(4, 1, GRAND, 'cash', undefined, h.prismaMock, undefined, 'DIRECT', undefined);
   });
 
   it('WhatsApp/contra entrega en pending_payment con remaining_balance > 0 → el parcial se respeta', async () => {
@@ -9881,7 +9878,7 @@ describe('OrderFlowService.payOrder — registrar pago online manual (Fase 2 pas
       data: expect.objectContaining({ total_paid: 30000, remaining_balance: 70000 }),
     });
     expect(h.updateOrderState).not.toHaveBeenCalled();
-    expect(h.cashMovement).toHaveBeenCalledWith(4, 1, 30000, 'cash', undefined, h.prismaMock, undefined, 'DIRECT');
+    expect(h.cashMovement).toHaveBeenCalledWith(4, 1, 30000, 'cash', undefined, h.prismaMock, undefined, 'DIRECT', undefined);
   });
 
   it('finish bloqueado tras confirmar en sitio → la fila 51 vuelve a pending intacta (no se anula)', async () => {
@@ -9968,7 +9965,7 @@ describe('OrderFlowService.payOrder — registrar pago online manual (Fase 2 pas
       }),
     });
     // En caja entra lo cobrado (100000), no lo recibido (120000).
-    expect(h.cashMovement).toHaveBeenCalledWith(4, 1, GRAND, 'cash', undefined, h.prismaMock, undefined, 'DIRECT');
+    expect(h.cashMovement).toHaveBeenCalledWith(4, 1, GRAND, 'cash', undefined, h.prismaMock, undefined, 'DIRECT', undefined);
     expect(h.updateOrderState).toHaveBeenCalledWith(
       1,
       'processing',

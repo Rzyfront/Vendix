@@ -1,8 +1,11 @@
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import type { RequestContext } from '../context/request-context.service';
 import type { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import { CUSTOMER_ROLE_NAME } from './vendix-user.util';
-import { buildActiveUserRolesWhere } from './role-scope.util';
+import {
+  activeUserRolesScopeSql,
+  buildActiveUserRolesWhere,
+} from './role-scope.util';
 
 /** Minimal Prisma surface the resolver needs (global or store client). */
 export interface UserRolesReader {
@@ -51,6 +54,111 @@ export function loadActiveUserRoles(
     where: buildActiveUserRolesWhere(userId, storeId),
     include: ROLES_WITH_PERMISSIONS,
   });
+}
+
+/** What the session needs of a permission row (`PermissionsGuard`). */
+export interface SessionPermission {
+  name: string;
+  path: string;
+  method: string;
+  status: string;
+}
+
+/** Role assignment as the session carries it: without its permission rows. */
+export interface SessionUserRole {
+  id: number;
+  user_id: number | null;
+  role_id: number | null;
+  store_id: number | null;
+  roles: {
+    id: number;
+    name: string;
+    description: string | null;
+    is_system_role: boolean;
+    organization_id: number | null;
+    store_id: number | null;
+    created_at: Date | null;
+    updated_at: Date | null;
+  } | null;
+}
+
+interface SessionRoleRow {
+  id: number;
+  user_id: number | null;
+  role_id: number | null;
+  store_id: number | null;
+  r_id: number | null;
+  r_name: string;
+  r_description: string | null;
+  r_is_system_role: boolean;
+  r_organization_id: number | null;
+  r_store_id: number | null;
+  r_created_at: Date | null;
+  r_updated_at: Date | null;
+  /** `[name, path, method, status]` per granted permission. */
+  permissions: Array<[string, string, string, string]> | null;
+}
+
+/** Global Prisma surface of {@link loadSessionAccess}. */
+export type SessionAccessReader = Pick<GlobalPrismaService, '$queryRaw'>;
+
+/**
+ * Roles and permissions of the session, in ONE query (QUI-1396). Same rows as
+ * {@link loadActiveUserRoles}, which runs on four chained queries and brings
+ * every column of hundreds of permission rows; this runs on every request.
+ *
+ * Always read from the database: removing a permission counts on the next
+ * request, so the result must never be cached between requests.
+ */
+export async function loadSessionAccess(
+  prisma: SessionAccessReader,
+  userId: number,
+  storeId: number | null,
+): Promise<{ userRoles: SessionUserRole[]; permissions: SessionPermission[] }> {
+  const rows = await prisma.$queryRaw<SessionRoleRow[]>(Prisma.sql`
+    SELECT ur.id, ur.user_id, ur.role_id, ur.store_id,
+           r.id AS r_id, r.name AS r_name, r.description AS r_description,
+           r.is_system_role AS r_is_system_role,
+           r.organization_id AS r_organization_id, r.store_id AS r_store_id,
+           r.created_at AS r_created_at, r.updated_at AS r_updated_at,
+           (SELECT json_agg(json_build_array(p.name, p.path, p.method, p.status) ORDER BY rp.id)
+              FROM role_permissions rp
+              JOIN permissions p ON p.id = rp.permission_id
+             WHERE rp.role_id = r.id) AS permissions
+      FROM user_roles ur
+      LEFT JOIN roles r ON r.id = ur.role_id
+     WHERE ${activeUserRolesScopeSql(userId, storeId)}
+     ORDER BY ur.id`);
+
+  return {
+    userRoles: rows.map((row) => ({
+      id: row.id,
+      user_id: row.user_id,
+      role_id: row.role_id,
+      store_id: row.store_id,
+      roles:
+        row.r_id === null
+          ? null
+          : {
+              id: row.r_id,
+              name: row.r_name,
+              description: row.r_description,
+              is_system_role: row.r_is_system_role,
+              organization_id: row.r_organization_id,
+              store_id: row.r_store_id,
+              created_at: row.r_created_at,
+              updated_at: row.r_updated_at,
+            },
+    })),
+    permissions: rows.flatMap((row) =>
+      (row.permissions ?? []).map(([name, path, method, status]) => ({
+        name,
+        path,
+        method,
+        status,
+      })),
+    ),
+  };
 }
 
 /**

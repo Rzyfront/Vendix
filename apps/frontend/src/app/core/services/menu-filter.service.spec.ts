@@ -769,11 +769,12 @@ describe('MenuFilterService.registerMenuTree — QUI-773 (orden registrado vs ca
 describe('MenuFilterService — QUI-1099 (carga en frío entra al primer módulo del menú lateral)', () => {
   let service: MenuFilterService;
   let warnSpy: jasmine.Spy;
+  const storeSettings = signal<any>(null);
 
   beforeEach(() => {
-    // Restaurante con Mesas y Órdenes activos: el menú lateral pone
-    // «Operaciones de Restaurante» antes que «Órdenes»; el catálogo de
-    // «Módulos del Panel» los pone al revés.
+    storeSettings.set(null);
+    // Restaurante con Mesas y Órdenes activos. Sin orden guardado, el menú
+    // lateral pone «Órdenes» antes que «Operaciones de Restaurante» (QUI-1392).
     const visible = new Set([
       'restaurant_ops',
       'restaurant_ops_tables',
@@ -784,7 +785,7 @@ describe('MenuFilterService — QUI-1099 (carga en frío entra al primer módulo
       fiscalScope: signal('STORE'),
       operatingScope: signal('STORE'),
       activeFiscalAreas: signal<string[]>([]),
-      storeSettings: signal<any>(null),
+      storeSettings,
       userIndustries: signal<string[]>(['restaurant']),
       userStoreType: signal<string | null>('physical'),
       currentAppPanelUi: signal<Record<string, boolean> | null>(null),
@@ -818,12 +819,19 @@ describe('MenuFilterService — QUI-1099 (carga en frío entra al primer módulo
   it('sin layout montado, el destino es el primer módulo visible del menú lateral, no el del catálogo', () => {
     const coldTarget = service.firstActiveModuleRoute(service.currentMenuTree());
 
-    expect(coldTarget).toBe('/admin/restaurant-ops/tables');
+    expect(coldTarget).toBe('/admin/orders/sales');
     // Mismo destino que da el sidebar real una vez montado.
     expect(coldTarget).toBe(
       service.firstActiveModuleRoute([...STORE_ADMIN_MENU_ITEMS]),
     );
     // Un caller que pasa un árbol vacío cae al mismo árbol del sidebar.
+    expect(service.firstActiveModuleRoute([])).toBe('/admin/orders/sales');
+  });
+
+  it('si la tienda sube Restaurante, el destino es el primer módulo de ese menú (QUI-1392)', () => {
+    storeSettings.set({
+      panel_order: { STORE_ADMIN: { modules: ['restaurant_ops', 'orders'], submodules: {} } },
+    });
     expect(service.firstActiveModuleRoute([])).toBe('/admin/restaurant-ops/tables');
   });
 
@@ -851,6 +859,7 @@ describe('MenuFilterService fiscal read fallback for received documents', () => 
   let settingsState: WritableSignal<Record<string, any>>;
   let panelUiState: WritableSignal<Record<string, boolean>>;
   let fiscalScope: WritableSignal<string>;
+  let userSettings: WritableSignal<any>;
   /** Moves the filter (organization$) and diagnose (fiscalScope) together. */
   const setScope = (scope: 'STORE' | 'ORGANIZATION') => {
     organization$.next({ operating_scope: scope, fiscal_scope: scope });
@@ -882,6 +891,7 @@ describe('MenuFilterService fiscal read fallback for received documents', () => 
     organization$ = new BehaviorSubject<Record<string, string>>({ operating_scope: 'STORE', fiscal_scope: 'ORGANIZATION' });
     fiscalScope = signal<string>('ORGANIZATION');
     settingsState = signal<Record<string, any>>({});
+    userSettings = signal<any>(null);
     panelUiState = signal<Record<string, boolean>>({ invoicing: true, accounting: true, fiscal_operations: true });
     const authFacade = {
       getVisibleModules$: () => visibleModules$.asObservable(),
@@ -889,7 +899,7 @@ describe('MenuFilterService fiscal read fallback for received documents', () => 
       userOrganization$: organization$.asObservable(), activeFiscalAreas$: activeAreas$.asObservable(),
       currentAppPanelUi$: panelUi$.asObservable(), userPermissions$: permissions$.asObservable(),
       fiscalScope, operatingScope: signal('STORE'), activeFiscalAreas: signal<string[]>([]),
-      storeSettings: settingsState, userIndustries: signal(['retail']), userStoreType: signal<string | null>('physical'),
+      storeSettings: settingsState, userSettings, userIndustries: signal(['retail']), userStoreType: signal<string | null>('physical'),
       currentAppPanelUi: panelUiState,
       storeHasPqrs: signal(false),
       hasPermission: (permission: string) => permissions$.value.includes(permission), hasAnyRole: () => true, hasAnyPermission: () => true,
@@ -906,6 +916,26 @@ describe('MenuFilterService fiscal read fallback for received documents', () => 
   const filteredOnce = async (scope: 'STORE' | 'ORGANIZATION' = 'STORE') => {
     return firstValueFrom(service.filterMenuItems(buildTree(scope)).pipe(take(1)));
   };
+
+  it('QUI-1392: ordena lo visible (persona, tienda, recomendado) y nunca muestra lo oculto', async () => {
+    const entry = (label: string, orderKey: string): MenuItem => ({ label, icon: 'x', route: `/admin/${orderKey}`, orderKey });
+    const tree = [entry('Productos', 'products'), entry('Punto de Venta', 'pos'), entry('Órdenes', 'orders')];
+    visibleModules$.next(['orders', 'products']);
+    const seen: string[][] = [];
+    const subscription = service.filterMenuItems(tree).subscribe((items) => seen.push(items.map((item) => item.label)));
+    const last = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      return seen[seen.length - 1];
+    };
+    const saved = (modules: string[]) => ({ panel_order: { STORE_ADMIN: { modules, submodules: {} } } });
+
+    expect(await last()).toEqual(['Órdenes', 'Productos']);
+    settingsState.set(saved(['pos', 'products', 'orders']));
+    expect(await last()).toEqual(['Productos', 'Órdenes']);
+    userSettings.set({ config: saved(['orders', 'products']) });
+    expect(await last()).toEqual(['Órdenes', 'Productos']);
+    subscription.unsubscribe();
+  });
 
   it('shows only a received-documents route when fiscal area is inactive and the exact reader permission is present', async () => {
     const result = await filteredOnce();
@@ -1691,8 +1721,10 @@ describe('MenuFilterService — hijos de Flujos y Documentos (P5.7)', () => {
 
   it('el owner de una tienda Administración ve todos los hijos, sin candado, con un panel_ui previo a las keys', async () => {
     const groups = await filtered();
-    expect(groups.map((g) => g.label)).toEqual(['Flujos', 'Documentos']);
-    expect(await childRoutes()).toEqual(ALL_CHILDREN.map((c) => c.route));
+    expect(groups.map((g) => g.label)).toEqual(['Documentos', 'Flujos']);
+    expect(await childRoutes()).toEqual(
+      [...EXPECTED['Documentos'], ...EXPECTED['Flujos']].map((c) => c.route),
+    );
     expect(groups.flatMap((g) => [g, ...(g.children ?? [])]).some((i) => i._planLocked)).toBe(false);
   });
 

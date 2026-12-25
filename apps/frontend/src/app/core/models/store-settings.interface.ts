@@ -1,3 +1,4 @@
+import type { PanelOrder } from '../../shared/constants/panel-order';
 import type { HomePanelSettings } from '../../shared/constants/home-panels';
 import type { FiscalStatusBlock } from './fiscal-status.model';
 import type { StoreIndustry } from '../../shared/constants/industry-modules.constant';
@@ -48,6 +49,8 @@ export interface StoreSettings {
   carrier?: CarrierSettings;
   fiscal_status?: FiscalStatusBlock;
   panel_ui?: PanelUISettings;
+  /** QUI-1392: order of the panel for the whole store; absent = recommended. */
+  panel_order?: { STORE_ADMIN?: PanelOrder };
   /**
    * Services sub-section (offer_home_service + local_address). Lives
    * outside the top-level sections in the backend JSON. Mirrors

@@ -7,8 +7,8 @@ import {
   Optional,
 } from '@nestjs/common';
 import { SSE_METADATA } from '@nestjs/common/constants';
-import { Observable } from 'rxjs';
-import { tap, catchError } from 'rxjs/operators';
+import { Observable, defer } from 'rxjs';
+import { tap, catchError, finalize } from 'rxjs/operators';
 import { PerformanceCollectorService } from '../services/performance-collector.service';
 import { PlatformAlertService } from '../../../../common/platform-alerts/platform-alert.service';
 import {
@@ -46,20 +46,19 @@ export class PerformanceInterceptor implements NestInterceptor {
     }
 
     const start = process.hrtime.bigint();
-    this.collector.trackActiveRequest(1);
-
     const method = req.method;
     const path = this.getPath(req);
     // QUI-1010: un stream SSE emite durante minutos; su duración no es latencia.
     const isSse = Reflect.getMetadata(SSE_METADATA, context.getHandler()) === true;
+    if (isSse) return this.measureLive(context, next, { method, path, start });
 
+    this.collector.trackActiveRequest(1);
     return next.handle().pipe(
       tap(() => {
         const duration = Number(process.hrtime.bigint() - start) / 1_000_000;
         const statusCode = context.switchToHttp().getResponse().statusCode;
         this.collector.record({ method, path, statusCode, duration });
         this.collector.trackActiveRequest(-1);
-        if (isSse) return;
         // Identidad explícita: este `tap` corre fuera del AsyncLocalStorage del
         // request, así que la alerta salía como «Plataforma (sin tienda)».
         const who = alertIdentityFromRequest(req);
@@ -83,6 +82,58 @@ export class PerformanceInterceptor implements NestInterceptor {
         throw err;
       }),
     );
+  }
+
+  /**
+   * QUI-1396: una respuesta en vivo es UNA conexión, no una llamada por
+   * mensaje. Se registra una vez, con el tiempo hasta el primer mensaje, y
+   * sigue activa hasta que termina, falla o la persona la cierra. Si se cierra
+   * o termina sin haber enviado nada, cuenta con lo que alcanzó a esperar. Un
+   * error posterior al primer mensaje se suma a los errores sin contar otra
+   * llamada.
+   */
+  private measureLive(
+    context: ExecutionContext,
+    next: CallHandler,
+    call: { method: string; path: string; start: bigint },
+  ): Observable<any> {
+    let recorded = false;
+    const record = (statusCode: number) => {
+      recorded = true;
+      const duration = Number(process.hrtime.bigint() - call.start) / 1_000_000;
+      this.collector.record({
+        method: call.method,
+        path: call.path,
+        statusCode,
+        duration,
+        live: true,
+      });
+    };
+    const currentStatus = (): number =>
+      context.switchToHttp().getResponse().statusCode;
+
+    const measured = next.handle().pipe(
+      tap(() => {
+        if (!recorded) record(currentStatus());
+      }),
+      catchError((err) => {
+        const statusCode = err instanceof HttpException ? err.getStatus() : 500;
+        if (recorded) this.collector.recordLateError(statusCode);
+        else record(statusCode);
+        throw err;
+      }),
+      // Corre una sola vez: al terminar, al fallar o al cerrarse la conexión.
+      finalize(() => {
+        if (!recorded) record(currentStatus());
+        this.collector.trackActiveRequest(-1);
+      }),
+    );
+    // Se suma al suscribirse: si la persona cierra antes, no queda una
+    // petición activa que nadie va a descontar.
+    return defer(() => {
+      this.collector.trackActiveRequest(1);
+      return measured;
+    });
   }
 
   private getPath(req: any): string {

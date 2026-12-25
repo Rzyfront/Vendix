@@ -218,14 +218,12 @@ describe('BrandsService', () => {
           name: 'Test Brand 1',
           description: 'Description 1',
           state: 'active',
-          _count: { products: 5 },
         },
         {
           id: 2,
           name: 'Test Brand 2',
           description: 'Description 2',
           state: 'active',
-          _count: { products: 3 },
         },
       ];
 
@@ -235,7 +233,11 @@ describe('BrandsService', () => {
       const result = await service.findAll(query);
 
       expect(result.data).toEqual(
-        mockBrands.map((b: any) => ({ ...b, product_count: 0 })),
+        mockBrands.map((b: any) => ({
+          ...b,
+          _count: { products: 0 },
+          product_count: 0,
+        })),
       );
       expect(result.meta).toEqual({
         total: 2,
@@ -258,11 +260,6 @@ describe('BrandsService', () => {
         take: 10,
         // This query passes sort_by='name', sort_order='asc' explicitly.
         orderBy: { name: 'asc' },
-        include: {
-          _count: {
-            select: { products: true },
-          },
-        },
       });
     });
 
@@ -278,7 +275,6 @@ describe('BrandsService', () => {
         {
           id: 1,
           name: 'Brand 1',
-          _count: { products: 1 },
         },
       ];
 
@@ -292,11 +288,6 @@ describe('BrandsService', () => {
         skip: 5,
         take: 5,
         orderBy: { created_at: 'desc' },
-        include: {
-          _count: {
-            select: { products: true },
-          },
-        },
       });
       expect(result.meta.page).toBe(2);
     });
@@ -315,11 +306,6 @@ describe('BrandsService', () => {
         take: 10,
         // Destructuring defaults are sort_by='created_at', sort_order='desc'.
         orderBy: { created_at: 'desc' },
-        include: {
-          _count: {
-            select: { products: true },
-          },
-        },
       });
     });
   });
@@ -338,7 +324,6 @@ describe('BrandsService', () => {
           id: 1,
           name: 'Sport Brand',
           state: 'active',
-          _count: { products: 8 },
         },
       ];
 
@@ -348,7 +333,11 @@ describe('BrandsService', () => {
       const result = await service.findByStore(storeId, query);
 
       expect(result.data).toEqual(
-        mockBrands.map((b: any) => ({ ...b, product_count: 0 })),
+        mockBrands.map((b: any) => ({
+          ...b,
+          _count: { products: 0 },
+          product_count: 0,
+        })),
       );
       expect(result.meta).toEqual({
         total: 1,
@@ -367,11 +356,6 @@ describe('BrandsService', () => {
         skip: 0,
         take: 10,
         orderBy: { created_at: 'desc' },
-        include: {
-          _count: {
-            select: { products: true },
-          },
-        },
       });
     });
 
@@ -391,11 +375,6 @@ describe('BrandsService', () => {
         skip: 0,
         take: 10,
         orderBy: { created_at: 'desc' },
-        include: {
-          _count: {
-            select: { products: true },
-          },
-        },
       });
     });
   });
@@ -767,11 +746,6 @@ describe('BrandsService', () => {
         skip: 25,
         take: 25,
         orderBy: { created_at: 'desc' },
-        include: {
-          _count: {
-            select: { products: true },
-          },
-        },
       });
     });
 
@@ -887,12 +861,15 @@ describe('BrandsService', () => {
   describe('findAll product_count', () => {
     it('adds non-archived product_count keeping _count', async () => {
       mockPrismaService.brands.findMany.mockResolvedValue([
-        { id: 1, name: 'A', logo_url: null, _count: { products: 5 } },
-        { id: 2, name: 'B', logo_url: null, _count: { products: 1 } },
+        { id: 1, name: 'A', logo_url: null },
+        { id: 2, name: 'B', logo_url: null },
       ]);
       mockPrismaService.brands.count.mockResolvedValue(2);
       mockPrismaService.products.groupBy.mockResolvedValueOnce([
-        { brand_id: 1, _count: { _all: 3 } },
+        { brand_id: 1, state: 'active', _count: { _all: 2 } },
+        { brand_id: 1, state: 'inactive', _count: { _all: 1 } },
+        { brand_id: 1, state: 'archived', _count: { _all: 2 } },
+        { brand_id: 2, state: 'archived', _count: { _all: 1 } },
       ]);
 
       const result = await service.findAll({});
