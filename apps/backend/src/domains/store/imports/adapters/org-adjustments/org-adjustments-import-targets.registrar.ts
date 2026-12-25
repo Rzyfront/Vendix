@@ -3,6 +3,7 @@ import { OperatingScopeService } from '@common/services/operating-scope.service'
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { InventoryAdjustmentsService } from '../../../inventory/adjustments/inventory-adjustments.service';
 import { ImportEntryReversalAdapter } from '../../accounting/import-entry-reversal.adapter';
+import { ImportStockEntryCheck } from '../../accounting/import-stock-entry.check';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
 import { OrgInventoryAdjustmentsImportTarget } from './org-inventory-adjustments.import-target';
 
@@ -22,6 +23,7 @@ export class OrgAdjustmentsImportTargetsRegistrar implements OnModuleInit {
     private readonly prisma: StorePrismaService,
     private readonly adjustments: InventoryAdjustmentsService,
     private readonly operatingScope: OperatingScopeService,
+    private readonly stockEntry: ImportStockEntryCheck,
   ) {}
 
   onModuleInit(): void {
@@ -30,6 +32,7 @@ export class OrgAdjustmentsImportTargetsRegistrar implements OnModuleInit {
         this.prisma,
         this.adjustments,
         this.operatingScope,
+        this.stockEntry,
         new ImportEntryReversalAdapter(),
       ),
     );

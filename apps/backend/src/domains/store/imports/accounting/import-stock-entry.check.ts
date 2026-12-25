@@ -58,6 +58,13 @@ interface PlansInitialStock {
   initialStockPlan(storeId: number, runId: number): Promise<InitialStockLine[]>;
 }
 
+/** Whose accounting: a run's store, or a location's (`null`: central warehouse). */
+interface AccountingPlace {
+  organization_id: number;
+  store_id: number | null;
+  public_id?: string;
+}
+
 interface Accounts {
   debit: ImportStockEntryAccount | null;
   credit: ImportStockEntryAccount | null;
@@ -91,14 +98,14 @@ const record = (value: unknown): Record<string, unknown> =>
 const amountOf = (line: InitialStockLine): Prisma.Decimal =>
   new Prisma.Decimal(line.quantity * line.unit_cost).toDecimalPlaces(2);
 
-function blockOf(keys: string[]): ImportStockEntryBlock | null {
+function blockOf(keys: string[], otherwise = ' o carga sin la cantidad'): ImportStockEntryBlock | null {
   if (keys.length === 0) return null;
   const concepts = keys.map((key) => `«${mappingConceptLabel(key)}»`).join(' y ');
   return {
     message:
       keys.length === 1
-        ? `No podemos cargar el inventario: la cuenta de ${concepts} no sirve. Corrígela en Mapeo de cuentas o carga sin la cantidad.`
-        : `No podemos cargar el inventario: las cuentas de ${concepts} no sirven. Corrígelas en Mapeo de cuentas o carga sin la cantidad.`,
+        ? `No podemos cargar el inventario: la cuenta de ${concepts} no sirve. Corrígela en Mapeo de cuentas${otherwise}.`
+        : `No podemos cargar el inventario: las cuentas de ${concepts} no sirven. Corrígelas en Mapeo de cuentas${otherwise}.`,
     mapping_keys: keys,
     path: IMPORT_ACCOUNT_MAPPINGS_PATH,
   };
@@ -109,6 +116,12 @@ const NOT_CHECKED: ImportStockEntryBlock = {
   message: 'No pudimos comprobar las cuentas del inventario. Intenta de nuevo en unos minutos o carga sin la cantidad.',
   mapping_keys: [],
   path: null,
+};
+
+/** The same, for a file that only brings stock. */
+const STOCK_NOT_CHECKED: ImportStockEntryBlock = {
+  ...NOT_CHECKED,
+  message: 'No pudimos comprobar las cuentas del inventario. Intenta de nuevo en unos minutos.',
 };
 
 /** Nowhere to put it: with one warehouse the stock goes there, with several a card asks. */
@@ -235,25 +248,45 @@ export class ImportStockEntryCheck {
     return lines.some((line) => !done.has(line.row_id));
   }
 
+  /**
+   * Why the initial stock of ONE store cannot be loaded, or `null`. For the
+   * organization adjustments (u3-19), whose rows go to several stores: each
+   * one with its own accounts. `store_id: null` = the central warehouse.
+   */
+  async accountsBlock(place: { organization_id: number; store_id: number | null }): Promise<ImportStockEntryBlock | null> {
+    try {
+      if (!(await this.applies(place))) return null;
+      const { block } = await this.accounts(place);
+      if (!block) return null;
+      return block.mapping_keys.length > 0 ? blockOf(block.mapping_keys, '') : STOCK_NOT_CHECKED;
+    } catch (error) {
+      this.logger.warn(`[ImportStockEntry] store=${place.store_id} accounts not checked: ${(error as Error)?.message}`);
+      return STOCK_NOT_CHECKED;
+    }
+  }
+
   private async plan(run: StagingRunRecord): Promise<InitialStockLine[]> {
     const target = this.registry.get('inventory_adjustments') as unknown as Partial<PlansInitialStock> | undefined;
     return (await target?.initialStockPlan?.(run.store_id, run.id)) ?? [];
   }
 
   /** The two gates of the engine: the subflow of the store and its plan. */
-  private async applies(run: StagingRunRecord): Promise<boolean> {
+  private async applies(run: AccountingPlace): Promise<boolean> {
     if (!(await this.fiscalGate.isSubflowEnabled(run.organization_id, run.store_id, 'inventory'))) return false;
-    return this.planFeatures ? this.planFeatures.isEnabled('auto_accounting', run.store_id) : true;
+    if (!this.planFeatures) return true;
+    return run.store_id === null
+      ? this.planFeatures.isEnabledForOrganization('auto_accounting', run.organization_id)
+      : this.planFeatures.isEnabled('auto_accounting', run.store_id);
   }
 
-  private async accounts(run: StagingRunRecord): Promise<Accounts> {
+  private async accounts(run: AccountingPlace): Promise<Accounts> {
     const { organization_id, store_id } = run;
     const keys = [DEBIT_KEY, CREDIT_KEY];
     try {
       const entity = await this.fiscalScope.resolveAccountingEntityForFiscal({ organization_id, store_id });
       const configured: { mapping_key: string; code: string; origin: 'user' | 'system' }[] = [];
       for (const mapping_key of keys) {
-        const found = await this.mappings.configuredMapping(organization_id, mapping_key, store_id);
+        const found = await this.mappings.configuredMapping(organization_id, mapping_key, store_id ?? undefined);
         if (found) configured.push({ mapping_key, code: found.account_code, origin: found.origin });
       }
       const { decisions } = await this.mappings.decideManyInPlan(organization_id, entity.id, configured);
@@ -270,7 +303,7 @@ export class ImportStockEntryCheck {
     } catch (error) {
       // A refusal (no ledger to read them from) stops the engine too; anything
       // else is a failure of this moment.
-      this.logger.warn(`[ImportStockEntry] run=${run.public_id} accounts not available: ${(error as Error)?.message}`);
+      this.logger.warn(`[ImportStockEntry] run=${run.public_id ?? '-'} store=${store_id} accounts not available: ${(error as Error)?.message}`);
       return { debit: null, credit: null, block: error instanceof HttpException ? blockOf(keys) : NOT_CHECKED };
     }
   }

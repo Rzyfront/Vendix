@@ -6,6 +6,7 @@ import type { StorePrismaService } from '../../../../../prisma/services/store-pr
 import type { CreateAdjustmentDto } from '../../../inventory/adjustments/dto/create-adjustment.dto';
 import type { InventoryAdjustmentsService } from '../../../inventory/adjustments/inventory-adjustments.service';
 import type { ImportEntryReversalAdapter } from '../../accounting/import-entry-reversal.adapter';
+import type { ImportStockEntryCheck } from '../../accounting/import-stock-entry.check';
 import { importScopedQueryRaw, importScopedSql, tenantSql } from '../../common/import-tenant-sql';
 import {
   IMPORT_TARGET_PERMISSIONS,
@@ -42,6 +43,9 @@ import {
   type LocationRow,
   type ParsedRow,
   type ProductRef,
+  type ProductRefusal,
+  type RowPlan,
+  type RowPlanInput,
 } from '../inventory-adjustments.import-target';
 
 /**
@@ -62,6 +66,12 @@ import {
  *   store of each location. Each part runs inside `runIsolated` with THAT
  *   store (central warehouse: no store), so its flows, its approvals and its
  *   accounting are the ones of the store that holds the stock.
+ * - It adjusts products that are ALREADY in the stores (this run creates
+ *   none in the other ones), so the rule «el stock inicial solo entra a lo que
+ *   crea la importación» of a store does not fit. As §5.3.2 says, an initial
+ *   stock is an initial load where there is nothing yet, and a count (with its
+ *   approval) where there is. The accounts of each initial load are checked in
+ *   the preview and again in the load (accounting contract §3).
  * - A run without the organization scope writes nothing: the runner would
  *   neither lock nor check the permission in the other stores.
  */
@@ -89,6 +99,8 @@ interface OrgCatalog extends Catalog {
   /** Locations `enforceLocationAccess` already answered for. */
   access: Map<number, boolean>;
   central_available?: boolean;
+  /** Why a store (`null`: the central warehouse) cannot post an initial load; `null` = it can. */
+  accounts: Map<number | null, string | null>;
 }
 
 type OrgParsedRow = ParsedRow & { store?: string | null };
@@ -125,8 +137,16 @@ export const ORG_INVENTORY_ADJUSTMENT_IMPORT_FIELDS: readonly FieldSpec[] =
 
 export const ORG_SCOPE_REQUIRED_MESSAGE =
   'Este archivo ajusta bodegas de la organización: impórtalo desde el panel de la organización, en Inventario → Ajustes de Stock';
+const COUNT_FALLBACK_WARNING =
+  'Ya hay existencias de este producto en la bodega: se registrará como diferencia de conteo';
+/** Issue the staging leaves on the row «Quedarme con la última» left out. */
+const DUPLICATE_CODE = 'duplicate_in_file';
 const CENTRAL_NOT_AVAILABLE_MESSAGE =
   'La bodega central no recibe ajustes mientras cada tienda de la organización lleva su propio inventario';
+
+const refusal = (product: ProductRefusal): { issue: ImportRowIssue } => ({
+  issue: issue('sku', product.ambiguous ? 'ambiguous' : 'invalid', product.error),
+});
 
 export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImportTarget {
   override readonly key: ImportTargetKey = 'org_inventory_adjustments';
@@ -145,6 +165,7 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
     prisma: StorePrismaService,
     adjustments: InventoryAdjustmentsService,
     private readonly operatingScope: OperatingScopeService,
+    private readonly stockEntry: Pick<ImportStockEntryCheck, 'accountsBlock'>,
     reversal?: ImportEntryReversalAdapter,
   ) {
     super(prisma, adjustments, reversal);
@@ -220,7 +241,12 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
   }
 
   /** The organization of the context (`runIsolated` of the run), never the store. */
-  protected override async loadCatalog(db: RawDb, _storeId: number, skus: string[]): Promise<OrgCatalog> {
+  protected override async loadCatalog(
+    db: RawDb,
+    _storeId: number,
+    skus: string[],
+    runId: number | null,
+  ): Promise<OrgCatalog> {
     const organizationId = Number(RequestContextService.getOrganizationId());
     const org = { organization_id: organizationId };
     const catalog = await this.loadPlaces(db, organizationId);
@@ -239,7 +265,7 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
         ORDER BY st."id"`,
     );
     for (const { id } of owners) {
-      catalog.by_store.set(Number(id), (await super.loadCatalog(db, Number(id), skus)).products);
+      catalog.by_store.set(Number(id), (await super.loadCatalog(db, Number(id), skus, runId)).products);
     }
     return catalog;
   }
@@ -268,6 +294,7 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
       })),
       by_store: new Map(),
       access: new Map(),
+      accounts: new Map(),
     };
   }
 
@@ -352,7 +379,7 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
     }
     const owner = location.store_id ?? store?.id ?? null;
     const own = owner === null ? undefined : org.by_store.get(owner)?.get(parsed.sku);
-    if (own) return 'error' in own ? { issue: issue('sku', 'invalid', own.error) } : { product: own, location };
+    if (own) return 'error' in own ? refusal(own) : { product: own, location };
 
     const others = [...org.by_store.values()].flatMap((products) => products.get(parsed.sku) ?? []);
     const usable = others.filter((p): p is ProductRef => !('error' in p));
@@ -369,12 +396,65 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
         issue: issue('sku', 'ambiguous', `Varias tiendas tienen un producto con SKU «${parsed.sku}»: escribe en la columna Tienda de cuál es`),
       };
     }
-    const refused = owner === null ? others.find((p): p is { error: string } => 'error' in p) : undefined;
-    if (refused) return { issue: issue('sku', 'invalid', refused.error) };
+    const refused = owner === null ? others.find((p): p is ProductRefusal => 'error' in p) : undefined;
+    if (refused) return refusal(refused);
     const at = org.stores.find((s) => s.id === owner);
     return {
       issue: issue('sku', 'not_found', `Producto con SKU «${parsed.sku}» no encontrado${at ? ` en la tienda «${at.name}»` : ''}`),
     };
+  }
+
+  // ── What a row writes ──────────────────────────────────────────────────────
+
+  /** Only the duplicate card leaves a row out: one with no change is compared again, also after an edit. */
+  protected override leftOut(row: ImportStagingRow): boolean {
+    return row.action === 'skip' && (row.issues ?? []).some((i) => i.code === DUPLICATE_CODE);
+  }
+
+  /** Any movement may end up as a count. */
+  protected override mayNeedApproval(): boolean {
+    return true;
+  }
+
+  protected override async planRow(db: Db, catalog: Catalog, input: RowPlanInput): Promise<RowPlan> {
+    const { parsed, movement, product, current, emits } = input;
+    const location = input.location as OrgLocation;
+    if (movement !== 'initial_stock') return super.planRow(db, catalog, input);
+    if (current !== 0) {
+      const count = await super.planRow(db, catalog, { ...input, movement: 'stock_count' });
+      return 'dto' in count ? { ...count, warning: COUNT_FALLBACK_WARNING } : count;
+    }
+    if (emits) {
+      const problem = await this.accountsProblem(catalog as OrgCatalog, location);
+      if (problem && (await this.initialCostIsPositive(db, product, location.id, parsed.unit_cost))) {
+        return { error: problem, code: 'accounts_not_ready' };
+      }
+    }
+    return super.planRow(db, catalog, input);
+  }
+
+  /** Accounts of the store that holds the stock, read once per store and page. */
+  private async accountsProblem(catalog: OrgCatalog, location: OrgLocation): Promise<string | null> {
+    const known = catalog.accounts.get(location.store_id);
+    if (known !== undefined) return known;
+    const block = await this.stockEntry.accountsBlock({
+      organization_id: catalog.organization_id,
+      store_id: location.store_id,
+    });
+    const store = catalog.stores.find((s) => s.id === location.store_id);
+    const answer = block ? `${store?.name ?? location.name}: ${block.message}` : null;
+    catalog.accounts.set(location.store_id, answer);
+    return answer;
+  }
+
+  /** Without a cost there is no entry (`resolveInitialLoadEntryCost`: the row, else the variant, else the product). */
+  private async initialCostIsPositive(db: Db, product: ProductRef, locationId: number, own: number | null): Promise<boolean> {
+    if (own !== null) return own > 0;
+    const organizationId = Number(RequestContextService.getOrganizationId());
+    const runStore = Number(RequestContextService.getStoreId());
+    const storeId = await this.productStoreId(db, organizationId, product.product_id, runStore);
+    const costs = await this.costColumns(db, { organizationId, storeId }, product.product_id, product.variant_id, locationId);
+    return costs.some((c) => c.ref_table !== 'stock_levels' && Number(c.value ?? 0) > 0);
   }
 
   /** The guard of the organization panel, once per location and page. */
@@ -447,7 +527,7 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
     const db = this.prisma.withoutScope() as unknown as Db;
     const storeId = Number(RequestContextService.getStoreId());
     if (scope.run_id !== undefined && (await this.isOrganizationRun(db, storeId, { id: scope.run_id }))) {
-      return super.validateRows(rows, scope);
+      return super.validateRows(await this.withDuplicates(db, storeId, rows), scope);
     }
     return rows
       .filter((row) => row.status !== 'excluded')
@@ -458,6 +538,22 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
         existing_id: null,
         issues: [issue(undefined, 'organization_scope_required', ORG_SCOPE_REQUIRED_MESSAGE)],
       }));
+  }
+
+  /** The staging hands the rows without their issues: the ones the duplicate card left out are read back. */
+  private async withDuplicates(db: RawDb, storeId: number, rows: ImportStagingRow[]): Promise<ImportStagingRow[]> {
+    const skipped = rows.filter((row) => row.action === 'skip').map((row) => row.id);
+    if (skipped.length === 0) return rows;
+    const found = await importScopedQueryRaw<{ id: bigint | number }[]>(
+      db,
+      importScopedSql`SELECT r."id" FROM "import_staging_rows" r
+        WHERE ${tenantSql({ store_id: storeId }, 'r')} AND r."id" = ANY(${skipped}::bigint[])
+          AND r."errors" @> ${JSON.stringify([{ code: DUPLICATE_CODE }])}::jsonb`,
+    );
+    const left = new Set(found.map((r) => Number(r.id)));
+    return rows.map((row) =>
+      left.has(row.id) ? { ...row, issues: [issue(undefined, DUPLICATE_CODE, DUPLICATE_CODE, 'warning')] } : row,
+    );
   }
 
   override async approvalCard(

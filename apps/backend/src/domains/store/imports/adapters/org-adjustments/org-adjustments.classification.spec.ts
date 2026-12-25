@@ -42,7 +42,7 @@ const classify = async (rows: string[][], options: Options = {}) => {
   registry.register(new InventoryAdjustmentsImportTarget({} as never, {} as never));
   registry.register(new DocumentLinesImportTarget({} as never));
   if (options.mine ?? true) {
-    registry.register(new OrgInventoryAdjustmentsImportTarget({} as never, {} as never, {} as never));
+    registry.register(new OrgInventoryAdjustmentsImportTarget({} as never, {} as never, {} as never, {} as never));
   }
   const service = new ImportCascadeService(
     new RegistryCascadeTargetCatalog(registry),
@@ -70,9 +70,9 @@ const classify = async (rows: string[][], options: Options = {}) => {
 };
 
 const FILE = [
-  ['Tienda', 'Bodega', 'SKU', 'Cantidad', 'Motivo'],
-  ['Tienda Norte', 'Bodega Norte', 'A1', '-3', 'Daño'],
-  ['Tienda Sur', 'Bodega Sur', 'A2', '-4', 'Robo'],
+  ['Tienda', 'Bodega', 'SKU', 'Cantidad'],
+  ['Tienda Norte', 'Bodega Norte', 'A1', '3'],
+  ['Tienda Sur', 'Bodega Sur', 'A2', '4'],
 ];
 
 describe('Ajustes de organización · deja de ser «aún no se importa aquí»', () => {
@@ -81,13 +81,13 @@ describe('Ajustes de organización · deja de ser «aún no se importa aquí»',
     const t = await classify(FILE);
     expect(t.deferred_kind ?? null).toBeNull();
     expect(t.target).toMatchObject({ key: 'org_inventory_adjustments', decided_by: 'rule' });
-    expect(t.column_map.map((c) => c.field)).toEqual(['store', 'location', 'sku', 'quantity', 'adjustment_type']);
+    expect(t.column_map.map((c) => c.field)).toEqual(['store', 'location', 'sku', 'quantity']);
   });
 
   it.each(['pdf', 'image'] as const)('la tabla de un %s se clasifica igual que la del Excel', async (format) => {
     const t = await classify(FILE, { format });
     expect(t.target).toMatchObject({ key: 'org_inventory_adjustments' });
-    expect(t.column_map.map((c) => c.field)).toEqual(['store', 'location', 'sku', 'quantity', 'adjustment_type']);
+    expect(t.column_map.map((c) => c.field)).toEqual(['store', 'location', 'sku', 'quantity']);
   });
 
   it('abierto desde Ajustes de la organización, un archivo sin Tienda también es suyo', async () => {

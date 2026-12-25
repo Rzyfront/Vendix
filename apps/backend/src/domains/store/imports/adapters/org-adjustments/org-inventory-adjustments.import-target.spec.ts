@@ -39,6 +39,7 @@ import {
   type MovementKind,
 } from '../../contracts/imports-contract';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
+import { ENTRY_PENDING_GRACE_MS } from '../../revert/posterior-activity.probe';
 import { ImportApprovalRequiredError } from '../inventory-adjustments.import-target';
 import { OrgAdjustmentsImportTargetsRegistrar } from './org-adjustments-import-targets.registrar';
 import {
@@ -71,7 +72,7 @@ import {
 
 describe('OrgInventoryAdjustmentsImportTarget · contrato', () => {
   const registry = new ImportTargetRegistry();
-  new OrgAdjustmentsImportTargetsRegistrar(registry, {} as never, {} as never, {} as never).onModuleInit();
+  new OrgAdjustmentsImportTargetsRegistrar(registry, {} as never, {} as never, {} as never, {} as never).onModuleInit();
   const target = registry.get('org_inventory_adjustments') as unknown as OrgInventoryAdjustmentsImportTarget;
 
   it('el registrar lo registra con los permisos de organización (§5.5)', () => {
@@ -97,6 +98,8 @@ describe('OrgInventoryAdjustmentsImportTarget · contrato', () => {
 
 const JOB = 'import-apply-u319-l1';
 const HOUR = 3_600_000;
+/** No accounting engine runs here: past its grace, an adjustment without entry is a store without that flow. */
+const AFTER_ENGINE = () => new Date(Date.now() + ENTRY_PENDING_GRACE_MS + 60_000);
 let seq = 0;
 const uid = () => `${process.pid}${Date.now().toString(36)}${++seq}`;
 
@@ -124,6 +127,8 @@ interface World {
   /** `inventory.adjusted` events, with the store of the context that emitted them. */
   events: { store_id: number | null | undefined; context_store_id: number | undefined; adjustment_id: number }[];
   reversal: { check: jest.Mock; revert: jest.Mock };
+  /** Accounts of the initial load of each store (its own spec: import-stock-entry.check.spec.ts). */
+  accountsBlock: jest.Mock;
   as<T>(store: HarnessStore, fn: () => Promise<T>): Promise<T>;
   product(store: HarnessStore, sku: string, values?: Record<string, HarnessValue>): Promise<number>;
   stock(productId: number, locationId: number, qty: number, cost?: number): Promise<void>;
@@ -200,7 +205,8 @@ async function world(h: TwoStoreHarness, operating: 'ORGANIZATION' | 'STORE' = '
     check: jest.fn(async () => ({ kind: 'revertible', placement: {} })),
     revert: jest.fn(async () => ({ status: 'reverted', compensation: { ref_table: 'accounting_entries', ref_id: 999 } })),
   };
-  const target = new OrgInventoryAdjustmentsImportTarget(prisma, adjustments, operatingScope, reversal as never);
+  const accountsBlock = jest.fn(async (_place: { store_id: number | null }) => null as { message: string } | null);
+  const target = new OrgInventoryAdjustmentsImportTarget(prisma, adjustments, operatingScope, { accountsBlock } as never, reversal as never);
   const registry = new ImportTargetRegistry();
   registry.register(target);
   const redis = new FakeRedis();
@@ -228,7 +234,7 @@ async function world(h: TwoStoreHarness, operating: 'ORGANIZATION' | 'STORE' = '
   const q = <T>(sql: Prisma.Sql) => tx.$queryRaw<T[]>(sql);
 
   const w: World = {
-    h, central, target, adjustments, redis, perms, runner, writes, events, reversal, as, q,
+    h, central, target, adjustments, redis, perms, runner, writes, events, reversal, accountsBlock, as, q,
     legacy: new OrgAdjustmentsService(prisma, operatingScope, adjustments, { log: jest.fn() } as never),
     legacyLocks: new BulkUploadJobLockService(redis as never),
     product: async (store, sku, values = {}) =>
@@ -309,7 +315,7 @@ async function world(h: TwoStoreHarness, operating: 'ORGANIZATION' | 'STORE' = '
     undo: async (run, items) => {
       const revert = await h.createRevert(run, { status: 'running' });
       const list = items ?? (await w.items(run));
-      const outcomes = await as(h.a, () => target.revert(list, [], { tx, revert_public_id: revert, now: new Date() }));
+      const outcomes = await as(h.a, () => target.revert(list, [], { tx, revert_public_id: revert, now: AFTER_ENGINE() }));
       return { outcomes, mark: importRevertSourceModule(revert) };
     },
   };
@@ -571,7 +577,7 @@ describeTwoStores('Ajustes de organización · Postgres (tiendas A, B y C)', () 
       await move(p.norte, w.central); // another location: not a later movement of this item
       const items = await w.items(load.run);
       const signals = await w.as(h.a, () =>
-        w.target.laterActivity(items, { tx: h.tx, revert_public_id: 'x', now: new Date() }),
+        w.target.laterActivity(items, { tx: h.tx, revert_public_id: 'x', now: AFTER_ENGINE() }),
       );
       expect(signals).toEqual([expect.objectContaining({ item_id: items[1].id, reason: 'stock_moved_after' })]);
       const { outcomes } = await w.undo(load.run);
@@ -611,6 +617,76 @@ describeTwoStores('Ajustes de organización · Postgres (tiendas A, B y C)', () 
       const { outcomes } = await w.undo(load.run);
       expect(outcomes[0].status).toBe('reverted');
       expect(await w.onHand(product, h.c.location_id)).toBe(10);
+    });
+  });
+
+  describe('stock inicial de productos que ya están en las tiendas', () => {
+    it('las cuentas de C no sirven → solo sus filas con costo se rechazan, en Revisar y al cargar; A carga', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const [north, south, free] = [`NOR-${uid()}`, `SUR-${uid()}`, `SIN-${uid()}`];
+        const ids = [await w.product(h.a, north), await w.product(h.c, south), await w.product(h.c, free, { cost_price: 0 })];
+        w.accountsBlock.mockImplementation(async ({ store_id }) =>
+          store_id === h.c.store_id ? { message: 'No podemos cargar el inventario: la cuenta no sirve.' } : null,
+        );
+        const load = await w.open('initial_stock', [
+          { sku: north, location: 'Bodega Norte', quantity: 3 },
+          { sku: south, location: 'Bodega Sur', quantity: 4 },
+          { sku: free, location: 'Bodega Sur', quantity: 5 },
+        ]);
+        const checked = await load.validate();
+        expect(codes(checked)).toEqual([null, 'accounts_not_ready', null]);
+        expect(checked[1].issues[0].message).toBe('Tienda Sur: No podemos cargar el inventario: la cuenta no sirve.');
+        // Once per store and page, each with its own accounting.
+        expect(w.accountsBlock.mock.calls.map(([place]) => place)).toEqual([
+          { organization_id: h.a.organization_id, store_id: h.a.store_id },
+          { organization_id: h.a.organization_id, store_id: h.c.store_id },
+        ]);
+        await load.execute();
+        expect(await load.errors()).toEqual([null, 'accounts_not_ready', null]);
+        expect([
+          await w.onHand(ids[0], h.a.location_id), await w.onHand(ids[1], h.c.location_id), await w.onHand(ids[2], h.c.location_id),
+        ]).toEqual([3, null, 5]);
+      });
+    });
+
+    it('donde ya hay existencias entra como conteo, con aviso y con la aprobación de su tienda', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const p = await threePlaces(w);
+        await govern(w, h.c);
+        const load = await w.open('initial_stock', p.rows);
+        const checked = await load.validate();
+        expect(checked.map((r) => [r.status, r.action, r.issues[0]?.code])).toEqual(Array(3).fill(['warning', 'create', 'count_fallback']));
+        // It is a count: it does not touch the opening balance.
+        expect(w.accountsBlock).not.toHaveBeenCalled();
+        expect(await load.execute()).toBe('needs_input');
+        await h.tx.$executeRaw(Prisma.sql`UPDATE workflow_approval_gates SET status = 'approved' WHERE store_id = ${h.c.store_id}`);
+        const second = await w.open('initial_stock', p.rows);
+        expect(await second.execute()).toBe('completed');
+        expect(await p.stock()).toEqual([7, 15, 4]);
+        const types = await w.q<{ type: string }>(
+          Prisma.sql`SELECT adjustment_type::text AS type FROM inventory_adjustments WHERE product_id IN (${p.norte}, ${p.sur}, ${p.central})`,
+        );
+        expect(types.map((t) => t.type)).toEqual(Array(3).fill('count_variance'));
+      });
+    });
+
+    it('una fila «sin cambios» que la persona corrige se carga; la que dejó fuera «Quedarme con la última» no', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const p = await threePlaces(w);
+        const load = await w.open('stock_count', p.rows);
+        await h.tx.$executeRaw(Prisma.sql`UPDATE import_staging_rows SET action = 'skip' WHERE id IN (${load.rows[0].id}, ${load.rows[1].id})`);
+        await h.tx.$executeRaw(
+          Prisma.sql`UPDATE import_staging_rows SET errors = '[{"code":"duplicate_in_file","message":"x","severity":"warning"}]' WHERE id = ${load.rows[1].id}`,
+        );
+        load.rows[0].action = 'skip';
+        load.rows[1].action = 'skip';
+        expect((await load.validate()).map((r) => r.action)).toEqual(['create', 'skip', 'create']);
+        await load.execute();
+        expect(await p.stock()).toEqual([7, 10, 4]);
+      });
     });
   });
 

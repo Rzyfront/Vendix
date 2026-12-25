@@ -51,6 +51,8 @@ export const IMPORT_TARGET_SPECIALIZES: Partial<Record<ImportTargetKey, ImportTa
  */
 export const IMPORT_TARGET_SIGNAL_FIELDS: Partial<Record<ImportTargetKey, readonly string[]>> = {
   document_lines: ['order_ref'],
+  // A stock sheet without its store is of ONE store (u3-19).
+  org_inventory_adjustments: ['store'],
 };
 
 /**
@@ -61,6 +63,8 @@ export const IMPORT_TARGET_SIGNAL_FIELDS: Partial<Record<ImportTargetKey, readon
  */
 export const IMPORT_TARGET_SIGNAL_NAMES: Partial<Record<ImportTargetKey, RegExp>> = {
   rooms: /\b(habitacion(es)?|cuartos?|rooms?)\b/,
+  // «Sede» and «Sucursal» already name the warehouse of a count of one store.
+  org_inventory_adjustments: /\b(tiendas?|puntos? de venta|stores?)\b/,
 };
 
 /**
