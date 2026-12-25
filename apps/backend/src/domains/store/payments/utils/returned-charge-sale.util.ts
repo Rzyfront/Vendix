@@ -24,6 +24,7 @@ import {
 import { settledPaymentAmount, type SettledPaymentRow } from './payment-settled-amount.util';
 import {
   type Cents,
+  ROUNDING_CENTS,
   RETURNED_CHARGE_KEY,
   type ReturnedChargeSale,
   type ReturnedSaleParts,
@@ -36,6 +37,7 @@ import {
   plus,
   readReturnedCharge,
   slice,
+  splitSigned,
   takeFrom,
   total,
 } from './returned-charge-parts.util';
@@ -74,7 +76,11 @@ export interface OwedSale {
   cents: number;
   /** `null`: sus totales no permiten repartirlo. */
   sale: Cents | null;
+  /** Ya se había cerrado como reembolsada o cancelada. */
+  closed: boolean;
 }
+
+const isClosed = (order: { state: string }) => ['cancelled', 'refunded'].includes(order.state);
 
 /**
  * Lo que asentaría cobrar hoy todo lo que se debe. Con la orden bloqueada, se lee
@@ -88,6 +94,7 @@ export async function readOwedSale(
   const order = await tx.orders.findUnique({
     where: { id: order_id },
     select: {
+      state: true,
       grand_total: true,
       tip_amount: true,
       payments: {
@@ -96,12 +103,13 @@ export async function readOwedSale(
       refunds: COMPLETED_REFUNDS_NET_SELECT,
     },
   });
-  if (!order) return { cents: 0, sale: null };
+  if (!order) return { cents: 0, sale: null, closed: false };
+  const closed = isClosed(order);
   const cents = toCents(order.grand_total) - toCents(getPaidTowardSale(order));
-  if (cents <= 0) return { cents: 0, sale: {} };
+  if (cents <= 0) return { cents: 0, sale: {}, closed };
   const amount = fromCents(cents);
   const sale = await resolvePaymentReceivedSaleFields(tx, { order_id, payment_id: 0, amount });
-  return { cents, sale: saleShareMatches(sale, amount) ? centsOf(sale) : null };
+  return { cents, sale: saleShareMatches(sale, amount) ? centsOf(sale) : null, closed };
 }
 
 /** La venta completa de la orden, como está hoy. `null`: ya no tiene total. */
@@ -291,7 +299,7 @@ export async function settleReturnedCharge(
     order.tip_amount,
   );
   const sells = order.payment_form !== '2' && order.active_financial_split_id == null;
-  const closed = ['cancelled', 'refunded'].includes(order.state);
+  const closed = isClosed(order);
   const after = await readOwedSale(tx, order.id);
   const left_debt = sells && value > 0 && !closed && after.cents - before.cents === value;
 
@@ -309,18 +317,36 @@ export async function settleReturnedCharge(
   }
 
   let cents: Cents | null = null;
-  // El próximo cobro asienta exactamente esta diferencia. Con productos ya devueltos
-  // sale de lo que queda, y ese cobro la lee de aquí (`returnedSaleFields`).
-  if (left_debt && after.sale && before.sale && !others.some(returnsProducts)) {
+  // El próximo cobro asienta exactamente esta diferencia. Con productos o propina ya
+  // devueltos sale de lo que queda, y ese cobro la lee de aquí (`returnedSaleFields`).
+  const itemized = others.some(
+    (row) => returnsProducts(row) || isTipOnlyRefund(row, order.tip_amount),
+  );
+  if (left_debt && after.sale && before.sale && !itemized) {
     const difference = minus(after.sale, before.sale);
     if (isValid(difference, value)) cents = difference;
   }
-  if (!cents && tipOnly) {
+  // La última se lleva exactamente lo que queda, aunque quepa en la propina.
+  const last = available ? allThatIsLeft(available, value) : null;
+  if (!cents && tipOnly && !last) {
     const tip = available ? Math.min(Math.max(available.tip ?? 0, 0), value) : value;
     const rest = takeFrom({ ...available, tip: 0 }, value - tip);
     cents = rest && plus(rest, { tip });
   }
-  if (!cents && !tipOnly && (available || value === 0)) cents = takeFrom(available ?? {}, value);
+  if (!cents && (!tipOnly || last) && (available || value === 0)) cents = takeFrom(available ?? {}, value);
+  const tip = cents ? (cents.tip ?? 0) : Math.max(available?.tip ?? 0, 0);
+  // Una sola vez: si la venta ya se había cerrado, eso ya se contó.
+  const closing =
+    order.state === 'refunded' && !before.closed
+      ? closingRows(others, before.cents, whole, Math.max(value - tip, 0))
+      : [];
+  let correction: Cents | null = null;
+  // Lo que restan los reportes; con una corrección lleva conceptos en negativo.
+  let signed = cents;
+  if (!cents && last && closing.length && !left_debt) {
+    signed = last;
+    ({ back: cents, correction } = splitSigned(last));
+  }
   if (!cents) {
     const taxed =
       toCents(order.tax_amount) + toCents(order.shipping_tax_amount) > 0 ||
@@ -330,13 +356,29 @@ export async function settleReturnedCharge(
     if (taxed) return null;
     cents = { subtotal: value };
   }
+  signed ??= cents;
+
+  // Una propina devuelta con la orden abierta sigue sin columnas: así la reconoce el saldo.
+  const rows =
+    left_debt || (tipOnly && !closed)
+      ? []
+      : [...closing, { id: refund.id, amount: refunded, cents: signed }].filter(
+          (row) => withoutTip(row.cents) > 0,
+        );
+  const columns = columnsOf(order, others, rows);
+  // Las filas que se cierran no explican lo que se devolvió de más.
+  if (correction && !columns.every(isPositive)) return null;
 
   const { tip: _tip, ...uncollected } = before.sale ?? {};
   const sale: ReturnedChargeSale = {
     ...partsOf(cents),
+    amount: fromCents(value),
     payment_id: refund.payment_id,
     left_debt,
-    ...(sells && closed && total(uncollected) > 0 ? { uncollected: partsOf(uncollected) } : {}),
+    ...(sells && closed && !before.closed && total(uncollected) > 0
+      ? { uncollected: partsOf(uncollected) }
+      : {}),
+    ...(correction ? { correction: partsOf(correction) } : {}),
   };
 
   const current = order.refunds.find((row) => row.id === refund.id)?.gateway_response;
@@ -355,22 +397,14 @@ export async function settleReturnedCharge(
       } as unknown as Prisma.InputJsonObject,
     },
   });
-  // Una propina devuelta con la orden abierta sigue sin columnas: así la reconoce el saldo.
-  if (left_debt || (tipOnly && !closed)) return sale;
-
-  const closing =
-    order.state === 'refunded' ? closingRows(others, before.cents, whole, cents) : [];
-  const priorShipping = others.map((row) => toCents(row.shipping_refund)).filter((row) => row > 0);
-  for (const row of [...closing, { id: refund.id, amount: refunded, sale }]) {
-    if (toCents(row.sale.amount) <= toCents(row.sale.tip_amount)) continue;
-    const columns = refundColumns(order, row.amount, row.sale, priorShipping);
-    if (columns.shipping > 0) priorShipping.push(columns.shipping);
+  for (const [index, row] of rows.entries()) {
+    const { subtotal, tax, shipping } = columns[index];
     await tx.refunds.updateMany({
       where: { id: row.id },
       data: {
-        subtotal_refund: fromCents(columns.subtotal),
-        tax_refund: fromCents(columns.tax),
-        shipping_refund: fromCents(columns.shipping),
+        subtotal_refund: fromCents(subtotal + Math.min(tax, 0)),
+        tax_refund: fromCents(Math.max(tax, 0)),
+        shipping_refund: fromCents(shipping),
       },
     });
   }
@@ -380,18 +414,41 @@ export async function settleReturnedCharge(
 const returnsProducts = (row: Parameters<typeof isShippingOnlyRefund>[0]): boolean =>
   !!row.refund_items?.length || isShippingOnlyRefund(row);
 
+interface ClosingRow {
+  id: number;
+  amount: number;
+  cents: Cents;
+}
+
+const withoutTip = (cents: Cents) => total(cents) - (cents.tip ?? 0);
+
+/** Sin negativos, salvo el redondeo del impuesto del envío. */
+const isPositive = (cents: Cents) =>
+  Object.values(cents).every((value) => value >= -ROUNDING_CENTS);
+
+/**
+ * QUI-1397 — última devolución cuando las anteriores ya se llevaron de más de algún
+ * concepto, que queda en negativo: se corrige. `null`: no es la última.
+ */
+function allThatIsLeft(available: Cents, value: number): Cents | null {
+  const rounding = value - total(available);
+  if (Math.abs(rounding) > ROUNDING_CENTS || (available.tip ?? 0) < 0) return null;
+  const biggest = Object.keys(available).reduce((a, b) => (available[b] > available[a] ? b : a));
+  return { ...available, [biggest]: available[biggest] + rounding };
+}
+
 /**
  * Al cerrar la venta también se devolvió lo que las anteriores dejaron debiendo y nadie
  * volvió a pagar (las más recientes; de una pagada en parte, solo el resto). Entre todas
- * nunca restan más que la venta: `sold` sin propina, que no va en las columnas.
+ * nunca restan más que la venta: `sold` sin propina, que no va en las columnas. También
+ * cuenta lo que no era propina en una devolución que la incluyó: seguía sin columnas.
  */
 function closingRows(
   others: readonly SettledRefund[],
   owedCents: number,
   sold: Cents | null,
-  current: Cents,
-): { id: number; amount: number; sale: ReturnedSaleParts }[] {
-  const withoutTip = (cents: Cents) => total(cents) - (cents.tip ?? 0);
+  current: number,
+): ClosingRow[] {
   let owed = owedCents;
   let room = sold
     ? others.reduce((left, row) => {
@@ -401,50 +458,77 @@ function closingRows(
           (row.gateway_response as Prisma.JsonObject | null)?.[UNBOOKED_REFUND_KEY],
         );
         return left - Math.max(columns - unbooked, 0) + leftOrder(row).amount;
-      }, withoutTip(sold) - withoutTip(current))
+      }, withoutTip(sold) - current)
     : Infinity;
-  const rows: { id: number; amount: number; sale: ReturnedSaleParts }[] = [];
+  const rows: ClosingRow[] = [];
   for (const row of [...others].reverse()) {
     const saved = readReturnedCharge(row.gateway_response);
-    if (!saved?.left_debt || !returnsChargeOnly(row) || owed <= 0 || room <= 0) continue;
+    if (!saved || !returnsChargeOnly(row) || room <= 0) continue;
     const whole = centsOfParts(saved);
     const size = total(whole);
-    let amount = Math.min(toCents(row.amount), owed);
-    owed -= amount;
+    let amount = toCents(row.amount);
+    if (saved.left_debt) {
+      amount = Math.min(amount, owed);
+      owed -= amount;
+    }
+    if (amount <= 0 || withoutTip(whole) <= 0) continue;
     let part = whole;
     if (amount < toCents(row.amount) || withoutTip(whole) > room) {
       amount = Math.min(amount, size);
       part = slice(whole, size - amount, amount);
       if (withoutTip(part) > room) {
-        amount = Math.floor((amount * room) / withoutTip(part));
-        part = slice(whole, size - amount, amount);
+        const tip = part.tip ?? 0;
+        part = { ...slice({ ...part, tip: 0 }, 0, room), tip };
+        amount = room + tip;
       }
     }
     room -= withoutTip(part);
-    rows.unshift({ id: row.id, amount, sale: partsOf(part) });
+    rows.unshift({ id: row.id, amount, cents: part });
   }
   return rows;
 }
 
 /**
- * Columnas de `refunds`: el envío va con su impuesto y `tax_refund` solo lleva el de
- * los productos. Lo que nunca se asentó queda en el subtotal (`UNBOOKED_REFUND_KEY`).
+ * Columnas de `refunds`: el envío va con su impuesto y `tax` solo lleva el de los
+ * productos. Lo que nunca se asentó queda en el subtotal (`UNBOOKED_REFUND_KEY`). Los
+ * reportes no admiten negativos: una fila cambia lo que le falta con las otras que se
+ * cierran, sin cambiar lo que suma cada una.
  */
-function refundColumns(
+function columnsOf(
   order: { shipping_cost: unknown; shipping_tax_amount: unknown },
-  amount: number,
-  sale: ReturnedSaleParts,
-  prior: number[],
-): { subtotal: number; tax: number; shipping: number } {
+  others: readonly SettledRefund[],
+  rows: readonly ClosingRow[],
+): Cents[] {
   const cost = toCents(order.shipping_cost);
   const costTax = toCents(order.shipping_tax_amount);
-  const net = toCents(sale.shipping);
-  const taxOf = (gross: number) => prorateShippingTaxRefundCents(cost, costTax, prior, gross);
-  let shipping = net;
-  if (net > 0 && costTax > 0 && cost > costTax) {
-    const guess = net + proportionalShippingTaxCents(cost - costTax, costTax, net);
-    shipping = [0, 1, -1, 2, -2].map((step) => guess + step).find((gross) => gross - taxOf(gross) === net) ?? guess;
+  const prior = others.map((row) => toCents(row.shipping_refund)).filter((row) => row > 0);
+  const columns = rows.map(({ amount, cents }) => {
+    const net = cents.shipping ?? 0;
+    const taxOf = (gross: number) => prorateShippingTaxRefundCents(cost, costTax, prior, gross);
+    let shipping = net;
+    if (net > 0 && costTax > 0 && cost > costTax) {
+      const guess = net + proportionalShippingTaxCents(cost - costTax, costTax, net);
+      shipping = [0, 1, -1, 2, -2].map((step) => guess + step).find((gross) => gross - taxOf(gross) === net) ?? guess;
+    }
+    if (shipping > 0) prior.push(shipping);
+    const tip = cents.tip ?? 0;
+    const taxes = total(cents) - (cents.subtotal ?? 0) - net - tip;
+    const tax = taxes - (shipping - net);
+    return { subtotal: amount - tip - tax - shipping, tax, shipping };
+  });
+  for (const row of columns as Cents[]) {
+    for (const lacking of Object.keys(row)) {
+      for (const other of columns as Cents[]) {
+        for (const spare of Object.keys(row)) {
+          const moved = Math.min(-row[lacking], other[lacking], row[spare]);
+          if (moved <= 0) continue;
+          row[lacking] += moved;
+          other[lacking] -= moved;
+          row[spare] -= moved;
+          other[spare] += moved;
+        }
+      }
+    }
   }
-  const tax = Math.max(toCents(sale.tax_amount) - (shipping - net), 0);
-  return { shipping, tax, subtotal: amount - toCents(sale.tip_amount) - tax - shipping };
+  return columns;
 }

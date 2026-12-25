@@ -31,6 +31,12 @@ export interface ReturnedChargeSale extends ReturnedSaleParts {
    * propina), que tampoco se cobrará.
    */
   uncollected?: ReturnedSaleParts;
+  /**
+   * Al cerrar la venta: lo que las devoluciones anteriores se llevaron de más de algún
+   * concepto (un producto con más impuesto que el resto). Está incluido en las partes,
+   * que por eso suman `amount + correction.amount`, y vuelve a su cuenta.
+   */
+  correction?: ReturnedSaleParts;
 }
 
 export function readReturnedCharge(gateway_response: unknown): ReturnedChargeSale | null {
@@ -107,6 +113,28 @@ export function partsOf(cents: Cents): ReturnedSaleParts {
     shipping: fromCents(cents.shipping ?? 0),
     tip_amount: fromCents(cents.tip ?? 0),
   };
+}
+
+/** Separa lo que se devuelve de lo que se corrige (los conceptos en negativo). */
+export function splitSigned(cents: Cents): { back: Cents; correction: Cents } {
+  const only = (sign: number) =>
+    Object.fromEntries(Object.entries(cents).map(([key, value]) => [key, Math.max(sign * value, 0)]));
+  return { back: only(1), correction: only(-1) };
+}
+
+/**
+ * Lo que asienta una devolución que cierra la venta, junto con lo que las anteriores
+ * dejaron sin cobrar (`uncollected`). Lo uno puede compensar la corrección de lo otro.
+ */
+export function closingSale(
+  charge: ReturnedChargeSale,
+  uncollected?: ReturnedSaleParts,
+): { sale: ReturnedSaleParts; correction: ReturnedSaleParts } {
+  let cents = centsOfParts(charge);
+  if (uncollected) cents = plus(cents, centsOfParts(uncollected));
+  if (charge.correction) cents = minus(cents, centsOfParts(charge.correction));
+  const { back, correction } = splitSigned(cents);
+  return { sale: partsOf(back), correction: partsOf(correction) };
 }
 
 const largest = (cents: Cents): string =>

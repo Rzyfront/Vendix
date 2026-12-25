@@ -129,7 +129,10 @@ export function buildManualRefundFiscalPayload(
     if (residual > 0 && row.refund_items.length > 0) return residual;
     if (residual > 0) {
       if (!hasCancellationMarker(row.notes)) {
-        throw new UnexplainedRefundAmountError(`refund #${row.id} has an unproven residual fee`);
+        throw new UnexplainedRefundAmountError(
+          `la devolución #${row.id} no dice qué parte es de la venta y qué parte es impuesto. ` +
+            'El dinero ya salió: registra su asiento a mano, con lo que falta por devolver de la venta',
+        );
       }
       return residual;
     }

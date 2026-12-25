@@ -7,7 +7,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { AccountMappingService } from '../account-mappings/account-mapping.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { FiscalGateService } from '@common/services/fiscal-gate.service';
-import { buildTaxBreakdown, TaxBreakdownItem } from '@common/interfaces/tax-breakdown.interface';
+import { TaxBreakdownItem } from '@common/interfaces/tax-breakdown.interface';
 import {
   WithholdingLine,
   splitWithholdingByRole,
@@ -28,7 +28,12 @@ import { structuralMismatch, meaningMismatchText } from '../../../../common/serv
 import { RETEFUENTE_ACCOUNT_BY_APPLIES_TO } from '../../../../common/services/data/default-account-mappings.data';
 import { isLineClosed } from '../../orders/shared/emptied-order.util';
 import { projectOrderDiscountedTaxes } from '../../payments/utils/order-sale-tax-payload.util';
-import { type ReturnedChargeSale, readReturnedCharge } from '../../payments/utils/returned-charge-sale.util';
+import {
+  type ReturnedChargeSale,
+  type ReturnedSaleParts,
+  closingSale,
+  readReturnedCharge,
+} from '../../payments/utils/returned-charge-parts.util';
 import { proportionalShippingTaxCents } from '../../shipping/utils/shipping-tax.util';
 import { allocateFinancialAccountShippingTax } from '../../shipping/utils/financial-account-shipping-tax.util';
 import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
@@ -303,10 +308,13 @@ const RETURNED_COLLECTION_LINE = 'Devuelve recaudo a cartera';
 const UNCOLLECTED_LINE = 'Cartera que ya no se cobrará (devolución)';
 /** Suffix of the line that undoes an earlier reversal of that same sale. */
 const UNSOLD_REVERSAL_SUFFIX = ' · venta que no se registró';
+/** QUI-1397 — suffix of the line that gives back what earlier refunds took in excess. */
+const CORRECTION_SUFFIX = ' · corrige devoluciones anteriores';
 const RECEIVABLE_COLLECTION_ENTRY = 'Recaudo factura';
 const RECEIVABLE_COLLECTION_LINE = 'Recaudo CxC';
 const INVOICE_RECEIVABLE_LINE = 'Accounts Receivable';
 const REFUND_TIP_LINE = `${SALE_LINE_ROLE.tip} (reversa)`;
+const REFUND_REVENUE_LINE = 'Devoluciones en ventas (reversa)';
 const REFUND_SHIPPING_LINE = 'Ingreso por fletes (reversa)';
 const REFUND_TAX_LINE = 'IVA (reversa devolución)';
 const NOTE_TAX_LINE = 'Impuesto por Pagar (reversa nota crédito)';
@@ -331,9 +339,12 @@ function saleReversalLine(line: {
   credit_amount: number;
 }): { label: string; cents: bigint } | null {
   const { description } = line;
-  if (description.endsWith(UNSOLD_REVERSAL_SUFFIX)) {
+  const undoing = [UNSOLD_REVERSAL_SUFFIX, CORRECTION_SUFFIX].find((suffix) =>
+    description.endsWith(suffix),
+  );
+  if (undoing) {
     return {
-      label: description.slice(0, -UNSOLD_REVERSAL_SUFFIX.length),
+      label: description.slice(0, -undoing.length),
       cents: -toCents(line.credit_amount),
     };
   }
@@ -10393,17 +10404,12 @@ export class AutoEntryService {
     }
     // Closing the sale also reverses the part earlier refunds left uncollected.
     const uncollected = charge_lane?.uncollected ? returned?.uncollected : undefined;
-    if (uncollected) {
-      data = {
-        ...data,
-        subtotal: addMoney(data.subtotal, uncollected.subtotal),
-        shipping: addMoney(data.shipping, uncollected.shipping),
-        tax_amount: addMoney(data.tax_amount, uncollected.tax_amount),
-        tax_breakdown: buildTaxBreakdown([
-          ...(data.tax_breakdown ?? []),
-          ...uncollected.tax_breakdown,
-        ]),
-      };
+    let correction: ReturnedSaleParts | null = null;
+    if (returned && (uncollected || returned.correction)) {
+      const closing = closingSale(returned, uncollected);
+      const { subtotal, shipping, tax_amount, tax_breakdown } = closing.sale;
+      data = { ...data, subtotal, shipping, tax_amount, tax_breakdown };
+      if (toCents(closing.correction.amount) > 0n) correction = closing.correction;
     }
     const uncollected_cents = Number(toCents(uncollected?.amount ?? 0));
     const withholding_reversal_cents = uncollected_cents + (data.withholding_reversal ?? []).reduce(
@@ -10464,7 +10470,7 @@ export class AutoEntryService {
       : null;
     // QUI-1370: what the person said is compared document by document, below.
     const credit_note_lane = pos_notes?.answered ? null : pos_notes;
-    const sale_value = gross_amount - Number(data.tip_amount ?? 0);
+    const sale_value = addMoney(gross_amount, -Number(data.tip_amount ?? 0));
     const current: CurrentReturn = {
       kind: from_return_order ? 'return_order' : 'refund',
       id: data.refund_id,
@@ -10555,7 +10561,7 @@ export class AutoEntryService {
       // Las devoluciones (`return_orders`) no guardan monto: cuentan por sus
       // asientos posteados (reversa o reclasificación), más la actual.
       const db = transaction ?? this.prisma.withoutScope();
-      const completed = await db.refunds.findMany({
+      const completed_rows = await db.refunds.findMany({
         where: { order_id: data.order_id, state: 'completed' },
         select: {
           id: true, amount: true, subtotal_refund: true, tax_refund: true, shipping_refund: true,
@@ -10563,6 +10569,29 @@ export class AutoEntryService {
           refund_items: { select: { refund_amount: true, quantity: true } },
         },
       });
+      // QUI-1397: a charge given back that the order owed again reversed its own part of
+      // the sale, and the next charge books it once more. The note has nothing to cover.
+      const owed_again = completed_rows
+        .filter(
+          (row) => row.id !== data.refund_id && readReturnedCharge(row.gateway_response)?.left_debt,
+        )
+        .map((row) => row.id);
+      const own_reversals = new Set(
+        owed_again.length
+          ? (
+              await db.accounting_entries.findMany({
+                where: {
+                  organization_id: data.organization_id,
+                  status: 'posted',
+                  source_type: 'refund.completed',
+                  source_id: { in: owed_again },
+                },
+                select: { source_id: true },
+              })
+            ).map((entry) => entry.source_id)
+          : [],
+      );
+      const completed = completed_rows.filter((row) => !own_reversals.has(row.id));
       const returns = await db.return_orders.findMany({
         where: {
           related_order_id: data.order_id,
@@ -10718,12 +10747,21 @@ export class AutoEntryService {
       return postReclassification(lane.counterpart_code!, channel_line);
     }
 
+    // What earlier refunds took in excess goes back to its accounts: the sale lines carry it.
+    const correction_amount = correction?.amount ?? 0;
+    if (correction && lane) {
+      throw new Error(
+        `La devolución #${data.refund_id} corrige otras anteriores y una nota crédito cubre parte. ` +
+          'El dinero ya salió: registra su asiento a mano, sin lo que ya restó la nota',
+      );
+    }
+    const reversed_amount = addMoney(gross_amount, correction_amount);
     const tax = Number(data.tax_amount || 0);
     const tip = Number(data.tip_amount ?? 0);
-    if (tip < 0 || tip > gross_amount || tax + tip > gross_amount) {
+    if (tip < 0 || tip > reversed_amount || tax + tip > reversed_amount) {
       throw new Error('Refund tax/tip exceeds payout amount');
     }
-    const revenue_amount = gross_amount - tax - tip;
+    const revenue_amount = reversed_amount - tax - tip;
 
     // La base del envío devuelto se reversa contra el ingreso por fletes
     // (414505), la misma cuenta que la acreditó en la venta, no contra 4135.
@@ -10733,7 +10771,7 @@ export class AutoEntryService {
     const shipping_line = await this.resolveRefundShippingLine({
       organization_id: data.organization_id,
       store_id: data.store_id,
-      amount: gross_amount,
+      amount: reversed_amount,
       tax,
       subtotal: data.subtotal,
       shipping: data.shipping,
@@ -10754,7 +10792,7 @@ export class AutoEntryService {
             await this.resolveAccountLine(
               data.organization_id,
               'refund.completed.revenue',
-              'Devoluciones en ventas (reversa)',
+              REFUND_REVENUE_LINE,
               product_revenue_amount,
               0,
               data.store_id,
@@ -10839,6 +10877,16 @@ export class AutoEntryService {
       ];
     }
 
+    if (correction && unsold && unsold.cents !== toCents(sale_value)) {
+      throw new Error(
+        `La devolución #${data.refund_id} corrige una venta que solo se registró en parte. ` +
+          'El dinero ya salió: registra su asiento a mano',
+      );
+    }
+    if (correction && !unsold) {
+      lines.push(...(await this.refundCorrectionLines(data, correction, reversal_source)));
+    }
+
     // REFUND OVERHAUL — el canal efectivo manda; refund_method solo entra
     // como fallback para eventos pre-paso-4. Tanto la llave de mapeo como
     // la etiqueta de la línea se derivan del mismo canal resuelto para que
@@ -10886,6 +10934,50 @@ export class AutoEntryService {
       lines,
       user_id: data.user_id,
     }, transaction);
+  }
+
+  /**
+   * QUI-1397 — the last refund of a sale gives back what the earlier ones took in
+   * excess of a concept (a product with more tax than the rest): CR each account.
+   */
+  private async refundCorrectionLines(
+    data: { organization_id: number; store_id?: number; refund_id: number },
+    correction: ReturnedSaleParts,
+    source_type: string,
+  ): Promise<(AutoEntryLine | null)[]> {
+    const { organization_id, store_id } = data;
+    const credit = (key: string, label: string, amount: number) =>
+      this.resolveAccountLine(organization_id, key, label, 0, amount, store_id);
+    const lines = [
+      ...(correction.subtotal > 0
+        ? [await credit('refund.completed.revenue', REFUND_REVENUE_LINE, correction.subtotal)]
+        : []),
+      ...(correction.shipping > 0
+        ? [
+            await credit(
+              'refund.completed.shipping_income_reversal',
+              REFUND_SHIPPING_LINE,
+              correction.shipping,
+            ),
+          ]
+        : []),
+      ...(await this.resolveTaxLines({
+        organization_id,
+        store_id,
+        prefix: 'refund.completed',
+        suffix: 'payable',
+        side: 'credit',
+        total: correction.tax_amount,
+        breakdown: correction.tax_breakdown,
+        legacyKey: 'refund.completed.vat_payable',
+        label: REFUND_TAX_LINE,
+        source_type,
+        source_id: data.refund_id,
+      })),
+    ];
+    return lines.map(
+      (line) => line && { ...line, description: `${line.description}${CORRECTION_SUFFIX}` },
+    );
   }
 
   /**

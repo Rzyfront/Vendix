@@ -244,6 +244,7 @@ function build(sold: Sale = SIMPLE) {
     const entry = {
       id: list('accounting_entries').length + 1, organization_id: ORG, store_id: STORE, status: 'posted',
       source_type: event.source_type, source_id: event.source_id, description: event.description,
+      total_credit: side('credit_amount') / 100,
       accounting_entry_lines: lines.map((line) => ({
         description: line.description, debit_amount: line.debit_amount, credit_amount: line.credit_amount,
         account: { code: line.account_code, accepts_entries: true },
@@ -364,18 +365,20 @@ function build(sold: Sale = SIMPLE) {
         { account_code: '240802', description: 'IVA', debit_amount: 0, credit_amount: tax },
       ],
     }),
-    /** Nota crédito por toda la factura, aceptada por la DIAN. */
-    creditNote: async () => {
+    /** Nota crédito aceptada por la DIAN: de toda la factura o de un solo producto. */
+    creditNote: async (item?: number) => {
       const related = list('invoices')[0];
+      const line = item == null ? { base: subtotal, tax } : sold.items[item];
+      const noted = item == null ? related.total_amount : (cents(line.base) + cents(line.tax)) / 100;
       list('invoices').push({
         id: 60, order_id: ORDER, organization_id: ORG, status: 'accepted', invoice_type: 'credit_note',
-        accounting_status: 'blocked', total_amount: related.total_amount, tax_amount: tax, refund_id: null,
+        accounting_status: 'blocked', total_amount: noted, tax_amount: line.tax, refund_id: null,
         related_invoice_id: related.id, related_invoice: related, created_at: new Date(), invoice_items: [],
-        invoice_taxes: [{ tax_type: 'iva', tax_amount: tax, tax_rate: 19 }],
+        invoice_taxes: [{ tax_type: 'iva', tax_amount: line.tax, tax_rate: 19 }],
       });
       await autoEntry.onCreditNoteAccepted({
-        invoice_id: 60, organization_id: ORG, store_id: STORE, subtotal, tax_amount: tax,
-        tax_breakdown: [{ tax_type: 'iva', tax_amount: tax }], total: related.total_amount,
+        invoice_id: 60, organization_id: ORG, store_id: STORE, subtotal: line.base, tax_amount: line.tax,
+        tax_breakdown: [{ tax_type: 'iva', tax_amount: line.tax }], total: noted,
       });
     },
     direct: async (amount?: number) => {
@@ -438,8 +441,8 @@ function build(sold: Sale = SIMPLE) {
         });
       }
     },
-    /** Devolución de un producto desde la orden, en efectivo, con su asiento. */
-    returnItem: (index: number, state = 'partially_refunded') => {
+    /** Devolución de un producto desde la orden, en efectivo, con su asiento (`engine`: el real). */
+    returnItem: async (index: number, state = 'partially_refunded', engine = false) => {
       const item = sold.items[index];
       const amount = (cents(item.base) + cents(item.tax)) / 100;
       const line = list('order_items')[index];
@@ -453,6 +456,14 @@ function build(sold: Sale = SIMPLE) {
         }],
       });
       list('payments')[0].state = state;
+      if (engine) {
+        await autoEntry.onRefundCompleted({
+          refund_id: id, order_id: ORDER, organization_id: ORG, store_id: STORE, amount, subtotal: item.base,
+          tax_amount: item.tax, tax_breakdown: [{ tax_type: item.type, tax_amount: item.tax }], shipping: 0,
+          refund_method: 'original_payment', effective_channel: 'gateway',
+        } as any);
+        return;
+      }
       post({
         source_type: 'refund.completed', source_id: id, description: `Devolución #${id}`,
         lines: [
@@ -758,7 +769,7 @@ describe('QUI-1397 — devolución directa de un pago en línea', () => {
         if (invoiced) h.invoice();
         const cash = (cents(h.total) - online.reduce((sum, value) => sum + cents(value), 0)) / 100;
         await h.chargeIn(cash, ...online);
-        h.returnItem(item, state);
+        await h.returnItem(item, state);
         for (const [index] of online.entries()) await h.directOf(100 + index);
         expect(h.rows('orders')[0].state).toBe('refunded');
         expect(h.balance()).toEqual({});
@@ -773,7 +784,7 @@ describe('QUI-1397 — devolución directa de un pago en línea', () => {
       const h = build(EXEMPT_AND_VAT);
       if (invoiced) h.invoice();
       await h.chargeIn(59500, 20000, 39500);
-      h.returnItem(1, 'succeeded');
+      await h.returnItem(1, 'succeeded');
       const once = h.balance();
       expect(once).toEqual({ banco: 59500, venta: -59500 });
       await h.directOf(100);
@@ -785,23 +796,115 @@ describe('QUI-1397 — devolución directa de un pago en línea', () => {
     });
   });
 
-  it('primero un pago en línea y después el producto: cierra en cero, o avisa si el impuesto ya se devolvió de más', async () => {
-    const run = async (item: number) => {
-      const h = build(EXEMPT_AND_VAT);
-      await h.chargeIn(59500, 29750, 29750);
+  describe.each([['sin factura', false], ['con factura', true]])('primero un pago en línea y después un producto (%s)', (_n, invoiced) => {
+    it.each([
+      ['el producto exento', EXEMPT_AND_VAT, 0],
+      ['el producto con IVA, que ya se había devuelto en parte', EXEMPT_AND_VAT, 1],
+      ['uno de dos impuestos', VAT_AND_INC, 0],
+      ['con envío', WITH_SHIPPING, 0],
+    ])('la última devolución queda registrada y todo cierra en cero: %s', async (_case, sold, item) => {
+      const h = build(sold);
+      if (invoiced) h.invoice();
+      const cash = (cents(sold.items[item].base) + cents(sold.items[item].tax)) / 100;
+      const half = Math.floor((cents(h.total) - cents(cash)) / 2) / 100;
+      const rest = (cents(h.total) - cents(cash) - cents(half)) / 100;
+      await h.chargeIn(cash, half, rest);
       await h.directOf(100);
-      h.returnItem(item, 'succeeded');
-      return h;
-    };
-    const exempt = await run(0);
-    await exempt.directOf(101);
-    expect(exempt.balance()).toEqual({});
-    // El primer pago ya se llevó parte del IVA y el producto se lo llevó completo.
-    const taxed = await run(1);
-    await expect(taxed.directOf(101)).rejects.toThrow(/REF_TAX_BREAKDOWN_MISSING_001/);
-    expect(taxed.rows('refunds').at(-1)!.state).toBe('completed');
-    expect(deliveries(taxed).at(-1)!.resolved_at ?? null).toBeNull();
+      await h.returnItem(item, 'succeeded');
+      expect(await h.directOf(101)).not.toBeInstanceOf(Error);
+      expect(h.rows('orders')[0].state).toBe('refunded');
+      expect(h.entries()).toHaveLength(3);
+      expect(h.balance()).toEqual({});
+      expect(reported(h)).toBe(h.total);
+      const rows = h.rows('refunds');
+      expect(rows.reduce((sum, row) => sum + cents(row.tax_refund), 0) / 100).toBe(h.tax);
+      expect(rows.every((row) => row.subtotal_refund >= 0 && row.tax_refund >= 0 && row.shipping_refund >= 0)).toBe(true);
+    });
   });
+
+  it('la última devolución cabe en la propina, pero cierra la venta: todo queda en cero', async () => {
+    const h = build({ items: [WITH_SHIPPING.items[0], WITH_SHIPPING.items[0]], tip: 10000 });
+    await h.chargeIn(62119.01, 66880.99);
+    await h.directOf(100);
+    await h.returnItem(1, 'succeeded');
+    await h.directOf(99, 2619.01);
+    expect(h.rows('orders')[0].state).toBe('refunded');
+    expect(h.balance()).toEqual({});
+    expect(reported(h)).toBe(119000);
+  });
+
+  it('la corrección del impuesto va en su propia línea y el banco baja solo lo que salió', async () => {
+    const h = build(EXEMPT_AND_VAT);
+    await h.chargeIn(59500, 29750, 29750);
+    await h.directOf(100);
+    await h.returnItem(1, 'succeeded');
+    await h.directOf(101);
+    const lines = h.entries().at(-1)!.accounting_entry_lines as Row[];
+    expect(lines.map((line) => [line.account.code, line.debit_amount, line.credit_amount])).toEqual([
+      ['417505', 32125, 0],
+      ['240802', 0, 2375],
+      ['111005', 0, 29750],
+    ]);
+  });
+
+  it.each([['sin factura', false], ['con factura', true]])(
+    'la propina no se devuelve dos veces y los reportes restan toda la venta (%s)',
+    async (_name, invoiced) => {
+      const h = build({ ...SIMPLE, tip: 10000 });
+      if (invoiced) h.invoice();
+      await h.chargeIn(64500, 64500);
+      await h.directOf(99);
+      await h.directOf(100, 8000);
+      h.rows('payments')[1].state = 'succeeded';
+      await h.directOf(100, 56500);
+      expect(h.rows('orders')[0].state).toBe('refunded');
+      expect(h.balance()).toEqual({});
+      expect(reported(h)).toBe(119000);
+    },
+  );
+
+  it.each([['sin factura', false], ['con factura', true]])(
+    'devuelta la propina, otra devolución y su nuevo cobro ya no la tocan (%s)',
+    async (_name, invoiced) => {
+      const h = build(MIXED);
+      if (invoiced) h.invoice();
+      await h.charge();
+      await h.direct(5000);
+      const once = h.balance();
+      expect(once.propina).toBeUndefined();
+      h.rows('payments')[0].state = 'succeeded';
+      await h.direct(20000);
+      expect(h.balance().propina).toBeUndefined();
+      await h.pay(20000);
+      expect(h.balance()).toEqual(once);
+      for (const [id, amount] of [[100, h.total - 25000], [101, 20000]]) {
+        h.rows('payments').find((row) => row.id === id)!.state = 'succeeded';
+        await h.directOf(id, Math.round(amount * 100) / 100);
+      }
+      expect(h.balance()).toEqual({});
+      expect(reported(h)).toBe(73166.66);
+    },
+  );
+
+  it.each([['repagada', true], ['sin repagar', false]])(
+    'nota crédito de un producto después de una devolución en línea %s: el producto se resta una vez',
+    async (_name, repaid) => {
+      const h = build({ items: WITH_SHIPPING.items });
+      await h.charge();
+      await h.direct(20000);
+      if (repaid) await h.pay(20000);
+      h.invoice(false);
+      Object.assign(h.rows('invoices')[0], { accounting_status: 'not_applicable' });
+      const before = h.balance();
+      await h.creditNote(0);
+      await h.returnItem(0, 'partially_refunded', true);
+      const after = h.balance();
+      expect(after['280505']).toBeUndefined();
+      expect(['banco', 'venta', 'iva'].map((name) => cents(after[name]) - cents(before[name]))).toEqual([
+        -5950000, 5000000, 950000,
+      ]);
+    },
+  );
 
   it('devolver solo la propina con el pedido debiendo no borra la deuda ni devuelve propina de más', async () => {
     const h = build({ ...SIMPLE, tip: 5000 });

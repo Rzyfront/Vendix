@@ -1703,7 +1703,8 @@ export class PaymentGatewayService {
       .filter((r) => r.state === refunds_state_enum.completed)
       .reduce((sum: number, r) => sum + Number(r.amount), 0);
 
-    const netAmount = totalPaid - totalRefunded;
+    // En centavos: la suma decimal deja residuos y la orden devuelta completa no se cerraba.
+    const netAmount = toCents(totalPaid) - toCents(totalRefunded);
 
     // QUI-1361 — un crédito que todavía debe sigue activo: «Reembolsada» ya no
     // recibe abonos y su saldo quedaría sin forma de cobrarse. El pago devuelto

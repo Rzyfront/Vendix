@@ -22,6 +22,7 @@ import type { WithholdingLine } from '@common/interfaces/withholding-breakdown.i
 import {
   COMPLETED_REFUNDS_NET_SELECT,
   isShippingOnlyRefund,
+  isTipOnlyRefund,
   refundedOnCancelledLines,
 } from '../../orders/shared/refund-cancelled-lines.util';
 import { returnedCharges } from '../services/payment-validator.service';
@@ -700,7 +701,7 @@ export async function resolvePaymentReceivedSaleFields(
 }
 
 /**
- * QUI-1397 — venta que asienta un cobro cuando la orden, ya pagada, devolvió productos y
+ * QUI-1397 — venta que asienta un cobro cuando la orden, ya pagada, devolvió productos o propina y
  * además un cobro sin decir productos. La venta de hoy todavía tiene los productos
  * devueltos, así que repartirla cobraría impuesto que ya no está: el cobro asienta lo que
  * deshicieron esas devoluciones. `null`: no aplica o alguna no guardó su desglose.
@@ -711,7 +712,13 @@ function saleReturnedBefore(
   amount: number,
 ): PaymentReceivedSaleFields | null {
   const refunds: any[] = order.refunds ?? [];
-  if (!refunds.some((row) => row.refund_items?.length || isShippingOnlyRefund(row))) return null;
+  const itemized = refunds.some(
+    (row) =>
+      row.refund_items?.length ||
+      isShippingOnlyRefund(row) ||
+      isTipOnlyRefund(row, order.tip_amount),
+  );
+  if (!itemized) return null;
   const charges = refunds
     .filter((row) => returnedCharges({ ...order, payments, refunds: [row] }).size > 0)
     .map((row) => readReturnedCharge(row.gateway_response));
