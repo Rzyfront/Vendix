@@ -33,6 +33,8 @@ import {
   TextareaComponent,
   ToastService,
 } from '../../../../../../../shared/components';
+import type { Decimal } from '@money-kernel/decimal';
+import { toDecimal } from '@money-kernel/dian-money';
 import { CurrencyPipe } from '../../../../../../../shared/pipes/currency';
 import { storeToday } from '../../../../../../../shared/utils/date.util';
 import { computeNitDv } from '../../../../../../../shared/utils/nit.util';
@@ -58,12 +60,11 @@ import {
   FOREIGN_NIT,
   NIT,
   VAT_RATE_OPTIONS,
-  VENDOR_DOCUMENT_TYPE_OPTIONS,
+  supportLineAmount,
+  vendorDocumentTypeOptions,
 } from '../../vendor-support-document.constants';
 
 const PLATFORM_TIMEZONE = 'America/Bogota';
-
-const cents = (value: number): number => Math.round(value * 100) / 100;
 
 /**
  * Crea, edita o corrige un documento soporte de Vendix. Los totales de la
@@ -100,7 +101,6 @@ export class VendorSupportDocumentFormModalComponent {
   readonly document = input<VendorSupportDocument | null>(null);
   readonly saved = output<number>();
 
-  readonly documentTypeOptions = VENDOR_DOCUMENT_TYPE_OPTIONS;
   readonly personTypeOptions = PERSON_TYPE_OPTIONS;
   readonly countryOptions = COUNTRY_OPTIONS;
   readonly vatOptions = VAT_RATE_OPTIONS;
@@ -113,7 +113,8 @@ export class VendorSupportDocumentFormModalComponent {
   readonly file = signal<File | null>(null);
   readonly accountOptions = signal<SelectorOption[]>([]);
   readonly loadingAccounts = signal(false);
-  private readonly concepts = signal<PlatformWithholdingConcept[]>([]);
+  /** `null` mientras no se conocen los vigentes en la fecha de la compra. */
+  private readonly concepts = signal<PlatformWithholdingConcept[] | null>(null);
   private readonly withholdingIds = signal<number[]>([]);
   /** Elegir una retención la agrega a la lista y deja el selector vacío. */
   readonly withholdingPick = new FormControl<number | null>(null);
@@ -161,6 +162,19 @@ export class VendorSupportDocumentFormModalComponent {
   readonly inColombia = computed(
     () => this.value().vendor_country_code === COLOMBIA,
   );
+  readonly documentTypeOptions = computed(() =>
+    vendorDocumentTypeOptions(this.inColombia()),
+  );
+  readonly documentTypeHelp = computed(() =>
+    this.isNit()
+      ? 'El del RUT. A un residente la DIAN solo le acepta NIT.'
+      : 'Se declara como no residente en Colombia.',
+  );
+  readonly numberHelp = computed(() => {
+    if (!this.isNit()) return 'Solo números';
+    const digit = this.verificationDigit();
+    return digit ? `Dígito de verificación: ${digit}` : '';
+  });
   readonly onCredit = computed(
     () => this.value().payment_form === PAYMENT_FORM_CREDIT,
   );
@@ -170,14 +184,16 @@ export class VendorSupportDocumentFormModalComponent {
 
   private readonly amounts = computed(() => {
     const { items, tax_rate } = this.value();
-    const lines = items.map((item) =>
-      cents((Number(item.quantity) || 0) * (Number(item.unit_price) || 0)),
-    );
-    const subtotal = cents(lines.reduce((sum, line) => sum + line, 0));
-    const tax = cents(
-      lines.reduce((sum, line) => sum + cents((line * tax_rate) / 100), 0),
-    );
-    return { subtotal, tax };
+    const lines = items.map(supportLineAmount);
+    const zero = toDecimal(0);
+    return {
+      subtotal: lines.reduce((sum, line) => sum.plus(line), zero),
+      tax: lines.reduce(
+        (sum, line) =>
+          sum.plus(line.times(tax_rate).dividedBy(100).toDecimalPlaces(2)),
+        zero,
+      ),
+    };
   });
 
   /** Retenciones elegidas, con la tarifa vigente en la fecha de la compra. */
@@ -191,31 +207,53 @@ export class VendorSupportDocumentFormModalComponent {
       }));
     }
     const { subtotal, tax } = this.amounts();
-    return this.withholdingIds().flatMap((id) => {
-      const concept = this.concepts().find((c) => c.id === id);
-      if (!concept) return [];
-      const base = concept.withholding_type === 'reteiva' ? tax : subtotal;
-      return [{ id, name: concept.name, amount: cents(base * concept.rate) }];
+    const concepts = this.concepts();
+    return this.withholdingIds().map((id) => {
+      const concept = concepts?.find((c) => c.id === id);
+      if (!concept) {
+        // Guardada pero ya inactiva: se muestra para poder quitarla.
+        const saved = this.document()?.withholdings?.find(
+          (line) => line.concept_id === id,
+        );
+        const name = saved?.name ?? 'Retención';
+        return {
+          id,
+          name: concepts ? `${name} (ya no disponible, quítala)` : name,
+          amount: saved?.amount ?? 0,
+        };
+      }
+      const base: Decimal =
+        concept.withholding_type === 'reteiva' ? tax : subtotal;
+      return {
+        id,
+        name: concept.name,
+        amount: base.times(concept.rate).toDecimalPlaces(2).toNumber(),
+      };
     });
   });
 
   readonly withholdingOptions = computed<SelectorOption[]>(() =>
-    this.concepts()
+    (this.concepts() ?? [])
       .filter((concept) => !this.withholdingIds().includes(concept.id))
       .map((concept) => ({
         value: concept.id,
-        label: `${concept.name} (${cents(concept.rate * 100)} %)`,
+        label: `${concept.name} (${toDecimal(concept.rate).times(100).toDecimalPlaces(2)} %)`,
       })),
   );
 
   readonly totals = computed(() => {
     const { subtotal, tax } = this.amounts();
-    const total = cents(subtotal + tax);
-    const withheld = this.withholdings().reduce(
-      (sum, line) => sum + line.amount,
-      0,
+    const total = subtotal.plus(tax);
+    const payable = this.withholdings().reduce(
+      (rest, line) => rest.minus(line.amount),
+      total,
     );
-    return { subtotal, tax, total, payable: cents(total - withheld) };
+    return {
+      subtotal: subtotal.toNumber(),
+      tax: tax.toNumber(),
+      total: total.toNumber(),
+      payable: payable.toNumber(),
+    };
   });
 
   get items() {
@@ -415,6 +453,7 @@ export class VendorSupportDocumentFormModalComponent {
     city.setValidators(local ? null : Validators.required);
     city.updateValueAndValidity();
     if (!local && type.value === NIT) type.setValue(FOREIGN_NIT);
+    if (local && type.value === FOREIGN_NIT) type.setValue(NIT);
   }
 
   private loadAccounts(): void {

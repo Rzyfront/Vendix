@@ -484,7 +484,7 @@ export class PlatformSupportDocumentComponent {
     if (action === 'void') {
       return this.dialog.confirm({
         title: 'Anular documento soporte',
-        message: `Se anulará la compra ${doc.invoice_number} de ${doc.vendor_name} y se reversará su asiento contable.`,
+        message: `Se anulará la compra ${doc.invoice_number} de ${doc.vendor_name} y se ${doc.status === 'paid' ? 'reversarán su compra y su pago en la contabilidad' : 'reversará su asiento contable'}.`,
         confirmText: 'Anular',
         confirmVariant: 'danger',
       });

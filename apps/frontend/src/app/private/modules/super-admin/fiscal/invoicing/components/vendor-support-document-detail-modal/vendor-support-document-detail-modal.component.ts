@@ -14,7 +14,10 @@ import {
   ModalComponent,
 } from '../../../../../../../shared/components';
 import { CurrencyPipe } from '../../../../../../../shared/pipes/currency';
-import type { VendorSupportDocument } from '../../../../subscriptions/interfaces/fiscal-billing.interface';
+import type {
+  VendorSupportDocument,
+  VendorSupportDocumentItem,
+} from '../../../../subscriptions/interfaces/fiscal-billing.interface';
 import { formatDateOnly } from '../../platform-invoicing.constants';
 import {
   COLOMBIA,
@@ -22,6 +25,7 @@ import {
   FISCAL_OUTCOME_LABELS,
   VENDOR_DOCUMENT_TYPE_OPTIONS,
   countryName,
+  supportLineAmount,
 } from '../../vendor-support-document.constants';
 
 export type VendorSupportDetailAction =
@@ -55,6 +59,8 @@ export class VendorSupportDocumentDetailModalComponent {
   readonly action = output<VendorSupportDetailAction>();
 
   readonly date = formatDateOnly;
+  readonly lineAmount = (item: VendorSupportDocumentItem): number =>
+    supportLineAmount(item).toNumber();
   readonly statusLabels = DOCUMENT_STATUS_LABELS;
   readonly outcomeLabels = FISCAL_OUTCOME_LABELS;
 

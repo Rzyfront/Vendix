@@ -24,9 +24,9 @@ const doc = (
 ): VendorSupportDocument => ({
   id: 7,
   status: 'approved',
-  vendor_document_type: '13',
-  vendor_nit: '1032456789',
-  vendor_nit_dv: null,
+  vendor_document_type: '31',
+  vendor_nit: '900123456',
+  vendor_nit_dv: '8',
   vendor_name: 'Ana Prueba',
   vendor_person_type: '2',
   vendor_country_code: 'CO',
@@ -310,6 +310,49 @@ describe('Documento soporte de la plataforma', () => {
       expect(controls.vendor_city_code.valid).toBeTrue();
       expect(controls.vendor_city_name.invalid).toBeTrue();
       expect(controls.vendor_document_type.value).toBe('50');
+    });
+
+    it('ofrece solo los documentos que la DIAN admite según la residencia', async () => {
+      const form = await openForm(null);
+      const types = () => form.documentTypeOptions().map((o) => o.value);
+      expect(types()).toEqual(['31', '22', '21', '41', '42', '47']);
+      expect(form.documentTypeHelp()).toContain('RUT');
+      form.form.controls.vendor_country_code.setValue('US');
+      expect(types()).toEqual(['22', '21', '41', '42', '47', '50']);
+      expect(form.documentTypeHelp()).toContain('no residente');
+      form.form.controls.vendor_country_code.setValue('CO');
+      expect(form.form.controls.vendor_document_type.value).toBe('31');
+    });
+
+    it('la vista previa trunca al centavo, igual que el servidor', async () => {
+      const form = await openForm(
+        doc({
+          status: 'pending',
+          items: [
+            { description: 'a', quantity: 1.5, unit_price: 33.33 },
+            { description: 'b', quantity: 1.15, unit_price: 100 },
+          ],
+        }),
+      );
+      expect(form.totals().subtotal).toBe(164.99);
+    });
+
+    it('muestra y deja quitar una retención guardada que ya no está vigente', async () => {
+      const form = await openForm(
+        doc({
+          status: 'pending',
+          withholdings: [{ concept_id: 5, name: 'Servicios', amount: 4000 }],
+        }),
+      );
+      expect(form.withholdings()).toEqual([
+        jasmine.objectContaining({
+          id: 5,
+          name: 'Servicios (ya no disponible, quítala)',
+        }),
+      ]);
+      form.removeWithholding(5);
+      expect(form.withholdings()).toEqual([]);
+      expect(form.totals().payable).toBe(100000);
     });
 
     it('calcula retenciones y lo que se paga al proveedor', async () => {

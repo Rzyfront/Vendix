@@ -1,3 +1,9 @@
+import type { Decimal } from '@money-kernel/decimal';
+import {
+  dianAmount,
+  dianLineExtension,
+  toDecimal,
+} from '@money-kernel/dian-money';
 import type { SelectorOption } from '../../../../../shared/components';
 import type {
   VendorSupportDocument,
@@ -8,17 +14,43 @@ export const COLOMBIA = 'CO';
 export const NIT = '31';
 export const FOREIGN_NIT = '50';
 
+/**
+ * Los que admite la DIAN en un documento soporte: NIT para residentes, los demás
+ * para no residentes. Cédula y PPT no están porque los rechaza.
+ */
 export const VENDOR_DOCUMENT_TYPE_OPTIONS: SelectorOption[] = [
   { value: '31', label: 'NIT' },
-  { value: '13', label: 'Cédula de ciudadanía' },
   { value: '22', label: 'Cédula de extranjería' },
   { value: '21', label: 'Tarjeta de extranjería' },
   { value: '41', label: 'Pasaporte' },
   { value: '42', label: 'Documento extranjero' },
   { value: '47', label: 'PEP' },
-  { value: '48', label: 'PPT' },
   { value: '50', label: 'NIT de otro país' },
 ];
+
+/** Con dirección en Colombia no aplica el NIT de otro país, y al revés. */
+export const vendorDocumentTypeOptions = (
+  in_colombia: boolean,
+): SelectorOption[] =>
+  VENDOR_DOCUMENT_TYPE_OPTIONS.filter(
+    ({ value }) => value !== (in_colombia ? FOREIGN_NIT : NIT),
+  );
+
+/**
+ * Importe de la línea con la misma función que usa el servidor (trunca al
+ * centavo): la pantalla no puede mostrar un valor distinto del que se guarda.
+ */
+export const supportLineAmount = (item: {
+  quantity: number | null;
+  unit_price: number | null;
+}): Decimal =>
+  toDecimal(
+    dianLineExtension({
+      quantity: String(Number(item.quantity) || 0),
+      unit_price: dianAmount(Number(item.unit_price) || 0),
+      discount_amount: '0.00',
+    }),
+  );
 
 export const VAT_RATE_OPTIONS: SelectorOption[] = [
   { value: 0, label: 'Sin IVA (0 %)' },

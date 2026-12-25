@@ -19,7 +19,8 @@
         <app-selector
           label="Tipo de documento"
           formControlName="vendor_document_type"
-          [options]="documentTypeOptions"
+          [options]="documentTypeOptions()"
+          [helpText]="documentTypeHelp()"
           [required]="true"
         ></app-selector>
         <app-input
@@ -29,11 +30,7 @@
           [required]="true"
           [maxlength]="20"
           inputMode="numeric"
-          [helperText]="
-            isNit() && verificationDigit()
-              ? 'Dígito de verificación: ' + verificationDigit()
-              : ''
-          "
+          [helperText]="numberHelp()"
         ></app-input>
         <app-selector
           label="Tipo de persona"
