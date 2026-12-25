@@ -3,6 +3,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { InventoryAdjustmentsService } from '../../inventory/adjustments/inventory-adjustments.service';
 import { ImportEntryReversalAdapter } from '../accounting/import-entry-reversal.adapter';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
+import { ImportRunStockPreview } from './import-run-stock.preview';
 import { InventoryAdjustmentsImportTarget } from './inventory-adjustments.import-target';
 
 /**
@@ -28,6 +29,7 @@ export class InventoryAdjustmentsImportTargetsRegistrar implements OnModuleInit 
         this.prisma,
         this.adjustments,
         new ImportEntryReversalAdapter(),
+        new ImportRunStockPreview(this.prisma, this.registry),
       ),
     );
   }

@@ -16,6 +16,7 @@ import type {
   ImportUnsupportedKind,
   MovementKind,
 } from '../../contracts/imports-contract';
+import { UBL_DERIVED_TARGET, UBL_HEADERS } from '../../extract/tabular/xml.extractor';
 import type { NormalizedColumn, NormalizedRow } from '../../normalize/normalize.types';
 import type { CascadeFormatOp, CascadeTableInput } from './cascade.types';
 import {
@@ -32,10 +33,13 @@ import {
   offModuleSignature,
   tableNameOf,
   type HistoryEvidence,
+  type SignatureKind,
 } from './signatures';
 import type { ImportSourceProfileRegistry, SourceProfile } from './source-profiles';
 import {
+  IMPORT_FORMAT_TARGETS,
   IMPORT_TARGET_SIGNAL_FIELDS,
+  IMPORT_TARGET_SIGNAL_NAMES,
   IMPORT_TARGET_SPECIALIZES,
   IMPORT_TARGET_YIELDS_TO,
   type CascadeTargetSpec,
@@ -64,9 +68,9 @@ export interface RuleCandidate {
   /** Set when a specialized target explains nothing its general target does not, or gives way to it ({@link IMPORT_TARGET_YIELDS_TO}). */
   dominated_by?: ImportTargetKey;
   /**
-   * Set when the target needs a signal column ({@link IMPORT_TARGET_SIGNAL_FIELDS})
-   * the table lacks and the context does not name it: offered to K, never a
-   * winner, a tie or a template in R.
+   * Set when the target needs a signal ({@link IMPORT_TARGET_SIGNAL_FIELDS},
+   * {@link IMPORT_TARGET_SIGNAL_NAMES}) the table lacks and the context does
+   * not name it: offered to K, never a winner, a tie or a template in R.
    */
   missing_signal?: true;
 }
@@ -375,29 +379,46 @@ export function defaultMovement(spec: CascadeTargetSpec): MovementKind | undefin
 }
 
 /**
+ * The header row our extractor writes for a UBL document (u2-05): one inside
+ * a ZIP, or one whose head is longer than the sample, has no `head_text` that
+ * says so.
+ */
+function ublSignature(input: CascadeTableInput): SignatureKind | null {
+  const columns = input.table?.columns ?? [];
+  const isUbl =
+    (input.format === 'xml' || input.format === 'zip') &&
+    columns.length === UBL_HEADERS.length &&
+    columns.every((c, i) => headerKey(c.header) === headerKey(UBL_HEADERS[i]));
+  return isUbl ? { outcome: 'deferrable', kind: UBL_DERIVED_TARGET, via: 'format' } : null;
+}
+
+/**
  * Level R for one table. Never throws; an empty catalog simply leaves the
  * table for C / K / U.
  */
 export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): RuleOutcome {
-  const formatSig = formatSignature(input.format, input.head_text);
+  const formatSig = formatSignature(input.format, input.head_text) ?? ublSignature(input);
   if (formatSig) {
     if (formatSig.outcome === 'unsupported')
       return { kind: 'unsupported', unsupported_kind: formatSig.kind, via: 'format' };
     const deferred = deferrableOutcome(formatSig.kind, 'format', options);
     if (deferred) return deferred;
     const spec = options.catalog.find((s) => s.key === formatSig.kind);
-    if (spec && !input.table)
+    // A format target is settled here: its rows read like past sales (§18.3).
+    if (spec && (!input.table || IMPORT_FORMAT_TARGETS.has(spec.key))) {
+      const mapped = input.table ? score(spec, input.table.columns, input.table.rows) : null;
       return {
         kind: 'target',
         target: spec.key,
         decided_by: 'rule',
         confidence: 1,
         movement: defaultMovement(spec),
-        columns: new Map(),
-        exact: new Set(),
+        columns: mapped?.columns ?? new Map(),
+        exact: mapped?.exact ?? new Set(),
         format_ops: [],
         candidates: [],
       };
+    }
   }
 
   const table = input.table;
@@ -451,6 +472,7 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
   // A deferred target is scored too: a table it explains best is that target
   // «aún no se importa aquí», never the enabled module it resembles (§5.6).
   const scored = options.catalog
+    .filter((spec) => !IMPORT_FORMAT_TARGETS.has(spec.key))
     .map((spec) => score(spec, table.columns, table.rows))
     .filter((c) => c.columns.size > 0);
   for (const candidate of scored) {
@@ -461,10 +483,12 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
     }
   }
   for (const candidate of scored) {
+    if (options.contextHint === candidate.key) continue;
     const signal = IMPORT_TARGET_SIGNAL_FIELDS[candidate.key];
-    if (!signal || options.contextHint === candidate.key) continue;
     const mapped = new Set(candidate.columns.values());
-    if (!signal.some((field) => mapped.has(field))) candidate.missing_signal = true;
+    if (signal && !signal.some((field) => mapped.has(field))) candidate.missing_signal = true;
+    const named = IMPORT_TARGET_SIGNAL_NAMES[candidate.key];
+    if (named && ![...headers, input.sheet_name ?? ''].some((name) => named.test(headerKey(name)))) candidate.missing_signal = true;
   }
   for (const candidate of scored) {
     const yields = IMPORT_TARGET_YIELDS_TO[candidate.key];

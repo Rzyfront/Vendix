@@ -26,7 +26,7 @@ import {
 import type { TypedQuestion } from '../../contracts/import-target-handler.types';
 import { isClassifierSafeText } from '../masker';
 import { formatCriteria, type FormatDoubt } from './format-ops';
-import type { CascadeTargetSpec } from './target-catalog';
+import { IMPORT_FORMAT_TARGETS, type CascadeTargetSpec } from './target-catalog';
 import {
   IMPORT_DEFERRED_LABELS,
   IMPORT_IGNORE_COLUMN,
@@ -97,7 +97,8 @@ function targetCriteria(
 ): Record<string, string> {
   const criteria: Record<string, string> = {};
   for (const spec of catalog) {
-    if (deferredKinds[spec.key as ImportDeferredKind]) continue;
+    // A format target is decided by its format, never by what a table says.
+    if (deferredKinds[spec.key as ImportDeferredKind] || IMPORT_FORMAT_TARGETS.has(spec.key)) continue;
     criteria[spec.key] = `${IMPORT_TARGET_LABELS[spec.key]}: ${IMPORT_TARGET_DESCRIPTIONS[spec.key]}`;
   }
   for (const kind of Object.keys(deferredKinds) as ImportDeferredKind[]) {

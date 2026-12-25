@@ -6,6 +6,7 @@ import {
   isImportTargetKey,
   type FieldSpec,
   type ImportDecisionKind,
+  type ImportDecisionOption,
   type ImportRowIssue,
   type ImportRowValidation,
   type ImportStagingRow,
@@ -19,6 +20,8 @@ import {
   type ImportExistingHooks,
   type ImportMatchRow,
 } from '../match/import-existing.types';
+import { stockColumnMovement } from '../apply/import-apply.types';
+import { IMPORT_OUTCOME_CODES } from '../outcomes/import-row-outcomes.types';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import {
   ImportStagingDecisionsService,
@@ -68,6 +71,7 @@ interface ValidatingHandler {
       run_id?: number;
       movement?: MovementKind;
       decisions?: Partial<Record<ImportDecisionKind, string>>;
+      pass?: Map<string, unknown>;
     },
   ): Promise<ImportRowValidation[]>;
 }
@@ -89,11 +93,28 @@ interface TableValidationContext {
   decisions: Partial<Record<ImportDecisionKind, string>>;
   /** Resolver hits of this pass, by row id (`null` = looked up, no record). */
   hits: Map<number, ImportLookupHit | null>;
+  /** What the target read of the other tables of the run in this pass. */
+  pass: Map<string, unknown>;
   /** Stops a long pass between pages (`revalidateTable`). */
   checkpoint?: () => Promise<void>;
 }
 
 const PAGE = IMPORT_LIMITS.validatePageSize;
+
+const STOCK_TARGET = 'inventory_adjustments';
+const INITIAL_STOCK = 'initial_stock';
+
+/** The stock target says which warehouses a table has to choose from. */
+interface AsksLocation {
+  locationOptions(
+    storeId: number,
+    runId: number,
+    table: Pick<StagingTableRecord, 'id' | 'target_key'>,
+  ): Promise<ImportDecisionOption[] | null>;
+}
+
+const isInitialStockSheet = (table: Pick<StagingTableRecord, 'target_key' | 'movement'>): boolean =>
+  table.target_key === STOCK_TARGET && table.movement === INITIAL_STOCK;
 
 /** What the homonyms of a file need of its rows. */
 const HOMONYM_COLUMNS = { id: true, table_id: true, row_ref: true, row_number: true, data: true, errors: true } as const;
@@ -185,6 +206,12 @@ export class ImportStagingValidationService {
    * throwing; running it again starts the table over.
    */
   async revalidateTable(run: StagingRunRecord, tableId: bigint, checkpoint?: () => Promise<void>): Promise<void> {
+    const table = await this.validateTable(run, tableId, checkpoint);
+    await this.revalidateStockSheets(run, table, checkpoint);
+  }
+
+  /** {@link revalidateTable} without the stock sheets that depend on the table. */
+  private async validateTable(run: StagingRunRecord, tableId: bigint, checkpoint?: () => Promise<void>): Promise<StagingTableRecord> {
     const ctx = { ...(await this.contextOf(run, tableId)), checkpoint };
 
     // 1. Projection, page by page (resets actions; duplicates come next).
@@ -216,12 +243,14 @@ export class ImportStagingValidationService {
     //    never at load. Also when the table is no longer of customers: the next
     //    sheets were compared with it.
     await this.revalidateHomonyms(run, ctx.table, checkpoint);
+    await this.syncLocationCard(ctx);
 
     const total = await this.prisma.import_staging_rows.count({ where: { run_id: run.id, table_id: tableId } });
     await this.prisma.import_tables.updateMany({
       where: { id: tableId, run_id: run.id },
       data: { row_count: total },
     });
+    return ctx.table;
   }
 
   /**
@@ -235,6 +264,45 @@ export class ImportStagingValidationService {
     const before = ctx.existing?.homonymOf ? await this.rowsByIds(run.id, tableId, rowIds) : [];
     const touched = await this.validateSubset(ctx, rowIds);
     if (ctx.existing?.homonymOf) await this.redecideHomonyms(ctx, before, touched);
+    await this.syncLocationCard(ctx);
+    if (ctx.table.target_key === 'products' || isInitialStockSheet(ctx.table)) await this.revalidateStockSheets(run, ctx.table);
+  }
+
+  /**
+   * Stock sheets of the run after `table` changed or left the load (§18.4.2):
+   * they only load the stock of what the run creates, whichever sheet comes
+   * first, and never twice for one product. A stock sheet only decides about
+   * the ones after it. `null`: a whole file left the run.
+   */
+  async revalidateStockSheets(
+    run: StagingRunRecord,
+    table: Pick<StagingTableRecord, 'id' | 'target_key' | 'movement'> | null,
+    checkpoint?: () => Promise<void>,
+  ): Promise<void> {
+    const sheets = (await this.prisma.import_tables.findMany({
+      where: { run_id: run.id, target_key: STOCK_TARGET, movement: INITIAL_STOCK },
+      omit: { row_ledger: true },
+      orderBy: { id: 'asc' },
+    })) as StagingTableRecord[];
+    for (const sheet of sheets) {
+      if (table && (sheet.id === table.id || (isInitialStockSheet(table) && sheet.id < table.id))) continue;
+      if (isStagingTableReplaced(sheet) || STAGING_IGNORED_TABLE_STATUSES.includes(sheet.status)) continue;
+      await this.validateTable(run, sheet.id, checkpoint);
+    }
+  }
+
+  /**
+   * Card `location` (§5.3.2, §14.5): with several warehouses and rows with
+   * stock that do not say theirs, the person chooses one for the table. Until
+   * then the run cannot be loaded: that stock would be left out.
+   */
+  private async syncLocationCard({ run, table, handler }: TableValidationContext): Promise<void> {
+    if (!handler || (table.target_key !== STOCK_TARGET && table.target_key !== 'products')) return;
+    const asks = table.target_key === STOCK_TARGET || stockColumnMovement(table.column_map) !== null;
+    const target = this.registry.get(STOCK_TARGET) as unknown as Partial<AsksLocation> | undefined;
+    const options = asks ? await target?.locationOptions?.(run.store_id, run.id, table) : null;
+    if (options) await this.decisions.ensure(run, { kind: 'location', table_id: table.id, impact: 'high', options });
+    else await this.decisions.obsolete(run.id, table.id, 'location');
   }
 
   /** {@link revalidateRows} without the homonyms of the file; returns the ids it validated. */
@@ -357,6 +425,7 @@ export class ImportStagingValidationService {
       notices: new Map(),
       decisions: await this.decisions.resolvedOf(run.id, tableId),
       hits: new Map(),
+      pass: new Map(),
     };
   }
 
@@ -690,6 +759,7 @@ export class ImportStagingValidationService {
       run_id: ctx.run.id,
       ...(ctx.table.movement ? { movement: ctx.table.movement as MovementKind } : {}),
       decisions: ctx.decisions,
+      pass: ctx.pass,
     };
   }
 
@@ -765,6 +835,8 @@ export class ImportStagingValidationService {
         // keys of two records are no match, and one may be of another store.
         existing_id: conflict ? null : (v.existing_id ?? null),
         errors: issues,
+        // Stock of a product the store already had: the row counts as «Ya existe».
+        ...(issues.some((i) => i.code === IMPORT_OUTCOME_CODES.stockOfExisting) ? { matched_by: 'sku' } : {}),
         ...(v.data ? { data: v.data } : {}),
       };
       if (hit?.inactive && v.action !== 'skip' && row) {

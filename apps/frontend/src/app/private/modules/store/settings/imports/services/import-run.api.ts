@@ -123,10 +123,12 @@ export class ImportRunApi {
 
   /**
    * «Quitar archivo» of a file already stored in the import (2+ files; with one
-   * the store discards the draft with `cancel`).
+   * the store discards the draft with `cancel`). A change since `revision`
+   * answers 409 and nothing is removed.
    */
-  removeSource(publicId: string, sourceId: number): Observable<unknown> {
-    return this.http.delete(`${this.base}/${encodeURIComponent(publicId)}/sources/${sourceId}`);
+  removeSource(publicId: string, sourceId: number, revision: number): Observable<unknown> {
+    const params = new HttpParams({ fromObject: { revision } });
+    return this.http.delete(`${this.base}/${encodeURIComponent(publicId)}/sources/${sourceId}`, { params });
   }
 
   /**

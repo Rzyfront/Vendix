@@ -1,6 +1,8 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { ImportStockEntryCheck } from '../accounting/import-stock-entry.check';
+import { stockColumnMovement } from '../apply/import-apply.types';
 import { AiConsentService } from '../ai/ai-consent.service';
 import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
 import { maskClassifierCell } from '../classify/masker';
@@ -40,6 +42,7 @@ import {
   type ImportRunView,
   type ImportSourceErrorCode,
   type ImportSourceView,
+  type ImportStockEntryView,
   type ImportTableCounts,
   type ImportTableNotice,
   type ImportTableView,
@@ -63,6 +66,7 @@ import {
   type ImportMatchFilter,
   type ImportMatchIssue,
 } from '../match/import-existing.types';
+import { receivedXmlView, type ReceivedXmlView } from '../extract/xml-ubl-derive/received-xml-delivery';
 import { ImportRowOutcomesService } from '../outcomes/import-row-outcomes.service';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { toImportRunStatus } from '../runs/import-run.view';
@@ -109,6 +113,12 @@ export type StagingTableView = ImportTableView & {
   columns: StagingTableColumnSummary[];
   /** Rows that repeat a record and are not loaded (§18.4.1); inside `counts.skip`. */
   existing: ImportExistingCounts;
+  /** «No importar esta hoja»: the person left it out; its rows stay and it can come back. */
+  left_out?: true;
+  /** Rows the file brings in a table that is not loaded: nobody staged them, so `counts` is 0. */
+  received_rows?: number;
+  /** Only an electronic document (XML): it is registered in Received documents, not loaded (u3-18). */
+  received_document?: ReceivedXmlView;
 };
 
 export interface ImportExistingCounts {
@@ -220,6 +230,8 @@ export interface StagingColumnsView {
   derived_columns: { column: string; header: string; field: string }[];
   /** Required fields of the target without a column (§14.5 `column`). */
   required_missing: string[];
+  /** Fields a column can be mapped to by hand (D20), and the names of `rows[].changes`. Empty without a target. */
+  fields: { key: string; label: string; required: boolean }[];
 }
 
 interface StagingRowMatches {
@@ -294,6 +306,8 @@ export class ImportRunViewService {
     @Optional() private readonly aiConsent?: AiConsentService,
     /** u6-21: count of the run (absent in unit specs). */
     @Optional() private readonly outcomes?: ImportRowOutcomesService,
+    /** u6-22: entries of the initial stock (absent in unit specs). */
+    @Optional() private readonly stockEntry?: ImportStockEntryCheck,
   ) {}
 
   // ─── Run view ───────────────────────────────────────────────────────────
@@ -308,9 +322,10 @@ export class ImportRunViewService {
     }
   > {
     const tenant = this.access.tenantOf(run);
-    const [sources, tables, decisions, counts, plan] = await Promise.all([
+    const [sources, tables, received, decisions, counts, plan] = await Promise.all([
       this.sources(run.id),
       this.tables(run.id),
+      this.repo.receivedRows(tenant, run.id),
       this.decisions.list(run.id),
       this.repo.tableCounts(tenant, run.id),
       this.capabilities.forStore(run.store_id),
@@ -331,12 +346,16 @@ export class ImportRunViewService {
     };
     const tableViews = tables.map((t) => {
       const view = this.tableView(t, sourceById.get(t.source_id), countsByTable, existingByTable);
-      return { ...view, ...documentLinesDeliveryView(view, run, viewer) };
+      const received_rows = received.get(t.id.toString());
+      return { ...view, ...(received_rows !== undefined ? { received_rows } : {}), ...documentLinesDeliveryView(view, run, viewer), ...receivedXmlView(t, run, viewer) };
     });
     const openDecisions = decisions.filter((d) => d.status === 'open');
     const confirmMode = this.confirmMode(run, tables, openDecisions, countsByTable);
-    // §18.3: the same refusal `confirm` gives, before the person tries.
+    const stockEntry = await this.stockEntryOf(run, tables);
+    // §18.3 and the accounts of the stock (§18.4.2): the same refusal
+    // `confirm` gives, before the person tries.
     const canConfirm =
+      !(confirmMode === 'load' && stockEntry?.block) &&
       this.canConfirm(run, tables, sources, openDecisions, countsByTable) &&
       !(confirmMode === 'load' && (await this.historyToLoad(run, tables)));
     // §5.5: what the person asking cannot load blocks their «Importar».
@@ -422,8 +441,26 @@ export class ImportRunViewService {
       sources: this.sourceViews(run, sources, this.loadRowLimit(tables, countsByTable)),
       tables: tableViews,
       relations: await this.relations(run, tenant, tables, decisions),
+      stock_entry: stockEntry,
       ...(await this.outcomes?.count(run)),
     };
+  }
+
+  /** Entries of the initial stock: what it will make, or what it made (§18.4.2). */
+  private async stockEntryOf(run: StagingRunRecord, tables: StagingTableRecord[]): Promise<ImportStockEntryView | null> {
+    if (!this.stockEntry) return null;
+    if (this.access.isEditable(run)) {
+      const loadsStock = tables.some(
+        (t) => this.isIncluded(t) && (t.target_key === 'inventory_adjustments' || stockColumnMovement(t.column_map) !== null),
+      );
+      return loadsStock ? this.stockEntry.preview(run) : null;
+    }
+    return run.confirmed_revision === null ? null : this.stockEntry.result(run);
+  }
+
+  /** What a partial load needs to go on with its stock (§18.4.2). */
+  async stockEntryOnContinue(run: StagingRunRecord): ReturnType<ImportStockEntryCheck['onContinue']> {
+    return (await this.stockEntry?.onContinue(run)) ?? { block: null };
   }
 
   async decisionsOf(run: StagingRunRecord): Promise<{ revision: number; decisions: ImportDecisionView[] }> {
@@ -454,7 +491,9 @@ export class ImportRunViewService {
           ? 'name'
           : query.match === 'other_store'
             ? IMPORT_MATCHED_OTHER_STORE
-            : { not: null, notIn: ['name', IMPORT_MATCHED_OTHER_STORE] };
+            : query.match === 'none'
+              ? null
+              : { not: null, notIn: ['name', IMPORT_MATCHED_OTHER_STORE] };
       where.excluded = false;
     }
 
@@ -524,6 +563,7 @@ export class ImportRunViewService {
       })),
       derived_columns: this.derivedColumnsOf(table).map((c) => ({ column: c.ref, header: c.header, field: c.field as string })),
       required_missing,
+      fields: fields.map(({ key, label, required }) => ({ key, label, required })),
     };
   }
 
@@ -890,7 +930,9 @@ export class ImportRunViewService {
       ...(header ? { document_header: header } : {}),
       ...(table.status === 'skipped' && (ignored === 'totals' || ignored === 'empty' || ignored === 'duplicate')
         ? { ignored_reason: ignored }
-        : {}),
+        : table.status === 'skipped'
+          ? { left_out: true as const }
+          : {}),
       ...(isImportDeferredKind(table.deferred_kind) ? { deferred_kind: table.deferred_kind } : {}),
       ...(isImportUnsupportedKind(table.unsupported_kind) ? { unsupported_kind: table.unsupported_kind } : {}),
       counts: counts.get(table.id.toString()) ?? {
