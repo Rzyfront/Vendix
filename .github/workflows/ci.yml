@@ -138,8 +138,8 @@ jobs:
     runs-on: ubuntu-latest
     needs: audits
     if: needs.audits.outputs.run_ci == 'true' && needs.audits.outputs.backend == 'true'
-    # Última corrida: ~4 min, secuencia de producción intacta.
-    timeout-minutes: 10
+    # Última corrida: ~8 min, secuencia de producción intacta.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -154,10 +154,10 @@ jobs:
       # nest build excluye specs; este paso mantiene el gate de tipos de tests.
       - name: Typecheck de specs (buildcheck:types)
         working-directory: apps/backend
-        # 8 GB: el cliente Prisma (más de 400 modelos) ya ponía el chequeo
-        # completo al borde de 6 GB; el runner ubuntu-latest tiene 16 GB.
+        # 12 GB: el cliente Prisma (más de 400 modelos) y los specs ya agotaron
+        # 8 GB; el runner ubuntu-latest tiene 16 GB.
         env:
-          NODE_OPTIONS: --max-old-space-size=8192
+          NODE_OPTIONS: --max-old-space-size=12288
         run: npm run buildcheck:types
       - name: nest build
         working-directory: apps/backend

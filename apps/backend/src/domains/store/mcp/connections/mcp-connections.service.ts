@@ -22,6 +22,7 @@ import {
   PUBLIC_SELECT,
   StoreApiKeysService,
 } from '../../integrations/api-keys/store-api-keys.service';
+import { McpChangesService } from '../changes/mcp-changes.service';
 import { McpActivityService } from '../activity/mcp-activity.service';
 import type { CreateMcpConnectionDto } from '../dto/mcp-connections.dto';
 import { buildMcpGuide, McpGuide } from '../guide/mcp-guide';
@@ -35,6 +36,7 @@ import {
   MCP_PASSWORD_ATTEMPTS,
   MCP_PASSWORD_WINDOW_SECONDS,
   MCP_PERSONAL_DATA_SCOPE,
+  MCP_PROPOSE_SCOPE,
 } from '../mcp.constants';
 import { isMcpOpen, McpSettingsService } from '../settings/mcp-settings.service';
 
@@ -88,6 +90,7 @@ export class McpConnectionsService {
     private readonly email: EmailService,
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
     private readonly registry: AIToolRegistry,
+    private readonly changes: McpChangesService,
   ) {}
 
   async getSettings() {
@@ -110,6 +113,11 @@ export class McpConnectionsService {
   guide(): McpGuide {
     this.session();
     return buildMcpGuide(McpSettingsService.endpoint());
+  }
+
+  async setChangesEnabled(enabled: boolean) {
+    await this.settings.setChangesEnabled(this.session().owner, enabled);
+    return this.getSettings();
   }
 
   async list(now = new Date()) {
@@ -160,8 +168,10 @@ export class McpConnectionsService {
     oauth?: { grant_id: string; client_name: string },
     now = new Date(),
   ) {
-    if (!isMcpOpen(await this.settings.switches(owner.store_id))) {
-      throw mcpException('MCP_DISABLED');
+    const switches = await this.settings.switches(owner.store_id);
+    if (!isMcpOpen(switches)) throw mcpException('MCP_DISABLED');
+    if (dto.can_propose && !switches.changes_enabled) {
+      throw mcpException('MCP_CHANGES_DISABLED');
     }
     // La misma lectura que hará la conexión: una llave que nunca serviría
     // (soporte de Vendix dentro de la tienda, por ejemplo) no se crea.
@@ -183,6 +193,7 @@ export class McpConnectionsService {
         scopes: [
           'mcp:read',
           ...(dto.personal_data ? [MCP_PERSONAL_DATA_SCOPE] : []),
+          ...(dto.can_propose ? [MCP_PROPOSE_SCOPE] : []),
         ],
         expires_in_days: dto.expires_in_days,
       },
@@ -205,7 +216,7 @@ export class McpConnectionsService {
         consent_version: dto.consent_version,
       },
     });
-    await this.notify(owner, created.name);
+    await this.notify(owner, created.name, dto.can_propose === true);
     return created;
   }
 
@@ -218,6 +229,7 @@ export class McpConnectionsService {
         where: { id: row.id, store_id: owner.store_id, revoked_at: null },
         data: { revoked_at: now },
       });
+      await this.changes.cancelOf(row.id, now);
       await this.audit.log({
         userId: owner.user_id,
         storeId: owner.store_id,
@@ -244,11 +256,19 @@ export class McpConnectionsService {
       page,
       limit,
     );
+    const statuses = await this.changes.statusesOf(
+      owner.store_id,
+      row.id,
+      data.flatMap(({ change_id }) => change_id ?? []),
+    );
     return {
       total,
-      data: data.map((entry) => ({
+      data: data.map(({ proposal, change_id, ...entry }) => ({
         ...entry,
-        title: mcpActionTitle(this.registry, entry.action),
+        title: mcpActionTitle(this.registry, entry.action, proposal),
+        /** Cómo quedó lo que propuso; `null` si no dejó un cambio. */
+        change_status:
+          change_id === null ? null : (statuses.get(change_id) ?? 'unknown'),
       })),
     };
   }
@@ -318,7 +338,11 @@ export class McpConnectionsService {
   }
 
   /** Aviso de seguridad. Nunca lleva la llave ni impide crear la conexión. */
-  private async notify(owner: ApiKeyOwnerScope, name: string): Promise<void> {
+  private async notify(
+    owner: ApiKeyOwnerScope,
+    name: string,
+    can_propose: boolean,
+  ): Promise<void> {
     try {
       const [user, store] = await Promise.all([
         this.prisma.users.findUnique({
@@ -335,7 +359,7 @@ export class McpConnectionsService {
         firstName: user.first_name,
         storeName: store?.name ?? null,
         title: 'Conectaste una inteligencia artificial',
-        body: `La conexión «${name}» ya puede consultar ${store?.name ?? 'tu tienda'} con tus permisos. Si no fuiste tú, cambia tu contraseña: eso la desconecta.`,
+        body: `La conexión «${name}» ya puede consultar ${store?.name ?? 'tu tienda'} con tus permisos${can_propose ? ' y proponer cambios que tú apruebas' : ''}. Si no fuiste tú, cambia tu contraseña: eso la desconecta.`,
         actionUrl: null,
       });
       await this.email.sendEmail(
@@ -364,6 +388,7 @@ function toView(row: ConnectionRow, viewer: number, now: Date) {
     client_name: row.client_name ?? null,
     status,
     personal_data: row.scopes.includes(MCP_PERSONAL_DATA_SCOPE),
+    can_propose: row.scopes.includes(MCP_PROPOSE_SCOPE),
     is_mine: row.acting_user_id === viewer,
     user_name: row.acting_user
       ? [row.acting_user.first_name, row.acting_user.last_name]

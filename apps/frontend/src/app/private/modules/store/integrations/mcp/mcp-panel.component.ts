@@ -7,6 +7,7 @@ import {
   signal,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Router } from '@angular/router';
 import { forkJoin } from 'rxjs';
 
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
@@ -25,6 +26,7 @@ import {
 import { formatStoreDateTime } from '../../../../../shared/utils/date.util';
 import { SecretOnceModalComponent } from '../../workflows/integrations/components/secret-once-modal.component';
 import type { ConnectionState } from '../connectors/connectors.list';
+import { MCP_CHANGES_ROUTE } from '../mcp-changes/mcp-changes.service';
 import { McpActivityModalComponent } from './mcp-activity-modal.component';
 import { McpCreateModalComponent } from './mcp-create-modal.component';
 import { McpGuideComponent } from './mcp-guide.component';
@@ -41,6 +43,12 @@ const STATUS_LABEL: Record<McpConnection['status'], string> = {
   revoked: 'Desconectada',
 };
 const statusLabel = (value: McpConnection['status']) => STATUS_LABEL[value] ?? value;
+
+const allowsText = ({ can_propose, personal_data }: McpConnection): string => {
+  const what = can_propose ? 'Consultar y proponer cambios' : 'Consultar';
+  if (personal_data) return `${what}, con datos personales`;
+  return can_propose ? what : 'Solo consultar';
+};
 
 /**
  * QUI-1385 · Conectores › Inteligencia artificial (MCP): the switch of the
@@ -114,6 +122,21 @@ const statusLabel = (value: McpConnection['status']) => STATUS_LABEL[value] ?? v
           </section>
         }
 
+        @if (open() && (s.can_manage || s.changes_enabled)) {
+          <section
+            class="flex items-center gap-4 rounded-2xl border border-border bg-surface p-4"
+            aria-label="Cambios propuestos"
+          >
+            <div class="min-w-0 flex-1">
+              <p class="text-sm font-semibold text-text-primary">Cambios por aprobar</p>
+              <p class="text-xs text-text-secondary">
+                {{ s.changes_enabled ? 'Los que propone tu inteligencia artificial.' : 'Apagado en esta tienda.' }}
+              </p>
+            </div>
+            <app-button size="sm" variant="outline" (clicked)="openChanges()">Abrir</app-button>
+          </section>
+        }
+
         @if (open()) {
           <app-mcp-guide />
         }
@@ -122,6 +145,7 @@ const statusLabel = (value: McpConnection['status']) => STATUS_LABEL[value] ?? v
       <app-mcp-create-modal
         [(isOpen)]="createOpen"
         [consent]="s.consent"
+        [changesEnabled]="s.changes_enabled"
         (created)="onCreated($event)"
       />
       <app-secret-once-modal
@@ -150,6 +174,7 @@ export class McpPanelComponent {
   private readonly api = inject(McpService);
   private readonly toast = inject(ToastService);
   private readonly dialog = inject(DialogService);
+  private readonly router = inject(Router);
   private readonly storeSettings = inject(StoreSettingsFacade);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -174,7 +199,11 @@ export class McpPanelComponent {
     const s = this.settings();
     if (!s?.platform_enabled) return 'Vendix aún no la ha habilitado.';
     if (s.blocked) return 'Vendix la apagó en esta tienda. Escríbenos por soporte.';
-    if (s.enabled) return 'Solo consulta, con los permisos de cada persona.';
+    if (s.enabled) {
+      return s.changes_enabled
+        ? 'Consulta y propone cambios, con los permisos de cada persona.'
+        : 'Solo consulta, con los permisos de cada persona.';
+    }
     return s.can_manage
       ? 'Está apagada.'
       : 'Está apagada. La enciende quien administra la tienda.';
@@ -193,7 +222,7 @@ export class McpPanelComponent {
     this.connections().map((row) => ({
       ...row,
       person: row.user_name || '—',
-      allows: row.personal_data ? 'Consultar, con datos personales' : 'Solo consultar',
+      allows: allowsText(row),
       last_used: row.last_used_at ? this.date(row.last_used_at) : 'Sin uso',
       expires: row.expires_at ? this.date(row.expires_at) : '—',
     })),
@@ -289,6 +318,10 @@ export class McpPanelComponent {
           this.toast.error(parseApiError(error).userMessage);
         },
       });
+  }
+
+  openChanges(): void {
+    void this.router.navigateByUrl(MCP_CHANGES_ROUTE);
   }
 
   onCreated({ secret }: McpConnectionCreated): void {

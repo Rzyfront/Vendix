@@ -34,8 +34,13 @@ export const MCP_API_KEY_PREFIX = 'vdx_mcp_';
  * partner panels accept, so neither can create a key of this family.
  *  - `mcp:read`: consult.
  *  - `mcp:personal_data`: also see contact details, documents and employees.
+ *  - `mcp:propose`: propose changes; the person approves each one in Vendix.
  */
-export const MCP_API_KEY_SCOPES = ['mcp:read', 'mcp:personal_data'] as const;
+export const MCP_API_KEY_SCOPES = [
+  'mcp:read',
+  'mcp:personal_data',
+  'mcp:propose',
+] as const;
 export type McpApiKeyScope = (typeof MCP_API_KEY_SCOPES)[number];
 
 /** Active connections allowed; they do not use up the cap of the other keys. */

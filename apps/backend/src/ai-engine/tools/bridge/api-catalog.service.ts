@@ -46,6 +46,8 @@ const SWAGGER_API_OPERATION_METADATA = 'swagger/apiOperation';
  */
 const SWAGGER_API_MODEL_PROPERTIES = 'swagger/apiModelProperties';
 
+const NOT_FOR_AGENTS = /^store\/integrations\/mcp\/changes(\/|$)/;
+
 /** Verbs the bridge can execute. Anything else is not catalogued. */
 export type CatalogMethod = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
 
@@ -262,6 +264,8 @@ export class ApiCatalogService implements OnApplicationBootstrap {
         const fullPath = [controllerPath, handlerPath]
           .filter(Boolean)
           .join('/');
+        // Lo que propuso una IA lo aprueba la persona, nunca otra IA (QUI-1385).
+        if (NOT_FOR_AGENTS.test(fullPath)) continue;
 
         // Permissions can sit on the handler or on the controller; the guard
         // reads both, so the catalog has to as well or it would advertise

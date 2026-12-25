@@ -1,8 +1,17 @@
 import { DomainConfigService } from '@common/config/domain.config';
-import { MCP_PERSONAL_DATA_SCOPE, MCP_READ_SCOPE } from '../mcp.constants';
+import {
+  MCP_PERSONAL_DATA_SCOPE,
+  MCP_PROPOSE_SCOPE,
+  MCP_READ_SCOPE,
+} from '../mcp.constants';
 import { McpSettingsService } from '../settings/mcp-settings.service';
 
-export const MCP_OAUTH_SCOPES = [MCP_READ_SCOPE, MCP_PERSONAL_DATA_SCOPE] as const;
+/** Lo que se puede autorizar; cada conexión recibe solo lo que eligió la persona. */
+export const MCP_OAUTH_SCOPES = [
+  MCP_READ_SCOPE,
+  MCP_PERSONAL_DATA_SCOPE,
+  MCP_PROPOSE_SCOPE,
+] as const;
 
 const RESOURCE_METADATA = '/.well-known/oauth-protected-resource';
 /** La segunda es la que busca un programa que solo conoce `/api/mcp`. */

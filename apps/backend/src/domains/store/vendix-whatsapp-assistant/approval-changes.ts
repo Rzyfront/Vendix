@@ -242,7 +242,12 @@ const REFUNDED_LINE = /\((\d+(?:\.\d{1,2})?)\)(?= \+ \d+× |$)/g;
 interface Writing {
   isTool: (name: string) => boolean;
   money: Money;
+  /** Un dato nunca abre un renglón: no puede hacerse pasar por otro dato. */
+  single_line?: boolean;
 }
+
+const INVISIBLE = /[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
+const oneLine = (text: string): string => text.replace(INVISIBLE, '').replace(/\s+/g, ' ').trim();
 
 /** Quita los nombres internos de herramientas que Vex usa entre sus pasos. */
 function plainText(text: string, { isTool, money }: Writing): string {
@@ -296,5 +301,6 @@ export function describeChange(
   if (preview.fiscalResponsibility) {
     lines.push('Es un cambio fiscal o contable: quien lo aprueba responde por él.');
   }
-  return lines[0] ? lines.join('\n') : null;
+  if (!lines[0]) return null;
+  return (writing.single_line ? lines.map(oneLine) : lines).join('\n');
 }

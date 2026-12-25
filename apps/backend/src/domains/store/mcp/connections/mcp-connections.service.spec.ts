@@ -51,6 +51,7 @@ describe('conexiones de IA de la tienda', () => {
   let registry: AIToolRegistry;
   let audit: { log: jest.Mock };
   let email: { sendEmail: jest.Mock };
+  let changes: { cancelOf: jest.Mock; statusesOf: jest.Mock };
 
   const as = (user_id: number, permissions: string[], store_id = STORE_A) =>
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
@@ -68,6 +69,7 @@ describe('conexiones de IA de la tienda', () => {
     world.rows.users[0].password = await bcrypt.hash(PASSWORD, 4);
     audit = { log: jest.fn() };
     email = { sendEmail: jest.fn() };
+    changes = { cancelOf: jest.fn(), statusesOf: jest.fn(async () => new Map()) };
     service = new McpConnectionsService(
       world.prisma as never,
       new StoreApiKeysService(world.prisma as never),
@@ -77,6 +79,7 @@ describe('conexiones de IA de la tienda', () => {
       email as never,
       new FakeCounterRedis() as never,
       registry,
+      changes as never,
     );
     as(LAURA, OWNER_PERMISSIONS);
   });
@@ -109,6 +112,26 @@ describe('conexiones de IA de la tienda', () => {
   it('los datos personales solo si se piden', async () => {
     await service.create(input({ personal_data: true }));
     expect(world.rows.store_api_keys[0].scopes).toEqual(['mcp:read', 'mcp:personal_data']);
+  });
+
+  it('proponer cambios nace apagado: hay que marcarlo y que la tienda lo permita', async () => {
+    await service.create(input());
+    expect(world.rows.store_api_keys[0].scopes).toEqual(['mcp:read']);
+    expect(await codeOf(service.create(input({ can_propose: true })))).toBe('MCP_CHANGES_DISABLED');
+
+    expect(await service.setChangesEnabled(true)).toMatchObject({ enabled: true, changes_enabled: true });
+    const created = await service.create(input({ can_propose: true }));
+    expect(created).toMatchObject({ can_propose: true, personal_data: false });
+    expect(world.rows.store_api_keys[1].scopes).toEqual(['mcp:read', 'mcp:propose']);
+    const [plain, proposes] = email.sendEmail.mock.calls.map(([, , html]) => html);
+    expect(plain).not.toContain('proponer cambios');
+    expect(proposes).toContain('proponer cambios que tú apruebas');
+  });
+
+  it('desconectar cancela los cambios que esperaban aprobación', async () => {
+    const { id } = await service.create(input());
+    await service.revoke(id);
+    expect(changes.cancelOf).toHaveBeenCalledWith(id, expect.any(Date));
   });
 
   it('un correo que falla no impide conectar', async () => {
@@ -214,6 +237,33 @@ describe('conexiones de IA de la tienda', () => {
         'Consulta que ya no existe',
         'Muestra el flujo de efectivo de la tienda por actividad, con entradas y salidas…',
       ]);
+    });
+
+    it('quien administra ve cómo quedó lo que propuso la IA de otra persona', async () => {
+      registry.register({
+        name: 'update_product_price',
+        domain: 'products',
+        description: 'Cambia el precio de un producto.',
+        parameters: {},
+        requiresConfirmation: true,
+        requiredPermissions: ['store:products:update'],
+        handler: async () => '',
+      });
+      const entry = { store_id: STORE_A, api_key_id: 2, action: 'update_product_price', outcome: 'ok' };
+      world.rows.mcp_activity.push(
+        { id: 1, ...entry, params: { product_id: 1, _change_id: 7 } },
+        { id: 2, ...entry, params: { _change_id: 8 } },
+        { id: 3, ...entry, outcome: 'denied', params: { _change_id: null } },
+      );
+      changes.statusesOf.mockResolvedValue(new Map([[7, 'applied']]));
+      const { data } = await service.activityOf(2, 1, 20);
+      expect(changes.statusesOf).toHaveBeenCalledWith(STORE_A, 2, [7, 8]);
+      expect(data.map(({ title, change_status }) => [title, change_status])).toEqual([
+        ['Propuso: Cambia el precio de un producto', 'applied'],
+        ['Propuso: Cambia el precio de un producto', 'unknown'],
+        ['Propuso: Cambia el precio de un producto', null],
+      ]);
+      expect(data[0].params).toEqual({ product_id: 1 });
     });
 
     it('desconectar dos veces conserva la primera hora', async () => {
@@ -329,12 +379,17 @@ describe('conexiones de IA de la tienda', () => {
     expect(errors.length).toBeGreaterThan(0);
   });
 
-  it('la actividad de más de doce meses se borra', async () => {
+  it('la actividad y los cambios de más de doce meses se borran', async () => {
     world.rows.mcp_activity.push(
       { id: 1, created_at: new Date('2025-12-01T00:00:00Z') },
       { id: 2, created_at: new Date('2026-01-10T00:00:00Z') },
     );
+    world.rows.mcp_change_requests.push(
+      { id: 5, created_at: new Date('2025-12-01T00:00:00Z') },
+      { id: 6, created_at: new Date('2026-01-10T00:00:00Z') },
+    );
     await new McpActivityService(world.prisma as never).purge(new Date('2026-12-25T00:00:00Z'));
     expect(world.rows.mcp_activity.map((r) => r.id)).toEqual([2]);
+    expect(world.rows.mcp_change_requests.map((r) => r.id)).toEqual([6]);
   });
 });
