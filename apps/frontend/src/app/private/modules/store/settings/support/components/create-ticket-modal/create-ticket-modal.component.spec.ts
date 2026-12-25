@@ -5,6 +5,7 @@ import { By } from '@angular/platform-browser';
 import { CreateTicketModalComponent } from './create-ticket-modal.component';
 import { ModalComponent } from '../../../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
+import { photoFile } from '../../../../../../../shared/utils/testing-photo';
 import {
   CreateTicketRequest,
   TicketCategory,
@@ -37,6 +38,15 @@ describe('CreateTicketModalComponent (QUI-1205)', () => {
     component.isOpen.set(true);
     await fixture.whenStable();
   });
+
+  /** La foto se aligera antes de leerla: espera a que eso termine. */
+  async function until(ready: () => boolean) {
+    for (let i = 0; !ready() && i < 300; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(ready()).toBeTrue();
+    await fixture.whenStable();
+  }
 
   async function fillValidForm() {
     component.form.patchValue({
@@ -191,8 +201,7 @@ describe('CreateTicketModalComponent (QUI-1205)', () => {
         target: input,
       } as unknown as Event);
 
-      await Promise.resolve();
-      await fixture.whenStable();
+      await until(() => component.selectedImages().length === 1);
 
       expect(input.value).toBe('');
       expect(component.selectedImages().length).toBe(1);
@@ -271,7 +280,8 @@ describe('CreateTicketModalComponent (QUI-1205)', () => {
       component.onFileSelected({
         target: { files: [firstFile], value: 'first.png' },
       } as unknown as Event);
-      await fixture.whenStable();
+      expect(component.isReadingImage()).toBeTrue();
+      await until(() => readers.length === 1);
 
       expect(component.isReadingImage()).toBeTrue();
       expect(component.isSubmitDisabled()).toBeTrue();
@@ -284,7 +294,7 @@ describe('CreateTicketModalComponent (QUI-1205)', () => {
       component.onFileSelected({
         target: { files: [secondFile], value: 'second.png' },
       } as unknown as Event);
-      await fixture.whenStable();
+      await until(() => readers.length === 2);
 
       readers[0].triggerLoad('data:image/png;base64,FIRST');
       await fixture.whenStable();
@@ -304,7 +314,7 @@ describe('CreateTicketModalComponent (QUI-1205)', () => {
       component.onFileSelected({
         target: { files: [thirdFile], value: 'third.png' },
       } as unknown as Event);
-      await fixture.whenStable();
+      await until(() => readers.length === 3);
       expect(component.isReadingImage()).toBeTrue();
 
       component.onCancel();
@@ -326,7 +336,7 @@ describe('CreateTicketModalComponent (QUI-1205)', () => {
       component.onFileSelected({
         target: { files: [fourthFile], value: 'fourth.png' },
       } as unknown as Event);
-      await fixture.whenStable();
+      await until(() => readers.length === 4);
       expect(component.isReadingImage()).toBeTrue();
 
       readers[3].triggerError();
@@ -344,6 +354,21 @@ describe('CreateTicketModalComponent (QUI-1205)', () => {
     } finally {
       window.FileReader = originalFileReader;
     }
+  });
+
+  it('una foto de celular viaja aligerada', async () => {
+    const emitted: CreateTicketRequest[] = [];
+    component.save.subscribe((payload) => emitted.push(payload));
+    const photo = await photoFile(2400, 1800);
+    component.onFileSelected({ target: { files: [photo], value: 'foto.jpg' } } as unknown as Event);
+    await until(() => component.selectedImages().length === 1);
+    await fillValidForm();
+    component.onSubmit();
+
+    const sent = emitted[0].attachments![0];
+    expect(sent.mime_type).toBe('image/webp');
+    expect(sent.file_name).toBe('foto.webp');
+    expect(atob(sent.base64_data).length).toBeLessThan(photo.size);
   });
 
   it('shows a notice when the dropped file is not an image and clears it on close', async () => {

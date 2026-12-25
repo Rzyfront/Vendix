@@ -658,6 +658,8 @@ describe('MenuFilterService.firstActiveModuleRoute (QUI-860)', () => {
   });
 
   it('un usuario sin ningún módulo visible es llevado a /admin/no-access', () => {
+    // Con el permiso de Impresoras entraría ahí (store-admin-tools-menu.spec.ts).
+    authFacade.hasPermission.and.callFake((permission: string) => permission !== 'store:vendix_print:read');
     authFacade.isModuleVisible.and.returnValue(false);
     const route = service.firstActiveModuleRoute([]);
     expect(route).toBe('/admin/no-access');

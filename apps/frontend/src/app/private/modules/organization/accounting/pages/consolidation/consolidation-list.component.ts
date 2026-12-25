@@ -39,7 +39,7 @@ import {
   ConsolidationStatus,
   OrgConsolidationService,
 } from '../../services/org-consolidation.service';
-import { ListUrlConfig, ListUrlStateService } from '../../../../../../shared/services/list-url-state.service';
+import { ListUrlConfig, ListUrlStateService, lastPageIfEmptied } from '../../../../../../shared/services/list-url-state.service';
 
 interface PageMeta {
   total: number;
@@ -347,6 +347,11 @@ export class OrgConsolidationListComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (res) => {
+          const last = lastPageIfEmptied(res?.data?.length ?? 0, this.normalizeMeta(res?.meta).total, this.meta().page, this.meta().limit);
+          if (last) {
+            this.changePage(last);
+            return;
+          }
           this.rows.set(res?.data ?? []);
           this.meta.set(this.normalizeMeta(res?.meta));
           this.loading.set(false);

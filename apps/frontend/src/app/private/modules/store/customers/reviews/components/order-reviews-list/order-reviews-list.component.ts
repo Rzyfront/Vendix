@@ -28,6 +28,7 @@ import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util
 import {
   ListUrlConfig,
   ListUrlStateService,
+  lastPageIfEmptied,
   urlDate,
   urlOneOf,
 } from '../../../../../../../shared/services/list-url-state.service';
@@ -239,6 +240,11 @@ export class OrderReviewsListComponent {
       .subscribe({
         next: (res: any) => {
           const data = Array.isArray(res?.data) ? res.data : [];
+          const last = lastPageIfEmptied(data.length, res?.meta?.total, this.filters().page, this.filters().limit);
+          if (last) {
+            this.onPageChange(last);
+            return;
+          }
           this.reviews.set(data);
           const meta = res?.meta;
           this.totalItems.set(meta?.total ?? data.length);

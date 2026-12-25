@@ -1,5 +1,6 @@
 import { Injectable, inject } from '@angular/core';
 import { Subject, firstValueFrom } from 'rxjs';
+import { ERROR_MESSAGES } from '../../../../../core/utils/error-messages';
 import { ToastAction, ToastService } from '../../../../../shared/components/toast/toast.service';
 import { ImageUploadService } from '../../../../../shared/services/image-upload.service';
 import { Product } from '../interfaces';
@@ -33,6 +34,25 @@ export interface AttachedPhoto {
 
 /** Reintentar no lo resuelve: se dice el motivo y no se ofrece de nuevo. */
 class PhotoRejected extends Error {}
+
+/** Lo que responde el servidor cuando repetir da lo mismo: foto dañada o sin permiso. */
+const FINAL_ERRORS: Readonly<Record<string, string>> = {
+  UPLOAD_IMAGE_UNREADABLE_001: ERROR_MESSAGES['UPLOAD_IMAGE_UNREADABLE_001'],
+  UPLOAD_FORBIDDEN_001: 'No tienes permiso para agregar esta foto',
+  AUTH_PERM_001: 'No tienes permiso para cambiar las fotos del producto',
+  PROD_ARCHIVED_001: PRODUCT_DELETED_MESSAGE,
+};
+
+/** El motivo por el que reintentar no sirve, o null si puede funcionar otra vez. */
+function finalReason(error: unknown): string | null {
+  if (error instanceof PhotoRejected) return error.message;
+  if (error === PRODUCT_DELETED_MESSAGE) return PRODUCT_DELETED_MESSAGE;
+  const { error_code, error: body } = (error ?? {}) as {
+    error_code?: string | null;
+    error?: { error_code?: string } | null;
+  };
+  return FINAL_ERRORS[body?.error_code ?? error_code ?? ''] ?? null;
+}
 
 const MAX_PHOTOS = 5;
 
@@ -96,12 +116,7 @@ export class ProductMissingPhotos {
       try {
         await this.attach(productId, photo);
       } catch (error) {
-        const reason =
-          error instanceof PhotoRejected
-            ? error.message
-            : error === PRODUCT_DELETED_MESSAGE
-              ? PRODUCT_DELETED_MESSAGE
-              : null;
+        const reason = finalReason(error);
         if (reason) {
           rejected.push(photo.label);
           reasons.add(reason);

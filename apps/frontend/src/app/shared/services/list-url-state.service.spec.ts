@@ -7,6 +7,7 @@ import { StickyHeaderComponent } from '../components/sticky-header/sticky-header
 import {
   ListUrlConfig,
   ListUrlStateService,
+  lastPageIfEmptied,
   urlDate,
   urlId,
   urlOneOf,
@@ -98,5 +99,18 @@ describe('ListUrlStateService (QUI-1331)', () => {
     service.read(CONFIG);
     await harness.navigateByUrl('/lista/9');
     expect(await clickBack()).toBe('/lista');
+  });
+});
+
+describe('lastPageIfEmptied', () => {
+  it('solo cambia de página si la pedida se vació y hay una anterior con filas', () => {
+    expect(lastPageIfEmptied(0, 20, 3, 10)).toBe(2);
+    expect(lastPageIfEmptied(0, 1, 3, 10)).toBe(1);
+    expect(lastPageIfEmptied(4, 24, 3, 10)).toBeNull();
+    // Lista vacía, página que existe y servidor que no dijo el total.
+    expect(lastPageIfEmptied(0, 0, 3, 10)).toBeNull();
+    expect(lastPageIfEmptied(0, 20, 2, 10)).toBeNull();
+    expect(lastPageIfEmptied(0, undefined, 3, 10)).toBeNull();
+    expect(lastPageIfEmptied(0, 20, 3, undefined)).toBeNull();
   });
 });
