@@ -111,6 +111,14 @@ const NOT_CHECKED: ImportStockEntryBlock = {
   path: null,
 };
 
+/** Nowhere to put it: with one warehouse the stock goes there, with several a card asks. */
+const NO_WAREHOUSE: ImportStockEntryBlock = {
+  message:
+    'No podemos cargar el inventario: tu tienda no tiene ninguna bodega activa. Crea una en Inventario → Ubicaciones o carga sin la cantidad.',
+  mapping_keys: [],
+  path: null,
+};
+
 @Injectable()
 export class ImportStockEntryCheck {
   private readonly logger = new Logger(ImportStockEntryCheck.name);
@@ -140,7 +148,8 @@ export class ImportStockEntryCheck {
     const lines = await this.plan(run);
     if (lines.length === 0) return null;
     const without_location = lines.filter((line) => line.location_id === null).length;
-    if (!(await this.applies(run))) return { ...NOT_APPLIES, without_location };
+    const place = without_location > 0 && !(await this.hasWarehouse(run)) ? NO_WAREHOUSE : null;
+    if (!(await this.applies(run))) return { ...NOT_APPLIES, without_location, block: place };
     const amounts = lines.filter((line) => line.emits && line.location_id !== null).map(amountOf);
     const posted = amounts.filter((amount) => amount.gt(0));
     const accounts = posted.length > 0 ? await this.accounts(run) : null;
@@ -152,8 +161,12 @@ export class ImportStockEntryCheck {
       credit_account: accounts?.credit ?? null,
       without_cost: amounts.length - posted.length,
       without_location,
-      block: accounts?.block ?? null,
+      block: accounts?.block ?? place,
     };
+  }
+
+  private async hasWarehouse(run: StagingRunRecord): Promise<boolean> {
+    return (await this.prisma.inventory_locations.count({ where: { store_id: run.store_id, is_active: true } })) > 0;
   }
 
   /** From «Cargar» on: what the ledger already has of the stock the run wrote. */

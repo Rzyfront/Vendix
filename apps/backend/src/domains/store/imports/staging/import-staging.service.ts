@@ -15,6 +15,7 @@ import {
   isImportTargetKey,
   type FieldSpec,
   type ImportRelationTarget,
+  type ImportRunView,
   type ImportTargetKey,
   type MovementKind,
   type RelationSpec,
@@ -22,7 +23,7 @@ import {
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
 import { parseDateCell, parseNumberCell } from '../normalize/value-parsers';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
-import { ImportRunAccessService } from './import-run-access.service';
+import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
 import { ImportRunViewService, failedPagesOf, type StagingRowView, type StagingSourceRecord } from './import-run-view.service';
 import { ImportStagingDecisionsService, decisionColumn } from './import-staging-decisions.service';
 import { ImportStagingValidationService } from './import-staging-validation.service';
@@ -113,6 +114,41 @@ export class ImportStagingService {
     private readonly validation: ImportStagingValidationService,
     private readonly decisions: ImportStagingDecisionsService,
   ) {}
+
+  /**
+   * The run as whoever opens it sees it. The warehouses of the store can
+   * change after the review, with nobody touching the import: when its author
+   * comes back, the cards `location` (§5.3.2) follow the ones there are now.
+   * Nothing is written unless they changed, and a failure here leaves the
+   * preview as it was, still without «Cargar».
+   */
+  async open(run: StagingRunRecord): ReturnType<ImportRunViewService['view']> {
+    const seen = await this.view.view(run);
+    if (!this.access.isAuthor(run) || !this.access.isEditable(run) || stagingEditLease(run)) return seen;
+    try {
+      if (!(await this.locationsChanged(run, seen))) return seen;
+      await this.access.edit(run, run.revision, async (bumped) => {
+        await this.validation.refreshLocations(bumped);
+        await this.decisions.settle(bumped);
+      });
+    } catch (error) {
+      this.logger.warn(`Import run ${run.public_id}: warehouses not asked again: ${(error as Error)?.message}`);
+    }
+    return this.view.view(await this.access.reload(run));
+  }
+
+  /** Stock without a warehouse that no open card asks about, or an open card that offers other ones. */
+  private async locationsChanged(run: StagingRunRecord, seen: Pick<ImportRunView, 'decisions' | 'stock_entry'>): Promise<boolean> {
+    const cards = (seen.decisions ?? []).filter((d) => d.kind === 'location' && d.status === 'open');
+    if (cards.length === 0 && !seen.stock_entry?.without_location) return false;
+    const active = await this.prisma.inventory_locations.findMany({
+      where: { store_id: run.store_id, is_active: true },
+      select: { id: true },
+    });
+    if (cards.length === 0) return active.length > 0;
+    const ids = new Set(active.map((l) => String(l.id)));
+    return cards.some((card) => card.options.length !== ids.size || card.options.some((o) => !ids.has(o.value)));
+  }
 
   // ─── Rows ───────────────────────────────────────────────────────────────
 

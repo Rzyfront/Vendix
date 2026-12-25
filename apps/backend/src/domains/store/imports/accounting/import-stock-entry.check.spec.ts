@@ -30,6 +30,7 @@ import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportApplyLauncher } from '../staging/import-apply-launcher';
 import { ImportRunLifecycleService } from '../staging/import-run-lifecycle.service';
 import { ImportRunViewService } from '../staging/import-run-view.service';
+import { ImportStagingDecisionsService } from '../staging/import-staging-decisions.service';
 import { ImportStagingService } from '../staging/import-staging.service';
 import { ImportStockEntryCheck } from './import-stock-entry.check';
 import { ImportStagingValidationService } from '../staging/import-staging-validation.service';
@@ -715,6 +716,211 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
     expect((await see(a, run)).stock_entry).toMatchObject({ created: 2, missing: 0, total: '11000.00' });
     const moved = await db().inventory_adjustments.findMany({ where: { organization_id: a.organization_id } });
     expect(moved.map((m: any) => m.location_id)).toEqual([north.id, north.id]);
+  });
+
+  // ─── u6-28 · a qué bodega entra el inventario (§5.3.2, §14.5, §18.4) ──────
+
+  const warehouse = (store: SpecStore, label: string) => {
+    const tag = uid();
+    return db().inventory_locations.create({
+      data: { organization_id: store.organization_id, store_id: store.store_id, name: `${label} ${tag}`, code: `${label.toUpperCase()}-${tag}`, type: 'warehouse', is_active: true },
+    });
+  };
+  const mainOf = (store: SpecStore) => db().inventory_locations.findFirstOrThrow({ where: { store_id: store.store_id, is_default: true } });
+  const setActive = (id: number, is_active: boolean) => db().inventory_locations.update({ where: { id }, data: { is_active } });
+  /** «Revisar» as its author opens it (`GET /store/imports/:id`). */
+  const open = (store: SpecStore, run: Run) => inStore(store, async () => staging.open(await current(run)));
+  /** What the analysis does when it ends. */
+  const settle = async (store: SpecStore, run: Run) =>
+    inStore(store, async () => app.get(ImportStagingDecisionsService, { strict: false }).settle(await current(run)));
+  const locationCards = (run: Run): Promise<any[]> =>
+    db().import_decisions.findMany({ where: { run_id: run.id, kind: 'location', status: { not: 'obsolete' } }, orderBy: { id: 'asc' } });
+  const choose = async (store: SpecStore, run: Run, card: { id: bigint | string }, value: number) =>
+    inStore(store, async () => staging.decide(run.public_id, BigInt(card.id), { revision: (await current(run)).revision, value: String(value) }));
+  const refusalOf = async (store: SpecStore, run: Run): Promise<string> => {
+    const refusal: any = await confirm(store, run).catch((e) => e);
+    expect(refusal.getStatus?.()).toBe(409);
+    return JSON.stringify(refusal.getResponse());
+  };
+  const placesOf = async (store: SpecStore): Promise<number[]> =>
+    (await db().inventory_adjustments.findMany({ where: { organization_id: store.organization_id }, orderBy: { id: 'asc' } })).map((a: any) => a.location_id);
+
+  it('dos bodegas: queda en needs_input, no confirma, analizar otra vez no duplica la tarjeta y una bodega ajena se rechaza', async () => {
+    const [a, b] = [await createStore('A'), await createStore('B')];
+    const north = await warehouse(a, 'Norte');
+    const run = await review(a, [productsSheet([item(1_000, 5)])]);
+    await settle(a, run);
+    expect(await current(run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions' });
+    await refusalOf(a, run);
+    await inStore(a, async () => validation.revalidateTable(await current(run), run.tables[0]));
+    const cards = await locationCards(run);
+    expect(cards).toHaveLength(1);
+
+    const foreign = await mainOf(b);
+    const refused: any = await choose(a, run, cards[0], foreign.id).catch((e) => e);
+    expect(refused.getStatus()).toBeGreaterThanOrEqual(400);
+    expect((await locationCards(run))[0]).toMatchObject({ status: 'open' });
+
+    await choose(a, run, cards[0], north.id);
+    expect((await current(run)).status).toBe('ready');
+    expect(await open(a, run)).toMatchObject({ can_confirm: true, stock_entry: { entries_count: 1, total: '5000.00', without_location: 0 } });
+    await load(a, run);
+    expect(await placesOf(a)).toEqual([north.id]);
+    expect(await entriesOf(a)).toHaveLength(1);
+  });
+
+  it('mapear después la columna de bodega, o llevar la tabla a otro módulo, cierra la tarjeta', async () => {
+    const a = await createStore('A');
+    const north = await warehouse(a, 'Norte');
+    const row = item(1_000, '');
+    const run = await review(a, [
+      productsSheet([row]),
+      { target: 'inventory_adjustments', movement: 'initial_stock', fields: ['sku', 'quantity', 'location'], rows: [[row[1], 2, north.code]] },
+    ]);
+    const setField = async (field: string | null) =>
+      inStore(a, async () => staging.setColumn(run.public_id, run.tables[1], '2', { revision: (await current(run)).revision, field } as any));
+    await setField(null);
+    expect((await locationCards(run)).map((c) => c.status)).toEqual(['open']);
+    expect((await current(run)).status).toBe('needs_input');
+    await setField('location');
+    expect(await locationCards(run)).toEqual([]);
+    expect(await open(a, run)).toMatchObject({ status: 'ready', can_confirm: true, stock_entry: { without_location: 0 } });
+
+    const other = await review(a, [productsSheet([item(1_000, 5)])]);
+    expect(await locationCards(other)).toHaveLength(1);
+    await inStore(a, async () => staging.moveTable(other.public_id, other.tables[0], { revision: (await current(other)).revision, target_key: 'customers' } as any));
+    expect(await locationCards(other)).toEqual([]);
+  });
+
+  it('una bodega nueva entre Revisar y Cargar: no confirma y pregunta a cuál entra, en la columna y en la hoja', async () => {
+    const a = await createStore('A');
+    const [column, sheet] = [item(1_000, 5), item(2_000, '')];
+    const run = await review(a, [productsSheet([column, sheet]), stockSheet([[sheet[1], 3, '']])]);
+    expect(await open(a, run)).toMatchObject({ can_confirm: true, decisions: [] });
+    const before = (await current(run)).revision;
+    const north = await warehouse(a, 'Norte');
+
+    expect(await refusalOf(a, run)).toContain('stock_location');
+    const asked = await open(a, run);
+    expect(asked).toMatchObject({ status: 'needs_input', can_confirm: false, revision: before + 1, stock_entry: { without_location: 2, block: null } });
+    expect(asked.decisions.map((d) => [d.kind, d.table_id, d.status])).toEqual(run.tables.map((id) => ['location', String(id), 'open']));
+    // Opening it again changes nothing.
+    expect((await open(a, run)).revision).toBe(before + 1);
+
+    for (const card of asked.decisions) await choose(a, run, card, north.id);
+    expect(await open(a, run)).toMatchObject({ can_confirm: true, stock_entry: { entries_count: 2, total: '11000.00', without_location: 0 } });
+    await load(a, run);
+    expect(await placesOf(a)).toEqual([north.id, north.id]);
+  });
+
+  it('la bodega elegida se desactiva antes de confirmar: vuelve a preguntar, aunque quede una sola', async () => {
+    const a = await createStore('A');
+    const north = await warehouse(a, 'Norte');
+    const row = item(2_000, '');
+    const run = await review(a, [productsSheet([item(1_000, 5), row]), stockSheet([[row[1], 3, '']])]);
+    for (const card of await locationCards(run)) await choose(a, run, card, north.id);
+    expect((await open(a, run)).can_confirm).toBe(true);
+    await setActive(north.id, false);
+
+    expect(await refusalOf(a, run)).toContain('stock_location');
+    expect(await adjustmentsOf(a)).toBe(0);
+    const main = await mainOf(a);
+    const asked = await open(a, run);
+    expect(asked.can_confirm).toBe(false);
+    expect(asked.decisions).toHaveLength(2);
+    for (const card of asked.decisions) {
+      expect(card).toMatchObject({ kind: 'location', status: 'open', chosen: null, options: [{ value: String(main.id) }], details: { unavailable: String(north.id) } });
+    }
+    // It keeps asking until somebody answers.
+    expect((await open(a, run)).decisions.map((d) => d.status)).toEqual(['open', 'open']);
+    for (const card of asked.decisions) await choose(a, run, card, main.id);
+    expect((await open(a, run)).can_confirm).toBe(true);
+    await load(a, run);
+    expect(await placesOf(a)).toEqual([main.id, main.id]);
+  });
+
+  it('una tarjeta sin responder sigue a las bodegas de la tienda: ofrece las de ahora y se cierra si queda una', async () => {
+    const a = await createStore('A');
+    const north = await warehouse(a, 'Norte');
+    const run = await review(a, [productsSheet([item(1_000, 5)])]);
+    await settle(a, run);
+    const south = await warehouse(a, 'Sur');
+    expect((await open(a, run)).decisions[0].options.map((o) => o.value)).toContain(String(south.id));
+    await setActive(south.id, false);
+    await setActive(north.id, false);
+    expect(await open(a, run)).toMatchObject({ status: 'ready', can_confirm: true, decisions: [], stock_entry: { entries_count: 1, without_location: 0 } });
+  });
+
+  it('la bodega que nombra la hoja se desactiva después de Revisar: la fila sale con error, no se queda esperando', async () => {
+    const a = await createStore('A');
+    const north = await warehouse(a, 'Norte');
+    const row = item(1_000, '');
+    const run = await review(a, [
+      productsSheet([row]),
+      { target: 'inventory_adjustments', movement: 'initial_stock', fields: ['sku', 'quantity', 'location'], rows: [[row[1], 2, north.code]] },
+    ]);
+    await setActive(north.id, false);
+    expect(await refusalOf(a, run)).toContain('stock_location');
+    expect(await open(a, run)).toMatchObject({ can_confirm: true, stock_entry: null });
+    expect((await rowsOf(run, 1))[0]).toMatchObject({ action: 'error', errors: [{ field: 'location', code: 'not_found' }] });
+  });
+
+  it.each([true, false])('tienda sin bodegas activas (contabilidad encendida: %s): no confirma y dice que cree una; al crearla, carga ahí', async (inventory) => {
+    const a = await createStore('A');
+    await db().store_settings.create({ data: { store_id: a.store_id, settings: { module_flows: { accounting: { enabled: true, inventory } } } } });
+    await setActive((await mainOf(a)).id, false);
+    const row = item(2_000, '');
+    const run = await review(a, [productsSheet([item(1_000, 5), row]), stockSheet([[row[1], 3, '']])]);
+    const seen = await open(a, run);
+    expect(seen).toMatchObject({
+      can_confirm: false,
+      confirm_mode: 'load',
+      decisions: [],
+      stock_entry: { applies: inventory, without_location: 2, block: { mapping_keys: [], path: null, message: expect.stringContaining('Crea una en Inventario') } },
+    });
+    expect(await refusalOf(a, run)).toMatch(/Crea una en Inventario.*stock_location|stock_location.*Crea una en Inventario/);
+    const only = await warehouse(a, 'Nueva');
+    expect(await open(a, run)).toMatchObject({ can_confirm: true, decisions: [], stock_entry: { without_location: 0, block: null } });
+    await load(a, run);
+    expect(await placesOf(a)).toEqual([only.id, only.id]);
+  });
+
+  it('otra persona de la tienda abre la importación: la ve, no la cambia', async () => {
+    const a = await createStore('A');
+    const run = await review(a, [productsSheet([item(1_000, 5)])]);
+    await warehouse(a, 'Norte');
+    const { revision } = await current(run);
+    const seen = await RequestContextService.runIsolated(
+      { ...a, user_id: a.user_id + 1_000_000, is_super_admin: false, is_owner: false, roles: [], permissions: ['store:imports:read'] } as any,
+      async () => staging.open(await current(run)),
+    );
+    expect(seen).toMatchObject({ can_confirm: false, revision });
+    expect(await locationCards(run)).toEqual([]);
+  });
+
+  it('un fallo al volver a preguntar no tumba la pantalla', async () => {
+    const a = await createStore('A');
+    const run = await review(a, [productsSheet([item(1_000, 5)])]);
+    await warehouse(a, 'Norte');
+    const spy = jest.spyOn(validation, 'refreshLocations').mockRejectedValue(new Error('connection reset'));
+    expect(await open(a, run)).toMatchObject({ can_confirm: false, stock_entry: { without_location: 1 } });
+    spy.mockRestore();
+    expect((await open(a, run)).decisions).toHaveLength(1);
+  });
+
+  it('dos SKU de la tienda que solo cambian en mayúsculas: sin coincidencia exacta la fila es un error; con ella, «Ya existe»', async () => {
+    const a = await createStore('A');
+    const tag = uid().toLowerCase();
+    const lower = `ab-${tag}`;
+    for (const sku of [lower, `AB-${tag}`]) {
+      const created = await product(a, 1);
+      await db().products.update({ where: { id: created.id }, data: { sku } });
+    }
+    const run = await review(a, [stockSheet([[`Ab-${tag}`, 5, 100], [lower, 5, 100]])]);
+    const [ambiguous, exact] = await rowsOf(run);
+    expect(ambiguous).toMatchObject({ action: 'error', existing_id: null, errors: [{ field: 'sku', code: 'ambiguous', message: expect.stringContaining(`AB-${tag}`) }] });
+    expect([exact.action, ...codes(exact)]).toEqual(['skip', 'stock_of_existing']);
+    expect(await adjustmentsOf(a)).toBe(0);
   });
 
   it('varias bodegas sin existencias que cargar, o con su bodega en la hoja: no pregunta', async () => {

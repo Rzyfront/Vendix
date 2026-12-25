@@ -6,7 +6,6 @@ import {
   isImportTargetKey,
   type FieldSpec,
   type ImportDecisionKind,
-  type ImportDecisionOption,
   type ImportRowIssue,
   type ImportRowValidation,
   type ImportStagingRow,
@@ -20,6 +19,7 @@ import {
   type ImportExistingHooks,
   type ImportMatchRow,
 } from '../match/import-existing.types';
+import type { InventoryAdjustmentsImportTarget } from '../adapters/inventory-adjustments.import-target';
 import { stockColumnMovement } from '../apply/import-apply.types';
 import { IMPORT_OUTCOME_CODES } from '../outcomes/import-row-outcomes.types';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
@@ -105,13 +105,7 @@ const STOCK_TARGET = 'inventory_adjustments';
 const INITIAL_STOCK = 'initial_stock';
 
 /** The stock target says which warehouses a table has to choose from. */
-interface AsksLocation {
-  locationOptions(
-    storeId: number,
-    runId: number,
-    table: Pick<StagingTableRecord, 'id' | 'target_key'>,
-  ): Promise<ImportDecisionOption[] | null>;
-}
+type AsksLocation = Pick<InventoryAdjustmentsImportTarget, 'locationCard'>;
 
 const SEGMENT_TARGET = 'crm_segment_members';
 
@@ -317,15 +311,40 @@ export class ImportStagingValidationService {
   /**
    * Card `location` (§5.3.2, §14.5): with several warehouses and rows with
    * stock that do not say theirs, the person chooses one for the table. Until
-   * then the run cannot be loaded: that stock would be left out.
+   * then the run cannot be loaded: that stock would be left out. A warehouse
+   * that is no longer active stops being an answer and the card opens again.
    */
   private async syncLocationCard({ run, table, handler }: TableValidationContext): Promise<void> {
     if (!handler || (table.target_key !== STOCK_TARGET && table.target_key !== 'products')) return;
     const asks = table.target_key === STOCK_TARGET || stockColumnMovement(table.column_map) !== null;
     const target = this.registry.get(STOCK_TARGET) as unknown as Partial<AsksLocation> | undefined;
-    const options = asks ? await target?.locationOptions?.(run.store_id, run.id, table) : null;
-    if (options) await this.decisions.ensure(run, { kind: 'location', table_id: table.id, impact: 'high', options });
-    else await this.decisions.obsolete(run.id, table.id, 'location');
+    const card = asks ? await target?.locationCard?.(run.store_id, run.id, table) : null;
+    if (!card) return this.decisions.obsolete(run.id, table.id, 'location');
+    const { options, unavailable } = card;
+    await this.decisions.ensure(run, {
+      kind: 'location',
+      table_id: table.id,
+      impact: 'high',
+      options,
+      ...(unavailable ? { details: { unavailable } } : {}),
+    });
+  }
+
+  /**
+   * The warehouses of the store changed after the review: the cards of the
+   * «Cantidad» of its Products tables, and its stock sheets, whose rows may
+   * also name a warehouse.
+   */
+  async refreshLocations(run: StagingRunRecord): Promise<void> {
+    const tables = (await this.prisma.import_tables.findMany({
+      where: { run_id: run.id, target_key: 'products' },
+      omit: { row_ledger: true },
+      orderBy: { id: 'asc' },
+    })) as StagingTableRecord[];
+    for (const table of tables) {
+      if (!isStagingTableReplaced(table)) await this.syncLocationCard(await this.contextOf(run, table.id));
+    }
+    await this.revalidateStockSheets(run, null);
   }
 
   /**

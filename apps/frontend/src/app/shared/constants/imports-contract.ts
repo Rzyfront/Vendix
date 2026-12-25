@@ -1891,8 +1891,8 @@ export interface ImportStockEntryView {
   without_location: number;
   /**
    * The tables with stock cannot be loaded: an account does not work (`path`
-   * says where to fix it), or they could not be checked now (`path` null and
-   * no keys: try again).
+   * says where to fix it), they could not be checked now, or the store has no
+   * active warehouse (`path` null and no keys: `message` says what to do).
    */
   block: { message: string; mapping_keys: string[]; path: string | null } | null;
   created?: number;
