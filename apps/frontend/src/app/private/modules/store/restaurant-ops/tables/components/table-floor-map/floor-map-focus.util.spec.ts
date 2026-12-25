@@ -322,6 +322,77 @@ describe('floor-map-focus.util (QUI-1391)', () => {
     expect(center(press(row, whole(row), 'up')).y).toBeCloseTo(98, 3);
   });
 
+  describe('tras arrastrar el plano completo, sin acercarlo', () => {
+    const wide = { width: 1500, height: 700 };
+    const framed = (tables: FloorPoint[], screen: typeof size): FloorView => {
+      const zoom = wholeFloorZoom(tables, screen);
+      const mid = (at: number[]) => (Math.min(...at) + Math.max(...at)) / 2;
+      return { x: screen.width / 2 - mid(tables.map((t) => t.x)) * zoom, y: middleYOf(screen.height) - mid(tables.map((t) => t.y)) * zoom, zoom };
+    };
+    const edges = (tables: FloorPoint[], axis: 'x' | 'y') => {
+      const half = (axis === 'x' ? FLOOR_CARD.width : FLOOR_CARD.height) / 2;
+      const at = tables.map((t) => t[axis]);
+      return [Math.min(...at) - half, Math.max(...at) + half];
+    };
+    const CASES: Array<[number, number, typeof size]> = [
+      [6, 4, wide], [8, 3, wide], [10, 4, wide], [14, 2, { width: 1000, height: 600 }], [4, 6, wide], [3, 9, size],
+    ];
+
+    for (const [cols, rows, screen] of CASES) {
+      it(`${cols} × ${rows}: la flecha del otro eje conserva las mesas que se ven`, () => {
+        const tables = grid(cols, rows);
+        const start = framed(tables, screen);
+        let hidden = 0;
+        for (const axis of ['x', 'y'] as const) {
+          const length = axis === 'x' ? screen.width : screen.height;
+          const [from, to] = edges(tables, axis);
+          for (const edge of [from, to]) {
+            // Lo más lejos que deja el arrastre: el borde de las mesas en la mitad de la pantalla.
+            const dragged = { ...start, [axis]: length / 2 - edge * start.zoom };
+            const seen = visible(tables, dragged, screen);
+            const lines = new Set(seen.map((t) => t[axis]));
+            // En ese eje pueden caber todas aunque se arrastre: no se perdió ninguna de vista.
+            if (seen.length === tables.length) continue;
+            hidden++;
+            for (const key of (axis === 'x' ? ['up', 'down'] : ['left', 'right']) as FloorDirection[]) {
+              const view = focusFloorPart(tables, dragged, screen, key)!;
+              const after = new Set(visible(tables, view, screen).map((t) => t[axis]));
+              const context = `${axis}, ${edge}, ${key}`;
+              // Si al acercar caben todas, siguen todas; si no, solo quedan de las que se veían.
+              const room = axis === 'x' ? length - FLOOR_FIT.paddingX * 2 : length - FLOOR_FIT.paddingTop - FLOOR_FIT.paddingBottom;
+              const [first, last] = edges(seen, axis);
+              const kept = (last - first) * view.zoom <= room ? [...lines].every((l) => after.has(l)) : [...after].every((l) => lines.has(l));
+              expect(kept).withContext(context).toBeTrue();
+              expect(after.size).withContext(context).toBeGreaterThan(0);
+              expect(view.zoom).withContext(context).toBeGreaterThanOrEqual(start.zoom * FLOOR_FOCUS.firstStep - 1e-9);
+            }
+          }
+        }
+        expect(hidden).toBeGreaterThan(0);
+      });
+    }
+
+    it('si aún se ven todas las mesas, la flecha hace lo mismo que sin arrastrar', () => {
+      const tables = grid(2, 6);
+      const start = framed(tables, wide);
+      const dragged = { ...start, x: start.x + 300 };
+      expect(visible(tables, dragged, wide).length).toBe(12);
+      for (const key of DIRECTIONS) {
+        expect(focusFloorPart(tables, dragged, wide, key)).toEqual(focusFloorPart(tables, start, wide, key));
+      }
+    });
+
+    it('la contraria conserva las columnas y muestra lo mismo que ir directo a esa mitad', () => {
+      const tables = grid(6, 4);
+      const start = framed(tables, wide);
+      const dragged = { ...start, x: wide.width / 2 - edges(tables, 'x')[1] * start.zoom };
+      const up = focusFloorPart(tables, dragged, wide, 'up')!;
+      const down = focusFloorPart(tables, up, wide, 'down', { direction: 'up', from: dragged, to: up })!;
+      expect(visible(tables, down, wide)).toEqual(visible(tables, focusFloorPart(tables, dragged, wide, 'down')!, wide));
+      expect(down.zoom).toBeCloseTo(up.zoom, 6);
+    });
+  });
+
   it('un acercamiento hecho a mano se conserva al pasar de parte', () => {
     const tables = grid(10, 10);
     const manual = { x: -100, y: -100, zoom: 2 };

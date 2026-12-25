@@ -50,13 +50,21 @@ const screenMiddle = (size: FloorSize): FloorPoint => ({
   y: (size.height + FLOOR_FIT.paddingTop - FLOOR_FIT.paddingBottom) / 2,
 });
 
-/** Acercamiento con el que esas mesas caben completas, sin tope. */
+/** Acercamiento con el que ese tamaño cabe completo, sin tope. */
+const fitSpan = (span: FloorSize, size: FloorSize): number =>
+  Math.min(roomOf(size, 'x') / span.width, roomOf(size, 'y') / span.height);
+
 const fitOf = (tables: readonly FloorPoint[], size: FloorSize): number =>
-  Math.min(roomOf(size, 'x') / spanOf(tables, 'x'), roomOf(size, 'y') / spanOf(tables, 'y'));
+  fitSpan({ width: spanOf(tables, 'x'), height: spanOf(tables, 'y') }, size);
+
+/** Acercamiento de «Encuadrar» para lo que ocupan las mesas, sin alejar más que `minZoom`. */
+export function frameZoom(span: FloorSize, size: FloorSize, minZoom: number): number {
+  return Math.max(minZoom, Math.min(1, fitSpan(span, size)));
+}
 
 /** Acercamiento del plano completo, el mismo de «Encuadrar». */
 export function wholeFloorZoom(tables: readonly FloorPoint[], size: FloorSize): number {
-  return Math.max(FLOOR_FIT.minZoom, Math.min(1, fitOf(tables, size)));
+  return frameZoom({ width: spanOf(tables, 'x'), height: spanOf(tables, 'y') }, size, FLOOR_FIT.minZoom);
 }
 
 /**
@@ -109,7 +117,8 @@ const visibleAround = (tables: readonly FloorPoint[], axis: Axis, center: number
 /**
  * Vista a la que lleva una flecha, a partir de lo que se está viendo.
  *
- *  - Plano completo: acerca a esa mitad, siempre de forma notoria.
+ *  - Plano completo: acerca a esa mitad, siempre de forma notoria. Si se arrastró y
+ *    ya no se ven todas, conserva en el otro eje las mesas que se están viendo.
  *  - Ya acercado: pasa a la parte siguiente con el mismo acercamiento. Si en ese
  *    eje aún no se había elegido lado, ajusta el acercamiento a la esquina.
  *  - En el borde: un paso más cerca, hasta un tamaño cómodo.
@@ -158,11 +167,27 @@ export function focusFloorPart(
     return { x: middle.x - at.x * zoom, y: middle.y - at.y * zoom, zoom };
   };
 
-  if (view.zoom <= whole * FLOOR_FOCUS.wholeMargin) {
+  const isWhole = (from: FloorView): boolean => from.zoom <= whole * FLOOR_FOCUS.wholeMargin;
+  // Con el acercamiento del plano completo: la mitad del salón o, si al arrastrarlo
+  // quedaron mesas por fuera, la mitad de las que se ven.
+  const crossKeep = (from: FloorView): number => {
+    const seenIn = (set: readonly FloorPoint[], on: Axis): FloorPoint[] =>
+      set.filter((t) => {
+        const at = t[on] * from.zoom + from[on];
+        const half = (CARD[on] / 2) * from.zoom - EPSILON;
+        return at - half >= 0 && at + half <= (on === 'x' ? size.width : size.height);
+      });
+    const across = seenIn(tables, cross);
+    if (across.length === tables.length) return middleOf(tables, cross);
+    const seen = seenIn(across, axis);
+    return seen.length > 0 ? middleOf(seen, cross) : (middle[cross] - from[cross]) / from.zoom;
+  };
+
+  if (isWhole(view)) {
     const halves = partsOf(tables, axis, Infinity);
     const fit = Math.min(...halves.map((half) => fitOf(half, size)));
     const zoom = Math.min(closest, Math.max(whole * FLOOR_FOCUS.firstStep, fit));
-    return lookAt(last(partsOf(tables, axis, reach(axis, zoom))), zoom, middleOf(tables, cross));
+    return lookAt(last(partsOf(tables, axis, reach(axis, zoom))), zoom, crossKeep(view));
   }
 
   const center: Record<Axis, number> = {
@@ -174,7 +199,7 @@ export function focusFloorPart(
   const strayed =
     follows &&
     axisOf(previous.direction) === cross &&
-    previous.from.zoom > whole * FLOOR_FOCUS.wholeMargin &&
+    !isWhole(previous.from) &&
     Math.abs(center[axis] - (middle[axis] - previous.from[axis]) / previous.from.zoom) > slack;
   // La contraria inmediata siempre conserva el acercamiento.
   const reversed = follows && axisOf(previous.direction) === axis && previous.direction !== direction;
@@ -186,7 +211,7 @@ export function focusFloorPart(
     const halves = partsOf(tables, axis, reach(axis, view.zoom));
     if (halves.length === 2) {
       const [here, there] = forward ? halves : [halves[1], halves[0]];
-      const keep = middleOf(tables, cross);
+      const keep = isWhole(previous.from) ? crossKeep(previous.from) : middleOf(tables, cross);
       if (sameView(view, lookAt(here, view.zoom, keep))) return lookAt(there, view.zoom, keep);
     }
   }

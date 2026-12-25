@@ -75,7 +75,7 @@ import {
   releaseVelocity,
   wheelZoomFactor,
 } from './floor-map-motion.util';
-import { focusFloorPart, type FloorStep } from './floor-map-focus.util';
+import { focusFloorPart, frameZoom, type FloorStep } from './floor-map-focus.util';
 import { FLOOR_ARROWS, floorOwnsKey } from './floor-map-keyboard.util';
 import { prefersReducedMotion } from '../../../../../../../shared/utils/panel-reading.util';
 
@@ -1705,7 +1705,7 @@ export class TableFloorMapComponent {
     const spanY = bounds.bottom - bounds.top;
     const roomX = rect.width - FLOOR_FIT.paddingX * 2;
     const roomY = rect.height - FLOOR_FIT.paddingTop - FLOOR_FIT.paddingBottom;
-    const zoom = this.clampZoom(Math.max(Math.min(roomX / spanX, roomY / spanY, 1), minZoom));
+    const zoom = this.clampZoom(frameZoom({ width: spanX, height: spanY }, rect, minZoom));
     // Lo que cabe va centrado; lo que no, empieza por el borde.
     const spareY = rect.height - spanY * zoom - FLOOR_FIT.paddingBottom;
     // Si caben justas, suben un poco antes que cortar la última fila.

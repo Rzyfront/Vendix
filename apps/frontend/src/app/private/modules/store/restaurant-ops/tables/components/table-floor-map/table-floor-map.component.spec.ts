@@ -1502,6 +1502,24 @@ describe('TableFloorMapComponent información y movimiento', () => {
       expect(inView().length).toBeGreaterThan(0);
     });
 
+    it('tras arrastrar el plano completo sin acercarlo, ↑ conserva las columnas que se ven', () => {
+      reduceMotion(true);
+      const start = whole();
+      fire(viewport(), 'pointerdown', 690, 390, 0);
+      fire(viewport(), 'pointermove', 500, 390, 100);
+      fire(viewport(), 'pointermove', 360, 390, 200);
+      fire(viewport(), 'pointerup', 360, 390, 600);
+      fixture.detectChanges();
+      run();
+      expect(map().zoom()).toBe(start.zoom);
+      const top = inView().filter((id) => id <= 6);
+      expect(top).toContain(6);
+      expect(top).not.toContain(1);
+      key('ArrowUp');
+      expect(map().zoom()).toBeGreaterThanOrEqual(start.zoom * 1.39);
+      expect(inView()).toEqual(jasmine.arrayContaining([4, 5, 6, 10, 11, 12]));
+    });
+
     it('en un salón incompleto, ↓ → ↑ no acerca de más: recuerda la flecha anterior', () => {
       reduceMotion(true);
       fixture.nativeElement.style.width = '560px';
