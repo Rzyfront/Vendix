@@ -96,8 +96,13 @@ export class SessionsController {
 
   @Sse(':id/ai-summary')
   @Permissions('store:cash_registers:read')
-  streamAISummary(@Param('id') id: string): Observable<MessageEvent> {
-    return this.sessions_service.streamClosingSummary(+id);
+  streamAISummary(
+    @Param('id') id: string,
+    @Query('regenerate') regenerate?: string,
+  ): Observable<MessageEvent> {
+    return this.sessions_service.streamClosingSummary(+id, {
+      regenerate: regenerate === 'true',
+    });
   }
 
   // --- Parameter routes AFTER ---
@@ -270,11 +275,8 @@ export class SessionsController {
   @Permissions('store:cash_registers:movements')
   async getMovements(@Param('sessionId') sessionId: string) {
     // QUI-1171 — caja abierta con cierre ciego: solo movimientos manuales.
-    const status = await this.sessions_service.getSessionStatus(+sessionId);
-    const movements = await this.sessions_service.visibleMovements(
-      status,
-      await this.movements_service.findBySession(+sessionId),
-    );
+    const movements =
+      await this.sessions_service.getVisibleSessionMovements(+sessionId);
     return this.response_service.success(movements);
   }
 

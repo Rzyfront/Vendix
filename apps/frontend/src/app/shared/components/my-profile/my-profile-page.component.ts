@@ -28,6 +28,7 @@ import { UserAvatarComponent } from '../user-avatar/user-avatar.component';
 import { MyProfileAppearanceComponent } from './my-profile-appearance.component';
 import { MyProfileDataComponent } from './my-profile-data.component';
 import { MyProfileSecurityComponent } from './my-profile-security.component';
+import { MyProfileStartMenuComponent } from './my-profile-start-menu.component';
 import { MY_PROFILE_PATH, panelRootOf, resolveMyProfileSection, visibleMyProfileSections } from './my-profile-sections';
 
 /** What a section tells the page before the person leaves it. */
@@ -56,6 +57,7 @@ const WIDE_SCREEN = '(min-width: 1024px)';
     MyProfileDataComponent,
     MyProfileSecurityComponent,
     MyProfileAppearanceComponent,
+    MyProfileStartMenuComponent,
     MyNotificationsComponent,
     MyAttendanceComponent,
   ],
@@ -181,6 +183,8 @@ const WIDE_SCREEN = '(min-width: 1024px)';
               }
               @case ('apariencia') {
                 @defer (on immediate) {
+                  <!-- Saves by itself, so it stays out of «Guardar cambios». -->
+                  <app-my-profile-start-menu class="mb-4 block" />
                   <app-my-profile-appearance #body />
                 } @placeholder {
                   <ng-container [ngTemplateOutlet]="waiting" />

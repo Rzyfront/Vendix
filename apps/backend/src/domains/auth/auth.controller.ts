@@ -35,6 +35,8 @@ import { UpdateProfileDto } from './dto/update-profile.dto';
 import { SwitchEnvironmentDto } from './dto/switch-environment.dto';
 import { MarkPanelUiSeenDto } from './dto/mark-panel-ui-seen.dto';
 import { SaveBannerDismissalsDto } from './dto/save-banner-dismissals.dto';
+import { SavePanelOrderDto } from './dto/save-panel-order.dto';
+import { SaveStartMenuDto } from './dto/save-start-menu.dto';
 import { Public } from './decorators/public.decorator';
 import { Roles } from './decorators/roles.decorator';
 import { RolesGuard } from './guards/roles.guard';
@@ -354,6 +356,21 @@ export class AuthController {
   }
 
   /**
+   * QUI-1395 · Pantalla de inicio y favoritos de quien inició sesión. El usuario
+   * sale del token: nadie los cambia a otra persona.
+   */
+  @Put('settings/start-menu')
+  @ApiOperation({ summary: 'Guardar mi pantalla de inicio y mis favoritos' })
+  @ApiBearerAuth()
+  async saveStartMenu(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: SaveStartMenuDto,
+  ) {
+    const start_menu = await this.authService.saveStartMenu(req.user.id, body);
+    return this.responseService.success({ start_menu }, 'Inicio y menú guardados');
+  }
+
+  /**
    * QUI-1286 · Decisiones sobre banners informativos del panel ("recordar
    * más tarde" / "no volver a mostrar"), guardadas en la cuenta del usuario.
    */
@@ -384,6 +401,21 @@ export class AuthController {
         error.status || 400,
       );
     }
+  }
+
+  /**
+   * QUI-1392 · Orden del panel de quien inició sesión. El usuario sale del
+   * token: nadie ordena el panel de otro por aquí, ni enciende o apaga módulos.
+   */
+  @Put('panel-order')
+  @ApiOperation({ summary: 'Guardar el orden de mi panel' })
+  @ApiBearerAuth()
+  async savePanelOrder(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: SavePanelOrderDto,
+  ) {
+    const panel_order = await this.authService.savePanelOrder(req.user.id, body);
+    return this.responseService.success({ panel_order }, 'Orden del panel guardado');
   }
 
   @Put('intended-plan')

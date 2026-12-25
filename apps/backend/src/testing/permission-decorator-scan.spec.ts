@@ -56,6 +56,16 @@ describe('permission-decorator-scan', () => {
     );
   });
 
+  it('says which handlers each use protects; the method decorator wins over the class one', () => {
+    const routesOf = (name: string) =>
+      scan.uses.find((u) => u.name === name)?.routes;
+    expect(routesOf('fx:routes:class')).toEqual([
+      'GET /fx/things',
+      'GET /fx/things/:id',
+    ]);
+    expect(routesOf('fx:routes:method')).toEqual(['POST /fx/things/:id/copy']);
+  });
+
   it('reports every form it cannot evaluate, one entry per case, and resolves none of them', () => {
     const byFile = scan.unresolved
       .map((u) => u.split(':')[0].replace('unresolved/', ''))

@@ -33,6 +33,35 @@ describe('authReducer updateUserSettingsSuccess (QUI-998)', () => {
   });
 });
 
+describe('authReducer startMenuSynced (QUI-1395)', () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  const preference = { home: '/admin/pos', favorites: ['/admin/products'] };
+
+  it('cambia solo inicio y favoritos, y queda guardado en la sesión', () => {
+    const next = authReducer(
+      {
+        ...initialAuthState,
+        user: { id: 1 } as any,
+        tokens: { access_token: 'a', refresh_token: 'r' } as any,
+        user_settings: { app_type: 'STORE_ADMIN', config: { panel_ui: { x: 1 } } },
+      },
+      AuthActions.startMenuSynced({ preference }),
+    );
+    const expected = {
+      app_type: 'STORE_ADMIN',
+      config: { panel_ui: { x: 1 }, start_menu: { STORE_ADMIN: preference } },
+    };
+    expect(next.user_settings).toEqual(expected);
+    expect(JSON.parse(localStorage.getItem('vendix_auth_state')!).user_settings).toEqual(expected);
+  });
+
+  it('sin sesión no hace nada', () => {
+    expect(authReducer(initialAuthState, AuthActions.startMenuSynced({ preference }))).toBe(initialAuthState);
+  });
+});
+
 /**
  * QUI-1003 — el slug de la tienda vive en el snapshot de sesión en dos sitios:
  * `user.store` (sidebar del panel de tienda) y `user.stores[]` («Cambiar a
@@ -145,5 +174,22 @@ describe('authReducer · asistencia de la tienda (QUI-1375)', () => {
     expect(off.store_settings?.attendance?.enabled).toBeFalse();
     const again = authReducer(off, AuthActions.refreshTokenSuccess({ tokens, attendance_enabled: true }));
     expect(again.store_settings?.attendance?.enabled).toBeTrue();
+  });
+});
+
+describe('authReducer panelOrderSynced (QUI-1392)', () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  it('cambia solo el orden propio y lo quita al volver al de la tienda', () => {
+    const panel_order = { STORE_ADMIN: { modules: ['pos'], submodules: {} } };
+    const config = { panel_ui: { STORE_ADMIN: { pos: true } } };
+    const session = { ...initialAuthState, user_settings: { app_type: 'STORE_ADMIN', config } };
+
+    const ordered = authReducer(session, AuthActions.panelOrderSynced({ panel_order }));
+    expect(ordered.user_settings).toEqual({ app_type: 'STORE_ADMIN', config: { ...config, panel_order } });
+
+    const back = authReducer(ordered, AuthActions.panelOrderSynced({ panel_order: null }));
+    expect(back.user_settings.config).toEqual(config);
   });
 });

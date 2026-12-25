@@ -23,6 +23,7 @@ import { AuthService } from '../../../core/services/auth.service';
 import { GlobalFacade } from '../../../core/store/global.facade';
 import { EnvironmentSwitchService } from '../../../core/services/environment-switch.service';
 import { EnvironmentContextService } from '../../../core/services/environment-context.service';
+import { readStartMenu } from '../../../core/utils/start-menu.util';
 import { FullscreenService } from '../../services/fullscreen.service';
 import {
   normalizeUiScale,
@@ -264,6 +265,10 @@ export class UserDropdownComponent implements OnInit {
           const settings = response.data || response;
           if (settings.default_panel_ui) {
             this.authFacade.setDefaultPanelUi(settings.default_panel_ui);
+          }
+          // QUI-1395: inicio y favoritos elegidos en otro equipo.
+          if (settings.config) {
+            this.authFacade.startMenuSynced(readStartMenu(settings.config));
           }
         },
       });

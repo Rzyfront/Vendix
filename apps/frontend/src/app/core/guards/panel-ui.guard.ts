@@ -6,6 +6,7 @@ import { AuthFacade } from '../store/auth/auth.facade';
 import { ToastService } from '../../shared/components/toast/toast.service';
 import { AccessGateService } from '../services/access-gate.service';
 import { IndustryPaywallService } from '../services/industry-paywall.service';
+import { StartMenuService } from '../services/start-menu.service';
 import { ORG_ADMIN_MENU_ITEMS } from '../../private/layouts/organization-admin/organization-admin-menu-items';
 
 /**
@@ -255,11 +256,16 @@ export const orgPanelUiGuard: CanActivateFn = async (
  * imperativa). Siempre devuelve un `UrlTree`, nunca `true`/`false`, así que la
  * ruta a la que se aplica nunca llega a activar su componente. Conserva los
  * query params del aterrizaje.
+ *
+ * QUI-1395: antes va la pantalla de inicio que eligió la persona, solo si su
+ * menú la muestra; esa ruta pasa después por todos sus guards, como cualquiera.
  */
-export const firstActiveModuleRedirectGuard: CanActivateFn = (route) => {
+export const firstActiveModuleRedirectGuard: CanActivateFn = async (route) => {
   const router = inject(Router);
   const menuFilter = inject(MenuFilterService);
-  const target = menuFilter.firstActiveModuleRoute(menuFilter.currentMenuTree());
+  const target =
+    (await inject(StartMenuService).homeRoute()) ??
+    menuFilter.firstActiveModuleRoute(menuFilter.currentMenuTree());
   return router.createUrlTree([target], { queryParams: route.queryParams });
 };
 

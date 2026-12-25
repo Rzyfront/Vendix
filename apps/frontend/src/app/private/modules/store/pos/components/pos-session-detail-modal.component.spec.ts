@@ -64,7 +64,7 @@ describe('PosSessionDetailModalComponent — Cierre de caja ciego (QUI-1171)', (
           provide: CurrencyFormatService,
           useValue: { loadCurrency: () => undefined, format: (v: number) => `$ ${v}` },
         },
-        { provide: PosCashRegisterService, useValue: { getMovements, getCloseReport } },
+        { provide: PosCashRegisterService, useValue: { getMovements, getCloseReport, streamClosingSummary } },
         { provide: CashSessionReportPrintService, useValue: {} },
         { provide: ToastService, useValue: { error: () => undefined, success: () => undefined } },
         { provide: StoreSettingsService, useValue: { getSettings } },
@@ -87,6 +87,7 @@ describe('PosSessionDetailModalComponent — Cierre de caja ciego (QUI-1171)', (
     return fixture;
   };
 
+  const streamClosingSummary = jasmine.createSpy('streamClosingSummary');
   const closeSends = jasmine.createSpy('closeSends');
   const resendClose = jasmine.createSpy('resendClose');
   let host: HTMLElement;
@@ -116,6 +117,53 @@ describe('PosSessionDetailModalComponent — Cierre de caja ciego (QUI-1171)', (
     expect(getMovements).toHaveBeenCalled();
     expect(getCloseReport).toHaveBeenCalled();
     fixture.destroy();
+  });
+
+  describe('resumen con IA (QUI-1396)', () => {
+    const openButton = () =>
+      host.querySelector<HTMLButtonElement>('[data-testid="open-ai-summary"] button');
+
+    beforeEach(() => {
+      streamClosingSummary.calls.reset();
+      streamClosingSummary.and.returnValue(
+        of({ type: 'text', content: 'Turno sin novedad.' }, { type: 'done' }),
+      );
+    });
+
+    it('una caja cerrada abre el resumen cuantas veces quiera la persona', async () => {
+      const fixture = await render(null, { status: 'closed' });
+      const saved = jasmine.createSpy('aiSummaryChange');
+      fixture.componentInstance.aiSummaryChange.subscribe(saved);
+      expect(streamClosingSummary).not.toHaveBeenCalled();
+      expect(openButton()!.textContent).toContain('Generar resumen');
+
+      openButton()!.click();
+      await fixture.whenStable();
+      expect(streamClosingSummary).toHaveBeenCalledOnceWith(7, { regenerate: false });
+      expect(saved).toHaveBeenCalledOnceWith({ sessionId: 7, summary: 'Turno sin novedad.' });
+
+      fixture.componentInstance.showAiSummary.set(false);
+      await fixture.whenStable();
+      expect(pageText()).toContain('Turno sin novedad.');
+      expect(openButton()!.textContent).toContain('Abrir resumen');
+
+      openButton()!.click();
+      await fixture.whenStable();
+      expect(streamClosingSummary).toHaveBeenCalledTimes(2);
+      fixture.destroy();
+    });
+
+    it('no se ofrece con la caja abierta ni en el POS a ciegas', async () => {
+      for (const [settings, opts] of [
+        [null, { status: 'open' }],
+        [blind, { status: 'closed', inPos: true }],
+      ] as const) {
+        const fixture = await render(settings, opts);
+        expect(openButton()).toBeNull();
+        fixture.destroy();
+        TestBed.resetTestingModule();
+      }
+    });
   });
 
   describe('envíos del cierre (QUI-1379)', () => {

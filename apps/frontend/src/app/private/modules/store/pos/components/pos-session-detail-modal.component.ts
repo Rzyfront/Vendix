@@ -27,6 +27,7 @@ import {
   CashSessionReturn,
 } from '../services/cash-session-return.service';
 import { CashSessionSendsComponent } from './cash-session-sends.component';
+import { PosAISummaryModalComponent } from './pos-ai-summary-modal.component';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { CashSessionReportPrintService } from '../services/cash-session-report-print.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
@@ -66,7 +67,7 @@ export function takeCashSessionReturnParam(): number | null {
 @Component({
   selector: 'app-pos-session-detail-modal',
   standalone: true,
-  imports: [DatePipe, NgTemplateOutlet, RouterLink, BadgeComponent, ButtonComponent, ModalComponent, IconComponent, CurrencyPipe, CashSessionReportComponent, CashSessionProductsComponent, CashSessionReversalsComponent, CashSessionSendsComponent],
+  imports: [DatePipe, NgTemplateOutlet, RouterLink, BadgeComponent, ButtonComponent, ModalComponent, IconComponent, CurrencyPipe, CashSessionReportComponent, CashSessionProductsComponent, CashSessionReversalsComponent, CashSessionSendsComponent, PosAISummaryModalComponent],
   template: `
     <app-modal
       [isOpen]="isOpen()"
@@ -200,8 +201,19 @@ export function takeCashSessionReturnParam(): number | null {
           <div class="ai-saved-summary-header">
             <app-icon name="sparkles" [size]="16"></app-icon>
             <span class="sd-ai-title">Resumen IA</span>
+            @if (session()?.status === 'closed') {
+              <app-button
+                class="sd-ai-open"
+                variant="outline"
+                size="sm"
+                data-testid="open-ai-summary"
+                (clicked)="showAiSummary.set(true)"
+              >
+                {{ renderedAiSummary() ? 'Abrir resumen' : 'Generar resumen' }}
+              </app-button>
+            }
           </div>
-          @if (session()?.ai_summary) {
+          @if (renderedAiSummary()) {
             <div class="ai-saved-summary-content" [innerHTML]="renderedAiSummary()"></div>
           } @else {
             <div class="ai-no-summary">
@@ -312,6 +324,13 @@ export function takeCashSessionReturnParam(): number | null {
         </app-button>
       </div>
     </app-modal>
+
+    <app-pos-ai-summary-modal
+      [isOpen]="showAiSummary()"
+      [sessionId]="session()?.id ?? null"
+      (isOpenChange)="showAiSummary.set($event)"
+      (summaryReady)="onAiSummaryReady($event)"
+    ></app-pos-ai-summary-modal>
 
     <ng-template #movRow let-mov let-link="link">
                   <!-- Type icon -->
@@ -536,6 +555,8 @@ export function takeCashSessionReturnParam(): number | null {
       font-size: 14px;
       font-weight: 500;
     }
+
+    .sd-ai-open { margin-left: auto; }
 
     .sd-ai-empty {
       font-size: 14px;
@@ -784,6 +805,10 @@ export class PosSessionDetailModalComponent {
   readonly movements = signal<CashRegisterMovement[]>([]);
   readonly loading = signal(false);
   readonly renderedAiSummary = signal('');
+  /** QUI-1396 — ventana del resumen con IA; solo de una caja cerrada. */
+  readonly showAiSummary = signal(false);
+  /** El resumen que quedó guardado, para que la lista de atrás no muestre el viejo. */
+  readonly aiSummaryChange = output<{ sessionId: number; summary: string }>();
 
   readonly report = signal<CashSessionCloseReport | null>(null);
   /** QUI-1288 — pestaña visible del detalle. */
@@ -856,6 +881,7 @@ export class PosSessionDetailModalComponent {
           if (reopened.length || this.reversalsOf !== id) this.openReversals.set(reopened);
           this.reversalsOf = id;
           this.activeTab.set('summary');
+          this.showAiSummary.set(false);
           this.blindOpenNotice.set(false);
           this.totalSales.set(0);
           this.totalRefunds.set(0);
@@ -889,6 +915,12 @@ export class PosSessionDetailModalComponent {
         });
       }
     });
+  }
+
+  onAiSummaryReady(summary: string): void {
+    this.renderedAiSummary.set(markdownToHtml(summary));
+    const sessionId = this.session()?.id;
+    if (sessionId) this.aiSummaryChange.emit({ sessionId, summary });
   }
 
   loadReport(): void {

@@ -81,7 +81,7 @@ export const MY_PROFILE_SECTIONS: readonly MyProfileSection[] = [
   {
     id: 'apariencia',
     label: 'Apariencia',
-    hint: 'Tema, tamaño y voz',
+    hint: 'Tema, tamaño, voz y menú',
     icon: 'sun',
     enabled: true,
   },

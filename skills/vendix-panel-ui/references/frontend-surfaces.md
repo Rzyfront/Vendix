@@ -10,6 +10,14 @@
 - `apps/frontend/src/app/core/store/auth/auth.selectors.ts` / `auth.facade.ts` (`selectUserIndustries`, `userIndustries$` / `userIndustries`, `markPanelUiSeen`)
 - Layouts: `apps/frontend/src/app/private/layouts/store-admin/store-admin-layout.component.ts`, `.../organization-admin/organization-admin-layout.component.ts`
 - `apps/frontend/src/app/core/models/store-settings.interface.ts` (`GeneralSettings.industries`)
+- Order (QUI-1392): `shared/constants/panel-order.ts`, `shared/constants/panel-catalog.constant.ts`, `core/utils/panel-order.util.ts`, `core/services/panel-order.service.ts`, `shared/components/module-card/`
+
+## `PANEL_CATALOG` — what a sorting screen must know
+
+- `key` is the `orderKey`; the switches are in `panelKeys`. They can be shared: «Asistente fiscal» borrows `settings`, «Historial de cargas» borrows `settings_general`, several hotel entries share `hospitality_reservations`. Switching one off affects the others.
+- «Finanzas» has no switch of its own (`panelKeys: []`), nor do screens opened by permission alone.
+- The third level of `APP_MODULES` (tabs of invoicing, accounting, payroll) has a switch but no order.
+- `ecommerce` is «Tienda en línea» or the «Apps» group, depending on the store.
 
 ## Industry snapshot fallback
 
@@ -30,6 +38,15 @@ JWT is NOT extended with `industries`; settings is the source of truth. Industri
 Authorization prefilters (entries without own key: `/admin/settings/users`, `/admin/pqrs`, `/admin/settings/vexi`) live in `passesAuthorizationGates()`, shared by `filterMenuItems` and `diagnose`. Their inputs must be in `authorizationGates$`.
 
 Unmapped leaf (no `moduleKeyMap`, no children) is dropped by `filterItemsRecursive` while `diagnose()` reports it visible. Intentionally key-less entries: `alwaysVisible: true` + gate in `passesAuthorizationGates()` (as `/admin/settings/vexi`).
+
+## Home screen, favorites and compact menu (QUI-1395)
+
+Per person, never permissions. `user_settings.config.start_menu.STORE_ADMIN` (`PUT auth/settings/start-menu`; `PUT auth/settings` ignores the key) holds routes of the menu. `StartMenuService` + pure functions in `core/utils/start-menu.util.ts` read the ALREADY FILTERED tree (`filteredTree$`), so they never show or open a hidden module.
+
+- Only landing on `/admin` uses the home screen (`firstActiveModuleRedirectGuard`); the target then runs its own guards. Guard fallbacks keep using `firstActiveModuleRoute`. A home refused by its guard falls back after 3 attempts.
+- The sidebar gets favorites in its own input (`[favorites]`), outside `menuItems`.
+- `MenuCompactService` (localStorage, per user and device) drives `[collapsed]` in the three admin layouts; opening a group uses `expandForNow()` and does not change the choice; choosing an entry (`itemChosen`) calls `restore()`. On phones the menu is always full.
+- The registered tree is dropped on every environment switch (`registerStoreSwitchReset`): entry guards run before the new layout mounts, so they read the cold store tree, never the organization menu.
 
 ## Module catalog — key, not label
 

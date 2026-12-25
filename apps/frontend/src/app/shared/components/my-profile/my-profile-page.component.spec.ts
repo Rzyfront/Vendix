@@ -26,6 +26,8 @@ class SecurityStub {
 class AppearanceStub {
   hasUnsavedChanges = () => false;
 }
+@Component({ selector: 'app-my-profile-start-menu', template: 'INICIO Y MENÚ' })
+class StartMenuStub {}
 @Component({ selector: 'app-my-notifications', template: 'NOTIFICACIONES' })
 class NotificationsStub {
   hasUnsavedChanges = () => false;
@@ -110,6 +112,7 @@ describe('QUI-1394 · vista «Mi perfil»', () => {
           DataStub,
           SecurityStub,
           AppearanceStub,
+          StartMenuStub,
           NotificationsStub,
           AttendanceStub,
         ],
@@ -167,6 +170,25 @@ describe('QUI-1394 · vista «Mi perfil»', () => {
     await block?.render(DeferBlockState.Complete);
     expect(body(harness.routeNativeElement as HTMLElement)?.textContent).toContain('APARIENCIA');
   });
+
+  for (const [appType, wide] of [
+    ['STORE_ADMIN', true],
+    ['STORE_ADMIN', false],
+    ['ORG_ADMIN', true],
+    ['VENDIX_ADMIN', false],
+  ] as const) {
+    it(`«Inicio y menú» está en Apariencia: ${appType}, ${wide ? 'computador' : 'celular'}`, async () => {
+      const host = await open('/admin/mi-perfil', { appType, wide });
+      const link = host.querySelector<HTMLAnchorElement>('[data-testid="my-profile-link-apariencia"]')!;
+      expect(link.textContent).toContain('voz y menú');
+      link.click();
+      await harness.fixture.whenStable();
+      const [block] = await harness.fixture.getDeferBlocks();
+      await block.render(DeferBlockState.Complete);
+      expect(body(host)?.textContent).toContain('INICIO Y MENÚ');
+      expect(body(host)?.textContent).toContain('APARIENCIA');
+    });
+  }
 
   it('no enlaza a la configuración del negocio', async () => {
     const host = await open('/admin/mi-perfil');

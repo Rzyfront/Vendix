@@ -39,6 +39,7 @@ import { PrintFormatsModule } from '../print-formats/print-formats.module';
 import { AiIngestModule } from '../../../common/ai-ingest/ai-ingest.module';
 import { ReceiptScanReaderService } from './receipt-scan-reader.service';
 import { ReturnReplacementService } from './return-replacement.service';
+import { CreditNoteBalanceService } from '../invoicing/credit-notes/credit-note-balance.service';
 
 @Module({
   imports: [
@@ -71,6 +72,9 @@ import { ReturnReplacementService } from './return-replacement.service';
     RouteNumberGenerator,
     // QUI-1127 fase 2 — $0 replacement shipment from a partial-delivery return.
     ReturnReplacementService,
+    // QUI-1383: reads the credit notes of a return. Declared here (it only needs
+    // StorePrismaService), as OrderFlowModule does, not to import InvoicingModule.
+    CreditNoteBalanceService,
     DispatchNoteEventsListener,
     // Bug C — recomputes orders.dispatch_fulfillment on confirm/deliver/void
     // so a fully-remitida order stops showing as despachable.
@@ -89,6 +93,8 @@ import { ReturnReplacementService } from './return-replacement.service';
     // the regular flow. DispatchRoutesModule imports this module (acyclic).
     DispatchNumberGenerator,
     DispatchNoteFlowService,
+    // QUI-1383: las devoluciones por resolver muestran su reposición.
+    ReturnReplacementService,
     // ADR-15 §4 — se re-exporta el módulo hoja, no el proveedor suelto: quien
     // importe `DispatchNotesModule` sigue viendo `DispatchNotePdfService` sin
     // que exista una segunda declaración del servicio.

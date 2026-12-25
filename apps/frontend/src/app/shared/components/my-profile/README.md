@@ -15,7 +15,7 @@ enlaza a ella.
 | `seguridad` | `app-my-profile-security` (contraseña y `auth/sessions`) | Todos |
 | `notificaciones` | `app-my-notifications` + `app-my-whatsapp` | Tienda |
 | `panel` | Oculta hasta QUI-1392 (`MY_PANEL_SECTION_ENABLED`) | - |
-| `apariencia` | `app-my-profile-appearance`, `-voice` y `-modules` | Todos |
+| `apariencia` | `app-my-profile-start-menu` («Inicio y menú») y `app-my-profile-appearance`, `-voice` y `-modules` | Todos; inicio y favoritos, solo tienda |
 | `asistencia` | `app-my-attendance` | Tienda que la lleva |
 
 - **Agregar una sección:** una entrada en `MY_PROFILE_SECTIONS` y su `@case` en
@@ -29,3 +29,5 @@ enlaza a ella.
 - **Apariencia:** cada elección se ve al instante y se guarda con «Guardar
   cambios», también los módulos (`mergeInto`). `PUT auth/settings` reemplaza
   todo `config`: siempre se guarda sobre uno recién leído.
+- **Inicio y menú** (QUI-1395): cada elección se guarda sola; no pasa por
+  «Guardar cambios» ni cuenta como cambio sin guardar.

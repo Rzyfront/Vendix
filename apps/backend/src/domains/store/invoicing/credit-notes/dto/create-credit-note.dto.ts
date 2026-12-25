@@ -213,6 +213,17 @@ export class CreateCreditNoteDto {
   @ValidateNested({ each: true })
   @Type(() => RefundAnswerDto)
   refund_answers?: RefundAnswerDto[];
+
+  /**
+   * QUI-1383 — devolución de una entrega parcial en ruta que esta nota corrige.
+   * Las líneas, cantidades e impuestos los pone el servidor con lo que volvió:
+   * lo que venga en `items` no cuenta. No se combina con `refund_id`.
+   */
+  @ValidateIf((_object, value) => value !== undefined)
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  return_dispatch_note_id?: number;
 }
 
 export class RefundAnswerDto {

@@ -63,3 +63,7 @@ Eligible users = privileged roles only. Flat legacy `panel_ui` in DB → fix wit
 Validators: body `@IsOptional() @IsArray() @ArrayMinSize(1) @IsEnum(StoreIndustry, { each: true })` — `ArrayMinSize(1)` is load-bearing (empty array = explicit 400, never silent no-op / JSON-column drift). Query: `@Transform(({ value }) => Array.isArray(value) ? value : [value])` before validation so `?industries=restaurant` parses.
 
 Some industry suites also have backend enforcement (e.g. `ConstructionIndustryGuard`, 403 `CONTRACT_INDUSTRY_001`); `INDUSTRY_HIDDEN_MODULES` itself is UX only.
+
+## Menu order (`panel_order`)
+
+`common/access/panel-order.ts` (recommended order, canonical copy), `common/utils/panel-order.util.ts` (validation, stored shape), `domains/auth/dto/save-panel-order.dto.ts` (one DTO for both endpoints). `AuthService.savePanelOrder` and `SettingsService.savePanelOrder` lock the row and write only that key; empty lists remove it. `StoresService.update` and `updateStoreSettings` replace the whole JSON, so they call `keepStoredPanelOrder`. These store writes take `lockStoreSettings` before reading the row. `panel_order` is not in `KNOWN_SECTIONS` on purpose: the settings form resends everything and an old order would overwrite the new one.

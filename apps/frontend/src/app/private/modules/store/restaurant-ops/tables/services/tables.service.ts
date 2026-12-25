@@ -19,6 +19,7 @@ import {
   TableZoneOrder,
   CreateTableDto,
   UpdateTableDto,
+  TablePosition,
   TableQuery,
   OpenTableSessionDto,
   AddItemsToTableSessionDto,
@@ -102,6 +103,15 @@ interface PaginatedApiResponse<T> {
   };
 }
 
+/** Acercamiento y posición del plano, con el tamaño en que se veían. */
+export interface FloorViewSnapshot {
+  zoom: number;
+  panX: number;
+  panY: number;
+  width: number;
+  height: number;
+}
+
 /**
  * Store-scoped HTTP service for the Tables + Table Sessions + Split
  * domain (Restaurant Suite — Fase E). One service for the three
@@ -124,6 +134,12 @@ export class TablesService {
    */
   private floorReads = 0;
   readonly shownFloorRead = signal(0);
+
+  /**
+   * QUI-1389 — dónde estaba el plano al salir a «Ver orden» o a revisar un pago.
+   * Lo usa una sola vez el siguiente plano que se monte.
+   */
+  floorViewToRestore: FloorViewSnapshot | null = null;
 
   // ─── Tables ────────────────────────────────────────────────────────
 
@@ -234,6 +250,19 @@ export class TablesService {
   update(id: number, dto: UpdateTableDto): Observable<Table> {
     return this.http
       .patch<ApiResponse<Table>>(`${this.apiUrl}/store/tables/${id}`, dto)
+      .pipe(
+        map((res) => res.data),
+        catchError(this.handleError),
+      );
+  }
+
+  /** QUI-1387 — guarda el lugar de varias mesas juntas: todas o ninguna. */
+  updatePositions(positions: TablePosition[]): Observable<{ count: number }> {
+    return this.http
+      .patch<ApiResponse<{ count: number }>>(
+        `${this.apiUrl}/store/tables/positions`,
+        { positions },
+      )
       .pipe(
         map((res) => res.data),
         catchError(this.handleError),
