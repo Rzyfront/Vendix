@@ -31,7 +31,9 @@ import type { MembershipsApplyRowResult } from '../../../bulk-import/handlers/me
 import type {
   CreatedDependentsSpec,
   PosteriorActivityProbe,
+  RevertItemReference,
 } from '../../revert/posterior-activity.probe';
+import { declareReferences } from '../import-adapter.helpers';
 import { isEmptyValue } from './import-party-document';
 import {
   PartyImportTargetAdapter,
@@ -260,6 +262,24 @@ export class MembershipsImportTargetAdapter extends PartyImportTargetAdapter {
         },
       ],
     });
+  }
+
+  /** §9.5: a membership uses its customer and its plan, wherever they were loaded from. */
+  revertReferences(
+    items: ImportRunItemV2[],
+    ctx: Pick<RevertCtx, 'tx'>,
+  ): Promise<RevertItemReference[]> {
+    return declareReferences(
+      items,
+      this.key,
+      ['customers', 'membership_plans'],
+      ctx,
+      (ids, store) => importScopedSql`
+        SELECT m."id", l."entity", l."entity_id"
+        FROM "memberships" m
+        CROSS JOIN LATERAL (VALUES ('customers', m."customer_id"), ('membership_plans', m."plan_id")) AS l("entity", "entity_id")
+        WHERE m."id" = ANY(${ids}::int[]) AND ${tenantSql(store, 'm')}`,
+    );
   }
 
   /** A membership with an order (payment or renewal) was paid (§9.3). */
