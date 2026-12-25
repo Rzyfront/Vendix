@@ -707,11 +707,24 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
     'El recaudo no cuadra con el saldo pendiente de la orden.',
   DISPATCH_NOTE_VOID_INVOICED_REQUIRES_CREDIT_NOTE:
     'La remisión ya está facturada y no se puede anular directamente. Emite una nota crédito o haz la devolución desde el detalle de la orden.',
-  AI_MCP_001: 'La autenticación falló. Verifique sus credenciales.',
-  AI_MCP_002: 'No tiene permisos para realizar esta acción.',
-  AI_MCP_003:
-    'Límite de solicitudes excedido. Espere antes de intentar de nuevo.',
-  AI_MCP_004: 'Formato de solicitud inválido.',
+  MCP_UNAUTHORIZED: 'La llave de la conexión no es válida.',
+  MCP_DISABLED:
+    'La conexión con inteligencias artificiales está apagada en esta tienda.',
+  MCP_PLAN_INACTIVE:
+    'El plan de la tienda no está activo. Al ponerse al día, la conexión vuelve sola.',
+  MCP_ORIGIN_NOT_ALLOWED: 'Este sitio no puede usar la conexión.',
+  MCP_RATE_LIMITED:
+    'Demasiadas consultas seguidas. Intenta de nuevo en un momento.',
+  MCP_UNAVAILABLE:
+    'La conexión no está disponible en este momento. Intenta de nuevo.',
+  MCP_CONNECTION_NOT_FOUND: 'No se encontró la conexión.',
+  MCP_CONNECTION_LIMIT_USER:
+    'Ya tienes 5 conexiones activas en esta tienda. Desconecta una para crear otra.',
+  MCP_CONNECTION_LIMIT_STORE:
+    'Esta tienda llegó al máximo de 50 conexiones activas.',
+  MCP_PASSWORD_INVALID: 'La contraseña no es correcta.',
+  MCP_TOO_MANY_ATTEMPTS:
+    'Demasiados intentos con la contraseña. Espera 15 minutos.',
   BULK_PROD_FILE_INVALID: 'El archivo subido no es válido o está corrupto.',
   BULK_PROD_EMPTY_FILE: 'El archivo no contiene filas de datos.',
   BULK_PROD_LIMIT_EXCEEDED:

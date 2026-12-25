@@ -5,6 +5,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
+import { revokeMcpKeysOfUser } from '../integrations/api-keys/api-key.util';
 import { DefaultPanelUIService } from '../../../common/services/default-panel-ui.service';
 import { mergePanelUiByAppType } from '@common/utils/panel-ui.util';
 import { StaffProvisioningService } from '../../../common/services/staff-provisioning.service';
@@ -573,6 +574,7 @@ export class StoreUserManagementService {
       },
       select: SAFE_USER_SELECT,
     });
+    await revokeMcpKeysOfUser(this.prisma.withoutScope(), userId);
     await this.adminPasswordUnlock.afterPasswordSet(lockBefore, 'store_users');
     return updated;
   }

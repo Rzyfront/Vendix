@@ -7364,25 +7364,61 @@ export const ErrorCodes = {
   },
 
   // MCP (Model Context Protocol)
-  AI_MCP_001: {
-    code: 'AI_MCP_001',
+  // Conexión de una IA externa (QUI-1385)
+  MCP_UNAUTHORIZED: {
+    code: 'MCP_UNAUTHORIZED',
     httpStatus: 401,
-    devMessage: 'MCP authentication failed',
+    devMessage: 'La llave de la conexión no es válida.',
   },
-  AI_MCP_002: {
-    code: 'AI_MCP_002',
+  MCP_DISABLED: {
+    code: 'MCP_DISABLED',
     httpStatus: 403,
-    devMessage: 'MCP authorization denied',
+    devMessage: 'La conexión con inteligencias artificiales está apagada en esta tienda.',
   },
-  AI_MCP_003: {
-    code: 'AI_MCP_003',
+  MCP_PLAN_INACTIVE: {
+    code: 'MCP_PLAN_INACTIVE',
+    httpStatus: 403,
+    devMessage: 'El plan de la tienda no está activo. Al ponerse al día, la conexión vuelve sola.',
+  },
+  MCP_ORIGIN_NOT_ALLOWED: {
+    code: 'MCP_ORIGIN_NOT_ALLOWED',
+    httpStatus: 403,
+    devMessage: 'Este sitio no puede usar la conexión.',
+  },
+  MCP_RATE_LIMITED: {
+    code: 'MCP_RATE_LIMITED',
     httpStatus: 429,
-    devMessage: 'MCP rate limit exceeded',
+    devMessage: 'Demasiadas consultas seguidas. Intenta de nuevo en un momento.',
   },
-  AI_MCP_004: {
-    code: 'AI_MCP_004',
+  MCP_UNAVAILABLE: {
+    code: 'MCP_UNAVAILABLE',
+    httpStatus: 503,
+    devMessage: 'La conexión no está disponible en este momento. Intenta de nuevo.',
+  },
+  MCP_CONNECTION_NOT_FOUND: {
+    code: 'MCP_CONNECTION_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'No se encontró la conexión.',
+  },
+  MCP_CONNECTION_LIMIT_USER: {
+    code: 'MCP_CONNECTION_LIMIT_USER',
+    httpStatus: 409,
+    devMessage: 'Ya tienes 5 conexiones activas en esta tienda. Desconecta una para crear otra.',
+  },
+  MCP_CONNECTION_LIMIT_STORE: {
+    code: 'MCP_CONNECTION_LIMIT_STORE',
+    httpStatus: 409,
+    devMessage: 'Esta tienda llegó al máximo de 50 conexiones activas.',
+  },
+  MCP_PASSWORD_INVALID: {
+    code: 'MCP_PASSWORD_INVALID',
     httpStatus: 400,
-    devMessage: 'Invalid MCP request format',
+    devMessage: 'La contraseña no es correcta.',
+  },
+  MCP_TOO_MANY_ATTEMPTS: {
+    code: 'MCP_TOO_MANY_ATTEMPTS',
+    httpStatus: 429,
+    devMessage: 'Demasiados intentos con la contraseña. Espera 15 minutos.',
   },
   // Bulk Image Upload
   BULK_IMG_ZIP_CORRUPT: {

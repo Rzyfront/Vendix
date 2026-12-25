@@ -5,6 +5,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { OrganizationPrismaService } from '../../../prisma/services/organization-prisma.service';
+import { revokeMcpKeysOfUser } from '../../store/integrations/api-keys/api-key.util';
 import {
   CreateUserDto,
   UpdateOrganizationUserDto,
@@ -756,6 +757,7 @@ export class UsersService {
       },
       select: SAFE_USER_SELECT,
     });
+    await revokeMcpKeysOfUser(this.prisma.withoutScope(), id);
     await this.adminPasswordUnlock.afterPasswordSet(user, 'organization_users');
 
     // Log the action

@@ -20,6 +20,7 @@ import {
   resolveIntendedPlanCode,
 } from './services/intended-plan.service';
 import { JwtService } from '@nestjs/jwt';
+import { revokeMcpKeysOfUser } from '../store/integrations/api-keys/api-key.util';
 import { ConfigService } from '@nestjs/config';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import { EmailService } from '../../email/email.service';
@@ -3881,6 +3882,7 @@ export class AuthService {
       await tx.refresh_tokens.deleteMany({
         where: { user_id: resetToken.user_id },
       });
+      await revokeMcpKeysOfUser(tx, resetToken.user_id);
       return true;
     });
   }
@@ -3931,6 +3933,7 @@ export class AuthService {
     await this.prismaService.refresh_tokens.deleteMany({
       where: { user_id: user_id },
     });
+    await revokeMcpKeysOfUser(this.prismaService, user_id);
 
     // Registrar auditoría de cambio de contraseña
     await this.auditService.logAuth(

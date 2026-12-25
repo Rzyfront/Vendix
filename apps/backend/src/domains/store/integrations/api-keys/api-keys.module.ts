@@ -24,6 +24,12 @@ import { StoreApiKeysService } from './store-api-keys.service';
     ApiKeyThrottlerGuard,
     StoreApiKeysService,
   ],
-  exports: [ApiKeyAuthService, ApiKeyGuard, ApiKeyFailureLimiter, ApiKeyThrottlerGuard],
+  exports: [
+    ApiKeyAuthService,
+    ApiKeyGuard,
+    ApiKeyFailureLimiter,
+    ApiKeyThrottlerGuard,
+    StoreApiKeysService,
+  ],
 })
 export class ApiKeysModule {}
