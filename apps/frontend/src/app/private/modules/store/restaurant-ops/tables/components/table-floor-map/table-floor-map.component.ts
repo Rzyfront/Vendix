@@ -7,6 +7,7 @@ import {
   effect,
   inject,
   input,
+  linkedSignal,
   output,
   signal,
   untracked,
@@ -14,39 +15,81 @@ import {
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
+import { interval } from 'rxjs';
 import type { IconName } from '../../../../../../../shared/components/icon/icons.registry';
+import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import { STORE_TIMEZONE } from '../../../../../../../shared/services/store-timezone.token';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { Table, TableStatus } from '../../interfaces';
 import { TablesService } from '../../services/tables.service';
 import { AdminTablesSseService, type AdminTablesLivePayload } from '../../services/admin-tables-sse.service';
+import { isoToStoreLocalInput } from '../../../../reservations/components/service-stations/station-clock.util';
+import { nextBookingOf } from '../../utils/next-booking.util';
+import {
+  type FloorTone,
+  occupiedCardOf,
+  occupiedElapsedShort,
+  occupiedHeadlineOf,
+  type OccupiedTableCard,
+  OCCUPIED_STATUS_META,
+} from '../../utils/occupied-tables.util';
+import {
+  clampPan,
+  FLOOR_CARD,
+  FLOOR_DETAIL,
+  FLOOR_DRAW_SCALE,
+  FLOOR_MOTION,
+  FloorBounds,
+  FloorDetail,
+  floorDetailOf,
+  PanSample,
+  releaseVelocity,
+  wheelZoomFactor,
+} from './floor-map-motion.util';
 
-interface TableCell {
-  table: Table;
+/** Lo que se lee en la mesa; no depende de su posición. */
+interface TableCellInfo {
   displayStatus: TableStatus;
-  statusLabel: string;
-  statusColor: string;
-  statusIcon: IconName;
-  isOccupied: boolean;
-  guestCount: number | null;
-  /** QUI-1316 — alias o cliente de la cuenta abierta; `null` = consumidor final. */
-  customerLabel: string | null;
-  /** Pagada por snapshot persistido o por el evento específico session_paid. */
+  /** Familia de color (`data-tone`). */
+  tone: FloorTone;
+  icon: IconName;
+  /** Estado de la mesa o de su cuenta, con lo que falta atender. */
+  status: string;
+  /** El mismo estado en dos partes: de lejos ocupa dos líneas. */
+  statusLead: string;
+  statusSep: string;
+  statusRest: string;
+  /** Lo más visible: lo que debe, la hora de la reserva o cómo está la mesa. */
+  headline: string | null;
+  headlineKind: 'amount' | 'word';
+  /** Renglón bajo `headline`; de lejos y a media distancia sale solo el primero. */
+  notes: string[];
+  /** Apertura de la cuenta (ms). */
+  openedAt: number | null;
+  /** Cliente o alias de la cuenta. */
+  customer: string | null;
+  /** Nombre corto del mesero; `null` si nadie la abrió. */
+  waiter: string | null;
+  people: string | null;
+  /** Lo que hace un toque en la mesa, dicho en ella. */
+  action: 'Abrir' | 'Sentar' | null;
   isPaid: boolean;
-  /**
-   * Live counts del SSE staff (si la mesa tiene una sesión abierta).
-   * Se hidrata desde `liveCounts()` (input opcional); ausente para
-   * mesas sin sesión activa — el template lo trata como null.
-   */
+  ariaLabel: string;
+  /** Conteos en vivo de la sesión abierta; `null` sin sesión. */
   live: AdminTablesLivePayload | null;
+}
+
+interface TableCell extends TableCellInfo {
+  table: Table;
   /**
    * True mientras dura el destello dorado del llamado al mesero
    * (expira 4s después de recibirse `callingTableId`).
    */
   isCalling: boolean;
-  /** Posición absoluta resuelta (px) usada por el lienzo. */
+  /** Posición lógica, en las unidades en que se guarda. */
   x: number;
   y: number;
 }
@@ -67,18 +110,43 @@ interface ActivePointer {
 }
 
 /**
- * Geometría base de cada mesa en coordenadas del lienzo (px). El
- * auto-layout y el clamp de drag usan estos valores.
+ * Geometría base de cada mesa en medidas LÓGICAS, las que se guardan. El
+ * auto-layout y el clamp de drag usan estos valores; el tamaño visible es
+ * `FLOOR_CARD` y la posición visible, la lógica por `FLOOR_DRAW_SCALE`.
  */
 const TABLE_W = 150;
 const TABLE_H = 116;
 const GRID_GAP = 24;
 const AUTO_COLS = 5;
 const MOVE_THRESHOLD = 5;
-const ZOOM_MIN = 0.3;
+const ZOOM_MIN = 0.15;
 const ZOOM_MAX = 2.5;
 const ZOOM_STEP = 0.15;
-const WHEEL_ZOOM_FACTOR = 0.0015;
+/** Aire al encuadrar; arriba y abajo cabe la barra de acercamiento. */
+const FIT_PADDING_X = 20;
+const FIT_PADDING_Y = 44;
+/** Mesa sin cuenta: lo que se lee en grande y su ícono. */
+const EMPTY_HEADLINE: Record<TableStatus, string> = {
+  available: 'Libre',
+  occupied: 'Sin cuenta',
+  reserved: 'Sin hora',
+  cleaning: 'Por limpiar',
+};
+const EMPTY_ICON: Record<TableStatus, IconName> = {
+  available: 'check',
+  occupied: 'users',
+  reserved: 'calendar',
+  cleaning: 'sparkle',
+};
+/** Desde este valor por persona se redondea a la centena. */
+const PER_PERSON_ROUND_FROM = 10_000;
+
+/** «3/4 personas»; sin personas registradas, los puestos de la mesa. */
+function peopleOf(guests: number | null, capacity: number | null): string | null {
+  if (guests == null) return capacity == null ? null : `${capacity} ${capacity === 1 ? 'puesto' : 'puestos'}`;
+  if (capacity != null) return `${guests}/${capacity} personas`;
+  return `${guests} ${guests === 1 ? 'persona' : 'personas'}`;
+}
 
 /**
  * Lienzo tipo Canva con todas las mesas del restaurante.
@@ -88,17 +156,21 @@ const WHEEL_ZOOM_FACTOR = 0.0015;
  *  - Una capa interna se transforma con
  *    `translate(panX, panY) scale(zoom)` y `transform-origin: 0 0`.
  *  - Cada mesa se posiciona en ABSOLUTO (`left/top` en px) según
- *    `pos_x`/`pos_y`. Las mesas sin coordenadas se auto-distribuyen
+ *    `pos_x`/`pos_y` por `FLOOR_DRAW_SCALE`. Las mesas sin coordenadas se auto-distribuyen
  *    en una grilla inicial.
  *
  * Interacción (pointer events nativos, NO cdk DragDrop porque el
  * `scale` del viewport rompe las coordenadas de cdk):
  *  - Pan: arrastrar el fondo mueve `panX`/`panY`.
  *  - Drag de mesa (solo `editable()`): arrastrar una mesa actualiza su
- *    posición dividiendo el delta del puntero por `zoom`. Al soltar
+ *    posición dividiendo el delta del puntero por `zoom` y la escala. Al soltar
  *    emite `tableMoved` con enteros.
  *  - Pinch (dos punteros táctiles) y rueda del mouse: zoom centrado en
  *    el cursor (ajustando pan para mantener el punto bajo el cursor).
+ *
+ * Detalle: según el acercamiento la mesa muestra más o menos datos
+ * (`FLOOR_DETAIL`). Al soltar el mapa sigue un poco por impulso; todo lo
+ * ajustable del movimiento está en `FLOOR_MOTION`.
  *
  * Click vs drag: un umbral de movimiento (`MOVE_THRESHOLD` px)
  * distingue un click real de un arrastre; tras un drag/pan NO se emite
@@ -121,7 +193,10 @@ export class TableFloorMapComponent {
   private readonly tablesService = inject(TablesService);
   private readonly toastService = inject(ToastService);
   private readonly authFacade = inject(AuthFacade);
+  private readonly currency = inject(CurrencyFormatService);
+  private readonly storeTimezone = inject(STORE_TIMEZONE);
   private readonly destroyRef = inject(DestroyRef);
+  readonly drawScale = FLOOR_DRAW_SCALE;
   readonly tables = input.required<Table[]>();
   readonly editable = input<boolean>(false);
   /**
@@ -170,12 +245,26 @@ export class TableFloorMapComponent {
   readonly releasingTableId = signal<number | null>(null);
 
   readonly viewport = viewChild<ElementRef<HTMLElement>>('viewport');
+  private readonly layer = viewChild<ElementRef<HTMLElement>>('layer');
 
   /** Transform del lienzo. */
   readonly panX = signal(0);
   readonly panY = signal(0);
   readonly zoom = signal(1);
   readonly zoomPercent = computed(() => Math.round(this.zoom() * 100));
+  /** Cuánto detalle muestran las mesas; solo cambia al cruzar un límite. */
+  readonly detail = linkedSignal<number, FloorDetail>({
+    source: this.zoom,
+    computation: (zoom, previous) => floorDetailOf(zoom, previous?.value),
+  });
+  /** El mapa se está moviendo: el navegador lo desliza como una sola imagen. */
+  readonly isMoving = signal(false);
+
+  private readonly now = signal(Date.now());
+  /** Reloj de la tienda por minuto (`YYYY-MM-DDTHH:mm`), para la próxima reserva. */
+  private readonly storeClock = computed(() =>
+    isoToStoreLocalInput(new Date(this.now()).toISOString(), this.storeTimezone()),
+  );
 
   /**
    * Posiciones locales sobrescribiendo `pos_x`/`pos_y` durante un drag.
@@ -198,6 +287,12 @@ export class TableFloorMapComponent {
   private dragTableOrigin: { x: number; y: number } | null = null;
   /** True una vez que el gesto superó el umbral de movimiento. */
   private gestureMoved = false;
+  /** El toque solo detuvo el mapa: al soltar no abre la mesa que quedó debajo. */
+  private suppressClick = false;
+  /** Últimos puntos del arrastre del mapa, para medir el impulso al soltar. */
+  private panSamples: PanSample[] = [];
+  private glideFrame: number | null = null;
+  private wheelTimer: ReturnType<typeof setTimeout> | null = null;
   /** Estado del pinch (distancia base + zoom base). */
   private pinchBaseDistance = 0;
   private pinchBaseZoom = 1;
@@ -206,12 +301,12 @@ export class TableFloorMapComponent {
   private hasInitialFit = false;
 
   /**
-   * Scheduled fit (used by `resetView` retries). Holds the rAF id so we
+   * Scheduled fit (used by `frame` retries). Holds the rAF id so we
    * can cancel a pending retry when the container finally gets a size.
    */
   private pendingFitFrame: number | null = null;
   /**
-   * Retry attempts for `resetView` when the viewport has no size yet.
+   * Retry attempts for `frame` when the viewport has no size yet.
    * Stops after `MAX_FIT_ATTEMPTS` to avoid hammering rAF on a hidden
    * container that will never get dimensions.
    */
@@ -219,6 +314,24 @@ export class TableFloorMapComponent {
   private static readonly MAX_FIT_ATTEMPTS = 5;
 
   constructor() {
+    interval(1000)
+      .pipe(takeUntilDestroyed())
+      .subscribe(() => this.now.set(Date.now()));
+
+    // El transform se escribe directo en la capa: mover el mapa no vuelve a
+    // revisar la plantilla de cada mesa.
+    effect(() => {
+      const layer = this.layer()?.nativeElement;
+      if (!layer) return;
+      layer.style.transform = `translate(${this.panX()}px, ${this.panY()}px) scale(${this.zoom()})`;
+    });
+
+    this.destroyRef.onDestroy(() => {
+      this.stopMotion();
+      if (this.callingTimer != null) clearTimeout(this.callingTimer);
+      if (this.pendingFitFrame != null) cancelAnimationFrame(this.pendingFitFrame);
+    });
+
     // Destello dorado del llamado al mesero: refleja `callingTableId`
     // en una señal interna que expira 4s después (signals + setTimeout,
     // sin NgZone). Un llamado nuevo reinicia el temporizador.
@@ -247,19 +360,22 @@ export class TableFloorMapComponent {
         this.localPositions.set(new Map());
         if (!this.hasInitialFit && list.length > 0 && this.viewport()) {
           this.hasInitialFit = true;
-          this.resetView();
+          this.openView();
+        } else if (list.length > 0 && this.pointers.size === 0) {
+          // Al pasar a «Mis mesas» la vista no se queda en un lugar vacío.
+          this.movePan(this.panX(), this.panY());
         }
       });
     });
 
     // El viewChild puede no existir al primer effect; garantizamos el
     // encuadre inicial tras el primer render si ya hay mesas (incluso
-    // si el viewport todavía no tiene dimensiones, `resetView` lo
+    // si el viewport todavía no tiene dimensiones, `frame` lo
     // reintenta vía rAF).
     afterNextRender(() => {
       if (!this.hasInitialFit && this.cells().length > 0) {
         this.hasInitialFit = true;
-        this.resetView();
+        this.openView();
       }
     });
 
@@ -273,13 +389,18 @@ export class TableFloorMapComponent {
     });
   }
 
+  /** Datos de cada mesa, en el orden de `tables`. Arrastrar no los recalcula. */
+  private readonly cellInfos = computed<TableCellInfo[]>(() => {
+    const liveMap = this.liveCounts();
+    const paidSessionIds = this.adminTablesSse.paidSessionIds();
+    return (this.tables() ?? []).map((table) => this.describe(table, liveMap, paidSessionIds));
+  });
+
   readonly cells = computed<TableCell[]>(() => {
     const list = this.tables() ?? [];
     const overrides = this.localPositions();
-    const liveMap = this.liveCounts();
+    const infos = this.cellInfos();
     const callingId = this.callingVisibleId();
-    // Only session_paid certifies a settled check: payment.confirmed can be partial.
-    const paidSessionIds = this.adminTablesSse.paidSessionIds();
     let autoIndex = 0;
     // Reserve all fixed positions before assigning grid slots, regardless of
     // their order in the input list. Drag overrides take precedence here too.
@@ -290,8 +411,7 @@ export class TableFloorMapComponent {
         ? [{ x: table.pos_x, y: table.pos_y }]
         : [];
     });
-    return list.map((t) => {
-      const status = t.effective_status ?? t.status;
+    return list.map((t, index) => {
       const override = overrides.get(t.id);
       let x: number;
       let y: number;
@@ -319,35 +439,171 @@ export class TableFloorMapComponent {
         }
         occupied.push({ x, y });
       }
-      // Hidratar `live` resolviendo `table_id → session_id` por la sesión
-      // activa de la mesa. Sin liveMap o sin sesión abierta → null.
-      const sessionId = t.active_session?.id;
-      const live = liveMap && sessionId != null ? liveMap.get(sessionId) ?? null : null;
       return {
+        ...infos[index],
         table: t,
-        displayStatus: status,
-        statusLabel: TablesService.statusLabel(status),
-        statusColor: TablesService.statusColorVar(status),
-        statusIcon: TablesService.statusIcon(status),
-        isOccupied: status === 'occupied',
-        guestCount: t.active_session?.guest_count ?? null,
-        customerLabel: t.active_session?.customer_label?.trim() || null,
-        isPaid: sessionId != null && (
-          // QUI-1362 — `paid_at` puede ser de un cobro ya anulado: si la cuenta
-          // debe algo y no tiene pagos vigentes, la mesa no está pagada. Una cuenta
-          // de $0 nunca tiene fila de pago: ahí manda la marca.
-          (!!t.active_session?.paid_at &&
-            !(t.active_session.account?.money?.payment_state === 'unpaid' &&
-              Number(t.active_session.account.money.grand_total) > 0)) ||
-          paidSessionIds.has(sessionId)
-        ),
-        live,
         isCalling: callingId != null && callingId === t.id,
         x,
         y,
       };
     });
   });
+
+  /** Bordes visibles del conjunto de mesas, sin acercamiento. */
+  private readonly bounds = computed<FloorBounds | null>(() => {
+    const cells = this.cells();
+    if (cells.length === 0) return null;
+    const xs = cells.map((c) => c.x * FLOOR_DRAW_SCALE);
+    const ys = cells.map((c) => c.y * FLOOR_DRAW_SCALE);
+    return {
+      left: Math.min(...xs),
+      top: Math.min(...ys),
+      right: Math.max(...xs) + FLOOR_CARD.width,
+      bottom: Math.max(...ys) + FLOOR_CARD.height,
+    };
+  });
+
+  /** Mismos datos, textos y cálculos que «Ocupadas» (`occupied-tables.util`). */
+  private describe(
+    table: Table,
+    liveMap: Map<number, AdminTablesLivePayload> | null,
+    paidSessionIds: ReadonlySet<number>,
+  ): TableCellInfo {
+    const displayStatus = table.effective_status ?? table.status;
+    const card = displayStatus === 'occupied' ? occupiedCardOf(table, paidSessionIds) : null;
+    return card
+      ? this.describeAccount(card, liveMap?.get(card.sessionId) ?? null)
+      : this.describeEmpty(table, displayStatus);
+  }
+
+  /** Mesa con cuenta abierta. */
+  private describeAccount(
+    card: OccupiedTableCard,
+    live: AdminTablesLivePayload | null,
+  ): TableCellInfo {
+    const meta = OCCUPIED_STATUS_META[card.status];
+    const { lead, sep, rest } = occupiedHeadlineOf(card);
+    const status = lead + sep + rest;
+    const money = this.describeMoney(card);
+    const products =
+      card.itemCount === null ? null : `${card.itemCount} ${card.itemCount === 1 ? 'producto' : 'productos'}`;
+    const people = peopleOf(card.guestCount, card.table.capacity);
+    return {
+      displayStatus: 'occupied',
+      tone: meta.tone,
+      icon: meta.icon,
+      status,
+      statusLead: lead,
+      statusSep: sep,
+      statusRest: rest,
+      // Sin permiso para ver montos, el espacio del dinero lo usan los productos.
+      headline: money?.amount ?? products,
+      headlineKind: money ? 'amount' : 'word',
+      notes: money?.notes ?? [],
+      openedAt: card.openedAt,
+      customer: card.customer ?? 'Consumidor final',
+      waiter: card.waiter?.split(' ')[0] ?? null,
+      people,
+      action: null,
+      isPaid: card.status === 'paid',
+      ariaLabel: [
+        `Mesa ${card.name}`,
+        status,
+        money && [money.amount, ...money.notes].join(' '),
+        card.customer && `Cuenta: ${card.customer}`,
+        card.waiter && `Mesero: ${card.waiter}`,
+        people,
+        products,
+      ]
+        .filter(Boolean)
+        .join(' - '),
+      live,
+    };
+  }
+
+  /** Mesa sin cuenta: libre, reservada, en limpieza u ocupada a mano. */
+  private describeEmpty(table: Table, displayStatus: TableStatus): TableCellInfo {
+    const { capacity } = table;
+    const zone = table.zone?.trim() || null;
+    const seats = capacity == null ? null : `${capacity} ${capacity === 1 ? 'puesto' : 'puestos'}`;
+    const booking =
+      displayStatus === 'reserved' ? nextBookingOf(table.pending_bookings, this.storeClock()) : null;
+    const more = booking ? (table.pending_bookings?.length ?? 1) - 1 : 0;
+    const lead = TablesService.statusLabel(displayStatus);
+    const rest = booking?.day ?? '';
+    const sep = rest && ' · ';
+    const status = lead + sep + rest;
+    const headline = booking?.time ?? EMPTY_HEADLINE[displayStatus];
+    const notes = [
+      booking ? booking.customer : zone,
+      seats,
+      more > 0 ? `+${more} ${more === 1 ? 'reserva' : 'reservas'}` : null,
+    ].filter((note): note is string => !!note);
+    return {
+      displayStatus,
+      tone: displayStatus,
+      icon: EMPTY_ICON[displayStatus],
+      status,
+      statusLead: lead,
+      statusSep: sep,
+      statusRest: rest,
+      headline,
+      headlineKind: 'word',
+      notes,
+      openedAt: null,
+      customer: null,
+      waiter: null,
+      people: null,
+      action: this.actionOf(table, displayStatus),
+      isPaid: false,
+      ariaLabel: [`Mesa ${table.name}`, status, booking && `Próxima reserva: ${booking.time}`, ...notes]
+        .filter(Boolean)
+        .join(' - '),
+      live: null,
+    };
+  }
+
+  /** Los mismos montos de «Ocupadas»; `null` si el usuario no los puede ver. */
+  private describeMoney(card: OccupiedTableCard): { amount: string; notes: string[] } | null {
+    if (!card.money) return null;
+    const total = Number(card.money.grand_total);
+    const balance = Number(card.money.balance_due);
+    const share = card.guestCount && total > 0 ? total / card.guestCount : null;
+    const settled = card.status === 'paid' || card.status === 'credit';
+    const label =
+      card.status === 'paid'
+        ? 'pagados'
+        : card.status === 'credit'
+          ? 'a crédito'
+          : balance < total
+            ? `debe, de ${this.currency.format(total)}`
+            : 'debe';
+    return {
+      amount: this.currency.format(settled ? total : balance),
+      notes: [
+        label,
+        ...(share === null
+          ? []
+          : [`${this.currency.format(share >= PER_PERSON_ROUND_FROM ? Math.round(share / 100) * 100 : share)} c/u`]),
+      ],
+    };
+  }
+
+  /**
+   * El toque en la mesa ya lo resuelve la página (abrir cuenta o sentar la
+   * reserva); aquí solo se dice. Al editar el plano, el toque abre el formulario.
+   */
+  private actionOf(table: Table, status: TableStatus): TableCellInfo['action'] {
+    if (this.editable()) return null;
+    if (status === 'reserved') return table.pending_bookings?.length ? 'Sentar' : null;
+    const opens = status === 'available' || (status === 'occupied' && table.status === 'occupied');
+    return opens && !table.active_session ? 'Abrir' : null;
+  }
+
+  /** Tiempo abierta, con el mismo cálculo de «Ocupadas». */
+  elapsed(openedAt: number): string {
+    return occupiedElapsedShort(openedAt, this.now());
+  }
 
   // ----------------------------------------------------------------
   // Pointer handling
@@ -357,6 +613,7 @@ export class TableFloorMapComponent {
   onCanvasPointerDown(ev: PointerEvent): void {
     // Solo botón principal / touch / pen.
     if (ev.button !== 0) return;
+    this.holdMap();
     this.registerPointer(ev);
     this.draggingId = null;
     this.gestureMoved = false;
@@ -371,6 +628,7 @@ export class TableFloorMapComponent {
   onTablePointerDown(ev: PointerEvent, cell: TableCell): void {
     if (ev.button !== 0) return;
     ev.stopPropagation();
+    this.holdMap();
     this.registerPointer(ev);
     this.gestureMoved = false;
     if (this.pointers.size === 2) {
@@ -400,7 +658,9 @@ export class TableFloorMapComponent {
    * de la tarjeta, para que el click lo resuelva solo la píldora.
    */
   onStatusPointerDown(ev: PointerEvent, cell: TableCell): void {
-    if (this.isCleaningActionable(cell)) ev.stopPropagation();
+    if (!this.isCleaningActionable(cell)) return;
+    ev.stopPropagation();
+    this.holdMap();
   }
 
   /**
@@ -413,6 +673,8 @@ export class TableFloorMapComponent {
     ev.stopPropagation();
     ev.preventDefault();
     if (this.releasingTableId() != null) return;
+    // Ese toque solo detuvo el mapa en movimiento.
+    if (this.suppressClick && ev.type === 'click') return;
     const t = cell.table;
     this.releasingTableId.set(t.id);
     this.tablesService
@@ -447,8 +709,10 @@ export class TableFloorMapComponent {
 
     // Pinch-zoom con dos punteros.
     if (this.pointers.size === 2) {
+      this.isMoving.set(true);
       this.updatePinch();
       this.gestureMoved = true;
+      this.panSamples = [];
       ev.preventDefault();
       return;
     }
@@ -462,10 +726,10 @@ export class TableFloorMapComponent {
       this.gestureMoved = true;
     }
 
-    const z = this.zoom();
+    const z = this.zoom() * FLOOR_DRAW_SCALE;
 
     if (this.draggingId != null && this.dragTableOrigin && this.editable()) {
-      // Drag de mesa (solo editable): delta de puntero / zoom para precisión.
+      // Drag de mesa (solo editable): delta de puntero a medidas lógicas.
       const newX = Math.round(
         this.dragTableOrigin.x + totalDx / z,
       );
@@ -486,8 +750,9 @@ export class TableFloorMapComponent {
       // píxeles de pantalla.
       const dx = ev.clientX - prevX;
       const dy = ev.clientY - prevY;
-      this.panX.update((p) => p + dx);
-      this.panY.update((p) => p + dy);
+      this.isMoving.set(true);
+      this.movePan(this.panX() + dx, this.panY() + dy);
+      this.samplePan(ev);
     }
     ev.preventDefault();
   }
@@ -516,7 +781,9 @@ export class TableFloorMapComponent {
       this.dragTableOrigin
     ) {
       const pos = this.localPositions().get(wasDragging);
-      if (pos) {
+      const origin = this.dragTableOrigin;
+      // Moverla y devolverla a su lugar no guarda nada.
+      if (pos && (pos.x !== origin.x || pos.y !== origin.y)) {
         this.tableMoved.emit({
           id: wasDragging,
           pos_x: Math.round(pos.x),
@@ -530,7 +797,7 @@ export class TableFloorMapComponent {
     // (la página de gestión enlaza `tableClicked` a `openEdit`). Es
     // mutuamente excluyente con el drag-persist de arriba (que exige
     // `moved`).
-    if (this.pointers.size === 0 && wasDragging != null && !moved) {
+    if (this.pointers.size === 0 && wasDragging != null && !moved && !this.suppressClick) {
       const cell = this.cells().find((c) => c.table.id === wasDragging);
       if (cell) this.tableClicked.emit(cell.table);
     }
@@ -540,6 +807,10 @@ export class TableFloorMapComponent {
       this.dragTableOrigin = null;
       this.gestureMoved = false;
       this.pinchBaseDistance = 0;
+      const velocity = moved ? releaseVelocity(this.panSamples, ev.timeStamp) : null;
+      this.panSamples = [];
+      if (velocity && !this.prefersReducedMotion()) this.glide(velocity);
+      else this.isMoving.set(false);
     }
     ev.preventDefault();
   }
@@ -552,18 +823,96 @@ export class TableFloorMapComponent {
       this.dragTableOrigin = null;
       this.gestureMoved = false;
       this.pinchBaseDistance = 0;
+      this.panSamples = [];
+      this.isMoving.set(false);
     }
   }
 
-  /** Rueda del mouse → zoom centrado en el cursor. */
+  /** Rueda del mouse o panel táctil → zoom centrado en el cursor. */
   onWheel(ev: WheelEvent): void {
     ev.preventDefault();
     const rect = this.viewport()?.nativeElement.getBoundingClientRect();
     if (!rect) return;
     const cursorX = ev.clientX - rect.left;
     const cursorY = ev.clientY - rect.top;
-    const factor = Math.exp(-ev.deltaY * WHEEL_ZOOM_FACTOR);
-    this.applyZoomAtPoint(this.zoom() * factor, cursorX, cursorY);
+    // Desplazarse de lado en el panel táctil no acerca ni aleja.
+    if (ev.deltaY === 0) return;
+    this.stopMotion();
+    this.isMoving.set(true);
+    this.applyZoomAtPoint(this.zoom() * wheelZoomFactor(ev, rect.height), cursorX, cursorY);
+    this.wheelTimer = setTimeout(() => {
+      this.wheelTimer = null;
+      if (this.pointers.size === 0) this.isMoving.set(false);
+    }, FLOOR_MOTION.wheelIdleMs);
+  }
+
+  // ----------------------------------------------------------------
+  // Impulso al soltar
+  // ----------------------------------------------------------------
+
+  /** Un toque detiene el mapa; si iba en movimiento, no cuenta como clic. */
+  private holdMap(): void {
+    // Con otro dedo ya apoyado manda lo que decidió el primero.
+    if (this.pointers.size === 0) this.suppressClick = this.glideFrame != null;
+    this.panSamples = [];
+    this.stopMotion();
+  }
+
+  private stopMotion(): void {
+    if (this.glideFrame != null) cancelAnimationFrame(this.glideFrame);
+    this.glideFrame = null;
+    if (this.wheelTimer != null) clearTimeout(this.wheelTimer);
+    this.wheelTimer = null;
+    this.isMoving.set(false);
+  }
+
+  private samplePan(ev: PointerEvent): void {
+    this.panSamples.push({ x: ev.clientX, y: ev.clientY, t: ev.timeStamp });
+    const oldest = ev.timeStamp - FLOOR_MOTION.releaseWindowMs;
+    while (this.panSamples[0].t < oldest) this.panSamples.shift();
+  }
+
+  /** Sigue en la dirección del arrastre y frena con suavidad. */
+  private glide(velocity: { x: number; y: number }): void {
+    let { x, y } = velocity;
+    let last = performance.now();
+    const step = (time: number): void => {
+      // Una pestaña en pausa no da un salto al volver.
+      const dt = Math.min(Math.max(time - last, 0), FLOOR_MOTION.maxGlideFrameMs);
+      last = time;
+      const decay = Math.exp(-dt / FLOOR_MOTION.glideDecayMs);
+      const travel = FLOOR_MOTION.glideDecayMs * (1 - decay);
+      const moved = this.movePan(this.panX() + x * travel, this.panY() + y * travel);
+      x *= decay;
+      y *= decay;
+      if (dt > 0 && !moved) this.stopMotion();
+      else if (Math.hypot(x, y) > FLOOR_MOTION.stopGlideSpeed) {
+        this.glideFrame = requestAnimationFrame(step);
+      } else {
+        this.stopMotion();
+      }
+    };
+    this.isMoving.set(true);
+    this.glideFrame = requestAnimationFrame(step);
+  }
+
+  /** Mueve el mapa sin que las mesas se pierdan de vista. `false` si ya no avanza. */
+  private movePan(x: number, y: number): boolean {
+    const el = this.viewport()?.nativeElement;
+    const bounds = this.bounds();
+    if (el && bounds && el.clientWidth > 0 && el.clientHeight > 0) {
+      const z = this.zoom();
+      x = clampPan(x, bounds.left * z, bounds.right * z, el.clientWidth);
+      y = clampPan(y, bounds.top * z, bounds.bottom * z, el.clientHeight);
+    }
+    if (x === this.panX() && y === this.panY()) return false;
+    this.panX.set(x);
+    this.panY.set(y);
+    return true;
+  }
+
+  private prefersReducedMotion(): boolean {
+    return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
   }
 
   // ----------------------------------------------------------------
@@ -578,8 +927,21 @@ export class TableFloorMapComponent {
     this.zoomAtCenter(this.zoom() - ZOOM_STEP);
   }
 
+  /** Botón «Encuadrar»: todas las mesas a la vista. */
+  resetView(): void {
+    this.frame(ZOOM_MIN);
+  }
+
   /**
-   * Reset / fit: encuadra todas las mesas en el viewport.
+   * Vista al abrir: todas las mesas si así se leen; si no, un acercamiento
+   * legible desde la primera, y el resto se recorre.
+   */
+  private openView(): void {
+    this.frame(FLOOR_DETAIL.readableZoom);
+  }
+
+  /**
+   * Encuadra las mesas en el viewport, sin alejar más que `minZoom`.
    *
    * Si el contenedor todavía no tiene dimensiones (display:none
    * todavía, layout aún no midió), agenda un reintento vía rAF en lugar
@@ -587,10 +949,11 @@ export class TableFloorMapComponent {
    * éxito, abandona — el lienzo permanecerá en su estado actual y la
    * siguiente interacción (o un `refit()` explícito) lo reagenda.
    */
-  resetView(): void {
+  private frame(minZoom: number): void {
+    this.stopMotion();
     const rect = this.viewport()?.nativeElement.getBoundingClientRect();
-    const cells = this.cells();
-    if (!rect || cells.length === 0) {
+    const bounds = this.bounds();
+    if (!rect || !bounds) {
       this.zoom.set(1);
       this.panX.set(0);
       this.panY.set(0);
@@ -608,37 +971,26 @@ export class TableFloorMapComponent {
         this.pendingFitFrame = requestAnimationFrame(() => {
           this.pendingFitFrame = null;
           this.fitRetries++;
-          this.resetView();
+          this.frame(minZoom);
         });
       }
       return;
     }
     this.fitRetries = 0;
 
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    for (const c of cells) {
-      minX = Math.min(minX, c.x);
-      minY = Math.min(minY, c.y);
-      maxX = Math.max(maxX, c.x + TABLE_W);
-      maxY = Math.max(maxY, c.y + TABLE_H);
-    }
-
-    const contentW = Math.max(maxX - minX, TABLE_W);
-    const contentH = Math.max(maxY - minY, TABLE_H);
-    const padding = 40;
-    const scaleX = (rect.width - padding * 2) / contentW;
-    const scaleY = (rect.height - padding * 2) / contentH;
-    const fit = this.clampZoom(Math.min(scaleX, scaleY, 1));
-
-    // Centrar el contenido en el viewport.
-    const contentCenterX = (minX + maxX) / 2;
-    const contentCenterY = (minY + maxY) / 2;
-    this.zoom.set(fit);
-    this.panX.set(rect.width / 2 - contentCenterX * fit);
-    this.panY.set(rect.height / 2 - contentCenterY * fit);
+    const spanX = bounds.right - bounds.left;
+    const spanY = bounds.bottom - bounds.top;
+    const roomX = rect.width - FIT_PADDING_X * 2;
+    const roomY = rect.height - FIT_PADDING_Y * 2;
+    const zoom = this.clampZoom(Math.max(Math.min(roomX / spanX, roomY / spanY, 1), minZoom));
+    this.zoom.set(zoom);
+    // Lo que cabe va centrado; lo que no, empieza por el borde.
+    this.panX.set(
+      (spanX * zoom <= roomX + 1 ? (rect.width - spanX * zoom) / 2 : FIT_PADDING_X) - bounds.left * zoom,
+    );
+    this.panY.set(
+      (spanY * zoom <= roomY + 1 ? (rect.height - spanY * zoom) / 2 : FIT_PADDING_Y) - bounds.top * zoom,
+    );
   }
 
   /**
@@ -662,12 +1014,13 @@ export class TableFloorMapComponent {
     queueMicrotask(() => {
       requestAnimationFrame(() => {
         this.hasInitialFit = true;
-        this.resetView();
+        this.openView();
       });
     });
   }
 
   private zoomAtCenter(target: number): void {
+    this.stopMotion();
     const rect = this.viewport()?.nativeElement.getBoundingClientRect();
     if (!rect) {
       this.zoom.set(this.clampZoom(target));
@@ -694,9 +1047,8 @@ export class TableFloorMapComponent {
     const canvasX = (viewportX - px) / oldZoom;
     const canvasY = (viewportY - py) / oldZoom;
     // Ajustar pan para que ese punto siga bajo el cursor.
-    this.panX.set(viewportX - canvasX * newZoom);
-    this.panY.set(viewportY - canvasY * newZoom);
     this.zoom.set(newZoom);
+    this.movePan(viewportX - canvasX * newZoom, viewportY - canvasY * newZoom);
   }
 
   private clampZoom(z: number): number {

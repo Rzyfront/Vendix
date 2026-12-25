@@ -5,8 +5,20 @@ import type { Table } from '../../interfaces';
 import { AdminTablesSseService } from '../../services/admin-tables-sse.service';
 import { TablesService } from '../../services/tables.service';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import { STORE_TIMEZONE } from '../../../../../../../shared/services/store-timezone.token';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
+import { FLOOR_CARD, FLOOR_DRAW_SCALE } from './floor-map-motion.util';
 import { TableFloorMapComponent } from './table-floor-map.component';
+
+/** Moneda sin HTTP y hora de Bogotá. */
+const DATA_PROVIDERS = [
+  {
+    provide: CurrencyFormatService,
+    useValue: { format: (value: number) => `$${Number(value).toLocaleString('de-DE')}` },
+  },
+  { provide: STORE_TIMEZONE, useValue: () => 'America/Bogota' },
+];
 
 const table = (id: number, pos_x: number | null, pos_y: number | null): Table => ({
   id,
@@ -29,6 +41,7 @@ describe('TableFloorMapComponent auto-layout', () => {
       imports: [TableFloorMapComponent],
       providers: [
         provideZonelessChangeDetection(),
+        ...DATA_PROVIDERS,
         { provide: AdminTablesSseService, useValue: { paidSessionIds: signal(new Set()) } },
         { provide: TablesService, useValue: jasmine.createSpyObj('TablesService', ['releaseTable']) },
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error']) },
@@ -102,7 +115,7 @@ describe('TableFloorMapComponent auto-layout', () => {
 
     const tile = fixture.nativeElement.querySelector('.table-cell') as HTMLElement;
     expect(tile.getAttribute('aria-label')).toContain('Mesero: Ana Rojas');
-    expect(tile.querySelector('.footer-meta')?.textContent?.trim()).toBe('Ana Rojas');
+    expect(tile.querySelector('.waiter')?.textContent?.trim()).toBe('Ana');
     expect(tile.textContent).not.toContain('#41');
   });
 
@@ -119,7 +132,7 @@ describe('TableFloorMapComponent auto-layout', () => {
 
     const tile = fixture.nativeElement.querySelector('.table-cell') as HTMLElement;
     expect(tile.getAttribute('aria-label')).not.toContain('Mesero:');
-    expect(tile.querySelector('.footer-meta')?.textContent?.trim()).toBe('#42');
+    expect(tile.querySelector('.waiter')).toBeNull();
   });
 
   // QUI-1316 — la tarjeta muestra a quién pertenece la cuenta abierta.
@@ -136,11 +149,11 @@ describe('TableFloorMapComponent auto-layout', () => {
     fixture.detectChanges();
 
     const tile = fixture.nativeElement.querySelector('.table-cell') as HTMLElement;
-    expect(tile.querySelector('.meta.account')?.textContent?.trim()).toBe('Señora de rojo');
+    expect(tile.querySelector('.customer')?.textContent?.trim()).toBe('Señora de rojo');
     expect(tile.getAttribute('aria-label')).toContain('Cuenta: Señora de rojo');
   });
 
-  it('shows no account line for consumidor final or a free table', () => {
+  it('shows «Consumidor final» without a customer and nothing on a free table', () => {
     fixture.componentRef.setInput('tables', [
       {
         ...table(10, 0, 0),
@@ -155,7 +168,10 @@ describe('TableFloorMapComponent auto-layout', () => {
     ]);
     fixture.detectChanges();
 
-    expect(fixture.nativeElement.querySelectorAll('.meta.account').length).toBe(0);
+    const lines = Array.from(
+      fixture.nativeElement.querySelectorAll('.customer') as NodeListOf<HTMLElement>,
+    ).map((line) => line.textContent?.trim());
+    expect(lines).toEqual(['Consumidor final']);
   });
 });
 
@@ -177,8 +193,10 @@ describe('TableFloorMapComponent cleaning pill', () => {
     fixture.detectChanges();
   };
 
-  const pill = (index = 0): HTMLElement =>
-    (fixture.nativeElement.querySelectorAll('.table-cell .status') as NodeListOf<HTMLElement>)[index];
+  /** La etiqueta de estado y, si la mesa la tiene, su acción. */
+  const labels = (): HTMLElement[] =>
+    Array.from(fixture.nativeElement.querySelectorAll('.table-cell .status, .table-cell .action, .table-cell .headline') as NodeListOf<HTMLElement>);
+  const pill = (): HTMLElement => labels()[labels().length - 1];
 
   /** Toque real: pointerdown + pointerup + click sobre la píldora. */
   const tap = (el: HTMLElement): void => {
@@ -195,6 +213,7 @@ describe('TableFloorMapComponent cleaning pill', () => {
       imports: [TableFloorMapComponent],
       providers: [
         provideZonelessChangeDetection(),
+        ...DATA_PROVIDERS,
         { provide: AdminTablesSseService, useValue: { paidSessionIds: signal(new Set()) } },
         { provide: TablesService, useValue: tablesService },
         { provide: ToastService, useValue: toast },
@@ -344,6 +363,7 @@ describe('TableFloorMapComponent mesa pagada', () => {
       imports: [TableFloorMapComponent],
       providers: [
         provideZonelessChangeDetection(),
+        ...DATA_PROVIDERS,
         { provide: AdminTablesSseService, useValue: { paidSessionIds } },
         { provide: TablesService, useValue: jasmine.createSpyObj('TablesService', ['releaseTable']) },
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error']) },
@@ -372,5 +392,403 @@ describe('TableFloorMapComponent mesa pagada', () => {
     expect(isPaid(free)).toBeTrue();
     // Cocina no recibe montos: manda la marca.
     expect(isPaid(occupied('2026-12-22T14:00:00Z'))).toBeTrue();
+  });
+});
+
+// QUI-1388 — la mesa muestra cómo va su cuenta y el mapa responde mejor.
+describe('TableFloorMapComponent información y movimiento', () => {
+  let fixture: ComponentFixture<TableFloorMapComponent>;
+  const NOW = new Date('2026-12-24T23:00:00.000Z');
+
+  type Session = NonNullable<Table['active_session']>;
+  type Account = NonNullable<Session['account']>;
+  type Money = NonNullable<Account['money']>;
+
+  const account = (patch: Partial<Account> = {}, money: Partial<Money> | null = {}): Account => ({
+    item_count: 4, to_fire_count: 0, in_kitchen_count: 0, to_deliver_count: 0,
+    money: money && { grand_total: 48000, balance_due: 48000, payment_state: 'unpaid', ...money },
+    ...patch,
+  });
+  const occupied = (id: number, acc: Account, patch: Partial<Table> = {}, session: Partial<Session> = {}): Table => ({
+    ...table(id, (id - 1) * 160, 0),
+    status: 'occupied',
+    active_session: {
+      id: id * 10, order_id: id * 100, opened_by: 4,
+      waiter: { id: 4, first_name: 'Luis', last_name: 'Rojas' },
+      opened_at: '2026-12-24T21:40:00.000Z', closed_at: null, guest_count: 3,
+      customer_label: 'Marta R.', account: acc, ...session,
+    },
+    ...patch,
+  });
+
+  const tiles = () =>
+    Array.from(fixture.nativeElement.querySelectorAll('.table-cell') as NodeListOf<HTMLElement>);
+  const text = (el: Element | null | undefined) => (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
+  const map = () => fixture.componentInstance;
+  const viewport = () => fixture.nativeElement.querySelector('.floor-viewport') as HTMLElement;
+  const render = (tables: Table[], zoom = 1) => {
+    fixture.componentRef.setInput('tables', tables);
+    fixture.detectChanges();
+    map().zoom.set(zoom);
+    fixture.detectChanges();
+  };
+  const fire = (el: HTMLElement, type: string, x: number, y: number, t: number) => {
+    const ev = new PointerEvent(type, { bubbles: true, button: 0, pointerId: 1, clientX: x, clientY: y });
+    Object.defineProperty(ev, 'timeStamp', { value: t });
+    el.dispatchEvent(ev);
+  };
+  /** Arrastre rápido hacia la derecha, soltado en movimiento. */
+  const fling = (el: HTMLElement) => {
+    fire(el, 'pointerdown', 100, 100, 0);
+    fire(el, 'pointermove', 120, 100, 16);
+    fire(el, 'pointermove', 140, 100, 32);
+    fire(el, 'pointermove', 160, 100, 48);
+    fire(el, 'pointerup', 160, 100, 50);
+  };
+  const reduceMotion = (reduce: boolean) =>
+    spyOn(window, 'matchMedia').and.callFake(
+      (query: string) => ({ matches: reduce && query.includes('reduced-motion') }) as MediaQueryList,
+    );
+
+  beforeEach(async () => {
+    jasmine.clock().install();
+    jasmine.clock().mockDate(NOW);
+    await TestBed.configureTestingModule({
+      imports: [TableFloorMapComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        ...DATA_PROVIDERS,
+        { provide: AdminTablesSseService, useValue: { paidSessionIds: signal(new Set()) } },
+        { provide: TablesService, useValue: jasmine.createSpyObj('TablesService', ['releaseTable']) },
+        { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error']) },
+        { provide: AuthFacade, useValue: { userPermissions: signal<string[]>(['store:tables:update']) } },
+      ],
+    }).compileComponents();
+    fixture = TestBed.createComponent(TableFloorMapComponent);
+  });
+
+  afterEach(() => {
+    fixture.destroy();
+    jasmine.clock().uninstall();
+  });
+
+  const notes = (tile: Element) => Array.from(tile.querySelectorAll('.note')).map(text);
+
+  it('muestra nombre, tiempo, estado, lo que debe, cliente, mesero y personas', () => {
+    render([occupied(1, account({ to_fire_count: 2 }))]);
+    const [tile] = tiles();
+    expect(text(tile.querySelector('.table-name'))).toBe('Mesa 1');
+    expect(text(tile.querySelector('.time'))).toBe('1 h 20');
+    expect(text(tile.querySelector('.status'))).toBe('Pidiendo · 2 sin enviar');
+    expect(text(tile.querySelector('.headline'))).toBe('$48.000');
+    expect(notes(tile)).toEqual(['debe', '$16.000 c/u']);
+    expect(text(tile.querySelector('.customer'))).toBe('Marta R.');
+    expect(text(tile.querySelector('.waiter'))).toBe('Luis');
+    expect(text(tile.querySelector('.people'))).toBe('3/4 personas');
+    expect(tile.textContent).not.toContain('Sin zona');
+    expect(tile.textContent).not.toContain('Ocupada');
+    jasmine.clock().tick(60_000);
+    fixture.detectChanges();
+    expect(text(tile.querySelector('.time'))).toBe('1 h 21');
+  });
+
+  it('cada estado dice cómo va la cuenta, con su color y sus montos', () => {
+    const partial = { payment_state: 'partial', grand_total: 90000, balance_due: 60000 } as const;
+    const cases: Array<[Account, string, string, string, string[]]> = [
+      [account({ in_kitchen_count: 1 }), 'occupied', 'En cocina', '$48.000', ['debe', '$16.000 c/u']],
+      [account({ in_kitchen_count: 1, to_deliver_count: 1 }), 'occupied', 'En cocina · 1 listo', '$48.000', ['debe', '$16.000 c/u']],
+      [account({ to_deliver_count: 3 }), 'deliver', '3 listos por entregar', '$48.000', ['debe', '$16.000 c/u']],
+      [account({ to_deliver_count: 1 }), 'deliver', '1 listo por entregar', '$48.000', ['debe', '$16.000 c/u']],
+      [account(), 'charge', 'Para cobrar', '$48.000', ['debe', '$16.000 c/u']],
+      [account({}, partial), 'charge', 'Pago parcial', '$60.000', ['debe, de $90.000', '$30.000 c/u']],
+      [account({}, { payment_state: 'paid', balance_due: 0 }), 'paid', 'Pagada', '$48.000', ['pagados', '$16.000 c/u']],
+      [account({}, { payment_state: 'credit' }), 'credit', 'A crédito', '$48.000', ['a crédito', '$16.000 c/u']],
+    ];
+    render(cases.map(([acc], i) => occupied(i + 1, acc)));
+    const colors = tiles().map((tile, i) => {
+      const [, tone, status, headline, lines] = cases[i];
+      expect(tile.dataset['tone']).withContext(status).toBe(tone);
+      expect(text(tile.querySelector('.status'))).toBe(status);
+      expect(text(tile.querySelector('.headline'))).toBe(headline);
+      expect(notes(tile)).toEqual(lines);
+      expect(tile.getAttribute('aria-label')).toContain(status);
+      return `${tone}: ${getComputedStyle(tile).backgroundImage}`;
+    });
+    // Rojo, morado, azul, turquesa y gris azulado.
+    expect(new Set(colors).size).toBe(5);
+    expect(new Set(colors.map((color) => color.split(': ')[1])).size).toBe(5);
+  });
+
+  it('sin permiso para ver montos no aparece ningún valor y el espacio lo usan los productos', () => {
+    render([occupied(1, account({ in_kitchen_count: 1 }, null))]);
+    const [tile] = tiles();
+    for (const word of ['$', 'debe', 'pagados', 'c/u']) expect(tile.outerHTML).not.toContain(word);
+    expect(text(tile.querySelector('.headline'))).toBe('4 productos');
+    expect(tile.querySelector('.notes')).toBeNull();
+  });
+
+  it('el valor por persona se redondea a la centena y sin personas registradas no sale', () => {
+    const total = account({}, { grand_total: 154900, balance_due: 154900 });
+    render([
+      occupied(1, total, {}, { guest_count: 4 }),
+      occupied(2, total, {}, { guest_count: null }),
+      occupied(3, account({}, { grand_total: 9001, balance_due: 9001 }), {}, { guest_count: 2 }),
+    ]);
+    expect(tiles().map(notes)).toEqual([['debe', '$38.700 c/u'], ['debe'], ['debe', '$4.500,5 c/u']]);
+    expect(tiles().map((tile) => text(tile.querySelector('.people')))).toEqual(['4/4 personas', '4 puestos', '2/4 personas']);
+  });
+
+  it('libre: zona y puestos; reservada: hora y nombre; limpieza: «Dejar libre»', () => {
+    const booking = {
+      id: 1, booking_number: 'R1', date: '2026-12-24T00:00:00.000Z', start_time: '20:30', end_time: '22:00',
+      status: 'confirmed', product: null,
+      customer: { id: 1, first_name: 'Familia', last_name: 'Rojas' },
+    };
+    const tomorrow = { ...booking, date: '2026-12-25T00:00:00.000Z' };
+    render([
+      { ...table(1, 0, 0), zone: 'Salón' },
+      { ...table(2, 160, 0), status: 'reserved', pending_bookings: [booking, { ...booking, id: 2 }] },
+      { ...table(3, 320, 0), status: 'reserved', pending_bookings: [tomorrow] },
+      { ...table(4, 480, 0), status: 'cleaning', zone: 'Terraza' },
+    ]);
+    const seen = tiles().map((tile) => [
+      ...['.status', '.headline'].map((part) => text(tile.querySelector(part))),
+      ...notes(tile),
+      text(tile.querySelector('.action')),
+    ]);
+    expect(seen).toEqual([
+      ['Disponible', 'Libre', 'Salón', '4 puestos', 'Abrir'],
+      ['Reservada', '8:30 p. m.', 'Familia Rojas', '4 puestos', '+1 reserva', 'Sentar'],
+      ['Reservada · Mañana', '8:30 p. m.', 'Familia Rojas', '4 puestos', 'Sentar'],
+      ['Limpieza', 'Por limpiar', 'Terraza', '4 puestos', 'Dejar libre'],
+    ]);
+    expect(tiles().map((tile) => tile.dataset['tone'])).toEqual(['available', 'reserved', 'reserved', 'cleaning']);
+  });
+
+  it('«Abrir» usa el toque de la mesa; al editar el plano no se ofrece', () => {
+    render([table(1, 0, 0)]);
+    const clicked = jasmine.createSpy('tableClicked');
+    map().tableClicked.subscribe(clicked);
+    const action = tiles()[0].querySelector<HTMLElement>('.action')!;
+    fire(action, 'pointerdown', 50, 50, 0);
+    fire(action, 'pointerup', 50, 50, 20);
+    expect(clicked).toHaveBeenCalledOnceWith(jasmine.objectContaining({ id: 1 }));
+    fixture.componentRef.setInput('editable', true);
+    fixture.detectChanges();
+    expect(tiles()[0].querySelector('.action')).toBeNull();
+  });
+
+  it('nombres largos y millones caben en la mesa en los tres niveles', () => {
+    const long = { name: 'Terraza cubierta del segundo piso junto a la ventana 128' };
+    const tables: Table[] = [
+      occupied(1, account({ item_count: 148, to_fire_count: 12 }, { payment_state: 'partial', grand_total: 223456789, balance_due: 123456789 }), long, {
+        customer_label: 'Inversiones y Eventos del Caribe S.A.S.', guest_count: 120,
+        waiter: { id: 4, first_name: 'Maximiliano', last_name: 'De la Espriella' },
+      }),
+      occupied(2, account({ to_deliver_count: 12 }, { grand_total: 12345678, balance_due: 12345678 }), { name: 'Mesa 12' }),
+      occupied(3, account({ to_fire_count: 12 })),
+      { ...table(4, 480, 0), ...long, zone: 'Zona de eventos del segundo piso' },
+      { ...table(5, 640, 0), ...long, status: 'cleaning' },
+    ];
+    for (const zoom of [1, 0.75, 0.5]) {
+      render(tables, zoom);
+      tiles().forEach((tile, i) => {
+        const box = tile.getBoundingClientRect();
+        expect(box.width).withContext(`ancho ${i} @${zoom}`).toBeCloseTo(FLOOR_CARD.width * zoom, 0);
+        expect(box.height).withContext(`alto ${i} @${zoom}`).toBeCloseTo(FLOOR_CARD.height * zoom, 0);
+        const parts = tile.querySelectorAll('.table-name, .time, .status, .status-rest, .headline, .note, .customer, .waiter, .people, .action');
+        parts.forEach((part) => {
+          const r = part.getBoundingClientRect();
+          if (r.width === 0) return;
+          const name = `${part.className} ${i} @${zoom}`;
+          expect(r.left).withContext(name).toBeGreaterThanOrEqual(box.left);
+          expect(r.right).withContext(name).toBeLessThanOrEqual(box.right);
+          expect(r.top).withContext(name).toBeGreaterThanOrEqual(box.top);
+          expect(r.bottom).withContext(name).toBeLessThanOrEqual(box.bottom);
+        });
+        // El valor se lee completo, sin cortarse.
+        const headline = tile.querySelector<HTMLElement>('.headline');
+        if (headline && headline.clientWidth > 0) {
+          const range = document.createRange();
+          range.selectNodeContents(headline);
+          expect(range.getBoundingClientRect().right).withContext(`valor ${i} @${zoom}`).toBeLessThanOrEqual(box.right - 10 * zoom);
+        }
+        // El espacio del botón de acciones queda libre.
+        const account = tile.querySelector('.account')?.getBoundingClientRect();
+        if (account?.width) expect(account.right).withContext(`botón ${i} @${zoom}`).toBeLessThanOrEqual(box.right - 50 * zoom);
+        // Las filas no se pisan entre sí.
+        const rows = Array.from(tile.children)
+          .map((row) => row.getBoundingClientRect())
+          .filter((r) => r.height > 0)
+          .sort((a, b) => a.top - b.top);
+        rows.slice(1).forEach((row, n) =>
+          expect(row.top).withContext(`fila ${n + 1} de ${i} @${zoom}`).toBeGreaterThanOrEqual(rows[n].bottom - 0.5),
+        );
+      });
+    }
+  });
+
+  it('de lejos deja nombre, valor y estado, y cerca del límite no parpadea', () => {
+    render([occupied(1, account({ to_deliver_count: 3 }))]);
+    const level = () => {
+      fixture.detectChanges();
+      return fixture.nativeElement.querySelector('.floor-layer').getAttribute('data-detail');
+    };
+    expect(level()).toBe('full');
+    map().zoom.set(0.5);
+    expect(level()).toBe('far');
+    const [tile] = tiles();
+    const top = (part: string) => tile.querySelector(part)!.getBoundingClientRect().top;
+    expect(top('.table-name')).toBeLessThan(top('.headline'));
+    expect(top('.headline')).toBeLessThan(top('.status'));
+    for (const hidden of ['.time', '.account', '.notes']) {
+      expect(getComputedStyle(tile.querySelector(hidden)!).display).withContext(hidden).toBe('none');
+    }
+    for (const zoom of [0.65, 0.63, 0.66, 0.62]) {
+      map().zoom.set(zoom);
+      expect(level()).withContext(`${zoom}`).toBe('far');
+    }
+    map().zoom.set(0.75);
+    expect(level()).toBe('mid');
+  });
+
+  it('la rueda acerca más que antes y desplazarse de lado no mueve el mapa', () => {
+    render([table(1, 0, 0)]);
+    viewport().dispatchEvent(new WheelEvent('wheel', { deltaY: -100, cancelable: true }));
+    expect(map().zoom()).toBeCloseTo(Math.exp(0.3), 3);
+    const zoom = map().zoom();
+    viewport().dispatchEvent(new WheelEvent('wheel', { deltaX: 80, deltaY: 0, cancelable: true }));
+    expect(map().zoom()).toBe(zoom);
+  });
+
+  describe('al soltar el mapa', () => {
+    let frames: FrameRequestCallback[];
+    const run = (count: number) => {
+      let time = performance.now();
+      for (let i = 0; i < count && frames.length; i++) frames.shift()!((time += 16));
+    };
+
+    beforeEach(() => {
+      // Cinco mesas a lo ancho: hay mapa para recorrer.
+      render([0, 1, 2, 3, 4].map((i) => table(i + 1, i * 900, 0)));
+      map().panX.set(-2000);
+      frames = [];
+      spyOn(window, 'requestAnimationFrame').and.callFake((cb) => frames.push(cb));
+      spyOn(window, 'cancelAnimationFrame').and.callFake(() => { frames = []; });
+    });
+
+    it('sigue al dedo 1 a 1, continúa un poco y se detiene solo', () => {
+      reduceMotion(false);
+      const start = map().panX();
+      const clicked = jasmine.createSpy('tableClicked');
+      map().tableClicked.subscribe(clicked);
+      fling(tiles()[0]);
+      expect(map().panX() - start).toBe(60);
+      run(300);
+      expect(map().panX() - start).toBeGreaterThan(250);
+      expect(map().panX() - start).toBeLessThan(700);
+      expect(frames.length).toBe(0);
+      expect(map().isMoving()).toBeFalse();
+      expect(clicked).not.toHaveBeenCalled();
+    });
+
+    it('un toque lo detiene sin abrir la mesa; el siguiente toque sí la abre', () => {
+      reduceMotion(false);
+      const clicked = jasmine.createSpy('tableClicked');
+      map().tableClicked.subscribe(clicked);
+      const tap = (t: number) => {
+        fire(tiles()[0], 'pointerdown', 50, 50, t);
+        fire(tiles()[0], 'pointerup', 50, 50, t + 20);
+      };
+      fling(viewport());
+      run(3);
+      tap(200);
+      const stopped = map().panX();
+      run(5);
+      expect(map().panX()).toBe(stopped);
+      expect(clicked).not.toHaveBeenCalled();
+      tap(400);
+      expect(clicked).toHaveBeenCalledTimes(1);
+    });
+
+    it('con el movimiento reducido se queda donde se soltó', () => {
+      reduceMotion(true);
+      const start = map().panX();
+      fling(viewport());
+      run(20);
+      expect(map().panX() - start).toBe(60);
+    });
+
+    it('mover una mesa al editar no arrastra el mapa ni le da impulso', () => {
+      reduceMotion(false);
+      fixture.componentRef.setInput('editable', true);
+      fixture.detectChanges();
+      const moved = jasmine.createSpy('tableMoved');
+      map().tableMoved.subscribe(moved);
+      const start = map().panX();
+      fling(tiles()[0]);
+      run(20);
+      expect(map().panX()).toBe(start);
+      expect(moved).toHaveBeenCalledOnceWith({ id: 1, pos_x: Math.round(60 / FLOOR_DRAW_SCALE), pos_y: 0 });
+    });
+
+    it('el impulso se detiene al llegar al borde y las mesas siguen a la vista', () => {
+      reduceMotion(false);
+      map().panX.set(0);
+      for (let i = 0; i < 6; i++) {
+        fling(viewport());
+        run(300);
+      }
+      const view = viewport().getBoundingClientRect();
+      const first = tiles()[0].getBoundingClientRect();
+      expect(first.left).toBeLessThanOrEqual(view.left + view.width / 2 + 1);
+      expect(frames.length).toBe(0);
+    });
+  });
+
+  describe('posiciones guardadas y encuadre', () => {
+    const box = (tile: HTMLElement) => tile.getBoundingClientRect();
+
+    it('se dibujan con más separación y sin encimarse, sin tocar sus valores', () => {
+      render([table(1, 13, 7), table(2, 187, 7), table(3, 13, 147)]);
+      const [a, b, c] = tiles().map(box);
+      expect(b.left - a.left).toBeCloseTo(174 * FLOOR_DRAW_SCALE, 1);
+      expect(c.top - a.top).toBeCloseTo(140 * FLOOR_DRAW_SCALE, 1);
+      expect(b.left).toBeGreaterThan(a.right);
+      expect(c.top).toBeGreaterThan(a.bottom);
+      expect(map().cells().map(({ x, y }) => [x, y])).toEqual([[13, 7], [187, 7], [13, 147]]);
+    });
+
+    it('mover una mesa y devolverla no guarda nada, con cualquier acercamiento', () => {
+      fixture.componentRef.setInput('editable', true);
+      const moved = jasmine.createSpy('tableMoved');
+      map().tableMoved.subscribe(moved);
+      for (const zoom of [1, 0.73, 0.4]) {
+        render([table(1, 13, 7), table(2, 187, 7)], zoom);
+        const tile = tiles()[0];
+        fire(tile, 'pointerdown', 100, 100, 0);
+        fire(tile, 'pointermove', 163, 141, 16);
+        fire(tile, 'pointermove', 100, 100, 32);
+        fire(tile, 'pointerup', 100, 100, 40);
+        expect(map().cells()[0]).toEqual(jasmine.objectContaining({ x: 13, y: 7 }));
+      }
+      expect(moved).not.toHaveBeenCalled();
+    });
+
+    it('un plano grande abre legible desde la primera mesa; «Encuadrar» las muestra todas', () => {
+      fixture.componentRef.setInput(
+        'tables',
+        Array.from({ length: 100 }, (_, i) => table(i + 1, (i % 10) * 174, Math.floor(i / 10) * 140)),
+      );
+      fixture.detectChanges();
+      expect(map().zoom()).toBe(0.6);
+      const view = viewport().getBoundingClientRect();
+      const inside = (r: DOMRect) =>
+        r.left >= view.left && r.top >= view.top && r.right <= view.right && r.bottom <= view.bottom;
+      expect(inside(box(tiles()[0]))).toBeTrue();
+      map().resetView();
+      fixture.detectChanges();
+      expect(tiles().every((tile) => inside(box(tile)))).toBeTrue();
+    });
   });
 });
