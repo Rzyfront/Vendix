@@ -12,10 +12,12 @@ import {
   type BulkUploadType,
 } from '../../bulk-uploads/bulk-upload-log.types';
 import { AiPoolService } from '../../subscriptions/services/ai-pool.service';
-import { IMPORT_ENABLED_SCOPE, importUndoWindowOpen } from '../contracts/import-decisions';
+import { IMPORT_ENABLED_SCOPE } from '../contracts/import-decisions';
 import {
   IMPORT_LEGACY_LOCK_TYPES,
   IMPORT_PERMISSIONS,
+  IMPORT_UNDOABLE_STATUSES,
+  importRunOffersUndo,
   type ImportRunStatus,
   type ImportTargetKey,
   isImportTargetKey,
@@ -86,9 +88,6 @@ const STOCK_MOVEMENTS: ReadonlySet<string> = new Set(['initial_stock', 'stock_co
 
 /** Statuses of a run before its load: its author can still discard it (§14.7). */
 const DISCARDABLE_STATUSES: readonly string[] = ['uploaded', 'analyzing', 'needs_input', 'ready'];
-
-/** Statuses an undo starts from (`IMPORT_REVERT_SOURCE_STATUSES`, §13.2). */
-const UNDOABLE_STATUSES: readonly string[] = ['completed', 'partial', 'partially_reverted'];
 
 const RUNS_BY_GROUP: Readonly<Record<ImportHistoryStatusGroup, Prisma.import_runsWhereInput>> = {
   draft: { status: { in: ['uploaded', 'analyzing', 'needs_input', 'ready'] } },
@@ -496,9 +495,10 @@ export class ImportHistoryService {
             _sum: { successful_rows: true },
           })
         : null,
-      IMPORT_ENABLED_SCOPE.undo && visible
-        ? this.prisma.import_runs.count({
-            where: { AND: [visible, { status: { in: [...UNDOABLE_STATUSES] }, undo_until: { gt: now } }] },
+      IMPORT_ENABLED_SCOPE.undo && visible && viewer.can(IMPORT_PERMISSIONS.revert)
+        ? this.prisma.import_runs.findMany({
+            where: { AND: [visible, { status: { in: [...IMPORT_UNDOABLE_STATUSES] }, undo_until: { gt: now } }] },
+            select: { user_id: true, status: true, undo_until: true, counters: true, ai_usage: true },
           })
         : null,
     ]);
@@ -514,7 +514,8 @@ export class ImportHistoryService {
       imports: runs.length + (logs?._count._all ?? 0),
       records,
       ai_percent: aiEnabled() && visible ? this.percent(tokens, await this.monthCap(storeId)) : null,
-      undoable,
+      // The same ones that show the action on their row.
+      undoable: undoable && undoable.filter((run) => this.canUndo(run, viewer, run.user_id === viewer.ctx.user_id)).length,
     };
   }
 
@@ -573,13 +574,15 @@ export class ImportHistoryService {
    * Same rules as the door of `POST …/revert` (§11.1). The dialog then checks
    * the permission of each module and whether something is left.
    */
-  private canUndo(run: RunRow, viewer: Viewer, isMe: boolean): boolean {
-    if (!IMPORT_ENABLED_SCOPE.undo || !UNDOABLE_STATUSES.includes(run.status)) return false;
-    if (!importUndoWindowOpen(run.undo_until, new Date())) return false;
-    if (!viewer.can(IMPORT_PERMISSIONS.revert) || (!isMe && !viewer.can(IMPORT_PERMISSIONS.read))) return false;
-    // A finished load that wrote nothing («Guardar archivo», all repeated) has nothing to undo.
+  private canUndo(
+    run: Pick<RunRow, 'status' | 'undo_until' | 'counters' | 'ai_usage'>,
+    viewer: Viewer,
+    isMe: boolean,
+  ): boolean {
+    if (!IMPORT_ENABLED_SCOPE.undo) return false;
     const { created, updated } = importRunCountersOf(run.counters, run.ai_usage);
-    return run.status !== 'completed' || created + updated > 0;
+    const { status, undo_until } = run;
+    return importRunOffersUndo({ status, undo_until, created, updated, is_author: isMe }, viewer.can, new Date());
   }
 
   private logView(log: LogRow, viewer: Viewer): ImportHistoryRow {

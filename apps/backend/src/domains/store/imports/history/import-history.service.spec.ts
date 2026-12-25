@@ -294,6 +294,8 @@ describe('ImportHistoryService (u5-05)', () => {
       for (const status of ['reverted', 'reverting', 'failed', 'ready', 'applying']) w.run({ status, ...open });
       const page = await w.as([...ALL, REVERT]).list();
       expect(undoable(page.data)).toEqual([1, 2, 3]);
+      // «Se pueden deshacer» counts exactly the rows that show the action.
+      expect(page.stats.undoable).toBe(3);
     });
 
     it('sin el permiso no sale; lo de otra persona pide además poder ver lo de todos', async () => {
@@ -301,6 +303,8 @@ describe('ImportHistoryService (u5-05)', () => {
       w.run({ status: 'completed', ...open });
       w.run({ status: 'completed', ...open, user_id: LUIS });
       expect(undoable((await w.as(ALL).list()).data)).toEqual([]);
+      expect((await w.as(ALL).list()).stats.undoable).toBeNull();
+      expect((await w.as([READ, REVERT]).list()).stats.undoable).toBe(2);
       expect(undoable((await w.as([USE, REVERT]).list()).data)).toEqual([1]);
       expect(undoable((await w.as([READ, REVERT]).list()).data)).toEqual([1, 2]);
     });
@@ -415,7 +419,7 @@ describe('ImportHistoryService (u5-05)', () => {
 
   it('IA y «Se pueden deshacer» salen con su entrega (B1: apagados)', async () => {
     const w = world();
-    w.run({ ai_usage: { llm_tokens: 1800 }, undo_until: new Date('2026-12-11T00:00:00Z') });
+    w.run({ ai_usage: { llm_tokens: 1800 }, counters: { created: 5 }, undo_until: new Date('2026-12-11T00:00:00Z') });
     w.run({ undo_until: new Date('2026-12-09T00:00:00Z') });
     expect((await w.as(ALL).list()).stats).toMatchObject({ ai_percent: null, undoable: null });
 
@@ -423,7 +427,7 @@ describe('ImportHistoryService (u5-05)', () => {
     scope.undo = true;
     scope.free_text = true;
     try {
-      const page = await w.as(ALL).list();
+      const page = await w.as([...ALL, 'store:imports:revert']).list();
       expect(page.stats).toMatchObject({ ai_percent: 18, undoable: 1 });
       expect(page.data.map((r) => r.ai_percent)).toEqual([null, 18]);
       w.pool.getStatus.mockRejectedValue(new Error('redis'));
