@@ -68,6 +68,7 @@ src/common/ai-scan-jobs/ai-sync-scan-endpoints.retired.spec.ts
 src/common/services/fiscal-invoice-threshold.service.spec.ts
 src/common/services/fiscal-status.checklist-sources.spec.ts
 src/common/services/s3.service.multipart.spec.ts
+src/common/utils/start-read.util.spec.ts
 src/common/workflows/contract/workflow-contract.parity.spec.ts
 src/common/workflows/contract/workflow-expression.spec.ts
 src/common/workflows/contract/workflow-triggers.spec.ts
@@ -135,6 +136,9 @@ src/domains/store/commissions/services/commission-events.listener.spec.ts
 src/domains/store/customers/customers.service.open-balance.spec.ts
 src/domains/store/data-collection/ai-draft/template-ai-draft.builder.spec.ts
 src/domains/store/data-collection/ai-draft/template-ai-draft.service.spec.ts
+src/domains/store/dispatch-notes/dispatch-note-flow/dispatch-note-flow.deliver.spec.ts
+src/domains/store/dispatch-notes/dispatch-note-flow/dispatch-note-flow.receive.spec.ts
+src/domains/store/dispatch-notes/dispatch-note-flow/dispatch-note-flow.void.spec.ts
 src/domains/store/dispatch-notes/dispatch-notes-create-from-order.spec.ts
 src/domains/store/dispatch-notes/dispatch-notes.receipt-scan.ingest.spec.ts
 src/domains/store/dispatch-notes/listeners/dispatch-fulfillment.listener.spec.ts
@@ -205,12 +209,18 @@ src/domains/store/invoicing/fiscal-scan-handlers.registrar.spec.ts
 src/domains/store/invoicing/fiscal-scanners.ingest.spec.ts
 src/domains/store/invoicing/invoice-draft-scan/invoice-draft-scanner.ingest.spec.ts
 src/domains/store/invoicing/invoice-draft-scan/invoice-draft-scanner.service.spec.ts
+src/domains/store/invoicing/invoicing.guest-request-emission.spec.ts
 src/domains/store/invoicing/invoicing.service.calculator-wiring.spec.ts
 src/domains/store/invoicing/invoicing.service.line-taxes.spec.ts
+src/domains/store/invoicing/invoicing.service.order-credit-due-date.spec.ts
 src/domains/store/invoicing/invoicing.service.remove-credit-note.spec.ts
 src/domains/store/invoicing/invoicing.service.spec.ts
 src/domains/store/invoicing/invoicing.service.unclosed-residual.spec.ts
+src/domains/store/invoicing/one-shot-emission.service.spec.ts
+src/domains/store/invoicing/pos/pos-fiscal-emission.service.spec.ts
+src/domains/store/invoicing/providers/dian-direct/dian-signing-instant.spec.ts
 src/domains/store/invoicing/resolutions/resolution-scanner.service.spec.ts
+src/domains/store/invoicing/services/fiscal-transmission-ledger.service.spec.ts
 src/domains/store/kds/sessions/kds-sessions.service.spec.ts
 src/domains/store/kitchen-fire/kds-delivery.util.spec.ts
 src/domains/store/kitchen-fire/kitchen-fire-hybrid-print.spec.ts
@@ -257,6 +267,8 @@ src/domains/store/orders/order-history/order-history.service.spec.ts
 src/domains/store/orders/orders-bulk.service.spec.ts
 src/domains/store/orders/orders.controller.spec.ts
 src/domains/store/orders/orders.editor-discount.spec.ts
+src/domains/store/orders/orders.service.history.spec.ts
+src/domains/store/orders/orders.service.invoice-lock.spec.ts
 src/domains/store/orders/orders.service.lodging-timeline.spec.ts
 src/domains/store/orders/orders.service.seller.spec.ts
 src/domains/store/orders/orders.service.spec.ts
@@ -272,6 +284,7 @@ src/domains/store/orders/purchase-orders/purchase-orders.uom-config.spec.ts
 src/domains/store/orders/services/order-sse.service.spec.ts
 src/domains/store/orders/shared/cancellation-refund-split.util.spec.ts
 src/domains/store/orders/shared/pending-balance.util.spec.ts
+src/domains/store/orders/utils/invoice-lock.util.spec.ts
 src/domains/store/payment-links/payment-links.service.spec.ts
 src/domains/store/payment-validation/services/payment-center-query.service.spec.ts
 src/domains/store/payment-validation/services/payment-receipt-upload.service.spec.ts
@@ -293,6 +306,7 @@ src/domains/store/payments/utils/emptied-order-payment.util.spec.ts
 src/domains/store/payments/utils/order-balance-sync.util.spec.ts
 src/domains/store/payments/utils/payment-charged-tip.util.spec.ts
 src/domains/store/payments/utils/payment-sale-share.util.spec.ts
+src/domains/store/payments/utils/pos-order-lines.util.spec.ts
 src/domains/store/payments/webhook-handler.service.spec.ts
 src/domains/store/payroll/calculation/payroll-calculation.service.spec.ts
 src/domains/store/payroll/calculation/payroll-rules.service.spec.ts
@@ -310,6 +324,7 @@ src/domains/store/print-formats/services/__tests__/print-output-parity.spec.ts
 src/domains/store/print-formats/services/print-fiscal-gate.service.spec.ts
 src/domains/store/print-formats/services/print-gateway.early-data.spec.ts
 src/domains/store/product-options/option-pricing.service.spec.ts
+src/domains/store/product-options/product-options.service.spec.ts
 src/domains/store/products/products-bulk-edit.controller.spec.ts
 src/domains/store/products/products-bulk.service.spec.ts
 src/domains/store/products/products.service.spec.ts
@@ -338,6 +353,7 @@ src/domains/store/vex/services/write-batch.service.spec.ts
 src/domains/store/vex/vex.controller.durable.spec.ts
 src/domains/store/vexi/vexi-activity.service.spec.ts
 src/domains/store/vexi/vexi-plan-state.service.spec.ts
+src/domains/store/withholding-tax/withholding-flow.service.spec.ts
 src/domains/store/workflows/access/workflow-access.service.spec.ts
 src/domains/store/workflows/access/workflow-access.types.spec.ts
 src/domains/store/workflows/ai/workflow-ai-usage.service.spec.ts
