@@ -82,6 +82,7 @@ import {
   toTime,
 } from '../../utils/kds-closed-tickets.util';
 import { isDeliveryOnlyTicket, ticketDeliveryRank } from '../../utils/kds-item-progress.util';
+import { applyTouch, KdsPendingTouch, KdsTouch } from '../../utils/kds-touch.util';
 import { KdsTicketDetailModalComponent } from '../../components/kds-ticket-detail-modal/kds-ticket-detail-modal.component';
 import { UpdateNoticeComponent } from '../../../../../../../shared/components/update-notice/update-notice.component';
 
@@ -98,7 +99,9 @@ import { UpdateNoticeComponent } from '../../../../../../../shared/components/up
  *  - delegates the action buttons on each card to its own methods
  *    (`startTicket`, `markTicketReady`, `markTicketDelivered`,
  *    `cancelTicket`) which call the HTTP service and let the SSE
- *    stream reconcile the final state — no optimistic patching here.
+ *    stream reconcile the final state. «Iniciar», «Listo» y marcar un plato se
+ *    ven al tocar (`pendingTouches`): se dibujan encima del ticket confirmado,
+ *    que nunca se altera, y se olvidan cuando el servidor responde (QUI-1396);
  *  - starts/stops the SINGLE 1s clock (`KdsClockService`); only the cards
  *    being cooked read it, the board template never does;
  *  - mounts only the cards on screen (`KdsTicketListComponent`) and keeps in
@@ -285,10 +288,23 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
     ) || this.closedRefs().some((ref) => ref.has_deliveries),
   );
 
-  /** `visibleTickets` + filtro de vista. La voz sigue leyendo `visibleTickets` completo. */
+  /** Toques ya dibujados que el servidor aún no confirma (QUI-1396). */
+  private readonly pendingTouches = signal<readonly KdsPendingTouch[]>([]);
+
+  /** El ticket como se dibuja: el confirmado más los toques que van en camino. */
+  private withTouches(ticket: KitchenTicket): KitchenTicket {
+    return this.pendingTouches()
+      .filter((pending) => pending.ticketId === ticket.id)
+      .reduce(applyTouch, ticket);
+  }
+
+  /**
+   * `visibleTickets` + toques en camino + filtro de vista. La voz sigue leyendo
+   * `visibleTickets` completo: anuncia solo lo confirmado.
+   */
   readonly boardTickets = computed<KitchenTicket[]>(() => {
     const mode = this.viewFilter();
-    const all = this.visibleTickets();
+    const all = this.visibleTickets().map((t) => this.withTouches(t));
     if (mode === 'all') return all;
     if (mode === 'prepare') {
       return all.filter((t) => (t.items ?? []).some((it) => !it.is_delivery_only));
@@ -460,7 +476,8 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
   >({
     source: () => {
       const id = this.selectedTicketId();
-      return { id, live: this.tickets().find((t) => t.id === id) ?? null };
+      const ticket = this.tickets().find((t) => t.id === id);
+      return { id, live: ticket ? this.withTouches(ticket) : null };
     },
     computation: ({ id, live }, previous) => {
       if (id == null || live) return live;
@@ -473,7 +490,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
   /** Whether the modal's selected ticket is mid-mutation. */
   readonly detailMutating = computed(() => {
     const id = this.selectedTicketId();
-    return id != null && this.mutatingIds().has(id);
+    return id != null && this.isMutating(id);
   });
 
   /** Open the detail modal for a given ticket. */
@@ -842,6 +859,12 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
           if (changed) {
             this.finishMutation(id);
           }
+          // El servidor ya dijo cómo quedó el ticket: manda eso y no el toque.
+          if (ticket.status !== baseline.status) {
+            this.pendingTouches.update((list) =>
+              list.filter((p) => p.ticketId !== id || p.touch.kind === 'item'),
+            );
+          }
         }
       });
     });
@@ -1169,8 +1192,12 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
     }
   }
 
+  /** También mientras un toque en un plato ya movió el ticket de columna sin confirmar. */
   isMutating(id: number): boolean {
-    return this.mutatingIds().has(id);
+    if (this.mutatingIds().has(id)) return true;
+    if (!this.pendingTouches().some((pending) => pending.ticketId === id)) return false;
+    const ticket = this.tickets().find((t) => t.id === id);
+    return !!ticket && this.withTouches(ticket).status !== ticket.status;
   }
 
   isReconnecting(): boolean {
@@ -1192,7 +1219,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
     // el modal de confirmación de recetas. El gate del servidor sigue igual
     // (receta activa, turno abierto, etc.). El modal de recetas sigue disponible
     // para otros flujos que lo usen.
-    this.runMutation(ticket.id, () => this.ticketsService.start(ticket.id));
+    this.runMutation(ticket.id, () => this.ticketsService.start(ticket.id), { kind: 'start' });
   }
 
   /** Estado del modal de confirmacion de cocina en el tablero. */
@@ -1209,7 +1236,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
     // NOTA: hoy el inventario ya se consumio en el fire, asi que estas exclusiones
     // aun no cambian el descuento — se registran y se muestran. Mover el consumo a
     // este punto es la fase siguiente, y este confirm es su disparador.
-    this.runMutation(ticketId, () => this.ticketsService.start(ticketId));
+    this.runMutation(ticketId, () => this.ticketsService.start(ticketId), { kind: 'start' });
     this.cookTicketId.set(null);
   }
 
@@ -1400,7 +1427,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
   }
 
   markTicketReady(ticket: KitchenTicket): void {
-    this.runMutation(ticket.id, () => this.ticketsService.markReady(ticket.id));
+    this.runMutation(ticket.id, () => this.ticketsService.markReady(ticket.id), { kind: 'ready' });
   }
 
   markTicketDelivered(ticket: KitchenTicket): void {
@@ -1423,14 +1450,15 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
     const status = ticket?.status;
     const ready = item.status !== 'ready';
     const request = () => this.ticketsService.setItemReady(item.id, ready);
+    const touch: KdsTouch = { kind: 'item', itemId: item.id, ready };
     // El primer plato de un ticket pendiente también lo inicia: ahí se bloquea
     // el ticket entero para no iniciarlo dos veces.
     if (status === 'pending') {
-      this.runMutation(ticketId, request);
+      this.runMutation(ticketId, request, touch);
       return;
     }
     if (ready || status !== 'ready') {
-      this.runItemMutation(item, request);
+      this.runItemMutation(item, request, touch);
       return;
     }
     this.dialogService
@@ -1442,7 +1470,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
         confirmVariant: 'primary',
       })
       .then((confirmed) => {
-        if (confirmed) this.runItemMutation(item, request);
+        if (confirmed) this.runItemMutation(item, request, touch);
       });
   }
 
@@ -1450,6 +1478,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
   private runItemMutation(
     item: KitchenTicketItem,
     obsFactory: () => import('rxjs').Observable<KitchenTicket>,
+    touch: KdsTouch,
   ): void {
     if (!this.stationsService.canManageTickets()) {
       this.sessionGateOpen.set(true);
@@ -1457,13 +1486,15 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
     }
     if (this.mutatingItemIds().has(item.id)) return;
     this.mutatingItemIds.update((ids) => new Set(ids).add(item.id));
+    const forgetTouch = this.showTouch(item.kitchen_ticket_id, touch);
     obsFactory()
       .pipe(
-        finalize(() =>
+        finalize(() => {
+          forgetTouch();
           this.mutatingItemIds.update(
             (ids) => new Set([...ids].filter((id) => id !== item.id)),
-          ),
-        ),
+          );
+        }),
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe({
@@ -1473,8 +1504,35 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
             this.printIfClaimed(confirmedTicket);
           }
         },
-        error: (err: unknown) => this.onMutationError(err),
+        error: (err: unknown) => {
+          // El plato vuelve a como estaba y el aviso dice cuál fue.
+          forgetTouch();
+          this.onMutationError(err, this.touchErrorTitle(item.kitchen_ticket_id, touch));
+        },
       });
+  }
+
+  /** Dibuja el toque ya; devuelve cómo olvidarlo (repetirlo no hace nada). */
+  private showTouch(ticketId: number, touch: KdsTouch): () => void {
+    const at = new Date(untracked(this.clock.now)).toISOString();
+    const pending: KdsPendingTouch = { ticketId, touch, at };
+    this.pendingTouches.update((list) => [...list, pending]);
+    return () => {
+      if (untracked(this.pendingTouches).includes(pending)) {
+        this.pendingTouches.update((list) => list.filter((other) => other !== pending));
+      }
+    };
+  }
+
+  private touchErrorTitle(ticketId: number, touch: KdsTouch): string {
+    const ticket = this.tickets().find((t) => t.id === ticketId);
+    const dish =
+      touch.kind === 'item'
+        ? ticket?.items?.find((it) => it.id === touch.itemId)?.product?.name
+        : null;
+    return dish
+      ? `No se guardó el cambio de «${dish}»`
+      : `No se guardó el cambio del ticket #${ticket?.daily_number ?? ticketId}`;
   }
 
   cancelTicket(ticket: KitchenTicket): void {
@@ -1699,6 +1757,8 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
   private runMutation(
     ticketId: number,
     obsFactory: () => import('rxjs').Observable<KitchenTicket>,
+    /** QUI-1396 — lo que se ve al tocar; sin él, se espera al servidor como siempre. */
+    touch?: KdsTouch,
   ): void {
     // ------------------------------------------------------------- QUI-651
     // GATE DE TURNO. Este es el embudo unico de TODAS las mutaciones de ticket
@@ -1719,9 +1779,12 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
       this.sessionGateOpen.set(true);
       return;
     }
+    // Doble toque: la primera petición ya va en camino.
+    if (this.mutatingIds().has(ticketId)) return;
     this.beginMutation(ticketId);
+    const forgetTouch = touch ? this.showTouch(ticketId, touch) : () => undefined;
     obsFactory()
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(finalize(forgetTouch), takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (confirmedTicket) => {
           if (confirmedTicket?.id !== ticketId) return;
@@ -1730,8 +1793,9 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
           this.printIfClaimed(confirmedTicket);
         },
         error: (err: unknown) => {
+          forgetTouch();
           this.finishMutation(ticketId);
-          this.onMutationError(err);
+          this.onMutationError(err, touch && this.touchErrorTitle(ticketId, touch));
         },
       });
   }
@@ -1750,7 +1814,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
    * puede marcar como entregado: el plato aún está pendiente…") instead of
    * the generic devMessage. Unknown errors fall back to a plain toast.
    */
-  private onMutationError(err: unknown): void {
+  private onMutationError(err: unknown, title?: string): void {
     const structured =
       typeof err === 'object' && err !== null
         ? (err as Partial<KitchenMutationError>)
@@ -1765,6 +1829,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
       });
       this.toastService.error(
         withApiErrorReference(userMessage, readApiErrorRequestId(err)),
+        title,
       );
       return;
     }
@@ -1774,6 +1839,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
         : (structured?.message ?? 'Error al actualizar el ticket');
     this.toastService.error(
       withApiErrorReference(message, readApiErrorRequestId(err)),
+      title,
     );
   }
 
@@ -1816,10 +1882,11 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
     this.clearMutationTimeout(ticketId);
     this.mutationTimeouts.set(
       ticketId,
-      setTimeout(
-        () => this.finishMutation(ticketId),
-        KdsBoardPageComponent.MUTATION_SSE_TIMEOUT_MS,
-      ),
+      setTimeout(() => {
+        this.finishMutation(ticketId);
+        // Sin respuesta a tiempo no se sigue mostrando algo sin confirmar.
+        this.pendingTouches.update((list) => list.filter((p) => p.ticketId !== ticketId));
+      }, KdsBoardPageComponent.MUTATION_SSE_TIMEOUT_MS),
     );
   }
 
@@ -1829,7 +1896,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
    * timeout y el handler de error.
    */
   private finishMutation(ticketId: number): void {
-    if (!this.mutationBaselines.has(ticketId) && !this.isMutating(ticketId)) {
+    if (!this.mutationBaselines.has(ticketId) && !this.mutatingIds().has(ticketId)) {
       return;
     }
     this.clearMutationTimeout(ticketId);

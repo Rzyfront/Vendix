@@ -48,6 +48,9 @@ describe('KdsBoardPageComponent · plato por plato', () => {
   let prompt: jasmine.Spy;
   let cancel: jasmine.Spy;
   let reconcile: jasmine.Spy;
+  let start: jasmine.Spy;
+  let markReady: jasmine.Spy;
+  let toastError: jasmine.Spy;
 
   const dish = (id: number, status: KitchenTicketItem['status']): KitchenTicketItem => ({
     id,
@@ -70,11 +73,15 @@ describe('KdsBoardPageComponent · plato por plato', () => {
     responses = [];
     canManageTickets.set(true);
     connectionState.set('open');
-    setItemReady = jasmine.createSpy('setItemReady').and.callFake(() => {
+    const respondLater = () => {
       const response = new Subject<KitchenTicket>();
       responses.push(response);
       return response;
-    });
+    };
+    setItemReady = jasmine.createSpy('setItemReady').and.callFake(respondLater);
+    start = jasmine.createSpy('start').and.callFake(respondLater);
+    markReady = jasmine.createSpy('markReady').and.callFake(respondLater);
+    toastError = jasmine.createSpy('error');
     confirm = jasmine.createSpy('confirm');
     prompt = jasmine.createSpy('prompt');
     cancel = jasmine.createSpy('cancel').and.callFake(() => new Subject<KitchenTicket>());
@@ -125,10 +132,10 @@ describe('KdsBoardPageComponent · plato por plato', () => {
           },
         },
         { provide: KdsVoiceService, useValue: voiceStub },
-        { provide: KitchenTicketsService, useValue: { setItemReady, cancel } },
+        { provide: KitchenTicketsService, useValue: { setItemReady, cancel, start, markReady } },
         {
           provide: ToastService,
-          useValue: { success: () => undefined, error: () => undefined },
+          useValue: { success: () => undefined, error: toastError },
         },
         { provide: DialogService, useValue: { confirm, prompt } },
         { provide: RecipesService, useValue: {} },
@@ -258,6 +265,73 @@ describe('KdsBoardPageComponent · plato por plato', () => {
     expect(page.modeLabel()).toBe('Reconectando…');
     connectionState.set('error');
     expect(page.modeLabel()).toBe('Sin conexión');
+  });
+
+  // QUI-1396 — el toque se ve de inmediato y se corrige si el servidor lo rechaza.
+  describe('el toque se ve al instante', () => {
+    const drawn = (page: KdsBoardPageComponent) =>
+      page.boardTickets().map((t) => [t.status, ...(t.items ?? []).map((it) => it.status)])[0];
+
+    it('un plato se ve listo antes de la respuesta y vuelve atrás con un aviso que dice cuál fue', () => {
+      const a = { ...dish(1, 'in_preparation'), product: { id: 301, name: 'Ajiaco' } } as KitchenTicketItem;
+      const page = board(ticket('in_preparation', [a, dish(2, 'in_preparation')]));
+
+      page.toggleTicketItem(a);
+      expect(drawn(page)).toEqual(['in_preparation', 'ready', 'in_preparation']);
+      // Lo confirmado no se toca: de ahí lee la voz.
+      expect(tickets()[0].items?.[0].status).toBe('in_preparation');
+
+      responses[0].error('Otra pantalla lo cambió');
+      expect(drawn(page)).toEqual(['in_preparation', 'in_preparation', 'in_preparation']);
+      const [message, title] = toastError.calls.mostRecent().args;
+      expect(message).toContain('Otra pantalla lo cambió');
+      expect(title).toBe('No se guardó el cambio de «Ajiaco»');
+    });
+
+    it('«Iniciar» y «Listo» mueven el ticket ya; el doble toque no lo pide dos veces', () => {
+      const pending = { ...ticket('pending', [dish(1, 'pending')]), daily_number: 23 };
+      const page = board(pending);
+      page.startTicket(pending);
+      page.startTicket(pending);
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(drawn(page)).toEqual(['in_preparation', 'in_preparation']);
+      expect(page.isMutating(1)).toBeTrue();
+
+      responses[0].error('falló');
+      expect(drawn(page)).toEqual(['pending', 'pending']);
+      expect(page.isMutating(1)).toBeFalse();
+      expect(toastError.calls.mostRecent().args[1]).toBe('No se guardó el cambio del ticket #23');
+
+      const cooking = ticket('in_preparation', [dish(1, 'in_preparation')]);
+      tickets.set([cooking]);
+      page.markTicketReady(cooking);
+      page.markTicketReady(cooking);
+      expect(markReady).toHaveBeenCalledTimes(1);
+      expect(drawn(page)).toEqual(['ready', 'ready']);
+    });
+
+    it('al confirmar queda lo que diga el servidor, no el toque', () => {
+      const a = dish(1, 'in_preparation');
+      const page = board(ticket('in_preparation', [a, dish(2, 'in_preparation')]));
+      page.toggleTicketItem(a);
+      const confirmed = ticket('in_preparation', [dish(1, 'ready'), dish(2, 'cancelled')]);
+      reconcile.and.callFake((next: KitchenTicket) => tickets.set([next]));
+      responses[0].next(confirmed);
+      responses[0].complete();
+      expect(page.boardTickets()[0]).toBe(confirmed);
+      expect(toastError).not.toHaveBeenCalled();
+    });
+
+    it('el último plato mueve el ticket y lo bloquea hasta que el servidor confirme', () => {
+      const b = dish(2, 'in_preparation');
+      const page = board(ticket('in_preparation', [dish(1, 'ready'), b]));
+      page.toggleTicketItem(b);
+      expect(drawn(page)).toEqual(['ready', 'ready', 'ready']);
+      expect(page.isMutating(1)).toBeTrue();
+      responses[0].error('falló');
+      expect(drawn(page)).toEqual(['in_preparation', 'ready', 'in_preparation']);
+      expect(page.isMutating(1)).toBeFalse();
+    });
   });
 
   it('sin turno abierto no envía nada y muestra el aviso', () => {
