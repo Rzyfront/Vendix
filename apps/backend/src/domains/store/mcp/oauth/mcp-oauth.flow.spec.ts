@@ -29,6 +29,7 @@ import { ApiKeyAuthService } from '../../integrations/api-keys/api-key-auth.serv
 import { StoreApiKeysService } from '../../integrations/api-keys/store-api-keys.service';
 import { SubscriptionGateConfig } from '../../subscriptions/config/subscription-gate.config';
 import { SubscriptionAccessService } from '../../subscriptions/services/subscription-access.service';
+import * as transport from '../../workflows/webhooks/webhook-transport';
 import { McpActivityService } from '../activity/mcp-activity.service';
 import { McpPrincipalService } from '../auth/mcp-principal.service';
 import { McpConnectionsService } from '../connections/mcp-connections.service';
@@ -305,6 +306,12 @@ describe('conectar una IA iniciando sesión', () => {
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
     });
 
+  /** Por qué se cerró, según el registro. */
+  const closedBy = () =>
+    audit.log.mock.calls
+      .filter(([entry]) => entry.action === 'MCP_CONNECTION_REVOKED')
+      .map(([entry]) => entry.newValues.by);
+
   /** Conexión completa, ya con su acceso. */
   async function connected(extra: object = {}) {
     const grant = await approve(extra);
@@ -339,6 +346,7 @@ describe('conectar una IA iniciando sesión', () => {
     const screen = await who.api(uid);
     expect(screen.data).toMatchObject({
       program: { name: 'ChatGPT', returns_to: 'chatgpt.com', known: true, local: false },
+      user: { name: 'Laura Gómez', email: 'laura@tienda.co' },
       stores: [
         { id: STORE_A, name: 'Tienda A' },
         { id: STORE_B, name: 'Tienda B' },
@@ -495,6 +503,34 @@ describe('conectar una IA iniciando sesión', () => {
       expect(response.headers.get('location')).toBeNull();
     });
 
+    it('una ficha publicada y válida conecta y renueva, sin registrarse', async () => {
+      const client_id = 'https://chatgpt.com/oauth/ficha.json';
+      const read = jest.spyOn(transport, 'outboundHttpTransport').mockResolvedValue({
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          client_id,
+          client_name: 'ChatGPT',
+          redirect_uris: [CALLBACK],
+          token_endpoint_auth_method: 'none',
+        }),
+        truncated: false,
+      });
+      const who = browser();
+      const { verifier, challenge } = pkce();
+      const uid = uidOf(await who.go(authorizeUrl(client_id, challenge)));
+      expect((await who.api(uid)).data.program).toMatchObject({ name: 'ChatGPT', known: true });
+      const { data } = await who.api(`${uid}/approve`, choice());
+      const back = new URL((await who.go(data.return_to)).headers.get('location') as string);
+      const code = back.searchParams.get('code') as string;
+      const { status, body } = await exchange({ code, verifier, client_id });
+      expect(status).toBe(200);
+      expect((await ask(body.access_token)).status).toBe(200);
+      expect((await refresh(body.refresh_token, client_id)).status).toBe(200);
+      expect(read).toHaveBeenCalledWith(expect.objectContaining({ method: 'GET', url: client_id }));
+      expect(world.rows.mcp_oauth_clients).toHaveLength(0);
+    });
+
     it('registrar sin parar desde una IP se frena', async () => {
       const statuses: number[] = [];
       for (let i = 0; i <= MCP_OAUTH_PER_MINUTE.register; i++) {
@@ -603,6 +639,7 @@ describe('conectar una IA iniciando sesión', () => {
       expect((await exchange(grant)).body.error).toBe('invalid_grant');
       expect((await ask(access)).status).toBe(401);
       expect(world.rows.store_api_keys[0].revoked_at).toBeInstanceOf(Date);
+      expect(closedBy()).toEqual(['reused']);
     });
 
     it('renueva; repetir una renovación vieja cierra la conexión', async () => {
@@ -615,6 +652,7 @@ describe('conectar una IA iniciando sesión', () => {
       for (const old of [access, second.body.access_token]) expect((await ask(old)).status).toBe(401);
       expect((await refresh(second.body.refresh_token, client_id)).status).toBe(400);
       expect(world.rows.store_api_keys[0].revoked_at).toBeInstanceOf(Date);
+      expect(closedBy()).toEqual(['reused']);
     });
 
     it('desconectar corta el acceso y la renovación en el siguiente intento', async () => {
@@ -643,6 +681,7 @@ describe('conectar una IA iniciando sesión', () => {
       });
       expect((await ask(access)).status).toBe(401);
       expect(world.rows.store_api_keys[0].revoked_at).toBeInstanceOf(Date);
+      expect(closedBy()).toEqual(['program']);
     });
 
     it('perder el permiso o apagar la tienda vale igual que con llave', async () => {

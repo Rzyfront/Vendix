@@ -46,8 +46,17 @@ export class McpAuthorizationService {
   async describe(uid: string, req: Request, res: Response) {
     const user_id = this.person();
     const request = await this.pending(uid, req, res);
+    const user = await this.prisma.users.findUnique({
+      where: { id: user_id },
+      select: { first_name: true, last_name: true, email: true },
+    });
     return {
       program: describeOauthClient(request.client_name, request.redirect_uri),
+      // La contraseña que vale es la de esta persona, no la de quien mira.
+      user: {
+        name: [user?.first_name, user?.last_name].filter(Boolean).join(' '),
+        email: user?.email ?? '',
+      },
       stores: (await this.storesOf(user_id)).map(({ id, name }) => ({ id, name })),
       consent: { version: MCP_CONSENT_VERSION, text: MCP_CONSENT_TEXT },
     };
@@ -98,7 +107,7 @@ export class McpAuthorizationService {
         return { return_to };
       } catch (error) {
         // Sin permiso entregado, la conexión no puede quedar abierta.
-        await this.store.closeGrant(grant_id, now);
+        await this.store.closeGrant(grant_id, 'unfinished', now);
         throw error;
       }
     });

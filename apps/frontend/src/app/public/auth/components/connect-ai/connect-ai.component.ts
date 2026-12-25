@@ -6,6 +6,7 @@ import { Title } from '@angular/platform-browser';
 import { ActivatedRoute, Router } from '@angular/router';
 import { Observable } from 'rxjs';
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
+import { SessionService } from '../../../../core/services/session.service';
 import { forgetAiConnect, rememberAiConnect } from '../../../../core/utils/ai-connect-intent';
 import { parseApiError } from '../../../../core/utils/parse-api-error';
 import { AlertBannerComponent } from '../../../../shared/components/alert-banner/alert-banner.component';
@@ -58,6 +59,26 @@ const EXPIRY_OPTIONS = [
 
         @if (request(); as request) {
           <app-card shadow="md" overflow="visible">
+            <div
+              class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 mb-5 text-sm text-[var(--color-text-secondary)]"
+            >
+              <p class="min-w-0 break-words">
+                Entraste como
+                <strong class="text-[var(--color-text-primary)]">{{
+                  request.user.name || request.user.email
+                }}</strong>
+                @if (request.user.name && request.user.email) {
+                  <span class="block text-xs break-all">{{ request.user.email }}</span>
+                }
+              </p>
+              <app-button
+                variant="ghost"
+                size="sm"
+                [disabled]="busy()"
+                (clicked)="switchAccount()"
+                >Usar otra cuenta</app-button
+              >
+            </div>
             @if (request.stores.length === 0) {
               <p class="text-sm text-[var(--color-text-secondary)] mb-4">
                 No tienes tiendas con esta conexión encendida. Enciéndela en
@@ -180,6 +201,7 @@ const EXPIRY_OPTIONS = [
 export class ConnectAiComponent {
   private readonly service = inject(ConnectAiService);
   private readonly auth = inject(AuthFacade);
+  private readonly session = inject(SessionService);
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
   private readonly window = inject(DOCUMENT).defaultView;
@@ -237,13 +259,15 @@ export class ConnectAiComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (request) => {
-          forgetAiConnect();
           if (request.stores.length === 1) {
             this.form.controls.store_id.setValue(request.stores[0].id);
           }
           this.request.set(request);
         },
-        error: (error) => this.fail(error),
+        error: (error) => {
+          if (error?.status !== 401) forgetAiConnect();
+          this.fail(error);
+        },
       });
   }
 
@@ -267,14 +291,27 @@ export class ConnectAiComponent {
     this.leave(this.service.deny(this.uid));
   }
 
+  /** Cierra esta sesión; al iniciar la otra se vuelve a esta solicitud. */
+  switchAccount(): void {
+    if (this.busy()) return;
+    this.busy.set(true);
+    rememberAiConnect(this.uid);
+    this.session.terminateSession('explicit', '/auth/login');
+  }
+
   /** Vuelve al programa; el botón sigue ocupado hasta que la página cambia. */
   private leave(decision: Observable<string>): void {
     if (this.busy()) return;
     this.busy.set(true);
     this.error.set(null);
     decision.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: (url) => this.go(url),
+      next: (url) => {
+        forgetAiConnect();
+        this.go(url);
+      },
       error: (error) => {
+        // Venció o ya se respondió. Con otro error, la solicitud sigue viva.
+        if (error?.status === 410) forgetAiConnect();
         this.busy.set(false);
         this.form.controls.password.reset();
         this.fail(error);
@@ -291,7 +328,6 @@ export class ConnectAiComponent {
   }
 
   private fail(error: unknown): void {
-    if ((error as { status?: number } | null)?.status !== 401) forgetAiConnect();
     this.error.set(parseApiError(error).userMessage);
   }
 }

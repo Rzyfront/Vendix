@@ -15,6 +15,9 @@ export type OauthRecord = Record<string, unknown> & {
   grantId?: string;
 };
 
+/** `program`: lo pidió el programa. `reused`: repitió un código o una renovación. */
+export type GrantCloseReason = 'program' | 'reused';
+
 export interface OauthStorage {
   save(kind: string, id: string, payload: OauthRecord, ttlSeconds: number): Promise<void>;
   find(kind: string, id: string): Promise<OauthRecord | undefined>;
@@ -22,7 +25,7 @@ export interface OauthStorage {
   consume(kind: string, id: string): Promise<boolean>;
   remove(kind: string, id: string): Promise<void>;
   removeOfGrant(kind: string, grantId: string): Promise<void>;
-  closeGrant(grantId: string): Promise<void>;
+  closeGrant(grantId: string, by: GrantCloseReason): Promise<void>;
   saveClient(clientId: string, metadata: OauthRecord): Promise<void>;
   findClient(clientId: string): Promise<OauthRecord | undefined>;
 }
@@ -362,6 +365,10 @@ function publicMetadata(
   };
 }
 
+/** Al pedir un acceso, la librería solo cierra el permiso si algo se repitió. */
+const closeReason = (): GrantCloseReason =>
+  Provider.ctx?.oidc.route === 'token' ? 'reused' : 'program';
+
 function adapterOf(kind: string, storage: OauthStorage): Adapter {
   const unsupported = () => Promise.resolve(undefined);
   // Sin sesión propia: la única que cuenta es la de Vendix.
@@ -391,7 +398,9 @@ function adapterOf(kind: string, storage: OauthStorage): Adapter {
     },
     destroy: (id) => {
       if (!stored) return Promise.resolve();
-      return kind === 'Grant' ? storage.closeGrant(id) : storage.remove(kind, id);
+      return kind === 'Grant'
+        ? storage.closeGrant(id, closeReason())
+        : storage.remove(kind, id);
     },
     revokeByGrantId: (grantId) => storage.removeOfGrant(kind, grantId),
     findByUid: unsupported,

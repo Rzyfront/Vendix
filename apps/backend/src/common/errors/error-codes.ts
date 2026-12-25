@@ -7427,7 +7427,7 @@ export const ErrorCodes = {
   MCP_CONNECTION_LIMIT_USER: {
     code: 'MCP_CONNECTION_LIMIT_USER',
     httpStatus: 409,
-    devMessage: 'Ya tienes 5 conexiones activas en esta tienda. Desconecta una para crear otra.',
+    devMessage: 'Ya tienes 5 conexiones activas en esta tienda. Desconecta una en Conectores › Inteligencia artificial (MCP) para crear otra.',
   },
   MCP_CONNECTION_LIMIT_STORE: {
     code: 'MCP_CONNECTION_LIMIT_STORE',

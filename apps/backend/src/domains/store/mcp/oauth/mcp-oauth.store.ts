@@ -4,7 +4,11 @@ import { Prisma, store_api_keys } from '@prisma/client';
 import { AuditResource, AuditService } from '@common/audit/audit.service';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { hashApiKey } from '../../integrations/api-keys/api-key.util';
-import type { OauthRecord, OauthStorage } from '../protocol/oauth-engine.adapter';
+import type {
+  GrantCloseReason,
+  OauthRecord,
+  OauthStorage,
+} from '../protocol/oauth-engine.adapter';
 
 const DAY_MS = 86_400_000;
 /** Un programa que se registró y nunca conectó a nadie. */
@@ -92,8 +96,12 @@ export class McpOauthStore implements OauthStorage {
     await this.prisma.mcp_oauth_records.deleteMany({ where: { kind, grant_id } });
   }
 
-  /** El programa se desconectó solo, o alguien repitió un código ya usado. */
-  async closeGrant(grant_id: string, now = new Date()): Promise<void> {
+  /** El registro dice por qué se cerró: la persona no lo pidió. */
+  async closeGrant(
+    grant_id: string,
+    by: GrantCloseReason | 'unfinished',
+    now = new Date(),
+  ): Promise<void> {
     const row = await this.prisma.store_api_keys.findUnique({
       where: { oauth_grant_id: grant_id },
     });
@@ -109,7 +117,7 @@ export class McpOauthStore implements OauthStorage {
         action: 'MCP_CONNECTION_REVOKED',
         resource: AuditResource.SETTINGS,
         resourceId: row.id,
-        newValues: { name: row.name, by: 'program' },
+        newValues: { name: row.name, by },
       });
     }
     await this.prisma.mcp_oauth_records.deleteMany({ where: { grant_id } });

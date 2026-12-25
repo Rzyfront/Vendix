@@ -2,6 +2,7 @@ import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, convertToParamMap, provideRouter } from '@angular/router';
 import { of, throwError } from 'rxjs';
+import { SessionService } from '../../../../core/services/session.service';
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
 import {
   forgetAiConnect,
@@ -18,6 +19,7 @@ import { AiConnectRequest, ConnectAiService } from './connect-ai.service';
  */
 const REQUEST: AiConnectRequest = {
   program: { name: 'ChatGPT', returns_to: 'chatgpt.com', local: false, known: true },
+  user: { name: 'Laura Gómez', email: 'laura@tienda.co' },
   stores: [
     { id: 10, name: 'Tienda A' },
     { id: 20, name: 'Tienda B' },
@@ -28,12 +30,14 @@ const REQUEST: AiConnectRequest = {
 describe('conectar una IA', () => {
   let service: jasmine.SpyObj<ConnectAiService>;
   let loggedIn: ReturnType<typeof signal<boolean>>;
+  let terminateSession: jasmine.Spy;
   let navigate: jasmine.Spy;
   let left: string[];
   let sameWindow: jasmine.Spy;
 
   beforeEach(() => {
     left = [];
+    terminateSession = jasmine.createSpy('terminateSession');
     loggedIn = signal(true);
     service = jasmine.createSpyObj('ConnectAiService', ['load', 'approve', 'deny']);
     service.load.and.returnValue(of(REQUEST));
@@ -44,6 +48,7 @@ describe('conectar una IA', () => {
         provideRouter([]),
         { provide: ConnectAiService, useValue: service },
         { provide: CurrencyFormatService, useValue: {} },
+        { provide: SessionService, useValue: { terminateSession } },
         { provide: AuthFacade, useValue: { isAuthenticated: loggedIn } },
         {
           provide: ActivatedRoute,
@@ -76,6 +81,34 @@ describe('conectar una IA', () => {
     expect(text()).toContain('Autorizo la consulta.');
     expect(text()).not.toContain('no reconoce');
     expect(page.form.controls.personal_data.value).toBeFalse();
+  });
+
+  it('dice con qué usuario se autoriza y deja usar otra cuenta sin perder la solicitud', async () => {
+    const { text, page } = await open();
+    expect(text()).toContain('Entraste como');
+    expect(text()).toContain('Laura Gómez');
+    expect(text()).toContain('laura@tienda.co');
+    page.switchAccount();
+    expect(terminateSession).toHaveBeenCalledOnceWith('explicit', '/auth/login');
+    expect(service.deny).not.toHaveBeenCalled();
+    expect(takeAiConnectRoute()).toBe('/auth/conectar-ia/abc');
+  });
+
+  it('la solicitud se recuerda hasta que se decide o vence', async () => {
+    service.approve.and.returnValue(throwError(() => ({ status: 401 })));
+    const { page } = await open();
+    page.form.patchValue({ store_id: 10, password: 'clave', accepted: true });
+    page.approve();
+    expect(takeAiConnectRoute()).toBe('/auth/conectar-ia/abc');
+    rememberAiConnect('abc');
+    service.approve.and.returnValue(throwError(() => ({ status: 410 })));
+    page.form.patchValue({ password: 'clave' });
+    page.approve();
+    expect(takeAiConnectRoute()).toBeNull();
+    rememberAiConnect('abc');
+    page.cancel();
+    expect(left).toEqual(['https://api.test/cancelar']);
+    expect(takeAiConnectRoute()).toBeNull();
   });
 
   it('avisa cuando no reconoce el programa', async () => {

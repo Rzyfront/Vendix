@@ -12,6 +12,7 @@ import { ManifestService } from '../../services/manifest.service';
 import { NavigationService } from '../../services/navigation.service';
 import { OnboardingWizardService } from '../../services/onboarding-wizard.service';
 import { PlanIntentRedirectService } from '../../services/plan-intent-redirect.service';
+import { ReadingPreferencesService } from '../../services/reading-preferences.service';
 import { ThemeService } from '../../services/theme.service';
 import { TokenRefreshTimerService } from '../../services/token-refresh-timer.service';
 import { UiScaleService } from '../../services/ui-scale.service';
@@ -64,6 +65,7 @@ describe('AuthEffects — volver a conectar la IA después de iniciar sesión', 
         },
         { provide: ThemeService, useValue: {} },
         { provide: UiScaleService, useValue: {} },
+        { provide: ReadingPreferencesService, useValue: {} },
         { provide: ManifestService, useValue: {} },
         { provide: OnboardingWizardService, useValue: {} },
         { provide: TokenRefreshTimerService, useValue: { startTimer: () => undefined } },

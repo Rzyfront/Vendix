@@ -10,6 +10,8 @@ export interface AiConnectRequest {
     local: boolean;
     known: boolean;
   };
+  /** Persona de la sesión abierta: autoriza ella, con su contraseña. */
+  user: { name: string; email: string };
   stores: { id: number; name: string }[];
   consent: { version: string; text: string };
 }
