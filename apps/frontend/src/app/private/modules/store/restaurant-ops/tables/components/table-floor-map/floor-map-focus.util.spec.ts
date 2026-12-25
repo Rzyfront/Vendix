@@ -1,0 +1,157 @@
+import { focusFloorPart, type FloorDirection, type FloorPoint, wholeFloorZoom } from './floor-map-focus.util';
+import { FLOOR_CARD, FLOOR_FOCUS } from './floor-map-motion.util';
+import type { FloorView } from './floor-map-travel.util';
+
+describe('floor-map-focus.util (QUI-1391)', () => {
+  const size = { width: 1000, height: 600 };
+  const DIRECTIONS: FloorDirection[] = ['up', 'down', 'left', 'right'];
+
+  const grid = (cols: number, rows: number, x0 = 0, y0 = 0): FloorPoint[] =>
+    Array.from({ length: cols * rows }, (_, i) => ({
+      x: x0 + 108 + (i % cols) * 250,
+      y: y0 + 86 + Math.floor(i / cols) * 202,
+    }));
+  const whole = (tables: FloorPoint[]): FloorView => {
+    const zoom = wholeFloorZoom(tables, size);
+    const mid = (at: number[]) => (Math.min(...at) + Math.max(...at)) / 2;
+    return {
+      x: size.width / 2 - mid(tables.map((t) => t.x)) * zoom,
+      y: size.height / 2 - mid(tables.map((t) => t.y)) * zoom,
+      zoom,
+    };
+  };
+  const press = (tables: FloorPoint[], from: FloorView, ...keys: FloorDirection[]): FloorView =>
+    keys.reduce((view, key) => focusFloorPart(tables, view, size, key)!, from);
+  const visible = (tables: FloorPoint[], v: FloorView): FloorPoint[] =>
+    tables.filter((t) => {
+      const x = t.x * v.zoom + v.x;
+      const y = t.y * v.zoom + v.y;
+      const w = (FLOOR_CARD.width / 2) * v.zoom - 1;
+      const h = (FLOOR_CARD.height / 2) * v.zoom - 1;
+      return x - w >= 0 && x + w <= size.width && y - h >= 0 && y + h <= size.height;
+    });
+  const center = (v: FloorView) => ({ x: (size.width / 2 - v.x) / v.zoom, y: (size.height / 2 - v.y) / v.zoom });
+
+  const ROOMS: Record<string, FloorPoint[]> = {
+    'una mesa': grid(1, 1),
+    'una fila': grid(12, 1),
+    'una columna': grid(1, 9),
+    'muy ancho': grid(14, 2),
+    'muy alto': grid(2, 12),
+    'cien mesas': grid(10, 10),
+    'dos por dos': grid(2, 2),
+    'en L': [...grid(3, 6), ...grid(6, 2, 750, 808)],
+    'dos grupos lejanos': [...grid(3, 2), ...grid(2, 2, 5000, 4000)],
+    'en escalera': Array.from({ length: 12 }, (_, i) => ({ x: 108 + i * 90, y: 86 + i * 70 })),
+    'fila algo torcida': Array.from({ length: 6 }, (_, i) => ({ x: 108 + i * 250, y: 86 + (i % 3) * 12 })),
+  };
+
+  for (const [name, tables] of Object.entries(ROOMS)) {
+    it(`${name}: desde el plano completo cada flecha acerca de verdad, hacia su lado`, () => {
+      const start = whole(tables);
+      const from = center(start);
+      for (const key of DIRECTIONS) {
+        const to = press(tables, start, key);
+        expect(to.zoom).withContext(key).toBeGreaterThanOrEqual(start.zoom * FLOOR_FOCUS.firstStep - 1e-9);
+        const at = center(to);
+        const ahead = { up: from.y - at.y, down: at.y - from.y, left: from.x - at.x, right: at.x - from.x }[key];
+        expect(ahead).withContext(key).toBeGreaterThanOrEqual(-1);
+      }
+    });
+
+    it(`${name}: cualquier recorrido deja mesas completas a la vista y no se acerca de más`, () => {
+      const max = Math.max(FLOOR_FOCUS.maxZoom, whole(tables).zoom * FLOOR_FOCUS.firstStep);
+      let seed = 7;
+      let view = whole(tables);
+      for (let i = 0; i < 300; i++) {
+        seed = (seed * 16807) % 2147483647;
+        view = press(tables, view, DIRECTIONS[seed % 4]);
+        expect(visible(tables, view).length).withContext(`paso ${i}`).toBeGreaterThan(0);
+        expect(view.zoom).toBeLessThanOrEqual(max + 1e-9);
+      }
+    });
+
+    it(`${name}: repetir una flecha llega al borde y ahí se queda`, () => {
+      for (const key of DIRECTIONS) {
+        const end = press(tables, whole(tables), ...Array<FloorDirection>(40).fill(key));
+        const again = press(tables, end, key);
+        expect(again.zoom).withContext(key).toBeCloseTo(end.zoom, 6);
+        expect(again.x).withContext(key).toBeCloseTo(end.x, 3);
+        expect(again.y).withContext(key).toBeCloseTo(end.y, 3);
+      }
+    });
+  }
+
+  it('arriba y luego abajo pasa de una mitad a la otra con el mismo acercamiento', () => {
+    const tables = grid(4, 6);
+    const up = press(tables, whole(tables), 'up');
+    const seenUp = visible(tables, up);
+    for (const t of tables.slice(0, 12)) expect(seenUp).toContain(t);
+    const down = press(tables, up, 'down');
+    const seenDown = visible(tables, down);
+    for (const t of tables.slice(12)) expect(seenDown).toContain(t);
+    expect(down.zoom).toBe(up.zoom);
+    expect(press(tables, down, 'up').y).toBeCloseTo(up.y, 3);
+  });
+
+  it('arriba y luego derecha enfoca la esquina superior derecha', () => {
+    const tables = grid(10, 10);
+    const view = press(tables, whole(tables), 'up', 'right');
+    const seen = visible(tables, view);
+    for (const t of tables.filter((_, i) => i < 50 && i % 10 >= 5)) expect(seen).toContain(t);
+    const at = center(view);
+    expect(at.x).toBeCloseTo(108 + 7 * 250, 3);
+    expect(at.y).toBeCloseTo(86 + 2 * 202, 3);
+  });
+
+  it('en un salón muy ancho, arriba centra la fila de arriba y conserva el centro a lo ancho', () => {
+    const tables = grid(14, 2);
+    const start = whole(tables);
+    const at = center(press(tables, start, 'up'));
+    expect(at.y).toBeCloseTo(86, 3);
+    expect(at.x).toBeCloseTo(center(start).x, 3);
+    expect(center(press(tables, start, 'up', 'down')).y).toBeCloseTo(288, 3);
+  });
+
+  it('en un salón en L, la esquina sale de las mesas de esa franja', () => {
+    const tables = ROOMS['en L'];
+    const at = center(press(tables, whole(tables), 'up', 'right'));
+    expect(at.y).toBeLessThan(700);
+    expect(at.x).toBeLessThan(750);
+  });
+
+  it('repetir la flecha en el borde acerca un paso, hasta el tope', () => {
+    const tables = grid(10, 10);
+    const one = press(tables, whole(tables), 'up');
+    const two = press(tables, one, 'up');
+    expect(two.zoom).toBeCloseTo(one.zoom * FLOOR_FOCUS.nextStep, 6);
+    expect(press(tables, two, 'up', 'up', 'up', 'up').zoom).toBe(FLOOR_FOCUS.maxZoom);
+  });
+
+  it('con una sola fila, arriba y abajo no siguen acercando; a los lados sí la recorre', () => {
+    const tables = grid(12, 1);
+    const up = press(tables, whole(tables), 'up');
+    expect(press(tables, up, 'down')).toEqual(up);
+    expect(center(press(tables, up, 'right')).x).toBeGreaterThan(center(up).x);
+  });
+
+  it('parte por las mesas y no por el espacio vacío, sin separar una fila torcida', () => {
+    const far = [...grid(4, 3), { x: 400, y: 9000 }];
+    expect(visible(far, press(far, whole(far), 'down'))).toEqual([far[12]]);
+    expect(visible(far, press(far, whole(far), 'up')).length).toBe(12);
+    const row = ROOMS['fila algo torcida'];
+    expect(center(press(row, whole(row), 'up')).y).toBeCloseTo(98, 3);
+  });
+
+  it('un acercamiento hecho a mano se conserva al pasar de parte', () => {
+    const tables = grid(10, 10);
+    const manual = { x: -100, y: -100, zoom: 2 };
+    const to = press(tables, manual, 'right');
+    expect(to.zoom).toBe(2);
+    expect(center(to).x).toBeGreaterThan(center(manual).x);
+  });
+
+  it('sin mesas no hay nada que enfocar', () => {
+    expect(focusFloorPart([], { x: 0, y: 0, zoom: 1 }, size, 'up')).toBeNull();
+  });
+});

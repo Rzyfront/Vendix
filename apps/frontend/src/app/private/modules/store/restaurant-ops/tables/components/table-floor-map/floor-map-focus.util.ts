@@ -1,0 +1,179 @@
+/** QUI-1391 — qué parte del salón enfoca cada flecha. Funciones puras. */
+
+import { FLOOR_CARD, FLOOR_FIT, FLOOR_FOCUS } from './floor-map-motion.util';
+import type { FloorView } from './floor-map-travel.util';
+
+export type FloorDirection = 'up' | 'down' | 'left' | 'right';
+
+/** Centro de una mesa en el plano dibujado, sin acercamiento. */
+export interface FloorPoint {
+  x: number;
+  y: number;
+}
+
+export interface FloorSize {
+  width: number;
+  height: number;
+}
+
+type Axis = 'x' | 'y';
+
+const CARD: Record<Axis, number> = { x: FLOOR_CARD.width, y: FLOOR_CARD.height };
+/** Margen de redondeo, en medidas del plano. */
+const EPSILON = 1;
+
+const spanOf = (tables: readonly FloorPoint[], axis: Axis): number => {
+  const at = tables.map((t) => t[axis]);
+  return Math.max(...at) - Math.min(...at) + CARD[axis];
+};
+
+const middleOf = (tables: readonly FloorPoint[], axis: Axis): number => {
+  const at = tables.map((t) => t[axis]);
+  return (Math.max(...at) + Math.min(...at)) / 2;
+};
+
+const roomOf = (size: FloorSize, axis: Axis): number =>
+  Math.max(1, axis === 'x' ? size.width - FLOOR_FIT.paddingX * 2 : size.height - FLOOR_FIT.paddingY * 2);
+
+/** Acercamiento con el que esas mesas caben completas, sin tope. */
+const fitOf = (tables: readonly FloorPoint[], size: FloorSize): number =>
+  Math.min(roomOf(size, 'x') / spanOf(tables, 'x'), roomOf(size, 'y') / spanOf(tables, 'y'));
+
+/** Acercamiento del plano completo, el mismo de «Encuadrar». */
+export function wholeFloorZoom(tables: readonly FloorPoint[], size: FloorSize): number {
+  return Math.max(FLOOR_FIT.minZoom, Math.min(1, fitOf(tables, size)));
+}
+
+/**
+ * Dónde partir las mesas ya ordenadas: donde las dos partes ocupan menos, sin
+ * contar el vacío entre ellas. No separa mesas de una misma fila algo torcida.
+ */
+function cutOf(sorted: readonly FloorPoint[], axis: Axis): number | null {
+  const last = sorted.length - 1;
+  const best = (minGap: number): number | null => {
+    let cut: number | null = null;
+    let size = Infinity;
+    let uneven = Infinity;
+    for (let i = 1; i <= last; i++) {
+      if (sorted[i][axis] - sorted[i - 1][axis] < minGap) continue;
+      const larger = Math.max(
+        sorted[i - 1][axis] - sorted[0][axis],
+        sorted[last][axis] - sorted[i][axis],
+      );
+      const difference = Math.abs(sorted.length - 2 * i);
+      if (larger < size - EPSILON || (larger < size + EPSILON && difference < uneven)) {
+        cut = i;
+        size = larger;
+        uneven = difference;
+      }
+    }
+    return cut;
+  };
+  // Mesas en escalera, sin filas claras: se parte igual si ocupan más de dos.
+  return best(CARD[axis] / 2) ?? (spanOf(sorted, axis) > CARD[axis] * 2 ? best(EPSILON) : null);
+}
+
+/**
+ * Partes del salón en un eje, en orden: primero mitades y, si una mitad no cabe
+ * en `reach`, mitades de ella.
+ */
+function partsOf(tables: readonly FloorPoint[], axis: Axis, reach: number): FloorPoint[][] {
+  const sorted = [...tables].sort((a, b) => a[axis] - b[axis]);
+  const split = (part: FloorPoint[], force: boolean): FloorPoint[][] => {
+    if (!force && spanOf(part, axis) <= reach + EPSILON) return [part];
+    const cut = cutOf(part, axis);
+    return cut === null ? [part] : [...split(part.slice(0, cut), false), ...split(part.slice(cut), false)];
+  };
+  return split(sorted, true);
+}
+
+/** Mesas que se ven completas en un eje con el centro de la vista en `center`. */
+const visibleAround = (tables: readonly FloorPoint[], axis: Axis, center: number, reach: number): FloorPoint[] =>
+  tables.filter((t) => Math.abs(t[axis] - center) + CARD[axis] / 2 <= reach / 2 + EPSILON);
+
+/**
+ * Vista a la que lleva una flecha, a partir de lo que se está viendo.
+ *
+ *  - Plano completo: acerca a esa mitad, siempre de forma notoria.
+ *  - Ya acercado: pasa a la parte siguiente con el mismo acercamiento. Si en ese
+ *    eje aún no se había elegido lado, ajusta el acercamiento a la esquina.
+ *  - En el borde: un paso más cerca, hasta un tamaño cómodo.
+ *
+ * El otro eje conserva su centro, siempre sobre mesas. `null` si no hay mesas.
+ */
+export function focusFloorPart(
+  tables: readonly FloorPoint[],
+  view: FloorView,
+  size: FloorSize,
+  direction: FloorDirection,
+): FloorView | null {
+  if (tables.length === 0) return null;
+  const axis: Axis = direction === 'left' || direction === 'right' ? 'x' : 'y';
+  const cross: Axis = axis === 'x' ? 'y' : 'x';
+  const forward = direction === 'right' || direction === 'down';
+  const reach = (on: Axis, zoom: number): number => roomOf(size, on) / zoom;
+  const last = (parts: FloorPoint[][]): FloorPoint[] => parts[forward ? parts.length - 1 : 0];
+  const whole = wholeFloorZoom(tables, size);
+  const closest = Math.max(FLOOR_FOCUS.maxZoom, whole * FLOOR_FOCUS.firstStep);
+
+  const lookAt = (part: readonly FloorPoint[], zoom: number, keep: number): FloorView => {
+    let shown = part;
+    if (spanOf(part, cross) > reach(cross, zoom) + EPSILON) {
+      shown = visibleAround(part, cross, keep, reach(cross, zoom));
+      if (shown.length === 0) {
+        const nearest = part.reduce((a, b) => (Math.abs(b[cross] - keep) < Math.abs(a[cross] - keep) ? b : a));
+        shown = [nearest, ...visibleAround(part, cross, nearest[cross], reach(cross, zoom))];
+      }
+    }
+    const at = { [axis]: middleOf(part, axis), [cross]: middleOf(shown, cross) } as Record<Axis, number>;
+    return { x: size.width / 2 - at.x * zoom, y: size.height / 2 - at.y * zoom, zoom };
+  };
+
+  if (view.zoom <= whole * FLOOR_FOCUS.wholeMargin) {
+    const halves = partsOf(tables, axis, Infinity);
+    const fit = Math.min(...halves.map((half) => fitOf(half, size)));
+    const zoom = Math.min(closest, Math.max(whole * FLOOR_FOCUS.firstStep, fit));
+    return lookAt(last(partsOf(tables, axis, reach(axis, zoom))), zoom, middleOf(tables, cross));
+  }
+
+  const center: Record<Axis, number> = {
+    x: (size.width / 2 - view.x) / view.zoom,
+    y: (size.height / 2 - view.y) / view.zoom,
+  };
+  const slack = CARD[axis] * 0.4;
+  const isAhead = (part: readonly FloorPoint[]): boolean =>
+    (middleOf(part, axis) - center[axis]) * (forward ? 1 : -1) > slack;
+  const nextOf = (set: readonly FloorPoint[]): FloorPoint[] | undefined => {
+    const parts = partsOf(set, axis, reach(axis, view.zoom));
+    return (forward ? parts : parts.reverse()).find(isAhead);
+  };
+
+  // Las mesas de la franja que se está viendo: arriba y luego derecha es la
+  // esquina de arriba a la derecha, aunque abajo haya otras más a la derecha.
+  const visible = visibleAround(tables, cross, center[cross], reach(cross, view.zoom));
+  const band =
+    partsOf(tables, cross, reach(cross, view.zoom)).find(
+      (part) => Math.abs(middleOf(part, cross) - center[cross]) <= CARD[cross] * 0.1,
+    ) ?? (visible.length > 0 ? visible : tables);
+
+  const next = nextOf(band);
+  if (next) {
+    const halves = partsOf(band, axis, Infinity);
+    const undecided =
+      halves.length === 2 &&
+      halves.every((half) => spanOf(half, axis) <= reach(axis, view.zoom) + EPSILON) &&
+      middleOf(halves[0], axis) < center[axis] - slack &&
+      middleOf(halves[1], axis) > center[axis] + slack;
+    if (!undecided) return lookAt(next, view.zoom, center[cross]);
+    const fit = Math.min(closest, ...halves.map((half) => fitOf(half, size)));
+    return lookAt(last(halves), Math.max(view.zoom, fit), center[cross]);
+  }
+
+  const beyond = nextOf(tables);
+  if (beyond) return lookAt(beyond, view.zoom, center[cross]);
+
+  // Con una sola fila no hay otro lado que acercar: se queda donde está.
+  const hasSides = partsOf(tables, axis, Infinity).length > 1;
+  const zoom = hasSides ? Math.max(view.zoom, Math.min(closest, view.zoom * FLOOR_FOCUS.nextStep)) : view.zoom;
+  return lookAt(last(partsOf(band, axis, reach(axis, zoom))), zoom, center[cross]);
+}

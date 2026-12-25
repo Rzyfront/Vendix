@@ -41,6 +41,7 @@ import {
   FLOOR_CARD,
   FLOOR_DETAIL,
   FLOOR_DRAW_SCALE,
+  FLOOR_FIT,
   FLOOR_MOTION,
   FloorBounds,
   FloorDetail,
@@ -49,6 +50,9 @@ import {
   releaseVelocity,
   wheelZoomFactor,
 } from './floor-map-motion.util';
+import { focusFloorPart } from './floor-map-focus.util';
+import { FLOOR_ARROWS, floorOwnsKey } from './floor-map-keyboard.util';
+import { FloorTravel, type FloorView, sameView } from './floor-map-travel.util';
 
 /** Lo que se lee en la mesa; no depende de su posición. */
 interface TableCellInfo {
@@ -119,12 +123,9 @@ const TABLE_H = 116;
 const GRID_GAP = 24;
 const AUTO_COLS = 5;
 const MOVE_THRESHOLD = 5;
-const ZOOM_MIN = 0.15;
+const ZOOM_MIN = FLOOR_FIT.minZoom;
 const ZOOM_MAX = 2.5;
 const ZOOM_STEP = 0.15;
-/** Aire al encuadrar; arriba y abajo cabe la barra de acercamiento. */
-const FIT_PADDING_X = 20;
-const FIT_PADDING_Y = 44;
 /** Mesa sin cuenta: lo que se lee en grande y su ícono. */
 const EMPTY_HEADLINE: Record<TableStatus, string> = {
   available: 'Libre',
@@ -167,6 +168,9 @@ function peopleOf(guests: number | null, capacity: number | null): string | null
  *    emite `tableMoved` con enteros.
  *  - Pinch (dos punteros táctiles) y rueda del mouse: zoom centrado en
  *    el cursor (ajustando pan para mantener el punto bajo el cursor).
+ *
+ *  - Teclado: las flechas enfocan esa parte de las mesas y Escape vuelve al
+ *    plano completo (`focusFloorPart`), solo con el plano a la vista.
  *
  * Detalle: según el acercamiento la mesa muestra más o menos datos
  * (`FLOOR_DETAIL`). Al soltar el mapa sigue un poco por impulso; todo lo
@@ -247,7 +251,7 @@ export class TableFloorMapComponent {
   readonly viewport = viewChild<ElementRef<HTMLElement>>('viewport');
   private readonly layer = viewChild<ElementRef<HTMLElement>>('layer');
 
-  /** Transform del lienzo. */
+  /** Transform del lienzo. Durante un viaje ya guardan el destino. */
   readonly panX = signal(0);
   readonly panY = signal(0);
   readonly zoom = signal(1);
@@ -292,6 +296,8 @@ export class TableFloorMapComponent {
   /** Últimos puntos del arrastre del mapa, para medir el impulso al soltar. */
   private panSamples: PanSample[] = [];
   private glideFrame: number | null = null;
+  private readonly travel = new FloorTravel();
+  private travelFrame: number | null = null;
   private wheelTimer: ReturnType<typeof setTimeout> | null = null;
   /** Estado del pinch (distancia base + zoom base). */
   private pinchBaseDistance = 0;
@@ -322,11 +328,18 @@ export class TableFloorMapComponent {
     // revisar la plantilla de cada mesa.
     effect(() => {
       const layer = this.layer()?.nativeElement;
-      if (!layer) return;
-      layer.style.transform = `translate(${this.panX()}px, ${this.panY()}px) scale(${this.zoom()})`;
+      const view = this.view();
+      // En pleno viaje lo pinta cada cuadro, no la plantilla.
+      if (layer) this.paint(layer, this.travel.active ? this.travel.current() : view);
     });
 
+    // Directo y no en la plantilla: escribir en otra parte de la pantalla no
+    // vuelve a revisar las mesas.
+    const onKeydown = (ev: KeyboardEvent): void => this.onKeydown(ev);
+    document.addEventListener('keydown', onKeydown);
+
     this.destroyRef.onDestroy(() => {
+      document.removeEventListener('keydown', onKeydown);
       this.stopMotion();
       if (this.callingTimer != null) clearTimeout(this.callingTimer);
       if (this.pendingFitFrame != null) cancelAnimationFrame(this.pendingFitFrame);
@@ -363,7 +376,12 @@ export class TableFloorMapComponent {
           this.openView();
         } else if (list.length > 0 && this.pointers.size === 0) {
           // Al pasar a «Mis mesas» la vista no se queda en un lugar vacío.
-          this.movePan(this.panX(), this.panY());
+          const view = this.clampView(this.view());
+          if (!sameView(view, this.view())) {
+            // En pleno viaje cambia de rumbo en vez de saltar.
+            if (this.travel.active) this.travelTo(view);
+            else this.setView(view);
+          }
         }
       });
     });
@@ -898,7 +916,7 @@ export class TableFloorMapComponent {
   /** Un toque detiene el mapa; si iba en movimiento, no cuenta como clic. */
   private holdMap(): void {
     // Con otro dedo ya apoyado manda lo que decidió el primero.
-    if (this.pointers.size === 0) this.suppressClick = this.glideFrame != null;
+    if (this.pointers.size === 0) this.suppressClick = this.glideFrame != null || this.travel.active;
     this.panSamples = [];
     this.stopMotion();
   }
@@ -906,6 +924,14 @@ export class TableFloorMapComponent {
   private stopMotion(): void {
     if (this.glideFrame != null) cancelAnimationFrame(this.glideFrame);
     this.glideFrame = null;
+    if (this.travelFrame != null) cancelAnimationFrame(this.travelFrame);
+    this.travelFrame = null;
+    if (this.travel.active) {
+      // Interrumpido: lo que sigue parte de lo que se está viendo.
+      const seen = this.travel.current();
+      this.travel.stop();
+      this.setView(seen);
+    }
     if (this.wheelTimer != null) clearTimeout(this.wheelTimer);
     this.wheelTimer = null;
     this.isMoving.set(false);
@@ -943,17 +969,112 @@ export class TableFloorMapComponent {
 
   /** Mueve el mapa sin que las mesas se pierdan de vista. `false` si ya no avanza. */
   private movePan(x: number, y: number): boolean {
+    const view = this.clampView({ x, y, zoom: this.zoom() });
+    if (view.x === this.panX() && view.y === this.panY()) return false;
+    this.setView(view);
+    return true;
+  }
+
+  private clampView({ x, y, zoom }: FloorView): FloorView {
     const el = this.viewport()?.nativeElement;
     const bounds = this.bounds();
-    if (el && bounds && el.clientWidth > 0 && el.clientHeight > 0) {
-      const z = this.zoom();
-      x = clampPan(x, bounds.left * z, bounds.right * z, el.clientWidth);
-      y = clampPan(y, bounds.top * z, bounds.bottom * z, el.clientHeight);
+    if (!el || !bounds || el.clientWidth === 0 || el.clientHeight === 0) return { x, y, zoom };
+    return {
+      x: clampPan(x, bounds.left * zoom, bounds.right * zoom, el.clientWidth),
+      y: clampPan(y, bounds.top * zoom, bounds.bottom * zoom, el.clientHeight),
+      zoom,
+    };
+  }
+
+  private view(): FloorView {
+    return { x: this.panX(), y: this.panY(), zoom: this.zoom() };
+  }
+
+  private setView(view: FloorView): void {
+    this.panX.set(view.x);
+    this.panY.set(view.y);
+    this.zoom.set(view.zoom);
+  }
+
+  private paint(layer: HTMLElement, view: FloorView): void {
+    layer.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`;
+  }
+
+  // ----------------------------------------------------------------
+  // Viaje a otra vista
+  // ----------------------------------------------------------------
+
+  /**
+   * Lleva el mapa a `to`: un solo gesto corto que mueve y acerca a la vez. Si ya
+   * iba en viaje, cambia de rumbo desde donde va. Es el único movimiento de
+   * enfoque del plano; para enfocar una mesa, úsalo también.
+   *
+   * Las señales toman el destino al salir, así las mesas se revisan una sola
+   * vez; los cuadros intermedios solo escriben el `transform`.
+   */
+  travelTo(to: FloorView): void {
+    if (!this.travel.active) this.stopMotion();
+    this.absorbScroll();
+    const from = this.view();
+    if (sameView(from, to)) return;
+    if (this.prefersReducedMotion()) {
+      this.stopMotion();
+      this.setView(to);
+      return;
     }
-    if (x === this.panX() && y === this.panY()) return false;
-    this.panX.set(x);
-    this.panY.set(y);
-    return true;
+    this.travel.start(from, to);
+    this.setView(to);
+    this.isMoving.set(true);
+    if (this.travelFrame != null) return;
+    let last = performance.now();
+    const step = (time: number): void => {
+      const view = this.travel.advance(Math.min(Math.max(time - last, 0), FLOOR_MOTION.maxGlideFrameMs));
+      last = time;
+      const layer = this.layer()?.nativeElement;
+      if (layer) this.paint(layer, view);
+      if (this.travel.active) this.travelFrame = requestAnimationFrame(step);
+      else {
+        this.travelFrame = null;
+        this.isMoving.set(false);
+      }
+    };
+    this.travelFrame = requestAnimationFrame(step);
+  }
+
+  /**
+   * Al recorrer las mesas con Tab el navegador desplaza el recuadro para mostrar
+   * la enfocada. Se pasa a la vista, para partir de lo que de verdad se ve.
+   */
+  private absorbScroll(): void {
+    const el = this.viewport()?.nativeElement;
+    if (!el || (el.scrollLeft === 0 && el.scrollTop === 0) || this.travel.active) return;
+    this.setView({ x: this.panX() - el.scrollLeft, y: this.panY() - el.scrollTop, zoom: this.zoom() });
+    el.scrollTo({ left: 0, top: 0, behavior: 'instant' });
+    const layer = this.layer()?.nativeElement;
+    if (layer) this.paint(layer, this.view());
+  }
+
+  /** Flechas: enfocan esa parte de las mesas. Escape: el plano completo. */
+  private onKeydown(ev: KeyboardEvent): void {
+    const direction = FLOOR_ARROWS[ev.key];
+    if (!direction && ev.key !== 'Escape') return;
+    const el = this.viewport()?.nativeElement;
+    if (!el || this.cells().length === 0 || !floorOwnsKey(ev, el)) return;
+    if (direction) ev.preventDefault();
+    // Una tecla sostenida no encadena viajes, y con el mapa en la mano manda el dedo.
+    if (ev.repeat || this.pointers.size > 0) return;
+    if (!direction) {
+      this.resetView();
+      return;
+    }
+    this.absorbScroll();
+    const { width, height } = el.getBoundingClientRect();
+    const tables = this.cells().map((cell) => ({
+      x: cell.x * FLOOR_DRAW_SCALE + FLOOR_CARD.width / 2,
+      y: cell.y * FLOOR_DRAW_SCALE + FLOOR_CARD.height / 2,
+    }));
+    const to = focusFloorPart(tables, this.view(), { width, height }, direction);
+    if (to) this.travelTo(to);
   }
 
   private prefersReducedMotion(): boolean {
@@ -974,7 +1095,7 @@ export class TableFloorMapComponent {
 
   /** Botón «Encuadrar»: todas las mesas a la vista. */
   resetView(): void {
-    this.frame(ZOOM_MIN);
+    this.frame(ZOOM_MIN, true);
   }
 
   /**
@@ -994,8 +1115,8 @@ export class TableFloorMapComponent {
    * éxito, abandona — el lienzo permanecerá en su estado actual y la
    * siguiente interacción (o un `refit()` explícito) lo reagenda.
    */
-  private frame(minZoom: number): void {
-    this.stopMotion();
+  private frame(minZoom: number, animated = false): void {
+    if (!animated) this.stopMotion();
     const rect = this.viewport()?.nativeElement.getBoundingClientRect();
     const bounds = this.bounds();
     if (!rect || !bounds) {
@@ -1016,7 +1137,7 @@ export class TableFloorMapComponent {
         this.pendingFitFrame = requestAnimationFrame(() => {
           this.pendingFitFrame = null;
           this.fitRetries++;
-          this.frame(minZoom);
+          this.frame(minZoom, animated);
         });
       }
       return;
@@ -1025,17 +1146,17 @@ export class TableFloorMapComponent {
 
     const spanX = bounds.right - bounds.left;
     const spanY = bounds.bottom - bounds.top;
-    const roomX = rect.width - FIT_PADDING_X * 2;
-    const roomY = rect.height - FIT_PADDING_Y * 2;
+    const roomX = rect.width - FLOOR_FIT.paddingX * 2;
+    const roomY = rect.height - FLOOR_FIT.paddingY * 2;
     const zoom = this.clampZoom(Math.max(Math.min(roomX / spanX, roomY / spanY, 1), minZoom));
-    this.zoom.set(zoom);
     // Lo que cabe va centrado; lo que no, empieza por el borde.
-    this.panX.set(
-      (spanX * zoom <= roomX + 1 ? (rect.width - spanX * zoom) / 2 : FIT_PADDING_X) - bounds.left * zoom,
-    );
-    this.panY.set(
-      (spanY * zoom <= roomY + 1 ? (rect.height - spanY * zoom) / 2 : FIT_PADDING_Y) - bounds.top * zoom,
-    );
+    const view = {
+      x: (spanX * zoom <= roomX + 1 ? (rect.width - spanX * zoom) / 2 : FLOOR_FIT.paddingX) - bounds.left * zoom,
+      y: (spanY * zoom <= roomY + 1 ? (rect.height - spanY * zoom) / 2 : FLOOR_FIT.paddingY) - bounds.top * zoom,
+      zoom,
+    };
+    if (animated) this.travelTo(view);
+    else this.setView(view);
   }
 
   /**
