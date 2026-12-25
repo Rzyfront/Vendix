@@ -67,6 +67,7 @@ src/domains/store/imports/architecture.spec.ts
 src/domains/store/invoicing/dian-config/dian-config.service.identity-nit.spec.ts
 src/domains/store/invoicing/providers/dian-direct/xml/ubl-support-document.builder.spec.ts
 src/domains/store/invoicing/providers/issuer-address-owner.spec.ts
+src/domains/store/mcp/mcp-retired.spec.ts
 src/domains/store/notifications/external/notice-deliveries.job.spec.ts
 src/domains/store/notifications/external/notice-deliveries.service.spec.ts
 src/domains/store/notifications/external/notice-delivery-status.spec.ts
