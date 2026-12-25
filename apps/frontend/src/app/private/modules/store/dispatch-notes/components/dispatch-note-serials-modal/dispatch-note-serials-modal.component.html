@@ -54,11 +54,17 @@
             <app-multi-selector
               label="Seriales en stock"
               placeholder="Busca y selecciona seriales del inventario"
-              [options]="state.options()"
+              [options]="state.available()"
               [ngModel]="state.selectedSerialIds()"
               (valueChange)="onSelectionChange(state, $event)"
               [ngModelOptions]="{ standalone: true }"
             ></app-multi-selector>
+          } @else if (state.failed()) {
+            <p class="text-[12px] text-[var(--color-text-secondary)]">
+              No pudimos cargar los números de serie en bodega. Cierra esta
+              ventana y vuelve a intentarlo, o escríbelos tal como aparecen en
+              el producto.
+            </p>
           } @else {
             <p class="text-[12px] text-[var(--color-text-secondary)]">
               No hay seriales en stock registrados para este producto. Ingresa
@@ -82,6 +88,12 @@
               [value]="state.freeText()"
               (input)="onFreeTextChange(state, $event)"
             ></textarea>
+            @if (state.repeated().length > 0) {
+              <p class="mt-1 text-[12px] text-[var(--color-destructive)]" role="alert">
+                Ya está elegido: {{ state.repeated().join(', ') }}. Cada número va
+                una sola vez.
+              </p>
+            }
           </div>
         }
       </div>

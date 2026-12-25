@@ -6,6 +6,7 @@ import {
   input,
   model,
   output,
+  Signal,
   signal,
   computed,
 } from '@angular/core';
@@ -37,6 +38,8 @@ export interface DispatchNoteSerialLine {
   /** Units that must be covered by serials (= dispatched_quantity). */
   dispatched_quantity: number;
   product_name: string;
+  /** Serials in stock, when the server already sent them. Otherwise they are read. */
+  available_serials?: { id: number; serial_number: string }[];
 }
 
 /**
@@ -46,7 +49,13 @@ export interface DispatchNoteSerialLine {
 interface SerialLineState {
   line: DispatchNoteSerialLine;
   loading: ReturnType<typeof signal<boolean>>;
+  /** The pool could not be read: it is not the same as an empty one. */
+  failed: ReturnType<typeof signal<boolean>>;
   options: ReturnType<typeof signal<MultiSelectorOption[]>>;
+  /** `options` without the ones another line of the same product already took. */
+  available: Signal<MultiSelectorOption[]>;
+  /** Typed serials already used in this line or in another of the same product. */
+  repeated: Signal<string[]>;
   selectedSerialIds: ReturnType<typeof signal<(string | number)[]>>;
   freeText: ReturnType<typeof signal<string>>;
 }
@@ -87,6 +96,8 @@ export class DispatchNoteSerialsModalComponent {
   readonly isOpen = model<boolean>(false);
   /** Serialized lines that need serials assigned before confirm. */
   readonly items = input<DispatchNoteSerialLine[]>([]);
+  /** What was chosen before, when the server rejected it and asks again. */
+  readonly initial = input<ConfirmDispatchNoteItemSerialsDto[]>([]);
   /** Text over the lines. */
   readonly hint = input(
     'Esta remisión incluye productos serializados. Asigna a cada línea exactamente la cantidad de seriales despachados antes de confirmar.',
@@ -121,17 +132,65 @@ export class DispatchNoteSerialsModalComponent {
     // Rebuild per-line state and (re)load pools whenever the lines change.
     effect(() => {
       const lines = this.items();
-      const states: SerialLineState[] = lines.map((line) => ({
-        line,
-        loading: signal<boolean>(false),
-        options: signal<MultiSelectorOption[]>([]),
-        selectedSerialIds: signal<(string | number)[]>([]),
-        freeText: signal<string>(''),
-      }));
+      const initial = this.initial();
+      const states = lines.map((line) =>
+        this.buildState(
+          line,
+          initial.find((i) => i.dispatch_note_item_id === line.dispatch_note_item_id),
+        ),
+      );
       this.lineStates.set(states);
       this.revision.update((v) => v + 1);
       this.loadPools(states);
     });
+  }
+
+  private buildState(
+    line: DispatchNoteSerialLine,
+    before?: ConfirmDispatchNoteItemSerialsDto,
+  ): SerialLineState {
+    const known = line.available_serials;
+    const kept = (before?.serial_ids ?? []).filter(
+      (id) => !known || known.some((s) => s.id === id),
+    );
+    const state: SerialLineState = {
+      line,
+      loading: signal<boolean>(false),
+      failed: signal<boolean>(false),
+      options: signal<MultiSelectorOption[]>(
+        (known ?? []).map((s) => ({ value: s.id, label: s.serial_number })),
+      ),
+      selectedSerialIds: signal<(string | number)[]>(kept),
+      freeText: signal<string>((before?.serial_numbers ?? []).join('\n')),
+      available: computed(() => {
+        const taken = new Set(this.twinsOf(state).flatMap((s) => s.selectedSerialIds()));
+        return state.options().filter((o) => !taken.has(o.value));
+      }),
+      repeated: computed(() => {
+        const used = new Set([
+          ...this.pickedNumbers(state),
+          ...this.twinsOf(state).flatMap((s) => [
+            ...this.pickedNumbers(s),
+            ...this.parseFreeText(s.freeText()),
+          ]),
+        ]);
+        return this.parseFreeText(state.freeText()).filter((n) => used.has(n));
+      }),
+    };
+    return state;
+  }
+
+  /** The other lines that share this one's serials. */
+  private twinsOf(state: SerialLineState): SerialLineState[] {
+    return this.lineStates().filter(
+      (s) => s !== state && s.line.product_id === state.line.product_id,
+    );
+  }
+
+  /** Serial numbers picked from the list. */
+  private pickedNumbers(state: SerialLineState): string[] {
+    const ids = new Set(state.selectedSerialIds());
+    return state.options().flatMap((o) => (ids.has(o.value) ? [o.label] : []));
   }
 
   /** Parse a free-text blob into trimmed, de-duped serial strings. */
@@ -154,7 +213,10 @@ export class DispatchNoteSerialsModalComponent {
 
   /** A line is complete when its total exactly matches the dispatched qty. */
   isLineComplete(state: SerialLineState): boolean {
-    return this.lineTotal(state) === state.line.dispatched_quantity;
+    return (
+      this.lineTotal(state) === state.line.dispatched_quantity &&
+      state.repeated().length === 0
+    );
   }
 
   onSelectionChange(state: SerialLineState, values: (string | number)[]): void {
@@ -197,7 +259,7 @@ export class DispatchNoteSerialsModalComponent {
   private loadPools(states: SerialLineState[]): void {
     states.forEach((state) => {
       const { product_id, location_id, product_variant_id } = state.line;
-      if (!product_id || location_id == null) {
+      if (state.line.available_serials || !product_id || location_id == null) {
         return;
       }
       state.loading.set(true);
@@ -208,7 +270,10 @@ export class DispatchNoteSerialsModalComponent {
           product_variant_id: product_variant_id ?? undefined,
         })
         .pipe(
-          catchError(() => of([])),
+          catchError(() => {
+            state.failed.set(true);
+            return of([]);
+          }),
           takeUntilDestroyed(this.destroyRef),
         )
         .subscribe((serials) => {

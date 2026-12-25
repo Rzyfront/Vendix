@@ -520,6 +520,32 @@ describeDestructiveE2E('Números de serie en la ruta contra Postgres real', () =
       expect(count(await statuses(w), 'in_stock')).toBe(10);
     });
 
+    it('manda los números en bodega para elegir, sin los que ya salieron', async () => {
+      const w = await world({ lines: ['serial', 'serial'], route: 'draft' });
+      await db.inventory_serial_numbers.update({
+        where: { id: w.pool[0] },
+        data: { status: 'sold' },
+      });
+      const { details } = (await failure(dispatch(w)))!.getResponse();
+      expect(details.available_serials.map((s: any) => s.id)).toEqual(w.pool.slice(1));
+      expect(details.available_serials[0]).toEqual({
+        id: w.pool[1],
+        serial_number: expect.any(String),
+        product_id: w.products.serial.id,
+        product_variant_id: null,
+        location_id: details.serial_lines[0].location_id,
+      });
+      // Si uno ya no sirve, vuelve a mandar todo para no empezar de cero.
+      const rejected = (await failure(dispatch(w, [pick(w, 0, 0), pick(w, 1, 5)])))!.getResponse();
+      expect(rejected.message).toContain('ya no está disponible');
+      expect(rejected.details).toMatchObject({
+        rejected_item_id: w.stops[0].line_id,
+        serial_lines: details.serial_lines,
+        available_serials: details.available_serials,
+      });
+      expect(await routeStatus(w)).toBe('draft');
+    });
+
     it('con los números elegidos sale, y lo entregado queda vendido', async () => {
       const w = await world({ lines: ['serial', 'plain', 'serial'], route: 'draft' });
       await dispatch(w, [pick(w, 0, 0), pick(w, 2, 5)]);

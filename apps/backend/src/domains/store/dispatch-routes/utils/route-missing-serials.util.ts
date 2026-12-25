@@ -222,9 +222,41 @@ const givenCount = (input?: ConfirmDispatchNoteItemSerialsDto): number =>
   new Set((input?.serial_numbers ?? []).map((s) => s.trim()).filter(Boolean)).size;
 
 /**
+ * Serials in stock the person can pick for these lines. They travel with the
+ * error because who drives the route may not read the serials module. One flat
+ * list: lines of the same product share it.
+ */
+const findAvailableSerials = (
+  tx: Prisma.TransactionClient,
+  lines: ReadonlyArray<MissingSerialLine>,
+) =>
+  tx.inventory_serial_numbers.findMany({
+    where: {
+      status: serial_status_enum.in_stock,
+      OR: lines
+        .filter((line) => line.location_id != null)
+        .map(({ product_id, product_variant_id, location_id }) => ({
+          product_id,
+          product_variant_id,
+          location_id: location_id!,
+        })),
+    },
+    orderBy: [{ created_at: 'asc' }, { id: 'asc' }],
+    select: {
+      id: true,
+      serial_number: true,
+      product_id: true,
+      product_variant_id: true,
+      location_id: true,
+    },
+  });
+
+/**
  * Binds the given serials to the lines that miss them, with the same rules as
  * the remisión confirm. If any line is short, throws `SERIAL_REQUIRED_001` with
- * the lines (`details.serial_lines`) so the screen can ask for them.
+ * the lines (`details.serial_lines`) and what can be picked for them
+ * (`details.available_serials`) so the screen can ask for them. A rejected
+ * serial carries the same details, so the capture opens again.
  */
 export async function assignMissingSerials(
   tx: Prisma.TransactionClient,
@@ -236,6 +268,11 @@ export async function assignMissingSerials(
   const inputs = new Map(
     (item_serials ?? []).map((input) => [input.dispatch_note_item_id, input]),
   );
+  // Read before binding: a failed bind may leave the transaction unusable.
+  const details = {
+    serial_lines: lines.map(({ target: _target, ...line }) => line),
+    available_serials: await findAvailableSerials(tx, lines),
+  };
   const short = lines.some(
     (line) =>
       givenCount(inputs.get(line.dispatch_note_item_id)) !== line.dispatched_quantity,
@@ -247,7 +284,7 @@ export async function assignMissingSerials(
     throw new VendixHttpException(
       ErrorCodes.SERIAL_REQUIRED_001,
       `Faltan los números de serie de: ${list}. Elígelos en Despacho › Rutas.`,
-      { serial_lines: lines.map(({ target: _target, ...line }) => line) },
+      details,
     );
   }
   for (const line of lines) {
@@ -271,6 +308,7 @@ export async function assignMissingSerials(
       throw new VendixHttpException(
         known,
         `Un número de serie de «${line.product_name}» ya no está disponible o es de otro producto. Elige otro.`,
+        { ...details, rejected_item_id: line.dispatch_note_item_id },
       );
     }
   }
