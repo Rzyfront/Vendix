@@ -66,7 +66,6 @@ src/common/ai-ingest/extraction/ai-extraction.log-context.spec.ts
 src/common/ai-ingest/images/image-prep.spec.ts
 src/common/ai-ingest/sheets/sheet-parser.service.spec.ts
 src/common/ai-scan-jobs/ai-sync-scan-endpoints.retired.spec.ts
-src/common/helpers/store-visibility.coverage.spec.ts
 src/common/services/fiscal-invoice-threshold.service.spec.ts
 src/common/services/fiscal-status.checklist-sources.spec.ts
 src/common/services/s3.service.multipart.spec.ts

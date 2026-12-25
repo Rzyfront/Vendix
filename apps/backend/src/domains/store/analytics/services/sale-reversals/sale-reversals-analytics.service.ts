@@ -527,8 +527,12 @@ export class SaleReversalsAnalyticsService {
     });
     // Voided in an earlier shift: this one never had that money.
     for (const sale of dataset.sales.values()) {
-      for (const { voided_at, amount } of sale.payments) {
-        if (voided_at && voided_at < start) sale.given_back.push({ at: voided_at, amount });
+      for (const payment of sale.payments) {
+        const { voided_at, amount } = payment;
+        if (!voided_at || voided_at >= start) continue;
+        sale.given_back.push({ at: voided_at, amount });
+        // Already given back: the closing must not take it out twice.
+        payment.voided_at = null;
       }
     }
     const cancelled = dataset.rows.filter((r) => r.kind === 'cancellation');
@@ -1616,6 +1620,13 @@ export class SaleReversalsAnalyticsService {
             -- 'cancelled': it keeps paid_at, or the refund points to it.
             OR (p.state = 'cancelled' AND (
               (o.state = 'cancelled' AND p.paid_at IS NOT NULL)
+              -- A direct POS payment is saved without paid_at, and voiding it
+              -- writes no refund: its sale in the cash register proves it came in.
+              OR (o.state = 'cancelled' AND EXISTS (
+                SELECT 1 FROM cash_register_movements sold
+                WHERE sold.payment_id = p.id AND sold.order_id = p.order_id
+                  AND sold.type::text = 'sale'
+              ))
               OR EXISTS (
                 SELECT 1 FROM refunds r
                 WHERE r.order_id = p.order_id AND r.payment_id = p.id

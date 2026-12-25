@@ -2421,6 +2421,7 @@ export class PosShippingStepComponent {
               change: response.change,
               message: response.message,
               isShippingOrder: true,
+              deliveryType,
             });
           } else {
             this.toastService.show({

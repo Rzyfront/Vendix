@@ -122,7 +122,7 @@ function localDateTimeValue(date: Date): string {
               @if (!p.window.allowed) {
                 <p>
                   Fuera del horario permitido por la Ley 2300 ({{ reasonLabel(p.window.reason) }}).
-                  Próximo horario: {{ p.window.next_allowed_at | panelDate: 'EEEE d/MM h:mm a' }}.
+                  Próximo horario: {{ p.window.next_allowed_at | panelDate: 'EEEE d/MM h:mm a' : undefined : 'es-CO' }}.
                 </p>
               } @else if (p.contacted_today) {
                 <p>Este cliente ya fue contactado hoy. La Ley 2300 permite un contacto por día.</p>
