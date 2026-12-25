@@ -18,8 +18,9 @@ import {
   formatTicketDispatchPackage,
   formatTicketLineQuantity,
   formatTicketPortionQuantity,
+  hasPartialCountUnit,
   withCurrentSaleUnit,
-  type UnitFactors,
+  type UnitCatalog,
 } from './ticket-line-quantity.util';
 import { signStoreLogoUrl } from '../lib/print-logo.util';
 import {
@@ -140,20 +141,23 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
     const signedLogoUrl = await signStoreLogoUrl(this.s3Service, order.stores?.logo_url, this.logger);
     // B17 — fecha/hora del documento en la zona de la tienda, no la del contenedor.
     const tz = await resolveStoreTimezone(this.prisma, storeId);
-    const unitFactors = await this.loadUnitFactors(order.order_items);
-    return this.mapOrderToDispatchTicket(order, signedLogoUrl, tz, unitFactors);
+    const units = await this.loadUnits(order.order_items);
+    return this.mapOrderToDispatchTicket(order, signedLogoUrl, tz, units);
   }
 
   /** Catálogo global de unidades; solo se lee si alguna línea anotó la suya. */
-  private async loadUnitFactors(
+  private async loadUnits(
     lines: ReadonlyArray<{ sale_unit_code_snapshot?: string | null }> = [],
-  ): Promise<UnitFactors> {
+  ): Promise<UnitCatalog> {
     if (!lines.some((line) => line.sale_unit_code_snapshot)) return new Map();
-    const units = await this.prisma.units_of_measure.findMany({
-      select: { code: true, factor_to_base: true },
+    const rows = await this.prisma.units_of_measure.findMany({
+      select: { code: true, factor_to_base: true, dimension: true },
     });
     return new Map(
-      units.map((unit) => [unit.code.toLowerCase(), Number(unit.factor_to_base)]),
+      rows.map((unit) => [
+        unit.code.toLowerCase(),
+        { factor: Number(unit.factor_to_base), isCount: unit.dimension === 'count' },
+      ]),
     );
   }
 
@@ -369,7 +373,7 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
     order: any,
     signedLogoUrl?: string,
     tz: string = DEFAULT_STORE_TIMEZONE,
-    unitFactors: UnitFactors = new Map(),
+    units: UnitCatalog = new Map(),
   ): StandardPrintDataModel {
     const store = order.stores || {};
     const org = store.organizations || {};
@@ -406,7 +410,8 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
         const dispatchedQty = matchingDispatchItem
           ? Number(matchingDispatchItem.dispatched_quantity || 0)
           : 0;
-        const line = withCurrentSaleUnit(it, unitFactors);
+        const line = withCurrentSaleUnit(it, units);
+        const inPieces = hasPartialCountUnit(line, dispatchedQty, units);
 
         return {
           index: idx + 1,
@@ -421,10 +426,13 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
           notes: stripBookingMarker(it.notes),
           quantity: orderedQty,
           quantity_formatted:
-            formatTicketLineQuantity(line) ?? String(orderedQty),
+            (inPieces ? undefined : formatTicketLineQuantity(line)) ??
+            String(orderedQty),
           dispatched_qty: dispatchedQty,
           dispatched_qty_formatted:
-            formatTicketPortionQuantity(line, dispatchedQty) ??
+            (inPieces
+              ? undefined
+              : formatTicketPortionQuantity(line, dispatchedQty)) ??
             String(dispatchedQty),
           unit_price: 0,
           unit_price_formatted: '',

@@ -7,6 +7,8 @@ import { bookingNoteText } from '../../../../../shared/utils/booking-note.util';
 import { formatVariantAttributes } from '../../../../../shared/utils/variant-attributes.util';
 import { cartOptionLines, type CartItem } from '../../pos/models/cart.model';
 import {
+  isCountSaleUnitLine,
+  isWholeSaleUnitCount,
   resolveSaleUnitSnapshot,
   resolveStockUnitsConsumed,
 } from '../../pos/utils/line-units.util';
@@ -78,7 +80,9 @@ export function dispatchTicketLineTexts(
 export function cartDispatchLineTexts(
   item: CartItem,
 ): Pick<DispatchTicketItem, 'quantityText' | 'details'> {
-  const saleUnit = resolveSaleUnitSnapshot(item);
+  // Docena, par o ciento sin completar («2,5 doc»): van las piezas, como el servidor.
+  const inPieces = isCountSaleUnitLine(item) && !isWholeSaleUnitCount(item);
+  const saleUnit = inPieces ? {} : resolveSaleUnitSnapshot(item);
   return lineTexts({
     quantity: item.quantity,
     stock_units_consumed: resolveStockUnitsConsumed(item),

@@ -399,6 +399,11 @@ class CreditFieldsStub {
   readonly currencyDecimals = input<number | undefined>(undefined);
 }
 
+/** V19 — pasa el momento breve tras un avance automático en que el pie aún no registra. */
+const cashierSeesPanel = (shell: PosCheckoutShellComponent): void => {
+  (shell as unknown as { registerHold: unknown }).registerHold = null;
+};
+
 describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBOARD)', () => {
   let fixture: ComponentFixture<PosCheckoutShellComponent>;
   let component: PosCheckoutShellComponent;
@@ -1479,6 +1484,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       wireStubs();
       fixture.detectChanges();
       if (opts.picked !== false) cashierPicks();
+      cashierSeesPanel(component);
     };
 
     /** El cajero eligió el tipo de pedido y el cliente (consumidor final). */
@@ -3631,6 +3637,289 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         option.remove();
       });
 
+      describe('V19 · un clic pegado al avance automático no registra la venta', () => {
+        let now: number;
+        let charge: jasmine.Spy;
+        let draft: jasmine.Spy;
+
+        beforeEach(() => {
+          now = 50_000;
+          spyOn(performance, 'now').and.callFake(() => now);
+          charge = spyOn(component, 'onPrimaryConfirm');
+          draft = spyOn(component, 'onSaveDraft');
+        });
+
+        const footerButton = (testId: string): HTMLButtonElement =>
+          fixture.nativeElement.querySelector(`[data-testid="${testId}"]`) as HTMLButtonElement;
+        /** `detail`: 1 = clic suelto, 2 = segundo de un doble clic, 0 = teclado sobre el botón. */
+        const clickOn = (button: HTMLButtonElement, detail = 1): void => {
+          button.dispatchEvent(new MouseEvent('click', { bubbles: true, detail }));
+          fixture.detectChanges();
+        };
+        const clickCta = (detail = 1): void => clickOn(footerButton('pos-primary-cta'), detail);
+        const pressKey = (key: string): void => {
+          component.onShellKeydown({ ...keyEvent(key), detail: 0 } as unknown as KeyboardEvent);
+          fixture.detectChanges();
+        };
+        /** «Para llevar» con un toque: el panel sigue solo hasta Cobro. */
+        const tapTakeaway = (
+          label: string,
+          cart: Record<string, unknown> = { customer: { id: 99, first_name: 'Ana' } },
+        ): void => {
+          openOnPedido(cart);
+          emitCta({ label, disabled: false, hint: null, kind: 'pay' });
+          now += 5_000;
+          component.onShellPointerDown();
+          component.onSectionInteraction('entrega');
+          fixture.detectChanges();
+          expect(component.currentStepKey()).toBe('cobro');
+        };
+
+        for (const label of ['Cobrar $1000', 'Crear venta a crédito', 'Registrar abono $500']) {
+          it(`«${label}»: ignora el clic a los 350 ms y registra con el siguiente`, () => {
+            tapTakeaway(label);
+            expect(footerButton('pos-primary-cta').textContent).toContain(label);
+            now += 350;
+            clickCta();
+            expect(charge).not.toHaveBeenCalled();
+
+            now += 400; // ya vio la sección Cobro
+            clickCta();
+            expect(charge).toHaveBeenCalledTimes(1);
+          });
+        }
+
+        it('en celular el botón del pie tampoco registra', () => {
+          tapTakeaway('Cobrar $1000');
+          now += 350;
+          clickOn(footerButton('pos-primary-cta-mobile'));
+          expect(charge).not.toHaveBeenCalled();
+        });
+
+        it('una orden guardada tampoco se cobra con el clic pegado al avance', () => {
+          tapTakeaway('Cobrar $1000', { customer: { id: 99, first_name: 'Ana' }, linkedOrderId: 321 });
+          now += 350;
+          clickCta();
+          expect(charge).not.toHaveBeenCalled();
+        });
+
+        it('teclado: Enter en el panel, Enter sobre el botón y F9 no registran', () => {
+          tapTakeaway('Crear venta a crédito');
+          now += 200;
+          pressKey('Enter');
+          clickCta(0);
+          pressKey('F9');
+          expect(charge).not.toHaveBeenCalled();
+
+          now += 600;
+          pressKey('F9'); // F9 abre el cobro desde el POS; dentro de la ventana no registra
+          expect(charge).not.toHaveBeenCalled();
+          pressKey('Enter');
+          expect(charge).toHaveBeenCalledTimes(1);
+        });
+
+        it('venta rápida: el Enter que cobraría espera, sin perder lo que ya se preparó', () => {
+          openOnPedido();
+          payStub().selectedMethodType.set('cash');
+          payStub().selectedMethodName.set('Efectivo');
+          emitCta({ label: 'Cobrar $1000', disabled: false, hint: null, kind: 'pay' });
+          now += 5_000;
+          component.onSectionInteraction('entrega');
+          fixture.detectChanges();
+          pressKey('Enter');
+          now += 200;
+          pressKey('Enter');
+          expect(charge).not.toHaveBeenCalled();
+          expect(component.quickSaleArmed()).toBeTrue();
+          now += 600;
+          pressKey('Enter');
+          expect(charge).toHaveBeenCalledTimes(1);
+        });
+
+        it('mesa: «Guardar en mesa» no registra con el clic pegado ni con Enter', () => {
+          restaurantMode.set(true);
+          openOnPedido();
+          component.entregaChoice.set('mesa');
+          fixture.detectChanges();
+          now += 5_000;
+          component.onSectionInteraction('entrega');
+          fixture.detectChanges();
+          expect(component.primaryCta().kind).toBe('save-table');
+          now += 350;
+          clickCta();
+          pressKey('Enter');
+          expect(draft).not.toHaveBeenCalled();
+          now += 400;
+          clickCta();
+          expect(draft).toHaveBeenCalledTimes(1);
+        });
+
+        it('«Guardar borrador», que se corre de sitio al cambiar el pie, tampoco guarda con el clic pegado', () => {
+          tapTakeaway('Crear venta a crédito');
+          const save = fixture.nativeElement.querySelector('.btn-draft') as HTMLButtonElement;
+          now += 350;
+          clickOn(save);
+          expect(draft).not.toHaveBeenCalled();
+          now += 400;
+          clickOn(save);
+          expect(draft).toHaveBeenCalledTimes(1);
+        });
+
+        it('modo edición: «Actualizar» tampoco registra con el clic pegado', () => {
+          fixture.componentRef.setInput('mode', 'edit');
+          fixture.componentRef.setInput('editingOrderId', 321);
+          openOnPedido({ customer: { id: 99, first_name: 'Ana' } });
+          now += 5_000;
+          component.onSectionInteraction('entrega');
+          fixture.detectChanges();
+          expect(component.currentStepKey()).toBe('cobro');
+          now += 350;
+          clickCta();
+          expect(charge).not.toHaveBeenCalled();
+          now += 400;
+          clickCta();
+          expect(charge).toHaveBeenCalledTimes(1);
+        });
+
+        it('modo edición: al terminar de guardar, «Actualizar» pasa a «Cobrar» y el clic pegado no cobra', async () => {
+          const saved = new Subject<{ id: number }>();
+          const update = jasmine.createSpy('updateOrderFromEditor').and.returnValue(saved);
+          Object.assign(TestBed.inject(StoreOrdersService), { updateOrderFromEditor: update });
+          Object.assign(TestBed.inject(ToastService), { success: () => {}, warning: () => {}, error: () => {} });
+          charge.and.callThrough();
+          const pay = spyOn(component, 'onConfirm');
+          fixture.componentRef.setInput('mode', 'edit');
+          fixture.componentRef.setInput('editingOrderId', 321);
+          openOnPedido({ customer: { id: 99, first_name: 'Ana' }, linkedOrderId: 321 });
+          component.onSectionInteraction('entrega');
+          fixture.detectChanges();
+          expect(component.currentStepKey()).toBe('cobro');
+          now += 5_000;
+          clickCta(); // «Actualizar»
+          expect(update).toHaveBeenCalledTimes(1);
+
+          now += 1_500; // lo que tarda el guardado
+          saved.next({ id: 321 });
+          saved.complete();
+          await Promise.resolve();
+          fixture.detectChanges();
+          wireStubs();
+          emitCta({ label: 'Cobrar $1000', disabled: false, hint: null, kind: 'pay' });
+          expect(component.currentStepKey()).toBe('cobro');
+          expect(footerButton('pos-primary-cta').textContent).toContain('Cobrar $1000');
+          expect(footerButton('pos-primary-cta').disabled).toBeFalse();
+
+          now += 350;
+          clickCta();
+          pressKey('Enter');
+          expect(pay).not.toHaveBeenCalled();
+
+          now += 400;
+          clickCta();
+          expect(pay).toHaveBeenCalledTimes(1);
+          expect(update).toHaveBeenCalledTimes(1);
+        });
+
+        it('elegir el cliente avanza solo: el clic pegado no registra', () => {
+          open({ customer: null });
+          emitCta({ label: 'Cobrar $1000', disabled: false, hint: null, kind: 'pay' });
+          component.toggleAnonymousSale(false);
+          component.editSection(1);
+          fixture.detectChanges();
+          now += 5_000;
+          component.onSelectCustomerAndAdvance({ id: 99, first_name: 'Ana' } as unknown as PosCustomer);
+          fixture.detectChanges();
+          expect(component.currentStepKey()).toBe('cobro');
+          now += 350;
+          clickCta();
+          expect(charge).not.toHaveBeenCalled();
+        });
+
+        it('avance que llega tarde (cotización del envío): el clic que iba a «Continuar» no registra', () => {
+          open({ customer: { id: 99, first_name: 'Ana' } });
+          component.editSection(0);
+          component.entregaChoice.set('enviar');
+          fixture.detectChanges();
+          wireStubs();
+          emitCta({ label: 'Cobrar $1000', disabled: false, hint: null, kind: 'pay' });
+          const ship = shipStub();
+          ship.detailsComplete = true;
+          now += 5_000;
+          component.onSectionInteraction('entrega', { flashMissing: false, deferred: true });
+          fixture.detectChanges();
+          expect(component.currentStepKey()).toBe('cobro');
+          now += 150;
+          clickCta();
+          expect(charge).not.toHaveBeenCalled();
+        });
+
+        it('equipo lento: el plazo cuenta desde que Cobro se pinta, no desde el toque', () => {
+          openOnPedido({ customer: { id: 99, first_name: 'Ana' } });
+          emitCta({ label: 'Cobrar $1000', disabled: false, hint: null, kind: 'pay' });
+          component.onSectionInteraction('entrega');
+          now += 2_000; // el dibujo tardó 2 s
+          fixture.detectChanges();
+          TestBed.tick();
+          now += 100;
+          clickCta();
+          expect(charge).not.toHaveBeenCalled();
+        });
+
+        it('«Continuar» y luego «Cobrar» con clics separados no espera; el doble clic no registra', () => {
+          const continueToCobro = (): void => {
+            component.editSection(1);
+            fixture.detectChanges();
+            now += 5_000;
+            component.clienteSubStep.set(1);
+            fixture.detectChanges();
+            clickCta(); // «Continuar»
+            expect(component.currentStepKey()).toBe('cobro');
+          };
+          open({ customer: { id: 99, first_name: 'Ana' } });
+          component.saleMode.set('customer');
+          emitCta({ label: 'Cobrar $1000', disabled: false, hint: null, kind: 'pay' });
+
+          continueToCobro();
+          now += 150;
+          clickCta(2);
+          expect(charge).not.toHaveBeenCalled();
+
+          continueToCobro();
+          now += 150;
+          clickCta(1);
+          expect(charge).toHaveBeenCalledTimes(1);
+        });
+
+        it('teclado: Enter para continuar y otro Enter para cobrar no pierde ninguno; el sostenido no cobra', () => {
+          open({ customer: { id: 99, first_name: 'Ana' } });
+          component.saleMode.set('customer');
+          emitCta({ label: 'Cobrar $1000', disabled: false, hint: null, kind: 'pay' });
+          component.editSection(1);
+          component.clienteSubStep.set(1);
+          fixture.detectChanges();
+          now += 5_000;
+          pressKey('Enter');
+          expect(component.currentStepKey()).toBe('cobro');
+
+          now += 150;
+          component.onShellKeydown({ ...keyEvent('Enter'), detail: 0, repeat: true } as unknown as KeyboardEvent);
+          expect(charge).not.toHaveBeenCalled();
+          pressKey('Enter');
+          expect(charge).toHaveBeenCalledTimes(1);
+        });
+
+        it('volver a Cobro con su propio «Editar» no pone espera', () => {
+          tapTakeaway('Cobrar $1000');
+          now += 5_000;
+          component.editSection(0);
+          component.editSection(2);
+          fixture.detectChanges();
+          now += 50;
+          clickCta();
+          expect(charge).toHaveBeenCalledTimes(1);
+        });
+      });
+
       it('volver a una sección completa no rebota hacia adelante', async () => {
         openOnPedido();
         await fixture.whenStable();
@@ -5265,6 +5554,7 @@ describe('PosCheckoutShellComponent — venta rápida con el Cobro real (R7/R8)'
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
+    cashierSeesPanel(component);
   };
 
   // The step stores the default register id on its first cash sale.
@@ -5403,6 +5693,33 @@ describe('PosCheckoutShellComponent — venta rápida con el Cobro real (R7/R8)'
     await pressEnter();
     await pressEnter();
     await new Promise((resolve) => setTimeout(resolve, 800));
+    expect(sale).toHaveBeenCalledTimes(1);
+  });
+
+  it('V19: contado en una tienda sin código de vendedor, el clic pegado a «Consumidor final» no cobra; el siguiente cobra una vez', async () => {
+    await methodsArrive();
+    component.editSection(1);
+    fixture.detectChanges();
+    let now = performance.now() + 60_000;
+    spyOn(performance, 'now').and.callFake(() => now);
+    component.onSelectSaleMode('anonymous');
+    fixture.detectChanges();
+    expect(component.currentStepKey()).toBe('cobro');
+    const cta = fixture.nativeElement.querySelector('[data-testid="pos-primary-cta"]') as HTMLButtonElement;
+    expect(cta.textContent).toContain('Cobrar');
+    expect(cta.disabled).toBeFalse();
+    const click = (): void => {
+      cta.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+      fixture.detectChanges();
+    };
+
+    now += 350;
+    click();
+    expect(sale).not.toHaveBeenCalled();
+
+    now += 400;
+    click();
+    click();
     expect(sale).toHaveBeenCalledTimes(1);
   });
 
