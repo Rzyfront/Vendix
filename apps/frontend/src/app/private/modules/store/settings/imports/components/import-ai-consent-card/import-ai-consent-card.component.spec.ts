@@ -164,6 +164,16 @@ describe('Permiso de IA (u5-02, §14.4, §14.13)', () => {
     expect(variants()['Comprar recarga']).toBe('primary');
   });
 
+  it('si el plan perdió la IA mientras esperaba, dice eso y no que el saldo se acabó', () => {
+    render({
+      ai_plan_enabled: false,
+      available_actions: ['skip_ai', 'manual_entry'],
+      ai_consent: importConsentFixture({ 1: pagesTo(14) }, { available_state: 'exhausted', available: 0 }),
+    });
+    expect(root().querySelector('[data-testid="balance"]')!.textContent!.trim()).toBe('Tu plan no incluye saldo de IA');
+    expect(labels()).toEqual(['Seguir sin IA']);
+  });
+
   it('si no se pudo consultar el saldo: sin porcentaje ni «Te alcanza»', () => {
     render({
       ai_consent: importConsentFixture(

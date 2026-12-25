@@ -19,7 +19,10 @@ import {
 import type { ImportAiReadAnswer } from '../../services/analyze.api';
 import { ImportPageRangePickerComponent } from '../import-page-range-picker/import-page-range-picker.component';
 
-export type ImportAiConsentRun = Pick<ImportRunView, 'sources' | 'ai_consent' | 'available_actions'>;
+export type ImportAiConsentRun = Pick<
+  ImportRunView,
+  'sources' | 'ai_consent' | 'available_actions' | 'ai_plan_enabled'
+>;
 
 /**
  * Permission to read with AI (ODD §14.4, §8.4; SP8, D14): what needs AI, how
@@ -162,6 +165,8 @@ export class ImportAiConsentCardComponent {
     if (!consent) return this.copy.estimateUnknown;
     if (consent.available_state === 'unknown') return this.copy.balanceUnknown;
     if (consent.available_state === 'exhausted') {
+      // The plan lost its AI while waiting: no balance will come back (D20).
+      if (!this.run().ai_plan_enabled) return this.copy.pausedNoPlan;
       return this.copy.exhausted(importWhen(consent.resets_at, this.settings.timezone()));
     }
     if (this.fits()) return consent.percent_of_available === null ? '' : this.copy.uses(consent.percent_of_available);
