@@ -31,6 +31,7 @@ import {
   type ImportScopedSql,
   type ImportTenantScope,
 } from '../common/import-tenant-sql';
+import { importSplitCreatedProducts, importSplitNamedParentSku } from '../common/import-split-runs';
 import type {
   ApplyCtx,
   ApplyRowResult,
@@ -797,6 +798,22 @@ function buildGroups(
 }
 
 /**
+ * A part of «Dividir» (§12.1) groups its rows as the whole sheet did: with a
+ * parent SKU that went to the other part, a repeated name still groups nothing
+ * here. Asked only when it can change something.
+ */
+async function splitTableFacts(
+  db: () => Db,
+  storeId: number | undefined,
+  tableId: string | bigint | number | undefined,
+  tableRows: readonly TableRow[],
+): Promise<ProductTreeTableFacts> {
+  if (!storeId || tableId === undefined) return {};
+  if (!tableRows.some((row) => hasVariantSignals(row.data)) || tableRows.some((row) => filled(row.data, 'parent_sku'))) return {};
+  return (await importSplitNamedParentSku(db(), storeId, String(tableId))) ? { has_parent_sku: true } : {};
+}
+
+/**
  * Row validation of the products target: the base adapter (fields, in-file
  * duplicates by SKU or barcode, existing products by SKU like the writer)
  * plus the writer's variant tree and its rules (f0-07 rescue, ported to the
@@ -1001,7 +1018,8 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
       }
     }
     const storeProducts = await this.storeParents(merged);
-    return { ...buildGroups(merged, storeProducts, this.parsers), data: new Map(merged.map((row) => [row.id, row.data])) };
+    const facts = await splitTableFacts(() => this.prisma.withoutScope() as unknown as Db, anchor?.storeId, scope.table_id, merged);
+    return { ...buildGroups(merged, storeProducts, this.parsers, facts), data: new Map(merged.map((row) => [row.id, row.data])) };
   }
 
   /** Non-archived store products whose SKU some row names as its parent. */
@@ -1583,6 +1601,7 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportE
       stagingRows,
       tree,
       tree.data,
+      anchor?.runId,
     );
   }
 
@@ -1595,6 +1614,7 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportE
       stagingRows,
       await this.pageTree(stagingRows, ctx),
       new Map(),
+      ctx.snapshot.run_id,
     );
   }
 
@@ -1610,7 +1630,9 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportE
   /**
    * Compares whole products (the product row with its variants) with the ones
    * of the store. `siblings` has the data of the rows of those products that
-   * are not in `stagingRows`; only the rows given get a verdict.
+   * are not in `stagingRows`; only the rows given get a verdict. `runId`: the
+   * product its other part created («Dividir», §12.1) is of the same file, so
+   * its variants here are new and are added to it.
    */
   private async compareExisting(
     db: ExistingRawClient,
@@ -1618,6 +1640,7 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportE
     stagingRows: ImportMatchRow[],
     tree: { groups: ProductsPreviewGroup[]; roles: Map<number, TreeRole> },
     siblings: ReadonlyMap<number, Record<string, unknown>>,
+    runId: number | undefined,
   ): Promise<ImportExistingVerdicts> {
     const own = new Map(stagingRows.map((row) => [row.id, row.data]));
     const dataOf = (id: number): Record<string, unknown> => own.get(id) ?? siblings.get(id) ?? {};
@@ -1649,12 +1672,21 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportE
       return value ? { field: 'name', value } : null;
     };
 
+    const parentIds = grouped.flatMap((group) => group.node.store_parent_id ?? []);
+    const ofOtherPart =
+      runId === undefined ? new Set<number>() : await importSplitCreatedProducts(db as unknown as Db, scope.store_id, runId, parentIds);
+
     const out: ImportExistingVerdicts = new Map();
     const keep = (verdicts: ImportExistingVerdicts): void => {
       for (const [id, verdict] of verdicts) if (own.has(id)) out.set(id, verdict);
     };
     for (const group of grouped) {
       const headId = group.head_row_id;
+      if (group.node.store_parent_id && ofOtherPart.has(group.node.store_parent_id)) {
+        // Each variant by its own codes: only one that is already there is left out.
+        for (const id of group.row_ids) keep(decideProductGroup({ rows: [keysOf(id)], name: null, homonyms: [] }));
+        continue;
+      }
       keep(
         decideProductGroup({
           rows: group.row_ids.map(keysOf),
@@ -1769,7 +1801,13 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportE
       .filter((row) => row.status !== 'excluded' && !isLeftOutRow(row))
       .map((row) => ({ id: row.id, row_number: row.row_number, row_ref: row.row_ref, data: row.data }));
     const storeProducts = await this.validator.storeParents(tableRows);
-    return buildGroups(tableRows, storeProducts, this.parsers).groups;
+    const facts = await splitTableFacts(
+      () => this.prisma.withoutScope() as unknown as Db,
+      RequestContextService.getContext()?.store_id,
+      rows[0]?.table_id,
+      tableRows,
+    );
+    return buildGroups(tableRows, storeProducts, this.parsers, facts).groups;
   }
 
   // ── Load ───────────────────────────────────────────────────────────────────
@@ -2636,7 +2674,8 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportE
             WHERE ${tenantSql(store, 's')} AND ${inTable} AND coalesce(btrim(s."data" ->> 'parent_sku'), '') <> '') AS yes`,
         )
       : [];
-    const has_parent_sku = found?.yes === true;
+    const has_parent_sku =
+      found?.yes === true || (await splitTableFacts(() => ctx.tx, storeId, loadable[0].table_id, tableRows)).has_parent_sku === true;
     // With `parent_sku` in the table names group nothing.
     const repeated_names = has_parent_sku ? undefined : await this.namesRepeatedElsewhere(ctx.tx, store, inTable, tableRows);
     const tree = buildGroups(tableRows, await this.storeParentsIn(ctx.tx, storeId, tableRows), this.parsers, { has_parent_sku, repeated_names });
