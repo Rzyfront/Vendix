@@ -3742,6 +3742,7 @@ describe('PosCartService — loadFromOrder repone shippingContext (flete del bor
     });
 
     it('escala «Por producto»: solo participan los productos que alcanzan el tramo', async () => {
+      spyOn(service as any, 'buildTierBadgeLabel').and.returnValue('');
       const scaled = {
         ...cookiePromo, rule_type: 'quantity_tiered', quantity_grouping: 'per_product',
         promotion_products: [{ product_id: 1 }, { product_id: 2 }],
@@ -3758,6 +3759,9 @@ describe('PosCartService — loadFromOrder repone shippingContext (flete del bor
     });
 
     it('escala «Por producto»: cada producto recibe su propio tramo', async () => {
+      // Con precio editado, la caja y el motor pesan la línea por el mismo precio.
+      const items = [soap, cookie].map((item) => ({ ...item, isPriceOverridden: true }));
+      service.cartState.set({ ...service.getCurrentState(), items });
       await firstValueFrom(service.applyPromotions([{
         ...cookiePromo, rule_type: 'quantity_tiered', quantity_grouping: 'per_product',
         promotion_products: [{ product_id: 1 }, { product_id: 2 }],
@@ -3771,6 +3775,7 @@ describe('PosCartService — loadFromOrder repone shippingContext (flete del bor
     });
 
     it('propina y cupón: parten del bruto antes del descuento, como el cobro', async () => {
+      await firstValueFrom(service.applyPromotions([]));
       expect(service.couponBase()).toBe(40700);
       await firstValueFrom(service.applyPromotions([
         { ...cookiePromo, value: 3570, promotion_products: [{ product_id: 1 }] },
