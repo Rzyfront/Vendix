@@ -199,6 +199,7 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   // Devoluciones
   'refund.completed': doc('Devolución', 'refund'),
   'refund.reclassification': doc('Devolución', 'refund'),
+  'refund.discounted': doc('Devolución que quedó como descuento', 'refund'),
   'refund.self_withholding_reversal': doc('Reversa de autorretención (reembolso)', 'refund'),
   'return_order.refund': doc('Devolución', 'return_order'),
   'return_order.reclassification': doc('Devolución', 'return_order'),

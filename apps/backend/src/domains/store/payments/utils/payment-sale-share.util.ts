@@ -29,7 +29,15 @@ import { returnedCharges } from '../services/payment-validator.service';
 import { creditUnappliedAmount, isCreditOnlineMoney } from './credit-payment-legs.util';
 import { buildOrderSaleTaxPayload } from './order-sale-tax-payload.util';
 import { settledPaymentAmount } from './payment-settled-amount.util';
-import { ROUNDING_CENTS, readReturnedCharge, returnedSaleFields } from './returned-charge-parts.util';
+import {
+  ROUNDING_CENTS,
+  centsOf,
+  centsOfParts,
+  minus,
+  partsOf,
+  readReturnedCharge,
+  returnedSaleFields,
+} from './returned-charge-parts.util';
 
 export interface PaymentSaleShareInput {
   subtotal_amount: number;
@@ -603,7 +611,7 @@ export async function resolvePaymentReceivedSaleFields(
   });
   // La venta de un cobro devuelto sin quitar productos la paga el cobro nuevo:
   // el devuelto solo ocupa lo que quedó en la tienda.
-  const returned = returnedCharges({ ...order, payments: prior_rows });
+  const returned = returnedCharges({ ...order, payments: prior_rows }, { withDiscounts: true });
   const again = returned.size > 0 ? saleReturnedBefore(order, prior_rows, args.amount) : null;
   if (again) return again;
   // QUI-576 — un cobro POS de contado a un cliente agente retenedor cobra el
@@ -618,7 +626,7 @@ export async function resolvePaymentReceivedSaleFields(
   const returned_whole = (row: any) => returned.has(row.id) && kept_amount(row) <= 0;
   const read_prior = (row: any): PriorPayment => {
     const amount = kept_amount(row);
-    if (returned.has(row.id)) return { amount, recognized: null };
+    if (returned.has(row.id)) return { amount, recognized: recognizedAfterDiscounts(row, order.refunds) };
     return {
       amount,
       recognized: readRecognizedSale(row.gateway_response, amount),
@@ -698,6 +706,28 @@ export async function resolvePaymentReceivedSaleFields(
       }),
   );
   return tax_breakdown ? { ...share, tax_breakdown } : share;
+}
+
+/**
+ * QUI-1397 — venta que sigue reconociendo un cobro cuando todo lo que devolvió quedó como
+ * descuento: la que asentó menos lo que salió del pedido. `null`: se reparte por proporción.
+ */
+function recognizedAfterDiscounts(payment: any, refunds: any[]): PaymentSaleShare | null {
+  const recognized = readRecognizedSale(payment.gateway_response, settledPaymentAmount(payment));
+  if (!recognized) return null;
+  let sale = centsOf(recognized);
+  for (const refund of refunds ?? []) {
+    if (refund.payment_id !== payment.id) continue;
+    const charge = readReturnedCharge(refund.gateway_response);
+    if (!charge || !(Number(refund.order_discount_amount ?? 0) > 0)) return null;
+    sale = minus(sale, centsOfParts(charge));
+  }
+  if (Object.values(sale).some((cents) => cents < 0)) return null;
+  const { subtotal, tax_amount, tax_breakdown, shipping, tip_amount } = partsOf(sale);
+  return {
+    subtotal_amount: subtotal, discount_amount: 0, tax_amount, tax_breakdown,
+    shipping_amount: shipping, tip_amount,
+  };
 }
 
 /**

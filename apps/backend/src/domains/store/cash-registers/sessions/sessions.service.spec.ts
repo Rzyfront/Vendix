@@ -1856,6 +1856,19 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
       expect(report.returns).toMatchObject({ refunds_total: 56700, refunds_tax: 4200 });
     });
 
+    it('QUI-1397: net no resta otra vez lo devuelto que quedó como descuento', async () => {
+      // El total de ORDER_A ya bajó 2.700; ORDER_B devolvió 5.000 que el cliente debe.
+      prismaMock.refunds.findMany.mockResolvedValue([
+        { id: 9, amount: 2700, tax_refund: 0, refund_method: 'cash', order_discount_amount: 2700, refund_items: [] },
+        { id: 10, amount: 5000, tax_refund: 0, refund_method: 'cash', order_discount_amount: 0, refund_items: [] },
+      ]);
+
+      const report = await service.getCloseReport(SESSION_ID);
+
+      expect(report.net.net_sales).toBe(164000 - 5000 - 1000);
+      expect(report.returns).toMatchObject({ refunds_total: 7700 });
+    });
+
     it('pending_collection cuenta órdenes shipped/delivered con saldo', async () => {
       const report = await service.getCloseReport(SESSION_ID);
 

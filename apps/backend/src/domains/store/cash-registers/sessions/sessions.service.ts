@@ -1459,6 +1459,7 @@ export class SessionsService {
           amount: true,
           tax_refund: true,
           refund_method: true,
+          order_discount_amount: true,
           refund_items: REFUND_ITEMS_NET_SELECT,
         },
       }),
@@ -1710,7 +1711,7 @@ export class SessionsService {
       refunds_total += Number(rf.amount);
       refunds_tax += Number((rf as any).tax_refund ?? 0);
     }
-    // Lo devuelto de líneas canceladas ya salió del total de la orden.
+    // Lo devuelto de líneas canceladas o como descuento ya salió del total de la orden.
     const already_out = refundedOnCancelledLines(refunds_rows as any[]);
     const refunds_to_net = refunds_total - already_out.amount.toNumber();
     const refunds_tax_to_net = refunds_tax - already_out.tax.toNumber();

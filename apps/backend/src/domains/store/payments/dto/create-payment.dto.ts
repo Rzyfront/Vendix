@@ -273,6 +273,14 @@ export class RefundPaymentDto {
   @IsOptional()
   @IsString()
   reason?: string;
+
+  /**
+   * QUI-1397 — qué pasa con el pedido: `owed` lo sigue debiendo, `discount` baja su
+   * valor. Sin él, queda debiendo.
+   */
+  @IsOptional()
+  @IsIn(['owed', 'discount'])
+  order_effect?: 'owed' | 'discount';
 }
 
 export class PaymentQueryDto {

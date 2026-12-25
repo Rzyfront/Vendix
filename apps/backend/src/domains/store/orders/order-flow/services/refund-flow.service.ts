@@ -102,6 +102,11 @@ import {
   settleReturnedCharge,
 } from '../../../payments/utils/returned-charge-sale.util';
 import { addReturnedChargeToBalance, creditAbonoRefund } from '../../../payments/utils/order-balance-sync.util';
+import {
+  applyOrderEffect,
+  closesWholeSale,
+  readReturnedMoneyOrder,
+} from '../../shared/returned-money.util';
 import { knownWompiTransactionId, lacksGatewayTransactionId } from '../../../payments/utils/wompi-transaction-id.util';
 import {
   ManualRefundDeliveryService,
@@ -4867,6 +4872,7 @@ export class RefundFlowService {
             id: true,
             amount: true,
             shipping_refund: true,
+            order_discount_amount: true,
             refund_items: REFUND_ITEMS_NET_SELECT,
           },
         },
@@ -5003,7 +5009,7 @@ export class RefundFlowService {
     // Valor pre-tx (lectura sin lock): se RECALCULA bajo el lock dentro de
     // la tx de abajo (release-853, paso 7) — un resolve concurrente puede
     // completar otro parcial entre ambas lecturas y dejarlo viejo.
-    let isFullRefund = !returnsEarlierCharge && priorCompletedTotal
+    let isFullRefund = !returnsEarlierCharge && !refund.order_effect && priorCompletedTotal
       .plus(new Prisma.Decimal(refund.amount as any))
       // Lo devuelto antes de entregar ya bajó `grand_total`: no cubre el resto.
       .minus(refundedOnCancelledLines([...(order.refunds ?? []), refund]).amount)
@@ -5070,13 +5076,23 @@ export class RefundFlowService {
         }
         const prior = await tx.refunds.findMany({
           where: { order_id: orderId, state: 'completed' },
-          select: { id: true, amount: true, refund_items: REFUND_ITEMS_NET_SELECT },
+          select: {
+            id: true, amount: true, order_discount_amount: true,
+            refund_items: REFUND_ITEMS_NET_SELECT,
+          },
         });
         // Release-853 (paso 7) — `is_full_refund` bajo el lock: la lectura
         // pre-tx pudo quedar vieja si otro resolve concurrente completó un
         // parcial en el medio. Sólo `completed` cubre (un `failed`/`pending`
         // no movió dinero y no promueve pagos ni orden a `refunded`).
-        isFullRefund = !returnsEarlierCharge && prior
+        // QUI-1397 — si la persona eligió qué pasa con el pedido, solo se cierra cuando
+        // el descuento lo deja en $0.
+        const chosen = refund.order_effect && !returnsEarlierCharge
+          ? await readReturnedMoneyOrder(tx, orderId)
+          : null;
+        isFullRefund = chosen
+          ? refund.order_effect === 'discount' && closesWholeSale(chosen, toCents(refund.amount))
+          : !returnsEarlierCharge && prior
           .reduce(
             (acc, row) => acc.plus(new Prisma.Decimal((row.amount as any) ?? 0)),
             new Prisma.Decimal(0),
@@ -5209,13 +5225,29 @@ export class RefundFlowService {
                 owed,
               ).catch(notSplit)
             : null;
+          const forgiven = chosen
+            ? await applyOrderEffect(tx, { order_id: orderId, refund_id: refundId })
+            : null;
+          if (forgiven) {
+            await this.orderHistoryService?.record(tx, {
+              orderId,
+              storeId: order.store_id,
+              organizationId: order.stores.organization_id,
+              type: 'refund_discounted',
+              paymentId: refund.payment_id ?? null,
+              amount: fromCents(forgiven.cents).toString(),
+              actorUserId: refund.order_effect_by_user_id ?? userId,
+              payload: { refund_id: refundId, reason: refund.order_effect_reason, later: false },
+            });
+          }
+          const charge = forgiven?.after ?? returnedCharge;
           const payload: ManualRefundDeliveryPayload = {
             version: 1, refund_id: refundId, order_id: orderId,
             organization_id: order.stores.organization_id,
             store_id: order.store_id, user_id: userId,
             payout_channel: payoutChannel!,
             prior_refund_ids: prior.map((row) => row.id),
-            ...(returnedCharge ? { returned_charge: returnedCharge } : {}),
+            ...(charge ? { returned_charge: charge } : {}),
           };
           const delivery = await tx.accounting_entry_failures.create({ data: {
             organization_id: payload.organization_id,

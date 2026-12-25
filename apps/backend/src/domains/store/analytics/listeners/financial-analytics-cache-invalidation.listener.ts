@@ -4,6 +4,7 @@ import {
   CREDIT_SURPLUS_RESOLVED_EVENT,
   type CreditSurplusResolvedEvent,
 } from '../../payments/utils/credit-payment-legs.util';
+import { REFUND_DISCOUNTED_EVENT, type RefundDiscountedEvent } from '../../orders/shared/refund-discounted.event';
 import { FinancialAnalyticsService } from '../services/financial-analytics.service';
 
 /**
@@ -63,6 +64,13 @@ export class FinancialAnalyticsCacheInvalidationListener {
     if (!storeId) return;
     await this.financialAnalytics.invalidateCache(storeId);
     this.logger.log(`Cache invalidated after refund.completed (store=${storeId})`);
+  }
+
+  /** QUI-1397 — el pedido bajó de valor: ventas e impuestos cambian. */
+  @OnEvent(REFUND_DISCOUNTED_EVENT)
+  async handleRefundDiscounted(payload: RefundDiscountedEvent): Promise<void> {
+    const storeId = this.resolveStoreId(payload);
+    if (storeId) await this.financialAnalytics.invalidateCache(storeId);
   }
 
   @OnEvent(CREDIT_SURPLUS_RESOLVED_EVENT)

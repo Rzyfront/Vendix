@@ -43,6 +43,7 @@ describe('PaymentGatewayService.refundPayment — refund_resolved', () => {
         // La reserva; lo que responde la pasarela se guarda con updateMany.
         create: jest.fn().mockResolvedValue({ id: REFUND_ID, reason: 'cliente' }),
         findFirst: jest.fn().mockResolvedValue({ gateway_response: null }),
+        findUnique: jest.fn().mockResolvedValue({ order_effect: null }),
         findMany: jest.fn().mockResolvedValue([]),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },

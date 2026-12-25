@@ -32,6 +32,11 @@ export interface ManualRefundDeliveryPayload {
    * completarlo. La fila no lo dice, y después el pedido puede cambiar.
    */
   returned_charge?: ReturnedChargeSale;
+  /**
+   * QUI-1397 — esa devolución ya se había asentado como deuda y alguien la dejó como
+   * descuento después. No mueve dinero: solo pasa de `before` a `after`.
+   */
+  discounted?: { before: ReturnedChargeSale; after: ReturnedChargeSale };
 }
 
 /**
@@ -99,12 +104,16 @@ export class ManualRefundDeliveryService {
     tx: Prisma.TransactionClient,
     payload: ManualRefundDeliveryPayload,
   ): Promise<number[]> {
-    if (!payload.returned_charge?.uncollected || !payload.prior_refund_ids.length) return [];
+    const discounted = !!payload.discounted;
+    if (!discounted && !payload.returned_charge?.uncollected) return [];
+    // Un descuento posterior sale después del asiento de su propia devolución.
+    const refund_ids = discounted ? [payload.refund_id] : payload.prior_refund_ids;
+    if (!refund_ids.length) return [];
     const rows = await tx.accounting_entry_failures.findMany({
       where: {
         handler_key: MANUAL_REFUND_DELIVERY_KEY, resolved_at: null,
         organization_id: payload.organization_id, store_id: payload.store_id,
-        source_id: { in: payload.prior_refund_ids },
+        source_id: { in: refund_ids },
       },
       select: { id: true, event_payload: true },
       orderBy: { id: 'asc' },
@@ -163,6 +172,7 @@ export class ManualRefundDeliveryService {
       if (prior.length !== payload.prior_refund_ids.length) {
         throw new Error(`Refund #${payload.refund_id} prior snapshot is incomplete`);
       }
+      if (payload.discounted) return this.postDiscount(tx, failureId, payload, payload.discounted);
       const charge = payload.returned_charge;
       const fiscal = charge
         ? {
@@ -238,5 +248,34 @@ export class ManualRefundDeliveryService {
         data: { resolved_at: new Date(), error_message: 'DELIVERED: journal posted or covered by posted credit note' } });
       return [];
     }, { timeout: 30_000 });
+  }
+
+  /** QUI-1397 — asienta que una devolución ya registrada quedó como descuento. */
+  private async postDiscount(
+    tx: Prisma.TransactionClient,
+    failureId: number,
+    payload: ManualRefundDeliveryPayload,
+    { before, after }: NonNullable<ManualRefundDeliveryPayload['discounted']>,
+  ): Promise<number[]> {
+    const { organization_id, store_id, refund_id, order_id } = payload;
+    if (!(await this.fiscalGate.isSubflowEnabled(organization_id, store_id, 'returns'))) {
+      await tx.accounting_entry_failures.update({ where: { id: failureId },
+        data: { error_message: 'SKIPPED_FLOW_DISABLED: returns accounting subflow is inactive' } });
+      return [];
+    }
+    const earlier = await this.earlierPending(tx, payload);
+    if (earlier.length) return earlier;
+    const user_id = payload.user_id ?? undefined;
+    const entry = await RequestContextService.run({
+      is_super_admin: false, is_owner: false, store_id, organization_id, user_id,
+      request_id: `manual-refund-delivery-${failureId}`,
+    }, () => this.autoEntry.onReturnedMoneyDiscounted(
+      { refund_id, order_id, organization_id, store_id, user_id, before, after }, tx,
+    ));
+    await tx.accounting_entry_failures.update({ where: { id: failureId },
+      data: entry
+        ? { resolved_at: new Date(), error_message: 'DELIVERED: discount posted' }
+        : { error_message: 'SKIPPED_NO_ENTRY: fiscal gate or mapping did not post a journal' } });
+    return [];
   }
 }

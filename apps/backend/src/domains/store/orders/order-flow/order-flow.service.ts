@@ -5353,6 +5353,7 @@ export class OrderFlowService {
             subtotal_refund: true,
             tax_refund: true,
             shipping_refund: true,
+            order_effect: true,
             refund_items: { select: { id: true } },
           },
           orderBy: { id: 'asc' },
@@ -11515,6 +11516,8 @@ export class OrderFlowService {
         subtotal_refund: true,
         shipping_refund: true,
         tax_refund: true,
+        order_effect: true,
+        order_discount_amount: true,
         refund_items: {
           select: { order_item_id: true, quantity: true, refund_amount: true, tax_amount: true },
         },

@@ -54,6 +54,8 @@ interface RefundRow {
   tax_refund?: unknown;
   shipping_refund?: unknown;
   notes?: string | null;
+  /** Lo que la persona eligió para el pedido. Sin elegir, queda debiendo. */
+  order_effect?: string | null;
   refund_items?: readonly unknown[] | null;
 }
 
@@ -148,6 +150,7 @@ const SETTLE_SELECT = {
     select: {
       id: true, state: true, amount: true, payment_id: true, notes: true, gateway_response: true,
       subtotal_refund: true, tax_refund: true, shipping_refund: true,
+      order_effect: true, order_discount_amount: true,
       refund_items: {
         select: {
           refund_amount: true,
@@ -240,6 +243,8 @@ function leftToReturn(
   const priorShipping: number[] = [];
   let left = owed ? minus(whole, owed) : whole;
   for (const row of others) {
+    // Quedó como descuento: ya no está en la venta de hoy.
+    if (toCents(row.order_discount_amount) > 0) continue;
     const itemized =
       row.refund_items.length > 0 ||
       isShippingOnlyRefund(row) ||
@@ -333,7 +338,9 @@ export async function settleReturnedCharge(
     { ...(refund as Parameters<typeof isTipOnlyRefund>[0]), subtotal_refund: 0, tax_refund: 0, shipping_refund: 0 },
     order.tip_amount,
   );
-  const sells = order.payment_form !== '2' && order.active_financial_split_id == null;
+  const chosen = refund.order_effect != null;
+  // Un crédito solo vuelve a deber lo devuelto cuando la persona lo eligió.
+  const sells = (order.payment_form !== '2' || chosen) && order.active_financial_split_id == null;
   const closed = isClosed(order);
   const after = await readOwedSale(tx, order.id);
   // Con centavos pagados de más, el pedido vuelve a deber un poco menos de lo devuelto.
@@ -346,7 +353,8 @@ export async function settleReturnedCharge(
   const outside = ownOutside + covered;
   const value = refunded - outside;
   const left_debt =
-    sells && value > 0 && !closed && owedAgain > 0 && Math.abs(value - owedAgain) <= ROUNDING_CENTS;
+    sells && value > 0 && !closed && owedAgain > 0 &&
+    (chosen || Math.abs(value - owedAgain) <= ROUNDING_CENTS);
 
   const whole = await orderSale(tx, order);
   let available: Cents | null = null;
@@ -515,6 +523,8 @@ function closingRows(
   for (const row of [...others].reverse()) {
     const saved = readReturnedCharge(row.gateway_response);
     if (!saved || !returnsChargeOnly(row) || room <= 0) continue;
+    // Quedó como descuento: ni se debe ni está en la venta que se cierra.
+    if (toCents(row.order_discount_amount) > 0) continue;
     const whole = centsOfParts(saved);
     const size = total(whole);
     let amount = toCents(row.amount);

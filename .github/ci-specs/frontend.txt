@@ -244,6 +244,7 @@
 **/orders/components/generate-dispatch-wizard/generate-dispatch-wizard.component.spec.ts
 **/orders/components/order-coupon-section/order-coupon-section.component.spec.ts
 **/orders/components/order-items-edit-modal/order-items-edit-modal.component.spec.ts
+**/orders/components/order-money-refund-modal/order-money-refund-modal.component.spec.ts
 **/orders/components/order-payment-modal/order-payment-modal.component.spec.ts
 **/orders/components/order-refund-modal/order-refund-modal.component.spec.ts
 **/orders/components/order-refund-modal/order-refund-modal.reason-chips.spec.ts

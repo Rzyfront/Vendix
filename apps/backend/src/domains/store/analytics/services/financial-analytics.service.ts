@@ -1593,10 +1593,33 @@ export class FinancialAnalyticsService {
           AND r.created_at >= ${startDate}
           AND r.created_at <= ${endDate}
           AND COALESCE(o.tip_amount, 0) > 0
+          -- QUI-1397: the person said what happens to the order: it never is the tip.
+          AND r.order_effect IS NULL
       ) t
       WHERE t.residue > 0 AND t.residue <= t.tip
     `;
     return Number(rows?.[0]?.tip_refund ?? 0);
+  }
+
+  /**
+   * QUI-1397 — money given back without its products that is not a return: a discount
+   * already left the sale (the denominator) and what is owed again is still sold.
+   * The return-rate numerator leaves it out; the money cards keep it.
+   */
+  private async aggregateRefundsKeptInOrder(startDate: Date, endDate: Date): Promise<number> {
+    const kept = await this.prisma.refunds.aggregate({
+      where: {
+        state: { in: [...REFUND_RECOGNIZED_STATES] },
+        created_at: { gte: startDate, lte: endDate },
+        order_effect: { not: null },
+        // Closing the whole sale is a return: its columns say so.
+        subtotal_refund: 0,
+        tax_refund: 0,
+        shipping_refund: 0,
+      },
+      _sum: { amount: true },
+    });
+    return Number(kept?._sum?.amount ?? 0);
   }
 
   /**
@@ -2151,6 +2174,8 @@ export class FinancialAnalyticsService {
       previousCancelledSales,
       currentUnbookedRefund,
       previousUnbookedRefund,
+      currentKeptInOrder,
+      previousKeptInOrder,
     ] = await Promise.all([
       this.prisma.refunds.aggregate({
         where: {
@@ -2245,6 +2270,8 @@ export class FinancialAnalyticsService {
               + COALESCE(r.shipping_refund, 0)
             )
           ) > 0.01
+          -- QUI-1397: money given back without its products has no split.
+          AND r.order_effect IS NULL
           -- QUI-1293: a residue between 0 and the order's tip is the tip
           -- returned with the refund, not a split that fails to add up.
           AND NOT (
@@ -2293,6 +2320,8 @@ export class FinancialAnalyticsService {
       ),
       this.aggregateUnbookedRefunds(storeId, startDate, endDate),
       this.aggregateUnbookedRefunds(storeId, previousStartDate, previousEndDate),
+      this.aggregateRefundsKeptInOrder(startDate, endDate),
+      this.aggregateRefundsKeptInOrder(previousStartDate, previousEndDate),
     ]);
 
     const currentRevenue = computeOperatingRevenue({
@@ -2378,13 +2407,15 @@ export class FinancialAnalyticsService {
       taxRefunds -
       Number(currentShippingTaxRefund || 0) -
       Number(currentTipRefund || 0) -
-      Number(currentUnbookedRefund || 0);
+      Number(currentUnbookedRefund || 0) -
+      currentKeptInOrder;
     const previousPreTaxRefunds =
       previousRefunds -
       previousTaxRefunds -
       Number(previousShippingTaxRefund || 0) -
       Number(previousTipRefund || 0) -
-      Number(previousUnbookedRefund || 0);
+      Number(previousUnbookedRefund || 0) -
+      previousKeptInOrder;
     // `null` (not 0) without operating revenue: a rate over no base is not
     // "0 % returns", it is "no base" (metrics contract, growth rule).
     const rateBase = currentRevenue + currentCancelledSales;

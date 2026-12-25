@@ -4,17 +4,35 @@ import { SETTLED_PAYMENT_STATES } from '../../orders/order-flow/order-cancellati
 import { formatMoneyEs } from '../../service-stations/station-booking-charge.util';
 import { forgivenByRoute, getPaidTowardSale, returnedCharges, type getSettledOrderAmount } from '../services/payment-validator.service';
 import { COMPLETED_REFUNDS_NET_SELECT } from '../../orders/shared/refund-cancelled-lines.util';
-import { creditMoneyCents, fromCents, toCents } from './credit-payment-legs.util';
+import {
+  creditMoneyCents,
+  creditUnappliedAmount,
+  fromCents,
+  toCents,
+} from './credit-payment-legs.util';
 
 type SalePayment = Parameters<typeof creditMoneyCents>[0] &
   NonNullable<Parameters<typeof getSettledOrderAmount>[0]['payments']>[number];
+
+/**
+ * QUI-1397 — key of `payments.gateway_response`: part of an abono given back to the
+ * customer that no longer pays the credit sale, because somebody chose so.
+ */
+const GIVEN_BACK_KEY = 'given_back_amount';
+
+const givenBackCents = (payment: { gateway_response?: unknown }): number =>
+  toCents((payment.gateway_response as Record<string, unknown> | null | undefined)?.[GIVEN_BACK_KEY]);
 
 /** Settled payments, without the online money left to reconcile. */
 export function creditSettledCents(payments: readonly SalePayment[]): number {
   return payments
     .filter((payment) => SETTLED_PAYMENT_STATES.has(payment.state))
     .reduce(
-      (sum, payment) => sum + creditMoneyCents(payment) + toCents(payment.withheld_amount),
+      (sum, payment) =>
+        sum +
+        creditMoneyCents(payment) +
+        toCents(payment.withheld_amount) -
+        givenBackCents(payment),
       0,
     );
 }
@@ -140,14 +158,16 @@ export async function creditAbonoRefund(
 /**
  * A charge returned without its products is owed again: the stored balance grows
  * by what this refund gave back. Added on top of the stored one, not recomputed,
- * so what a route wrote off stays written off. Credit sales keep their own debt, a
+ * so what a route wrote off stays written off. Credit sales keep their own debt unless
+ * the person chose what happens to the order (QUI-1397), a
  * split check is charged by account and a voided order owes nothing. `refund` is
  * already completed in `order.refunds`; the caller holds the order lock.
  */
 export async function addReturnedChargeToBalance(
-  tx: Pick<Prisma.TransactionClient, 'orders'>,
+  tx: Prisma.TransactionClient,
   order: Omit<Parameters<typeof getPaidTowardSale>[0], 'refunds'> & {
     id: number;
+    store_id?: number;
     state: string;
     grand_total: Prisma.Decimal;
     total_paid?: Prisma.Decimal | null;
@@ -160,8 +180,10 @@ export async function addReturnedChargeToBalance(
   },
   refundId: number,
 ): Promise<void> {
+  const refund = order.refunds.find((row) => row.id === refundId);
+  const isCredit = order.payment_form === '2';
   if (
-    order.payment_form === '2' ||
+    (isCredit && !refund?.order_effect) ||
     order.active_financial_split_id != null ||
     ['cancelled', 'refunded'].includes(order.state)
   ) {
@@ -173,6 +195,16 @@ export async function addReturnedChargeToBalance(
   }).values();
   if (!returned) return;
   const returnedCents = toCents(returned);
+  if (isCredit) {
+    // El sobrante de un abono en línea nunca pagó la venta: no se vuelve a deber.
+    const payment = order.payments?.find((row) => row.id === refund!.payment_id);
+    const surplus =
+      payment && returnedCents >= toCents(payment.amount)
+        ? toCents(creditUnappliedAmount(payment as { gateway_response?: unknown }))
+        : 0;
+    await reopenCreditDebt(tx, order as Parameters<typeof reopenCreditDebt>[1], refund!.payment_id!, returnedCents - surplus);
+    return;
+  }
   const owedCents = Math.max(toCents(order.grand_total) - toCents(getPaidTowardSale(order)), 0);
   const remainingCents = toCents(order.remaining_balance);
   await tx.orders.update({
@@ -186,6 +218,143 @@ export async function addReturnedChargeToBalance(
       updated_at: new Date(),
     },
   });
+}
+
+const CREDIT_SOURCES = ['credit_sale', 'order'];
+
+/** Accounts in Cuentas por cobrar of a credit sale, oldest first. */
+const receivablesOf = (tx: Prisma.TransactionClient, order: { id: number; store_id: number }) =>
+  tx.accounts_receivable.findMany({
+    where: { store_id: order.store_id, source_type: { in: CREDIT_SOURCES }, source_id: order.id },
+    select: { id: true, paid_amount: true, balance: true, cancelled_amount: true, due_date: true },
+    orderBy: { id: 'asc' },
+  });
+
+/**
+ * QUI-1397 — the customer owes an abono again: order, Cuentas por cobrar and
+ * installments say so, and that payment no longer covers that part.
+ */
+async function reopenCreditDebt(
+  tx: Prisma.TransactionClient,
+  order: CreditOrderBalance & {
+    id: number;
+    store_id: number;
+    payments: ReadonlyArray<SalePayment & { id: number }>;
+  },
+  paymentId: number,
+  cents: number,
+): Promise<void> {
+  const recorded = recordedBalance(await withCreditReceivable(tx, order));
+  const paid = recorded ? toCents(recorded.total_paid) : creditSettledCents(order.payments);
+  const owed = recorded
+    ? toCents(recorded.remaining_balance)
+    : toCents(creditOrderBalanceDue({ ...order, receivable: null }, order.payments));
+  await tx.orders.update({
+    where: { id: order.id },
+    data: {
+      total_paid: fromCents(Math.max(paid - cents, 0)),
+      remaining_balance: fromCents(owed + cents),
+      updated_at: new Date(),
+    },
+  });
+  const payment = order.payments.find((row) => row.id === paymentId);
+  if (payment) {
+    const current = payment.gateway_response;
+    await tx.payments.update({
+      where: { id: paymentId },
+      data: {
+        gateway_response: {
+          ...(current && typeof current === 'object' && !Array.isArray(current)
+            ? (current as Prisma.JsonObject)
+            : {}),
+          [GIVEN_BACK_KEY]: fromCents(givenBackCents(payment) + cents),
+        } as Prisma.InputJsonObject,
+      },
+    });
+  }
+  let left = cents;
+  for (const row of (await receivablesOf(tx, order)).reverse()) {
+    const part = Math.min(left, toCents(row.paid_amount));
+    if (part <= 0) continue;
+    left -= part;
+    const stillPaid = toCents(row.paid_amount) - part;
+    await tx.accounts_receivable.update({
+      where: { id: row.id },
+      data: {
+        paid_amount: fromCents(stillPaid),
+        balance: fromCents(toCents(row.balance) + part),
+        status: row.due_date < new Date() ? 'overdue' : stillPaid > 0 ? 'partial' : 'open',
+        updated_at: new Date(),
+      },
+    });
+  }
+  const installments = await tx.order_installments.findMany({
+    where: { order_id: order.id, amount_paid: { gt: 0 } },
+    orderBy: { installment_number: 'desc' },
+  });
+  left = cents;
+  for (const row of installments) {
+    const part = Math.min(left, toCents(row.amount_paid));
+    if (part <= 0) break;
+    left -= part;
+    const stillPaid = toCents(row.amount_paid) - part;
+    await tx.order_installments.update({
+      where: { id: row.id },
+      data: {
+        amount_paid: fromCents(stillPaid),
+        remaining_balance: fromCents(toCents(row.remaining_balance) + part),
+        state: row.due_date < new Date() ? 'overdue' : stillPaid > 0 ? 'partial' : 'pending',
+        paid_at: null,
+      },
+    });
+  }
+}
+
+/**
+ * QUI-1397 — a credit sale is worth less: Cuentas por cobrar and the installments
+ * stop asking for that part. No money comes in, so nothing counts as paid.
+ */
+export async function forgiveCreditDebt(
+  tx: Prisma.TransactionClient,
+  order: { id: number; store_id: number },
+  cents: number,
+): Promise<void> {
+  let left = cents;
+  for (const row of await receivablesOf(tx, order)) {
+    const part = Math.min(left, toCents(row.balance));
+    if (part <= 0) continue;
+    left -= part;
+    const balance = toCents(row.balance) - part;
+    await tx.accounts_receivable.update({
+      where: { id: row.id },
+      data: {
+        cancelled_amount: fromCents(toCents(row.cancelled_amount) + part),
+        balance: fromCents(balance),
+        ...(balance === 0 ? { status: 'paid' } : {}),
+        updated_at: new Date(),
+      },
+    });
+  }
+  const installments = await tx.order_installments.findMany({
+    where: { order_id: order.id, state: { in: ['pending', 'partial', 'overdue'] } },
+    orderBy: { installment_number: 'asc' },
+  });
+  left = cents;
+  for (const row of installments) {
+    const part = Math.min(left, toCents(row.remaining_balance));
+    if (part <= 0) continue;
+    left -= part;
+    const remaining = toCents(row.remaining_balance) - part;
+    await tx.order_installments.update({
+      where: { id: row.id },
+      data: {
+        amount: fromCents(toCents(row.amount) - part),
+        capital_amount: fromCents(Math.max(toCents(row.capital_amount) - part, 0)),
+        remaining_balance: fromCents(remaining),
+        ...(remaining === 0 ? { state: 'paid', paid_at: new Date() } : {}),
+      },
+    });
+  }
 }
 
 /**

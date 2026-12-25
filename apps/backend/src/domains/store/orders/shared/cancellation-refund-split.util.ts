@@ -82,6 +82,8 @@ export interface ReturnedRefund {
   subtotal_refund?: Money;
   tax_refund?: Money;
   shipping_refund?: Money;
+  order_effect?: string | null;
+  order_discount_amount?: Money;
   refund_items?: ReadonlyArray<{
     order_item_id: number;
     quantity: number;
@@ -260,6 +262,8 @@ export function pendingRefundConcepts(
     shipping = shipping.minus(dec(refund.shipping_refund));
     const beyond = floor0(
       dec(refund.amount)
+        // QUI-1397 — lo que quedó como descuento ya salió de `discount_amount`.
+        .minus(dec(refund.order_discount_amount))
         .minus(dec(refund.subtotal_refund))
         .minus(dec(refund.tax_refund))
         .minus(dec(refund.shipping_refund)),

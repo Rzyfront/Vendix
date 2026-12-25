@@ -493,6 +493,8 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
         subtotal_refund: true,
         tax_refund: true,
         shipping_refund: true,
+        order_effect: true,
+        order_discount_amount: true,
         withholding_reversed: true,
         refund_method: true,
         reason: true,
@@ -644,7 +646,8 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
       const orderTipAmount = Number((model.totals as any)?.tip_amount ?? 0) || 0;
       const tipOnly = (r: (typeof refunds)[number]) =>
         isTipOnlyRefund(r, orderTipAmount);
-      if (lines.size === 0 && !refunds.some(tipOnly)) return;
+      const asDiscount = (r: (typeof refunds)[number]) => Number(r.order_discount_amount ?? 0) > 0;
+      if (lines.size === 0 && !refunds.some((r) => tipOnly(r) || asDiscount(r))) return;
 
       const bridgeLines = Array.from(lines.values()).map((line) => {
         const nc = coveredByLine.get(line.order_item_id) ?? {

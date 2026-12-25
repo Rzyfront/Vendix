@@ -18,6 +18,7 @@ import {
   paymentWithheldDecimal,
   settledPaymentDecimal,
 } from '../../../payments/utils/payment-settled-amount.util';
+import { chargedAgainAmount } from '../../../payments/services/payment-validator.service';
 import { totalRefundedTipCents } from '../utils/refund-tip.util';
 import { splitRefundByPending } from '../../shared/cancellation-refund-split.util';
 import {
@@ -442,7 +443,7 @@ export class RefundCalculationService {
               in: ['succeeded', 'captured', 'partially_refunded', 'refunded'],
             },
           },
-          select: { id: true, amount: true, withheld_amount: true, gateway_response: true },
+          select: { id: true, state: true, amount: true, withheld_amount: true, gateway_response: true },
         },
         refunds: {
           where: include_pending_states
@@ -494,12 +495,22 @@ export class RefundCalculationService {
     const refundedOnCancelledLines = [...coverageLedger.values()]
       .filter((cov) => !activeLineIds.has(cov.order_item_id))
       .reduce((sum, cov) => sum + Number(cov.refunded_amount), 0);
-    const ceiling_total = grand_total + refundedOnCancelledLines;
+    // QUI-1397 — dinero devuelto que quedó como descuento: también bajó `grand_total`.
+    const discounted = order.refunds.reduce(
+      (sum, refund) => sum + Number(refund.order_discount_amount ?? 0),
+      0,
+    );
+    const already_out = refundedOnCancelledLines + discounted;
+    const ceiling_total = grand_total + already_out;
     const paid_total = skip_paid_cap
       ? ceiling_total
       : await this.paidTotal(order, client);
-    const refund_base = Math.min(ceiling_total, paid_total);
-    const max_refundable = refund_base - already_refunded;
+    // Un cobro devuelto que el cliente ya volvió a pagar no gasta lo que se puede devolver.
+    const charged_again = skip_paid_cap
+      ? 0
+      : chargedAgainAmount(order, { grand_total, paid_total, already_out });
+    const refund_base = Math.min(ceiling_total, paid_total - charged_again);
+    const max_refundable = refund_base - (already_refunded - charged_again);
     const subtotal_amount = Number(order.subtotal_amount) || 0;
     const discount_amount = Number(order.discount_amount) || 0;
     const discount_ratio =

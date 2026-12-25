@@ -23,12 +23,16 @@ export const COMPLETED_REFUNDS_NET_SELECT = {
     subtotal_refund: true,
     tax_refund: true,
     shipping_refund: true,
+    order_effect: true,
+    order_discount_amount: true,
     refund_items: REFUND_ITEMS_NET_SELECT,
   },
 } as const;
 
 /**
- * Parte de los reembolsos que YA salió del total de la orden.
+ * Parte de los reembolsos que YA salió del total de la orden: líneas canceladas
+ * antes de entregar y dinero devuelto que quedó como descuento (QUI-1397). Este
+ * último no aporta `tax`: su reembolso tampoco lo guarda en `tax_refund`.
  *
  * Reembolsar una línea antes de entregarla la cancela y baja `grand_total` e
  * impuestos de la orden, pero la fila de `refunds` conserva el monto completo.
@@ -38,6 +42,7 @@ export const COMPLETED_REFUNDS_NET_SELECT = {
  */
 export function refundedOnCancelledLines(
   refunds: ReadonlyArray<{
+    order_discount_amount?: Prisma.Decimal.Value | null;
     refund_items?: ReadonlyArray<{
       refund_amount?: Prisma.Decimal.Value | null;
       tax_amount?: Prisma.Decimal.Value | null;
@@ -48,6 +53,7 @@ export function refundedOnCancelledLines(
   let amount = new Prisma.Decimal(0);
   let tax = new Prisma.Decimal(0);
   for (const refund of refunds) {
+    amount = amount.plus(refund.order_discount_amount ?? 0);
     for (const item of refund.refund_items ?? []) {
       if (!item.order_items?.cancelled_at) continue;
       amount = amount.plus(item.refund_amount ?? 0);
@@ -63,7 +69,8 @@ export function refundedOnCancelledLines(
  * la propina cobrada, sobre una orden que cobró propina. Se distingue así de
  * las patas de cancelación (que siempre traen subtotal), de las filas legacy
  * sin desglose y del reembolso directo de un pago (columnas en su default 0,
- * pero por un monto mayor que la propina).
+ * pero por un monto mayor que la propina). QUI-1397: si la persona eligió qué pasa
+ * con el pedido (`order_effect`), devolvió parte de la venta, nunca la propina.
  */
 export function isTipOnlyRefund(
   refund: {
@@ -71,10 +78,12 @@ export function isTipOnlyRefund(
     subtotal_refund?: Prisma.Decimal.Value | null;
     tax_refund?: Prisma.Decimal.Value | null;
     shipping_refund?: Prisma.Decimal.Value | null;
+    order_effect?: string | null;
     refund_items?: ReadonlyArray<unknown> | null;
   },
   orderTipAmount: Prisma.Decimal.Value | null | undefined,
 ): boolean {
+  if (refund.order_effect) return false;
   if ((refund.refund_items ?? []).length > 0) return false;
   const orderTip = new Prisma.Decimal(orderTipAmount ?? 0);
   if (!orderTip.gt(0)) return false;
@@ -108,7 +117,8 @@ export function isShippingOnlyRefund(refund: {
  * los guarda en `refunds.amount` y no en `refund_items`, así que sumar solo las
  * líneas imprime de menos. Las filas sin ítems (cancelaciones) no cuentan: no
  * son parte de la sección de reembolsos por línea. QUI-1300: un reembolso solo
- * de propina (`isTipOnlyRefund`) sí cuenta completo.
+ * de propina (`isTipOnlyRefund`) sí cuenta completo, y lo que quedó como descuento
+ * también (QUI-1397).
  */
 export function refundedBeyondItems(
   refunds: ReadonlyArray<{
@@ -116,6 +126,8 @@ export function refundedBeyondItems(
     subtotal_refund?: Prisma.Decimal.Value | null;
     tax_refund?: Prisma.Decimal.Value | null;
     shipping_refund?: Prisma.Decimal.Value | null;
+    order_effect?: string | null;
+    order_discount_amount?: Prisma.Decimal.Value | null;
     refund_items?: ReadonlyArray<{
       refund_amount?: Prisma.Decimal.Value | null;
     }> | null;
@@ -129,7 +141,10 @@ export function refundedBeyondItems(
       total = total.plus(refund.amount ?? 0);
       continue;
     }
-    if (items.length === 0) continue;
+    if (items.length === 0) {
+      total = total.plus(refund.order_discount_amount ?? 0);
+      continue;
+    }
     const inItems = items.reduce(
       (sum, item) => sum.plus(item.refund_amount ?? 0),
       new Prisma.Decimal(0),

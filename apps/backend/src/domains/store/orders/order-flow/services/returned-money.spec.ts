@@ -1,0 +1,867 @@
+jest.mock('../../../payments/payments.service', () => ({ PaymentsService: class PaymentsService {} }));
+
+import { ErrorCodes } from 'src/common/errors';
+import { AccountingEventsListener } from '../../../accounting/auto-entries/accounting-events.listener';
+import { AutoEntryService } from '../../../accounting/auto-entries/auto-entry.service';
+import { ManualRefundDeliveryService } from '../../../accounting/auto-entries/manual-refund-delivery.service';
+import { PaymentGatewayService } from '../../../payments/services/payment-gateway.service';
+import { getPaidTowardSale } from '../../../payments/services/payment-validator.service';
+import { WebhookHandlerService } from '../../../payments/services/webhook-handler.service';
+import { getUnpaidBalanceForFinish } from '../order-action-policy.util';
+import { RefundCalculationService } from './refund-calculation.service';
+import { RefundFlowService } from './refund-flow.service';
+import { ReturnedMoneyService } from './returned-money.service';
+
+/**
+ * QUI-1397 — devolver dinero sin que vuelva el producto.
+ *
+ * Como dueño o cajero, quiero elegir si el cliente lo sigue debiendo o si queda como
+ * descuento, para que el pedido, la cartera, la caja y la contabilidad digan lo mismo.
+ *
+ * Son reales la devolución, la pasarela de Vendix, el cierre, el saldo y los asientos.
+ * Solo se simulan la base (en memoria), el procesador de pagos, la caja y la billetera.
+ */
+type Row = Record<string, any>;
+type Effect = 'owed' | 'discount';
+
+const matches = (row: any, where: any): boolean =>
+  Object.entries(where ?? {}).every(([key, cond]: [string, any]) => {
+    if (cond === undefined) return true;
+    if (key === 'OR') return cond.some((c: any) => matches(row, c));
+    if (key === 'AND') return [cond].flat().every((c: any) => matches(row, c));
+    if (key === 'NOT') return ![cond].flat().some((c: any) => matches(row, c));
+    const value = row?.[key] ?? null;
+    if (cond === null || typeof cond !== 'object' || cond instanceof Date) return value === cond;
+    const ops: Record<string, (c: any) => boolean> = {
+      in: (c) => c.includes(value),
+      notIn: (c) => !c.includes(value),
+      not: (c) => value !== c,
+      gt: (c) => Number(value) > c,
+      startsWith: (c) => String(value ?? '').startsWith(c),
+      contains: (c) => String(value ?? '').includes(c),
+    };
+    const keys = Object.keys(cond);
+    if (keys.length && keys.every((k) => k in ops)) return keys.every((k) => ops[k](cond[k]));
+    return value !== null && matches(value, cond);
+  });
+
+const CODES: Record<string, string> = {
+  'payment.received.cash': '110505',
+  'payment.received.bank': '111005',
+  'payment.received.accounts_receivable': '130505',
+  'payment.received.iva_payable': '240802',
+  'payment.received.inc_payable': '243605',
+  'payment.received.shipping_income': '414505',
+  'payment.received.revenue': '413505',
+  'payment.received.tip_payable': '238005',
+  'payment.received.sales_discount': '417505',
+  'credit_note.accepted.sales_returns': '417505',
+  'credit_note.accepted.iva_payable': '240802',
+  'credit_note.accepted.accounts_receivable': '130505',
+  'credit_note.accepted.customer_refund_payable': '280505',
+  'refund.completed.revenue': '417505',
+  'refund.completed.iva_payable': '240802',
+  'refund.completed.inc_payable': '243605',
+  'refund.completed.vat_payable': '240802',
+  'refund.completed.shipping_income_reversal': '414505',
+  'refund.completed.original_payment': '111005',
+  'refund.completed.cash': '110505',
+  'refund.completed.bank_transfer': '111005',
+  'refund.completed.store_credit': '280505',
+  'withholding.suffered.retefuente_receivable': '135515',
+};
+const GROUP: Record<string, string> = {
+  '110505': 'dinero', '111005': 'dinero', '413505': 'venta', '417505': 'venta',
+  '240802': 'iva', '243605': 'inc', '414505': 'envio', '238005': 'propina', '130505': 'cartera',
+  '135515': 'retencion', '280505': 'por_pagar',
+};
+const ORG = 1;
+const STORE = 10;
+const ORDER = 1;
+const CUSTOMER = 5;
+const USER = { id: 3 };
+const cents = (value: unknown) => Math.round(Number(value || 0) * 100);
+
+interface Sale {
+  items: { base: number; tax: number; type: 'iva' | 'inc'; rate: number; discount?: number }[];
+  shipping?: number;
+  shipping_tax?: number;
+  tip?: number;
+  withheld?: number;
+  credit?: boolean;
+  state?: string;
+}
+/** 100.000 con IVA incluido. */
+const SALE: Sale = { items: [{ base: 84033.61, tax: 15966.39, type: 'iva', rate: 0.19 }] };
+const MIXED: Sale = {
+  items: [
+    { base: 40000, tax: 7600, type: 'iva', rate: 0.19 },
+    { base: 20000, tax: 1600, type: 'inc', rate: 0.08 },
+    { base: 10000, tax: 0, type: 'iva', rate: 0 },
+  ],
+  shipping: 11900, shipping_tax: 1900, tip: 5000,
+};
+/** Una promoción ya rebajó la primera línea: 10.000 sin impuesto. */
+const PROMO: Sale = {
+  items: [
+    { base: 60000, tax: 9500, type: 'iva', rate: 0.19, discount: 10000 },
+    { base: 20000, tax: 3800, type: 'iva', rate: 0.19 },
+  ],
+};
+
+interface Charge { amount: number; method?: string; withheld?: number; state?: string }
+
+function build(sold: Sale = SALE) {
+  const add = (pick: (i: Sale['items'][number]) => number) =>
+    sold.items.reduce((acc, item) => acc + cents(pick(item)), 0) / 100;
+  const subtotal = add((i) => i.base);
+  const discount = add((i) => i.discount ?? 0);
+  const tax = add((i) => i.tax);
+  const total =
+    (cents(subtotal) - cents(discount) + cents(tax) + cents(sold.shipping) + cents(sold.tip)) / 100;
+  let t: Record<string, Row[]> = {
+    orders: [{
+      id: ORDER, store_id: STORE, state: sold.state ?? 'finished', order_number: 'V-1',
+      customer_id: CUSTOMER, payment_form: sold.credit ? '2' : '1', active_financial_split_id: null,
+      currency: 'COP', subtotal_amount: subtotal, discount_amount: discount, tax_amount: tax,
+      shipping_cost: sold.shipping ?? 0, shipping_tax_amount: sold.shipping_tax ?? 0,
+      shipping_tax_type: sold.shipping_tax ? 'iva' : null, shipping_tax_rate: sold.shipping_tax ? 0.19 : null,
+      tip_amount: sold.tip ?? 0, grand_total: total, total_paid: 0, remaining_balance: total,
+      stores: { id: STORE, organization_id: ORG },
+    }],
+    order_items: sold.items.map((item, index) => ({
+      id: 11 + index, order_id: ORDER, product_id: 7 + index, product_variant_id: null,
+      product_name: `Producto ${index + 1}`, quantity: 1, unit_price: item.base, total_price: item.base,
+      discount_amount: item.discount ?? 0, tax_amount_item: item.tax, weight: null, price_unit_quantity: 1,
+      cancelled_at: null, refunded_amount: 0, refunded_qty: 0,
+    })),
+    order_item_taxes: sold.items.map((item, index) => ({
+      id: 31 + index, order_item_id: 11 + index, tax_rate_id: 1, tax_name: item.type, tax_type: item.type,
+      tax_rate: item.rate, tax_amount: item.tax, is_inclusive: false, is_compound: false,
+    })),
+    withholding_calculations: sold.withheld
+      ? [{
+          id: 1, order_id: ORDER, role: 'suffered', withholding_type: 'retefuente', concept_code: 'RTE',
+          withholding_rate: 0.025, base_amount: subtotal, withholding_amount: sold.withheld,
+          concept: { code: 'RTE', withholding_type: 'retefuente' },
+        }]
+      : [],
+  };
+  const list = (name: string) => (t[name] ??= []);
+  const view = (name: string, row: Row, args: any = {}): Row => {
+    const pick = { ...(args?.include ?? {}), ...(args?.select ?? {}) };
+    if (name === 'orders') {
+      const of = (child: string) =>
+        list(child)
+          .filter((r) => r.order_id === row.id && matches(r, pick[child]?.where))
+          .map((r) => view(child, r, pick[child]));
+      return { ...row, order_items: of('order_items'), payments: of('payments'), refunds: of('refunds') };
+    }
+    if (name === 'order_items') {
+      return {
+        ...row,
+        order_item_taxes: list('order_item_taxes').filter((r) => r.order_item_id === row.id).map((r) => ({ ...r })),
+      };
+    }
+    if (name === 'refunds') return { refund_items: [], ...row };
+    if (name === 'payments') {
+      const type = row.method ?? 'cash';
+      return {
+        ...row,
+        orders: { ...list('orders')[0] },
+        store_payment_method: {
+          display_name: type,
+          system_payment_method: {
+            type, display_name: type, processing_mode: type === 'cash_on_delivery' ? 'ON_DELIVERY' : 'DIRECT',
+          },
+        },
+      };
+    }
+    return { ...row };
+  };
+  const table = (name: string) => {
+    const find = (where: any) => list(name).filter((row) => matches(row, where));
+    const sort = (rows: Row[], orderBy: any) => {
+      const [[key, way]] = Object.entries([orderBy ?? { id: 'asc' }].flat()[0] as Row);
+      return [...rows].sort((a, b) => (a[key] > b[key] ? 1 : -1) * (way === 'desc' ? -1 : 1));
+    };
+    const one = async (args: any = {}) => {
+      const row = find(args.where)[0];
+      return row ? view(name, row, args) : null;
+    };
+    return {
+      findMany: jest.fn(async (args: any = {}) =>
+        sort(find(args.where), args.orderBy).map((row) => view(name, row, args))),
+      findFirst: jest.fn(one),
+      findUnique: jest.fn(one),
+      count: jest.fn(async (args: any = {}) => find(args.where).length),
+      create: jest.fn(async ({ data }: any) => {
+        const row = {
+          id: name === 'refunds' ? 900 + list(name).length : list(name).length + 1,
+          created_at: new Date(), attempt_count: 1, resolved_at: null,
+          ...(name === 'refunds'
+            ? {
+                subtotal_refund: 0, tax_refund: 0, shipping_refund: 0, withholding_reversed: 0,
+                order_effect: null, order_discount_amount: 0, refund_transaction_id: null,
+              }
+            : {}),
+          ...data,
+        };
+        list(name).push(row);
+        return { ...row };
+      }),
+      update: jest.fn(async ({ where, data }: any) => {
+        const row = find(where)[0];
+        for (const [key, value] of Object.entries(data)) if (value !== undefined) row[key] = value;
+        return { ...row };
+      }),
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        const rows = find(where);
+        rows.forEach((row) => Object.assign(row, data));
+        return { count: rows.length };
+      }),
+    };
+  };
+  let queue: Promise<unknown> = Promise.resolve();
+  const tables: Record<string, any> = {};
+  const prisma: any = new Proxy(
+    {
+      $queryRaw: jest.fn(async () => [{ id: 1, state: list('orders')[0].state }]),
+      $executeRaw: jest.fn(async () => 1),
+      $transaction: jest.fn((work: any) => {
+        const turn = queue.then(async () => {
+          const before = structuredClone(t);
+          try {
+            return await work(prisma);
+          } catch (error) {
+            t = before;
+            throw error;
+          }
+        });
+        queue = turn.catch(() => undefined);
+        return turn;
+      }),
+      withoutScope: () => prisma,
+    } as Row,
+    {
+      get: (target, name: string) =>
+        name in target || typeof name !== 'string' || name === 'then'
+          ? target[name]
+          : (tables[name] ??= table(name)),
+    },
+  );
+
+  const autoEntry = new AutoEntryService(
+    prisma,
+    {
+      resolveForPosting: jest.fn(async (_org: number, key: string) =>
+        CODES[key] ? { account_code: CODES[key], source: 'default', origin: 'system' } : null),
+      resolve: jest.fn(async ({ mapping_key }: any) =>
+        CODES[mapping_key] ? { account_code: CODES[mapping_key] } : null),
+    } as any,
+    {} as any,
+    { isAreaEnabled: async () => true, isSubflowEnabled: async () => true } as any,
+    { recordFailure: jest.fn(), recordSkip: jest.fn() } as any,
+  );
+  const post = (event: any) => {
+    const lines = (event.lines as any[]).filter(Boolean);
+    const side = (key: string) => lines.reduce((acc, line) => acc + cents(line[key]), 0);
+    if (side('debit_amount') !== side('credit_amount')) throw new Error(`descuadrado: ${JSON.stringify(lines)}`);
+    const found = list('accounting_entries').find(
+      (e) => e.source_type === event.source_type && e.source_id === event.source_id,
+    );
+    if (found) return found;
+    const entry = {
+      id: list('accounting_entries').length + 1, organization_id: ORG, store_id: STORE, status: 'posted',
+      source_type: event.source_type, source_id: event.source_id, description: event.description,
+      total_credit: side('credit_amount') / 100,
+      accounting_entry_lines: lines.map((line) => ({
+        description: line.description, debit_amount: line.debit_amount, credit_amount: line.credit_amount,
+        account: { code: line.account_code, accepts_entries: true },
+      })),
+    };
+    list('accounting_entries').push(entry);
+    return entry;
+  };
+  jest.spyOn(autoEntry, 'createAutoEntry').mockImplementation(async (event: any) => post(event) as any);
+  jest.spyOn(autoEntry as any, 'resolveSaleRevenueLines').mockImplementation(async (p: any) => [
+    { account_code: '413505', description: 'Ingreso por venta', debit_amount: 0, credit_amount: p.revenue_total ?? p.subtotal ?? p.amount },
+  ]);
+
+  const problems: Error[] = [];
+  const delivery = new ManualRefundDeliveryService(
+    prisma, autoEntry,
+    { recordAttempt: jest.fn(async (_id: number, error: Error) => { problems.push(error); }), enqueueRetry: jest.fn() } as any,
+    { isSubflowEnabled: async () => true } as any,
+  );
+  const listener = new AccountingEventsListener(
+    autoEntry, {} as any, { isSubflowEnabled: async () => true } as any, {} as any,
+    { recordFailure: jest.fn() } as any, delivery,
+  );
+  const heard: Promise<unknown>[] = [];
+  const emitter: any = {
+    emit: jest.fn((name: string, event: any) => {
+      if (name === 'refund.completed') heard.push(listener.handleRefundCompleted(event));
+      if (name === 'payment.received') heard.push(listener.handlePaymentReceived(event));
+      return true;
+    }),
+  };
+  const settled = async () => {
+    while (heard.length) await heard.shift();
+    if (problems.length) throw problems[0];
+  };
+
+  const answer = { status: 'succeeded' };
+  const processor = {
+    refundPayment: jest.fn(async (_id: string, amount?: number) => ({
+      success: answer.status === 'succeeded', status: answer.status, refundId: `re_${list('refunds').length}`,
+      amount: amount ?? 0, gatewayResponse: { id: 're' },
+    })),
+  };
+  const gateway = new PaymentGatewayService(prisma, {} as any, {} as any, undefined, undefined, emitter);
+  gateway.registerProcessor('stripe', processor as any);
+  const history = { record: jest.fn(async (_tx: unknown, event: any) => { list('order_events').push(event); }) };
+  const wallet = { creditForRefund: jest.fn(async () => undefined) };
+  const sessions = { assertSessionForSales: jest.fn(async () => undefined) };
+  const flow = new RefundFlowService(
+    prisma, emitter, new RefundCalculationService(prisma), {} as any, {} as any,
+    sessions as any, { resolveSaleActor: jest.fn(async () => null) } as any,
+    {} as any, {} as any, wallet as any, {} as any, gateway, delivery, undefined, undefined,
+    { recomputeLineCache: jest.fn() } as any, history as any,
+  );
+  const cash_register: number[] = [];
+  jest.spyOn(flow as any, 'recordRefundCashRegisterMovement')
+    .mockImplementation(async (row: any) => { cash_register.push(row.amount); });
+  jest.spyOn(flow as any, 'recordNonCashRefundMovements').mockResolvedValue(undefined);
+  const methods = ['original_payment', 'cash', 'bank_transfer', 'store_credit'].map((value) => ({
+    value, label: value, icon: 'x', available: true,
+  }));
+  const service = new ReturnedMoneyService(
+    prisma, flow, { getAvailableMethods: jest.fn(async () => ({ methods })) } as any, sessions as any,
+    history as any, delivery, emitter,
+    {
+      get: () => ({
+        refundPayment: (id: string, dto: any) => gateway.refundPayment(id, dto.amount, dto.reason, dto.order_effect),
+      }),
+    } as any,
+  );
+  const webhook = new WebhookHandlerService(
+    prisma, emitter, { runInStoreContext: (_s: number, work: any) => work() } as any,
+    {} as any, {} as any, {} as any, {} as any,
+  );
+
+  const order = () => list('orders')[0];
+  const snapshot = () => view('orders', order());
+  const invoice = () => {
+    list('invoices').push({
+      id: 50, order_id: ORDER, organization_id: ORG, store_id: STORE, status: 'accepted',
+      invoice_type: 'sales_invoice', accounting_status: 'posted', total_amount: total - (sold.tip ?? 0),
+      tax_amount: tax, created_at: new Date(2026, 0, 1), invoice_items: [], invoice_taxes: [],
+    });
+    const typed = (type: string) =>
+      sold.items.filter((i) => i.type === type).reduce((acc, i) => acc + cents(i.tax), 0) / 100;
+    post({
+      source_type: 'invoice.validated', source_id: 50, description: 'Factura',
+      lines: [
+        { account_code: '130505', description: 'Accounts Receivable', debit_amount: total - (sold.tip ?? 0), credit_amount: 0 },
+        { account_code: '413505', description: 'Ingreso', debit_amount: 0, credit_amount: (cents(subtotal) - cents(discount)) / 100 },
+        { account_code: '240802', description: 'IVA', debit_amount: 0, credit_amount: typed('iva') + (sold.shipping_tax ?? 0) },
+        { account_code: '243605', description: 'INC', debit_amount: 0, credit_amount: typed('inc') },
+        { account_code: '414505', description: 'Flete', debit_amount: 0, credit_amount: (sold.shipping ?? 0) - (sold.shipping_tax ?? 0) },
+      ].filter((line) => line.debit_amount || line.credit_amount),
+    });
+  };
+  const pay = async (charge: Charge) => {
+    const id = 100 + list('payments').length;
+    const at = new Date(Date.now() + list('payments').length);
+    list('payments').push({
+      id, order_id: ORDER, state: charge.state ?? 'succeeded', amount: charge.amount,
+      withheld_amount: charge.withheld ?? 0, transaction_id: `tx-${id}`,
+      // Un cobro por una parte asienta su parte de la venta, como los de la caja.
+      gateway_response:
+        charge.amount < Number(order().grand_total) && ((charge.method ?? 'cash') === 'cash' || !list('refunds').length)
+          ? { pos_reserved_payment: true }
+          : {},
+      currency: 'COP', store_payment_method_id: 1, method: charge.method ?? 'cash', created_at: at,
+      paid_at: charge.state === 'pending' ? null : at,
+    });
+    if (charge.state === 'pending') return id;
+    const row = order();
+    if (sold.credit) {
+      const [ar] = list('accounts_receivable');
+      ar.paid_amount += charge.amount;
+      ar.balance = (cents(ar.balance) - cents(charge.amount)) / 100;
+      let left = cents(charge.amount);
+      for (const fee of list('order_installments')) {
+        const part = Math.min(left, cents(fee.remaining_balance));
+        left -= part;
+        fee.amount_paid += part / 100;
+        fee.remaining_balance -= part / 100;
+        fee.state = fee.remaining_balance === 0 ? 'paid' : fee.amount_paid > 0 ? 'partial' : 'pending';
+      }
+      row.total_paid += charge.amount;
+      row.remaining_balance = (cents(row.remaining_balance) - cents(charge.amount)) / 100;
+    } else {
+      const paid = getPaidTowardSale(snapshot() as any).toNumber();
+      row.total_paid = paid;
+      row.remaining_balance = Math.max(cents(row.grand_total) - cents(paid), 0) / 100;
+    }
+    if (charge.withheld) {
+      // La caja asienta la venta bruta y la retención que descontó el cliente.
+      post({
+        source_type: 'payment.received', source_id: id, description: `Venta POS #${id}`,
+        lines: [
+          { account_code: '110505', debit_amount: charge.amount, credit_amount: 0 },
+          { account_code: '135515', debit_amount: charge.withheld, credit_amount: 0 },
+          { account_code: '413505', description: 'Ingreso', debit_amount: 0, credit_amount: subtotal },
+          { account_code: '240802', description: 'IVA', debit_amount: 0, credit_amount: tax },
+        ],
+      });
+      return id;
+    }
+    await (webhook as any).emitPaymentReceivedAccounting(id);
+    await settled();
+    return id;
+  };
+  if (sold.credit) {
+    const due_date = new Date(Date.now() + 86_400_000);
+    list('accounts_receivable').push({
+      id: 1, store_id: STORE, source_type: 'credit_sale', source_id: ORDER, original_amount: total,
+      paid_amount: 0, balance: total, cancelled_amount: 0, status: 'open', due_date, created_at: new Date(2026, 0, 1),
+      ar_payments: [],
+    });
+    [1, 2].forEach((installment_number) =>
+      list('order_installments').push({
+        id: installment_number, order_id: ORDER, installment_number, amount: total / 2, capital_amount: total / 2,
+        amount_paid: 0, remaining_balance: total / 2, state: 'pending', due_date,
+      }));
+    post({
+      source_type: 'credit_sale.created', source_id: ORDER, description: 'Venta a crédito #1',
+      lines: [
+        { account_code: '130505', description: 'CxC venta a crédito', debit_amount: total, credit_amount: 0 },
+        { account_code: '413505', description: 'Ingreso', debit_amount: 0, credit_amount: subtotal },
+        { account_code: '240802', description: 'IVA', debit_amount: 0, credit_amount: tax },
+      ],
+    });
+  }
+
+  return {
+    total, order, invoice, pay, service, gateway, processor, emitter, answer, wallet, cash_register, autoEntry, settled,
+    rows: (name: string) => list(name),
+    refund: async (amount: number, order_effect: Effect | undefined, extra: Row = {}) => {
+      const result = await service.refund(
+        ORDER, { amount, order_effect, refund_method: 'original_payment', reason: 'Cortesía', ...extra } as any, USER,
+      );
+      await settled();
+      return result;
+    },
+    mark: async (id = 900) => {
+      const result = await service.markAsDiscount(ORDER, id, 'Se lo perdoné', USER.id);
+      await settled();
+      return result;
+    },
+    /** Lo que ve la persona en el pedido. */
+    seen: () => ({
+      total: Number(order().grand_total),
+      paid: getPaidTowardSale(snapshot() as any).toNumber(),
+      owed: getUnpaidBalanceForFinish(snapshot() as any),
+    }),
+    balance: () => {
+      const out: Record<string, number> = {};
+      for (const entry of list('accounting_entries')) {
+        for (const line of entry.accounting_entry_lines) {
+          const name = GROUP[line.account.code] ?? line.account.code;
+          out[name] = (out[name] ?? 0) + cents(line.debit_amount) - cents(line.credit_amount);
+        }
+      }
+      return Object.fromEntries(
+        Object.entries(out).filter(([, value]) => value !== 0).map(([key, value]) => [key, value / 100]),
+      );
+    },
+    /** El pedido suma: base − descuento + impuesto + envío + propina = total, por partes y por líneas. */
+    adds: () => {
+      const row = order();
+      const lines = list('order_items').reduce(
+        (acc, line) => acc + cents(line.total_price) - cents(line.discount_amount), 0,
+      ) + list('order_item_taxes').reduce((acc, line) => acc + cents(line.tax_amount), 0);
+      const extras = cents(row.shipping_cost) + cents(row.tip_amount);
+      expect(lines + extras).toBe(cents(row.grand_total));
+      expect(
+        cents(row.subtotal_amount) - cents(row.discount_amount) + cents(row.tax_amount) + extras,
+      ).toBe(cents(row.grand_total));
+      for (const line of list('order_items')) {
+        const taxes = list('order_item_taxes').filter((r) => r.order_item_id === line.id);
+        expect(taxes.reduce((acc, r) => acc + cents(r.tax_amount), 0)).toBe(cents(line.tax_amount_item));
+      }
+    },
+  };
+}
+type Harness = ReturnType<typeof build>;
+
+/** Contabilidad dice lo mismo que el pedido pagado del todo. */
+const booksMatchOrder = (h: Harness, tax_cents = 0) => {
+  const row = h.order();
+  const books = h.balance();
+  expect(books.cartera ?? 0).toBe(0);
+  const booked_tax = -cents(books.iva ?? 0) - cents(books.inc ?? 0);
+  expect(Math.abs(booked_tax - cents(row.tax_amount) - cents(row.shipping_tax_amount))).toBeLessThanOrEqual(tax_cents);
+  expect(-(books.propina ?? 0)).toBeCloseTo(Number(row.tip_amount), 2);
+  expect((books.dinero ?? 0) + (books.retencion ?? 0)).toBeCloseTo(Number(row.grand_total), 2);
+};
+
+describe('QUI-1397 — devolver dinero sin que vuelva el producto', () => {
+  describe('100.000 pagados, se devuelven 20.000', () => {
+    it.each(['cash', 'bank_transfer', 'card', 'stripe'])('«lo sigue debiendo» (%s): debe 20.000 y al pagarlos queda al día', async (method) => {
+      const h = build();
+      await h.pay({ amount: 100000, method });
+      const once = h.balance();
+      await h.refund(20000, 'owed');
+      expect(h.seen()).toEqual({ total: 100000, paid: 80000, owed: 20000 });
+      expect(h.order().remaining_balance).toBe(20000);
+      expect(h.balance().dinero).toBe(80000);
+      await h.pay({ amount: 20000, method });
+      expect(h.seen()).toEqual({ total: 100000, paid: 100000, owed: 0 });
+      expect(h.balance()).toEqual(once);
+      h.adds();
+    });
+
+    it.each(['cash', 'bank_transfer', 'card', 'stripe'])('«como descuento» (%s): no debe nada, vale 80.000 y se puede terminar', async (method) => {
+      const h = build();
+      await h.pay({ amount: 100000, method });
+      await h.refund(20000, 'discount');
+      expect(h.seen()).toEqual({ total: 80000, paid: 80000, owed: 0 });
+      expect(h.order()).toMatchObject({ state: 'finished', remaining_balance: 0, tax_amount: 12773.11 });
+      expect(h.balance()).toEqual({ dinero: 80000, venta: -67226.89, iva: -12773.11 });
+      h.adds();
+      booksMatchOrder(h);
+    });
+
+    it('la caja registra una sola salida, y la pasarela también', async () => {
+      const cash = build();
+      await cash.pay({ amount: 100000 });
+      await cash.refund(20000, 'discount');
+      expect(cash.cash_register).toEqual([20000]);
+      const card = build();
+      await card.pay({ amount: 100000, method: 'stripe' });
+      await card.refund(20000, 'discount');
+      expect(card.cash_register).toEqual([]);
+      expect(card.processor.refundPayment).toHaveBeenCalledTimes(1);
+    });
+
+    it('a la billetera entra lo devuelto', async () => {
+      const h = build();
+      await h.pay({ amount: 100000 });
+      await h.refund(20000, 'discount', { refund_method: 'store_credit' });
+      expect(h.wallet.creditForRefund).toHaveBeenCalledWith(CUSTOMER, 20000, expect.anything());
+      expect(h.seen()).toEqual({ total: 80000, paid: 80000, owed: 0 });
+    });
+
+    it('los reportes no la cuentan también como devolución de productos', async () => {
+      const h = build();
+      await h.pay({ amount: 100000 });
+      await h.refund(20000, 'discount');
+      expect(h.rows('refunds')[0]).toMatchObject({
+        state: 'completed', amount: 20000, subtotal_refund: 0, tax_refund: 0, shipping_refund: 0,
+        order_effect: 'discount', order_discount_amount: 20000,
+      });
+    });
+
+    it('queda quién, cuándo y por qué, en la devolución y en el historial', async () => {
+      const h = build();
+      await h.pay({ amount: 100000 });
+      await h.refund(20000, 'discount');
+      expect(h.rows('refunds')[0]).toMatchObject({
+        order_effect_reason: 'Cortesía', order_effect_by_user_id: USER.id, order_effect_at: expect.any(Date),
+      });
+      expect(h.rows('order_events').find((e) => e.type === 'refund_discounted')).toMatchObject({
+        amount: '20000', actorUserId: USER.id, payload: { refund_id: 900, reason: 'Cortesía' },
+      });
+    });
+  });
+
+  it('una integración que no elige conserva lo de hoy: queda debiendo', async () => {
+    const h = build();
+    await h.pay({ amount: 100000, method: 'stripe' });
+    await h.gateway.refundPayment('tx-100', 20000, 'Integración');
+    await h.settled();
+    expect(h.seen()).toEqual({ total: 100000, paid: 80000, owed: 20000 });
+    expect(h.rows('refunds')[0].order_effect).toBeNull();
+  });
+
+  it('antes de confirmar se ven el total, lo pagado y el saldo de las dos opciones', async () => {
+    const h = build();
+    await h.pay({ amount: 100000 });
+    expect(await h.service.preview(ORDER, { amount: 20000 })).toMatchObject({
+      now: { total: 100000, paid: 100000, balance: 0 },
+      owed: { total: 100000, paid: 80000, balance: 20000 },
+      discount: { total: 80000, paid: 80000, balance: 0 },
+      discount_blocked_reason: null, discount_closes_order: false,
+    });
+    expect(h.rows('refunds')).toHaveLength(0);
+  });
+
+  it.each([
+    ['dos impuestos, exento, envío y propina', MIXED, 15000.01],
+    ['promoción', PROMO, 12345.67],
+    ['un centavo', SALE, 0.01],
+    ['casi todo', SALE, 99999.99],
+  ])('descuento con %s: el pedido suma y contabilidad dice lo mismo', async (_name, sold, amount) => {
+    for (const invoiced of [false, true]) {
+      const h = build(sold);
+      if (invoiced) h.invoice();
+      await h.pay({ amount: h.total, method: 'stripe' });
+      await h.refund(amount, 'discount');
+      expect(h.seen().owed).toBe(0);
+      expect(cents(h.seen().total)).toBe(cents(h.total) - cents(amount));
+      expect(h.order()).toMatchObject({ shipping_cost: sold.shipping ?? 0, tip_amount: sold.tip ?? 0 });
+      h.adds();
+      booksMatchOrder(h);
+    }
+  });
+
+  it('una parte pagada: el descuento baja el total y el cliente debe solo lo que faltaba', async () => {
+    for (const effect of ['owed', 'discount'] as const) {
+      const h = build();
+      await h.pay({ amount: 60000 });
+      await h.refund(20000, effect);
+      expect(h.seen()).toEqual(
+        effect === 'owed'
+          ? { total: 100000, paid: 40000, owed: 60000 }
+          : { total: 80000, paid: 40000, owed: 40000 },
+      );
+      expect(h.order().remaining_balance).toBe(effect === 'owed' ? 60000 : 40000);
+      await h.pay({ amount: effect === 'owed' ? 60000 : 40000 });
+      expect(h.seen().owed).toBe(0);
+      h.adds();
+      // El primer cobro no guardó su porción: base e IVA pueden diferir en 1 centavo de redondeo.
+      booksMatchOrder(h, 1);
+    }
+  });
+
+  it('varios medios: se devuelve de uno y no más de lo que tiene', async () => {
+    const h = build();
+    await h.pay({ amount: 30000 });
+    await h.pay({ amount: 70000, method: 'stripe' });
+    await expect(h.refund(40000, 'discount', { payment_id: 100 })).rejects.toThrow('supera lo que queda');
+    await h.refund(30000, 'discount', { payment_id: 100 });
+    await h.refund(10000, 'owed', { payment_id: 101 });
+    expect(h.seen()).toEqual({ total: 70000, paid: 60000, owed: 10000 });
+    await h.pay({ amount: 10000 });
+    booksMatchOrder(h);
+  });
+
+  it('dos devoluciones seguidas, una de cada una, en cualquier orden', async () => {
+    for (const effects of [['owed', 'discount'], ['discount', 'owed'], ['discount', 'discount']] as Effect[][]) {
+      const h = build();
+      await h.pay({ amount: 100000 });
+      await h.refund(20000, effects[0]);
+      await h.refund(15000, effects[1]);
+      const owed = effects[0] === 'owed' ? 20000 : effects[1] === 'owed' ? 15000 : 0;
+      expect(h.seen()).toEqual({ total: 65000 + owed, paid: 65000, owed });
+      if (owed) await h.pay({ amount: owed });
+      h.adds();
+      booksMatchOrder(h);
+    }
+  });
+
+  it('dos personas a la vez: una sola devolución', async () => {
+    for (const method of ['cash', 'stripe']) {
+      const h = build();
+      await h.pay({ amount: 100000, method });
+      const results = await Promise.allSettled([
+        h.refund(20000, 'discount', { expected_paid: 100000 }),
+        h.refund(20000, 'discount', { expected_paid: 100000 }),
+      ]);
+      expect(results.filter((row) => row.status === 'fulfilled')).toHaveLength(1);
+      expect(h.rows('refunds').filter((row) => row.state === 'completed')).toHaveLength(1);
+      expect(h.seen()).toEqual({ total: 80000, paid: 80000, owed: 0 });
+    }
+  });
+
+  it('devolver todo como descuento cierra el pedido como reembolsado; debiendo, sigue abierto', async () => {
+    const closed = build();
+    await closed.pay({ amount: 100000 });
+    expect(await closed.service.preview(ORDER, { amount: 100000 })).toMatchObject({ discount_closes_order: true });
+    await closed.refund(100000, 'discount');
+    expect(closed.order().state).toBe('refunded');
+    expect(closed.balance()).toEqual({});
+    const open = build();
+    await open.pay({ amount: 100000 });
+    await open.refund(100000, 'owed');
+    expect(open.order().state).toBe('finished');
+    expect(open.seen()).toEqual({ total: 100000, paid: 0, owed: 100000 });
+    await open.pay({ amount: 100000 });
+    booksMatchOrder(open);
+  });
+
+  it('la pasarela rechaza o no confirma: el pedido no cambia', async () => {
+    for (const status of ['failed', 'pending']) {
+      const h = build();
+      await h.pay({ amount: 100000, method: 'stripe' });
+      const books = h.balance();
+      h.answer.status = status;
+      await h.refund(20000, 'discount').catch(() => undefined);
+      expect(h.seen()).toEqual({ total: 100000, paid: 100000, owed: 0 });
+      expect(h.balance()).toEqual(books);
+    }
+  });
+
+  it('contra entrega: el cobro pendiente pide lo que el pedido debe ahora', async () => {
+    for (const [effect, asks] of [['owed', 60000], ['discount', 40000]] as [Effect, number][]) {
+      const h = build({ ...SALE, state: 'shipped' });
+      await h.pay({ amount: 60000, method: 'stripe' });
+      await h.pay({ amount: 40000, method: 'cash_on_delivery', state: 'pending' });
+      await h.refund(20000, effect, { payment_id: 100 });
+      expect(h.rows('payments')[1].amount).toBe(asks);
+    }
+  });
+
+  it('con retención: devolver el pago completo también devuelve la retención', async () => {
+    const h = build({ ...SALE, withheld: 2100 });
+    await h.pay({ amount: 97900, withheld: 2100 });
+    await h.refund(97900, 'discount');
+    expect(h.order().state).toBe('refunded');
+    expect(h.rows('refunds')[0]).toMatchObject({ amount: 100000, withholding_reversed: 2100 });
+    expect(h.cash_register).toEqual([97900]);
+    expect(h.balance()).toEqual({});
+  });
+
+  it('el descuento no puede pasar del valor de los productos: el envío y la propina no bajan', async () => {
+    const h = build({ ...SALE, shipping: 30000 });
+    await h.pay({ amount: 130000 });
+    expect((await h.service.preview(ORDER, { amount: 110000 })).discount_blocked_reason).toBeTruthy();
+    await expect(h.refund(110000, 'discount')).rejects.toMatchObject({
+      errorCode: ErrorCodes.REF_ORDER_EFFECT_DISCOUNT_001.code,
+    });
+    expect(h.cash_register).toEqual([]);
+    expect(h.rows('refunds')).toHaveLength(0);
+  });
+
+  describe('venta a crédito', () => {
+    const credit = async () => {
+      const h = build({ ...SALE, credit: true });
+      await h.pay({ amount: 60000, method: 'stripe' });
+      return h;
+    };
+    const receivable = (h: Harness) => h.rows('accounts_receivable')[0];
+    const fees = (h: Harness) => h.rows('order_installments').map((row) => [row.amount_paid, row.remaining_balance, row.state]);
+
+    it('«lo sigue debiendo»: sube la cartera, se reabren las cuotas y la venta no baja', async () => {
+      const h = await credit();
+      expect(fees(h)).toEqual([[50000, 0, 'paid'], [10000, 40000, 'partial']]);
+      await h.refund(20000, 'owed');
+      expect(h.order()).toMatchObject({ grand_total: 100000, total_paid: 40000, remaining_balance: 60000 });
+      expect(receivable(h)).toMatchObject({ paid_amount: 40000, balance: 60000 });
+      expect(fees(h)).toEqual([[40000, 10000, 'partial'], [0, 50000, 'pending']]);
+      expect(h.balance()).toEqual({ dinero: 40000, cartera: 60000, venta: -84033.61, iva: -15966.39 });
+      await h.pay({ amount: 60000, method: 'stripe' });
+      expect(h.balance()).toEqual({ dinero: 100000, venta: -84033.61, iva: -15966.39 });
+    });
+
+    it('«como descuento»: la deuda no sube y la venta baja', async () => {
+      const h = await credit();
+      await h.refund(20000, 'discount');
+      expect(h.order()).toMatchObject({ grand_total: 80000, remaining_balance: 40000 });
+      expect(receivable(h)).toMatchObject({ balance: 40000 });
+      expect(fees(h).reduce((sum, [, left]) => sum + Number(left), 0)).toBe(40000);
+      expect(h.balance()).toEqual({ dinero: 40000, cartera: 40000, venta: -67226.89, iva: -12773.11 });
+      h.adds();
+    });
+
+    it('sin elegir (integraciones) la deuda no cambia, como hoy', async () => {
+      const h = await credit();
+      await h.gateway.refundPayment('tx-100', 20000, 'Integración');
+      await h.settled();
+      expect(h.order().remaining_balance).toBe(40000);
+      expect(receivable(h).balance).toBe(40000);
+    });
+
+    it('la que quedó debiendo se puede dejar después como descuento', async () => {
+      const h = await credit();
+      await h.refund(20000, 'owed');
+      await h.mark();
+      expect(h.order()).toMatchObject({ grand_total: 80000, remaining_balance: 40000 });
+      expect(receivable(h).balance).toBe(40000);
+      expect(h.balance()).toEqual({ dinero: 40000, cartera: 40000, venta: -67226.89, iva: -12773.11 });
+    });
+  });
+
+  describe('dejar como descuento una devolución que dejó deuda', () => {
+    it.each([['sin factura', false], ['con factura', true]])('%s: ya no debe, no sale dinero otra vez y los libros cuadran', async (_name, invoiced) => {
+      const h = build();
+      if (invoiced) h.invoice();
+      await h.pay({ amount: 100000, method: 'stripe' });
+      await h.refund(20000, 'owed');
+      if (invoiced) expect(h.balance().cartera).toBe(20000);
+      expect((await h.service.getOptions(ORDER)).debts).toEqual([{ refund_id: 900, amount: 20000, blocked_reason: null }]);
+      expect(await h.mark()).toEqual({ refund_id: 900, discount: 20000 });
+      expect(h.seen()).toEqual({ total: 80000, paid: 80000, owed: 0 });
+      expect(h.balance()).toEqual({ dinero: 80000, venta: -67226.89, iva: -12773.11 });
+      expect(h.processor.refundPayment).toHaveBeenCalledTimes(1);
+      expect(h.rows('refunds')).toHaveLength(1);
+      expect(h.rows('refunds')[0]).toMatchObject({
+        order_effect: 'discount', order_effect_reason: 'Se lo perdoné', order_effect_by_user_id: USER.id,
+      });
+      h.adds();
+      expect((await h.service.getOptions(ORDER)).debts).toEqual([]);
+    });
+
+    it('también una de antes, que nadie eligió', async () => {
+      const h = build();
+      await h.pay({ amount: 100000, method: 'stripe' });
+      await h.gateway.refundPayment('tx-100', 20000, 'Antes');
+      await h.settled();
+      await h.mark();
+      expect(h.seen()).toEqual({ total: 80000, paid: 80000, owed: 0 });
+      booksMatchOrder(h);
+    });
+
+    it('si el cliente ya volvió a pagar, no se permite', async () => {
+      for (const again of [20000, 5000]) {
+        const h = build();
+        await h.pay({ amount: 100000 });
+        await h.refund(20000, 'owed');
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        await h.pay({ amount: again });
+        await expect(h.mark()).rejects.toMatchObject({ errorCode: ErrorCodes.REF_ORDER_EFFECT_PAID_001.code });
+        expect(h.order().grand_total).toBe(100000);
+      }
+    });
+
+    it('dos personas a la vez: se rebaja una sola vez', async () => {
+      const h = build();
+      await h.pay({ amount: 100000 });
+      await h.refund(20000, 'owed');
+      const results = await Promise.allSettled([h.mark(), h.mark()]);
+      expect(results.filter((row) => row.status === 'fulfilled')).toHaveLength(1);
+      expect(h.order().grand_total).toBe(80000);
+    });
+
+    it('una que ya quedó como descuento no debe nada', async () => {
+      const h = build();
+      await h.pay({ amount: 100000 });
+      await h.refund(20000, 'discount');
+      await expect(h.mark()).rejects.toMatchObject({ errorCode: ErrorCodes.REF_ORDER_EFFECT_NO_DEBT_001.code });
+    });
+  });
+
+  it('con la factura ya emitida, la nota crédito del descuento no resta la venta otra vez', async () => {
+    const h = build();
+    h.invoice();
+    await h.pay({ amount: 100000, method: 'stripe' });
+    await h.refund(20000, 'discount');
+    const books = h.balance();
+    h.rows('invoices').push({
+      id: 60, order_id: ORDER, organization_id: ORG, store_id: STORE, status: 'accepted', invoice_type: 'credit_note',
+      accounting_status: 'blocked', total_amount: 20000, tax_amount: 3193.28, refund_id: null,
+      refund_answers: [{ refund_id: 900, is_included: true }], related_invoice_id: 50,
+      related_invoice: h.rows('invoices')[0], created_at: new Date(), invoice_items: [],
+      invoice_taxes: [{ tax_type: 'iva', tax_amount: 3193.28, tax_rate: 19 }],
+    });
+    await h.autoEntry.onCreditNoteAccepted({
+      invoice_id: 60, organization_id: ORG, store_id: STORE, subtotal: 16806.72, tax_amount: 3193.28,
+      tax_breakdown: [{ tax_type: 'iva', tax_amount: 3193.28 }], total: 20000,
+    } as any);
+    expect(h.balance()).toEqual(books);
+  });
+});

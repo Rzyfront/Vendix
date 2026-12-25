@@ -179,6 +179,10 @@ function build(sold?: ReturnType<typeof sale>) {
             && matches(r.state, where.state));
         return row ? refundView(row) : null;
       }),
+      findUnique: jest.fn(async ({ where }: any) => {
+        const row = db.refunds.find((r: any) => r.id === where.id);
+        return row ? refundView(row) : null;
+      }),
       update: jest.fn(async ({ where, data }: any) =>
         refundView(Object.assign(
           db.refunds.find((row: any) => row.id === where.id && (!where.state || row.state === where.state)), data,

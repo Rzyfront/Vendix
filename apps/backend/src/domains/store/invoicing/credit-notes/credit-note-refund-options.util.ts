@@ -74,7 +74,8 @@ const ROUNDING = new Prisma.Decimal(1);
  * QUI-1370 — refunds of the sale the person has to answer about when creating a
  * credit note by hand. Left out: those the gateway has not confirmed, those with
  * their own credit note (`invoices.refund_id`), change given back on a delivery
- * route, and those this invoice never billed.
+ * route, those this invoice never billed, and money the sale still owes (QUI-1397:
+ * the sale did not change). Money left as a discount is asked by what it took off.
  */
 async function readRefunds(
   prisma: RefundReader,
@@ -97,6 +98,9 @@ async function readRefunds(
       refund_method: true,
       gateway_response: true,
       created_at: true,
+      order_effect: true,
+      order_effect_at: true,
+      order_discount_amount: true,
       refund_items: {
         select: {
           order_item_id: true,
@@ -111,7 +115,9 @@ async function readRefunds(
   });
   const open = refunds.filter(
     (refund) =>
-      refund.refund_method !== 'cash_on_route' && !awaitsGatewayConfirmation(refund),
+      refund.refund_method !== 'cash_on_route' &&
+      refund.order_effect !== 'owed' &&
+      !awaitsGatewayConfirmation(refund),
   );
   if (!open.length) return [];
 
@@ -145,7 +151,10 @@ async function readRefunds(
   const rows: RefundRow[] = [];
   for (const refund of open) {
     if (linked.has(refund.id)) continue;
-    if (!(await isBilledBy(prisma, { ...invoice, order_id }, refund))) continue;
+    const discount = new Prisma.Decimal(refund.order_discount_amount ?? 0);
+    // The sale went down when it became a discount, which may be after the money left.
+    const at = discount.gt(0) ? (refund.order_effect_at ?? refund.created_at) : refund.created_at;
+    if (!(await isBilledBy(prisma, { ...invoice, order_id }, { ...refund, created_at: at }))) continue;
     const value = new Prisma.Decimal(refund.subtotal_refund ?? 0)
       .plus(refund.tax_refund ?? 0)
       .plus(refund.shipping_refund ?? 0);
@@ -156,7 +165,7 @@ async function readRefunds(
       id: refund.id,
       created_at: refund.created_at,
       // `amount` may also carry the tip, which is not sale value.
-      value: value.isZero() ? new Prisma.Decimal(refund.amount) : value,
+      value: !value.isZero() ? value : discount.gt(0) ? discount : new Prisma.Decimal(refund.amount),
       included_in: holder ? holder.invoice_number || `#${holder.id}` : null,
       shipping: Number(refund.shipping_refund ?? 0) > 0,
       only_shipping:

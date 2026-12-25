@@ -3180,6 +3180,37 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Refund validation failed',
   },
+  REF_ORDER_EFFECT_SPLIT_001: {
+    code: 'REF_ORDER_EFFECT_SPLIT_001',
+    httpStatus: 409,
+    devMessage: 'La cuenta está dividida. Devuelve los productos en vez de solo dinero.',
+  },
+  REF_ORDER_EFFECT_DISCOUNT_001: {
+    code: 'REF_ORDER_EFFECT_DISCOUNT_001',
+    httpStatus: 409,
+    devMessage:
+      'El descuento no puede pasar del valor de los productos. Baja el valor o deja que el cliente lo siga debiendo.',
+  },
+  REF_ORDER_EFFECT_NO_DEBT_001: {
+    code: 'REF_ORDER_EFFECT_NO_DEBT_001',
+    httpStatus: 409,
+    devMessage: 'Esta devolución no dejó nada por cobrar.',
+  },
+  REF_ORDER_EFFECT_PAID_001: {
+    code: 'REF_ORDER_EFFECT_PAID_001',
+    httpStatus: 409,
+    devMessage: 'El cliente ya volvió a pagar este valor. No se puede dejar como descuento.',
+  },
+  REF_ORDER_EFFECT_CHARGING_001: {
+    code: 'REF_ORDER_EFFECT_CHARGING_001',
+    httpStatus: 409,
+    devMessage: 'Hay un pago en curso por este valor. Espera a que termine o anúlalo.',
+  },
+  REF_ORDER_EFFECT_CHANGED_001: {
+    code: 'REF_ORDER_EFFECT_CHANGED_001',
+    httpStatus: 409,
+    devMessage: 'El pedido cambió mientras lo revisabas. Mira cómo queda e intenta otra vez.',
+  },
   REF_PAYOUT_REQUIRED_001: {
     code: 'REF_PAYOUT_REQUIRED_001',
     httpStatus: 400,

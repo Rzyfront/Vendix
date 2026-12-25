@@ -969,6 +969,7 @@ describe('PaymentsService', () => {
         'txn_1234567890_abc123',
         50.0,
         'Customer request',
+        undefined,
       );
       expect(result).toEqual({
         success: true,
