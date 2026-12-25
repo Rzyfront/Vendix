@@ -16,7 +16,9 @@ import {
   documentLinesNotice,
   documentLinesRefused,
   documentLinesUnpricedNotice,
+  documentLineLabel,
   mergeDocumentLines,
+  roundMoney,
   readDocumentLinesHandoff,
 } from './document-lines.api';
 
@@ -113,6 +115,17 @@ describe('document-lines.api (u5-20)', () => {
     expect([400, 403, 404, 409].map(refused)).toEqual([true, true, true, true]);
     expect([0, 401, 408, 429, 500, 503].map(refused)).toEqual([false, false, false, false, false, false]);
     expect(documentLinesRefused(new Error('x'))).toBeFalse();
+  });
+
+  it('documentLineLabel adds the code only to a variant', () => {
+    expect(documentLineLabel('Camisa', 8, 'CAM-M')).toBe('Camisa (CAM-M)');
+    expect(documentLineLabel('Camisa', 8, null)).toBe('Camisa');
+    expect(documentLineLabel('CAM-M', 8, 'CAM-M')).toBe('CAM-M');
+    expect(documentLineLabel('Tornillo', undefined, 'T-1')).toBe('Tornillo');
+  });
+
+  it('roundMoney leaves cents', () => {
+    expect([3361.34453781513, 900, 0, 0.004].map(roundMoney)).toEqual([3361.34, 900, 0, 0]);
   });
 
   describe('mergeDocumentLines', () => {

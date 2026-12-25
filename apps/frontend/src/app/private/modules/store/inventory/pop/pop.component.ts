@@ -111,12 +111,12 @@ import {
   DOCUMENT_LINES_COPY,
   DocumentLinesApi,
   DocumentLinesNotice,
-  DocumentLinesNoticeKind,
   ImportDocumentLine,
-  ImportDocumentLineUnmatched,
+  ImportDocumentLines,
   ImportDocumentLinesHandoff,
   clearDocumentLinesHandoff,
   documentLineKey,
+  documentLineLabel,
   documentLineName,
   documentLinesErrorMessage,
   documentLinesFractionNotice,
@@ -174,13 +174,13 @@ function isReadOnlyPurchaseOrder(status: PurchaseOrderStatus | undefined): boole
  * u5-20 — a line of «Llevar a la orden de compra» (u3-16) as a cart line of
  * the catalog product (and variant) the server matched, by its id, like a
  * product the invoice scanner matched today. Nothing re-resolves it by its
- * code, so saving the order never creates a product. Without cost the line
+ * code, so saving the order never creates a product. Without cost (or at 0) it
  * keeps `cartCost` (the cost of the same product already in the cart, which
  * the cart would otherwise overwrite when it adds them up), else it enters at
  * 0 and the screen says so, as a bulk row without «Precio Compra» does today.
  */
 function documentLineCartRequest(line: ImportDocumentLine, cartCost?: number): AddToPopCartRequest {
-  const unit_cost = line.unit_cost ?? cartCost ?? 0;
+  const unit_cost = line.unit_cost || cartCost || 0;
   const code = line.sku ?? '';
   return {
     product: {
@@ -197,6 +197,10 @@ function documentLineCartRequest(line: ImportDocumentLine, cartCost?: number): A
     unit_cost,
   };
 }
+
+/** Identity of an import table in the draft that took it. */
+const importHandoffKey = (handoff: ImportDocumentLinesHandoff): string =>
+  `${handoff.public_id}/${handoff.table_id}`;
 
 /**
  * POP (Point of Purchase) Main Component
@@ -508,26 +512,30 @@ export class PopComponent implements OnInit, OnDestroy {
   /**
    * u5-20 — avisos de «Llevar al asistente»: «2 líneas sin producto» con su
    * etiqueta, y las líneas de la importación que en el carrito siguen sin
-   * costo o con cantidad decimal (se van al corregirlas). Vacío sin
-   * `?import_run`.
+   * costo o con cantidad decimal (se van al corregirlas). Salen del borrador:
+   * sobreviven a recargar y terminan con él. Vacío sin importación.
    */
   readonly importLinesNotices = computed<DocumentLinesNotice[]>(() => {
-    const keys = this.importLineKeys();
-    const lines = keys.size
-      ? (this.cartState()?.items ?? [])
-          .filter((item) => !item.is_prebulk && keys.has(documentLineKey(item.product.id, item.variant?.id)))
-          .map((item) => ({ name: item.product.name, quantity: item.quantity, unit_cost: item.unit_cost }))
-      : [];
-    const dismissed = this.dismissedImportNotices();
+    const cart = this.cartState();
+    const handoff = cart?.import_handoff;
+    if (!cart || !handoff) return [];
+    const keys = new Set(handoff.line_keys);
+    const lines = cart.items
+      .filter((item) => !item.is_prebulk && keys.has(documentLineKey(item.product.id, item.variant?.id)))
+      .map((item) => ({
+        name: documentLineLabel(item.product.name, item.variant?.id, item.variant?.sku),
+        quantity: item.quantity,
+        unit_cost: item.unit_cost,
+      }));
     return [
-      documentLinesNotice(this.importUnmatched()),
+      documentLinesNotice(handoff.unmatched),
       documentLinesUnpricedNotice(lines, DOCUMENT_LINES_COPY.unpricedOrderHint),
       documentLinesFractionNotice(lines),
-    ].filter((notice) => notice !== null && !dismissed.has(notice.kind)) as DocumentLinesNotice[];
+    ].filter(
+      (notice): notice is DocumentLinesNotice =>
+        notice !== null && !handoff.dismissed.includes(notice.kind),
+    );
   });
-  private readonly importUnmatched = signal<readonly ImportDocumentLineUnmatched[]>([]);
-  private readonly importLineKeys = signal<ReadonlySet<string>>(new Set());
-  private readonly dismissedImportNotices = signal<ReadonlySet<DocumentLinesNoticeKind>>(new Set());
   readonly importLinesLoading = signal(false);
   /**
    * PASO 1 — Acción diferida. Cuando el usuario dispara guardar/crear/recibir
@@ -1040,12 +1048,20 @@ export class PopComponent implements OnInit, OnDestroy {
           this.importLinesLoading.set(false);
           if (view.lines.length === 0) {
             void clearDocumentLinesHandoff(this.router, this.route);
-            this.importUnmatched.set(view.unmatched);
             if (view.unmatched.length === 0) {
               this.toastService.warning(DOCUMENT_LINES_COPY.empty);
             } else {
+              this.noteImportHandoff(handoff, view);
               this.handOffImport(api, handoff);
             }
+            return;
+          }
+          if (this.popCartService.currentState.import_handoff?.taken.includes(importHandoffKey(handoff))) {
+            // Ya están en este borrador (el cierre falló y la persona repitió
+            // «Llevar…»): no se suman otra vez, solo se reintenta el cierre.
+            void clearDocumentLinesHandoff(this.router, this.route);
+            this.toastService.info(DOCUMENT_LINES_COPY.alreadyLoaded);
+            this.handOffImport(api, handoff);
             return;
           }
           const merged = mergeDocumentLines(view.lines);
@@ -1070,12 +1086,7 @@ export class PopComponent implements OnInit, OnDestroy {
                 // El carrito persiste: sin los parámetros, recargar no las
                 // repite. Si falla, se quedan para reintentar al recargar.
                 void clearDocumentLinesHandoff(this.router, this.route);
-                this.importUnmatched.set(view.unmatched);
-                this.importLineKeys.set(
-                  new Set(
-                    merged.lines.map((line) => documentLineKey(line.product_id, line.product_variant_id)),
-                  ),
-                );
+                this.noteImportHandoff(handoff, view);
                 this.toastService.success(
                   DOCUMENT_LINES_COPY.loaded(view.lines.length, merged.merged + joined, draft.length > 0),
                 );
@@ -1099,6 +1110,24 @@ export class PopComponent implements OnInit, OnDestroy {
       });
   }
 
+  /** Lo anota en el borrador, junto a lo que ya trajo otra importación. */
+  private noteImportHandoff(handoff: ImportDocumentLinesHandoff, view: ImportDocumentLines): void {
+    const previous = this.popCartService.currentState.import_handoff;
+    if (previous?.taken.includes(importHandoffKey(handoff))) return;
+    const pending = previous && !previous.dismissed.includes('unmatched') ? previous.unmatched : [];
+    this.popCartService.setImportHandoff({
+      taken: [...(previous?.taken ?? []), importHandoffKey(handoff)],
+      unmatched: [...pending, ...view.unmatched],
+      line_keys: [
+        ...new Set([
+          ...(previous?.line_keys ?? []),
+          ...view.lines.map((line) => documentLineKey(line.product_id, line.product_variant_id)),
+        ]),
+      ],
+      dismissed: [],
+    });
+  }
+
   /** Sin atarlo a la pantalla: salir de POP no debe cancelar el cierre. */
   private handOffImport(api: DocumentLinesApi, handoff: ImportDocumentLinesHandoff): void {
     firstValueFrom(api.handedOff(handoff)).catch((err: unknown) =>
@@ -1107,7 +1136,9 @@ export class PopComponent implements OnInit, OnDestroy {
   }
 
   dismissImportLinesNotice(notice: DocumentLinesNotice): void {
-    this.dismissedImportNotices.update((kinds) => new Set(kinds).add(notice.kind));
+    const handoff = this.popCartService.currentState.import_handoff;
+    if (!handoff) return;
+    this.popCartService.setImportHandoff({ ...handoff, dismissed: [...handoff.dismissed, notice.kind] });
   }
 
   @HostListener('window:resize')

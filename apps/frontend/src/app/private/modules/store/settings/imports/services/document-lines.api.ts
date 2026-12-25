@@ -82,10 +82,14 @@ export const DOCUMENT_LINES_COPY = {
   fractionTitle: (count: number): string => `${lineCount(count)} con cantidad decimal`,
   fractionHint: 'Aquí solo se guardan cantidades enteras: ajústalas antes de guardar.',
   unpricedTitle: (count: number): string => `${lineCount(count)} sin costo`,
-  unpricedOrderHint: 'El archivo no trae su costo de compra: escríbelo en la orden antes de guardarla.',
+  unpricedOrderHint:
+    'El archivo no trae su costo de compra, o lo trae en 0: escríbelo en la orden antes de guardarla.',
   unpricedReceiptHint:
     'La remisión queda sin el valor de estas líneas. El inventario conserva el costo que ya tiene.',
-  unpricedDispatchHint: 'El archivo no trae su costo: la remisión queda sin el valor de estas líneas.',
+  unpricedDispatchHint:
+    'El archivo no trae su costo, o lo trae en 0: la remisión queda sin el valor de estas líneas.',
+  lookupError: (count: number): string =>
+    `No pudimos consultar en el catálogo el valor de ${lineCount(count)}: revisa los ítems en 0 antes de crear la remisión.`,
   loaded: (count: number, merged = 0, draft = false): string => {
     const loaded =
       count === 1 ? '1 línea de la importación cargada' : `${count} líneas de la importación cargadas`;
@@ -94,6 +98,8 @@ export const DOCUMENT_LINES_COPY = {
     return `${text}${merged > 0 ? '' : '.'} La orden ya tenía otras líneas: revisa que sean de la misma compra.`;
   },
   loading: 'Cargando las líneas de la importación…',
+  alreadyLoaded:
+    'Las líneas de esta importación ya están en la orden, no se sumaron otra vez. Para traerlas de nuevo, vacía la orden.',
   empty: 'La importación no trae líneas para cargar.',
   readError: 'No pudimos traer las líneas de la importación.',
   readRetryOrder: 'No pudimos traer las líneas de la importación. Recarga la página para volver a intentarlo.',
@@ -167,12 +173,18 @@ export function documentLineName(line: ImportDocumentLine): string {
   return line.name || line.sku || `Producto ${line.product_id}`;
 }
 
+/** The name in a notice: a variant adds its code, since its siblings share the product name. */
+export function documentLineLabel(name: string, variantId?: number | null, sku?: string | null): string {
+  return variantId != null && sku && sku !== name ? `${name} (${sku})` : name;
+}
+
 /** Identity of a product (and variant) in an assistant. */
 export function documentLineKey(productId: number, variantId?: number | null): string {
   return `${productId}:${variantId ?? ''}`;
 }
 
-const roundMoney = (value: number): number => Math.round(value * 100) / 100;
+/** To cents, the precision of the document (a formula in Excel brings 15 digits). */
+export const roundMoney = (value: number): number => Math.round(value * 100) / 100;
 /** Drops the float noise of a sum (1.1 + 2.2), so 5 whole units stay whole. */
 export const sumQuantities = (a: number, b: number): number => Math.round((a + b) * 1e6) / 1e6;
 

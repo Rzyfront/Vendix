@@ -2,7 +2,7 @@ import { NO_ERRORS_SCHEMA, Provider } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { HttpErrorResponse } from '@angular/common/http';
 import { ActivatedRoute, Router } from '@angular/router';
-import { Observable, Subject, of, throwError } from 'rxjs';
+import { BehaviorSubject, Observable, Subject, of, throwError } from 'rxjs';
 
 import { PopComponent } from './pop.component';
 import { PopCartService } from './services/pop-cart.service';
@@ -22,7 +22,7 @@ import {
   ImportDocumentLine,
   ImportDocumentLines,
 } from '../../settings/imports/services/document-lines.api';
-import type { AddToPopCartRequest, PopCartItem, PopCartState } from './interfaces/pop-cart.interface';
+import type { AddToPopCartRequest, PopCartItem, PopCartState, PopImportHandoff } from './interfaces/pop-cart.interface';
 import { cartToPurchaseOrderRequest } from './interfaces/pop-order.interface';
 import { AlertBannerComponent } from '../../../../../shared/components/alert-banner/alert-banner.component';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
@@ -56,9 +56,10 @@ function importView(): ImportDocumentLines {
  */
 describe('PopComponent — líneas del Importador (u5-20)', () => {
   let cart: {
-    currentState: { items: unknown[] };
+    currentState: { items: unknown[]; import_handoff?: PopImportHandoff };
     cartState$: Observable<unknown>;
     addPrebulkItems: jasmine.Spy;
+    setImportHandoff: (handoff: PopImportHandoff) => void;
   };
   let toast: { success: jasmine.Spy; warning: jasmine.Spy; error: jasmine.Spy; info: jasmine.Spy };
   let api: { lines: jasmine.Spy; handedOff: jasmine.Spy };
@@ -67,6 +68,7 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
   let queryParams: Record<string, unknown>;
   let routeId: string | null;
   let cartProvider: Provider[] | null;
+  let store: { id: number } | null;
 
   /**
    * `render: false` runs the entry points without the template (like
@@ -93,7 +95,7 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
             getUserId: () => 1,
             storeSupportsIngredients: () => false,
             activeFiscalAreas: () => [],
-            userStore: () => null, // no localStorage
+            userStore: () => store, // null: no localStorage
           } },
         { provide: DispatchNotesService, useValue: {} },
         { provide: VexiUiHostRegistry, useValue: { register: () => undefined, unregister: () => undefined } },
@@ -120,10 +122,15 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
     cart.addPrebulkItems.calls.mostRecent().args[0] as AddToPopCartRequest[];
 
   beforeEach(() => {
+    const state$ = new BehaviorSubject<unknown>({ items: [], summary: {} });
     cart = {
       currentState: { items: [] },
-      cartState$: of({ items: [], summary: {} }),
+      cartState$: state$,
       addPrebulkItems: jasmine.createSpy('addPrebulkItems').and.returnValue(of({ items: [] })),
+      setImportHandoff: (import_handoff) => {
+        cart.currentState = { ...cart.currentState, import_handoff };
+        state$.next({ ...cart.currentState, summary: {} });
+      },
     };
     toast = {
       success: jasmine.createSpy('success'),
@@ -140,6 +147,7 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
     queryParams = { import_run: PUBLIC_ID, table: '42' };
     routeId = null;
     cartProvider = null;
+    store = null;
   });
 
   /** The order the cart would send for these requests (regular lines). */
@@ -351,6 +359,10 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
       expect(component.importLinesNotices()[0]?.labels).toEqual(['REF-1']);
       expect(cart.addPrebulkItems).not.toHaveBeenCalled();
       expect(api.handedOff).toHaveBeenCalledOnceWith(HANDOFF);
+
+      // Taking the same import again does not repeat its labels.
+      await TestBed.createComponent(PopComponent).componentInstance.ngOnInit();
+      expect(cart.currentState.import_handoff?.unmatched.length).toBe(1);
     });
 
     it('en una orden existente (/pop/:id) no toma las líneas: lo dice y limpia la URL', async () => {
@@ -457,6 +469,121 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
 
       editLine(5, { quantity: 5 });
       expect(component.importLinesNotices()).toEqual([]);
+    });
+
+    it('un costo 0 en el archivo no borra el del borrador, y sin borrador se avisa', async () => {
+      await takeOver([
+        { product_id: 55, sku: 'T-1', name: 'Tornillo', quantity: 2, unit_cost: 0 },
+        { product_id: 60, sku: 'N-1', name: 'Obsequio', quantity: 1, unit_cost: 0 },
+      ]);
+
+      expect(cartLines()).toContain([55, null, 12, 5000]);
+      expect(component.importLinesNotices()[0].labels).toEqual(['Obsequio']);
+    });
+
+    it('dos variantes del mismo producto se distinguen por su código en el aviso', async () => {
+      await takeOver(
+        [
+          { product_id: 5, product_variant_id: 1, sku: 'CAM-M', name: 'Camisa', quantity: 1 },
+          { product_id: 5, product_variant_id: 2, sku: 'CAM-L', name: 'Camisa', quantity: 1 },
+        ],
+        false,
+      );
+      expect([...component.importLinesNotices()[0].labels].sort()).toEqual(['Camisa (CAM-L)', 'Camisa (CAM-M)']);
+    });
+
+    /** Enters POP again with the same URL and the same cart. */
+    async function enterAgain(): Promise<PopComponent> {
+      const fixture = TestBed.createComponent(PopComponent);
+      await fixture.componentInstance.ngOnInit();
+      return fixture.componentInstance;
+    }
+
+    it('si el cierre falló y se repite «Llevar…», no suma las líneas otra vez: reintenta el cierre', async () => {
+      api.handedOff.and.returnValue(throwError(() => new HttpErrorResponse({ status: 500 })));
+      await takeOver([{ product_id: 55, sku: 'T-1', name: 'Tornillo', quantity: 2, unit_cost: 5200 }]);
+      const before = cartLines();
+      api.handedOff.calls.reset();
+      router.navigate.calls.reset();
+
+      await enterAgain();
+      expect(cartLines()).toEqual(before);
+      expect(toast.info).toHaveBeenCalledOnceWith(DOCUMENT_LINES_COPY.alreadyLoaded);
+      expect(api.handedOff).toHaveBeenCalledOnceWith(HANDOFF);
+      expect(router.navigate).toHaveBeenCalledTimes(1);
+
+      // An emptied order takes them again.
+      realCart.clearCart().subscribe();
+      await enterAgain();
+      expect(cartLines()).toEqual([[55, null, 2, 5200]]);
+    });
+
+    it('los avisos terminan con el borrador: la orden siguiente no los hereda', async () => {
+      await takeOver([{ product_id: 60, sku: 'N-1', name: 'Cable', quantity: 1 }], false);
+      expect(component.importLinesNotices().length).toBe(1);
+
+      realCart.clearCart().subscribe(); // «Vaciar orden» and saving the order
+      realCart
+        .addToCart({
+          product: { id: 60, name: 'Cable', code: 'N-1', cost: 0, price: 0, stock: 0, is_active: true },
+          quantity: 1,
+          unit_cost: 0,
+        })
+        .subscribe();
+      TestBed.tick();
+      expect(component.cartState()?.items.length).toBe(1);
+      expect(component.importLinesNotices()).toEqual([]);
+    });
+
+    it('otra importación en el mismo borrador conserva los avisos de la primera', async () => {
+      await takeOver([{ product_id: 60, sku: 'N-1', name: 'Cable', quantity: 1 }], false);
+      queryParams['table'] = '43';
+      api.lines.and.returnValue(
+        of({
+          lines: [{ product_id: 61, sku: 'N-2', name: 'Tubo', quantity: 1 }],
+          unmatched: [{ row_ref: 'S1!A2', label: 'REF-1' }],
+        }),
+      );
+      const again = await enterAgain();
+      TestBed.tick();
+
+      expect(again.importLinesNotices().map((n) => [n.kind, [...n.labels].sort()])).toEqual([
+        ['unmatched', ['REF-1']],
+        ['unpriced', ['Cable', 'Tubo']],
+      ]);
+    });
+
+    it('recargar POP conserva los avisos que la persona no cerró', async () => {
+      const key = 'vendix_pop_cart_7720';
+      localStorage.removeItem(key);
+      store = { id: 7720 };
+      try {
+        await takeOver([{ product_id: 60, sku: 'N-1', name: 'Cable', quantity: 1 }], false);
+        realCart.setImportHandoff({
+          ...realCart.currentState.import_handoff!,
+          unmatched: [{ row_ref: 'S1!A2', label: 'REF-1' }],
+        });
+        TestBed.tick();
+        component.dismissImportLinesNotice(component.importLinesNotices()[1]);
+        TestBed.tick();
+        await new Promise((resolve) => setTimeout(resolve, 350)); // debounced save
+
+        // Reload: a new injector reads the saved draft, without ?import_run.
+        TestBed.resetTestingModule();
+        queryParams = {};
+        api.lines.calls.reset();
+        component = create();
+        realCart = TestBed.inject(PopCartService);
+        TestBed.tick();
+        await new Promise((resolve) => setTimeout(resolve));
+        TestBed.tick();
+
+        expect(api.lines).not.toHaveBeenCalled();
+        expect(cartLines()).toEqual([[60, null, 1, 0]]);
+        expect(component.importLinesNotices().map((n) => [n.kind, n.labels])).toEqual([['unmatched', ['REF-1']]]);
+      } finally {
+        localStorage.removeItem(key);
+      }
     });
 
     it('una línea con costo actualiza el del borrador', async () => {
