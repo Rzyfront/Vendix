@@ -708,6 +708,9 @@ async function stage(h: TwoStoreHarness, run: HarnessRun, tableId: number, rows:
 }
 
 describeTwoStores('ImportSplitService · Postgres (u2-10)', () => {
+  // Up to 73.412 rows written and moved per test.
+  jest.setTimeout(120_000);
+
   afterAll(() => closeTwoStoreHarness());
   afterEach(() => {
     (RequestContextService as unknown as { currentContext?: unknown }).currentContext = undefined;

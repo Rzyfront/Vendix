@@ -44,7 +44,9 @@ import {
   IMPORT_APPLY_QUEUE,
 } from '../contracts/imports-contract';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
+import { useImportScope } from '../contracts/testing/import-scope.testing';
 import { ImportsModule } from '../imports.module';
+import { ImportSplitService } from '../split/import-split.service';
 import { ImportRunLifecycleService } from '../staging/import-run-lifecycle.service';
 import { ImportRunViewService } from '../staging/import-run-view.service';
 import { ImportStagingDecisionsService } from '../staging/import-staging-decisions.service';
@@ -1267,6 +1269,44 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     expect(await runOf(run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions' });
     expect(await tablesOf(run)).toEqual([]);
     expect((await review(a, run)).sources[0].row_limit).toMatchObject({ rows: 50_001, max: 50_000, can_split: false });
+  });
+
+  describe('O5 · «Dividir en 2 importaciones» (u2-10)', () => {
+    useImportScope({ max_rows: 50_000 }, []);
+
+    it('51.000 filas de productos con sus variantes al final del archivo: 2 partes con cada producto entero y todas las filas contadas', async () => {
+      // Its own store: part 2 takes the next number of the store.
+      const store = await createStore('Dividir');
+      const N = 17_000;
+      const headers = ['Nombre', 'SKU', 'Precio', 'SKU padre', 'Talla'];
+      const run = await upload(store, {
+        'tallas.csv': csv([
+          headers,
+          ...Array.from({ length: N }, (_, i) => [`Camisa ${i}`, `DIV-${i}`, 1000 + i, '', '']),
+          ...['S', 'M'].flatMap((size) => Array.from({ length: N }, (_, i) => [`Camisa ${i}`, `DIV-${i}-${size}`, 1000 + i, `DIV-${i}`, size])),
+        ]),
+      });
+      await expect(inStore(store, () => app.get(ImportSplitService).requestSplit(run.public_id))).resolves.toEqual({ public_id: run.public_id });
+      expect(await work(jobs.at(-1)!)).toEqual({ outcome: 'analyzed' });
+
+      const part1 = await runOf(run);
+      const [part2] = await db().import_runs.findMany({ where: { split_group_id: part1.split_group_id, split_part: 2 } });
+      expect(part1).toMatchObject({ split_part: 1, error_detail: { row_limit: { rows: 3 * N, can_split: true } } });
+      expect(part1.row_count + part2.row_count).toBe(3 * N);
+      expect(Math.abs(part1.row_count - part2.row_count)).toBeLessThanOrEqual(3);
+      const [{ separated }] = await db().$queryRaw`
+        SELECT count(*)::int AS separated FROM (
+          SELECT COALESCE(NULLIF(data ->> 'parent_sku', ''), data ->> 'sku') FROM import_staging_rows
+          WHERE run_id IN (${part1.id}, ${part2.id}) GROUP BY 1 HAVING count(DISTINCT run_id) > 1) x`;
+      expect(separated).toBe(0);
+      const ledgers = [...(await tablesOf(part1 as SpecRun)), ...(await tablesOf(part2))].map((t) => t.row_ledger);
+      expect(ledgers.reduce((sum, l) => sum + l.received, 0)).toBe(3 * N);
+
+      const [first, second] = [await review(store, part1 as SpecRun), await review(store, part2)];
+      expect(first.split.siblings).toEqual([expect.objectContaining({ public_id: part2.public_id, part: 2 })]);
+      expect(first).toMatchObject({ status: 'ready', can_confirm: true });
+      expect(second).toMatchObject({ status: 'ready', can_confirm: false, split: { part: 2, blocked_by_part: 1 } });
+    }, 400_000);
   });
 
   it('B1 · un archivo solo con Ventas se confirma con «Guardar archivo»; la otra tienda no lo ve', async () => {
