@@ -56,6 +56,7 @@ import {
 import type { ApplyCtx, ImportTargetHandler } from '../contracts/import-target-handler.types';
 import { importTableScopeRejection, type ImportScopedTable } from '../common/import-scope';
 import { importLoadRowLimit, importRowLimit, type ImportRowLimit } from '../extract/tabular/tabular-limits';
+import { printedAmount } from '../extract/document/document-extraction.validator';
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
 import { documentLinesDeliveryView } from '../adapters/document-lines/document-lines-delivery';
 import {
@@ -1040,8 +1041,11 @@ export class ImportRunViewService {
       ...detected.map((d) => String(d.key)),
       ...Object.keys(assigned),
     ]);
+    // Two «Total» with other figures: the one the card talks about.
+    const compared = record(record(record(stored).check).total).printed;
     for (const key of keys) {
-      const pair = detected.find((d) => d.key === key);
+      const pairs = detected.filter((d) => d.key === key);
+      const pair = pairs.find((d) => typeof d.value === 'string' && typeof compared === 'number' && printedAmount(d.value) === compared) ?? pairs[0];
       const choice = record(assigned[key]);
       let value = typeof pair?.value === 'string' ? pair.value : '';
       let extracted_by: ImportExtractedBy = (pair?.extracted_by as ImportExtractedBy) ?? 'pdf_text';

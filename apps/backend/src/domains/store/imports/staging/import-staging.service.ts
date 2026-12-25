@@ -769,8 +769,9 @@ export class ImportStagingService {
           // `row_count` follows the rows even when a delete fails half way.
           if (doomed.length) await this.touchRowCount(run.id, table.id);
         }
-        if (doomed.length) await this.validation.revalidateTable(bumped, table.id);
+        if (doomed.length) await this.validation.revalidateTable(bumped, table.id, undefined, { documents: false });
       }
+      if (rows_removed) await this.validation.validateDocuments(bumped, sourceId);
       const batches = Array.isArray(source.ai_batches) ? (source.ai_batches as Record<string, unknown>[]) : [];
       await this.prisma.import_sources.updateMany({
         where: { id: sourceId, run_id: run.id },

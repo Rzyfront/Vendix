@@ -356,8 +356,13 @@ describe('u4-03 · validateDocumentExtraction', () => {
         expect(bag.doubts(2)).toEqual([]);
       });
 
-      it('un total que no se reconoce deja la duda', () => {
-        expect(of(['Total bodega norte $ 1.250.000', '', '', '']).doubts(2).map((d) => d.code)).toEqual([DOCUMENT_DOUBT_CODES.summary]);
+      it('un total que no se reconoce se compara si es el único; si hay otro, deja la duda', () => {
+        const alone = of(['Total bodega norte $ 1.250.000', '', '', '']);
+        expect(alone.total()).toMatchObject({ balanced: false, difference: 45_000 });
+        expect(alone.doubts(2).map((d) => d.code)).toEqual([DOCUMENT_DOUBT_CODES.summary, DOCUMENT_DOUBT_CODES.total]);
+        const next = of(['Total bodega norte $ 1.100.000', '', '', ''], ['Total: $ 1.205.000', '', '', '']);
+        expect(next.total()).toMatchObject({ balanced: true });
+        expect(next.doubts(2).map((d) => d.code)).toEqual([DOCUMENT_DOUBT_CODES.summary, DOCUMENT_DOUBT_CODES.unknown_total]);
       });
     });
 
@@ -445,9 +450,9 @@ describe('u4-03 · validateDocumentExtraction', () => {
         expect(total({ 'Total compra': '1.205.000', IVA: '228.950', 'Total a pagar': '1.433.950' })).toMatchObject({ balanced: true });
       });
 
-      it('lo que suena a total y no se reconoce deja la duda, sin bloquear', () => {
-        const inHeader = check(table(LINES, TWO_LINES, { header: header({ 'Total bodega norte': '1.250.000', 'Valor asegurado': '9.000.000', 'Total líneas': '2' }) }));
-        expect(inHeader.total()).toBeUndefined();
+      it('lo que suena a total junto a otro que sí cuadra deja la duda, sin bloquear', () => {
+        const inHeader = check(table(LINES, TWO_LINES, { header: header({ Total: '1.205.000', 'Total bodega norte': '1.150.000', 'Valor asegurado': '9.000.000', 'Total líneas': '2' }) }));
+        expect(inHeader.total()).toMatchObject({ balanced: true });
         expect(inHeader.view().header_doubts.map((d) => [d.key, d.code])).toEqual([
           ['Total bodega norte', DOCUMENT_DOUBT_CODES.unknown_total],
           ['Valor asegurado', DOCUMENT_DOUBT_CODES.unknown_total],
@@ -457,7 +462,7 @@ describe('u4-03 · validateDocumentExtraction', () => {
 
         const row = check(table(LINES, [...TWO_LINES, ['TOTAL BODEGA NORTE', '', '', '1.250.000']], { header: header({ Total: '1.205.000' }) }));
         expect(row.total()).toMatchObject({ balanced: true, line_count: 2 });
-        expect(row.doubts(2).map((d) => d.code)).toEqual([DOCUMENT_DOUBT_CODES.summary]);
+        expect(row.doubts(2).map((d) => d.code)).toEqual([DOCUMENT_DOUBT_CODES.summary, DOCUMENT_DOUBT_CODES.unknown_total]);
         // It may as well be an expense: it stays, with its doubt.
         const expense = check(table(['Concepto', 'Valor'], [['Total papelería', '30.000'], ['Almuerzo', '20.000']]));
         expect(expense.doubts(0).map((d) => d.code)).toEqual([DOCUMENT_DOUBT_CODES.unknown_total]);
@@ -487,6 +492,145 @@ describe('u4-03 · validateDocumentExtraction', () => {
         t.columns = t.columns.map((c, i) => ({ ...c, field: ['name', 'stock_quantity', 'cost_price'][i] }));
         expect(check(t).total()).toMatchObject({ balanced: false, lines: 25_000 });
       });
+    });
+
+    describe('un total con un rótulo fuera de lo común no deja cargar', () => {
+      const inHeader = (pairs: Record<string, string>) => check(table(LINES, TWO_LINES, { header: header(pairs) }));
+      const inRow = (...rows: string[][]) => check(table(LINES, [...TWO_LINES, ...rows]));
+
+      it.each(['Saldo a pagar', 'Total documento equivalente', 'Total a pagar cliente', 'Total a pagar contado', 'Total a pagar con descuento', 'Total bodega norte', 'Total + IVA', 'Grand total', 'invoice_total'])(
+        '«%s», en los datos y como fila',
+        (label) => {
+          expect(inHeader({ [label]: '1.250.000' }).total()).toMatchObject({ against: 'total', balanced: false, difference: 45_000 });
+          const r = inRow([label, '', '', '1.250.000']);
+          expect(r.total()).toMatchObject({ balanced: false, lines: 1_205_000, difference: 45_000 });
+          expect(r.doubts(2).map((d) => d.code)).toEqual([DOCUMENT_DOUBT_CODES.summary, DOCUMENT_DOUBT_CODES.total]);
+        },
+      );
+
+      it('el subtotal que cuadra no lo tapa', () => {
+        for (const label of ['Total a pagar cliente', 'Total a pagar contado', 'Total a pagar con descuento', 'Saldo a pagar']) {
+          expect(inHeader({ Subtotal: '1.205.000', [label]: '1.999.000' }).total()).toMatchObject({ balanced: false, printed: 1_999_000 });
+        }
+      });
+
+      it('lo que no es el valor del documento no se compara, y lo dice', () => {
+        for (const label of ['Total USD', 'Total a pagar USD', 'Total clientes']) {
+          const header_ = inHeader({ [label]: '3.500' });
+          expect(header_.total()).toBeUndefined();
+          expect(header_.view().header_doubts.map((d) => d.code)).toEqual([DOCUMENT_DOUBT_CODES.unknown_total]);
+          const row = inRow([label, '', '', '3.500']);
+          expect(row.total()).toBeUndefined();
+          expect(row.doubts(2).map((d) => d.code)).toEqual([DOCUMENT_DOUBT_CODES.summary, DOCUMENT_DOUBT_CODES.unknown_total]);
+        }
+      });
+
+      it('los totales de varias partes no son el del documento: quedan con duda', () => {
+        const parts = inRow(['TOTAL BODEGA NORTE', '', '', '1.000.000'], ['TOTAL BODEGA SUR', '', '', '300.000']);
+        expect(parts.total()).toBeUndefined();
+        expect([2, 3].map((i) => parts.doubts(i).map((d) => d.code))).toEqual([2, 3].map(() => [DOCUMENT_DOUBT_CODES.summary, DOCUMENT_DOUBT_CODES.unknown_total]));
+        const middle = check(table(LINES, [TWO_LINES[0], ['TOTAL BODEGA NORTE', '', '', '1.100.000'], TWO_LINES[1]]));
+        expect(middle.total()).toBeUndefined();
+        expect(middle.doubts(1).map((d) => d.code)).toEqual([DOCUMENT_DOUBT_CODES.summary, DOCUMENT_DOUBT_CODES.unknown_total]);
+      });
+
+      it('cierra una lista de gastos', () => {
+        const rows = [['Transporte', '20.000'], ['Almuerzo', '30.000'], ['Total a pagar cliente', '55.000']];
+        expect(check(table(['Concepto', 'Valor'], rows)).total()).toMatchObject({ balanced: false, lines: 50_000, difference: 5000 });
+      });
+    });
+
+    it('la deuda anterior y los abonos explican lo que se pide pagar', () => {
+      const of = (pairs: Record<string, string>) => check(table(LINES, TWO_LINES, { header: header(pairs) })).total();
+      expect(of({ 'Total factura': '1.205.000', 'Saldo anterior': '300.000', 'Total a pagar': '1.505.000' })).toMatchObject({ balanced: true, adjustments: [{ kind: 'charge', amount: 300_000 }] });
+      expect(of({ 'Total factura': '1.205.000', Abono: '200.000', 'Saldo a pagar': '1.005.000' })).toMatchObject({ balanced: true, printed: 1_005_000 });
+      expect(of({ 'Total factura': '1.205.000', 'Saldo anterior': '300.000', 'Total a pagar': '1.600.000' })).toMatchObject({ balanced: false, difference: 95_000 });
+    });
+
+    it('una cartera con «Valor» y «Saldo» se compara con la columna de la que es el total', () => {
+      const headers = ['Cliente', 'Valor', 'Saldo'];
+      const rows = [['Ana', '500.000', '200.000'], ['Luis', '300.000', '300.000']];
+      const of = (Total: string) => check(table(headers, rows, { header: header({ Total }) })).total();
+      expect(of('500.000')).toMatchObject({ balanced: true, lines: 500_000 });
+      expect(of('800.000')).toMatchObject({ balanced: true, lines: 800_000 });
+      expect(of('520.000')).toMatchObject({ balanced: false, difference: 20_000 });
+      expect(check(table(headers, [...rows, ['TOTAL', '', '560.000']])).total()).toMatchObject({ balanced: false, printed: 560_000, difference: 60_000 });
+    });
+
+    it('un subtotal que contradice las líneas queda con duda aunque el total cuadre', () => {
+      const of = (pairs: Record<string, string>) => check(table(LINES, TWO_LINES, { header: header(pairs) }));
+      const wrong = of({ Subtotal: '1.500.000', IVA: '285.000', 'Total a pagar': '1.205.000' });
+      expect(wrong.total()).toMatchObject({ balanced: true });
+      expect(wrong.view().header_doubts.map((d) => [d.key, d.code])).toEqual([['Subtotal', DOCUMENT_DOUBT_CODES.other_total]]);
+      const row = check(table(LINES, [...TWO_LINES, ['Subtotal', '', '', '1.500.000'], ['Total', '', '', '1.205.000']]));
+      expect(row.doubts(2).map((d) => d.code)).toEqual([DOCUMENT_DOUBT_CODES.summary, DOCUMENT_DOUBT_CODES.other_total]);
+      // Lines with their VAT, a VAT that was not read, or a base that leaves goods out: nothing to look at.
+      for (const pairs of [
+        { Subtotal: '1.012.605', IVA: '192.395', Total: '1.205.000' },
+        { Subtotal: '1.012.605', Total: '1.205.000' },
+        { 'Base gravable': '500.000', IVA: '95.000', Total: '1.300.000' },
+      ]) {
+        expect(of(pairs as Record<string, string>).view().header_doubts).toEqual([]);
+      }
+    });
+
+    it('lee el total como se escribe a mano; el que llegó sin cifra lo dice', () => {
+      const of = (Total: string) => check(table(LINES, TWO_LINES, { header: header({ Total }) }));
+      for (const value of ['1.250.000.-', "1'250.000", "$ 1'250.000,00", "1'250'000.00 COP", '1.250.000,-']) {
+        expect(of(value).total()).toMatchObject({ balanced: false, printed: 1_250_000 });
+        expect(of(value).view().header_doubts).toEqual([]);
+      }
+      expect(of('').total()).toBeUndefined();
+      expect(of('').view().header_doubts.map((d) => [d.key, d.code])).toEqual([['Total', DOCUMENT_DOUBT_CODES.unchecked_total]]);
+      // The load does not read it in a line: there it is still a doubt.
+      const line = check(table(LINES, [TWO_LINES[0], ['Aceite', '5', '41.000', "1'205.000"]]));
+      expect(line.doubts(1)).toContainEqual(expect.objectContaining({ column: '3', code: 'invalid_number' }));
+    });
+
+    describe('varios totales en una sola celda', () => {
+      const of = (...row: string[]) => check(table(LINES, [...TWO_LINES, row]));
+      it('se separan por renglón', () => {
+        const wrong = of('SUBTOTAL\nIVA\nTOTAL', '', '', '1.205.000\n228.950\n1.488.950');
+        expect(wrong.total()).toMatchObject({ balanced: false, lines: 1_205_000, difference: 55_000 });
+        expect(wrong.doubts(2).map((d) => [d.column, d.code])).toEqual([[null, DOCUMENT_DOUBT_CODES.summary], ['3', DOCUMENT_DOUBT_CODES.total]]);
+        expect(of('SUBTOTAL\nIVA\nTOTAL', '', '', '1.205.000\n228.950\n1.433.950').total()).toMatchObject({ balanced: true });
+        expect(of('Subtotal: $ 1.205.000\nTotal: $ 1.250.000', '', '', '').total()).toMatchObject({ balanced: false, difference: 45_000 });
+      });
+
+      it('si no hay una cifra para cada uno, queda la duda', () => {
+        const r = of('SUBTOTAL\nIVA\nTOTAL', '', '', '1.205.000\n1.433.950');
+        expect(r.total()).toBeUndefined();
+        expect(r.doubts(2).map((d) => d.code)).toEqual([DOCUMENT_DOUBT_CODES.summary, DOCUMENT_DOUBT_CODES.unchecked_total]);
+      });
+    });
+
+    it('«Van» y «Vienen» son lo que pasa de una página a otra, no líneas', () => {
+      const one = table(LINES, [TWO_LINES[0], ['VAN', '', '', '1.000.000']], { page: 1 });
+      const two = table(LINES, [['Vienen de la página anterior', '', '', '1.000.000'], TWO_LINES[1], ['TOTAL', '', '', '1.205.000']], { page: 2 });
+      const r = check(one, two);
+      expect(r.totals.map((t) => [t.total.balanced, t.total.line_count])).toEqual([[true, 2]]);
+      expect([r.doubts(1, one), r.doubts(0, two)].map((doubts) => doubts.map((d) => d.code))).toEqual([[DOCUMENT_DOUBT_CODES.summary], [DOCUMENT_DOUBT_CODES.summary]]);
+      expect(check(table(LINES, [['Van', '2', '50.000.000', '100.000.000']], { header: header({ Total: '100.000.000' }) })).total()).toMatchObject({ balanced: true, line_count: 1 });
+    });
+
+    it('las filas de un reintento no suman el total de la factura', () => {
+      const t = table(LINES, [TWO_LINES[1], ['TOTAL', '', '', '1.205.000']], { partial: true });
+      const r = check(t);
+      expect(r.totals).toEqual([]);
+      expect(r.doubts(1).map((d) => d.code)).toEqual([DOCUMENT_DOUBT_CODES.summary]);
+      expect(check(table(['Cuenta', 'Débito', 'Crédito'], [['110505', '1.000', '']], { partial: true })).view().debit_credit).toBeUndefined();
+    });
+
+    it('muchas filas de total no recorren la tabla por cada una', () => {
+      const rows = Array.from({ length: 3000 }, (_, i) => (i % 10 === 9 ? ['TOTAL', '', '9.000'] : [`Producto ${i}`, '1', '1.000']));
+      const t = table(['Producto', 'Cantidad', 'Precio'], rows);
+      let reads = 0;
+      t.rows.forEach((row) => {
+        const { values } = row;
+        Object.defineProperty(row, 'values', { get: () => (reads++, values) });
+      });
+      check(t);
+      expect(reads).toBeLessThan(rows.length * 100);
     });
 
     describe('una factura de varias páginas con cifras en cada una', () => {
@@ -700,7 +844,7 @@ function build() {
   const view = new ImportRunViewService(prisma, repo, registry, decisions, access, capabilities as any);
   const staging = new ImportStagingService(prisma, repo, registry, access, view, validation, decisions);
   const writer = new ImportStagingWriterService(prisma, repo, access, validation, decisions);
-  return { db, access, decisions, view, staging, writer };
+  return { db, access, decisions, validation, view, staging, writer };
 }
 
 type Page = { rows: (string[] | Partial<StagingExtractedRow>)[]; header?: unknown; target?: string | null };
@@ -855,6 +999,38 @@ describe('u4-03 · factura leída con IA en Revisar', () => {
       const stored = w.db.rows('import_tables', { id: tables[0] })[0].document_header;
       await w.staging.editRow(run.public_id, tables[0], `${source.id}:p1:f1`, { revision: await revision(w, run), cells: { '0': 'Arroz 500 g' } } as any);
       expect(w.db.rows('import_tables', { id: tables[0] })[0].document_header).toBe(stored);
+    }));
+
+  it('«Reintentar errores» trae solo algunas filas: no se comparan con el total de la factura', () =>
+    asAuthor(async () => {
+      const w = build();
+      const { run, tables, source } = await read(w, [{ rows: [TWO_LINES[1], ['TOTAL', '', '', '1.205.000']] }]);
+      expect(await seen(w, run)).toMatchObject({ can_confirm: false });
+      Object.assign(w.db.rows('import_runs', { id: run.id })[0], { parent_run_id: 99 });
+      Object.assign(w.db.rows('import_tables', { id: tables[0] })[0], { row_ledger: { received: 2, retry: true } });
+      await w.staging.editRow(run.public_id, tables[0], `${source.id}:p1:f1`, { revision: await revision(w, run), cells: { '0': 'Aceite 900 ml' } } as any);
+      const view = await seen(w, run);
+      expect(view).toMatchObject({ status: 'ready', can_confirm: true });
+      expect(view.tables[0].document_check!.total).toBeUndefined();
+    }));
+
+  it('con dos «Total» distintos, los datos muestran el mismo que la tarjeta', () =>
+    asAuthor(async () => {
+      const w = build();
+      const pairs = [...header({ Total: '1.205.000' }), ...header({ Total: '1.250.000' })];
+      const { run } = await read(w, [{ rows: TWO_LINES, header: pairs }]);
+      const [t] = (await seen(w, run)).tables;
+      expect(t.document_check!.total).toMatchObject({ balanced: false, printed: 1_250_000 });
+      expect(t.document_header!.fields).toEqual([expect.objectContaining({ key: 'Total', value: '1.250.000' })]);
+    }));
+
+  it('preparar cada tabla de un documento no lo revisa: se revisa una vez al final', () =>
+    asAuthor(async () => {
+      const w = build();
+      const check_ = jest.spyOn(w.validation, 'validateDocuments');
+      const { run, tables } = await read(w, [{ rows: [TWO_LINES[0]] }, { rows: [TWO_LINES[1]], header: header({ Total: '1.250.000' }) }]);
+      expect(check_).toHaveBeenCalledTimes(1);
+      expect((await seen(w, run)).decisions.map((d) => [d.kind, d.table_id])).toEqual([['document_total', String(tables[0])]]);
     }));
 
   it('una sola tarjeta por documento, que pasa a la tabla que queda', () =>

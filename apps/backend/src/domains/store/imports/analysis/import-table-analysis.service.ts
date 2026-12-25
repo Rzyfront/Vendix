@@ -709,6 +709,8 @@ export class ImportTableAnalysisService {
     }
     // Sheets the corrected file no longer has leave the run with the old file.
     for (const table of left.values()) await this.retire(run, table, tables[0]?.id ?? null);
+    // A document goes on from one table to the next: checked once, not per table.
+    if (tables.some((table) => /^p\d/.test(table.table_key))) await this.staging.checkDocuments(run, source.row.id, checkpoint);
   }
 
   /**

@@ -67,6 +67,8 @@ const UNASSIGNED_TOTAL_MESSAGE = 'Se leyeron varias facturas juntas y no se sabe
 
 const UNKNOWN_TOTAL_MESSAGE = 'Parece un total, pero no sabemos de qué: no se comparó con las líneas, revísalo';
 const UNCHECKED_TOTAL_MESSAGE = 'Este total no se pudo comparar con las líneas: revísalo';
+const BLANK_TOTAL_MESSAGE = 'No se pudo leer la cifra de este total: escríbela para compararla con las líneas';
+const STACKED_TOTAL_MESSAGE = 'Trae varios totales en una celda y no se pudieron comparar con las líneas: revísalos';
 const MAYBE_TOTAL_MESSAGE = 'Puede ser un total del documento, no una línea: si lo es, exclúyela para no cargarla';
 
 const ISSUE_MESSAGES: Readonly<Record<NormalizeCellIssue, string>> = {
@@ -141,6 +143,8 @@ export interface DocumentCheckTable {
   photo: boolean;
   /** Written by the person: its lines count, but there is no reading to doubt. */
   manual?: boolean;
+  /** Only some rows of the document («Reintentar errores»): they do not add up to its total. */
+  partial?: boolean;
   columns: readonly DocumentCheckColumn[];
   rows: readonly DocumentCheckRow[];
   /** `import_tables.document_header`, in any of its stored shapes. */
@@ -160,6 +164,18 @@ export interface DocumentCheckResult {
 export function documentAmount(text: string | null | undefined): number | null {
   const clean = cellText(text).replace(/\b(?:pesos|m\s*\/?\s*cte)\b\.?/gi, '').trim();
   return clean ? parseNumberCell(clean) : null;
+}
+
+/**
+ * {@link documentAmount} of a printed total, which is only compared:
+ * «1.250.000.-» and «1'250.000» too. In a line the load does not read them,
+ * so there they keep their doubt.
+ */
+export function printedAmount(text: string | null | undefined): number | null {
+  const clean = cellText(text)
+    .replace(/(\d)\s*[.,]\s?-{1,2}(?=[^\d]*$)/, '$1')
+    .replace(/(?<![\d.,])\d{1,3}(?:[.,]\d{3})*['’´`]\d{3}(?:['’´`.,]\d{3})*(?!\d)/, (whole) => whole.replace(/\D/g, ''));
+  return documentAmount(clean);
 }
 
 /** «1.250.000», «45,5»: as a Colombian document prints it, whatever the locale data of the server. */
@@ -182,16 +198,23 @@ const near = (a: number, b: number): boolean => Math.abs(a - b) <= tolerance(b) 
 
 type SummaryKind = 'total' | 'subtotal' | 'count' | ImportDocumentAdjustmentKind;
 
+const CARRIED =
+  /^((van|vienen?|pasan?)( (a|de|en))?( la)?( (pagina|hoja|folio))?( (anterior|siguiente))?|sumas? y siguen?|suman y siguen|sumas? (anterior(es)?|que (vienen?|pasan?)))$/;
+
 const SUMMARY_LABELS: readonly [SummaryKind, RegExp][] = [
   [
     'count',
     /^(total|numero|cantidad|cant)( total)?( de)? (unidades|unds?|cantidad(es)?|items?|articulos|lineas|productos|referencias|registros|piezas|cajas|bultos|paquetes|kilos|kg|peso)$/,
   ],
+  // What a page carries to the next one: it is already in the lines above it.
+  ['count', CARRIED],
   ['subtotal', /^(sub ?total( general)?|(total|valor) bruto|base gravable|((valor|gran) )?(total|neto)( \w+)? (antes de|sin) (iva|impuestos?))$/],
   ['tax', /^((total|valor|vr) )?(iva|inc|impuestos?|impoconsumo|impuesto al consumo|ibua|icui|(impuesto|inc|impoconsumo)( (a|de|al consumo de))?( las?)? bolsas?( plasticas?)?)$/],
   // What was already paid is taken off the total to pay, as a discount is.
-  ['discount', /^((total|valor|vr) )?((descuentos?|dcto|dto)( comercial(es)?)?|(menos )?anticipos?( recibidos?| aplicados?)?)$/],
+  ['discount', /^((total|valor|vr) )?((descuentos?|dcto|dto)( comercial(es)?)?|(menos )?(anticipos?|abonos?|pagos)( recibidos?| aplicados?| anteriores)?)$/],
   ['freight', /^((total|valor|vr) )?(fletes?|transporte|envio|domicilio)$/],
+  // The debt of before, which «Total a pagar» adds to the invoice.
+  ['charge', /^((total|valor|vr|mas) )?(saldo|deuda|cartera) (pendiente )?(anterior|vencid[oa])$/],
   ['charge', /^((total|valor|vr) )?(propinas?( (voluntaria|sugerida|incluida))?|servicio( voluntario)?|(cargo|recargo)( por| de)?( servicio| financiero)?|(otros )?cargos|recargos|seguro|empaques?|bolsas?|(ajuste|redondeo)( (al|a|por|de))?( la)?( peso| decena| centena| redondeo)?)$/],
   ['withholding', /^((total|valor|vr) )?(retenciones|retencion( en la fuente)?|rete ?(fuente|iva|ica)|retencion (de )?(iva|ica))$/],
 ];
@@ -199,18 +222,23 @@ const SUMMARY_LABELS: readonly [SummaryKind, RegExp][] = [
 /** «con IVA», «IVA incluido»: says how the total was made, not that it is another figure. */
 const TAX_INCLUDED = /\b(con|mas|incluidos?|incluye|incl) (el )?(iva|impuestos?)\b|\b(iva|impuestos?) (incluidos?|incl)\b/g;
 /** Words that name an amount. */
-const AMOUNT_WORDS = new Set('gran total totales neto valor vr vlr v monto importe precio costo suma'.split(' '));
+const AMOUNT_WORDS = new Set('gran grand total totales neto valor vr vlr v monto importe precio costo suma amount'.split(' '));
 /** Words around them that still speak of the whole document. */
 const DOCUMENT_WORDS = new Set(
   (
-    'a al de del el en la las los por general final pagar cancelar facturado factura facturas venta ventas compra compras documento doc remision ' +
+    'a al de del el en la las los por general final pagar cancelar facturado factura facturas venta ventas compra compras documento doc remision equivalente soporte invoice ' +
     'cuenta cobro recibo tiquete ticket orden pedido cotizacion operacion electronica no nro cop peso pesos colombianos moneda legal corriente m cte mcte'
   ).split(' '),
 );
-const PAYABLE = /\b(pagar|cancelar)\b/;
+const PAYABLE = /\b(pagar|cancelar|due)\b/;
+/** «Cuota a pagar», «Total a pagar USD», «IVA a pagar»: to pay, but not what the document is worth. */
+const PAYS_ANOTHER = /\b(usd|dolar(es)?|eur|euros?|cuotas?|minimo|mora|interes(es)?|iva|inc|ica|impuestos?|rete\w*|proxim[oa])\b/;
+/** «Total clientes», «Total descuentos especiales»: a total of something else than the lines. */
+const COUNTS_ANOTHER =
+  /\b(impoconsumo|descuentos?|dctos?|anticipos?|abon\w+|pagad[oa]s?|recibido|cambio|unidades|unds?|cantidad(es)?|items?|articulos|lineas|productos|referencias|registros|clientes|proveedores|empleados|personas|kilos|kg|puntos|horas|dias|cajas|bultos|piezas|paquetes|fletes?|envios?|domicilios?|transporte|propinas?|servicios?|seguro|cargos|debitos?|creditos?|paginas?|hojas?)\b/;
 
 const labelKey = (label: string): string =>
-  headerKey(label.replace(/\d+(?:[.,]\d+)?\s*%/g, ' ')).replace(/\b\d+\b/g, ' ').replace(/\s+/g, ' ').trim();
+  headerKey(label.replace(/\d+(?:[.,]\d+)?\s*%/g, ' ').replace(/\+/g, ' mas ')).replace(/\b\d+\b/g, ' ').replace(/\s+/g, ' ').trim();
 
 /**
  * «Valor total neto a pagar COP»: each document names its total its own way,
@@ -218,8 +246,12 @@ const labelKey = (label: string): string =>
  * not of the document («Total cartera», «Total papelería») and it is not.
  */
 function namesTotal(key: string): boolean {
-  const words = key.replace(TAX_INCLUDED, ' ').split(' ').filter(Boolean);
-  if (!words.some((w) => AMOUNT_WORDS.has(w)) || !words.every((w) => AMOUNT_WORDS.has(w) || DOCUMENT_WORDS.has(w))) return false;
+  // «Subtotal + IVA» is the total.
+  const words = key.replace(/^sub ?total (?=(con|mas) (el )?(iva|impuestos?)$)/, 'total ').replace(TAX_INCLUDED, ' ').split(' ').filter(Boolean);
+  // «Saldo a pagar» is a total; «Saldo total» may be all that a customer owes.
+  const payable = words.some((w) => PAYABLE.test(w));
+  const isAmount = (w: string): boolean => AMOUNT_WORDS.has(w) || (payable && (w === 'saldo' || w === 'balance'));
+  if (!words.some(isAmount) || !words.every((w) => isAmount(w) || w === 'due' || DOCUMENT_WORDS.has(w))) return false;
   if (words.some((w) => /^totale?s?$/.test(w) || PAYABLE.test(w))) return true;
   return words.some((w) => /^(valor|vr|vlr|monto|importe)$/.test(w)) && words.some((w) => /^(neto|factura|facturado|documento)$/.test(w));
 }
@@ -244,10 +276,10 @@ interface LabelFigure {
 function labelFigure(text: string): LabelFigure | null {
   if (text.length > 120) return null;
   // Not the end of a date («Total a 31/12/2026») nor of another figure.
-  const match = /^(.*?\p{L}.*?)(?<![\d/.,]|\d-)((?:\bcop\s*)?\$?\s*(?:(?<!\p{L})-)?\(?(?:\d{1,3}(?: \d{3})+(?:,\d+)?|\d[\d.,']*)\)?\s*(?:\bcop|\bpesos(?:\s+m\s*\/?\s*cte)?|m\s*\/?\s*cte)?\.?)$/iu.exec(text);
+  const match = /^(.*?\p{L}.*?)(?<![\d/.,]|\d-)((?:\bcop\s*)?\$?\s*(?:(?<!\p{L})-)?\(?(?:\d{1,3}(?: \d{3})+(?:,\d+)?|\d[\d.,'’´`]*)\)?(?:\s?-{1,2}(?=\s*$))?\s*(?:\bcop|\bpesos(?:\s+m\s*\/?\s*cte)?|m\s*\/?\s*cte)?\.?)$/iu.exec(text);
   if (!match) return null;
   const said = match[2].trim();
-  const amount = documentAmount(said.replace(/(\d) (?=\d{3})/g, '$1').replace(/\.$/, ''));
+  const amount = printedAmount(said.replace(/(\d) (?=\d{3})/g, '$1').replace(/\.$/, ''));
   if (amount === null) return null;
   const plain = /^\d+$/.test(said);
   return { label: match[1].replace(/[\s:=-]+$/, ''), amount, loose: plain && !/[:=]\s*$/.test(match[1]), bare: /^\d{1,3}$/.test(said) };
@@ -258,16 +290,31 @@ const isPayable = (label: string): boolean => PAYABLE.test(labelKey(label));
 
 /** Named like a total although {@link summaryKind} cannot tell of what: never passed over in silence. */
 const soundsLikeTotal = (label: string): boolean =>
-  label.length <= 80 && summaryKind(label) === null && /^((gran|valor|vr|vlr|monto|neto|importe) )?totale?s?\b|\b(pagar|cancelar)$/.test(labelKey(label));
+  label.length <= 80 && summaryKind(label) === null && (/^((gran|valor|vr|vlr|monto|neto|importe|saldo) )?totale?s?\b|\b(pagar|cancelar)$/.test(labelKey(label)) || asksToPay(label));
+
+/** «Total a pagar cliente», «Total a pagar con descuento»: whatever else it says, it is what the document asks to pay. */
+function asksToPay(label: string): boolean {
+  const key = labelKey(label).replace(TAX_INCLUDED, ' ');
+  return label.length <= 80 && PAYABLE.test(key) && !PAYS_ANOTHER.test(key) && key.split(' ').some((w) => w === 'saldo' || w === 'balance' || AMOUNT_WORDS.has(w));
+}
+
+/** «Total bodega norte»: the total of the document when it prints no other (see {@link printedOf}). */
+const maybeDocumentTotal = (label: string): boolean => {
+  const key = labelKey(label).replace(TAX_INCLUDED, ' ');
+  return summaryKind(label) === null && label.length <= 80 && /\btotale?s?\b/.test(key) && !PAYABLE.test(key) && !PAYS_ANOTHER.test(key) && !COUNTS_ANOTHER.test(key);
+};
 
 /** The same among the data of the document, where a «Valor…» is not a line. */
 const pairSoundsLikeTotal = ({ key, label }: HeaderPair): boolean =>
   [key, label].every((text) => summaryKind(text) === null) &&
-  [key, label].some((text) => soundsLikeTotal(text) || (/^(valor|vr|vlr|monto|neto|importe)\b/.test(labelKey(text)) && !/\b(unitario|unidad)\b/.test(labelKey(text))));
+  [key, label].some(
+    (text) => soundsLikeTotal(text) || maybeDocumentTotal(text) || (/^(valor|vr|vlr|monto|neto|importe)\b/.test(labelKey(text)) && !/\b(unitario|unidad)\b/.test(labelKey(text))),
+  );
 
 // ─── Columns ────────────────────────────────────────────────────────────────
 
-type ColumnRole = 'amount' | 'value' | 'price' | 'quantity' | 'tax' | 'discount' | 'code' | 'account' | 'debit' | 'credit';
+/** `balance`: what is left to pay of the value of the line («Valor · Saldo» of a portfolio). */
+type ColumnRole = 'balance' | 'amount' | 'value' | 'price' | 'quantity' | 'tax' | 'discount' | 'code' | 'account' | 'debit' | 'credit';
 
 const ROLE_HEADERS: readonly [ColumnRole, RegExp][] = [
   ['debit', /^((valor|total|saldo|movimiento) )?(debitos?|debe)$/],
@@ -282,7 +329,7 @@ const ROLE_HEADERS: readonly [ColumnRole, RegExp][] = [
   ['tax', /^((valor|vr|total|porcentaje|tarifa) )?(de )?(iva|impuestos?|inc|impoconsumo)$/],
   ['discount', /^((valor|vr|total|porcentaje) )?(de )?(descuentos?|dcto|dto)$/],
   ['code', /^(codigo|cod|referencia|ref|sku|item|no|n|numero|codigo de barras|ean)$/],
-  ['value', /^(valor|vr|vlr|monto)( (cop|venta))?$/],
+  ['value', /^(valor|vr|vlr|monto)( (cop|venta))?( (con|mas) (iva|impuestos?))?$/],
 ];
 
 const ROLE_FIELDS: Readonly<Record<string, ColumnRole>> = {
@@ -305,11 +352,13 @@ const UNTITLED_ROLE_FIELDS: Readonly<Record<string, ColumnRole>> = { ...ROLE_FIE
 
 type Roles = Partial<Record<ColumnRole, DocumentCheckColumn>>;
 
+const BALANCE_HEADER = /^((valor|vr) )?saldo( (actual|pendiente|total|final|cop|por pagar|por cobrar))?$/;
+
 const isUntitled = (column: DocumentCheckColumn): boolean => /^(columna \d+)?$/.test(headerKey(column.header));
 
 /** What a column holds, by its header alone. */
 const headerRole = (column: DocumentCheckColumn): ColumnRole | undefined => {
-  const key = headerKey(column.header.replace(/%/g, ' '));
+  const key = headerKey(column.header.replace(/%/g, ' ').replace(/\+/g, ' mas '));
   return ROLE_HEADERS.find(([, pattern]) => pattern.test(key))?.[0];
 };
 
@@ -330,6 +379,7 @@ function rolesOf({ columns, rows, manual }: DocumentCheckTable): Roles {
     const role = column.field && !byHeader.has(column.ref) ? fields[column.field] : undefined;
     if (role && !roles[role]) roles[role] = column;
   }
+  roles.balance = columns.find((c) => BALANCE_HEADER.test(headerKey(c.header)));
   // «Código · Nombre · Débito · Crédito»: a journal when the codes are accounts.
   if (roles.debit && roles.credit && !roles.account && roles.code) {
     const { ref } = roles.code;
@@ -348,6 +398,61 @@ interface SummaryRow {
   column: string;
   payable: boolean;
   bare?: boolean;
+  /** «Total USD»: not known of what, so it says that it was not compared. */
+  unnamed?: boolean;
+  /** «Total bodega norte»: compared when the document prints no other total. */
+  candidate?: boolean;
+  /** «SUBTOTAL ⏎ IVA ⏎ TOTAL» in one cell, with the figures in another. */
+  stack?: SummaryRow[];
+}
+
+/** A table while its rows of totals are told apart: what all of them need, worked out once. */
+interface TableScan {
+  table: DocumentCheckTable;
+  roles: Roles;
+  /** See {@link isSummaryTable}. */
+  box: boolean;
+  /** Last row of the table with anything in it. */
+  last: DocumentCheckRow | undefined;
+  /** What the other lines add up to in a column: with the edits, and as read. */
+  sumOfOthers(row: DocumentCheckRow, ref: string): (number | null)[];
+}
+
+function scanOf(table: DocumentCheckTable, roles: Roles): TableScan {
+  const cellsOf = (row: DocumentCheckRow, from: 'values' | 'read') => row[from] ?? row.read;
+  const lines: Partial<Record<'values' | 'read', Set<DocumentCheckRow>>> = {};
+  const linesOf = (from: 'values' | 'read'): Set<DocumentCheckRow> =>
+    (lines[from] ??= new Set(
+      table.rows.filter((row) => !stackedTotals(table, row) && !table.columns.some((c) => summaryKind(cellText(cellsOf(row, from)[c.ref])) !== null)),
+    ));
+  const sums = new Map<string, { sum: number; count: number }>();
+  const sumOf = (from: 'values' | 'read', ref: string): { sum: number; count: number } => {
+    const key = `${from}:${ref}`;
+    let found = sums.get(key);
+    if (!found) {
+      found = { sum: 0, count: 0 };
+      for (const row of linesOf(from)) {
+        const value = documentAmount(cellsOf(row, from)[ref]);
+        if (value === null) continue;
+        found.sum += value;
+        found.count++;
+      }
+      sums.set(key, found);
+    }
+    return found;
+  };
+  return {
+    table,
+    roles,
+    box: isSummaryTable(table),
+    last: [...table.rows].reverse().find((row) => table.columns.some((c) => cellText((row.values ?? row.read)[c.ref]) !== '')),
+    sumOfOthers: (row, ref) =>
+      (['values', 'read'] as const).map((from) => {
+        const { sum, count } = sumOf(from, ref);
+        const own = linesOf(from).has(row) ? documentAmount(cellsOf(row, from)[ref]) : null;
+        return count - (own === null ? 0 : 1) > 0 ? sum - (own ?? 0) : null;
+      }),
+  };
 }
 
 const CURRENCY = /\$|\b(?:cop|pesos)\b/i;
@@ -358,35 +463,58 @@ const CURRENCY = /\$|\b(?:cop|pesos)\b/i;
  * of the goods: comparing either with the lines tells a difference that is not
  * there.
  */
-function isMoneyFigure(table: DocumentCheckTable, roles: Roles, row: DocumentCheckRow, column: DocumentCheckColumn): boolean {
-  const amount = documentAmount((row.values ?? row.read)[column.ref]);
-  const role = headerRole(column) ?? (Object.keys(roles) as ColumnRole[]).find((r) => roles[r] === column);
+function isMoneyFigure({ roles, sumOfOthers }: TableScan, row: DocumentCheckRow, column: DocumentCheckColumn): boolean {
+  const amount = printedAmount((row.values ?? row.read)[column.ref]);
+  const role = headerRole(column) ?? (Object.keys(roles) as ColumnRole[]).find((r) => r !== 'balance' && roles[r] === column);
   if (role === 'amount' || role === 'value' || CURRENCY.test((row.values ?? row.read)[column.ref] ?? '')) return true;
   const semantic = headerSemantic(column.header);
   if (role ? role !== 'price' : semantic !== null && semantic !== 'money') return false;
   // Its own column says what it is: the sum of what is above it, or, where the
   // lines have nothing, the place the document prints the total in.
-  const sums = (['values', 'read'] as const).map((from) => {
-    const above = table.rows.flatMap((other) => {
-      const cells = other[from] ?? other.read;
-      if (other === row || table.columns.some((c) => summaryKind(cellText(cells[c.ref])) !== null)) return [];
-      const value = documentAmount(cells[column.ref]);
-      return value === null ? [] : [value];
-    });
-    return above.length ? above.reduce((sum, value) => sum + value, 0) : null;
-  });
+  const sums = sumOfOthers(row, column.ref);
   if (sums.every((sum) => sum === null)) return true;
   if (sums.some((sum) => sum !== null && Math.abs(sum - (amount ?? 0)) <= tolerance(sum))) return false;
-  return role === 'price' || semantic === 'money';
+  return role === 'price' || semantic === 'money' || column === roles.balance;
+}
+
+/**
+ * «SUBTOTAL ⏎ IVA ⏎ TOTAL» read in one cell, with the figures in another one or
+ * next to each label. Without a figure for each label, `stack` is empty.
+ */
+function stackedTotals(table: DocumentCheckTable, row: DocumentCheckRow): SummaryRow | null {
+  const values = row.values ?? row.read;
+  const cells = table.columns.flatMap(({ ref }) => {
+    const text = values[ref] ?? '';
+    return /[\r\n]|<br/i.test(text) ? [{ ref, lines: text.split(/\r\n?|\n|<br\s*\/?>/i).map((line) => cellText(line)).filter(Boolean) }] : [];
+  });
+  const labels = cells.find(({ lines }) => lines.length > 1 && lines.every((line) => {
+    const label = labelFigure(line)?.label ?? line;
+    return summaryKind(label) !== null || soundsLikeTotal(label);
+  }));
+  if (!labels) return null;
+  const beside = cells.filter((c) => c !== labels && c.lines.length === labels.lines.length && c.lines.every((line) => printedAmount(line) !== null)).pop();
+  const column = beside?.ref ?? labels.ref;
+  const stack = labels.lines.flatMap((line, i): SummaryRow[] => {
+    const inLabel = beside ? null : labelFigure(line);
+    const label = inLabel?.label ?? line;
+    const amount = beside ? printedAmount(beside.lines[i]) : inLabel && !inLabel.loose ? inLabel.amount : null;
+    if (amount === null) return [];
+    const kind = summaryKind(label) ?? (asksToPay(label) ? 'total' : null);
+    return [{ kind: kind ?? 'count', amount, column, payable: isPayable(label), ...(kind ? {} : { unnamed: true, candidate: maybeDocumentTotal(label) }) }];
+  });
+  return { kind: 'count', amount: 0, column, payable: false, stack };
 }
 
 /** «TOTAL | | | 1.250.000» inside the table: it says a total, it is not a line. */
-function summaryOf(table: DocumentCheckTable, roles: Roles, row: DocumentCheckRow): SummaryRow | null {
+function summaryOf(scan: TableScan, row: DocumentCheckRow): SummaryRow | null {
+  const { table, roles, box } = scan;
+  const stacked = stackedTotals(table, row);
+  if (stacked) return stacked;
   const values = row.values ?? row.read;
   const filled = table.columns.filter((c) => cellText(values[c.ref]) !== '');
   // «TOTAL | 15 und | | 1.250.000»: how many, next to the total.
-  const texts = filled.filter((c) => documentAmount(values[c.ref]) === null && !/^(cop|usd|eur|\$|\d[\d.,]* ?\p{L}+\.?)$/iu.test(cellText(values[c.ref])));
-  const figures = filled.filter((c) => documentAmount(values[c.ref]) !== null);
+  const texts = filled.filter((c) => printedAmount(values[c.ref]) === null && !/^(cop|usd|eur|\$|\d[\d.,]* ?\p{L}+\.?)$/iu.test(cellText(values[c.ref])));
+  const figures = filled.filter((c) => printedAmount(values[c.ref]) !== null);
   const read = texts.map((c) => {
     const text = cellText(values[c.ref]);
     const inLabel = labelFigure(text);
@@ -399,7 +527,6 @@ function summaryOf(table: DocumentCheckTable, roles: Roles, row: DocumentCheckRo
   if (named.length !== 1) return null;
   const [{ ref: at, inLabel, label }] = named;
   const payable = isPayable(label);
-  const box = isSummaryTable(table);
   // The label itself may be under «Código».
   const blank = (role: ColumnRole): boolean => {
     const ref = roles[role]?.ref;
@@ -410,32 +537,39 @@ function summaryOf(table: DocumentCheckTable, roles: Roles, row: DocumentCheckRo
   const notes = roles.code ? cellText(values[roles.code.ref]).includes(' ') : false;
   if (crowded && !((!!roles.quantity || !!roles.price) && blank('quantity') && blank('price') && (blank('code') || notes))) return null;
   let kind = summaryKind(label);
+  let unnamed = false;
+  // «Van», with its quantity and its price, is a vehicle.
+  if (kind === 'count' && CARRIED.test(labelKey(label)) && !(blank('quantity') && blank('price'))) return null;
   if (!kind) {
-    // «Total de la bodega»: a partial total. Not a line, nor the printed total.
-    const partial = apart && (figures.length > 0 || inLabel !== null) && soundsLikeTotal(label);
+    // «Total a pagar cliente» at the end of a list of expenses closes it.
+    const closes = asksToPay(label) && row === scan.last && /^total\b/.test(labelKey(label));
+    // «Total de la bodega»: not a line; the printed total only if there is no other.
+    const partial = (apart || closes) && (figures.length > 0 || inLabel !== null) && soundsLikeTotal(label);
     if (!partial && !isTotalLine(table.columns.map((c) => cellText(values[c.ref])))) return null;
-    kind = 'count';
+    kind = partial && asksToPay(label) ? 'total' : 'count';
+    unnamed = partial && kind === 'count';
   }
   // «Transporte» may be an expense of the list, not a charge of the document.
   if (kind !== 'total' && kind !== 'subtotal' && kind !== 'count' && !apart) return null;
-  const money = figures.filter((c) => box || isMoneyFigure(table, roles, row, c));
+  const money = figures.filter((c) => box || isMoneyFigure(scan, row, c));
   const column = money.find((c) => c.ref === (roles.amount ?? roles.value)?.ref) ?? money[money.length - 1];
+  const unknown = unnamed ? { unnamed, candidate: maybeDocumentTotal(label) } : {};
   if (!column && inLabel) {
     // «Bolsa 500» is a product; «Total 15», a number of something.
     if (inLabel.loose && kind !== 'total' && kind !== 'subtotal' && kind !== 'count') return null;
-    return { kind: inLabel.loose ? 'count' : kind, amount: inLabel.amount, column: at, payable, bare: inLabel.bare };
+    return { kind: inLabel.loose ? 'count' : kind, amount: inLabel.amount, column: at, payable, bare: inLabel.bare, ...(inLabel.loose ? {} : unknown) };
   }
-  if (!column) return figures.length ? { kind: 'count', amount: documentAmount(values[figures[0].ref]) as number, column: figures[0].ref, payable } : null;
-  return { kind, amount: documentAmount(values[column.ref]) as number, column: column.ref, payable };
+  if (!column) return figures.length ? { kind: 'count', amount: printedAmount(values[figures[0].ref]) as number, column: figures[0].ref, payable } : null;
+  return { kind, amount: printedAmount(values[column.ref]) as number, column: column.ref, payable, ...unknown };
 }
 
 /** A line whose only text is «Total papelería»: an expense, or a total nobody recognized. */
 function mayBeTotal(table: DocumentCheckTable, row: DocumentCheckRow): boolean {
   const values = row.values ?? row.read;
-  const texts = table.columns.map((c) => cellText(values[c.ref])).filter((text) => text !== '' && documentAmount(text) === null);
+  const texts = table.columns.map((c) => cellText(values[c.ref])).filter((text) => text !== '' && printedAmount(text) === null);
   const inLabel = texts.length === 1 ? labelFigure(texts[0]) : null;
   if (inLabel && soundsLikeTotal(inLabel.label)) return true;
-  return texts.length === 1 && soundsLikeTotal(texts[0]) && table.columns.some((c) => documentAmount(values[c.ref]) !== null);
+  return texts.length === 1 && soundsLikeTotal(texts[0]) && table.columns.some((c) => printedAmount(values[c.ref]) !== null);
 }
 
 /**
@@ -468,6 +602,8 @@ interface HeaderPair {
 
 interface DocumentHeader {
   pairs: HeaderPair[];
+  /** Labels read without their value. */
+  blank: HeaderPair[];
   /** What the person chose or wrote in «Datos del documento». */
   assigned: Map<string, string>;
 }
@@ -478,18 +614,18 @@ const asRecord = (value: unknown): Record<string, unknown> =>
 function readHeader(stored: unknown): DocumentHeader {
   const box = asRecord(stored);
   const list = Array.isArray(stored) ? stored : Array.isArray(box.detected) ? box.detected : Array.isArray(box.fields) ? box.fields : [];
-  const pairs = list.map(asRecord).flatMap((pair): HeaderPair[] => {
+  const read = list.map(asRecord).flatMap((pair): HeaderPair[] => {
     const key = cellText(pair.key);
-    const value = cellText(pair.value);
-    return key && value ? [{ key, label: cellText(pair.label) || key, value }] : [];
+    return key ? [{ key, label: cellText(pair.label) || key, value: cellText(pair.value) }] : [];
   });
+  const pairs = read.filter((pair) => pair.value);
   const assigned = new Map<string, string>();
   for (const [key, choice] of Object.entries(asRecord(box.assigned))) {
     const { value, header_key } = asRecord(choice);
     const text = typeof value === 'string' ? cellText(value) : pairs.find((p) => p.key === header_key)?.value;
     if (text) assigned.set(key, text);
   }
-  return { pairs, assigned };
+  return { pairs, blank: read.filter((pair) => !pair.value), assigned };
 }
 
 const INVOICE_NUMBER =
@@ -515,7 +651,7 @@ function headerParts(header: DocumentHeader): { parts: DocumentHeader[]; certain
       if (starts(pair, parts[parts.length - 1])) parts.push([]);
       parts[parts.length - 1].push(pair);
     }
-    return parts.map((pairs) => ({ pairs, assigned: new Map() }));
+    return parts.map((pairs) => ({ pairs, blank: [], assigned: new Map() }));
   };
   const number = (pair: HeaderPair) => pair.value.toLowerCase().replace(/[^a-z0-9]/g, '');
   const isNumber = (pair: HeaderPair) => INVOICE_NUMBER.test(headerKey(pair.key)) || INVOICE_NUMBER.test(headerKey(pair.label));
@@ -532,11 +668,12 @@ export function documentNumbers(stored: unknown): string[] {
   return parts.flatMap((part) => invoiceNumberOf(part) ?? []);
 }
 
-const pairKind = (pair: HeaderPair): SummaryKind | null => summaryKind(pair.key) ?? summaryKind(pair.label);
+const pairKind = ({ key, label }: HeaderPair): SummaryKind | null =>
+  summaryKind(key) ?? summaryKind(label) ?? (asksToPay(key) || asksToPay(label) ? 'total' : null);
 
 const totalsOf = (header: DocumentHeader): number[] =>
   header.pairs.flatMap((pair) => {
-    const amount = pairKind(pair) === 'total' ? documentAmount(pair.value) : null;
+    const amount = pairKind(pair) === 'total' ? printedAmount(pair.value) : null;
     return amount === null ? [] : [amount];
   });
 
@@ -553,31 +690,38 @@ function headerDoubts(header: DocumentHeader, { check, unassigned, counts }: Hea
   const out: ImportDocumentCheckView['header_doubts'] = [];
   const add = (key: string, code: NormalizeCellIssue) => out.push({ key, code, message: ISSUE_MESSAGES[code] });
   const said = [
-    ...header.pairs.map((p) => ({ key: p.key, names: [headerKey(p.key), headerKey(p.label)], value: header.assigned.get(p.key) ?? p.value })),
-    ...[...header.assigned].filter(([key]) => !header.pairs.some((p) => p.key === key)).map(([key, value]) => ({ key, names: [headerKey(key)], value })),
+    ...header.pairs.map((p) => ({ key: p.key, names: [headerKey(p.key), headerKey(p.label)], kind: pairKind(p), value: header.assigned.get(p.key) ?? p.value })),
+    ...[...header.assigned].filter(([key]) => !header.pairs.some((p) => p.key === key)).map(([key, value]) => ({ key, names: [headerKey(key)], kind: summaryKind(key), value })),
   ];
-  for (const { key, names, value } of said) {
+  for (const { key, names, kind, value } of said) {
     if (names.some((n) => /^nit\b/.test(n))) {
       if (parseDocumentCell(value, 'nit')?.dv_mismatch) add(key, 'nit_dv_mismatch');
     } else if (names.some((n) => /^(date|fecha)\b/.test(n))) {
       const day = value.replace(/[T ]\d{1,2}:\d{2}.*$/, '');
       if (!parseDateCell(day, 'dmy')) add(key, 'invalid_date');
-    } else if (names.some((n) => summaryKind(n) === 'total') && documentAmount(value) === null) {
+    } else if (kind === 'total' && printedAmount(value) === null) {
       add(key, 'invalid_number');
     }
   }
   for (const pair of header.assigned.has('total') ? [] : header.pairs) {
-    const amount = documentAmount(pair.value);
+    const amount = printedAmount(pair.value);
     if (amount === null) continue;
     const doubt = (code: string, message: string) => out.push({ key: pair.key, code, message });
     const kind = pairKind(pair);
     if (kind === 'total' && unassigned) doubt(DOCUMENT_DOUBT_CODES.unassigned_total, UNASSIGNED_TOTAL_MESSAGE);
     else if (kind === 'total' && check?.unexplained.includes(amount)) doubt(DOCUMENT_DOUBT_CODES.other_total, OTHER_TOTAL_MESSAGE);
+    else if (kind === 'subtotal' && check?.contradicted.includes(amount)) doubt(DOCUMENT_DOUBT_CODES.other_total, OTHER_TOTAL_MESSAGE);
     else if (!counts || unassigned) continue;
     else if ((kind === 'total' || kind === 'subtotal') && !check) {
       if (CURRENCY.test(pair.value) || !counts.has(amount)) doubt(DOCUMENT_DOUBT_CODES.unchecked_total, UNCHECKED_TOTAL_MESSAGE);
     } else if (pairSoundsLikeTotal(pair) && !counts.has(amount) && !check?.known.some((figure) => near(figure, amount))) {
       doubt(DOCUMENT_DOUBT_CODES.unknown_total, UNKNOWN_TOTAL_MESSAGE);
+    }
+  }
+  // «Total» without its figure, and no other total to compare with.
+  if (counts && check?.total.against !== 'total' && !header.assigned.has('total') && !header.pairs.some((pair) => pairKind(pair) === 'total')) {
+    for (const { key } of header.blank.filter((pair) => pairKind(pair) === 'total')) {
+      out.push({ key, code: DOCUMENT_DOUBT_CODES.unchecked_total, message: BLANK_TOTAL_MESSAGE });
     }
   }
   return out;
@@ -660,14 +804,14 @@ interface DocumentTables {
   summaries: Map<string, SummaryRow>;
 }
 
-function readLines(tables: readonly DocumentTables[], as: 'amount' | 'price'): LinesReading | null {
+function readLines(tables: readonly DocumentTables[], as: 'amount' | 'price' | 'balance'): LinesReading | null {
   const reading: LinesReading = { sum: 0, count: 0, computed: false, charges: [], unvalued: 0, least: Infinity };
   let tax = 0;
   let discount = 0;
   const quantities = tables.some(({ table, roles }) => !table.manual && roles.quantity);
   for (const { table, roles, summaries } of tables) {
-    const total = roles.amount ?? (as === 'amount' ? roles.value : undefined);
-    const price = roles.price ?? (as === 'price' ? roles.value : undefined);
+    const total = as === 'balance' ? roles.balance : (roles.amount ?? (as === 'amount' ? roles.value : undefined));
+    const price = as === 'balance' ? undefined : (roles.price ?? (as === 'price' ? roles.value : undefined));
     const live = table.rows.filter((row) => !row.excluded && row.values && !summaries.has(row.id));
     const cell = (row: DocumentCheckRow, column?: DocumentCheckColumn) => (column ? documentAmount(row.values![column.ref]) : null);
     const isRate = (column?: DocumentCheckColumn): boolean =>
@@ -715,6 +859,8 @@ interface TotalCheck {
   total: ImportDocumentTotalCheck;
   /** Other printed totals nothing explains. */
   unexplained: number[];
+  /** Printed subtotals that agree neither with the lines nor with the total that does. */
+  contradicted: number[];
   /** Figures already accounted for: the lines, the total, the ones of each page. */
   known: number[];
   /** How far the printed totals are from the lines: the reading that fits best has the least. */
@@ -743,6 +889,10 @@ interface PrintedFigures {
   adjustments: Adjustment[];
   /** Printed next to a total: what the goods are worth before the charges. */
   subtotals: number[];
+  /** Of them, the ones of all the goods: a «Base gravable» may leave some out. */
+  goods: number[];
+  /** The only total has a name that does not say it is the one of the document. */
+  unnamed: boolean;
   /** Sum of the totals of several invoices read together. */
   several: boolean;
 }
@@ -750,6 +900,8 @@ interface PrintedFigures {
 function printedOf(tables: readonly DocumentTables[], headers: readonly DocumentHeader[], withRows = true): PrintedFigures | null {
   const totals: PrintedFigures['totals'] = [];
   const subtotals: PrintedFigures['totals'] = [];
+  const unnamed: PrintedFigures['totals'] = [];
+  const bases = new Set<number>();
   const adjustments: Adjustment[] = [];
   let chosen: number | null = null;
   const take = (kind: SummaryKind | null, amount: number | null, said: Omit<PrintedTotal, 'amount'>): void => {
@@ -766,23 +918,38 @@ function printedOf(tables: readonly DocumentTables[], headers: readonly Document
     if (next.amount && !adjustments.some((a) => a.kind === kind && a.amount === next.amount)) adjustments.push(next);
   };
   for (const header of headers) {
-    chosen ??= documentAmount(header.assigned.get('total'));
+    chosen ??= printedAmount(header.assigned.get('total'));
     for (const pair of header.pairs) {
       const payable = isPayable(pair.key) || isPayable(pair.label);
-      take(pairKind(pair), documentAmount(pair.value), { money: CURRENCY.test(pair.value), bare: /^\d{1,3}$/.test(pair.value), payable });
+      const [kind, amount] = [pairKind(pair), printedAmount(pair.value)];
+      const said = { money: CURRENCY.test(pair.value), bare: /^\d{1,3}$/.test(pair.value), payable };
+      take(kind, amount, said);
+      if (amount === null) continue;
+      if (kind === 'subtotal' && /^base\b/.test(labelKey(pair.label))) bases.add(amount);
+      if (kind === null && [pair.key, pair.label].some(maybeDocumentTotal)) unnamed.push({ amount, ...said });
     }
   }
   for (const { table, summaries } of withRows ? tables : []) {
-    for (const row of table.rows) {
-      const summary = summaries.get(row.id);
-      if (summary) take(summary.kind, summary.amount, { money: !summary.bare, bare: !!summary.bare, payable: summary.payable });
-    }
+    // «Total bodega norte» with more lines below is the total of a part.
+    const open = table.rows.reduce((at, row, i) => (summaries.has(row.id) || !table.columns.some((c) => cellText((row.values ?? row.read)[c.ref]) !== '') ? at : i), -1);
+    table.rows.forEach((row, i) => {
+      const read = summaries.get(row.id);
+      for (const summary of read?.stack ?? (read ? [read] : [])) {
+        const said = { money: !summary.bare, bare: !!summary.bare, payable: summary.payable };
+        take(summary.kind, summary.amount, said);
+        if (summary.candidate && i > open) unnamed.push({ amount: summary.amount, ...said });
+      }
+    });
   }
-  if (chosen !== null) return { against: 'total', totals: [{ amount: chosen, money: true, bare: false, payable: true }], adjustments, subtotals: subtotals.map((t) => t.amount), several: false };
+  const figures = { adjustments, subtotals: subtotals.map((t) => t.amount), goods: subtotals.map((t) => t.amount).filter((amount) => !bases.has(amount)), several: false };
+  if (chosen !== null) return { ...figures, against: 'total', totals: [{ amount: chosen, money: true, bare: false, payable: true }], unnamed: false };
+  // One total that is not known of what, and no other: it is the one there is
+  // to compare. Of several, nobody can tell which one: they stay as doubts.
+  if (!totals.length && new Set(unnamed.map((t) => t.amount)).size === 1) return { ...figures, against: 'total', totals: [unnamed[0]], unnamed: true };
   if (!totals.length && !subtotals.length) return null;
   // «Total a pagar: 0» of an invoice already paid is not what it is worth.
   const worth = totals.some((t) => t.amount) ? totals.filter((t) => t.amount) : totals;
-  return { against: totals.length ? 'total' : 'subtotal', totals: totals.length ? worth : subtotals, adjustments, subtotals: subtotals.map((t) => t.amount), several: false };
+  return { ...figures, against: totals.length ? 'total' : 'subtotal', totals: totals.length ? worth : subtotals, unnamed: false };
 }
 
 /**
@@ -817,6 +984,8 @@ function compare(tables: readonly DocumentTables[], printed: PrintedFigures | nu
     readLines(lineTables, 'amount'),
     // «Cant · Descripción · Valor»: the value may be the one of a unit.
     ...(!hasTotals && lineTables.some(({ roles }) => roles.value && roles.quantity && !roles.price) ? [readLines(lineTables, 'price')] : []),
+    // «Valor · Saldo» of a portfolio: the total may be the one of what is owed.
+    ...(lineTables.length && lineTables.every(({ roles }) => roles.balance && (roles.amount || roles.value) && !roles.quantity && !roles.price) ? [readLines(lineTables, 'balance')] : []),
   ].filter((r): r is LinesReading => r !== null);
   if (!readings.length) return null;
 
@@ -828,10 +997,11 @@ function compare(tables: readonly DocumentTables[], printed: PrintedFigures | nu
     const tax = adjustments.reduce((sum, a) => sum + (a.kind === 'tax' ? a.amount : 0), 0);
     return tax && printed.subtotals.some((subtotal) => near(reading.sum, subtotal + tax)) ? charges.filter((c) => c.kind !== 'tax') : charges;
   };
+  const marginOf = (reading: LinesReading, total: number): number =>
+    reading.computed ? Math.max(tolerance(total), Math.min(reading.count * 0.5, Math.abs(total) * 0.001)) : tolerance(total);
   const balance = (total: number): ImportDocumentTotalCheck | null => {
     for (const reading of readings) {
-      const margin = reading.computed ? Math.max(tolerance(total), Math.min(reading.count * 0.5, Math.abs(total) * 0.001)) : tolerance(total);
-      const used = explain(total, reading.sum, known(reading), margin);
+      const used = explain(total, reading.sum, known(reading), marginOf(reading, total));
       if (used) return totalCheck(against, total, reading, used, true, several);
     }
     return null;
@@ -846,10 +1016,18 @@ function compare(tables: readonly DocumentTables[], printed: PrintedFigures | nu
   const unmatched = checked.filter((t) => !t.check && !isCount(t));
   const pages = pageFigures(lineTables, readings[0].sum);
   const whole = unmatched.filter((t) => t.payable || !pages.some((figure) => near(figure, t.amount)));
+  // The total agrees with the lines, but a subtotal says something else: with a
+  // charge that was not read it may be right, so only when that cannot be.
+  const contradicts = (subtotal: number, total: number): boolean =>
+    (adjustments.length > 0 || subtotal > total) &&
+    !pages.some((figure) => near(figure, subtotal)) &&
+    !explain(total, subtotal, adjustments, tolerance(total)) &&
+    readings.every((r) => !explain(subtotal, r.sum, adjustments, marginOf(r, subtotal)) && !explain(r.sum, subtotal, adjustments, marginOf(r, subtotal)));
   const result = (total: ImportDocumentTotalCheck, others: readonly PrintedTotal[]): TotalCheck => ({
     tables,
     total,
     unexplained: total.balanced ? others.map((t) => t.amount) : [],
+    contradicted: total.balanced && against === 'total' ? printed.goods.filter((subtotal) => contradicts(subtotal, total.printed)) : [],
     known: [total.printed, total.lines, total.expected, ...pages, ...checked.flatMap((t) => (t.check ? [t.amount] : []))],
     cost: others.reduce((sum, t) => sum + Math.abs(t.amount - total.expected), 0),
   });
@@ -870,7 +1048,8 @@ function compare(tables: readonly DocumentTables[], printed: PrintedFigures | nu
   if (found && !contested.length) return result(found.check!, whole);
   // Pages with a total each and none of the document: only their own lines can
   // tell. If those do not, the last one is what there is to compare.
-  const pending = whole.length ? whole : unmatched;
+  // Without a name for it, the figure of a page is not the one of the document.
+  const pending = whole.length || printed.unnamed ? whole : unmatched;
   const main = finalOf(contested.length ? contested : pending);
   if (!main) return null;
   // Nothing explains it: the difference is told by the closest reading.
@@ -901,6 +1080,8 @@ function severalPrinted(parts: readonly PrintedFigures[]): PrintedFigures {
     totals: [{ amount: round(parts.reduce((sum, p) => sum + (finalOf(p.totals)?.amount ?? 0), 0)), money: true, bare: false, payable: true }],
     adjustments: parts.flatMap((p) => p.adjustments),
     subtotals: [],
+    goods: [],
+    unnamed: false,
     several: true,
   };
 }
@@ -925,7 +1106,7 @@ function checkTotals(tables: readonly DocumentTables[]): { checks: TotalCheck[];
     const number = invoiceNumberOf(part);
     const same = number ? parts.find((p) => invoiceNumberOf(p) === number) : undefined;
     if (same) same.pairs.push(...part.pairs);
-    else parts.push({ pairs: [...part.pairs], assigned: part.assigned });
+    else parts.push({ pairs: [...part.pairs], blank: [], assigned: part.assigned });
   }
   if (joined && isBalanced(joined) && (!certain || !joined.unexplained.length)) return joinedOnly;
 
@@ -1145,8 +1326,9 @@ export function validateDocumentExtraction(tables: readonly DocumentCheckTable[]
   const read = tables.map((table): DocumentTables => {
     const roles = rolesOf(table);
     const summaries = new Map<string, SummaryRow>();
+    const scan = scanOf(table, roles);
     for (const row of table.rows) {
-      const summary = summaryOf(table, roles, row);
+      const summary = summaryOf(scan, row);
       if (summary) summaries.set(row.id, summary);
     }
     return { table, roles, summaries };
@@ -1157,23 +1339,24 @@ export function validateDocumentExtraction(tables: readonly DocumentCheckTable[]
     if (group.every((table) => table.manual)) continue;
     const documents = group.map((table) => byTable.get(table)!);
     const repeated = findOverlaps(documents.filter(({ table }) => table.included));
-    const debitCredit = checkDebitCredit(documents);
+    // Some of its rows do not add up to what the whole document says.
+    const partial = group.some((table) => table.partial);
+    const debitCredit = partial ? null : checkDebitCredit(documents);
     // A journal prints the totals of two columns, not the one of an invoice.
     const journal = !!debitCredit || documents.some(({ roles }) => roles.debit && roles.credit);
-    const { checks, unassigned } = journal ? { checks: [], unassigned: false } : checkTotals(documents);
+    const { checks, unassigned } = journal || partial ? { checks: [], unassigned: false } : checkTotals(documents);
     // Without lines with a value nothing was compared, unless they were left out.
-    const lines = journal ? [] : documents.filter(({ table, summaries }) => table.included && table.rows.some((row) => !row.excluded && row.values && !summaries.has(row.id)));
+    const lines = journal || partial ? [] : documents.filter(({ table, summaries }) => table.included && table.rows.some((row) => !row.excluded && row.values && !summaries.has(row.id)));
     const counts = lines.length ? countsOf(lines) : null;
     for (const { tables: mine, total } of checks) result.totals.push({ table_ids: mine.map(({ table }) => table.id), total });
 
     for (const { table, roles, summaries } of documents) {
       const check = checks.find((c) => c.tables.some((entry) => entry.table === table));
-      const total = check?.total ?? null;
-      const unexplained = check?.unexplained ?? [];
+      const total = check?.total;
       const issues = table.manual ? new Map<string, DocumentDoubt[]>() : cellIssues(table, summaries);
       let doubtful = 0;
       for (const row of table.rows) {
-        const doubts = table.manual || row.excluded || !row.values ? [] : rowDoubts(row, table, roles, summaries.get(row.id), issues.get(row.id) ?? [], repeated.get(row.id), total, unexplained);
+        const doubts = table.manual || row.excluded || !row.values ? [] : rowDoubts(row, table, roles, summaries.get(row.id), issues.get(row.id) ?? [], repeated.get(row.id), check, partial);
         const low = doubts.some((d) => d.code === IMPORT_AI_ROW_DOUBTS.truncated_page.code || d.code === IMPORT_AI_ROW_DOUBTS.unrecovered_value.code);
         if (doubts.length) doubtful++;
         result.rows.set(row.id, {
@@ -1201,8 +1384,8 @@ function rowDoubts(
   summary: SummaryRow | undefined,
   issues: readonly DocumentDoubt[],
   twin: DocumentCheckRow | undefined,
-  total: ImportDocumentTotalCheck | null,
-  unexplained: readonly number[],
+  check: TotalCheck | undefined,
+  partial: boolean,
 ): DocumentDoubt[] {
   const doubts: DocumentDoubt[] = [];
   const add = (doubt: DocumentDoubt): void => {
@@ -1219,15 +1402,19 @@ function rowDoubts(
   }
   if (summary) {
     add({ column: null, code: DOCUMENT_DOUBT_CODES.summary, message: 'Parece un total del documento, no una línea: exclúyela para no cargarla' });
-    if (total && !total.balanced && summary.kind === total.against) {
-      add({
-        column: summary.column,
-        code: DOCUMENT_DOUBT_CODES.total,
-        message: `No cuadra con el total impreso: ${documentFigure(total.printed)} vs ${documentFigure(total.expected)}`,
-      });
-    }
-    if (total && summary.kind === total.against && unexplained.includes(summary.amount)) {
-      add({ column: summary.column, code: DOCUMENT_DOUBT_CODES.other_total, message: OTHER_TOTAL_MESSAGE });
+    const total = check?.total;
+    if (summary.stack && !summary.stack.length && !partial) add({ column: summary.column, code: DOCUMENT_DOUBT_CODES.unchecked_total, message: STACKED_TOTAL_MESSAGE });
+    for (const { kind, amount, column, unnamed } of summary.stack ?? [summary]) {
+      const compared = !!total && (unnamed ? near(total.printed, amount) : kind === total.against);
+      if (total && compared && !total.balanced) {
+        add({ column, code: DOCUMENT_DOUBT_CODES.total, message: `No cuadra con el total impreso: ${documentFigure(total.printed)} vs ${documentFigure(total.expected)}` });
+      }
+      if ((compared && check?.unexplained.includes(amount)) || (kind === 'subtotal' && check?.contradicted.includes(amount))) {
+        add({ column, code: DOCUMENT_DOUBT_CODES.other_total, message: OTHER_TOTAL_MESSAGE });
+      }
+      if (unnamed && !partial && !check?.known.some((figure) => near(figure, amount))) {
+        add({ column, code: DOCUMENT_DOUBT_CODES.unknown_total, message: UNKNOWN_TOTAL_MESSAGE });
+      }
     }
     return doubts;
   }

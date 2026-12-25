@@ -207,15 +207,17 @@ export class ImportStagingWriterService {
    * layout ops — the u2-02 `format_ops` included: `CascadePersistenceService`
    * stores them in `import_tables.layout_ops` as `split` / `parse` ops with
    * `suggested_by`, applied here like the manual ones —, resolves relations by batches,
-   * finds in-file duplicates in SQL and validates in pages of 500.
+   * finds in-file duplicates in SQL and validates in pages of 500. A table read
+   * from a document is not checked here but once per file, with
+   * {@link checkDocuments}, when all of them are ready.
    */
   async prepareTable(run: StagingRunRecord, tableId: bigint, checkpoint?: () => Promise<void>): Promise<void> {
-    await this.validation.revalidateTable(run, tableId, checkpoint);
+    await this.validation.revalidateTable(run, tableId, checkpoint, { documents: false });
   }
 
   /** Checks what the AI read so far (E4, u4-03): also when the read stops half way. */
-  async checkDocuments(run: StagingRunRecord): Promise<void> {
-    await this.validation.validateDocuments(run);
+  async checkDocuments(run: StagingRunRecord, sourceId?: number, checkpoint?: () => Promise<void>): Promise<void> {
+    await this.validation.validateDocuments(run, sourceId, checkpoint);
   }
 
   /**
@@ -280,7 +282,7 @@ export class ImportStagingWriterService {
       });
     }
     const kept = await this.carryRows(run, oldTable, newTable);
-    await this.validation.revalidateTable(run, newTableId, checkpoint);
+    await this.validation.revalidateTable(run, newTableId, checkpoint, { documents: false });
 
     // The old table leaves the run: its rows go (they would weigh twice in the
     // store budget and in the row cap) and it stays only as a trace.

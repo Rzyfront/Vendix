@@ -43,6 +43,7 @@ export function matches(row: Row, where: Row | undefined): boolean {
     }
     const value = row[key];
     if (isOperator(cond)) {
+      if ('path' in cond && !same(cond.equals, (cond.path as string[]).reduce<any>((at, k) => at?.[k], value))) return false;
       if ('in' in cond && !(cond.in as unknown[]).some((x) => same(x, value))) return false;
       if ('notIn' in cond && (cond.notIn as unknown[]).some((x) => same(x, value))) return false;
       if ('gt' in cond && !(Number(value) > Number(cond.gt))) return false;

@@ -242,12 +242,13 @@ export class ImportStagingValidationService {
   /**
    * Whole table: after the analysis, a mapping or layout change, a move.
    * `checkpoint` (analysis only) runs before each page and stops the work by
-   * throwing; running it again starts the table over.
+   * throwing; running it again starts the table over. `documents: false` when
+   * the caller checks the document once, after its last table.
    */
-  async revalidateTable(run: StagingRunRecord, tableId: bigint, checkpoint?: () => Promise<void>): Promise<void> {
+  async revalidateTable(run: StagingRunRecord, tableId: bigint, checkpoint?: () => Promise<void>, { documents = true } = {}): Promise<void> {
     const table = await this.validateTable(run, tableId, checkpoint);
     await this.revalidateStockSheets(run, table, checkpoint);
-    if (isDocumentTable(table)) await this.validateDocuments(run, table.source_id, checkpoint);
+    if (documents && isDocumentTable(table)) await this.validateDocuments(run, table.source_id, checkpoint);
   }
 
   /** {@link revalidateTable} without the stock sheets that depend on the table. */
@@ -337,6 +338,18 @@ export class ImportStagingValidationService {
       orderBy: { id: 'asc' },
     })) as StagingTableRecord[]).filter((table) => isDocumentTable(table) && !isStagingTableReplaced(table));
     if (!tables.length) return;
+    // «Reintentar errores» only brings the rows that failed: what the document
+    // prints is not the sum of those.
+    const retried = new Set(
+      run.parent_run_id === null
+        ? []
+        : (
+            (await this.prisma.import_tables.findMany({
+              where: { run_id: run.id, row_ledger: { path: ['retry'], equals: true } },
+              select: { id: true },
+            })) as { id: bigint }[]
+          ).map(({ id }) => id.toString()),
+    );
     const pageOf = (table: StagingTableRecord) => documentTablePage(table) ?? 0;
     for (const id of new Set(tables.map((table) => table.source_id))) {
       const mine = tables.filter((table) => table.source_id === id).sort((a, b) => pageOf(a) - pageOf(b) || (a.id < b.id ? -1 : 1));
@@ -346,7 +359,9 @@ export class ImportStagingValidationService {
       })) as { format_class: string | null } | null;
       const rows = new Map<string, StagingRowRecord>();
       const read: DocumentCheckTable[] = [];
-      for (const table of mine) read.push(await this.documentTable(run, table, source?.format_class === 'image', rows, checkpoint));
+      for (const table of mine) {
+        read.push({ ...(await this.documentTable(run, table, source?.format_class === 'image', rows, checkpoint)), partial: retried.has(table.id.toString()) });
+      }
       const result = validateDocumentExtraction(read);
       await this.saveDocumentDoubts(run, rows, result);
       for (const table of mine) {
