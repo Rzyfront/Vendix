@@ -6,13 +6,14 @@ import { of, Subject, throwError } from 'rxjs';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { DialogService, ToastService } from '../../../../../../../shared/components/index';
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { PanelHistoryService } from '../../../../../../../shared/services/panel-history.service';
 import { LodgingReservationsService } from '../../../../hospitality/reservations/services/lodging-reservations.service';
 import { StoreOrdersService } from '../../../../orders/services/store-orders.service';
 import { PosTicketService } from '../../../../pos/services/pos-ticket.service';
 import { KdsSseService, KitchenTicketsService } from '../../../kds/services';
 import { KitchenTicketPrintService } from '../../../kds/services/kitchen-ticket-print.service';
-import type { PayTableSessionResult, Table, TableSession, TableSessionOrderItem } from '../../interfaces';
+import type { PaymentPendingView, PayTableSessionResult, Table, TableSession, TableSessionOrderItem } from '../../interfaces';
 import { AdminTablesSseService } from '../../services/admin-tables-sse.service';
 import { TablesService } from '../../services/tables.service';
 import { TableAccountWindowsComponent } from '../table-account-windows/table-account-windows.component';
@@ -47,6 +48,10 @@ const session = (patch: Partial<TableSession> = {}, order: object = {}): TableSe
   ...patch,
 });
 const PAID = session({ paid_at: '2026-12-24T12:00:00Z' }, { has_settled_payment: true, balance_due: 0 });
+const PENDING = {
+  id: 9, order_id: 30, amount: '20000', currency: 'COP', state: 'pending', created_at: '', transaction_id: null,
+  method: { store_payment_method_id: 3, type: 'bank_transfer', display_name: 'Transferencia' },
+} as PaymentPendingView;
 const PAYMENT = { store_payment_method_id: 3, amount_received: 20000 } as TablePaymentSubmit;
 
 describe('TableQuickActionsComponent (QUI-1389)', () => {
@@ -59,18 +64,23 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
   let router: { navigate: jasmine.Spy; url: string };
   let finishScreen: jasmine.Spy;
   let permissions: ReturnType<typeof signal<string[]>>;
+  let lastEvent: ReturnType<typeof signal<unknown>>;
   let changed: number;
   let finished: number;
+  let leaving: number;
 
   beforeEach(async () => {
     api = jasmine.createSpyObj('TablesService', [
       'getSession', 'getFinancialSplit', 'payTableSession', 'closeSession', 'getFloorMap', 'getOrderReassignmentEvidence',
+      'listPendingPayments',
     ]);
     Object.defineProperty(api, 'floorTables', { value: signal([]) });
     api.getSession.and.returnValue(of(session()));
     api.getFinancialSplit.and.returnValue(of(null));
+    api.listPendingPayments.and.returnValue(of([]));
+    lastEvent = signal<unknown>(null);
     toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'warning', 'info']);
-    dialog = jasmine.createSpyObj('DialogService', ['confirm']);
+    dialog = jasmine.createSpyObj('DialogService', ['confirm', 'confirmChoice']);
     router = { navigate: jasmine.createSpy('navigate').and.resolveTo(true), url: '/admin/restaurant-ops/tables' };
     finishScreen = jasmine.createSpy('finish');
     permissions = signal([
@@ -89,7 +99,8 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
         { provide: KitchenTicketsService, useValue: jasmine.createSpyObj('k', ['previewFire', 'fireOrderItems']) },
         { provide: KitchenTicketPrintService, useValue: {} },
         { provide: KdsSseService, useValue: { tickets: signal([]) } },
-        { provide: AdminTablesSseService, useValue: { lastEvent: signal(null) } },
+        { provide: AdminTablesSseService, useValue: { lastEvent } },
+        { provide: CurrencyFormatService, useValue: { format: (v: number) => `$${v}` } },
         { provide: PosTicketService, useValue: jasmine.createSpyObj('p', ['printOrderTicket']) },
         { provide: StoreOrdersService, useValue: jasmine.createSpyObj('o', ['flowConfirmDelivery']) },
         { provide: LodgingReservationsService, useValue: {} },
@@ -119,8 +130,10 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
     host = fixture.componentInstance;
     changed = 0;
     finished = 0;
+    leaving = 0;
     host.changed.subscribe(() => changed++);
     host.finished.subscribe(() => finished++);
+    host.leaving.subscribe(() => leaving++);
     fixture.detectChanges();
     await fixture.whenStable();
   }
@@ -150,6 +163,69 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
     expect(host.isPayOpen()).toBeTrue();
     expect(host.menuOpen()).toBeFalse();
     expect(router.navigate).not.toHaveBeenCalled();
+  });
+
+  describe('con un pago del comensal por confirmar', () => {
+    const chooseWith = async (id: string, outcome: 'confirm' | 'cancel' | 'dismiss') => {
+      await open();
+      api.listPendingPayments.and.returnValue(of([PENDING]));
+      dialog.confirmChoice.and.resolveTo(outcome);
+      host.choose(id);
+      expect(host.isPayOpen()).toBeFalse();
+      await fixture.whenStable();
+      await Promise.resolve();
+    };
+
+    it('avisa antes de cobrar, con el monto y el medio, y ofrece revisarlo en la cuenta', async () => {
+      await chooseWith('pay', 'confirm');
+      const data = dialog.confirmChoice.calls.mostRecent().args[0];
+      expect(data.title).toBe('Hay un pago por confirmar');
+      expect(data.message).toContain('$20000 (Transferencia)');
+      expect(host.isPayOpen()).toBeFalse();
+      expect(router.navigate).toHaveBeenCalledOnceWith(['/admin/restaurant-ops/tables/session', 7]);
+      expect([leaving, finished]).toEqual([1, 1]);
+    });
+
+    it('«Continuar sin revisar» abre el cobro', async () => {
+      await chooseWith('pay', 'cancel');
+      expect(host.isPayOpen()).toBeTrue();
+      expect(router.navigate).not.toHaveBeenCalled();
+    });
+
+    it('cerrar el aviso no cobra ni sale del plano', async () => {
+      await chooseWith('pay', 'dismiss');
+      expect(host.isPayOpen()).toBeFalse();
+      expect(router.navigate).not.toHaveBeenCalled();
+      expect(finished).toBe(1);
+    });
+
+    it('si no se pueden leer los pagos, no abre el cobro', async () => {
+      await open();
+      api.listPendingPayments.and.returnValue(throwError(() => new Error('500')));
+      host.choose('pay');
+      expect(host.isPayOpen()).toBeFalse();
+      expect(toast.error).toHaveBeenCalledTimes(1);
+      expect(host.menuOpen()).toBeTrue();
+    });
+
+    it('las acciones que no cobran no lo consultan', async () => {
+      await open();
+      host.choose('transfer');
+      expect(host.isTransferOpen()).toBeTrue();
+      expect(api.listPendingPayments).not.toHaveBeenCalled();
+    });
+
+    it('si llega con el cobro abierto, avisa una sola vez', async () => {
+      await open();
+      host.choose('pay');
+      api.listPendingPayments.and.returnValue(of([PENDING]));
+      for (const type of ['payment.pending', 'table_payment_pending']) {
+        lastEvent.set({ type, data: { table_session_id: 7 } });
+        await fixture.whenStable();
+      }
+      expect(toast.warning).toHaveBeenCalledTimes(1);
+      expect(host.isPayOpen()).toBeTrue();
+    });
   });
 
   it('si otra persona cobró con el menú abierto, avisa y no abre el cobro', async () => {

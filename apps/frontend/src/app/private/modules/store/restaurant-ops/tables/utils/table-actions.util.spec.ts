@@ -95,7 +95,8 @@ describe('acciones de una mesa (QUI-1389)', () => {
     const see = (...permissions: string[]) =>
       ids(allowedAccountActions(actions, permissionCheck(permissions, [])));
     expect(see('store:pos:access')).toEqual([]);
-    expect(see('store:table_sessions:read')).toEqual(['room-charge', 'history']);
+    expect(see('store:table_sessions:read')).toEqual(['room-charge']);
+    expect(see('store:table_sessions:read', 'store:tables:update')).toEqual(['room-charge', 'table-status', 'history']);
     expect(see('store:table_sessions:read', 'store:pos:access')).toContain('pay');
     expect(see('store:table_sessions:read', 'store:table_sessions:update')).not.toContain('pay');
     expect(see('store:table_sessions:read', 'store:kitchen_fire:create')).not.toContain('fire');

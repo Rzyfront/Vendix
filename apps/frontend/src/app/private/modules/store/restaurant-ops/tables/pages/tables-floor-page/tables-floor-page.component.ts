@@ -847,6 +847,11 @@ export class TablesFloorPageComponent implements OnInit {
     ]);
   }
 
+  /** Al volver, el plano queda con el mismo acercamiento y posición. */
+  rememberFloorView(): void {
+    this.floorMap()?.rememberView();
+  }
+
   closeAccountMenu(key: number): void {
     this.accountMenus.update((menus) => menus.filter((menu) => menu.key !== key));
   }

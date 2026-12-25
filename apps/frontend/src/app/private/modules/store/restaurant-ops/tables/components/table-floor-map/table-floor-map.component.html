@@ -51,6 +51,7 @@
       <!-- Capa transformada (pan + zoom) -->
       <div
         class="floor-layer"
+        [style.--floor-zoom]="zoom()"
         [style.transform]="
           'translate(' + panX() + 'px, ' + panY() + 'px) scale(' + zoom() + ')'
         "

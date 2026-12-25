@@ -6,6 +6,7 @@ import { of, tap } from 'rxjs';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { DialogService, ToastService } from '../../../../../../../shared/components/index';
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { PanelHistoryService } from '../../../../../../../shared/services/panel-history.service';
 import { LodgingReservationsService } from '../../../../hospitality/reservations/services/lodging-reservations.service';
 import { StoreOrdersService } from '../../../../orders/services/store-orders.service';
@@ -71,6 +72,7 @@ describe('TablesFloorPageComponent · «⋯» en el plano', () => {
         },
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']) },
         { provide: DialogService, useValue: {} },
+        { provide: CurrencyFormatService, useValue: { format: (v: number) => `$${v}` } },
         {
           provide: TablesService,
           useValue: {
@@ -136,6 +138,19 @@ describe('TablesFloorPageComponent · «⋯» en el plano', () => {
     expect(menu()).toBeNull();
     expect(dots(2).getAttribute('aria-expanded')).toBe('false');
     expect(document.activeElement).toBe(dots(2));
+  });
+
+  it('«Ver orden» guarda dónde estaba el plano para el regreso', async () => {
+    spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+    const map = fixture.debugElement.query((node) => node.name === 'app-table-floor-map')
+      .componentInstance as TableFloorMapComponent;
+    map.zoom.set(1.7);
+    map.panX.set(-33);
+    dots(2).click();
+    await settle();
+    menu()!.querySelector<HTMLElement>('[data-action="view-order"]')!.click();
+    await settle();
+    expect(TestBed.inject(TablesService).floorViewToRestore).toEqual(jasmine.objectContaining({ zoom: 1.7, panX: -33 }));
   });
 
   it('«Dejar libre» actualiza la mesa sin desmontar ni mover el plano', async () => {

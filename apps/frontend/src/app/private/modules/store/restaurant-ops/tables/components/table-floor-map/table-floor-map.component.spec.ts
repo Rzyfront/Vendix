@@ -83,6 +83,27 @@ describe('TableFloorMapComponent auto-layout', () => {
     expect(actions).toHaveBeenCalledOnceWith({ table: jasmine.objectContaining({ id: 1 }), anchor: buttons[0] });
   });
 
+  it('al volver de «Ver orden» queda donde estaba, una sola vez (QUI-1389)', () => {
+    const mount = () => {
+      fixture.componentRef.setInput('tables', [table(1, 0, 0), table(2, 200, 0)]);
+      fixture.detectChanges();
+      const map = fixture.componentInstance;
+      return [map.zoom(), map.panX(), map.panY()];
+    };
+    const framed = mount();
+    const map = fixture.componentInstance;
+    map.zoom.set(1.7);
+    map.panX.set(-33);
+    map.panY.set(12);
+    map.rememberView();
+    fixture.destroy();
+    fixture = TestBed.createComponent(TableFloorMapComponent);
+    expect(mount()).toEqual([1.7, -33, 12]);
+    fixture.destroy();
+    fixture = TestBed.createComponent(TableFloorMapComponent);
+    expect(mount()).toEqual(framed);
+  });
+
   it('en la edición del plano no hay «⋯» (QUI-1389)', () => {
     fixture.componentRef.setInput('tables', [table(1, 0, 0)]);
     fixture.componentRef.setInput('actionTableIds', new Set([1]));

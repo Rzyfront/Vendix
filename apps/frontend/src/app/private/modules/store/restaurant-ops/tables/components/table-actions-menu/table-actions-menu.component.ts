@@ -1,5 +1,6 @@
 import {
   afterNextRender,
+  afterRenderEffect,
   Component,
   DestroyRef,
   ElementRef,
@@ -115,6 +116,12 @@ export class TableActionsMenuComponent {
 
   constructor() {
     afterNextRender(() => this.open());
+    // La cuenta llega con el menú abierto y puede agregar motivos: al crecer se
+    // vuelve a ubicar, o el final de la lista quedaría fuera de la pantalla.
+    afterRenderEffect(() => {
+      this.actions();
+      this.overlayRef?.updatePosition();
+    });
     this.destroyRef.onDestroy(() => {
       this.closing.set(true);
       this.overlayRef?.dispose();

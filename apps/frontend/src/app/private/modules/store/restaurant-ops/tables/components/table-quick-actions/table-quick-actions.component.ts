@@ -1,8 +1,9 @@
-import { Component, computed, effect, input, OnInit, output, signal, untracked } from '@angular/core';
+import { Component, computed, effect, inject, input, OnInit, output, signal, untracked } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { map, Observable, of, Subscription, switchMap } from 'rxjs';
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { TableAccountActions } from '../../account/table-account-actions.base';
-import type { SplitResult, Table, TableSession } from '../../interfaces';
+import type { PaymentPendingView, SplitResult, Table, TableSession } from '../../interfaces';
 import {
   accountStateFromSummary,
   allowedAccountActions,
@@ -52,6 +53,8 @@ export class TableQuickActionsComponent extends TableAccountActions implements O
 
   /** La mesa pudo cambiar: el plano se relee sin moverse. */
   readonly changed = output<void>();
+  /** Se va a otra página: el plano recuerda dónde estaba para el regreso. */
+  readonly leaving = output<void>();
   /** No queda nada por hacer aquí. */
   readonly finished = output<void>();
 
@@ -60,6 +63,9 @@ export class TableQuickActionsComponent extends TableAccountActions implements O
   readonly checking = signal<TableAccountActionId | null>(null);
   /** Después de cobrar: releer, preguntar si se cierra y cerrar. */
   private readonly settling = signal(false);
+  private readonly currencyFormat = inject(CurrencyFormatService);
+  /** Pagos por confirmar que la persona ya vio aquí: no se le repiten. */
+  private readonly seenPending = new Set<number>();
   private acted = false;
   private preload: Subscription | null = null;
 
@@ -118,19 +124,26 @@ export class TableQuickActionsComponent extends TableAccountActions implements O
     if (!action || this.checking() !== null) return;
     this.checking.set(action.id);
     this.preload?.unsubscribe();
-    this.fetchAccount().subscribe({
-      next: (account) => {
-        this.checking.set(null);
-        this.adopt(account);
-        this.runIfStillPossible(action.id);
-      },
-      error: (err: unknown) => {
-        this.checking.set(null);
-        this.toastService.error(
-          typeof err === 'string' ? err : 'No se pudo consultar la cuenta. Intenta de nuevo.',
-        );
-      },
-    });
+    this.fetchAccount()
+      .pipe(
+        switchMap((account) =>
+          this.fetchPendingPayments(action.id, account).pipe(map((pending) => ({ account, pending }))),
+        ),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe({
+        next: ({ account, pending }) => {
+          this.checking.set(null);
+          this.adopt(account);
+          this.runIfStillPossible(action.id, pending);
+        },
+        error: (err: unknown) => {
+          this.checking.set(null);
+          this.toastService.error(
+            typeof err === 'string' ? err : 'No se pudo consultar la cuenta. Intenta de nuevo.',
+          );
+        },
+      });
   }
 
   dismiss(): void {
@@ -138,7 +151,7 @@ export class TableQuickActionsComponent extends TableAccountActions implements O
     this.finished.emit();
   }
 
-  private runIfStillPossible(id: TableAccountActionId): void {
+  private runIfStillPossible(id: TableAccountActionId, pending: PaymentPendingView[]): void {
     const session = this.session();
     if (!session || session.closed_at) {
       this.abandon('Esta mesa ya se cerró en otro equipo.');
@@ -157,8 +170,48 @@ export class TableQuickActionsComponent extends TableAccountActions implements O
     this.menuOpen.set(false);
     // El foco vuelve al «⋯» antes de abrir la ventana: al cerrarla regresa ahí.
     this.anchor().focus({ preventScroll: true });
+    if (pending.length > 0) {
+      void this.askAboutPending(id, pending);
+      return;
+    }
+    this.start(id);
+  }
+
+  private start(id: TableAccountActionId): void {
     this.acted = true;
     this.runAccountAction(id);
+  }
+
+  /**
+   * El comensal ya pidió pagar y nadie lo ha confirmado. Dentro de la cuenta ese
+   * aviso está a la vista; aquí se dice antes de abrir el cobro, porque al saldar
+   * la cuenta ese pago se anula y la persona pagaría dos veces.
+   */
+  private async askAboutPending(id: TableAccountActionId, pending: PaymentPendingView[]): Promise<void> {
+    pending.forEach((payment) => this.seenPending.add(payment.id));
+    const total = this.currencyFormat.format(pending.reduce((sum, payment) => sum + Number(payment.amount), 0));
+    const method = pending[0].method?.display_name;
+    const one = pending.length === 1;
+    const choice = await this.dialogService.confirmChoice({
+      title: one ? 'Hay un pago por confirmar' : `Hay ${pending.length} pagos por confirmar`,
+      message:
+        (one
+          ? `Se registró un pago de ${total}${method ? ` (${method})` : ''} que nadie ha confirmado.`
+          : `Se registraron ${pending.length} pagos por ${total} que nadie ha confirmado.`) +
+        ' Si cobras sin revisar, la persona podría pagar dos veces.',
+      confirmText: one ? 'Revisar pago' : 'Revisar pagos',
+      cancelText: 'Continuar sin revisar',
+    });
+    if (choice === 'cancel') {
+      this.start(id);
+      return;
+    }
+    if (choice === 'confirm') {
+      // La cuenta muestra «por confirmar» a la vista, con su comprobante.
+      this.leaving.emit();
+      void this.router.navigate(['/admin/restaurant-ops/tables/session', this.accountSessionId()]);
+    }
+    this.finished.emit();
   }
 
   private abandon(reason: string): void {
@@ -178,6 +231,18 @@ export class TableQuickActionsComponent extends TableAccountActions implements O
     );
   }
 
+  /** Solo para lo que lleva a cobrar. Si no se puede leer, no se cobra a ciegas. */
+  private fetchPendingPayments(
+    id: TableAccountActionId,
+    { session, split }: FreshAccount,
+  ): Observable<PaymentPendingView[]> {
+    // Ya dividida, cada cuenta muestra ahí su pago por confirmar.
+    const charges = id === 'pay' || id === 'room-charge' || (id === 'split' && !split);
+    return charges && !session.closed_at
+      ? this.tablesService.listPendingPayments(session.id)
+      : of([]);
+  }
+
   private adopt({ session, split }: FreshAccount): void {
     this.applyServerSession(session);
     this.seedKitchenStateFromOrder(session);
@@ -194,6 +259,30 @@ export class TableQuickActionsComponent extends TableAccountActions implements O
   protected override applyServerSession(incoming: TableSession): void {
     super.applyServerSession(incoming);
     if (this.acted) this.changed.emit();
+  }
+
+  /** El pago del comensal llegó con el cobro ya abierto. */
+  protected override onAccountPaymentEvent(sessionId: number): void {
+    if (!this.isPayOpen() && !this.isRoomChargeOpen()) return;
+    this.tablesService
+      .listPendingPayments(sessionId)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (pending) => {
+          const fresh = pending.filter((payment) => !this.seenPending.has(payment.id));
+          if (fresh.length === 0 || (!this.isPayOpen() && !this.isRoomChargeOpen())) return;
+          fresh.forEach((payment) => this.seenPending.add(payment.id));
+          this.toastService.warning(
+            'Acaba de llegar un pago por confirmar de esta mesa. Revísalo en la cuenta antes de cobrar.',
+          );
+        },
+        error: () => undefined,
+      });
+  }
+
+  protected override viewOrder(): void {
+    this.leaving.emit();
+    super.viewOrder();
   }
 
   /** El plano es la misma pantalla: no hay proceso que sacar del historial. */

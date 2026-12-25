@@ -178,6 +178,8 @@ const ACCOUNT_ACTION_PERMISSIONS: Partial<Record<TableAccountActionId, string[]>
   print: ['store:pos:access', 'store:orders:read'],
   'view-order': ['store:orders:read'],
   'table-status': ['store:tables:update'],
+  // Abre la misma ventana, con el cambio de estado activo.
+  history: ['store:tables:update'],
   close: ['store:table_sessions:update'],
 };
 

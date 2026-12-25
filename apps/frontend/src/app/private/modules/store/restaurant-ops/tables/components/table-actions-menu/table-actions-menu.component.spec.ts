@@ -114,6 +114,23 @@ describe('TableActionsMenuComponent (QUI-1389)', () => {
     });
   }
 
+  it('al llegar la cuenta el menú crece y se reubica: «Cerrar mesa» sigue a la vista', async () => {
+    await open({ top: 'calc(100vh - 260px)' });
+    const short = panel().getBoundingClientRect();
+    expect(short.top).toBeGreaterThan(anchor.getBoundingClientRect().top);
+    const full: TableAction[] = Array.from({ length: 11 }, (_, i) => ({
+      id: `a${i}`, label: `Acción ${i}`, icon: 'plus', disabled: i % 3 === 0,
+      disabledReason: 'La cuenta ya se cobró. Cierra la mesa y ábrela de nuevo para agregar productos.',
+    }));
+    fixture.componentRef.setInput('actions', [...full, ACTIONS[2]]);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const rect = panel().getBoundingClientRect();
+    expect(rect.height).toBeGreaterThan(short.height);
+    expect(rect.top).toBeGreaterThanOrEqual(0);
+    expect(rect.bottom).toBeLessThanOrEqual(document.documentElement.clientHeight);
+  });
+
   it('en celular es una hoja pegada abajo', async () => {
     await open({ phone: true });
     expect(document.querySelector('.cdk-overlay-dark-backdrop')).not.toBeNull();

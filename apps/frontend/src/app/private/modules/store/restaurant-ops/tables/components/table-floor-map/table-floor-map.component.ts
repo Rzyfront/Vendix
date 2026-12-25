@@ -20,7 +20,7 @@ import { ButtonComponent } from '../../../../../../../shared/components/button/b
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { Table, TableStatus } from '../../interfaces';
-import { TablesService } from '../../services/tables.service';
+import { FloorViewSnapshot, TablesService } from '../../services/tables.service';
 import type { TableActionsRequest } from '../../utils/table-actions.util';
 import { AdminTablesSseService, type AdminTablesLivePayload } from '../../services/admin-tables-sse.service';
 
@@ -80,6 +80,8 @@ const ZOOM_MIN = 0.3;
 const ZOOM_MAX = 2.5;
 const ZOOM_STEP = 0.15;
 const WHEEL_ZOOM_FACTOR = 0.0015;
+/** Diferencia de tamaño (barra de desplazamiento) con la que aún sirve la vista guardada. */
+const RESTORE_SIZE_TOLERANCE = 24;
 
 /**
  * Lienzo tipo Canva con todas las mesas del restaurante.
@@ -222,6 +224,8 @@ export class TableFloorMapComponent {
    * container that will never get dimensions.
    */
   private fitRetries = 0;
+  /** Vista guardada que se aplica en cuanto el plano tenga tamaño. */
+  private viewToRestore: FloorViewSnapshot | null = null;
   private static readonly MAX_FIT_ATTEMPTS = 5;
 
   constructor() {
@@ -253,7 +257,7 @@ export class TableFloorMapComponent {
         this.localPositions.set(new Map());
         if (!this.hasInitialFit && list.length > 0 && this.viewport()) {
           this.hasInitialFit = true;
-          this.resetView();
+          this.initialFit();
         }
       });
     });
@@ -265,7 +269,7 @@ export class TableFloorMapComponent {
     afterNextRender(() => {
       if (!this.hasInitialFit && this.cells().length > 0) {
         this.hasInitialFit = true;
-        this.resetView();
+        this.initialFit();
       }
     });
 
@@ -594,6 +598,28 @@ export class TableFloorMapComponent {
     this.zoomAtCenter(this.zoom() - ZOOM_STEP);
   }
 
+  /** Guarda el acercamiento y la posición para volver al mismo sitio. */
+  rememberView(): void {
+    const rect = this.viewport()?.nativeElement.getBoundingClientRect();
+    if (!rect || rect.width === 0) return;
+    this.tablesService.floorViewToRestore = {
+      zoom: this.zoom(),
+      panX: this.panX(),
+      panY: this.panY(),
+      width: rect.width,
+      height: rect.height,
+    };
+  }
+
+  /** Primer encuadre: si se vuelve de «Ver orden», queda donde estaba. */
+  private initialFit(): void {
+    if (!this.editable()) {
+      this.viewToRestore = this.tablesService.floorViewToRestore ?? null;
+      this.tablesService.floorViewToRestore = null;
+    }
+    this.resetView();
+  }
+
   /**
    * Reset / fit: encuadra todas las mesas en el viewport.
    *
@@ -630,6 +656,19 @@ export class TableFloorMapComponent {
       return;
     }
     this.fitRetries = 0;
+
+    const saved = this.viewToRestore;
+    this.viewToRestore = null;
+    if (
+      saved &&
+      Math.abs(saved.width - rect.width) <= RESTORE_SIZE_TOLERANCE &&
+      Math.abs(saved.height - rect.height) <= RESTORE_SIZE_TOLERANCE
+    ) {
+      this.zoom.set(this.clampZoom(saved.zoom));
+      this.panX.set(saved.panX);
+      this.panY.set(saved.panY);
+      return;
+    }
 
     let minX = Infinity;
     let minY = Infinity;

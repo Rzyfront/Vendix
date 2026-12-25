@@ -100,6 +100,15 @@ interface PaginatedApiResponse<T> {
   };
 }
 
+/** Acercamiento y posición del plano, con el tamaño en que se veían. */
+export interface FloorViewSnapshot {
+  zoom: number;
+  panX: number;
+  panY: number;
+  width: number;
+  height: number;
+}
+
 /**
  * Store-scoped HTTP service for the Tables + Table Sessions + Split
  * domain (Restaurant Suite — Fase E). One service for the three
@@ -116,6 +125,12 @@ export class TablesService {
    * Auto-refreshed whenever getFloorMap() resolves (manual load, polling fallback, or SSE push).
    */
   readonly floorTables = signal<Table[]>([]);
+
+  /**
+   * QUI-1389 — dónde estaba el plano al salir a «Ver orden» o a revisar un pago.
+   * Lo usa una sola vez el siguiente plano que se monte.
+   */
+  floorViewToRestore: FloorViewSnapshot | null = null;
 
   // ─── Tables ────────────────────────────────────────────────────────
 

@@ -246,6 +246,7 @@
         [table]="menu.table"
         [anchor]="menu.anchor"
         (changed)="refreshFloor()"
+        (leaving)="rememberFloorView()"
         (finished)="closeAccountMenu(menu.key)"
       />
     }

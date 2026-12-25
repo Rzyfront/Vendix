@@ -306,11 +306,13 @@
   cursor: pointer;
   touch-action: manipulation;
 
-  // El área de toque es mayor que lo que se ve.
+  // El área de toque es mayor que lo que se ve, y crece hacia dentro de la mesa
+  // al alejar el plano: busca 44 px en pantalla sin comerse el resto de la mesa.
   &::after {
+    --touch-grow: clamp(8px, calc(44px / var(--floor-zoom, 1) - 38px), 28px);
     content: '';
     position: absolute;
-    inset: -8px;
+    inset: calc(-1 * var(--touch-grow)) -8px -8px calc(-1 * var(--touch-grow));
   }
 
   &:hover,
