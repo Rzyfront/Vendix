@@ -270,6 +270,7 @@ export class TablesManagePageComponent implements OnInit {
                     ...t,
                     active_session: l.active_session ?? null,
                     effective_status: l.effective_status ?? t.status,
+                    pending_bookings: l.pending_bookings,
                   }
                 : t;
             }),

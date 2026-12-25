@@ -30,6 +30,7 @@ import {
 import {
   resolveLineUnits,
   resolveSaleUnitSnapshot,
+  scannedBarcodeOf,
 } from '../utils/line-units.util';
 import { PosCustomer } from '../models/customer.model';
 import { PosCashRegisterService } from './pos-cash-register.service';
@@ -1135,6 +1136,7 @@ export class PosOrderService {
       applied_price_tier_id: isCustomItem
         ? undefined
         : item.applied_price_tier_id ?? undefined,
+      ...(isCustomItem ? {} : scannedBarcodeOf(item)),
       // QUI-431 — serials for serialized products. `serial_ids` are existing
       // pool rows; `serial_numbers` are free-text the backend resolves/creates.
       // Both are ignored by the backend for non-serialized products.

@@ -14,6 +14,10 @@
  * - Si AL MENOS UNA lo trae, valida server-side el permiso
  *   `store:products:apply_pricing_tier` (bypass para super_admin / owner) y
  *   lanza `PRICING_TIER_PERMISSION_DENIED` si falta. La UI no puede saltearlo.
+ * - Sin ese permiso solo pasan dos casos, porque ninguno es elegir una lista:
+ *   la línea trae el código de barras propio de esa presentación
+ *   (`scanned_barcode`), o la orden ya tenía guardada esa misma caja
+ *   (`loadSavedLines`).
  * - `product_price_tier_assignments` es un allowlist duro: si el par
  *   (producto, tarifa) no está asignado, lanza `PRICE_TIER_NOT_ALLOWED`. Lo
  *   mismo si la tarifa no existe o está inactiva en esta tienda.
@@ -53,6 +57,16 @@ export type TierSnapshot = {
   is_package_unit: boolean;
   override_price: number | null;
   override_units_per_package: number | null;
+  /** La línea trae el código de barras propio de esta presentación. */
+  scanned: boolean;
+  /** Quien vende no puede elegir listas: el precio lo pone el servidor. */
+  without_permission: boolean;
+};
+
+export type SavedTierLine = {
+  product_id: number | null;
+  product_variant_id: number | null;
+  applied_price_tier_id: number | null;
 };
 
 export type TierSnapshotItem = {
@@ -60,6 +74,7 @@ export type TierSnapshotItem = {
   product_variant_id?: number | null;
   quantity: number;
   applied_price_tier_id?: number | null;
+  scanned_barcode?: string | null;
 };
 
 /**
@@ -83,10 +98,19 @@ const overrideKey = (
   tierId: number,
 ): string => `${productId}:${variantId ?? 'null'}:${tierId}`;
 
+const savedKeyOf = (item: TierSnapshotItem): string =>
+  overrideKey(
+    Number(item.product_id),
+    item.product_variant_id ?? null,
+    Number(item.applied_price_tier_id),
+  );
+
 export async function resolveTierSnapshotsForItems(
   client: TierSnapshotClient,
   items: TierSnapshotItem[],
   context: ReturnType<typeof RequestContextService.getContext>,
+  /** Líneas ya guardadas de la orden que se edita o se cobra. */
+  loadSavedLines?: () => Promise<SavedTierLine[]>,
 ): Promise<Array<TierSnapshot | null>> {
   const tierIdsInUse = new Set<number>();
   for (const item of items) {
@@ -106,12 +130,34 @@ export async function resolveTierSnapshotsForItems(
   const permissions = context?.permissions ?? [];
   const isSuperAdmin = !!context?.is_super_admin;
   const isOwner = !!context?.is_owner;
-  if (
+  const withoutPermission =
     !isSuperAdmin &&
     !isOwner &&
-    !permissions.includes('store:products:apply_pricing_tier')
-  ) {
-    throw new VendixHttpException(ErrorCodes.PRICING_TIER_PERMISSION_DENIED);
+    !permissions.includes('store:products:apply_pricing_tier');
+  const savedKeys = new Set<string>();
+  if (withoutPermission) {
+    if (loadSavedLines) {
+      for (const line of await loadSavedLines()) {
+        if (line.product_id != null && line.applied_price_tier_id != null) {
+          savedKeys.add(
+            overrideKey(
+              line.product_id,
+              line.product_variant_id ?? null,
+              line.applied_price_tier_id,
+            ),
+          );
+        }
+      }
+    }
+    const unproven = items.some(
+      (item) =>
+        item.applied_price_tier_id != null &&
+        !item.scanned_barcode?.trim() &&
+        !savedKeys.has(savedKeyOf(item)),
+    );
+    if (unproven) {
+      throw new VendixHttpException(ErrorCodes.PRICING_TIER_PERMISSION_DENIED);
+    }
   }
 
   const tierIds = Array.from(tierIdsInUse);
@@ -147,13 +193,19 @@ export async function resolveTierSnapshotsForItems(
           product_id: { in: productIds },
           price_tier_id: { in: tierIds },
         },
-        select: { product_id: true, price_tier_id: true },
+        select: { product_id: true, price_tier_id: true, barcode: true },
       })
     : [];
-  const allowedTierKeys = new Set(
+  const barcodeByTierKey = new Map<string, string>(
     assignments.map(
-      (assignment: { product_id: number; price_tier_id: number }) =>
+      (assignment: {
+        product_id: number;
+        price_tier_id: number;
+        barcode?: string | null;
+      }): [string, string] => [
         `${assignment.product_id}:${assignment.price_tier_id}`,
+        assignment.barcode?.trim() ?? '',
+      ],
     ),
   );
 
@@ -202,9 +254,12 @@ export async function resolveTierSnapshotsForItems(
       throw new VendixHttpException(ErrorCodes.PRICE_TIER_NOT_ALLOWED);
     }
     const productId = item.product_id;
-    if (!productId || !allowedTierKeys.has(`${productId}:${Number(tierId)}`)) {
+    const ownBarcode = barcodeByTierKey.get(`${productId}:${Number(tierId)}`);
+    if (!productId || ownBarcode === undefined) {
       throw new VendixHttpException(ErrorCodes.PRICE_TIER_NOT_ALLOWED);
     }
+    const scanned =
+      ownBarcode !== '' && item.scanned_barcode?.trim() === ownBarcode;
     const variantId = item.product_variant_id ?? null;
     // Lookup con fallback a la fila base: un override definido a nivel producto
     // (`variant_id = null`) aplica a todas sus variantes salvo que exista una
@@ -225,6 +280,13 @@ export async function resolveTierSnapshotsForItems(
       tier.units_per_package,
       override_units_per_package,
     );
+    // Conservar una caja guardada no es elegir una lista. Una lista de cliente
+    // (sin empaque) sí: esa sigue pidiendo el permiso.
+    const keepsSavedPack =
+      stock_units_consumed != null && savedKeys.has(savedKeyOf(item));
+    if (withoutPermission && !scanned && !keepsSavedPack) {
+      throw new VendixHttpException(ErrorCodes.PRICING_TIER_PERMISSION_DENIED);
+    }
     return {
       tier_id: tier.id,
       tier_name: tier.name,
@@ -238,6 +300,8 @@ export async function resolveTierSnapshotsForItems(
       is_package_unit: !!tier.is_package_unit,
       override_price: override?.override_price ?? null,
       override_units_per_package,
+      scanned,
+      without_permission: withoutPermission,
     };
   });
 }

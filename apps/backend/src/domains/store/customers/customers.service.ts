@@ -99,9 +99,10 @@ const NON_PURCHASE_ORDER_STATES: order_state_enum[] = [
 
 /** Lo que `orderBalanceDue` necesita, además del estado y el total. */
 const ORDER_BALANCE_SELECT = {
+  tip_amount: true,
   remaining_balance: true,
   payment_form: true,
-  payments: { select: { state: true, amount: true, withheld_amount: true } },
+  payments: { select: { id: true, state: true, amount: true, withheld_amount: true } },
   refunds: COMPLETED_REFUNDS_NET_SELECT,
 } as const;
 

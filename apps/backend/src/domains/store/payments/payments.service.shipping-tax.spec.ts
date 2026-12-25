@@ -564,6 +564,63 @@ describe('PaymentsService — impuesto del envío en la venta POS', () => {
       expect(snapshotForRate).toHaveBeenCalledWith(client, 9, 0, { store_id: 1 });
     });
 
+    describe('tarifa plana que ya no se ofrece para la dirección', () => {
+      const sale = (over: Record<string, unknown> = {}) =>
+        dto({ shipping_rate_id: 9, shipping_cost: 15000, shipping_address_id: 3, ...over });
+      const flat = (address: object = {}, distance_pricing_enabled = false) => {
+        const client = calcTx('flat');
+        client.shipping_rates.findFirst.mockResolvedValue({
+          id: 9, shipping_method_id: 5, type: 'flat', base_cost: 15000,
+          shipping_method: { type: 'own_fleet', distance_pricing_enabled },
+        });
+        client.addresses.findFirst.mockResolvedValue({ country_code: 'CO', city: 'Bogotá', ...address });
+        return client;
+      };
+      const charged = (client: any) => client.orders.update.mock.calls[0][0].data.shipping_cost;
+      beforeEach(() => quoteRateGross.mockResolvedValue(null));
+
+      it('no se cobra el costo base, ni con permiso: pide volver a calcular', async () => {
+        const client = flat();
+        await expect(service.createOrUpdateOrderFromPos(client, sale(), user)).rejects.toMatchObject({
+          errorCode: ErrorCodes.PAY_VALIDATE_001.code,
+          message: expect.stringContaining('ya no cubre la dirección'),
+        });
+        expect(client.orders.update).not.toHaveBeenCalled();
+      });
+
+      it('por distancia y fuera de los tramos: tampoco', async () => {
+        const client = flat({ latitude: 4.7, longitude: -74 }, true);
+        await expect(service.createOrUpdateOrderFromPos(client, sale(), user)).rejects.toMatchObject({
+          message: expect.stringContaining('ya no cubre la dirección'),
+        });
+      });
+
+      it.each([
+        ['ciudad guardada con el número del catálogo', () => flat({ city: '694' })],
+        ['por distancia y sin punto en el mapa', () => flat({}, true)],
+      ])('no se puede comparar (%s): cobra como siempre', async (_name, build) => {
+        const client = build();
+        await service.createOrUpdateOrderFromPos(client, sale(), user);
+        expect(charged(client)).toBe(15000);
+      });
+
+      it('si el cálculo falla, cobra como siempre', async () => {
+        quoteRateGross.mockRejectedValue(new Error('sin base'));
+        const client = flat();
+        await service.createOrUpdateOrderFromPos(client, sale(), user);
+        expect(charged(client)).toBe(15000);
+      });
+
+      it('una orden que ya tenía ese envío se cobra igual', async () => {
+        const client = flat();
+        client.orders.findFirst.mockResolvedValue({
+          ...order, shipping_rate_id: 9, shipping_address_id: 3, customer_id: null, shipping_cost: 15000,
+        });
+        await service.createOrUpdateOrderFromPos(client, sale(), user);
+        expect(charged(client)).toBe(15000);
+      });
+    });
+
     it('propaga latitude/longitude de la dirección al calculador (distancia)', async () => {
       quoteRateGross.mockResolvedValue(15000);
       const client = calcTx('weight_based');
