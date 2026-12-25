@@ -482,6 +482,24 @@ describe('ReturnReplacementService', () => {
     });
   });
 
+  it.each([
+    ['draft', false],
+    ['accepted', false],
+    ['rejected', false],
+    ['voided', true],
+    ['cancelled', true],
+  ])('QUI-1383: con una nota crédito «%s», reponer sin cobrar = %s', async (status, available) => {
+    wire(prisma, { returnNote: { ...RETURN_NOTE, return_resolution: { credit_note: { status } } } });
+    const view = await service.describe({
+      id: RETURN_NOTE.id,
+      subtype: 'customer_return',
+      reason: null,
+      related_dispatch_id: ORIGINAL.id,
+    });
+    expect(view!.destinations.original_order.available).toBe(available);
+    if (!available) expect(view!.blocked_reason).toBe('credited');
+  });
+
   it('una devolución que ya tiene reposición activa no crea otra', async () => {
     const replacement = { id: 30, dispatch_number: 'REM-30', status: 'confirmed' };
     wire(prisma, { replacement });

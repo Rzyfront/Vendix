@@ -1,0 +1,134 @@
+import { CreditNotesService } from './credit-notes.service';
+import { returnNoteOfRefund, type UndeliveredReturn } from './undelivered-return.util';
+
+/**
+ * QUI-1383 — la nota de una entrega parcial llega con lo que volvió, sin que la
+ * persona (ni el navegador) decida las cantidades.
+ */
+const row = (over: Partial<UndeliveredReturn> = {}): UndeliveredReturn => ({
+  id: 50,
+  dispatch_number: 'DV-50',
+  status: 'received',
+  uncollected: false,
+  settled_at: new Date('2026-12-05T15:00:00Z'),
+  route: { id: 7, route_number: 'PLN-7' },
+  dispatch_note: { id: 40, dispatch_number: 'RM-40' },
+  order_id: 1,
+  items: [{ order_item_id: 11, product_name: 'Café', quantity: 2 }],
+  decision: null,
+  debt_applied_amount: null,
+  credit_note: null,
+  replaced: false,
+  proposal: {
+    invoice: { id: 9, invoice_number: 'FE-9', status: 'accepted' },
+    items: [{ source_invoice_item_id: 71, quantity: 2, unit_price: 100 }],
+  },
+  ...over,
+});
+
+function build(found: UndeliveredReturn | null) {
+  const prisma = {
+    dispatch_route_stops: {
+      findFirst: jest.fn(async () => (found ? { dispatch_note: { order_id: 1 } } : null)),
+    },
+  };
+  const service = new CreditNotesService(
+    prisma as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    {} as never,
+  );
+  jest.spyOn(service, 'undeliveredReturns').mockResolvedValue(found ? [found] : []);
+  return (dto: Record<string, unknown>) =>
+    (
+      service as unknown as { withUndeliveredItems: (dto: unknown) => Promise<unknown> }
+    ).withUndeliveredItems(dto);
+}
+const dto = (over: Record<string, unknown> = {}) => ({
+  related_invoice_id: 9,
+  return_dispatch_note_id: 50,
+  ...over,
+});
+
+describe('CreditNotesService — nota de una entrega parcial (QUI-1383)', () => {
+  it('una nota normal no cambia', async () => {
+    const input = { related_invoice_id: 9, items: [] };
+    await expect(build(null)(input)).resolves.toBe(input);
+  });
+
+  it('pone productos, cantidades y motivo; lo que mande el navegador no cuenta', async () => {
+    const items = [{ source_invoice_item_id: 71, quantity: 5, unit_price: 1 }];
+    await expect(build(row())(dto({ items }))).resolves.toMatchObject({
+      items: [{ source_invoice_item_id: 71, quantity: 2, unit_price: 100 }],
+      refund_answers: [],
+      note_concept_code: '1',
+      reason: 'Entrega parcial de la remisión RM-40: no se entregó 2 × Café',
+    });
+  });
+
+  it.each([
+    ['ya tiene nota', row({ credit_note: { id: 5 } as never }), 'INVOICING_RETURN_NOTE_001'],
+    ['nada por descontar', row({ proposal: null }), 'INVOICING_RETURN_NOTE_001'],
+    ['ya se repuso', row({ replaced: true }), 'INVOICING_RETURN_NOTE_002'],
+    ['no existe', null, 'INVOICING_FIND_001'],
+  ])('rechaza cuando %s', async (_name, found, errorCode) => {
+    await expect(build(found)(dto())).rejects.toMatchObject({ errorCode });
+  });
+
+  it('rechaza otra factura y la mezcla con un reembolso', async () => {
+    await expect(build(row())(dto({ related_invoice_id: 10 }))).rejects.toMatchObject({
+      errorCode: 'INVOICING_RETURN_NOTE_001',
+    });
+    await expect(build(row())(dto({ refund_id: 3 }))).rejects.toMatchObject({
+      errorCode: 'INVOICING_NOTE_SOURCE_001',
+    });
+  });
+});
+
+describe('returnNoteOfRefund (QUI-1383)', () => {
+  const note = { id: 5, invoice_number: 'NC-5', status: 'draft' };
+  const prisma = (earlier: number, stops = 1) => ({
+    dispatch_route_stops: {
+      findMany: async () =>
+        Array.from({ length: stops }, () => ({
+          return_dispatch_note: {
+            dispatch_note_items: [
+              { sales_order_item_id: 11, product_id: 3, product_variant_id: null, dispatched_quantity: 2 },
+            ],
+            return_resolution: { credit_note: note },
+          },
+        })),
+    },
+    order_items: { findMany: async () => [{ id: 11, product_id: 3, product_variant_id: null }] },
+    refunds: {
+      findMany: async () =>
+        earlier ? [{ refund_items: [{ order_item_id: 11, quantity: earlier }] }] : [],
+    },
+  });
+  const check = (quantity: number, earlier = 0, stops = 1) =>
+    returnNoteOfRefund(prisma(earlier, stops) as never, {
+      id: 55,
+      order_id: 1,
+      refund_items: [{ order_item_id: 11, quantity }],
+    });
+
+  it('el reembolso de lo que volvió ya está en la nota', async () => {
+    await expect(check(2)).resolves.toEqual({ ...note, whole: true });
+  });
+
+  it('si reembolsa más, la nota solo cubre una parte', async () => {
+    await expect(check(3)).resolves.toMatchObject({ id: 5, whole: false });
+  });
+
+  it('un reembolso anterior ya usó esas unidades', async () => {
+    await expect(check(1, 2)).resolves.toBeNull();
+  });
+
+  it('sin nota de una entrega parcial no hay nada que cruzar', async () => {
+    await expect(check(2, 0, 0)).resolves.toBeNull();
+  });
+});

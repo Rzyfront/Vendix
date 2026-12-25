@@ -1,0 +1,498 @@
+import { RequestContextService } from '@common/context/request-context.service';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import {
+  assertDisposableDatabase,
+  describeDestructiveE2E,
+} from '../../../../testing/destructive-e2e.guard';
+import { ReturnReplacementService } from '../../dispatch-notes/return-replacement.service';
+import { DispatchNumberGenerator } from '../../dispatch-notes/utils/dispatch-number-generator';
+import { CreditNoteBalanceService } from '../../invoicing/credit-notes/credit-note-balance.service';
+import { CreditNotesService } from '../../invoicing/credit-notes/credit-notes.service';
+import { InvoiceCalculatorService } from '../../invoicing/services/invoice-calculator.service';
+import { ReturnCreditNoteAcceptedListener } from '../../orders/order-flow/listeners/return-credit-note-accepted.listener';
+import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
+import { OrderHistoryService } from '../../orders/order-history/order-history.service';
+import { UndeliveredReturnsService } from './undelivered-returns.service';
+
+/**
+ * QUI-1383 — como encargado de despacho, quiero resolver una sola vez lo que no
+ * se entregó de una orden facturada, aunque dos personas lo toquen a la vez.
+ *
+ * Corren de verdad la lectura de la ruta y la factura, los bloqueos, la
+ * reposición y la deuda. La nota se guarda como la deja facturación: numerarla y
+ * enviarla a la DIAN tiene sus propias pruebas y aquí nada sale.
+ */
+describeDestructiveE2E('Entregas parciales facturadas contra Postgres real (QUI-1383)', () => {
+  jest.setTimeout(120_000);
+  const prisma = new StorePrismaService();
+  const db = prisma.withoutScope();
+  const run = Date.now();
+  let organizationId: number;
+  let entityId: number;
+  let userId: number;
+  let customerId: number;
+  let sequence = 0;
+
+  const orderFlow: OrderFlowService = Object.assign(Object.create(OrderFlowService.prototype), {
+    prisma,
+    logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
+    orderHistoryService: new OrderHistoryService(prisma),
+    hasPendingKitchenItems: async () => false,
+    updateOrderState: jest.fn(async () => undefined),
+  });
+  const creditNotes = new CreditNotesService(
+    prisma,
+    {} as never,
+    { emit: jest.fn() } as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    new InvoiceCalculatorService(),
+    new CreditNoteBalanceService(prisma),
+  );
+  const replacements = new ReturnReplacementService(
+    prisma,
+    new DispatchNumberGenerator(prisma),
+    {} as never,
+  );
+  const service = new UndeliveredReturnsService(prisma, creditNotes, replacements, orderFlow);
+  const listener = new ReturnCreditNoteAcceptedListener(orderFlow, {
+    runInStoreContext: (_id: number, fn: () => Promise<unknown>) => fn(),
+  } as never);
+
+  interface Sale {
+    storeId: number;
+    orderId: number;
+    routeId: number;
+    returnId: number;
+    invoiceId: number;
+    invoiceItemId: number;
+    productId: number;
+  }
+
+  const asStaff = <T>(sale: Pick<Sale, 'storeId'>, fn: () => Promise<T>): Promise<T> =>
+    RequestContextService.runIsolated(
+      {
+        store_id: sale.storeId,
+        organization_id: organizationId,
+        user_id: userId,
+        is_super_admin: false,
+        is_owner: true,
+        permissions: [],
+      } as never,
+      fn,
+    );
+
+  /** 5 facturadas a $119 con IVA, 3 entregadas y 2 que volvieron. */
+  async function sale(
+    options: { paid?: number; credit?: boolean; invoiced?: boolean } = {},
+  ): Promise<Sale> {
+    sequence += 1;
+    const tag = `${run}-${sequence}`;
+    const paid = options.paid ?? (options.credit ? 0 : 595);
+    const store = await db.stores.create({
+      data: { name: `Nota ${tag}`, slug: `nota-${tag}`, organization_id: organizationId },
+    });
+    const product = await db.products.create({
+      data: { store_id: store.id, name: 'Café', slug: `cafe-${tag}`, base_price: 100 },
+    });
+    const order = await db.orders.create({
+      data: {
+        store_id: store.id,
+        order_number: `OV-${tag}`,
+        customer_id: customerId,
+        state: 'delivered',
+        subtotal_amount: 500,
+        tax_amount: 95,
+        grand_total: 595,
+        total_paid: paid,
+        remaining_balance: 595 - paid,
+        ...(options.credit ? { payment_form: '2', credit_type: 'installments' } : {}),
+        order_items: {
+          create: [
+            {
+              product_id: product.id,
+              product_name: 'Café',
+              quantity: 5,
+              unit_price: 100,
+              total_price: 500,
+            },
+          ],
+        },
+        ...(options.credit
+          ? {
+              order_installments: {
+                create: [
+                  { n: 1, amount: 395 },
+                  { n: 2, amount: 200 },
+                ].map(({ n, amount }) => ({
+                  installment_number: n,
+                  amount,
+                  capital_amount: amount,
+                  remaining_balance: amount,
+                  due_date: new Date(`2027-0${n}-15`),
+                })),
+              },
+            }
+          : {}),
+      },
+      include: { order_items: true },
+    });
+    if (paid > 0) {
+      await db.payments.create({
+        data: { order_id: order.id, amount: paid, currency: 'COP', state: 'succeeded' },
+      });
+    }
+    if (options.credit) {
+      await db.accounts_receivable.create({
+        data: {
+          store_id: store.id,
+          organization_id: organizationId,
+          customer_id: customerId,
+          source_type: 'credit_sale',
+          source_id: order.id,
+          original_amount: 595,
+          balance: 595,
+          issue_date: new Date('2026-12-01'),
+          due_date: new Date('2027-01-15'),
+        },
+      });
+    }
+    const line = {
+      product_id: product.id,
+      ordered_quantity: 5,
+      unit_price: 100,
+      sales_order_item_id: order.order_items[0].id,
+    };
+    const note = await db.dispatch_notes.create({
+      data: {
+        store_id: store.id,
+        dispatch_number: `RM-${tag}`,
+        status: 'delivered',
+        customer_id: customerId,
+        customer_name: 'Cliente',
+        order_id: order.id,
+        dispatch_note_items: { create: [{ ...line, dispatched_quantity: 5, total_price: 500 }] },
+      },
+    });
+    const ret = await db.dispatch_notes.create({
+      data: {
+        store_id: store.id,
+        dispatch_number: `DV-${tag}`,
+        status: 'received',
+        direction: 'inbound',
+        subtype: 'customer_return',
+        customer_id: customerId,
+        customer_name: 'Cliente',
+        related_dispatch_id: note.id,
+        dispatch_note_items: { create: [{ ...line, dispatched_quantity: 2, total_price: 200 }] },
+      },
+    });
+    const route = await db.dispatch_routes.create({
+      data: {
+        store_id: store.id,
+        route_number: `PLN-${tag}`,
+        status: 'closed',
+        planned_date: new Date('2026-12-24'),
+        driver_user_id: userId,
+      },
+    });
+    await db.dispatch_route_stops.create({
+      data: {
+        route_id: route.id,
+        dispatch_note_id: note.id,
+        stop_sequence: 1,
+        status: 'delivered',
+        result: 'partial',
+        partial_collection_mode: 'full',
+        return_dispatch_note_id: ret.id,
+        settled_at: new Date(),
+      },
+    });
+    let invoiceId = 0;
+    let invoiceItemId = 0;
+    if (options.invoiced !== false) {
+      const invoice = await db.invoices.create({
+        data: {
+          organization_id: organizationId,
+          store_id: store.id,
+          accounting_entity_id: entityId,
+          order_id: order.id,
+          invoice_number: `FE-${tag}`,
+          invoice_type: 'sales_invoice',
+          fiscal_document_type: 'sales_invoice',
+          status: 'accepted',
+          issue_date: new Date('2026-12-20'),
+          created_at: new Date('2026-12-20'),
+          subtotal_amount: 500,
+          tax_amount: 95,
+          total_amount: 595,
+          invoice_items: {
+            create: [
+              {
+                product_id: product.id,
+                description: 'Café',
+                quantity: 5,
+                unit_price: 100,
+                tax_amount: 95,
+                total_amount: 595,
+                unit_code: 'NIU',
+              },
+            ],
+          },
+        },
+        include: { invoice_items: true },
+      });
+      invoiceId = invoice.id;
+      invoiceItemId = invoice.invoice_items[0].id;
+      await db.invoice_taxes.create({
+        data: {
+          invoice_id: invoice.id,
+          invoice_item_id: invoiceItemId,
+          tax_name: 'IVA 19%',
+          tax_type: 'iva',
+          tax_rate: 19,
+          taxable_amount: 500,
+          tax_amount: 95,
+        },
+      });
+    }
+    return {
+      storeId: store.id,
+      orderId: order.id,
+      routeId: route.id,
+      returnId: ret.id,
+      invoiceId,
+      invoiceItemId,
+      productId: product.id,
+    };
+  }
+
+  /** Lo que hace `createNote`: guardar la nota y ligarla, en una transacción. */
+  const createNote = (s: Sale, status: 'draft' | 'accepted' = 'draft') =>
+    asStaff(s, () =>
+      db.$transaction(async (tx) => {
+        sequence += 1;
+        const note = await tx.invoices.create({
+          data: {
+            organization_id: organizationId,
+            store_id: s.storeId,
+            accounting_entity_id: entityId,
+            order_id: s.orderId,
+            related_invoice_id: s.invoiceId,
+            invoice_number: `NC-${run}-${sequence}`,
+            invoice_type: 'credit_note',
+            fiscal_document_type: 'credit_note',
+            status,
+            issue_date: new Date(),
+            subtotal_amount: 200,
+            tax_amount: 38,
+            total_amount: 238,
+          },
+        });
+        await (
+          creditNotes as unknown as {
+            linkUndeliveredReturn: (...args: unknown[]) => Promise<void>;
+          }
+        ).linkUndeliveredReturn(tx, s.returnId, note.id, s.storeId, userId);
+        return note;
+      }),
+    );
+  const accept = async (s: Sale, noteId: number) => {
+    await db.invoices.update({ where: { id: noteId }, data: { status: 'accepted' } });
+    await asStaff(s, () =>
+      listener.handle({ invoice_id: noteId, invoice_type: 'credit_note', store_id: s.storeId }),
+    );
+  };
+  const list = (s: Sale) => asStaff(s, () => service.list({ order_id: s.orderId }));
+  const debt = async (s: Sale) => {
+    const [order, ar, installments] = await Promise.all([
+      db.orders.findUniqueOrThrow({ where: { id: s.orderId } }),
+      db.accounts_receivable.findFirstOrThrow({ where: { source_id: s.orderId } }),
+      db.order_installments.findMany({
+        where: { order_id: s.orderId },
+        orderBy: { installment_number: 'asc' },
+      }),
+    ]);
+    return {
+      order: Number(order.remaining_balance),
+      receivable: Number(ar.balance),
+      installments: installments.map((row) => Number(row.remaining_balance)),
+    };
+  };
+
+  beforeAll(async () => {
+    assertDisposableDatabase();
+    const org = await db.organizations.create({
+      data: {
+        name: `Notas ${run}`,
+        slug: `notas-${run}`,
+        email: `notas-${run}@example.com`,
+        tax_id: `NT${run}`,
+        state: 'active',
+      },
+    });
+    organizationId = org.id;
+    entityId = (
+      await db.accounting_entities.create({
+        data: {
+          organization_id: org.id,
+          name: `Entidad ${run}`,
+          legal_name: `Entidad ${run}`,
+          tax_id: `NT${run}`,
+          scope: 'ORGANIZATION',
+          fiscal_scope: 'ORGANIZATION',
+        },
+      })
+    ).id;
+    const person = (name: string) =>
+      db.users.create({
+        data: {
+          username: `${name}-${run}`,
+          email: `${name}-${run}@example.com`,
+          password: 'x',
+          first_name: name,
+          last_name: 'Prueba',
+          organization_id: org.id,
+        },
+      });
+    userId = (await person('despacho')).id;
+    customerId = (await person('cliente')).id;
+  });
+
+  afterAll(async () => {
+    await prisma.$disconnect?.();
+  });
+
+  it('propone la nota por 2 con su impuesto y lo que hay que devolver', async () => {
+    const s = await sale();
+    const [row, ...rest] = await list(s);
+    expect(rest).toHaveLength(0);
+    expect(row).toMatchObject({
+      status: 'pending',
+      items: [{ product_name: 'Café', quantity: 2 }],
+      tax_amount: 38,
+      total_amount: 238,
+      refund_due: 238,
+      debt_reduction: 0,
+      can_credit: true,
+      can_replace: true,
+    });
+    const byRoute = await asStaff(s, () => service.list({ route_id: s.routeId }));
+    expect(byRoute.map((view) => view.id)).toEqual([s.returnId]);
+  });
+
+  it('una orden sin factura no pregunta nada', async () => {
+    expect(await list(await sale({ invoiced: false }))).toEqual([]);
+  });
+
+  it('otra tienda no ve ni decide la devolución', async () => {
+    const [mine, other] = [await sale(), await sale()];
+    expect(await asStaff(other, () => service.list({ order_id: mine.orderId }))).toEqual([]);
+    await expect(
+      asStaff(other, () => service.decide(mine.returnId, 'replacement')),
+    ).rejects.toMatchObject({ errorCode: 'INVOICING_RETURN_NOTE_001' });
+  });
+
+  it('dos equipos a la vez dejan una sola nota', async () => {
+    const s = await sale();
+    const results = await Promise.allSettled([createNote(s), createNote(s)]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(
+      await db.invoices.count({ where: { related_invoice_id: s.invoiceId, invoice_type: 'credit_note' } }),
+    ).toBe(1);
+    expect((await list(s))[0]).toMatchObject({ status: 'note_open', can_replace: false });
+  });
+
+  it('nota y reposición a la vez: gana una sola', async () => {
+    const s = await sale();
+    const results = await Promise.allSettled([
+      createNote(s),
+      asStaff(s, () => replacements.create(s.returnId, 'original_order')),
+    ]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+  });
+
+  it('dos toques en «Enviar reposición» dejan una, a $0', async () => {
+    const s = await sale();
+    await asStaff(s, () => service.decide(s.returnId, 'replacement'));
+    expect((await list(s))[0].status).toBe('replacement_pending');
+    const results = await Promise.allSettled(
+      [1, 2].map(() => asStaff(s, () => replacements.create(s.returnId, 'original_order'))),
+    );
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const sent = await db.dispatch_notes.findMany({ where: { related_dispatch_id: s.returnId } });
+    expect(sent.map((note) => Number(note.grand_total))).toEqual([0]);
+    expect((await list(s))[0].status).toBe('replacement_open');
+    // Entregada la reposición no queda nada por resolver, ni se puede acreditar.
+    await db.dispatch_notes.update({ where: { id: sent[0].id }, data: { status: 'delivered' } });
+    expect(await list(s)).toEqual([]);
+    await expect(createNote(s)).rejects.toMatchObject({ errorCode: 'INVOICING_RETURN_NOTE_002' });
+  });
+
+  it('la orden de devolución se convierte en nota y descuenta una vez', async () => {
+    const s = await sale({ credit: true });
+    await asStaff(s, () => service.decide(s.returnId, 'replacement'));
+    expect(await debt(s)).toEqual({ order: 595, receivable: 595, installments: [395, 200] });
+
+    const note = await createNote(s);
+    expect((await debt(s)).order).toBe(595);
+    await accept(s, note.id);
+    await accept(s, note.id);
+    // Baja desde la última cuota: 200 de la segunda y 38 de la primera.
+    expect(await debt(s)).toEqual({ order: 357, receivable: 357, installments: [357, 0] });
+    expect(
+      await db.order_events.count({
+        where: { order_id: s.orderId, event_type: 'balance_adjusted' },
+      }),
+    ).toBe(1);
+    expect(await list(s)).toEqual([]);
+  });
+
+  it('dos avisos de aceptación a la vez bajan la deuda una vez', async () => {
+    const s = await sale({ credit: true });
+    const note = await createNote(s, 'accepted');
+    await Promise.all([accept(s, note.id), accept(s, note.id)]);
+    expect((await debt(s)).order).toBe(357);
+  });
+
+  it('si el aviso se perdió, la lista corrige la deuda', async () => {
+    const s = await sale({ credit: true });
+    await createNote(s, 'accepted');
+    expect(await list(s)).toEqual([]);
+    expect((await debt(s)).order).toBe(357);
+  });
+
+  it('pagada: con la nota aceptada queda a la vista lo que falta devolver', async () => {
+    const s = await sale();
+    const note = await createNote(s);
+    await accept(s, note.id);
+    expect((await list(s))[0]).toMatchObject({ status: 'refund_due', refund_due: 238 });
+    const item = await db.order_items.findFirstOrThrow({ where: { order_id: s.orderId } });
+    await db.refunds.create({
+      data: {
+        order_id: s.orderId,
+        amount: 238,
+        state: 'completed',
+        refund_items: { create: [{ order_item_id: item.id, quantity: 2, refund_amount: 238 }] },
+      },
+    });
+    expect(await list(s)).toEqual([]);
+  });
+
+  it('borrar o anular la nota deja decidir otra vez; rechazada sigue respondiendo', async () => {
+    const s = await sale();
+    const note = await createNote(s);
+    await db.invoices.update({ where: { id: note.id }, data: { status: 'rejected' } });
+    expect((await list(s))[0].status).toBe('note_open');
+    await expect(createNote(s)).rejects.toMatchObject({ errorCode: 'INVOICING_RETURN_NOTE_001' });
+    await db.invoices.delete({ where: { id: note.id } });
+    expect((await list(s))[0].status).toBe('pending');
+    const second = await createNote(s);
+    await db.invoices.update({ where: { id: second.id }, data: { status: 'voided' } });
+    expect((await list(s))[0].status).toBe('pending');
+    await asStaff(s, () => service.decide(s.returnId, 'replacement'));
+    await asStaff(s, () => service.decide(s.returnId, 'later'));
+    expect((await list(s))[0].status).toBe('pending');
+  });
+});
