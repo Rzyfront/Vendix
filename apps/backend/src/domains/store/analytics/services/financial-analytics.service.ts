@@ -1255,7 +1255,7 @@ export class FinancialAnalyticsService {
         LEFT JOIN order_cost oc ON oc.order_id = ppo.order_id
         LEFT JOIN returned_discount rd ON rd.order_id = ppo.order_id
         CROSS JOIN LATERAL (
-          SELECT NULLIF(o.grand_total + COALESCE(cr.amount, 0), 0) + COALESCE(rd.amount, 0) AS total
+          SELECT NULLIF(o.grand_total + COALESCE(cr.amount, 0) + COALESCE(rd.amount, 0), 0) AS total
         ) sale
         CROSS JOIN LATERAL (
           SELECT
