@@ -923,6 +923,8 @@ jobs:
           src/domains/store/invoicing/credit-notes/credit-notes.b1-partial-kernel.spec.ts
           src/domains/store/invoicing/credit-notes/credit-notes.recalculation.spec.ts
           src/domains/store/invoicing/credit-notes/credit-notes.refund-link.spec.ts
+          src/domains/store/invoicing/credit-notes/credit-notes.undelivered-return.spec.ts
+          src/domains/store/invoicing/credit-notes/undelivered-return.util.spec.ts
           src/domains/store/invoicing/credit-notes/credit-notes.service.createnote.spec.ts
           src/domains/store/invoicing/credit-notes/credit-notes.tax-type.spec.ts
           src/domains/store/invoicing/credit-notes/credit-notes.validator-integration.spec.ts
@@ -1102,6 +1104,8 @@ jobs:
           src/domains/store/dispatch-routes/route-flow/cash-settlement.service.spec.ts
           src/domains/store/dispatch-routes/utils/route-returned-units.util.spec.ts
           src/domains/store/dispatch-routes/utils/route-stop-calc.spec.ts
+          src/domains/store/dispatch-routes/undelivered-returns/undelivered-return-money.util.spec.ts
+          src/domains/store/dispatch-notes/return-replacement.service.spec.ts
           src/domains/store/dispatch-routes/utils/card-terminal-due.spec.ts
           src/domains/store/carrier/carrier-delivery.service.assigned-route.spec.ts
           src/domains/store/carrier/carrier-delivery.service.card-terminal.spec.ts
@@ -1241,6 +1245,13 @@ jobs:
         run: >-
           npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
           src/domains/store/dispatch-routes/route-flow/quick-close.postgres.integration.spec.ts
+      # QUI-1383: dos equipos no dejan dos notas ni una nota y una reposición, y
+      # la deuda baja una vez; solo el bloqueo real de la devolución lo muestra.
+      - name: Jest — entregas parciales facturadas contra Postgres
+        working-directory: apps/backend
+        run: >-
+          npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
+          src/domains/store/dispatch-routes/undelivered-returns/undelivered-returns.postgres.integration.spec.ts
       # QUI-1269: los límites del cambio de modo operativo los aplica la base;
       # solo con esperas reales se ve que cortan y que no queda nada a medias.
       - name: Jest — límites del cambio de modo operativo contra Postgres
@@ -1501,6 +1512,7 @@ jobs:
           --include='**/orders/pages/order-details/lodging-order-deposit.util.spec.ts'
           --include='**/orders/pages/order-details/order-details-page.item-menu.spec.ts'
           --include='**/orders/pages/order-details/order-details-page.cancel-pill.spec.ts'
+          --include='**/orders/pages/order-details/order-details-page.undelivered-returns.spec.ts'
           --include='**/orders/pages/order-details/order-details-page.kitchen-live.spec.ts'
           --include='**/orders/services/order-detail-sse.service.spec.ts'
           --include='**/orders/pages/order-details/order-details-page.print-ticket.spec.ts'
@@ -2119,6 +2131,7 @@ jobs:
           --include='**/planillas-rutas/components/add-notes-modal/add-notes-modal.component.spec.ts'
           --include='**/planillas-rutas/utils/dispatchable-orders-picker.spec.ts'
           --include='**/dispatch-notes/utils/active-route-stop.util.spec.ts'
+          --include='**/dispatch-notes/components/undelivered-returns/undelivered-returns.component.spec.ts'
           --include='**/planillas-rutas/components/route-sheet-scanner-modal/route-sheet-scanner-modal.component.spec.ts'
           --include='**/planillas-rutas/components/stop-settle-modal/stop-settle-modal.component.spec.ts'
           --include='**/planillas-rutas/components/partial-delivery-editor/partial-delivery-editor.component.spec.ts'

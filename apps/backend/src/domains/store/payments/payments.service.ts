@@ -892,11 +892,18 @@ export class PaymentsService {
         }
       }
 
-      const result = await this.paymentGateway.refundPayment(
-        paymentId,
-        refundPaymentDto.amount,
-        refundPaymentDto.reason,
-      );
+      // QUI-1383 — libera la nota de una entrega parcial que esperaba el reembolso.
+      const emitFailed = () =>
+        this.eventEmitter.emit('refund.failed', {
+          order_id: payment.order_id,
+          store_id: payment.orders.stores.id,
+        });
+      const result = await this.paymentGateway
+        .refundPayment(paymentId, refundPaymentDto.amount, refundPaymentDto.reason)
+        .catch((error: unknown) => {
+          emitFailed();
+          throw error;
+        });
 
       // QUI-1359 — only a confirmed refund is reported as done.
       if (result.status === 'pending') {
@@ -908,6 +915,7 @@ export class PaymentsService {
         };
       }
       if (!result.success) {
+        emitFailed();
         const base = ErrorCodes.REFUND_GATEWAY_REJECTED_001.devMessage;
         throw new VendixHttpException(
           ErrorCodes.REFUND_GATEWAY_REJECTED_001,
