@@ -45,6 +45,13 @@ describe('KitchenFireService — plato por plato (QUI-1327)', () => {
         ),
         findMany: jest.fn().mockResolvedValue([{ id: 40 }]),
         update: jest.fn(async ({ data }: any) => Object.assign(state, data)),
+        updateMany: jest.fn(async ({ where, data }: any) => {
+          if (where.store_id !== state.store_id || !matches(state.status, where.status)) {
+            return { count: 0 };
+          }
+          Object.assign(state, data);
+          return { count: 1 };
+        }),
       },
       table_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
       service_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
@@ -56,7 +63,7 @@ describe('KitchenFireService — plato por plato (QUI-1327)', () => {
               (it) =>
                 (where.id == null || where.id.in.includes(it.id)) &&
                 matches(it.status, where.status) &&
-                it.is_delivery_only === where.is_delivery_only,
+                (where.is_delivery_only == null || it.is_delivery_only === where.is_delivery_only),
             )
             .map((it) => ({
               id: it.id,
@@ -86,6 +93,16 @@ describe('KitchenFireService — plato por plato (QUI-1327)', () => {
           rows.forEach((it) => (it.status = data.status));
           return { count: rows.length };
         }),
+        updateManyAndReturn: jest.fn(async ({ where, data }: any) => {
+          const rows = state.items.filter(
+            (it) =>
+              (where.id == null || where.id.in.includes(it.id)) &&
+              matches(it.status, where.status) &&
+              it.is_delivery_only === where.is_delivery_only,
+          );
+          rows.forEach((it) => (it.status = data.status));
+          return rows.map((it) => ({ id: it.id }));
+        }),
       },
     };
     const sessions = {
@@ -103,7 +120,13 @@ describe('KitchenFireService — plato por plato (QUI-1327)', () => {
       sse as any,
       sessions as any,
     );
-    const history = { record: jest.fn().mockResolvedValue(null) };
+    const record = jest.fn().mockResolvedValue(null);
+    const history = {
+      record,
+      recordMany: jest.fn(async (tx: any, events: any[]) => {
+        for (const event of events) await record(tx, event);
+      }),
+    };
     (service as any).orderHistoryService = history;
     // Entrega real de la orden, reducida a lo que mueve en cocina.
     const deliverOrderItem = jest.fn(async (_orderId: number, orderItemId: number) => {
@@ -157,11 +180,10 @@ describe('KitchenFireService — plato por plato (QUI-1327)', () => {
       { id: 4, status: 'delivered' },
       { id: 5, status: 'ready', is_delivery_only: true },
     ]);
-    const markReady = jest.spyOn(t.service, 'markReady');
     const ticket: any = await t.service.markTicketItemReady(2);
 
-    expect(markReady).toHaveBeenCalledWith(40);
     expect(ticket.status).toBe('ready');
+    expect(ticket.ready_at).toBeTruthy();
     expect(t.statuses()).toEqual(['ready', 'ready', 'cancelled', 'delivered', 'ready']);
     expect(t.events()).toEqual(['ticket.ready']);
     expect(t.emitter.emit).toHaveBeenCalledWith(
@@ -266,6 +288,54 @@ describe('KitchenFireService — plato por plato (QUI-1327)', () => {
       expect(t.state.status).toBe('in_preparation');
       expect(t.events()).toEqual(['ticket.updated']);
     }
+  });
+
+  // QUI-1396 — dos pantallas tocan el mismo ticket: la segunda no repite nada.
+  describe('dos toques a la vez', () => {
+    /** La otra pantalla commitea entre la lectura y el cambio de esta. */
+    const race = (t: ReturnType<typeof build>, status: string) => {
+      const write = t.prisma.kitchen_tickets.updateMany.getMockImplementation();
+      t.prisma.kitchen_tickets.updateMany.mockImplementationOnce((args: any) => {
+        t.state.status = status;
+        t.state.items.forEach((it) => (it.status = status));
+        return write(args);
+      });
+    };
+
+    it.each([
+      ['startPreparation', 'pending', 'in_preparation'],
+      ['markReady', 'in_preparation', 'ready'],
+    ] as const)('%s: responde el estado vigente sin otro evento ni aviso', async (action, before, after) => {
+      const t = build(before, [{ id: 1, status: before }]);
+      race(t, after);
+      const ticket: any = await t.service[action](40);
+      expect(ticket.status).toBe(after);
+      expect(t.events()).toEqual([]);
+      expect(t.emitter.emit).not.toHaveBeenCalled();
+      expect(t.history.record).not.toHaveBeenCalled();
+      expect(t.prisma.kitchen_ticket_items.updateMany).not.toHaveBeenCalled();
+    });
+
+    it.each(['startPreparation', 'markReady'] as const)(
+      '%s: no revive un ticket que se canceló en medio',
+      async (action) => {
+        const t = build('pending', [{ id: 1, status: 'pending' }]);
+        race(t, 'cancelled');
+        await expect(t.service[action](40)).rejects.toMatchObject({
+          errorCode: 'KITCHEN_TICKET_ALREADY_CANCELLED',
+        });
+        expect(t.state.status).toBe('cancelled');
+        expect(t.events()).toEqual([]);
+      },
+    );
+  });
+
+  it('QUI-1396: un fallo al imputar el turno no frena el cambio ni su aviso', async () => {
+    const t = build('pending', [{ id: 1, status: 'pending' }]);
+    t.sessions.attributeOpenSessionToTicketConsumption.mockRejectedValue(new Error('db'));
+    const ticket: any = await t.service.startPreparation(40);
+    expect(ticket.status).toBe('in_preparation');
+    expect(t.events()).toEqual(['ticket.started']);
   });
 
   it('devolver a preparación un ticket listo no revive el plato ya entregado', async () => {

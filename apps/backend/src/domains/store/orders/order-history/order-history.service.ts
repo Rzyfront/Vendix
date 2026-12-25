@@ -6,7 +6,6 @@ import type {
   OrderActorType,
   OrderAuditOrigin,
   OrderFieldChange,
-  OrderEventSource,
   RecordOrderEventInput,
 } from './order-history.types';
 import {
@@ -126,33 +125,52 @@ export class OrderHistoryService {
       }
     }
 
-    const contextUserId = RequestContextService.getUserId();
-    const actorUserId =
-      evt.actorUserId ?? (evt.actorUnknown ? null : contextUserId) ?? null;
-    const source: OrderEventSource =
-      evt.source ?? (contextUserId ? 'http' : 'system');
-    const requestId = RequestContextService.getRequestId() ?? null;
-    const actor = await this.resolveActor(tx, actorUserId, evt);
+    const data = this.toRow(evt, await this.resolveActor(tx, this.actorUserIdOf(evt), evt));
+    return tx.order_events.create({ data });
+  }
 
-    const data: Prisma.order_eventsUncheckedCreateInput = {
+  /**
+   * QUI-1396 — varios eventos del MISMO actor en una sola escritura (p. ej. las
+   * bebidas que una barra despacha de un toque). Mismas filas y mismo orden que
+   * llamar a {@link record} por cada uno; no admite `state_changed`.
+   */
+  async recordMany(
+    tx: OrderHistoryTx,
+    events: Array<RecordOrderEventInput & { type: Exclude<RecordOrderEventInput['type'], 'state_changed'> }>,
+  ): Promise<void> {
+    const [first] = events;
+    if (!first) return;
+    const actor = await this.resolveActor(tx, this.actorUserIdOf(first), first);
+    await tx.order_events.createMany({ data: events.map((evt) => this.toRow(evt, actor)) });
+  }
+
+  private actorUserIdOf(evt: RecordOrderEventInput): number | null {
+    return (
+      evt.actorUserId ?? (evt.actorUnknown ? null : RequestContextService.getUserId()) ?? null
+    );
+  }
+
+  private toRow(
+    evt: RecordOrderEventInput,
+    actor: OrderEventActorSnapshot,
+  ): Prisma.order_eventsUncheckedCreateInput {
+    return {
       order_id: evt.orderId,
       store_id: evt.storeId,
       organization_id: evt.organizationId ?? null,
       event_type: evt.type,
       from_state: evt.fromState ?? null,
       to_state: evt.toState ?? null,
-      actor_user_id: actorUserId,
-      actor_source: source,
+      actor_user_id: this.actorUserIdOf(evt),
+      actor_source: evt.source ?? (RequestContextService.getUserId() ? 'http' : 'system'),
       actor_label: actor.label,
       actor_type: actor.type,
       payment_id: evt.paymentId ?? null,
       order_item_id: evt.orderItemId ?? null,
       amount: evt.amount ?? null,
       payload: evt.payload ?? undefined,
-      request_id: requestId,
+      request_id: RequestContextService.getRequestId() ?? null,
     };
-
-    return tx.order_events.create({ data });
   }
 
   /**

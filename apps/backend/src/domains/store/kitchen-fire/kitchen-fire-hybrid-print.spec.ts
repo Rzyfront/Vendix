@@ -63,6 +63,7 @@ describe('KitchenFireService — impresión de la cocina híbrida (QUI-1301)', (
           if (
             !row ||
             where.store_id !== 1 ||
+            (where.status?.in && !where.status.in.includes(row.status)) ||
             (where.auto_printed_at === null && row.auto_printed_at) ||
             (where.manual_printed_at === null && row.manual_printed_at)
           ) {
@@ -107,7 +108,12 @@ describe('KitchenFireService — impresión de la cocina híbrida (QUI-1301)', (
       sse as any,
       sessions as any,
     );
-    return { service, prisma, ticket, others };
+    /** Reclamos de impresión: no cuentan los cambios de estado del ticket. */
+    const printClaims = () =>
+      prisma.kitchen_tickets.updateMany.mock.calls.filter(
+        ([{ where }]: any) => 'auto_printed_at' in where || 'manual_printed_at' in where,
+      ).length;
+    return { service, prisma, ticket, others, printClaims };
   }
 
   const hybrid = (print_trigger: string, screen_only_kds_ids: number[] = []) => ({
@@ -149,7 +155,7 @@ describe('KitchenFireService — impresión de la cocina híbrida (QUI-1301)', (
       await t.service.startPreparation(40, { claimAutoPrint: true });
       const second: any = await t.service.startPreparation(40, { claimAutoPrint: true });
       expect(second.print_comanda).toBeUndefined();
-      expect(t.prisma.kitchen_tickets.updateMany).toHaveBeenCalledTimes(1);
+      expect(t.printClaims()).toBe(1);
     });
 
     it('el primer plato marcado de un ticket pendiente también imprime (plato por plato)', async () => {
@@ -177,12 +183,16 @@ describe('KitchenFireService — impresión de la cocina híbrida (QUI-1301)', (
       const res: any = await t.service.startPreparation(40, { claimAutoPrint: true });
       expect(res.status).toBe('in_preparation');
       expect(res.print_comanda).toBeUndefined();
-      expect(t.prisma.kitchen_tickets.updateMany).not.toHaveBeenCalled();
+      expect(t.printClaims()).toBe(0);
     });
 
     it('si reclamar la impresión falla, el ticket igual pasa a preparación', async () => {
       const t = build(hybrid('on_preparation'));
-      t.prisma.kitchen_tickets.updateMany.mockRejectedValueOnce(new Error('db down'));
+      const write = t.prisma.kitchen_tickets.updateMany.getMockImplementation();
+      t.prisma.kitchen_tickets.updateMany.mockImplementation(async (args: any) => {
+        if ('auto_printed_at' in args.where) throw new Error('db down');
+        return write(args);
+      });
       jest.spyOn((t.service as any).logger, 'error').mockImplementation(() => undefined);
 
       const res: any = await t.service.startPreparation(40, { claimAutoPrint: true });
@@ -212,7 +222,7 @@ describe('KitchenFireService — impresión de la cocina híbrida (QUI-1301)', (
     ])('%s: no reclama nada', async (_label, restaurant) => {
       const t = build(restaurant as Restaurant);
       await expect(t.service.claimFirePrint([40, 41])).resolves.toEqual([]);
-      expect(t.prisma.kitchen_tickets.updateMany).not.toHaveBeenCalled();
+      expect(t.printClaims()).toBe(0);
     });
   });
 
@@ -231,7 +241,7 @@ describe('KitchenFireService — impresión de la cocina híbrida (QUI-1301)', (
     it('sin ids válidos no escribe', async () => {
       const t = build(hybrid('on_fire'));
       await expect(t.service.markManualPrint([])).resolves.toEqual([]);
-      expect(t.prisma.kitchen_tickets.updateMany).not.toHaveBeenCalled();
+      expect(t.printClaims()).toBe(0);
     });
   });
 
@@ -247,6 +257,6 @@ describe('KitchenFireService — impresión de la cocina híbrida (QUI-1301)', (
     const t = build({ kitchen_mode: 'physical' });
     const res: any = await t.service.startPreparation(40, { claimAutoPrint: true });
     expect(res.print_comanda).toBeUndefined();
-    expect(t.prisma.kitchen_tickets.updateMany).not.toHaveBeenCalled();
+    expect(t.printClaims()).toBe(0);
   });
 });

@@ -37,6 +37,7 @@ import { AuditResource } from '../../../common/audit/audit.service';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
 import { bookingMarkersOf, stripBookingMarker } from '@common/utils/booking-note-marker.util';
 import {
+  type HybridPrintPolicy,
   resolveHybridPrintPolicy,
   resolveKitchenMode,
   shouldAutoPrintTicket,
@@ -4022,33 +4023,38 @@ export class KitchenFireService {
     ticketId: number,
     rowIds?: number[],
   ): Promise<void> {
-    const waiting = {
-      kitchen_ticket_id: ticketId,
-      is_delivery_only: true,
-      status: { in: ['pending' as const, 'in_preparation' as const] },
-    };
+    // QUI-1396 — un solo UPDATE reclama las que esperan y dice cuáles ganó este
+    // llamado. Sin ninguna (una comanda de solo platos) no hay nada más que leer.
+    const claimed = await tx.kitchen_ticket_items.updateManyAndReturn({
+      where: {
+        kitchen_ticket_id: ticketId,
+        is_delivery_only: true,
+        status: { in: ['pending', 'in_preparation'] },
+        ...(rowIds ? { id: { in: rowIds } } : {}),
+      },
+      data: { status: 'ready', updated_at: new Date() },
+      select: { id: true },
+    });
+    if (claimed.length === 0) return;
     const rows = await tx.kitchen_ticket_items.findMany({
-      where: { ...waiting, ...(rowIds ? { id: { in: rowIds } } : {}) },
+      where: { id: { in: claimed.map((row) => row.id) } },
       select: {
-        id: true,
         order_item_id: true,
         order_item: { select: { product_name: true } },
         kitchen_ticket: {
           select: { order_id: true, store_id: true, kds_id: true, kds: { select: { name: true } } },
         },
       },
+      orderBy: { id: 'asc' },
     });
-    for (const row of rows) {
-      const claim = await tx.kitchen_ticket_items.updateMany({
-        where: { ...waiting, id: row.id },
-        data: { status: 'ready', updated_at: new Date() },
-      });
-      if (claim.count !== 1) continue;
-      await this.orderHistoryService?.record(tx, {
+    const organizationId = RequestContextService.getContext()?.organization_id ?? null;
+    await this.orderHistoryService?.recordMany(
+      tx,
+      rows.map((row) => ({
         orderId: row.kitchen_ticket.order_id,
         storeId: row.kitchen_ticket.store_id,
-        organizationId: RequestContextService.getContext()?.organization_id ?? null,
-        type: 'item_ready',
+        organizationId,
+        type: 'item_ready' as const,
         orderItemId: row.order_item_id,
         payload: {
           ticket_id: ticketId,
@@ -4056,8 +4062,8 @@ export class KitchenFireService {
           station_name: row.kitchen_ticket.kds?.name ?? null,
           product_name: row.order_item?.product_name ?? null,
         },
-      });
-    }
+      })),
+    );
   }
 
   /** La orden se atiende en una mesa o estación abierta: ahí entrega el mesero, no el KDS. */
@@ -4091,7 +4097,7 @@ export class KitchenFireService {
    * QUI-1327 — avance plato por plato. El ticket conserva una sola regla para
    * cada transición: si estaba pendiente se inicia con `startPreparation`
    * (receta incluida) y, cuando ya no queda ningún plato vivo por cocinar, pasa
-   * a listo con `markReady`.
+   * a listo en la misma transacción, con los avisos de «Listo» (`announceTicketReady`).
    *
    * QUI-1366 — una línea «Por entregar» también se marca lista aquí, sin iniciar
    * el ticket (no se prepara), y el ticket no está listo mientras falte alguna.
@@ -4154,48 +4160,51 @@ export class KitchenFireService {
       }
 
       const changed = (item.status === 'ready') !== ready;
+      // Último plato: el ticket pasa a listo aquí mismo, bajo el lock.
+      const completed =
+        ready &&
+        fresh.status !== 'ready' &&
+        !fresh.items.some(
+          (it) =>
+            it.id !== ticketItemId &&
+            (it.status === 'pending' || it.status === 'in_preparation'),
+        );
       const reopened = !ready && fresh.status === 'ready';
       const reopenedTo = fresh.items.every((it) => it.is_delivery_only === true)
         ? ('pending' as const)
         : ('in_preparation' as const);
       if (changed && ready && deliveryOnly) {
         await this.readyDeliveryRowsInTx(tx, ticketId, [ticketItemId]);
-        await tx.kitchen_tickets.update({
-          where: { id: ticketId },
-          data: { updated_at: new Date() },
-        });
       } else if (changed) {
-        const now = new Date();
         // Guarda de estado: la mesa o la orden pueden cancelar o entregar el
         // plato sin tomar el lock del ticket; aquí no se revive.
         const claim = await tx.kitchen_ticket_items.updateMany({
           where: { id: ticketItemId, kitchen_ticket_id: ticketId, status: item.status },
-          data: { status: to, updated_at: now },
+          data: { status: to, updated_at: new Date() },
         });
         if (claim.count !== 1) {
           throw new VendixHttpException(ErrorCodes.KITCHEN_TICKET_ITEM_CHANGED);
         }
+      }
+      if (changed || completed) {
         await tx.kitchen_tickets.update({
           where: { id: ticketId },
-          data: { ...(reopened && { status: reopenedTo, ...kitchenTicketRevertTimes(reopenedTo) }), updated_at: now },
+          data: {
+            ...(completed && { status: 'ready', ...kitchenTicketStatusTimes('ready') }),
+            ...(changed && reopened && { status: reopenedTo, ...kitchenTicketRevertTimes(reopenedTo) }),
+            updated_at: new Date(),
+          },
         });
       }
-      const pendingLines = fresh.items.some(
-        (it) =>
-          it.id !== ticketItemId &&
-          (it.status === 'pending' || it.status === 'in_preparation'),
-      );
-      return {
-        changed,
-        reopened: changed && reopened ? reopenedTo : null,
-        completed: ready && !pendingLines && fresh.status !== 'ready',
-      };
+      return { changed, reopened: changed && reopened ? reopenedTo : null, completed };
       // Presupuesto explícito: puede esperar a que termine una cancelación
       // desde la orden, que retiene el lock del ticket (`cancelTicketItemInTx`).
     }, { timeout: 20_000, maxWait: 5_000 });
 
-    // Último plato: mismo camino que el botón «Listo» (evento, aviso y turno).
-    if (result.completed) return withPrint(await this.markReady(ticketId));
+    // Último plato: los mismos avisos que el botón «Listo» (evento, mesero y turno).
+    if (result.completed) {
+      return withPrint(await this.announceTicketReady(ticketId, store_id, row.kitchen_ticket.kds_id));
+    }
 
     const { ticket } = await this.getTicketForStore(ticketId);
     if (result.changed) {
@@ -4357,6 +4366,76 @@ export class KitchenFireService {
   }
 
   /**
+   * QUI-1396 — lo justo para decidir una transición, con el mismo guard de
+   * tienda que `getTicketForStore`. El ticket completo se lee una sola vez,
+   * después del cambio, que es el que se responde y se difunde.
+   */
+  private async getTicketHeadForStore(ticketId: number, opts: { items?: boolean } = {}) {
+    const store_id = RequestContextService.getContext()?.store_id;
+    if (!store_id) {
+      throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    }
+    const ticket = await this.prisma.kitchen_tickets.findFirst({
+      where: { id: ticketId, store_id },
+      select: {
+        id: true,
+        kds_id: true,
+        status: true,
+        items: opts.items
+          ? {
+              select: { id: true, product_id: true, product_variant_id: true, is_delivery_only: true },
+              orderBy: { id: 'asc' },
+            }
+          : false,
+      },
+    });
+    if (!ticket) {
+      throw new VendixHttpException(ErrorCodes.KITCHEN_TICKET_NOT_FOUND);
+    }
+    return { ticket, store_id };
+  }
+
+  /**
+   * QUI-1396 — cambia el ticket solo si sigue en `from` y ejecuta `write` en la
+   * misma transacción. El UPDATE con el estado en el WHERE es el candado: si dos
+   * pantallas tocan a la vez, una gana y la otra recibe `false` sin haber
+   * escrito nada (ni pisa una cancelación que entró en medio).
+   */
+  private async claimTicketTransition(
+    ticketId: number,
+    store_id: number,
+    from: Array<'pending' | 'in_preparation'>,
+    data: Prisma.kitchen_ticketsUpdateManyMutationInput,
+    write: (tx: Prisma.TransactionClient) => Promise<unknown>,
+  ): Promise<boolean> {
+    return this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      const claim = await tx.kitchen_tickets.updateMany({
+        where: { id: ticketId, store_id, status: { in: from } },
+        data: { ...data, updated_at: new Date() },
+      });
+      if (claim.count !== 1) return false;
+      await write(tx);
+      return true;
+    });
+  }
+
+  /**
+   * QUI-760 — imputa el consumo del ticket al turno abierto de su estación. Es un
+   * efecto contable: si falla se registra y nunca frena el cambio de estado ni su
+   * difusión. Se espera antes de responder, así no se pierde en un reinicio.
+   */
+  private async attributeConsumptionSafely(ticketId: number, kds_id: number): Promise<void> {
+    try {
+      await this.kdsSessionsService.attributeOpenSessionToTicketConsumption(ticketId, kds_id);
+    } catch (err) {
+      this.logger.error(
+        `QUI-760: failed to attribute ticket ${ticketId} consumption to KDS session`,
+        err as Error,
+      );
+    }
+  }
+
+  /**
    * Lectura pública de un ticket por id, con scope de tienda. La usan las
    * agent tools K-4 (detalle) y K-5 (re-verificación del estado visto antes
    * de transicionar). Es el mismo `getTicketForStore` privado que usan las
@@ -4457,7 +4536,9 @@ export class KitchenFireService {
    *   imprime. Otros llamadores (p. ej. herramientas de IA) no la consumen.
    */
   async startPreparation(ticketId: number, opts: { claimAutoPrint?: boolean } = {}) {
-    const { ticket, store_id } = await this.getTicketForStore(ticketId);
+    const { ticket, store_id } = await this.getTicketHeadForStore(ticketId, {
+      items: true,
+    });
 
     // QUI-XXX — station-lock guard. Si el turno abierto de la KDS del ticket
     // lo posée otro operador y todavía está fresco (<5min sin `last_seen_at`),
@@ -4466,6 +4547,16 @@ export class KitchenFireService {
     // silencio y deja pasar. Owner/admin pueden actuar aunque el turno sea
     // ajeno, pero el "Tomar control" explícito vive en el botón del status
     // bar — esta mutación NO estampa `force_taken_by_user_id` por sí sola.
+    // QUI-1396 — las recetas se leen a la vez que el turno; si el turno no deja
+    // actuar, ese es el error que se muestra.
+    const recipeLess =
+      ticket.status === 'pending'
+        ? this.findRecipeLessTicketItemIds({
+            // QUI-1278 — una línea «Por entregar» no se prepara ni pide receta.
+            items: (ticket.items ?? []).filter((it) => it.is_delivery_only !== true),
+          })
+        : null;
+    recipeLess?.catch(() => undefined);
     await this.kdsSessionsService.assertCanMutateStationTicket(ticket.kds_id);
     this.assertTicketNotExpired(ticket.status, 'in_preparation');
 
@@ -4493,7 +4584,7 @@ export class KitchenFireService {
     }
     if (ticket.status === 'in_preparation') {
       // Idempotent — already in this state.
-      return ticket;
+      return (await this.getTicketForStore(ticketId)).ticket;
     }
     if (ticket.status === 'ready') {
       throw new VendixHttpException(
@@ -4526,10 +4617,7 @@ export class KitchenFireService {
     // (or missing) is released by retrying `start` as soon as the recipe is
     // reactivated/created — no re-fire needed and no refresh endpoint: the
     // board just retries `POST /tickets/:id/start`, which re-reads here.
-    // QUI-1278 — una línea «Por entregar» no se prepara ni pide receta.
-    const recipeLessItemIds = await this.findRecipeLessTicketItemIds({
-      items: (ticket.items ?? []).filter((it) => it.is_delivery_only !== true),
-    });
+    const recipeLessItemIds = (await recipeLess) ?? [];
     if (recipeLessItemIds.length > 0) {
       throw new VendixHttpException(
         ErrorCodes.KITCHEN_TICKET_NO_RECIPE,
@@ -4542,59 +4630,52 @@ export class KitchenFireService {
       );
     }
 
-    const updated = await this.prisma.$transaction(async (tx) => {
-      const t = await tx.kitchen_tickets.update({
-        where: { id: ticketId },
-        data: {
-          status: 'in_preparation',
-          updated_at: new Date(),
-        },
-      });
-      await tx.kitchen_ticket_items.updateMany({
-        where: {
-          kitchen_ticket_id: ticketId,
-          status: 'pending',
-          // QUI-1366 — una línea «Por entregar» no se prepara: espera su «Listo».
-          is_delivery_only: false,
-        },
-        data: { status: 'in_preparation', updated_at: new Date() },
-      });
-      return t;
-    });
+    const started = await this.claimTicketTransition(
+      ticketId,
+      store_id,
+      ['pending'],
+      { status: 'in_preparation' },
+      (tx) =>
+        tx.kitchen_ticket_items.updateMany({
+          where: {
+            kitchen_ticket_id: ticketId,
+            status: 'pending',
+            // QUI-1366 — una línea «Por entregar» no se prepara: espera su «Listo».
+            is_delivery_only: false,
+          },
+          data: { status: 'in_preparation', updated_at: new Date() },
+        }),
+    );
+    // Otra pantalla lo cambió a la vez: se responde según el estado vigente, sin
+    // repetir evento ni impresión.
+    if (!started) return this.startPreparation(ticketId, opts);
 
+    // Ninguno de los dos cambia el ticket que se responde: van a la vez.
+    const attribution = this.attributeConsumptionSafely(ticketId, ticket.kds_id);
+    const printPolicy = opts.claimAutoPrint
+      ? resolveHybridPrintPolicy(this.prisma, store_id).catch((err: Error) => err)
+      : null;
     const full = await this.getTicketForStore(ticketId);
-    // QUI-760 — imputa las inventory_transactions del ticket a la sesión
-    // abierta de la KDS. Va DESPUÉS del pushKitchenEvent y envuelto en
-    // try/catch: la imputación es un side-effect contable; si falla, NO
-    // debe tumbar el handler (el cambio de estado ya está commiteado) NI
-    // bloquear la difusión SSE — un efecto contable no puede tener poder
-    // de veto sobre la difusión operativa. La guarda `kds_session_id IS
-    // NULL` del helper hace que solo la primera acción tenga efecto;
-    // llamarlo desde los tres sale gratis y no rompe idempotencia.
     this.pushKitchenEvent(store_id, {
       type: 'ticket.started',
       ticket: full.ticket,
       ts: Date.now(),
     });
-    try {
-      await this.kdsSessionsService.attributeOpenSessionToTicketConsumption(ticketId);
-    } catch (err) {
-      this.logger.error(
-        `QUI-760: failed to attribute ticket ${ticketId} consumption to KDS session`,
-        err as Error,
-      );
-    }
     // QUI-1301 — cocina híbrida con «Imprimir al pasar a preparación»: solo la
     // transición real pending → in_preparation reclama la impresión (una vez por
     // ticket, atómica). Quien hizo el cambio recibe `print_comanda` e imprime;
     // las demás pantallas solo ven el SSE. Nunca bloquea el cambio de estado.
-    const claimed = opts.claimAutoPrint
-      ? await this.claimAutoPrint(
-          store_id,
-          [{ id: ticketId, kds_id: ticket.kds_id }],
-          'on_preparation',
-        )
-      : [];
+    const [claimed] = await Promise.all([
+      printPolicy
+        ? this.claimAutoPrint(
+            store_id,
+            [{ id: ticketId, kds_id: ticket.kds_id }],
+            'on_preparation',
+            printPolicy,
+          )
+        : [],
+      attribution,
+    ]);
     return claimed.length > 0
       ? { ...full.ticket, print_comanda: true as const }
       : full.ticket;
@@ -4654,9 +4735,12 @@ export class KitchenFireService {
     store_id: number,
     tickets: Array<{ id: number; kds_id: number }>,
     event: 'on_fire' | 'on_preparation',
+    /** Política ya pedida por el llamador; un `Error` es que no se pudo leer. */
+    pendingPolicy?: Promise<HybridPrintPolicy | Error>,
   ): Promise<number[]> {
     try {
-      const policy = await resolveHybridPrintPolicy(this.prisma, store_id);
+      const policy = await (pendingPolicy ?? resolveHybridPrintPolicy(this.prisma, store_id));
+      if (policy instanceof Error) throw policy;
       const claimed: number[] = [];
       for (const t of tickets) {
         if (!shouldAutoPrintTicket(policy, event, t.kds_id)) continue;
@@ -4685,7 +4769,7 @@ export class KitchenFireService {
    * `cancelled`/`delivered` cases with explicit error codes.
    */
   async markReady(ticketId: number) {
-    const { ticket, store_id } = await this.getTicketForStore(ticketId);
+    const { ticket, store_id } = await this.getTicketHeadForStore(ticketId);
 
     // Ver `startPreparation` — station-lock guard uniforme en todas las
     // mutaciones de cocina.
@@ -4715,7 +4799,7 @@ export class KitchenFireService {
       );
     }
     if (ticket.status === 'ready') {
-      return ticket;
+      return (await this.getTicketForStore(ticketId)).ticket;
     }
 
     // Guard de receta (`findRecipeLessTicketItemIds`) deliberadamente NO
@@ -4724,40 +4808,43 @@ export class KitchenFireService {
     // así que `pending → ready` es hoy la ÚNICA salida de un plato sin receta
     // hacia la entrega. Cerrarla dejaría el plato atascado (solo cancelable)
     // hasta que exista una entrega directa desde `pending` para esos tickets.
-    return this.completeTicketReady(ticketId, store_id);
+    return (
+      (await this.completeTicketReady(ticketId, store_id, ticket.kds_id)) ??
+      // Otra pantalla lo cambió a la vez: se responde según el estado vigente,
+      // sin repetir el evento ni el aviso al mesero.
+      this.markReady(ticketId)
+    );
   }
 
   /**
-   * Paso a `ready` de un ticket ya validado: escritura, evento `ticket.ready`,
-   * aviso de tienda y turno. Lo comparten «Listo» (`markReady`) y la
-   * cancelación desde la orden del último plato sin terminar (QUI-1327).
+   * Paso a `ready` de un ticket ya validado: escritura y avisos. Lo comparten
+   * «Listo» (`markReady`) y la cancelación desde la orden del último plato sin
+   * terminar (QUI-1327). `null` si otra pantalla lo cambió antes.
    */
-  private async completeTicketReady(ticketId: number, store_id: number) {
-    const updated = await this.prisma.$transaction(async (tx) => {
-      await this.readyDeliveryRowsInTx(tx, ticketId);
-      const t = await tx.kitchen_tickets.update({
-        where: { id: ticketId },
-        data: {
-          status: 'ready',
-          ...kitchenTicketStatusTimes('ready'),
-          updated_at: new Date(),
-        },
-      });
-      await tx.kitchen_ticket_items.updateMany({
-        where: {
-          kitchen_ticket_id: ticketId,
-          status: { in: ['pending', 'in_preparation'] },
-        },
-        data: { status: 'ready', updated_at: new Date() },
-      });
-      return t;
-    });
+  private async completeTicketReady(ticketId: number, store_id: number, kds_id: number) {
+    const claimed = await this.claimTicketTransition(
+      ticketId,
+      store_id,
+      ['pending', 'in_preparation'],
+      { status: 'ready', ...kitchenTicketStatusTimes('ready') },
+      async (tx) => {
+        await this.readyDeliveryRowsInTx(tx, ticketId);
+        await tx.kitchen_ticket_items.updateMany({
+          where: {
+            kitchen_ticket_id: ticketId,
+            status: { in: ['pending', 'in_preparation'] },
+          },
+          data: { status: 'ready', updated_at: new Date() },
+        });
+      },
+    );
+    return claimed ? this.announceTicketReady(ticketId, store_id, kds_id) : null;
+  }
 
+  /** Tras el commit de un ticket listo: evento `ticket.ready`, aviso de tienda y turno. */
+  private async announceTicketReady(ticketId: number, store_id: number, kds_id: number) {
+    const attribution = this.attributeConsumptionSafely(ticketId, kds_id);
     const full = await this.getTicketForStore(ticketId);
-    // QUI-760 — ver nota en `startPreparation`. La guarda `kds_session_id`
-    // IS NULL garantiza que este helper no haga nada si el ticket ya fue
-    // firmado por `start`. Mismo orden push-primero-try-catch-después:
-    // la difusión operativa no puede depender de un efecto contable.
     this.pushKitchenEvent(store_id, {
       type: 'ticket.ready',
       ticket: full.ticket,
@@ -4783,14 +4870,7 @@ export class KitchenFireService {
         (err as Error).stack,
       );
     }
-    try {
-      await this.kdsSessionsService.attributeOpenSessionToTicketConsumption(ticketId);
-    } catch (err) {
-      this.logger.error(
-        `QUI-760: failed to attribute ticket ${ticketId} consumption to KDS session`,
-        err as Error,
-      );
-    }
+    await attribution;
     return full.ticket;
   }
 
@@ -5703,7 +5783,13 @@ export class KitchenFireService {
         ((ticket.status === 'in_preparation' && dishes.some((it) => it.status === 'ready')) ||
           ((ticket.status === 'pending' || ticket.status === 'in_preparation') && onlyDeliveriesLeft))
       ) {
-        await this.completeTicketReady(ticketId, store_id);
+        if (await this.completeTicketReady(ticketId, store_id, ticket.kds_id)) return;
+        // Otra pantalla lo cambió a la vez: se difunde el estado vigente.
+        this.pushKitchenEvent(store_id, {
+          type: 'ticket.updated',
+          ticket: (await this.getTicketForStore(ticketId)).ticket,
+          ts: Date.now(),
+        });
         return;
       }
       this.pushKitchenEvent(store_id, {
