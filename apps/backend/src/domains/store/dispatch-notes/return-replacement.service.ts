@@ -420,6 +420,7 @@ export class ReturnReplacementService {
         related_dispatch_id: true,
         to_location_id: true,
         currency: true,
+        return_resolution: { select: { credit_note: { select: { status: true } } } },
         dispatch_note_items: {
           select: {
             product_id: true,
@@ -488,11 +489,14 @@ export class ReturnReplacementService {
   }
 
   private destinationsOf(chain: Chain) {
+    const note_status = chain.ret.return_resolution?.credit_note?.status;
     return evaluateReplacementDestinations({
       return_status: chain.ret.status,
       origin_stop: chain.origin_stop,
       active_replacement: chain.active_replacement,
       active_replacement_order: chain.active_replacement_order,
+      // QUI-1383: una nota sin anular ya sacó estas unidades de la factura.
+      credited: !!note_status && !['cancelled', 'voided'].includes(note_status),
       has_original_order: !!chain.original_order,
     });
   }

@@ -5126,6 +5126,24 @@ export const ErrorCodes = {
     devMessage:
       'La nota no tiene ningún producto de ese reembolso. Desmárcalo o agrega esos productos a la nota.',
   },
+  // QUI-1383 — nota crédito por lo que volvió de una entrega parcial.
+  INVOICING_RETURN_NOTE_001: {
+    code: 'INVOICING_RETURN_NOTE_001',
+    httpStatus: 409,
+    devMessage: 'Esta devolución ya se resolvió. Actualiza la pantalla para ver cómo quedó.',
+  },
+  INVOICING_RETURN_NOTE_002: {
+    code: 'INVOICING_RETURN_NOTE_002',
+    httpStatus: 409,
+    devMessage:
+      'Estos productos ya se están reponiendo al cliente. Anula primero la reposición para hacer la nota crédito.',
+  },
+  INVOICING_RETURN_NOTE_003: {
+    code: 'INVOICING_RETURN_NOTE_003',
+    httpStatus: 409,
+    devMessage:
+      'La nota crédito de la entrega parcial ya incluye productos de este reembolso. No necesita otra nota.',
+  },
   INVOICING_REFUND_UNCONFIRMED_001: {
     code: 'INVOICING_REFUND_UNCONFIRMED_001',
     httpStatus: 409,

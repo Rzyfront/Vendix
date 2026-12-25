@@ -80,7 +80,10 @@ const partialStops = (order: OrderRouteReturns) =>
   (order.dispatch_notes ?? []).flatMap((note) => note.dispatch_route_stops ?? []);
 
 /** Las devoluciones viejas no guardaban la línea: vale el producto si es único. */
-function orderLineOf(item: ReturnedItem, lines: ReadonlyArray<OrderLineRef>): number | null {
+export function orderLineOf(
+  item: Pick<ReturnedItem, 'sales_order_item_id' | 'product_id' | 'product_variant_id'>,
+  lines: ReadonlyArray<OrderLineRef>,
+): number | null {
   if (item.sales_order_item_id != null) return item.sales_order_item_id;
   const same = lines.filter(
     (line) =>
@@ -195,7 +198,7 @@ export async function loadRouteReturnedUnits(
 }
 
 /** Devoluciones cuya mercancía se volvió a enviar (remisión u orden nueva). */
-async function replacedReturnIds(
+export async function replacedReturnIds(
   db: ReturnsReader,
   store_id: number,
   return_ids: number[],

@@ -1928,6 +1928,12 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Otra nota crédito ya incluye este reembolso. Si falta una parte, crea la nota desde la factura.',
   INVOICING_NOTE_REFUND_004:
     'La nota no tiene ningún producto de ese reembolso. Desmárcalo o agrega esos productos a la nota.',
+  INVOICING_RETURN_NOTE_001:
+    'Esta devolución ya se resolvió. Actualiza la pantalla para ver cómo quedó.',
+  INVOICING_RETURN_NOTE_002:
+    'Estos productos ya se están reponiendo al cliente. Anula primero la reposición para hacer la nota crédito.',
+  INVOICING_RETURN_NOTE_003:
+    'La nota crédito de la entrega parcial ya incluye productos de este reembolso. No necesita otra nota.',
   INVOICING_REFUND_UNCONFIRMED_001:
     'La pasarela todavía no confirma este reembolso, así que aún no se puede crear su nota crédito. Cuando lo confirme, o lo resuelvas en la orden, vuelve a intentarlo.',
   INVOICING_NOTE_LIMIT_001:

@@ -102,6 +102,7 @@ export type ReturnReplacementBlockCode =
   | 'collected_delivered_only'
   | 'return_not_active'
   | 'already_replaced'
+  | 'credited'
   | 'no_original_order';
 
 export type ReturnReplacementRole = 'original' | 'return' | 'replacement';
@@ -147,6 +148,7 @@ export const RETURN_REPLACEMENT_MESSAGES: Record<
   return_not_active:
     'La devolución está anulada o en borrador: no se puede reusar para la reposición.',
   already_replaced: 'Esta devolución ya tiene un envío de reposición.',
+  credited: 'Estos productos ya se descontaron de la factura con una nota crédito.',
   no_original_order:
     'La remisión original no pertenece a una orden: elija otro destino para la reposición.',
 };
@@ -170,6 +172,8 @@ export interface ReturnReplacementRuleInput {
   active_replacement: ReturnReplacementNoteRef | null;
   /** Non-cancelled sales order already created as the replacement. */
   active_replacement_order?: ReturnReplacementOrderRef | null;
+  /** QUI-1383: a live credit note already took these units off the invoice. */
+  credited?: boolean;
 }
 
 /**
@@ -198,6 +202,7 @@ export function evaluateReturnReplacement(
   if (input.active_replacement || input.active_replacement_order) {
     return block('already_replaced');
   }
+  if (input.credited) return block('credited');
   return { can_create: true, blocked_reason: null };
 }
 
@@ -225,6 +230,8 @@ export function evaluateReplacementDestinations(
     free.blocked_reason === 'collected_delivered_only'
       ? evaluateReturnReplacement({
           ...input,
+          // A new sale is charged and billed on its own: the note is not in the way.
+          credited: false,
           origin_stop: input.origin_stop
             ? { ...input.origin_stop, partial_collection_mode: 'full' }
             : null,

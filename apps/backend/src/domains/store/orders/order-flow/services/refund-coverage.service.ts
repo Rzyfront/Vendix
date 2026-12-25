@@ -10,6 +10,7 @@ import {
   buildRefundCoverageLedger,
   REFUND_LEDGER_STATES,
 } from './refund-calculation.service';
+import { returnNoteOfRefund } from '../../../invoicing/credit-notes/undelivered-return.util';
 import { awaitsGatewayConfirmation } from '../../../payments/utils/gateway-refund-claim.util';
 
 /**
@@ -351,7 +352,15 @@ export class RefundCoverageService {
       { refunded_qty: 0, refunded_amount: 0, nc_covered_qty: 0, nc_covered_amount: 0 },
     );
 
-    const pending = fe ? await this.resolvePendingRefunds(refunds, fiscal) : [];
+    const uncovered = fe ? await this.resolvePendingRefunds(refunds, fiscal) : [];
+    // QUI-1383: the note of a partial delivery covers the refund of its units
+    // also while it is a draft, when it does not discount from the invoice yet.
+    const pending: PendingRefund[] = [];
+    for (const row of uncovered) {
+      const refund = refunds.find((item) => item.id === row.refund_id)!;
+      const note = await returnNoteOfRefund(this.prisma, { ...refund, order_id });
+      if (!note?.whole) pending.push(row);
+    }
     const fe_notice = fe ? this.buildFeNotice(fe, pending) : null;
 
     return {

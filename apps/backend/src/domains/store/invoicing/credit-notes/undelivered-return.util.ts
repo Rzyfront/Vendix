@@ -1,0 +1,631 @@
+import { Prisma } from '@prisma/client';
+import type { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import {
+  orderLineOf,
+  replacedReturnIds,
+} from '../../dispatch-routes/utils/route-returned-units.util';
+import { VOID_REFUND_STATES } from '../utils/order-kept-lines.util';
+import { CreditNoteBalanceService } from './credit-note-balance.service';
+import type { CreateInvoiceNoteItemDto } from './dto/create-invoice-note-item.dto';
+import { isDianUnitCode } from '../providers/dian-direct/constants/dian-unit-codes';
+
+/**
+ * QUI-1383 — lo que volvió de una entrega parcial y la factura sí cobró.
+ *
+ * Una devolución queda por decidir cuando la ruta ya cerró, la orden tiene una
+ * factura de venta viva que cobró esas unidades y ninguna nota las descontó.
+ */
+
+/** Facturas de venta que admiten nota crédito, desde que tienen número. */
+export const BILLED_SALE_WHERE = {
+  invoice_type: { in: ['sales_invoice', 'export_invoice'] },
+  status: { in: ['validated', 'sent', 'accepted'] },
+} satisfies Prisma.invoicesWhereInput;
+
+/**
+ * Nota que todavía responde por la devolución. Una rechazada por la DIAN se puede
+ * corregir y reenviar: solo anularla (o borrar el borrador) deja decidir otra vez.
+ */
+export const OPEN_RETURN_NOTE_WHERE = {
+  status: { notIn: ['cancelled', 'voided'] },
+} satisfies Prisma.invoicesWhereInput;
+
+const STOP_SELECT = {
+  id: true,
+  settled_at: true,
+  partial_collection_mode: true,
+  route: { select: { id: true, route_number: true } },
+  dispatch_note: {
+    select: { id: true, dispatch_number: true, order_id: true, invoice_id: true },
+  },
+  return_dispatch_note: {
+    select: {
+      id: true,
+      dispatch_number: true,
+      status: true,
+      dispatch_note_items: {
+        orderBy: { id: 'asc' },
+        select: {
+          sales_order_item_id: true,
+          product_id: true,
+          product_variant_id: true,
+          dispatched_quantity: true,
+          product: { select: { name: true } },
+        },
+      },
+      return_resolution: {
+        select: { decision: true, credit_note_id: true, debt_applied_amount: true },
+      },
+    },
+  },
+} satisfies Prisma.dispatch_route_stopsSelect;
+
+type StopRow = Prisma.dispatch_route_stopsGetPayload<{ select: typeof STOP_SELECT }>;
+
+export interface PlanOrderLine {
+  id: number;
+  product_id: number | null;
+  product_variant_id: number | null;
+  product_name: string | null;
+}
+
+export interface PlanInvoice {
+  id: number;
+  created_at: Date | null;
+  items: ReadonlyArray<{
+    id: number;
+    product_id: number | null;
+    product_variant_id: number | null;
+    description: string | null;
+    source_order_item_id: number | null;
+    /** Unidades que la factura todavía admite en una nota. */
+    available: number;
+  }>;
+  /** Notas que ya descuentan de esta factura y no son de una devolución de ruta. */
+  credits: ReadonlyArray<{
+    created_at: Date | null;
+    /** Corrige un reembolso, no una corrección hecha a mano. */
+    of_refund: boolean;
+    lines: ReadonlyMap<number, number>;
+  }>;
+}
+
+export interface PlanReturn {
+  id: number;
+  /** «Recaudar solo lo entregado»: lo que volvió nunca se cobró. */
+  uncollected: boolean;
+  settled_at: Date | null;
+  /** Factura propia de la remisión, si la tiene. */
+  invoice_id: number | null;
+  items: ReadonlyArray<{
+    sales_order_item_id: number | null;
+    product_id: number;
+    product_variant_id: number | null;
+    dispatched_quantity: number;
+  }>;
+}
+
+export interface UndeliveredPlan {
+  invoice_id: number;
+  lines: Array<{ source_invoice_item_id: number; quantity: number }>;
+}
+
+const units = (value: number): number => Math.round(value * 10_000) / 10_000;
+const isBefore = (a: Date | null | undefined, b: Date | null | undefined): boolean =>
+  !!a && !!b && a < b;
+
+/**
+ * Qué líneas de qué factura descuenta cada devolución. Reglas:
+ *
+ *  - Una factura hecha después de una ruta cobrada «solo lo entregado» ya salió
+ *    sin esas unidades.
+ *  - Con todo cobrado, un reembolso cubre primero lo que volvió por la ruta (la
+ *    misma convención de `unitsBackByRoute`): si es anterior a la factura, ella
+ *    ya salió sin esas unidades; si tiene nota crédito, ya están descontadas.
+ *  - Una nota hecha a mano después de la entrega también las descuenta.
+ */
+export function planUndeliveredReturns(input: {
+  order_lines: ReadonlyArray<PlanOrderLine>;
+  refunds: ReadonlyArray<{
+    created_at: Date | null;
+    items: ReadonlyArray<{ order_item_id: number; quantity: number }>;
+  }>;
+  invoices: ReadonlyArray<PlanInvoice>;
+  /** Las que siguen sin nota propia, de la más antigua a la más nueva. */
+  returns: ReadonlyArray<PlanReturn>;
+}): Map<number, UndeliveredPlan> {
+  const result = new Map<number, UndeliveredPlan>();
+  const available = new Map<number, number>();
+  for (const item of input.invoices.flatMap((invoice) => invoice.items)) {
+    available.set(item.id, item.available);
+  }
+  /** Lo que otra devolución ya tomó de un mismo crédito o reembolso. */
+  const used = new Map<string, number>();
+
+  for (const ret of input.returns) {
+    const own = input.invoices.filter((invoice) => invoice.id === ret.invoice_id);
+    const candidates = (own.length ? own : input.invoices).filter(
+      (invoice) => !(ret.uncollected && isBefore(ret.settled_at, invoice.created_at)),
+    );
+    let best: { plan: UndeliveredPlan; total: number; used: Map<string, number> } | null = null;
+
+    for (const invoice of candidates) {
+      const spent = new Map<string, number>();
+      const taken = new Map<number, number>();
+      /** Descuenta hasta `wanted` de una bolsa compartida. */
+      const absorb = (key: string, size: number, wanted: number): number => {
+        const free = size - (used.get(key) ?? 0) - (spent.get(key) ?? 0);
+        const amount = Math.max(0, Math.min(free, wanted));
+        if (amount > 0) spent.set(key, (spent.get(key) ?? 0) + amount);
+        return amount;
+      };
+
+      for (const item of ret.items) {
+        const line_id = orderLineOf(item, input.order_lines);
+        const line = input.order_lines.find((row) => row.id === line_id);
+        let left = Number(item.dispatched_quantity);
+        if (!ret.uncollected && line_id != null) {
+          const refunded = input.refunds
+            .filter((refund) => isBefore(refund.created_at, invoice.created_at))
+            .flatMap((refund) => refund.items)
+            .filter((row) => row.order_item_id === line_id)
+            .reduce((sum, row) => sum + Number(row.quantity), 0);
+          left -= absorb(`refund:${invoice.id}:${line_id}`, refunded, left);
+        }
+        const matches = invoice.items.filter((row) =>
+          row.source_order_item_id != null
+            ? row.source_order_item_id === line_id
+            : row.product_id != null
+              ? row.product_id === item.product_id &&
+                (row.product_variant_id == null ||
+                  row.product_variant_id === (item.product_variant_id ?? null))
+              : !!line?.product_name &&
+                (row.description ?? '').trim() === line.product_name.trim(),
+        );
+        // El mismo producto en varias líneas (otro precio): la factura las copia
+        // en el mismo orden.
+        const twins = input.order_lines.filter(
+          (row) =>
+            row.product_id === item.product_id &&
+            (row.product_variant_id ?? null) === (item.product_variant_id ?? null),
+        );
+        const billed =
+          twins.length > 1 && twins.length === matches.length
+            ? matches.filter((_, index) => twins[index].id === line_id)
+            : matches;
+        for (const row of billed) {
+          const credited = invoice.credits
+            .filter(
+              (note) =>
+                !isBefore(note.created_at, ret.settled_at) &&
+                !(ret.uncollected && note.of_refund),
+            )
+            .reduce((sum, note) => sum + (note.lines.get(row.id) ?? 0), 0);
+          left -= absorb(`credit:${row.id}`, credited, left);
+        }
+        for (const row of billed) {
+          const free = (available.get(row.id) ?? 0) - (taken.get(row.id) ?? 0);
+          const amount = units(Math.max(0, Math.min(free, left)));
+          if (amount <= 0) continue;
+          taken.set(row.id, units((taken.get(row.id) ?? 0) + amount));
+          left -= amount;
+        }
+      }
+
+      const total = [...taken.values()].reduce((sum, quantity) => sum + quantity, 0);
+      if (total <= 0 && best) continue;
+      if (!best || total > best.total) {
+        best = {
+          total,
+          used: spent,
+          plan: {
+            invoice_id: invoice.id,
+            lines: [...taken].map(([source_invoice_item_id, quantity]) => ({
+              source_invoice_item_id,
+              quantity,
+            })),
+          },
+        };
+      }
+    }
+
+    if (!best) continue;
+    for (const [key, amount] of best.used) used.set(key, (used.get(key) ?? 0) + amount);
+    if (best.total <= 0) continue;
+    for (const line of best.plan.lines) {
+      available.set(
+        line.source_invoice_item_id,
+        (available.get(line.source_invoice_item_id) ?? 0) - line.quantity,
+      );
+    }
+    result.set(ret.id, best.plan);
+  }
+  return result;
+}
+
+export interface UndeliveredReturn {
+  id: number;
+  dispatch_number: string;
+  status: string;
+  uncollected: boolean;
+  settled_at: Date | null;
+  route: { id: number; route_number: string };
+  /** Remisión original. */
+  dispatch_note: { id: number; dispatch_number: string };
+  order_id: number;
+  items: Array<{ order_item_id: number | null; product_name: string; quantity: number }>;
+  decision: string | null;
+  debt_applied_amount: Prisma.Decimal | null;
+  /** Nota viva que la corrige. */
+  credit_note: {
+    id: number;
+    invoice_number: string;
+    status: string;
+    total_amount: Prisma.Decimal;
+    related_invoice_id: number | null;
+  } | null;
+  /** Ya se le envió otra vez al cliente sin cobrarlo (o va en camino). */
+  replaced: boolean;
+  /** Lo que falta descontar de la factura; `null` = nada que decidir. */
+  proposal: {
+    invoice: { id: number; invoice_number: string; status: string };
+    items: CreateInvoiceNoteItemDto[];
+  } | null;
+}
+
+/** Devoluciones de ruta de unas órdenes, con lo que cada una le debe a la factura. */
+export async function loadUndeliveredReturns(
+  prisma: StorePrismaService,
+  balance: Pick<CreditNoteBalanceService, 'credited'>,
+  input: { store_id: number; order_ids: readonly number[] },
+): Promise<UndeliveredReturn[]> {
+  const { store_id } = input;
+  if (input.order_ids.length === 0) return [];
+  const stops = await prisma.dispatch_route_stops.findMany({
+    where: {
+      result: 'partial',
+      route: { store_id, status: 'closed' },
+      dispatch_note: { store_id, order_id: { in: [...input.order_ids] } },
+      return_dispatch_note: { store_id, status: { in: ['confirmed', 'received'] } },
+    },
+    orderBy: [{ settled_at: 'asc' }, { id: 'asc' }],
+    select: STOP_SELECT,
+  });
+  if (stops.length === 0) return [];
+
+  const order_ids = [...new Set(stops.map((stop) => stop.dispatch_note.order_id!))];
+  const linked_ids = stops.flatMap(
+    (stop) => stop.return_dispatch_note?.return_resolution?.credit_note_id ?? [],
+  );
+  const [orders, invoices, linked] = await Promise.all([
+    prisma.orders.findMany({
+      where: { id: { in: order_ids }, store_id, state: { notIn: ['cancelled', 'refunded'] } },
+      select: {
+        id: true,
+        order_items: {
+          orderBy: { id: 'asc' },
+          select: { id: true, product_id: true, product_variant_id: true, product_name: true },
+        },
+        refunds: {
+          where: { state: { notIn: [...VOID_REFUND_STATES] } },
+          select: {
+            created_at: true,
+            refund_items: { select: { order_item_id: true, quantity: true } },
+          },
+        },
+      },
+    }),
+    prisma.invoices.findMany({
+      where: {
+        store_id,
+        AND: [
+          BILLED_SALE_WHERE,
+          {
+            OR: [
+              { order_id: { in: order_ids } },
+              { id: { in: stops.flatMap((stop) => stop.dispatch_note.invoice_id ?? []) } },
+            ],
+          },
+        ],
+      },
+      orderBy: { id: 'desc' },
+      select: {
+        id: true,
+        order_id: true,
+        invoice_number: true,
+        status: true,
+        created_at: true,
+        invoice_items: {
+          orderBy: { id: 'asc' },
+          select: {
+            id: true,
+            product_id: true,
+            product_variant_id: true,
+            description: true,
+            quantity: true,
+            unit_price: true,
+            total_amount: true,
+            unit_code: true,
+            financial_source_line: { select: { source_order_item_id: true, kind: true } },
+          },
+        },
+      },
+    }),
+    linked_ids.length
+      ? prisma.invoices.findMany({
+          where: {
+            id: { in: linked_ids },
+            invoice_type: 'credit_note',
+            ...OPEN_RETURN_NOTE_WHERE,
+          },
+          select: {
+            id: true,
+            invoice_number: true,
+            status: true,
+            total_amount: true,
+            related_invoice_id: true,
+          },
+        })
+      : Promise.resolve([]),
+  ]);
+
+  const replaced = await replacedReturnIds(
+    prisma,
+    store_id,
+    stops
+      .filter((stop) => stop.partial_collection_mode !== 'delivered_only')
+      .map((stop) => stop.return_dispatch_note!.id),
+  );
+
+  const plan_invoices = new Map<number, PlanInvoice>();
+  for (const invoice of invoices) {
+    plan_invoices.set(
+      invoice.id,
+      await readPlanInvoice(prisma, balance, invoice, new Set(linked_ids)),
+    );
+  }
+
+  const noteOf = (stop: StopRow) =>
+    linked.find((note) => note.id === stop.return_dispatch_note!.return_resolution?.credit_note_id) ??
+    null;
+  const rows: UndeliveredReturn[] = [];
+  for (const order of orders) {
+    const own_stops = stops.filter((stop) => stop.dispatch_note.order_id === order.id);
+    const order_invoices = invoices.filter(
+      (invoice) =>
+        invoice.order_id === order.id ||
+        own_stops.some((stop) => stop.dispatch_note.invoice_id === invoice.id),
+    );
+    const plans = planUndeliveredReturns({
+      order_lines: order.order_items,
+      refunds: order.refunds.map((refund) => ({
+        created_at: refund.created_at,
+        items: refund.refund_items,
+      })),
+      invoices: order_invoices.map((invoice) => plan_invoices.get(invoice.id)!),
+      returns: own_stops
+        .filter((stop) => !noteOf(stop) && !replaced.has(stop.return_dispatch_note!.id))
+        .map((stop) => ({
+          id: stop.return_dispatch_note!.id,
+          uncollected: stop.partial_collection_mode === 'delivered_only',
+          settled_at: stop.settled_at,
+          invoice_id: stop.dispatch_note.invoice_id,
+          items: stop.return_dispatch_note!.dispatch_note_items,
+        })),
+    });
+    for (const stop of own_stops) {
+      const ret = stop.return_dispatch_note!;
+      const plan = plans.get(ret.id);
+      const invoice = plan && order_invoices.find((row) => row.id === plan.invoice_id);
+      rows.push({
+        id: ret.id,
+        dispatch_number: ret.dispatch_number,
+        status: ret.status,
+        uncollected: stop.partial_collection_mode === 'delivered_only',
+        settled_at: stop.settled_at,
+        route: stop.route,
+        dispatch_note: {
+          id: stop.dispatch_note.id,
+          dispatch_number: stop.dispatch_note.dispatch_number,
+        },
+        order_id: order.id,
+        items: ret.dispatch_note_items.map((item) => {
+          const order_item_id = orderLineOf(item, order.order_items);
+          const line = order.order_items.find((row) => row.id === order_item_id);
+          return {
+            order_item_id,
+            product_name: line?.product_name ?? item.product.name,
+            quantity: Number(item.dispatched_quantity),
+          };
+        }),
+        decision: ret.return_resolution?.decision ?? null,
+        debt_applied_amount: ret.return_resolution?.debt_applied_amount ?? null,
+        credit_note: noteOf(stop),
+        replaced: replaced.has(ret.id),
+        proposal:
+          plan && invoice
+            ? {
+                invoice: {
+                  id: invoice.id,
+                  invoice_number: invoice.invoice_number,
+                  status: invoice.status,
+                },
+                items: plan.lines.map((line) => {
+                  const source = invoice.invoice_items.find(
+                    (item) => item.id === line.source_invoice_item_id,
+                  )!;
+                  const unit_code = source.unit_code?.trim();
+                  return {
+                    source_invoice_item_id: source.id,
+                    quantity: line.quantity,
+                    unit_price: Number(source.unit_price),
+                    ...(unit_code && isDianUnitCode(unit_code) ? { unit_code } : {}),
+                  };
+                }),
+              }
+            : null,
+      });
+    }
+  }
+  return rows;
+}
+
+async function readPlanInvoice(
+  prisma: StorePrismaService,
+  balance: Pick<CreditNoteBalanceService, 'credited'>,
+  invoice: {
+    id: number;
+    status: string;
+    created_at: Date | null;
+    invoice_items: ReadonlyArray<{
+      id: number;
+      product_id: number | null;
+      product_variant_id: number | null;
+      description: string | null;
+      quantity: unknown;
+      total_amount: unknown;
+      financial_source_line: { source_order_item_id: number | null; kind: string } | null;
+    }>;
+  },
+  linked_ids: ReadonlySet<number>,
+): Promise<PlanInvoice> {
+  // Antes de que la DIAN la acepte no hay notas: su saldo es lo facturado.
+  const credited = invoice.status === 'accepted' ? await balance.credited(invoice.id) : null;
+  const notes = (credited?.notes ?? []).filter((note) => !linked_ids.has(note.credit_note_id));
+  const dates = notes.length
+    ? await prisma.invoices.findMany({
+        where: { id: { in: notes.map((note) => note.credit_note_id) } },
+        select: { id: true, created_at: true },
+      })
+    : [];
+  return {
+    id: invoice.id,
+    created_at: invoice.created_at,
+    items: invoice.invoice_items
+      .filter(
+        (item) => item.financial_source_line?.kind !== 'shipping' && Number(item.total_amount) > 0,
+      )
+      .map((item) => {
+        const line = credited?.lines.get(item.id);
+        return {
+          id: item.id,
+          product_id: item.product_id,
+          product_variant_id: item.product_variant_id,
+          description: item.description,
+          source_order_item_id: item.financial_source_line?.source_order_item_id ?? null,
+          available: line
+            ? line.invoiced_quantity.minus(line.credited_quantity).toNumber()
+            : Number(item.quantity),
+        };
+      }),
+    credits: notes.map((note) => ({
+      created_at: dates.find((row) => row.id === note.credit_note_id)?.created_at ?? null,
+      of_refund:
+        note.refund_id != null || [...(note.refund_answers?.values() ?? [])].some(Boolean),
+      lines: new Map([...note.lines].map(([id, line]) => [id, line.quantity.toNumber()])),
+    })),
+  };
+}
+
+/** ¿Lo que volvió ya se le envió otra vez al cliente, sin cobrarlo? */
+export async function hasFreeReplacement(
+  db: Parameters<typeof replacedReturnIds>[0],
+  store_id: number,
+  ret: { id: number; uncollected: boolean },
+): Promise<boolean> {
+  // Lo no cobrado solo sale en una venta nueva, que se cobra y factura aparte.
+  if (ret.uncollected) return false;
+  return (await replacedReturnIds(db, store_id, [ret.id])).has(ret.id);
+}
+
+/**
+ * Nota de una devolución de ruta que ya descuenta (o va a descontar) unidades de
+ * este reembolso. El reembolso cubre primero lo que volvió por la ruta, así que
+ * una nota guiada por él las descontaría dos veces. `whole` = lo cubre todo.
+ */
+export async function returnNoteOfRefund(
+  prisma: StorePrismaService,
+  refund: {
+    id: number;
+    order_id: number;
+    refund_items: ReadonlyArray<{ order_item_id: number; quantity: unknown }>;
+  },
+): Promise<{ id: number; invoice_number: string; status: string; whole: boolean } | null> {
+  const rows = refund.refund_items.filter((row) => Number(row.quantity) > 0);
+  if (rows.length === 0) return null;
+  const stops = await prisma.dispatch_route_stops.findMany({
+    where: {
+      result: 'partial',
+      partial_collection_mode: { not: 'delivered_only' },
+      dispatch_note: { order_id: refund.order_id },
+      return_dispatch_note: {
+        return_resolution: {
+          is: {
+            credit_note: {
+              is: {
+                ...OPEN_RETURN_NOTE_WHERE,
+                // La persona dijo que este reembolso es otra devolución.
+                refund_answers: { none: { refund_id: refund.id, is_included: false } },
+              },
+            },
+          },
+        },
+      },
+    },
+    select: {
+      return_dispatch_note: {
+        select: {
+          dispatch_note_items: {
+            select: {
+              sales_order_item_id: true,
+              product_id: true,
+              product_variant_id: true,
+              dispatched_quantity: true,
+            },
+          },
+          return_resolution: {
+            select: { credit_note: { select: { id: true, invoice_number: true, status: true } } },
+          },
+        },
+      },
+    },
+  });
+  if (stops.length === 0) return null;
+  const [lines, earlier] = await Promise.all([
+    prisma.order_items.findMany({
+      where: { order_id: refund.order_id },
+      select: { id: true, product_id: true, product_variant_id: true },
+    }),
+    prisma.refunds
+      .findMany({
+        where: {
+          order_id: refund.order_id,
+          id: { lt: refund.id },
+          state: { notIn: [...VOID_REFUND_STATES] },
+        },
+        select: { refund_items: { select: { order_item_id: true, quantity: true } } },
+      })
+      .then((list) => list.flatMap((row) => row.refund_items)),
+  ]);
+  const sum = (list: ReadonlyArray<{ order_item_id: number; quantity: unknown }>, id: number) =>
+    list
+      .filter((row) => row.order_item_id === id)
+      .reduce((total, row) => total + Number(row.quantity), 0);
+  let note: { id: number; invoice_number: string; status: string } | null = null;
+  let whole = true;
+  for (const line_id of new Set(rows.map((row) => row.order_item_id))) {
+    let noted = 0;
+    let holder: typeof note = null;
+    for (const stop of stops) {
+      for (const item of stop.return_dispatch_note?.dispatch_note_items ?? []) {
+        if (orderLineOf(item, lines) !== line_id) continue;
+        noted += Number(item.dispatched_quantity);
+        holder ??= stop.return_dispatch_note!.return_resolution!.credit_note;
+      }
+    }
+    const free = noted - sum(earlier, line_id);
+    if (free > 0) note ??= holder;
+    if (free < sum(rows, line_id)) whole = false;
+  }
+  return note ? { ...note, whole } : null;
+}

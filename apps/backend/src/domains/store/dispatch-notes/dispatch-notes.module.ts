@@ -89,6 +89,8 @@ import { ReturnReplacementService } from './return-replacement.service';
     // the regular flow. DispatchRoutesModule imports this module (acyclic).
     DispatchNumberGenerator,
     DispatchNoteFlowService,
+    // QUI-1383: las devoluciones por resolver muestran su reposición.
+    ReturnReplacementService,
     // ADR-15 §4 — se re-exporta el módulo hoja, no el proveedor suelto: quien
     // importe `DispatchNotesModule` sigue viendo `DispatchNotePdfService` sin
     // que exista una segunda declaración del servicio.
