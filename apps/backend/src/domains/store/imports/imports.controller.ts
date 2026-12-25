@@ -123,6 +123,8 @@ export class ImportsController {
     const view = await this.runs.create({
       context: dto.context ? { module: dto.context.module, movement: dto.context.movement } : undefined,
       origin: 'ui',
+      // The files come after: the page asks for `POST :public_id/analyze` once they are stored.
+      analyze: false,
     });
     return this.responseService.success(view, 'Importación creada');
   }

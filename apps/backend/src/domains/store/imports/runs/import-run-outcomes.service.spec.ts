@@ -71,8 +71,9 @@ function build(run: Record<string, any> = {}, repeated: string[] = []) {
   const finished: any[] = [];
   events.on(IMPORT_RUN_FINISHED_EVENT, (e) => finished.push(e));
   const redis = new FakeRedis();
-  const service = new ImportRunOutcomesService(prisma as any, dispatcher as any, events, redis as any);
-  return { service, dispatcher, finished, redis, row, db };
+  const aiLane = { removeResume: jest.fn(async () => true) };
+  const service = new ImportRunOutcomesService(prisma as any, dispatcher as any, events, redis as any, aiLane as any);
+  return { service, aiLane, dispatcher, finished, redis, row, db };
 }
 
 const move = (over: Partial<ImportRunMove>): ImportRunMove => ({
@@ -113,6 +114,27 @@ describe('ImportRunOutcomesService (u2-07)', () => {
     ]);
     expect(importNeedsReviewText(4, 'ai_quota').body).toBe('La lectura con IA de tu importación se pausó');
     expect(importNeedsReviewText(4, 'subscription_state').body).toBe('La lectura con IA de tu importación se pausó');
+  });
+
+  it('descartar o vencer una pausa por saldo de IA quita el job de reanudación programada de esa pausa (§13.3, u4-05)', async () => {
+    const paused = { status: 'needs_input', needs_input_reason: 'ai_quota' } as const;
+    for (const status of ['cancelled', 'expired'] as const) {
+      const { service, aiLane } = build({ ai_pause_seq: 2 });
+      await service.afterMove(move({ from: paused, to: { status } }));
+      expect(aiLane.removeResume.mock.calls).toEqual([[PUBLIC_ID, 2]]);
+    }
+    // Other motives have no scheduled resume; resuming removes its own.
+    const { service, aiLane } = build({ ai_pause_seq: 2 });
+    await service.afterMove(move({ from: { status: 'needs_input', needs_input_reason: 'decisions' }, to: { status: 'cancelled' } }));
+    await service.afterMove(move({ from: paused, to: { status: 'analyzing' } }));
+    expect(aiLane.removeResume).not.toHaveBeenCalled();
+  });
+
+  it('si la cola no deja quitar ese job, el resto del cierre sigue igual (la barrera del job lo detiene)', async () => {
+    const { service, aiLane, finished } = build({ ai_pause_seq: 1 });
+    aiLane.removeResume.mockRejectedValue(new Error('redis'));
+    await service.afterMove(move({ from: { status: 'needs_input', needs_input_reason: 'ai_quota' }, to: { status: 'cancelled' } }));
+    expect(finished).toHaveLength(1);
   });
 
   it('salir de applying: una llamada a notify import_completed con user_ids = [created_by], ninguna a otro usuario', async () => {

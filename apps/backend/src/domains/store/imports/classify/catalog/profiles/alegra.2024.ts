@@ -31,7 +31,7 @@ export const ALEGRA_2024: SourceProfileDefinition = {
         { header: 'Responsabilidad tributaria', semantic: 'text' },
         { header: 'Correo', field: 'email', semantic: 'email' },
         { header: 'Teléfono 1', field: 'phone', semantic: 'phone' },
-        { header: 'Celular', semantic: 'phone' },
+        { header: 'Celular', semantic: 'phone', stands_in_for: 'Teléfono 1' },
         { header: 'Dirección', field: 'address_line_1', semantic: 'address' },
         { header: 'Municipio', field: 'city', semantic: 'city' },
         { header: 'Departamento', field: 'state', semantic: 'text' },

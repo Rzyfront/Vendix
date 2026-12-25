@@ -41,6 +41,7 @@ import { IMPORT_DOCUMENT_EXTRACT_APP_KEY } from '../../ai/import-ai.constants';
 import { ValueMasker } from '../../classify/masker';
 import { CascadeTargetCatalog } from '../../classify/cascade/target-catalog';
 import {
+  IMPORT_AI_FINAL_SOURCE_FAILURES,
   ImportAiLaneReader,
   type ImportAiLaneReadContext,
   type ImportAiLaneReadResult,
@@ -230,7 +231,7 @@ export const IMPORT_AI_FORMAT_UNSUPPORTED_MESSAGE =
   'Este tipo de archivo no se puede leer con IA. Puedes escribirlo a mano.';
 
 /** Source failures that a new acceptance would only repeat (not planned again). */
-const FINAL_SOURCE_FAILURES: ReadonlySet<string> = new Set(['heic_unsupported', 'format_unsupported']);
+const FINAL_SOURCE_FAILURES = IMPORT_AI_FINAL_SOURCE_FAILURES;
 
 /** Format classes read as free text (E2m): pasted text, .txt, Word paragraphs and free JSON. */
 const FREE_TEXT_FORMAT_CLASSES: ReadonlySet<string> = new Set(['text', 'json']);
@@ -834,6 +835,9 @@ class ReadJob {
   private async checkpoint(): Promise<void> {
     if (this.ctx.signal.aborted) throw new StopReading({ outcome: 'paused' });
     if (await this.ctx.isCancelled()) throw new StopReading({ outcome: 'read' });
+    // The 15-minute deadline (u4-05) aborts in that check: batches that keep
+    // failing save nothing, so no report would ever cut them.
+    if (this.ctx.signal.aborted) throw new StopReading({ outcome: 'paused' });
   }
 
   /** Reads one item; returns the items it splits into (truncated). */

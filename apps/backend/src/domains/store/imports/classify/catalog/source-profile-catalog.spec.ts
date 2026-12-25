@@ -375,6 +375,13 @@ describe('perfil Alegra', () => {
     expect(r.cell('Correo', 1).value).toBe('ventas@escuadra.example');
   });
 
+  it('Terceros con «Teléfono 1» vacío: el teléfono sale de «Celular»', () => {
+    const [headers, ...rows] = ALEGRA_THIRD_PARTIES.rows;
+    const at = headers.indexOf('Teléfono 1');
+    const r = classify({ ...ALEGRA_THIRD_PARTIES, rows: [headers, ...rows.map((cells) => cells.map((c, i) => (i === at ? '' : c)))] });
+    expect(r.fields).toMatchObject({ 'Teléfono 1': IMPORT_IGNORE_COLUMN, Celular: 'phone' });
+  });
+
   it('Contactos con «Tipo de contacto»: van a clientes y la columna de tipo no se importa (decisión documentada)', () => {
     const r = expectRecognised(ALEGRA_CONTACTS_WITH_TYPE, 'customers');
     expect(r.fields['Tipo de contacto']).toBe(IMPORT_IGNORE_COLUMN);

@@ -17,7 +17,7 @@ import type {
   MovementKind,
 } from '../../contracts/imports-contract';
 import { UBL_DERIVED_TARGET, UBL_HEADERS } from '../../extract/tabular/xml.extractor';
-import type { NormalizedColumn, NormalizedRow } from '../../normalize/normalize.types';
+import type { NormalizedColumn, NormalizedRow, NormalizedTable } from '../../normalize/normalize.types';
 import type { CascadeFormatOp, CascadeTableInput } from './cascade.types';
 import {
   formatSignature,
@@ -35,7 +35,7 @@ import {
   type HistoryEvidence,
   type SignatureKind,
 } from './signatures';
-import type { ImportSourceProfileRegistry, SourceProfile } from './source-profiles';
+import type { ImportSourceProfileRegistry, SourceProfile, SourceProfileMatch } from './source-profiles';
 import {
   IMPORT_FORMAT_TARGETS,
   IMPORT_TARGET_SIGNAL_FIELDS,
@@ -214,6 +214,20 @@ function isVendixTemplate(spec: CascadeTargetSpec, columns: readonly NormalizedC
     spec.fields.flatMap((f) => [headerKey(f.label), headerKey(f.key.replace(/_/g, ' '))]),
   );
   return own.every((c) => labels.has(headerKey(c.header)));
+}
+
+/** Columns of the profile, with each stand-in («Celular») in the place of its column when that one is empty. */
+function withStandIns(match: SourceProfileMatch, table: Pick<NormalizedTable, 'columns' | 'rows'>): Map<number, string> {
+  const columns = new Map(match.columns);
+  const at = (header: string) => table.columns.find((c) => headerKey(c.header) === headerKey(header))?.index;
+  const empty = (index: number) => table.rows.every((row) => !row.cells[index]?.raw);
+  for (const [header, replaced] of Object.entries(match.sheet.stand_ins ?? {})) {
+    const [own, main] = [at(header), at(replaced)];
+    if (own === undefined || main === undefined || !empty(main) || empty(own)) continue;
+    columns.set(own, columns.get(main)!);
+    columns.set(main, IMPORT_IGNORE_COLUMN);
+  }
+  return columns;
 }
 
 function profileFormatOps(
@@ -450,7 +464,7 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
       // field for: R settles them as «No importar esta columna» (u2-12), so
       // a recognised export costs no K call and opens no «Elige tú» card.
       const known = new Set([...spec.fields.map((f) => f.key), IMPORT_IGNORE_COLUMN]);
-      const columns = new Map([...match.columns].filter(([, field]) => known.has(field)));
+      const columns = new Map([...withStandIns(match, table)].filter(([, field]) => known.has(field)));
       return {
         kind: 'target',
         target: spec.key,

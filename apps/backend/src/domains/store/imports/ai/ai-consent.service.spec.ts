@@ -577,7 +577,8 @@ describe('AiConsentService (u4-04, §7.2 E2e, §8.3, §8.4)', () => {
       expect(consent.available).toBe(0);
       expect(consent.percent_of_available).toBeNull();
       expect(consent.resets_at).toBe(resets);
-      expect(view.available_actions).toEqual(['buy_topup', 'skip_ai', 'manual_entry']);
+      // u4-05 (§8.4 punto 2): the renewal fits the draft → «Leer cuando vuelva tu saldo».
+      expect(view.available_actions).toEqual(['read_at_reset', 'buy_topup', 'skip_ai', 'manual_entry']);
       // all/range sin saldo → 409 y nada se encola.
       await expectError(asUser(AUTHOR, () => w.consent.read(run.public_id, { mode: 'all', revision: 3 })), 'IMPORT_AI_QUOTA_STILL_PAUSED');
       expect(w.queue.add).not.toHaveBeenCalled();

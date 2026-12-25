@@ -2,6 +2,16 @@ import { Injectable } from '@nestjs/common';
 import type { ImportAiConsent, StageProgress } from '../contracts/imports-contract';
 import type { ImportRunRow } from '../runs/import-run.view';
 
+/**
+ * Source failures (`error_detail.sources[].code`) that repeat the same way:
+ * the reader never plans those sources again, so a resume neither counts nor
+ * checks their pages (u4-05).
+ */
+export const IMPORT_AI_FINAL_SOURCE_FAILURES: ReadonlySet<string> = new Set([
+  'heic_unsupported',
+  'format_unsupported',
+]);
+
 /** What the AI lane hands the reader for one accepted run. */
 export interface ImportAiLaneReadContext {
   run: ImportRunRow;
