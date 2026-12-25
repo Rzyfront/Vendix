@@ -105,6 +105,7 @@ import {
 } from '../inventory/shared/services/stock-validator.service';
 import { SellableStockAllocator } from '../inventory/shared/services/sellable-stock-allocator.service';
 import { ShippingCalculatorService } from '../shipping/shipping-calculator.service';
+import { shippingQuoteItemsOf } from '../shipping/shipping-quote-items.util';
 import {
   resolveTierSnapshotsForItems,
   type TierSnapshot,
@@ -6037,27 +6038,31 @@ export class OrdersService {
                 ? Number(address.longitude)
                 : undefined,
           };
-          itemsForShippingCalc = dto.items
-            .filter((it): it is typeof it & { product_id: number } =>
-              typeof it.product_id === 'number',
-            )
-            .map((it) => ({
+          itemsForShippingCalc = dto.items.flatMap((it, index) =>
+            typeof it.product_id !== 'number' ? [] : [{
               product_id: it.product_id,
               quantity: Number(it.quantity || 0),
               // Round 3 MAJOR #7 — server-owned price. Trusting the client
               // `total_price` (or anything the operator typed in the editor)
               // lets a manipulated row bias the shipping calculator; here we
               // derive the price the shipping calculator needs from
-              // `final_unit_price × quantity` so the rate the server picks
+              // `final_unit_price × line units` (weight, or quantity over the
+              // price scale; same multiplier as the POS cart) so the rate the server picks
               // never depends on a client-supplied total. The original
               // `total_price` is still accepted by the rest of the editor
               // (recomputed server-side in step 11).
-              price:
+              price: roundMoney(
                 Number(it.final_unit_price ?? it.unit_price ?? 0) *
-                Number(it.quantity || 0),
+                  resolveLineUnits({
+                    quantity: it.quantity,
+                    weight: it.weight,
+                    price_unit_quantity: priceUnits.priceUnitByIndex[index],
+                  }),
+              ),
               weight: it.weight ? Number(it.weight) : undefined,
               product_type: (it as any).product_type,
-            }));
+            }],
+          );
         }
       }
 
@@ -8367,23 +8372,7 @@ export class OrdersService {
       orderForCalc?.addresses_orders_shipping_address_idToaddresses;
     if (!address || !address.country_code) return null;
 
-    const items = (orderForCalc?.order_items ?? []).map((it: any) => {
-      const lineTax = (it.order_item_taxes ?? []).reduce(
-        (sum: number, t: any) => sum + Number(t.tax_amount || 0),
-        0,
-      );
-      return {
-        product_id: it.product_id,
-        quantity: Number(it.quantity),
-        price: roundMoney(Number(it.total_price) + lineTax),
-        weight: it.weight
-          ? Number(it.weight)
-          : it.products?.weight
-            ? Number(it.products.weight) * Number(it.quantity)
-            : undefined,
-        product_type: it.products?.product_type || undefined,
-      };
-    });
+    const items = shippingQuoteItemsOf(orderForCalc?.order_items);
 
     try {
       return await this.shippingCalculatorService.calculateRates(

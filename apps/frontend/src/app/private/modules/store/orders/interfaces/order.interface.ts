@@ -806,6 +806,9 @@ export interface Address {
    */
   municipality_code?: string | null;
   phone_number?: string;
+  /** Coordenadas (Decimal llega como string). */
+  latitude?: number | string | null;
+  longitude?: number | string | null;
 }
 
 export interface Product {
@@ -815,6 +818,8 @@ export interface Product {
   sku: string;
   price: number;
   product_type?: 'physical' | 'prepared' | 'service' | string;
+  /** Peso por unidad (Decimal llega como string). */
+  weight?: number | string | null;
   final_price: number;
   image_url?: string;
   /**
