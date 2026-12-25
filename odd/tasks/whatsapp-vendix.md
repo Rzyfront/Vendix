@@ -206,11 +206,11 @@ Alto riesgo: migraciones, accesos, separación entre tiendas y dinero.
 
 ### Entrega 2
 
-- [ ] T2.1 Extraer el cálculo de permisos para usarlo por usuario y tienda, sin duplicarlo (S16).
-- [ ] T2.2 Menú, cambio de tienda, ayuda y mensajes con botones o listas (S17, S20).
-- [ ] T2.3 Consultas fijas que reutilizan los reportes de Vendix (S18, S19). Skill `vendix-analytics-metrics`.
-- [ ] T2.4 Vex en modo consulta: sin herramientas de cambio y con su consumo de IA (S19, S20).
-- [ ] T2.5 Probar permisos revocados, varias tiendas y temas fuera del negocio.
+- [x] T2.1 Extraer el cálculo de permisos para usarlo por usuario y tienda, sin duplicarlo (S16).
+- [x] T2.2 Menú, cambio de tienda, ayuda y mensajes con botones o listas (S17, S20).
+- [x] T2.3 Consultas fijas que reutilizan los reportes de Vendix (S18, S19). Skill `vendix-analytics-metrics`.
+- [x] T2.4 Vex en modo consulta: sin herramientas de cambio y con su consumo de IA (S19, S20).
+- [x] T2.5 Probar permisos revocados, varias tiendas y temas fuera del negocio.
 
 ### Entrega 3
 
@@ -260,3 +260,7 @@ envían plantillas aprobadas como «utility».
 - 24-dic-2026 · Probado contra Postgres real (25 casos) y con la aplicación completa arrancada. Sin mensajes reales ni llamadas a Meta.
 - 24-dic-2026 · T1.6 lista sobre #2135: `VendixWhatsappNoticeChannel` es otra salida de la cola de QUI-1379 (sin cola nueva). El PDF se sube a Meta y viaja en el mismo mensaje. La diferencia de caja no se manda aparte a quien ya recibe el cierre, salvo «Enviar siempre» en su horario sin mensajes.
 - 24-dic-2026 · Revisión 1: «Pedidos nuevos» ya no avisa las ventas de mostrador, CANCELAR desconecta hasta 24 horas después de conectar, un envío interrumpido queda sin confirmar y no como enviado, y un fallo pasajero que Meta informa después se reintenta en el cierre.
+- 24-dic-2026 · Entrega 2 (T2.1 a T2.5), servidor. Preguntan dueños y administradores (`owner`, `admin`) de tiendas con las consultas encendidas; el resto recibe la guía de siempre. Dos interruptores nuevos, ambos apagados: general (`assistant_enabled` en la configuración del canal) y por tienda (`PATCH store/vendix-whatsapp/store/assistant`). Falta ponerlos en las pantallas de T1.7.
+- 24-dic-2026 · Las cinco consultas fijas usan los servicios de los reportes, no la IA. Todo lo demás va a Vex con una lista cerrada de 19 herramientas de lectura (`consult-tools.ts`), sin aprobación de planes ni tareas durables: no tiene cómo cambiar un dato. Gasta la bolsa de IA de la tienda.
+- 24-dic-2026 · Las preguntas van en su propia cola para no demorar BAJA. El texto se borra de la cola al terminar y no entra al registro de mensajes; la conversación con Vex se guarda como la de la web, sin aparecer en su lista.
+- 24-dic-2026 · El permiso que la persona acepta ahora cubre también las respuestas a lo que pregunte (versión `2026-12-24.2`). El canal sigue apagado y nadie lo había aceptado.

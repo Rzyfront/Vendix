@@ -88,12 +88,6 @@ export class VendixWhatsappConfigService {
     };
   }
 
-  /** El canal funciona: configurado y con el interruptor general encendido. */
-  async isOn(): Promise<boolean> {
-    const runtime = await this.runtime();
-    return runtime.enabled && runtime.configured;
-  }
-
   async masked() {
     const stored = await readStoredVendixWhatsappConfig(this.prisma);
     const runtime = this.toRuntime(stored);
