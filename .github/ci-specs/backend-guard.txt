@@ -9,6 +9,7 @@ src/common/constants/document-types.spec.ts
 src/common/helpers/fiscal-identity.helper.pairs.spec.ts
 src/common/helpers/organization-fiscal-columns.helper.spec.ts
 src/common/middleware/http-compression.middleware.spec.ts
+src/common/observability/slow-requests.spec.ts
 src/common/public-images/image-sizes.interceptor.spec.ts
 src/common/public-images/image-sizes.spec.ts
 src/common/public-images/public-image-backfill.spec.ts
@@ -16,6 +17,8 @@ src/common/public-images/public-image-policy.spec.ts
 src/common/public-images/public-images.module.spec.ts
 src/common/public-images/public-images.service.spec.ts
 src/common/public-images/unsaved-images.service.spec.ts
+src/common/reports/report-builder.spec.ts
+src/common/reports/report-worker.spec.ts
 src/common/services/default-taxes-seeder.service.spec.ts
 src/common/services/fiscal-status.ciiu.spec.ts
 src/common/services/s3.service.images.spec.ts
@@ -118,5 +121,6 @@ src/domains/superadmin/subscriptions/fiscal/platform-invoicing.service.spec.ts
 src/domains/superadmin/subscriptions/fiscal/subscription-fiscal.service.spec.ts
 src/domains/superadmin/tenant-config/tenant-directory.profile-identity.spec.ts
 src/domains/superadmin/users/users.remove.spec.ts
+src/prisma/base/metered-pool.spec.ts
 src/testing/permission-decorator-scan.spec.ts
 src/upload/upload.controller.spec.ts
