@@ -5,6 +5,7 @@ import {
   Param,
   ParseIntPipe,
   Patch,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -13,6 +14,7 @@ import { Roles } from '../../../auth/decorators/roles.decorator';
 import { UserRole } from '../../../auth/enums/user-role.enum';
 import { RolesGuard } from '../../../auth/guards/roles.guard';
 import {
+  McpStoresQueryDto,
   UpdateMcpSettingsDto,
   UpdateMcpStoreBlockDto,
 } from '../dto/mcp-connections.dto';
@@ -41,6 +43,12 @@ export class McpAdminController {
       await this.settings.setPlatformEnabled(dto.enabled, currentUser()),
       'Configuración guardada',
     );
+  }
+
+  @Get('stores')
+  async stores(@Query() { page, limit, search }: McpStoresQueryDto) {
+    const { data, total } = await this.settings.listStores(page, limit, search);
+    return this.response.paginated(data, total, page, limit);
   }
 
   @Get('stores/:storeId')

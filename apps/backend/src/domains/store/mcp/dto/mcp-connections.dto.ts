@@ -5,6 +5,7 @@ import {
   IsIn,
   IsInt,
   IsNotEmpty,
+  IsOptional,
   IsString,
   Matches,
   Max,
@@ -75,4 +76,11 @@ export class McpActivityQueryDto {
   @Min(1)
   @Max(100)
   limit: number = 20;
+}
+
+export class McpStoresQueryDto extends McpActivityQueryDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  search?: string;
 }

@@ -175,6 +175,7 @@
     "multer": "^2.3.0",
     "mysql2": "^3.23.1",
     "fflate": "^0.8.3",
+    "@hono/node-server": "2.1.4",
     "deepmerge-ts": "^8.0.2",
     "exceljs": {
       "uuid": "^11.1.1"

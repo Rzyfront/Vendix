@@ -1,7 +1,12 @@
 import { createReceivablesVexTools } from '../../../../ai-engine/tools/domains/receivables-vex.tools';
 import { MCP_MAX_CHARS } from '../mcp.constants';
 import { MCP_DIRECT_ACTIONS } from './mcp-catalog';
-import { cleanMcpData, HIDDEN, renderMcpData } from './mcp-output';
+import {
+  cleanMcpData,
+  HIDDEN,
+  renderMcpData,
+  UnknownMcpListError,
+} from './mcp-output';
 
 const hide = (value: unknown) => cleanMcpData(value, false);
 const show = (value: unknown) => cleanMcpData(value, true);
@@ -198,6 +203,74 @@ describe('lo que recibe una IA externa', () => {
     );
     expect(last.datos.rows).toHaveLength(50);
     expect(last.filas.siguiente).toBeUndefined();
+  });
+
+  describe('una lista recortada nunca pasa por completa', () => {
+    const list = (length: number) => Array.from({ length }, (_, n) => ({ n }));
+    const page = (raw: unknown, extra: { desde?: number; lista?: string } = {}) =>
+      JSON.parse(renderMcpData(raw, { personalData: false, ...extra })!);
+    const ledger = {
+      movements_total: 180,
+      accounts: [
+        { account: '1305 Clientes', movements: list(180) },
+        { account: '1310 Otras', movements: list(3) },
+      ],
+    };
+
+    it('el auxiliar avisa cuántos movimientos faltan y se puede seguir hasta el último', () => {
+      const first = page(ledger);
+      expect(first.datos.accounts[0].movements).toHaveLength(100);
+      expect(first.datos.accounts[1].movements).toHaveLength(3);
+      expect(first.listas_recortadas).toEqual([
+        { lista: '/accounts/0/movements', mostradas: 100, total: 180, siguiente: 100 },
+      ]);
+      expect(first.aviso).toContain('no presentes esto como completo');
+
+      const [{ lista, siguiente }] = first.listas_recortadas;
+      const rest = page(ledger, { lista, desde: siguiente });
+      expect(rest.datos).toHaveLength(80);
+      expect(rest.datos[79]).toEqual({ n: 179 });
+      expect(rest.filas).toEqual({ desde: 100, mostradas: 80, total: 180 });
+      expect(rest.aviso).toBeUndefined();
+    });
+
+    it('la segunda lista larga de una respuesta también avisa', () => {
+      const first = page({ ventas: list(300), pagos: list(150) });
+      expect(first.filas).toMatchObject({ total: 300, siguiente: 100 });
+      expect(first.listas_recortadas).toEqual([
+        { lista: '/pagos', mostradas: 100, total: 150, siguiente: 100 },
+      ]);
+    });
+
+    it('en la segunda página, la ruta sigue siendo la de la respuesta completa', () => {
+      const raw = { filas_del_dia: [...list(120), { detalle: list(110) }] };
+      const [cut] = page(raw, { desde: 100 }).listas_recortadas;
+      expect(cut.lista).toBe('/filas_del_dia/120/detalle');
+      expect(page(raw, { lista: cut.lista, desde: 100 }).datos).toHaveLength(10);
+    });
+
+    it('si una sola fila no cabe, trae menos de adentro en vez de fallar', () => {
+      const long = Array.from({ length: 90 }, (_, n) => ({ n, nota: 'x'.repeat(1500) }));
+      const text = renderMcpData({ accounts: [{ movements: long }] }, { personalData: false })!;
+      expect(text.length).toBeLessThanOrEqual(MCP_MAX_CHARS);
+      const [cut] = JSON.parse(text).listas_recortadas;
+      expect(cut).toMatchObject({ lista: '/accounts/0/movements', total: 90 });
+      expect(cut.mostradas).toBeLessThan(90);
+    });
+
+    it('una respuesta completa no lleva avisos', () => {
+      const whole = page({ rows: list(100) });
+      expect(Object.keys(whole)).toEqual(['nota', 'datos']);
+    });
+
+    it.each(['/no/existe', '/accounts', 'x', '/__proto__', '/accounts/0/account'])(
+      '«%s» solo se acepta si es una lista de la respuesta',
+      (lista) => {
+        const read = () => page(ledger, { lista });
+        if (lista === '/accounts') expect(read().datos).toHaveLength(2);
+        else expect(read).toThrow(UnknownMcpListError);
+      },
+    );
   });
 
   it('nunca pasa del tope de tamaño', () => {

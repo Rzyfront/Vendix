@@ -42,7 +42,7 @@
 
 **Como** dueño, **quiero** ver qué está conectado **para** cortar lo que no reconozco.
 
-1. En la sección veo cada conexión: nombre, persona, programa, qué permite, último uso y vencimiento.
+1. En la sección veo cada conexión: nombre, persona, qué permite, último uso y vencimiento.
 2. Abro una y veo lo que consultó y cuándo.
 3. Toco **Desconectar** y confirmo.
 
@@ -175,11 +175,14 @@
 
 ### mcp-2 · Pantalla en Conectores
 
-- [ ] Sección «Inteligencia artificial (MCP)» y su lugar en el buscador de Configuración
-- [ ] Interruptor, conexiones, crear, llave una sola vez, actividad
-- [ ] Guía por programa, entregada por el servidor con el permiso revisado
-- [ ] Interruptor general y bloqueo por tienda para el súper administrador
-- [ ] Cerrar las sesiones de una persona, o las de todos, corta también la IA de quien no tiene ninguna abierta. Va antes de encender el interruptor general
+- [x] Sección «Inteligencia artificial (MCP)» y su lugar en el buscador de Configuración
+- [x] Interruptor, conexiones, crear, llave una sola vez, actividad
+- [x] Guía por programa, entregada por el servidor con el permiso revisado. Hoy: Claude y Claude Code
+- [x] Interruptor general y bloqueo por tienda para el súper administrador
+- [x] Cerrar las sesiones de una persona, o las de todos, corta también la IA de quien no tiene ninguna abierta
+- [x] Toda lista recortada dice cuántas filas hay y se puede seguir (`filas`, `listas_recortadas`, `lista`)
+- [x] Una sola versión de `@hono/node-server`, compatible con Node 20, en los dos `package-lock.json`
+- [ ] Antes de encender el interruptor general: probar con una cuenta real de Claude y revisar los encabezados `MCP-*` por el proxy
 
 ### mcp-3 · Crear y editar
 
@@ -191,7 +194,7 @@
 
 - [x] Prueba de `oidc-provider`
 - [x] Autorización con PKCE, elección de tienda y renovación de un solo uso
-- [ ] Guía de ChatGPT y de Claude para equipos
+- [x] Guía de ChatGPT y de Claude para equipos
 
 ### mcp-5 · Dinero, facturas, nómina y borrados
 
@@ -204,5 +207,6 @@
 - 2026-12-25 · mcp-1, corrección 1: cuatro consultas más se dejan solo en Vendix (27 en total): nómina por centro de costo, envíos de PILA, estado de consolidación y personas de un segmento. El interruptor general nace apagado de verdad: sin configurar, nadie se conecta. Se ocultan también fijos, direcciones y «cédula de Ana 103…» dentro de textos, y dejan de ocultarse totales y códigos que parecen un celular. Pendiente para mcp-2: cortar la IA de quien no tiene sesiones abiertas al cerrar las suyas o las de todos, y tope de intentos con llaves inventadas.
 - 2026-12-25 · mcp-1, corrección 2: con la opción por defecto ya se ven la cartera por edades y los números de factura. Se ocultan más formas de teléfono, documento, pasaporte y dirección dentro de textos. Tope de 600 fallos por minuto e IP para llaves inventadas: no frena a las que ya entraron desde ahí. El resumen del negocio ya no trae la suscripción de Vendix.
 - 2026-12-25 · mcp-1, corrección 3: sin datos personales, la contabilidad muestra la nómina y las liquidaciones juntas por cuenta, sin decir de quién es cada pago; buscar o filtrar por una persona tampoco las trae. La base de la retención de un empleado va oculta. Si varios documentos coinciden, se ve cuál escoger. Más formas de teléfono y dirección ocultas en textos. Pendiente para mcp-2: avisar que «cerrar todas las demás sesiones» también corta la IA de quien lo hace.
+- 2026-12-25 · mcp-2, corrección 1: «Cerrar todas las demás» avisa si sigue conectada la IA de alguien con un rol superior, y dice «No había nada más que cerrar» cuando no cerró nada. Una orden de más de 30 renglones se puede seguir desde la IA. La guía de Claude incluye activar Vendix en el chat. Las consultas directas tienen nombre propio en la actividad y las demás no se cortan a mitad de palabra. H3 ya no promete la columna «programa»: con una llave, Vendix solo conoce el nombre que le puso la persona.
 - 2026-12-25 · mcp-4: inicio de sesión con `oidc-provider` 9.16.3 (OAuth 2.1, PKCE, registro automático y ficha publicada). La conexión es la misma fila que una llave: mismos permisos, topes, registro y desconexión. Decisiones aplicadas con la opción recomendada: se pide la contraseña al autorizar, igual que al crear la llave; la persona decide siempre, aunque ya haya conectado ese programa; solo se vuelve a sitios web o a este mismo computador, no a direcciones tipo `cursor://`; vence en 90 días si no se cambia. Pendiente: la guía de ChatGPT y de Claude para equipos entra cuando mcp-2 esté unido.
-- 2026-12-25 · mcp-4, corrección 1: la pantalla dice con qué usuario se autoriza y deja «Usar otra cuenta» sin perder la solicitud, que se recuerda hasta decidir o vencer. Al llegar al tope de conexiones se explica dónde desconectar una. El registro distingue si el programa se desconectó o si repitió un código o una renovación. Se mantiene la regla S24: repetir una renovación cierra la conexión. Pendiente: la guía de ChatGPT y de Claude para equipos, después de unir mcp-2 y antes de encender el interruptor general.
+- 2026-12-25 · mcp-4, corrección 1: la pantalla dice con qué usuario se autoriza y deja «Usar otra cuenta» sin perder la solicitud, que se recuerda hasta decidir o vencer. Al llegar al tope de conexiones se explica dónde desconectar una. El registro distingue si el programa se desconectó o si repitió un código o una renovación. Se mantiene la regla S24: repetir una renovación cierra la conexión. Con mcp-2 ya unido, la guía incluye ChatGPT y Claude para equipos. Pendiente antes de encender el interruptor general: probar las dos con cuentas reales.
