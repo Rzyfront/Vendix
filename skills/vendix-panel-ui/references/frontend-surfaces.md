@@ -53,7 +53,7 @@ Storage-agnostic module tree (grouping, "Herramientas Directas", parent/child ca
 | Consumer | Storage | Save semantics |
 | --- | --- | --- |
 | `general-settings-form` (store, `/admin/settings/general`, card "Módulos de la Tienda") | mirror of `panelUi` input | emits `{ STORE_ADMIN: { key:false } }` (only OFF keys) |
-| `shared/components/settings-modal` (own config) | `FormGroup` `panel_ui.{appType}.{key}` | `buildPanelUiDiff` excludes gated |
+| `shared/components/my-profile/my-profile-modules` (own config: «Mi perfil» → Apariencia, owner/admin only; moves to «Mi panel» with QUI-1392) | signal `values()[appType]` | `mergeInto(config)`, called by the save of Apariencia; gated keys keep their stored value |
 | `private/modules/store/settings/users/components/store-user-edit-modal` | signal `localPanelUI` | `buildPanelUIDiff` vs `originalPanelUI`, excludes gated |
 | `private/modules/organization/users/components/user-config-modal` | `localPanelUi` per `app_type` | full nested map; `STORE_ECOMMERCE`/`VENDIX_LANDING` on "Avanzado (JSON)" |
 
