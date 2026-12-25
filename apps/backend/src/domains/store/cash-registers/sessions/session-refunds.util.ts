@@ -62,6 +62,9 @@ export const CANCELLATION_CASH_OUT = {
   payment_method: 'cash',
 } as const;
 
+/** Marcador de un `sale` ya compensado y desvinculado de su pago (BL-1). */
+export const UNLINKED_SALE_NOTES_PREFIX = 'Desvinculado del pago #';
+
 /** QUI-1171 — mensaje al pedir el reporte de una caja abierta en cierre ciego. */
 export const BLIND_CLOSE_OPEN_REPORT_MESSAGE =
   'El cierre de caja ciego está activo: el reporte de una caja abierta no se muestra. Cuando la caja se cierre, el detalle queda en Cajas registradoras y llega por correo al dueño.';

@@ -5,6 +5,7 @@ import type { Response } from 'express';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ResponseService } from '@common/responses/response.service';
 import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator';
+import { MovementsService } from '../cash-registers/movements/movements.service';
 import { buildCloseReversals, neverEntered } from '../cash-registers/sessions/cash-session-reversals.util';
 import {
   NIGHT_NOT_SLEPT_REASON,
@@ -71,6 +72,7 @@ const ANSWERS: Array<[RegExp, unknown[]]> = [
   [/AS origin/, []],
   [/AS given_back/, []], // what earlier cancellations gave back (QUI-1378)
   [/AS queued_at/, []], // cash waiting for an open cash register (QUI-1378)
+  [/AS recorded/, []], // cancelled cash that never was in a cash register (QUI-1378)
   [/AS in_cash/, []], // what refunds took out of the cash registers (QUI-1378)
   [/e\.event_type = \?/, []], // explanations (QUI-1378)
   [/AS revenue/, [{ revenue: '100000' }]],
@@ -874,6 +876,69 @@ describe('QUI-1349 · «Devoluciones y cancelaciones»', () => {
         // Written down, although closing the refund failed afterwards.
         const left = { order_id: 2, origin: 77, session_id: 77, collected: false, paid_out: true, cancelled_at: at('18:00') };
         expect(await close([], 'processing', [link(2, 77), left])).toMatchObject({ to_return: 0 });
+      });
+    });
+
+    describe('efectivo devuelto que ninguna caja ha registrado', () => {
+      const close = async (refund: object, queued: object[], outside: object[] = []) => {
+        const [base] = ANSWERS.find(([p]) => p.source === 'FROM refunds r')![1] as object[];
+        let money: any;
+        await answering('FROM refunds r', [{ ...base, amount: '26600', refund_method: 'cash', ...refund }], () =>
+          answering('AS recorded', outside, () =>
+            answering('AS queued_at', queued, async () => {
+              const { rows, ...data } = await service.forCashSession(window as never);
+              money = buildCloseReversals({ ...data, rows: rows.filter((r) => r.kind === 'refund') }, [], true)!.money;
+            }),
+          ),
+        );
+        return money;
+      };
+      const queued = { order_id: 4, refund_id: 41, amount: '26600', queued_at: at('23:00') };
+
+      it('una devolución normal en cola sale «por salir de caja»', async () => {
+        expect(await close({}, [queued])).toMatchObject({ cash_out: 0, cash_due: 26600, unrecorded_cash: 0 });
+        // Two payments in cash are two rows; the ones of another refund do not count.
+        const two = [{ ...queued, amount: '20000' }, { ...queued, amount: '6600' }, { ...queued, refund_id: 99 }];
+        expect(await close({}, two)).toMatchObject({ cash_due: 26600 });
+      });
+
+      it('la cola se lee con la forma que de verdad guarda una devolución normal', async () => {
+        const db = {
+          accounting_entry_failures: {
+            findFirst: jest.fn().mockResolvedValue(null),
+            create: jest.fn().mockResolvedValue({ id: 1 }),
+          },
+        };
+        const movements = new MovementsService({ withoutScope: () => db } as never, {} as never);
+        jest.spyOn((movements as any).logger, 'error').mockImplementation(() => undefined);
+        await movements.recordRefundCashMovementDurable({
+          organization_id: 9, store_id: 1, user_id: 8, refund_id: 41, order_id: 4, payment_id: 1,
+          amount: 26600, channel: 'cash', force_outbox: true,
+        });
+        const payload = db.accounting_entry_failures.create.mock.calls[0][0].data.event_payload;
+        expect(payload).toMatchObject({ refund_id: 41, channel: 'cash' });
+        expect(payload).not.toHaveProperty('payment_method');
+        expect(payload).not.toHaveProperty('reference');
+
+        await close({}, []);
+        const text = queries.find((q) => /AS queued_at/.test(q.text))!.text.replace(/\s+/g, ' ');
+        const method = "COALESCE(f.event_payload->>'payment_method', f.event_payload->>'channel')";
+        expect(text).toContain(`AND ${method} = ?`);
+        // The one queued only to note its session down already left.
+        expect(text).toContain("m.reference = COALESCE(f.event_payload->>'reference', 'refund:' ||");
+      });
+
+      it('cobrada sin caja y cancelada: lo devuelto sale «sin salida de caja registrada»', async () => {
+        const refund = { notes: 'Cancelación; pagos en efectivo: 1, 2' };
+        expect(await close(refund, [], [{ refund_id: 41, recorded: '0' }])).toMatchObject({
+          cash_due: 0, unrecorded_cash: 26600,
+        });
+        // One of its payments did go through a cash session: only the rest is missing.
+        expect(await close(refund, [], [{ refund_id: 41, recorded: '20000' }])).toMatchObject({ unrecorded_cash: 6600 });
+        const waiting = { ...queued, amount: '20000' };
+        expect(await close(refund, [waiting], [{ refund_id: 41, recorded: '0' }])).toMatchObject({
+          cash_due: 20000, unrecorded_cash: 6600,
+        });
       });
     });
 

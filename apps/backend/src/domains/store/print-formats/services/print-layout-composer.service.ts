@@ -2706,7 +2706,7 @@ export class PrintLayoutComposerService {
                   ? row('Pendiente por devolver', fmt(rv.money.to_return))
                   : '') +
                 (rv.money.unrecorded_cash > 0
-                  ? row('Abonos en efectivo devueltos, sin salida de caja registrada', fmt(rv.money.unrecorded_cash))
+                  ? row('Efectivo devuelto sin salida de caja registrada', fmt(rv.money.unrecorded_cash))
                   : '') +
                 (rv.money.never_entered > 0
                   ? row('Cancelado sin cobrar (nunca entró)', fmt(rv.money.never_entered))

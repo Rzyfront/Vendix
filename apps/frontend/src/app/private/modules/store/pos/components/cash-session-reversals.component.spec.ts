@@ -249,7 +249,7 @@ describe('CashSessionReversalsComponent (QUI-1378)', () => {
     expect(text()).not.toContain('sin salida de caja registrada');
     fixture.componentRef.setInput('totals', { ...TOTALS, money: { ...TOTALS.money, unrecorded_cash: 40000 } });
     await fixture.whenStable();
-    expect(text()).toContain('Abonos en efectivo devueltos, sin salida de caja registrada');
+    expect(text()).toContain('Efectivo devuelto sin salida de caja registrada');
   });
 
   it('dice aparte lo que falta devolver y el efectivo que no ha salido de caja', async () => {

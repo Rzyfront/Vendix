@@ -11,6 +11,7 @@ import {
   cashSessionRefundsWhere,
   isCancellationRefund,
   linkedRefundIds,
+  UNLINKED_SALE_NOTES_PREFIX,
 } from '../../../cash-registers/sessions/session-refunds.util';
 import { NIGHT_NOT_SOLD_REASON } from '../../../hospitality/reservations/folio/night-release-reasons';
 import { resolveOrderLineTaxTotal } from '../../../taxes/utils/final-price.util';
@@ -656,36 +657,80 @@ export class SaleReversalsAnalyticsService {
 
   /**
    * Cash of those refunds that waits for an open cash session to be written down
-   * (`recordCompensationCashMovementDurable`): no closing has subtracted it yet.
+   * (`MovementsService`): no closing has subtracted it yet. Marks in the rows of a
+   * cancellation the cash that will never leave one, because it never came in.
    */
   private async cashDue(storeId: number, rows: readonly ReversalRow[]): Promise<number> {
     const refunds = rows.filter((r) => r.kind === 'refund' && r.refund_cash > 0);
     if (!refunds.length) return 0;
-    const queued = await this.read<{
-      order_id: number;
-      refund_id: number | null;
-      amount: Money;
-      queued_at: Date;
-    }>(Prisma.sql`
-      SELECT (f.event_payload->>'order_id')::int AS order_id,
-        (f.event_payload->>'refund_id')::int AS refund_id,
-        (f.event_payload->>'amount')::numeric AS amount, f.created_at AS queued_at
-      FROM accounting_entry_failures f
-      WHERE f.store_id = ${storeId} AND f.resolved_at IS NULL
-        AND f.handler_key = ${REFUND_CASH_MOVEMENT_KEY}
-        AND f.event_payload->>'payment_method' = ${CANCELLATION_CASH_OUT.payment_method}
-        AND (f.event_payload->>'refund_id' <> '0'
-          OR f.event_payload->>'reference' = ${CANCELLATION_CASH_OUT.reference})
-        AND f.event_payload->>'order_id' = ANY(${unique(refunds.map((r) => r.order_id)).map(String)}::text[])`);
+    // An ordinary refund only says its method in `channel`, and has no reference.
+    const method = Prisma.sql`COALESCE(f.event_payload->>'payment_method', f.event_payload->>'channel')`;
+    const [queued, outside] = await Promise.all([
+      this.read<{
+        order_id: number;
+        refund_id: number | null;
+        amount: Money;
+        queued_at: Date;
+      }>(Prisma.sql`
+        SELECT (f.event_payload->>'order_id')::int AS order_id,
+          (f.event_payload->>'refund_id')::int AS refund_id,
+          (f.event_payload->>'amount')::numeric AS amount, f.created_at AS queued_at
+        FROM accounting_entry_failures f
+        WHERE f.store_id = ${storeId} AND f.resolved_at IS NULL
+          AND f.handler_key = ${REFUND_CASH_MOVEMENT_KEY}
+          AND ${method} = ${CANCELLATION_CASH_OUT.payment_method}
+          AND (f.event_payload->>'refund_id' <> '0'
+            OR f.event_payload->>'reference' = ${CANCELLATION_CASH_OUT.reference})
+          AND f.event_payload->>'order_id' = ANY(${unique(refunds.map((r) => r.order_id)).map(String)}::text[])
+          -- Queued only to note its session down: that cash already left.
+          AND NOT EXISTS (SELECT 1 FROM cash_register_movements m
+            WHERE m.store_id = f.store_id AND m.type::text = 'refund'
+              AND m.order_id = (f.event_payload->>'order_id')::int
+              AND m.reference = COALESCE(f.event_payload->>'reference',
+                'refund:' || (f.event_payload->>'refund_id'))
+              AND m.payment_method = ${method}
+              AND m.payment_id IS NOT DISTINCT FROM (f.event_payload->>'payment_id')::int)`),
+      // Collected without a cash session: cancelling writes no way out of it
+      // (`registerCancelCashOut`). `recorded` is what the other payments did take out.
+      this.read<{ refund_id: number; recorded: Money }>(Prisma.sql`
+        SELECT r.id AS refund_id, COALESCE((
+            SELECT SUM(ABS(m.amount)) FROM cash_register_movements m
+            WHERE m.order_id = r.order_id AND m.type::text = 'refund'
+              AND m.reference = ${CANCELLATION_CASH_OUT.reference}
+              AND m.payment_method = ${CANCELLATION_CASH_OUT.payment_method}
+              AND m.payment_id = ANY(named.ids)), 0) AS recorded
+        FROM refunds r
+        CROSS JOIN LATERAL (SELECT CASE WHEN r.payment_id IS NOT NULL THEN ARRAY[r.payment_id]
+          ELSE ARRAY(SELECT p.id FROM payments p WHERE p.order_id = r.order_id
+            AND p.id::text = ANY(string_to_array(split_part(r.notes, ': ', 2), ', ')))
+          END AS ids) named
+        WHERE r.id = ANY(${refunds.flatMap((r) => r.refund_id ?? [])}::int[])
+          AND r.notes LIKE ${`${CANCELLATION_REFUND_NOTES[0]}%`}
+          AND EXISTS (SELECT 1 FROM unnest(named.ids) AS paid(id)
+            WHERE NOT EXISTS (SELECT 1 FROM cash_register_movements m
+              WHERE m.type::text = 'sale' AND m.payment_id = paid.id))
+          -- An old sale that does not say its payment could be any of them.
+          AND NOT EXISTS (SELECT 1 FROM cash_register_movements m
+            WHERE m.type::text = 'sale' AND m.order_id = r.order_id AND m.payment_id IS NULL
+              AND COALESCE(m.notes, '') NOT LIKE ${`${UNLINKED_SALE_NOTES_PREFIX}%`})`),
+    ]);
     // The one of a cancellation does not name its refund: they were written together.
-    const listed = queued.filter((q) =>
-      refunds.some((r) =>
+    const queuedOf = (r: ReversalRow) =>
+      queued.filter((q) =>
         q.refund_id
           ? q.refund_id === r.refund_id
           : q.order_id === r.order_id && sameCancellation(q.queued_at, r.at),
-      ),
-    );
-    return round2(listed.reduce((total, q) => total + num(q.amount), 0));
+      );
+    const due = (list: typeof queued) => list.reduce((total, q) => total + num(q.amount), 0);
+    for (const { refund_id, recorded } of outside) {
+      const row = refunds.find((r) => r.refund_id === refund_id);
+      if (!row) continue;
+      row.refund_unrecorded = Math.max(
+        0,
+        round2(row.refund_cash - num(recorded) - due(queuedOf(row))),
+      );
+    }
+    return round2(due([...new Set(refunds.flatMap(queuedOf))]));
   }
 
   /**

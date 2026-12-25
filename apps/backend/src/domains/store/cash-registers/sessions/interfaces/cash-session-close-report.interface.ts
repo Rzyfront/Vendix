@@ -124,7 +124,7 @@ export interface CashCloseReversals {
     other_out: number;
     /** Cancelado sin haberse cobrado: nunca entró. */
     never_entered: number;
-    /** Abonos de Cartera en efectivo devueltos sin movimiento de caja: el esperado no los resta. */
+    /** Efectivo devuelto que ninguna caja registra: abonos de Cartera y ventas cobradas sin caja. */
     unrecorded_cash: number;
     /** De ventas canceladas, lo que el cliente aún no recibe: no está en `refunds`. */
     to_return: number;

@@ -403,7 +403,7 @@ export class CashSessionReversalsComponent {
       { label: 'Devuelto por otros medios', amount: m.other_out },
       { label: 'Efectivo por salir de caja', amount: m.cash_due },
       { label: 'Pendiente por devolver', amount: m.to_return },
-      { label: 'Abonos en efectivo devueltos, sin salida de caja registrada', amount: m.unrecorded_cash },
+      { label: 'Efectivo devuelto sin salida de caja registrada', amount: m.unrecorded_cash },
       { label: 'Cancelado sin cobrar (nunca entró)', amount: m.never_entered },
     ].filter((line) => line.amount > 0);
   });

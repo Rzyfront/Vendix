@@ -152,7 +152,7 @@ function reversalLines(
       ? [`Pendiente por devolver: ${money(rv.money.to_return)}`]
       : []),
     ...(rv.money.unrecorded_cash > 0
-      ? [`Abonos en efectivo devueltos, sin salida de caja registrada: ${money(rv.money.unrecorded_cash)}`]
+      ? [`Efectivo devuelto sin salida de caja registrada: ${money(rv.money.unrecorded_cash)}`]
       : []),
     ...(rv.money.never_entered > 0
       ? [`Cancelado sin cobrar (nunca entró): ${money(rv.money.never_entered)}`]
