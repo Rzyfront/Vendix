@@ -1371,13 +1371,71 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
   async requestRevertApprovals(items: ImportRunItem[]): Promise<InventoryApprovalCounts> {
     const db = this.prisma.withoutScope() as unknown as Db;
     const storeId = Number(RequestContextService.getStoreId());
-    const dtos: CreateAdjustmentDto[] = [];
-    for (const item of items) {
-      if (item.store_id !== storeId) continue;
-      const comp = await this.compensationFor(item, db);
-      if (comp && 'dto' in comp) dtos.push(comp.dto);
+    const governed = await this.storeIsGoverned();
+    const plan = governed ? await this.revertApprovals(await this.itemsToUndo(items, db, storeId), db) : [];
+    return this.requestGate(plan.map((p) => p.dto), db, storeId);
+  }
+
+  /** How those requests are going NOW, read-only (the undo preview). */
+  async revertApprovalState(items: ImportRunItem[], db: Db): Promise<InventoryApprovalCounts> {
+    const counts = { required: 0, approved: 0, rejected: 0, pending: 0 };
+    if (!(await this.storeIsGoverned())) return counts;
+    const storeId = Number(RequestContextService.getStoreId());
+    for (const { state } of await this.revertApprovals(await this.itemsToUndo(items, db, storeId), db)) {
+      if (state === 'free') continue;
+      counts.required += 1;
+      if (state !== 'missing') counts[state] += 1;
     }
-    return this.requestGate(dtos, db, storeId);
+    return counts;
+  }
+
+  /**
+   * Items nothing else keeps, as {@link laterActivity} sees them: what stays
+   * for another reason is not undone, so it asks for nothing and moves no
+   * stock. Both have to agree, or a request would never match.
+   */
+  private async itemsToUndo(items: ImportRunItem[], db: Db, storeId: number): Promise<ImportRunItem[]> {
+    const mine = items.filter((item) => item.store_id === storeId);
+    const { probed, signals } = await this.activityBesidesGate(mine, { tx: db, now: new Date() });
+    const stays = new Set(signals.map((signal) => signal.item_id));
+    return probed.filter((item) => !stays.has(item.id));
+  }
+
+  /**
+   * The compensation of each item as the undo will write it, and its request.
+   * The undo goes newest first, so the stock an item sees is the one the
+   * later adjustments of the same (product, variant, location) left: the
+   * request says `quantity_after`, and asked with today's stock it would stop
+   * matching as soon as the first of them was undone. A rejected one is not
+   * undone, so it moves nothing; behind one that still waits, the others wait
+   * too (`waits`).
+   */
+  private async revertApprovals(
+    items: readonly ImportRunItem[],
+    db: Db,
+    effectsOf?: (item: ImportRunItem) => ImportRunEffect[],
+    /** Fail closed (the probe): told of an item whose gate cannot be read, instead of throwing. */
+    onError?: (item: ImportRunItem, error: Error) => void,
+  ): Promise<{ item_id: number; dto: CreateAdjustmentDto; state: ApprovalState['state']; waits: boolean }[]> {
+    const out: { item_id: number; dto: CreateAdjustmentDto; state: ApprovalState['state']; waits: boolean }[] = [];
+    const onHand = new Map<string, number>();
+    const waiting = new Set<string>();
+    for (const item of [...items].sort((a, b) => b.id - a.id)) {
+      try {
+        const comp = await this.compensationFor(item, db, effectsOf?.(item), onHand);
+        if (!comp || !('dto' in comp)) continue;
+        const { state } = await this.approvalOf(comp.dto, db, item.store_id);
+        const settled = state === 'free' || state === 'approved';
+        out.push({ item_id: item.id, dto: comp.dto, state, waits: !settled || waiting.has(comp.key) });
+        if (state === 'rejected') continue;
+        onHand.set(comp.key, Number(comp.dto.quantity_after));
+        if (!settled) waiting.add(comp.key);
+      } catch (error) {
+        if (!onError) throw error;
+        onError(item, error as Error);
+      }
+    }
+    return out;
   }
 
   /**
@@ -2006,8 +2064,10 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     item: ImportRunItem,
     db: Db,
     effects?: ImportRunEffect[],
+    /** Stock that later items of the same undo leave, by `key` ({@link revertApprovals}). */
+    onHand?: ReadonlyMap<string, number>,
   ): Promise<
-    | { dto: CreateAdjustmentDto; adjustment: ImportRunEffect; current: StockRow | null; change: number }
+    | { key: string; dto: CreateAdjustmentDto; adjustment: ImportRunEffect; current: StockRow | null; change: number }
     | { blocked: RevertBlockReason; incomplete?: true }
     | null
   > {
@@ -2029,10 +2089,12 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       adjustment.variant_id,
       adjustment.location_id as number,
     );
-    const after = (current?.quantity_on_hand ?? 0) - change;
+    const key = `${adjustment.product_id}:${adjustment.variant_id ?? 0}:${adjustment.location_id}`;
+    const after = (onHand?.get(key) ?? current?.quantity_on_hand ?? 0) - change;
     if (after < 0) return { blocked: 'stock_moved_after' };
     const runNumber = await this.runNumber(db, item);
     return {
+      key,
       dto: {
         product_id: adjustment.product_id as number,
         ...(adjustment.variant_id ? { product_variant_id: adjustment.variant_id } : {}),
@@ -2064,11 +2126,42 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
    * the window and foreign items. Never writes, never throws on a block.
    */
   async laterActivity(items: ImportRunItem[], ctx: RevertCtx): Promise<LaterActivity[]> {
+    const { probed, effects, signals } = await this.activityBesidesGate(items, ctx);
+    // Asked once, like the load: nothing to read item by item in a store
+    // without flows. If it cannot be read, every item asks (fail closed).
+    const governed = probed.length > 0 && (await this.storeIsGoverned().catch(() => true));
+    if (!governed) return signals;
+    const stays = new Set(signals.map((signal) => signal.item_id));
+    const approval: LaterActivity[] = [];
+    // Never throws (contract): a gate that cannot be evaluated holds the
+    // item (fail closed, retried by «Reintentar los bloqueados»).
+    const plan = await this.revertApprovals(
+      probed.filter((item) => !stays.has(item.id)),
+      ctx.tx,
+      (item) => effects.filter((e) => e.item_id === item.id),
+      (item, error) => {
+        this.logger.warn(
+          `import undo ${ctx.revert_public_id}: gate of item ${item.id} not evaluated: ${error.message}`,
+        );
+        approval.push({ item_id: item.id, reason: 'approval_required' });
+      },
+    );
+    for (const { item_id, waits } of plan) if (waits) approval.push({ item_id, reason: 'approval_required' });
+    return mergeLaterActivity(signals, approval);
+  }
+
+  /** Every row of {@link laterActivity} but the approval gate. */
+  private async activityBesidesGate(
+    items: ImportRunItem[],
+    ctx: Pick<RevertCtx, 'tx' | 'now'>,
+  ): Promise<{ probed: ImportRunItem[]; effects: ImportRunEffect[]; signals: LaterActivity[] }> {
     const probe = await PosteriorActivityProbe.open(items, ctx);
-    if (!probe) return items.map((item) => ({ item_id: item.id, reason: 'not_found' as const }));
+    if (!probe) {
+      return { probed: [], effects: [], signals: items.map((item) => ({ item_id: item.id, reason: 'not_found' as const })) };
+    }
     const probed = probe.probed(items);
     const effects = await probe.loadEffects(probed);
-    const costEffects = await probe.loadCostEffects();
+    const costEffects = await probe.loadCostEffects(probed);
     // An entry that was never announced (cost 0) is not «pending»: there is
     // nothing the listener could still write (§9.4 step 2, last row).
     const silent = new Set(
@@ -2079,29 +2172,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     const entry = (await probe.entryPending(probed, effects)).filter(
       (signal) => !silent.has(signal.item_id),
     );
-    const approval: LaterActivity[] = [];
-    for (const item of probed) {
-      // Never throws (contract): a gate that cannot be evaluated holds the
-      // item (fail closed, retried by «Reintentar los bloqueados»).
-      try {
-        const comp = await this.compensationFor(
-          item,
-          ctx.tx,
-          effects.filter((e) => e.item_id === item.id),
-        );
-        if (!comp || !('dto' in comp)) continue;
-        const state = await this.approvalOf(comp.dto, ctx.tx, item.store_id);
-        if (state.state !== 'free' && state.state !== 'approved') {
-          approval.push({ item_id: item.id, reason: 'approval_required' });
-        }
-      } catch (error) {
-        this.logger.warn(
-          `import undo ${ctx.revert_public_id}: gate of item ${item.id} not evaluated: ${(error as Error).message}`,
-        );
-        approval.push({ item_id: item.id, reason: 'approval_required' });
-      }
-    }
-    return mergeLaterActivity(
+    const signals = mergeLaterActivity(
       probe.outOfRun(items),
       probe.windowExpired(items),
       await probe.stockMovedAfter(probed, effects),
@@ -2109,8 +2180,8 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       await probe.reservationsShort(probed, effects),
       entry,
       await probe.costRule(probed, costEffects),
-      approval,
     );
+    return { probed, effects, signals };
   }
 
   /**

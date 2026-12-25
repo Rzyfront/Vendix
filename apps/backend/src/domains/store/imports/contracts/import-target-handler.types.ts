@@ -10,7 +10,6 @@ import type {
   EffectKind,
   FieldSpec,
   ImportDecisionKind,
-  ImportDecisionOption,
   ImportFormatClass,
   ImportRowValidation,
   ImportRunEffect,
@@ -122,18 +121,6 @@ export interface PreparedRunItem {
   group_key: string | null;
 }
 
-/**
- * A card a handler needs on a table ({@link
- * ImportTargetHandler.decisionCards}). `details`: counts and flags, never the
- * values of the file.
- */
-export interface ImportDecisionAsk {
-  kind: ImportDecisionKind;
-  impact: 'low' | 'high';
-  options: ImportDecisionOption[];
-  details?: Record<string, unknown>;
-}
-
 /** Rows of a table that make one record (a product and its variants). */
 export interface RowGroup {
   /** Row of the record itself: without it the others have no parent. */
@@ -206,23 +193,6 @@ export interface ImportTargetHandler {
    * those fields from the header. Absent = every required field needs a column.
    */
   headerCoveredFields?(table: { document_header: unknown; column_map: unknown }): readonly string[];
-
-  /** Kinds {@link decisionCards} may ask for; the staging closes the ones it stops asking. */
-  readonly decisionKinds?: readonly ImportDecisionKind[];
-
-  /**
-   * Cards the table needs before it loads (a supplier nobody knows, u4-07).
-   * Asked after the projection and before `validateRows`; a card already
-   * answered must still be returned while the question stands. A handler with
-   * this hook decides the table as a whole: an edited row validates it all.
-   */
-  decisionCards?(scope: { table_id: string; run_id: number }): Promise<ImportDecisionAsk[]>;
-
-  /**
-   * Other tables of the run that make ONE record with this one (the pages of
-   * an invoice): they are validated again when this one changes.
-   */
-  documentTables?(scope: { table_id: string; run_id: number }): Promise<string[]>;
 
   /**
    * Revalidates an edited subset of staging rows (pages of ≤ 500), plus the

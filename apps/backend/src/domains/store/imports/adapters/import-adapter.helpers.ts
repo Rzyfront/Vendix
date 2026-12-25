@@ -7,15 +7,21 @@ import {
   importScopedQueryRaw,
   importScopedSql,
   tenantSql,
+  type ImportScopedSql,
 } from '../common/import-tenant-sql';
-import type { ApplyRowEffect } from '../contracts/import-target-handler.types';
+import type {
+  ApplyRowEffect,
+  RevertCtx,
+} from '../contracts/import-target-handler.types';
 import type {
   EffectKind,
   FieldSpec,
   FieldSpecType,
   ImportRowIssue,
   ImportRowValidation,
+  ImportRunItem,
 } from '../contracts/imports-contract';
+import type { RevertItemReference } from '../revert/posterior-activity.probe';
 
 /**
  * Field definition of a target adapter: a `FieldSpec` whose synonyms come from
@@ -227,4 +233,59 @@ export async function loadCollateralRefs(
     out.push({ item_id: itemId, ref_table: refTable, ref_id: refId });
   }
   return out;
+}
+
+// ─── References of the undo (§9.5) ──────────────────────────────────────────
+
+/** One record an item's own record points to, as the query of an adapter reads it. */
+export interface RecordReferenceRow {
+  id: unknown;
+  entity: string;
+  entity_id: unknown;
+}
+
+/**
+ * What each item points to (§9.5 «Cada adaptador dependiente declara qué
+ * registros referencia cada ítem»), for the `revertReferences` hook of the
+ * undo: with it, undoing one product takes only ITS prices, and one price
+ * that stays keeps only ITS product.
+ *
+ * `read` gets the ids of the records and the store of the run, and returns
+ * one row per link. An item with no link to one of `parents` (or whose record
+ * is gone) declares the id 0 there: it is known to use none, instead of the
+ * conservative «it may use any of the run».
+ */
+export async function declareReferences(
+  items: readonly ImportRunItem[],
+  entity: string,
+  parents: readonly string[],
+  ctx: Pick<RevertCtx, 'tx'>,
+  read: (ids: number[], store: { store_id: number }) => ImportScopedSql,
+): Promise<RevertItemReference[]> {
+  const own = items.filter((i) => i.entity === entity && i.entity_id !== null);
+  if (own.length === 0) return [];
+  const rows = await importScopedQueryRaw<RecordReferenceRow[]>(
+    ctx.tx as unknown as Parameters<typeof importScopedQueryRaw>[0],
+    read([...new Set(own.map((i) => i.entity_id as number))], {
+      store_id: own[0].store_id,
+    }),
+  );
+  const links = new Map<number, RecordReferenceRow[]>();
+  for (const row of rows) {
+    if (positiveId(row.entity_id) === null) continue;
+    links.set(Number(row.id), [...(links.get(Number(row.id)) ?? []), row]);
+  }
+  return own.flatMap((item) => {
+    const found = links.get(item.entity_id as number) ?? [];
+    return [
+      ...found.map((row) => ({
+        item_id: item.id,
+        entity: row.entity,
+        entity_id: Number(row.entity_id),
+      })),
+      ...parents
+        .filter((parent) => !found.some((row) => row.entity === parent))
+        .map((parent) => ({ item_id: item.id, entity: parent, entity_id: 0 })),
+    ];
+  });
 }

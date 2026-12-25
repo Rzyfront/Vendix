@@ -43,6 +43,7 @@ import {
 import {
   collateralEffect,
   contextStoreId,
+  declareReferences,
   type CollateralRef,
   EXISTING_MATCH_ISSUE_CODES,
   fieldsFromProfile,
@@ -53,6 +54,7 @@ import {
   settleValidation,
   toNumberOrNull,
 } from './import-adapter.helpers';
+import type { RevertItemReference } from '../revert/posterior-activity.probe';
 
 /**
  * Movements of the menu-items target (§3.1). The writer only adds dishes to
@@ -886,6 +888,24 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
       );
     }
     return found;
+  }
+
+  /** §9.5: a menu line uses its dish. */
+  revertReferences(
+    items: ImportRunItemV2[],
+    ctx: Pick<RevertCtx, 'tx'>,
+  ): Promise<RevertItemReference[]> {
+    return declareReferences(
+      items,
+      this.key,
+      ['products'],
+      ctx,
+      (ids, store) => importScopedSql`
+        SELECT i."id", 'products' AS entity, i."product_id" AS entity_id
+        FROM "menu_section_items" i
+        JOIN "menu_sections" s ON s."id" = i."menu_section_id" AND ${tenantSql(store, 's')}
+        WHERE i."id" = ANY(${ids}::int[])`,
+    );
   }
 
   /**

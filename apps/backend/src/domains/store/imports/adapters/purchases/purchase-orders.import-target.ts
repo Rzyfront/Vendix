@@ -13,7 +13,6 @@ import type { ImportApplyPageCtx } from '../../apply/import-apply.types';
 import type {
   ApplyCtx,
   ApplyRowResult,
-  ImportDecisionAsk,
   ImportTargetHandler,
   ImportValidateScope,
   PreparedRunItem,
@@ -47,7 +46,11 @@ import {
 import { parseDateCell, parseNumberCell } from '../../normalize/value-parsers';
 import type { ImportTargetRegistry } from '../../registry/import-target-registry';
 import { PosteriorActivityProbe, mergeLaterActivity } from '../../revert/posterior-activity.probe';
-import { STAGING_IGNORED_TABLE_STATUSES, isStagingTableReplaced } from '../../staging/staging.types';
+import {
+  STAGING_IGNORED_TABLE_STATUSES,
+  isStagingTableReplaced,
+  type ImportTargetCard,
+} from '../../staging/staging.types';
 import { computeImportAfterHash } from '../bulk-import-target.adapter';
 import { matchDocumentLines, type DocumentLineInput } from '../document-lines/document-lines.import-target';
 import { contextStoreId } from '../import-adapter.helpers';
@@ -501,7 +504,7 @@ interface Assessment {
   issues: Map<number, ImportRowIssue[]>;
   /** Lines left out by the answer of the `purchase_lines` card. */
   left_out: Set<number>;
-  cards: Map<string, ImportDecisionAsk[]>;
+  cards: Map<string, ImportTargetCard[]>;
   supplier: SupplierState | null;
   /** `null` while something keeps the order out of the load. */
   dto: CreatePurchaseOrderDto | null;
@@ -645,7 +648,7 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
       dto: null,
     };
     if (rows.length === 0) return out;
-    const ask = (tableId: string, card: ImportDecisionAsk): void => {
+    const ask = (tableId: string, card: ImportTargetCard): void => {
       out.cards.set(tableId, [...(out.cards.get(tableId) ?? []), card]);
     };
     const documentIssues: ImportRowIssue[] = [];
@@ -668,6 +671,7 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
       ask(tableId, {
         kind: 'purchase_lines',
         impact: 'low',
+        message: `${count} ${count === 1 ? 'línea no está' : 'líneas no están'} en tu catálogo`,
         options: [{ value: PURCHASE_EXCLUDE_LINES, label: 'Cargar la orden sin esas líneas' }],
         details: { lines: count },
       });
@@ -716,7 +720,9 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
       ask(headTable, {
         kind: 'location',
         impact: 'high',
+        message: '¿A qué bodega llega esta compra?',
         options: locations.map((l) => ({ value: String(l.id), label: l.name, description: l.code })),
+        details: {},
       });
       const chosen = document.answers.get(`${headTable}:location`);
       locationId = locations.find((l) => String(l.id) === chosen)?.id ?? null;
@@ -836,7 +842,7 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
     name: string | null,
     nit: string | null,
     answer: string | null,
-  ): Promise<{ state: SupplierState; card?: ImportDecisionAsk }> {
+  ): Promise<{ state: SupplierState; card?: ImportTargetCard }> {
     const document = nit ? nitOf(nit) : null;
     const forms = document ? documentForms(document) : [];
     const known = await readExistingSuppliers(db as unknown as ExistingRawClient, tenant, {
@@ -879,8 +885,8 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
     // A supplier needs a name and a code (its NIT); an archived one with that NIT is not created twice.
     const creatable = !!name && !!document && byNit.length === 0 && candidatesOf(known.code, forms).length === 0 && !!this.suppliersTarget();
     if (creatable) options.unshift({ value: PURCHASE_CREATE_SUPPLIER, label: `Crear «${name}»`, description: `NIT ${nit}` });
-    const card: ImportDecisionAsk | undefined = options.length
-      ? { kind: 'supplier', impact: 'low', options, details: { has_name: !!name, has_nit: !!nit } }
+    const card: ImportTargetCard | undefined = options.length
+      ? { kind: 'supplier', impact: 'low', message: '¿Quién es el proveedor de esta factura?', options, details: { has_name: !!name, has_nit: !!nit } }
       : undefined;
     const missing = (code: string, message: string) => ({ state: { kind: 'missing' as const, issue: issue('supplier', code, message) }, card });
     if (answer === PURCHASE_CREATE_SUPPLIER && creatable) {
@@ -930,7 +936,7 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
   // ── Preview ────────────────────────────────────────────────────────────────
 
   /** Cards the invoice needs on this table; the staging opens and closes them. */
-  async decisionCards(scope: { table_id: string; run_id: number }): Promise<ImportDecisionAsk[]> {
+  async decisionCards(scope: { table_id: string; run_id: number }): Promise<ImportTargetCard[]> {
     const tenant = this.requestTenant();
     const db = this.db();
     const document = await this.documentOf(db, scope.table_id, tenant, scope.run_id);

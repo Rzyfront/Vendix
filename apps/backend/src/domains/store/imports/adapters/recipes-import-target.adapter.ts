@@ -27,6 +27,7 @@ import {
 } from './bulk-import-target.adapter';
 import {
   contextStoreId,
+  declareReferences,
   EXISTING_MATCH_ISSUE_CODES,
   fieldsFromProfile,
   isEmptyValue,
@@ -35,6 +36,8 @@ import {
   settleValidation,
   toNumberOrNull,
 } from './import-adapter.helpers';
+import { importScopedSql, tenantSql } from '../common/import-tenant-sql';
+import type { RevertItemReference } from '../revert/posterior-activity.probe';
 
 /**
  * Movements of the recipes target (§3.1, `IMPORT_TARGET_MOVEMENTS`). `update`
@@ -613,6 +616,30 @@ export class RecipesImportTargetAdapter extends BulkImportTargetAdapter {
       );
     }
     return found;
+  }
+
+  /** §9.5: a recipe uses its dish (and yield variant) and every ingredient. */
+  revertReferences(
+    items: ImportRunItemV2[],
+    ctx: Pick<RevertCtx, 'tx'>,
+  ): Promise<RevertItemReference[]> {
+    return declareReferences(
+      items,
+      this.key,
+      ['products'],
+      ctx,
+      (ids, store) => importScopedSql`
+        SELECT r."id", 'products' AS entity, r."product_id" AS entity_id
+        FROM "recipes" r WHERE r."id" = ANY(${ids}::int[]) AND ${tenantSql(store, 'r')}
+        UNION
+        SELECT r."id", 'product_variants', r."product_variant_id"
+        FROM "recipes" r
+        WHERE r."id" = ANY(${ids}::int[]) AND ${tenantSql(store, 'r')} AND r."product_variant_id" IS NOT NULL
+        UNION
+        SELECT r."id", 'products', c."component_product_id"
+        FROM "recipes" r JOIN "recipe_items" c ON c."recipe_id" = r."id"
+        WHERE r."id" = ANY(${ids}::int[]) AND ${tenantSql(store, 'r')}`,
+    );
   }
 
   // ─── Undo (§9.2) ──────────────────────────────────────────────────────────

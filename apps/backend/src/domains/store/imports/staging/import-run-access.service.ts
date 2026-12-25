@@ -96,7 +96,7 @@ export class ImportRunAccessService {
     if (!run || run.store_id !== ctx.store_id || run.organization_id !== ctx.organization_id) {
       throw notFound();
     }
-    if (run.user_id !== ctx.user_id && !this.readsOthers(ctx)) throw notFound();
+    if (!this.canOpen(run)) throw notFound();
     return run;
   }
 
@@ -111,6 +111,11 @@ export class ImportRunAccessService {
 
   isAuthor(run: Pick<StagingRunRecord, 'user_id'>): boolean {
     return run.user_id === this.context().user_id;
+  }
+
+  /** Author or `store:imports:read`: the rule of `visible`, for a run of this store. */
+  canOpen(run: Pick<StagingRunRecord, 'user_id'>): boolean {
+    return this.isAuthor(run) || this.readsOthers(this.context());
   }
 
   /** `ready` or `needs_input(decisions | ai_consent | ai_quota | ai_unavailable)` (§7.6). */

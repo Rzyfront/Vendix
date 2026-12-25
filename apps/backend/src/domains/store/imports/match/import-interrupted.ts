@@ -89,7 +89,7 @@ export function remainingMark(mark: ImportPageMark | null, rows: readonly { id: 
 // ─── Adoption ───────────────────────────────────────────────────────────────
 
 /** Records an interrupted page may have left. */
-export type InterruptedEntity = 'products' | 'product_variants' | 'customers' | 'suppliers';
+export type InterruptedEntity = 'products' | 'product_variants' | 'customers' | 'suppliers' | 'serial_numbers' | 'product_images_zip';
 
 export interface InterruptedRows {
   /** Rows with the one record that carries their key, created by the page. */
@@ -269,7 +269,8 @@ async function createdInWindow(
 ): Promise<Set<number>> {
   if (recordIds.length === 0) return new Set();
   const { store_id, organization_id } = ctx.snapshot;
-  const store = tenantSql({ store_id }, entity === 'product_variants' ? 'p' : 'r');
+  const ofProduct = entity === 'product_variants' || entity === 'serial_numbers' || entity === 'product_images_zip';
+  const store = tenantSql({ store_id }, ofProduct ? 'p' : 'r');
   const organization = tenantSql({ organization_id }, 'r');
   const active = Prisma.sql`r."state"::text <> 'archived'`;
   const sources: Record<InterruptedEntity, { from: Prisma.Sql; tenant: Prisma.Sql; and: Prisma.Sql }> = {
@@ -284,6 +285,17 @@ async function createdInWindow(
       from: Prisma.sql`"suppliers" r`,
       tenant: organization,
       and: Prisma.sql`${active} AND ${visibleSupplierSql({ store_id, organization_id }, 'r')}`,
+    },
+    serial_numbers: {
+      from: Prisma.sql`"inventory_serial_numbers" r JOIN "products" p ON p."id" = r."product_id"`,
+      tenant: store,
+      // In any state: it may have been sold or reserved before «Continuar».
+      and: Prisma.sql`true`,
+    },
+    product_images_zip: {
+      from: Prisma.sql`"product_images" r JOIN "products" p ON p."id" = r."product_id"`,
+      tenant: store,
+      and: Prisma.sql`true`,
     },
   };
   const { from, tenant, and } = sources[entity];

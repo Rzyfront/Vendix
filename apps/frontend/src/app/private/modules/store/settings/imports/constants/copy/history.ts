@@ -1,13 +1,8 @@
+import type { ImportDuplicateVia } from '../../../../../../../shared/constants/imports-contract';
 import { importThousands } from './common';
 
-/** «Vía» of a history row (ODD §14.7). */
-export type ImportHistoryVia = 'importer' | 'template' | 'vex';
-
-export const IMPORT_VIA_LABELS: Readonly<Record<ImportHistoryVia, string>> = {
-  importer: 'Importador',
-  template: 'Carga con plantilla',
-  vex: 'Vex',
-};
+/** «Vía» of a history row (ODD §14.7); its names are `IMPORT_DUPLICATE_VIA_LABELS`. */
+export type ImportHistoryVia = ImportDuplicateVia;
 
 /** Groups of the «Estado» filter, in the order the person reads them. */
 export const IMPORT_HISTORY_STATUS_LABELS = {
@@ -57,6 +52,12 @@ export const IMPORT_HISTORY_COPY = {
   see: 'Ver',
   seeImport: (n: number): string => `Ver importación #${n}`,
   seeLoad: (file: string): string => `Ver carga de ${file}`,
+  originalFile: 'Archivo original',
+  originalFileOf: (n: number): string => `Archivo original de la importación #${n}`,
+  /** «Descartar» arrived when the load had already started: what the server answered it did. */
+  discardedPartial: 'La carga ya había empezado: quedó cargada en parte',
+  discardedLoading: 'La carga ya había empezado: se está deteniendo',
+  discardedFinished: 'La carga ya había terminado: no se descartó',
   discardImport: (n: number): string => `Descartar importación #${n}`,
   emptyTitle: 'Todavía no has importado nada',
   emptyAction: 'Nueva importación',

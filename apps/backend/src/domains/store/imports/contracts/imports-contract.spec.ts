@@ -583,9 +583,9 @@ describe('imports contracts v2 · catálogos (§5)', () => {
     expect(IMPORT_REVERT_BLOCK_REASONS).toEqual(expect.arrayContaining(['cost_layer_consumed', 'stock_moved_after', 'approval_required']));
     expect(IMPORT_DECISION_KINDS).toEqual(
       expect.arrayContaining([
-        'staging_capacity', 'puc_leaf_with_entries', 'puc_leaf_mapped', 'reactivate_inactive', 'balance_sign',
+        'staging_capacity', 'puc_nature_conflict', 'puc_leaf_with_entries', 'puc_leaf_mapped', 'reactivate_inactive', 'balance_sign',
         'opening_double_count', 'opening_overlap', 'opening_plug', 'opening_exists', 'fiscal_not_ready',
-        'approval', 'row_limit', 'price_change', 'supplier', 'purchase_lines',
+        'approval', 'row_limit', 'price_change', 'supplier', 'purchase_lines', 'segment',
       ]),
     );
     expect(IMPORT_RUN_ACTION_IDS).toEqual([
