@@ -836,6 +836,9 @@ export class CreateInvoiceDto {
    * `totals.withholding_amount` y jamás netada. Este campo sólo alimenta la
    * columna `invoices.withholding_amount`, que es informativa (lo que el cliente
    * girará de menos), y el grupo `cac:WithholdingTaxTotal` del XML.
+   *
+   * En un documento soporte no se acepta solo: mayor que cero y sin
+   * `withholding_concept_ids` responde `INVOICING_WITHHOLDING_002`.
    */
   @IsOptional()
   @IsNumber({}, { message: 'withholding_amount debe ser un número.' })

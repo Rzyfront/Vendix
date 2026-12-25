@@ -76,6 +76,7 @@ src/common/workflows/contract/workflow-validator.p2.spec.ts
 src/common/workflows/contract/workflow-validator.p3.spec.ts
 src/common/workflows/contract/workflow-validator.p6.spec.ts
 src/common/workflows/contract/workflow-validator.spec.ts
+src/domains/api-v1/api-v1-support-documents.controller.spec.ts
 src/domains/ecommerce/account/account.service.spec.ts
 src/domains/ecommerce/tables/ecommerce-tables.service.spec.ts
 src/domains/ecommerce/workflows-public/ecommerce-documents-signing.controller.spec.ts
