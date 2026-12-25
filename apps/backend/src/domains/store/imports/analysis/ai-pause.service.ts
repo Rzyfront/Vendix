@@ -9,6 +9,7 @@ import {
   IMPORT_LIMITS,
   importAiQuotaExtension,
   importAiResetFitsDraft,
+  importDraftExpiresAfterEdit,
   importDraftHardCap,
 } from '../contracts/import-decisions';
 import {
@@ -29,6 +30,7 @@ import type {
 import { ImportRunTransitionHooks } from '../runs/import-run-hooks';
 import { stagingEditLease } from '../staging/import-run-access.service';
 import { hasRegisteredAiConsent } from './ai-consent';
+import { IMPORT_AI_FINAL_SOURCE_FAILURES } from './import-ai-lane-reader';
 import {
   ImportAiLaneDispatcher,
   type ImportAiLaneActor,
@@ -64,6 +66,10 @@ export const IMPORT_AI_RESUME_ERROR_MESSAGES: Record<ImportAiResumeErrorCode, st
 /** `resume_at_reset` / `read_at_reset` when the balance comes back after the draft ends. */
 export const IMPORT_AI_RESET_AFTER_DRAFT_MESSAGE =
   'Tu saldo de IA vuelve después de que venza este borrador: compra una recarga, continúa con lo leído o escríbelo a mano.';
+
+/** `resume_at_reset` of a store whose plan lost its AI while the run waited (D20). */
+const IMPORT_AI_NO_PLAN_MESSAGE =
+  'Tu plan no incluye saldo de IA: continúa con lo leído o escríbelo a mano.';
 
 /** Result of `POST store/imports/:public_id/ai-resume` (§8.5.1). */
 export interface ImportAiResumeResult {
@@ -111,6 +117,8 @@ interface PauseRunRow {
   created_at: Date;
   /** Holds the edit lease of a change in flight (§7.6). */
   context: unknown;
+  /** `sources[]`: the ones the reader failed (§7.2). */
+  error_detail?: unknown;
 }
 
 /** Row of `import_sources` a resume reads. */
@@ -127,7 +135,7 @@ export interface PauseSourceRow {
 /** The run fields `actionsFor` reads (the run view passes its record). */
 export type PauseActionsRun = Pick<
   PauseRunRow,
-  'store_id' | 'status' | 'needs_input_reason' | 'ai_consent' | 'ai_resets_at' | 'expires_at' | 'created_at'
+  'store_id' | 'status' | 'needs_input_reason' | 'ai_consent' | 'ai_resets_at' | 'expires_at' | 'created_at' | 'error_detail'
 >;
 
 const RUN_SELECT = {
@@ -147,6 +155,7 @@ const RUN_SELECT = {
   expires_at: true,
   created_at: true,
   context: true,
+  error_detail: true,
 } as const;
 
 /** Price of a PDF page without any breakdown (u4-02 `IMPORT_AI_TOKENS_PER_IMAGE_PAGE`). */
@@ -173,6 +182,17 @@ function effectiveExpiry(run: Pick<PauseRunRow, 'expires_at' | 'created_at'>): D
   return (
     run.expires_at ??
     new Date(toTime(run.created_at) + IMPORT_LIMITS.unconfirmedStagingTtlHours * HOUR_MS)
+  );
+}
+
+/** Sources the reader will not plan again (HEIC, class not read). */
+function finalFailuresOf(errorDetail: unknown): Set<number> {
+  const list = record(errorDetail).sources;
+  return new Set(
+    (Array.isArray(list) ? list : [])
+      .map(record)
+      .filter((s) => IMPORT_AI_FINAL_SOURCE_FAILURES.has(String(s.code)))
+      .map((s) => Number(s.source_id)),
   );
 }
 
@@ -282,7 +302,9 @@ export function resumeAcceptedEstimate(
  *   `needs_input/ai_quota` + `ai_pause_seq` + `revision`, so a deferred job
  *   and «Reanudar ahora» never both read, and never while another change of
  *   the run is being written (§7.6 lease); the same write sets
- *   `accepted_estimate` over the pending pages and `ai_usage.since_consent = 0`.
+ *   `accepted_estimate` over the pending pages and `ai_usage.since_consent = 0`,
+ *   and renews the draft's life like any other edit (24 h, cap 72 h), so a
+ *   reading that is being paid for does not expire halfway.
  * - Tenant: every read and write goes through `StorePrismaService` in the
  *   context of the caller (the request, or the worker's `runIsolated` with
  *   the run's store), never across stores.
@@ -466,7 +488,12 @@ export class AiPauseService implements ImportAiReadPause {
       // The deferred job of this same pause passed the barrier a moment
       // before: the reading is already on its way.
       const current = await this.load(run.id);
-      if (current && current.status === 'analyzing' && current.ai_pause_seq === pauseSeq) {
+      if (
+        current &&
+        current.status === 'analyzing' &&
+        current.ai_pause_seq === pauseSeq &&
+        current.revision === run.revision
+      ) {
         return { revision: current.revision, status: 'analyzing', needs_input_reason: null };
       }
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
@@ -514,21 +541,33 @@ export class AiPauseService implements ImportAiReadPause {
     actor?: ImportAiLaneActor,
   ): Promise<ImportAiResumeResult> {
     this.assertPaused(run, revision);
-    const resetsAt = run.ai_resets_at;
+    const now = new Date();
+    if (!(await this.planEnabled(run.store_id))) {
+      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, IMPORT_AI_NO_PLAN_MESSAGE);
+    }
+    const resetsAt = await this.renewalOf(run, now);
     if (!resetsAt || !importAiResetFitsDraft(run.created_at, resetsAt)) {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, IMPORT_AI_RESET_AFTER_DRAFT_MESSAGE);
     }
     // A job that could not read is never scheduled (it would only fail later).
-    const refusal = await this.refusalOf(run, new Date());
+    const refusal = await this.refusalOf(run, now);
     if (refusal.code) {
       throw new VendixHttpException(
         ErrorCodes.IMPORT_RUN_STATE_CONFLICT,
         IMPORT_AI_RESUME_ERROR_MESSAGES[refusal.code],
       );
     }
-    const queued = await this.dispatcher.scheduleResume(run.id, run.ai_pause_seq, resetsAt, actor);
+    let queued: Awaited<ReturnType<ImportAiLaneDispatcher['scheduleResume']>>;
+    try {
+      queued = await this.dispatcher.scheduleResume(run.id, run.ai_pause_seq, resetsAt, actor);
+    } catch (error) {
+      this.logger.error(
+        `[AiPause] run=${run.public_id} resume_at_reset not queued: ${(error as Error)?.message ?? error}`,
+      );
+      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_ENQUEUE_FAILED);
+    }
     if (!queued.queued) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
-    await this.markScheduled(run, run.ai_pause_seq, queued.job_id);
+    await this.markScheduled(run, run.ai_pause_seq, queued.job_id, resetsAt);
     return {
       revision: run.revision,
       status: 'needs_input',
@@ -548,8 +587,11 @@ export class AiPauseService implements ImportAiReadPause {
    * §8.5.1 barrier: `needs_input/ai_quota → analyzing` only for the pause
    * `pause_seq`, with `accepted_estimate` = ⌈Σ pending × 1,2⌉ and
    * `ai_usage.since_consent = 0` in the same write, and `ai_resume_job_id` =
-   * the job that resumed (so that job, and only it, may continue after a
-   * chain). Before moving it checks the run can read (§8.5 d); if not, it
+   * the job that resumed. Each pause is won once and there is no way around
+   * the compare-and-set: a job that finds the run already `analyzing` (even
+   * under its own id: the person re-analyzed and accepted again while it was
+   * scheduled) loses. The winner clears its own `resume` flag, so its
+   * continuations never come back here. Before moving it checks the run can read (§8.5 d); if not, it
    * writes `ai_consent.resume_error` and the AI is not called.
    * `accepted_by` / `accepted_at` do not change.
    */
@@ -560,16 +602,6 @@ export class AiPauseService implements ImportAiReadPause {
     for (let attempt = 0; attempt < RESUME_CAS_TRIES; attempt++) {
       const run = await this.load(target.run_id);
       if (!run || run.ai_pause_seq !== target.pause_seq) return { outcome: 'lost' };
-      // The same job coming back (a chained or retried continuation of the
-      // resume it already won): it keeps reading, nobody else does.
-      if (run.status === 'analyzing' && run.ai_resume_job_id === target.job_id && hasRegisteredAiConsent(run.ai_consent)) {
-        return {
-          outcome: 'resumed',
-          revision: run.revision,
-          accepted_at: run.ai_consent.accepted_at,
-          accepted_tokens: run.ai_consent.accepted_estimate?.tokens_with_margin ?? 0,
-        };
-      }
       if (run.status !== 'needs_input' || run.needs_input_reason !== 'ai_quota') return { outcome: 'lost' };
       // A change of the run being written (§7.6 lease: «Continuar con lo
       // leído», an edit of the staging) is never overtaken: that change
@@ -580,7 +612,8 @@ export class AiPauseService implements ImportAiReadPause {
 
       const refusal = await this.refusalOf(run, now);
       if (refusal.code) {
-        await this.recordResumeError(run, refusal.code);
+        // The run moved after it was read: decide again over the current one.
+        if (!(await this.recordResumeError(run, refusal.code))) continue;
         this.logger.warn(`[AiPause] run=${run.public_id} p${run.ai_pause_seq} resume refused: ${refusal.code}`);
         return { outcome: 'refused', code: refusal.code };
       }
@@ -595,6 +628,7 @@ export class AiPauseService implements ImportAiReadPause {
       // A resume that reads clears the reason of an earlier refused one.
       delete nextConsent.resume_error;
       const usage = record(run.ai_usage);
+      const life = importDraftExpiresAfterEdit(now, run.created_at);
       assertEdge({ status: 'needs_input', needs_input_reason: 'ai_quota' }, { status: 'analyzing' });
       const moved = await this.prisma.import_runs.updateMany({
         where: {
@@ -616,6 +650,7 @@ export class AiPauseService implements ImportAiReadPause {
           ai_consent: json(nextConsent),
           ai_usage: json({ ...usage, since_consent: 0 }),
           ai_resume_job_id: target.job_id,
+          ...(life.getTime() > effectiveExpiry(run).getTime() ? { expires_at: life } : {}),
         },
       });
       if ((moved?.count ?? 0) > 0) {
@@ -637,18 +672,20 @@ export class AiPauseService implements ImportAiReadPause {
    * - `ai_quota`: `resume_now` if `check` already allows it, otherwise
    *   `buy_topup` (only with a plan cap > 0); `resume_at_reset` only while the
    *   renewal is ahead and fits the draft; then `continue_partial`,
-   *   `manual_entry`.
+   *   `manual_entry`. A plan that lost its AI meanwhile (cap 0) offers only
+   *   those last two (D20).
    */
   async actionsFor(
     run: PauseActionsRun,
-    sources: readonly Pick<PauseSourceRow, 'storage_status' | 'pages_pending'>[],
+    sources: readonly Pick<PauseSourceRow, 'id' | 'storage_status' | 'pages_pending'>[],
     now: Date = new Date(),
   ): Promise<ImportRunActionId[]> {
     if (run.status !== 'needs_input') return [];
     if (run.needs_input_reason === 'subscription_state') return ['go_to_subscription', 'skip_ai'];
     if (run.needs_input_reason !== 'ai_quota') return [];
     const resumeError = record(run.ai_consent).resume_error;
-    const pending = sources.filter((s) => (s.pages_pending ?? []).length > 0);
+    const unreadable = finalFailuresOf(run.error_detail);
+    const pending = sources.filter((s) => (s.pages_pending ?? []).length > 0 && !unreadable.has(s.id));
     const readable =
       pending.length > 0 &&
       pending.every((s) => s.storage_status === 'stored') &&
@@ -666,7 +703,8 @@ export class AiPauseService implements ImportAiReadPause {
     }
     if (allowed) out.push('resume_now');
     else if (await this.planEnabled(run.store_id)) out.push('buy_topup');
-    const resetsAt = run.ai_resets_at;
+    else return ['continue_partial', 'manual_entry'];
+    const resetsAt = allowed ? run.ai_resets_at : await this.renewalOf(run, now);
     if (resetsAt && resetsAt.getTime() > now.getTime() && importAiResetFitsDraft(run.created_at, resetsAt)) {
       out.push('resume_at_reset');
     }
@@ -725,6 +763,18 @@ export class AiPauseService implements ImportAiReadPause {
     return Number.isFinite(parsed) ? new Date(parsed) : null;
   }
 
+  /**
+   * When this pause can resume by itself: the stored `ai_resets_at` while it
+   * is ahead. Once past, the window may have renewed and run out again while
+   * the run waited: the pool says the new date (the stored one when nothing
+   * is empty now, so the job reads at once).
+   */
+  private async renewalOf(run: Pick<PauseRunRow, 'store_id' | 'ai_resets_at'>, now: Date): Promise<Date | null> {
+    const stored = run.ai_resets_at;
+    if (stored && stored.getTime() > now.getTime()) return stored;
+    return (await this.resetsAtOf(run.store_id, null)) ?? stored;
+  }
+
   /** §8.5 automatic extension: `{ expires_at }` when the renewal falls after the draft's life. */
   private extension(
     run: Pick<PauseRunRow, 'created_at' | 'expires_at'>,
@@ -754,7 +804,10 @@ export class AiPauseService implements ImportAiReadPause {
       orderBy: { id: 'asc' },
       select: { id: true, format_class: true, storage_status: true, s3_key: true, pages_pending: true, ai_batches: true },
     })) as PauseSourceRow[];
-    const pending = sources.filter((s) => (s.pages_pending ?? []).length > 0);
+    // A source the reader will not plan again (HEIC, class not read) neither
+    // stops the resume nor counts in its spend cap.
+    const unreadable = finalFailuresOf(run.error_detail);
+    const pending = sources.filter((s) => (s.pages_pending ?? []).length > 0 && !unreadable.has(s.id));
     if (pending.length === 0) return { code: 'nothing_pending', sources: [] };
     for (const source of pending) {
       if (source.storage_status !== 'stored' || !source.s3_key) return { code: 'source_deleted', sources: [] };
@@ -770,26 +823,37 @@ export class AiPauseService implements ImportAiReadPause {
     return { code: null, sources: pending };
   }
 
-  /** `ai_consent.resume_error` while the run still waits in THIS pause. */
-  private async recordResumeError(run: PauseRunRow, code: ImportAiResumeErrorCode): Promise<void> {
+  /**
+   * `ai_consent.resume_error` while the run still waits in THIS pause and
+   * revision (the consent is written whole). `false`: it moved meanwhile.
+   */
+  private async recordResumeError(run: PauseRunRow, code: ImportAiResumeErrorCode): Promise<boolean> {
     const consent = { ...record(run.ai_consent), resume_error: code };
-    await this.prisma.import_runs.updateMany({
+    const saved = await this.prisma.import_runs.updateMany({
       where: {
         id: run.id,
         store_id: run.store_id,
         status: 'needs_input',
         needs_input_reason: 'ai_quota',
         ai_pause_seq: run.ai_pause_seq,
+        revision: run.revision,
       },
       data: { ai_consent: json(consent), ai_resume_job_id: null },
     });
+    return (saved?.count ?? 0) > 0;
   }
 
-  /** `ai_resume_job_id` of the pause (the deferred job), and a stale `resume_error` cleared. */
+  /**
+   * `ai_resume_job_id` of the pause (the SCHEDULED job: it has not resumed
+   * anything yet), a stale `resume_error` cleared and, when the renewal is a
+   * new one, `ai_resets_at` with its automatic extension. Informative: if the
+   * run moved meanwhile nothing is written and the barrier stops the job.
+   */
   private async markScheduled(
     run: Pick<PauseRunRow, 'id' | 'store_id'>,
     pauseSeq: number,
     jobId: string,
+    resetsAt?: Date,
   ): Promise<void> {
     const current = await this.load(run.id);
     if (!current) return;
@@ -803,8 +867,15 @@ export class AiPauseService implements ImportAiReadPause {
         status: 'needs_input',
         needs_input_reason: 'ai_quota',
         ai_pause_seq: pauseSeq,
+        revision: current.revision,
       },
-      data: { ai_resume_job_id: jobId, ...(hadError ? { ai_consent: json(consent) } : {}) },
+      data: {
+        ai_resume_job_id: jobId,
+        ...(hadError ? { ai_consent: json(consent) } : {}),
+        ...(resetsAt && resetsAt.getTime() !== current.ai_resets_at?.getTime()
+          ? { ai_resets_at: resetsAt, ...this.extension(current, resetsAt) }
+          : {}),
+      },
     });
   }
 
@@ -816,7 +887,14 @@ export class AiPauseService implements ImportAiReadPause {
   private async rollbackResume(run: PauseRunRow, pauseSeq: number): Promise<void> {
     try {
       await this.prisma.import_runs.updateMany({
-        where: { id: run.id, store_id: run.store_id, status: 'analyzing', ai_pause_seq: pauseSeq },
+        where: {
+          id: run.id,
+          store_id: run.store_id,
+          status: 'analyzing',
+          ai_pause_seq: pauseSeq,
+          revision: run.revision,
+          ai_resume_job_id: importAiResumeNowJobId(run.public_id, pauseSeq),
+        },
         data: { status: 'needs_input', needs_input_reason: 'ai_quota', ai_resume_job_id: run.ai_resume_job_id },
       });
     } catch (error) {

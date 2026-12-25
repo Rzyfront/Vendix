@@ -1076,7 +1076,7 @@ export class ImportRunViewService {
     const resetsAt = (run as StagingRunRecord & { ai_resets_at?: Date | null }).ai_resets_at ?? null;
     return this.aiPause.actionsFor(
       { ...run, ai_resets_at: resetsAt },
-      sources.map((s) => ({ storage_status: s.storage_status, pages_pending: s.pages_pending ?? [] })),
+      sources.map((s) => ({ id: s.id, storage_status: s.storage_status, pages_pending: s.pages_pending ?? [] })),
     );
   }
 

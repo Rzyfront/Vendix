@@ -285,7 +285,10 @@ export class AiConsentService {
    * acceptance) is shown only while the run waits for the acceptance.
    */
   async forView(
-    run: Pick<StagingRunRecord, 'store_id' | 'status' | 'needs_input_reason' | 'ai_consent' | 'created_at'>,
+    run: Pick<StagingRunRecord, 'store_id' | 'status' | 'needs_input_reason' | 'ai_consent' | 'created_at'> & {
+      /** `ai_quota`: the renewal the pause waits for (u4-05). */
+      ai_resets_at?: Date | null;
+    },
     sources: readonly (ProviderNoteSource & { id: number; pages_pending: number[] })[],
   ): Promise<{
     ai_consent: ImportAiConsentCardView | null;
@@ -300,6 +303,16 @@ export class AiConsentService {
     if (!waiting && !registered) return { ai_consent: null, actions: null, balance: null };
 
     const balance = await this.balance(run.store_id);
+    // A paused reading shows the date it waits for (the one its scheduled
+    // resume uses); once past, the live one.
+    const pausedUntil =
+      run.needs_input_reason === 'ai_quota' &&
+      balance.blocking_cap !== 0 &&
+      run.ai_resets_at &&
+      run.ai_resets_at.getTime() > Date.now()
+        ? run.ai_resets_at.toISOString()
+        : null;
+    const resetsAt = balance.state === 'ok' ? null : (pausedUntil ?? (balance.state === 'exhausted' ? balance.resets_at : null));
     let card: ImportAiConsentCardView | null = null;
     let fitsPages: number | null = null;
     if (stored && estimate) {
@@ -333,7 +346,7 @@ export class AiConsentService {
             : estimate.tokens_with_margin,
           balance,
         ),
-        ...(balance.state === 'exhausted' && balance.resets_at ? { resets_at: balance.resets_at } : {}),
+        ...(resetsAt ? { resets_at: resetsAt } : {}),
         read_range_pages: fitsPages,
       };
     }
@@ -488,8 +501,8 @@ export class AiConsentService {
       // The run moves FIRST: if the process dies before the sources are
       // written, the acceptance (with its ranges) is already the only thing
       // the AI lane reads (it filters `pages_pending` by `ai_consent.ranges`),
-      // so no page outside it is read, and the reconciler (u2-07) recovers a
-      // run left `analyzing` without a job. The opposite order could leave
+      // so no page outside it is read; a run left `analyzing` without a job
+      // is closed by the draft's life (cleanup). The opposite order could leave
       // the card waiting with pages already moved to `excluded`.
       const moved = await this.prisma.import_runs.updateMany({
         where: { id: run.id, revision: next.revision, status: 'needs_input', needs_input_reason: 'ai_consent' },
@@ -497,6 +510,8 @@ export class AiConsentService {
           status: 'analyzing',
           needs_input_reason: null,
           ai_consent: consent as unknown as Prisma.InputJsonValue,
+          // A resume scheduled in an earlier pause belongs to no one now.
+          ai_resume_job_id: null,
         },
       });
       if ((moved?.count ?? 0) === 0) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
@@ -527,6 +542,10 @@ export class AiConsentService {
       await this.rollback(run, bumped.revision, run.ai_consent ?? null, snapshot);
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_ENQUEUE_FAILED);
     }
+    // «Reanudar a las <hora>» of an earlier pause, left behind by a new
+    // analysis: this acceptance replaces it (its barrier stops it anyway).
+    const pauseSeq = (run as StagingRunRecord & { ai_pause_seq?: number | null }).ai_pause_seq ?? 0;
+    if (pauseSeq > 0) await this.dispatcher.removeResume(run.public_id, pauseSeq).catch(() => false);
     return { revision: bumped.revision, status: 'analyzing', needs_input_reason: null };
   }
 
@@ -711,7 +730,7 @@ export class AiConsentService {
       if ((moved?.count ?? 0) === 0) return;
       await this.restoreSources(run, snapshot);
     } catch (error) {
-      // The reconciler (u2-07) recovers a run left `analyzing` without a job.
+      // The run stays `analyzing` without a job until the draft's life ends.
       this.logger.error(`[AiConsent] run=${run.public_id} rollback failed: ${(error as Error)?.message ?? error}`);
     }
   }

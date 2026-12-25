@@ -12,6 +12,7 @@ import { randomUUID } from 'node:crypto';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { DelayedError } from 'bullmq';
 import { RequestContextService } from '@common/context/request-context.service';
+import { AiExtractionError } from '@common/ai-ingest/extraction/ai-extraction.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { AiConsentService } from '../ai/ai-consent.service';
 import { ImportAiController } from '../ai/import-ai.controller';
@@ -33,6 +34,7 @@ import {
 } from '../extract/document/generic-document.extractor';
 import { buildImportProgressEvent } from '../progress/import-progress.event';
 import { ImportRunOutcomesService } from '../runs/import-run-outcomes.service';
+import { ImportRunLifecycleService } from '../staging/import-run-lifecycle.service';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
 import { ImportRunViewService } from '../staging/import-run-view.service';
 import { ImportStagingDecisionsService } from '../staging/import-staging-decisions.service';
@@ -402,6 +404,8 @@ function build() {
     pause,
   );
   const view = new ImportRunViewService(prisma, repo as any, fakeRegistry([]), decisions, access, capabilities, consent, undefined, undefined, pause);
+  const analyzeQueue = { add: jest.fn(async () => undefined) };
+  const lifecycle = new ImportRunLifecycleService(prisma, analyzeQueue as any, access, view, decisions, {} as any, {} as any, {} as any);
   const response = { success: (data: unknown, message: string) => ({ success: true, data, message }) };
   const controller = new ImportAiController(consent, response as any, access, pause);
 
@@ -430,6 +434,7 @@ function build() {
     view,
     access,
     controller,
+    lifecycle,
   };
 }
 
@@ -1277,5 +1282,311 @@ describe('AiPauseService · pausa y reanudación por cuota de IA (u4-05)', () =>
         dedupe_key: `import_needs_review:${run.public_id}:${runRow(w, run).revision}:ai_quota:p1`,
       });
     });
+  });
+
+  // ─── Revisión 1 (1a, 1b, 1c) ──────────────────────────────────────────────
+
+  /** 8 pages, paused after 1–4, with «Reanudar a las <hora>» scheduled (p1). */
+  async function scheduledPause(w: World) {
+    Object.assign(w.poolOf(STORE_A), { free: 2 * BATCH, resetsAt: new Date(Date.now() + 3 * HOUR) });
+    const { run, source } = seedReading(w, AUTHOR_A, 8);
+    await startReading(w, AUTHOR_A, run);
+    await drain(w);
+    await resume(w, AUTHOR_A, run, { revision: runRow(w, run).revision, at_reset: true });
+    const deferred = w.queue.jobs.get(importAiResumeJobId(run.public_id, 1)) as FakeJob;
+    expect(deferred.state).toBe('delayed');
+    return { run, source, deferred };
+  }
+
+  describe('un job programado no hereda la lectura de otro camino (1b M1)', () => {
+    it('«Reanudar a las <hora>» → «Analizar» → recarga y «Leer todo»: si el diferido dispara a mitad de esa lectura no lee ni cobra', async () => {
+      const w = build();
+      const { run, source, deferred } = await scheduledPause(w);
+
+      // «Analizar» in the pause, then the fast lane asks for permission again.
+      await asUser(AUTHOR_A, () => w.lifecycle.analyze(run.public_id, { revision: runRow(w, run).revision }));
+      expect(runRow(w, run).status).toBe('analyzing');
+      Object.assign(runRow(w, run), { status: 'needs_input', needs_input_reason: 'ai_consent' });
+      w.poolOf(STORE_A).topup = 100_000;
+      // The job is already active, so nobody can take it off the queue.
+      deferred.state = 'active';
+      await asUser(AUTHOR_A, () => w.controller.aiRead(run.public_id, { mode: 'all', revision: runRow(w, run).revision } as any));
+      expect(runRow(w, run)).toMatchObject({ status: 'analyzing', ai_pause_seq: 1 });
+
+      const chargesBefore = w.charges.length;
+      let fired = false;
+      w.hooksOfCall.before = async () => {
+        if (fired) return;
+        fired = true;
+        await runJob(w, deferred);
+      };
+      await drain(w);
+
+      expect(fired).toBe(true);
+      expect(deferred.returnvalue).toEqual({ outcome: 'skipped' });
+      expect(w.maxInFlight()).toBe(1);
+      expect(rangesRead(w, run)).toEqual(batchesOf(1, 8));
+      expect(w.charges.slice(chargesBefore).reduce((s, c) => s + c.tokens, 0)).toBe(2 * BATCH);
+      expect(stagedRows(w, run)).toHaveLength(8);
+      expect(sourceRow(w, source).pages_pending).toEqual([]);
+    });
+
+    it('si dispara mientras corre el análisis rápido, no lee con la aceptación anterior', async () => {
+      const w = build();
+      const { run, source, deferred } = await scheduledPause(w);
+      await asUser(AUTHOR_A, () => w.lifecycle.analyze(run.public_id, { revision: runRow(w, run).revision }));
+      w.poolOf(STORE_A).free = 1_000_000;
+      const callsBefore = w.calls.length;
+      await runJob(w, deferred);
+      expect(deferred.returnvalue).toEqual({ outcome: 'skipped' });
+      expect(w.calls.length).toBe(callsBefore);
+      expect(sourceRow(w, source).pages_pending).toEqual(range(5, 8));
+    });
+
+    it('la nueva aceptación quita de la cola la reanudación programada de la pausa anterior', async () => {
+      const w = build();
+      const { run, deferred } = await scheduledPause(w);
+      await asUser(AUTHOR_A, () => w.lifecycle.analyze(run.public_id, { revision: runRow(w, run).revision }));
+      Object.assign(runRow(w, run), { status: 'needs_input', needs_input_reason: 'ai_consent' });
+      w.poolOf(STORE_A).topup = 100_000;
+      await asUser(AUTHOR_A, () => w.controller.aiRead(run.public_id, { mode: 'all', revision: runRow(w, run).revision } as any));
+      expect(w.queue.jobs.has(deferred.id)).toBe(false);
+      expect(runRow(w, run).ai_resume_job_id).toBeNull();
+    });
+
+    it('la reanudación programada que ganó sigue leyendo tras esperar turno, aunque Redis fallara al guardar sus datos la primera vez', async () => {
+      const w = build();
+      const { run, source, deferred } = await scheduledPause(w);
+      w.poolOf(STORE_A).free = 1_000_000;
+      // BullMQ keeps what Redis has: a failed write leaves the old data.
+      const save = deferred.updateData.bind(deferred);
+      let writes = 0;
+      deferred.updateData = async (data: any) => {
+        writes += 1;
+        if (writes === 1) throw new Error('redis down');
+        return save(data);
+      };
+      w.redis.eval.mockResolvedValueOnce(0);
+      await runJob(w, deferred);
+      expect(deferred.state).toBe('delayed');
+      expect(deferred.data.resume).toBeUndefined();
+      deferred.runAt = Date.now();
+      await drain(w);
+      expect(deferred.returnvalue).toEqual({ outcome: 'read' });
+      expect(sourceRow(w, source).pages_pending).toEqual([]);
+      expect(rangesRead(w, run)).toEqual(batchesOf(1, 8));
+    });
+
+    it('si la continuación no se puede guardar, el run termina failed (se puede reintentar), nunca colgado en analyzing', async () => {
+      const w = build();
+      const { run, deferred } = await scheduledPause(w);
+      w.poolOf(STORE_A).free = 1_000_000;
+      deferred.updateData = async () => {
+        throw new Error('redis down');
+      };
+      w.redis.eval.mockResolvedValueOnce(0);
+      await runJob(w, deferred);
+      expect(deferred.state).toBe('failed');
+      expect(runRow(w, run)).toMatchObject({ status: 'failed', failure_code: 'analysis_infra' });
+    });
+  });
+
+  describe('(p) «Reanudar ahora» y el job diferido a la vez', () => {
+    it('el diferido pasa la barrera mientras «Reanudar ahora» consulta el saldo: una sola transición, un solo lector', async () => {
+      const w = build();
+      const { run, deferred } = await scheduledPause(w);
+      w.poolOf(STORE_A).free = 1_000_000;
+      const beginResume = jest.spyOn(w.pause, 'beginResume');
+      let reading: Promise<unknown> | undefined;
+      const begin = w.pause.beginResume.bind(w.pause);
+      beginResume.mockImplementationOnce(async (target, now) => {
+        // The request is at the barrier; the deferred job crosses it first.
+        const won = new Promise<void>((resolve) => {
+          beginResume.mockImplementationOnce(async (t, n) => {
+            const result = await begin(t, n);
+            expect(result.outcome).toBe('resumed');
+            resolve();
+            return result;
+          });
+        });
+        reading = runJob(w, deferred);
+        await won;
+        const mine = await begin(target, now);
+        expect(mine).toEqual({ outcome: 'lost' });
+        return mine;
+      });
+      const answer = await resume(w, AUTHOR_A, run, { revision: runRow(w, run).revision });
+      expect(answer.data).toMatchObject({ status: 'analyzing' });
+      await reading;
+      await drain(w);
+      expect(w.queue.jobs.has(importAiResumeNowJobId(run.public_id, 1))).toBe(false);
+      expect(w.maxInFlight()).toBe(1);
+      expect(rangesRead(w, run)).toEqual(batchesOf(1, 8));
+    });
+  });
+
+  describe('vida del borrador', () => {
+    it('(k) extensión manual ya usada y saldo que vuelve después del vencimiento → resets_at + 2 h, sin gastar otra extensión', async () => {
+      const w = build();
+      const created = Date.now();
+      const resetsAt = new Date(created + 60 * HOUR);
+      Object.assign(w.poolOf(STORE_A), { free: 2 * BATCH, window: 'week', resetsAt });
+      const { run } = seedReading(w, AUTHOR_A, 8, {
+        created_at: new Date(created),
+        expires_at: new Date(created + 48 * HOUR),
+        context: { draft: { manual_extension_used: true } },
+      });
+      await startReading(w, AUTHOR_A, run);
+      await drain(w);
+      expect(runRow(w, run)).toMatchObject({
+        needs_input_reason: 'ai_quota',
+        expires_at: new Date(created + 62 * HOUR),
+        context: { draft: { manual_extension_used: true } },
+      });
+      expect((await viewOf(w, AUTHOR_A, run)).available_actions).toContain('resume_at_reset');
+    });
+
+    it('reanudar a minutos del vencimiento renueva el borrador (24 h, tope 72 h): la lectura pagada no vence a la mitad', async () => {
+      for (const [age, life] of [[23, 24], [60, 12]] as const) {
+        const w = build();
+        const { run } = await scheduledPause(w);
+        const now = Date.now();
+        Object.assign(runRow(w, run), { created_at: new Date(now - age * HOUR), expires_at: new Date(now + 10 * 60_000) });
+        w.poolOf(STORE_A).topup = 100_000;
+        await resume(w, AUTHOR_A, run, { revision: runRow(w, run).revision });
+        const left = runRow(w, run).expires_at.getTime() - now;
+        expect(left).toBeGreaterThanOrEqual(life * HOUR);
+        expect(left).toBeLessThan(life * HOUR + 60_000);
+      }
+    });
+  });
+
+  describe('la cola falla al reanudar', () => {
+    it('«Reanudar ahora» → 503, el run vuelve a la misma pausa y se puede reintentar', async () => {
+      const w = build();
+      const { run, deferred } = await scheduledPause(w);
+      w.poolOf(STORE_A).topup = 100_000;
+      const revision = runRow(w, run).revision;
+      const add = jest.spyOn(w.queue, 'add').mockRejectedValueOnce(new Error('redis down'));
+      await expectCode(resume(w, AUTHOR_A, run, { revision }), 'IMPORT_RUN_ENQUEUE_FAILED');
+      expect(runRow(w, run)).toMatchObject({
+        status: 'needs_input',
+        needs_input_reason: 'ai_quota',
+        ai_pause_seq: 1,
+        ai_resume_job_id: deferred.id,
+      });
+      expect(w.queue.jobs.has(deferred.id)).toBe(true);
+      add.mockRestore();
+      await resume(w, AUTHOR_A, run, { revision });
+      await drain(w);
+      expect(rangesRead(w, run)).toEqual(batchesOf(1, 8));
+    });
+
+    it('«Reanudar a las <hora>» → 503 y la pausa no cambia', async () => {
+      const w = build();
+      Object.assign(w.poolOf(STORE_A), { free: 2 * BATCH });
+      const { run } = seedReading(w, AUTHOR_A, 8);
+      await startReading(w, AUTHOR_A, run);
+      await drain(w);
+      jest.spyOn(w.queue, 'add').mockRejectedValueOnce(new Error('redis down'));
+      await expectCode(resume(w, AUTHOR_A, run, { revision: runRow(w, run).revision, at_reset: true }), 'IMPORT_RUN_ENQUEUE_FAILED');
+      expect(runRow(w, run)).toMatchObject({ needs_input_reason: 'ai_quota', ai_resume_job_id: null });
+    });
+
+    it('«Leer cuando vuelva tu saldo» → 503 y vuelve la tarjeta de permiso, con sus páginas pendientes', async () => {
+      const w = build();
+      Object.assign(w.poolOf(STORE_A), { free: 0, resetsAt: new Date(Date.now() + 3 * HOUR) });
+      const { run, source } = seedReading(w, AUTHOR_A, 6, { status: 'needs_input', needs_input_reason: 'ai_consent' });
+      const before = runRow(w, run).ai_consent;
+      jest.spyOn(w.queue, 'add').mockRejectedValueOnce(new Error('redis down'));
+      await expectCode(
+        asUser(AUTHOR_A, () =>
+          w.controller.aiRead(run.public_id, {
+            mode: 'range',
+            ranges: [{ source_id: source.id, from: 1, to: 2 }],
+            revision: run.revision,
+            at_reset: true,
+          } as any),
+        ),
+        'IMPORT_RUN_ENQUEUE_FAILED',
+      );
+      expect(runRow(w, run)).toMatchObject({ needs_input_reason: 'ai_consent', ai_resets_at: null, ai_resume_job_id: null });
+      expect(runRow(w, run).ai_consent).toEqual(before);
+      expect(sourceRow(w, source).pages_pending).toEqual(range(1, 6));
+    });
+  });
+
+  describe('el saldo o el plan cambian durante la pausa', () => {
+    it('la ventana se renovó y volvió a agotarse: ofrece y programa la nueva hora, no la que ya pasó', async () => {
+      const w = build();
+      const { run, deferred } = await scheduledPause(w);
+      w.queue.jobs.delete(deferred.id);
+      Object.assign(runRow(w, run), { ai_resets_at: new Date(Date.now() - HOUR) });
+      const next = new Date(Date.now() + 4 * HOUR);
+      w.poolOf(STORE_A).resetsAt = next;
+      const view = await viewOf(w, AUTHOR_A, run);
+      expect(view.available_actions).toContain('resume_at_reset');
+      expect(view.ai_consent?.resets_at).toBe(next.toISOString());
+      const answer = await resume(w, AUTHOR_A, run, { revision: runRow(w, run).revision, at_reset: true });
+      expect(answer.data).toMatchObject({ resume_at: next.toISOString() });
+      expect(runRow(w, run).ai_resets_at).toEqual(next);
+      expect(w.queue.jobs.get(importAiResumeJobId(run.public_id, 1))?.runAt).toBeGreaterThanOrEqual(next.getTime() - 1_000);
+    });
+
+    it('la vista dice la hora guardada, con la que quedó programado el job', async () => {
+      const w = build();
+      const { run } = await scheduledPause(w);
+      const saved = runRow(w, run).ai_resets_at;
+      w.poolOf(STORE_A).resetsAt = new Date(saved.getTime() + HOUR);
+      expect((await viewOf(w, AUTHOR_A, run)).ai_consent?.resets_at).toBe(saved.toISOString());
+    });
+
+    it('el plan pasó a tope 0: solo «Continuar con lo leído» y «Escribir a mano»; «Reanudar a las <hora>» → 409', async () => {
+      const w = build();
+      const { run } = await scheduledPause(w);
+      Object.assign(w.poolOf(STORE_A), { planCap: 0, topup: 50_000 });
+      const view = await viewOf(w, AUTHOR_A, run);
+      expect(view.available_actions).toEqual(['continue_partial', 'manual_entry']);
+      expect(view.ai_consent).not.toHaveProperty('resets_at');
+      await expectCode(resume(w, AUTHOR_A, run, { revision: runRow(w, run).revision, at_reset: true }), 'IMPORT_RUN_STATE_CONFLICT');
+    });
+  });
+
+  it('una foto HEIC que ya no se leerá no suma al tope de gasto de la reanudación ni la frena', async () => {
+    const w = build();
+    const { run, source } = await scheduledPause(w);
+    const heic = w.db.insert('import_sources', {
+      ...sourceRow(w, source),
+      id: undefined,
+      format_class: 'image',
+      s3_key: 'imports/borrada',
+      pages_total: 1,
+      pages_pending: [1],
+      ai_batches: null,
+    });
+    runRow(w, run).error_detail = { sources: [{ source_id: heic.id, code: 'heic_unsupported', message: 'x' }] };
+    w.poolOf(STORE_A).topup = 100_000;
+    expect((await viewOf(w, AUTHOR_A, run)).available_actions).toContain('resume_now');
+    await resume(w, AUTHOR_A, run, { revision: runRow(w, run).revision });
+    // Only pages 5–8 of the PDF, at the 75 tokens observed.
+    expect(runRow(w, run).ai_consent.accepted_estimate).toEqual({ tokens_with_margin: Math.ceil(4 * 75 * 1.2) });
+  });
+
+  it('el plazo de 15 min también corta cuando los lotes fallan (no guardan ni reportan): se encadena', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'] });
+    const w = build();
+    const { run, source } = seedReading(w, AUTHOR_A, 40);
+    // Batches 1–20 all answer something unusable, 100 s each.
+    w.hooksOfCall.before = () => {
+      jest.advanceTimersByTime(100_000);
+      throw new AiExtractionError('invalid', 'not usable');
+    };
+    const job = await startReading(w, AUTHOR_A, run);
+    await runJob(w, job);
+    expect(job.state).toBe('delayed');
+    // 15 min = during batch 9: nothing else is asked in this job.
+    expect(w.calls).toHaveLength(9);
+    expect(sourceRow(w, source).pages_pending).toEqual(range(19, 40));
+    expect(runRow(w, run)).toMatchObject({ status: 'analyzing', failure_code: null });
   });
 });

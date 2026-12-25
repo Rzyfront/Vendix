@@ -125,9 +125,10 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
         request_id: data.request_id,
       },
       async () => {
+        const deferred = data.resume === 'at_reset';
         const begun = await this.beginDeferredResume(job, token);
         if (typeof begun === 'string') return { outcome: begun };
-        return { outcome: await this.read(job, token, begun) };
+        return { outcome: await this.read(job, token, begun, deferred) };
       },
     );
   }
@@ -175,9 +176,9 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
       accepted_at: begun.accepted_at,
       enqueued_at: new Date().toISOString(),
     };
-    // A chained continuation of this job reads with these values and without
-    // the barrier; if the write fails, the barrier recognises the job anyway
-    // (`ai_resume_job_id`).
+    // A continuation of this job (slot wait, 15-minute chain) reads with
+    // these values and without the barrier. If this write fails, `postpone`
+    // writes them again before the job is delayed.
     await job.updateData(data).catch((error: unknown) =>
       this.logger.warn(
         `[ImportAnalyzeAi] run=${rest.public_id} resume data not saved (${(error as Error)?.message ?? error})`,
@@ -191,6 +192,8 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
     job: Job<ImportAnalyzeAiJobData>,
     token: string | undefined,
     data: ImportAnalyzeAiJobData,
+    /** This job just passed the barrier of a deferred resume. */
+    resumed: boolean,
   ): Promise<ImportAnalyzeAiOutcome> {
     const run = (await this.runs.findForWorker(data.run_id)) as AiLaneRunRow | null;
     if (
@@ -208,8 +211,8 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
     if (!hasRegisteredAiConsent(consent)) {
       // Unreachable through the dispatcher (it only queues with an
       // acceptance). If the acceptance vanished anyway, the AI is never
-      // called and the run does not hang in `analyzing` until the
-      // reconciler: it ends `failed/analysis_infra` and the user retries.
+      // called and the run does not hang in `analyzing` until its
+      // draft expires: it ends `failed/analysis_infra` and the user retries.
       this.logger.warn(
         `[ImportAnalyzeAi] run=${data.public_id} without ai_consent: the AI is not called`,
       );
@@ -232,14 +235,14 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
       // Two runs of this store are reading (§8.4): this one waits its turn
       // and its screen says so («En cola»), never `failed`.
       await this.markQueued(run);
-      await job.moveToDelayed(Date.now() + IMPORT_ANALYZE_AI_SLOT_RETRY_MS, token);
-      throw new DelayedError();
+      return this.postpone(job, token, run, resumed ? data : null, IMPORT_ANALYZE_AI_SLOT_RETRY_MS);
     }
 
     const controller = new AbortController();
     // §8.5 deadline: past 15 minutes the reading stops between batches and
     // this same job chains itself (below), with its slot given back. The
-    // signal is aborted at the next report (one follows every saved batch),
+    // signal is aborted at the next report (one follows every saved batch) or
+    // at the next check between batches (batches that fail report nothing),
     // never in the middle of a read: a Word file being parsed with an aborted
     // signal would fail its source.
     let deadlineReached = false;
@@ -247,6 +250,9 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
       deadlineReached = true;
     }, IMPORT_LIMITS.aiJobChainAfterMs);
     deadline.unref?.();
+    const stopAtDeadline = (): void => {
+      if (deadlineReached && !controller.signal.aborted) controller.abort();
+    };
     let chain = false;
     const cadence = new ImportProgressCadence();
     const isCancelled = async (): Promise<boolean> => {
@@ -268,7 +274,11 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
         // A newer revision (re-analysis, u2-04) stops this reading too: it
         // must not keep reading (and charging) nor write the new revision's
         // progress.
-        isCancelled,
+        isCancelled: async () => {
+          const cancelled = await isCancelled();
+          if (!cancelled) stopAtDeadline();
+          return cancelled;
+        },
         // «Leyendo la página N de M» (§13.1): ETA by page, saved at most
         // every 5 s (at once on a new stage or source); the stream keeps the
         // author's screen live in between. Cancellation and a newer revision
@@ -281,7 +291,7 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
             ? await this.writer.saveStageProgress(run, step.progress)
             : !(step.checkCancelled && (await isCancelled()));
           if (saved) await this.publish(run, 'analyzing', step.progress);
-          if (deadlineReached && !controller.signal.aborted) controller.abort();
+          stopAtDeadline();
           return saved;
         },
       });
@@ -337,8 +347,7 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
       this.logger.log(
         `[ImportAnalyzeAi] run=${data.public_id} reached ${IMPORT_LIMITS.aiJobChainAfterMs / 60_000} min: chained`,
       );
-      await job.moveToDelayed(Date.now() + IMPORT_ANALYZE_AI_CHAIN_DELAY_MS, token);
-      throw new DelayedError();
+      return this.postpone(job, token, run, resumed ? data : null, IMPORT_ANALYZE_AI_CHAIN_DELAY_MS);
     }
 
     // Cancelled or superseded while reading: nothing goes back to the fast
@@ -359,6 +368,43 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
     if (!failed) return 'cancelled';
     await this.publish(run, 'failed', progress);
     throw new UnrecoverableError('IMPORT_AI_LANE_HANDBACK_FAILED');
+  }
+
+  /**
+   * Delays this same job. After a deferred resume (`resumed`) its data must
+   * no longer carry the flag: the barrier admits each pause once, so a
+   * continuation still flagged would be skipped and the run would stay
+   * `analyzing` without a reader. If the data cannot be saved the run ends
+   * `failed/analysis_infra` (the person retries), never stuck.
+   */
+  private async postpone(
+    job: Job<ImportAnalyzeAiJobData>,
+    token: string | undefined,
+    run: AiLaneRunRow,
+    resumed: ImportAnalyzeAiJobData | null,
+    delayMs: number,
+  ): Promise<never> {
+    if (resumed) {
+      try {
+        await job.updateData(resumed);
+      } catch (error) {
+        this.logger.error(
+          `[ImportAnalyzeAi] run=${run.public_id} continuation not saved: ${(error as Error)?.message ?? error}`,
+        );
+        const current = (await this.runs.findForWorker(run.id)) as AiLaneRunRow | null;
+        const stages = current?.stage_progress;
+        const progress = markRunningFailed(
+          Array.isArray(stages) ? (stages as StageProgress[]) : initialImportStageProgress(),
+          FAILED_MESSAGE,
+        );
+        if (await this.writer.fail(run, 'analysis_infra', progress)) {
+          await this.publish(run, 'failed', progress);
+        }
+        throw new UnrecoverableError('IMPORT_AI_LANE_NOT_CHAINED');
+      }
+    }
+    await job.moveToDelayed(Date.now() + delayMs, token);
+    throw new DelayedError();
   }
 
   /** The last pages read may still be held back by the 5-second cadence. */
