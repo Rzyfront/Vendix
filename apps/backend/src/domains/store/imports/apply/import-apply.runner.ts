@@ -1298,7 +1298,9 @@ export class ImportApplyRunner {
         };
         const writes = loadable.length > (left?.rejected.size ?? 0) && (!keeps || isMarkedAny(pending, loadable) || unmarked.some(isNew));
         const updates = keeps || !marks ? [] : loadable.filter((row) => row.action === 'update' && row.existing_id);
-        const changed = { updates: updates.map((row) => row.id), originals: updates.length > 0 ? await originalsOf(handler, updates, ctx) : {} };
+        // What an earlier attempt marked is not read again: a variant it added is not one of the originals.
+        const unread = updates.filter((row) => !pending?.updates?.includes(row.id));
+        const changed = { updates: updates.map((row) => row.id), originals: unread.length > 0 ? await originalsOf(handler, unread, ctx) : {} };
         const mark = marks && writes ? nextPageMark(pending, unmarked.filter(isNew), handler, cursor.last_row_id, new Date(this.clock.now()), changed) : pending;
         if (mark !== pending) await this.repo.saveTable(tx, run.store_id, run.id, plan.table.id, { page_mark: mark });
         return { left, verdicts, mark };

@@ -770,7 +770,7 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
     const of = (name: string) => saved.find((p) => p.first_name === name);
     expect(saved).toHaveLength(4);
     await db().users.update({ where: { id: of('Uno').id }, data: { person_type: 'JURIDICA' } });
-    await db().store_users.updateMany({ where: { user_id: of('Dos').id }, data: { whatsapp_consent: 'denied' } });
+    await db().store_users.updateMany({ where: { user_id: of('Dos').id }, data: { whatsapp_consent: 'opted_out' } });
     await db().addresses.updateMany({ where: { user_id: of('Tres').id }, data: { city: 'Cali' } });
     await reconcile(a, job);
     expect(await goOn(a, job)).toBe('completed');
@@ -884,7 +884,7 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
     const job = await createRun(a, [{ target: 'customers', rows: [{ first_name: 'Olga', last_name: tag }] }]);
     await kill(a, job, 'customers', 'writer');
     await reconcile(a, job);
-    const adopt = Object.getPrototypeOf(Object.getPrototypeOf(handler)).adoptCreated;
+    const adopt = handler.adoptCreated;
     handler.adoptCreated = undefined;
     try {
       await goOn(a, job);
