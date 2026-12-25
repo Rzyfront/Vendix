@@ -5120,6 +5120,9 @@ export class ProductsService {
           )
         : undefined;
 
+      // Claves de fotos que el guardado deja sin fila. Sus archivos se borran
+      // tras el commit: si el guardado se rechaza, el producto conserva sus fotos.
+      const removedImageKeys: (string | null)[] = [];
       const result = await this.prisma.$transaction(
         async (prisma) => {
           // Guardia optimista: UPDATE … WHERE id AND <valores esperados> toma
@@ -5550,19 +5553,11 @@ export class ProductsService {
               });
             }
 
-            // 4. Determinar qué keys de S3 ya no se usan y eliminarlas
+            // 4. Determinar qué keys de S3 ya no se usan (se eliminan tras el commit)
             const newS3Keys = new Set(finalImages.map((img) => img.image_url));
             const keysToDelete = oldS3Keys.filter((key) => !newS3Keys.has(key));
 
-            // Eliminar de S3 fuera del camino crítico (no bloquea la transacción).
-            // Defensa en profundidad: solo borra claves cuyo prefijo sea de esta tienda.
-            for (const key of keysToDelete) {
-              await this.deleteStoredImageFiles(
-                key,
-                existingProduct.store_id,
-                prisma,
-              );
-            }
+            removedImageKeys.push(...keysToDelete);
           }
 
           // Sincronizar variantes si se proporcionan
@@ -5749,11 +5744,7 @@ export class ProductsService {
                 await prisma.product_images
                   .delete({ where: { id: previousImageId } })
                   .catch(() => {});
-                await this.deleteStoredImageFiles(
-                  previousImageKey,
-                  existingProduct.store_id,
-                  prisma,
-                );
+                removedImageKeys.push(previousImageKey);
               };
 
               // Imagen de la variante: null = quitar; foto ya subida (clave) o
@@ -5882,12 +5873,7 @@ export class ProductsService {
                       where: { id: ev.image_id },
                     })
                     .catch(() => {});
-                  // Después de quitar su fila: así solo cuentan los demás usos.
-                  await this.deleteStoredImageFiles(
-                    ev.product_images.image_url,
-                    existingProduct.store_id,
-                    prisma,
-                  );
+                  removedImageKeys.push(ev.product_images.image_url);
                 }
 
                 await prisma.product_variants.delete({
@@ -5979,6 +5965,10 @@ export class ProductsService {
         },
         { timeout: 30000 },
       );
+
+      for (const key of new Set(removedImageKeys)) {
+        await this.deleteStoredImageFiles(key, existingProduct.store_id);
+      }
 
       // Reindexado semántico: solo tras el commit. El lote (edición masiva)
       // lo suprime y emite UN `products.bulk_updated` por su cuenta.
@@ -7095,17 +7085,12 @@ export class ProductsService {
    *
    * The same file can back several `product_images` rows (the editor's gallery
    * also shows variant photos and saves them as product photos), so it is kept
-   * while any row still uses it. Call it after removing the row, with the
-   * transaction client when inside one.
+   * while any row still uses it. Call it after the row removal is committed: a
+   * rolled back save would keep the row and lose its file.
    */
   private async deleteStoredImageFiles(
     key: string | null | undefined,
     storeId: number | null | undefined,
-    db: {
-      product_images: {
-        count(args: { where: { image_url: string } }): PromiseLike<number>;
-      };
-    } = this.prisma,
   ): Promise<void> {
     const effectiveStoreId = storeId ?? RequestContextService.getStoreId();
     const organizationId = RequestContextService.getOrganizationId();
@@ -7116,7 +7101,8 @@ export class ProductsService {
       return;
     }
     try {
-      if ((await db.product_images.count({ where: { image_url: key } })) > 0) {
+      if ((await this.prisma.product_images.count({ where: { image_url: key } })) >
+        0) {
         return;
       }
     } catch (error) {

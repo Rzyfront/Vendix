@@ -39,16 +39,21 @@ const PRODUCT_TAX_FIELDS = [
   'fiscal_category_code',
 ];
 
-/** Paso de Vex que edita un producto por su ruta (`PATCH store/products/:id`) con impuestos. */
+/**
+ * Rutas que guardan el impuesto de UN producto: la suya y la del tipo de
+ * habitación, que lo escribe en su producto «Noche».
+ */
+const PRODUCT_TAX_PATH =
+  /^\/*(api\/)?store\/(products|hospitality\/unit-types)\/[^/]+\/*$/;
+
+/** Paso de Vex que edita un producto por una de esas rutas, con impuestos. */
 export function editsProductTaxes(
   tool: string,
   args: Record<string, any>,
 ): boolean {
   return (
     tool === 'write_endpoint' &&
-    /^\/*(api\/)?store\/products\/[^/]+\/*$/.test(
-      String(args?.path ?? '').trim(),
-    ) &&
+    PRODUCT_TAX_PATH.test(String(args?.path ?? '').trim()) &&
     PRODUCT_TAX_FIELDS.some((field) => args?.body?.[field] !== undefined)
   );
 }

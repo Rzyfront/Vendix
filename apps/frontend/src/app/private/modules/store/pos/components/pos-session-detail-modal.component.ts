@@ -16,9 +16,16 @@ import {
   CashRegisterSession,
   CashRegisterMovement,
   CashSessionCloseReport,
+  SessionReversalKind,
 } from '../services/pos-cash-register.service';
 import { CashSessionReportComponent, cashMethodLabel } from './cash-session-report.component';
 import { CashSessionProductsComponent } from './cash-session-products.component';
+import { CashSessionReversalsComponent } from './cash-session-reversals.component';
+import {
+  CASH_SESSION_OPEN_PARAM,
+  CASH_SESSION_RETURN_PARAM,
+  CashSessionReturn,
+} from '../services/cash-session-return.service';
 import { CashSessionSendsComponent } from './cash-session-sends.component';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { CashSessionReportPrintService } from '../services/cash-session-report-print.service';
@@ -32,9 +39,6 @@ const BLIND_CLOSE_CODE = 'CASH_SESSION_BLIND_CLOSE_001';
 export const BLIND_CLOSE_OPEN_NOTICE =
   'No disponible mientras la caja esté abierta: cierre de caja ciego activo';
 
-/** QUI-1288 — query param con el que una orden regresa al detalle de su sesión. */
-export const CASH_SESSION_RETURN_PARAM = 'cash_session';
-
 /**
  * QUI-1288 — al volver de una orden abierta desde el detalle de una sesión,
  * devuelve el id de la sesión a reabrir (o null) y limpia el parámetro de la
@@ -43,12 +47,15 @@ export const CASH_SESSION_RETURN_PARAM = 'cash_session';
 export function takeCashSessionReturnParam(): number | null {
   const route = inject(ActivatedRoute);
   const router = inject(Router);
+  const opened = inject(CashSessionReturn);
   const id = Number(route.snapshot.queryParamMap.get(CASH_SESSION_RETURN_PARAM));
   if (!Number.isInteger(id) || id <= 0) return null;
+  // QUI-1378 — los listados que estaban desplegados vuelven desplegados.
+  opened.remember(id, route.snapshot.queryParamMap.get(CASH_SESSION_OPEN_PARAM));
   afterNextRender(() => {
     router.navigate([], {
       relativeTo: route,
-      queryParams: { [CASH_SESSION_RETURN_PARAM]: null },
+      queryParams: { [CASH_SESSION_RETURN_PARAM]: null, [CASH_SESSION_OPEN_PARAM]: null },
       queryParamsHandling: 'merge',
       replaceUrl: true,
     });
@@ -59,7 +66,7 @@ export function takeCashSessionReturnParam(): number | null {
 @Component({
   selector: 'app-pos-session-detail-modal',
   standalone: true,
-  imports: [DatePipe, NgTemplateOutlet, RouterLink, BadgeComponent, ButtonComponent, ModalComponent, IconComponent, CurrencyPipe, CashSessionReportComponent, CashSessionProductsComponent, CashSessionSendsComponent],
+  imports: [DatePipe, NgTemplateOutlet, RouterLink, BadgeComponent, ButtonComponent, ModalComponent, IconComponent, CurrencyPipe, CashSessionReportComponent, CashSessionProductsComponent, CashSessionReversalsComponent, CashSessionSendsComponent],
   template: `
     <app-modal
       [isOpen]="isOpen()"
@@ -211,6 +218,16 @@ export function takeCashSessionReturnParam(): number | null {
           </div>
         } @else if (report(); as rep) {
           <app-cash-session-report [report]="rep"></app-cash-session-report>
+          @if (rep.reversals; as reversals) {
+            <app-cash-session-reversals
+              [sessionId]="rep.session.id"
+              [totals]="reversals"
+              [returnUrl]="returnUrl()"
+              [(open)]="openReversals"
+              (explained)="refreshReport()"
+              (leave)="onOpenOrder()"
+            ></app-cash-session-reversals>
+          }
         } @else if (blindOpenNotice()) {
           <div class="sd-empty" data-testid="blind-open-notice">
             <app-icon name="lock" [size]="24" class="sd-empty-icon"></app-icon>
@@ -772,6 +789,9 @@ export class PosSessionDetailModalComponent {
   /** QUI-1288 — pestaña visible del detalle. */
   readonly activeTab = signal<'summary' | 'products'>('summary');
   readonly reportLoading = signal(false);
+  /** QUI-1378 — listados desplegados; viajan en `returnUrl()`. */
+  readonly openReversals = signal<SessionReversalKind[]>([]);
+  private reversalsOf: number | null = null;
   readonly printing = signal(false);
   /**
    * QUI-1171 — Cajas registradoras pidió el reporte de una caja abierta con
@@ -793,7 +813,7 @@ export class PosSessionDetailModalComponent {
   readonly totalSales = signal(0);
   readonly totalRefunds = signal(0);
 
-  private router = inject(Router);
+  private sessionReturn = inject(CashSessionReturn);
   private cashRegisterService = inject(PosCashRegisterService);
   private reportPrint = inject(CashSessionReportPrintService);
   private toastService = inject(ToastService);
@@ -830,6 +850,11 @@ export class PosSessionDetailModalComponent {
         untracked(() => {
           this.movements.set([]);
           this.report.set(null);
+          const id = this.session()!.id;
+          const reopened = this.sessionReturn.take(id);
+          // La misma sesión refrescada conserva lo que la persona desplegó.
+          if (reopened.length || this.reversalsOf !== id) this.openReversals.set(reopened);
+          this.reversalsOf = id;
           this.activeTab.set('summary');
           this.blindOpenNotice.set(false);
           this.totalSales.set(0);
@@ -890,6 +915,21 @@ export class PosSessionDetailModalComponent {
           );
           this.reportLoading.set(false);
         },
+      });
+  }
+
+  /** QUI-1378 — cifras al día tras aclarar un producto, sin cerrar el listado. */
+  refreshReport(): void {
+    const id = this.session()?.id;
+    if (!id || this.blindView()) return;
+    this.cashRegisterService
+      .getCloseReport(id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (report) => {
+          if (this.session()?.id === id) this.report.set(report);
+        },
+        error: () => undefined,
       });
   }
 
@@ -984,10 +1024,7 @@ export class PosSessionDetailModalComponent {
    * reabrir este detalle de sesión.
    */
   returnUrl(): string {
-    const id = this.session()?.id;
-    const tree = this.router.parseUrl(this.router.url);
-    if (id != null) tree.queryParams = { ...tree.queryParams, [CASH_SESSION_RETURN_PARAM]: String(id) };
-    return this.router.serializeUrl(tree);
+    return this.sessionReturn.url(this.session()?.id, this.openReversals());
   }
 
   /** La navegación la hace el enlace; el modal se cierra para no quedar encima. */

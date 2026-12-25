@@ -19,6 +19,7 @@ import {
 } from '../../../domains/store/products/dto';
 import { describeToolError } from '../tool-error-guide';
 import { readBack } from './read-back';
+import { confirmGone } from './read-back-existence';
 
 export interface VariantToolDeps {
   productsService: ProductsService;
@@ -1241,7 +1242,7 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
               sku: resolved.value.sku,
             },
             // Borrado físico: se confirma contra la lista de su producto.
-            ...(await readBack(
+            ...confirmGone(await readBack(
               async () => {
                 const context =
                   await productsService.findProductVariantWriteContextForAgent(

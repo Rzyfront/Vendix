@@ -24,6 +24,7 @@ import { FilterValues } from '../../../../shared/components/options-dropdown/opt
 import {
   ListUrlConfig,
   ListUrlStateService,
+  lastPageIfEmptied,
   urlOneOf,
 } from '../../../../shared/services/list-url-state.service';
 
@@ -255,6 +256,11 @@ export class QuotationsComponent {
       .subscribe({
         next: (response) => {
           if (requestId !== this.quotationRequestId) return;
+          const last = lastPageIfEmptied(response.data.length, response.pagination.total, this.page(), this.limit());
+          if (last) {
+            this.onPageChange(last);
+            return;
+          }
           this.quotations.set(response.data);
           this.filters.set({ page: response.pagination.page, limit: response.pagination.limit });
           this.totalItems.set(response.pagination.total);

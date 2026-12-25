@@ -1273,6 +1273,27 @@ describe('purchasing.tools · O-33..O-36 compras', () => {
       expect(service.approve).toHaveBeenCalledTimes(1);
     });
 
+    it('con la orden recibida a medias no manda a cancelarla: no se puede', async () => {
+      const { tool, service } = setup('partial', PENDING);
+      const args = { action: 'receive', purchase_order_id: 501, items };
+      const card = await tool.preview!(args, CONTEXT as any);
+      const out = JSON.parse(await tool.handler!(args, CONTEXT as any));
+      for (const text of [card.message, out.next_step]) {
+        expect(text).toContain('otra orden de compra con su impuesto');
+        expect(text).toContain('lo revisa el contador');
+        expect(text).not.toContain('hay que cancelarla');
+      }
+      expect(service.receive).not.toHaveBeenCalled();
+    });
+
+    it('la tarjeta que solo pide aprobación también dice que no cobra impuesto', async () => {
+      const { tool, service } = setup('draft', PENDING);
+      service.previewApproval = jest.fn().mockResolvedValue({ will_request: true });
+      const args = { action: 'approve', purchase_order_id: 501, no_tax_confirmed: true };
+      const card = await tool.preview!(args, CONTEXT as any);
+      expect(JSON.stringify(card)).toContain('el proveedor no cobra impuesto por Gaseosa');
+    });
+
     it('al recibir solo cuenta lo que llega', async () => {
       const { tool } = setup('approved', PENDING);
       const card = await tool.preview!(

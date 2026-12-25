@@ -328,6 +328,19 @@ describe('WriteBatchService (T34 · propose / read)', () => {
       }
 
       expect((await propose(taxes, [...admin, 'store:products:taxes:approve'])).saved).toBe(1);
+
+      // Un tipo de habitación guarda el impuesto en su producto «Noche».
+      const room = (id: number, body: object) =>
+        edit(id, body, `store/hospitality/unit-types/${id}`);
+      const hotel = ['store:products:update', 'store:lodging:inventory:write'];
+      const rooms = [room(1, { tax_category_ids: [4] }), room(2, { tax_category_ids: [4] })];
+      const blocked = await propose(rooms, hotel);
+      expect(blocked.res).toMatchObject({ refused: true, reason: 'permission_denied', step_order: 1 });
+      expect(blocked.res.explanation).toContain('Solo el dueño o el contador');
+      expect(blocked.saved).toBe(0);
+      expect((await propose(rooms, [...hotel, 'store:products:taxes:approve'])).saved).toBe(1);
+      expect((await propose([rooms[0]], hotel)).saved).toBe(1);
+      expect((await propose([room(1, { name: 'A' }), room(2, { name: 'B' })], hotel)).saved).toBe(1);
       // Un producto suelto y los lotes sin impuestos, como hoy.
       expect((await propose([taxes[0]], admin)).saved).toBe(1);
       expect((await propose([edit(1, { name: 'A' }), edit(2, { name: 'B' })], admin)).saved).toBe(1);

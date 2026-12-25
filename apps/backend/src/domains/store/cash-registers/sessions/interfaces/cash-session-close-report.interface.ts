@@ -104,6 +104,55 @@ export interface CashCloseProductsSold {
 }
 
 /**
+ * QUI-1378 — «Canceladas y devueltas» del cierre. Sale del mismo cálculo que el
+ * reporte de Devoluciones y cancelaciones. Informativo: no entra al arqueo.
+ * Cancelar una venta cobrada crea además su reembolso, así que una orden puede
+ * estar en los dos grupos: no se suman entre sí.
+ */
+export interface CashCloseReversals {
+  /** `count` = órdenes con algo cancelado; `total` = solo lo cancelado. */
+  cancellations: { count: number; total: number; tax: number };
+  /**
+   * Pueden no ser los de `returns`: ahí un reembolso sin caja registrada sale en
+   * toda caja que abrió o cerró quien lo hizo; aquí, en una sola.
+   */
+  refunds: { count: number; total: number; tax: number };
+  money: {
+    /** Efectivo que salió de la caja por las órdenes de este bloque. */
+    cash_out: number;
+    /** Devuelto por otros medios. */
+    other_out: number;
+    /** Cancelado sin haberse cobrado: nunca entró. */
+    never_entered: number;
+    /** Efectivo devuelto que ninguna caja registra: abonos de Cartera y ventas cobradas sin caja. */
+    unrecorded_cash: number;
+    /** De ventas canceladas, lo que el cliente aún no recibe: no está en `refunds`. */
+    to_return: number;
+    /** Efectivo de `refunds` cuya salida de caja sigue en cola: el esperado no lo resta. */
+    cash_due: number;
+  };
+  /** Órdenes cobradas y canceladas: su valor está en los dos grupos. */
+  in_both: number;
+  /** Productos entregados y cancelados sin motivo claro que nadie explicó. */
+  unexplained: { count: number; total: number };
+  /** Órdenes canceladas o devueltas en el turno sin caja identificable: fuera de estos totales. */
+  unassigned: number;
+  /** Opción de la tienda: imprimir el listado o solo los totales. */
+  show_detail: boolean;
+  /** Listado corto; `more` = órdenes que no caben. */
+  rows: {
+    kind: 'cancellation' | 'refund';
+    order_id: number;
+    order_number: string;
+    at: string;
+    total: number;
+    reason: string | null;
+    unexplained: number;
+  }[];
+  more: number;
+}
+
+/**
  * Reporte consolidado de una sesión de caja
  * (`GET store/cash-registers/sessions/:id/close-report`).
  *
@@ -189,5 +238,9 @@ export interface CashSessionCloseReport {
   };
   /** QUI-1288 — solo presente con la opción de la tienda activa. */
   products_sold?: CashCloseProductsSold;
+  /** QUI-1378 — ausente si no hubo nada cancelado ni devuelto. */
+  reversals?: CashCloseReversals;
+  /** QUI-1378 — hubo un error al leerlas: no es lo mismo que «no hubo nada». */
+  reversals_failed?: true;
   generated_at: string;
 }
