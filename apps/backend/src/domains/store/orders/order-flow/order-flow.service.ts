@@ -2599,7 +2599,7 @@ export class OrderFlowService {
         policy: readSellerCodePolicy(await this.settingsService.getSettings()),
         sellerCode,
       },
-      () => this.payOrder(orderId, dto),
+      () => this.payOrder(orderId, dto, { allowCodPromise: true }),
       (error) =>
         this.logger.error(`Seller not saved on order ${orderId}: ${String(error)}`),
     );
@@ -2628,7 +2628,12 @@ export class OrderFlowService {
   async payOrder(
     orderId: number,
     dto: PayOrderDto,
-    options?: { strictKitchenPending?: boolean; deferFinish?: boolean },
+    options?: {
+      strictKitchenPending?: boolean;
+      deferFinish?: boolean;
+      /** «Registrar Pago» de un domicilio: contra entrega deja la orden por cobrar. */
+      allowCodPromise?: boolean;
+    },
   ) {
     // B23 — reintento con una clave ya usada por un pago `succeeded` de ESTA
     // orden: se devuelve el estado actual, sin tocar caja ni crear otro pago.
@@ -3229,6 +3234,27 @@ export class OrderFlowService {
     const owedTotal = new Prisma.Decimal(order.grand_total)
       .minus(Prisma.Decimal.max(forgivenAmount, routeUndelivered));
     const amountToCharge = owedTotal.minus(settledAmount).toNumber();
+    if (
+      options?.allowCodPromise &&
+      !dto.payments?.length &&
+      paymentMethod.system_payment_method?.processing_mode === 'ON_DELIVERY' &&
+      order.delivery_type === 'home_delivery' &&
+      order.payment_form !== '2' &&
+      order.service_session_id == null &&
+      (preClaimState === 'draft' || preClaimState === 'created') &&
+      !(order.payments ?? []).some((payment) => payment.state === 'pending') &&
+      amountToCharge > 0
+    ) {
+      const promised = await this.registerCodPromise(orderId, {
+        storePaymentMethodId: paymentMethod.id,
+        amount: amountToCharge,
+        totalPaid: settledAmount.toNumber(),
+        currency: order.currency,
+        fromState: preClaimState,
+      });
+      paymentPersisted = true;
+      return promised;
+    }
     const paidBalance = owedTotal.toNumber();
     const settledBalanceMetadata = {
       total_paid: paidBalance,
@@ -16843,6 +16869,65 @@ export class OrderFlowService {
         `[payOrder pre-claim state restore failed] order=${orderId}: ${(restoreErr as Error).message}`,
       );
     }
+  }
+
+  /**
+   * Contra entrega elegida en «Registrar Pago»: deja la orden como la deja el
+   * Punto de Venta (`PaymentsService.processPosPaymentTransaction`): pago
+   * `pending`, saldo completo por cobrar y `pending_payment`, que ya se puede
+   * despachar. No entra plata: sin caja, sin `payment.received` y sin factura;
+   * eso ocurre al recaudar (ruta, remisión o «Confirmar Pago»). Todo o nada.
+   */
+  private async registerCodPromise(
+    orderId: number,
+    input: {
+      storePaymentMethodId: number;
+      amount: number;
+      totalPaid: number;
+      currency: string | null;
+      fromState: OrderState;
+    },
+  ) {
+    this.validateTransition('created', 'pending_payment');
+    const transactionId = await this.generateTransactionId();
+    const publishState: Array<() => void> = [];
+    const publishCoupon: Array<() => Promise<void>> = [];
+    const order = await this.prisma.$transaction(async (tx) => {
+      // Como en el POS, el cupón se usa al confirmar la venta: el recaudo de la
+      // ruta no lo registra.
+      await this.commitCouponUseForOrder(orderId, tx, publishCoupon);
+      await tx.payments.create({
+        data: {
+          order_id: orderId,
+          store_payment_method_id: input.storePaymentMethodId,
+          amount: input.amount,
+          currency: input.currency,
+          state: 'pending',
+          transaction_id: transactionId,
+          gateway_response: {
+            change: 0,
+            metadata: { processing_mode: 'ON_DELIVERY' },
+          },
+        },
+      });
+      return this.updateOrderState(
+        orderId,
+        'pending_payment',
+        { total_paid: input.totalPaid, remaining_balance: input.amount },
+        {
+          historyFromState: input.fromState,
+          inTx: { tx, afterCommit: publishState },
+        },
+      );
+    });
+    for (const publish of publishState) publish();
+    for (const publish of publishCoupon) await publish();
+    this.logger.log(`Order #${orderId} left to collect on delivery (${input.amount})`);
+    return {
+      order,
+      payment: { transaction_id: transactionId, change: 0 },
+      payment_recorded: false,
+    };
   }
 
   /** Undo only a digital reservation that was never handed to its processor. */

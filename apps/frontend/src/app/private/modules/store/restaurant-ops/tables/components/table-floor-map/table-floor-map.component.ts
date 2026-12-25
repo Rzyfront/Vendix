@@ -319,6 +319,7 @@ export class TableFloorMapComponent {
 
   readonly viewport = viewChild<ElementRef<HTMLElement>>('viewport');
   private readonly layer = viewChild<ElementRef<HTMLElement>>('layer');
+  private readonly controls = viewChild.required<ElementRef<HTMLElement>>('controls');
   private readonly searchPanel = viewChild(TableFloorSearchComponent);
 
   /** Transform del lienzo. Durante un viaje ya guardan el destino. */
@@ -521,7 +522,20 @@ export class TableFloorMapComponent {
       window.addEventListener('resize', onResize);
       screen?.addEventListener('resize', onResize);
       screen?.addEventListener('scroll', onResize);
+      // El buscador cerrado mide lo mismo que el control de acercamiento, que
+      // cambia con el tamaño de la interfaz y en pantallas táctiles.
+      const controls = this.controls().nativeElement;
+      const controlsSize = new ResizeObserver(([entry]) => {
+        const { inlineSize, blockSize } = entry.borderBoxSize[0];
+        // Oculto (otra pestaña de la página) no tiene medida.
+        if (blockSize === 0) return;
+        const wrapper = controls.parentElement!;
+        wrapper.style.setProperty('--floor-control-width', `${inlineSize}px`);
+        wrapper.style.setProperty('--floor-control-height', `${blockSize}px`);
+      });
+      controlsSize.observe(controls);
       this.destroyRef.onDestroy(() => {
+        controlsSize.disconnect();
         window.removeEventListener('resize', onResize);
         screen?.removeEventListener('resize', onResize);
         screen?.removeEventListener('scroll', onResize);

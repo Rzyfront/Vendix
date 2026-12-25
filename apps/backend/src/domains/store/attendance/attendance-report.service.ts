@@ -1,9 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type {
-  attendance_records,
-  attendance_workdays,
-  Prisma,
-} from '@prisma/client';
+import type { attendance_workdays, Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import type { ReportSheet } from '../../../common/reports/report-column.types';
@@ -19,17 +15,19 @@ import {
   AttendanceEngine,
   AttendanceStore,
   AttendanceTx,
+  ExcludedDays,
   personName,
 } from './attendance.engine';
 import {
   autoCloseAt,
   dateColumn,
-  defaultRules,
   isScored,
   lateMinutes,
   localInstant,
   mustMark,
-  workDateAt,
+  RowStatus,
+  UnscoredReason,
+  unscoredNote,
   workedMinutes,
 } from './attendance-rules';
 import {
@@ -38,8 +36,6 @@ import {
   CorrectAttendanceDto,
   MyAttendanceQueryDto,
 } from './dto';
-
-export type RowStatus = 'on_time' | 'late' | 'absent' | 'pending' | 'unscored';
 
 export interface AttendanceRow {
   /** `null`: hoy aún no marca. */
@@ -52,6 +48,9 @@ export interface AttendanceRow {
   check_out_at: Date | null;
   worked_minutes: number | null;
   late_minutes: number;
+  unscored_reason: UnscoredReason | null;
+  /** Por qué no se calificó, listo para leer. */
+  unscored_note: string | null;
   is_open: boolean;
   automatic_check_out: boolean;
   corrected: boolean;
@@ -85,53 +84,48 @@ const PERSON = {
   username: true,
 } satisfies Prisma.usersSelect;
 
-type RecordWithPerson = attendance_records & {
-  users: { first_name: string; last_name: string; username: string | null };
-};
+/** Lo que hace falta para mostrar y calificar una asistencia. */
+const ROW_INCLUDE = {
+  users: { select: { ...PERSON, created_at: true } },
+  attendance_workdays: true,
+} satisfies Prisma.attendance_recordsInclude;
+
+type RecordWithPerson = Prisma.attendance_recordsGetPayload<{
+  include: typeof ROW_INCLUDE;
+}>;
 
 function isAutomatic(source: string | null): boolean {
   return (AUTOMATIC as readonly string[]).includes(source ?? '');
 }
 
-function statusOf(
-  record: Pick<
-    attendance_records,
-    'check_in_at' | 'expected_start_at' | 'late_minutes'
-  >,
-): RowStatus {
-  if (!record.check_in_at) return 'absent';
-  if (!record.expected_start_at) return 'unscored';
-  return record.late_minutes > 0 ? 'late' : 'on_time';
-}
-
-/** Días de una persona cubiertos por una exclusión: se ven, pero no se juzgan. */
-interface ExcludedDays {
-  user_id: number;
-  work_date: { gte: Date; lte?: Date };
-}
-
 function toRow(
+  engine: AttendanceEngine,
+  store: AttendanceStore,
   record: RecordWithPerson,
   excluded: ExcludedDays[],
 ): AttendanceRow {
-  const unscored =
-    !!record.check_in_at &&
-    excluded.some(
-      ({ user_id, work_date: { gte, lte } }) =>
-        user_id === record.user_id &&
-        record.work_date >= gte &&
-        (!lte || record.work_date <= lte),
-    );
+  const { users, attendance_workdays: workday } = record;
+  const result = engine.judge(
+    store,
+    record,
+    workday,
+    users.created_at,
+    excluded,
+  );
   return {
     record_id: record.id,
     work_date: dateOnlyString(record.work_date),
     user_id: record.user_id,
-    user_name: personName(record.users),
-    status: unscored ? 'unscored' : statusOf(record),
+    user_name: personName(users),
+    ...result,
+    unscored_note: unscoredNote(
+      result.unscored_reason,
+      store.config?.enabled_at ?? null,
+      store.tz,
+    ),
     check_in_at: record.check_in_at,
     check_out_at: record.check_out_at,
     worked_minutes: record.worked_minutes,
-    late_minutes: unscored ? 0 : record.late_minutes,
     is_open: !!record.check_in_at && !record.check_out_at,
     automatic_check_out: isAutomatic(record.check_out_source),
     corrected: record.is_corrected,
@@ -195,12 +189,14 @@ export class AttendanceReportService {
           ],
         },
         orderBy: [{ check_in_at: 'asc' }, { id: 'asc' }],
-        include: { users: { select: PERSON } },
+        include: ROW_INCLUDE,
       }),
       this.unmarked(store, workday, now),
       this.excludedDays(this.prisma, store),
     ]);
-    const rows = records.map((record) => toRow(record, excluded));
+    const rows = records.map((record) =>
+      toRow(this.engine, store, record, excluded),
+    );
     return {
       enabled: store.enabled,
       server_time: now,
@@ -218,7 +214,7 @@ export class AttendanceReportService {
     const record = await this.prisma.attendance_records.findFirst({
       where: { id: recordId, store_id: store.id },
       include: {
-        users: { select: PERSON },
+        ...ROW_INCLUDE,
         attendance_marks: {
           orderBy: { id: 'asc' },
           include: { actor: { select: PERSON } },
@@ -233,6 +229,8 @@ export class AttendanceReportService {
     }
     return {
       record: toRow(
+        this.engine,
+        store,
         record,
         await this.excludedDays(this.prisma, store, record.user_id),
       ),
@@ -280,7 +278,13 @@ export class AttendanceReportService {
               numFmt: '[h]:mm',
             },
             { key: 'status', header: 'Estado', type: 'text' },
-            { key: 'late_minutes', header: 'Minutos tarde', type: 'number' },
+            {
+              key: 'late',
+              header: 'Retraso',
+              type: 'number',
+              numFmt: '[h]" h "mm" min"',
+            },
+            { key: 'unscored_note', header: 'Motivo', type: 'text' },
             { key: 'check_out', header: 'Tipo de salida', type: 'text' },
             { key: 'corrected', header: 'Corregida', type: 'text' },
           ],
@@ -292,7 +296,8 @@ export class AttendanceReportService {
             worked:
               row.worked_minutes === null ? null : row.worked_minutes / 1_440,
             status: FILTER_LABELS[row.status],
-            late_minutes: row.late_minutes,
+            late: row.late_minutes > 0 ? row.late_minutes / 1_440 : null,
+            unscored_note: row.unscored_note ?? '',
             check_out: !row.check_in_at
               ? ''
               : row.is_open
@@ -462,9 +467,14 @@ export class AttendanceReportService {
       }
       const saved = await tx.attendance_records.findUniqueOrThrow({
         where: { id: record.id },
-        include: { users: { select: PERSON } },
+        include: ROW_INCLUDE,
       });
-      return toRow(saved, await this.excludedDays(tx, store, saved.user_id));
+      return toRow(
+        this.engine,
+        store,
+        saved,
+        await this.excludedDays(tx, store, saved.user_id),
+      );
     });
   }
 
@@ -520,7 +530,7 @@ export class AttendanceReportService {
             ],
             skip: Math.max(0, skip - unmarked.length),
             take: take - waiting.length,
-            include: { users: { select: PERSON } },
+            include: ROW_INCLUDE,
           })
         : [],
       this.prisma.attendance_records.count({ where }),
@@ -536,7 +546,10 @@ export class AttendanceReportService {
       }),
     ]);
     return {
-      rows: [...waiting, ...records.map((record) => toRow(record, excluded))],
+      rows: [
+        ...waiting,
+        ...records.map((record) => toRow(this.engine, store, record, excluded)),
+      ],
       summary: {
         total: count + unmarked.length,
         late,
@@ -584,28 +597,15 @@ export class AttendanceReportService {
     };
   }
 
-  /**
-   * Sin «Desde», una exclusión vale a partir del día en que se puso: lo ya
-   * reportado no cambia.
-   */
   private async excludedDays(
     client: Pick<AttendanceTx, 'attendance_exclusions'>,
     store: AttendanceStore,
     userId?: number,
   ): Promise<ExcludedDays[]> {
-    const rows = await this.engine.exclusions(client, store.id, userId);
-    return rows.map((row) => ({
-      user_id: row.user_id,
-      work_date: {
-        gte: row.starts_on ?? this.dayOf(store, row.created_at),
-        ...(row.ends_on && { lte: row.ends_on }),
-      },
-    }));
-  }
-
-  /** Día de trabajo al que pertenece un instante. */
-  private dayOf({ config, tz }: AttendanceStore, at: Date): Date {
-    return dateColumn(workDateAt(at, config?.rules ?? defaultRules(), tz));
+    return this.engine.excludedDays(
+      store,
+      await this.engine.exclusions(client, store.id, userId),
+    );
   }
 
   /** Quien debe marcar en la jornada abierta y aún no lo hace. */
@@ -644,6 +644,8 @@ export class AttendanceReportService {
         check_out_at: null,
         worked_minutes: null,
         late_minutes: 0,
+        unscored_reason: null,
+        unscored_note: null,
         is_open: false,
         automatic_check_out: false,
         corrected: false,

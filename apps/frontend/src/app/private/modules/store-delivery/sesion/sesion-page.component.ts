@@ -16,7 +16,8 @@ import {
   StatsComponent,
 } from '../../../../shared/components/index';
 import { CurrencyPipe } from '../../../../shared/pipes/currency';
-import { formatDateOnlyUTC } from '../../../../shared/utils/date.util';
+import { STORE_TIMEZONE } from '../../../../shared/services/store-timezone.token';
+import { formatStoreDate } from '../../../../shared/utils/date.util';
 
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
 import { ActiveRouteStore } from '../state/active-route.store';
@@ -591,6 +592,7 @@ export class SesionPageComponent {
   private readonly routeStore = inject(ActiveRouteStore);
   private readonly repartosService = inject(RepartosService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly storeTimezone = inject(STORE_TIMEZONE);
 
   // ─── Identidad (AuthFacade) ────────────────────────────────────────────────
   readonly carrierName = computed(
@@ -749,9 +751,9 @@ export class SesionPageComponent {
     this.detailLoading.set(false);
   }
 
-  /** Formatea una fecha (date-only, UTC) o devuelve un guion si es nula. */
+  /** Formatea una fecha (día de la tienda) o devuelve un guion si es nula. */
   formatRouteDate(value?: string | null): string {
-    return value ? formatDateOnlyUTC(value) : '—';
+    return value ? formatStoreDate(value, this.storeTimezone() ?? 'America/Bogota') : '—';
   }
 
   /** Etiqueta legible del estado de una planilla. */

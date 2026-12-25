@@ -270,6 +270,9 @@ describe('QUI-1214 · desplegable del usuario', () => {
       const { host } = await renderWith();
       const menu = host.querySelector<HTMLElement>('.dropdown-menu')!;
       menu.style.transition = 'none';
+      // La opción anima también la visibilidad que hereda: sin esto sigue oculta
+      // hasta el primer cuadro y no recibe el foco.
+      option(host).style.transition = 'none';
       fixture.componentInstance.isOpen.set(true);
       await fixture.whenStable();
       option(host).focus();
