@@ -672,7 +672,7 @@ const REQUIRED_TABLES = [
   'platform_whatsapp_store_settings',
   'platform_whatsapp_usage',
   'platform_whatsapp_templates',
-  // QUI-1380 — cambios aprobados por WhatsApp (20270505130000).
+  // QUI-1380 — cambios aprobados por WhatsApp (20270601100000).
   'platform_whatsapp_approvals',
 ];
 
