@@ -187,6 +187,16 @@ describe('Historial (u5-05, §14.7 · fila u5-05 de §14.13)', () => {
     expect(navigate).toHaveBeenCalledTimes(2);
   });
 
+  it('una importación hecha en Vex dice «Vex», lleva su número y su estado, y abre la importación', async () => {
+    await open([importRow({ via: 'vex', number: 31, public_id: 'run-31', status: 'ready' })]);
+    const item = view().data()[0] as ImportHistoryItem;
+    expect([item.number, item.via_label, item.state.status]).toEqual(['#31', 'Vex', 'ready']);
+    expect(cards()[0].textContent).toContain('#31 · Vex');
+    const navigate = spyOn(router, 'navigate').and.resolveTo(true);
+    labelled('Ver importación #31')!.click();
+    expect(navigate).toHaveBeenCalledOnceWith(['/admin/settings/imports', 'run-31']);
+  });
+
   it('una carga vieja abre su detalle de hoy, y si falla se puede reintentar', async () => {
     await open([loadRow()]);
     cards()[0].click();

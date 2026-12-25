@@ -29,9 +29,9 @@ interface ImportHistoryRowBase {
   available_actions: 'discard'[];
 }
 
-/** One row of the importer. */
+/** One import; `vex` when it was started in the chat. */
 export interface ImportHistoryImportRow extends ImportHistoryRowBase {
-  via: 'importer';
+  via: Extract<ImportHistoryVia, 'importer' | 'vex'>;
   number: number;
   public_id: string;
   log_id: null;

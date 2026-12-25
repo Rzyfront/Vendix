@@ -323,7 +323,7 @@ export class ImportHistoryPageComponent {
   readonly cardConfig: ItemListCardConfig = {
     titleKey: 'files',
     subtitleTransform: (item: ImportHistoryItem) =>
-      item.row.via === 'importer' ? `${item.number} · ${item.via_label}` : item.via_label,
+      item.row.public_id !== null ? `${item.number} · ${item.via_label}` : item.via_label,
     noteTransform: (item: ImportHistoryItem) => item.chat_note,
     badgeKey: 'status_label',
     badgeConfig: {
@@ -342,7 +342,7 @@ export class ImportHistoryPageComponent {
   readonly actions: TableAction[] = [
     {
       label: ({ row }: ImportHistoryItem) =>
-        row.via === 'importer' ? this.copy.seeImport(row.number) : this.copy.seeLoad(row.files[0]?.name ?? ''),
+        row.public_id !== null ? this.copy.seeImport(row.number) : this.copy.seeLoad(row.files[0]?.name ?? ''),
       tooltip: this.copy.see,
       icon: 'eye',
       variant: 'ghost',
@@ -465,10 +465,13 @@ export class ImportHistoryPageComponent {
     this.load();
   }
 
-  /** Importer rows open their import; template and Vex loads, their detail of today. */
+  /**
+   * An import opens itself, also the one started in the chat with Vex (it has
+   * a `public_id`); the template and old Vex loads, their detail of today.
+   */
   open({ row }: ImportHistoryItem): void {
     if (!row.can_open) return;
-    if (row.via === 'importer') void this.router.navigate([IMPORTS_BASE_ROUTE, row.public_id]);
+    if (row.public_id !== null) void this.router.navigate([IMPORTS_BASE_ROUTE, row.public_id]);
     else this.loadId.set(row.log_id);
   }
 
@@ -511,7 +514,7 @@ export class ImportHistoryPageComponent {
   private toItem(row: ImportHistoryRow, tz: string, today: string): ImportHistoryItem {
     const names = row.files.map((file) => file.name);
     const state: ImportStatusBadgeInput =
-      row.via === 'importer'
+      row.public_id !== null
         ? { status: row.status, needs_input_reason: row.needs_input_reason, close_reason: row.close_reason }
         : { status: LOAD_STATUS[row.status], needs_input_reason: null };
     const kept = row.files.some((file) => file.chat_attachment === 'linked');
