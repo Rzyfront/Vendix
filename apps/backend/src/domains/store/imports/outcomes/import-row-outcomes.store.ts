@@ -1,6 +1,8 @@
 import { Prisma } from '@prisma/client';
+import { IMPORT_STOCK_NOT_LOADED } from '../apply/import-apply.types';
 import { IMPORT_ROW_OUTCOMES } from '../contracts/imports-contract';
 import { importScopedExecuteRaw, importScopedQueryRaw, importScopedSql, tenantSql, tenantWhere } from '../common/import-tenant-sql';
+import { IMPORT_CHOICE_CODES } from '../match/import-existing-choice';
 import { IMPORT_EXISTING_CODES } from '../match/import-existing.types';
 import { STAGING_IGNORED_TABLE_STATUSES, STAGING_REPLACED_BY_KEY } from '../staging/staging.types';
 import {
@@ -24,14 +26,14 @@ import {
 type Db = Prisma.TransactionClient;
 type Run = { id: number; store_id: number };
 
-/** Notice of a product saved without its stock (`IMPORT_STOCK_NOT_LOADED`, apply/). */
-const STOCK_NOT_LOADED = 'stock_not_loaded';
-
 const EXISTING_CODES: string[] = [
   IMPORT_EXISTING_CODES.existing,
   IMPORT_EXISTING_CODES.possible,
   IMPORT_EXISTING_CODES.otherStore,
   IMPORT_OUTCOME_CODES.stockOfExisting,
+  IMPORT_CHOICE_CODES.changed,
+  IMPORT_CHOICE_CODES.repeated,
+  IMPORT_CHOICE_CODES.nothing,
 ];
 
 /** A code of a module as it comes; anything that does not look like one is not kept. */
@@ -141,47 +143,68 @@ export async function clearRowOutcomes(tx: Db, run: Run): Promise<void> {
   await tx.import_row_outcomes.deleteMany({ where: tenantWhere({ store_id: run.store_id }, { run_id: run.id }) });
 }
 
+/** Rows of a sheet that does not load written per statement: about half a second each. */
+export const OUTCOME_STRETCH_ROWS = 20_000;
+
+/** Every row of the ledger already has its result. A retry counts its staging instead. */
+const isCovered = (run: Run): Prisma.Sql => Prisma.sql`(NOT ${isRetry} AND (
+    SELECT COUNT(*) FROM "import_row_outcomes" c
+    WHERE c."run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'c')}
+      AND c."source_id" = t."source_id" AND c."table_key" = t."table_key" AND c."outcome" <> 'pending'
+      AND c."row_number" BETWEEN (t."row_ledger" ->> 'first_row')::int AND (t."row_ledger" ->> 'last_row')::int
+  ) = (t."row_ledger" ->> 'last_row')::int - (t."row_ledger" ->> 'first_row')::int + 1)`;
+
 /**
- * The end of a load: every row the file brought gets its one result, and the
- * count goes to `import_runs.tally`. Runs in the transaction of the move.
- *
- * Rows of the file are the ones between the first and the last of the ledger;
- * a row written by hand in the preview comes after them, or takes the number
- * of a discarded one, and is never counted.
+ * Writes the results of the sheets that do not load BEFORE the transaction of
+ * the move, one committed stretch at a time: a hidden sheet has no row cap, so
+ * only this keeps the closing move short. Those results depend on the ledger
+ * alone, so a stretch written twice, or a worker that died between two of
+ * them, changes nothing. `db` is the base client, never a transaction.
  */
-export async function settleRowOutcomes(tx: Db, run: Run): Promise<ImportRunTally> {
+export async function writeOutcomesOutsideTheLoad(db: Db, run: Run, stretch = OUTCOME_STRETCH_ROWS): Promise<void> {
   const store = { store_id: run.store_id };
-  // Tables gone with a corrected file, and rows that are not of the file.
-  await importScopedExecuteRaw(
-    tx,
-    importScopedSql`DELETE FROM "import_row_outcomes" o
-      WHERE o."run_id" = ${run.id} AND ${tenantSql(store, 'o')} AND NOT EXISTS (
-        SELECT 1 FROM "import_tables" t
-        WHERE t."run_id" = o."run_id" AND ${tenantSql(store, 't')}
-          AND t."source_id" = o."source_id" AND t."table_key" = o."table_key" AND NOT ${isReplaced}
-          AND o."row_number" BETWEEN (t."row_ledger" ->> 'first_row')::int AND (t."row_ledger" ->> 'last_row')::int)`,
+  const tables = await importScopedQueryRaw<{ id: bigint; first_row: number; last_row: number }[]>(
+    db,
+    importScopedSql`SELECT t."id", (t."row_ledger" ->> 'first_row')::int AS first_row, (t."row_ledger" ->> 'last_row')::int AS last_row
+      FROM "import_tables" t
+      WHERE t."run_id" = ${run.id} AND ${tenantSql(store, 't')} AND t."row_ledger" IS NOT NULL
+        AND NOT ${isReplaced} AND NOT ${isLoadTable} AND NOT ${isRetry} AND NOT ${isCovered(run)}
+      ORDER BY t."id"`,
   );
-  await saveStagedRows(tx, run);
-  // What the file brought: every row of a retry is in its staging; of the
-  // rest, every number between the first and the last one. The unique index
-  // tells the rows that already have a result: a join would turn quadratic
-  // while Postgres has no statistics of the table.
+  for (const table of tables) {
+    for (let from = table.first_row; from <= table.last_row; from += stretch) {
+      await insertReceivedRows(db, run, { table_id: table.id, from, to: Math.min(from + stretch - 1, table.last_row) });
+    }
+  }
+}
+
+/**
+ * Rows the file brought that have no result yet. The unique index tells the
+ * ones that do: a join would turn quadratic while Postgres has no statistics
+ * of the table.
+ */
+async function insertReceivedRows(db: Db, run: Run, only?: { table_id: bigint; from: number; to: number }): Promise<void> {
+  const store = { store_id: run.store_id };
+  const which = only ? Prisma.sql`t."id" = ${only.table_id}` : Prisma.sql`NOT ${isCovered(run)}`;
+  const from = (value: Prisma.Sql): Prisma.Sql => (only ? Prisma.sql`GREATEST(${value}, ${only.from}::int)` : value);
+  const to = (value: Prisma.Sql): Prisma.Sql => (only ? Prisma.sql`LEAST(${value}, ${only.to}::int)` : value);
   await importScopedExecuteRaw(
-    tx,
+    db,
     importScopedSql`WITH tables AS MATERIALIZED (
         SELECT t.*, ${isLoadTable} AS loads, ${isRetry} AS retry,
           (NOT ${isLoadTable} AND NOT ${isTotalsOnly} AND NOT ${isSkipped}) AS out_of_scope
         FROM "import_tables" t
         WHERE t."run_id" = ${run.id} AND ${tenantSql(store, 't')} AND t."row_ledger" IS NOT NULL AND NOT ${isReplaced}
+          AND ${which}
       ), discarded AS MATERIALIZED (
         SELECT t."id" AS table_id, g.n AS row_number, d.range ->> 'reason' AS reason
         FROM tables t
         CROSS JOIN LATERAL jsonb_array_elements(COALESCE(t."row_ledger" -> 'discarded', '[]'::jsonb)) AS d(range)
-        CROSS JOIN LATERAL generate_series((d.range ->> 'from')::int, (d.range ->> 'to')::int) AS g(n)
+        CROSS JOIN LATERAL generate_series(${from(Prisma.sql`(d.range ->> 'from')::int`)}, ${to(Prisma.sql`(d.range ->> 'to')::int`)}) AS g(n)
       ), received AS MATERIALIZED (
         SELECT t."id" AS table_id, g.n AS row_number
         FROM tables t
-        CROSS JOIN LATERAL generate_series((t."row_ledger" ->> 'first_row')::int, (t."row_ledger" ->> 'last_row')::int) AS g(n)
+        CROSS JOIN LATERAL generate_series(${from(Prisma.sql`(t."row_ledger" ->> 'first_row')::int`)}, ${to(Prisma.sql`(t."row_ledger" ->> 'last_row')::int`)}) AS g(n)
         WHERE NOT t.retry
         UNION ALL
         SELECT t."id", s."row_number"
@@ -207,6 +230,33 @@ export async function settleRowOutcomes(tx: Db, run: Run): Promise<ImportRunTall
       LEFT JOIN discarded d ON d.table_id = r.table_id AND d.row_number = r.row_number
       ${onConflict(Prisma.sql`EXCLUDED."outcome" = 'pending'`)}`,
   );
+}
+
+/**
+ * The end of a load: every row the file brought gets its one result, and the
+ * count goes to `import_runs.tally`. Runs in the transaction of the move.
+ *
+ * Rows of the file are the ones between the first and the last of the ledger;
+ * a row written by hand in the preview comes after them, or takes the number
+ * of a discarded one, and is never counted.
+ */
+export async function settleRowOutcomes(tx: Db, run: Run): Promise<ImportRunTally> {
+  const store = { store_id: run.store_id };
+  // Tables gone with a corrected file, and rows that are not of the file.
+  await importScopedExecuteRaw(
+    tx,
+    importScopedSql`DELETE FROM "import_row_outcomes" o
+      WHERE o."run_id" = ${run.id} AND ${tenantSql(store, 'o')} AND NOT EXISTS (
+        SELECT 1 FROM "import_tables" t
+        WHERE t."run_id" = o."run_id" AND ${tenantSql(store, 't')}
+          AND t."source_id" = o."source_id" AND t."table_key" = o."table_key" AND NOT ${isReplaced}
+          AND o."row_number" BETWEEN (t."row_ledger" ->> 'first_row')::int AND (t."row_ledger" ->> 'last_row')::int)`,
+  );
+  await saveStagedRows(tx, run);
+  // What the file brought: every row of a retry is in its staging; of the
+  // rest, every number between the first and the last one. The sheets that do
+  // not load come already written ({@link writeOutcomesOutsideTheLoad}).
+  await insertReceivedRows(tx, run);
   const tally = await readTally(tx, run);
   await tx.import_runs.updateMany({
     where: tenantWhere(store, { id: run.id }),
@@ -233,16 +283,16 @@ function stockReasons(tx: Db, run: Run): Promise<{ table_id: string; reason: str
         FROM (
           SELECT o."source_id", o."table_key", o."row_number", NULL::bigint AS table_id, NULL::text AS reason
           FROM "import_row_outcomes" o
-          WHERE o."run_id" = ${run.id} AND ${tenantSql(store, 'o')} AND o."failure_code" = ${STOCK_NOT_LOADED}
+          WHERE o."run_id" = ${run.id} AND ${tenantSql(store, 'o')} AND o."failure_code" = ${IMPORT_STOCK_NOT_LOADED}
           UNION ALL
           SELECT t."source_id", t."table_key", s."row_number", t."id", COALESCE(${safeCode(Prisma.sql`i.issue ->> 'reason'`)}, 'other')
           FROM "import_staging_rows" s
           JOIN "import_tables" t ON t."id" = s."table_id" AND t."run_id" = s."run_id"
           CROSS JOIN LATERAL (
-            SELECT e AS issue FROM jsonb_array_elements(s."errors") e WHERE e ->> 'code' = ${STOCK_NOT_LOADED} LIMIT 1
+            SELECT e AS issue FROM jsonb_array_elements(s."errors") e WHERE e ->> 'code' = ${IMPORT_STOCK_NOT_LOADED} LIMIT 1
           ) i
           WHERE s."run_id" = ${run.id} AND ${tenantSql(store, 's')} AND NOT ${isReplaced}
-            AND s."errors" @> ${JSON.stringify([{ code: STOCK_NOT_LOADED }])}::jsonb
+            AND s."errors" @> ${JSON.stringify([{ code: IMPORT_STOCK_NOT_LOADED }])}::jsonb
         ) x
         GROUP BY x."source_id", x."table_key", x."row_number"
         HAVING COUNT(*) = 2
@@ -260,7 +310,7 @@ async function readTally(tx: Db, run: Run): Promise<ImportRunTally> {
     // Counted before the join: one read of the results, not one per table.
     importScopedSql`WITH counts AS MATERIALIZED (
         SELECT o."source_id", o."table_key", o."outcome", COUNT(*)::int AS n,
-          (COUNT(*) FILTER (WHERE o."failure_code" = ${STOCK_NOT_LOADED} AND o."outcome" = 'created'))::int AS no_stock
+          (COUNT(*) FILTER (WHERE o."failure_code" = ${IMPORT_STOCK_NOT_LOADED} AND o."outcome" = 'created'))::int AS no_stock
         FROM "import_row_outcomes" o
         WHERE o."run_id" = ${run.id} AND ${tenantSql(store, 'o')}
         GROUP BY o."source_id", o."table_key", o."outcome"
@@ -299,6 +349,13 @@ async function readTally(tx: Db, run: Run): Promise<ImportRunTally> {
   for (const { table_id, reason, n } of reasons) {
     const table = tables.get(table_id);
     if (table) table.stock_reasons[reason] = n;
+  }
+  // Once the staging is purged nobody can say why again: what an earlier close kept stays.
+  const unexplained = [...tables.values()].filter((t) => t.created_without_stock > 0 && Object.keys(t.stock_reasons).length === 0);
+  if (unexplained.length > 0) {
+    const stored = await tx.import_runs.findFirst({ where: tenantWhere(store, { id: run.id }), select: { tally: true } });
+    const kept = new Map(((stored?.tally as unknown as ImportRunTally | null)?.tables ?? []).map((t) => [t.table_id, t.stock_reasons]));
+    for (const table of unexplained) table.stock_reasons = { ...(kept.get(table.table_id) ?? {}) };
   }
   const list = [...tables.values()];
   return { tables: list, total, uncounted_tables: list.filter((t) => t.received === null).length };
