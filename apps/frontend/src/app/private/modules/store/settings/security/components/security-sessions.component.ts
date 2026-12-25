@@ -16,7 +16,7 @@ import {
   TableColumn,
 } from '../../../../../../shared/components/responsive-data-view/responsive-data-view.component';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import { roleLabel } from '../../../../../../shared/utils/role-label.util';
 import { StoreSecurityService } from '../services/store-security.service';
 import {
@@ -28,6 +28,7 @@ import {
   securityLoadError,
   withPlace,
 } from '../store-security.interface';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 /** La última actividad se guarda cada minuto: dentro de este margen es «Ahora». */
 const NOW_MARGIN_MS = 2 * 60_000;
@@ -60,7 +61,7 @@ const stateColor = (current: boolean): string =>
           <app-button
             variant="outline-danger"
             size="sm"
-            [disabled]="closing() || totalItems() < 2"
+            [disabled]="closing()"
             (clicked)="closeOthers()"
           >
             Cerrar todas las demás
@@ -119,7 +120,7 @@ export class SecuritySessionsComponent {
   private readonly toast = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
 
-  readonly limit = SECURITY_PAGE_LIMIT;
+  readonly limit = initialPageSize(SECURITY_PAGE_LIMIT);
   readonly rows = signal<WithPlace<StaffSession>[]>([]);
   readonly meta = signal<SecurityMeta>({});
   readonly loading = signal(false);
@@ -135,7 +136,7 @@ export class SecuritySessionsComponent {
     const elapsed = Date.now() - new Date(value).getTime();
     if (elapsed < NOW_MARGIN_MS) return 'Ahora';
     if (elapsed < HOUR_MS) return `Hace ${Math.floor(elapsed / 60_000)} min`;
-    return formatStoreDateTime(value, this.settings.timezone());
+    return formatPanelDateTime(value, this.settings.timezone());
   };
   private readonly state = (current: boolean): string =>
     current ? CURRENT_LABEL : OPEN_LABEL;
@@ -250,7 +251,7 @@ export class SecuritySessionsComponent {
   closePerson(row: StaffSession): Promise<void> {
     return this.confirmAndClose(
       'Cerrar todas sus sesiones',
-      `${row.user_name} tendrá que entrar de nuevo en todos sus equipos de esta tienda.`,
+      `${row.user_name} tendrá que entrar de nuevo en todos sus equipos de esta tienda. Si conectó una inteligencia artificial, también se desconecta.`,
       () => this.security.closeUserSessions(row.user_id),
     );
   }
@@ -258,7 +259,7 @@ export class SecuritySessionsComponent {
   closeOthers(): Promise<void> {
     return this.confirmAndClose(
       'Cerrar todas las demás',
-      'Todo el equipo tendrá que entrar de nuevo. Tu sesión sigue abierta.',
+      'Todo el equipo tendrá que entrar de nuevo. Tu sesión sigue abierta. También se desconectan las inteligencias artificiales, incluida la tuya.',
       () => this.security.closeOtherSessions(),
     );
   }
@@ -286,7 +287,7 @@ export class SecuritySessionsComponent {
       .subscribe({
         next: (result) => {
           this.closing.set(false);
-          this.toast.success(this.closedMessage(result));
+          this.announce(result);
           this.load();
         },
         error: (err: unknown) => {
@@ -297,10 +298,49 @@ export class SecuritySessionsComponent {
       });
   }
 
-  private closedMessage({ closed, skipped }: CloseSessionsResult): string {
-    const done =
+  /** Green only when something was closed and no AI was left connected. */
+  private announce(result: CloseSessionsResult): void {
+    const message = this.closedMessage(result);
+    const done = result.closed || result.disconnected;
+    if (result.still_connected || (!done && result.skipped)) this.toast.warning(message);
+    else if (done) this.toast.success(message);
+    else this.toast.info(message);
+  }
+
+  private closedMessage({
+    closed,
+    skipped,
+    disconnected,
+    still_connected,
+  }: CloseSessionsResult): string {
+    const sessions =
       closed === 1 ? '1 sesión cerrada' : `${closed} sesiones cerradas`;
-    if (!skipped) return done;
-    return `${done}. ${skipped === 1 ? 'Sigue abierta 1' : `Siguen abiertas ${skipped}`} de alguien con un rol superior al tuyo.`;
+    const cut =
+      disconnected === 1
+        ? '1 inteligencia artificial desconectada'
+        : `${disconnected} inteligencias artificiales desconectadas`;
+    const kept: string[] = [];
+    if (skipped) {
+      kept.push(
+        `${skipped === 1 ? 'Sigue abierta 1' : `Siguen abiertas ${skipped}`} de alguien con un rol superior al tuyo.`,
+      );
+    }
+    if (still_connected) {
+      kept.push(
+        still_connected === 1
+          ? 'Sigue conectada la inteligencia artificial de 1 persona con un rol superior al tuyo.'
+          : `Siguen conectadas las inteligencias artificiales de ${still_connected} personas con un rol superior al tuyo.`,
+      );
+    }
+    const nothing = kept.length ? 'No se cerró nada' : 'No había nada más que cerrar';
+    const done =
+      !closed && !disconnected
+        ? nothing
+        : !disconnected
+          ? sessions
+          : closed
+            ? `${sessions} y ${cut}`
+            : cut;
+    return kept.length ? `${done}. ${kept.join(' ')}` : done;
   }
 }

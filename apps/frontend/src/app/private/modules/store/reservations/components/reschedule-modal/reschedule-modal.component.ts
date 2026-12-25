@@ -16,6 +16,7 @@ import { toLocalDateString } from '../../../../../../shared/utils/date.util';
 import { bookingMultiDaySpan } from '../../utils/booking-display.util';
 import { finalize } from 'rxjs';
 import { Observable } from 'rxjs';
+import { panelClock } from '../../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-reschedule-modal',
@@ -381,7 +382,7 @@ export class RescheduleModalComponent {
     const [hours, minutes] = time.split(':').map(Number);
     const ampm = hours >= 12 ? 'PM' : 'AM';
     const h = hours % 12 || 12;
-    return `${h}:${minutes.toString().padStart(2, '0')} ${ampm}`;
+    return panelClock(time, `${h}:${minutes.toString().padStart(2, '0')} ${ampm}`);
   }
 
   getStatusLabel(status: string): string {

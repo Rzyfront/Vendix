@@ -15,6 +15,11 @@ export interface BreadcrumbRoute {
   title: string;
   parent?: string;
   icon?: string;
+  /**
+   * Los padres se buscan por título y gana el primero. Márcalo cuando otra ruta
+   * con el mismo título es el padre de las pantallas (p. ej. «Órdenes»).
+   */
+  notParent?: boolean;
 }
 
 @Injectable({
@@ -182,18 +187,14 @@ export class BreadcrumbService {
     { path: '/products/categories', title: 'Categorías', parent: 'Productos' },
 
     // Pedidos
-    { path: '/orders', title: 'Orders', icon: 'credit-card' },
-    { path: '/orders/:id', title: 'Order Details', parent: 'Orders' },
+    { path: '/orders', title: 'Órdenes', icon: 'credit-card', notParent: true },
+    { path: '/orders/:id', title: 'Detalles de la orden', parent: 'Órdenes' },
     {
       path: '/admin/orders',
-      title: 'Orders',
+      title: 'Órdenes',
       icon: 'credit-card',
       parent: 'Organización',
-    },
-    {
-      path: '/admin/orders/:id',
-      title: 'Order Details',
-      parent: 'Orders',
+      notParent: true,
     },
 
     // Configuración
@@ -1022,13 +1023,13 @@ export class BreadcrumbService {
     },
     {
       path: '/admin/orders/sales',
-      title: 'Ordenes de Venta',
+      title: 'Órdenes de Venta',
       parent: 'Órdenes',
       icon: 'shopping-bag',
     },
     {
       path: '/admin/orders/purchase-orders',
-      title: 'Ordenes de Compra',
+      title: 'Órdenes de Compra',
       parent: 'Órdenes',
       icon: 'clipboard',
     },
@@ -1041,7 +1042,7 @@ export class BreadcrumbService {
     },
     {
       path: '/admin/orders/:id',
-      title: 'Detalles del Pedido',
+      title: 'Detalles de la orden',
       parent: 'Órdenes',
       icon: 'eye',
     },
@@ -2129,6 +2130,8 @@ export class BreadcrumbService {
     { path: '/admin/configuracion/:section/:page', title: 'Configuración', icon: 'settings' },
 
     // Settings
+    { path: '/admin/mi-perfil', title: 'Mi perfil', icon: 'user' },
+    { path: '/admin/mi-perfil/:section', title: 'Mi perfil', icon: 'user' },
     {
       path: '/admin/settings',
       title: 'Configuración',
@@ -2461,7 +2464,9 @@ export class BreadcrumbService {
     const visited = new Set<string>([route.path]);
     let depth = 0;
     while (cursor?.parent && depth < 5) {
-      const parentRoute = this.routes.find((r) => r.title === cursor!.parent);
+      const parentRoute = this.routes.find(
+        (r) => r.title === cursor!.parent && !r.notParent,
+      );
       if (!parentRoute || visited.has(parentRoute.path)) break;
       visited.add(parentRoute.path);
       chain.unshift({

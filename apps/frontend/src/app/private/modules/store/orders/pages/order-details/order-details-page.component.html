@@ -790,17 +790,19 @@
                     >
                       Atención {{ serviceSessionStatusLabel(svc.status) }}
                     </span>
-                    <span
-                      class="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full"
-                      [ngClass]="serviceSessionBalance() > 0 ? 'bg-red-50 text-red-700 border border-red-200/80' : 'bg-emerald-50 text-emerald-700 border border-emerald-200/80'"
-                    >
-                      {{ serviceSessionBalance() > 0 ? 'Pago pendiente' : 'Pagada' }}
-                    </span>
+                    @if (!isCancelledOrder()) {
+                      <span
+                        class="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full"
+                        [ngClass]="serviceSessionBalance() > 0 ? 'bg-red-50 text-red-700 border border-red-200/80' : 'bg-emerald-50 text-emerald-700 border border-emerald-200/80'"
+                      >
+                        {{ serviceSessionBalance() > 0 ? 'Pago pendiente' : 'Pagada' }}
+                      </span>
+                    }
                   </div>
                 </div>
                 <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
-                  <div><span class="text-text-secondary block">Ingreso</span><span class="font-semibold">{{ svc.opened_at | date: 'short' }}</span></div>
-                  <div><span class="text-text-secondary block">Cierre</span><span class="font-semibold">{{ svc.closed_at ? (svc.closed_at | date: 'short') : 'En curso' }}</span></div>
+                  <div><span class="text-text-secondary block">Ingreso</span><span class="font-semibold">{{ svc.opened_at | panelDate: 'short' }}</span></div>
+                  <div><span class="text-text-secondary block">Cierre</span><span class="font-semibold">{{ svc.closed_at ? (svc.closed_at | panelDate: 'short') : 'En curso' }}</span></div>
                   <div><span class="text-text-secondary block">Técnico</span><span class="font-semibold">{{ svc.provider_name || 'Sin asignar' }}</span></div>
                   <div><span class="text-text-secondary block">Saldo por pagar</span><span class="font-semibold" [class.text-red-600]="serviceSessionBalance() > 0">{{ serviceSessionBalance() | currency }}</span></div>
                   @if (svc.customer_name) {
@@ -992,7 +994,7 @@
                       @if (!isTimelessBooking(booking.start_time, booking.end_time)) {
                         <span class="flex items-center gap-1" data-test="booking-hours">
                           <app-icon name="clock" [size]="12"></app-icon>
-                          {{ booking.start_time }} – {{ booking.end_time }}
+                          {{ booking.start_time | panelClock }} – {{ booking.end_time | panelClock }}
                         </span>
                       }
                       @if (bookingPaxLabel(booking); as pax) {
@@ -1551,7 +1553,7 @@
                   <div class="oi-state" [class.oi-state--reason]="!!row.cancelReason" role="cell" data-testid="order-item-states">
                     @for (chip of row.chips; track chip.kind) {
                       <app-tooltip
-                        [content]="chip.hint + (chip.at ? (chip.at | date: 'short') : '') + (chip.hintEnd ?? '')"
+                        [content]="chip.hint + (chip.at ? (chip.at | panelDate: 'short') : '') + (chip.hintEnd ?? '')"
                         color="default"
                         size="sm"
                       >
@@ -2245,7 +2247,7 @@
           </div>
 
           <!-- PLAN DE CUOTAS (Credit Installments) -->
-          @if (isInstallmentCredit() && order()?.order_installments?.length) {
+          @if (isInstallmentCredit() && creditInstallments().length) {
             <app-card
               class="od-o-items"
               title="Plan de Cuotas"
@@ -2300,7 +2302,7 @@
                     </tr>
                   </thead>
                   <tbody class="divide-y divide-border">
-                    @for (inst of order()!.order_installments!; track inst.id) {
+                    @for (inst of creditInstallments(); track inst.id) {
                       <tr
                         class="hover:bg-[var(--color-surface)] transition-colors"
                       >
@@ -2394,7 +2396,7 @@
 
               <!-- Mobile Cards -->
               <div class="md:hidden divide-y divide-border -mx-3 sm:-mx-4">
-                @for (inst of order()!.order_installments!; track inst.id) {
+                @for (inst of creditInstallments(); track inst.id) {
                   <div class="px-3 py-2.5 space-y-1.5">
                     <div class="flex justify-between items-center">
                       <span class="text-sm font-bold text-gray-900"
@@ -3304,6 +3306,7 @@
                           "
                           [fullWidth]="true"
                           [disabled]="true"
+                          [customClasses]="actionButtonClasses(action)"
                         >
                           <app-icon
                             slot="icon"
@@ -3327,6 +3330,7 @@
                       "
                       [fullWidth]="true"
                       [disabled]="isProcessingAction()"
+                      [customClasses]="actionButtonClasses(action)"
                       (clicked)="executeAction(action.id)"
                     >
                       <app-icon
@@ -3676,7 +3680,15 @@
             }
 
             <!-- Credit Payment Progress -->
-            @if (isCreditOrder()) {
+            @if (isCancelledOrder()) {
+              <!-- Cancelada no debe nada: de su crédito solo queda lo que se alcanzó a abonar. -->
+              @if (isCreditOrder() && totalPaid() > 0) {
+                <div class="flex justify-between items-center text-sm mt-2.5" data-testid="cancelled-credit-paid">
+                  <span class="text-text-secondary">Pagado</span>
+                  <span class="font-bold text-green-600">{{ totalPaid() | currency }}</span>
+                </div>
+              }
+            } @else if (isCreditOrder()) {
               <div class="pt-3 mt-1 border-t border-border space-y-2.5">
                 <div class="flex justify-between items-center text-sm">
                   <span class="text-text-secondary">Total a pagar</span>
@@ -4121,9 +4133,10 @@
                   </div>
                 }
               </div>
-            } @else {
+            } @else if (!isCancelledOrder()) {
               <div
                 class="mt-4 p-3 bg-[var(--color-surface)] rounded-lg border border-border flex items-center justify-between"
+                data-testid="payment-status-pending"
               >
                 <span class="text-xs font-bold text-text-secondary uppercase"
                   >Estado del Pago</span

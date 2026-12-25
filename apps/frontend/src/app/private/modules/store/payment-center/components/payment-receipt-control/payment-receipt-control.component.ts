@@ -12,7 +12,7 @@ import {
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ButtonComponent, IconComponent } from '../../../../../../shared/components';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
@@ -110,7 +110,7 @@ export class PaymentReceiptControlComponent {
   readonly caption = computed(() => {
     const { at, by } = this.current();
     const who = by ? `Subido por ${by}` : 'Comprobante guardado';
-    return at ? `${who} · ${formatStoreDateTime(at, this.settings.timezone())}` : who;
+    return at ? `${who} · ${formatPanelDateTime(at, this.settings.timezone())}` : who;
   });
 
   toggleView(): void {

@@ -13,6 +13,7 @@ import {
 import { ToastService } from '../../../../../shared/components';
 import { Router, ActivatedRoute } from '@angular/router';
 import { FilterValues } from '../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-support-settings',
@@ -101,7 +102,7 @@ export class SupportSettingsComponent implements OnInit {
 
   // Pagination
   readonly page = signal(1);
-  limit = 10;
+  limit = initialPageSize(10);
   readonly totalItems = signal(0);
   searchQuery = '';
   filters: FilterValues = {};

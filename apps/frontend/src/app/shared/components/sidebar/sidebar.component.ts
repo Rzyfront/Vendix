@@ -45,6 +45,12 @@ export interface MenuItem {
    * and it never decides visibility.
    */
   orderKey?: string;
+  /**
+   * QUI-1392: the same identity in the organization sidebar, which has no order
+   * of its own (`ORG_PANEL_NODES`). It is only good for hiding the entry in
+   * «Mi panel».
+   */
+  hideKey?: string;
   badge?: string;
   action?: (item: MenuItem) => void;
   /**
@@ -77,6 +83,18 @@ export interface MenuItem {
    * group then shows with nothing else). Never the landing page of a person.
    */
   permissionOnly?: boolean;
+  /**
+   * Whoever was given this permission opens the entry even with its module off
+   * for them; it then behaves as `permissionOnly`. The store ceiling and the
+   * industry still close it. Not for the owner nor the admins: they hold every
+   * permission, so a module they switched off stays off.
+   */
+  permissionOpens?: string;
+  /**
+   * QUI-1392: it borrows the key of another module, so it does not hold its
+   * group in the menu once everything else in it is switched off.
+   */
+  leavesWithGroup?: boolean;
   requiresFeature?: string;
   /**
    * Clave de panel_ui cuando el nodo viene del catálogo (no del sidebar):

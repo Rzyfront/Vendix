@@ -51,7 +51,7 @@
         <app-icon name="chef-hat" [size]="12" />
         Turno de
         {{ session.opened_by_user?.first_name ?? 'operador' }}
-        · {{ session.opened_at | date: 'shortTime' }}
+        · {{ session.opened_at | panelDate: 'shortTime' }}
       </app-badge>
     }
 
@@ -230,6 +230,7 @@
                     [ticket]="ticket"
                     [isMutating]="isMutating(ticket.id)"
                     [mutatingItemIds]="mutatingItemIds()"
+                    [deliverLockedItemIds]="unconfirmedItemIds()"
                     [showDelivered]="column === 'delivered' || column === 'cancelled'"
                     (cardClicked)="openDetail($event)"
                     (startClicked)="startTicket($event)"
@@ -279,6 +280,7 @@
     [ticket]="detailTicket()"
     [isMutating]="detailMutating()"
     [mutatingItemIds]="mutatingItemIds()"
+    [deliverLockedItemIds]="unconfirmedItemIds()"
     (startClicked)="startTicket($event)"
     (readyClicked)="markTicketReady($event)"
     (deliverClicked)="markTicketDelivered($event)"
@@ -371,7 +373,7 @@
           s.kds?.name ?? stationsService.selectedStation()?.name ?? 'Estación'
         }}</strong>
         · {{ s.opened_by_user?.first_name }} {{ s.opened_by_user?.last_name }}
-        · desde {{ s.opened_at | date: 'shortTime' }}
+        · desde {{ s.opened_at | panelDate: 'shortTime' }}
       </p>
     }
 
@@ -431,7 +433,7 @@
                 <li>
                   <span>
                     {{ m.ingredient?.name ?? '—' }} ·
-                    {{ m.consumed_at | date: 'short' }}
+                    {{ m.consumed_at | panelDate: 'short' }}
                   </span>
                   <span>{{ m.quantity }}</span>
                 </li>

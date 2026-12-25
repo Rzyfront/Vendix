@@ -237,6 +237,7 @@ import {
   resolveUnitCost,
 } from '../../utils/unit-cost.util';
 import { REVENUE_ACCOUNT_PREFIXES } from '../../../../../../shared/utils/account-prefixes';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 interface VariantAttribute {
   name: string;
@@ -383,7 +384,7 @@ export const PRODUCT_STATE_BUTTON_OPTIONS: { value: string; label: string }[] = 
 @Component({
   selector: 'app-product-create-page',
   standalone: true,
-  imports: [ProviderNamePipe, ProductReservationsComponent, ComboItemsEditorComponent, TemplateAssignmentComponent,
+  imports: [PanelDatePipe, ProviderNamePipe, ProductReservationsComponent, ComboItemsEditorComponent, TemplateAssignmentComponent,
     RouterModule,
     AlertBannerComponent,
     ReactiveFormsModule,

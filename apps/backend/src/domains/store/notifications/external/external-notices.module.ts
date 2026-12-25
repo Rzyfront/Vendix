@@ -6,6 +6,7 @@ import { MessagingModule } from '../../../../messaging/messaging.module';
 import { VendixWhatsappModule } from '../../../../vendix-whatsapp/vendix-whatsapp.module';
 import { NotificationFlowsModule } from '../flows/notification-flows.module';
 import { NotificationRecipientsService } from '../notification-recipients.service';
+import { NoticeSilenceModule } from '../silence/notice-silence.module';
 import { NoticeDeliveriesJob } from './notice-deliveries.job';
 import { NoticeDeliveriesService } from './notice-deliveries.service';
 import { NoticeLinksService } from './notice-links.service';
@@ -25,7 +26,16 @@ import { VendixWhatsappNoticeChannel } from './vendix-whatsapp-notice.channel';
  * arrastrar la campana, los recordatorios ni la facturación.
  */
 @Module({
-  imports: [ResponseModule, PrismaModule, EmailModule, MessagingModule, NotificationFlowsModule, VendixWhatsappModule],
+  imports: [
+    ResponseModule,
+    PrismaModule,
+    EmailModule,
+    MessagingModule,
+    NotificationFlowsModule,
+    VendixWhatsappModule,
+    // QUI-1395: horario sin molestar y pausa de quien lo recibe por WhatsApp.
+    NoticeSilenceModule,
+  ],
   controllers: [NoticeRecipientsController, NoticePublicController],
   providers: [
     NotificationRecipientsService,

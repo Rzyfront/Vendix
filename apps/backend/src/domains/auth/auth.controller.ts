@@ -2,6 +2,7 @@ import {
   Controller,
   Post,
   Put,
+  Patch,
   Get,
   Delete,
   Body,
@@ -35,7 +36,9 @@ import { UpdateProfileDto } from './dto/update-profile.dto';
 import { SwitchEnvironmentDto } from './dto/switch-environment.dto';
 import { MarkPanelUiSeenDto } from './dto/mark-panel-ui-seen.dto';
 import { SaveBannerDismissalsDto } from './dto/save-banner-dismissals.dto';
+import { SaveReadingPreferencesDto } from './dto/save-reading-preferences.dto';
 import { SavePanelOrderDto } from './dto/save-panel-order.dto';
+import { SavePanelHiddenDto } from './dto/save-panel-hidden.dto';
 import { SaveStartMenuDto } from './dto/save-start-menu.dto';
 import { Public } from './decorators/public.decorator';
 import { Roles } from './decorators/roles.decorator';
@@ -404,6 +407,21 @@ export class AuthController {
   }
 
   /**
+   * QUI-1395 · Listas, formato de hora, contraste y movimiento de quien inició
+   * sesión. El usuario sale del token: nadie cambia los de otra persona.
+   */
+  @Patch('reading-preferences')
+  @ApiOperation({ summary: 'Guardar mis preferencias de lectura' })
+  @ApiBearerAuth()
+  async saveReadingPreferences(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: SaveReadingPreferencesDto,
+  ) {
+    const reading = await this.authService.saveReadingPreferences(req.user.id, body);
+    return this.responseService.success({ reading }, 'Preferencias guardadas');
+  }
+
+  /**
    * QUI-1392 · Orden del panel de quien inició sesión. El usuario sale del
    * token: nadie ordena el panel de otro por aquí, ni enciende o apaga módulos.
    */
@@ -416,6 +434,21 @@ export class AuthController {
   ) {
     const panel_order = await this.authService.savePanelOrder(req.user.id, body);
     return this.responseService.success({ panel_order }, 'Orden del panel guardado');
+  }
+
+  /**
+   * QUI-1392 · Lo que oculta de su propio menú quien inició sesión. El usuario
+   * sale del token y solo se resta de lo que ya ve: no enciende ni da permisos.
+   */
+  @Put('panel-hidden')
+  @ApiOperation({ summary: 'Guardar lo que oculto de mi panel' })
+  @ApiBearerAuth()
+  async savePanelHidden(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: SavePanelHiddenDto,
+  ) {
+    const panel_hidden = await this.authService.savePanelHidden(req.user, body);
+    return this.responseService.success({ panel_hidden }, 'Tu panel quedó guardado');
   }
 
   @Put('intended-plan')
@@ -694,7 +727,10 @@ export class AuthController {
   @Get('sessions')
   async getUserSessions(@Req() req: AuthenticatedRequest) {
     try {
-      const sessions = await this.authService.getUserSessions(req.user.id);
+      const sessions = await this.authService.getUserSessions(
+        req.user.id,
+        req.user.session_key,
+      );
       return this.responseService.success(
         sessions,
         'Sesiones obtenidas exitosamente',
@@ -712,12 +748,12 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   async revokeSession(
     @Req() req: AuthenticatedRequest,
-    @Param('session_id') session_id: string,
+    @Param('sessionId', ParseIntPipe) session_id: number,
   ) {
     try {
       const result = await this.authService.revokeUserSession(
         req.user.id,
-        parseInt(session_id),
+        session_id,
       );
       return this.responseService.success(result.data, result.message);
     } catch (error) {
@@ -877,7 +913,7 @@ export class AuthController {
     try {
       const config = await this.authService.markPanelUiSeen(
         req.user.id,
-        body.key,
+        body.keys ?? [body.key!],
         body.app_type,
         req.user.store_id ?? null,
       );

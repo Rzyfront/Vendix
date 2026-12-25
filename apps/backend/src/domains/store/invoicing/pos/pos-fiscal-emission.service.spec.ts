@@ -519,6 +519,55 @@ describe('PosFiscalEmissionService', () => {
       expect((await ctx.service.emitForOrder(1)).state).toBe(state);
       if (state === 'pending') expectNoFailureTrace(ctx);
     });
+
+    const unsaved = (minutes: number) => {
+      const ctx = createService();
+      const at = new Date(Date.now() - minutes * 60_000);
+      ctx.prisma.fiscal_transmissions.findFirst.mockResolvedValue({
+        transmission_status: 'accepted',
+        error_message: null,
+        sent_at: at,
+        accepted_at: at,
+        updated_at: at,
+      });
+      // La misma fila en todas las lecturas: el guardado nunca llegó.
+      ctx.prisma.invoices.findFirst.mockResolvedValue({
+        ...ctx.validatedInvoice,
+        organization_id: 10,
+        store_id: 20,
+      });
+      ctx.invoice_flow.send.mockRejectedValue(
+        new VendixHttpException(ErrorCodes.FISCAL_IDEMPOTENCY_CONFLICT, undefined, {
+          transmission_status: 'accepted',
+        }),
+      );
+      return ctx;
+    };
+
+    it('aceptación reciente sin guardar en la factura: en proceso, sin constancia', async () => {
+      const ctx = unsaved(1);
+
+      expect((await ctx.service.emitForOrder(1)).state).toBe('pending');
+      expectNoFailureTrace(ctx);
+    });
+
+    it('aceptación vieja sin guardar: fallo con constancia, sin otra factura ni otro número', async () => {
+      const ctx = unsaved(10);
+
+      const result = await ctx.service.emitForOrder(1);
+
+      expect(result).toMatchObject({ state: 'failed', invoice_id: 5 });
+      expect(result.message).toContain('ya aceptó');
+      expect(ctx.retry_queue.recordBlocked).toHaveBeenCalledWith(
+        5,
+        10,
+        20,
+        expect.stringContaining('ya aceptó'),
+      );
+      expect(ctx.invoicing.createFromOrder).not.toHaveBeenCalled();
+      expect(ctx.invoice_flow.validate).not.toHaveBeenCalled();
+      expect((await ctx.service.getStatusForOrder(1)).state).toBe('failed');
+    });
   });
 
   it('la tienda que no emite se responde sin leer la venta', async () => {

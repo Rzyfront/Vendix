@@ -8,6 +8,7 @@ import {
 } from '@angular/router';
 import { Observable, of } from 'rxjs';
 import { ConfigFacade } from '../store/config/config.facade';
+import { AI_CONNECT_PATH } from '../utils/ai-connect-intent';
 import { PlanIntentRedirectService } from '../services/plan-intent-redirect.service';
 
 /**
@@ -17,7 +18,8 @@ import { PlanIntentRedirectService } from '../services/plan-intent-redirect.serv
  * from LANDING contexts (VENDIX_LANDING, ORG_LANDING, STORE_LANDING).
  *
  * EXCEPTION: verify-email route is allowed from ALL app types (ADMIN included)
- * because email verification links can be clicked from any context.
+ * because email verification links can be clicked from any context. Same for
+ * «conectar una IA» (QUI-1385): it needs the panel session that is already open.
  *
  * For ADMIN and ECOMMERCE app types, users are redirected to '/'.
  */
@@ -39,7 +41,10 @@ export class LandingOnlyGuard implements CanActivate {
   ];
 
   // Routes that are allowed from ANY app type (including ADMIN)
-  private readonly ALWAYS_ALLOWED_ROUTES = ['/auth/verify-email'];
+  private readonly ALWAYS_ALLOWED_ROUTES = [
+    '/auth/verify-email',
+    `${AI_CONNECT_PATH}/`,
+  ];
 
   canActivate(
     route: ActivatedRouteSnapshot,

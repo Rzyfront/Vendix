@@ -234,6 +234,26 @@ describe('InvoiceNoteCreateComponent source-aware editing', () => {
     fixture.destroy();
   });
 
+  it('si otra nota ya lleva esas unidades, pide confirmarlo antes de crear otra', () => {
+    open();
+    const component = fixture.componentInstance;
+    component.noteForm.patchValue({ conceptCode: '1', reason: 'Devolución' });
+    fixture.detectChanges();
+    component.onSubmit();
+    expect(dispatch.calls.mostRecent().args[0].dto.confirm_repeated_units).toBeUndefined();
+    actions.next(createCreditNoteFailure({
+      error: 'Ya hay una nota crédito por estas unidades: NC-5.', errorCode: 'INVOICING_RETURN_NOTE_005',
+    }));
+    fixture.detectChanges();
+    const confirm = (fixture.nativeElement as HTMLElement)
+      .querySelector('[data-testid="confirm-repeated-units"]') as HTMLButtonElement;
+    expect(confirm).not.toBeNull();
+    confirm.click();
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(dispatch.calls.mostRecent().args[0].dto.confirm_repeated_units).toBeTrue();
+    fixture.destroy();
+  });
+
   describe('QUI-1370 · venta con reembolsos', () => {
     const refund = {
       id: 31, created_at: '2026-12-20T15:00:00.000Z', amount: '238.00',

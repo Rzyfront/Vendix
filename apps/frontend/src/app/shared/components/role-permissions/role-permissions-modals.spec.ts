@@ -71,7 +71,7 @@ describe('pantallas de permisos de un rol (QUI-1393)', () => {
   }
 
   const cardOf = (name: string): HTMLElement =>
-    [...element.querySelectorAll<HTMLElement>('app-role-permission-card')].find(
+    [...element.querySelectorAll<HTMLElement>('app-module-card')].find(
       (card) => card.querySelector('.name')?.textContent === name,
     )!;
   const button = (root: HTMLElement, text: string): HTMLButtonElement =>
@@ -167,6 +167,24 @@ describe('pantallas de permisos de un rol (QUI-1393)', () => {
     expect(rows.length).toBe(1);
     expect(rows[0].disabled).toBe(true);
     expect(button(cardOf('Plataforma Vendix'), 'Nada').disabled).toBe(true);
+  });
+
+  it('organización: uno de la plataforma sin marca de sistema tampoco se ofrece, pero se puede quitar', async () => {
+    orgService.getPermissions.and.returnValue(
+      page([
+        ...PERMISSIONS,
+        { id: 6, name: 'email.switch.provider', is_system_permission: false },
+        { id: 8, name: 'domains.create', is_system_permission: false },
+      ]),
+    );
+    await open(PermissionTreeSelectorComponent, role('organization'));
+    expect(cardOf('Plataforma Vendix')).toBeUndefined();
+
+    orgService.getRoleAccess.and.returnValue(access([1, 6]));
+    await open(PermissionTreeSelectorComponent, role('organization', 8));
+    expect(cardOf('Plataforma Vendix').querySelector('.pill')?.textContent).toBe('1 de 1');
+    await click(button(cardOf('Plataforma Vendix'), 'Nada'));
+    expect(button(element, 'Guardar (1 cambios)').disabled).toBe(false);
   });
 
   it('si no se pudo cargar, avisa y no deja guardar', async () => {

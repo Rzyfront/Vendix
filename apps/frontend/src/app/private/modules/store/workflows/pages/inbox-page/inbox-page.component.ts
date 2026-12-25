@@ -24,6 +24,7 @@ import { WorkflowLiveService } from '../../services/workflow-live.service';
 import { WorkflowsApiService } from '../../services/workflows-api.service';
 import { isStaleCode, toWorkflowError } from '../../utils/workflow-errors.util';
 import { dueText, outcomeLabel } from '../../utils/workflow-labels.util';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 /** The inbox payload plus what the mobile quick actions need (P5.5). */
 type InboxTask = InboxTaskRow;
@@ -254,7 +255,7 @@ export class InboxPageComponent implements OnInit {
   private readonly destroyRef = inject(DestroyRef);
   private readonly live = inject(WorkflowLiveService);
 
-  readonly limit = 10;
+  readonly limit = initialPageSize(10);
   readonly statusOptions = STATUS_OPTIONS;
 
   readonly page = signal(1);

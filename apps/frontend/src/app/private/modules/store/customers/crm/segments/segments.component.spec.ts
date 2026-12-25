@@ -5,6 +5,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { of } from 'rxjs';
 import { ToastService } from '../../../../../../shared/components';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { DEFAULT_READING_PREFERENCES, panelReading } from '../../../../../../shared/utils/panel-reading.util';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
 import { CrmSegment } from '../shared/crm-segments.interface';
 import { CampaignDetailModalComponent } from './campaign-detail-modal.component';
@@ -18,10 +19,12 @@ const SEGMENT = { id: 7, name: 'VIP', is_dynamic: true, last_count: 3 } as CrmSe
 
 describe('SegmentsComponent — row «⋯» menu (QUI-1289)', () => {
   let fixture: ComponentFixture<SegmentsComponent>;
+  let api: jasmine.SpyObj<CrmSegmentsService>;
   const host = () => fixture.nativeElement as HTMLElement;
 
   beforeEach(async () => {
-    const api = jasmine.createSpyObj<CrmSegmentsService>('CrmSegmentsService', ['segments']);
+    api = jasmine.createSpyObj<CrmSegmentsService>('CrmSegmentsService', ['segments', 'campaigns']);
+    api.campaigns.and.returnValue(of({ data: [], total: 0, page: 1, totalPages: 1 }));
     api.segments.and.returnValue(of([SEGMENT]));
     await TestBed.configureTestingModule({
       imports: [SegmentsComponent],
@@ -56,6 +59,19 @@ describe('SegmentsComponent — row «⋯» menu (QUI-1289)', () => {
 
   const trigger = () =>
     host().querySelector<HTMLButtonElement>('[data-testid="segment-actions"] button[aria-haspopup="menu"]')!;
+
+  it('QUI-1395 · campaigns ask for the page size the person chose, 25 when none', async () => {
+    await fixture.componentInstance.loadCampaigns(true);
+    expect(api.campaigns.calls.mostRecent().args[0].limit).toBe(25);
+    panelReading.set({ ...DEFAULT_READING_PREFERENCES, page_size: 50 });
+    try {
+      const other = TestBed.createComponent(SegmentsComponent).componentInstance;
+      await other.loadCampaigns(true);
+      expect(api.campaigns.calls.mostRecent().args[0].limit).toBe(50);
+    } finally {
+      panelReading.set(DEFAULT_READING_PREFERENCES);
+    }
+  });
 
   it('does not clip the menu: the list card lets it overflow', () => {
     const card = host().querySelector('app-card > div')!;

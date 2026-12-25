@@ -5,7 +5,7 @@ import { Subscription, finalize, switchMap, take, takeUntil, timer } from 'rxjs'
 import { ModalComponent } from '../../../../../shared/components/modal/modal.component';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
-import { formatStoreDateTime } from '../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../shared/utils/date.util';
 import { OrganizationStoresService } from '../../../organization/stores/services/organization-stores.service';
 import type { StoreListItem } from '../../../organization/stores/interfaces/store.interface';
 import { describeApiFailure } from '../utils/invoicing-errors.util';
@@ -485,7 +485,7 @@ export class DocumentReceptionConnectionsComponent {
     const tz = this.scope() === 'organization'
       ? this.stores().find((store) => store.id === this.selectedOperationalStoreId())?.timezone || 'America/Bogota'
       : this.storeSettings.timezone() || 'America/Bogota';
-    return formatStoreDateTime(value, tz, { dateStyle: 'short', timeStyle: 'short' }) || 'Fecha desconocida';
+    return formatPanelDateTime(value, tz, { dateStyle: 'short', timeStyle: 'short' }) || 'Fecha desconocida';
   }
   storeRangeEnd(): number { return Math.min(this.storePage() * STORE_PAGE_SIZE, this.storeTotal()); }
   safeErrorCodes(run: DocumentReceptionRun): string[] { return (run.summary?.error_codes ?? []).filter((code) => /^[A-Z0-9_]{1,80}$/.test(code)).slice(0, 10); }

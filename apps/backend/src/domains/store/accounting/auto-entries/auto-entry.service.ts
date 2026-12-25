@@ -1,4 +1,5 @@
 import { unbookedRefundAmount } from './manual-refund-accounting.util';
+import { readManualItems } from '../../invoicing/credit-notes/manual-return-note.util';
 import { createHash } from 'crypto';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { resolvePaymentInvoiceBranch } from './payment-invoice-branch.util';
@@ -38,6 +39,10 @@ import {
   readReturnedCharge,
   total as totalOfParts,
 } from '../../payments/utils/returned-charge-parts.util';
+import {
+  COMPLETED_REFUNDS_NET_SELECT,
+  refundedOnCancelledLines,
+} from '../../orders/shared/refund-cancelled-lines.util';
 import { proportionalShippingTaxCents } from '../../shipping/utils/shipping-tax.util';
 import { allocateFinancialAccountShippingTax } from '../../shipping/utils/financial-account-shipping-tax.util';
 import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
@@ -84,6 +89,7 @@ import {
   ANY_POSTABLE_ACCOUNT_RULE,
   EntityAccountRule,
   EXPENSE_CATEGORY_ACCOUNT_RULE,
+  VENDOR_SUPPORT_DOCUMENT_ACCOUNT_RULE,
   FIXED_ASSET_COST_ACCOUNT_RULE,
   FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE,
   FIXED_ASSET_EXPENSE_ACCOUNT_RULE,
@@ -451,6 +457,8 @@ type ReturnReader = Pick<
   | 'accounting_entry_failures'
   | 'accounts_receivable'
   | 'order_events'
+  | 'payments'
+  | 'orders'
 >;
 
 /** `credit_sale.voided` / `credit_sale.reactivated` (QUI-1361). */
@@ -524,8 +532,7 @@ const CREDIT_SALE_LINE = {
   shipping: 'Ingreso por flete',
 } as const;
 
-type UnsoldCollectionReader = ReturnReader &
-  Pick<Prisma.TransactionClient, 'payments' | 'order_items'>;
+type UnsoldCollectionReader = ReturnReader & Pick<Prisma.TransactionClient, 'order_items'>;
 
 /** Entry of a document, posted (`entry_id`) or waiting in the tray. */
 interface DocumentEntry {
@@ -565,6 +572,20 @@ interface OrderReturns {
   sold: ReturnDocumentLine[];
   /** Does a return made on this date belong to `invoices`? */
   covers: (date: Date | null | undefined) => boolean;
+  /** Charges given back that the customer paid again (QUI-1397). */
+  repaid: RepaidReturns;
+}
+
+/**
+ * QUI-1397 — a charge given back that left the order owing reversed its part of the
+ * sale; the charge that paid it again booked that part once more. What was paid again
+ * is a live sale, not a return.
+ */
+interface RepaidReturns {
+  /** Per refund: `gross` as its entry debits it, `sale` without the tip. */
+  refunds: Map<number, { gross: bigint; sale: bigint }>;
+  /** The refund being posted was already paid again: its event arrived late. */
+  current: boolean;
 }
 
 interface PendingEntry {
@@ -2098,6 +2119,7 @@ export class AutoEntryService {
           refund_id: true,
           refund_answers: { select: { refund_id: true, is_included: true } },
           return_resolution: { select: { id: true } },
+          return_manual_notes: { select: { items: true } },
           related_invoice_id: true,
           accounting_status: true,
           invoice_taxes: {
@@ -2106,6 +2128,7 @@ export class AutoEntryService {
           invoice_items: {
             select: {
               ...BILLED_LINE_SELECT,
+              source_invoice_item_id: true,
               total_amount: true,
               tax_amount: true,
               invoice_taxes: { select: { tax_type: true, tax_amount: true } },
@@ -2124,6 +2147,7 @@ export class AutoEntryService {
           tax_refund: true,
           shipping_refund: true,
           refund_method: true,
+          order_effect: true,
           gateway_response: true,
           created_at: true,
           refund_items: {
@@ -2233,17 +2257,29 @@ export class AutoEntryService {
     const reopened = refund_rows.filter(
       (row) => readReturnedCharge(row.gateway_response)?.left_debt && row.id !== current.id,
     );
+    const reopened_entries = reopened.length
+      ? await this.documentEntries(
+          organization_id,
+          [{ source_type: 'refund.completed', ids: reopened.map((row) => row.id) }],
+          db,
+        )
+      : [];
     const no_sale = new Set(
-      (reopened.length
-        ? await this.documentEntries(
-            organization_id,
-            [{ source_type: 'refund.completed', ids: reopened.map((row) => row.id) }],
-            db,
-          )
-        : []
-      )
+      reopened_entries
         .filter((entry) => entry.lines.some((line) => line.description === RETURNED_COLLECTION_LINE))
         .map((entry) => entry.source_id),
+    );
+    const repaid = await this.repaidReturns(
+      {
+        organization_id,
+        order_id,
+        reversals: reopened_entries.filter((entry) => !no_sale.has(entry.source_id)),
+        current:
+          current.kind === 'refund'
+            ? refund_rows.find((row) => row.id === current.id)?.gateway_response
+            : null,
+      },
+      db,
     );
     const covers = (date: Date | null | undefined) =>
       !date ||
@@ -2338,6 +2374,7 @@ export class AutoEntryService {
           id: row.id,
           billed_in,
           components,
+          ...(row.order_effect && !row.refund_items.length ? { is_money_only: true } : {}),
           cents: isCurrent(row.id)
             ? current.cents ?? 0n
             : // `amount` may also carry the tip, which is not sale value.
@@ -2354,6 +2391,7 @@ export class AutoEntryService {
     }
     return {
       invoices,
+      repaid,
       sold: invoices
         .filter((invoice) => invoice.status !== 'draft')
         .flatMap((invoice) => invoice.invoice_items ?? [])
@@ -2364,33 +2402,301 @@ export class AutoEntryService {
           cents: 1n,
         })),
       covers: (date) => !replaced.length || covers(date),
-      notes: note_rows.map((row) => ({
-        id: row.id,
-        cents: toCents(row.total_amount),
-        refund_id:
-          row.refund_id != null && linkable.has(row.refund_id) ? row.refund_id : null,
-        refund_answers: new Map(
-          (row.refund_answers ?? []).map((answer) => [answer.refund_id, answer.is_included]),
-        ),
-        is_route_return: !!row.return_resolution,
-        lines: row.invoice_items.map((item) => {
-          const line = identity.ofBilled(item);
-          return {
-            ...line,
-            units: item.financial_source_line ? undefined : unitsOf(item.quantity),
-            unit_cents:
-              row.return_resolution && Number(item.quantity) > 0
-                ? Number(toCents(item.total_amount)) / Number(item.quantity)
-                : undefined,
-            cents: toCents(item.total_amount),
-            components: invoiceItemComponents(item, row.invoice_taxes, line),
-          };
-        }),
-        invoice_id: row.related_invoice_id,
-        skipped: row.accounting_status === 'not_applicable',
-      })),
-      refunds,
+      notes: note_rows.map((row) => {
+        // QUI-1383: units of a route return a hand-made note carries, by line.
+        const by_route = new Map<number, number>();
+        for (const item of (row.return_manual_notes ?? []).flatMap((link) =>
+          readManualItems(link.items),
+        )) {
+          const id = item.source_invoice_item_id;
+          by_route.set(id, (by_route.get(id) ?? 0) + item.quantity);
+        }
+        return {
+          id: row.id,
+          cents: toCents(row.total_amount),
+          refund_id:
+            row.refund_id != null && linkable.has(row.refund_id) ? row.refund_id : null,
+          refund_answers: new Map(
+            (row.refund_answers ?? []).map((answer) => [answer.refund_id, answer.is_included]),
+          ),
+          is_route_return: !!row.return_resolution,
+          lines: row.invoice_items.flatMap((item) => {
+            const line = identity.ofBilled(item);
+            const quantity = Number(item.quantity);
+            const total = toCents(item.total_amount);
+            const noteLine = (units: number, cents: bigint, is_part: boolean) => ({
+              ...line,
+              units: item.financial_source_line ? undefined : unitsOf(units),
+              unit_cents:
+                (is_part || row.return_resolution) && units > 0 ? Number(cents) / units : undefined,
+              ...(is_part ? { by_route: true } : {}),
+              cents,
+              components: invoiceItemComponents(item, row.invoice_taxes, line),
+            });
+            const source_id = item.source_invoice_item_id;
+            const pending = (source_id != null && by_route.get(source_id)) || 0;
+            const units = Math.min(pending, quantity);
+            if (!(units > 0)) return [noteLine(quantity, total, false)];
+            by_route.set(source_id!, pending - units);
+            const cents = BigInt(Math.round((Number(total) * units) / quantity));
+            return [
+              noteLine(units, cents, true),
+              ...(quantity - units > 1e-6 ? [noteLine(quantity - units, total - cents, false)] : []),
+            ];
+          }),
+          invoice_id: row.related_invoice_id,
+          skipped: row.accounting_status === 'not_applicable',
+        };
+      }),
+      // What was paid again is not returned any more.
+      refunds: refunds.flatMap((doc) => {
+        const again = repaid.refunds.get(doc.id)?.sale ?? 0n;
+        if (again <= 0n) return [doc];
+        const cents = doc.cents - again;
+        return cents > RETURN_ROUNDING_CENTS ? [{ ...doc, cents }] : [];
+      }),
     };
+  }
+
+  /**
+   * How much of each returned charge was paid again: what the charges booked over the
+   * sale of the order (the rule of `saleReturnedBefore`), oldest refund first. A charge
+   * that pays what was still owed since the beginning is not one of them.
+   */
+  private async repaidReturns(
+    params: {
+      organization_id: number;
+      order_id: number;
+      /** `refund.completed` entries of the charges that left the order owing. */
+      reversals: readonly DocumentEntry[];
+      /** `gateway_response` of the refund being posted, if it is one. */
+      current?: unknown;
+    },
+    db: ReturnReader,
+  ): Promise<RepaidReturns> {
+    const { organization_id, order_id, reversals } = params;
+    const refunds: RepaidReturns['refunds'] = new Map();
+    const charge = readReturnedCharge(params.current);
+    if (!reversals.length && !charge?.left_debt) return { refunds, current: false };
+    const [order, booked] = await Promise.all([
+      db.orders.findFirst({
+        where: { id: order_id },
+        select: { grand_total: true, refunds: COMPLETED_REFUNDS_NET_SELECT },
+      }),
+      this.bookedPosSale(organization_id, order_id, db),
+    ]);
+    if (!order) return { refunds, current: false };
+    let left =
+      booked.gross -
+      toCents(order.grand_total) -
+      toCents(refundedOnCancelledLines(order.refunds).amount);
+    for (const entry of [...reversals].sort((a, b) => (a.source_id ?? 0) - (b.source_id ?? 0))) {
+      if (left <= RETURN_ROUNDING_CENTS) break;
+      const sale = entry.lines.reduce((sum, line) => sum + (saleReversalLine(line)?.cents ?? 0n), 0n);
+      const whole = entry.lines
+        .filter((line) => line.description !== COVERED_BY_NOTE_LINE)
+        .reduce((sum, line) => sum + toCents(line.debit_amount), 0n);
+      if (entry.source_id == null || sale <= 0n || whole <= 0n) continue;
+      const gross = left + RETURN_ROUNDING_CENTS >= whole ? whole : left;
+      refunds.set(entry.source_id, { gross, sale: (sale * gross) / whole });
+      left -= gross;
+    }
+    return {
+      refunds,
+      current: !!charge?.left_debt && left + RETURN_ROUNDING_CENTS >= toCents(charge.amount),
+    };
+  }
+
+  /** Sale the charges of an order booked themselves («Venta POS»); `gross` has the tip. */
+  private async bookedPosSale(
+    organization_id: number,
+    order_id: number,
+    db: ReturnReader,
+  ): Promise<{ gross: bigint; sale: bigint }> {
+    const payments = await db.payments.findMany({ where: { order_id }, select: { id: true } });
+    const entries = await this.documentEntries(
+      organization_id,
+      [{ source_type: 'payment.received', ids: payments.map((row) => row.id) }],
+      db,
+    );
+    const lines = entries
+      .filter((entry) => AutoEntryService.recognizesSale(entry))
+      .flatMap((entry) => entry.lines);
+    const gross = lines
+      .filter((line) => !SALE_LINE_ROLE.discounts.some((role) => line.description.startsWith(role)))
+      .reduce((sum, line) => sum + toCents(line.debit_amount), 0n);
+    const tip = lines
+      .filter((line) => line.description.startsWith(SALE_LINE_ROLE.tip))
+      .reduce((sum, line) => sum + toCents(line.credit_amount), 0n);
+    return { gross, sale: gross - tip };
+  }
+
+  /** The entries without the part of the sale that was paid again. */
+  private static withoutRepaid(
+    entries: readonly SaleReversalEntry[],
+    repaid: RepaidReturns,
+  ): SaleReversalEntry[] {
+    return entries.map((entry) => {
+      const again =
+        entry.source_type === 'refund.completed' && entry.source_id != null
+          ? repaid.refunds.get(entry.source_id)?.sale ?? 0n
+          : 0n;
+      if (again <= 0n) return entry;
+      const sale_cents = entry.sale_cents - again;
+      const parts = [...entry.components];
+      const scaled = proportional(sale_cents, parts.map(([, cents]) => cents));
+      return {
+        ...entry,
+        sale_cents,
+        components: new Map(parts.map(([key], index) => [key, scaled[index]])),
+      };
+    });
+  }
+
+  /**
+   * QUI-1397 — credit note of a POS sale nobody was asked about, after refunds that
+   * already reversed part of it: it cannot take back more sale than the books still
+   * have. `null` = the note fits whole.
+   */
+  private async standingPosSaleLane(
+    params: { organization_id: number; order_id: number; note_id: number; note_cents: bigint },
+    repaid: RepaidReturns,
+    db: ReturnReader,
+  ): Promise<OwnSaleReversal | null> {
+    const { organization_id, order_id, note_id, note_cents } = params;
+    const [booked, documents, refunds, return_orders] = await Promise.all([
+      this.bookedPosSale(organization_id, order_id, db),
+      db.invoices.findMany({
+        where: {
+          organization_id,
+          OR: [
+            { order_id, invoice_type: { in: [...AutoEntryService.SALE_RECOGNITION_INVOICE_TYPES] } },
+            { invoice_type: 'credit_note', related_invoice: { order_id, organization_id } },
+          ],
+          status: { notIn: ['cancelled', 'voided', 'rejected', 'draft'] },
+        },
+        select: {
+          id: true,
+          invoice_type: true,
+          total_amount: true,
+          tax_amount: true,
+          invoice_taxes: { select: { tax_type: true, tax_amount: true } },
+        },
+      }),
+      db.refunds.findMany({ where: { order_id }, select: { id: true } }),
+      db.return_orders.findMany({
+        where: { related_order_id: order_id, organization_id },
+        select: { id: true },
+      }),
+    ]);
+    const notes = documents.filter((row) => row.invoice_type === 'credit_note');
+    const invoices = documents.filter((row) => row.invoice_type !== 'credit_note');
+    const [entries, own_invoices] = await Promise.all([
+      this.saleReversalEntries(
+        organization_id,
+        [
+          {
+            source_type: 'credit_note.accepted',
+            ids: notes.map((row) => row.id).filter((id) => id !== note_id),
+          },
+          { source_type: 'refund.completed', ids: refunds.map((row) => row.id) },
+          {
+            source_type: AutoEntryService.RETURNED_MONEY_DISCOUNT_SOURCE,
+            ids: refunds.map((row) => row.id),
+          },
+          {
+            source_type: AutoEntryService.RETURN_ORDER_REFUND_SOURCE,
+            ids: return_orders.map((row) => row.id),
+          },
+        ],
+        db,
+      ),
+      // Another invoice of the order may have booked its own sale.
+      this.documentEntries(
+        organization_id,
+        [{ source_type: 'invoice.validated', ids: invoices.map((row) => row.id) }],
+        db,
+      ),
+    ]);
+    // One still in the tray will find this note when it is posted.
+    const reversals = AutoEntryService.withoutRepaid(
+      entries.filter((entry) => entry.entry_id != null),
+      repaid,
+    );
+    const paid_again = [...repaid.refunds.values()].reduce((sum, row) => sum + row.sale, 0n);
+    const standing =
+      booked.sale -
+      paid_again +
+      own_invoices
+        .flatMap((entry) => entry.lines)
+        .reduce((sum, line) => sum + toCents(line.credit_amount), 0n) -
+      reversals.reduce((sum, entry) => sum + entry.sale_cents, 0n);
+    if (standing <= RETURN_ROUNDING_CENTS || standing + RETURN_ROUNDING_CENTS >= note_cents) {
+      return null;
+    }
+
+    const billed: ValueComponents = new Map();
+    for (const invoice of invoices) {
+      addComponents(
+        billed,
+        valueComponents(
+          'base',
+          toCents(invoice.total_amount),
+          toCents(invoice.tax_amount),
+          invoice.invoice_taxes,
+        ),
+      );
+    }
+    const shared: ValueComponents = new Map();
+    for (const entry of reversals) addComponents(shared, entry.components);
+    const left: ValueComponents = new Map(billed);
+    for (const [key, cents] of shared) {
+      addComponents(left, new Map([[key === 'shipping' ? 'base' : key, -cents]]));
+    }
+    // The invoices bill exactly what the charges booked: the note closes it at zero.
+    const rest = [...left.values()].reduce((sum, cents) => sum + cents, 0n);
+    const gap = rest > standing ? rest - standing : standing - rest;
+    const closes = gap <= RETURN_ROUNDING_CENTS;
+    return {
+      posted_entry_id: null,
+      value_cents: note_cents,
+      own_cents: closes ? rest : standing,
+      shared,
+      left: closes ? left : billed,
+      counterpart_code: null,
+      covering_entry_ids: reversals
+        .filter((entry) => entry.sale_cents > 0n)
+        .map((entry) => entry.entry_id as number),
+    };
+  }
+
+  /** {@link repaidReturns} of the refunds an order already has. */
+  private async orderRepaidReturns(
+    organization_id: number,
+    order_id: number,
+    db: ReturnReader,
+  ): Promise<RepaidReturns> {
+    const rows = (
+      await db.refunds.findMany({
+        where: { order_id, state: 'completed' },
+        select: { id: true, gateway_response: true },
+      })
+    ).filter((row) => readReturnedCharge(row.gateway_response)?.left_debt);
+    const entries = await this.documentEntries(
+      organization_id,
+      [{ source_type: 'refund.completed', ids: rows.map((row) => row.id) }],
+      db,
+    );
+    return this.repaidReturns(
+      {
+        organization_id,
+        order_id,
+        reversals: entries.filter(
+          (entry) => !entry.lines.some((line) => line.description === RETURNED_COLLECTION_LINE),
+        ),
+      },
+      db,
+    );
   }
 
   /**
@@ -2712,7 +3018,12 @@ export class AutoEntryService {
         covering_entry_ids: [],
       };
     }
-    const others = entries.filter((entry) => !isCurrent(entry));
+    // Its sale is already booked again: it is reversed whole.
+    if (current.kind === 'refund' && returns.repaid.current) return null;
+    const others = AutoEntryService.withoutRepaid(
+      entries.filter((entry) => !isCurrent(entry)),
+      returns.repaid,
+    );
     const booked = (kind: CurrentReturn['kind'], id: number) =>
       others.some((entry) => kindOf(entry) === kind && entry.source_id === id);
 
@@ -6487,11 +6798,19 @@ export class AutoEntryService {
     const answered =
       !!pos_sale &&
       (await this.hasRefundAnswers(pos_sale.order_id, data.organization_id, data.invoice_id));
+    let standing_lane: OwnSaleReversal | null = null;
     if (pos_sale) {
       const refunded = await this.sumPostedRefundEntries(
         pos_sale.order_id,
         data.organization_id,
       );
+      // QUI-1397: what the customer paid again is not returned any more.
+      const db = this.prisma.withoutScope();
+      const repaid: RepaidReturns =
+        !answered && refunded.cents > 0n
+          ? await this.orderRepaidReturns(data.organization_id, pos_sale.order_id, db)
+          : { refunds: new Map(), current: false };
+      for (const row of repaid.refunds.values()) refunded.cents -= row.gross;
       if (!answered && refunded.cents > 0n && refunded.cents + 1n >= getCents(data.total)) {
         this.logger.log(
           `credit_note.accepted #${data.invoice_id}: la orden #${pos_sale.order_id} ya ` +
@@ -6511,11 +6830,23 @@ export class AutoEntryService {
       }
       if (refunded.cents > 0n) {
         if (!answered) {
+          standing_lane = await this.standingPosSaleLane(
+            {
+              organization_id: data.organization_id,
+              order_id: pos_sale.order_id,
+              note_id: data.invoice_id,
+              note_cents: toCents(data.total),
+            },
+            repaid,
+            db,
+          );
           this.logger.warn(
             `credit_note.accepted #${data.invoice_id}: refund.completed de la orden ` +
               `#${pos_sale.order_id} [${refunded.entry_ids.join(', ')}] reversó ` +
               `${formatCents(refunded.cents)}, menos que la NC (${data.total}); ` +
-              `se postea la NC completa: revisar reverso parcial duplicado.`,
+              (standing_lane
+                ? `se postea lo que queda de la venta: ${formatCents(standing_lane.own_cents)}.`
+                : `se postea la NC completa: revisar reverso parcial duplicado.`),
           );
         }
       } else if (
@@ -6568,7 +6899,7 @@ export class AutoEntryService {
     // and so does a credit sale (QUI-1280).
     const lane =
       data.platform_transmission || (pos_sale && !answered)
-        ? null
+        ? standing_lane
         : await this.ownSaleReversalForNote(
             data.invoice_id,
             data.organization_id,
@@ -6678,6 +7009,9 @@ export class AutoEntryService {
   /**
    * Support document acceptance: debit purchase/expense and deductible VAT,
    * credit supplier payable and withholding payable when applicable.
+   *
+   * QUI-1382: an adjustment note returns part of the purchase, so its entry is
+   * the same one with debits and credits swapped.
    */
   async onSupportDocumentAccepted(data: {
     invoice_id: number;
@@ -6691,16 +7025,38 @@ export class AutoEntryService {
     withholding_breakdown?: WithholdingLine[];
     total: number;
     user_id?: number;
+    is_adjustment_note?: boolean;
+    /** Expense account chosen on the document; empty uses the mapping. */
+    expense_account_code?: string | null;
+    tax_breakdown?: TaxBreakdownItem[];
+    /** Part of the note that lowers a payable already written off. */
+    written_off_amount?: number;
   }) {
     // r14 H1: an autorretención (`self`) never moves this document's counterparty balance.
     data = {
       ...data,
       withholding_breakdown: splitWithholdingByRole(data.withholding_breakdown).others,
     };
+    // Only IVA is deductible, as in the VAT return: any other tax of the purchase
+    // (INC) is part of its cost.
+    const other_taxes = (data.tax_breakdown ?? [])
+      .filter((item) => item.tax_type !== 'iva')
+      .reduce((sum, item) => sum + Number(item.tax_amount || 0), 0);
+    const deductible_vat = Math.max(
+      0,
+      roundCents(Number(data.tax_amount || 0) - other_taxes),
+    );
+    // The stored subtotal is already net of line discounts: the base comes from
+    // the total so the entry balances with and without them.
     const purchase_base = Math.max(
       0,
-      Number(data.subtotal || 0) - Number(data.discount_amount || 0),
+      roundCents(Number(data.total || 0) - deductible_vat),
     );
+    const debit = (amount: number): [number, number] =>
+      data.is_adjustment_note ? [0, amount] : [amount, 0];
+    const credit = (amount: number): [number, number] =>
+      data.is_adjustment_note ? [amount, 0] : [0, amount];
+    const [expense_debit, expense_credit] = debit(purchase_base);
 
     // Typed breakdown (Block C1) takes precedence over the scalar amount: it
     // splits the single 2365 credit into per-type liability lines (2365/2367/
@@ -6716,34 +7072,59 @@ export class AutoEntryService {
     const withholding = has_breakdown
       ? breakdown_total
       : Math.max(0, Number(data.withholding_amount || 0));
-    const accounts_payable = Math.max(0, Number(data.total || 0) - withholding);
+    const net_payable = Math.max(0, Number(data.total || 0) - withholding);
+    // The write-off already took this part out of the supplier payable and into
+    // income: the note takes it back from that income, not from the payable again.
+    const written_off = Math.min(
+      net_payable,
+      Math.max(0, Number(data.written_off_amount || 0)),
+    );
+    const accounts_payable = roundCents(net_payable - written_off);
     const lines: (AutoEntryLine | null)[] = await Promise.all([
-      this.resolveAccountLine(
-        data.organization_id,
-        'support_document.accepted.expense',
-        'Support Document Purchase/Expense',
-        purchase_base,
-        0,
-        data.store_id,
-      ),
-      this.resolveAccountLine(
-        data.organization_id,
-        'support_document.accepted.accounts_payable',
-        'Accounts Payable',
-        0,
-        accounts_payable,
-        data.store_id,
-      ),
+      this.resolveEntityOrMappingLine({
+        org_id: data.organization_id,
+        entity_account_code: data.expense_account_code,
+        accounting_entity_id: data.accounting_entity_id,
+        rule: VENDOR_SUPPORT_DOCUMENT_ACCOUNT_RULE,
+        mapping_key: 'support_document.accepted.expense',
+        description: 'Support Document Purchase/Expense',
+        debit_amount: expense_debit,
+        credit_amount: expense_credit,
+        store_id: data.store_id,
+        source_id: data.invoice_id,
+      }),
+      ...(accounts_payable > 0 || written_off === 0
+        ? [
+            this.resolveAccountLine(
+              data.organization_id,
+              'support_document.accepted.accounts_payable',
+              'Accounts Payable',
+              ...credit(accounts_payable),
+              data.store_id,
+            ),
+          ]
+        : []),
     ]);
 
-    if (data.tax_amount > 0) {
+    if (written_off > 0) {
+      lines.push(
+        await this.resolveAccountLine(
+          data.organization_id,
+          'ap.write_off.other_income',
+          'Otros Ingresos (reversa castigo CxP)',
+          ...credit(written_off),
+          data.store_id,
+        ),
+      );
+    }
+
+    if (deductible_vat > 0) {
       lines.push(
         await this.resolveAccountLine(
           data.organization_id,
           'support_document.accepted.vat_deductible',
           'Deductible VAT',
-          data.tax_amount,
-          0,
+          ...debit(deductible_vat),
           data.store_id,
         ),
       );
@@ -6756,7 +7137,7 @@ export class AutoEntryService {
           organization_id: data.organization_id,
           store_id: data.store_id,
           breakdown: data.withholding_breakdown,
-          side: 'credit',
+          side: data.is_adjustment_note ? 'debit' : 'credit',
           source_id: data.invoice_id,
         })),
       );
@@ -6767,8 +7148,7 @@ export class AutoEntryService {
           data.organization_id,
           'support_document.accepted.withholding_payable',
           'Withholding Payable',
-          0,
-          withholding,
+          ...credit(withholding),
           data.store_id,
         ),
       );
@@ -6779,7 +7159,10 @@ export class AutoEntryService {
       source_id: data.invoice_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
-      accounting_entity_id: data.accounting_entity_id,      description: `Support document accepted #${data.invoice_id}`,
+      accounting_entity_id: data.accounting_entity_id,
+      description: data.is_adjustment_note
+        ? `Support document adjustment note accepted #${data.invoice_id}`
+        : `Support document accepted #${data.invoice_id}`,
       lines,
       user_id: data.user_id,
     });
@@ -10771,19 +11154,26 @@ export class AutoEntryService {
           (row) => row.id !== data.refund_id && readReturnedCharge(row.gateway_response)?.left_debt,
         )
         .map((row) => row.id);
+      // Nor for the refunds that reversed their part before it: the note took the rest.
+      const earlier_ids = completed_rows
+        .map((row) => row.id)
+        .filter((id) => id !== data.refund_id);
+      const first_note = Math.min(...credit_note_lane.entry_ids);
       const own_reversals = new Set(
-        owed_again.length
+        earlier_ids.length
           ? (
               await db.accounting_entries.findMany({
                 where: {
                   organization_id: data.organization_id,
                   status: 'posted',
                   source_type: 'refund.completed',
-                  source_id: { in: owed_again },
+                  source_id: { in: earlier_ids },
                 },
-                select: { source_id: true },
+                select: { id: true, source_id: true },
               })
-            ).map((entry) => entry.source_id)
+            )
+              .filter((entry) => owed_again.includes(entry.source_id!) || entry.id < first_note)
+              .map((entry) => entry.source_id)
           : [],
       );
       const completed = completed_rows.filter((row) => !own_reversals.has(row.id));
@@ -10797,7 +11187,7 @@ export class AutoEntryService {
       const return_ids = returns
         .map((row: any) => row.id)
         .filter((id: number) => !(from_return_order && id === data.refund_id));
-      const return_entries = return_ids.length
+      const return_entries = (return_ids.length
         ? await db.accounting_entries.findMany({
             where: {
               organization_id: data.organization_id,
@@ -10810,9 +11200,14 @@ export class AutoEntryService {
               },
               source_id: { in: return_ids },
             },
-            select: { total_credit: true },
+            select: { id: true, source_type: true, total_credit: true },
           })
-        : [];
+        : []
+      ).filter(
+        (entry) =>
+          entry.source_type !== AutoEntryService.RETURN_ORDER_REFUND_SOURCE ||
+          !(entry.id < first_note),
+      );
       const ids = new Set(completed.map((row: any) => row.id));
       const refunded_cents =
         completed.reduce(

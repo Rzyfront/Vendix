@@ -25,6 +25,7 @@ import {
 } from '../../services/workflow-audit-api.service';
 import { toWorkflowError, toWorkflowErrorOfBlob } from '../../utils/workflow-errors.util';
 import { Subscription } from 'rxjs';
+import { initialPageSize, panelHour } from '../../../../../../shared/utils/panel-reading.util';
 
 const PAGE_SIZE = 25;
 
@@ -129,7 +130,7 @@ export function verificationMessage(v: WorkflowAuditVerification): string {
           </p>
         } @else {
           <div class="hidden overflow-x-auto md:block">
-            <table class="w-full text-sm" data-testid="audit-table">
+            <table class="panel-list-table w-full text-sm" data-testid="audit-table">
               <thead>
                 <tr class="border-b border-border text-left text-text-secondary">
                   <th class="px-2 py-2">Fecha</th>
@@ -197,7 +198,7 @@ export class AuditPageComponent implements OnInit {
   private readonly destroyRef = inject(DestroyRef);
 
   readonly categoryOptions = AUDIT_CATEGORY_OPTIONS.map((o) => ({ ...o }));
-  readonly pageSize = PAGE_SIZE;
+  readonly pageSize = initialPageSize(PAGE_SIZE);
 
   readonly items = signal<WorkflowAuditEntry[]>([]);
   readonly total = signal(0);
@@ -265,10 +266,10 @@ export class AuditPageComponent implements OnInit {
   }
 
   when(entry: WorkflowAuditEntry): string {
-    return new Date(entry.created_at).toLocaleString('es-CO', {
+    return new Date(entry.created_at).toLocaleString('es-CO', panelHour({
       dateStyle: 'short',
       timeStyle: 'short',
-    });
+    }));
   }
 
   objectOf(entry: WorkflowAuditEntry): string {
@@ -300,7 +301,7 @@ export class AuditPageComponent implements OnInit {
     // Only the latest filters may fill the table: a slower, older answer is dropped.
     this.listing?.unsubscribe();
     this.listing = this.api
-      .list(this.filters(), this.page(), PAGE_SIZE)
+      .list(this.filters(), this.page(), this.pageSize)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (res) => {

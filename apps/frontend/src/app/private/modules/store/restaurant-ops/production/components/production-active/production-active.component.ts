@@ -30,7 +30,7 @@ import {
   StickyHeaderComponent,
   ToastService,
 } from '../../../../../../../shared/components';
-import { formatStoreDateTime, storeToday } from '../../../../../../../shared/utils/date.util';
+import { formatPanelDateTime, formatStoreDateTime, storeToday } from '../../../../../../../shared/utils/date.util';
 import type { BadgeVariant } from '../../../../../../../shared/components/badge/badge.component';
 import { productionStatusVariant } from '../../../../../../../shared/utils/status-tone.util';
 import { ManufacturingOrdersService, injectPlantSession } from '../../../../manufacturing/services';
@@ -63,6 +63,7 @@ import {
   buildTimerView,
   formatEstimate,
 } from './production-timer.util';
+import { panelClock } from '../../../../../../../shared/utils/panel-reading.util';
 
 /** One hour block of the vertical timeline. */
 interface HourGroup {
@@ -578,7 +579,7 @@ export class ProductionActiveComponent {
       const key = hour ?? NO_TIME_KEY;
       let group = byHour.get(key);
       if (!group) {
-        group = { key, label: hour ? `${hour}:00` : 'Sin hora', cards: [] };
+        group = { key, label: hour ? panelClock(`${hour}:00`) : 'Sin hora', cards: [] };
         byHour.set(key, group);
       }
       group.cards.push(card);
@@ -947,7 +948,7 @@ export class ProductionActiveComponent {
 
   cardTimeLabel(card: ProductionDayCard): string {
     if (!card.due_at) return 'Sin hora';
-    const time = formatStoreDateTime(card.due_at, this.tz(), {
+    const time = formatPanelDateTime(card.due_at, this.tz(), {
       hour: '2-digit',
       minute: '2-digit',
       hour12: false,

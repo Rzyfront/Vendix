@@ -252,14 +252,14 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
       },
       {
         id: 'modulos',
-        label: 'Módulos visibles',
+        label: 'Módulos de la tienda',
         hosted: true,
         menu: GENERAL,
         route: NEGOCIO,
         fragment: 'section-identity',
-        former: ['Módulos de la Tienda', 'Módulos del Panel', 'General › Negocio'],
+        former: ['Módulos visibles', 'Módulos del Panel', 'General › Negocio'],
         settings: [
-          { id: 'modulos-tienda', name: 'Módulos de la tienda', hint: 'Lo que aparece en el menú', keywords: 'ocultar mostrar menú lateral' },
+          { id: 'modulos-tienda', name: 'Módulos de la tienda', hint: 'Lo que aparece en el menú y en qué orden', keywords: 'ocultar mostrar ordenar arrastrar menú lateral' },
         ],
       },
       {
@@ -1354,6 +1354,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         hosted: true,
         menu: '/admin/integrations/connectors',
         route: '/admin/integrations/connectors',
+        permissionAnyOf: ['store:social_sales:read'],
         former: ['Canales', 'Integraciones', 'Social Sales'],
         settings: [
           {
@@ -1368,6 +1369,23 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
           {
             id: 'conector-correo', name: 'Correo de la tienda', hint: 'Remitente y a dónde te responden', keywords: 'email',
             labels: ['Activar correo', 'Nombre del remitente (opcional)', 'Responder a (opcional)'],
+          },
+        ],
+      },
+      {
+        // Same screen as «Conexiones»; apart because it asks for its own permission.
+        id: 'conexion-ia',
+        label: 'Inteligencia artificial (MCP)',
+        tab: { id: 'conexiones', label: 'Conexiones' },
+        hosted: true,
+        menu: '/admin/integrations/connectors',
+        route: '/admin/integrations/connectors',
+        permissionAnyOf: ['store:integrations:mcp'],
+        standalone: true,
+        settings: [
+          {
+            id: 'conector-ia', name: 'Inteligencia artificial (MCP)', hint: 'Consulta tu tienda desde Claude y otros programas',
+            keywords: 'mcp claude chatgpt ia llave conectar asistente externo',
           },
         ],
       },

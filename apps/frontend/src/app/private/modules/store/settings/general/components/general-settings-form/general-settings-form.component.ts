@@ -606,10 +606,12 @@ export class GeneralSettingsForm implements OnInit {
    *     card's "N ocultos" badge updates without waiting for the round-trip.
    */
   onModulesChange(next: Record<string, boolean>): void {
-    this.editorValue.set({ ...next });
+    // Los de otra industria no vienen en `next`: conservan lo que tenían.
+    const all = { ...this.editorValue(), ...next };
+    this.editorValue.set(all);
     const disabled: Record<string, boolean> = {};
-    for (const key of Object.keys(next)) {
-      if (next[key] === false) disabled[key] = false;
+    for (const key of Object.keys(all)) {
+      if (all[key] === false) disabled[key] = false;
     }
     this.panelUiChange.emit({ STORE_ADMIN: disabled });
   }

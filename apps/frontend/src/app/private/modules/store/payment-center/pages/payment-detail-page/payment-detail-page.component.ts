@@ -16,7 +16,7 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import {
   BAND_LABELS,
   BAND_VARIANTS,
@@ -269,7 +269,7 @@ export class PaymentDetailPageComponent implements OnInit {
   }
 
   date(value: string | null | undefined): string {
-    return value ? formatStoreDateTime(value, this.storeSettings.timezone()) : '—';
+    return value ? formatPanelDateTime(value, this.storeSettings.timezone()) : '—';
   }
 
   state(value: string): string {

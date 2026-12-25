@@ -8,6 +8,7 @@ import { VendixWhatsappStoresService } from '../../../../vendix-whatsapp/stores/
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { SkipSubscriptionGate } from '../../subscriptions/decorators/skip-subscription-gate.decorator';
+import { NoticeSilenceService } from '../silence/notice-silence.service';
 import { VendixWhatsappPreferencesService } from './vendix-whatsapp-preferences.service';
 import {
   StartVendixWhatsappLinkDto,
@@ -31,6 +32,7 @@ export class VendixWhatsappController {
     private readonly preferences: VendixWhatsappPreferencesService,
     private readonly response: ResponseService,
     private readonly access: VendixWhatsappAccessService,
+    private readonly silence: NoticeSilenceService,
   ) {}
 
   @Get()
@@ -77,10 +79,15 @@ export class VendixWhatsappController {
     return this.response.success(await this.view(store_id, user_id), 'Guardado');
   }
 
+  /**
+   * El panel ya guarda este horario en `auth/settings/notices` (QUI-1395).
+   * Queda para los paneles abiertos desde antes.
+   */
   @Patch('quiet-hours')
   async quietHours(@Body() dto: UpdateQuietHoursDto) {
     const { store_id, user_id } = await this.person();
     await this.links.setQuietHours(user_id, dto);
+    await this.silence.followWhatsappHours(user_id, dto);
     return this.response.success(await this.view(store_id, user_id), 'Horario guardado');
   }
 

@@ -25,6 +25,7 @@ import {
   TextareaComponent,
   ToastService,
 } from '../../../../../../shared/components/index';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 export const CHANNEL_LABELS: Record<CollectionChannel, string> = {
   phone_call: 'Llamada',
@@ -81,6 +82,7 @@ function localDateTimeValue(date: Date): string {
   selector: 'vendix-ar-collection-panel',
   standalone: true,
   imports: [
+    PanelDatePipe,
     DatePipe,
     ReactiveFormsModule,
     ButtonComponent,
@@ -120,7 +122,7 @@ function localDateTimeValue(date: Date): string {
               @if (!p.window.allowed) {
                 <p>
                   Fuera del horario permitido por la Ley 2300 ({{ reasonLabel(p.window.reason) }}).
-                  Próximo horario: {{ p.window.next_allowed_at | date: 'EEEE d/MM h:mm a' }}.
+                  Próximo horario: {{ p.window.next_allowed_at | panelDate: 'EEEE d/MM h:mm a' }}.
                 </p>
               } @else if (p.contacted_today) {
                 <p>Este cliente ya fue contactado hoy. La Ley 2300 permite un contacto por día.</p>
@@ -228,7 +230,7 @@ function localDateTimeValue(date: Date): string {
                   }
                 </div>
                 <p class="text-xs text-text-secondary">
-                  {{ a.contacted_at | date: 'dd/MM/yyyy h:mm a' }} · {{ a.created_by?.name || 'Usuario' }}
+                  {{ a.contacted_at | panelDate: 'dd/MM/yyyy h:mm a' }} · {{ a.created_by?.name || 'Usuario' }}
                 </p>
                 @if (a.result === 'promise_to_pay' && a.promise_date) {
                   <p class="text-xs">

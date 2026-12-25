@@ -336,7 +336,7 @@
             >
               Último test: {{ test.ok ? 'OK' : 'Falló' }}
               · {{ environmentLabel(test.environment) }}
-              · {{ lastTestedAt() | date: 'short' }}
+              · {{ lastTestedAt() | panelDate: 'short' }}
               @if (test.message) {
                 <span>· {{ test.message }}</span>
               }

@@ -1,3 +1,5 @@
+import { panelClock } from './panel-reading.util';
+
 /**
  * Schedule windows that may cross midnight (S21) — frontend mirror of the
  * backend kernel (`apps/backend/src/common/utils/schedule-window.util.ts`).
@@ -233,7 +235,10 @@ export function endsOnLaterDayLabel(
   const endDay = (endDate ?? '').slice(0, 10);
   if (!endDay || endDay <= startDay || !isClockTime(endTime)) return null;
   const [h, m] = endTime.split(':').map(Number);
-  const clock = `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'a. m.' : 'p. m.'}`;
+  const clock = panelClock(
+    endTime,
+    `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'a. m.' : 'p. m.'}`,
+  );
   const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
   if (endDay === addDaysToDateString(todayStr, 1)) return `termina mañana ${clock}`;
   const end = new Date(`${endDay}T00:00:00.000Z`);

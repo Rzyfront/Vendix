@@ -35,6 +35,7 @@ import {
   PaginationComponent,
 } from '../../../../../shared/components';
 import { formatDateOnlyUTC } from '../../../../../shared/utils/date.util';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 interface StatItem {
   title: string;
@@ -84,7 +85,7 @@ export class LogsComponent implements OnInit {
   readonly filterValues = signal<FilterValues>({});
   readonly pagination = signal<PaginationState>({
     page: 1,
-    limit: 10,
+    limit: initialPageSize(10),
     total: 0,
     totalPages: 0,
   });

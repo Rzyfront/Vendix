@@ -40,6 +40,7 @@ import {
   whatsappSignupBridgeOrigin,
 } from './whatsapp-signup-bridge';
 import { environment } from '../../../../../../environments/environment';
+import { panelHour } from '../../../../../shared/utils/panel-reading.util';
 
 /** WhatsApp connection of the store, inside Conectores (`connectors.component.ts`). */
 @Component({
@@ -487,10 +488,10 @@ export class ChannelsComponent {
 
   protected formatDate(value?: string | null): string {
     if (!value) return 'No disponible';
-    return new Intl.DateTimeFormat('es-CO', {
+    return new Intl.DateTimeFormat('es-CO', panelHour({
       dateStyle: 'medium',
       timeStyle: 'short',
-    }).format(new Date(value));
+    })).format(new Date(value));
   }
 
   private extractErrorMessage(error: unknown): string {

@@ -26,7 +26,7 @@ import type {
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import {
   ListUrlConfig,
   ListUrlStateService,
@@ -58,6 +58,7 @@ import {
   validationColor,
   VARIANT_COLOR,
 } from '../../utils/payment-center-view.util';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 const PAGE_SIZE = 20;
 
@@ -174,7 +175,7 @@ export class PaymentsListPageComponent implements OnInit {
     ...paymentFiltersFromValues(this.restored.values),
     search: this.restored.search || undefined,
     page: this.restored.page,
-    limit: PAGE_SIZE,
+    limit: initialPageSize(PAGE_SIZE),
   });
   readonly filterValues = signal<FilterValues>({ sort: 'recent', ...this.restored.values });
   readonly rows = signal<PaymentCenterItem[]>([]);
@@ -341,7 +342,7 @@ export class PaymentsListPageComponent implements OnInit {
 
   clearFilters(): void {
     this.filterValues.set({ sort: 'recent' });
-    this.filters.set({ page: 1, limit: PAGE_SIZE, sort_by: 'created_at', sort_order: 'desc', search: this.filters().search });
+    this.filters.set({ page: 1, limit: initialPageSize(PAGE_SIZE), sort_by: 'created_at', sort_order: 'desc', search: this.filters().search });
     this.saveUrl();
     this.load();
     this.loadSummary();
@@ -404,7 +405,7 @@ export class PaymentsListPageComponent implements OnInit {
   }
 
   private formatDate(value: unknown): string {
-    return typeof value === 'string' && value ? formatStoreDateTime(value, this.storeSettings.timezone()) : '—';
+    return typeof value === 'string' && value ? formatPanelDateTime(value, this.storeSettings.timezone()) : '—';
   }
 
   private load(): void {

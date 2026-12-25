@@ -20,6 +20,7 @@ import { NotificationsApiService } from '../../services/notifications.service';
 import { StreamTicketService } from '../../services/stream-ticket.service';
 import { PushSubscriptionService } from '../../services/push-subscription.service';
 import { NotificationSoundPlayerService } from '../../services/notification-sound-player.service';
+import { NoticeSoundPreferenceService } from '../../services/notice-sound-preference.service';
 import { NotificationSoundsCatalogService } from '../../services/notification-sounds-catalog.service';
 import * as NotificationsActions from './notifications.actions';
 import * as AuthActions from '../auth/auth.actions';
@@ -55,6 +56,7 @@ export class NotificationsEffects {
   private authFacade = inject(AuthFacade);
   private soundPlayer = inject(NotificationSoundPlayerService);
   private soundsCatalog = inject(NotificationSoundsCatalogService);
+  private soundPreference = inject(NoticeSoundPreferenceService);
   private storeSettingsFacade = inject(StoreSettingsFacade);
   private staffScanApproval = inject(StaffScanApprovalService);
   private toast = inject(ToastService);
@@ -378,17 +380,23 @@ export class NotificationsEffects {
    * Plays the sound of the notice flow (QUI-1196, S1.4): the one the event
    * carries, or the store default when the event has none. Never plays when
    * the store muted every sound or the flow is silent. A flow sound removed
-   * from the catalog falls back to the store default.
+   * from the catalog falls back to the store default. The person's sound on
+   * this device applies on top (QUI-1395).
    */
   playSound$ = createEffect(
     () =>
       this.actions$.pipe(
         ofType(NotificationsActions.receivedNotification),
         tap(({ notification }) =>
-          playNoticeSound(notification, this.storeSettingsFacade.notifications(), {
-            loadCatalog: () => firstValueFrom(this.soundsCatalog.getCatalog()),
-            play: (id, url, volume) => this.soundPlayer.play(id, url, volume),
-          }),
+          playNoticeSound(
+            notification,
+            this.storeSettingsFacade.notifications(),
+            {
+              loadCatalog: () => firstValueFrom(this.soundsCatalog.getCatalog()),
+              play: (id, url, volume) => this.soundPlayer.play(id, url, volume),
+            },
+            this.soundPreference.current(),
+          ),
         ),
       ),
     { dispatch: false },

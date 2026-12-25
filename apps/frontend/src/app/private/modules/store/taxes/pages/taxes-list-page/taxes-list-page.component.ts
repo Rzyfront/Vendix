@@ -46,6 +46,7 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { OrgFiscalScopeSelectorComponent } from '../../../../organization/shared/components/org-fiscal-scope-selector.component';
 import { OrgFiscalSetupNoticeComponent } from '../../../../organization/shared/components/org-fiscal-setup-notice.component';
 import { FiscalModuleNoticeComponent } from '../../../../../../shared/components/fiscal-module-notice/fiscal-module-notice.component';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 type TaxesStats = TaxCategoryStats;
 
@@ -130,7 +131,7 @@ export class TaxesListPageComponent implements OnInit {
     inclusive: 0,
   });
 
-  readonly filters = signal({ page: 1, limit: 10 });
+  readonly filters = signal({ page: 1, limit: initialPageSize(10) });
   readonly totalItems = signal(0);
   readonly isLoading = signal(false);
   /** Fallo de la última carga de la lista (`null` = cargó bien). */

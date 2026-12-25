@@ -2,6 +2,7 @@ import { EMPTY_ADVANCED_FILTERS } from '../../components/journal-entries/journal
 import { createReducer, on } from '@ngrx/store';
 import { AccountingState, initialAccountingState } from '../accounting.state';
 import * as AccountingActions from '../actions/accounting.actions';
+import { pageSizeChanged } from '../../../../../../core/store/auth/auth.actions';
 
 export const accountingReducer = createReducer(
   initialAccountingState,
@@ -280,6 +281,8 @@ export const accountingReducer = createReducer(
     search,
     page: 1,
   })),
+  // QUI-1395: con otra cantidad por página, la guardada ya no apunta a lo mismo.
+  on(pageSizeChanged, (state) => ({ ...state, page: 1 })),
   on(AccountingActions.setPage, (state, { page }) => ({
     ...state,
     page,

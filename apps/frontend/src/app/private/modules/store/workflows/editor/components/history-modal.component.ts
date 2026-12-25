@@ -6,6 +6,7 @@ import { WorkflowVersionRow } from '../../interfaces/workflow.interfaces';
 import { WorkflowsApiService } from '../../services/workflows-api.service';
 import { toWorkflowError } from '../../utils/workflow-errors.util';
 import { shortHash } from '../../utils/workflow-labels.util';
+import { panelHour } from '../../../../../../shared/utils/panel-reading.util';
 
 /** Version history: list of published versions and a read-only JSON viewer. */
 @Component({
@@ -116,7 +117,7 @@ export class HistoryModalComponent {
 
   dateText(iso: string): string {
     const date = new Date(iso);
-    return Number.isNaN(date.getTime()) ? iso : date.toLocaleString('es-CO');
+    return Number.isNaN(date.getTime()) ? iso : date.toLocaleString('es-CO', panelHour());
   }
 
   view(version: number): void {

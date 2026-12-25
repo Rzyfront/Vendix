@@ -15,6 +15,7 @@ import { WITHOUT_SOURCE_LABEL } from '../../../domains/store/accounting/source-d
 import { buildReportBuffer } from '../../../common/reports/report-builder';
 import type { ReportColumn } from '../../../common/reports/report-column.types';
 import { buildReportFilename } from '../../../common/reports/report-response.util';
+import { RequestContextService } from '../../../common/context/request-context.service';
 import { DEFAULT_STORE_TIMEZONE } from '../../../common/utils/store-timezone.util';
 import { toolFailure } from '../tool-error-guide';
 import { pageParameters, pageRows } from '../tool-page';
@@ -456,7 +457,7 @@ export function createJournalVexTools(
           date_to: { type: 'string', description: 'Hasta, AAAA-MM-DD.' },
           max_lines: {
             type: 'number',
-            description: `Movimientos a mostrar en el chat (por defecto ${DEFAULT_LEDGER_LINES}, máximo ${MAX_LEDGER_LINES}). Los saldos siempre son los del rango completo.`,
+            description: `Movimientos a mostrar. En el chat de Vendix: por defecto ${DEFAULT_LEDGER_LINES}, máximo ${MAX_LEDGER_LINES}; una conexión externa los trae todos si no lo envía. Los saldos siempre son los del rango completo.`,
           },
           view: {
             type: 'string',
@@ -486,10 +487,18 @@ export function createJournalVexTools(
             next_step: 'Pregúntale a la persona cuál quiere ver.',
           };
         }
-        const max = Math.min(
-          toPositiveInt(args.max_lines) ?? DEFAULT_LEDGER_LINES,
-          MAX_LEDGER_LINES,
-        );
+        // Una IA externa sigue la lista por páginas: aquí no se le corta nada.
+        const external =
+          RequestContextService.getContext()?.external_ai === true;
+        const max = external
+          ? (toPositiveInt(args.max_lines) ?? Number.MAX_SAFE_INTEGER)
+          : Math.min(
+              toPositiveInt(args.max_lines) ?? DEFAULT_LEDGER_LINES,
+              MAX_LEDGER_LINES,
+            );
+        const max_accounts = external
+          ? Number.MAX_SAFE_INTEGER
+          : MAX_LEDGER_ACCOUNTS;
         const ledger: any = await deps.reportsService.getAuxiliaryLedger(
           query as any,
         );
@@ -497,7 +506,7 @@ export function createJournalVexTools(
         let total_lines = 0;
         const all_accounts: any[] = ledger.accounts ?? [];
         for (const section of all_accounts) total_lines += section.lines.length;
-        const accounts = all_accounts.slice(0, MAX_LEDGER_ACCOUNTS).map((section: any) => {
+        const accounts = all_accounts.slice(0, max_accounts).map((section: any) => {
           const shown = section.lines.slice(0, Math.max(budget, 0));
           budget -= shown.length;
           return {
@@ -531,7 +540,7 @@ export function createJournalVexTools(
           date_from: ledger.date_from,
           date_to: ledger.date_to,
           accounts,
-          ...(all_accounts.length > MAX_LEDGER_ACCOUNTS
+          ...(all_accounts.length > max_accounts
             ? {
                 accounts_total: all_accounts.length,
                 has_more: true,
@@ -539,7 +548,11 @@ export function createJournalVexTools(
               }
             : {}),
           totals: ledger.totals,
-          movements_shown: Math.min(shown_lines, total_lines),
+          ...(ledger.privacy_note ? { privacy_note: ledger.privacy_note } : {}),
+          // Con una IA externa, cuántos viajan lo dice cada página.
+          ...(external && total_lines <= shown_lines
+            ? {}
+            : { movements_shown: Math.min(shown_lines, total_lines) }),
           movements_total: total_lines,
           ...(ledger.lines_truncated
             ? {
@@ -548,7 +561,7 @@ export function createJournalVexTools(
             : {}),
           next_step:
             total_lines > shown_lines
-              ? `Mostré ${Math.min(shown_lines, total_lines)} de ${total_lines} movimientos; los saldos son los del rango completo. Ofrece export_subsidiary_ledger para el detalle.`
+              ? `Mostré ${Math.min(shown_lines, total_lines)} de ${total_lines} movimientos; los saldos son los del rango completo. ${external ? 'Para verlos todos, repite sin max_lines.' : 'Ofrece export_subsidiary_ledger para el detalle.'}`
               : 'Presenta saldos y movimientos tal cual, sin recalcularlos.',
         };
       }),

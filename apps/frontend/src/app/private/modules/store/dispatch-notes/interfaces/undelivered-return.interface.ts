@@ -28,6 +28,8 @@ export interface UndeliveredReturn {
   can_credit: boolean;
   credit_blocked_reason: string | null;
   can_replace: boolean;
+  /** Lo que se repondría, solo si es menos de lo que volvió. */
+  replace_items?: { product_name: string; quantity: number }[] | null;
 }
 
 export type UndeliveredReturnChoice = 'credit_note' | 'replacement' | 'later';

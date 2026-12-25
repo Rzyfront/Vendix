@@ -7,7 +7,7 @@ import {
   SpinnerComponent,
   type ScrollableTab,
 } from '../../../../../../shared/components';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import { AssistantGmailCode } from '../../interfaces/payment-assistant.interface';
 
 export type AssistantGuideTab = 'bancolombia' | 'gmail' | 'outlook';
@@ -185,6 +185,6 @@ export class AssistantGuideComponent {
   }
 
   formatDate(value: string): string {
-    return formatStoreDateTime(value, this.timezone());
+    return formatPanelDateTime(value, this.timezone());
   }
 }

@@ -85,8 +85,6 @@ describe('SessionsService — productos vendidos por sesión (QUI-1288)', () => 
     actual_closing_amount: 0,
     difference: 0,
     register: { id: 1, name: 'Caja 1', code: 'C1' },
-    opened_by_user: { id: 5, first_name: 'Ana', last_name: 'Ruiz' },
-    closed_by_user: { id: 5, first_name: 'Ana', last_name: 'Ruiz' },
   };
 
   beforeEach(() => {
@@ -95,6 +93,11 @@ describe('SessionsService — productos vendidos por sesión (QUI-1288)', () => 
     prismaMock = {
       cash_register_sessions: { findFirst: jest.fn() },
       cash_register_movements: { findMany: jest.fn().mockResolvedValue([]) },
+      users: {
+        findMany: jest
+          .fn()
+          .mockResolvedValue([{ id: 5, first_name: 'Ana', last_name: 'Ruiz' }]),
+      },
       orders: { findMany: jest.fn().mockResolvedValue([]) },
       refunds: { findMany: jest.fn().mockResolvedValue([]) },
       order_promotions: { findMany: jest.fn().mockResolvedValue([]) },
@@ -163,6 +166,10 @@ describe('SessionsService — productos vendidos por sesión (QUI-1288)', () => 
   it('el cierre sin la opción no cambia (sin products_sold ni cálculo)', async () => {
     prismaMock.cash_register_sessions.findFirst.mockResolvedValue(closedSession);
     const report = await service.getCloseReport(SESSION_ID);
+    expect(report.session).toMatchObject({
+      opened_by: { id: 5, name: 'Ana Ruiz' },
+      closed_by: { id: 5, name: 'Ana Ruiz' },
+    });
     expect(report).not.toHaveProperty('products_sold');
     expect(computeSessionProductSales).not.toHaveBeenCalled();
     // Lectura liviana de la opción, sin el getSettings completo.
@@ -235,8 +242,8 @@ describe('SessionsService — productos vendidos por sesión (QUI-1288)', () => 
     it('en cierre a ciegas, con la caja abierta, ni siquiera se calcula', async () => {
       prismaMock.cash_register_sessions.findFirst.mockResolvedValue({ ...closedSession, status: 'open' });
       prismaMock.store_settings.findUnique.mockResolvedValue({
-      settings: { pos: { cash_register: { blind_close: true } } },
-    });
+        settings: { pos: { cash_register: { blind_close: true } } },
+      });
       const closeBlock = jest.fn();
       await expect(withReversals(closeBlock).getCloseReport(SESSION_ID)).rejects.toMatchObject({
         errorCode: 'CASH_SESSION_BLIND_CLOSE_001',

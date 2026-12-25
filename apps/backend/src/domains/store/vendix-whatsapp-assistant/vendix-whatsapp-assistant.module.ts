@@ -4,6 +4,7 @@ import { VendixWhatsappModule } from '../../../vendix-whatsapp/vendix-whatsapp.m
 import { AIChatModule } from '../ai-chat/ai-chat.module';
 import { AnalyticsModule } from '../analytics/analytics.module';
 import { CashRegistersModule } from '../cash-registers/cash-registers.module';
+import { McpModule } from '../mcp/mcp.module';
 import { OrdersModule } from '../orders/orders.module';
 import { PaymentRequestsModule } from '../payment-requests/payment-requests.module';
 import { SettingsModule } from '../settings/settings.module';
@@ -22,6 +23,7 @@ import { VendixWhatsappAssistantService } from './vendix-whatsapp-assistant.serv
     AIChatModule,
     AnalyticsModule,
     CashRegistersModule,
+    McpModule,
     OrdersModule,
     PaymentRequestsModule,
     SettingsModule,

@@ -42,7 +42,7 @@ import {
 } from '../../services';
 import { productionErrorMessage } from '../../utils/production-action-guard.util';
 import { formatYieldQuantity } from '../../services/yield-unit.util';
-import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../../shared/utils/date.util';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { formatStockWarningSummary } from '../../../../../../../core/utils/stock-shortage.util';
 import {
@@ -51,6 +51,7 @@ import {
   lastPageIfEmptied,
   urlOneOf,
 } from '../../../../../../../shared/services/list-url-state.service';
+import { initialPageSize } from '../../../../../../../shared/utils/panel-reading.util';
 
 type StatusFilter = 'all' | ProductionOrderStatus;
 
@@ -107,7 +108,7 @@ export class ProductionOrdersListPageComponent implements OnInit {
     produced_month: 0,
   });
 
-  readonly filters = signal({ page: 1, limit: 10 });
+  readonly filters = signal({ page: 1, limit: initialPageSize(10) });
   readonly totalItems = signal(0);
   readonly isLoading = signal(false);
   /** Id of the order whose transition (start/complete/cancel) is in flight. */
@@ -302,7 +303,7 @@ export class ProductionOrdersListPageComponent implements OnInit {
    * the UTC 18th).
    */
   private storeDay(value: string | Date): string {
-    return formatStoreDateTime(value, this.settings.timezone(), {
+    return formatPanelDateTime(value, this.settings.timezone(), {
       day: '2-digit',
       month: '2-digit',
       year: 'numeric',

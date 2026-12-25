@@ -6,7 +6,7 @@ import {
   SpinnerComponent,
 } from '../../../../../../../shared/components';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
-import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../../shared/utils/date.util';
 import { CrmAutomaticBadgeComponent } from '../../../crm/shared/crm-automatic-badge.component';
 import type { CrmEmailListItem } from '../../../crm/inbox/crm-inbox.interface';
 import {
@@ -172,7 +172,7 @@ export class CustomerProfileSummaryComponent {
   protected readonly status = (email: CrmEmailListItem) => emailStatusMeta(email.status);
   /** Store time zone, like the detail and «Correos enviados» (r4 H8). */
   protected readonly emailDate = (email: CrmEmailListItem) =>
-    formatStoreDateTime(email.sent_at ?? email.created_at, this.settings.timezone());
+    formatPanelDateTime(email.sent_at ?? email.created_at, this.settings.timezone());
   protected readonly statusChip = (email: CrmEmailListItem) =>
     `${EMAIL_STATUS_CHIP} ${EMAIL_STATUS_TONE_CLASS[emailStatusMeta(email.status).tone]}`;
   protected readonly origin = (email: CrmEmailListItem) =>

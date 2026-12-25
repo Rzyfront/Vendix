@@ -1,3 +1,5 @@
+import { panelHour } from '../../../../shared/utils/panel-reading.util';
+
 /** "45 s", "12 min", "2 h 5 min": the unit a person reads a queue delay in. */
 export function formatDuration(seconds: number | null | undefined): string {
   if (seconds === null || seconds === undefined) return '—';
@@ -26,7 +28,7 @@ export function formatPercent(rate: number | null | undefined): string {
 
 export function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return '—';
-  return new Date(iso).toLocaleString('es-CO', { dateStyle: 'short', timeStyle: 'short' });
+  return new Date(iso).toLocaleString('es-CO', panelHour({ dateStyle: 'short', timeStyle: 'short' }));
 }
 
 /** Spanish name of each kind of background task of the outbox (`workflow_outbox.kind`). */

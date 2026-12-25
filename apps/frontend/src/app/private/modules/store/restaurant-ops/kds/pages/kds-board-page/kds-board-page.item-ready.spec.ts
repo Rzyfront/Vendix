@@ -375,6 +375,35 @@ describe('KdsBoardPageComponent · plato por plato', () => {
       expect(deliverItem).toHaveBeenCalledOnceWith(2);
     });
 
+    it('«Entregar» queda bloqueado mientras el «Listo» de esa línea va en camino, aunque llegue antes el aviso en vivo', () => {
+      const pending = ticket('pending', [dish(1, 'pending'), beer('pending')]);
+      const page = board(pending);
+      page.toggleTicketItem(beer('pending'));
+      tickets.set([mixed('ready')]);
+      TestBed.tick();
+      expect(page.isMutating(1)).toBeFalse();
+      expect([...page.unconfirmedItemIds()]).toEqual([2]);
+
+      responses[0].next(mixed('ready'));
+      responses[0].complete();
+      expect(page.unconfirmedItemIds().size).toBe(0);
+    });
+
+    it('el doble toque al desmarcar no lo vuelve a marcar; pasado el margen sí', () => {
+      const other = dish(2, 'in_preparation');
+      const marked = ticket('in_preparation', [dish(1, 'ready'), other]);
+      const page = board(marked);
+      page.toggleTicketItem(dish(1, 'ready'));
+      responses[0].next(ticket('in_preparation', [dish(1, 'in_preparation'), other]));
+      responses[0].complete();
+      jasmine.clock().tick(300);
+      page.toggleTicketItem(dish(1, 'in_preparation'));
+      expect(setItemReady).toHaveBeenCalledTimes(1);
+      jasmine.clock().tick(400);
+      page.toggleTicketItem(dish(1, 'in_preparation'));
+      expect(setItemReady.calls.allArgs()).toEqual([[1, false], [1, true]]);
+    });
+
     it('si el servidor responde entre los dos toques, el segundo tampoco entrega', () => {
       const page = board(mixed('pending'));
       page.toggleTicketItem(beer('pending'));

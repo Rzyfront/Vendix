@@ -21,6 +21,7 @@ import { EmptyStateComponent } from '../../../../../../shared/components/empty-s
 import { Quotation } from '../../interfaces/quotation.interface';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-quotation-list',
@@ -130,7 +131,7 @@ export class QuotationListComponent {
   canMutateQuotation = input(false);
   canUpdateContractQuotation = input(false);
   canDeleteQuotation = input(false);
-  paginationData = input({ page: 1, limit: 50, total: 0, totalPages: 0 });
+  paginationData = input({ page: 1, limit: initialPageSize(50), total: 0, totalPages: 0 });
   searchTerm = input('');
   filterValues = input<FilterValues>({});
 

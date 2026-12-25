@@ -1,4 +1,5 @@
 import {
+  chosenMoneyBack,
   planReturnMoney,
   refundableAfterNotes,
   refundsByReturn,
@@ -124,6 +125,19 @@ describe('refundsByReturn (QUI-1383)', () => {
     expect(
       of([refund(0, 50, { refund_items: [], subtotal_refund: 0, tax_refund: 0 })])?.amount,
     ).toBe(0);
+  });
+
+  it('QUI-1397: dinero sin producto por el que se eligió no es de lo que volvió', () => {
+    const chosen = (order_effect: string | null, over: Partial<RefundOfOrder> = {}) =>
+      refund(0, 50, { refund_items: [], order_effect, ...over });
+    expect(of([chosen(null)])?.amount).toBe(50);
+    expect(of([chosen('owed')])?.amount).toBe(0);
+    expect(of([chosen('discount')])?.amount).toBe(0);
+    // La nota de la entrega documenta ese descuento: no baja la deuda otra vez.
+    const own = { invoices: [{ id: 7 }] };
+    expect(of([chosen('discount', own)], [returned({ note_id: 7 })])?.amount).toBe(50);
+    expect(of([chosen('owed', own)], [returned({ note_id: 7 })])?.amount).toBe(0);
+    expect(chosenMoneyBack([chosen(null), chosen('owed'), chosen('discount'), refund(1, 100)])).toBe(100);
   });
 
   it('un mismo reembolso no cuenta en dos devoluciones', () => {

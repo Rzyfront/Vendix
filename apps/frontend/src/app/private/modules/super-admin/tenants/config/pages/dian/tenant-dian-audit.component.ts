@@ -31,6 +31,7 @@ import {
 import { DianConfigApiService } from '../../../../../../../shared/services/dian';
 import { formatDateOnlyUTC } from '../../../../../../../shared/utils/date.util';
 import { TenantDianConsoleStore } from './tenant-dian-console.store';
+import { initialPageSize } from '../../../../../../../shared/utils/panel-reading.util';
 
 const PAGE_SIZE = 20;
 
@@ -245,7 +246,7 @@ export class TenantDianAuditComponent {
   private readonly store = inject(TenantDianConsoleStore);
   private readonly destroyRef = inject(DestroyRef);
 
-  protected readonly pageSize = PAGE_SIZE;
+  protected readonly pageSize = initialPageSize(PAGE_SIZE);
 
   protected readonly entries = signal<readonly AuditLogRow[]>([]);
   protected readonly total = signal(0);
@@ -268,7 +269,7 @@ export class TenantDianAuditComponent {
   private requestToken = 0;
 
   protected readonly totalPages = computed(() =>
-    Math.max(1, Math.ceil(this.total() / PAGE_SIZE)),
+    Math.max(1, Math.ceil(this.total() / this.pageSize)),
   );
 
   protected readonly configOptions = computed<SelectorOption[]>(() => [
@@ -374,7 +375,7 @@ export class TenantDianAuditComponent {
     this.api
       .getDianAuditLogs(
         this.page(),
-        PAGE_SIZE,
+        this.pageSize,
         Number.isFinite(configId) ? configId : undefined,
       )
       .pipe(takeUntilDestroyed(this.destroyRef))

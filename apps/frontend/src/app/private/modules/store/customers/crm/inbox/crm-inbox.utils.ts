@@ -30,6 +30,7 @@ import {
   InboxFilter,
   SentEmailsFilters,
 } from './crm-inbox.interface';
+import { panelHour } from '../../../../../../shared/utils/panel-reading.util';
 
 export const CHANNEL_META: Record<CrmChannel, { label: string; icon: string }> = {
   whatsapp: { label: 'WhatsApp', icon: 'message-circle' },
@@ -52,11 +53,11 @@ export function agentSilenceEndsAt(
 
 /** HH:MM in the browser's local time, 24 h (es-CO), e.g. «14:05». */
 export function clockLabel(epochMs: number): string {
-  return new Date(epochMs).toLocaleTimeString('es-CO', {
+  return new Date(epochMs).toLocaleTimeString('es-CO', panelHour({
     hour: '2-digit',
     minute: '2-digit',
     hourCycle: 'h23',
-  });
+  }));
 }
 
 /** QUI-1215 · Chip of the AI state of a chat; null when no AI attends it. */
@@ -377,10 +378,10 @@ export function dayLabel(iso: string, now = new Date()): string {
 
 export function timeLabel(iso: string | null): string {
   if (!iso) return '';
-  return new Date(iso).toLocaleTimeString('es-CO', {
+  return new Date(iso).toLocaleTimeString('es-CO', panelHour({
     hour: 'numeric',
     minute: '2-digit',
-  });
+  }));
 }
 
 /** List timestamp: time today, short date otherwise. */

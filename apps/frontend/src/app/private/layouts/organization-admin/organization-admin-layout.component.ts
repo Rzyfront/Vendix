@@ -1,3 +1,4 @@
+import { CdkScrollable } from '@angular/cdk/scrolling';
 import { DOCUMENT } from '@angular/common';
 import {
   Component,
@@ -45,6 +46,8 @@ import { PlanIntentRedirectService } from '../../../core/services/plan-intent-re
 import { ORG_ADMIN_MENU_ITEMS } from './organization-admin-menu-items';
 import { PlanPaywallOutletComponent } from '../../../core/components/plan-paywall-outlet.component';
 import { UiScaleService } from '../../../core/services/ui-scale.service';
+import { ReadingPreferencesService } from '../../../core/services/reading-preferences.service';
+import { UserUiService } from '../../../shared/services/user-ui.service';
 import { PanelHistoryService } from '../../../shared/services/panel-history.service';
 
 /**
@@ -72,6 +75,7 @@ export { ORG_FISCAL_MENU_CHILDREN } from './organization-admin-menu-items';
   selector: 'app-organization-admin-layout',
   standalone: true,
   imports: [
+    CdkScrollable,
     RouterModule,
     SidebarComponent,
     HeaderComponent,
@@ -123,6 +127,7 @@ export { ORG_FISCAL_MENU_CHILDREN } from './organization-admin-menu-items';
         <!-- Page Content (Scrollable) -->
         <main
           appPullToRefresh
+          cdkScrollable
           (pullRefresh)="reloadPage()"
           class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-1 md:px-4 transition-all duration-300 ease-in-out"
           style="background-color: var(--background);"
@@ -153,6 +158,7 @@ export class OrganizationAdminLayoutComponent {
   private readonly storesService = inject(OrganizationStoresService);
   private readonly environmentSwitchService = inject(EnvironmentSwitchService);
   private readonly dialogService = inject(DialogService);
+  private readonly userUi = inject(UserUiService);
   private readonly toastService = inject(ToastService);
   private readonly menuFilterService = inject(MenuFilterService);
   private readonly configFacade = inject(ConfigFacade);
@@ -232,6 +238,7 @@ export class OrganizationAdminLayoutComponent {
   constructor() {
     // QUI-1229: tamaño de la interfaz elegido por el usuario, solo en el panel.
     inject(UiScaleService).applyWhile(this.destroyRef);
+    inject(ReadingPreferencesService).applyWhile(this.destroyRef);
     // QUI-1374: el camino recorrido, para que «Atrás» vuelva a la pantalla anterior.
     // El entorno de Aliado usa este mismo layout: su camino no se mezcla con el de Organización.
     inject(PanelHistoryService).attach(
@@ -359,6 +366,8 @@ export class OrganizationAdminLayoutComponent {
 
   async switchToStoreEnvironment(store: StoreListItem): Promise<void> {
     try {
+      // «Mi perfil» with unsaved changes asks first.
+      if (!(await this.userUi.canLeave())) return;
       const confirmed = await this.dialogService.confirm(
         {
           title: 'Cambiar al entorno de la tienda',

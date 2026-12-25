@@ -18,6 +18,12 @@ describe('Buscador de Configuración', () => {
     expect(ids('correo')).toEqual(jasmine.arrayContaining(['conector-correo', 'correo-bandeja']));
   });
 
+  it('la conexión con inteligencia artificial se encuentra como la llama la gente (QUI-1385)', () => {
+    for (const query of ['mcp', 'claude', 'chatgpt', 'inteligencia artificial mcp', 'llave']) {
+      expect(ids(query)[0]).withContext(query).toBe('conector-ia');
+    }
+  });
+
   it('ignora tildes, mayúsculas y plurales', () => {
     expect(ids('NÓMINA')).toEqual(ids('nomina'));
     expect(ids('nomina')).toContain('ajustes-nomina');

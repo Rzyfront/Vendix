@@ -1500,11 +1500,17 @@ describe('OrderFlowService.cancelOrder — kitchenDisposition y reversa de hojas
     const { service, prismaMock } = buildKitchenHarness('pending');
     const lineBookings = {
       cancelOrderBookings: jest.fn().mockResolvedValue({ cancelled: [31, 32], keptWithDeposit: [] }),
+      announceCancelledTables: jest.fn().mockResolvedValue(undefined),
     };
     (service as any).orderLineBookings = lineBookings;
 
     const result = await service.cancelOrder(ORDER_ID, { reason });
     expect(result).toMatchObject({ state: 'cancelled' });
+    // QUI-1396 — las mesas se avisan después de cancelar las reservas, fuera de la transacción.
+    expect(lineBookings.announceCancelledTables).toHaveBeenCalledWith([31, 32], prismaMock);
+    expect(lineBookings.announceCancelledTables.mock.invocationCallOrder[0]).toBeGreaterThan(
+      lineBookings.cancelOrderBookings.mock.invocationCallOrder[0],
+    );
     // Nothing kept: the response shape is the previous one.
     expect(result).not.toHaveProperty('warnings');
     expect(result).not.toHaveProperty('kept_booking_ids');
@@ -1528,6 +1534,7 @@ describe('OrderFlowService.cancelOrder — kitchenDisposition y reversa de hojas
       const h = buildKitchenHarness('pending');
       (h.service as any).orderLineBookings = {
         cancelOrderBookings: jest.fn().mockResolvedValue({ cancelled: [31, 32], keptWithDeposit: [] }),
+        announceCancelledTables: jest.fn().mockResolvedValue(undefined),
       };
       const history = { record: jest.fn().mockResolvedValue({ id: 1 }) };
       (h.service as any).orderHistoryService = history;
@@ -1563,6 +1570,7 @@ describe('OrderFlowService.cancelOrder — kitchenDisposition y reversa de hojas
         cancelled: [32],
         keptWithDeposit: [{ id: 31, booking_number: 'BKG-20300110-0001' }],
       }),
+      announceCancelledTables: jest.fn().mockResolvedValue(undefined),
     };
 
     const result = await service.cancelOrder(ORDER_ID, { reason });

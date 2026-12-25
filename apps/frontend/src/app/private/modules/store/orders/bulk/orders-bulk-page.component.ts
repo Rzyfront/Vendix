@@ -99,6 +99,7 @@ import {
 import { PlanillasRutasService } from '../../planillas-rutas/services/planillas-rutas.service';
 import type { DispatchRoute } from '../../planillas-rutas/interfaces/planilla.interface';
 import { PanelHistoryService } from '../../../../../shared/services/panel-history.service';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 /**
  * `Order` enriquecido con `customer_name`, el campo que `orders-list` y esta
@@ -334,7 +335,7 @@ export class OrdersBulkPageComponent {
   readonly orders = signal<OrderWithCustomer[]>([]);
   readonly fetching = signal<boolean>(false);
   readonly page = signal<number>(1);
-  readonly limit = PAGE_SIZE;
+  readonly limit = initialPageSize(PAGE_SIZE);
   readonly totalItems = signal<number>(0);
   readonly totalPages = computed<number>(() =>
     Math.max(1, Math.ceil(this.totalItems() / this.limit)),

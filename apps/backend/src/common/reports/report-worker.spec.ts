@@ -90,6 +90,13 @@ describe('Excel en otro hilo (QUI-1396)', () => {
     expect(await buildInWorker(toTransferable(input(1)), script(`parentPort.postMessage(Buffer.from('ok'))`))).not.toBeNull();
   });
 
+  it('un hilo que no responde se termina con error y el siguiente Excel sale', async () => {
+    const hung = buildInWorker(toTransferable(input(1)), script(`for (;;);`), 500);
+    const next = buildInWorker(toTransferable(input(1)), script(`parentPort.postMessage(Buffer.from('ok'))`));
+    await expect(hung).rejects.toMatchObject({ errorCode: 'REPORT_EXPORT_TIMEOUT' });
+    expect((await next)?.toString()).toBe('ok');
+  });
+
   it('un reporte grande sin el archivo compilado sale igual', async () => {
     const large = input(1300);
     expect(await dump(await buildReportBuffer(large))).toEqual(

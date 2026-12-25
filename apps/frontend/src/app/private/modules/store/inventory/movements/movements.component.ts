@@ -25,6 +25,7 @@ import {
 
 // Interfaces
 import { InventoryMovement, MovementType } from '../interfaces';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 interface MovementsStats {
   total: number;
@@ -140,7 +141,7 @@ export class MovementsComponent implements OnInit, OnDestroy {
   });
 
   // Pagination + filters
-  readonly filters = signal({ page: 1, limit: 25 });
+  readonly filters = signal({ page: 1, limit: initialPageSize(25) });
   readonly totalItems = signal(0);
   readonly totalPages = computed(() =>
     Math.max(1, Math.ceil(this.totalItems() / this.filters().limit)),

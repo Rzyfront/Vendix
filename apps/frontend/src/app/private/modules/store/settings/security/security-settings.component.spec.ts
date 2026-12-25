@@ -77,7 +77,7 @@ describe('Seguridad de la tienda', () => {
     security.audit.and.returnValue(of({ data: [], meta: { total: 45 } }));
     security.people.and.returnValue(of([{ id: 3, name: 'Laura Gómez' }]));
     dialog = jasmine.createSpyObj<DialogService>('dialog', ['confirm']);
-    toast = jasmine.createSpyObj<ToastService>('toast', ['success', 'error']);
+    toast = jasmine.createSpyObj<ToastService>('toast', ['success', 'error', 'info', 'warning']);
   });
 
   it('cancelar la confirmación no cierra nada', async () => {
@@ -113,6 +113,50 @@ describe('Seguridad de la tienda', () => {
     expect(toast.success).toHaveBeenCalledOnceWith(
       '2 sesiones cerradas. Sigue abierta 1 de alguien con un rol superior al tuyo.',
     );
+  });
+
+  it('dice cuántas inteligencias artificiales se desconectaron', async () => {
+    dialog.confirm.and.resolveTo(true);
+    const page = create(SecuritySessionsComponent);
+    security.closeOtherSessions.and.returnValue(of({ closed: 0, skipped: 0, disconnected: 1 }));
+    await page.closeOthers();
+    expect(toast.success).toHaveBeenCalledWith('1 inteligencia artificial desconectada');
+    security.closeOtherSessions.and.returnValue(of({ closed: 1, skipped: 0, disconnected: 2 }));
+    await page.closeOthers();
+    expect(toast.success).toHaveBeenCalledWith(
+      '1 sesión cerrada y 2 inteligencias artificiales desconectadas',
+    );
+  });
+
+  it('avisa si sigue conectada la inteligencia artificial de un rol superior', async () => {
+    dialog.confirm.and.resolveTo(true);
+    const page = create(SecuritySessionsComponent);
+    security.closeOtherSessions.and.returnValue(
+      of({ closed: 0, skipped: 0, disconnected: 0, still_connected: 1 }),
+    );
+    await page.closeOthers();
+    expect(toast.warning).toHaveBeenCalledWith(
+      'No se cerró nada. Sigue conectada la inteligencia artificial de 1 persona con un rol superior al tuyo.',
+    );
+    security.closeOtherSessions.and.returnValue(
+      of({ closed: 2, skipped: 1, disconnected: 0, still_connected: 2 }),
+    );
+    await page.closeOthers();
+    expect(toast.warning).toHaveBeenCalledWith(
+      '2 sesiones cerradas. Sigue abierta 1 de alguien con un rol superior al tuyo. Siguen conectadas las inteligencias artificiales de 2 personas con un rol superior al tuyo.',
+    );
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('si no había nada que cerrar, lo dice y no sale en verde', async () => {
+    dialog.confirm.and.resolveTo(true);
+    security.closeOtherSessions.and.returnValue(
+      of({ closed: 0, skipped: 0, disconnected: 0, still_connected: 0 }),
+    );
+    const page = create(SecuritySessionsComponent);
+    await page.closeOthers();
+    expect(toast.info).toHaveBeenCalledOnceWith('No había nada más que cerrar');
+    expect(toast.success).not.toHaveBeenCalled();
   });
 
   it('las acciones salen solo donde el servidor deja cerrar', () => {
@@ -164,6 +208,15 @@ describe('Seguridad de la tienda', () => {
     for (const action of ['LOGOUT', 'PASSWORD_CHANGE', 'PERMISSION_CHANGE']) {
       expect(values).not.toContain(action);
     }
+  });
+
+  it('las acciones de la inteligencia artificial se leen en palabras', () => {
+    expect(auditActionLabel('MCP_CHANGE_APPROVED')).toBe(
+      'Aprobó un cambio de su inteligencia artificial',
+    );
+    expect(auditActionLabel('MCP_CONNECTION_CREATED')).toBe(
+      'Conectó una inteligencia artificial',
+    );
   });
 
   it('sin lugar conocido muestra la IP', () => {
@@ -262,16 +315,17 @@ describe('Seguridad de la tienda', () => {
     editor.componentRef.setInput('appType', 'STORE_ADMIN');
     editor.componentRef.setInput('value', { settings_appearance: false });
     editor.detectChanges();
-    const settings = editor.componentInstance
-      .filteredModulesWithChildren()
-      .find(({ key }) => key === 'settings');
-    const keys = settings?.children?.map(({ key }) => key);
-    expect(keys).toContain('settings_security');
-    expect(keys).not.toContain('settings_appearance');
+    const card = (key: string) =>
+      (editor.nativeElement as HTMLElement).querySelector(`[data-testid="panel-card-${key}"]`);
+    card('settings')!.querySelector<HTMLButtonElement>('button.main')!.click();
+    editor.detectChanges();
+    expect(card('settings-settings_security')).not.toBeNull();
+    expect(card('settings-settings_appearance')).toBeNull();
 
     let emitted: Record<string, boolean> = {};
     editor.componentInstance.valueChange.subscribe((v) => (emitted = v));
-    editor.componentInstance.onToggle('settings_security');
+    card('settings-settings_security')!.querySelector<HTMLButtonElement>('app-toggle button')!.click();
+    expect(emitted['settings_security']).toBeFalse();
     expect(emitted['settings_appearance']).toBeFalse();
   });
 });

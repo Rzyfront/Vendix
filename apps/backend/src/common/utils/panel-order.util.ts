@@ -30,7 +30,7 @@ export function toStoredPanelOrder(order: PanelOrder): StoredPanelOrder | null {
 }
 
 /**
- * Para las entradas que reemplazan los ajustes completos: `next` queda con el
+ * Para las entradas que reemplazan o mezclan los ajustes: `next` queda con el
  * orden guardado, nunca con el que haya recibido.
  */
 export function keepStoredPanelOrder(

@@ -72,6 +72,7 @@ import {
   DropdownAction,
   IconComponent,
   PaginationComponent} from '../../../../shared/components/index';
+import { initialPageSize } from '../../../../shared/utils/panel-reading.util';
 
 /** Period the organization cards are loaded with (QUI-1035). */
 export interface OrganizationPeriod {
@@ -360,7 +361,7 @@ export class StoresComponent implements OnInit {
   readonly stores = signal<StoreListItem[]>([]);
   readonly isLoading = signal(false);
   // Server-side pagination: the API pages at 10 by default (QUI-984).
-  readonly pagination = signal({ page: 1, limit: 10, total: 0, totalPages: 0 });
+  readonly pagination = signal({ page: 1, limit: initialPageSize(10), total: 0, totalPages: 0 });
   readonly profitLoss = signal<OrganizationProfitLossSummary | null>(null);
   readonly statsLoading = signal(false);
   readonly ingresosSubText = computed(() =>

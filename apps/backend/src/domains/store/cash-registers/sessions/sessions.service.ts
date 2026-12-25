@@ -1405,25 +1405,38 @@ export class SessionsService {
   async getCloseReport(session_id: number): Promise<CashSessionCloseReport> {
     const session = await this.prisma.cash_register_sessions.findFirst({
       where: { id: session_id },
-      include: {
-        register: { select: { id: true, name: true, code: true } },
-        opened_by_user: {
-          select: { id: true, first_name: true, last_name: true },
-        },
-        closed_by_user: {
-          select: { id: true, first_name: true, last_name: true },
-        },
-      },
+      include: { register: { select: { id: true, name: true, code: true } } },
     });
     if (!session) {
       throw new NotFoundException('Sesión de caja no encontrada');
     }
     await this.assertCloseReportAvailable(session.status);
 
-    const movements = await this.prisma.cash_register_movements.findMany({
+    const movement_rows = await this.prisma.cash_register_movements.findMany({
       where: { session_id },
-      include: { user: { select: { first_name: true, last_name: true } } },
     });
+    // Quien abrió, quien cerró y quien hizo cada movimiento: una sola lectura.
+    const people = await this.prisma.users.findMany({
+      where: {
+        id: {
+          in: [
+            ...new Set<number>(
+              [
+                session.opened_by,
+                session.closed_by,
+                ...movement_rows.map((m) => m.user_id),
+              ].filter((id): id is number => id != null),
+            ),
+          ],
+        },
+      },
+      select: { id: true, first_name: true, last_name: true },
+    });
+    const person_by_id = new Map(people.map((u) => [u.id, u]));
+    const movements = movement_rows.map((m) => ({
+      ...m,
+      user: person_by_id.get(m.user_id) ?? null,
+    }));
     const summary = this.computeCashSummary(session, movements);
     const snap: any =
       session.status === 'closed' && session.summary ? session.summary : {};
@@ -1858,8 +1871,8 @@ export class SessionsService {
               code: session.register.code ?? null,
             }
           : null,
-        opened_by: fullName(session.opened_by_user),
-        closed_by: fullName(session.closed_by_user),
+        opened_by: fullName(person_by_id.get(session.opened_by)),
+        closed_by: fullName(person_by_id.get(session.closed_by ?? 0)),
         opened_at: session.opened_at.toISOString(),
         closed_at: session.closed_at ? session.closed_at.toISOString() : null,
         closing_notes: session.closing_notes ?? null,

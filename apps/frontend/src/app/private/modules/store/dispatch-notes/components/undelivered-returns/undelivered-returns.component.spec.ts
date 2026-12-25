@@ -133,6 +133,13 @@ describe('UndeliveredReturnsComponent', () => {
     expect(host().textContent).toContain('Por devolver al cliente: $238');
   });
 
+  it('con una ya reembolsada dice cuántas se reponen', async () => {
+    await show(pending({ replace_items: [{ product_name: 'Café', quantity: 1 }] }));
+    expect(el('replace-items')?.textContent).toContain('Solo 1 × Café');
+    await show(pending({ replace_items: null }));
+    expect(el('replace-items')).toBeNull();
+  });
+
   it('crea la nota en borrador y no la envía a la DIAN', async () => {
     await show(pending());
     await press('undelivered-save');

@@ -21,6 +21,8 @@ function build(opts: {
   createNotification?: jest.Mock;
   flow?: Partial<EffectiveNotificationFlow>;
   roleUsers?: number[] | Error;
+  /** En su horario sin molestar o en pausa (QUI-1395). */
+  silent?: number[];
 } = {}) {
   let nextId = 100;
   const notificationsCreate =
@@ -76,6 +78,9 @@ function build(opts: {
     ...opts.flow,
   });
 
+  const silentPeople = jest
+    .fn()
+    .mockResolvedValue(new Map((opts.silent ?? []).map((id) => [id, new Date()])));
   const dispatcher = new NotificationDispatcher(
     prisma,
     sse,
@@ -84,6 +89,7 @@ function build(opts: {
     { classify, staffUserIds, userIdsByRoles } as any,
     { isStoreEmailEnabled } as any,
     { resolveEmission } as any,
+    { silentPeople } as any,
   );
   return {
     dispatcher,
@@ -97,6 +103,7 @@ function build(opts: {
     resolveForUsers,
     isStoreEmailEnabled,
     resolveEmission,
+    silentPeople,
   };
 }
 
@@ -145,6 +152,30 @@ describe('NotificationDispatcher.notify', () => {
     expect(sse.pushToUser).toHaveBeenCalledTimes(1);
     expect(push.sendToUser).not.toHaveBeenCalled();
     expect(result.push).toBe(false);
+  });
+
+  it('en su horario sin molestar: campana y correo en cola, sin dispositivo; los demás, igual', async () => {
+    const { dispatcher, notificationsCreate, sse, push, deliveriesCreateMany } = build({
+      recipients: [staff(1), staff(2)],
+      prefs: { 1: { push: true, email: true }, 2: { push: true, email: false } },
+      silent: [1],
+    });
+    const [quiet, other] = await dispatcher.notify(input({ user_ids: [1, 2] }));
+    expect(notificationsCreate).toHaveBeenCalledTimes(2);
+    expect(sse.pushToUser).toHaveBeenCalledTimes(2);
+    expect(push.sendToUser).toHaveBeenCalledTimes(1);
+    expect(push.sendToUser.mock.calls[0][1]).toBe(2);
+    expect(deliveriesCreateMany).toHaveBeenCalledTimes(1);
+    expect(quiet).toMatchObject({ user_id: 1, status: 'delivered', push: false, email: 'queued' });
+    expect(other).toMatchObject({ user_id: 2, push: true });
+  });
+
+  it('un cliente de la tienda nunca se silencia', async () => {
+    const { dispatcher, silentPeople } = build({
+      recipients: [{ user_id: 1, kind: 'customer', email: null, first_name: 'C' } as NotificationRecipient],
+    });
+    await dispatcher.notify(input({ allow_store_customers: true }));
+    expect(silentPeople).toHaveBeenCalledWith(STORE_ID, [], 'crm_task_assigned', 'device');
   });
 
   it('Correo encendido: encola la entrega con la ruta del aviso', async () => {

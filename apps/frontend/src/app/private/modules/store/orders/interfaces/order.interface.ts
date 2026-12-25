@@ -1088,6 +1088,8 @@ export interface OrderStats {
   cancelled_orders: number;
   refunded_orders: number;
   average_order_value: number;
+  /** % de órdenes creadas este mes vs el mismo tramo del anterior; `null` sin base. */
+  orders_growth_rate?: number | null;
 }
 
 // DTOs
@@ -1236,17 +1238,6 @@ export interface CreateStockTransferRequest {
   items: CreateOrderItemDto[];
   transferReason?: string;
   notes?: string;
-}
-
-// Extended OrderStats with growth rates
-// Note: These properties are calculated on the frontend
-// and not part of the backend response
-
-export interface ExtendedOrderStats extends OrderStats {
-  ordersGrowthRate?: number;
-  pendingGrowthRate?: number;
-  completedGrowthRate?: number;
-  revenueGrowthRate?: number;
 }
 
 // ── Order Flow DTOs ──────────────────────────────────────────────
