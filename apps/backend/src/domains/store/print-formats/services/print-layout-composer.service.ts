@@ -1338,11 +1338,11 @@ export class PrintLayoutComposerService {
    * cabe, los anchos configurados quedan intactos.
    */
   private fitDispatchQuantityColumns(
-    columns: PrintFormatDefinition['columns'],
+    columns: NonNullable<PrintFormatDefinition['columns']>,
     section: any,
     definition: PrintFormatDefinition,
     items: StandardPrintDataModel['items'],
-  ): PrintFormatDefinition['columns'] {
+  ): NonNullable<PrintFormatDefinition['columns']> {
     const geometry = this.resolveDocumentGeometry(definition.paper);
     const description = columns.find((c) => c.key === 'product_name');
     if (!geometry.is_roll || !description || !columns.some((c) => c.key === 'dispatched_qty')) {
