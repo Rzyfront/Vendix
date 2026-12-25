@@ -136,6 +136,7 @@
 **/dispatch-notes/components/undelivered-returns/undelivered-returns.component.spec.ts
 **/dispatch-notes/components/wizard/route-step.component.spec.ts
 **/dispatch-notes/utils/active-route-stop.util.spec.ts
+**/dispatch-ticket/services/dispatch-ticket-print.service.spec.ts
 **/documents/pages/templates-editor/templates-editor-page.component.spec.ts
 **/ecommerce/components/cart-bar/cart-bar.component.spec.ts
 **/ecommerce/components/checkout-cross-sell-panel/checkout-cross-sell-panel.component.spec.ts
@@ -279,6 +280,7 @@
 **/orders/pages/order-details/order-history-audit.util.spec.ts
 **/orders/pages/order-details/order-item-row-summary.util.spec.ts
 **/orders/pages/order-details/order-seller.util.spec.ts
+**/orders/purchase-orders/pages/detail/purchase-order-detail.receipt-serials.spec.ts
 **/orders/purchase-orders/pages/detail/purchase-order-detail.support-action.spec.ts
 **/orders/purchase-orders/pages/detail/purchase-order-support-document-card.component.spec.ts
 **/orders/services/order-detail-sse.service.spec.ts
@@ -505,6 +507,7 @@
 **/restaurant-ops/tables/components/split-account-detail/split-account-detail.component.spec.ts
 **/restaurant-ops/tables/components/table-actions-menu/table-actions-menu.component.spec.ts
 **/restaurant-ops/tables/components/table-floor-map/floor-map-focus.util.spec.ts
+**/restaurant-ops/tables/components/table-floor-map/floor-map-label.util.spec.ts
 **/restaurant-ops/tables/components/table-floor-map/floor-map-motion.util.spec.ts
 **/restaurant-ops/tables/components/table-floor-map/floor-map-spot.util.spec.ts
 **/restaurant-ops/tables/components/table-floor-map/floor-map-travel.util.spec.ts
