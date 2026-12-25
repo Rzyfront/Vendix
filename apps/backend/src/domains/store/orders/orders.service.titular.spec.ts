@@ -39,6 +39,11 @@ describe('OrdersService — contrato titular (BE-2)', () => {
     // QUI-1284 — findOne: abonos de Cartera sin `payment_id`.
     ar_payments: { findMany: jest.fn(async () => []) },
     users: { findMany: jest.fn(async () => []) },
+    // QUI-1012 — findOne: rastro de entrega de una venta cerrada sin programar.
+    withoutScope: () => ({
+      order_events: { findMany: async () => [], count: async () => 0 },
+      kitchen_ticket_items: { count: async () => 0 },
+    }),
   };
   const orderFlow = { forceOrderState: jest.fn(), cancelOrder: jest.fn() };
   const invoicing = { update: jest.fn() };
