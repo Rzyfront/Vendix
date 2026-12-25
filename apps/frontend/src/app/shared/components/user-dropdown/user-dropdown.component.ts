@@ -448,7 +448,7 @@ export class UserDropdownComponent implements OnInit {
 
   /** Hay un botón para computador y otro para celular: el que se esté viendo. */
   private focusTrigger(): void {
-    [...this.host.nativeElement.querySelectorAll<HTMLElement>('.user-trigger')]
+    Array.from(this.host.nativeElement.querySelectorAll<HTMLElement>('.user-trigger'))
       .find((trigger) => trigger.getClientRects().length > 0)
       ?.focus();
   }
