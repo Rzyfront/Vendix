@@ -2523,3 +2523,24 @@ describe('Orden sin ítems activos: factura en cualquier estado, entrada y salid
     expect(ctx.balance('417505')).toBe(1000);
   });
 });
+
+describe('Nota crédito total de una venta POS que ya había devuelto una parte (QUI-1397)', () => {
+  it.each([
+    ['un reembolso', false],
+    ['una orden de devolución', true],
+  ])('%s antes de la nota: la nota resta lo que queda y la última devolución no lo repite', async (_n, return_order) => {
+    const ctx = build();
+    ctx.posSale();
+    await ctx.invoice(10, { status: 'not_applicable' });
+    await ctx.refund(31, 500, { return_order });
+    await ctx.note(20, 1000, { parts: { [A]: 595, [B]: 595 } });
+    expect(ctx.balance('417505')).toBe(1000);
+    expect(ctx.balance('240802')).toBe(0);
+    expect(ctx.balance('280505')).toBe(-595);
+    await ctx.refund(32, 500, { product: B });
+    expect(ctx.balance('417505')).toBe(1000);
+    expect(ctx.balance('240802')).toBe(0);
+    expect(ctx.balance('280505')).toBe(0);
+    expect(ctx.balance('110505')).toBe(0);
+  });
+});

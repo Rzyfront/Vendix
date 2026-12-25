@@ -47,6 +47,7 @@ describe('AutoEntryService.onCreditNoteAccepted · carril POS con caja históric
         ]),
       },
       payments: { findMany: jest.fn().mockResolvedValue([{ id: 1 }]) },
+      refunds: { findMany: jest.fn().mockResolvedValue([]) },
     };
     const service = new AutoEntryService(
       { withoutScope: () => db } as any,
