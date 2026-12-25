@@ -1147,12 +1147,12 @@ export class TableFloorMapComponent {
     const spanX = bounds.right - bounds.left;
     const spanY = bounds.bottom - bounds.top;
     const roomX = rect.width - FLOOR_FIT.paddingX * 2;
-    const roomY = rect.height - FLOOR_FIT.paddingY * 2;
+    const roomY = rect.height - FLOOR_FIT.paddingTop - FLOOR_FIT.paddingBottom;
     const zoom = this.clampZoom(Math.max(Math.min(roomX / spanX, roomY / spanY, 1), minZoom));
     // Lo que cabe va centrado; lo que no, empieza por el borde.
     const view = {
       x: (spanX * zoom <= roomX + 1 ? (rect.width - spanX * zoom) / 2 : FLOOR_FIT.paddingX) - bounds.left * zoom,
-      y: (spanY * zoom <= roomY + 1 ? (rect.height - spanY * zoom) / 2 : FLOOR_FIT.paddingY) - bounds.top * zoom,
+      y: FLOOR_FIT.paddingTop + Math.max(0, (roomY - spanY * zoom) / 2) - bounds.top * zoom,
       zoom,
     };
     if (animated) this.travelTo(view);

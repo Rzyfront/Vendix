@@ -44,7 +44,7 @@ export const FLOOR_FOCUS = {
 } as const;
 
 /** Encuadre: aire a cada lado (arriba cabe la barra) y acercamiento mínimo. */
-export const FLOOR_FIT = { paddingX: 20, paddingY: 44, minZoom: 0.15 } as const;
+export const FLOOR_FIT = { paddingX: 20, paddingTop: 44, paddingBottom: 44, minZoom: 0.15 } as const;
 
 /** Acercamiento desde el que se ve cada nivel; el margen evita el parpadeo. */
 export const FLOOR_DETAIL = {

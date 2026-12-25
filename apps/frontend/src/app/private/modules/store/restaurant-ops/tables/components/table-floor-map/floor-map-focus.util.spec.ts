@@ -1,9 +1,11 @@
 import { focusFloorPart, type FloorDirection, type FloorPoint, wholeFloorZoom } from './floor-map-focus.util';
-import { FLOOR_CARD, FLOOR_FOCUS } from './floor-map-motion.util';
+import { FLOOR_CARD, FLOOR_FIT, FLOOR_FOCUS } from './floor-map-motion.util';
 import type { FloorView } from './floor-map-travel.util';
 
 describe('floor-map-focus.util (QUI-1391)', () => {
   const size = { width: 1000, height: 600 };
+  /** Centro del espacio libre, sin el aire del encuadre. */
+  const middleY = (size.height + FLOOR_FIT.paddingTop - FLOOR_FIT.paddingBottom) / 2;
   const DIRECTIONS: FloorDirection[] = ['up', 'down', 'left', 'right'];
 
   const grid = (cols: number, rows: number, x0 = 0, y0 = 0): FloorPoint[] =>
@@ -16,7 +18,7 @@ describe('floor-map-focus.util (QUI-1391)', () => {
     const mid = (at: number[]) => (Math.min(...at) + Math.max(...at)) / 2;
     return {
       x: size.width / 2 - mid(tables.map((t) => t.x)) * zoom,
-      y: size.height / 2 - mid(tables.map((t) => t.y)) * zoom,
+      y: middleY - mid(tables.map((t) => t.y)) * zoom,
       zoom,
     };
   };
@@ -30,7 +32,7 @@ describe('floor-map-focus.util (QUI-1391)', () => {
       const h = (FLOOR_CARD.height / 2) * v.zoom - 1;
       return x - w >= 0 && x + w <= size.width && y - h >= 0 && y + h <= size.height;
     });
-  const center = (v: FloorView) => ({ x: (size.width / 2 - v.x) / v.zoom, y: (size.height / 2 - v.y) / v.zoom });
+  const center = (v: FloorView) => ({ x: (size.width / 2 - v.x) / v.zoom, y: (middleY - v.y) / v.zoom });
 
   const ROOMS: Record<string, FloorPoint[]> = {
     'una mesa': grid(1, 1),

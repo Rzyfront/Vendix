@@ -33,7 +33,13 @@ const middleOf = (tables: readonly FloorPoint[], axis: Axis): number => {
 };
 
 const roomOf = (size: FloorSize, axis: Axis): number =>
-  Math.max(1, axis === 'x' ? size.width - FLOOR_FIT.paddingX * 2 : size.height - FLOOR_FIT.paddingY * 2);
+  Math.max(1, axis === 'x' ? size.width - FLOOR_FIT.paddingX * 2 : size.height - FLOOR_FIT.paddingTop - FLOOR_FIT.paddingBottom);
+
+/** Centro del espacio libre de la pantalla: ahí quedan las mesas enfocadas. */
+const screenMiddle = (size: FloorSize): FloorPoint => ({
+  x: size.width / 2,
+  y: (size.height + FLOOR_FIT.paddingTop - FLOOR_FIT.paddingBottom) / 2,
+});
 
 /** Acercamiento con el que esas mesas caben completas, sin tope. */
 const fitOf = (tables: readonly FloorPoint[], size: FloorSize): number =>
@@ -111,6 +117,7 @@ export function focusFloorPart(
   const axis: Axis = direction === 'left' || direction === 'right' ? 'x' : 'y';
   const cross: Axis = axis === 'x' ? 'y' : 'x';
   const forward = direction === 'right' || direction === 'down';
+  const middle = screenMiddle(size);
   const reach = (on: Axis, zoom: number): number => roomOf(size, on) / zoom;
   const last = (parts: FloorPoint[][]): FloorPoint[] => parts[forward ? parts.length - 1 : 0];
   const whole = wholeFloorZoom(tables, size);
@@ -126,7 +133,7 @@ export function focusFloorPart(
       }
     }
     const at = { [axis]: middleOf(part, axis), [cross]: middleOf(shown, cross) } as Record<Axis, number>;
-    return { x: size.width / 2 - at.x * zoom, y: size.height / 2 - at.y * zoom, zoom };
+    return { x: middle.x - at.x * zoom, y: middle.y - at.y * zoom, zoom };
   };
 
   if (view.zoom <= whole * FLOOR_FOCUS.wholeMargin) {
@@ -137,8 +144,8 @@ export function focusFloorPart(
   }
 
   const center: Record<Axis, number> = {
-    x: (size.width / 2 - view.x) / view.zoom,
-    y: (size.height / 2 - view.y) / view.zoom,
+    x: (middle.x - view.x) / view.zoom,
+    y: (middle.y - view.y) / view.zoom,
   };
   const slack = CARD[axis] * 0.4;
   const isAhead = (part: readonly FloorPoint[]): boolean =>
