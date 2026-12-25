@@ -142,8 +142,6 @@ export interface AccountPayable {
   source_type: string;
   source_id: number;
   document_number?: string;
-  /** Número de la orden de compra, cuando la cuenta no guarda uno propio. */
-  source_number?: string | null;
   original_amount: number;
   paid_amount: number;
   balance: number;
@@ -160,12 +158,6 @@ export interface AccountPayable {
   created_at: string;
   updated_at: string;
 }
-
-/** Un pago por vencer en los próximos días. */
-export type UpcomingPayable = Pick<
-  AccountPayable,
-  'id' | 'supplier' | 'document_number' | 'due_date' | 'balance'
->;
 
 export interface ApPayment {
   id: number;
@@ -247,12 +239,9 @@ export interface CreatePaymentAgreementDto {
 // ===== DASHBOARD & AGING =====
 
 export interface CarteraDashboard {
-  /** Saldo abierto que todavía no se marca como vencido. */
   total_pending: number;
   total_overdue: number;
   due_soon: number;
-  /** Solo cuentas por pagar: pagos programados sin hacer. */
-  total_scheduled?: number;
   collected_this_month?: number;
   paid_this_month?: number;
 }

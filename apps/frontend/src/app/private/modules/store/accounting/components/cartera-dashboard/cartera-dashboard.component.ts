@@ -11,7 +11,7 @@ import {
   AgingReport,
   AgingBucket,
   AccountReceivable,
-  UpcomingPayable} from '../../interfaces/cartera.interface';
+  AccountPayable} from '../../interfaces/cartera.interface';
 import {
   CardComponent,
   IconComponent,
@@ -43,7 +43,7 @@ private carteraService = inject(CarteraService);
   readonly ar_aging = signal<AgingReport | null>(null);
   readonly ap_aging = signal<AgingReport | null>(null);
   readonly ar_upcoming = signal<AccountReceivable[]>([]);
-  readonly ap_upcoming = signal<UpcomingPayable[]>([]);
+  readonly ap_upcoming = signal<AccountPayable[]>([]);
   readonly is_loading = signal(true);
   readonly error = signal<string | null>(null);
 

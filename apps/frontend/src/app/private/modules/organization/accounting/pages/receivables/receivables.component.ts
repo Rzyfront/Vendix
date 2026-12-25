@@ -52,7 +52,6 @@ import type {
   DropdownAction,
 } from '../../../../../../shared/components/index';
 import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
-import { NO_CUSTOMER_NAME } from '../../../../store/accounting/utils/cartera-response.util';
 
 @Component({
   selector: 'vendix-org-receivables',
@@ -80,7 +79,7 @@ import { NO_CUSTOMER_NAME } from '../../../../store/accounting/utils/cartera-res
         <app-stats
           title="Total Pendiente"
           [value]="formatted_total_pending()"
-          smallText="Sin contar lo vencido"
+          smallText="Saldo por cobrar"
           iconName="wallet"
           iconBgColor="bg-blue-100"
           iconColor="text-blue-500"
@@ -180,7 +179,7 @@ import { NO_CUSTOMER_NAME } from '../../../../store/accounting/utils/cartera-res
             <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
               <div>
                 <p class="text-xs text-text-secondary">Cliente</p>
-                <p class="text-sm font-semibold">{{ d.customer?.name || 'Sin cliente registrado' }}</p>
+                <p class="text-sm font-semibold">{{ d.customer?.name || '—' }}</p>
               </div>
               <div>
                 <p class="text-xs text-text-secondary">Email</p>
@@ -297,7 +296,7 @@ import { NO_CUSTOMER_NAME } from '../../../../store/accounting/utils/cartera-res
             <div class="p-3 bg-[var(--color-surface-secondary)] rounded-lg space-y-1">
               <div class="flex justify-between text-sm">
                 <span class="text-text-secondary">Cliente</span>
-                <span class="font-medium">{{ receivableData.customer?.name || 'Sin cliente registrado' }}</span>
+                <span class="font-medium">{{ receivableData.customer?.name || '—' }}</span>
               </div>
               <div class="flex justify-between text-sm">
                 <span class="text-text-secondary">Documento</span>
@@ -438,7 +437,7 @@ export class OrgReceivablesComponent {
 
   columns: TableColumn[] = [
     { key: 'document_number', label: 'Documento', sortable: true, priority: 1, transform: (val: any) => val || '—' },
-    { key: 'customer.name', label: 'Cliente', priority: 1, defaultValue: NO_CUSTOMER_NAME },
+    { key: 'customer_name', label: 'Cliente', priority: 1, transform: (_val: any, row: any) => row?.customer?.name || '—' },
     { key: 'original_amount', label: 'Monto Original', sortable: true, align: 'right', priority: 2, transform: (val: any) => this.currencyService.format(Number(val) || 0) },
     { key: 'balance', label: 'Saldo', sortable: true, align: 'right', priority: 1, transform: (val: any) => this.currencyService.format(Number(val) || 0) },
     { key: 'due_date', label: 'Vencimiento', sortable: true, align: 'center', priority: 2, transform: (val: any) => (val ? formatDateOnlyUTC(val) : '—') },
@@ -458,7 +457,7 @@ export class OrgReceivablesComponent {
 
   card_config: ItemListCardConfig = {
     titleKey: 'document_number',
-    subtitleTransform: (item: any) => item?.customer?.name || NO_CUSTOMER_NAME,
+    subtitleTransform: (item: any) => item?.customer?.name || '—',
     badgeKey: 'status',
     badgeConfig: {
       type: 'status',

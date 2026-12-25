@@ -38,7 +38,6 @@ import type {
   FilterValues,
   DropdownAction} from '../../../../../../shared/components/index';
 import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
-import { NO_SUPPLIER_NAME } from '../../utils/cartera-response.util';
 
 @Component({
   selector: 'vendix-payables',
@@ -129,10 +128,10 @@ private carteraService = inject(CarteraService);
       priority: 1,
       transform: (val: any) => val || '—'},
     {
-      key: 'supplier.name',
+      key: 'supplier_name',
       label: 'Proveedor',
       priority: 1,
-      defaultValue: NO_SUPPLIER_NAME},
+      transform: (_val: any, row: any) => row?.supplier?.name || '—'},
     {
       key: 'original_amount',
       label: 'Monto Original',
@@ -187,7 +186,7 @@ private carteraService = inject(CarteraService);
   // Card config for mobile
   card_config: ItemListCardConfig = {
     titleKey: 'document_number',
-    subtitleTransform: (item: any) => item?.supplier?.name || NO_SUPPLIER_NAME,
+    subtitleTransform: (item: any) => item?.supplier?.name || '—',
     badgeKey: 'status',
     badgeConfig: {
       type: 'status',
@@ -363,7 +362,7 @@ loadPayables(): void {
     this.currencyService.format(this.dashboard()?.total_overdue || 0),
   );
   readonly formatted_scheduled = computed(() =>
-    this.currencyService.format(this.dashboard()?.total_scheduled || 0),
+    this.currencyService.format(this.dashboard()?.due_soon || 0),
   );
   readonly formatted_paid_this_month = computed(() =>
     this.currencyService.format(this.dashboard()?.paid_this_month || 0),

@@ -1,6 +1,6 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { Observable, map } from 'rxjs';
+import { Observable } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
 import {
   AccountReceivable,
@@ -15,20 +15,7 @@ import {
   AgingReport,
   PaginatedResponse,
   ApBankExportResult,
-  UpcomingPayable,
 } from '../../../store/accounting/interfaces/cartera.interface';
-import {
-  AgingReportResponse,
-  CarteraDashboardResponse,
-  NO_CUSTOMER_NAME,
-  NO_SUPPLIER_NAME,
-  UpcomingScheduleResponse,
-  toAgingReport,
-  toCarteraDashboard,
-  toPayable,
-  toReceivable,
-  toUpcomingPayable,
-} from '../../../store/accounting/utils/cartera-response.util';
 
 /**
  * Organization-scoped cartera service.
@@ -55,8 +42,7 @@ export class OrgCarteraService {
   ): Observable<PaginatedResponse<AccountReceivable>> {
     return this.http.get<PaginatedResponse<AccountReceivable>>(this.ar_url, {
       params: this.toParams({ ...query, store_id: storeId }),
-    })
-      .pipe(map((res) => ({ ...res, data: res.data.map(toReceivable) })));
+    });
   }
 
   getReceivable(
@@ -65,22 +51,19 @@ export class OrgCarteraService {
   ): Observable<{ data: AccountReceivable }> {
     return this.http.get<{ data: AccountReceivable }>(`${this.ar_url}/${id}`, {
       params: this.toParams({ store_id: storeId }),
-    })
-      .pipe(map((res) => ({ ...res, data: toReceivable(res.data) })));
+    });
   }
 
   getArDashboard(storeId?: number | string | null): Observable<{ data: CarteraDashboard }> {
-    return this.http.get<{ data: CarteraDashboardResponse }>(`${this.ar_url}/dashboard`, {
+    return this.http.get<{ data: CarteraDashboard }>(`${this.ar_url}/dashboard`, {
       params: this.toParams({ store_id: storeId }),
-    })
-      .pipe(map((res) => ({ ...res, data: toCarteraDashboard(res.data) })));
+    });
   }
 
   getArAging(storeId?: number | string | null): Observable<{ data: AgingReport }> {
-    return this.http.get<{ data: AgingReportResponse }>(`${this.ar_url}/aging`, {
+    return this.http.get<{ data: AgingReport }>(`${this.ar_url}/aging`, {
       params: this.toParams({ store_id: storeId }),
-    })
-      .pipe(map((res) => ({ ...res, data: toAgingReport(res.data, NO_CUSTOMER_NAME) })));
+    });
   }
 
   getArUpcoming(
@@ -136,8 +119,7 @@ export class OrgCarteraService {
   ): Observable<PaginatedResponse<AccountPayable>> {
     return this.http.get<PaginatedResponse<AccountPayable>>(this.ap_url, {
       params: this.toParams({ ...query, store_id: storeId }),
-    })
-      .pipe(map((res) => ({ ...res, data: res.data.map(toPayable) })));
+    });
   }
 
   getPayable(
@@ -146,32 +128,28 @@ export class OrgCarteraService {
   ): Observable<{ data: AccountPayable }> {
     return this.http.get<{ data: AccountPayable }>(`${this.ap_url}/${id}`, {
       params: this.toParams({ store_id: storeId }),
-    })
-      .pipe(map((res) => ({ ...res, data: toPayable(res.data) })));
+    });
   }
 
   getApDashboard(storeId?: number | string | null): Observable<{ data: CarteraDashboard }> {
-    return this.http.get<{ data: CarteraDashboardResponse }>(`${this.ap_url}/dashboard`, {
+    return this.http.get<{ data: CarteraDashboard }>(`${this.ap_url}/dashboard`, {
       params: this.toParams({ store_id: storeId }),
-    })
-      .pipe(map((res) => ({ ...res, data: toCarteraDashboard(res.data) })));
+    });
   }
 
   getApAging(storeId?: number | string | null): Observable<{ data: AgingReport }> {
-    return this.http.get<{ data: AgingReportResponse }>(`${this.ap_url}/aging`, {
+    return this.http.get<{ data: AgingReport }>(`${this.ap_url}/aging`, {
       params: this.toParams({ store_id: storeId }),
-    })
-      .pipe(map((res) => ({ ...res, data: toAgingReport(res.data, NO_SUPPLIER_NAME) })));
+    });
   }
 
   getApUpcoming(
     days = 7,
     storeId?: number | string | null,
-  ): Observable<{ data: UpcomingPayable[] }> {
-    return this.http.get<{ data: UpcomingScheduleResponse[] }>(`${this.ap_url}/upcoming`, {
+  ): Observable<{ data: AccountPayable[] }> {
+    return this.http.get<{ data: AccountPayable[] }>(`${this.ap_url}/upcoming`, {
       params: this.toParams({ days, store_id: storeId }),
-    })
-      .pipe(map((res) => ({ ...res, data: res.data.map(toUpcomingPayable) })));
+    });
   }
 
   registerApPayment(
