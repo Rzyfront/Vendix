@@ -34,6 +34,7 @@ const invoice = (over: Partial<PlanInvoice> = {}): PlanInvoice => ({
 const back = (id: number, quantity: number, over: Partial<PlanReturn> = {}): PlanReturn => ({
   id,
   uncollected: false,
+  paid: true,
   settled_at: at(5),
   invoice_id: null,
   items: [
@@ -104,9 +105,19 @@ describe('planUndeliveredReturns', () => {
   });
 
   it('cobrada solo lo entregado: la factura posterior ya salió sin ellas; la anterior no', () => {
-    const returns = [back(50, 2, { uncollected: true })];
+    const returns = [back(50, 2, { uncollected: true, paid: false })];
     expect(plan({ returns, invoices: [invoice({ created_at: at(6) })] }).size).toBe(0);
     expect(plan({ returns }).get(50)?.lines[0].quantity).toBe(2);
+  });
+
+  it('cobrada solo lo entregado: la nota de un reembolso es de ellas solo si estaban pagadas', () => {
+    const credits = [{ created_at: at(7), of_refund: true, lines: new Map([[71, 2]]) }];
+    const invoices = [invoice({ credits, items: [billed(71, 11, 3, 3)] })];
+    const quantity = (paid: boolean) =>
+      plan({ invoices, returns: [back(50, 2, { uncollected: true, paid })] }).get(50)?.lines[0]
+        .quantity;
+    expect(quantity(true)).toBeUndefined();
+    expect(quantity(false)).toBe(2);
   });
 
   it('factura vieja sin vínculo a la línea: une por producto', () => {

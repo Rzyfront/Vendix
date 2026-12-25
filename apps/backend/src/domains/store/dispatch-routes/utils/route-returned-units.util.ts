@@ -1,11 +1,15 @@
 import { Prisma } from '@prisma/client';
 import { replacementOrderMarker } from '../../dispatch-notes/utils/return-replacement.util';
+import { creditUnappliedAmount } from '../../payments/utils/credit-payment-legs.util';
+import { settledPaymentAmount } from '../../payments/utils/payment-settled-amount.util';
 
 /**
  * QUI-1376 — lo que volvió de una orden en las entregas parciales de sus rutas.
  *
  * - Cobrada «solo lo entregado» (`delivered_only`): esas unidades salieron de la
- *   venta. No se deben, no se facturan y no son un reembolso.
+ *   venta. No se deben, no se facturan y no son un reembolso. Si el cliente
+ *   había abonado más de lo entregado, parte de ellas sí estaba pagada: un
+ *   reembolso por unidades las cubre a ellas primero (`paidReturns`).
  * - Cobrada completa o prepagada (`full`): siguen pagadas. Hay dinero por
  *   devolver, pero la mercancía ya la repuso (o la desechó) el cierre de ruta.
  */
@@ -14,9 +18,22 @@ import { replacementOrderMarker } from '../../dispatch-notes/utils/return-replac
 export const ORDER_ROUTE_RETURNS = {
   where: { dispatch_route_stops: { some: { result: 'partial' } } },
   select: {
+    // Lo cobrado de la orden: dice si lo que volvió ya estaba pagado.
+    order: {
+      select: {
+        grand_total: true,
+        payments: {
+          where: {
+            state: { in: ['succeeded', 'captured', 'partially_refunded', 'refunded'] },
+          },
+          select: { amount: true, withheld_amount: true, gateway_response: true },
+        },
+      },
+    },
     dispatch_route_stops: {
       where: { result: 'partial' },
       select: {
+        settled_at: true,
         partial_collection_mode: true,
         undelivered_amount: true,
         return_dispatch_note: {
@@ -56,7 +73,16 @@ interface ReturnedItem {
 
 export interface OrderRouteReturns {
   dispatch_notes?: ReadonlyArray<{
+    order?: {
+      grand_total?: unknown;
+      payments?: ReadonlyArray<{
+        amount: Prisma.Decimal | number;
+        withheld_amount?: Prisma.Decimal | number | null;
+        gateway_response?: unknown;
+      }>;
+    } | null;
     dispatch_route_stops?: ReadonlyArray<{
+      settled_at?: Date | null;
       partial_collection_mode?: string | null;
       undelivered_amount?: unknown;
       return_dispatch_note?: {
@@ -102,8 +128,44 @@ export function undeliveredValue(order: OrderRouteReturns): number {
   );
 }
 
+/**
+ * Paradas «solo lo entregado» cuya mercancía ya estaba pagada, en todo o en
+ * parte: el abono superó lo entregado y hay dinero por devolver. La última
+ * liquidada es la que encontró menos saldo que descontar, así que el excedente
+ * es primero de ella.
+ */
+function paidReturns(order: OrderRouteReturns) {
+  const stops = partialStops(order).filter(
+    (stop) => stop.partial_collection_mode === 'delivered_only',
+  );
+  const paid = new Set<(typeof stops)[number]>();
+  const sale = (order.dispatch_notes ?? []).find((note) => note.order)?.order;
+  if (!sale || stops.length === 0) return paid;
+  const received = (sale.payments ?? []).reduce(
+    (sum, payment) =>
+      sum + cents(settledPaymentAmount(payment)) - cents(creditUnappliedAmount(payment)),
+    0,
+  );
+  let excess = received - (cents(sale.grand_total) - cents(undeliveredValue(order)));
+  const settled = (stop: (typeof stops)[number]) => stop.settled_at?.getTime() ?? 0;
+  for (const stop of [...stops].reverse().sort((a, b) => settled(b) - settled(a))) {
+    // Un centavo es redondeo, no un abono.
+    if (excess <= 1) break;
+    paid.add(stop);
+    excess -= cents(stop.undelivered_amount);
+  }
+  return paid;
+}
+
+/** Devoluciones «solo lo entregado» que el cliente ya había pagado con su abono. */
+export function paidReturnIds(order: OrderRouteReturns): Set<number> {
+  return new Set([...paidReturns(order)].flatMap((stop) => stop.return_dispatch_note?.id ?? []));
+}
+
 /** Unidades no entregadas de una línea, con la forma de una línea reembolsada. */
 export interface UndeliveredRow {
+  /** El cliente las había pagado: un reembolso por unidades es de estas. */
+  paid: boolean;
   quantity: number;
   refund_amount: number;
   tax_amount: number;
@@ -116,6 +178,7 @@ export function undeliveredRows(
   lines: ReadonlyArray<OrderLineRef>,
 ): Map<number, UndeliveredRow[]> {
   const rows = new Map<number, UndeliveredRow[]>();
+  const paid = paidReturns(order);
   for (const stop of partialStops(order)) {
     if (stop.partial_collection_mode !== 'delivered_only') continue;
     const items = stop.return_dispatch_note?.dispatch_note_items ?? [];
@@ -130,6 +193,7 @@ export function undeliveredRows(
       rows.set(line_id, [
         ...(rows.get(line_id) ?? []),
         {
+          paid: paid.has(stop),
           quantity: Number(item.dispatched_quantity),
           refund_amount: (cents(item.total_price) + adjust) / 100,
           tax_amount: Number(item.tax_amount ?? 0),
@@ -141,11 +205,36 @@ export function undeliveredRows(
   return rows;
 }
 
+/**
+ * Lo que salió de una línea: lo reembolsado más lo que volvió por la ruta sin
+ * cobrarse. Lo que volvió ya pagado y luego se reembolsó son las MISMAS
+ * unidades: se cuentan una vez.
+ */
+export function mergeReturnedRows<R extends { quantity: unknown }>(
+  refunded: ReadonlyArray<R>,
+  returned: ReadonlyArray<UndeliveredRow> = [],
+): Array<R | UndeliveredRow> {
+  const paid = returned.filter((row) => row.paid);
+  const unpaid = returned.filter((row) => !row.paid);
+  if (paid.length === 0) return [...refunded, ...unpaid];
+  const units = (rows: ReadonlyArray<{ quantity: unknown }>) =>
+    rows.reduce((sum, row) => sum + Number(row.quantity), 0);
+  if (units(refunded) < units(paid)) return [...paid, ...unpaid];
+  // El reembolso no guarda los seriales que ya habían vuelto con la ruta.
+  const serials = paid.map((row) => ({
+    ...row,
+    quantity: 0,
+    refund_amount: 0,
+    tax_amount: 0,
+  }));
+  return [...refunded, ...serials, ...unpaid];
+}
+
 /** Unidades de una línea que ya volvieron por la ruta. */
 export interface LineRouteReturns {
   /** Pagadas: son las primeras que cubre un reembolso. */
   paid: { restocked: number; discarded: number };
-  /** Nunca cobradas: solo las alcanza un reembolso de toda la línea. */
+  /** Nunca pagadas: solo las alcanza un reembolso de toda la línea. */
   unpaid: { restocked: number; discarded: number };
 }
 
@@ -174,6 +263,7 @@ export async function loadRouteReturnedUnits(
   );
   if (stops.length === 0) return units;
 
+  const was_paid = paidReturns(order ?? {});
   const paid_ids = stops
     .filter((stop) => stop.partial_collection_mode !== 'delivered_only')
     .map((stop) => stop.return_dispatch_note!.id);
@@ -181,7 +271,10 @@ export async function loadRouteReturnedUnits(
   for (const stop of stops) {
     const note = stop.return_dispatch_note!;
     if (replaced.has(note.id)) continue;
-    const kind = stop.partial_collection_mode === 'delivered_only' ? 'unpaid' : 'paid';
+    const kind =
+      stop.partial_collection_mode === 'delivered_only' && !was_paid.has(stop)
+        ? 'unpaid'
+        : 'paid';
     for (const item of note.dispatch_note_items) {
       const line_id = orderLineOf(item, args.lines);
       if (line_id == null) continue;

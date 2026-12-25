@@ -70,7 +70,10 @@ import {
   assertExpectedDriverInTx,
   emitCarrierRouteUpdated,
 } from '../utils/carrier-route-guard';
-import { refreshDispatchRouteTotals } from '../utils/release-note-stops';
+import {
+  refreshDispatchRouteTotals,
+  withLiveRouteTotals,
+} from '../utils/release-note-stops';
 import {
   QUICK_CLOSE_REJECT_REASON,
   QUICK_CLOSE_RELEASE_REASON,
@@ -628,7 +631,8 @@ export class RouteFlowService {
       include: ROUTE_PDF_INCLUDE,
     });
     if (!route) throw new NotFoundException(`Ruta #${id} no encontrada`);
-    return this.withDerivedStopPrepaid(route);
+    const [live] = await withLiveRouteTotals(this.prisma, [route]);
+    return this.withDerivedStopPrepaid(live);
   }
 
   /**
@@ -2288,6 +2292,9 @@ export class RouteFlowService {
 
     const plans: Array<PreparedStopSettle | PreparedStopRelease> = [];
     const errors: Array<{ stop_id: number; message: string }> = [];
+    // Balance each order is left with by the previous items of the batch: two
+    // remisiones of one order never collect the same debt twice (QUI-1376).
+    const balances = new Map<number, number>();
     for (const item of items) {
       try {
         if (item.kind === 'release') {
@@ -2295,15 +2302,21 @@ export class RouteFlowService {
             await this.prepareRelease(route, item.stop_id, item.reason, user_id),
           );
         } else {
+          const { stop, dto } = await this.readBatchStop(route.id, item, balances);
           const prepared = await this.prepareSettle(
             route,
             item.stop_id,
-            item.dto,
+            dto,
             store_id,
             user_id,
+            stop,
           );
           // Already delivered and asked delivered again: nothing to write.
-          if (prepared.kind !== 'idempotent') plans.push(prepared);
+          if (prepared.kind === 'idempotent') continue;
+          plans.push(prepared);
+          const order_id = stop?.dispatch_note?.order_id;
+          const balance = this.balanceAfterSettle(prepared);
+          if (order_id != null && balance != null) balances.set(order_id, balance);
         }
       } catch (err) {
         // Only business validation errors (4xx) are collected per stop; an
@@ -2377,6 +2390,52 @@ export class RouteFlowService {
       stop_id: p.stop_id,
       result: p.kind === 'release' ? 'released' : p.dto.result,
     }));
+  }
+
+  /** A stop of the batch, read with the balance the previous items left. */
+  private async readBatchStop(
+    route_id: number,
+    item: Extract<AtomicStopItem, { kind: 'settle' }>,
+    balances: ReadonlyMap<number, number>,
+  ): Promise<{ stop: SettleStopRecord | undefined; dto: SettleStopDto }> {
+    const read: SettleStopRecord | null =
+      await this.prisma.dispatch_route_stops.findFirst({
+        where: { id: item.stop_id, route_id },
+        include: SETTLE_STOP_INCLUDE,
+      });
+    // Not found: `prepareSettle` answers it.
+    if (!read) return { stop: undefined, dto: item.dto };
+    const stop = this.withOrderBalance(read, balances);
+    const paid_by_batch =
+      (item.dto.result === 'delivered' || item.dto.result === 'partial') &&
+      !deriveStopIsPrepaid(read) &&
+      deriveStopIsPrepaid(stop);
+    return {
+      stop,
+      dto: paid_by_batch ? { ...item.dto, payment_method: 'prepaid' } : item.dto,
+    };
+  }
+
+  /**
+   * Balance of the order once this settle is applied (`null`: unknown), from
+   * the balance its plan was prepared with. Also caps the write-off of a
+   * partial delivery to that balance: the payments of a batch or a quick close
+   * reach the order after every stop is written.
+   */
+  private balanceAfterSettle(plan: PreparedStopSettle): number | null {
+    const balance = plan.stop.dispatch_note?.order?.remaining_balance;
+    if (balance == null) return null;
+    const live = Math.max(Number(balance), 0);
+    const written_off =
+      plan.partial?.collection_mode === 'delivered_only'
+        ? Math.min(plan.partial.undelivered_amount, live)
+        : 0;
+    if (written_off > 0) plan.write_off_cap = written_off;
+    return nextOrderBalance(live, {
+      written_off,
+      collected: plan.paymentInput ? plan.paymentInput.amount : 0,
+      withholding: plan.paymentInput ? plan.withholding : 0,
+    });
   }
 
   /**
@@ -3364,26 +3423,7 @@ export class RouteFlowService {
       if (plan.kind === 'idempotent') {
         return { row, plan: null, order_balance: null };
       }
-      const balance = note.order?.remaining_balance;
-      if (balance == null) {
-        return { row, plan, order_balance: null };
-      }
-      const live = Math.max(Number(balance), 0);
-      const written_off =
-        plan.partial?.collection_mode === 'delivered_only'
-          ? Math.min(plan.partial.undelivered_amount, live)
-          : 0;
-      if (written_off > 0) plan.write_off_cap = written_off;
-      const paid = plan.paymentInput ? plan.paymentInput.amount : 0;
-      return {
-        row,
-        plan,
-        order_balance: nextOrderBalance(live, {
-          written_off,
-          collected: paid,
-          withholding: plan.paymentInput ? plan.withholding : 0,
-        }),
-      };
+      return { row, plan, order_balance: this.balanceAfterSettle(plan) };
     } catch (err) {
       if (!(err instanceof HttpException)) throw err;
       row.error = err.message;

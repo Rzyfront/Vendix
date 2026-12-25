@@ -91,11 +91,30 @@ describe('CreditNotesService — nota de una entrega parcial (QUI-1383)', () => 
 
 describe('returnNoteOfRefund (QUI-1383)', () => {
   const note = { id: 5, invoice_number: 'NC-5', status: 'draft' };
-  const prisma = (earlier: number, stops = 1) => ({
+  const prisma = (earlier: number, stops = 1, abono?: number) => ({
+    // Venta de 5 × 100: se entregaron 3 y se cobró solo lo entregado.
+    orders: {
+      findFirst: async () => ({
+        dispatch_notes: [
+          {
+            order: { grand_total: 500, payments: [{ amount: abono, withheld_amount: 0 }] },
+            dispatch_route_stops: [
+              {
+                partial_collection_mode: 'delivered_only',
+                undelivered_amount: 200,
+                return_dispatch_note: { id: 50, dispatch_note_items: [] },
+              },
+            ],
+          },
+        ],
+      }),
+    },
     dispatch_route_stops: {
       findMany: async () =>
         Array.from({ length: stops }, () => ({
+          partial_collection_mode: abono === undefined ? 'full' : 'delivered_only',
           return_dispatch_note: {
+            id: 50,
             dispatch_note_items: [
               { sales_order_item_id: 11, product_id: 3, product_variant_id: null, dispatched_quantity: 2 },
             ],
@@ -109,8 +128,8 @@ describe('returnNoteOfRefund (QUI-1383)', () => {
         earlier ? [{ refund_items: [{ order_item_id: 11, quantity: earlier }] }] : [],
     },
   });
-  const check = (quantity: number, earlier = 0, stops = 1) =>
-    returnNoteOfRefund(prisma(earlier, stops) as never, {
+  const check = (quantity: number, earlier = 0, stops = 1, abono?: number) =>
+    returnNoteOfRefund(prisma(earlier, stops, abono) as never, {
       id: 55,
       order_id: 1,
       refund_items: [{ order_item_id: 11, quantity }],
@@ -126,6 +145,11 @@ describe('returnNoteOfRefund (QUI-1383)', () => {
 
   it('un reembolso anterior ya usó esas unidades', async () => {
     await expect(check(1, 2)).resolves.toBeNull();
+  });
+
+  it('cobrada solo lo entregado: cruza cuando el abono ya las había pagado', async () => {
+    await expect(check(2, 0, 1, 300)).resolves.toBeNull();
+    await expect(check(2, 0, 1, 500)).resolves.toMatchObject({ id: 5, whole: true });
   });
 
   it('sin nota de una entrega parcial no hay nada que cruzar', async () => {

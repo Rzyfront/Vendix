@@ -1,7 +1,9 @@
 import { Prisma } from '@prisma/client';
 import type { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import {
+  ORDER_ROUTE_RETURNS,
   orderLineOf,
+  paidReturnIds,
   replacedReturnIds,
 } from '../../dispatch-routes/utils/route-returned-units.util';
 import { VendixHttpException } from '../../../../common/errors';
@@ -95,6 +97,8 @@ export interface PlanReturn {
   id: number;
   /** «Recaudar solo lo entregado»: lo que volvió nunca se cobró. */
   uncollected: boolean;
+  /** El cliente la pagó: un reembolso por unidades la cubre primero. */
+  paid: boolean;
   settled_at: Date | null;
   /** Factura propia de la remisión, si la tiene. */
   invoice_id: number | null;
@@ -120,7 +124,7 @@ const isBefore = (a: Date | null | undefined, b: Date | null | undefined): boole
  *
  *  - Una factura hecha después de una ruta cobrada «solo lo entregado» ya salió
  *    sin esas unidades.
- *  - Con todo cobrado, un reembolso cubre primero lo que volvió por la ruta (la
+ *  - Si lo que volvió estaba pagado, un reembolso cubre primero lo que volvió por la ruta (la
  *    misma convención de `unitsBackByRoute`): si es anterior a la factura, ella
  *    ya salió sin esas unidades; si tiene nota crédito, ya están descontadas.
  *  - Una nota hecha a mano después de la entrega también las descuenta.
@@ -199,7 +203,7 @@ export function planUndeliveredReturns(input: {
             .filter(
               (note) =>
                 !isBefore(note.created_at, ret.settled_at) &&
-                !(ret.uncollected && note.of_refund),
+                (ret.paid || !note.of_refund),
             )
             .reduce((sum, note) => sum + (note.lines.get(row.id) ?? 0), 0);
           left -= absorb(`credit:${row.id}`, credited, left);
@@ -309,6 +313,7 @@ export async function loadUndeliveredReturns(
       where: { id: { in: order_ids }, store_id, state: { notIn: ['cancelled', 'refunded'] } },
       select: {
         id: true,
+        dispatch_notes: ORDER_ROUTE_RETURNS,
         order_items: {
           orderBy: { id: 'asc' },
           select: { id: true, product_id: true, product_variant_id: true, product_name: true },
@@ -403,6 +408,7 @@ export async function loadUndeliveredReturns(
         invoice.order_id === order.id ||
         own_stops.some((stop) => stop.dispatch_note.invoice_id === invoice.id),
     );
+    const paid_ids = paidReturnIds(order);
     const plans = planUndeliveredReturns({
       order_lines: order.order_items,
       refunds: order.refunds.map((refund) => ({
@@ -415,6 +421,9 @@ export async function loadUndeliveredReturns(
         .map((stop) => ({
           id: stop.return_dispatch_note!.id,
           uncollected: stop.partial_collection_mode === 'delivered_only',
+          paid:
+            stop.partial_collection_mode !== 'delivered_only' ||
+            paid_ids.has(stop.return_dispatch_note!.id),
           settled_at: stop.settled_at,
           invoice_id: stop.dispatch_note.invoice_id,
           items: stop.return_dispatch_note!.dispatch_note_items,
@@ -572,10 +581,9 @@ export async function returnNoteOfRefund(
 ): Promise<{ id: number; invoice_number: string; status: string; whole: boolean } | null> {
   const rows = refund.refund_items.filter((row) => Number(row.quantity) > 0);
   if (rows.length === 0) return null;
-  const stops = await prisma.dispatch_route_stops.findMany({
+  const noted = await prisma.dispatch_route_stops.findMany({
     where: {
       result: 'partial',
-      partial_collection_mode: { not: 'delivered_only' },
       dispatch_note: { order_id: refund.order_id },
       return_dispatch_note: {
         return_resolution: {
@@ -592,8 +600,10 @@ export async function returnNoteOfRefund(
       },
     },
     select: {
+      partial_collection_mode: true,
       return_dispatch_note: {
         select: {
+          id: true,
           dispatch_note_items: {
             select: {
               sales_order_item_id: true,
@@ -609,6 +619,20 @@ export async function returnNoteOfRefund(
       },
     },
   });
+  const is_uncollected = (stop: (typeof noted)[number]) =>
+    stop.partial_collection_mode === 'delivered_only';
+  // Lo que nunca se pagó no es lo que cubre un reembolso por unidades.
+  const paid_ids = noted.some(is_uncollected)
+    ? paidReturnIds(
+        (await prisma.orders.findFirst({
+          where: { id: refund.order_id },
+          select: { dispatch_notes: ORDER_ROUTE_RETURNS },
+        })) ?? {},
+      )
+    : new Set<number>();
+  const stops = noted.filter(
+    (stop) => !is_uncollected(stop) || paid_ids.has(stop.return_dispatch_note!.id),
+  );
   if (stops.length === 0) return null;
   const [lines, earlier] = await Promise.all([
     prisma.order_items.findMany({
