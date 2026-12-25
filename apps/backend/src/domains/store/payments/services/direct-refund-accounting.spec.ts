@@ -34,6 +34,7 @@ const matches = (row: any, where: any): boolean =>
       not: (c) => value !== c,
       gt: (c) => Number(value) > c,
       startsWith: (c) => String(value ?? '').startsWith(c),
+      some: (c) => Array.isArray(value) && value.some((item) => matches(item, c)),
     };
     const keys = Object.keys(cond);
     if (keys.length && keys.every((k) => k in ops)) return keys.every((k) => ops[k](cond[k]));
@@ -368,8 +369,11 @@ function build(sold: Sale = SIMPLE) {
         { account_code: '240802', description: 'IVA', debit_amount: 0, credit_amount: tax },
       ],
     }),
-    /** Nota crédito aceptada por la DIAN: de toda la factura o de un solo producto. */
-    creditNote: async (item?: number) => {
+    /**
+     * Nota crédito aceptada por la DIAN: de toda la factura o de un solo producto.
+     * `answers`: lo que respondió la persona, devolución por devolución.
+     */
+    creditNote: async (item?: number, answers: { refund_id: number; is_included: boolean }[] = []) => {
       const related = list('invoices')[0];
       const line = item == null ? { base: subtotal, tax } : sold.items[item];
       const noted = item == null ? related.total_amount : (cents(line.base) + cents(line.tax)) / 100;
@@ -377,6 +381,7 @@ function build(sold: Sale = SIMPLE) {
         id: 60, order_id: ORDER, organization_id: ORG, status: 'accepted', invoice_type: 'credit_note',
         accounting_status: 'blocked', total_amount: noted, tax_amount: line.tax, refund_id: null,
         related_invoice_id: related.id, related_invoice: related, created_at: new Date(), invoice_items: [],
+        refund_answers: answers.map((row, index) => ({ id: index + 1, ...row })),
         invoice_taxes: [{ tax_type: 'iva', tax_amount: line.tax, tax_rate: 19 }],
       });
       await autoEntry.onCreditNoteAccepted({
@@ -1052,6 +1057,108 @@ describe('QUI-1397 — devolución directa de un pago en línea', () => {
       ]);
     },
   );
+
+  // La factura sale después del cobro, así que la venta la asentó el cobro.
+  describe.each([
+    ['la incluye', true],
+    ['no la incluye', false],
+    ['sin respuesta', undefined],
+  ])('devolución en línea de 20.000 y después nota crédito (%s)', (_n, is_included) => {
+    const answers = is_included === undefined ? [] : [{ refund_id: 900, is_included }];
+    const start = async (repaid: number[], invoicedAfter = false) => {
+      const h = build({ items: WITH_SHIPPING.items });
+      const invoice = () => {
+        h.invoice(false);
+        Object.assign(h.rows('invoices')[0], { accounting_status: 'not_applicable' });
+        if (invoicedAfter) h.rows('invoices')[0].created_at = new Date(Date.now() + 1);
+      };
+      await h.charge();
+      if (!invoicedAfter) invoice();
+      await h.direct(20000);
+      if (invoicedAfter) invoice();
+      for (const [index, amount] of repaid.entries()) await h.pay(amount, 101 + index);
+      h.rows('payments')[0].state = 'succeeded';
+      return h;
+    };
+
+    it.each([
+      ['sin repagar', [], 99000],
+      ['repagada en parte', [8000], 107000],
+      ['repagada', [20000], 119000],
+      ['repagada en dos pagos', [12000.01, 7999.99], 119000],
+    ])('total, %s: la nota resta lo que queda de la venta y al devolver todo cierra en cero', async (_c, repaid, sold) => {
+      const h = await start(repaid);
+      expect(h.balance().banco).toBe(sold);
+      await h.creditNote(undefined, answers);
+      expect(h.balance()).toEqual({ banco: sold, '280505': -sold });
+      await h.direct(99000);
+      for (const index of repaid.keys()) await h.directOf(101 + index);
+      expect(h.balance()).toEqual({});
+    });
+
+    it('total, repagada: devolver primero el pago nuevo también cierra en cero', async () => {
+      const h = await start([20000]);
+      await h.creditNote(undefined, answers);
+      await h.directOf(101);
+      await h.direct(99000);
+      expect(h.balance()).toEqual({});
+    });
+
+    it('de un producto, repagada: el producto se resta una vez', async () => {
+      const h = await start([20000]);
+      await h.creditNote(0, answers);
+      expect(h.balance()).toEqual({ banco: 119000, venta: -50000, iva: -9500, '280505': -59500 });
+      await h.returnItem(0, 'partially_refunded', true);
+      expect(h.balance()).toEqual({ banco: 59500, venta: -50000, iva: -9500 });
+    });
+
+    it('de un producto, sin repagar: lo que se resta es lo que salió', async () => {
+      const h = await start([]);
+      await h.creditNote(0, answers);
+      await h.returnItem(0, 'partially_refunded', true);
+      const after = h.balance();
+      expect(after.banco).toBe(39500);
+      expect(after['280505']).toBeUndefined();
+      expect(cents(after.venta) + cents(after.iva)).toBe(-3950000);
+    });
+
+    if (is_included === undefined) {
+      it.each([['sin repagar', [], 99000], ['repagada', [20000], 119000]])(
+        'factura emitida después de la devolución, %s: también cierra en cero',
+        async (_c, repaid, sold) => {
+          const h = await start(repaid, true);
+          await h.creditNote();
+          expect(h.balance()).toEqual({ banco: sold, '280505': -sold });
+          await h.direct(99000);
+          if (repaid.length) await h.directOf(101);
+          expect(h.balance()).toEqual({});
+        },
+      );
+    }
+  });
+
+  it('dos pagos: el segundo cobro de la venta no cuenta como repago de la devolución del primero', async () => {
+    const h = build({ items: WITH_SHIPPING.items });
+    await h.chargeIn(40000, 60000);
+    h.invoice(false);
+    Object.assign(h.rows('invoices')[0], { accounting_status: 'not_applicable' });
+    await h.directOf(99);
+    await h.pay(19000, 101);
+    await h.creditNote(undefined, [{ refund_id: 900, is_included: true }]);
+    expect(h.balance()).toEqual({ banco: 79000, '280505': -79000 });
+  });
+
+  it('nota crédito total sin respuesta después de devolver un producto: resta solo lo que queda', async () => {
+    const h = build({ items: WITH_SHIPPING.items });
+    await h.charge();
+    h.invoice(false);
+    Object.assign(h.rows('invoices')[0], { accounting_status: 'not_applicable' });
+    await h.returnItem(0, 'partially_refunded', true);
+    await h.creditNote();
+    expect(h.balance()).toEqual({ banco: 59500, '280505': -59500 });
+    await h.returnItem(1, 'refunded', true);
+    expect(h.balance()).toEqual({});
+  });
 
   // Mesa de 119.000 (dos productos de 59.500) con otro pago en línea por conciliar.
   describe.each([['sin asiento propio', false], ['asentada', true]])('mesa pagada de más, con factura %s', (_n, posted) => {
