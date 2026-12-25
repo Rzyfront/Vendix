@@ -885,7 +885,12 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
       const sale = await sell(shop, [{ product_id: await addProduct(shop) }], {
         deliver: false, state: 'processing',
       });
+      // Sacar la línea del pedido se prueba aparte: aquí importa qué queda guardado.
+      const flow = jest.spyOn(refundFlow as any, 'resolveOrderFlowService').mockResolvedValue({
+        getOrder: async () => ({}), cancelRefundedUndeliveredLinesInTx: async () => undefined,
+      });
       await decide(sale, [line(sale.items[0], 'refund', 'no_return')], { money: cash });
+      flow.mockRestore();
       const [row] = await rowsOf(sale);
       expect(row).toMatchObject({ decision: 'refund', inventory_action: 'restock' });
       expect(row.location_id).toBe(shop.locationId);
