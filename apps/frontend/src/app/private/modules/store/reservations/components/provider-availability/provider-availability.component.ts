@@ -45,6 +45,7 @@ import {
 } from '../../interfaces/reservation.interface';
 import { bookingDaySpan } from '../calendar/booking-day-span.util';
 import { agendaQueryParams, agendaUrl } from '../../../scheduling/scheduling-tabs';
+import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 
 /**
  * Provider availability dashboard.
@@ -75,6 +76,7 @@ import { agendaQueryParams, agendaUrl } from '../../../scheduling/scheduling-tab
   host: { '[class.pa-embedded]': 'embedded()' },
 })
 export class ProviderAvailabilityComponent {
+  private readonly panelHistory = inject(PanelHistoryService);
   /** Montada en Agenda → Configuración: sin cabecera propia (agenda-unificada F1). */
   readonly embedded = input(false);
   private service = inject(ReservationsService);
@@ -792,7 +794,7 @@ export class ProviderAvailabilityComponent {
    * markup and the routes are easy to find/change in one place.
    */
   goBack(): void {
-    this.router.navigateByUrl(agendaUrl('calendario'));
+    this.panelHistory.back(agendaUrl('calendario'));
   }
 
   goToSchedules(): void {

@@ -38,6 +38,7 @@ import { StoreAppsService } from '../../services/store-apps.service';
 import { editorFor } from '../../builder/app-sections.registry';
 import { isPageAppKind } from '../../templates/app-page.types';
 import { APPS_ROUTE, appKindFromSlug } from '../../utils/app-routes.util';
+import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 
 type AppDetailTab =
   | 'content'
@@ -115,7 +116,7 @@ const APP_VIEW: Partial<Record<AppKind, { icon: string; settingsLabel: string }>
         <!-- The online store hosts its own sticky header (EcommerceComponent): here only a plain, non-sticky
              Apps header, so two sticky headers never stack. It has no publish/on/off actions (backend STORE_APPS_013). -->
         <header class="border-b border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-3 md:px-6" data-testid="ecommerce-header">
-          <a [routerLink]="catalogRoute" class="text-xs font-semibold text-[var(--color-primary)] hover:underline">← Apps</a>
+          <button type="button" (click)="panelHistory.back(catalogRoute)" class="text-xs font-semibold text-[var(--color-primary)] hover:underline">← Volver</button>
           <div class="mt-1 flex flex-wrap items-center gap-2">
             <h1 class="text-lg font-semibold text-[var(--color-text-primary)]">{{ title() }}</h1>
             @if (badge(); as b) {
@@ -241,6 +242,7 @@ const APP_VIEW: Partial<Record<AppKind, { icon: string; settingsLabel: string }>
   `,
 })
 export class AppDetailComponent {
+  protected readonly panelHistory = inject(PanelHistoryService);
   private readonly route = inject(ActivatedRoute);
   private readonly appsService = inject(StoreAppsService);
   private readonly toast = inject(ToastService);

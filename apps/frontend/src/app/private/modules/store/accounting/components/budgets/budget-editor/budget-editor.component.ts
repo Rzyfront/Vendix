@@ -18,6 +18,7 @@ import {
   SelectorOption,
   IconComponent} from '../../../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import { PanelHistoryService } from '../../../../../../../shared/services/panel-history.service';
 
 const MONTH_KEYS = [
   'month_01', 'month_02', 'month_03', 'month_04',
@@ -51,6 +52,7 @@ interface EditorLine {
   templateUrl: './budget-editor.component.html',
   styleUrls: ['./budget-editor.component.scss']})
 export class BudgetEditorComponent {
+  private readonly panelHistory = inject(PanelHistoryService);
   private destroyRef = inject(DestroyRef);
 private route = inject(ActivatedRoute);
   private router = inject(Router);
@@ -288,7 +290,7 @@ private loadBudget(): void {
   }
 
   goBack(): void {
-    this.router.navigate(['/store/accounting/budgets']);
+    this.panelHistory.back('/admin/accounting/budgets');
   }
 
   goToVariance(): void {

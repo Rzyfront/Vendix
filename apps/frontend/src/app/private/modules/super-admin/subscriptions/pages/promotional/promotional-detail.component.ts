@@ -1,5 +1,5 @@
 import { Component, DestroyRef, inject, signal } from '@angular/core';
-import { ActivatedRoute, Router, RouterModule } from '@angular/router';
+import { ActivatedRoute, RouterModule } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { HttpClient } from '@angular/common/http';
 import { DatePipe, JsonPipe } from '@angular/common';
@@ -10,6 +10,7 @@ import {
   BadgeComponent,
 } from '../../../../../../shared/components';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
+import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 
 @Component({
   selector: 'app-promotional-detail',
@@ -28,7 +29,7 @@ import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.p
       <button
         type="button"
         class="flex items-center gap-2 text-text-secondary hover:text-text-primary text-sm"
-        (click)="router.navigate(['/super-admin/subscriptions/promotional'])"
+        (click)="panelHistory.back('/super-admin/subscriptions/promotional')"
       >
         <app-icon name="arrow-left" [size]="18"></app-icon>
         <span>Volver</span>
@@ -101,7 +102,7 @@ import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.p
   `,
 })
 export class PromotionalDetailComponent {
-  readonly router = inject(Router);
+  protected readonly panelHistory = inject(PanelHistoryService);
   private route = inject(ActivatedRoute);
   private destroyRef = inject(DestroyRef);
   private http = inject(HttpClient);

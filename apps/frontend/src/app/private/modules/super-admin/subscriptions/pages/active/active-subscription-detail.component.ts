@@ -12,6 +12,7 @@ import {
 } from '../../../../../../shared/components';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
 import { ActivatePlanModalComponent } from '../../components/activate-plan-modal/activate-plan-modal.component';
+import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 
 @Component({
   selector: 'app-active-subscription-detail',
@@ -32,7 +33,7 @@ import { ActivatePlanModalComponent } from '../../components/activate-plan-modal
         <button
           type="button"
           class="flex items-center gap-2 text-text-secondary hover:text-text-primary text-sm"
-          (click)="router.navigate(['/super-admin/subscriptions/active'])"
+          (click)="panelHistory.back('/super-admin/subscriptions/active')"
         >
           <app-icon name="arrow-left" [size]="18"></app-icon>
           <span>Volver</span>
@@ -167,6 +168,7 @@ import { ActivatePlanModalComponent } from '../../components/activate-plan-modal
   `,
 })
 export class ActiveSubscriptionDetailComponent {
+  protected readonly panelHistory = inject(PanelHistoryService);
   readonly router = inject(Router);
   private route = inject(ActivatedRoute);
   private destroyRef = inject(DestroyRef);

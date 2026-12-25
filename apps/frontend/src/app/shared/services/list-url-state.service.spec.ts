@@ -52,7 +52,7 @@ describe('ListUrlStateService (QUI-1331)', () => {
   });
 
   const clickBack = async () => {
-    harness.routeNativeElement!.querySelector<HTMLElement>('app-sticky-header app-button')!.click();
+    harness.routeNativeElement!.querySelector<HTMLElement>('app-sticky-header app-button button')!.click();
     await harness.fixture.whenStable();
     return router.url;
   };
