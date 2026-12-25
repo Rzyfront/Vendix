@@ -56,6 +56,9 @@ const isNit = (value: string): boolean => {
   return /^\d{9}$/.test(digits) && (!dv || dv === computeNitDv(digits));
 };
 
+const isHolder = ({ name, tax_id }: WithheldBy): boolean =>
+  name.trim() !== '' && isNit(tax_id);
+
 const cents = (value: number): number => Math.round(value * 100);
 
 /**
@@ -395,6 +398,8 @@ export class ReconciliationAdjustmentsComponent {
   private readonly holders = signal<Readonly<Record<string, WithheldBy>>>({});
   /** Lo último escrito se ofrece en los demás abonos. */
   private readonly lastHolder = signal<WithheldBy>({ tax_id: '', name: '' });
+  /** Propuesta en la que se escribió. */
+  private lastHolderKey: string | null = null;
   private readonly excluded = signal<ReadonlySet<number>>(new Set());
   private readonly selected = signal<ReadonlySet<string>>(new Set());
   private readonly opened = signal<ReadonlySet<string>>(new Set());
@@ -462,8 +467,7 @@ export class ReconciliationAdjustmentsComponent {
           (proposal.parts
             ? left === 0 &&
               parts.every((part) => part.amount === 0 || part.account_id !== null) &&
-              (!withheld_by ||
-                (withheld_by.name.trim() !== '' && isNit(withheld_by.tax_id)))
+              (!withheld_by || isHolder(withheld_by))
             : account_id !== null) &&
           amount !== 0 &&
           (lines.length === 0 || lines.some((row) => row.included)),
@@ -501,10 +505,12 @@ export class ReconciliationAdjustmentsComponent {
   }
 
   toggle(key: string): void {
+    this.keepOffered(key);
     this.selected.update((current) => this.flip(current, key));
   }
 
   toggleAll(): void {
+    this.keepOffered();
     this.selected.set(
       this.allSelected()
         ? new Set()
@@ -532,6 +538,7 @@ export class ReconciliationAdjustmentsComponent {
       ...current,
       [`${key}|${concept}`]: value,
     }));
+    this.keepOffered(key);
   }
 
   setPartAccount(concept: string, account_id: number | null): void {
@@ -539,12 +546,28 @@ export class ReconciliationAdjustmentsComponent {
   }
 
   setWithheldBy(key: string, change: Partial<WithheldBy>): void {
+    // Lo que se escriba en este abono no cambia lo que ya muestran los demás.
+    if (this.lastHolderKey !== key) this.keepOffered();
+    this.lastHolderKey = key;
     const next = {
       ...(this.holders()[key] ?? this.lastHolder()),
       ...change,
     };
     this.holders.update((current) => ({ ...current, [key]: next }));
     this.lastHolder.set(next);
+  }
+
+  /** El que se ofreció completo queda como propio del abono que lo muestra. */
+  private keepOffered(key?: string): void {
+    const offered = this.lastHolder();
+    if (!isHolder(offered)) return;
+    const keys = this.cards()
+      .filter((card) => card.withheld_by && (key ?? card.proposal.key) === card.proposal.key)
+      .map((card) => card.proposal.key);
+    this.holders.update((current) => ({
+      ...Object.fromEntries(keys.map((item) => [item, offered])),
+      ...current,
+    }));
   }
 
   /** Solo cuando ya hay un número completo: no regaña mientras se escribe. */

@@ -755,6 +755,66 @@ describeDestructiveE2E('Cierre rápido de ruta contra Postgres real (QUI-1376)',
     expect(Number(route.cash_variance)).toBe(-2_000);
   });
 
+  /** Orden de 20.000 con abono de 2.000 en dos remisiones; de la segunda vuelve 1. */
+  const SHARED: NoteSeed[] = [
+    { order: 'a', lines: [[1, 10_000]], paid: 2_000 },
+    { order: 'a', lines: [[4, 2_500]], product: 1 },
+  ];
+
+  it('la planilla leída con IA deja lo mismo que el cierre rápido', async () => {
+    const read = await openRoute(SHARED);
+    const cash = { change_amount: 0, payment_method: 'cash' as const };
+    const settle = (second: number) =>
+      asStaff(read, () =>
+        routes.settleStopsAtomically(read.routeId, [
+          {
+            kind: 'settle',
+            stop_id: read.stopIds[0],
+            dto: { ...cash, result: 'delivered', collected_amount: 10_000 },
+          },
+          {
+            kind: 'settle',
+            stop_id: read.stopIds[1],
+            dto: {
+              ...cash,
+              result: 'partial',
+              collected_amount: second,
+              partial_collection_mode: 'delivered_only',
+              partial_items: [
+                {
+                  dispatch_note_item_id: read.itemIds[1][0],
+                  undelivered_quantity: 1,
+                  reason: 'rejected_by_customer',
+                  disposition: 'restock',
+                },
+              ],
+            },
+          },
+        ]),
+      );
+    // Quedan 8.000 y vuelven 2.500: cobrar los 7.500 completos es de más.
+    await expect(settle(7_500)).rejects.toMatchObject({
+      errorCode: 'DISPATCH_ROUTE_BATCH_INVALID',
+    });
+    await settle(5_500);
+    await drain();
+    await asStaff(read, () =>
+      routes.close(read.routeId, {
+        declared_cash: 15_500,
+        cash_register_session_id: read.sessionId,
+      }),
+    );
+    await drain();
+
+    const fast = await openRoute(SHARED);
+    const { preview } = await closeFast(fast, { 1: { action: 'deliver', back: [1] } });
+    await drain();
+    expect(preview.summary.expected_total).toBe(15_500);
+    expect(await snapshot(fast)).toEqual(await snapshot(read));
+    const route = await db.dispatch_routes.findUniqueOrThrow({ where: { id: read.routeId } });
+    expect([Number(route.total_to_collect), Number(route.cash_variance)]).toEqual([15_500, 0]);
+  });
+
   it('dos equipos a la vez: cierra uno y nada se duplica', async () => {
     const shop = await openRoute([
       { order: 'a', lines: [[2, 10_000]] },

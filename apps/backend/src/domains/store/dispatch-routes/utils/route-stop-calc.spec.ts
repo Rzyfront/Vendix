@@ -256,6 +256,65 @@ describe('computeRouteTotals + buildRouteReconciliation consistency', () => {
   });
 });
 
+/**
+ * QUI-1376 — como encargado de despacho, quiero que «Total a recaudar» reste el
+ * abono desde que armo la ruta, para que el conductor salga con el valor real.
+ */
+describe('computeRouteTotals descuenta el abono desde el principio', () => {
+  const note = (id: number, order_id: number, grand_total: number, remaining_balance: number) =>
+    [id, { id, order_id, grand_total, needs_collection: true, order: { remaining_balance } }] as const;
+  const totals = (...rows: ReturnType<typeof note>[]) => {
+    const notes = new Map(rows);
+    return computeRouteTotals(
+      buildStopsData(rows.map(([id]) => ({ dispatch_note_id: id })), notes),
+      notes,
+    ).total_to_collect;
+  };
+
+  it('orden de 595 con abono de 200: 395', () => {
+    expect(totals(note(1, 1, 595, 395))).toBe(395);
+  });
+
+  it('dos remisiones de la misma orden con abono: 990, no 1.190', () => {
+    expect(totals(note(1, 1, 595, 990), note(2, 1, 595, 990))).toBe(990);
+    // Otra orden no comparte ese saldo.
+    expect(totals(note(1, 1, 595, 990), note(2, 1, 595, 990), note(3, 2, 100, 100))).toBe(1090);
+  });
+
+  it('una remisión de solo una parte de la orden pide su propio valor', () => {
+    expect(totals(note(1, 1, 300, 990))).toBe(300);
+  });
+
+  it('agregar una parada cuenta lo ya liquidado una sola vez', () => {
+    const notes = new Map([note(1, 1, 595, 395), note(2, 1, 595, 395), note(3, 2, 100, 100)]);
+    const { total_to_collect } = computeRouteTotals(
+      buildStopsData([{ dispatch_note_id: 2 }], notes),
+      notes,
+      [
+        { dispatch_note_id: 1, is_prepaid: false, status: 'delivered', result: 'delivered', collected_amount: 595 },
+        { dispatch_note_id: 3, is_prepaid: false, status: 'released', result: 'released' },
+      ],
+    );
+    expect(total_to_collect).toBe(990);
+  });
+
+  it('el cuadre por parada reparte el mismo saldo', () => {
+    const stop = (dispatch_note_id: number) => ({
+      stop_sequence: dispatch_note_id,
+      dispatch_note_id,
+      is_prepaid: false,
+      result: null,
+      dispatch_note_grand_total: 595,
+      order_id: 1,
+      order_remaining_balance: 990,
+    });
+    const r = buildRouteReconciliation([stop(1), stop(2)], { is_closed: false });
+    expect(r.by_stop.map((s) => s.expected)).toEqual([595, 395]);
+    expect(r.total_to_collect).toBe(990);
+    expect(r.pending_collection).toBe(990);
+  });
+});
+
 describe('deriveStopIsPrepaid after a route collection', () => {
   const note = { grand_total: 10000, order: { remaining_balance: 0 } };
 
