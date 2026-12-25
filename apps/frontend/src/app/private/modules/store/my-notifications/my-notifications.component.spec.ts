@@ -1,9 +1,11 @@
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideHttpClient, HttpErrorResponse } from '@angular/common/http';
 import {
   HttpTestingController,
   provideHttpClientTesting,
 } from '@angular/common/http/testing';
+import { By } from '@angular/platform-browser';
 import { MyNotificationsComponent } from './my-notifications.component';
 import {
   MyNotificationsService,
@@ -11,7 +13,10 @@ import {
   describeTestError,
   describeTestResult,
 } from './my-notifications.service';
+import { MyWhatsappComponent } from './my-whatsapp.component';
 import { PushSubscriptionService } from '../../../../core/services/push-subscription.service';
+import { AuthFacade } from '../../../../core/store/auth/auth.facade';
+import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { environment } from '../../../../../environments/environment';
 
 const BASE = `${environment.apiUrl}/store/notifications`;
@@ -106,6 +111,7 @@ describe('MyNotificationsService', () => {
 });
 
 describe('MyNotificationsComponent', () => {
+  const user = signal<{ email_verified: boolean }>({ email_verified: true });
   let http: HttpTestingController;
 
   beforeEach(() => {
@@ -114,6 +120,8 @@ describe('MyNotificationsComponent', () => {
       providers: [
         provideHttpClient(),
         provideHttpClientTesting(),
+        { provide: AuthFacade, useValue: { user } },
+        { provide: CurrencyFormatService, useValue: { loadCurrency: () => undefined } },
         {
           provide: PushSubscriptionService,
           useValue: {
@@ -167,5 +175,46 @@ describe('MyNotificationsComponent', () => {
     expect(root.textContent).toContain('Tu tienda tiene apagados los correos de avisos.');
     expect(root.textContent).not.toContain('Configuración');
     expect(root.querySelector('a')).toBeNull();
+  });
+
+  it('dice «Verificado» solo si el correo lo está', async () => {
+    const fixture = TestBed.createComponent(MyNotificationsComponent);
+    fixture.detectChanges();
+    http.expectOne(`${BASE}/preferences`).flush({ success: true, data: PREFS });
+    fixture.detectChanges();
+    const card = () => fixture.nativeElement.querySelector('[aria-labelledby="email-notices"]').textContent;
+    expect(card()).toContain('Verificado');
+    user.set({ email_verified: false });
+    fixture.detectChanges();
+    expect(card()).not.toContain('Verificado');
+  });
+
+  it('WhatsApp tiene su tarjeta, y desde ella se conecta', () => {
+    const fixture = TestBed.createComponent(MyNotificationsComponent);
+    fixture.detectChanges();
+    const root: HTMLElement = fixture.nativeElement;
+    const card = () => root.querySelector('[aria-labelledby="whatsapp-notices"]');
+    const block = () => root.querySelector('app-my-whatsapp')!;
+    expect(card()).toBeNull();
+
+    const view = {
+      store: { available: true, enabled: true },
+      link: null,
+      pending: null,
+      consent: { version: 'v1', text: 'Autorizo a Vendix' },
+      notices: [],
+    };
+    const whatsapp = fixture.debugElement.query(By.directive(MyWhatsappComponent))
+      .componentInstance as MyWhatsappComponent;
+    whatsapp.view.set(view);
+    fixture.detectChanges();
+    expect(card()!.textContent).toContain('Conecta tu celular para recibir avisos.');
+    expect(block().classList).toContain('hidden');
+
+    Array.from(card()!.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Conectar')!.click();
+    fixture.detectChanges();
+    expect(block().classList).not.toContain('hidden');
+    expect(block().textContent).toContain('Autorizo a Vendix');
+    expect(card()!.querySelector('button')).toBeNull();
   });
 });

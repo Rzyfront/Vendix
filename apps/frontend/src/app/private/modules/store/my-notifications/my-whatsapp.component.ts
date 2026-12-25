@@ -54,7 +54,12 @@ export class MyWhatsappComponent {
     const store = this.view()?.store;
     return !!store && store.available && store.enabled;
   });
-  protected readonly visible = computed(() => this.storeOn() || !!this.view()?.link || !!this.view()?.pending);
+  readonly visible = computed(() => this.storeOn() || !!this.view()?.link || !!this.view()?.pending);
+  /** Nothing started: the card of «Notificaciones» offers to connect. */
+  readonly unconnected = computed(() => {
+    const view = this.view();
+    return !!view && !view.link && !view.pending && !this.code() && !this.asking();
+  });
   protected readonly quiet = computed(() => this.view()?.link?.quiet_hours ?? null);
   protected readonly shownHours = computed(
     () => this.hours() ?? { start: this.quiet()?.start ?? '', end: this.quiet()?.end ?? '' },

@@ -15,6 +15,7 @@ import { AlertBannerComponent } from '../../../../shared/components/alert-banner
 import { IconComponent } from '../../../../shared/components/icon/icon.component';
 import { ToastService } from '../../../../shared/components/toast/toast.service';
 import { PushSubscriptionService } from '../../../../core/services/push-subscription.service';
+import { AuthFacade } from '../../../../core/store/auth/auth.facade';
 import { MyWhatsappComponent } from './my-whatsapp.component';
 import {
   MyNotificationsService,
@@ -43,7 +44,21 @@ export class MyNotificationsComponent implements OnInit {
   private readonly toast = inject(ToastService);
   readonly push = inject(PushSubscriptionService);
 
-  private readonly whatsapp = viewChild(MyWhatsappComponent);
+  private readonly authFacade = inject(AuthFacade);
+
+  protected readonly whatsapp = viewChild(MyWhatsappComponent);
+  protected readonly whatsappVisible = computed(() => this.whatsapp()?.visible() ?? false);
+  protected readonly whatsappStatus = computed(() => {
+    const whatsapp = this.whatsapp();
+    const link = whatsapp?.view()?.link;
+    if (link) return `Conectado al celular terminado en ${link.phone_ending}.`;
+    return whatsapp?.unconnected()
+      ? 'Conecta tu celular para recibir avisos.'
+      : 'Termina de conectar tu celular aquí abajo.';
+  });
+  protected readonly emailVerified = computed(
+    () => !!this.userEmail() && this.authFacade.user()?.email_verified === true,
+  );
 
   readonly loading = signal(true);
   readonly loadFailed = signal(false);

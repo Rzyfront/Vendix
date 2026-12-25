@@ -1,6 +1,6 @@
 <!-- «Mi perfil › Notificaciones»: the page gives the title. -->
 <div class="space-y-4">
-  <div class="grid items-stretch gap-3 md:grid-cols-2">
+  <div class="grid items-stretch gap-3 md:grid-cols-2" [class]="whatsappVisible() ? 'lg:grid-cols-3' : ''">
     <section
       class="flex flex-col gap-3 rounded-2xl border border-border bg-surface p-4 shadow-sm"
       aria-labelledby="device-notices"
@@ -32,6 +32,9 @@
       </h2>
       @if (!loading() && !loadFailed()) {
         <p class="break-words text-sm text-text-secondary">{{ userEmail() ?? 'Tu usuario no tiene correo.' }}</p>
+        @if (emailVerified()) {
+          <p class="text-sm font-semibold text-primary-on-tint">Verificado</p>
+        }
         @if (!storeEmailEnabled()) {
           <p class="text-sm font-medium text-warning" role="status">
             Tu tienda tiene apagados los correos de avisos.
@@ -39,13 +42,30 @@
         }
       }
     </section>
+
+    @if (whatsappVisible()) {
+      <section
+        class="flex flex-col gap-3 rounded-2xl border border-border bg-surface p-4 shadow-sm"
+        aria-labelledby="whatsapp-notices"
+      >
+        <h2 id="whatsapp-notices" class="flex items-center gap-2 text-sm font-semibold text-text-primary">
+          <app-icon class="text-primary-on-tint" name="message-circle" [size]="18" />
+          WhatsApp
+        </h2>
+        <p class="text-sm text-text-secondary">{{ whatsappStatus() }}</p>
+        @if (whatsapp()?.unconnected()) {
+          <app-button size="sm" variant="primary" (clicked)="whatsapp()?.ask()">Conectar</app-button>
+        }
+      </section>
+    }
   </div>
 
   <app-button variant="outline" size="sm" [loading]="testing()" (clicked)="sendTest()">
     Enviarme una prueba
   </app-button>
 
-  <app-my-whatsapp />
+  <!-- Its steps and settings; before connecting, the card above is enough. -->
+  <app-my-whatsapp [class.hidden]="whatsapp()?.unconnected()" />
 
   @if (loading()) {
     <p class="text-sm text-text-secondary">
