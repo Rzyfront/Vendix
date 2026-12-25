@@ -13,7 +13,7 @@ import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import { BadgeComponent } from '../../../../../shared/components/badge/badge.component';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { SpinnerComponent } from '../../../../../shared/components/spinner/spinner.component';
-import { clock, longDay } from '../attendance-format';
+import { STATUS_BADGE, clock, longDay, resultText } from '../attendance-format';
 import type { AttendanceLive, AttendanceRow } from '../attendance.models';
 import { AttendanceApiService } from '../services/attendance-api.service';
 
@@ -66,10 +66,18 @@ const REFRESH_MS = 60_000;
                       @if (times(row); as text) {
                         <span class="block text-xs text-text-secondary">{{ text }}</span>
                       }
+                      @if (row.unscored_note) {
+                        <span class="block text-xs text-text-secondary">{{
+                          row.unscored_note
+                        }}</span>
+                      }
                     </span>
-                    @if (row.late_minutes > 0) {
-                      <app-badge variant="warning" size="xs"
-                        >{{ row.late_minutes }} min tarde</app-badge
+                    @if (row.check_in_at) {
+                      <app-badge
+                        class="shrink-0 whitespace-nowrap"
+                        [variant]="badge[row.status]"
+                        size="xs"
+                        >{{ resultText(row) }}</app-badge
                       >
                     }
                   </button>
@@ -97,6 +105,8 @@ export class AttendanceLiveComponent {
 
   readonly picked = output<AttendanceRow>();
 
+  protected readonly badge = STATUS_BADGE;
+  protected readonly resultText = resultText;
   protected readonly live = signal<AttendanceLive | null>(null);
   protected readonly loading = signal(false);
   protected readonly error = signal('');

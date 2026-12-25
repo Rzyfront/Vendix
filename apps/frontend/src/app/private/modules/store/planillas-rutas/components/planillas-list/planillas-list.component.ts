@@ -38,7 +38,8 @@ import {
   lastPageIfEmptied,
   urlOneOf,
 } from '../../../../../../shared/services/list-url-state.service';
-import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
+import { STORE_TIMEZONE } from '../../../../../../shared/services/store-timezone.token';
+import { formatStoreDate } from '../../../../../../shared/utils/date.util';
 import {
   DispatchRoute,
   DispatchRouteStatus,
@@ -223,6 +224,8 @@ export class PlanillasListComponent implements OnInit {
   private readonly currencyService = inject(CurrencyFormatService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly listUrl = inject(ListUrlStateService);
+  /** Fecha de la ruta en el día de la tienda; las guardadas solo con el día no se corren. */
+  private readonly storeTimezone = inject(STORE_TIMEZONE);
 
   /** QUI-1124: rutas pendientes de cierre según `GET stats` (lo pasa el padre). */
   readonly pendingCloseCount = input<number>(0);
@@ -343,7 +346,7 @@ export class PlanillasListComponent implements OnInit {
       label: 'Fecha',
       sortable: true,
       priority: 2,
-      transform: (value: string) => (value ? formatDateOnlyUTC(value) : '—'),
+      transform: (value: string) => (value ? formatStoreDate(value, this.storeTimezone() ?? 'America/Bogota') : '—'),
     },
   ];
 
@@ -402,7 +405,7 @@ export class PlanillasListComponent implements OnInit {
       {
         key: 'planned_date',
         label: 'Fecha',
-        transform: (val: any) => (val ? formatDateOnlyUTC(val) : '—'),
+        transform: (val: any) => (val ? formatStoreDate(val, this.storeTimezone() ?? 'America/Bogota') : '—'),
       },
     ],
   };

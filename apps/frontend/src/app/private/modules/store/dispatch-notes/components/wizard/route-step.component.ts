@@ -18,7 +18,8 @@ import {
   StoreUserSelectComponent,
   TextareaComponent,
 } from '../../../../../../shared/components';
-import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
+import { STORE_TIMEZONE } from '../../../../../../shared/services/store-timezone.token';
+import { formatStoreDate } from '../../../../../../shared/utils/date.util';
 
 import { WizardStepSectionComponent } from './wizard-step-section.component';
 import { PlanillasRutasService } from '../../../planillas-rutas/services/planillas-rutas.service';
@@ -319,6 +320,7 @@ export class RouteStepComponent {
   readonly wizardService = inject(DispatchNoteWizardService);
   private readonly planillasService = inject(PlanillasRutasService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly storeTimezone = inject(STORE_TIMEZONE);
 
   readonly modeOptions: Array<{
     value: WizardRouteMode;
@@ -434,10 +436,10 @@ export class RouteStepComponent {
     return route.status === 'in_transit' ? IN_TRANSIT_ROUTE_REASON : CLOSED_ROUTE_REASON;
   }
 
-  /** Secondary line: planned date (date-only, UTC-safe) · driver · plate. */
+  /** Secondary line: planned date (store day) · driver · plate. */
   routeMeta(route: DispatchRoute): string {
     const parts: string[] = [];
-    if (route.planned_date) parts.push(formatDateOnlyUTC(route.planned_date));
+    if (route.planned_date) parts.push(formatStoreDate(route.planned_date, this.storeTimezone() ?? 'America/Bogota'));
     const driver =
       [route.driver_user?.first_name, route.driver_user?.last_name].filter(Boolean).join(' ') ||
       route.external_driver_name?.trim() ||
