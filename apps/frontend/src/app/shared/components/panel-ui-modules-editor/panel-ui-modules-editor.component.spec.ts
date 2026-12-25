@@ -226,6 +226,26 @@ describe('PanelUiModulesEditorComponent (QUI-1392)', () => {
     expect(orders.at(-1)!.keys.slice(0, 2)).toEqual(['payments', 'orders_sales']);
   });
 
+  it('mover una tarjeta se anuncia sin dejar texto a la vista ni correr la página', async () => {
+    await setup({ order: resolvePanelOrder(null, null) });
+    const announcer = TestBed.inject(LiveAnnouncer);
+    const live = document.querySelector<HTMLElement>('.cdk-live-announcer-element')!;
+    const height = document.documentElement.scrollHeight;
+    const list = fixture.debugElement.query(By.directive(CdkDropList));
+    const announced = spyOn(announcer, 'announce').and.callThrough();
+    list.triggerEventHandler('cdkDropListDropped', { previousIndex: 1, currentIndex: 0 } as CdkDragDrop<unknown>);
+    await announced.calls.mostRecent().returnValue;
+
+    expect(live.textContent).toBe(`Punto de Venta, posición 1 de ${names().length}`);
+    expect(live.getAttribute('aria-live')).toBe('polite');
+    // Hidden from sight only: `display` or `visibility` would silence the screen reader.
+    const style = getComputedStyle(live);
+    expect([style.display, style.visibility]).toEqual(['block', 'visible']);
+    expect([style.position, style.overflow, style.clip]).toEqual(['absolute', 'hidden', 'rect(0px, 0px, 0px, 0px)']);
+    expect([live.offsetWidth, live.offsetHeight]).toEqual([1, 1]);
+    expect(document.documentElement.scrollHeight).toBe(height);
+  });
+
   it('las organizaciones usan las mismas tarjetas', async () => {
     await setup({ appType: 'ORG_ADMIN', value: { stores: false } });
     expect(names().length).toBe(APP_MODULES.ORG_ADMIN.length);
