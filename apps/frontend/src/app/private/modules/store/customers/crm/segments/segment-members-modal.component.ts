@@ -9,7 +9,10 @@ import {
   ToastService,
 } from '../../../../../../shared/components';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
+import { injectImportEntry } from '../../../../../../shared/services/import-entry';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import { ImportButtonComponent } from '../../../settings/imports/components/import-button/import-button.component';
+import { ImportModuleNoticeComponent } from '../../../settings/imports/components/import-module-notice/import-module-notice.component';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
 import {
   CrmSegment,
@@ -33,6 +36,8 @@ const PAGE_SIZE = 25;
     ButtonComponent,
     CurrencyPipe,
     IconComponent,
+    ImportButtonComponent,
+    ImportModuleNoticeComponent,
     ModalComponent,
     SegmentAddCustomersModalComponent,
     SpinnerComponent,
@@ -53,6 +58,11 @@ const PAGE_SIZE = 25;
       @if (isOpen()) {
         <div class="flex flex-col gap-4">
           @if (canAddByHand()) {
+            <app-import-module-notice
+              target="crm_segment_members"
+              [canImport]="importEntry.visible()"
+              (launch)="openImporter()"
+            />
             <div class="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border p-3">
               <div class="min-w-0">
                 <p class="text-sm font-medium text-text-primary">Buscar y elegir clientes</p>
@@ -71,10 +81,15 @@ const PAGE_SIZE = 25;
                     Excel (.xlsx) o CSV con correos, números de documento o celulares de tus clientes.
                   </p>
                 </div>
-                <app-button variant="outline" size="sm" [loading]="importing()" (clicked)="fileInput.click()">
-                  <app-icon name="upload" [size]="14" slot="icon"></app-icon>
-                  Importar archivo
-                </app-button>
+                <div class="flex flex-wrap items-center gap-2">
+                  @if (importEntry.visible()) {
+                    <app-import-button (launch)="openImporter()" />
+                  }
+                  <app-button variant="outline" size="sm" [loading]="importing()" (clicked)="fileInput.click()">
+                    <app-icon name="file-spreadsheet" [size]="14" slot="icon"></app-icon>
+                    Carga con plantilla
+                  </app-button>
+                </div>
                 <input
                   #fileInput
                   type="file"
@@ -184,6 +199,8 @@ const PAGE_SIZE = 25;
 export class SegmentMembersModalComponent {
   private readonly api = inject(CrmSegmentsService);
   private readonly toast = inject(ToastService);
+  /** «Importar» (importador); el archivo de siempre es «Carga con plantilla» (D4, D11). */
+  protected readonly importEntry = injectImportEntry('crm_segment_members');
 
   readonly isOpen = model(false);
   readonly segment = input<CrmSegment | null>(null);
@@ -239,6 +256,12 @@ export class SegmentMembersModalComponent {
     } finally {
       if (request === this.request) this.loading.set(false);
     }
+  }
+
+  /** The importer is another screen: this modal does not stay open over it. */
+  protected openImporter(): void {
+    this.isOpen.set(false);
+    this.importEntry.open();
   }
 
   async onAdded(added: number): Promise<void> {

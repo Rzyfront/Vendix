@@ -11,11 +11,17 @@
       (termChange)="onSearchChange($event)"
       [filters]="filterConfigs"
       [filterValues]="filterValues()"
-      [actions]="dropdownActions"
+      [actions]="dropdownActions()"
       [isLoading]="loading()"
       (filterChange)="onFilterChange($event)"
       (clearAllFilters)="onClearFilters()"
       (actionClick)="onActionClick($event)"
+    />
+
+    <app-import-module-notice
+      target="expenses"
+      [canImport]="importEntry.visible()"
+      (launch)="importEntry.open()"
     />
 
     <!-- Loading State -->

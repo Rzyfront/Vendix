@@ -23,8 +23,10 @@ import { OptionsDropdownComponent } from '../../../../../../shared/components/op
 import { DropdownAction } from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 import { BadgeComponent } from '../../../../../../shared/components/badge/badge.component';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
+import { IMPORT_MENU_ACTION, injectImportEntry } from '../../../../../../shared/services/import-entry';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 
+import { ImportModuleNoticeComponent } from '../../../settings/imports/components/import-module-notice/import-module-notice.component';
 import { PopCartService } from '../services/pop-cart.service';
 import { ProductsService } from '../../../products/services/products.service';
 import {
@@ -50,6 +52,7 @@ import {
     BadgeComponent,
     PopBulkDataModalComponent,
     PopProductConfigModalComponent,
+    ImportModuleNoticeComponent,
   ],
   schemas: [NO_ERRORS_SCHEMA],
   template: `
@@ -81,7 +84,7 @@ import {
             />
 
             <app-options-dropdown
-              [actions]="dropdownActions"
+              [actions]="dropdownActions()"
               triggerIcon="package-plus"
               triggerLabel="Opciones"
               title="Opciones"
@@ -101,7 +104,7 @@ import {
           />
 
           <app-options-dropdown
-            [actions]="dropdownActions"
+            [actions]="dropdownActions()"
             triggerIcon="package-plus"
             triggerLabel="Opciones"
             title="Opciones"
@@ -109,6 +112,13 @@ import {
           ></app-options-dropdown>
         </div>
       </div>
+
+      <app-import-module-notice
+        target="document_lines"
+        class="block flex-none"
+        [canImport]="importEntry.visible()"
+        (launch)="importEntry.open()"
+      />
 
       <!-- Products Content -->
       <div class="flex-1 overflow-y-auto p-6">
@@ -314,8 +324,11 @@ export class PopProductSelectionComponent {
   configModalOpen = signal(false);
   configModalProduct = signal<any>(null);
 
+  /** «Importar» (importador); la carga masiva de siempre es «Carga con plantilla» (D4, D11). */
+  protected readonly importEntry = injectImportEntry('document_lines', 'store:orders:purchase_orders:create');
+
   // Dropdown actions configuration
-  dropdownActions: DropdownAction[] = [
+  readonly dropdownActions = computed<DropdownAction[]>(() => [
     {
       label: 'Escanear factura',
       icon: 'scan-line',
@@ -328,13 +341,14 @@ export class PopProductSelectionComponent {
       action: 'new-product',
       variant: 'outline',
     },
+    ...(this.importEntry.visible() ? [IMPORT_MENU_ACTION] : []),
     {
-      label: 'Carga masiva',
-      icon: 'upload-cloud',
+      label: 'Carga con plantilla',
+      icon: 'file-spreadsheet',
       action: 'bulk-import',
       variant: 'outline',
     },
-  ];
+  ]);
 
   readonly productSelected = output<any>();
   readonly requestManualAdd = output<void>();
@@ -577,6 +591,9 @@ export class PopProductSelectionComponent {
         break;
       case 'bulk-import':
         this.bulkModalOpen.set(true);
+        break;
+      case IMPORT_MENU_ACTION.action:
+        this.importEntry.open();
         break;
     }
   }
