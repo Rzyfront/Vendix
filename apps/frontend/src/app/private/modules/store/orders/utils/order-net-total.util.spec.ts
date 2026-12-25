@@ -1,4 +1,4 @@
-import { orderNetTotal, orderSoldTotal } from './order-net-total.util';
+import { orderNetTotal, orderSoldTotal, refundedStillOwed } from './order-net-total.util';
 
 describe('orderNetTotal', () => {
   const refund = (amount: number, items: [number, string | null][], state = 'completed'): any => ({
@@ -61,11 +61,19 @@ describe('orderNetTotal', () => {
     expect(orderNetTotal(100, [refund(30, [[30, null]], 'pending_approval')])).toBe(100);
   });
 
-  it('QUI-1397 — dinero devuelto como descuento ya salió del total; el que se sigue debiendo se resta', () => {
+  it('QUI-1397 — dinero devuelto como descuento ya salió del total; sin elegir se resta como siempre', () => {
     const money = (amount: number, order_discount_amount: number): any => ({
       state: 'completed', amount, order_discount_amount, refund_items: [],
     });
     expect(orderNetTotal(80, [money(20, 20)])).toBe(80);
     expect(orderNetTotal(100, [money(20, 0)])).toBe(80);
+  });
+
+  it('QUI-1397 — lo que el cliente sigue debiendo no baja el neto; si el pedido se cancela, sí', () => {
+    const owed: any = { state: 'completed', amount: 20, order_effect: 'owed', order_discount_amount: 0, refund_items: [] };
+    expect(orderNetTotal(100, [owed], 'finished')).toBe(100);
+    expect(refundedStillOwed([owed, { ...owed, state: 'processing' }], 'finished')).toBe(20);
+    expect(orderNetTotal(100, [owed, refund(80, [[80, null]])], 'cancelled')).toBe(0);
+    expect(refundedStillOwed([owed], 'cancelled')).toBe(0);
   });
 });

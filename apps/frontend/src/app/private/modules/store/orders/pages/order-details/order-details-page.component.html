@@ -3661,12 +3661,20 @@
                    vendido (`soldTotal`) arriba; Reembolsado y Neto
                    derivados de refunds `completed`. -->
               @if (totalRefunded() > 0) {
-                <div class="flex justify-between items-center text-sm">
-                  <span class="text-text-secondary">Reembolsado</span>
-                  <span class="font-semibold text-orange-600"
-                    >-{{ totalRefunded() | currency }}</span
-                  >
-                </div>
+                @if (refundedOffSale() > 0) {
+                  <div class="flex justify-between items-center text-sm">
+                    <span class="text-text-secondary">Reembolsado</span>
+                    <span class="font-semibold text-orange-600"
+                      >-{{ refundedOffSale() | currency }}</span
+                    >
+                  </div>
+                }
+                @if (refundedOwed() > 0) {
+                  <div class="flex justify-between items-center text-sm" data-testid="refunded-owed">
+                    <span class="text-text-secondary">Devuelto y quedó debiendo</span>
+                    <span class="font-semibold text-gray-900">{{ refundedOwed() | currency }}</span>
+                  </div>
+                }
                 <div class="flex justify-between items-center">
                   <span class="text-base font-bold text-gray-900">Neto</span>
                   <span

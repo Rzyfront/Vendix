@@ -1315,6 +1315,27 @@ describe('OrdersService', () => {
       expect(result.data.map((o) => o.completed_refund_amount)).toEqual([30, 100, 50, 33]);
     });
 
+    it('QUI-1397: lo que el cliente sigue debiendo no baja el neto; al cancelar el pedido, sí', async () => {
+      const money = (amount: number, order_effect: string | null, order_discount_amount = 0) => ({
+        state: 'completed', amount: new Prisma.Decimal(amount), order_effect, order_discount_amount, refund_items: [],
+      });
+      const orders = [
+        { state: 'finished', grand_total: 100000, refunds: [money(20000, 'owed')] },
+        { state: 'finished', grand_total: 80000, refunds: [money(20000, 'discount', 20000)] },
+        { state: 'finished', grand_total: 90000, refunds: [money(20000, 'owed'), money(10000, 'discount', 10000)] },
+        { state: 'finished', grand_total: 100000, refunds: [money(20000, null)] }, // sin elegir: como siempre
+        { state: 'cancelled', grand_total: 100000, refunds: [money(20000, 'owed'), money(80000, null)] },
+      ].map((order, id) => ({ id, order_items: [], payments: [], ...order }));
+      mockPrismaService.orders.findMany.mockResolvedValueOnce(orders);
+      mockPrismaService.orders.count.mockResolvedValueOnce(orders.length);
+
+      const result = await service.findAll({} as any);
+
+      expect(result.data.map((o) => o.net_total)).toEqual([100000, 80000, 90000, 80000, 0]);
+      expect(result.data.map((o) => o.is_partially_refunded)).toEqual([false, true, true, true, false]);
+      expect(result.data.map((o) => o.completed_refund_amount)).toEqual([20000, 20000, 30000, 20000, 100000]);
+    });
+
     it('R10 cataloga también métodos históricos sin exponer configuración sensible', async () => {
       const methods = [{ id: 17, state: 'disabled', display_name: 'Transferencia anterior',
         system_payment_method: { display_name: 'Transferencia' } }];
@@ -4214,7 +4235,15 @@ describe('OrdersService', () => {
       });
       expect(t.refunds.findMany).toHaveBeenCalledWith({
         where: { order_id: 500, state: 'completed' },
-        select: { amount: true },
+        select: { amount: true, order_discount_amount: true },
+      });
+    });
+
+    it('QUI-1397: con dinero devuelto que quedó como descuento no se editan los productos', async () => {
+      const t = tx(['100.00']);
+      t.refunds.findMany.mockResolvedValue([{ amount: '20.00', order_discount_amount: '20.00' }]);
+      await expect(call(t, 100)).rejects.toMatchObject({
+        errorCode: ErrorCodes.ORD_EDIT_NOT_ALLOWED_001.code,
       });
     });
 

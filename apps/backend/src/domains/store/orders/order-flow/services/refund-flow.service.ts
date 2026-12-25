@@ -106,6 +106,7 @@ import {
   applyOrderEffect,
   closesWholeSale,
   readReturnedMoneyOrder,
+  surplusReturned,
 } from '../../shared/returned-money.util';
 import { knownWompiTransactionId, lacksGatewayTransactionId } from '../../../payments/utils/wompi-transaction-id.util';
 import {
@@ -5208,7 +5209,9 @@ export class RefundFlowService {
           ? await readReturnedMoneyOrder(tx, orderId)
           : null;
         isFullRefund = chosen
-          ? refund.order_effect === 'discount' && closesWholeSale(chosen, toCents(refund.amount))
+          ? refund.order_effect === 'discount' &&
+            // El sobrante de un abono nunca pagó la venta: no la cierra.
+            closesWholeSale(chosen, toCents(refund.amount) - surplusReturned(chosen, refund))
           : !returnsEarlierCharge && prior
           .reduce(
             (acc, row) => acc.plus(new Prisma.Decimal((row.amount as any) ?? 0)),

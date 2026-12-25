@@ -34,6 +34,7 @@ import {
   closesWholeSale,
   forgiveReturnedMoney,
   hasChargeInProgress,
+  hasOpenTable,
   orderEffectData,
   previewOrderEffects,
   readReturnedMoneyOrder,
@@ -289,6 +290,7 @@ export class ReturnedMoneyService {
 
   private debtBlock(sale: ReturnedMoneyOrder, debt: { cents: number; paid_again: boolean }) {
     if (sale.active_financial_split_id != null) return ErrorCodes.REF_ORDER_EFFECT_SPLIT_001;
+    if (hasOpenTable(sale)) return ErrorCodes.REF_ORDER_EFFECT_TABLE_001;
     if (debt.paid_again) return ErrorCodes.REF_ORDER_EFFECT_PAID_001;
     if (hasChargeInProgress(sale, debt.cents)) return ErrorCodes.REF_ORDER_EFFECT_CHARGING_001;
     return null;
