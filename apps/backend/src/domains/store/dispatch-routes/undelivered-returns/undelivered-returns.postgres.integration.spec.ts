@@ -767,11 +767,12 @@ describeDestructiveE2E('Entregas parciales facturadas contra Postgres real (QUI-
         ...over,
       }),
     );
-  const fromDelivery = (s: Sale, returnId = s.returnId) =>
+  const fromDelivery = (s: Sale, over: Record<string, unknown> = {}) =>
     asStaff(s, () =>
       creditNotes.createCreditNote({
         related_invoice_id: s.invoiceId,
-        return_dispatch_note_id: returnId,
+        return_dispatch_note_id: s.returnId,
+        ...over,
       }),
     );
   /** Otra entrega parcial de la misma orden. */
@@ -1453,17 +1454,20 @@ describeDestructiveE2E('Entregas parciales facturadas contra Postgres real (QUI-
       await accept(s, first.id);
       // La nota baja solo su unidad; la reembolsada no baja la deuda.
       if (credit) expect((await debt(s)).order).toBe(176);
-      // Queda la nota de la reembolsada, que no mueve más dinero.
+      // Queda la nota de la reembolsada: no baja la deuda. De contado, lo que se ve
+      // por devolver es lo de la unidad que ya tiene nota.
       expect(await list(s)).toMatchObject([
         {
           status: 'pending',
           items: [{ quantity: 1 }],
           total_amount: 119,
           debt_reduction: 0,
-          refund_due: 0,
+          refund_due: credit ? 0 : 119,
         },
       ]);
-      const last = await fromDelivery(s);
+      const last = await fromDelivery(s, {
+        refund_answers: [{ refund_id: refund.id, is_included: true }],
+      });
       await accept(s, last.id);
       if (credit) expect((await debt(s)).order).toBe(176);
       const shown = await list(s);
@@ -1484,7 +1488,10 @@ describeDestructiveE2E('Entregas parciales facturadas contra Postgres real (QUI-
       expect(await list(s)).toMatchObject([
         { status: 'pending', items: [{ quantity: 2 }], total_amount: 238, debt_reduction: 119 },
       ]);
-      await accept(s, (await fromDelivery(s)).id);
+      const both = await fromDelivery(s, {
+        refund_answers: [{ refund_id: refund.id, is_included: true }],
+      });
+      await accept(s, both.id);
       expect((await debt(s)).order).toBe(176);
       expect(await list(s)).toEqual([]);
     });
@@ -1498,13 +1505,9 @@ describeDestructiveE2E('Entregas parciales facturadas contra Postgres real (QUI-
       });
       await replace(s);
       await voidNote(first.id);
-      const own = await asStaff(s, () =>
-        creditNotes.createCreditNote({
-          related_invoice_id: s.invoiceId,
-          return_dispatch_note_id: s.returnId,
-          refund_answers: [{ refund_id: refund.id, is_included: true }],
-        }),
-      );
+      const own = await fromDelivery(s, {
+        refund_answers: [{ refund_id: refund.id, is_included: true }],
+      });
       expect(Number(own.total_amount)).toBe(238);
       await accept(s, own.id);
       expect((await debt(s)).order).toBe(176);
