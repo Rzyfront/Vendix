@@ -832,10 +832,16 @@ describe('TableFloorMapComponent información y movimiento', () => {
   });
 
   describe('buscador (QUI-1390)', () => {
-    let frames: FrameRequestCallback[];
+    let frames: Map<number, FrameRequestCallback>;
     let time: number;
+    /** Cuadros de 16 ms; Angular también pide los suyos. */
     const run = (count: number) => {
-      for (let i = 0; i < count && frames.length; i++) frames.shift()!((time += 16));
+      for (let i = 0; i < count; i++) {
+        const due = [...frames.values()];
+        frames.clear();
+        time += 16;
+        due.forEach((frame) => frame(time));
+      }
       fixture.detectChanges();
     };
     const field = () => fixture.nativeElement.querySelector('app-table-floor-search input') as HTMLInputElement;
@@ -864,10 +870,14 @@ describe('TableFloorMapComponent información y movimiento', () => {
       Array.from({ length: count }, (_, i) => table(i + 1, (i % 10) * 174, Math.floor(i / 10) * 140));
 
     beforeEach(() => {
-      frames = [];
+      let nextId = 1;
+      frames = new Map();
       time = performance.now();
-      spyOn(window, 'requestAnimationFrame').and.callFake((cb) => frames.push(cb));
-      spyOn(window, 'cancelAnimationFrame').and.callFake(() => { frames = []; });
+      spyOn(window, 'requestAnimationFrame').and.callFake((cb) => {
+        frames.set(nextId, cb);
+        return nextId++;
+      });
+      spyOn(window, 'cancelAnimationFrame').and.callFake((id) => { frames.delete(id); });
     });
 
     it('«12» viaja a la Mesa 12, la resalta y deja la 112 y la 120 en la lista', () => {
@@ -883,7 +893,6 @@ describe('TableFloorMapComponent información y movimiento', () => {
       fixture.detectChanges();
       expect(focused()).toEqual(['12']);
       run(60);
-      expect(frames.length).toBe(0);
       expect(map().isMoving()).toBeFalse();
       expect(map().zoom()).toBeGreaterThanOrEqual(0.6);
       const { x, box, area } = centerOf(12);

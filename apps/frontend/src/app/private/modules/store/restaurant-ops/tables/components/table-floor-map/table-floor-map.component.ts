@@ -360,12 +360,14 @@ export class TableFloorMapComponent {
     afterNextRender(() => {
       const onResize = (): void => this.onVisibleAreaChange();
       // El teclado del celular solo encoge o desliza `visualViewport`.
-      const targets = [window.visualViewport, window].filter((target) => !!target);
-      targets.forEach((target) => target.addEventListener('resize', onResize));
-      window.visualViewport?.addEventListener('scroll', onResize);
+      const screen = window.visualViewport;
+      window.addEventListener('resize', onResize);
+      screen?.addEventListener('resize', onResize);
+      screen?.addEventListener('scroll', onResize);
       this.destroyRef.onDestroy(() => {
-        targets.forEach((target) => target.removeEventListener('resize', onResize));
-        window.visualViewport?.removeEventListener('scroll', onResize);
+        window.removeEventListener('resize', onResize);
+        screen?.removeEventListener('resize', onResize);
+        screen?.removeEventListener('scroll', onResize);
       });
     });
 

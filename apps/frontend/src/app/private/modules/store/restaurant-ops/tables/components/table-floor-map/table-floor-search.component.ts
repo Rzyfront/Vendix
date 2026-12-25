@@ -20,7 +20,8 @@ export interface FloorFocusRequest {
 }
 
 interface SearchRow extends FloorSearchItem {
-  person: string | null;
+  /** «En cocina · Cumpleaños Sofía» */
+  detail: string;
 }
 
 /** Con una ventana o un menú abierto, Escape es de ellos. */
@@ -66,7 +67,10 @@ export class TableFloorSearchComponent {
 
   private readonly result = computed(() => searchFloorTables(this.items(), this.term()));
   readonly rows = computed<SearchRow[]>(() =>
-    this.result().hits.map((item) => ({ ...item, person: searchPersonOf(item, this.term()) })),
+    this.result().hits.map((item) => ({
+      ...item,
+      detail: [item.status, searchPersonOf(item, this.term())].filter(Boolean).join(' · '),
+    })),
   );
 
   /** Fila elegida con las flechas; `null` = la mesa enfocada o la primera. */
