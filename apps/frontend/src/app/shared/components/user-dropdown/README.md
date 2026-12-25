@@ -6,6 +6,8 @@ Dropdown de usuario con cuatro opciones: «Mi perfil», «Pantalla completa», �
 
 Única excepción, pedida por Rafael (QUI-1229): la fila **«Tamaño»** con botones − / + y el nombre del nivel. Es un atajo de la misma preferencia de Mi perfil → Apariencia (`preferences.ui_scale`, ver `UiScaleService`): cambia al instante, no cierra el menú y guarda en la cuenta (sin aviso) 400 ms después del último toque; si el guardado falla, vuelve al nivel anterior. − se deshabilita en «Más pequeño» y + en «Grande».
 
+Un módulo del panel puede poner **una** opción debajo de «Mi perfil» con `UserMenuShortcutService` (`user-menu-shortcut.service.ts`), sin que el menú lo importe: publica texto, ícono y acción en `shortcut` y lo deja en `null` al irse. Con `pending`, la foto muestra un punto azul abajo (el naranja de arriba es de módulos nuevos) y el botón lo anuncia. Hoy solo lo usa la asistencia de la tienda (`attendance-host.component.ts`), por pedido de Rafael: se quitó de la cabecera.
+
 ## Uso
 
 ```html
@@ -27,5 +29,5 @@ Dropdown de usuario con cuatro opciones: «Mi perfil», «Pantalla completa», �
 - Refresca `default_panel_ui` desde la API al abrir para detectar modulos nuevos
 - Menu de opciones con `condition` dinamico (solo muestra "Pantalla completa" o "Salir de pantalla completa" segun estado)
 - Cambio de entorno via `EnvironmentSwitchService.performEnvironmentSwitch('ORG_ADMIN'|'STORE_ADMIN', slug?)`
-- Click fuera o `Escape` cierra el dropdown
+- Click fuera o `Escape` cierra el dropdown; con `Escape`, el foco vuelve a la foto
 - Desktop: trigger completo con avatar, nombre y rol. Mobile: solo avatar
