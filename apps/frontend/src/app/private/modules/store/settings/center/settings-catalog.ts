@@ -212,7 +212,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
   {
     id: 'equipo',
     label: 'Equipo y acceso',
-    hint: 'Usuarios, roles y módulos',
+    hint: 'Usuarios, roles y asistencia',
     icon: 'users',
     groups: [
       {
@@ -233,6 +233,21 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         route: '/admin/settings/roles',
         settings: [
           { id: 'roles', name: 'Roles', hint: 'Qué puede hacer cada uno', keywords: 'permisos cajero administrador' },
+        ],
+      },
+      {
+        id: 'asistencia',
+        label: 'Asistencia',
+        hosted: true,
+        menu: GENERAL,
+        route: `${SETTINGS_CENTER_ROUTE}/equipo/asistencia`,
+        permissionAnyOf: ['store:attendance:configure'],
+        settings: [
+          { id: 'asistencia-activa', name: 'Llevar asistencia', hint: 'Entrada y salida del equipo', keywords: 'marcar horario llegada tarde gps empleados control' },
+          { id: 'asistencia-lugar', name: 'Punto de asistencia', hint: 'Desde dónde se marca', keywords: 'ubicación mapa dirección gps' },
+          { id: 'asistencia-rango', name: 'Rango de asistencia', hint: 'Distancia máxima al punto', keywords: 'metros kilómetros radio' },
+          { id: 'asistencia-horario', name: 'Horario de asistencia', hint: 'Entrada, tolerancia y días', keywords: 'tarde puntualidad jornada renovación salida automática' },
+          { id: 'asistencia-roles', name: 'Quién marca asistencia', hint: 'Roles, personas y excluidos', keywords: 'excluir personal' },
         ],
       },
       {

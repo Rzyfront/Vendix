@@ -65,6 +65,11 @@ export class StoreSettingsFacade {
     () => this.settings()?.pos ?? null,
   );
 
+  /** QUI-1375 · Apagada: no se consulta nada de Asistencia ni se pide GPS. */
+  readonly attendanceEnabled = computed(
+    () => this.settings()?.attendance?.enabled === true,
+  );
+
   /** Política de propinas efectiva (`pos.tips` + default por industria). */
   readonly tipPolicy = computed<TipPolicy>(() =>
     resolveTipPolicy(this.pos()?.tips, this.authFacade.isRestaurant()),

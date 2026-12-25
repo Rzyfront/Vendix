@@ -67,6 +67,8 @@ export interface StoreSettings {
   reservations?: ReservationsSettings;
   /** Pedidos programados (venta por encargo). Ausente = apagado. */
   scheduled_orders?: ScheduledOrdersSettings;
+  /** QUI-1375 · Asistencia. Solo dice si está encendida; ausente = apagada. */
+  attendance?: { enabled: boolean };
   /** Adiciones de producto. Ausente = apagado. */
   product_options?: ProductOptionsSettings;
   /** Recordatorios de cuotas de venta a crédito. Ausente = apagado. */

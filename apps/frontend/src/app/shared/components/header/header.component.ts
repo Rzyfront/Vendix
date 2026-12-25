@@ -292,6 +292,8 @@ import { StoreSettingsFacade } from '../../../core/store/store-settings/store-se
               </button>
             }
           }
+          <!-- Accesos del panel que monta la cabecera (p. ej. marcar asistencia). -->
+          <ng-content />
           @if (show_vex_button()) {
             <a
               [routerLink]="vex_activity.target()"

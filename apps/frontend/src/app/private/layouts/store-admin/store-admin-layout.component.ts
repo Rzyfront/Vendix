@@ -30,6 +30,8 @@ import { SubscriptionBannerComponent } from '../../../shared/components/subscrip
 import { FiscalObligationBannerComponent } from '../../../shared/components/fiscal-obligation-banner/fiscal-obligation-banner.component';
 import { ResolutionMissingBannerComponent } from '../../../shared/components/resolution-missing-banner/resolution-missing-banner.component';
 import { PaywallOutletComponent } from '../../../shared/components/ai-paywall-modal/paywall-outlet.component';
+import { AttendanceChipComponent } from '../../modules/store/attendance/components/attendance-chip.component';
+import { AttendanceHostComponent } from '../../modules/store/attendance/components/attendance-host.component';
 import { VexFloatingAvatarComponent } from '../../../shared/components/vex-floating-avatar/vex-floating-avatar.component';
 import { PullToRefreshDirective } from '../../../shared/directives/pull-to-refresh.directive';
 import { FiscalGateOutletComponent } from '../../../core/components/fiscal-gate-outlet.component';
@@ -77,6 +79,8 @@ import { PanelHistoryService } from '../../../shared/services/panel-history.serv
     ArrivalBannerComponent,
     PrintIssuesNoticeComponent,
     VexFloatingAvatarComponent,
+    AttendanceChipComponent,
+    AttendanceHostComponent,
     PullToRefreshDirective,
     SettingsSectionsModalComponent,
   ],
@@ -208,7 +212,13 @@ import { PanelHistoryService } from '../../../shared/services/panel-history.serv
         "
       >
         <!-- Header -->
-        <app-header (toggleSidebar)="toggleSidebar()"> </app-header>
+        <app-header (toggleSidebar)="toggleSidebar()">
+          @if (attendanceEnabled()) {
+            @defer (on idle) {
+              <app-attendance-chip />
+            }
+          }
+        </app-header>
 
         <app-subscription-banner />
         <app-fiscal-obligation-banner />
@@ -268,6 +278,13 @@ import { PanelHistoryService } from '../../../shared/services/panel-history.serv
     <!-- QUI-1228: sections of Configuración -->
     @defer (when settingsSectionsOpen()) {
       <app-settings-sections-modal [(isOpen)]="settingsSectionsOpen" />
+    }
+
+    <!-- QUI-1375: marcar asistencia. Apagada en la tienda, ni se descarga. -->
+    @if (attendanceEnabled() && currentStoreId(); as storeId) {
+      @defer (on idle) {
+        <app-attendance-host [storeId]="storeId" />
+      }
     }
 
     <!-- Subscription paywall (driven by interceptor + access service) -->
@@ -386,6 +403,8 @@ export class StoreAdminLayoutComponent {
     this.authFacade.storePublicLinkHostname$,
     { initialValue: null },
   );
+
+  protected readonly attendanceEnabled = this.storeSettingsFacade.attendanceEnabled;
 
   // --- storeLogo: computed from store$ + domainConfig ---
   private readonly storeSignal = toSignal(this.authFacade.userStore$, {

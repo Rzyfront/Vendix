@@ -76,7 +76,6 @@ describe('permisos de Asistencia', () => {
   });
 
   it.each([
-    ['mine', SELF],
     ['live', READ],
     ['people', READ],
     ['records', READ],
@@ -96,5 +95,23 @@ describe('permisos de Asistencia', () => {
         AttendanceController.prototype[method],
       ),
     ).toEqual([permission]);
+  });
+
+  it('M3 · lo propio no pide permiso: un rol personalizado también lo ve', () => {
+    for (const method of [
+      'status',
+      'consent',
+      'acceptConsent',
+      'checkIn',
+      'checkOut',
+      'mine',
+    ] as const) {
+      expect(
+        new Reflector().get(
+          PERMISSIONS_KEY,
+          AttendanceController.prototype[method],
+        ),
+      ).toBeUndefined();
+    }
   });
 });

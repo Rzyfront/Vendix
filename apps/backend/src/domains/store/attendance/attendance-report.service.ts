@@ -1,6 +1,5 @@
 import { Injectable } from '@nestjs/common';
 import type {
-  attendance_exclusions,
   attendance_records,
   attendance_workdays,
   Prisma,
@@ -105,17 +104,34 @@ function statusOf(
   return record.late_minutes > 0 ? 'late' : 'on_time';
 }
 
-function toRow(record: RecordWithPerson): AttendanceRow {
+/** Días de una persona cubiertos por una exclusión: se ven, pero no se juzgan. */
+interface ExcludedDays {
+  user_id: number;
+  work_date: { gte: Date; lte?: Date };
+}
+
+function toRow(
+  record: RecordWithPerson,
+  excluded: ExcludedDays[],
+): AttendanceRow {
+  const unscored =
+    !!record.check_in_at &&
+    excluded.some(
+      ({ user_id, work_date: { gte, lte } }) =>
+        user_id === record.user_id &&
+        record.work_date >= gte &&
+        (!lte || record.work_date <= lte),
+    );
   return {
     record_id: record.id,
     work_date: dateOnlyString(record.work_date),
     user_id: record.user_id,
     user_name: personName(record.users),
-    status: statusOf(record),
+    status: unscored ? 'unscored' : statusOf(record),
     check_in_at: record.check_in_at,
     check_out_at: record.check_out_at,
     worked_minutes: record.worked_minutes,
-    late_minutes: record.late_minutes,
+    late_minutes: unscored ? 0 : record.late_minutes,
     is_open: !!record.check_in_at && !record.check_out_at,
     automatic_check_out: isAutomatic(record.check_out_source),
     corrected: record.is_corrected,
@@ -168,7 +184,7 @@ export class AttendanceReportService {
     const store = await this.engine.storeOf(actor);
     const now = new Date();
     const workday = await this.engine.refresh(store, now);
-    const [records, unmarked] = await Promise.all([
+    const [records, unmarked, excluded] = await Promise.all([
       this.prisma.attendance_records.findMany({
         where: {
           store_id: store.id,
@@ -182,11 +198,13 @@ export class AttendanceReportService {
         include: { users: { select: PERSON } },
       }),
       this.unmarked(store, workday, now),
+      this.excludedDays(this.prisma, store),
     ]);
-    const rows = records.map(toRow);
+    const rows = records.map((record) => toRow(record, excluded));
     return {
       enabled: store.enabled,
       server_time: now,
+      timezone: store.tz,
       work_date: workday && dateOnlyString(workday.work_date),
       present: rows.filter((row) => row.is_open),
       finished: rows.filter((row) => !row.is_open),
@@ -214,7 +232,10 @@ export class AttendanceReportService {
       );
     }
     return {
-      record: toRow(record),
+      record: toRow(
+        record,
+        await this.excludedDays(this.prisma, store, record.user_id),
+      ),
       marks: record.attendance_marks.map((mark) => ({
         id: mark.id,
         kind: mark.kind,
@@ -443,7 +464,7 @@ export class AttendanceReportService {
         where: { id: record.id },
         include: { users: { select: PERSON } },
       });
-      return toRow(saved);
+      return toRow(saved, await this.excludedDays(tx, store, saved.user_id));
     });
   }
 
@@ -456,7 +477,14 @@ export class AttendanceReportService {
       (page - 1) * limit,
       limit,
     );
-    return { data: rows, total: summary.total, page, limit, summary };
+    return {
+      data: rows,
+      total: summary.total,
+      page,
+      limit,
+      summary,
+      timezone: store.tz,
+    };
   }
 
   /**
@@ -471,12 +499,12 @@ export class AttendanceReportService {
   ): Promise<{ rows: AttendanceRow[]; summary: AttendanceSummary }> {
     const now = new Date();
     const workday = await this.engine.refresh(store, now);
-    const exclusions = await this.engine.exclusions(
+    const excluded = await this.excludedDays(
       this.prisma,
-      store.id,
+      store,
       filters.user_id,
     );
-    const where = this.where(store, filters, exclusions);
+    const where = this.where(store, filters, excluded);
     const unmarked = (await this.unmarked(store, workday, now)).filter((row) =>
       this.matches(row, filters),
     );
@@ -497,7 +525,7 @@ export class AttendanceReportService {
         : [],
       this.prisma.attendance_records.count({ where }),
       this.prisma.attendance_records.count({
-        where: { AND: [where, { late_minutes: { gt: 0 } }] },
+        where: { AND: [where, { late_minutes: { gt: 0 }, NOT: excluded }] },
       }),
       this.prisma.attendance_records.count({
         where: { AND: [where, { check_in_at: null }] },
@@ -508,7 +536,7 @@ export class AttendanceReportService {
       }),
     ]);
     return {
-      rows: [...waiting, ...records.map(toRow)],
+      rows: [...waiting, ...records.map((record) => toRow(record, excluded))],
       summary: {
         total: count + unmarked.length,
         late,
@@ -522,7 +550,7 @@ export class AttendanceReportService {
   private where(
     store: AttendanceStore,
     filters: Filters,
-    exclusions: attendance_exclusions[],
+    excluded: ExcludedDays[],
   ): Prisma.attendance_recordsWhereInput {
     const byStatus: Partial<
       Record<AttendanceFilter, Prisma.attendance_recordsWhereInput>
@@ -531,11 +559,15 @@ export class AttendanceReportService {
         check_in_at: { not: null },
         expected_start_at: { not: null },
         late_minutes: 0,
+        NOT: excluded,
       },
-      late: { late_minutes: { gt: 0 } },
+      late: { late_minutes: { gt: 0 }, NOT: excluded },
       absent: { check_in_at: null },
       pending: { id: { in: [] } },
-      unscored: { check_in_at: { not: null }, expected_start_at: null },
+      unscored: {
+        check_in_at: { not: null },
+        OR: [{ expected_start_at: null }, ...excluded],
+      },
       open: { check_in_at: { not: null }, check_out_at: null },
       automatic: { check_out_source: { in: [...AUTOMATIC] } },
       corrected: { is_corrected: true },
@@ -547,17 +579,28 @@ export class AttendanceReportService {
       ...(filters.user_id && { user_id: filters.user_id }),
       AND: filters.status ? [byStatus[filters.status] ?? {}] : [],
       // Una exclusión con fechas pasadas retira esas ausencias del reporte;
-      // quitarla las devuelve. Sin «Desde» vale a partir del día en que se
-      // puso: lo ya reportado no cambia. Lo marcado se conserva siempre.
-      NOT: exclusions.map((row) => ({
-        user_id: row.user_id,
-        check_in_at: null,
-        work_date: {
-          gte: row.starts_on ?? this.dayOf(store, row.created_at),
-          ...(row.ends_on && { lte: row.ends_on }),
-        },
-      })),
+      // quitarla las devuelve. Lo marcado se conserva, sin evaluar.
+      NOT: excluded.map((days) => ({ ...days, check_in_at: null })),
     };
+  }
+
+  /**
+   * Sin «Desde», una exclusión vale a partir del día en que se puso: lo ya
+   * reportado no cambia.
+   */
+  private async excludedDays(
+    client: Pick<AttendanceTx, 'attendance_exclusions'>,
+    store: AttendanceStore,
+    userId?: number,
+  ): Promise<ExcludedDays[]> {
+    const rows = await this.engine.exclusions(client, store.id, userId);
+    return rows.map((row) => ({
+      user_id: row.user_id,
+      work_date: {
+        gte: row.starts_on ?? this.dayOf(store, row.created_at),
+        ...(row.ends_on && { lte: row.ends_on }),
+      },
+    }));
   }
 
   /** Día de trabajo al que pertenece un instante. */
@@ -589,7 +632,7 @@ export class AttendanceReportService {
         (person) =>
           !done.has(person.id) &&
           mustMark(person, config, work_date, exclusions) &&
-          (!tooLate || isScored(person, workday)),
+          (!tooLate || (store.can_mark && isScored(person, workday))),
       )
       .map((person) => ({
         record_id: null,

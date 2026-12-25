@@ -151,6 +151,7 @@ export const MODULE_INDUSTRIES: Readonly<Record<string, ModuleIndustryRule>> = {
   reports_payments: 'all',
   reports_accounting: 'all',
   reports_payroll: 'all',
+  reports_attendance: 'all',
 
   expenses: 'all',
 

@@ -97,7 +97,7 @@ Base `/api/store/attendance`. La tienda sale del token; ningún cuerpo acepta `s
 | `GET me/status` | – | ¿Debo marcar? |
 | `GET me/consent`, `POST me/consent` `{version}` | – | Texto y versión del aviso |
 | `POST me/check-in`, `POST me/check-out` | – | Cuerpo: posición |
-| `GET me/records` | self | Mis días; filtros de fecha y página |
+| `GET me/records` | – | Solo lo propio, también con rol personalizado. Mis días; filtros de fecha y página |
 | `GET live` | read | Quién está ahora |
 | `GET records` | read | `date_from`, `date_to`, `user_id`, `status`, `page`, `limit` |
 | `GET records/export` | read | Excel con los mismos filtros |
@@ -117,6 +117,7 @@ Base `/api/store/attendance`. La tienda sale del token; ningún cuerpo acepta `s
   "closed_reason": "not_workday | too_early | too_late | null",
   "needs_consent": true,
   "server_time": "…",
+  "timezone": "America/Bogota",  // con ella se muestran y corrigen las horas; también en live y meta de records
   "next_change_at": "…",          // cuándo volver a consultar
   "workday": { "work_date": "2027-05-03", "expected_start_at": "…", "mark_from_at": "…", "mark_until_at": "…", "ends_at": "…" },
   "record": { "id": 1, "check_in_at": "…", "check_out_at": null, "auto_close_at": "…", "late_minutes": 0 },
@@ -157,4 +158,6 @@ Errores: `ATTENDANCE_DISABLED_001`, `ATTENDANCE_NOT_REQUIRED_001`, `ATTENDANCE_C
 - L3 (2026-12-24). Verificación independiente: 0 BLOCKER, 3 MAJOR. Corregidos: rol recibido a mitad del día contaba tarde o ausente (ahora se anota la lista a la hora de entrada); excluido con la entrada abierta no podía salir; corregir la salida usaba una tolerancia posterior. También: exclusión sin fechas ya no borra ausencias anteriores, cambiar la hora de entrada cuando ya pasó no juzga ese día, tienda inactiva no acumula ausencias.
 - Límite conocido: una tienda o persona con historial de asistencia no se elimina (la persona se desactiva).
 - Límite conocido: si la zona horaria de la tienda cambia hacia el oeste, la jornada siguiente abre en la próxima renovación.
-- Pendiente de negocio: tienda suspendida por suscripción (no puede marcar y acumula ausencias) y domiciliarios que solo usan la app de reparto (no tienen dónde marcar).
+- Decisión (T49): una tienda suspendida por suscripción no ofrece marcar ni acumula ausencias; los domiciliarios que solo usan la app de reparto quedan por fuera.
+- L4 (2026-12-24). Parte 2, pantallas, y pendientes M1 a M5 de la revisión del PR #2134. Un día cubierto por una exclusión sale «Sin evaluar» y conserva la marca. El aviso pasa a la versión 2.
+- La ventana espera a `UnsavedWorkService`: no aparece sobre un cobro, un formulario ni otra ventana a medias.

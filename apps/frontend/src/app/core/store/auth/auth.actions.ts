@@ -82,7 +82,11 @@ export const refreshToken = createAction(
 
 export const refreshTokenSuccess = createAction(
   '[Auth] Refresh Token Success',
-  props<{ tokens: { access_token: string; refresh_token: string } }>(),
+  props<{
+    tokens: { access_token: string; refresh_token: string };
+    /** QUI-1375 · Si la tienda lleva asistencia, según el servidor. */
+    attendance_enabled?: boolean;
+  }>(),
 );
 
 export const refreshTokenFailure = createAction(

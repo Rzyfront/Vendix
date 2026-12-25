@@ -68,6 +68,8 @@ import {
   usernameAvailabilityValidator,
   USERNAME_INVALID_MESSAGE_STORE,
 } from '../../../../../../shared/utils/username-availability.validator';
+import { ATTENDANCE_CONFIGURE } from '../../../attendance/attendance.models';
+import { AttendanceExclusionsComponent } from '../../../attendance/components/attendance-exclusions.component';
 import {
   Role,
   StoreUser,
@@ -115,6 +117,7 @@ interface RoleScopeGroup {
     BadgeComponent,
     SelectorComponent,
     PasswordRequirementsComponent,
+    AttendanceExclusionsComponent,
   ],
   template: `
     @if (isOpen()) {
@@ -660,6 +663,13 @@ interface RoleScopeGroup {
                   </div>
                 </div>
               }
+
+              <!-- ── Asistencia (QUI-1375) ───────────────────────── -->
+              @case ('attendance') {
+                <div class="rounded-2xl border border-border">
+                  <app-attendance-exclusions [userId]="user()!.id" />
+                </div>
+              }
             }
           </div>
         }
@@ -671,7 +681,8 @@ interface RoleScopeGroup {
           <app-button variant="outline" size="sm" (clicked)="onCancel()"
             >Cerrar</app-button
           >
-          @if (userDetail()) {
+          <!-- Las exclusiones de asistencia se guardan una por una. -->
+          @if (userDetail() && activeTab() !== 'attendance') {
             <app-button
               variant="primary"
               size="sm"
@@ -787,6 +798,12 @@ export class StoreUserEditModalComponent implements OnChanges {
     ];
     if (this.isCarrierUser()) {
       base.push({ id: 'carrier_tariff', label: 'Tarifa', icon: 'coins' });
+    }
+    if (
+      this.authFacade.storeSettings?.()?.attendance?.enabled === true &&
+      this.authFacade.hasPermission(ATTENDANCE_CONFIGURE)
+    ) {
+      base.push({ id: 'attendance', label: 'Asistencia', icon: 'calendar-check' });
     }
     return base;
   });
