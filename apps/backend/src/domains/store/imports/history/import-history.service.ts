@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { escapeLikePattern } from '../../../../common/utils/email.util';
 import {
   localCivil,
   resolveStoreTimezoneOrDefault,
@@ -37,6 +38,11 @@ export const BULK_UPLOADS_READ_PERMISSION = 'store:bulk_uploads:read';
 
 /** Vex writes its loads in `bulk_upload_logs` with this session prefix. */
 const VEX_SESSION_PREFIX = 'bi_';
+/** The same prefix in a filter: Prisma sends it as a LIKE, where `_` is any character. */
+const VEX_SESSION_FILTER = { startsWith: escapeLikePattern(VEX_SESSION_PREFIX) };
+
+/** `import_runs.origin` of the imports started in the chat; the rest come from the screen. */
+const VEX_ORIGIN = 'vex';
 
 /**
  * Legacy types an import can block (the values of `IMPORT_LEGACY_LOCK_TYPES`)
@@ -189,6 +195,7 @@ const RUN_SELECT = {
   id: true,
   public_id: true,
   number: true,
+  origin: true,
   user_id: true,
   status: true,
   needs_input_reason: true,
@@ -366,8 +373,9 @@ export class ImportHistoryService {
 
   private runsWhere(query: QueryImportHistoryDto, viewer: Viewer): Prisma.import_runsWhereInput | null {
     const visible = this.visibleRuns(viewer);
-    if (!visible || (query.via && query.via !== 'importer')) return null;
+    if (!visible || query.via === 'template') return null;
     const and: Prisma.import_runsWhereInput[] = [visible];
+    if (query.via) and.push({ origin: query.via === 'vex' ? VEX_ORIGIN : { not: VEX_ORIGIN } });
     if (query.status) and.push(RUNS_BY_GROUP[query.status]);
     if (query.module) {
       and.push({
@@ -375,17 +383,17 @@ export class ImportHistoryService {
       });
     }
     const search = query.search?.trim();
-    if (search) and.push({ sources: { some: { file_name: { contains: search, mode: 'insensitive' } } } });
+    if (search) and.push({ sources: { some: { file_name: { contains: escapeLikePattern(search), mode: 'insensitive' } } } });
     return { AND: and };
   }
 
   private logsWhere(query: QueryImportHistoryDto, viewer: Viewer): Prisma.bulk_upload_logsWhereInput | null {
     if (!viewer.logs || query.via === 'importer') return null;
     const and: Prisma.bulk_upload_logsWhereInput[] = [];
-    if (query.via === 'vex') and.push({ session_id: { startsWith: VEX_SESSION_PREFIX } });
+    if (query.via === 'vex') and.push({ session_id: VEX_SESSION_FILTER });
     if (query.via === 'template') {
       // `NOT` alone drops the loads without a session (NULL).
-      and.push({ OR: [{ session_id: null }, { NOT: { session_id: { startsWith: VEX_SESSION_PREFIX } } }] });
+      and.push({ OR: [{ session_id: null }, { NOT: { session_id: VEX_SESSION_FILTER } }] });
     }
     if (query.status) {
       const statuses = LOGS_BY_GROUP[query.status];
@@ -400,7 +408,7 @@ export class ImportHistoryService {
       and.push({ upload_type: { in: types } });
     }
     const search = query.search?.trim();
-    if (search) and.push({ file_name: { contains: search, mode: 'insensitive' } });
+    if (search) and.push({ file_name: { contains: escapeLikePattern(search), mode: 'insensitive' } });
     return { AND: and };
   }
 
@@ -509,7 +517,7 @@ export class ImportHistoryService {
       isMe && viewer.uses && run.completed_at === null && DISCARDABLE_STATUSES.includes(run.status);
     return {
       key: `import:${run.public_id}`,
-      via: 'importer',
+      via: run.origin === VEX_ORIGIN ? 'vex' : 'importer',
       number: run.number,
       public_id: run.public_id,
       log_id: null,
