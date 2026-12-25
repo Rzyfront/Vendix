@@ -382,8 +382,7 @@ describe('AccountsPayableService — cuotas de la OC con abonos (QUI-714)', () =
       accounts_payable: {
         aggregate: jest
           .fn()
-          .mockResolvedValueOnce({ _sum: { balance: 0 }, _count: 0 })
-          .mockResolvedValueOnce({ _sum: { balance: 0 }, _count: 0 }),
+          .mockResolvedValue({ _sum: { balance: 0 }, _count: 0 }),
       },
       ap_payment_schedules: {
         aggregate: aggregate({ amount: 500000, paid_amount: 100000 }, 2),
