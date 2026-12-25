@@ -354,6 +354,7 @@ export const MODULE_GATE_ROUTES: Record<string, string[]> = {
   reports_payments: ['/admin/reports/payments'],
   reports_accounting: ['/admin/reports/accounting'],
   reports_payroll: ['/admin/reports/payroll'],
+  reports_attendance: ['/admin/reports/attendance'],
   // The fiscal wizard routes answer to `settings` through
   // `MODULE_ROUTE_ALIASES` (QUI-680), which this index also reads.
   // QUI-1228: `settingsCenterGuard` decides who opens `/admin/configuracion`.

@@ -39,6 +39,16 @@ export const initialAuthState: AuthState = {
   password_reset_email_sent: false,
 };
 
+/**
+ * QUI-1375 · Guardar otra sección responde sin `attendance` (no vive en el JSON
+ * de ajustes): se conserva lo que ya se sabía en vez de apagar la función.
+ */
+function keepAttendance<T>(current: { attendance?: unknown } | null, next: T): T {
+  return next && typeof next === 'object' && !('attendance' in next) && current?.attendance
+    ? { ...next, attendance: current.attendance }
+    : next;
+}
+
 export const authReducer = createReducer(
   initialAuthState,
 
@@ -114,9 +124,18 @@ export const authReducer = createReducer(
     loading: true,
   })),
 
-  on(AuthActions.refreshTokenSuccess, (state, { tokens }) => {
+  on(AuthActions.refreshTokenSuccess, (state, { tokens, attendance_enabled }) => {
+    const settings = state.store_settings;
+    // La configuración solo se copia si el dato cambió: quien la lee no se entera de cada renovación.
+    const attendanceChanged =
+      !!settings &&
+      attendance_enabled !== undefined &&
+      attendance_enabled !== (settings.attendance?.enabled === true);
     const newState = {
       ...state,
+      ...(attendanceChanged && {
+        store_settings: { ...settings, attendance: { enabled: attendance_enabled } },
+      }),
       tokens,
       loading: false,
       error: null,
@@ -580,7 +599,7 @@ export const authReducer = createReducer(
   on(AuthActions.updateStoreSettings, (state, { store_settings }) => {
     const newState = {
       ...state,
-      store_settings,
+      store_settings: keepAttendance(state.store_settings, store_settings),
       loading: false,
       error: null,
     };
@@ -592,7 +611,7 @@ export const authReducer = createReducer(
   on(AuthActions.updateStoreSettingsSuccess, (state, { store_settings }) => {
     const newState = {
       ...state,
-      store_settings,
+      store_settings: keepAttendance(state.store_settings, store_settings),
       loading: false,
       error: null,
     };
