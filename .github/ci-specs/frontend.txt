@@ -2,6 +2,7 @@
 # Una ruta por línea, en orden: node scripts/ci/specs.cjs ordenar
 **/accounting/components/accounting-flows/accounting-flows.component.spec.ts
 **/accounting/components/budgets/budget-links.spec.ts
+**/accounting/components/collection-activities/ar-collection-panel.component.spec.ts
 **/address-form-fields/address-form-fields.component.spec.ts
 **/address-map-picker/address-map-picker.component.spec.ts
 **/analytics/components/analytics-shell/analytics-shell.component.spec.ts

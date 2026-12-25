@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
 import { provideRouter } from '@angular/router';
-import { of } from 'rxjs';
+import { Observable, of, throwError } from 'rxjs';
 
 import { CashRegistersComponent } from './cash-registers.component';
 import { PosCashRegisterService } from '../pos/services/pos-cash-register.service';
@@ -21,6 +21,9 @@ describe('CashRegistersComponent — Cajas, Sesiones y Cierres', () => {
     closed_at: '2026-12-20T15:00:00Z',
   };
   let getSessionHistory: jasmine.Spy;
+  let difference$: Observable<number>;
+
+  beforeEach(() => (difference$ = of(0)));
 
   const create = (): CashRegistersComponent => {
     getSessionHistory = jasmine
@@ -35,7 +38,11 @@ describe('CashRegistersComponent — Cajas, Sesiones y Cierres', () => {
         provideRouter([]),
         {
           provide: PosCashRegisterService,
-          useValue: { getCashRegisters: () => of([]), getSessionHistory },
+          useValue: {
+            getCashRegisters: () => of([]),
+            getSessionHistory,
+            getDifferenceTotal: () => difference$,
+          },
         },
         { provide: LocationsService, useValue: { getLocations: () => of({ data: [] }) } },
         {
@@ -59,6 +66,20 @@ describe('CashRegistersComponent — Cajas, Sesiones y Cierres', () => {
     expect(component.tabs.map((tab) => tab.label)).toEqual(['Cajas', 'Sesiones', 'Cierres']);
     expect(component.active_tab()).toBe('registers');
     expect(getSessionHistory).toHaveBeenCalledOnceWith({ limit: 50 });
+  });
+
+  it('«Diferencia Total» dice si falta o sobra, sobre todos los cierres', () => {
+    const card = (total: Observable<number>) => {
+      difference$ = total;
+      TestBed.resetTestingModule();
+      const component = create();
+      return [(component as any).total_difference_display(), (component as any).total_difference_note?.()];
+    };
+    expect(card(of(-22552826))).toEqual(['$-22552826', 'Falta · todos los cierres']);
+    expect(card(of(5000))).toEqual(['+$5000', 'Sobra · todos los cierres']);
+    expect(card(of(0))).toEqual(['$0', 'Todos los cierres']);
+    // Si falla la consulta no se inventa una suma parcial.
+    expect(card(throwError(() => new Error('500')))).toEqual(['—', 'Todos los cierres']);
   });
 
   it('Sesiones sigue mostrando todas; Cierres solo las cerradas, con su fecha de cierre', () => {

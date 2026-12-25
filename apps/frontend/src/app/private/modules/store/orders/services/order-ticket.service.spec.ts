@@ -71,6 +71,11 @@ describe('OrderTicketService — sección Crédito (QUI-979)', () => {
     ...over,
   });
 
+  it('el envío cobrado viaja al tiquete; sin envío el payload no cambia', () => {
+    expect((service.toTicketData(baseOrder({ shipping_cost: '5000' })) as any).shipping).toBe(5000);
+    expect('shipping' in service.toTicketData(baseOrder({ shipping_cost: 0 }))).toBe(false);
+  });
+
   it('contado: sin llave credit (payload byte-idéntico)', () => {
     const ticket = service.toTicketData(baseOrder({ payment_form: '1' }));
 

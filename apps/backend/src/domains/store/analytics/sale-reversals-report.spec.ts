@@ -297,6 +297,8 @@ describe('QUI-1349 · «Devoluciones y cancelaciones»', () => {
     const sql = queries.find((q) => /FROM payments p/.test(q.text))!.text.replace(/\s+/g, ' ');
     expect(sql).toContain("p.state = 'cancelled' AND ( (o.state = 'cancelled' AND p.paid_at IS NOT NULL)");
     expect(sql).toContain('r.payment_id = p.id');
+    // A POS payment has no paid_at: its sale in the cash register proves it came in.
+    expect(sql).toMatch(/OR \(o\.state = 'cancelled' AND EXISTS \( SELECT 1 FROM cash_register_movements sold/);
   });
 
   it('un consumo cargado a la habitación es una venta, no una cancelación', async () => {

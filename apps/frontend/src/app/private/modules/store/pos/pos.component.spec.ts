@@ -124,6 +124,7 @@ describe('POS dispatch ticket after successful checkout callbacks', () => {
 
     shipping.component.onShippingCompleted({ success: true, order });
     expect(shipping.component.completedOrder().kitchenExpected).toBeTrue();
+    expect(shipping.component.completedOrder().isPickupSale).toBeFalse();
     missingPaymentOrder.component.onPaymentCompleted({ success: true });
     missingShippingOrder.component.onShippingCompleted({ success: true });
 
@@ -137,6 +138,32 @@ describe('POS dispatch ticket after successful checkout callbacks', () => {
     );
     expect(missingPaymentOrder.dispatchTicketPrint.printFromPos).not.toHaveBeenCalled();
     expect(missingShippingOrder.dispatchTicketPrint.printFromPos).not.toHaveBeenCalled();
+  });
+});
+
+describe('el aviso del cierre de caja dice si falta o sobra', () => {
+  const closed = (difference: unknown) => {
+    const component = Object.create(PosComponent.prototype) as any;
+    const info = jasmine.createSpy('info');
+    Object.assign(component, {
+      cashRegisterService: { activeSession: signal({}) },
+      showSessionCloseModal: signal(true),
+      closedSessionIdForSummary: signal(null),
+      showAISummaryModal: signal(false),
+      focusSearchSoon: () => undefined,
+      toastService: { info },
+      currencyService: {
+        format: (n: number) => `${n < 0 ? '-' : ''}$${Math.abs(n).toLocaleString('de-DE')}`,
+      },
+    });
+    component.onSessionClosed({ id: 1, difference });
+    return info.calls.mostRecent().args[0];
+  };
+
+  it('en pesos con puntos', () => {
+    expect(closed('-5000.00')).toBe('Caja cerrada. Diferencia: -$5.000 (falta)');
+    expect(closed('5000.00')).toBe('Caja cerrada. Diferencia: +$5.000 (sobra)');
+    expect(closed('0')).toBe('Caja cerrada. Diferencia: $0');
   });
 });
 
