@@ -7,6 +7,10 @@ import {
   assertDisposableDatabase,
   describeDestructiveE2E,
 } from '../../../../testing/destructive-e2e.guard';
+import { DispatchAnalyticsService } from '../../analytics/services/dispatch-analytics.service';
+import { CarrierDeliveryService } from '../../carrier/carrier-delivery.service';
+import { DispatchRouteDataProvider } from '../../print-formats/providers/dispatch-route.provider';
+import { SessionsService } from '../../cash-registers/sessions/sessions.service';
 import { DispatchNoteFlowService } from '../../dispatch-notes/dispatch-note-flow/dispatch-note-flow.service';
 import { DispatchNoteEventsListener } from '../../dispatch-notes/listeners/dispatch-note-events.listener';
 import { DispatchNumberGenerator } from '../../dispatch-notes/utils/dispatch-number-generator';
@@ -24,6 +28,7 @@ import { RefundCalculationService } from '../../orders/order-flow/services/refun
 import { RefundFlowService } from '../../orders/order-flow/services/refund-flow.service';
 import { InvoicingService } from '../../invoicing/invoicing.service';
 import { OrderHistoryService } from '../../orders/order-history/order-history.service';
+import { assertRefundBilledInInvoice } from '../../invoicing/utils/order-refunded-lines.util';
 import { withLiveRouteTotals } from '../utils/release-note-stops';
 import { CashSettlementService } from './cash-settlement.service';
 import { RouteFlowService } from './route-flow.service';
@@ -114,6 +119,12 @@ describeDestructiveE2E('Cierre detallado de ruta contra Postgres real (QUI-1376)
   const notes = new DispatchNoteEventsListener(
     prisma, stock, commit, serials, events, undefined, orderFlow, runner, validator,
   );
+  const sessions = new SessionsService(
+    prisma, {} as any, events, {} as any, { getSettings: async () => ({}) } as any,
+  );
+  const carrier = new CarrierDeliveryService(
+    prisma, {} as any, {} as any, {} as any, routes, events, {} as any,
+  );
   on('payment.received', (e) => payments.handlePaymentReceived(e));
   on('dispatch_note.delivered', (e) => notes.handleDelivered(e));
   on('dispatch_note.received', (e) => notes.handleReceived(e));
@@ -163,8 +174,19 @@ describeDestructiveE2E('Cierre detallado de ruta contra Postgres real (QUI-1376)
       fn,
     );
 
-  /** Tienda propia con la caja abierta y una ruta en la calle: 5 × 1.000. */
-  async function openRoute(options: { box_units?: number; serials?: number; paid?: boolean; advance?: number } = {}) {
+  /**
+   * Tienda propia con la caja abierta y una ruta en la calle: 5 × 1.000.
+   * `delivered_before`: unidades de la misma línea ya entregadas sin ruta.
+   */
+  async function openRoute(
+    options: {
+      box_units?: number;
+      serials?: number;
+      paid?: boolean;
+      advance?: number;
+      delivered_before?: number;
+    } = {},
+  ) {
     sequence += 1;
     const tag = `d${run}-${sequence}`;
     const store = await db.stores.create({
@@ -198,7 +220,9 @@ describeDestructiveE2E('Cierre detallado de ruta contra Postgres real (QUI-1376)
       data: { cash_register_id: register.id, store_id: store.id, opened_by: user_id, opening_amount: 0 },
     });
     const units = 5 * (options.box_units ?? 1);
-    const paid = options.paid ? 5000 : (options.advance ?? 0);
+    const earlier = options.delivered_before ?? 0;
+    const total = 5000 + 1000 * earlier;
+    const paid = options.paid ? total : (options.advance ?? 0);
     const order = await db.orders.create({
       data: {
         store_id: store.id,
@@ -207,9 +231,9 @@ describeDestructiveE2E('Cierre detallado de ruta contra Postgres real (QUI-1376)
         state: 'shipped',
         channel: 'pos',
         delivery_type: 'home_delivery',
-        subtotal_amount: 5000,
-        grand_total: 5000,
-        remaining_balance: 5000 - paid,
+        subtotal_amount: total,
+        grand_total: total,
+        remaining_balance: total - paid,
         total_paid: paid,
         ...(paid > 0
           ? { payments: { create: { amount: paid, state: 'succeeded', currency: 'COP' } } }
@@ -218,9 +242,9 @@ describeDestructiveE2E('Cierre detallado de ruta contra Postgres real (QUI-1376)
           create: {
             product_id: product.id,
             product_name: 'Producto',
-            quantity: 5,
+            quantity: 5 + earlier,
             unit_price: 1000,
-            total_price: 5000,
+            total_price: total,
             ...(options.box_units ? { stock_units_consumed: units } : {}),
           },
         },
@@ -232,6 +256,39 @@ describeDestructiveE2E('Cierre detallado de ruta contra Postgres real (QUI-1376)
         product.id, undefined, location.id, units, 'order', order.id, user_id, false,
       ),
     );
+    if (earlier > 0) {
+      await db.stock_levels.updateMany({
+        where: { product_id: product.id },
+        data: {
+          quantity_on_hand: { decrement: earlier },
+          quantity_available: { decrement: earlier },
+        },
+      });
+      await db.dispatch_notes.create({
+        data: {
+          store_id: store.id,
+          dispatch_number: `${tag}-0`,
+          status: 'delivered',
+          customer_id,
+          customer_name: 'Cliente',
+          order_id: order.id,
+          dispatch_location_id: location.id,
+          subtotal_amount: 1000 * earlier,
+          grand_total: 1000 * earlier,
+          dispatch_note_items: {
+            create: {
+              product_id: product.id,
+              location_id: location.id,
+              ordered_quantity: earlier,
+              dispatched_quantity: earlier,
+              unit_price: 1000,
+              total_price: 1000 * earlier,
+              sales_order_item_id: order.order_items[0].id,
+            },
+          },
+        },
+      });
+    }
     const note = await db.dispatch_notes.create({
       data: {
         store_id: store.id,
@@ -313,6 +370,23 @@ describeDestructiveE2E('Cierre detallado de ruta contra Postgres real (QUI-1376)
       routes.close(trip.route_id, { declared_cash, cash_register_session_id: trip.session_id }),
     );
     await drain();
+  };
+  /** «Cierre rápido» de la misma ruta con estas elecciones. */
+  const quickClose = async (trip: Trip, stop: object = {}, difference = 0) => {
+    const stops = [{ stop_id: trip.stop_id, action: 'deliver' as const, ...stop }];
+    const preview = await asStaff(trip.store_id, async () => {
+      const shown = await routes.previewQuickClose(trip.route_id, { stops });
+      await routes.quickClose(trip.route_id, {
+        stops,
+        preview_token: shown.token,
+        received_total: shown.summary.expected_total + difference,
+        ...(difference !== 0 ? { difference_reason: 'Prueba' } : {}),
+        cash_register_session_id: trip.session_id,
+      });
+      return shown;
+    });
+    await drain();
+    return preview;
   };
   /** 2 de 5 unidades vuelven y solo se cobra lo entregado (3.000). */
   const partial = (trip: Trip, line: object = {}) => ({
@@ -465,6 +539,34 @@ describeDestructiveE2E('Cierre detallado de ruta contra Postgres real (QUI-1376)
     ]);
   });
 
+  it('en el cierre rápido también se elige qué seriales vuelven', async () => {
+    const trip = await openRoute({ serials: 5 });
+    const back = [trip.serial_ids[1], trip.serial_ids[3]];
+    const items = (serial_number_ids?: number[]) => ({
+      items: [
+        { dispatch_note_item_id: trip.line_id, undelivered_quantity: 2, serial_number_ids },
+      ],
+    });
+    const [row] = (
+      await asStaff(trip.store_id, () =>
+        routes.previewQuickClose(trip.route_id, {
+          stops: [{ stop_id: trip.stop_id, action: 'deliver', ...items() }],
+        }),
+      )
+    ).stops;
+    expect(row.error).toContain('elegir cuáles vuelven (2)');
+    expect(row.items[0].serials?.map((s) => s.id)).toEqual(trip.serial_ids);
+
+    await quickClose(trip, items(back));
+    const rows = await db.inventory_serial_numbers.findMany({
+      where: { id: { in: trip.serial_ids } },
+      orderBy: { id: 'asc' },
+    });
+    expect(rows.map((r) => r.status)).toEqual([
+      'sold', 'in_stock', 'sold', 'in_stock', 'sold',
+    ]);
+  });
+
   it('la factura posterior sale por lo entregado, no por el total de la orden', async () => {
     const trip = await openRoute();
     await settle(trip, partial(trip));
@@ -513,24 +615,10 @@ describeDestructiveE2E('Cierre detallado de ruta contra Postgres real (QUI-1376)
         await settle(trip, { ...partial(trip), collected_amount: 0 });
         await close(trip, 0);
       } else {
-        await asStaff(trip.store_id, async () => {
-          const stops = [
-            {
-              stop_id: trip.stop_id,
-              action: 'deliver' as const,
-              items: [{ dispatch_note_item_id: trip.line_id, undelivered_quantity: 2 }],
-            },
-          ];
-          const preview = await routes.previewQuickClose(trip.route_id, { stops });
-          expect(preview.summary.refund_due_total).toBe(1000);
-          await routes.quickClose(trip.route_id, {
-            stops,
-            preview_token: preview.token,
-            received_total: 0,
-            cash_register_session_id: trip.session_id,
-          });
+        const preview = await quickClose(trip, {
+          items: [{ dispatch_note_item_id: trip.line_id, undelivered_quantity: 2 }],
         });
-        await drain();
+        expect(preview.summary.refund_due_total).toBe(1000);
       }
       expect(await outcome(trip)).toMatchObject({ debt: 0, on_hand: 997, cash: [] });
       const refund = (quantity: number) =>
@@ -557,14 +645,158 @@ describeDestructiveE2E('Cierre detallado de ruta contra Postgres real (QUI-1376)
     },
   );
 
+  /** Reembolsa unidades de la línea; `by_route`: cuántas volvieron con la ruta. */
+  const refundUnits = (trip: Trip, quantity: number, by_route?: number) => {
+    const dto = {
+      items: [
+        {
+          order_item_id: trip.order_item_id,
+          quantity,
+          inventory_action: 'restock',
+          route_returned_quantity: by_route,
+        },
+      ],
+      include_shipping: false,
+      reason: 'Devolución',
+      refund_method: 'cash',
+    } as any;
+    return asStaff(trip.store_id, async () => {
+      const [item] = (await refunds.previewRefund(trip.order_id, dto)).items;
+      return { asks: item.route_return, refund: await refunds.createRefund(trip.order_id, dto) };
+    });
+  };
+  const invoiced = async (trip: Trip) => {
+    const invoice = await asStaff(trip.store_id, () => invoicing.createFromOrder(trip.order_id));
+    return {
+      id: invoice.id,
+      total: Number(invoice.total_amount),
+      units: invoice.invoice_items.map((i: any) => Number(i.quantity)),
+    };
+  };
+
+  it.each(['antes', 'después'])(
+    'el abono supera lo entregado y el cliente devuelve una que sí recibió (factura %s)',
+    async (when) => {
+      // 5.000 con abono de 4.000; vuelven 2 con la ruta y el cliente tiene 3.
+      const trip = await openRoute({ advance: 4000 });
+      await settle(trip, { ...partial(trip), collected_amount: 0 });
+      await close(trip, 0);
+      const before = when === 'antes' ? await invoiced(trip) : null;
+      expect((await outcome(trip)).on_hand).toBe(997);
+
+      const { asks, refund } = await refundUnits(trip, 1, 0);
+      expect(asks).toEqual({ min: 0, max: 1 });
+      expect((await outcome(trip)).on_hand).toBe(998);
+      if (before) {
+        expect(before).toMatchObject({ total: 3000, units: [3] });
+        // Esa unidad sí se facturó: la nota crédito se permite.
+        const invoice = await db.invoices.findUniqueOrThrow({
+          where: { id: before.id },
+          include: { invoice_items: true },
+        });
+        await expect(
+          assertRefundBilledInInvoice(
+            db as any,
+            invoice as any,
+            await db.refunds.findUniqueOrThrow({
+              where: { id: refund.id },
+              include: { refund_items: true },
+            }),
+          ),
+        ).resolves.toBeUndefined();
+      } else {
+        expect(await invoiced(trip)).toMatchObject({ total: 2000, units: [2] });
+      }
+      // Las 2 de la ruta ya están en bodega: reembolsarlas no suma otra vez.
+      await refundUnits(trip, 2, 2);
+      expect((await outcome(trip)).on_hand).toBe(998);
+    },
+  );
+
+  it('un reembolso anterior a la ruta no se confunde con lo que volvió en ella', async () => {
+    // 10 por 10.000 con abono de 8.500: 5 entregadas antes, de ellas se reembolsa 1.
+    const trip = await openRoute({ delivered_before: 5, advance: 8500 });
+    const state = (value: 'delivered' | 'shipped') =>
+      db.orders.update({ where: { id: trip.order_id }, data: { state: value } });
+    // Con la orden en camino y sin pagar del todo no se reembolsa: fue antes.
+    await state('delivered');
+    await refundUnits(trip, 1);
+    await state('shipped');
+    const on_hand = (await outcome(trip)).on_hand;
+    await settle(trip, { ...partial(trip), collected_amount: 0 });
+    await close(trip, 0);
+    // La ruta llevó 5 y volvieron 2: el cliente se queda con 7.
+    expect((await outcome(trip)).on_hand).toBe(on_hand - 3);
+    expect(await invoiced(trip)).toMatchObject({ total: 7000, units: [7] });
+    await refundUnits(trip, 2, 2);
+    expect((await outcome(trip)).on_hand).toBe(on_hand - 3);
+  });
+
   it('«Total a recaudar» resta el abono antes de liquidar, aunque entre después', async () => {
     const trip = await openRoute({ advance: 2000 });
-    const [live] = await withLiveRouteTotals(
-      prisma,
-      [await db.dispatch_routes.findUniqueOrThrow({ where: { id: trip.route_id } })],
-    );
-    expect(Number(live.total_to_collect)).toBe(3000);
+    // Lo guardado al planear no resta el abono: se lee del saldo vivo.
+    await db.dispatch_routes.update({
+      where: { id: trip.route_id },
+      data: { total_to_collect: 5000, is_carrier_route: true },
+    });
+    const shown = await asStaff(trip.store_id, async () => {
+      const mine = await carrier.listMyRoutes({});
+      const report = await new DispatchAnalyticsService(prisma).getPlanillas({
+        date_from: '2026-12-01',
+        date_to: '2026-12-31',
+      } as any);
+      return {
+        repartidor_lista: (mine.data[0] as any).total_to_collect,
+        repartidor_activa: (await carrier.getActiveRouteWithPayout()).route?.total_to_collect,
+        repartidor_detalle: (await carrier.getMyRouteById(trip.route_id)).total_to_collect,
+        reporte: report.data[0].total_to_collect,
+        planilla: (
+          await withLiveRouteTotals(prisma, [
+            await db.dispatch_routes.findUniqueOrThrow({ where: { id: trip.route_id } }),
+          ])
+        )[0].total_to_collect,
+      };
+    });
+    for (const [where, value] of Object.entries(shown)) {
+      expect([where, Number(value)]).toEqual([where, 3000]);
+    }
+    const [recent] = await new DispatchRouteDataProvider(prisma).listRecent(trip.store_id, 5);
+    expect(recent.total_formatted).toContain('3.000');
   });
+
+  it.each([
+    ['falta', 'detallado', 2500, 'cash_out'],
+    ['sobra', 'detallado', 3500, 'cash_in'],
+    ['falta', 'rápido', 2500, 'cash_out'],
+    ['sobra', 'rápido', 3500, 'cash_in'],
+  ])(
+    'si al entregar la ruta %s dinero (cierre %s), el arqueo de la caja no lo cuenta otra vez',
+    async (_name, path, declared, type) => {
+      const trip = await openRoute();
+      if (path === 'detallado') {
+        await settle(trip, partial(trip));
+        await close(trip, declared);
+      } else {
+        await quickClose(
+          trip,
+          { items: [{ dispatch_note_item_id: trip.line_id, undelivered_quantity: 2 }] },
+          declared - 3000,
+        );
+      }
+      const summary = await asStaff(trip.store_id, () =>
+        sessions.getCashSummary(trip.session_id),
+      );
+      // En el cajón está lo que entregó el conductor: contado eso, la caja cuadra.
+      expect(summary.expected_cash_total).toBe(declared);
+      expect(
+        (
+          await db.cash_register_movements.findMany({
+            where: { session_id: trip.session_id, type: { not: 'sale' } },
+          })
+        ).map((m) => [m.type, m.payment_method, Number(m.amount)]),
+      ).toEqual([[type, 'cash', 500]]);
+    },
+  );
 
   it('un pago en línea que entra mientras se liquida no se cobra dos veces', async () => {
     const trip = await openRoute();

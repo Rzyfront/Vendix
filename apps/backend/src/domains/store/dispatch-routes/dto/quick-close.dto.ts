@@ -34,6 +34,13 @@ export class QuickCloseItemDto {
   @IsInt()
   @Min(0)
   undelivered_quantity: number;
+
+  /** Which units come back: only when part of a line with serials does. */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(500)
+  @IsInt({ each: true })
+  serial_number_ids?: number[];
 }
 
 export class QuickCloseWithholdingDto {
