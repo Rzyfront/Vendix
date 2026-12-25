@@ -231,6 +231,11 @@ export interface ImportApplyPageCtx extends ApplyCtx {
     originals?: ImportOriginals;
     /** `Date.now()` after which no other repeated record is changed: the page has to close. */
     deadline?: number;
+    /**
+     * Stores whose locks and permissions the run holds for this table: its
+     * own and, in an organization run, the ones of `affectedStoreIds`.
+     */
+    store_ids?: readonly number[];
   };
 }
 

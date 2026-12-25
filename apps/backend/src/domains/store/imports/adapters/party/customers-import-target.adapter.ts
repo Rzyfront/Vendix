@@ -64,6 +64,7 @@ import {
   canonicalPartyDocument,
   isEmptyValue,
   isJuridicaPersonType,
+  partyPersonType,
   type PartyDocumentFields,
 } from './import-party-document';
 import { withdrawAddresses } from './party-existing-address';
@@ -382,6 +383,27 @@ export function rowDocument(data: Record<string, unknown>): TypedDocument {
   if (written && doc.type === 'NIT') return { number: doc.number, type: doc.type };
   // As written: its hyphen may set off a verification digit.
   return { number: doc.number && String(data.document_number), type: written ? doc.type : null };
+}
+
+/**
+ * Person the writer saves: the type the file says, or a legal one for a NIT
+ * without it. Its preview and its load read it from here, so both agree.
+ */
+function customerPersonType(data: Record<string, unknown>): 'JURIDICA' | 'NATURAL' | null {
+  const nit = String(data.document_type ?? '').trim().toUpperCase() === 'NIT';
+  return partyPersonType(data.person_type) ?? (nit ? 'JURIDICA' : null);
+}
+
+/**
+ * Row in the words of the writer: `JURIDICA`/`NATURAL`, and the legal name of
+ * a company whose file has a single name column («Nombre o razón social» of
+ * Alegra, «Nombre tercero» of Siigo). The staging row is never mutated.
+ */
+export function withCustomerPerson(row: ImportStagingRow): ImportStagingRow {
+  const person_type = customerPersonType(row.data);
+  if (person_type === null) return row;
+  const named = person_type === 'JURIDICA' && isEmptyValue(row.data.legal_name) && !isEmptyValue(row.data.full_name);
+  return { ...row, data: { ...row.data, person_type, ...(named ? { legal_name: row.data.full_name } : {}) } };
 }
 
 interface EmailOwner {
@@ -1084,11 +1106,8 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
         severity: 'error',
       });
     }
-    const juridica =
-      isJuridicaPersonType(data.person_type) ||
-      (isEmptyValue(data.person_type) &&
-        String(data.document_type ?? '').trim().toUpperCase() === 'NIT');
-    if (juridica && isEmptyValue(data.legal_name)) {
+    // A company with a single name column takes it as its legal name (`withCustomerPerson`).
+    if (customerPersonType(data) === 'JURIDICA' && isEmptyValue(data.legal_name) && isEmptyValue(data.full_name)) {
       issues.push({
         field: 'legal_name',
         code: 'missing_legal_name',

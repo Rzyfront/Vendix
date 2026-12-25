@@ -588,6 +588,24 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
     expect((await see(a, run)).stock_entry).toMatchObject({ created: 1, missing: 0 });
   });
 
+  it('ajustes de organización (u3-19): cada tienda responde por sus cuentas, también la bodega central', async () => {
+    const a = await createStore('A');
+    const c = await createStore('C', { organization_id: a.organization_id });
+    const { organization_id } = a;
+    const check = app.get(ImportStockEntryCheck, { strict: false });
+    const block = (store_id: number | null) => inStore(a, () => check.accountsBlock({ organization_id, store_id }));
+    expect([await block(a.store_id), await block(c.store_id)]).toEqual([null, null]);
+    await breakMapping(c, CREDIT_KEY);
+    expect(await block(a.store_id)).toBeNull();
+    const broken = await block(c.store_id);
+    expect(broken).toMatchObject({ mapping_keys: [CREDIT_KEY] });
+    expect(broken?.message).toMatch(/^No podemos cargar el inventario: la cuenta de «.+» no sirve\. Corrígela en Mapeo de cuentas\.$/);
+    // Two stores with their own NIT: the engine posts nothing for the central warehouse, so no account stops it.
+    expect(await block(null)).toBeNull();
+    const posts = (store_id: number | null) => inStore(a, () => check.posts({ organization_id, store_id }));
+    expect([await posts(a.store_id), await posts(c.store_id), await posts(null)]).toEqual([true, true, false]);
+  });
+
   it('«Continuar» una carga a medias tampoco carga stock con la cuenta rota', async () => {
     const a = await createStore('A');
     const run = await review(a, [productsSheet([item(1_000, 5)])]);

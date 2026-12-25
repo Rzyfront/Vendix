@@ -138,10 +138,10 @@ describe('catálogo de perfiles de origen · contrato', () => {
     }
   });
 
-  it('ningún destino de relleno (PUC, saldos iniciales) tiene ya un handler real: si aparece, se borra el relleno y los perfiles se validan contra el real', () => {
-    // «cada campo mapeado existe…» compares chart_of_accounts / opening_balances
-    // against placeholders of this unit; this tripwire fails the day u3-09 /
-    // u3-10 (or anyone) declare the real handler, so a key drift cannot hide.
+  it('ningún destino de relleno (saldos iniciales) tiene ya un handler real: si aparece, se borra el relleno y los perfiles se validan contra el real', () => {
+    // «cada campo mapeado existe…» compares opening_balances against a
+    // placeholder of this unit; this tripwire fails the day u3-10 (or anyone)
+    // declares the real handler, so a key drift cannot hide.
     expect(placeholderKeysWithRealHandler(join(__dirname, '../../../../..'))).toEqual([]);
   });
 
@@ -373,6 +373,13 @@ describe('perfil Alegra', () => {
     });
     expect(r.cell('Número de identificación', 0).document).toMatchObject({ kind: 'nit', number: '901555222', dv: '9' });
     expect(r.cell('Correo', 1).value).toBe('ventas@escuadra.example');
+  });
+
+  it('Terceros con «Teléfono 1» vacío: el teléfono sale de «Celular»', () => {
+    const [headers, ...rows] = ALEGRA_THIRD_PARTIES.rows;
+    const at = headers.indexOf('Teléfono 1');
+    const r = classify({ ...ALEGRA_THIRD_PARTIES, rows: [headers, ...rows.map((cells) => cells.map((c, i) => (i === at ? '' : c)))] });
+    expect(r.fields).toMatchObject({ 'Teléfono 1': IMPORT_IGNORE_COLUMN, Celular: 'phone' });
   });
 
   it('Contactos con «Tipo de contacto»: van a clientes y la columna de tipo no se importa (decisión documentada)', () => {
