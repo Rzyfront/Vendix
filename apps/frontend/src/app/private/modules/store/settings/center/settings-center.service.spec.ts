@@ -214,11 +214,15 @@ describe('Acceso a Configuración por rol', () => {
   });
 
   it('QUI-1392 · ocultar algo en «Mi panel» lo saca del menú, pero no de Configuración', async () => {
-    const hiddenSets = [
-      { modules: ['settings', 'finance'], submodules: {} },
-      { modules: [], submodules: { settings: ['settings_general', 'settings_roles', 'settings_payments'] } },
-    ];
-    for (const name of ['administrador', 'dueño']) {
+    type Hidden = NonNullable<Person['hidden']>;
+    const whole: Hidden = { modules: ['settings', 'finance'], submodules: {} };
+    const inside: Hidden = {
+      modules: [],
+      submodules: { settings: ['settings_general', 'settings_roles', 'settings_payments'] },
+    };
+    // Al dueño el menú nunca le quita «Configuración» entera.
+    const cases: [string, Hidden[]][] = [['administrador', [whole, inside]], ['dueño', [inside]]];
+    for (const [name, hiddenSets] of cases) {
       const before = await accessOf(PEOPLE[name]);
       expect(groupIds(before)).withContext(name).toEqual(jasmine.arrayContaining(['datos', 'roles', 'metodos-pago']));
       for (const hidden of hiddenSets) {
