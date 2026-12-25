@@ -122,6 +122,13 @@ export function withoutImportMessages(value: unknown): unknown {
 }
 
 /**
+ * When a load ended. A failed one has no `completed_at`, and `applied_at` is
+ * when it STARTED: a load of hours counts from its last heartbeat (only the
+ * running load writes it; `GREATEST` ignores a null one).
+ */
+const END_SQL = Prisma.sql`COALESCE(r."completed_at", GREATEST(r."applied_at", r."heartbeat_at"), r."confirmed_at", r."created_at")`;
+
+/**
  * Retention of the staging and of the trace of an import (u2-11;
  * odd/tasks/importador-universal.md §4.4, §9.2, §18.2; D2, D8, D15, D21).
  *
@@ -131,7 +138,10 @@ export function withoutImportMessages(value: unknown): unknown {
  *
  * - `undo_until` reached: an inactive `partial` is closed (`auto_closed`) and
  *   every run loses its staging rows and the data of its items (`before`,
- *   `after`, `after_hash`, `normalized_row`, `receipt`).
+ *   `after`, `after_hash`, `normalized_row`, `receipt`). The close recognises
+ *   first what a page cut in the middle left in the store (u6-32); it reads
+ *   the staging, so a run it fails on stays `partial`, keeps its rows and is
+ *   tried again by the next sweep.
  * - `classifier_payload`, `document_header`, the headers of `column_map` and
  *   the name in `locator` go at `min(undo_until, created_at + 7 d)`. Only the
  *   sha256 of the payload stays, in `audit_logs.metadata`.
@@ -168,7 +178,7 @@ export class ImportRetentionService {
       cache_deleted: 0,
       errors: [],
     };
-    // Closed first: this same pass purges them.
+    // Closed first: this same pass purges them, and closing needs their staging.
     await this.eachRun(this.closableSql(now), 'close', summary, (run) => this.close(run, now, summary));
 
     // In rows, so many small runs do not spend it; the next sweep continues.
@@ -221,7 +231,7 @@ export class ImportRetentionService {
         AND (r."expires_at" <= ${this.at(now)} OR r."created_at" <= ${draftMax}
           OR (r."expires_at" IS NULL AND r."created_at" <= ${draft})))
       OR (r."undo_until" IS NULL AND (r."status" = 'completed' OR (r."status" = 'failed' AND ${loadFailed}))
-        AND COALESCE(r."completed_at", r."applied_at", r."confirmed_at", r."created_at") <= ${finished})
+        AND ${END_SQL} <= ${finished})
     )`;
   }
 
@@ -283,7 +293,7 @@ export class ImportRetentionService {
 
   // ─── What each run loses ──────────────────────────────────────────────────
 
-  /** Through the transition of u2-07 and its hooks, with the tenant of the run (§4.5). */
+  /** Through the transition of u2-07 (with its cut pages) and its hooks, with the tenant of the run (§4.5). */
   private async close(run: RunRef, now: Date, summary: ImportRetentionSummary): Promise<void> {
     const control = this.moduleRef.get(ImportRunControlService, { strict: false });
     const closed = await RequestContextService.runIsolated(

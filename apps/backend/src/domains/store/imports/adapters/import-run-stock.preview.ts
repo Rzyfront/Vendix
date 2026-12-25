@@ -2,6 +2,7 @@ import type { StorePrismaService } from '../../../../prisma/services/store-prism
 import { loadKitchenContext, resolveKitchenFields } from '../../products/services/product-kitchen-fields.util';
 import { parseProductTypeCell } from '../../products/services/product-type-cell.util';
 import { stockColumnMovement } from '../apply/import-apply.types';
+import { importSplitOtherParts } from '../common/import-split-runs';
 import { importScopedQueryRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
 import type { ImportStagingRow } from '../contracts/imports-contract';
 import { textKey } from '../match/import-existing.core';
@@ -50,6 +51,11 @@ export interface RunStockCatalog {
 /** Movements of a Products table that create records. */
 const CREATES: ReadonlySet<string> = new Set(['create', 'upsert']);
 
+/** Statuses of the other part of «Dividir» that leave nothing in the store: it never loads, or it was undone. */
+const PART_WITHOUT_PRODUCTS: ReadonlySet<string> = new Set(['cancelled', 'expired', 'failed', 'reverted']);
+/** The ones that already loaded: what counts is in the store. */
+const PART_LOADED: ReadonlySet<string> = new Set(['completed', 'partial', 'reverting', 'partially_reverted']);
+
 interface ProductsTree {
   previewTree(rows: ImportStagingRow[]): Promise<ProductsPreviewGroup[]>;
 }
@@ -79,8 +85,15 @@ export class ImportRunStockPreview {
 
   async read(storeId: number, runId: number): Promise<RunStockCatalog> {
     const out: RunStockCatalog = { owners: new Map(), column: [] };
+    await this.addTables(out, storeId, runId);
+    await this.addOtherPart(out, storeId, runId);
+    return out;
+  }
+
+  /** What the Products tables of a run create. */
+  private async addTables(out: RunStockCatalog, storeId: number, runId: number): Promise<void> {
     const products = this.registry.get('products') as unknown as Partial<ProductsTree> | undefined;
-    if (typeof products?.previewTree !== 'function') return out;
+    if (typeof products?.previewTree !== 'function') return;
     const tables = (await this.prisma.import_tables.findMany({
       where: { run_id: runId, target_key: 'products' },
       select: { id: true, status: true, movement: true, decided_by: true, column_map: true },
@@ -106,7 +119,47 @@ export class ImportRunStockPreview {
         if (!rejected) this.addGroup(out, String(table.id), group, byId, parents, initial);
       }
     }
-    return out;
+  }
+
+  /**
+   * «Dividir» (§12.1): the products go in part 1 and their stock sheet may be
+   * in part 2, so the products of the other part count here too, with the cost
+   * the file gives them. Before it loads, as its preview says; once it did,
+   * only what it left in the store.
+   */
+  private async addOtherPart(out: RunStockCatalog, storeId: number, runId: number): Promise<void> {
+    const db = this.prisma.withoutScope() as never;
+    const [other] = await importSplitOtherParts(db, storeId, runId);
+    if (!other || PART_WITHOUT_PRODUCTS.has(other.status)) return;
+    const sheets = (await this.prisma.import_tables.findMany({
+      where: { run_id: runId, target_key: 'inventory_adjustments', movement: 'initial_stock' },
+      select: { status: true, decided_by: true },
+    })) as { status: string; decided_by: unknown }[];
+    if (!sheets.some((t) => !STAGING_IGNORED_TABLE_STATUSES.includes(t.status) && !isStagingTableReplaced(t))) return;
+    const file: RunStockCatalog = { owners: new Map(), column: [] };
+    await this.addTables(file, storeId, other.id);
+    const created = PART_LOADED.has(other.status) ? await this.createdSkus(storeId, other.id) : null;
+    for (const [key, owner] of file.owners) {
+      if (!out.owners.has(key) && (!created || created.has(key))) out.owners.set(key, owner);
+    }
+  }
+
+  /** `textKey` of the SKUs a run created that are still in the store. */
+  private async createdSkus(storeId: number, runId: number): Promise<Set<string>> {
+    const store = { store_id: storeId };
+    const found = await importScopedQueryRaw<{ sku: string | null }[]>(
+      this.prisma.withoutScope() as never,
+      importScopedSql`
+        SELECT p."sku" FROM "import_run_items" i JOIN "products" p ON p."id" = i."entity_id"
+        WHERE i."run_id" = ${runId} AND ${tenantSql(store, 'i')} AND i."entity" = 'products' AND i."action" = 'created'
+          AND ${tenantSql(store, 'p')} AND p."state"::text <> 'archived'
+        UNION ALL
+        SELECT v."sku" FROM "import_run_items" i JOIN "product_variants" v ON v."id" = i."entity_id"
+        JOIN "products" p ON p."id" = v."product_id"
+        WHERE i."run_id" = ${runId} AND ${tenantSql(store, 'i')} AND i."entity" = 'product_variants' AND i."action" = 'created'
+          AND ${tenantSql(store, 'p')} AND p."state"::text <> 'archived'`,
+    );
+    return new Set(found.flatMap((r) => textKey(r.sku) ?? []));
   }
 
   private addGroup(

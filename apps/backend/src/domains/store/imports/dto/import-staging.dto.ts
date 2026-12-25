@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   ArrayMinSize,
@@ -78,6 +78,12 @@ export class ImportRowsQueryDto {
   @IsOptional()
   @IsIn(IMPORT_MATCH_FILTERS)
   match?: ImportMatchFilter;
+
+  @ApiPropertyOptional({ description: '«Solo filas con dudas»: las que la lectura del documento no vio con seguridad' })
+  @IsOptional()
+  @Transform(({ obj }) => obj.doubtful === true || obj.doubtful === 'true')
+  @IsBoolean()
+  doubtful?: boolean;
 }
 
 export class EditRowDto extends RevisionDto {

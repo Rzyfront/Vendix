@@ -1,5 +1,7 @@
 import type {
   Decider,
+  ImportDecisionKind,
+  ImportDecisionOption,
   ImportRowAction,
   ImportRowIssue,
   ImportRowStatus,
@@ -12,6 +14,27 @@ import type {
  * §7.6, u2-04). Only ids, field keys, column indexes, opaque `row_ref`s and
  * literal separators live in `layout_ops` / `column_map` (§4.2 rule 3).
  */
+
+// ─── Targets that decide their table as a whole ─────────────────────────────
+
+/** Shared by the calls of one validation of a table: what a target worked out once for all its pages. */
+export interface ImportValidationPass {
+  pass?: Map<string, unknown>;
+}
+
+// ─── Cards of a target ──────────────────────────────────────────────────────
+
+/** A card a target opens about its own table (§6.2: the PUC). */
+export interface ImportTargetCard {
+  kind: ImportDecisionKind;
+  impact: 'low' | 'high';
+  /** Headline: «Se crearán 3 cuentas intermedias: 1105 Caja…». */
+  message: string;
+  options: ImportDecisionOption[];
+  details: Record<string, unknown>;
+  /** What the question is about: when it changes, the answer given before no longer holds. */
+  subject?: string;
+}
 
 // ─── import_staging_rows.raw ────────────────────────────────────────────────
 
@@ -44,6 +67,15 @@ export interface StagingRaw {
   layout_dropped?: boolean;
   /** Set by the extractor; survives revalidation (only `errors` is rebuilt). */
   doubt?: StagingRowDoubt;
+  /** Cells (by index of `cells`) the model said it could not read clearly. */
+  uncertain?: number[];
+  /** Cells (by index of `cells`) with a value that could not be put back (`doubt`). */
+  unrecovered?: number[];
+  /**
+   * Every doubt of the row as it is now, by column ref (`null` = the whole
+   * row): written by the check of the document after each change (u4-03).
+   */
+  doubts?: { column: string | null; code: string; message: string }[];
 }
 
 // ─── import_tables.column_map ───────────────────────────────────────────────
@@ -209,6 +241,7 @@ export interface StagingRunRecord {
   ai_usage?: unknown;
   expires_at: Date | null;
   confirmed_revision: number | null;
+  confirmed_at?: Date | null;
   completed_at: Date | null;
   undo_until: Date | null;
   close_reason: string | null;
@@ -238,6 +271,8 @@ export interface StagingRowUpdate {
   matched_by?: string | null;
   errors?: ImportRowIssue[];
   excluded?: boolean;
+  /** `null` clears it: the row has no doubts. */
+  extraction_confidence?: number | null;
 }
 
 /** Statuses (and reasons) in which the preview can be edited (§7.6). */

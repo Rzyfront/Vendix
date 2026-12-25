@@ -9,6 +9,7 @@ import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { useImportScope } from './contracts/testing/import-scope.testing';
 import { CreateImportRunDto } from './dto/create-import-run.dto';
+import { IMPORT_ENABLED_SCOPE } from './contracts/import-decisions';
 import { ImportsController } from './imports.controller';
 import { ImportRunAccessService } from './staging/import-run-access.service';
 import { MemoryDb, asUser, memoryPrisma } from './staging/testing/staging-memory.double';
@@ -109,6 +110,8 @@ describe('ImportsController', () => {
     expect(runs.create).toHaveBeenCalledWith({
       context: { module: 'customers', movement: undefined },
       origin: 'ui',
+      // An analysis queued before any file exists fails the run and every upload answers 409.
+      analyze: false,
     });
   });
 
@@ -146,6 +149,7 @@ describe('ImportsController', () => {
       expect(runs.create).toHaveBeenCalledWith({
         context: { module: 'org_inventory_adjustments', movement: undefined, scope: 'organization' },
         origin: 'ui',
+        analyze: false,
       });
     });
 
@@ -175,6 +179,23 @@ describe('ImportsController', () => {
     const controller = new ImportsController({} as any, {} as any, {} as any, {} as any, {} as any, lifecycle as any, control as any, {} as any);
     await expect(controller.retryErrors('p')).rejects.toThrow('off');
     expect(control.retryErrors).not.toHaveBeenCalled();
+  });
+
+  it('un adjunto del chat de Vex se rechaza sin copiarlo hasta O5; con el alcance completo entra', async () => {
+    const lifecycle = { attachVex: jest.fn(async () => ({ source_id: 7 })) };
+    const response = { success: (data: unknown) => data };
+    const controller = new ImportsController({} as any, response as any, {} as any, {} as any, {} as any, lifecycle as any, {} as any, {} as any);
+    const error = await controller.attachVex('p', { attachment_id: 'att_1' }).catch((e) => e);
+    expect(error.getStatus()).toBe(409);
+    expect(error.getResponse().details).toEqual({ reason: 'vex_off' });
+    expect(lifecycle.attachVex).not.toHaveBeenCalled();
+
+    const scope = jest.replaceProperty(IMPORT_ENABLED_SCOPE, 'free_text', true);
+    try {
+      await expect(controller.attachVex('p', { attachment_id: 'att_1' })).resolves.toEqual({ source_id: 7 });
+    } finally {
+      scope.restore();
+    }
   });
 
   describe('regla de autor y tenencia', () => {

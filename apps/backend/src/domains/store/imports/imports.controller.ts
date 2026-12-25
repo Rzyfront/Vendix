@@ -5,6 +5,7 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Optional,
   Param,
   Patch,
   Post,
@@ -19,7 +20,7 @@ import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { ResponseService } from '@common/responses/response.service';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
-import { assertImportMovementOn, assertImportTargetOn } from './common/import-scope';
+import { assertImportMovementOn, assertImportTargetOn, assertImportVexOn } from './common/import-scope';
 import { IMPORT_LIMITS } from './contracts/import-decisions';
 import {
   IMPORT_PERMISSIONS,
@@ -59,6 +60,7 @@ import { ImportRunAccessService } from './staging/import-run-access.service';
 import { ImportRunLifecycleService } from './staging/import-run-lifecycle.service';
 import { ImportRunViewService } from './staging/import-run-view.service';
 import { ImportStagingService } from './staging/import-staging.service';
+import { ImportSplitService } from './split/import-split.service';
 
 const ID = /^\d{1,18}$/;
 
@@ -115,6 +117,7 @@ export class ImportsController {
     private readonly lifecycle: ImportRunLifecycleService,
     private readonly control: ImportRunControlService,
     private readonly sourceRemoval: ImportSourceRemoveService,
+    @Optional() private readonly split?: ImportSplitService,
   ) {}
 
   // ─── Run ────────────────────────────────────────────────────────────────
@@ -150,6 +153,8 @@ export class ImportsController {
           }
         : undefined,
       origin: 'ui',
+      // The files come after: the page asks for `POST :public_id/analyze` once they are stored.
+      analyze: false,
     });
     return this.responseService.success(view, 'Importación creada');
   }
@@ -191,7 +196,12 @@ export class ImportsController {
   @HttpCode(HttpStatus.OK)
   @Permissions(IMPORT_PERMISSIONS.use)
   async confirm(@Param('public_id') publicId: string, @Body() dto: ConfirmImportRunDto) {
-    return this.responseService.success(await this.lifecycle.confirm(publicId, dto), 'Importación confirmada');
+    // Part 2 of «Dividir»: resolving its relations again moved the revision the person confirms.
+    const revision = await this.split?.assertConfirmOrder(publicId, dto?.revision);
+    return this.responseService.success(
+      await this.lifecycle.confirm(publicId, revision === undefined ? dto : { ...dto, revision }),
+      'Importación confirmada',
+    );
   }
 
   @ApiOperation({ summary: 'Guardar el borrador 2 días más (una vez)' })
@@ -215,6 +225,7 @@ export class ImportsController {
   @HttpCode(HttpStatus.OK)
   @Permissions(IMPORT_PERMISSIONS.use)
   async analyze(@Param('public_id') publicId: string, @Body() dto: RevisionDto) {
+    await this.split?.assertAnalyzeRowLimit(publicId);
     return this.responseService.success(await this.lifecycle.analyze(publicId, dto), 'Análisis en curso');
   }
 
@@ -225,6 +236,7 @@ export class ImportsController {
   @HttpCode(HttpStatus.OK)
   @Permissions(IMPORT_PERMISSIONS.use)
   async uploadUrl(@Param('public_id') publicId: string, @Body() dto: ImportUploadUrlDto) {
+    await this.split?.assertFilesEditable(publicId);
     return this.responseService.success(await this.lifecycle.uploadUrl(publicId, dto));
   }
 
@@ -237,6 +249,7 @@ export class ImportsController {
     @UploadedFile() file: { buffer: Buffer; mimetype: string; originalname: string } | undefined,
     @Body() dto: ImportSmallUploadDto,
   ) {
+    await this.split?.assertFilesEditable(publicId);
     return this.responseService.success(await this.lifecycle.uploadSmall(publicId, file, dto), 'Archivo agregado');
   }
 
@@ -244,6 +257,8 @@ export class ImportsController {
   @Post(':public_id/sources/vex-attachment')
   @Permissions(IMPORT_PERMISSIONS.use)
   async attachVex(@Param('public_id') publicId: string, @Body() dto: ImportVexAttachmentDto) {
+    assertImportVexOn();
+    await this.split?.assertFilesEditable(publicId);
     return this.responseService.success(await this.lifecycle.attachVex(publicId, dto), 'Archivo agregado');
   }
 
@@ -256,6 +271,7 @@ export class ImportsController {
     @Query('revision') revision?: string,
   ) {
     const run = await this.access.authored(publicId);
+    await this.split?.assertFilesEditable(publicId);
     const removed = await this.sourceRemoval.remove(run, intId(sourceId), optionalRevision(revision));
     return this.responseService.success(
       await this.staging.refreshStockSheets(publicId, removed.revision),

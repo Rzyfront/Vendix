@@ -1,0 +1,201 @@
+import { IMPORT_ENABLED_SCOPE } from '../../../../../../../shared/constants/import-decisions';
+import type { ImportRowOutcome } from '../../../../../../../shared/constants/imports-contract';
+import { importThousands } from './common';
+
+/**
+ * Texts of «Confirmar», «Cargando» and «Listo» (ODD §14.4, §14.9). The ones about
+ * undoing follow the delivery: while it is off (§14.9 «Entrega básica») none of
+ * them says that a load can be undone.
+ */
+
+const plural = (n: number, one: string, many: string): string => `${importThousands(n)} ${n === 1 ? one : many}`;
+
+export const IMPORT_CONFIRM_COPY = {
+  title: (n: number): string => `Cargar ${plural(n, 'registro', 'registros')}`,
+  back: 'Volver a revisar',
+  linesLabel: 'Lo que va a pasar',
+  line: (module: string, create: number, update: number): string =>
+    `${module}: ${[
+      create && `${plural(create, 'se crea', 'se crean')}`,
+      update && `${plural(update, 'se actualiza', 'se actualizan')}`,
+    ]
+      .filter(Boolean)
+      .join(' · ')}`,
+  existing: (n: number): string => plural(n, 'ya existe y se deja como está', 'ya existen y se dejan como están'),
+  possible: (n: number): string =>
+    plural(n, 'posible repetido no se carga', 'posibles repetidos no se cargan'),
+  otherStore: (n: number): string =>
+    plural(n, 'ya existe en otra tienda y no se carga', 'ya existen en otra tienda y no se cargan'),
+  errors: (n: number): string => plural(n, 'fila con error no se cargará', 'filas con error no se cargarán'),
+  leftOut: (n: number): string =>
+    plural(n, 'fila queda por fuera: solo se guarda en tu archivo', 'filas quedan por fuera: solo se guardan en tu archivo'),
+  stock: 'Se cargan existencias: cambia tu inventario',
+  get stockEntriesStay(): string {
+    return IMPORT_ENABLED_SCOPE.undo ? 'Si deshaces la carga, también se anulan' : 'Esta versión todavía no los anula en bloque';
+  },
+  stockWithoutLocation: (n: number): string =>
+    `${plural(n, 'fila no tiene bodega', 'filas no tienen bodega')}: su inventario no se cargará`,
+  /** `until`: «15 dic.» */
+  notUndone(until: string): string {
+    return IMPORT_ENABLED_SCOPE.undo
+      ? `Podrás deshacerlo hasta el ${until}, salvo lo que ya tenga ventas o movimientos`
+      : 'Esta versión todavía no deshace la carga. Revisa antes de cargar: lo que ya existe no se toca';
+  },
+  // «Guardar sin cargar»
+  saveTitle: '¿Guardar el archivo?',
+  saveText: 'No se crea ni se cambia ningún registro',
+  saveAction: 'Guardar archivo',
+  // Errors
+  error: 'No pudimos empezar la carga; intenta de nuevo',
+  saveError: 'No pudimos guardar el archivo; intenta de nuevo',
+} as const;
+
+export const IMPORT_APPLY_COPY = {
+  // Cargando
+  title: 'Cargando tus datos',
+  savingTitle: 'Guardando tu archivo',
+  progressLabel: 'Avance de la carga',
+  queued: 'Esperando a que termine otra importación de esta tienda',
+  tablesLabel: 'Lo que se está cargando',
+  tableState: { done: 'cargado', current: 'cargando' },
+  tableAnnouncement: (module: string): string => `Cargando ${module}`,
+  created: (n: number): string => plural(n, 'creado', 'creados'),
+  updated: (n: number): string => plural(n, 'actualizado', 'actualizados'),
+  skipped: (n: number): string => plural(n, 'sin cambios', 'sin cambios'),
+  errors: (n: number): string => `${importThousands(n)} con error`,
+  canLeave: 'Puedes salir: te avisamos en la campana al terminar.',
+  stop: 'Detener',
+  stopTitle: '¿Detener la carga?',
+  get stopText(): string {
+    return IMPORT_ENABLED_SCOPE.undo
+      ? 'Lo ya cargado se queda: podrás deshacerlo o continuar después'
+      : 'Lo ya cargado se queda; podrás continuar después';
+  },
+  stopBack: 'Seguir cargando',
+  stopping: 'Deteniendo la carga: termina lo que ya empezó a guardar',
+  stopError: 'No pudimos detener la carga; intenta de nuevo',
+  approvalTitle: 'Esperando aprobación',
+  approvalText: 'Esta tienda exige aprobar los ajustes de inventario. La carga sigue sola cuando se aprueben',
+
+  // Listo
+  done: 'Importación completada',
+  partial: 'Se cargó una parte',
+  partialUntil: (date: string): string => `Se cargó una parte. Puedes continuar hasta el ${date}`,
+  partialForeignUntil: (date: string): string => `Se cargó una parte. Quien la empezó puede continuar hasta el ${date}`,
+  partialForeign: 'Lo último que se estaba cargando puede estar ya en tu tienda sin aparecer todavía en este recuento',
+  partialPending:
+    'Lo último que se estaba cargando puede estar ya en tu tienda sin aparecer todavía en este recuento. Al continuar se completa sin repetirse',
+  partialClosed: 'El plazo para continuar ya pasó. Lo que falta puedes subirlo en otra importación',
+  saved: 'Archivo guardado. No se cargó ningún registro',
+  nothingNew: 'No había nada nuevo: todo ya estaba en tu tienda',
+  reverting: 'Deshaciendo la importación',
+  partiallyReverted: 'Deshiciste una parte',
+  reverted: 'Deshiciste esta importación',
+  continue: 'Continuar',
+  continueError: 'No pudimos continuar la carga; intenta de nuevo',
+  back: 'Volver',
+  newImport: 'Nueva importación',
+  retryOf: (n: number): string => `Reintento de la importación #${n}`,
+  summaryOnly:
+    'Detalle resumido: pasados 7 días solo guardamos qué se cargó, cuándo y quién, sin los datos de las filas',
+
+  // Count
+  stats: {
+    created: 'Creados',
+    createdHint: 'registros nuevos',
+    existing: 'Ya existían',
+    existingHint: 'quedaron como estaban',
+    updated: 'Actualizados',
+    updatedHint: 'registros que ya tenías',
+    error: 'Por corregir',
+    errorHint: 'filas que no se cargaron',
+  },
+  countTitle: 'Qué pasó con cada fila',
+  countRows: (n: number): string => plural(n, 'fila en tu archivo', 'filas en tu archivo'),
+  countTotal: 'Total',
+  mismatch: (received: number, sum: number): string =>
+    `El recuento no cuadra: tu archivo trajo ${plural(received, 'fila', 'filas')} y aquí suman ${importThousands(sum)}. Escríbenos con el número de esta importación para revisarlo`,
+  uncounted: (n: number): string => plural(n, 'tabla quedó sin recuento', 'tablas quedaron sin recuento'),
+  noCount: 'Esta importación no tiene el recuento de sus filas',
+  outcomes: {
+    created: (n) => plural(n, 'creado', 'creados'),
+    updated: (n) => plural(n, 'actualizado', 'actualizados'),
+    unchanged: (n) => `${importThousands(n)} sin cambios`,
+    existing: (n) => plural(n, 'ya existía', 'ya existían'),
+    excluded: (n) => plural(n, 'excluida', 'excluidas'),
+    error: (n) => `${importThousands(n)} por corregir`,
+    pending: (n) => `${importThousands(n)} sin cargar todavía`,
+    out_of_scope: (n) => `${importThousands(n)} fuera de alcance`,
+    discarded: (n) => plural(n, 'vacía o de totales', 'vacías o de totales'),
+  } satisfies Record<ImportRowOutcome, (n: number) => string>,
+
+  // Created without stock
+  withoutStock: (created: number, without: number): string =>
+    `${plural(created, 'creado', 'creados')} · ${importThousands(without)} sin inventario`,
+  withoutStockText: (n: number): string =>
+    n === 1
+      ? 'El producto se creó, pero su inventario no se cargó. Cárgalo en Inventario → Ajustes'
+      : 'Los productos se crearon, pero su inventario no se cargó. Cárgalo en Inventario → Ajustes',
+  withoutStockReason: (n: number, text: string): string => `${importThousands(n)}: ${text}`,
+  stockOfExisting: (n: number): string =>
+    n === 1
+      ? '1 cantidad es de un producto que ya existe: su inventario no cambia. Cárgala en Inventario → Ajustes → Carga con plantilla'
+      : `${importThousands(n)} cantidades son de productos que ya existen: su inventario no cambia. Cárgalas en Inventario → Ajustes → Carga con plantilla`,
+
+  // Entries of the initial stock
+  entries: (n: number): string => plural(n, 'asiento registrado', 'asientos registrados'),
+  entriesInProcess: (done: number, total: number): string =>
+    `Registrando asientos: ${importThousands(done)} de ${importThousands(total)}`,
+  entriesMissing: (n: number): string =>
+    n === 1 ? 'Falta 1 asiento por registrar' : `Faltan ${importThousands(n)} asientos por registrar`,
+  entriesMissingMore: (n: number): string => `y ${importThousands(n)} más`,
+  entriesUnclassified: (n: number): string =>
+    n === 1
+      ? '1 asiento quedó en «Partidas por clasificar» porque una cuenta dejó de servir después de «Cargar»'
+      : `${importThousands(n)} asientos quedaron en «Partidas por clasificar» porque una cuenta dejó de servir después de «Cargar»`,
+
+  // Rows
+  rowsTitle: 'Filas que no se cargaron',
+  rowsFilterLabel: 'Resultado de las filas',
+  row: (locator: string, row: number): string => `${locator ? `${locator} · ` : ''}fila ${importThousands(row)}`,
+  rowsMore: 'Ver más',
+  rowsError: 'No pudimos cargar las filas; intenta de nuevo',
+  rowsRetry: 'Reintentar',
+
+  // Actions
+  downloadErrors: 'Descargar errores',
+  downloadErrorsError: 'No pudimos descargar los errores; intenta de nuevo',
+  downloadImported: 'Descargar lo importado',
+  downloadImportedError: 'No pudimos descargar lo importado; intenta de nuevo',
+  retryErrors: 'Reintentar filas con error',
+  retryErrorsError: 'No pudimos preparar el reintento; intenta de nuevo',
+  errorsFile: (n: number): string => `importacion-${n}-errores.xlsx`,
+  importedFile: (n: number): string => `importacion-${n}.xlsx`,
+} as const;
+
+/** The file the person uploaded, kept as it came (§18.2). */
+export const IMPORT_ORIGINAL_COPY = {
+  title: 'Archivo original',
+  download: 'Descargar archivo original',
+  downloadOf: (name: string): string => `Descargar archivo original ${name}`,
+  downloadError: 'No pudimos descargar el archivo; intenta de nuevo',
+  delete: 'Eliminar archivo original',
+  deleteOf: (name: string): string => `Eliminar archivo original ${name}`,
+  confirmTitle: '¿Eliminar el archivo original?',
+  confirmText: 'No se puede recuperar. Lo que ya cargaste no cambia',
+  confirmWord: 'ELIMINAR',
+  confirmLabel: 'Escribe ELIMINAR para confirmar',
+  confirmMismatch: 'Escribe ELIMINAR tal como aparece',
+  confirmAction: 'Eliminar archivo',
+  confirmBack: 'Cancelar',
+  deleted: 'El archivo original ya se eliminó',
+  notKept: 'No quedó copia de este archivo',
+  notices: {
+    original_deleted: 'El archivo original ya se eliminó',
+    original_unavailable: 'La importación de origen no guardó su archivo original, así que no quedó copia',
+    upload_incomplete: 'Un archivo no terminó de subir: no se guardó ni se cargó. Si lo necesitas, súbelo en otra importación',
+  },
+  deleteError: 'No pudimos eliminar el archivo; intenta de nuevo',
+  loadError: 'No pudimos cargar los archivos; intenta de nuevo',
+  loading: 'Cargando los archivos',
+} as const;

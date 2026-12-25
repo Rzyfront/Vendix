@@ -22,6 +22,7 @@ const TARGET_OFF_MESSAGE = 'Se podrá cargar en la próxima versión. Tu archivo
 const MOVEMENT_OFF_MESSAGE =
   'Por ahora la importación solo crea registros nuevos; cambiar los que ya existen llega en una próxima versión.';
 const AI_OFF_MESSAGE = 'La lectura con IA llega en una próxima versión. Sigue con las tablas de Excel o CSV.';
+const VEX_OFF_MESSAGE = 'Todavía no se pueden traer archivos del chat de Vex. Descarga el archivo y súbelo aquí.';
 const UNDO_OFF_MESSAGE = 'Deshacer una importación llega en una próxima versión.';
 
 /** Text is read as a table whatever its extension says. */
@@ -166,6 +167,16 @@ export function assertImportMovementOn(movement: string): void {
 export function assertImportAiReadOn(): void {
   if (!IMPORT_ENABLED_SCOPE.free_text && !AI_EXTENSIONS.some((ext) => importFormatEnabled(ext))) {
     throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, AI_OFF_MESSAGE, { reason: 'ai_off' });
+  }
+}
+
+/**
+ * 409 while Vex does not feed the importer (§18.4: it arrives in O5, the phase
+ * that also reads free text, so both open with the same line of the scope).
+ */
+export function assertImportVexOn(): void {
+  if (!IMPORT_ENABLED_SCOPE.free_text) {
+    throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, VEX_OFF_MESSAGE, { reason: 'vex_off' });
   }
 }
 

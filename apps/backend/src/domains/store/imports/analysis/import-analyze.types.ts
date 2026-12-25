@@ -50,6 +50,8 @@ export interface ImportAnalyzeJobData extends ImportJobSnapshot {
   phase?: 'initial' | 'after_ai';
   /** Retries already used because S3 did not answer (`IMPORT_ANALYZE_STORAGE_RETRIES`). */
   storage_retries?: number;
+  /** Queued again by the sweep (u5-21): if this one dies too, the run ends `failed`. */
+  recovered?: true;
 }
 
 export type ImportAnalyzeOutcome =

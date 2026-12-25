@@ -270,6 +270,17 @@ describe('ImportRunsService', () => {
       );
     });
 
+    it('con analyze: false (Vex, que sube sus archivos después) no encola nada; el run queda «uploaded» y auditado', async () => {
+      const view = await as({}, () => service.create({ origin: 'vex', analyze: false }));
+
+      expect(view).toMatchObject({ status: 'uploaded', revision: 0, origin: 'vex' });
+      expect(queue.add).not.toHaveBeenCalled();
+      expect(limits.consumeHourlyRun).toHaveBeenCalledWith(STORE);
+      expect(audit.log).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'import.started', metadata: expect.objectContaining({ origin: 'vex' }) }),
+      );
+    });
+
     it('la vista nunca expone ids numéricos (run, tienda, organización ni usuario)', async () => {
       const view = await as({}, () => service.create({ origin: 'ui' }));
       const keys = Object.keys(view);

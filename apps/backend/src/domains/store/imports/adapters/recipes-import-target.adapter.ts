@@ -4,6 +4,7 @@ import type {
   ApplyCtx,
   ImportValidateScope,
   RevertCtx,
+  RowGroup,
 } from '../contracts/import-target-handler.types';
 import {
   IMPORT_TARGET_MOVEMENTS,
@@ -27,6 +28,7 @@ import {
 } from './bulk-import-target.adapter';
 import {
   contextStoreId,
+  declareReferences,
   EXISTING_MATCH_ISSUE_CODES,
   fieldsFromProfile,
   isEmptyValue,
@@ -35,6 +37,8 @@ import {
   settleValidation,
   toNumberOrNull,
 } from './import-adapter.helpers';
+import { importScopedSql, tenantSql } from '../common/import-tenant-sql';
+import type { RevertItemReference } from '../revert/posterior-activity.probe';
 
 /**
  * Movements of the recipes target (§3.1, `IMPORT_TARGET_MOVEMENTS`). `update`
@@ -441,6 +445,35 @@ export class RecipesImportTargetAdapter extends BulkImportTargetAdapter {
     });
   }
 
+  /**
+   * One group per recipe, so neither a page nor «Dividir» (§12.1) leaves part
+   * of its ingredients out. As the writer: the final product by SKU, else by
+   * name, and its variant. A line with only the name goes with the SKU another
+   * line of the sheet gives that name. Lines with an error stay in their
+   * recipe, but never head it: they do not drag the others.
+   */
+  async previewTree(rows: ImportStagingRow[]): Promise<readonly RowGroup[]> {
+    const skuOf = new Map<string, string>();
+    for (const { data } of rows) {
+      const sku = keyValue(data.recipe_product_sku);
+      const name = keyValue(data.recipe_product_name);
+      if (sku && name && !skuOf.has(name)) skuOf.set(name, sku);
+    }
+    const recipes = new Map<string, ImportStagingRow[]>();
+    for (const row of rows) {
+      const name = keyValue(row.data.recipe_product_name);
+      const sku = keyValue(row.data.recipe_product_sku) ?? (name ? skuOf.get(name) : undefined);
+      const key = sku || name ? JSON.stringify([sku ? 'sku' : 'name', sku ?? name, keyValue(row.data.variant_sku)]) : `row:${row.id}`;
+      const lines = recipes.get(key);
+      if (lines) lines.push(row);
+      else recipes.set(key, [row]);
+    }
+    return [...recipes.values()].map((lines) => {
+      const head = lines.find((row) => row.status !== 'error') ?? lines[0];
+      return { head_row_id: head.id, group_key: head.row_ref, row_ids: lines.map((row) => row.id) };
+    });
+  }
+
   /** `sku|name|variant` of the line's recipe, as typed. */
   private recipeKey(data: Record<string, unknown>): string {
     return [
@@ -613,6 +646,30 @@ export class RecipesImportTargetAdapter extends BulkImportTargetAdapter {
       );
     }
     return found;
+  }
+
+  /** §9.5: a recipe uses its dish (and yield variant) and every ingredient. */
+  revertReferences(
+    items: ImportRunItemV2[],
+    ctx: Pick<RevertCtx, 'tx'>,
+  ): Promise<RevertItemReference[]> {
+    return declareReferences(
+      items,
+      this.key,
+      ['products'],
+      ctx,
+      (ids, store) => importScopedSql`
+        SELECT r."id", 'products' AS entity, r."product_id" AS entity_id
+        FROM "recipes" r WHERE r."id" = ANY(${ids}::int[]) AND ${tenantSql(store, 'r')}
+        UNION
+        SELECT r."id", 'product_variants', r."product_variant_id"
+        FROM "recipes" r
+        WHERE r."id" = ANY(${ids}::int[]) AND ${tenantSql(store, 'r')} AND r."product_variant_id" IS NOT NULL
+        UNION
+        SELECT r."id", 'products', c."component_product_id"
+        FROM "recipes" r JOIN "recipe_items" c ON c."recipe_id" = r."id"
+        WHERE r."id" = ANY(${ids}::int[]) AND ${tenantSql(store, 'r')}`,
+    );
   }
 
   // ─── Undo (§9.2) ──────────────────────────────────────────────────────────

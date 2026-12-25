@@ -408,6 +408,28 @@ describeDestructiveE2E('u3-04 · party targets through the real runner (Postgres
     );
   });
 
+  it('a NIT with a single name column loads: the company with its legal name, the natural person with their names', async () => {
+    const job = await load(a, [
+      {
+        target: 'customers',
+        rows: [
+          { document_type: 'NIT', document_number: documentNumber(), person_type: 'Persona jurídica', full_name: 'Comercial Alegra SAS' },
+          { document_type: 'NIT', document_number: documentNumber(), person_type: 'Persona natural', full_name: 'Ana Torres' },
+        ],
+      },
+    ]);
+
+    const items = await itemsOf(job);
+    expect(items.map((i) => i.action)).toEqual(['created', 'created']);
+    const saved = await db().users.findMany({
+      where: { id: { in: items.map((i) => i.entity_id as number) } },
+      select: { person_type: true, legal_name: true, first_name: true, document_type: true },
+      orderBy: { id: 'asc' },
+    });
+    expect(saved[0]).toMatchObject({ person_type: 'JURIDICA', legal_name: 'Comercial Alegra SAS', document_type: 'NIT' });
+    expect(saved[1]).toMatchObject({ person_type: 'NATURAL', legal_name: null, first_name: 'Ana', document_type: 'NIT' });
+  });
+
   it('a rejected row does not stop the others, and the undo archives what was created', async () => {
     const rows = customers(4);
     // Someone took this email after the preview: the writer rejects the row.
@@ -498,6 +520,9 @@ describeDestructiveE2E('u3-04 · party targets through the real runner (Postgres
     const linked = items.find((i) => i.action === 'linked');
     expect(linked?.entity_id).toBe(sisterId);
     const planId = items.find((i) => i.entity === 'membership_plans')?.entity_id as number;
+    // The plan is of both members: undoing the row of one does not take it (§9.5).
+    const shared = items.filter((i) => i.group_key === `ref:membership_plans:${planId}`);
+    expect(shared.map((i) => i.entity)).toEqual(['membership_plans']);
     const createdId = items.find((i) => i.entity === 'customers' && i.action === 'created')
       ?.entity_id as number;
     expect(

@@ -13,10 +13,13 @@ import { ICON_REGISTRY } from '../../../../../../../shared/components/icon/icons
 import { ListSearchBarComponent } from '../../../../../../../shared/components/list-search-bar/list-search-bar.component';
 import { ResponsiveDataViewComponent } from '../../../../../../../shared/components/responsive-data-view/responsive-data-view.component';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
+import { IMPORT_TARGET_KEYS, importTargetEnabled } from '../../../../../../../shared/constants/imports-contract';
 import { importShortDate } from '../../constants/copy/history';
 import { IMPORTS_ROUTES } from '../../imports.routes';
 import type { ImportHistoryRow, ImportHistoryStats } from '../../services/history.api';
 import { ImportProgressSse } from '../../services/import-progress.sse';
+import { importRunViewFixture } from '../../state/import-run.testing';
+import { importRevertPreviewFixture } from '../../components/import-revert-dialog/import-revert.testing';
 import { ImportHistoryPageComponent, type ImportHistoryItem } from './history-page.component';
 
 const HISTORY = `${environment.apiUrl}/store/imports/history`;
@@ -78,7 +81,7 @@ describe('Historial (u5-05, §14.7 · fila u5-05 de §14.13)', () => {
 
   beforeEach(async () => {
     permissions = ['store:imports:use'];
-    toast = jasmine.createSpyObj('ToastService', ['success', 'error']);
+    toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'info']);
     TestBed.configureTestingModule({
       providers: [
         provideRouter([{ path: 'admin/settings/imports', children: IMPORTS_ROUTES }]),
@@ -135,7 +138,7 @@ describe('Historial (u5-05, §14.7 · fila u5-05 de §14.13)', () => {
     ]);
     const items = view().data() as ImportHistoryItem[];
     expect(items.map((i) => [i.number, i.via_label, i.files, i.modules, i.who])).toEqual([
-      ['#124', 'Importador', 'productos_siigo.xlsx', 'Productos 4.310', 'Ana Ruiz'],
+      ['#124', 'Importación inteligente', 'productos_siigo.xlsx', 'Productos 4.310', 'Ana Ruiz'],
       ['—', 'Carga con plantilla', 'clientes.xlsx', 'Clientes 230', 'Luis'],
       ['—', 'Vex', 'clientes.xlsx', 'Asientos 9', 'Luis'],
     ]);
@@ -157,7 +160,7 @@ describe('Historial (u5-05, §14.7 · fila u5-05 de §14.13)', () => {
       harness.detectChanges();
     }
     const table = root().querySelector('app-table')!;
-    expect(table.querySelector('app-import-origin-badge')?.textContent?.trim()).toBe('Importador');
+    expect(table.querySelector('app-import-origin-badge')?.textContent?.trim()).toBe('Importación inteligente');
     expect(table.querySelector('app-import-status-badge')?.textContent?.trim()).toBe('Requiere tu decisión');
   });
 
@@ -178,6 +181,30 @@ describe('Historial (u5-05, §14.7 · fila u5-05 de §14.13)', () => {
     expect((view().data()[0] as ImportHistoryItem).ai).toBe('menos del 1 %');
   });
 
+  it('«Deshacer» sale solo si el servidor lo ofrece; al confirmar abre la importación, que muestra el avance', async () => {
+    await open([importRow({ available_actions: ['revert'] }), importRow({ key: 'import:run-9', public_id: 'run-9', number: 9 })]);
+    expect(labelled('Deshacer importación #9')).toBeNull();
+    const navigate = spyOn(router, 'navigate').and.resolveTo(true);
+    labelled('Deshacer importación #124')!.click();
+    harness.detectChanges();
+    const run = `${environment.apiUrl}/store/imports/run-124`;
+    http.expectOne(run).flush({
+      data: importRunViewFixture({ public_id: 'run-124', number: 124, status: 'completed', undo_until: '2099-12-11T20:00:00.000Z' }),
+    });
+    harness.detectChanges();
+    http.expectOne(`${run}/revert/preview`).flush({ data: importRevertPreviewFixture({ to_revert: 384 }) });
+    harness.detectChanges();
+    const dialog = root().querySelector('app-import-revert-dialog')!;
+    expect(dialog.textContent).toContain('Deshacer la importación #124');
+    expect(dialog.textContent).toContain('Se desharán 384 registros');
+    dialog.querySelector<HTMLButtonElement>('[data-testid="confirm"] button')!.click();
+    http.expectOne(`${run}/revert`).flush({ data: { public_id: 'rev-1', run_public_id: 'run-124' } });
+    harness.detectChanges();
+    expect(navigate).toHaveBeenCalledOnceWith(['/admin/settings/imports', 'run-124']);
+    expect(root().querySelector('app-import-revert-dialog')).toBeNull();
+    sessionStorage.clear();
+  });
+
   it('una importación abre su detalle; «Ver» hace lo mismo con el teclado', async () => {
     await open([importRow()]);
     const navigate = spyOn(router, 'navigate').and.resolveTo(true);
@@ -185,6 +212,16 @@ describe('Historial (u5-05, §14.7 · fila u5-05 de §14.13)', () => {
     expect(navigate).toHaveBeenCalledOnceWith(['/admin/settings/imports', 'run-124']);
     labelled('Ver importación #124')!.click();
     expect(navigate).toHaveBeenCalledTimes(2);
+  });
+
+  it('una importación hecha en Vex dice «Vex», lleva su número y su estado, y abre la importación', async () => {
+    await open([importRow({ via: 'vex', number: 31, public_id: 'run-31', status: 'ready' })]);
+    const item = view().data()[0] as ImportHistoryItem;
+    expect([item.number, item.via_label, item.state.status]).toEqual(['#31', 'Vex', 'ready']);
+    expect(cards()[0].textContent).toContain('#31 · Vex');
+    const navigate = spyOn(router, 'navigate').and.resolveTo(true);
+    labelled('Ver importación #31')!.click();
+    expect(navigate).toHaveBeenCalledOnceWith(['/admin/settings/imports', 'run-31']);
   });
 
   it('una carga vieja abre su detalle de hoy, y si falla se puede reintentar', async () => {
@@ -215,6 +252,65 @@ describe('Historial (u5-05, §14.7 · fila u5-05 de §14.13)', () => {
     buttonByText('Cerrar')!.click();
     harness.detectChanges();
     expect(document.querySelector('app-import-load-detail-modal')).toBeNull();
+  });
+
+  it('la fila abre lo que trae, no lo que diga su vía (u5-04a)', async () => {
+    await open([importRow({ via: 'vex' }), loadRow({ via: 'importer' })]);
+    const navigate = spyOn(router, 'navigate').and.resolveTo(true);
+    cards()[0].click();
+    expect(navigate).toHaveBeenCalledOnceWith(['/admin/settings/imports', 'run-124']);
+    cards()[1].click();
+    harness.detectChanges();
+    expect(navigate).toHaveBeenCalledTimes(1);
+    http.expectOne(`${LOADS}/31`);
+    expect((view().data() as ImportHistoryItem[]).map((i) => i.via_label)).toEqual(['Vex', 'Importación inteligente']);
+  });
+
+  describe('Archivo original (u5-04a)', () => {
+    const LABEL = 'Archivo original de la importación #124';
+
+    it('se descarga desde el historial', async () => {
+      permissions.push('store:imports:archive:read');
+      await open([importRow()]);
+      labelled(LABEL)!.click();
+      harness.detectChanges();
+      http
+        .expectOne(`${environment.apiUrl}/store/imports/run-124`)
+        .flush({ success: true, data: { sources: [{ source_id: 7, file_name: 'productos_siigo.xlsx' }] } });
+      await settle();
+      harness.detectChanges();
+      const names: string[] = [];
+      spyOn(HTMLAnchorElement.prototype, 'click').and.callFake(function (this: HTMLAnchorElement) {
+        names.push(this.download);
+      });
+      const modal = document.querySelector('app-import-history-original-modal')!;
+      expect(modal.textContent).not.toContain('Eliminar archivo original');
+      Array.from(modal.querySelectorAll('button')).find((b) => b.textContent!.includes('Descargar archivo original'))!.click();
+      http.expectOne(`${environment.apiUrl}/store/imports/run-124/sources/7/original`).flush(new Blob(['x']));
+      expect(names).toEqual(['productos_siigo.xlsx']);
+    });
+
+    it('el dueño también puede eliminarlo desde aquí', async () => {
+      permissions.push('store:imports:archive:read', 'store:imports:archive:delete');
+      await open([importRow()]);
+      labelled(LABEL)!.click();
+      harness.detectChanges();
+      http
+        .expectOne(`${environment.apiUrl}/store/imports/run-124`)
+        .flush({ success: true, data: { sources: [{ source_id: 7, file_name: 'a.xlsx' }] } });
+      await settle();
+      harness.detectChanges();
+      expect(document.querySelector('app-import-history-original-modal')!.textContent).toContain('Eliminar archivo original');
+    });
+
+    it('no sale sin permiso, en un borrador ni en una carga con plantilla', async () => {
+      await open([importRow()]);
+      expect(labelled(LABEL)).toBeNull();
+      permissions.push('store:imports:archive:read');
+      page().load();
+      await answer(historyRequest(), [importRow({ status: 'ready' }), loadRow()]);
+      expect(root().querySelectorAll('app-item-list button[aria-label^="Archivo original"]').length).toBe(0);
+    });
   });
 
   it('sin permiso para ver su detalle, la carga vieja no es clicable ni ofrece «Ver»', async () => {
@@ -252,12 +348,31 @@ describe('Historial (u5-05, §14.7 · fila u5-05 de §14.13)', () => {
       harness.detectChanges();
       const cancel = http.expectOne(`${environment.apiUrl}/store/imports/run-124/cancel`);
       expect(cancel.request.method).toBe('POST');
-      cancel.flush({ success: true, data: {} });
+      cancel.flush({ success: true, data: { status: 'cancelled' } });
       expect(toast.success).toHaveBeenCalledWith('Descartaste esta importación');
       await answer(historyRequest(), [importRow({ status: 'cancelled' })]);
       expect(cards()[0].textContent).toContain('Descartada');
       expect(page().toDiscard()).toBeNull();
     });
+
+    for (const [status, text] of [
+      ['partial', 'La carga ya había empezado: quedó cargada en parte'],
+      ['applying', 'La carga ya había empezado: se está deteniendo'],
+      ['completed', 'La carga ya había terminado: no se descartó'],
+    ]) {
+      it(`si el servidor responde «${status}», el aviso dice lo que pasó (u5-04a)`, async () => {
+        await open([draft()]);
+        labelled('Descartar importación #124')!.click();
+        harness.detectChanges();
+        buttonByText('Descartar')!.click();
+        http
+          .expectOne(`${environment.apiUrl}/store/imports/run-124/cancel`)
+          .flush({ success: true, data: { status } });
+        expect(toast.info).toHaveBeenCalledOnceWith(text);
+        expect(toast.success).not.toHaveBeenCalled();
+        await answer(historyRequest(), [importRow({ status: 'completed' })]);
+      });
+    }
 
     it('si falla lo dice y vuelve a leer cómo quedó', async () => {
       await open([draft()]);
@@ -340,7 +455,18 @@ describe('Historial (u5-05, §14.7 · fila u5-05 de §14.13)', () => {
     await open([importRow()]);
     expect(page().filters.map((f) => f.label)).toEqual(['Estado', 'Módulo', 'Vía']);
     expect(page().filters[0].options!.map((o) => o.label)).not.toContain('Deshecha');
-    expect(page().filters[2].options!.map((o) => o.label)).toEqual(['Importador', 'Carga con plantilla', 'Vex']);
+    expect(page().filters[2].options!.map((o) => o.label)).toEqual(['Importación inteligente', 'Carga con plantilla', 'Vex']);
+  });
+
+  it('«Módulo» solo ofrece lo que se puede importar hoy o tiene carga con plantilla (u5-04a)', async () => {
+    await open([importRow()]);
+    const offered = page().filters[1].options!.map((o) => String(o.value));
+    const templates = ['products', 'product_images_zip', 'employees', 'inventory_adjustments', 'customers', 'bank_statement', 'purchase_orders', 'memberships', 'document_lines', 'suppliers', 'menu_items', 'recipes', 'services', 'service_stations', 'journal_entries'];
+    for (const target of templates) expect(offered).withContext(target).toContain(target);
+    for (const target of offered) {
+      expect(importTargetEnabled(target) || templates.includes(target)).withContext(target).toBeTrue();
+    }
+    expect(offered.length).toBeLessThan(IMPORT_TARGET_KEYS.length);
   });
 
   it('dice qué pasó con el archivo que vino de Vex y cuántos archivos hay', async () => {

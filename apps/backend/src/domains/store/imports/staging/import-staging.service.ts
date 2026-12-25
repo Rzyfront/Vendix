@@ -14,6 +14,7 @@ import {
   isImportMovementKind,
   isImportTargetKey,
   type FieldSpec,
+  type ImportDecisionView,
   type ImportRelationTarget,
   type ImportRunView,
   type ImportTargetKey,
@@ -21,6 +22,7 @@ import {
   type RelationSpec,
 } from '../contracts/imports-contract';
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
+import { isDocumentTable, manualPageLocator } from '../extract/document/document-extraction.validator';
 import { parseDateCell, parseNumberCell } from '../normalize/value-parsers';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
@@ -138,7 +140,7 @@ export class ImportStagingService {
   }
 
   /** Stock without a warehouse that no open card asks about, or an open card that offers other ones. */
-  private async locationsChanged(run: StagingRunRecord, seen: Pick<ImportRunView, 'decisions' | 'stock_entry'>): Promise<boolean> {
+  private async locationsChanged(run: StagingRunRecord, seen: Pick<ImportRunView, 'stock_entry'> & { decisions: ImportDecisionView[] }): Promise<boolean> {
     const cards = (seen.decisions ?? []).filter((d) => d.kind === 'location' && d.status === 'open');
     if (cards.length === 0 && !seen.stock_entry?.without_location) return false;
     const active = await this.prisma.inventory_locations.findMany({
@@ -270,6 +272,9 @@ export class ImportStagingService {
         ],
       },
     };
+    // Validated once at the end, when every row has its value: validating a
+    // page before would take out of the filter the rows of the next ones.
+    const whole = this.validation.decidesWholeTable(table) || this.validation.comparesWholeTable(table);
     return this.access.edit(run, body.revision, async (bumped) => {
       let updated = 0;
       if (body.exclude) {
@@ -307,11 +312,12 @@ export class ImportStagingService {
           });
           cursor = ids[ids.length - 1];
           updated += rows.length;
-          await this.validation.revalidateRows(bumped, tableId, rows.map((r) => r.id));
+          if (!whole) await this.validation.revalidateRows(bumped, tableId, rows.map((r) => r.id), { documents: false });
           if (rows.length < PAGE) break;
         }
       }
-      if (updated > 0 && body.exclude) await this.validation.revalidateTable(bumped, tableId);
+      if (updated > 0 && (body.exclude || whole)) await this.validation.revalidateTable(bumped, tableId);
+      else if (updated > 0 && isDocumentTable(table)) await this.validation.validateDocuments(bumped, table.source_id);
       await this.decisions.settle(bumped);
       return { updated, revision: bumped.revision };
     });
@@ -621,6 +627,7 @@ export class ImportStagingService {
     }
     if (problems.length) throw invalid('Algún dato del documento no es válido.', { problems });
     return this.access.edit(run, body.revision, async (bumped) => {
+      const regrouped = await this.validation.documentTables(run, table);
       await this.prisma.import_tables.updateMany({
         where: { id: tableId, run_id: run.id },
         data: { document_header: json({ detected, assigned }) },
@@ -634,7 +641,10 @@ export class ImportStagingService {
       const documentBefore = this.view.headerCovered(table).size > 0;
       const documentAfter = this.view.headerCovered({ ...table, document_header: { detected, assigned } }).size > 0;
       if (documentBefore || documentAfter) {
-        await this.validation.revalidateTable(bumped, tableId);
+        await this.validation.revalidateTable(bumped, tableId, undefined, { regrouped });
+      } else if (isDocumentTable(table)) {
+        // The total of the header is compared with the lines (§7.5).
+        await this.validation.validateDocuments(bumped, table.source_id);
       }
       await this.decisions.settle(bumped);
       return { revision: bumped.revision };
@@ -686,7 +696,7 @@ export class ImportStagingService {
         {
           source_id: source.id,
           table_key: `m${manualCount + 1}`,
-          locator: body.page !== undefined ? `pág. ${body.page} · a mano` : 'a mano',
+          locator: body.page !== undefined ? manualPageLocator(body.page) : 'a mano',
           layout: 'grid',
           is_manual: true,
           target_key: target,
@@ -761,8 +771,9 @@ export class ImportStagingService {
           // `row_count` follows the rows even when a delete fails half way.
           if (doomed.length) await this.touchRowCount(run.id, table.id);
         }
-        if (doomed.length) await this.validation.revalidateTable(bumped, table.id);
+        if (doomed.length) await this.validation.revalidateTable(bumped, table.id, undefined, { documents: false });
       }
+      if (rows_removed) await this.validation.validateDocuments(bumped, sourceId);
       const batches = Array.isArray(source.ai_batches) ? (source.ai_batches as Record<string, unknown>[]) : [];
       await this.prisma.import_sources.updateMany({
         where: { id: sourceId, run_id: run.id },
@@ -785,7 +796,8 @@ export class ImportStagingService {
 
   /**
    * After «Quitar archivo» (u6-27): the stock sheets of the other files are
-   * validated again, because what they load is what the run creates. The file
+   * validated again, because what they load is what the run creates, and so
+   * are the documents that said the removed file repeated them (u4-07). The file
    * is already gone: a failure here is not one of the removal, and the load
    * rejects by itself the stock of a product nobody creates.
    */
@@ -793,15 +805,17 @@ export class ImportStagingService {
     const run = await this.access.authored(publicId);
     if (run.revision !== revision || !this.access.isEditable(run)) return { revision };
     const tables = await this.view.tables(run.id);
-    if (!tables.some((t) => t.target_key === 'inventory_adjustments' && t.movement === 'initial_stock')) return { revision };
+    const documents = tables.filter((t) => this.validation.makesDocuments(t)).map((t) => t.id);
+    if (documents.length === 0 && !tables.some((t) => t.target_key === 'inventory_adjustments' && t.movement === 'initial_stock')) return { revision };
     try {
       return await this.access.edit(run, revision, async (bumped) => {
+        await this.validation.revalidateDocuments(bumped, documents);
         await this.validation.revalidateStockSheets(bumped, null);
         await this.decisions.settle(bumped);
         return { revision: bumped.revision };
       });
     } catch (error) {
-      this.logger.warn(`Import run ${publicId}: stock sheets not validated after removing a file: ${(error as Error)?.message}`);
+      this.logger.warn(`Import run ${publicId}: other tables not validated after removing a file: ${(error as Error)?.message}`);
       return { revision: (await this.access.reload(run)).revision };
     }
   }
@@ -897,7 +911,10 @@ export class ImportStagingService {
             table.id,
             columns.map((c) => (c.ref === column ? { ...c, relation: undefined, decided_by: 'user' } : c)),
           );
-        } else if (['duplicate', 'location', 'reactivate_inactive', 'price_change'].includes(card.kind)) {
+        } else if (
+          ['duplicate', 'location', 'segment', 'reactivate_inactive', 'price_change'].includes(card.kind) ||
+          this.validation.isTargetCard(table, card.kind)
+        ) {
           await this.validation.revalidateTable(bumped, table.id);
         }
       }
@@ -1078,6 +1095,8 @@ export class ImportStagingService {
   }
 
   private async applyMove(run: StagingRunRecord, table: StagingTableRecord, plan: MovePlan, targetCardId?: bigint): Promise<void> {
+    // The other pages of its document, while the table still says which ones.
+    const regrouped = await this.validation.documentTables(run, table);
     if (plan.target === null) {
       await this.prisma.import_tables.updateMany({
         where: { id: table.id, run_id: run.id },
@@ -1090,8 +1109,11 @@ export class ImportStagingService {
       }
       // The other sheets of its file were compared with its rows.
       await this.validation.revalidateHomonyms(run, table);
+      await this.validation.revalidateDocuments(run, regrouped);
       // …and the stock sheets of the run with what it was going to create.
       await this.validation.revalidateStockSheets(run, table);
+      // …and its lines no longer count in the total of their document.
+      if (isDocumentTable(table)) await this.validation.validateDocuments(run, table.source_id);
       return;
     }
     const handler = this.registry.require(plan.target);
@@ -1129,7 +1151,8 @@ export class ImportStagingService {
         }),
       },
     });
-    await this.decisions.obsoleteTable(run.id, table.id, ['target']);
+    // The total of the document is the same in any module.
+    await this.decisions.obsoleteTable(run.id, table.id, ['target', 'document_total']);
     if (!targetCardId) {
       const card = await this.decisions.find(run.id, table.id, 'target');
       if (card) await this.decisions.choose(run.id, card.id, plan.target);
@@ -1143,7 +1166,7 @@ export class ImportStagingService {
       // waits for «Analizar» (and `can_confirm` stays false until then).
       if (staged === 0) await this.markSourcePending(run, table.source_id);
     }
-    await this.validation.revalidateTable(run, table.id);
+    await this.validation.revalidateTable(run, table.id, undefined, { regrouped });
   }
 
   /**

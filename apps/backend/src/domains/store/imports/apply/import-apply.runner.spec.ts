@@ -102,6 +102,7 @@ interface HandlerOptions {
   /** Called once per `applyPage` with the page and its context. */
   onPage?: (rows: ImportStagingRow[], ctx: ImportApplyPageCtx) => Promise<void> | void;
   requestApprovals?: ImportApplyHandler['requestApprovals'];
+  prepareTable?: ImportApplyHandler['prepareTable'];
   affectedStoreIds?: (rows: ImportStagingRow[]) => Promise<number[]>;
   undo?: 'exact' | 'best_effort';
   maxRowsPerPage?: number;
@@ -145,6 +146,7 @@ function widgetHandler(env: Pick<Env, 'order'>, key: ImportTargetKey, options: H
     laterActivity: async () => [],
     revert: async () => [],
     ...(options.requestApprovals ? { requestApprovals: options.requestApprovals } : {}),
+    ...(options.prepareTable ? { prepareTable: options.prepareTable } : {}),
     ...(options.affectedStoreIds ? { affectedStoreIds: options.affectedStoreIds } : {}),
     async applyPage(rows: ImportStagingRow[], ctx: ApplyCtx): Promise<ImportApplyRowResult[]> {
       env.order.push(key);
@@ -420,6 +422,68 @@ describeTwoStores('ImportApplyRunner · Postgres', () => {
       }
       expect(await count(h, `spec_widgets WHERE sku LIKE 'P-%' AND store_id = $1`, h.a.store_id)).toBe(2);
       expect((await runRow(h, run.id)).counters).toMatchObject({ created: 2, errors: 5 });
+    });
+  });
+
+  it('prepareTable corre una vez antes de la primera página; si falla, la tabla queda como estaba para reintentar', async () => {
+    await withTwoStores(async (h) => {
+      const calls: string[] = [];
+      let down = false;
+      const env = await makeEnv(h, (e) => [
+        widgetHandler(e, 'chart_of_accounts', {
+          atomicity: 'table',
+          prepareTable: async (snapshot) => {
+            calls.push(`prepare:${snapshot.store_id}`);
+            if (down) throw new Error('siembra caída');
+          },
+          onPage: () => void calls.push('page'),
+        }),
+      ]);
+      const table = { target: 'chart_of_accounts' as const, movement: 'chart_upsert', rows: skus('PREP', 2) };
+      const ok = await setupRun(h, h.a, [table]);
+      expect(await env.runner.execute(ok.job, JOB)).toBe('completed');
+      expect(calls).toEqual([`prepare:${h.a.store_id}`, 'page']);
+
+      calls.length = 0;
+      down = true;
+      const ko = await setupRun(h, h.a, [{ ...table, rows: skus('KO', 2) }]);
+      await env.runner.execute(ko.job, JOB).catch(() => undefined);
+      expect(calls).toEqual([`prepare:${h.a.store_id}`]);
+      expect(await count(h, `spec_widgets WHERE sku LIKE 'KO-%'`)).toBe(0);
+      expect(await count(h, `import_staging_rows WHERE table_id = $1 AND status = 'error'`, ko.tables[0])).toBe(0);
+      expect((await runRow(h, ko.run.id)).error_detail).toMatchObject({ code: 'apply_infra' });
+    });
+  });
+
+  it('IMPORT_TABLE_CODE_CONFLICT: la tabla se reintenta una vez en otra transacción; a la segunda, sus filas dicen por qué', async () => {
+    await withTwoStores(async (h) => {
+      let left = 1;
+      let pages = 0;
+      const env = await makeEnv(h, (e) => [
+        widgetHandler(e, 'chart_of_accounts', {
+          atomicity: 'table',
+          onPage: () => {
+            pages += 1;
+            if (left-- > 0) throw Object.assign(new Error('Otra operación creó la cuenta 1105 a la vez'), { code: 'IMPORT_TABLE_CODE_CONFLICT' });
+          },
+        }),
+      ]);
+      const table = { target: 'chart_of_accounts' as const, movement: 'chart_upsert' };
+      const once = await setupRun(h, h.a, [{ ...table, rows: skus('ONCE', 2) }]);
+      expect(await env.runner.execute(once.job, JOB)).toBe('completed');
+      expect(pages).toBe(2);
+      expect(await count(h, `spec_widgets WHERE sku LIKE 'ONCE-%'`)).toBe(2);
+
+      left = 9;
+      pages = 0;
+      const twice = await setupRun(h, h.a, [{ ...table, rows: skus('TWICE', 2) }]);
+      await env.runner.execute(twice.job, JOB);
+      expect(pages).toBe(2);
+      expect(await count(h, `spec_widgets WHERE sku LIKE 'TWICE-%'`)).toBe(0);
+      const rows = await h.tx.$queryRawUnsafe<any[]>(`SELECT errors FROM import_staging_rows WHERE table_id = $1`, twice.tables[0]);
+      for (const row of rows) {
+        expect(row.errors).toEqual([expect.objectContaining({ code: 'IMPORT_TABLE_CODE_CONFLICT', message: 'Otra operación creó la cuenta 1105 a la vez' })]);
+      }
     });
   });
 

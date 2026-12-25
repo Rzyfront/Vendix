@@ -1,3 +1,4 @@
+import { IMPORT_APPLY_INTERRUPTED } from '../apply/import-apply.types';
 import { IMPORT_DEFERRED_LABELS, IMPORT_UNSUPPORTED_LABELS } from '../classify/cascade/target-labels';
 import type { ImportRowOutcome } from '../contracts/imports-contract';
 import { IMPORT_EXISTING_CODES } from '../match/import-existing.types';
@@ -8,6 +9,8 @@ const STOCK_REASON_TEXTS: Readonly<Record<string, string>> = {
   variants_without_quantity: 'El producto tiene variantes y la cantidad del archivo no dice de cuál es.',
   multi_variant_cell: 'La fila trae varias variantes en una celda y no se sabe de cuál es la cantidad.',
   stock_busy: 'Otra operación estaba usando el producto en ese momento.',
+  [IMPORT_OUTCOME_CODES.stockOfExisting]:
+    'El producto ya estaba en la tienda: su inventario no cambia. Cárgalo en Inventario → Ajustes → Carga con plantilla.',
 };
 
 export const importStockReasonText = (reason: string): string =>
@@ -16,6 +19,45 @@ export const importStockReasonText = (reason: string): string =>
 /** Tables analysed before their rows were counted. */
 export const IMPORT_TALLY_NEEDS_ANALYSIS =
   'Esta tabla se leyó antes de que Vendix contara las filas. Vuelve a analizar el archivo para ver su recuento.';
+
+/** Why a row of a catalog or of a customer list did not load, by the code of its module. */
+const ERROR_TEXTS: Readonly<Record<string, string>> = {
+  // Precio y cantidades
+  price_invalid: 'El precio no es un número válido.',
+  invalid_price: 'El precio no es válido: debe ser un número mayor o igual a 0.',
+  price_required: 'La fila no trae precio.',
+  invalid_cost: 'El costo no es un número válido.',
+  invalid_stock: 'La cantidad en inventario no es válida.',
+  negative_stock: 'La cantidad en inventario no puede ser negativa.',
+  // Códigos y repetidos
+  barcode_in_use: 'El código de barras ya lo usa otro producto de la tienda.',
+  exists_in_store: 'Ya existe un registro con ese código y quedó igual.',
+  not_found_for_update: 'No existe un registro con ese código para actualizar.',
+  orphan_variant: 'La fila es una variante y no se encontró su producto.',
+  match_conflict: 'La fila coincide con más de un registro de la tienda.',
+  reference_missing: 'No existe la marca o la categoría que dice la fila.',
+  tax_not_found: 'El impuesto que dice la fila no existe en la tienda.',
+  not_found: 'Un dato de la fila no existe en la tienda.',
+  // Clientes
+  customer_exists: 'Ya hay un cliente con ese documento.',
+  email_in_use: 'El correo ya lo usa otra persona.',
+  name_or_document_required: 'Falta el nombre o el documento.',
+  invalid_dv: 'El dígito de verificación no es válido.',
+  nit_dv_mismatch: 'El dígito de verificación no corresponde al NIT.',
+  // Proveedores
+  tax_id_other_supplier: 'El NIT ya es de otro proveedor de la tienda.',
+  tax_id_repeated_in_file: 'Otra fila del archivo trae el mismo NIT con otro código.',
+  // Cualquier columna
+  required: 'Falta un dato obligatorio.',
+  invalid: 'Un dato de la fila no es válido.',
+  invalid_row: 'La fila tenía datos por corregir en Revisar.',
+  invalid_type: 'Un dato no es del tipo que pide su columna: por ejemplo, un precio o una cantidad con letras.',
+  invalid_enum: 'Un dato de la fila no es una de las opciones permitidas.',
+  too_long: 'Un texto de la fila es más largo de lo permitido.',
+  // Durante la carga
+  [IMPORT_APPLY_INTERRUPTED.code]: IMPORT_APPLY_INTERRUPTED.message,
+  IMPORT_TABLE_ROLLED_BACK: 'Esta tabla se carga completa o nada, y otra fila tuvo un error.',
+};
 
 const REASON_TEXTS: Readonly<Record<string, string>> = {
   [IMPORT_EXISTING_CODES.existing]: 'Ya existe en la tienda.',
@@ -31,7 +73,12 @@ const REASON_TEXTS: Readonly<Record<string, string>> = {
   total: 'Fila de totales.',
   footer: 'Pie de la tabla.',
   repeated_header: 'Encabezado repetido.',
+  ...ERROR_TEXTS,
 };
+
+/** Text of a module's own code for the download; `null` for a code without one: never the code itself. */
+export const importRowIssueText = (code: unknown): string | null =>
+  (typeof code === 'string' ? REASON_TEXTS[code] : undefined) ?? null;
 
 /** Clear text of the code of a row; `null` when its result says it all. */
 export function importOutcomeReasonText(outcome: ImportRowOutcome, code: string | null): string | null {

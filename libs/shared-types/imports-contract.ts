@@ -1451,6 +1451,9 @@ export const IMPORT_DECISION_KINDS = [
   'movement',
   'column_movement',
   'location',
+  'supplier',
+  'purchase_lines',
+  'segment',
   'duplicate',
   'price_change',
   'row_limit',
@@ -1469,10 +1472,13 @@ export const IMPORT_DECISION_KINDS = [
   'puc_seed',
   'puc_intermediate',
   'puc_existing_conflict',
+  'puc_nature_conflict',
   'puc_leaf_with_entries',
   'puc_leaf_mapped',
   'reactivate_inactive',
   'fiscal_not_ready',
+  /** The printed total of a document is not the sum of its lines (§7.5, u4-03). */
+  'document_total',
 ] as const;
 
 export type ImportDecisionKind = (typeof IMPORT_DECISION_KINDS)[number];
@@ -1483,6 +1489,7 @@ export const IMPORT_BLOCKING_DECISION_KINDS: readonly ImportDecisionKind[] = [
   'staging_capacity',
   'fiscal_not_ready',
   'approval',
+  'segment',
 ];
 
 export type ImportDecisionImpact = 'low' | 'high';
@@ -1912,6 +1919,42 @@ export interface ImportTableNotice {
   params?: Record<string, string>;
 }
 
+/** Charge a document prints apart from its lines. */
+export type ImportDocumentAdjustmentKind = 'tax' | 'discount' | 'freight' | 'charge' | 'withholding';
+
+/** Printed total of a document against the sum of its lines (§7.2 E4, §7.5). */
+export interface ImportDocumentTotalCheck {
+  /** `subtotal` when the document prints no total. */
+  against: 'total' | 'subtotal';
+  balanced: boolean;
+  printed: number;
+  /** Sum of the lines that stay in the load, and how many they are. */
+  lines: number;
+  line_count: number;
+  /** Charges counted to compare; discounts and withholdings are negative. */
+  adjustments: { kind: ImportDocumentAdjustmentKind; amount: number }[];
+  /** `lines` plus `adjustments`. */
+  expected: number;
+  /** `printed - expected`; 0 when it is balanced. */
+  difference: number;
+  /** «El total impreso (…) no coincide con la suma de las líneas (…)…»; `null` when balanced. */
+  message: string | null;
+}
+
+/** What the check of a table read from a document found (u4-03). */
+export interface ImportDocumentCheckView {
+  /** Rows of «Solo filas con dudas» (`GET …/rows?doubtful=true`). */
+  doubtful_rows: number;
+  /** Refs of the columns without a value in any row. */
+  empty_columns: string[];
+  /** Data of the document that could not be read, by its `document_header` key. */
+  header_doubts: { key: string; code: string; message: string }[];
+  /** The same in every table of the document. Absent without a total or lines to compare. */
+  total?: ImportDocumentTotalCheck;
+  /** Journals only: debits against credits. */
+  debit_credit?: { balanced: boolean; debit: number; credit: number; difference: number; message: string | null };
+}
+
 export interface ImportTableView {
   table_id: string;
   source_id: number;
@@ -1926,6 +1969,8 @@ export interface ImportTableView {
     fields: ImportDocumentHeaderField[];
     match?: { id: number; label: string };
   };
+  /** Only a table read from a document (PDF, photo, pasted text). */
+  document_check?: ImportDocumentCheckView;
   /** text+image pages (§3.3). */
   can_improve_with_ai?: boolean;
   ignored_reason?: 'totals' | 'empty' | 'duplicate';
@@ -2031,6 +2076,8 @@ export interface ImportSourceView {
   /** §13.4; with any, the tables of the source cannot confirm. */
   pages_failed_ai: { page: number; code: ImportAiBatchReason }[];
   status: string;
+  /** The kept original (§18.2). `none`: there is no copy; a file only gets one when the load is confirmed. */
+  original?: 'kept' | 'deleted' | 'none';
   source_system?: string;
   error?: { code: ImportSourceErrorCode };
   duplicate_of?: {
@@ -2306,6 +2353,56 @@ export interface RevertOutcome {
   compensation?: { ref_table: string; ref_id: number; effect_id?: number };
 }
 
+/** Statuses an undo starts from (§13.2). */
+export const IMPORT_UNDOABLE_STATUSES = ['completed', 'partial', 'partially_reverted'] as const satisfies readonly ImportRunStatus[];
+
+/**
+ * Whether a run offers «Deshacer importación» to who looks at it (§11.1,
+ * §14.4): the ONE rule of the history and of «Listo». Each side adds whether
+ * the delivery has the undo (`IMPORT_ENABLED_SCOPE.undo`); the server checks
+ * everything again, and also the permission of each module.
+ */
+export function importRunOffersUndo(
+  run: {
+    status: string;
+    undo_until: Date | string | null | undefined;
+    created: number;
+    updated: number;
+    is_author: boolean;
+    save_only?: boolean;
+  },
+  can: (permission: string) => boolean,
+  now: Date,
+): boolean {
+  if (!(IMPORT_UNDOABLE_STATUSES as readonly string[]).includes(run.status) || run.save_only || !run.undo_until) return false;
+  if (now.getTime() >= new Date(run.undo_until).getTime()) return false;
+  if (!can(IMPORT_PERMISSIONS.revert) || (!run.is_author && !can(IMPORT_PERMISSIONS.read))) return false;
+  // Only a finished load that wrote nothing is sure to have nothing to undo.
+  return run.status !== 'completed' || run.created + run.updated > 0;
+}
+
+/**
+ * How an undo leaves one module, counted as the person counts (u5-06a): a
+ * product is ONE record with its sizes and the stock the import loaded on it.
+ * That stock is only counted apart, in `inventory_adjustments`, when it does
+ * not go the way of its product.
+ */
+export interface ImportRevertRecords {
+  target: ImportRevertNode;
+  /** Sizes added to a product that was already in the store: not one more product. */
+  sizes?: true;
+  /** Undone, or about to be. */
+  reverted: number;
+  blocked: number;
+  /** They stay until somebody approves undoing their stock. */
+  approval: number;
+  failed: number;
+  /** They no longer existed. */
+  gone: number;
+  /** Of `reverted`, the ones whose stock goes with them. */
+  with_stock: number;
+}
+
 /** Undo preview (u3-13, §9.5). */
 export interface ImportRevertPreview {
   to_revert: number;
@@ -2331,7 +2428,25 @@ export interface ImportRevertPreview {
     approved: number;
     rejected: number;
     pending: number;
+    /** Adjustments nobody has asked for yet; absent when it cannot be told. */
+    unrequested?: number;
   };
+  /** What this selection does, by module and in records (`to_revert` and `blocked_total` count items). */
+  records?: ImportRevertRecords[];
+  /** The records that stay (the first ones), one line each; without the ones that wait for an approval. */
+  blocked_records?: ImportRevertPreview['blocked'];
+  /** Modules with something of this selection still in the store. */
+  nodes?: ImportRevertNode[];
+  /** How the undos so far left the whole import, in the same records; only after one. */
+  so_far?: ImportRevertRecords[];
+  /** Records of the scope whose module has no undo: they stay in the store. */
+  unavailable: number;
+  /** The same ones by module, to name what stays. */
+  unavailable_by_module: { target: ImportRevertNode; count: number }[];
+  /** Rows of a cut load whose record we cannot recognise: they stay, to check by hand. */
+  unrecognised: number;
+  /** Texts to show as they come: soft dependencies (D17, §9.5) and who may use an approval. */
+  notices: string[];
 }
 
 // ─── source_module marks and job ids (always public_id) ─────────────────────

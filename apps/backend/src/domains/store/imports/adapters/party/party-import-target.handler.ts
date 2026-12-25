@@ -29,6 +29,7 @@ import type {
   ImportValidateScope,
   RevertCtx,
 } from '../../contracts/import-target-handler.types';
+import type { RevertItemReference } from '../../revert/posterior-activity.probe';
 import type {
   FieldSpec,
   ImportRowValidation,
@@ -48,6 +49,7 @@ import type { ImportExistingHooks, ImportHomonym, ImportMatchRow, ImportTogether
 import {
   CUSTOMER_DOCUMENT,
   type CustomersImportTargetAdapter,
+  withCustomerPerson,
 } from './customers-import-target.adapter';
 import {
   canonicalPartyDocument,
@@ -688,14 +690,16 @@ export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImp
   ): Promise<void> {
     // Canonical document: the form customers are stored in and matched by.
     const { ready } = await this.prepare(
-      rows.map((row) => withCanonicalDocument(row, CUSTOMER_DOCUMENT, 'by_person_type')),
+      rows.map((row) => withCustomerPerson(withCanonicalDocument(row, CUSTOMER_DOCUMENT, 'by_person_type'))),
       options,
       ctx,
       results,
     );
     if (ready.length === 0) return;
-    // The legacy dry run does not map the contact permissions the writer takes.
+    // The legacy dry run does not map the contact permissions the writer takes,
+    // and takes every NIT for a company, also the one of a natural person.
     for (const { row, prepared } of ready) {
+      if (row.data.person_type === 'NATURAL') prepared.data.person_type = 'NATURAL';
       for (const field of ['contact_consent', 'smart_ads_consent']) {
         if (!isEmptyValue(row.data[field])) {
           prepared.data[field] = cellText(row.data[field]);
@@ -840,6 +844,14 @@ export class SuppliersImportTarget extends MatchedPartyImportTarget<SuppliersImp
 export class MembershipsImportTarget extends PartyImportTarget<MembershipsImportTargetAdapter> {
   override readonly maxRowsPerPage = PERSON_ROWS_PER_PAGE;
 
+  /**
+   * The undo engine asks THIS handler, the registered one: without the hook it
+   * takes every membership of the run as a user of every plan and customer.
+   */
+  revertReferences(items: ImportRunItem[], ctx: Pick<RevertCtx, 'tx'>): Promise<RevertItemReference[]> {
+    return this.adapter.revertReferences(items, ctx);
+  }
+
   protected async write(
     rows: ImportStagingRow[],
     options: PageOptions,
@@ -929,6 +941,9 @@ export class MembershipsImportTarget extends PartyImportTarget<MembershipsImport
           entity: item.entity,
           entity_id: item.entity_id,
           item_action: item.action,
+          // Shared by every member of the plan: undoing one row must not take
+          // it, and with it the memberships of the others (§9.5).
+          ...(item.entity === 'membership_plans' ? { group_key: `ref:membership_plans:${item.entity_id}` } : {}),
           ...(after
             ? {
                 items: [
