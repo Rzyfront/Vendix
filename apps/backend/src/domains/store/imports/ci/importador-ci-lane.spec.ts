@@ -20,6 +20,7 @@ import * as path from 'node:path';
 
 const REPO_ROOT = path.resolve(__dirname, '../../../../../../..');
 const CI_YML = path.join(REPO_ROOT, '.github/workflows/ci.yml');
+const FRONTEND_LIST = path.join(REPO_ROOT, '.github/ci-specs/frontend.txt');
 const BACKEND_ROOT = path.join(REPO_ROOT, 'apps/backend');
 
 const SELECT_STEP = '- name: Seleccionar specs del Importador';
@@ -312,10 +313,10 @@ describe('CI · carril «Importador» (u0-07)', () => {
     );
   });
 
-  it('gates only on run_ci and the backend/frontend filters, never on the number of changed specs', () => {
+  it('gates only on run_ci and its own dependency output, never on the number of changed specs', () => {
     const ifLine = job.find((l) => /^ {4}if: /.test(l));
     expect(ifLine?.trim()).toBe(
-      "if: needs.audits.outputs.run_ci == 'true' && (needs.audits.outputs.backend == 'true' || needs.audits.outputs.frontend == 'true')",
+      "if: needs.audits.outputs.run_ci == 'true' && needs.audits.outputs.importador == 'true'",
     );
     // No diff and no cap on the number of specs: the only numeric comparisons
     // allowed are "== 0" (empty lane) and the bash version guard.
@@ -328,21 +329,11 @@ describe('CI · carril «Importador» (u0-07)', () => {
     );
   });
 
-  it('keeps the Karma guard on frontend-only PRs and runs Jest only with backend changes', () => {
+  it('runs every step once the job is selected: no step has its own condition', () => {
     const selectAt = job.findIndex((l) => l.trim() === SELECT_STEP);
-    const selectStep = job.slice(selectAt, job.findIndex((l, i) => i > selectAt && /^ {6}- /.test(l)));
-    expect(selectStep.some((l) => /^\s+if:/.test(l))).toBe(false);
-
-    const gated = "if: needs.audits.outputs.backend == 'true'";
-    const stepStarts = job
-      .map((l, i) => (/^ {6}- /.test(l) ? i : -1))
-      .filter((i) => i > selectAt);
+    const stepStarts = job.filter((l, i) => i > selectAt && /^ {6}- /.test(l));
     expect(stepStarts).toHaveLength(4); // setup-node, npm ci, prisma, Jest
-    for (const start of stepStarts) {
-      const end = job.findIndex((l, i) => i > start && /^ {6}- /.test(l));
-      const step = job.slice(start, end < 0 ? job.length : end).map((l) => l.replace(/^\s*-?\s*/, ''));
-      expect(step).toContain(gated);
-    }
+    expect(job.filter((l) => /^ {6,8}(- )?if:/.test(l))).toEqual([]);
   });
 
   // Merge blocking depends on the develop ruleset, which references the job by
@@ -374,9 +365,10 @@ describe('CI · carril «Importador» (u0-07)', () => {
     expect(job.join('\n')).not.toMatch(/github\.base_ref|github\.head_ref/);
   });
 
-  it('includes the settings/imports Karma glob in the Frontend job', () => {
-    expect(jobBlock(ci, 'frontend').map((l) => l.trim())).toContain(
-      "--include='**/settings/imports/**/*.spec.ts'",
+  it('includes the settings/imports Karma glob in the list the Frontend job runs', () => {
+    expect(fs.readFileSync(FRONTEND_LIST, 'utf8').split('\n')).toContain('**/settings/imports/**/*.spec.ts');
+    expect(stepRun(jobBlock(ci, 'frontend'), '- name: Karma zoneless (.github/ci-specs/frontend.txt)')).toContain(
+      'specs.cjs lista frontend',
     );
   });
 });
