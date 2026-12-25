@@ -30,7 +30,7 @@ const STORE = 7;
 const AUTHOR = 42;
 const PUBLIC_ID = '0b1e8a52-6a3c-4c7e-9d3a-2f1c7c1d9e01';
 
-function build(run: Record<string, any> = {}) {
+function build(run: Record<string, any> = {}, repeated: string[] = []) {
   const row = {
     id: 500,
     public_id: PUBLIC_ID,
@@ -51,6 +51,12 @@ function build(run: Record<string, any> = {}) {
       updateMany: jest.fn(async () => ({ count: 1 })),
       findFirst: jest.fn(async ({ where }: any) => (where.id === row.id && where.store_id === row.store_id ? { ...row } : null)),
     },
+    /** Codes of the repeated rows of the run. */
+    import_row_outcomes: {
+      findFirst: jest.fn(async ({ where }: any) =>
+        where.run_id === row.id && where.store_id === row.store_id && repeated.some((code) => where.failure_code.in.includes(code)) ? { run_id: row.id } : null,
+      ),
+    },
     // `SET vex_row_reservation = NULL … RETURNING prev` of the real statement.
     $queryRaw: jest.fn(async () => {
       if (row.vex_row_reservation === null) return [];
@@ -65,8 +71,9 @@ function build(run: Record<string, any> = {}) {
   const finished: any[] = [];
   events.on(IMPORT_RUN_FINISHED_EVENT, (e) => finished.push(e));
   const redis = new FakeRedis();
-  const service = new ImportRunOutcomesService(prisma as any, dispatcher as any, events, redis as any);
-  return { service, dispatcher, finished, redis, row, db };
+  const aiLane = { removeResume: jest.fn(async () => true) };
+  const service = new ImportRunOutcomesService(prisma as any, dispatcher as any, events, redis as any, aiLane as any);
+  return { service, aiLane, dispatcher, finished, redis, row, db };
 }
 
 const move = (over: Partial<ImportRunMove>): ImportRunMove => ({
@@ -107,6 +114,27 @@ describe('ImportRunOutcomesService (u2-07)', () => {
     ]);
     expect(importNeedsReviewText(4, 'ai_quota').body).toBe('La lectura con IA de tu importación se pausó');
     expect(importNeedsReviewText(4, 'subscription_state').body).toBe('La lectura con IA de tu importación se pausó');
+  });
+
+  it('descartar o vencer una pausa por saldo de IA quita el job de reanudación programada de esa pausa (§13.3, u4-05)', async () => {
+    const paused = { status: 'needs_input', needs_input_reason: 'ai_quota' } as const;
+    for (const status of ['cancelled', 'expired'] as const) {
+      const { service, aiLane } = build({ ai_pause_seq: 2 });
+      await service.afterMove(move({ from: paused, to: { status } }));
+      expect(aiLane.removeResume.mock.calls).toEqual([[PUBLIC_ID, 2]]);
+    }
+    // Other motives have no scheduled resume; resuming removes its own.
+    const { service, aiLane } = build({ ai_pause_seq: 2 });
+    await service.afterMove(move({ from: { status: 'needs_input', needs_input_reason: 'decisions' }, to: { status: 'cancelled' } }));
+    await service.afterMove(move({ from: paused, to: { status: 'analyzing' } }));
+    expect(aiLane.removeResume).not.toHaveBeenCalled();
+  });
+
+  it('si la cola no deja quitar ese job, el resto del cierre sigue igual (la barrera del job lo detiene)', async () => {
+    const { service, aiLane, finished } = build({ ai_pause_seq: 1 });
+    aiLane.removeResume.mockRejectedValue(new Error('redis'));
+    await service.afterMove(move({ from: { status: 'needs_input', needs_input_reason: 'ai_quota' }, to: { status: 'cancelled' } }));
+    expect(finished).toHaveLength(1);
   });
 
   it('salir de applying: una llamada a notify import_completed con user_ids = [created_by], ninguna a otro usuario', async () => {
@@ -250,6 +278,32 @@ describe('ImportRunOutcomesService (u2-07)', () => {
     await service.afterMove(move({ from: { status: 'applying' }, to: { status: 'completed' }, sets_completion: true }));
     const [sent] = dispatcher.notify.mock.calls[0] as any[];
     expect(sent.body).toBe('Tu archivo quedó guardado. No había filas para cargar.');
+  });
+
+  it('campana de una completada con todo repetido: no había nada nuevo, no «0 registros» (u5-04a)', async () => {
+    const tally = { total: { received: 40, outcomes: { created: 0, updated: 0, unchanged: 1, existing: 38, excluded: 0, error: 0, pending: 0, out_of_scope: 0, discarded: 1 } } };
+    const { service, dispatcher } = build({ counters: { created: 0, updated: 0, skipped: 39, errors: 0 }, tally });
+    await service.afterMove(move({ from: { status: 'applying' }, to: { status: 'completed' }, sets_completion: true }));
+    const [sent] = dispatcher.notify.mock.calls[0] as any[];
+    expect(sent.body).toBe('No había nada nuevo: todo ya estaba en tu tienda.');
+  });
+
+  it.each(['possible_duplicate', 'exists_other_store'])('con filas %s no dice que todo ya estaba en la tienda (u5-04a)', async (code) => {
+    const tally = { total: { received: 40, outcomes: { existing: 40 } } };
+    const { service, dispatcher } = build({ counters: { created: 0, updated: 0, skipped: 40, errors: 0 }, tally }, ['already_exists', code]);
+    await service.afterMove(move({ from: { status: 'applying' }, to: { status: 'completed' }, sets_completion: true }));
+    const [sent] = dispatcher.notify.mock.calls[0] as any[];
+    expect(sent.body).toBe('No se cargó nada: lo que trae el archivo ya existe, está en otra tienda tuya o es un posible repetido.');
+  });
+
+  it('con 0 cargados: «todo ya estaba» solo cuando de verdad estaba todo', () => {
+    const none = { created: 0, updated: 0, errors: 0 };
+    const body = (outcomes: any, counters = none) => importCompletedText(5, 'completed', counters, undefined, false, outcomes).body;
+    expect(body({ existing: 40, excluded: 3 })).toBe('No había nada nuevo: 40 filas ya estaban en tu tienda.');
+    expect(body({ existing: 1, out_of_scope: 9 })).toBe('No había nada nuevo: 1 fila ya estaba en tu tienda.');
+    expect(body({ existing: 0, excluded: 3 })).toBe('Se cargaron 0 registros.');
+    expect(body({ existing: 40, error: 2 }, { ...none, errors: 2 })).toBe('Se cargaron 0 registros; 2 filas con error.');
+    expect(body({ existing: 40 }, { ...none, created: 3 })).toBe('Se cargaron 3 registros.');
   });
 
   it('textos del fin de la carga por estado', () => {

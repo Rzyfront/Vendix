@@ -279,6 +279,8 @@ export class ImportIngestService {
   async copyVexAttachment(
     target: ImportIngestTarget,
     attachmentId: string,
+    /** Throws to refuse the file by its bytes, before anything is copied. */
+    accept?: (sha256: string) => Promise<void> | undefined,
   ): Promise<ImportCopiedAttachment> {
     this.assertTargetInContext(target);
     const match = ATTACHMENT_HANDLE.exec(String(attachmentId ?? '').trim());
@@ -296,6 +298,7 @@ export class ImportIngestService {
     }
 
     const { sha256, size } = await this.s3.hashObject(row.s3_key);
+    await accept?.(sha256);
     const key = this.sourceKey(target, sha256);
     const { versionId } = await this.s3.copyObjectEncrypted(row.s3_key, key);
     return {

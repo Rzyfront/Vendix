@@ -271,8 +271,9 @@ export class ImportStagingService {
         ],
       },
     };
-    // Validated once at the end, not once per page.
-    const whole = this.validation.comparesWholeTable(table);
+    // Validated once at the end, when every row has its value: validating a
+    // page before would take out of the filter the rows of the next ones.
+    const whole = this.validation.decidesWholeTable(table) || this.validation.comparesWholeTable(table);
     return this.access.edit(run, body.revision, async (bumped) => {
       let updated = 0;
       if (body.exclude) {
@@ -904,7 +905,10 @@ export class ImportStagingService {
             table.id,
             columns.map((c) => (c.ref === column ? { ...c, relation: undefined, decided_by: 'user' } : c)),
           );
-        } else if (['duplicate', 'location', 'segment', 'reactivate_inactive', 'price_change'].includes(card.kind)) {
+        } else if (
+          ['duplicate', 'location', 'segment', 'reactivate_inactive', 'price_change'].includes(card.kind) ||
+          this.validation.isTargetCard(table, card.kind)
+        ) {
           await this.validation.revalidateTable(bumped, table.id);
         }
       }

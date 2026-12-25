@@ -13,6 +13,7 @@ import { ImportStagingDecisionsService } from './import-staging-decisions.servic
 import { ImportStagingValidationService } from './import-staging-validation.service';
 import { ImportStagingWriterService } from './import-staging-writer.service';
 import { ImportStagingService } from './import-staging.service';
+import { ChartOfAccountsImportTarget } from '../adapters/accounting/chart-of-accounts.import-target';
 import {
   MemoryDb,
   MemoryStagingRepository,
@@ -807,6 +808,164 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       expect(row.data.__reactivate).toEqual({ is_active: true });
       expect(fresh(w, run).status).toBe('ready');
     });
+
+    it('tarjetas propias del módulo: se abren al validar, responder revalida y la que ya no aplica se retira', async () => {
+      const options = [{ value: 'create', label: 'Crear' }, { value: 'omit', label: 'Omitir' }];
+      const decisionCards = jest.fn(async (scope: any) =>
+        scope.decisions?.puc_existing_conflict
+          ? [{ kind: 'puc_existing_conflict', impact: 'high', message: 'Ya existe', options, details: {} }]
+          : [
+              { kind: 'puc_existing_conflict', impact: 'high', message: 'Ya existe', options, details: {} },
+              { kind: 'puc_intermediate', impact: 'high', message: 'Se crearán 3 cuentas intermedias', options, details: { count: 3 } },
+            ],
+      );
+      const puc = { ...accounts, decisionKinds: ['puc_existing_conflict', 'puc_intermediate', 'reactivate_inactive'], decisionCards };
+      const w = build({ handlers: [products, puc as any] });
+      inactive(w);
+      const { run, tableId } = await analyzed(w, AUTHOR, [['110505', 'Caja general']], {
+        target_key: 'chart_of_accounts',
+        movement: 'chart_upsert',
+        column_map: ACCOUNT_MAP,
+      });
+      const cards = () => w.db.rows('import_decisions', { run_id: run.id });
+      expect(cards().map((c: any) => [c.kind, c.status, c.table_id])).toEqual([
+        ['puc_existing_conflict', 'open', tableId],
+        ['puc_intermediate', 'open', tableId],
+      ]);
+      expect(cards()[1].suggested.details).toMatchObject({ count: 3, message: 'Se crearán 3 cuentas intermedias' });
+      expect(fresh(w, run).status).toBe('needs_input');
+
+      const asked = decisionCards.mock.calls.length;
+      await asUser(AUTHOR, () => w.staging.decide(run.public_id, cards()[0].id, { revision: fresh(w, run).revision, value: 'create' }));
+      expect(decisionCards.mock.calls.length).toBeGreaterThan(asked);
+      expect(decisionCards.mock.calls.at(-1)![0].decisions).toMatchObject({ puc_existing_conflict: 'create' });
+      expect(cards().find((c: any) => c.kind === 'puc_existing_conflict')).toMatchObject({ status: 'resolved' });
+      expect(cards().find((c: any) => c.kind === 'puc_intermediate')?.status ?? 'obsolete').toBe('obsolete');
+      expect(fresh(w, run).status).toBe('ready');
+    });
+
+    describe('plan de cuentas: cada fila depende de las demás (planificador real)', () => {
+      const COLUMNS = [...ACCOUNT_MAP, { column_index: 2, header: 'Activa', field: 'is_active', decided_by: 'rule' }];
+      const NATURE_COLUMNS = [...ACCOUNT_MAP, { column_index: 2, header: 'Naturaleza', field: 'nature', decided_by: 'rule' }];
+      const planned = (code: string, extra: Record<string, unknown> = {}) => ({
+        id: Number(code), code, name: `Cuenta ${code}`, parent_code: code.length === 1 ? null : code.slice(0, code.length === 2 ? 1 : -2),
+        account_type: 'asset', nature: 'debit', is_active: true, accepts_entries: code.length >= 6, has_lines: false, mapped: [], undone_by_import: false,
+        ...extra,
+      });
+      /** The real target; only what it reads from Postgres is a double. */
+      async function puc(rows: string[][], plan = [planned('1'), planned('11'), planned('1105')], column_map: unknown[] = COLUMNS) {
+        const prisma = { withoutScope: () => ({ chart_of_accounts: { findMany: async () => [] } }) };
+        const fiscal = { findFiscalAccountingEntityId: async () => 25 };
+        const target = new ChartOfAccountsImportTarget(prisma as any, {} as any, fiscal as any, {} as any, {} as any) as any;
+        const w = build({ handlers: [products, target] });
+        target.loadPlan = jest.fn(async () => ({
+          plan: new Map(plan.map((a) => [a.code, a])),
+          mapped: new Map(plan.filter((a) => a.mapped.length > 0).map((a) => [a.code, a.mapped])),
+        }));
+        target.tableRows = async (_db: unknown, _store: number, table_id: string) =>
+          w.db
+            .rows('import_staging_rows')
+            .filter((r: any) => String(r.table_id) === table_id && !r.excluded)
+            .map((r: any) => ({ ...r, id: Number(r.id), table_id, issues: r.errors ?? [] }));
+        // The run has no other PUC sheet.
+        target.otherSheetCodes = async () => new Set<string>();
+        const { run, tableId } = await analyzed(w, AUTHOR, rows, {
+          target_key: 'chart_of_accounts', movement: 'chart_upsert', column_map,
+        });
+        const states = () => rowsOf(w, tableId).map((r: any) => [r.data.code, r.excluded ? 'excluded' : r.status]);
+        const edit = (at: number, cells: Record<string, string>) =>
+          asUser(AUTHOR, () => w.staging.editRow(run.public_id, tableId, rowsOf(w, tableId)[at].row_ref, { revision: fresh(w, run).revision, cells }));
+        const exclude = (at: number, excluded: boolean) =>
+          asUser(AUTHOR, () => w.staging.setRowExcluded(run.public_id, tableId, rowsOf(w, tableId)[at].row_ref, fresh(w, run).revision, excluded));
+        const cards = () => w.db.rows('import_decisions', { run_id: run.id }).filter((c: any) => c.status !== 'obsolete');
+        return { w, run, tableId, target, states, edit, exclude, cards };
+      }
+      const issuesAt = (t: { w: World; tableId: bigint }, at: number) => (rowsOf(t.w, t.tableId)[at].errors ?? []).map((i: any) => i.code);
+
+      it('corregir la cuenta padre libera a sus subcuentas; dañarla las vuelve a marcar', async () => {
+        const t = await puc([['1110', ''], ['111005', 'Bancos nacionales'], ['111010', 'Bancos del exterior']]);
+        expect(t.states()).toEqual([['1110', 'error'], ['111005', 'error'], ['111010', 'error']]);
+        expect(issuesAt(t, 1)).toEqual(['parent_error']);
+
+        await t.edit(0, { '1': 'Bancos' });
+        expect(t.states()).toEqual([['1110', 'valid'], ['111005', 'valid'], ['111010', 'valid']]);
+
+        await t.edit(0, { '1': '' });
+        expect(t.states()).toEqual([['1110', 'error'], ['111005', 'error'], ['111010', 'error']]);
+      });
+
+      it('cambiar la naturaleza de una cuenta con movimientos → can_confirm=false hasta excluir la fila, sola o con otras', async () => {
+        const plan = [planned('1'), planned('11'), planned('1105'), planned('110505', { has_lines: true })];
+        for (const others of [[], [['110510', 'Caja menor', '']]]) {
+          const t = await puc([['110505', 'Cuenta 110505', 'Crédito'], ...others], plan, NATURE_COLUMNS);
+          const view = () => asUser(AUTHOR, async () => t.w.view.view(await t.w.access.reload(t.run)));
+          expect(t.states()[0]).toEqual(['110505', 'error']);
+          expect(issuesAt(t, 0)).toEqual(['account_has_entries']);
+          expect((await view()).can_confirm).toBe(false);
+          await expectHttp(
+            asUser(AUTHOR, () => t.w.lifecycle.confirm(t.run.public_id, { revision: fresh(t.w, t.run).revision })),
+            409,
+            'IMPORT_RUN_STATE_CONFLICT',
+          );
+          await t.exclude(0, true);
+          expect(await view()).toMatchObject({ can_confirm: true, confirm_mode: others.length > 0 ? 'load' : 'save_only' });
+        }
+      });
+
+      it('excluir o incluir la cuenta padre también cambia a sus subcuentas', async () => {
+        const t = await puc([['1110', ''], ['111005', 'Bancos nacionales']]);
+        await t.exclude(0, true);
+        expect(t.states()).toEqual([['1110', 'excluded'], ['111005', 'warning']]);
+        expect(t.cards().map((c: any) => c.kind)).toEqual(['puc_intermediate']);
+        await t.exclude(0, false);
+        expect(t.states()).toEqual([['1110', 'error'], ['111005', 'error']]);
+        expect(t.cards()).toEqual([]);
+      });
+
+      it('poner el mismo valor a varias filas llega a todas y valida la tabla una vez', async () => {
+        const t = await puc([['1110', 'Bancos', 'quizás'], ['111005', 'Nacionales', 'quizás'], ['111010', 'Exterior']]);
+        expect(t.states().map(([, s]) => s)).toEqual(['error', 'error', 'error']);
+        t.target.loadPlan.mockClear();
+        const res = await asUser(AUTHOR, () =>
+          t.w.staging.bulk(t.run.public_id, t.tableId, {
+            revision: fresh(t.w, t.run).revision, filter: { error_code: 'invalid_boolean' }, set: { column: '2', value: 'Sí' },
+          }),
+        );
+        expect(res.updated).toBe(2);
+        expect(t.states().map(([, s]) => s)).toEqual(['valid', 'valid', 'valid']);
+        expect(t.target.loadPlan).toHaveBeenCalledTimes(1);
+      });
+
+      it('el mismo código con otro formato abre la tarjeta de repetidas; al excluir uno, el otro queda', async () => {
+        const t = await puc([['1105.10', 'Caja A'], ['110510', 'Caja B']]);
+        expect(t.cards().map((c: any) => c.kind)).toEqual(['duplicate']);
+        expect(rowsOf(t.w, t.tableId).map((r: any) => r.action)).toEqual(['skip', 'create']);
+        await t.exclude(1, true);
+        expect(rowsOf(t.w, t.tableId)[0]).toMatchObject({ action: 'create', status: 'valid' });
+      });
+
+      it('la confirmación escrita vuelve a pedirse si aparece otra cuenta, no por más auxiliares de la misma', async () => {
+        const leaf = { mapped: ['Caja general'] };
+        const t = await puc(
+          [['11050501', 'Caja menor'], ['110599', 'Otra'], ['110598', 'Más']],
+          [planned('1'), planned('11'), planned('1105'), planned('110505', leaf), planned('110510', leaf)],
+        );
+        const card = () => t.cards().find((c: any) => c.kind === 'puc_leaf_mapped');
+        await asUser(AUTHOR, () =>
+          t.w.staging.decide(t.run.public_id, card().id, { revision: fresh(t.w, t.run).revision, value: 'create', typed_confirmation: 'CARGAR' }),
+        );
+        expect(card()).toMatchObject({ status: 'resolved' });
+
+        await t.edit(1, { '0': '11050502' });
+        expect(card()).toMatchObject({ status: 'resolved' });
+
+        await t.edit(2, { '0': '11051001' });
+        expect(card()).toMatchObject({ status: 'open' });
+        expect(card().suggested.details.accounts).toEqual(['110505', '110510']);
+        expect(issuesAt(t, 0)).toContain('decision_required');
+        expect(fresh(t.w, t.run).status).toBe('needs_input');
+      });
+    });
   });
 
   // ─── Edit API ───────────────────────────────────────────────────────────
@@ -1162,11 +1321,25 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     const view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
     expect(view.sources).toHaveLength(1);
     expect(view.tables[0].counts).toMatchObject({ total: 3, excluded: 1 });
-    expect(view.sources[0]).toMatchObject({ file_name: 'productos.xlsx' });
+    expect(view.sources[0]).toMatchObject({ file_name: 'productos.xlsx', original: 'none' });
     // «Postobón» was only in the excluded row: one new supplier
     expect(view.relations).toEqual([
       expect.objectContaining({ from_table_id: tableId.toString(), to_target: 'suppliers', new_count: 1, matched_count: 0, derived_preview: expect.any(Array) }),
     ]);
+  });
+
+  it('cada archivo dice si su original está guardado, se eliminó o no tiene copia (u5-04a)', async () => {
+    const w = build();
+    const { run } = await analyzed(w, AUTHOR, [productRow(1)]);
+    const [source] = w.db.rows('import_sources', { run_id: run.id });
+    const original = async () => (await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)))).sources[0].original;
+    // Named before it is copied: not kept until the copy is verified.
+    source.archive_key = 'imports-archive/1/2/x/1';
+    expect(await original()).toBe('none');
+    source.archived_at = new Date();
+    expect(await original()).toBe('kept');
+    source.archive_deleted_at = new Date();
+    expect(await original()).toBe('deleted');
   });
   // ─── Review 1 (fixes) ───────────────────────────────────────────────────
 

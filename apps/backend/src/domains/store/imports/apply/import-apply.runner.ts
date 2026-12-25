@@ -56,6 +56,7 @@ import {
 import {
   IMPORT_APPLY_APPROVAL_REJECTED,
   IMPORT_APPLY_TABLE_FAILED,
+  IMPORT_TABLE_CODE_CONFLICT,
   IMPORT_APPLY_TABLE_ROLLED_BACK,
   IMPORT_APPLY_FORBIDDEN,
   IMPORT_APPLY_HEAD_REJECTED,
@@ -145,6 +146,11 @@ class ImportHandlerPageError extends Error {
 /** A table still to load (not `applied` nor `failed`). */
 function isPending(p: ImportApplyTablePlan): boolean {
   return p.table.status !== 'applied' && p.table.status !== 'failed';
+}
+
+/** The writer met a code someone else created at the same time (`IMPORT_TABLE_CODE_CONFLICT`). */
+function isCodeConflict(error: unknown): error is ImportHandlerPageError {
+  return error instanceof ImportHandlerPageError && (error.original as { code?: unknown } | null)?.code === IMPORT_TABLE_CODE_CONFLICT;
 }
 
 /** Runs a handler call, tagging what it throws as the handler's (see above). */
@@ -914,6 +920,8 @@ export class ImportApplyRunner {
         continue;
       }
       const decisions = await this.repo.tableDecisions(db, run.store_id, run.id, plan.table.id);
+      const unprepared = await this.prepareTable(plan, decisions, state);
+      if (unprepared) return unprepared;
       const ungrouped = await this.fixGroups(plan, state);
       if (ungrouped) return ungrouped;
       const approval = await this.requestApprovals(plan, decisions, state);
@@ -933,6 +941,28 @@ export class ImportApplyRunner {
       }
     }
     return null;
+  }
+
+  /**
+   * Committed step of the handler before its table (`prepareTable`). A failure
+   * leaves the table as it was, to be tried again: it says nothing of its rows.
+   */
+  private async prepareTable(
+    plan: ImportApplyTablePlan,
+    decisions: Partial<Record<string, string>>,
+    state: LoadState,
+  ): Promise<LoopStop | null> {
+    const handler = plan.handler;
+    if (!handler?.prepareTable) return null;
+    const { run, jobId } = state;
+    if (!(await this.repo.isOwner(this.tx.base(), run.store_id, run.id, jobId))) return { kind: 'lost' };
+    try {
+      await this.retryTransient(IMPORT_RETRY_BACKOFF_MS, () => handler.prepareTable!(state.data, decisions));
+      return null;
+    } catch (error) {
+      this.logger.error(`[ImportApply] run=${run.public_id} table=${plan.table.id} prepare: ${(error as Error)?.message}`, (error as Error)?.stack);
+      return { kind: 'infra', code: 'apply_infra' };
+    }
   }
 
   /**
@@ -1385,7 +1415,7 @@ export class ImportApplyRunner {
     const handler = plan.handler as ImportApplyHandler;
     let current: ImportStagingRow[] = [];
     try {
-      const done = await this.withRetry(handler, () =>
+      const attempt = () => this.withRetry(handler, () =>
         this.tx.run(async (tx) => {
           let cursor: ImportApplyCursor = plan.table.cursor;
           let delta = emptyDelta();
@@ -1411,6 +1441,12 @@ export class ImportApplyRunner {
           return { cursor, delta, processed, stock };
         }, IMPORT_LIMITS.tx.accountingTable),
       );
+      // Once more, in a new transaction that reads what the other one created.
+      const done = await attempt().catch((error: unknown) => {
+        if (!isCodeConflict(error)) throw error;
+        this.logger.warn(`[ImportApply] run=${run.public_id} table=${plan.table.id} code conflict, retrying once: ${error.message}`);
+        return attempt();
+      });
       plan.table.cursor = done.cursor;
       plan.table.status = 'applied';
       state.delta = addDelta(state.delta, done.delta);
@@ -1433,9 +1469,11 @@ export class ImportApplyRunner {
         }
         const rest: ImportApplyRowError = approvalRejected
           ? IMPORT_APPLY_APPROVAL_REJECTED
-          : thrown
-            ? IMPORT_APPLY_TABLE_FAILED
-            : IMPORT_APPLY_TABLE_ROLLED_BACK;
+          : isCodeConflict(error)
+            ? { code: IMPORT_TABLE_CODE_CONFLICT, message: error.message }
+            : thrown
+              ? IMPORT_APPLY_TABLE_FAILED
+              : IMPORT_APPLY_TABLE_ROLLED_BACK;
         const specific = error instanceof ImportTableRejectedError ? error.errors : [];
         let marked: number;
         try {

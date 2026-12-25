@@ -215,7 +215,11 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
     });
 
     it('hides the importer notices until its release (O5): not listed nor editable', async () => {
-      expect([...NOTIFICATION_FLOWS_HIDDEN_UNTIL_RELEASE].sort()).toEqual(['import_completed', 'import_needs_review']);
+      expect([...NOTIFICATION_FLOWS_HIDDEN_UNTIL_RELEASE].sort()).toEqual([
+        'import_completed',
+        'import_needs_review',
+        'import_undo_expiring',
+      ]);
       const admin = await service.list('admin');
       for (const key of NOTIFICATION_FLOWS_HIDDEN_UNTIL_RELEASE) {
         expect(getNotificationFlow(key)).toBeDefined();

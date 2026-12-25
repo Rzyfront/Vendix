@@ -1,5 +1,7 @@
 import type {
   Decider,
+  ImportDecisionKind,
+  ImportDecisionOption,
   ImportRowAction,
   ImportRowIssue,
   ImportRowStatus,
@@ -12,6 +14,25 @@ import type {
  * §7.6, u2-04). Only ids, field keys, column indexes, opaque `row_ref`s and
  * literal separators live in `layout_ops` / `column_map` (§4.2 rule 3).
  */
+
+// ─── Targets that decide their table as a whole ─────────────────────────────
+
+/** Shared by the calls of one validation of a table: what a target worked out once for all its pages. */
+export interface ImportValidationPass {
+  pass?: Map<string, unknown>;
+}
+
+// ─── Cards of a target ──────────────────────────────────────────────────────
+
+/** A card a target opens about its own table (§6.2: the PUC). */
+export interface ImportTargetCard {
+  kind: ImportDecisionKind;
+  impact: 'low' | 'high';
+  /** Headline: «Se crearán 3 cuentas intermedias: 1105 Caja…». */
+  message: string;
+  options: ImportDecisionOption[];
+  details: Record<string, unknown>;
+}
 
 // ─── import_staging_rows.raw ────────────────────────────────────────────────
 
@@ -218,6 +239,7 @@ export interface StagingRunRecord {
   ai_usage?: unknown;
   expires_at: Date | null;
   confirmed_revision: number | null;
+  confirmed_at?: Date | null;
   completed_at: Date | null;
   undo_until: Date | null;
   close_reason: string | null;

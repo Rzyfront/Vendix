@@ -38,6 +38,9 @@ export const BULK_UPLOADS_READ_PERMISSION = 'store:bulk_uploads:read';
 /** Vex writes its loads in `bulk_upload_logs` with this session prefix. */
 const VEX_SESSION_PREFIX = 'bi_';
 
+const legacyVia = (sessionId: string | null): 'vex' | 'template' =>
+  sessionId?.startsWith(VEX_SESSION_PREFIX) ? 'vex' : 'template';
+
 /**
  * Legacy types an import can block (the values of `IMPORT_LEGACY_LOCK_TYPES`)
  * → permission of that load. Who may write the type may know it is busy.
@@ -112,6 +115,13 @@ const LOGS_BY_GROUP: Readonly<Record<ImportHistoryStatusGroup, readonly string[]
 export interface ImportHistoryModule {
   target: ImportTargetKey;
   count: number;
+}
+
+/** A load of the legacy paths that wrote rows, by the fingerprint of its file. */
+export interface ImportLegacyLoad {
+  file_hash: string;
+  via: Exclude<ImportHistoryVia, 'importer'>;
+  loaded_at: Date;
 }
 
 /** What a row lets its viewer do. The undo joins with its own unit. */
@@ -338,6 +348,27 @@ export class ImportHistoryService {
     });
   }
 
+  /**
+   * C4: the last load of the legacy paths that wrote rows of each of these
+   * files (`file_hash` = `import_sources.content_fingerprint`), whatever its
+   * module. It says when and by which path, never whose nor what, so it asks
+   * for no permission of the history.
+   */
+  async legacyLoadsOf(fingerprints: readonly string[], before: Date | null = null): Promise<ImportLegacyLoad[]> {
+    if (fingerprints.length === 0) return [];
+    const rows = await this.prisma.bulk_upload_logs.findMany({
+      where: {
+        file_hash: { in: [...fingerprints] },
+        successful_rows: { gt: 0 },
+        ...(before ? { created_at: { lt: before } } : {}),
+      },
+      orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
+      distinct: ['file_hash'],
+      select: { file_hash: true, session_id: true, created_at: true },
+    });
+    return rows.map((r) => ({ file_hash: r.file_hash, via: legacyVia(r.session_id), loaded_at: r.created_at }));
+  }
+
   // ─── Who is looking ───────────────────────────────────────────────────────
 
   private viewer(): Viewer {
@@ -535,7 +566,7 @@ export class ImportHistoryService {
     const target = BULK_UPLOAD_TYPE_TARGETS[log.upload_type as BulkUploadType];
     return {
       key: `log:${log.id}`,
-      via: log.session_id?.startsWith(VEX_SESSION_PREFIX) ? 'vex' : 'template',
+      via: legacyVia(log.session_id),
       number: null,
       public_id: null,
       log_id: log.id,
