@@ -27,6 +27,8 @@ import {
   fakeRegistry,
   memoryPrisma,
 } from '../../staging/testing/staging-memory.double';
+import { manualPageLocator } from './document-check.types';
+import { rawColumnHeaders } from './pdf-text-table.extractor';
 import { IMPORT_PAGE_TEXT_MAX_CHARS, PageRereadService } from './page-reread.service';
 
 const ORG = 10;
@@ -248,6 +250,67 @@ describe('PageRereadService (u4-06, §7.6)', () => {
       expect(w.queue.add).not.toHaveBeenCalled();
     });
 
+    describe('tablas sin encabezado («Columna 1…N»): el aviso cuenta lo que la persona eligió y se pierde', () => {
+      const chosen = (over: Record<string, unknown> = {}) => ({
+        target_key: 'products',
+        column_map: rawColumnHeaders(3).map((header, i) => ({
+          column_index: i, header, field: ['name', 'base_price', null][i], decided_by: i < 2 ? 'user' : 'rule',
+        })),
+        decided_by: { target: { key: 'products', decided_by: 'user' } },
+        ...over,
+      });
+      const lost = async (...tables: Record<string, unknown>[]) => {
+        const w = build();
+        const run = seedRun(w);
+        const source = seedPdf(w, run, ['text', 'text']);
+        tables.forEach((over, i) => Object.assign(seedTable(w, run, source, 1, [{}]), { table_key: `p1t${i + 1}`, ...over }));
+        // Of another page: neither counts nor makes the module doubtful.
+        Object.assign(seedTable(w, run, source, 2, [{}]), chosen());
+        const dry = await asUser(AUTHOR, () => w.service.reread(run.public_id, { revision: 3, pages: [{ source_id: source.id, n: 1 }] }));
+        return dry.edits_lost;
+      };
+
+      it.each(['raw', 'grid'])('una sola tabla %s: las dos columnas asignadas; el módulo se conserva', async (layout) => {
+        expect(await lost(chosen({ layout }))).toBe(2);
+      });
+
+      it('dos tablas en la página: también el módulo de cada una', async () => {
+        expect(await lost(chosen(), chosen())).toBe(6);
+      });
+
+      it('lo que puso el análisis no cuenta, y las columnas con nombre siguen a la tabla nueva', async () => {
+        const auto = chosen({ decided_by: { target: { key: 'products', decided_by: 'rule' } } });
+        auto.column_map.forEach((c) => (c.decided_by = 'rule'));
+        expect(await lost(auto, auto)).toBe(0);
+        const named = chosen();
+        named.column_map.forEach((c, i) => (c.header = ['Producto', 'Precio', 'Nota'][i]));
+        expect(await lost(named)).toBe(0);
+      });
+
+      it('una tabla que la persona dejó fuera: se le vuelve a preguntar, y se avisa', async () => {
+        const out = chosen({ status: 'skipped', decided_by: { target: { key: null, decided_by: 'user' } } });
+        out.column_map.forEach((c) => (c.decided_by = 'rule'));
+        expect(await lost(out)).toBe(1);
+      });
+    });
+
+    it('una página que la persona ya escribió a mano no se vuelve a leer, salvo que deje fuera su tabla', async () => {
+      const w = build();
+      const run = seedRun(w);
+      const source = seedPdf(w, run, ['text', 'text']);
+      const manual = w.db.insert('import_tables', {
+        run_id: run.id, store_id: 1, organization_id: ORG, source_id: source.id,
+        table_key: 'm1', locator: manualPageLocator(2), is_manual: true, status: 'pending',
+      });
+      const ask = (body: Record<string, unknown>) => asUser(AUTHOR, () => w.service.reread(run.public_id, { revision: 3, ...body }));
+      const pages = async () => (await ask({ selector: 'improvable' })).pages.map((p) => p.n);
+
+      expect(await pages()).toEqual([1]);
+      expect(await code(ask({ pages: [{ source_id: source.id, n: 2 }] }))).toMatchObject({ status: 422, details: { reason: 'not_rereadable' } });
+      manual.status = 'skipped';
+      expect(await pages()).toEqual([1, 2]);
+    });
+
     it('un grupo de más de 50 páginas dice cuántas quedan', async () => {
       const w = build();
       const run = seedRun(w);
@@ -421,6 +484,18 @@ describe('PageRereadService (u4-06, §7.6)', () => {
         expect([ids.includes('improve_pages'), ids.includes('retry_pages')]).toEqual([offered, offered]);
         expect(ids).toContain('exclude_pages');
       }
+    });
+
+    it('no ofrece mejorar si las páginas con texto ya se escribieron a mano', async () => {
+      const w = build();
+      const run = seedRun(w);
+      const source = seedPdf(w, run, ['text']);
+      expect(await actions(w, run)).toContain('improve_pages');
+      w.db.insert('import_tables', {
+        run_id: run.id, store_id: 1, organization_id: ORG, source_id: source.id,
+        table_key: 'm1', locator: manualPageLocator(1), is_manual: true, status: 'pending',
+      });
+      expect(await actions(w, run)).not.toContain('improve_pages');
     });
 
     it('con la lectura con IA apagada no ofrece ninguna de las dos', async () => {

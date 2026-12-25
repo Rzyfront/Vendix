@@ -20,14 +20,16 @@ import {
 } from '../../contracts/imports-contract';
 import { ImportRunAccessService } from '../../staging/import-run-access.service';
 import { STAGING_IGNORED_TABLE_STATUSES, type StagingRunRecord } from '../../staging/staging.types';
-import { lostLayoutOps, nextAiBatchAttempt, stagedTablesOfPages } from './generic-document.extractor';
+import { lostChoices, lostLayoutOps, nextAiBatchAttempt, stagedTablesOfPages } from './generic-document.extractor';
 import { importPageS3Key, preparePhotoPage, writePageObjects, type PageObjectStore } from './page-range.preparer';
 import {
   documentPageCount,
   failedAiPages,
+  handwrittenPages,
   improvablePages,
   isRereadablePage,
   rereadPageMode,
+  type HandwrittenTable,
   type RereadPageMode,
   type RereadSource,
 } from './reread-pages';
@@ -64,7 +66,10 @@ export interface ImportPageRereadPreview {
   rows_replaced: number;
   /** Pages of the `selector` beyond the limit of one call: they need another one. */
   pages_left: number;
-  /** What the person did there: cells changed, rows left out and adjustments of the table. */
+  /**
+   * What the person did there: cells changed, rows left out, adjustments of
+   * the table, and the columns and module chosen that the new one cannot keep.
+   */
   edits_lost: number;
   provider_note: string | null;
 }
@@ -153,7 +158,7 @@ export class PageRereadService {
   }
 
   private async sourcesOf(run: StagingRunRecord): Promise<RereadSourceRow[]> {
-    return (await this.prisma.import_sources.findMany({
+    const sources = (await this.prisma.import_sources.findMany({
       where: { run_id: run.id },
       orderBy: { id: 'asc' },
       select: {
@@ -168,6 +173,11 @@ export class PageRereadService {
         ai_batches: true,
       },
     })) as RereadSourceRow[];
+    const manual = (await this.prisma.import_tables.findMany({
+      where: { run_id: run.id, is_manual: true },
+      select: { source_id: true, table_key: true, locator: true, status: true, is_manual: true },
+    })) as HandwrittenTable[];
+    return sources.map((s) => ({ ...s, handwritten: handwrittenPages(s.id, manual) }));
   }
 
   /** `failed_ai` / `improvable`: the first pages in file order, up to the limit of one call. */
@@ -240,7 +250,9 @@ export class PageRereadService {
     let rows = 0;
     let edits = 0;
     for (const { source, pages } of selection) {
-      for (const found of await stagedTablesOfPages(this.prisma, run.id, source.id, new Set(pages), true)) {
+      const affected = await stagedTablesOfPages(this.prisma, run.id, source.id, new Set(pages), true);
+      edits += lostChoices(affected);
+      for (const found of affected) {
         rows += found.rows.length;
         edits += found.rows.reduce((sum, r) => sum + r.edits, 0);
         // Its rows go to a table without them, also when it keeps other pages.

@@ -49,6 +49,7 @@ import {
   type ImportAiLaneReadResult,
 } from '../../analysis/import-ai-lane-reader';
 import type { ImportAiWork } from '../../analysis/ai-estimate.port';
+import { rereadMarkOf } from '../../analysis/import-reread-rescue.service';
 import { ImportAnalysisRunWriter } from '../../analysis/import-analysis-run.writer';
 import { ImportStagingWriterService } from '../../staging/import-staging-writer.service';
 import {
@@ -748,6 +749,8 @@ export interface StagedPageTable {
   rows: { id: bigint; page: number; edits: number }[];
   /** Rows of other pages in the same table: they stay. */
   others: number;
+  /** The asked pages it is a table of. */
+  pages: number[];
 }
 
 /** How to read a column (dates, decimals, unit) as the analysis suggested it: a reread keeps it. */
@@ -766,7 +769,7 @@ function inheritedParses(old: StagedPageTable['table'], headers: string[]): Stag
   const ops = readLayoutOps(old.layout_ops);
   // Columns moved by another adjustment: their positions say nothing here.
   if (ops.some((op) => op.op === 'merge')) return [];
-  const columns = readColumnMap(old.column_map);
+  const columns = followedColumns(old);
   return ops.filter(isSuggestedParse).flatMap((op) => {
     const name = normalizeHeader(String(columns.find((c) => c.column_index === op.col)?.header ?? ''));
     const at = name ? headers.findIndex((h) => normalizeHeader(h) === name) : -1;
@@ -779,6 +782,38 @@ const fileHeaders = (table: Pick<StagedPageTable['table'], 'column_map'>): strin
   readColumnMap(table.column_map)
     .filter((c) => typeof c.column_index === 'number')
     .map((c) => String(c.header ?? ''));
+
+/**
+ * Only the names `rawColumnHeaders` gives to columns the file did not name
+ * («Columna 1…N»): they say a position, not what the column is.
+ */
+const isUnnamed = (headers: readonly string[]): boolean =>
+  headers.length > 0 && headers.every((h) => /^columna \d+$/.test(normalizeHeader(h)));
+
+/** Columns a new table can follow by name: none when the file did not name them. */
+const followedColumns = (table: Pick<StagedPageTable['table'], 'column_map'>) =>
+  isUnnamed(fileHeaders(table)) ? [] : readColumnMap(table.column_map);
+
+const isIgnored = (table: Pick<StagedPageTable['table'], 'status'>): boolean =>
+  STAGING_IGNORED_TABLE_STATUSES.includes(table.status);
+
+/**
+ * What the person chose in the tables of one source that a reread is already
+ * known to lose, because their columns have no name to follow: each column
+ * assigned by hand, and the module (or leaving it out) of a table that is not
+ * the only one that loads in its page ({@link matchRereadTables}).
+ */
+export function lostChoices(found: readonly StagedPageTable[]): number {
+  let lost = 0;
+  for (const { table, rows, pages } of found) {
+    if (!rows.length || !isUnnamed(fileHeaders(table))) continue;
+    lost += readColumnMap(table.column_map).filter((c) => c.decided_by === 'user' && (c.field || c.movement)).length;
+    const target = isRecord(table.decided_by) && isRecord(table.decided_by.target) ? table.decided_by.target : {};
+    const alone = (page: number) => found.filter((f) => !isIgnored(f.table) && f.pages.includes(page)).length === 1;
+    if (target.decided_by === 'user' && (isIgnored(table) || !pages.every(alone))) lost += 1;
+  }
+  return lost;
+}
 
 /** Where a table goes, to compare it with another. */
 const choiceOf = (table: StagedPageTable['table']): string =>
@@ -840,7 +875,7 @@ export async function stagedTablesOfPages(
   for (const table of tables) {
     const keyed = PAGE_TABLE_KEY.exec(table.table_key);
     const own = keyed ? Number(keyed[1]) : null;
-    const found: StagedPageTable = { table, rows: [], others: 0 };
+    const found: StagedPageTable = { table, rows: [], others: 0, pages: [] };
     let cursor: bigint | null = null;
     for (;;) {
       const rows = (await prisma.import_staging_rows.findMany({
@@ -866,7 +901,10 @@ export async function stagedTablesOfPages(
       if (rows.length < IMPORT_LIMITS.validatePageSize) break;
       cursor = rows[rows.length - 1].id;
     }
-    if (found.rows.length || (own !== null && pages.has(own))) out.push(found);
+    const on = new Set(found.rows.map((r) => r.page));
+    if (own !== null && pages.has(own)) on.add(own);
+    found.pages = [...on];
+    if (on.size) out.push(found);
   }
   return out;
 }
@@ -890,6 +928,9 @@ export interface RereadOldTable {
  * - Candidates that would give a different module or status, or more new
  *   tables than candidates, are not a clear answer.
  * - A table that does not load is only continued by one with its same columns.
+ * - Columns the file did not name match nothing: only when that table is the
+ *   one that loads in the page, and the answer brings a single table, it is
+ *   the same one. Its module goes on; its columns do not (not by position).
  */
 export function matchRereadTables(old: readonly RereadOldTable[], fresh: readonly string[][]): (number | null)[] {
   const named = (headers: readonly string[]) => headers.map(normalizeHeader).filter(Boolean);
@@ -918,6 +959,8 @@ export function matchRereadTables(old: readonly RereadOldTable[], fresh: readonl
       out[i] = j;
     });
   }
+  const loading = old.flatMap((t, j) => (t.ignored ? [] : [j]));
+  if (fresh.length === 1 && !settled.size && loading.length === 1 && isUnnamed(old[loading[0]].headers)) return loading;
   return out;
 }
 
@@ -3279,7 +3322,7 @@ class RereadJob extends ReadJob {
         where: live,
         select: { id: true, kind: true, status: true, suggested: true },
       })) as { id: bigint; kind: string; status: string; suggested: unknown }[];
-      const columns = readColumnMap(old.column_map);
+      const columns = followedColumns(old);
       for (const card of cards) {
         let suggested: Record<string, unknown> | null = null;
         if (COLUMN_DECISION_KINDS.includes(card.kind)) {
@@ -3315,7 +3358,7 @@ class RereadJob extends ReadJob {
 
   /** What the new table takes from the one it replaces: module, movement and mapping by header. */
   private inherited(old: StagedPageTable['table'] | undefined, headers: string[]): Record<string, unknown> {
-    const before = old ? readColumnMap(old.column_map).filter((c) => c.field && c.header) : [];
+    const before = old ? followedColumns(old).filter((c) => c.field && c.header) : [];
     const used = new Set<string>();
     const columns = headers.map((header, i): StagingColumn => {
       const same = before.find(
@@ -3498,17 +3541,19 @@ class RereadJob extends ReadJob {
       if (!kept) this.unclosed = true;
     }
     const analyzing = { run: { is: { status: 'analyzing', revision: this.runRow.revision } } };
-    const ready = await this.steady('tables', () =>
-      this.d.prisma.import_tables.updateMany({
-        where: {
-          run_id: this.runRow.id,
-          status: 'rereading',
-          ...(closed.length ? { id: { notIn: closed } } : {}),
-          ...analyzing,
-        },
+    // The status each table had when the reread was accepted; a new one is `pending`.
+    const before = Object.entries(rereadMarkOf(this.runRow)?.tables ?? {}).filter(([, status]) => status !== 'pending');
+    const ready = await this.steady('tables', async () => {
+      const waiting = { run_id: this.runRow.id, status: 'rereading', ...analyzing };
+      for (const [id, status] of before) {
+        if (closed.some((c) => c.toString() === id)) continue;
+        await this.d.prisma.import_tables.updateMany({ where: { ...waiting, id: BigInt(id) }, data: { status } });
+      }
+      return this.d.prisma.import_tables.updateMany({
+        where: { ...waiting, ...(closed.length ? { id: { notIn: closed } } : {}) },
         data: { status: 'pending' },
-      }),
-    );
+      });
+    });
     if (!ready) this.unclosed = true;
   }
 

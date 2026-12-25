@@ -1,5 +1,7 @@
 import { isSplitAiBatch, type ImportAiBatch, type ImportAiBatchReason } from '../../contracts/imports-contract';
 import { pageModesOf } from '../../ai/import-ai-cost-estimator';
+import { STAGING_IGNORED_TABLE_STATUSES } from '../../staging/staging.types';
+import { documentTablePage } from './document-check.types';
 
 /**
  * Which pages of a document can be read again (u4-06, §7.6). Shared by the
@@ -19,6 +21,29 @@ export interface RereadSource {
   pages_pending?: number[] | null;
   pages_failed_ai: unknown;
   ai_batches: unknown;
+  /** Pages the person already wrote by hand ({@link handwrittenPages}). */
+  handwritten?: ReadonlySet<number>;
+}
+
+export interface HandwrittenTable {
+  source_id: number;
+  table_key: string;
+  locator: string | null;
+  status: string;
+  is_manual: boolean;
+}
+
+/**
+ * Pages of a source with a table «Escribir a mano» that loads. A reread never
+ * touches that table, so reading the page again would load its lines twice.
+ */
+export function handwrittenPages(sourceId: number, tables: readonly HandwrittenTable[]): Set<number> {
+  return new Set(
+    tables
+      .filter((t) => t.is_manual && t.source_id === sourceId && !STAGING_IGNORED_TABLE_STATUSES.includes(t.status))
+      .map((t) => documentTablePage(t))
+      .filter((page): page is number => page !== null),
+  );
 }
 
 const batchesOf = (source: RereadSource): ImportAiBatch[] =>
@@ -54,9 +79,13 @@ export function isExcludedPage(source: RereadSource, n: number): boolean {
   return last?.status === 'excluded';
 }
 
-/** Can the AI read page `n` again? Sheets never; a text only if the AI was its reader. */
+/**
+ * Can the AI read page `n` again? Sheets never; a text only if the AI was its
+ * reader. One written by hand only while it is failed: it blocks its file.
+ */
 export function isRereadablePage(source: RereadSource, n: number): boolean {
   if (isExcludedPage(source, n)) return false;
+  if (source.handwritten?.has(n) && !failedAiPages(source).includes(n)) return false;
   if (source.format_class === 'pdf' || source.format_class === 'image') return true;
   if (source.format_class !== 'text' && source.format_class !== 'json') return false;
   return batchesOf(source).length > 0 || failedAiPages(source).length > 0 || (source.pages_pending ?? []).length > 0;
@@ -71,6 +100,7 @@ export function improvablePages(source: RereadSource): number[] {
       ([n, mode]) =>
         (mode === 'text' || mode === 'text+image') &&
         !batches.some((b) => b?.status === 'saved' && b.pages?.includes(n)) &&
+        !source.handwritten?.has(n) &&
         !isExcludedPage(source, n),
     )
     .map(([n]) => n)

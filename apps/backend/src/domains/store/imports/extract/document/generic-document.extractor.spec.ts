@@ -5,6 +5,7 @@ jest.mock('../../../../../common/platform-alerts/platform-alert.service', () => 
 
 const sharp: typeof import('sharp').default = require('sharp'); // eslint-disable-line @typescript-eslint/no-require-imports -- sharp types are ESM-only, the CJS runtime exports the function
 import * as AdmZip from 'adm-zip';
+import { rawColumnHeaders } from './pdf-text-table.extractor';
 import { AiExtractionError } from '../../../../../common/ai-ingest/extraction/ai-extraction.service';
 import { AIEngineService } from '../../../../../ai-engine/ai-engine.service';
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
@@ -1704,10 +1705,15 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       expect(h.revalidateTable).toHaveBeenCalledTimes(1);
     });
 
-    it('«Mejorar con IA» sobre una página raw: reemplaza solo sus filas, conserva destino y mapeo, y la tabla pasa a origen L', async () => {
+    /** As the native reader leaves a table without a header row, with the columns the person assigned. */
+    const unnamed = (...fields: (string | null)[]) =>
+      rawColumnHeaders(fields.length).map((header, i) => ({ column_index: i, header, field: fields[i], decided_by: fields[i] ? 'user' : 'rule' }));
+    const byPerson = (key: string) => ({ target: { key, decided_by: 'user' }, movement: { kind: 'create', decided_by: 'user' } });
+
+    it('«Mejorar con IA» sobre una página raw: reemplaza solo sus filas, conserva el destino y la tabla pasa a origen L', async () => {
       const { h, table, read } = rereading([batch([2])], ok());
       const other = table('p1', 1, [['Arroz', '1.000']], { status: 'pending' });
-      const old = table('p2', 2, [['Azu car', '2.0'], ['00', '']]);
+      const old = table('p2', 2, [['Azu car', '2.0'], ['00', '']], { column_map: unnamed(null, null), decided_by: byPerson('products') });
       const [column, target] = ['column', 'target'].map((kind) =>
         h.db.insert('import_decisions', { run_id: RUN_ID, store_id: STORE, organization_id: ORG, table_id: old.id, kind }),
       );
@@ -1722,6 +1728,50 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       expect(h.db.rows('import_staging_rows', { table_id: other.id }).map((r) => r.raw.cells[0])).toEqual(['Arroz']);
       expect(column.status).toBe('obsolete');
       expect(target).toMatchObject({ status: 'open', table_id: now.id });
+    });
+
+    it.each(['raw', 'grid'])('tabla %s sin encabezado: conserva el módulo, pero no asigna las columnas por su posición', async (layout) => {
+      // The AI brings the columns in another order, and one more.
+      const { h, table, read } = rereading([batch([2])], ok(150, () => ({
+        document_kind: 'list',
+        tables: [{ page: 2, headers: ['Ref. interna', 'Precio', 'Producto'], rows: [['A-1', '2.000', 'Azúcar']] }],
+      })));
+      const old = table('p2', 2, [['Azúcar', '2.000']], {
+        layout,
+        movement: 'update',
+        column_map: unnamed('name', 'base_price'),
+        decided_by: byPerson('products'),
+      });
+      const column = h.db.insert('import_decisions', {
+        run_id: RUN_ID, store_id: STORE, organization_id: ORG, table_id: old.id, kind: 'column', suggested: { value: null, column: '0' },
+      });
+      await read();
+
+      const now = h.tables().find((t) => t.table_key === 'ai-p2')!;
+      expect(now).toMatchObject({ status: 'pending', target_key: 'products', movement: 'update', decided_by: { target: { decided_by: 'user' } } });
+      expect(now.column_map.map((c: { field: string | null }) => c.field)).toEqual([null, 'base_price', 'name']);
+      expect(now.column_map.map((c: { decided_by: string }) => c.decided_by)).not.toContain('user');
+      expect(column.status).toBe('obsolete');
+      expect(h.db.rows('import_decisions', { table_id: now.id, kind: 'target', status: 'open' })).toEqual([]);
+    });
+
+    it('dos tablas viejas sin encabezado en la página → no hereda y pregunta a dónde va', async () => {
+      const { h, table, read } = rereading([batch([2])], ok());
+      for (const key of ['p2t1', 'p2t2']) table(key, 2, [['Arroz', '1.000']], { layout: 'grid', column_map: unnamed('name', null) });
+      await read();
+      const now = h.tables().find((t) => t.table_key === 'ai-p2')!;
+      expect(now.target_key ?? null).toBeNull();
+      expect(h.db.rows('import_decisions', { table_id: now.id, kind: 'target', status: 'open' })).toHaveLength(1);
+    });
+
+    it('la tabla que no se releyó vuelve al estado que tenía, no siempre a «pendiente»', async () => {
+      const { h, table, read } = rereading([batch([1]), batch([2])], async () => { throw timeout(); });
+      const [waiting, plain] = [table('p1', 1, [['Arroz', '1.000']]), table('p2', 2, [['Sal', '2.000']])];
+      h.run().ai_usage = {
+        reread: { accepted_at: AT, revision: h.run().revision, pause_seq: h.run().ai_pause_seq ?? 0, tables: { [String(waiting.id)]: 'pending_ai', [String(plain.id)]: 'pending' } },
+      };
+      await read();
+      expect([waiting.status, plain.status]).toEqual(['pending_ai', 'pending']);
     });
 
     it('tabla de varias páginas: solo pierde las filas de la página releída y se valida otra vez', async () => {
@@ -1881,6 +1931,10 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
         ['comparten solo una columna', [['a', 'b', 'c']], ['x'], [['a', 'd', 'e']], [null]],
         ['dos nuevas para una vieja', [['a', 'b']], ['x'], [['a', 'b'], ['b', 'a']], [null, null]],
         ['sin encabezados', [['', '']], ['x'], [['', '']], [null]],
+        ['una sin nombres y una nueva', [['Columna 1', 'Columna 2']], ['x'], [['a', 'b', 'c']], [0]],
+        ['una sin nombres y dos nuevas', [['Columna 1', 'Columna 2']], ['x'], [['a', 'b'], ['c', 'd']], [null, null]],
+        ['dos sin nombres con el mismo destino', [['Columna 1'], ['Columna 1', 'Columna 2']], ['x', 'x'], [['a', 'b']], [null]],
+        ['solo una columna con nombre', [['Columna 1', 'Precio']], ['x'], [['a', 'b']], [null]],
       ] as [string, string[][], string[], string[][], (number | null)[]][])('%s', (_name, old, choices, fresh, expected) => {
         const before = old.map((headers, i) => ({ headers, ignored: false, choice: choices[i] }));
         expect(matchRereadTables(before, fresh)).toEqual(expected);
@@ -1890,6 +1944,7 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
         const old = [{ headers: ['a', 'b'], ignored: true, choice: 'skipped' }];
         expect(matchRereadTables(old, [['a', 'b', 'c']])).toEqual([null]);
         expect(matchRereadTables(old, [['B', 'Á']])).toEqual([0]);
+        expect(matchRereadTables([{ headers: ['Columna 1'], ignored: true, choice: 'skipped' }], [['a']])).toEqual([null]);
       });
     });
 

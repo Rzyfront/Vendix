@@ -59,7 +59,7 @@ import { importAiReadOn, importTableScopeRejection, type ImportScopedTable } fro
 import { importLoadRowLimit, importRowLimit, type ImportRowLimit } from '../extract/tabular/tabular-limits';
 import { printedAmount } from '../extract/document/document-extraction.validator';
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
-import { failedAiPages, improvablePages, rereadFailedPages } from '../extract/document/reread-pages';
+import { failedAiPages, handwrittenPages, improvablePages, rereadFailedPages } from '../extract/document/reread-pages';
 import { documentLinesDeliveryView } from '../adapters/document-lines/document-lines-delivery';
 import {
   IMPORT_EXISTING_CODES,
@@ -424,7 +424,7 @@ export class ImportRunViewService {
       needs_input_reason: status === 'needs_input' ? reason : null,
       failure_code: status === 'failed' ? ((run.failure_code as ImportRunFailureCode | null) ?? null) : null,
       available_actions: isAuthor
-        ? this.actionsOf(run, sources, plan.ai_plan_enabled, canContinueUntil, ai?.actions ?? null, await this.pauseActions(run, sources))
+        ? this.actionsOf(run, sources, tables, plan.ai_plan_enabled, canContinueUntil, ai?.actions ?? null, await this.pauseActions(run, sources))
         : [],
       revision: run.revision,
       // While an edit is still writing its staging the preview is not whole (§7.6).
@@ -1168,6 +1168,7 @@ export class ImportRunViewService {
   private actionsOf(
     run: StagingRunRecord,
     sources: StagingSourceRecord[],
+    tables: StagingTableRecord[],
     aiPlanEnabled: boolean,
     canContinueUntil: Date | null,
     /** §8.4 actions of `ai_consent` computed with the live balance (u4-04). */
@@ -1210,7 +1211,7 @@ export class ImportRunViewService {
     if (importAiReadOn() && aiPlanEnabled && (run.status === 'ready' || (run.status === 'needs_input' && reason === 'decisions'))) {
       const stored = sources.filter((s) => s.storage_status === 'stored');
       if (stored.some((s) => failedAiPages(s).length > 0)) out.add('retry_pages');
-      if (stored.some((s) => improvablePages(s).length > 0)) out.add('improve_pages');
+      if (stored.some((s) => improvablePages({ ...s, handwritten: handwrittenPages(s.id, tables) }).length > 0)) out.add('improve_pages');
     }
     // A page read by AI that was still cut (§7.2 «Respuesta cortada»): its
     // rows are doubtful and the person may write the rest by hand.
