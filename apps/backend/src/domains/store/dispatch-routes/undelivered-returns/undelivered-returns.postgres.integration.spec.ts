@@ -16,6 +16,8 @@ import { RefundCalculationService } from '../../orders/order-flow/services/refun
 import { RefundFlowService } from '../../orders/order-flow/services/refund-flow.service';
 import { OrderHistoryService } from '../../orders/order-history/order-history.service';
 import { UndeliveredReturnsService } from './undelivered-returns.service';
+import { applyOrderEffect } from '../../orders/shared/returned-money.util';
+import { addReturnedChargeToBalance } from '../../payments/utils/order-balance-sync.util';
 
 /**
  * QUI-1383 — como encargado de despacho, quiero resolver una sola vez lo que no
@@ -927,6 +929,46 @@ describeDestructiveE2E('Entregas parciales facturadas contra Postgres real (QUI-
     // La tenía el cliente: vale completa.
     expect((await summary(0)).total_refund).toBe(119);
   });
+
+  it.each([
+    ['owed', 295, 57, 0],
+    ['discount', 195, 0, 43],
+  ] as const)(
+    'QUI-1397: a crédito, con dinero devuelto sin producto («%s») la nota baja la deuda completa, una vez',
+    async (order_effect, before, after, refund_due) => {
+      const s = await sale({ credit: true });
+      const payment = await db.payments.create({
+        data: { order_id: s.orderId, amount: 400, currency: 'COP', state: 'succeeded' },
+      });
+      await db.accounts_receivable.updateMany({
+        where: { source_id: s.orderId, store_id: s.storeId },
+        data: { paid_amount: 400, balance: 195 },
+      });
+      await db.orders.update({
+        where: { id: s.orderId },
+        data: { total_paid: 400, remaining_balance: 195 },
+      });
+      const refund = await db.refunds.create({
+        data: {
+          order_id: s.orderId, payment_id: payment.id, amount: 100, state: 'completed', order_effect,
+        },
+      });
+      await db.$transaction(async (tx) => {
+        const order = await tx.orders.findUniqueOrThrow({
+          where: { id: s.orderId },
+          include: { payments: true, refunds: { include: { refund_items: true } } },
+        });
+        await addReturnedChargeToBalance(tx, order as never, refund.id);
+        await applyOrderEffect(tx, { order_id: s.orderId, refund_id: refund.id });
+      });
+      expect(await debt(s)).toMatchObject({ order: before, receivable: before });
+      expect((await list(s))[0]).toMatchObject({ debt_reduction: before - after, refund_due });
+      const note = await createNote(s);
+      await accept(s, note.id);
+      await accept(s, note.id);
+      expect(await debt(s)).toMatchObject({ order: after, receivable: after });
+    },
+  );
 
   it.each([
     ['antes de la nota', 'reembolso', 2, 195],

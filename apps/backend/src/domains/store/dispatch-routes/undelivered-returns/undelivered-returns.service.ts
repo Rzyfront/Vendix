@@ -19,6 +19,7 @@ import { getSettledOrderAmount } from '../../payments/services/payment-validator
 import { creditPaidAmount } from '../../payments/utils/order-balance-sync.util';
 import {
   REFUND_OF_ORDER_SELECT,
+  chosenMoneyBack,
   manualPartId,
   planReturnMoney,
   refundsByReturn,
@@ -294,7 +295,7 @@ export class UndeliveredReturnsService {
           // A crédito también cuenta lo abonado en Cuentas por cobrar.
           paid: is_credit
             ? await creditPaidAmount(this.prisma as unknown as Prisma.TransactionClient, order)
-            : getSettledOrderAmount(order),
+            : getSettledOrderAmount(order).minus(chosenMoneyBack(order.refunds)),
         },
         rows: [
           ...parts.map(({ part, id }) => ({

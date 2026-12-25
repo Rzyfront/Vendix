@@ -2100,6 +2100,7 @@ export class AutoEntryService {
           tax_refund: true,
           shipping_refund: true,
           refund_method: true,
+          order_effect: true,
           gateway_response: true,
           created_at: true,
           refund_items: {
@@ -2314,6 +2315,7 @@ export class AutoEntryService {
           id: row.id,
           billed_in,
           components,
+          ...(row.order_effect && !row.refund_items.length ? { is_money_only: true } : {}),
           cents: isCurrent(row.id)
             ? current.cents ?? 0n
             : // `amount` may also carry the tip, which is not sale value.
