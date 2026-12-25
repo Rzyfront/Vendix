@@ -1775,14 +1775,23 @@ export class CartService {
   }
 
   // ========== SHIPPING ==========
-  getShippingEstimates(address: {
-    country_code: string;
-    state_province?: string;
-    city?: string;
-    postal_code?: string;
-    latitude?: number;
-    longitude?: number;
-  }): Observable<any[]> {
+  /**
+   * `productsGross`: valor vigente de los productos, dicho por el servidor al
+   * rechazar una compra. El carrito guarda el precio de cuando se agregó cada
+   * producto; con él, el envío gratis y la compra mínima se cotizan igual que
+   * se cobran. El cotizador solo usa la suma, así que va en la primera línea.
+   */
+  getShippingEstimates(
+    address: {
+      country_code: string;
+      state_province?: string;
+      city?: string;
+      postal_code?: string;
+      latitude?: number;
+      longitude?: number;
+    },
+    productsGross?: number,
+  ): Observable<any[]> {
     const cart = this.cart();
     if (!cart || cart.items.length === 0) {
       return new Observable((observer) => {
@@ -1791,11 +1800,16 @@ export class CartService {
       });
     }
 
-    const items = cart.items.map((item: CartItem) => ({
+    const items = cart.items.map((item: CartItem, index: number) => ({
       product_id: item.product_id,
       quantity: item.quantity,
       weight: (item.product.weight || 0) * item.quantity,
-      price: item.total_price,
+      price:
+        productsGross == null
+          ? item.total_price
+          : index === 0
+            ? productsGross
+            : 0,
     }));
 
     const payload = {

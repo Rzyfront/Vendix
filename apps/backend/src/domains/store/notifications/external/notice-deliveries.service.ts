@@ -44,6 +44,14 @@ export interface NoticeDeliveryView {
   at: Date;
 }
 
+/** Límites de un encolado tardío (repaso de avisos que se perdieron). */
+export interface NoticeEnqueueLimits {
+  /** Solo destinatarios que ya estaban así en ese momento. */
+  as_of: Date;
+  /** Correos (en minúsculas) que ya recibieron este registro por otra vía. */
+  skip_emails: ReadonlySet<string>;
+}
+
 /** Entre dos envíos del mismo registro a la misma persona, si el anterior salió. */
 export const NOTICE_RESEND_WAIT_MS = 5 * 60_000;
 
@@ -77,9 +85,10 @@ export class NoticeDeliveriesService {
     store_id: number,
     source_id: number,
     payload: NoticePayload,
+    limits?: NoticeEnqueueLimits,
   ): Promise<number> {
     if (!(await this.isEnabled(store_id, flow_key))) return 0;
-    return this.queue(flow_key, store_id, source_id, payload, null);
+    return this.queue(flow_key, store_id, source_id, payload, null, limits);
   }
 
   /**
@@ -171,6 +180,7 @@ export class NoticeDeliveriesService {
     source_id: number,
     payload: NoticePayload,
     manual: { user_id: number | null; recipient_id?: number; skip: Set<number> } | null,
+    limits?: NoticeEnqueueLimits,
   ): Promise<number> {
     const provider = this.provider(flow_key);
     const source = await provider.loadSource(store_id, source_id);
@@ -185,6 +195,7 @@ export class NoticeDeliveriesService {
           flow_key,
           status: 'active',
           ...(manual?.recipient_id ? { id: manual.recipient_id } : {}),
+          ...(limits ? { updated_at: { lte: limits.as_of } } : {}),
         },
         orderBy: { id: 'asc' },
       })
@@ -215,8 +226,12 @@ export class NoticeDeliveriesService {
       const reason = target.blocked;
       if (reason && manual) continue;
       const address = target.address || recipient.address;
+      if (recipient.channel === 'email' && limits?.skip_emails.has(address)) continue;
       const hash = createHash('sha256').update(address).digest('hex').slice(0, 40);
-      const turn = manual ? `:r${(sends.get(`${recipient.channel}:${address}`) ?? 0) + 1}` : '';
+      // El primer envío usa la misma llave a mano o automático: si los dos
+      // coinciden, el índice único deja uno solo.
+      const before = sends.get(`${recipient.channel}:${address}`) ?? 0;
+      const turn = before > 0 ? `:r${before + 1}` : '';
       rows.push({
         store_id,
         flow_key,
