@@ -47,7 +47,10 @@ describe('QUI-1394 · vista «Mi perfil»', () => {
   let confirm: jasmine.Spy;
   let logout: jasmine.Spy;
 
-  async function open(url: string, { wide = true, appType = 'STORE_ADMIN', attendance = false } = {}) {
+  async function open(
+    url: string,
+    { wide = true, appType = 'STORE_ADMIN', attendance = false, role = 'manager' } = {},
+  ) {
     spyOn(window, 'matchMedia').and.returnValue({
       matches: wide,
       addEventListener: () => undefined,
@@ -79,7 +82,7 @@ describe('QUI-1394 · vista «Mi perfil»', () => {
         {
           provide: GlobalFacade,
           useValue: {
-            userContext: signal({ user: { roles: ['manager'] }, store: { name: 'Café Central' } }),
+            userContext: signal({ user: { roles: [role] }, store: { name: 'Café Central' } }),
           },
         },
         { provide: PanelHistoryService, useValue: { back } },
@@ -112,6 +115,11 @@ describe('QUI-1394 · vista «Mi perfil»', () => {
   const body = (host: HTMLElement) => host.querySelector('section');
 
   beforeEach(() => (unsaved = false));
+
+  it('dice el rol y dónde, también para quien administra', async () => {
+    const host = await open('/admin/mi-perfil/datos', { role: 'admin' });
+    expect(host.querySelector('nav')?.textContent).toContain('Administrador · Café Central');
+  });
 
   it('en computador muestra quién es, sus secciones y abre Mis datos', async () => {
     const host = await open('/admin/mi-perfil', { attendance: true });

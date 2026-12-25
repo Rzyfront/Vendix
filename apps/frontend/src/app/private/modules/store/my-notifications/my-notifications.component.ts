@@ -9,7 +9,6 @@ import {
   viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { CardComponent } from '../../../../shared/components/card/card.component';
 import { ToggleComponent } from '../../../../shared/components/toggle/toggle.component';
 import { ButtonComponent } from '../../../../shared/components/button/button.component';
 import { AlertBannerComponent } from '../../../../shared/components/alert-banner/alert-banner.component';
@@ -29,7 +28,6 @@ import {
   selector: 'app-my-notifications',
   standalone: true,
   imports: [
-    CardComponent,
     ToggleComponent,
     ButtonComponent,
     AlertBannerComponent,

@@ -247,7 +247,7 @@ export class MyProfilePageComponent {
         .map((part: string | undefined) => part?.trim().charAt(0).toUpperCase() ?? '')
         .join(''),
       avatarUrl: user?.avatar_url ?? null,
-      role: userRoleDisplay(this.globalFacade.userContext()),
+      role: this.roleAndPlace(),
     };
   });
 
@@ -286,6 +286,14 @@ export class MyProfilePageComponent {
     event.preventDefault();
     // Older browsers still need a value to show the dialog.
     event.returnValue = '';
+  }
+
+  /** «Administrador · Café Central»; the owner and the manager already say where. */
+  private roleAndPlace(): string {
+    const context = this.globalFacade.userContext();
+    const role = userRoleDisplay(context);
+    const place = context?.store?.name ?? context?.organization?.name;
+    return !place || role.includes(place) || this.panelRoot === '/super-admin' ? role : `${role} · ${place}`;
   }
 
   protected back(): void {

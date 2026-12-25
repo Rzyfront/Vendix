@@ -58,14 +58,17 @@
     </app-alert-banner>
   } @else {
     @for (group of groups(); track group.key) {
-      <app-card [title]="group.label" [padding]="false">
+      <section
+        class="overflow-hidden rounded-2xl border border-border bg-surface shadow-sm"
+        [attr.aria-label]="group.label"
+      >
         <div class="divide-y divide-border">
           <div
-            class="hidden sm:grid grid-cols-[1fr_6rem_6rem] gap-2 px-4 py-2 text-xs font-medium text-text-secondary"
+            class="grid items-center gap-2 bg-background/60 px-4 py-3 text-xs font-medium text-text-secondary sm:grid-cols-[1fr_6rem_6rem]"
           >
-            <span></span>
-            <span class="text-center">Dispositivo</span>
-            <span class="text-center">Correo</span>
+            <h2 class="text-sm font-semibold text-text-primary">{{ group.label }}</h2>
+            <span class="hidden text-center sm:block">Dispositivo</span>
+            <span class="hidden text-center sm:block">Correo</span>
           </div>
           @for (item of group.types; track item.type) {
             <div
@@ -118,7 +121,7 @@
             </div>
           }
         </div>
-      </app-card>
+      </section>
     }
   }
 </div>
