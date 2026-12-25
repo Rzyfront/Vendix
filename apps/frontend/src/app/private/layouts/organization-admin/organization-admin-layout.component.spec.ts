@@ -12,6 +12,7 @@ import { OrganizationStoresService } from '../../modules/organization/stores/ser
 import { EnvironmentSwitchService } from '../../../core/services/environment-switch.service';
 import { DialogService } from '../../../shared/components/dialog/dialog.service';
 import { ToastService } from '../../../shared/components/toast/toast.service';
+import { ReadingPreferencesService } from '../../../core/services/reading-preferences.service';
 import { MenuFilterService } from '../../../core/services/menu-filter.service';
 import { ConfigFacade } from '../../../core/store/config';
 import { PlanIntentRedirectService } from '../../../core/services/plan-intent-redirect.service';
@@ -67,6 +68,7 @@ describe('OrganizationAdminLayoutComponent', () => {
           },
         },
         { provide: OrganizationStoresService, useValue: stores },
+        { provide: ReadingPreferencesService, useValue: { applyWhile: () => undefined } },
         { provide: EnvironmentSwitchService, useValue: environmentSwitch },
         {
           provide: DialogService,

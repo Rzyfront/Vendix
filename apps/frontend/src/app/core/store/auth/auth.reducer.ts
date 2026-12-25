@@ -510,6 +510,20 @@ export const authReducer = createReducer(
 
   on(AuthActions.markPanelUiSeenFailure, (state) => state),
 
+  // QUI-1395: solo cambia «Lectura y listas»; el resto de la config queda.
+  on(AuthActions.readingPreferencesSynced, (state, { reading }) => {
+    const currentSettings = state.user_settings || {};
+    const newState = {
+      ...state,
+      user_settings: {
+        ...currentSettings,
+        config: { ...(currentSettings.config || {}), reading },
+      },
+    };
+    saveAuthState(newState);
+    return newState;
+  }),
+
   // QUI-1286: solo reemplaza el mapa de banners; el resto de la config queda.
   on(AuthActions.bannerDismissalsSynced, (state, { banner_dismissals }) => {
     const currentSettings = state.user_settings || {};

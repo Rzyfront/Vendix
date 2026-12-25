@@ -57,6 +57,7 @@ import { combineLatest } from 'rxjs';
 import { map, distinctUntilChanged, skip, switchMap, filter, startWith } from 'rxjs/operators';
 import { PlanIntentRedirectService } from '../../../core/services/plan-intent-redirect.service';
 import { UiScaleService } from '../../../core/services/ui-scale.service';
+import { ReadingPreferencesService } from '../../../core/services/reading-preferences.service';
 import { PanelHistoryService } from '../../../shared/services/panel-history.service';
 
 @Component({
@@ -589,6 +590,7 @@ export class StoreAdminLayoutComponent {
   constructor() {
     // QUI-1229: tamaño de la interfaz elegido por el usuario, solo en el panel.
     inject(UiScaleService).applyWhile(this.destroyRef);
+    inject(ReadingPreferencesService).applyWhile(this.destroyRef);
     // QUI-1374: el camino recorrido, para que «Atrás» vuelva a la pantalla anterior.
     inject(PanelHistoryService).attach('store', this.destroyRef);
 

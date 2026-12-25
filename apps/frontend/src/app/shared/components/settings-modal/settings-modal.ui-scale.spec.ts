@@ -5,9 +5,11 @@ import { AuthService } from '../../../core/services/auth.service';
 import { EnvironmentContextService } from '../../../core/services/environment-context.service';
 import { EnvironmentSwitchService } from '../../../core/services/environment-switch.service';
 import { ThemeService } from '../../../core/services/theme.service';
+import { ReadingPreferencesService } from '../../../core/services/reading-preferences.service';
 import { UiScaleService } from '../../../core/services/ui-scale.service';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import { GlobalFacade } from '../../../core/store/global.facade';
+import { DEFAULT_READING_PREFERENCES } from '../../utils/panel-reading.util';
 import { DialogService } from '../dialog/dialog.service';
 import { ToastService } from '../toast/toast.service';
 import { SettingsModalComponent } from './settings-modal.component';
@@ -56,6 +58,10 @@ describe('SettingsModalComponent · tamaño de la interfaz', () => {
         { provide: EnvironmentSwitchService, useValue: {} },
         { provide: DialogService, useValue: {} },
         { provide: ToastService, useValue: {} },
+        {
+          provide: ReadingPreferencesService,
+          useValue: { preferences: signal(DEFAULT_READING_PREFERENCES), isFactory: signal(true) },
+        },
         { provide: ThemeService, useValue: theme },
       ],
     });

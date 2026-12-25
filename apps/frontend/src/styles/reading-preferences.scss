@@ -1,0 +1,60 @@
+/* ── Contraste y movimiento por persona (QUI-1395) ──────────────────────────
+   `ReadingPreferencesService` pone los atributos en <html> solo mientras vive
+   un panel interno. Suman a lo que pida el equipo: aquí nada lo apaga. */
+
+/* Mismo trato que `prefers-reduced-motion` en styles.scss. */
+html[data-motion="reduce"] {
+  &,
+  & *,
+  & *::before,
+  & *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Los tonos salen del texto principal del tema: siempre se acercan a él, en
+   claro, en oscuro y con cualquier estilo. Al imprimir no aplica. */
+@media screen {
+  html[data-contrast="more"][data-contrast] {
+    --color-text-secondary: color-mix(in srgb, var(--color-text-primary) 90%, var(--color-surface)) !important;
+    --color-text-secondary-rgb: var(--color-text-primary-rgb) !important;
+    --color-text-muted: color-mix(in srgb, var(--color-text-primary) 80%, var(--color-surface)) !important;
+    --color-text-muted-rgb: var(--color-text-primary-rgb) !important;
+    --color-border: color-mix(in srgb, var(--color-text-primary) 50%, var(--color-surface)) !important;
+  }
+
+  /* Grises medios escritos como texto (`text-gray-400`, `text-slate-500`…). */
+  html[data-contrast="more"]:not([data-theme="dark"]) {
+    --color-neutral-400: #475569 !important;
+    --color-neutral-400-rgb: 71, 85, 105 !important;
+    --color-neutral-500: #334155 !important;
+    --color-neutral-500-rgb: 51, 65, 85 !important;
+    --color-neutral-600: #1e293b !important;
+    --color-neutral-600-rgb: 30, 41, 59 !important;
+  }
+
+  html[data-contrast="more"][data-theme="dark"] {
+    --color-neutral-400: #cbd5e1 !important;
+    --color-neutral-400-rgb: 203, 213, 225 !important;
+    --color-neutral-500: #cbd5e1 !important;
+    --color-neutral-500-rgb: 203, 213, 225 !important;
+    --color-neutral-600: #e2e8f0 !important;
+    --color-neutral-600-rgb: 226, 232, 240 !important;
+  }
+
+  /* Monocromo redefine sus textos dentro del menú y del encabezado. */
+  html[data-contrast="more"][data-theme-preset="monocromo"]
+    :is(app-sidebar .sidebar, .mobile-sidebar, app-header > header, .user-trigger-full, .dropdown-menu, .notif-panel) {
+    --color-text-secondary: var(--color-text-primary) !important;
+    --color-text-muted: color-mix(in srgb, var(--color-text-primary) 85%, transparent) !important;
+    --color-border: color-mix(in srgb, var(--color-text-primary) 50%, transparent) !important;
+  }
+
+  html[data-contrast="more"] :focus-visible {
+    outline: 2px solid var(--color-text-primary) !important;
+    outline-offset: 2px;
+  }
+}

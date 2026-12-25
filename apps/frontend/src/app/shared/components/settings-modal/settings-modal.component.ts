@@ -20,6 +20,7 @@ import { EnvironmentSwitchService } from '../../../core/services/environment-swi
 import { DialogService } from '../dialog/dialog.service';
 import { ToastService } from '../toast/toast.service';
 import { PanelUiModulesEditorComponent } from '../panel-ui-modules-editor/panel-ui-modules-editor.component';
+import { MyProfileReadingComponent } from '../my-profile/my-profile-reading.component';
 import { ThemeService } from '../../../core/services/theme.service';
 import {
   DEFAULT_UI_SCALE,
@@ -39,6 +40,7 @@ import { getModulesHiddenByIndustries } from '../../constants/industry-modules.c
     ButtonComponent,
     IconComponent,
     PanelUiModulesEditorComponent,
+    MyProfileReadingComponent,
   ],
   template: `
     <div class="settings-section">
@@ -268,6 +270,8 @@ import { getModulesHiddenByIndustries } from '../../constants/industry-modules.c
               </div>
             </div>
           </div>
+          <!-- QUI-1395: guarda solo; no pasa por el botón de este formulario -->
+          <app-my-profile-reading class="mt-6"></app-my-profile-reading>
           <hr class="border-gray-100 my-6" />
           <!-- Modules Configuration - delegates to the shared editor -->
           <div class="modules-section">

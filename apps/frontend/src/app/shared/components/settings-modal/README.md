@@ -21,6 +21,7 @@ Ya no es un modal propio: se incrusta como pestaña en `<app-my-profile-modal>` 
 1. **Tipo de Aplicacion**: ORG_ADMIN (multi-tienda) o STORE_ADMIN (tienda unica).
 2. **Preferencias**: los dos ejes del tema — **Modo** (claro / oscuro / sistema) y **Estilo** (default / aura / glass / monocromo). Cada swatch de estilo replica la receta real del preset; no son colores decorativos.
    También **Tamaño de la interfaz** (`preferences.ui_scale`): Más pequeño (75 %), Compacto (80 %, por defecto), Mediano (90 %), Normal (100 %, el tamaño de antes) y Grande (110 %); el antiguo «Muy grande» guardado se lee como Grande. Mismo valor que el atajo − / + del menú del usuario, con vista previa inmediata y «Restablecer». Lo pinta `UiScaleService` solo dentro de los paneles internos; ver `src/styles/ui-scale.scss`.
+   Debajo, **Lectura y listas** (`app-my-profile-reading`, QUI-1395): registros por página, lista compacta, hora de 12 o 24, contraste y movimiento. Guarda sola en `config.reading` con `PATCH /auth/reading-preferences`, sin pasar por el botón de este formulario.
 3. **Modulos del Panel**: toggles de visibilidad por modulo. Los modulos con hijos se sincronizan (padre toggle = hijos toggles).
 
 ## Importante

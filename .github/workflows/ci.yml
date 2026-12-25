@@ -342,6 +342,7 @@ jobs:
           --runTestsByPath
           src/common/workflows/contract/workflow-contract.parity.spec.ts
           src/common/middleware/http-compression.middleware.spec.ts
+          src/domains/auth/auth.service.reading-preferences.spec.ts
           src/common/services/s3.service.thumbnail.spec.ts
           src/common/services/s3.service.images.spec.ts
           src/common/public-images/public-image-policy.spec.ts
@@ -1366,6 +1367,9 @@ jobs:
           --include='**/core/store/auth/auth.effects.ui-scale.spec.ts'
           --include='**/settings-modal/settings-modal.ui-scale.spec.ts'
           --include='**/routes/private/ui-scale-shells.spec.ts'
+          --include='**/shared/utils/panel-reading.util.spec.ts'
+          --include='**/core/services/reading-preferences.service.spec.ts'
+          --include='**/my-profile/my-profile-reading.component.spec.ts'
           --include='**/selector/selector.ui-scale.spec.ts'
           --include='**/store/my-notifications/my-notifications.component.spec.ts'
           --include='**/store/my-notifications/my-whatsapp.component.spec.ts'
