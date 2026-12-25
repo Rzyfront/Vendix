@@ -14,6 +14,7 @@ import {
   MCP_CONNECT_PERMISSION,
   MCP_IP_FAILURES_PER_MINUTE,
   MCP_PERSONAL_DATA_SCOPE,
+  MCP_PROPOSE_SCOPE,
 } from '../mcp.constants';
 import { McpHttpError } from '../mcp-error';
 import { isMcpOpen, McpSettingsService } from '../settings/mcp-settings.service';
@@ -26,6 +27,8 @@ export interface McpSession {
   expires_at: Date | null;
   /** La llave permite ver contacto, documento y salarios. */
   personal_data: boolean;
+  /** Si puede proponer cambios; aprobarlos, nunca. */
+  changes: 'on' | 'not_in_key' | 'off_in_store';
   context: RequestContext;
 }
 
@@ -134,7 +137,8 @@ export class McpPrincipalService {
     if (this.known.size >= MAX_KNOWN_KEYS) this.known.clear();
     this.known.add(attempt);
 
-    if (!isMcpOpen(await this.settings.switches(key.store_id))) {
+    const switches = await this.settings.switches(key.store_id);
+    if (!isMcpOpen(switches)) {
       throw McpHttpError.of('MCP_DISABLED');
     }
     await this.assertPlan(key.store_id);
@@ -146,6 +150,11 @@ export class McpPrincipalService {
       user_id: key.acting_user_id,
       expires_at: key.expires_at,
       personal_data: key.scopes.includes(MCP_PERSONAL_DATA_SCOPE),
+      changes: !key.scopes.includes(MCP_PROPOSE_SCOPE)
+        ? 'not_in_key'
+        : switches.changes_enabled
+          ? 'on'
+          : 'off_in_store',
       context: { ...context, auth_source: 'api_key', api_key_id: key.id },
     };
   }

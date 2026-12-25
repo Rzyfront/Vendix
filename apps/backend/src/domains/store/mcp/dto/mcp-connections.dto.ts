@@ -4,6 +4,7 @@ import {
   IsIn,
   IsInt,
   IsNotEmpty,
+  IsOptional,
   IsString,
   Matches,
   Max,
@@ -26,6 +27,12 @@ export class CreateMcpConnectionDto {
   @Raw('personal_data')
   @IsBoolean()
   personal_data!: boolean;
+
+  /** Propone cambios que la persona aprueba en Vendix. Sin marcar, solo consulta. */
+  @Raw('can_propose')
+  @IsOptional()
+  @IsBoolean()
+  can_propose?: boolean;
 
   @IsInt()
   @IsIn(MCP_EXPIRY_DAYS)

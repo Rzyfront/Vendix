@@ -286,7 +286,8 @@ describe('notification flow catalog', () => {
       expect(enumTypes).toContain('notification_flow_attention');
       // QUI-1220: + crm_opportunity_assigned.
       // QUI-1380: + vendix_whatsapp_limit_reached.
-      expect(enumTypes.length).toBe(118);
+      // QUI-1385: + mcp_change_approval.
+      expect(enumTypes.length).toBe(119);
     });
 
     it('covers every value of notification_type_enum with a flow or a documented no-emitter entry', () => {
@@ -715,6 +716,8 @@ describe('notification flow catalog', () => {
       'subscription_suspended', 'crm_sms_spend_limit_reached', 'vexi_task_completed',
       // QUI-1380: the cap of the Vendix WhatsApp is told once a month.
       'vendix_whatsapp_limit_reached',
+      // QUI-1385: a change asked from an external AI waits for its person.
+      'mcp_change_approval',
       'vexi_task_failed',
       // QUI-1297 rule 6: the 80 % voice-minutes warning reaches the owner
       // without the store switching anything on.

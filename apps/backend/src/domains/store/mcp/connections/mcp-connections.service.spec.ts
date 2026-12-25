@@ -46,6 +46,7 @@ describe('conexiones de IA de la tienda', () => {
   let service: McpConnectionsService;
   let audit: { log: jest.Mock };
   let email: { sendEmail: jest.Mock };
+  let changes: { cancelOf: jest.Mock };
 
   const as = (user_id: number, permissions: string[], store_id = STORE_A) =>
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
@@ -62,6 +63,7 @@ describe('conexiones de IA de la tienda', () => {
     world.rows.users[0].password = await bcrypt.hash(PASSWORD, 4);
     audit = { log: jest.fn() };
     email = { sendEmail: jest.fn() };
+    changes = { cancelOf: jest.fn() };
     service = new McpConnectionsService(
       world.prisma as never,
       new StoreApiKeysService(world.prisma as never),
@@ -70,6 +72,7 @@ describe('conexiones de IA de la tienda', () => {
       audit as never,
       email as never,
       new FakeCounterRedis() as never,
+      changes as never,
     );
     as(LAURA, OWNER_PERMISSIONS);
   });
@@ -102,6 +105,23 @@ describe('conexiones de IA de la tienda', () => {
   it('los datos personales solo si se piden', async () => {
     await service.create(input({ personal_data: true }));
     expect(world.rows.store_api_keys[0].scopes).toEqual(['mcp:read', 'mcp:personal_data']);
+  });
+
+  it('proponer cambios nace apagado: hay que marcarlo y que la tienda lo permita', async () => {
+    await service.create(input());
+    expect(world.rows.store_api_keys[0].scopes).toEqual(['mcp:read']);
+    expect(await codeOf(service.create(input({ can_propose: true })))).toBe('MCP_CHANGES_DISABLED');
+
+    expect(await service.setChangesEnabled(true)).toMatchObject({ enabled: true, changes_enabled: true });
+    const created = await service.create(input({ can_propose: true }));
+    expect(created).toMatchObject({ can_propose: true, personal_data: false });
+    expect(world.rows.store_api_keys[1].scopes).toEqual(['mcp:read', 'mcp:propose']);
+  });
+
+  it('desconectar cancela los cambios que esperaban aprobación', async () => {
+    const { id } = await service.create(input());
+    await service.revoke(id);
+    expect(changes.cancelOf).toHaveBeenCalledWith(id, expect.any(Date));
   });
 
   it('un correo que falla no impide conectar', async () => {

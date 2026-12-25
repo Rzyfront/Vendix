@@ -3,6 +3,13 @@ export const MCP_CONNECT_PERMISSION = 'store:integrations:mcp';
 export const MCP_MANAGE_PERMISSION = 'store:integrations:mcp:manage';
 
 export const MCP_PERSONAL_DATA_SCOPE = 'mcp:personal_data';
+export const MCP_PROPOSE_SCOPE = 'mcp:propose';
+
+/** Vida de un cambio propuesto. Repetirlo no la alarga. */
+export const MCP_CHANGE_TTL_MINUTES = 30;
+export const MCP_MAX_PENDING_CHANGES = 10;
+/** Pantalla del panel donde se aprueban. */
+export const MCP_CHANGES_PATH = '/admin/integrations/mcp/cambios';
 
 /** Interruptor general de Vendix en `platform_settings`. Sin fila, apagado. */
 export const MCP_PLATFORM_SETTINGS_KEY = 'mcp_connections';
@@ -33,6 +40,6 @@ export const MCP_PASSWORD_ATTEMPTS = 5;
 export const MCP_PASSWORD_WINDOW_SECONDS = 15 * 60;
 
 /** Al cambiar el texto, cambia la versión: queda registrada en cada conexión. */
-export const MCP_CONSENT_VERSION = '2026-12-25';
+export const MCP_CONSENT_VERSION = '2026-12-25.2';
 export const MCP_CONSENT_TEXT =
-  'Autorizo que la inteligencia artificial que conecte consulte los datos de esta tienda que yo puedo ver. Los datos salen de Vendix hacia el proveedor que elegí, que puede estar fuera del país.';
+  'Autorizo que la inteligencia artificial que conecte consulte los datos de esta tienda que yo puedo ver y, si lo permito, proponga cambios que yo apruebo uno por uno. Los datos salen de Vendix hacia el proveedor que elegí, que puede estar fuera del país.';

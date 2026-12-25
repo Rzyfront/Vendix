@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { platform_whatsapp_links } from '@prisma/client';
 import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
 import { RequestContext, RequestContextService } from '../../../common/context/request-context.service';
@@ -15,6 +15,7 @@ import { VendixWhatsappMediaService } from '../../../vendix-whatsapp/assistant/v
 import { VendixWhatsappSenderService } from '../../../vendix-whatsapp/sender/vendix-whatsapp-sender.service';
 import { VENDIX_SUPPORT_WHATSAPP_URL } from '../../../vendix-whatsapp/vendix-whatsapp.constants';
 import { AIChatService, VEX_WHATSAPP_CONVERSATION_SURFACE } from '../ai-chat/ai-chat.service';
+import { McpChangesService } from '../mcp/changes/mcp-changes.service';
 import { SubscriptionAccessService } from '../subscriptions/services/subscription-access.service';
 import { MAX_CHUNK_BYTES } from '../vexi/vexi-speech.constants';
 import { VexiVoiceService } from '../vexi/vexi-voice.service';
@@ -79,6 +80,7 @@ export class VendixWhatsappAssistantService {
     private readonly voice: VexiVoiceService,
     private readonly subscriptions: SubscriptionAccessService,
     private readonly approvals: VendixWhatsappApprovalsService,
+    @Optional() private readonly mcp_changes?: McpChangesService,
   ) {}
 
   async handle(job: VendixWhatsappAssistantJob): Promise<void> {
@@ -125,6 +127,9 @@ export class VendixWhatsappAssistantService {
     // Un cambio ya propuesto es de su tienda, no de la que se consulta ahora.
     if (command?.kind === 'approve') return approval(await this.approvals.approve(who, command.id));
     if (command?.kind === 'discard') return approval(await this.approvals.discard(who, command.id));
+    if (command?.kind === 'mcp_approve' || command?.kind === 'mcp_discard') {
+      return this.answerMcpChange(user_id, command);
+    }
     if (input.type === 'text') {
       const answered = await this.answerPending(who, input.text);
       if (answered) return answered;
@@ -159,6 +164,24 @@ export class VendixWhatsappAssistantService {
         ? this.answerAudio(input.media_id, who, store, stores, context)
         : this.answer(command ?? { kind: 'menu' }, who, store, stores, context),
     );
+  }
+
+  /** Lo propuso una IA externa y se aprueba aquí o en Vendix: lo primero que llegue. */
+  private async answerMcpChange(
+    user_id: number,
+    { kind, id }: { kind: 'mcp_approve' | 'mcp_discard'; id: number },
+  ): Promise<Reply> {
+    const answer = await this.mcp_changes?.answerFromWhatsapp(
+      user_id,
+      id,
+      kind === 'mcp_approve' ? 'approve' : 'discard',
+    );
+    return {
+      kind: 'approval:done',
+      body: answer ? safeReply(answer.text) : 'Ese cambio ya no está disponible.',
+      interactive: buttons(MENU_BUTTON),
+      store_id: answer?.store_id,
+    };
   }
 
   /**

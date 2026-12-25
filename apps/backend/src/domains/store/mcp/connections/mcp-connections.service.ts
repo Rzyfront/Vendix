@@ -21,6 +21,7 @@ import {
   PUBLIC_SELECT,
   StoreApiKeysService,
 } from '../../integrations/api-keys/store-api-keys.service';
+import { McpChangesService } from '../changes/mcp-changes.service';
 import { McpActivityService } from '../activity/mcp-activity.service';
 import type { CreateMcpConnectionDto } from '../dto/mcp-connections.dto';
 import { mcpException } from '../mcp-error';
@@ -32,6 +33,7 @@ import {
   MCP_PASSWORD_ATTEMPTS,
   MCP_PASSWORD_WINDOW_SECONDS,
   MCP_PERSONAL_DATA_SCOPE,
+  MCP_PROPOSE_SCOPE,
 } from '../mcp.constants';
 import { isMcpOpen, McpSettingsService } from '../settings/mcp-settings.service';
 
@@ -77,6 +79,7 @@ export class McpConnectionsService {
     private readonly audit: AuditService,
     private readonly email: EmailService,
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
+    private readonly changes: McpChangesService,
   ) {}
 
   async getSettings() {
@@ -91,6 +94,11 @@ export class McpConnectionsService {
 
   async setEnabled(enabled: boolean) {
     return this.settings.setEnabled(this.session().owner, enabled);
+  }
+
+  async setChangesEnabled(enabled: boolean) {
+    await this.settings.setChangesEnabled(this.session().owner, enabled);
+    return this.getSettings();
   }
 
   async list(now = new Date()) {
@@ -111,8 +119,10 @@ export class McpConnectionsService {
   /** El secreto viaja una sola vez, en esta respuesta. */
   async create(dto: CreateMcpConnectionDto, now = new Date()) {
     const { owner } = this.session();
-    if (!isMcpOpen(await this.settings.switches(owner.store_id))) {
-      throw mcpException('MCP_DISABLED');
+    const switches = await this.settings.switches(owner.store_id);
+    if (!isMcpOpen(switches)) throw mcpException('MCP_DISABLED');
+    if (dto.can_propose && !switches.changes_enabled) {
+      throw mcpException('MCP_CHANGES_DISABLED');
     }
     // La misma lectura que hará la conexión: una llave que nunca serviría
     // (soporte de Vendix dentro de la tienda, por ejemplo) no se crea.
@@ -134,6 +144,7 @@ export class McpConnectionsService {
         scopes: [
           'mcp:read',
           ...(dto.personal_data ? [MCP_PERSONAL_DATA_SCOPE] : []),
+          ...(dto.can_propose ? [MCP_PROPOSE_SCOPE] : []),
         ],
         expires_in_days: dto.expires_in_days,
       },
@@ -167,6 +178,7 @@ export class McpConnectionsService {
         where: { id: row.id, store_id: owner.store_id, revoked_at: null },
         data: { revoked_at: now },
       });
+      await this.changes.cancelOf(row.id, now);
       await this.audit.log({
         userId: owner.user_id,
         storeId: owner.store_id,
@@ -299,6 +311,7 @@ function toView(row: ConnectionRow, viewer: number, now: Date) {
     prefix: row.prefix,
     status,
     personal_data: row.scopes.includes(MCP_PERSONAL_DATA_SCOPE),
+    can_propose: row.scopes.includes(MCP_PROPOSE_SCOPE),
     is_mine: row.acting_user_id === viewer,
     user_name: row.acting_user
       ? [row.acting_user.first_name, row.acting_user.last_name]

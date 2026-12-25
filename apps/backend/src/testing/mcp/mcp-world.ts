@@ -8,7 +8,11 @@ import {
 type Row = Record<string, any>;
 
 /** Tablas en memoria con lo que usa la conexión de IA (QUI-1385). */
-function table(rows: Row[], relations: (row: Row) => Row = (row) => row) {
+function table(
+  rows: Row[],
+  relations: (row: Row) => Row = (row) => row,
+  defaults: Row = {},
+) {
   const find = (where: Row) => rows.filter((r) => matchesWhere(relations(r), where));
   return {
     findUnique: jest.fn(async ({ where }: Row) => {
@@ -24,7 +28,7 @@ function table(rows: Row[], relations: (row: Row) => Row = (row) => row) {
     ),
     count: jest.fn(async ({ where }: Row = {}) => find(where).length),
     create: jest.fn(async ({ data }: Row) => {
-      const row = { id: rows.length + 1, created_at: new Date(), ...data };
+      const row = { id: rows.length + 1, created_at: new Date(), ...defaults, ...data };
       rows.push(row);
       return { ...relations(row) };
     }),
@@ -112,6 +116,13 @@ export function mcpWorld() {
       { key: 'mcp_connections', value: { enabled: true } },
     ] as Row[],
     mcp_activity: [] as Row[],
+    mcp_change_requests: [] as Row[],
+    currencies: [{ code: 'COP', symbol: '$', decimal_places: 0 }] as Row[],
+    domain_settings: [
+      { id: 1, store_id: STORE_A, app_type: 'STORE_ADMIN', status: 'active', hostname: 'tienda-a.vendix.com' },
+    ] as Row[],
+    platform_whatsapp_links: [] as Row[],
+    platform_whatsapp_messages: [] as Row[],
   };
 
   const prisma: Row = Object.fromEntries(
@@ -121,6 +132,15 @@ export function mcpWorld() {
     ...row,
     acting_user: rows.users.find((u) => u.id === row.acting_user_id),
   }));
+  prisma.mcp_change_requests = table(
+    rows.mcp_change_requests,
+    (row) => ({
+      ...row,
+      store: rows.stores.find((s) => s.id === row.store_id),
+      api_key: rows.store_api_keys.find((k) => k.id === row.api_key_id),
+    }),
+    { status: 'pending', result: null, approved_via: null, approved_at: null, finished_at: null },
+  );
   prisma.withoutScope = () => prisma;
   prisma.$queryRaw = jest.fn(async () => []);
   prisma.$transaction = jest.fn(async (run: (tx: Row) => unknown) => run(prisma));
