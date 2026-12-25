@@ -1175,9 +1175,11 @@ export class TableFloorMapComponent {
     const el = this.viewport()?.nativeElement;
     const bounds = this.bounds();
     if (!el || !bounds || el.clientWidth === 0 || el.clientHeight === 0) return { x, y, zoom };
+    const clampY = (view: number): number => clampPan(y, bounds.top * zoom, bounds.bottom * zoom, view);
+    const inside = clampY(el.clientHeight);
     return {
       x: clampPan(x, bounds.left * zoom, bounds.right * zoom, el.clientWidth),
-      y: clampPan(y, bounds.top * zoom, bounds.bottom * zoom, height ?? el.clientHeight),
+      y: height !== undefined && y < inside ? clampY(height) : inside,
       zoom,
     };
   }
@@ -1264,9 +1266,12 @@ export class TableFloorMapComponent {
     const roomY = rect.height - FLOOR_FIT.paddingTop - FLOOR_FIT.paddingBottom;
     const zoom = this.clampZoom(Math.max(Math.min(roomX / spanX, roomY / spanY, 1), minZoom));
     // Lo que cabe va centrado; lo que no, empieza por el borde.
+    const spareY = rect.height - spanY * zoom - FLOOR_FIT.paddingBottom;
+    // Si caben justas, suben un poco antes que cortar la última fila.
+    const top = spareY > 0 ? Math.min(FLOOR_FIT.paddingTop, spareY) : FLOOR_FIT.paddingTop;
     const view: FloorView = {
       x: (spanX * zoom <= roomX + 1 ? (rect.width - spanX * zoom) / 2 : FLOOR_FIT.paddingX) - bounds.left * zoom,
-      y: FLOOR_FIT.paddingTop + Math.max(0, (roomY - spanY * zoom) / 2) - bounds.top * zoom,
+      y: top + Math.max(0, (roomY - spanY * zoom) / 2) - bounds.top * zoom,
       zoom,
     };
     if (smooth) this.travelTo(view);

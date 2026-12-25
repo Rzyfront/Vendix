@@ -885,7 +885,7 @@ describe('TableFloorMapComponent información y movimiento', () => {
       render(salon(120), 0.6);
       const before = view();
       write('12', 100);
-      expect(rows().map((row) => text(row.querySelector('b')))).toEqual(['Mesa 12', 'Mesa 112', 'Mesa 120']);
+      expect(rows().map((row) => text(row.querySelector('b')))).toEqual(['Mesa 12', 'Mesa 120', 'Mesa 112']);
       run(5);
       expect(view()).toEqual(before);
 
@@ -926,6 +926,22 @@ describe('TableFloorMapComponent información y movimiento', () => {
       expect(view()).toEqual(stopped);
       expect(clicked).not.toHaveBeenCalled();
       expect(focused()).toEqual(['88']);
+    });
+
+    it('en celular la mesa enfocada queda completa debajo de la lista, también en la primera fila', () => {
+      reduceMotion(true);
+      const host = fixture.nativeElement as HTMLElement;
+      host.style.cssText = 'display:block;width:340px;--floor-map-height:560px';
+      render(salon(30), 0.6);
+      for (const id of [2, 29]) {
+        write(String(id));
+        const { box, area } = centerOf(id);
+        const panel = host.querySelector('app-table-floor-search')!.getBoundingClientRect();
+        expect(focused()).toEqual([String(id)]);
+        expect(box.top).toBeGreaterThanOrEqual(panel.bottom + 7);
+        expect(box.left).toBeGreaterThanOrEqual(area.left);
+        expect(box.right).toBeLessThanOrEqual(area.right);
+      }
     });
 
     it('la X y Escape devuelven la vista de antes', () => {

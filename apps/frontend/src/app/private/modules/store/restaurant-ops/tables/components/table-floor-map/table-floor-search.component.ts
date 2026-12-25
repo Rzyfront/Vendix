@@ -25,7 +25,7 @@ interface SearchRow extends FloorSearchItem {
 }
 
 /** Con una ventana o un menú abierto, Escape es de ellos. */
-const OVERLAYS = '[aria-modal="true"], [role="menu"]';
+const OVERLAYS = '[data-vendix-modal-wrapper], [aria-modal="true"], [role="menu"]';
 
 /**
  * QUI-1390 — buscador del plano de mesas. Decide qué mesa coincide; mover el

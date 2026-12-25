@@ -1,5 +1,7 @@
 /*! ui-scale: off — acompaña al plano, que tiene medidas propias en px. */
 :host {
+  // Se distingue de la superficie en claro y en oscuro.
+  --search-tint: color-mix(in srgb, var(--color-text-primary) 6%, var(--color-surface, #fff));
   position: absolute;
   top: 16px;
   left: 16px;
@@ -74,7 +76,7 @@
   width: 24px;
   height: 24px;
   border-radius: 99px;
-  background: var(--color-background, #f1f5f9);
+  background: var(--search-tint);
   color: inherit;
   cursor: pointer;
 
@@ -111,7 +113,7 @@
   &[data-tone='credit'] { --row-color: var(--color-text-secondary); }
 
   &:hover,
-  &.is-active { background: var(--color-background, #f1f5f9); }
+  &.is-active { background: var(--search-tint); }
 
   strong {
     flex-shrink: 0;
