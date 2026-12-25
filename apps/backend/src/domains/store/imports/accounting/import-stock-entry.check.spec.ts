@@ -602,6 +602,8 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
     expect(broken?.message).toMatch(/^No podemos cargar el inventario: la cuenta de «.+» no sirve\. Corrígela en Mapeo de cuentas\.$/);
     // Two stores with their own NIT: the engine posts nothing for the central warehouse, so no account stops it.
     expect(await block(null)).toBeNull();
+    const posts = (store_id: number | null) => inStore(a, () => check.posts({ organization_id, store_id }));
+    expect([await posts(a.store_id), await posts(c.store_id), await posts(null)]).toEqual([true, true, false]);
   });
 
   it('«Continuar» una carga a medias tampoco carga stock con la cuenta rota', async () => {

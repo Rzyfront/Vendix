@@ -416,6 +416,8 @@ export interface WritePlan {
   movement: MovementKind;
   /** Said on the row, in the preview and in the result. */
   warning?: string;
+  /** Code of `warning` in the preview; without it, `count_fallback`. */
+  warning_code?: string;
 }
 
 export interface RowPlanInput {
@@ -599,6 +601,20 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
   /** Whether rows of a table with this movement may need an approval: here an initial load never does (§5.3.2). */
   protected mayNeedApproval(movement: MovementKind): boolean {
     return movement !== 'initial_stock';
+  }
+
+  /** Rows the preview already saw, by position: a second one is repeated. Here, the ones of the page. */
+  protected seenInPreview(_scope: ImportValidateScope): Map<string, number> {
+    return new Map();
+  }
+
+  /** The same for the load. Here, the ones of the page: the duplicate card compared the others. */
+  protected async seenInLoad(
+    _tx: Db,
+    _run: { id: number; store_id: number },
+    _catalog: Catalog,
+  ): Promise<Map<string, number>> {
+    return new Map();
   }
 
   /** What a row writes over the stock of now ({@link plan}). `emits`: its entry is not silenced (D17). */
@@ -983,7 +999,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     );
     const initial = movement === 'initial_stock';
     const facts = initial ? await this.runStockFacts(storeId, scope) : null;
-    const seen = new Map<string, number>();
+    const seen = this.seenInPreview(scope);
     const running = new Map<string, number>();
     const out: ImportRowValidation[] = [];
     for (const { row, parsed, issues } of [...parsedRows].sort(
@@ -1043,7 +1059,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       } else if ('skip' in plan) {
         result.action = 'skip';
       } else if (plan.warning) {
-        result.issues.push(issue('quantity', 'count_fallback', plan.warning, 'warning'));
+        result.issues.push(issue('quantity', plan.warning_code ?? 'count_fallback', plan.warning, 'warning'));
       }
     }
     for (const result of out) {
@@ -1585,7 +1601,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     );
     const mark = importSourceModule(ctx.run_public_id);
     const results: InventoryApplyRowResult[] = [];
-    const seen = new Map<string, number>();
+    const seen = await this.seenInLoad(tx, { id: toId(run.id), store_id: storeId }, catalog);
     const governedStore = await this.storeIsGoverned();
     let savepoints = 0;
 

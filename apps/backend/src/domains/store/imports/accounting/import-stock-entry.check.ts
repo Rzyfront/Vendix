@@ -265,6 +265,20 @@ export class ImportStockEntryCheck {
     }
   }
 
+  /**
+   * Whether the engine makes entries for the stock of one store (`null`: the
+   * central warehouse, which has no books when each store files on its own).
+   * `null` = it could not be read.
+   */
+  async posts(place: { organization_id: number; store_id: number | null }): Promise<boolean | null> {
+    try {
+      return await this.applies(place);
+    } catch (error) {
+      this.logger.warn(`[ImportStockEntry] store=${place.store_id} accounting not checked: ${(error as Error)?.message}`);
+      return null;
+    }
+  }
+
   private async plan(run: StagingRunRecord): Promise<InitialStockLine[]> {
     const target = this.registry.get('inventory_adjustments') as unknown as Partial<PlansInitialStock> | undefined;
     return (await target?.initialStockPlan?.(run.store_id, run.id)) ?? [];

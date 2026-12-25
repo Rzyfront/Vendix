@@ -30,6 +30,7 @@ import type {
 import { PosteriorActivityProbe } from '../../revert/posterior-activity.probe';
 import {
   INVENTORY_ADJUSTMENT_IMPORT_FIELDS,
+  INVENTORY_NO_ENTRY_DECISION,
   ImportApprovalRequiredError,
   InventoryAdjustmentsImportTarget,
   issue,
@@ -101,6 +102,22 @@ interface OrgCatalog extends Catalog {
   central_available?: boolean;
   /** Why a store (`null`: the central warehouse) cannot post an initial load; `null` = it can. */
   accounts: Map<number | null, string | null>;
+  /** The catalog of a page that is being written, not of a preview. */
+  loading?: boolean;
+  /** The stores post their stock and the central warehouse does not. */
+  central_unposted?: boolean;
+}
+
+/** How long a load trusts that the accounts of a store work (their entries are made after the page anyway). */
+const ACCOUNTS_OK_MS = 30_000;
+
+/**
+ * The accounts could not be read in the middle of a load: no row is wrong.
+ * With this code the runner repeats the page and, if it goes on, stops the
+ * run so «Continuar» resumes it.
+ */
+class AccountsNotReadError extends Error {
+  readonly code = 'P2024';
 }
 
 type OrgParsedRow = ParsedRow & { store?: string | null };
@@ -139,10 +156,25 @@ export const ORG_SCOPE_REQUIRED_MESSAGE =
   'Este archivo ajusta bodegas de la organización: impórtalo desde el panel de la organización, en Inventario → Ajustes de Stock';
 const COUNT_FALLBACK_WARNING =
   'Ya hay existencias de este producto en la bodega: se registrará como diferencia de conteo';
+const COST_NOT_USED = ', sin usar el costo del archivo';
+export const CENTRAL_WITHOUT_ENTRY_WARNING =
+  'La bodega central no tiene contabilidad propia porque cada tienda lleva la suya: cambia la existencia, pero no se registra un asiento';
+/** The location changed of store after the run took its locks. */
+export const STORE_CHANGED_MESSAGE =
+  'La bodega cambió de tienda mientras se cargaba el archivo: vuelve a importar esta fila';
 /** Issue the staging leaves on the row «Quedarme con la última» left out. */
 const DUPLICATE_CODE = 'duplicate_in_file';
 const CENTRAL_NOT_AVAILABLE_MESSAGE =
   'La bodega central no recibe ajustes mientras cada tienda de la organización lleva su propio inventario';
+
+/** Key of the rows of a table, kept while one pass validates its pages. */
+const SEEN_IN_PASS = 'org_stock_seen';
+
+interface AccountsPlace {
+  organization_id: number;
+  store_id: number | null;
+}
+const accountsKey = (place: AccountsPlace): string => `${place.organization_id}:${place.store_id ?? 'central'}`;
 
 const refusal = (product: ProductRefusal): { issue: ImportRowIssue } => ({
   issue: issue('sku', product.ambiguous ? 'ambiguous' : 'invalid', product.error),
@@ -154,18 +186,24 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
   override readonly matchKeys: readonly (readonly string[])[] = [
     ['store', 'location', 'sku'],
     ['location', 'sku'],
-    ['store', 'sku'],
+    // In another order: a store and a warehouse with the same name are not the same place.
+    ['sku', 'store'],
   ];
   override readonly requiredPermission: ImportTargetHandler['requiredPermission'] =
     IMPORT_TARGET_PERMISSIONS.org_inventory_adjustments.load;
   override readonly revertPermission =
     IMPORT_TARGET_PERMISSIONS.org_inventory_adjustments.revert as readonly string[];
 
+  /** Catalog of the page each transaction is writing: its stores share it. */
+  private readonly pages = new WeakMap<object, OrgCatalog>();
+  /** Until when the accounts of a store (`organization:store`) are known to work. */
+  private readonly accountsOk = new Map<string, number>();
+
   constructor(
     prisma: StorePrismaService,
     adjustments: InventoryAdjustmentsService,
     private readonly operatingScope: OperatingScopeService,
-    private readonly stockEntry: Pick<ImportStockEntryCheck, 'accountsBlock'>,
+    private readonly stockEntry: Pick<ImportStockEntryCheck, 'accountsBlock' | 'posts'>,
     reversal?: ImportEntryReversalAdapter,
   ) {
     super(prisma, adjustments, reversal);
@@ -247,6 +285,8 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
     skus: string[],
     runId: number | null,
   ): Promise<OrgCatalog> {
+    const page = this.pages.get(db);
+    if (page) return page;
     const organizationId = Number(RequestContextService.getOrganizationId());
     const org = { organization_id: organizationId };
     const catalog = await this.loadPlaces(db, organizationId);
@@ -400,7 +440,11 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
     if (refused) return refusal(refused);
     const at = org.stores.find((s) => s.id === owner);
     return {
-      issue: issue('sku', 'not_found', `Producto con SKU «${parsed.sku}» no encontrado${at ? ` en la tienda «${at.name}»` : ''}`),
+      issue: issue(
+        'sku',
+        'not_found',
+        `Producto con SKU «${parsed.sku}» no encontrado${at ? ` en la tienda «${at.name}»` : ''}. Si es nuevo, créalo primero en su tienda`,
+      ),
     };
   }
 
@@ -416,13 +460,71 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
     return true;
   }
 
+  /**
+   * The same product and warehouse may be written with the store or without
+   * it, which is another match key, and in another page: compared here by what
+   * each row finds.
+   */
+  protected override seenInPreview(scope: ImportValidateScope): Map<string, number> {
+    const known = scope.pass?.get(SEEN_IN_PASS) as Map<string, number> | undefined;
+    const seen = known ?? new Map<string, number>();
+    if (!known) scope.pass?.set(SEEN_IN_PASS, seen);
+    return seen;
+  }
+
+  /** What the previous pages of the run already wrote of these products. */
+  protected override async seenInLoad(
+    tx: Db,
+    run: { id: number; store_id: number },
+    catalog: Catalog,
+  ): Promise<Map<string, number>> {
+    const products = [...(catalog as OrgCatalog).by_store.values()].flatMap((bySku) =>
+      [...bySku.values()].map((product) => product.product_id),
+    );
+    if (products.length === 0) return new Map();
+    const written = await importScopedQueryRaw<
+      { table_id: string; product_id: number; variant_id: number | null; location_id: number; row_number: number }[]
+    >(
+      tx,
+      importScopedSql`
+        SELECT i."table_id"::text AS table_id, f."product_id", f."variant_id", f."location_id", s."row_number"
+        FROM "import_run_effects" f
+        JOIN "import_run_items" i ON i."id" = f."item_id" AND i."run_id" = f."run_id"
+        JOIN "import_staging_rows" s ON s."run_id" = i."run_id" AND s."table_id" = i."table_id" AND s."row_ref" = i."row_ref"
+        WHERE ${tenantSql({ store_id: run.store_id }, 'f')} AND f."run_id" = ${run.id}
+          AND f."kind" = 'inventory_adjustment' AND f."product_id" = ANY(${[...new Set(products)]}::int[])`,
+    );
+    return new Map(
+      written.map((w) => [`${w.table_id}:${w.product_id}:${w.variant_id ?? 'base'}:${w.location_id}`, Number(w.row_number)]),
+    );
+  }
+
   protected override async planRow(db: Db, catalog: Catalog, input: RowPlanInput): Promise<RowPlan> {
+    const plan = await this.planOrgRow(db, catalog, input);
+    const org = catalog as OrgCatalog;
+    const central = (input.location as OrgLocation).store_id === null;
+    if (!('dto' in plan) || !central || !input.emits || org.loading) return plan;
+    org.central_unposted ??= await this.centralWithoutEntry(org.organization_id);
+    if (!org.central_unposted) return plan;
+    return plan.warning
+      ? { ...plan, warning: `${plan.warning}. ${CENTRAL_WITHOUT_ENTRY_WARNING}` }
+      : { ...plan, warning: CENTRAL_WITHOUT_ENTRY_WARNING, warning_code: 'central_without_entry' };
+  }
+
+  /** The store of the run makes entries of its stock and the central warehouse does not. */
+  private async centralWithoutEntry(organization_id: number): Promise<boolean> {
+    if ((await this.stockEntry.posts({ organization_id, store_id: null })) !== false) return false;
+    return (await this.stockEntry.posts({ organization_id, store_id: Number(RequestContextService.getStoreId()) })) === true;
+  }
+
+  private async planOrgRow(db: Db, catalog: Catalog, input: RowPlanInput): Promise<RowPlan> {
     const { parsed, movement, product, current, emits } = input;
     const location = input.location as OrgLocation;
     if (movement !== 'initial_stock') return super.planRow(db, catalog, input);
     if (current !== 0) {
       const count = await super.planRow(db, catalog, { ...input, movement: 'stock_count' });
-      return 'dto' in count ? { ...count, warning: COUNT_FALLBACK_WARNING } : count;
+      const warning = `${COUNT_FALLBACK_WARNING}${parsed.unit_cost === null ? '' : COST_NOT_USED}`;
+      return 'dto' in count ? { ...count, warning } : count;
     }
     if (emits) {
       const problem = await this.accountsProblem(catalog as OrgCatalog, location);
@@ -433,18 +535,33 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
     return super.planRow(db, catalog, input);
   }
 
-  /** Accounts of the store that holds the stock, read once per store and page. */
+  /**
+   * Accounts of the store that holds the stock, read once per store and page.
+   * A load does not read again for a while the ones that work: they are read
+   * on another connection, and its page is a transaction.
+   */
   private async accountsProblem(catalog: OrgCatalog, location: OrgLocation): Promise<string | null> {
     const known = catalog.accounts.get(location.store_id);
     if (known !== undefined) return known;
-    const block = await this.stockEntry.accountsBlock({
-      organization_id: catalog.organization_id,
-      store_id: location.store_id,
-    });
+    const place = { organization_id: catalog.organization_id, store_id: location.store_id };
+    if (catalog.loading && (this.accountsOk.get(accountsKey(place)) ?? 0) > Date.now()) {
+      catalog.accounts.set(location.store_id, null);
+      return null;
+    }
+    const block = await this.readAccounts(place);
+    // Without keys nobody says the accounts are wrong: they could not be read.
+    if (block && catalog.loading && block.mapping_keys.length === 0) throw new AccountsNotReadError(block.message);
     const store = catalog.stores.find((s) => s.id === location.store_id);
     const answer = block ? `${store?.name ?? location.name}: ${block.message}` : null;
     catalog.accounts.set(location.store_id, answer);
     return answer;
+  }
+
+  private async readAccounts(place: AccountsPlace): ReturnType<ImportStockEntryCheck['accountsBlock']> {
+    const block = await this.stockEntry.accountsBlock(place);
+    if (block) this.accountsOk.delete(accountsKey(place));
+    else this.accountsOk.set(accountsKey(place), Date.now() + ACCOUNTS_OK_MS);
+    return block;
   }
 
   /** Without a cost there is no entry (`resolveInitialLoadEntryCost`: the row, else the variant, else the product). */
@@ -497,8 +614,12 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
   }
 
   /** Rows by the store of their location; the unresolved ones stay with the run (their error says why). */
-  private async rowsByStore(db: RawDb, rows: ImportStagingRow[]): Promise<StoreGroups<ImportStagingRow>> {
-    const catalog = await this.loadPlaces(db, Number(RequestContextService.getOrganizationId()));
+  private async rowsByStore(
+    db: RawDb,
+    rows: ImportStagingRow[],
+    places?: OrgCatalog,
+  ): Promise<StoreGroups<ImportStagingRow>> {
+    const catalog = places ?? (await this.loadPlaces(db, Number(RequestContextService.getOrganizationId())));
     const runStore = RequestContextService.getStoreId() ?? null;
     const groups: StoreGroups<ImportStagingRow> = new Map();
     for (const row of rows) {
@@ -578,7 +699,18 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
     scope: Pick<ImportValidateScope, 'movement' | 'decisions'>,
   ): Promise<InventoryApprovalCounts> {
     const db = this.prisma.withoutScope() as unknown as Db;
-    return this.askEachStore(await this.rowsByStore(db, rows), (group) => super.requestApprovals(group, scope));
+    const groups = await this.rowsByStore(db, rows);
+    // The runner calls this before the first page of a table: the accounts are
+    // read now, and not while its transactions are open.
+    const emits = scope.decisions?.[INVENTORY_NO_ENTRY_DECISION.kind] !== INVENTORY_NO_ENTRY_DECISION.value;
+    if (scope.movement === 'initial_stock' && emits) {
+      const organization_id = Number(RequestContextService.getOrganizationId());
+      for (const store_id of groups.keys()) {
+        const place = { organization_id, store_id };
+        if ((this.accountsOk.get(accountsKey(place)) ?? 0) <= Date.now()) await this.readAccounts(place);
+      }
+    }
+    return this.askEachStore(groups, (group) => super.requestApprovals(group, scope));
   }
 
   override async requestRevertApprovals(items: ImportRunItem[]): Promise<InventoryApprovalCounts> {
@@ -621,7 +753,7 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
 
   override async applyPage(
     rows: ImportStagingRow[],
-    ctx: ApplyCtx & { options?: { movement?: MovementKind | null } },
+    ctx: ApplyCtx & { options?: { movement?: MovementKind | null; store_ids?: readonly number[] } },
   ): Promise<InventoryApplyRowResult[]> {
     const run = { public_id: ctx.run_public_id };
     if (!(await this.isOrganizationRun(ctx.tx, ctx.snapshot.store_id, run))) {
@@ -632,9 +764,25 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
       }));
     }
     const results = new Map<string, InventoryApplyRowResult>();
-    for (const [store, group] of await this.rowsByStore(ctx.tx, rows)) {
-      const part = await this.inStoreTenant(store, () => super.applyPage(group, ctx));
-      for (const result of part) results.set(String(result.row_id), result);
+    const locked = new Set(ctx.options?.store_ids ?? [ctx.snapshot.store_id]);
+    const skus = rows.flatMap((row) => text(row.data.sku) ?? []);
+    const page = await this.loadCatalog(ctx.tx, ctx.snapshot.store_id, skus, null);
+    page.loading = true;
+    this.pages.set(ctx.tx, page);
+    try {
+      for (const [store, group] of await this.rowsByStore(ctx.tx, rows, page)) {
+        const part =
+          store === null || locked.has(store)
+            ? await this.inStoreTenant(store, () => super.applyPage(group, ctx))
+            : group.map((row): InventoryApplyRowResult => ({
+                row_id: BigInt(row.id),
+                status: 'error',
+                error: { code: 'location_store_changed', field: 'location', message: STORE_CHANGED_MESSAGE },
+              }));
+        for (const result of part) results.set(String(result.row_id), result);
+      }
+    } finally {
+      this.pages.delete(ctx.tx);
     }
     return rows.flatMap((row) => results.get(String(row.id)) ?? []);
   }

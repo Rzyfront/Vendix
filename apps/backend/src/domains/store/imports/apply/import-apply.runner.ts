@@ -1073,6 +1073,7 @@ export class ImportApplyRunner {
         approval: state.approvalTableId !== null && state.approvalTableId === String(plan.table.id),
         movement: plan.table.movement,
         decisions,
+        store_ids: [state.run.store_id, ...plan.affected_store_ids],
       },
     };
   }
