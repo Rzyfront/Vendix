@@ -25,13 +25,13 @@ describe('floor-map-focus.util (QUI-1391)', () => {
   };
   const press = (tables: FloorPoint[], from: FloorView, ...keys: FloorDirection[]): FloorView =>
     keys.reduce((view, key) => focusFloorPart(tables, view, size, key)!, from);
-  const visible = (tables: FloorPoint[], v: FloorView): FloorPoint[] =>
+  const visible = (tables: FloorPoint[], v: FloorView, screen = size): FloorPoint[] =>
     tables.filter((t) => {
       const x = t.x * v.zoom + v.x;
       const y = t.y * v.zoom + v.y;
       const w = (FLOOR_CARD.width / 2) * v.zoom - 1;
       const h = (FLOOR_CARD.height / 2) * v.zoom - 1;
-      return x - w >= 0 && x + w <= size.width && y - h >= 0 && y + h <= size.height;
+      return x - w >= 0 && x + w <= screen.width && y - h >= 0 && y + h <= screen.height;
     });
   const center = (v: FloorView) => ({ x: (size.width / 2 - v.x) / v.zoom, y: (middleY - v.y) / v.zoom });
 
@@ -170,6 +170,8 @@ describe('floor-map-focus.util (QUI-1391)', () => {
       '5 salteadas': only(5, 4, 5, 11, 12, 18, 19),
       '7 salteadas': only(5, 4, 2, 4, 6, 10, 13, 17, 20),
       '10 salteadas': only(5, 4, 1, 3, 4, 7, 8, 10, 11, 14, 17, 20),
+      'dos zonas en diagonal': [...grid(3, 2), ...grid(3, 2, 750, 404)],
+      'diagonal con la zona de arriba más angosta': [...grid(2, 2), ...grid(4, 2, 500, 404)],
       // Mesas corridas a mano, sin filas ni columnas exactas.
       'muy torcido': [
         [111, 115], [383, 97], [607, 105], [884, 81], [1112, 73], [99, 264], [385, 292],
@@ -229,6 +231,38 @@ describe('floor-map-focus.util (QUI-1391)', () => {
         }
       });
     }
+
+    for (const [name, tables] of Object.entries({
+      'dos zonas en diagonal': GAPS['dos zonas en diagonal'],
+      'diagonal hacia el otro lado': [...grid(3, 2, 750), ...grid(3, 2, 0, 404)],
+      'con un pasillo entre zonas': [...grid(3, 2), ...grid(3, 2, 1100, 700)],
+      'con la zona de arriba más angosta': GAPS['diagonal con la zona de arriba más angosta'],
+    })) {
+      it(`${name}: la contraria muestra las mismas mesas que ir directo a esa mitad, ida y vuelta`, () => {
+        for (const screen of SCREENS) {
+          const seen = (v: FloorView) => visible(tables, v, screen);
+          for (const key of DIRECTIONS) {
+            const back = OPPOSITE[key];
+            const views = walk(tables, screen, [key, back, key]);
+            const context = `${screen.width}x${screen.height}, ${key}`;
+            expect(seen(views[2])).withContext(context).toEqual(seen(walk(tables, screen, [back])[1]));
+            expect(seen(views[3])).withContext(context).toEqual(seen(views[1]));
+            expect(views[2].zoom).withContext(context).toBeCloseTo(views[1].zoom, 6);
+          }
+        }
+      });
+    }
+
+    it('dos zonas en diagonal: arriba y luego abajo pasa de las seis de arriba a las seis de abajo', () => {
+      const tables = GAPS['dos zonas en diagonal'];
+      for (const screen of SCREENS.filter((s) => s.width >= 1100)) {
+        for (const keys of [['up', 'down'], ['left', 'right']] as FloorDirection[][]) {
+          const [, first, second] = walk(tables, screen, keys);
+          expect(visible(tables, first, screen)).toEqual(tables.slice(0, 6));
+          expect(visible(tables, second, screen)).toEqual(tables.slice(6));
+        }
+      }
+    });
 
     it('3x3 sin la mesa 6: → repetida va a una mesa de la derecha y no al hueco', () => {
       const screen = { width: 700, height: 400 };

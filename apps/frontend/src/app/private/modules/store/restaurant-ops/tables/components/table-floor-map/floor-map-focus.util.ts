@@ -180,6 +180,16 @@ export function focusFloorPart(
   const reversed = follows && axisOf(previous.direction) === axis && previous.direction !== direction;
   const repeated = follows && previous.direction === direction;
   const keepsZoom = strayed || reversed;
+  if (reversed) {
+    // Si la anterior enfocó una mitad de todo el salón, la contraria va a la otra
+    // mitad completa, aunque quede en diagonal y no comparta filas ni columnas.
+    const halves = partsOf(tables, axis, reach(axis, view.zoom));
+    if (halves.length === 2) {
+      const [here, there] = forward ? halves : [halves[1], halves[0]];
+      const keep = middleOf(tables, cross);
+      if (sameView(view, lookAt(here, view.zoom, keep))) return lookAt(there, view.zoom, keep);
+    }
+  }
   const isAhead = (part: readonly FloorPoint[]): boolean =>
     (middleOf(part, axis) - center[axis]) * (forward ? 1 : -1) > slack;
   const nextOf = (set: readonly FloorPoint[]): FloorPoint[] | undefined => {
