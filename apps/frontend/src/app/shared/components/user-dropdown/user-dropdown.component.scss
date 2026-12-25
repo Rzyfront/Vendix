@@ -132,6 +132,29 @@
     pointer-events: none;
   }
 
+  // Algo por marcar: abajo y en azul; el de módulos nuevos va arriba y en naranja.
+  .pending-dot,
+  .item-pending-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--color-info);
+    flex-shrink: 0;
+    pointer-events: none;
+  }
+
+  .pending-dot {
+    position: absolute;
+    bottom: -2px;
+    right: -2px;
+    border: 2px solid var(--color-surface);
+  }
+
+  .item-pending-dot {
+    width: 8px;
+    height: 8px;
+  }
+
   .settings-sync-badge {
     min-width: 18px;
     height: 18px;
@@ -200,7 +223,9 @@
     transform: translateY(-8px);
     transition: all 0.2s ease;
     z-index: 100000;
-    overflow: hidden;
+    // Si no cabe (celular acostado, letra grande), se desplaza en vez de cortarse.
+    max-height: calc(100dvh - var(--admin-header-h, 4.5rem) - 0.5rem);
+    overflow: hidden auto;
 
     &.show {
       opacity: 1;

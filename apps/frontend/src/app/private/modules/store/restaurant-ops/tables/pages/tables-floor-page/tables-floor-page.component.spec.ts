@@ -386,6 +386,8 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
             snapshotCount: signal(0),
             connect: () => undefined,
             disconnect: () => undefined,
+            currentSeq: () => 0,
+            accountChangeSeq: () => 0,
           },
         },
         { provide: KdsSseService, useValue: { lastEvent: kdsLastEvent, connect: kdsConnect } },

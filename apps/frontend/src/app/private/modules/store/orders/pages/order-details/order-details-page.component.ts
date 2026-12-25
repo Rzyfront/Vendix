@@ -409,6 +409,7 @@ import { DocumentPrintService } from '../../../../../../shared/services/print/do
 import { DianConfigApiService } from '../../../../../../shared/services/dian';
 import { DispatchTicketPrintService } from '../../../dispatch-ticket/services/dispatch-ticket-print.service';
 import type { DispatchTicketData } from '../../../dispatch-ticket/models/dispatch-ticket-data.model';
+import { dispatchTicketLineTexts } from '../../../dispatch-ticket/utils/dispatch-ticket-line.util';
 import { isTipPolicyActive } from '../../../../../../core/utils/tip-policy.util';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import {
@@ -4653,6 +4654,12 @@ export class OrderDetailsPageComponent {
       'El monto recibido en efectivo es menor que el monto del tramo.',
   };
 
+  /** Con un solo método el texto de «varios métodos» no aplica: explica el servidor. */
+  private static readonly SINGLE_TENDER_COPY: Record<string, string> = {
+    ...OrderDetailsPageComponent.MULTI_TENDER_COPY,
+    PAY_MULTI_TENDER_METHOD_NOT_ALLOWED: '',
+  };
+
   /** QUI-1287 — el abono admite todos los métodos: el texto de contado no aplica. */
   private static readonly ABONO_COPY: Record<string, string> = {
     ...OrderDetailsPageComponent.MULTI_TENDER_COPY,
@@ -4888,9 +4895,11 @@ export class OrderDetailsPageComponent {
           ? ` — Cambio: ${this.currencyService.format(res.payment.change)}`
           : '';
         // Un abono solo en línea aún no registra dinero: no se anuncia como pagado.
-        const paymentRecorded = !isCredit || res.payment_recorded !== false;
+        const paymentRecorded = res.payment_recorded !== false;
         if (paymentRecorded) {
           this.toastService.success(`Pago registrado exitosamente${changeMsg}`);
+        } else if (!isCredit) {
+          this.toastService.success('Queda por cobrar al entregar');
         }
         if (isCredit) this.onAbonoRegistered(res);
         this.loadData();
@@ -4920,7 +4929,9 @@ export class OrderDetailsPageComponent {
             : '';
         const copy = isCredit
           ? OrderDetailsPageComponent.ABONO_COPY
-          : OrderDetailsPageComponent.MULTI_TENDER_COPY;
+          : dto.payments
+            ? OrderDetailsPageComponent.MULTI_TENDER_COPY
+            : OrderDetailsPageComponent.SINGLE_TENDER_COPY;
         const code = copy[surface] ? surface : cause;
         const message =
           (code && copy[code]) ||
@@ -6719,7 +6730,8 @@ export class OrderDetailsPageComponent {
    * las cantidades reales se ajustan en la remisión).
    */
   private buildDispatchTicketData(order: Order): DispatchTicketData {
-    const items = (order.order_items || []).map((item) => ({
+    const activeItems = (order.order_items || []).filter((item) => item.cancelled_at == null);
+    const items = activeItems.map((item) => ({
       sku:
         item.products?.sku ||
         item.product_variants?.sku ||
@@ -6728,6 +6740,7 @@ export class OrderDetailsPageComponent {
       productName: item.product_name,
       orderedQty: Number(item.quantity || 0),
       dispatchedQty: Number(item.quantity || 0),
+      ...dispatchTicketLineTexts(item),
     }));
 
     const relationAddress =

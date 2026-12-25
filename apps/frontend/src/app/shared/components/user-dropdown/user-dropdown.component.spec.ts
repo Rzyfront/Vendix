@@ -3,6 +3,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { BehaviorSubject, of } from 'rxjs';
 
 import { UserDropdownComponent } from './user-dropdown.component';
+import { UserMenuShortcutService } from './user-menu-shortcut.service';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import { AuthService } from '../../../core/services/auth.service';
 import { GlobalFacade } from '../../../core/store/global.facade';
@@ -189,6 +190,97 @@ describe('QUI-1214 · desplegable del usuario', () => {
     );
     expect(profileItem?.querySelector('.settings-sync-badge')?.textContent?.trim()).toBe('2');
     expect(host.querySelector('.new-modules-banner')?.textContent).toContain('Apariencia');
+  });
+
+  describe('opción que publica un módulo (asistencia)', () => {
+    const entry = {
+      label: 'Marcar entrada',
+      ariaLabel: 'Asistencia. Marcar entrada',
+      icon: 'log-in',
+      pending: 'Falta marcar tu entrada' as string | null,
+      action: () => undefined as void,
+    };
+    const option = (host: HTMLElement) =>
+      host.querySelectorAll<HTMLButtonElement>('.dropdown-item')[1];
+    const triggers = (host: HTMLElement) =>
+      Array.from(host.querySelectorAll<HTMLButtonElement>('.user-trigger'));
+
+    async function renderWith(over: Partial<typeof entry> = {}) {
+      const host = await render();
+      const { shortcut } = TestBed.inject(UserMenuShortcutService);
+      shortcut.set({ ...entry, ...over });
+      await fixture.whenStable();
+      return { host, shortcut };
+    }
+
+    it('sin nada publicado el menú queda igual, sin punto', async () => {
+      const host = await render();
+      expect(labels(host)).toEqual(['Mi perfil', 'Pantalla completa', 'Cerrar sesión']);
+      expect(host.querySelector('.pending-dot, .item-pending-dot')).toBeNull();
+      expect(triggers(host).map((t) => t.getAttribute('aria-label'))).toEqual([
+        'Menú de usuario',
+        'Menú de usuario',
+      ]);
+    });
+
+    it('sale debajo de «Mi perfil»; al tocarla cierra el menú, abre y deja el foco en la foto', async () => {
+      const action = jasmine.createSpy('action');
+      const { host } = await renderWith({ action });
+      expect(labels(host)).toEqual([
+        'Mi perfil',
+        'Marcar entrada',
+        'Pantalla completa',
+        'Cerrar sesión',
+      ]);
+      expect(option(host).getAttribute('aria-label')).toBe('Asistencia. Marcar entrada');
+      fixture.componentInstance.isOpen.set(true);
+      await fixture.whenStable();
+      let focused: Element | null = null;
+      action.and.callFake(() => (focused = document.activeElement));
+      option(host).click();
+      expect(action).toHaveBeenCalledTimes(1);
+      expect(triggers(host)).toContain(focused as unknown as HTMLButtonElement);
+      expect(fixture.componentInstance.isOpen()).toBeFalse();
+    });
+
+    it('con algo por marcar hay un punto en la foto, anunciado y aparte del de módulos nuevos', async () => {
+      const { host, shortcut } = await renderWith();
+      expect(host.querySelectorAll('.pending-dot').length).toBe(2);
+      expect(host.querySelector('.settings-badge')).toBeNull();
+      for (const trigger of triggers(host)) {
+        expect(trigger.getAttribute('aria-label')).toBe('Menú de usuario. Falta marcar tu entrada');
+      }
+      shortcut.set({ ...entry, label: 'Salida 1:34 p. m.', pending: null });
+      await fixture.whenStable();
+      expect(labels(host)[1]).toBe('Salida 1:34 p. m.');
+      expect(host.querySelector('.pending-dot, .item-pending-dot')).toBeNull();
+      expect(triggers(host)[0].getAttribute('aria-label')).toBe('Menú de usuario');
+    });
+
+    it('si el texto cambia con el menú abierto, es el mismo botón: no pierde el foco', async () => {
+      const { host, shortcut } = await renderWith();
+      const before = option(host);
+      shortcut.set({ ...entry, label: 'Marcar salida' });
+      await fixture.whenStable();
+      expect(option(host)).toBe(before);
+      expect(before.textContent).toContain('Marcar salida');
+    });
+
+    it('Escape cierra y devuelve el foco a la foto', async () => {
+      const { host } = await renderWith();
+      const menu = host.querySelector<HTMLElement>('.dropdown-menu')!;
+      menu.style.transition = 'none';
+      // La opción anima también la visibilidad que hereda: sin esto sigue oculta
+      // hasta el primer cuadro y no recibe el foco.
+      option(host).style.transition = 'none';
+      fixture.componentInstance.isOpen.set(true);
+      await fixture.whenStable();
+      option(host).focus();
+      expect(document.activeElement).toBe(option(host));
+      option(host).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(fixture.componentInstance.isOpen()).toBeFalse();
+      expect(triggers(host)).toContain(document.activeElement as HTMLButtonElement);
+    });
   });
 
   describe('QUI-1229 · fila «Tamaño» (− / +)', () => {

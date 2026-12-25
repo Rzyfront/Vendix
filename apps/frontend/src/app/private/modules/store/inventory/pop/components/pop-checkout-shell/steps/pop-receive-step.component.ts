@@ -17,6 +17,11 @@ import {
   PopCostPreviewResponse,
   PopFiscalExplanation,
 } from '../../../interfaces';
+import {
+  missingSerialsMessage,
+  ReceiptSerialLine,
+  ReceiptSerialsMap,
+} from '../../../utils/receipt-serials.util';
 
 /**
  * Override por línea (misma forma que los campos opcionales del backend
@@ -39,9 +44,11 @@ export type PopPricingOverridesMap = Map<string, PopPricingOverride>;
  *
  * Reúne el acuse de recepción (ON por defecto → genera la remisión de entrada)
  * y la valoración de inventario con la UX de margen/precio de QUI-425 (los
- * overrides viajan a la recepción por remisión). Nunca es un gate: ni el acuse
- * ni los overrides bloquean avanzar — el acuse decide si se recibe, los
- * overrides pisan el ancla-a-costo solo cuando el operador los define.
+ * overrides viajan a la recepción por remisión). Ni el acuse ni los overrides
+ * bloquean avanzar — el acuse decide si se recibe, los overrides pisan el
+ * ancla-a-costo solo cuando el operador los define. Lo único que sí detiene es
+ * recibir productos con número de serie sin haber capturado todos los suyos: el
+ * servidor rechazaría la recepción con la orden ya creada.
  */
 @Component({
   selector: 'app-pop-receive-step',
@@ -74,6 +81,11 @@ export class PopReceiveStepComponent {
   readonly retryCostPreview = output<void>();
   /** CTA del aviso fiscal → asistente fiscal (ruta emitida por el backend). */
   readonly navigateToFiscalWizard = output<string>();
+
+  /** Productos de la compra que llevan número de serie. */
+  readonly serialLines = input<ReceiptSerialLine[]>([]);
+  /** Abrir la captura de seriales de un producto (la ventana la monta el shell). */
+  readonly captureSerials = output<ReceiptSerialLine>();
 
   /** B.5 — explicación fiscal estructurada. `null` en respuestas sin ella. */
   readonly fiscalExplanation = computed<PopFiscalExplanation | null>(
@@ -117,9 +129,42 @@ export class PopReceiveStepComponent {
    */
   private readonly rowControls = new Map<string, FormGroup>();
 
-  /** El paso nunca bloquea avanzar: el acuse es una decisión, no un requisito. */
+  /** Seriales capturados por producto. */
+  readonly serials = signal<ReceiptSerialsMap>(new Map());
+
+  /** El operador intentó seguir sin todos los seriales. */
+  readonly showSerialErrors = signal(false);
+
+  /** Qué producto y cuántos seriales faltan; `null` si se puede recibir. */
+  readonly missingSerials = computed<string | null>(() => {
+    if (!this.ackReceive()) return null;
+    const serials = this.serials();
+    return missingSerialsMessage(
+      this.serialLines().map((line) => ({
+        name: line.product_name,
+        needed: line.quantity,
+        captured: serials.get(line.key)?.length ?? 0,
+      })),
+    );
+  });
+
+  serialCount(line: ReceiptSerialLine): number {
+    return this.serials().get(line.key)?.length ?? 0;
+  }
+
+  setSerials(key: string, serial_numbers: string[]): void {
+    this.serials.update((map) => new Map(map).set(key, serial_numbers));
+  }
+
+  /** Sin todos los seriales no se avanza: abre la captura del primero que falta. */
   validate(): boolean {
-    return true;
+    if (!this.missingSerials()) return true;
+    this.showSerialErrors.set(true);
+    const pending = this.serialLines().find(
+      (line) => this.serialCount(line) < line.quantity,
+    );
+    if (pending) this.captureSerials.emit(pending);
+    return false;
   }
 
   onAckToggle(event: Event): void {

@@ -31,7 +31,12 @@ describe('recibo de venta — pagado por medio, descuento y talla', () => {
     metadata: { amount_received: received, is_pos_payment: true },
   });
 
-  const print = async (over: any = {}, paper: any = {}, invoice: any = null) => {
+  const print = async (
+    over: any = {},
+    paper: any = {},
+    invoice: any = null,
+    rows: { refunds?: any[]; template?: string } = {},
+  ) => {
     const order = {
       id: 683,
       order_number: 'POS-2026-0683',
@@ -51,12 +56,23 @@ describe('recibo de venta — pagado por medio, descuento y talla', () => {
       ...over,
     };
     const none = { findMany: jest.fn().mockResolvedValue([]) };
+    // Como la base: cada consulta de pagos recibe solo los estados que pide.
+    const inStates = (payments: any[], where: any) =>
+      payments.filter((p) =>
+        where?.state?.in ? where.state.in.includes(p.state) : p.state === where?.state,
+      );
     const provider = new PosSaleTicketDataProvider({
-      orders: { findFirst: jest.fn().mockResolvedValue(order) },
+      orders: {
+        findFirst: jest.fn(async (args: any) => ({
+          ...order,
+          payments: inStates(order.payments, args.include.payments.where),
+        })),
+      },
       invoices: { findFirst: jest.fn().mockResolvedValue(invoice) },
       store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
-      refunds: none,
-      payments: none,
+      refunds: { findMany: jest.fn().mockResolvedValue(rows.refunds ?? []) },
+      payments: { findMany: jest.fn(async (args: any) => inStates(order.payments, args.where)) },
+      withoutScope: () => ({ credit_note_refund_items: none }),
       order_installments: none,
       accounts_receivable: none,
       ar_payments: none,
@@ -65,6 +81,7 @@ describe('recibo de venta — pagado por medio, descuento y talla', () => {
     const factory: any = SYSTEM_PRINT_TEMPLATES.find((t) => t.format_type === 'pos_sale_ticket')!;
     const definition = JSON.parse(JSON.stringify(factory.definition));
     definition.paper = { ...definition.paper, ...paper };
+    if (rows.template) definition.custom_template = rows.template;
     const compiler = new PrintTemplateCompilerService();
     const html = new PrintLayoutComposerService(compiler).compose(definition, data);
     /** Texto de una fila de totales, sin etiquetas ni espacios de más. */
@@ -154,17 +171,134 @@ describe('recibo de venta — pagado por medio, descuento y talla', () => {
     expect(row('f_chg')).toBe('Cambio / Vuelto: $15.000');
   });
 
+  const LAST = '(último pago en efectivo)';
+  const day = (d: number) => new Date(`2026-12-${d}T15:00:00.000Z`);
+
   it.each([
-    ['venta y abono', cashTender(10000, 0), creditTender(20000, 12000)],
-    ['dos abonos', creditTender(20000, 10000), creditTender(8000, 0)],
-    ['un cobro viejo sin datos y un abono', null, creditTender(20000, 12000)],
-  ])('dos cobros en efectivo (%s): suma lo pagado, sin recibido ni vuelto', async (_name, a, b) => {
+    ['venta y abono', cashTender(10000, 0), creditTender(20000, 12000), '$20.000', '$12.000'],
+    ['dos abonos, el último sin vuelto', creditTender(20000, 10000), creditTender(8000, 0), '$8.000', null],
+    ['pago inicial sin datos y un abono', null, creditTender(20000, 12000), '$20.000', '$12.000'],
+    ['el último no guardó los datos', cashTender(20000, 10000), null, null, null],
+  ])('dos cobros en efectivo (%s): recibido y vuelto del último', async (_name, a, b, recv, chg) => {
     const { row } = await print({
       payments: [payment('cash', 10000, a), payment('cash', 8000, b)],
     });
-    expect(row('f_paym')).toContain('$18.000');
-    expect(row('f_recv')).toBeNull();
-    expect(row('f_chg')).toBeNull();
+    expect(row('f_paym')).toBe('Método de Pago (Efectivo $10.000 · Efectivo $8.000): $18.000');
+    expect(row('f_recv')).toBe(recv && `Efectivo Recibido ${LAST}: ${recv}`);
+    expect(row('f_chg')).toBe(chg && `Cambio / Vuelto ${LAST}: ${chg}`);
+  });
+
+  it('el último cobro en efectivo es por fecha, aunque lleguen en otro orden o pague luego la tarjeta', async () => {
+    const { row } = await print({
+      payments: [
+        { ...payment('cash', 5000, creditTender(20000, 15000)), id: 2, paid_at: day(20) },
+        { ...payment('cash', 5000, cashTender(10000, 5000)), id: 1, paid_at: day(10) },
+        { ...payment('cash', 5000, cashTender(50000, 45000)), id: 9, paid_at: null },
+        { ...payment('card', 3000), id: 3, paid_at: day(25) },
+      ],
+    });
+    expect(row('f_recv')).toBe(`Efectivo Recibido ${LAST}: $20.000`);
+    expect(row('f_chg')).toBe(`Cambio / Vuelto ${LAST}: $15.000`);
+  });
+
+  it('plantilla propia: con dos cobros aclara cuál; con uno sale igual que antes', async () => {
+    const rows = { template: 'Vuelto: {{document.change_due_formatted}}.' };
+    const second = payment('cash', 8000, creditTender(20000, 12000));
+    const two = await print({ payments: [payment('cash', 10000), second] }, {}, null, rows);
+    expect(two.html).toContain(`Vuelto: $12.000 ${LAST}.`);
+    const one = await print({ payments: [second] }, {}, null, rows);
+    expect(one.html).toContain('Vuelto: $12.000.');
+  });
+
+  describe('pago devuelto en parte', () => {
+    const cash = (state: string, over: any = {}) => ({
+      ...payment('cash', 10000, cashTender(20000, 10000)),
+      id: 1,
+      state,
+      ...over,
+    });
+    const card = { ...payment('card', 8000), id: 2 };
+    const refund = (over: any = {}) => ({
+      id: 55,
+      state: 'completed',
+      payment_id: 1,
+      amount: 3000,
+      withholding_reversed: 0,
+      refund_method: 'cash',
+      refund_items: [
+        { id: 301, order_item_id: 11, quantity: 1, refund_amount: 3000, order_items: { product_name: 'Café' } },
+      ],
+      ...over,
+    });
+
+    it.each(papers)('%s: sigue con lo que se pagó y la devolución va en su sección', async (_name, paper) => {
+      const { row } = await print(
+        { payments: [cash('partially_refunded'), card] },
+        paper,
+        null,
+        { refunds: [refund()] },
+      );
+      expect(row('f_paym')).toBe('Método de Pago (Efectivo $10.000 · Datáfono $8.000): $18.000');
+      expect(row('f_recv')).toBe('Efectivo Recibido: $20.000');
+      expect(row('f_chg')).toBe('Cambio / Vuelto: $10.000');
+      expect(row('rf_refunded')).toBe('Reembolsado: -$3.000');
+      expect(row('rf_net')).toBe('Neto: $15.000');
+    });
+
+    it('devolución sin productos: nada más la diría, va junto al medio', async () => {
+      const { row, html } = await print(
+        { payments: [cash('partially_refunded'), card] },
+        {},
+        null,
+        {
+          refunds: [
+            refund({ refund_items: [] }),
+            refund({ id: 56, refund_items: [], state: 'processing' }),
+            refund({ id: 57, refund_items: [], payment_id: 99 }),
+          ],
+        },
+      );
+      expect(html).not.toContain('REEMBOLSOS');
+      expect(row('f_paym')).toBe(
+        'Método de Pago (Efectivo $10.000 · Datáfono $8.000 · Devuelto $3.000): $18.000',
+      );
+    });
+
+    it('crédito: el abono sigue en el medio y en el historial', async () => {
+      const { data, row } = await print(
+        {
+          payment_form: '2',
+          total_paid: 10000,
+          remaining_balance: 8000,
+          payments: [cash('partially_refunded')],
+        },
+        {},
+        null,
+        { refunds: [refund({ refund_items: [] })] },
+      );
+      expect(row('f_paym')).toBe('Método de Pago (Efectivo · Devuelto $3.000): $10.000');
+      expect((data.custom_variables as any).credit.payments).toEqual([
+        expect.objectContaining({ amount: 10000, method: 'Efectivo' }),
+      ]);
+    });
+
+    it('la retención de ese pago se cuenta una sola vez', async () => {
+      const { data } = await print({
+        payments: [cash('partially_refunded', { withheld_amount: '250' })],
+      });
+      expect(data.totals.withholding_total).toBe(250);
+    });
+
+    it.each([
+      ['pago devuelto completo', 'finished', 'refunded'],
+      ['pago anulado', 'finished', 'cancelled'],
+      ['orden reembolsada con saldo a favor', 'refunded', 'partially_refunded'],
+      ['orden cancelada con saldo a favor', 'cancelled', 'partially_refunded'],
+    ])('%s: sigue sin salir', async (_name, state, paymentState) => {
+      const { row } = await print({ state, payments: [cash(paymentState), card] });
+      expect(row('f_paym')).toBe('Método de Pago (Datáfono): $8.000');
+      expect(row('f_recv')).toBeNull();
+    });
   });
 
   it('orden facturada: lo pagado usa el mismo formato que sus filas vecinas', async () => {
@@ -212,6 +346,20 @@ describe('recibo de venta — pagado por medio, descuento y talla', () => {
       const { html } = await print({ order_items: [item({ discount_amount: 2000 })] });
       expect(html).toContain('Desc: -$2.000<');
       expect(html).not.toContain('--$');
+    });
+
+    it.each(['-', '−'])('un solo signo aunque el dato traiga «%s» (contrato de cotización)', (sign) => {
+      const composer: any = new PrintLayoutComposerService(new PrintTemplateCompilerService());
+      const factory: any = SYSTEM_PRINT_TEMPLATES.find((t) => t.format_type === 'quotation')!;
+      const html = composer.compose(factory.definition, {
+        store: {},
+        document: {},
+        totals: {},
+        items: [
+          { index: 1, product_name: 'Obra', quantity: 1, discount_amount: 2000, discount_formatted: `${sign}$2.000` },
+        ],
+      });
+      expect(html).toContain('Desc: -$2.000<');
     });
 
     it.each([

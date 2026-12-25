@@ -8,29 +8,19 @@ import {
 } from '@angular/core';
 import { rxResource } from '@angular/core/rxjs-interop';
 
-import {
-  BadgeComponent,
-  type BadgeVariant,
-} from '../../../../../shared/components/badge/badge.component';
+import { BadgeComponent } from '../../../../../shared/components/badge/badge.component';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { DateRangeFilterComponent } from '../../../../../shared/components/date-range-filter/date-range-filter.component';
 import { PaginationComponent } from '../../../../../shared/components/pagination/pagination.component';
 import { SpinnerComponent } from '../../../../../shared/components/spinner/spinner.component';
 import type { DateRangeFilter } from '../../../../../shared/interfaces/date-range-filter.interface';
 import { rangeDay } from '../../../../../shared/utils/date.util';
-import { STATUS_LABELS, clock, duration, longDay } from '../attendance-format';
-import type { AttendanceRow, RowStatus } from '../attendance.models';
+import { STATUS_BADGE, clock, duration, longDay, resultText } from '../attendance-format';
+import type { AttendanceRow } from '../attendance.models';
 import { AttendanceApiService } from '../services/attendance-api.service';
 import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 const LIMIT = 10;
-const BADGE: Record<RowStatus, BadgeVariant> = {
-  on_time: 'success',
-  late: 'warning',
-  absent: 'error',
-  pending: 'neutral',
-  unscored: 'neutral',
-};
 
 /** QUI-1375 · «Mi asistencia»: solo los días de quien la abre. */
 @Component({
@@ -72,9 +62,12 @@ const BADGE: Record<RowStatus, BadgeVariant> = {
                 {{ longDay(row.work_date) }}
               </p>
               <p class="text-xs text-text-secondary">{{ detail(row) }}</p>
+              @if (row.unscored_note) {
+                <p class="text-xs text-text-secondary">{{ row.unscored_note }}</p>
+              }
             </div>
             <app-badge class="shrink-0 whitespace-nowrap" [variant]="badge[row.status]" size="xs">
-              {{ row.late_minutes > 0 ? row.late_minutes + ' min tarde' : labels[row.status] }}
+              {{ resultText(row) }}
             </app-badge>
           </li>
         } @empty {
@@ -97,8 +90,8 @@ export class MyAttendanceComponent {
   private readonly api = inject(AttendanceApiService);
 
   protected readonly limit = initialPageSize(LIMIT);
-  protected readonly labels = STATUS_LABELS;
-  protected readonly badge = BADGE;
+  protected readonly resultText = resultText;
+  protected readonly badge = STATUS_BADGE;
   protected readonly longDay = longDay;
 
   protected readonly range = signal<DateRangeFilter>({ start_date: '', end_date: '' });

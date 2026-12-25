@@ -228,10 +228,13 @@ export class OrderFlowController {
 
       const result = dto?.seller_code
         ? await this.orderFlowService.payOrderWithSeller(orderId, dto, dto.seller_code)
-        : await this.orderFlowService.payOrder(orderId, dto);
+        : await this.orderFlowService.payOrder(orderId, dto, { allowCodPromise: true });
+      // Contra entrega queda por cobrar: todavía no entró plata.
+      const leftPending =
+        (result as { payment_recorded?: boolean }).payment_recorded === false;
       await this.auditService.logCustom(
         ctxUser?.id,
-        'payment.succeeded',
+        leftPending ? 'payment.pending' : 'payment.succeeded',
         AuditResource.PAYMENTS,
         {
           order_id: orderId,
@@ -245,7 +248,10 @@ export class OrderFlowController {
         },
         orderId,
       );
-      return this.responseService.success(result, 'Order paid successfully');
+      return this.responseService.success(
+        result,
+        leftPending ? 'Order left pending collection' : 'Order paid successfully',
+      );
     } catch (error) {
       // DO NOT swallow: the filter still owns the HTTP shape (typed code
       // preserved when `error instanceof VendixHttpException`, generic 500

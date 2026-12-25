@@ -175,6 +175,8 @@
             [costPreview]="costPreview()"
             [loadingCostPreview]="loadingCostPreview()"
             [costPreviewError]="costPreviewError()"
+            [serialLines]="serialLines()"
+            (captureSerials)="serialCapture.set($event)"
             (navigateToSettings)="onNavigateToSettings()"
             (retryCostPreview)="retryCostPreview.emit()"
             (navigateToFiscalWizard)="navigateToFiscalWizard.emit($event)"
@@ -320,3 +322,16 @@
     </div>
   </div>
 </app-modal>
+
+<!-- Va DESPUÉS del asistente: entre ventanas abiertas gana la última del DOM. -->
+@if (serialCapture(); as line) {
+  <app-serial-bulk-load-modal
+    [isOpen]="true"
+    mode="collect"
+    [productId]="line.product_id"
+    [productVariantId]="line.product_variant_id"
+    [maxCount]="line.quantity"
+    (isOpenChange)="!$event && serialCapture.set(null)"
+    (collected)="onSerialsCollected($event)"
+  ></app-serial-bulk-load-modal>
+}

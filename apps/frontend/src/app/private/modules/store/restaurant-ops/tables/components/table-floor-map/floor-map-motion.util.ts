@@ -42,33 +42,37 @@ export const FLOOR_FOCUS = {
   /** Lo que acerca repetir la flecha en el borde. */
   nextStep: 1.5,
   /** Tamaño cómodo de lectura: las flechas no acercan más. */
-  maxZoom: 1.2,
+  maxZoom: 1,
   /** Hasta este margen sobre el encuadre se considera plano completo. */
   wholeMargin: 1.15,
 } as const;
 
 /** Encuadre: aire a cada lado (arriba caben el buscador y la barra) y acercamiento mínimo. */
-export const FLOOR_FIT = { paddingX: 20, paddingTop: 72, paddingBottom: 20, minZoom: 0.15 } as const;
+export const FLOOR_FIT = { paddingX: 20, paddingTop: 72, paddingBottom: 20, minZoom: 0.115 } as const;
 
 /** Acercamiento desde el que se ve cada nivel; el margen evita el parpadeo. */
 export const FLOOR_DETAIL = {
-  // Antes de aquí el estado del nivel medio quedaría por debajo de 10 px.
-  midFrom: 0.76,
-  fullFrom: 0.86,
-  margin: 0.03,
+  // A más de `margin` por debajo de `readableZoom`: abrir el plano, o volver a esa
+  // vista desde lejos, nunca cae en el nivel lejano por centésimas.
+  midFrom: 0.57,
+  fullFrom: 0.66,
+  margin: 0.02,
   /** Con menos acercamiento la letra no se lee: el plano nunca abre por debajo. */
   readableZoom: 0.6,
+  /** Con el teclado del celular encima, lo mínimo que se cede para ver también la lista. */
+  tightZoom: 0.46,
 } as const;
 
 /** Tamaño visible de la mesa (px) con el mapa al 100 %. */
-export const FLOOR_CARD = { width: 216, height: 172 } as const;
+export const FLOOR_CARD = { width: 280, height: 224 } as const;
 
 /**
  * Las posiciones se guardan en medidas lógicas (mesa de 150 × 116) y se dibujan
  * multiplicadas por este factor; al arrastrar se divide. Así un plano guardado
  * conserva su forma y su separación. Toda medida lógica que se pinte lo usa.
+ * Va con `FLOOR_CARD`: si cambia uno, el otro cambia en la misma proporción.
  */
-export const FLOOR_DRAW_SCALE = 1.44;
+export const FLOOR_DRAW_SCALE = 1.872;
 
 /** `far`: nombre, valor y estado, en grande. `mid`: más tiempo y cliente. `full`: todo. */
 export type FloorDetail = 'far' | 'mid' | 'full';

@@ -1581,6 +1581,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Se acabó el cupo de voz con IA de este mes. El tablero sigue funcionando sin voz.',
   KDS_VOICE_UNAVAILABLE:
     'No se pudo generar la voz en este momento. El tablero sigue funcionando.',
+  KITCHEN_FIRE_ALL_ALREADY_CONSUMED: 'Este plato ya se envió a cocina.',
   KITCHEN_TICKET_NOT_TAKEAWAY:
     'Este ticket incluye platos de mesa. Entrégalos desde la mesa, no desde cocina.',
   ORDER_ITEM_NOT_DELIVERABLE:

@@ -100,6 +100,10 @@ const KIND = { check_in: 'Entrada', check_out: 'Salida' } as const;
           </section>
         }
 
+        @if (record()?.unscored_note; as note) {
+          <p class="text-sm text-text-secondary" data-testid="attendance-unscored">{{ note }}</p>
+        }
+
         @if (canCorrect()) {
           <section class="space-y-3" aria-label="Corregir">
             @if (row()) {

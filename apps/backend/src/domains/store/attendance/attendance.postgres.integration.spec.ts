@@ -638,13 +638,13 @@ describeDestructiveE2E('Asistencia contra Postgres real (QUI-1375)', () => {
       const [sheet] = sheets;
       expect(sheet.rows).toHaveLength(summary.total);
       expect(
-        sheet.rows.map((row) => [
+        sheet.rows.map((row) => [row.user_name, row.check_in_at, row.late]),
+      ).toEqual(
+        paged.map((row) => [
           row.user_name,
           row.check_in_at,
-          row.late_minutes,
+          row.late_minutes > 0 ? row.late_minutes / 1_440 : null,
         ]),
-      ).toEqual(
-        paged.map((row) => [row.user_name, row.check_in_at, row.late_minutes]),
       );
       expect(sheet.totals?.worked).toBe(summary.worked_minutes / 1_440);
       expect(context.filters).toContainEqual({
@@ -869,6 +869,350 @@ describeDestructiveE2E('Asistencia contra Postgres real (QUI-1375)', () => {
       late_minutes: 0,
       expected_start_at: null,
     });
+  });
+
+  describe('T101 · nunca «A tiempo» si no se calificó', () => {
+    const MONDAY = '2027-05-03';
+    const starting = (start: string, tolerance_minutes = 10) =>
+      defaultSchedule().map((day) => ({ ...day, start, tolerance_minutes }));
+    const daysOff = () =>
+      defaultSchedule().map((day) => ({ ...day, works: day.weekday !== 1 }));
+
+    /** Lo que dicen la ventana, el perfil, el tablero, el reporte y el Excel. */
+    async function everywhere(shop: Shop, person: AttendanceActor) {
+      const mine = { date_from: MONDAY, date_to: MONDAY };
+      const query = { ...mine, user_id: person.id };
+      const [status, profile, board, listed, file] = [
+        await marks.status(person),
+        await report.mine(person, mine),
+        await report.live(shop.owner),
+        await report.records(shop.owner, query),
+        await report.workbook(shop.owner, query),
+      ];
+      const row = listed.data[0];
+      const same = {
+        status: row.status,
+        late_minutes: row.late_minutes,
+        unscored_reason: row.unscored_reason,
+      };
+      expect(status.record).toMatchObject(same);
+      expect(profile.data[0]).toEqual(row);
+      expect(
+        [...board.present, ...board.finished].find(
+          ({ user_id }) => user_id === person.id,
+        ),
+      ).toEqual(row);
+      expect(file.sheets[0].rows[0]).toMatchObject({
+        status: { on_time: 'A tiempo', late: 'Tarde', unscored: 'Sin evaluar' }[
+          row.status as 'on_time' | 'late' | 'unscored'
+        ],
+        late: row.late_minutes > 0 ? row.late_minutes / 1_440 : null,
+        unscored_note: row.unscored_note ?? '',
+      });
+      const today = status.record?.unscored_note?.replace(/\s/g, ' ') ?? null;
+      return { ...same, today };
+    }
+
+    it('el caso de Rafael: activa a la 1:33 y marca a la 1:34', async () => {
+      const shop = await newStore();
+      clock(`${MONDAY}T13:33`);
+      await settings.save(shop.owner, form(shop));
+      await accept(shop.cashier);
+      clock(`${MONDAY}T13:34`);
+      await marks.checkIn(shop.cashier, NEAR);
+      expect(await everywhere(shop, shop.cashier)).toEqual({
+        status: 'unscored',
+        late_minutes: 0,
+        unscored_reason: 'activated_late',
+        today:
+          'Hoy no cuenta: la asistencia se activó a la 1:33 p. m. Desde mañana se registra si llegas a tiempo o tarde.',
+      });
+    });
+
+    it.each([
+      ['07:55', 'on_time', 0],
+      ['08:10', 'on_time', 0],
+      ['08:11', 'late', 11],
+      ['13:30', 'late', 330],
+    ])('día completo: a las %s es %s', async (time, status, late_minutes) => {
+      const shop = await openShop();
+      clock(`${MONDAY}T${time}`);
+      await marks.checkIn(shop.cashier, NEAR);
+      expect(await everywhere(shop, shop.cashier)).toEqual({
+        status,
+        late_minutes,
+        unscored_reason: null,
+        today: null,
+      });
+    });
+
+    it('usa la zona horaria de la tienda', async () => {
+      const shop = await newStore();
+      await db.stores.update({
+        where: { id: shop.id },
+        data: { timezone: 'Europe/Madrid' },
+      });
+      const madrid = (time: string) =>
+        jest.useFakeTimers({
+          now: new Date(`${MONDAY}T${time}:00+02:00`),
+          doNotFake: [...REAL_TIMERS],
+        });
+      madrid('07:00');
+      await settings.save(shop.owner, form(shop));
+      await accept(shop.cashier);
+      madrid('08:11');
+      await marks.checkIn(shop.cashier, NEAR);
+      expect(await everywhere(shop, shop.cashier)).toMatchObject({
+        status: 'late',
+        late_minutes: 11,
+      });
+      await expect(
+        report.correct(shop.owner, {
+          user_id: shop.cashier.id,
+          work_date: MONDAY,
+          check_in: `${MONDAY}T08:10`,
+          reason: 'Marcó tarde',
+        }),
+      ).resolves.toMatchObject({
+        status: 'on_time',
+        check_in_at: new Date(`${MONDAY}T08:10:00+02:00`),
+      });
+    });
+
+    it('persona nueva ese día, excluida y día no laboral: cada una con su motivo', async () => {
+      const shop = await openShop();
+      clock(`${MONDAY}T07:50`);
+      await marks.checkIn(shop.cashier, NEAR);
+      clock(`${MONDAY}T09:00`);
+      const fresh = await hire(shop, 'Nueva', shop.role.id);
+      await db.users.update({
+        where: { id: fresh.id },
+        data: { created_at: new Date() },
+      });
+      await accept(fresh);
+      await marks.checkIn(fresh, NEAR);
+      expect(await everywhere(shop, fresh)).toMatchObject({
+        status: 'unscored',
+        unscored_reason: 'new_person',
+      });
+      await settings.exclude(shop.owner, { user_id: shop.cashier.id });
+      expect(await everywhere(shop, shop.cashier)).toMatchObject({
+        status: 'unscored',
+        unscored_reason: 'excluded',
+      });
+
+      // El domingo solo entra quien registra el administrador.
+      clock('2027-05-09T12:00');
+      await expect(
+        report.correct(shop.owner, {
+          user_id: fresh.id,
+          work_date: '2027-05-09',
+          check_in: '2027-05-09T08:00',
+          reason: 'Vino a inventario',
+        }),
+      ).resolves.toMatchObject({
+        status: 'unscored',
+        unscored_reason: 'not_workday',
+      });
+    });
+
+    it.each([
+      ['más tolerancia', { schedule: starting('08:00', 120) }],
+      ['menos tolerancia', { schedule: starting('08:00', 0) }],
+    ])(
+      '%s, pasada la entrada: ese día vale la anterior',
+      async (_case, changes) => {
+        const shop = await openShop();
+        clock(`${MONDAY}T08:05`);
+        await settings.save(shop.owner, form(shop, changes));
+        const second = await hire(shop, 'Beto', shop.role.id);
+        await accept(second);
+        clock(`${MONDAY}T08:09`);
+        await marks.checkIn(shop.cashier, NEAR);
+        expect(await everywhere(shop, shop.cashier)).toMatchObject({
+          status: 'on_time',
+        });
+        clock(`${MONDAY}T08:40`);
+        await expect(
+          report.correct(shop.owner, {
+            user_id: shop.cashier.id,
+            work_date: MONDAY,
+            check_in: `${MONDAY}T08:30`,
+            reason: 'Llegó después',
+          }),
+        ).resolves.toMatchObject({ status: 'late', late_minutes: 30 });
+      },
+    );
+
+    it.each([
+      ['correr la entrada a las 10', [{ schedule: starting('10:00') }]],
+      [
+        'correrla dos veces y apagar y encender',
+        [
+          { schedule: starting('10:00') },
+          { schedule: starting('10:00'), enabled: false },
+          { schedule: starting('11:00') },
+        ],
+      ],
+      ['apagar y encender', [{ enabled: false }, {}]],
+      [
+        'apagar y encender con otra hora',
+        [{ enabled: false }, { schedule: starting('10:00') }],
+      ],
+      [
+        'quitar y devolver el día laboral con otra hora',
+        [{ schedule: daysOff() }, { schedule: starting('10:00') }],
+      ],
+    ] as [string, Partial<SaveAttendanceSettingsDto>[]][])(
+      '%s a las 9: quien ya marcó conserva su resultado y a quien falta no se le dice «A tiempo»',
+      async (_case, steps) => {
+        const shop = await openShop();
+        const late = await hire(shop, 'Beto', shop.role.id);
+        const missing = await hire(shop, 'Caro', shop.role.id);
+        await accept(late);
+        await accept(missing);
+        clock(`${MONDAY}T07:58`);
+        await marks.checkIn(shop.cashier, NEAR);
+        clock(`${MONDAY}T08:40`);
+        await marks.checkIn(late, NEAR);
+        clock(`${MONDAY}T09:00`);
+        for (const step of steps) {
+          await settings.save(shop.owner, form(shop, step));
+        }
+        clock(`${MONDAY}T09:30`);
+        await marks.checkIn(missing, NEAR);
+        expect(await everywhere(shop, shop.cashier)).toMatchObject({
+          status: 'on_time',
+        });
+        expect(await everywhere(shop, late)).toMatchObject({
+          status: 'late',
+          late_minutes: 40,
+        });
+        const unscored = await everywhere(shop, missing);
+        expect(unscored.status).toBe('unscored');
+        expect(unscored.today).toContain('Hoy no cuenta: ');
+      },
+    );
+
+    it('corregir enseguida una hora mal puesta no quita la calificación del día', async () => {
+      const shop = await openShop();
+      const missing = await hire(shop, 'Caro', shop.role.id);
+      clock(`${MONDAY}T07:30`);
+      await settings.save(
+        shop.owner,
+        form(shop, { schedule: starting('07:00') }),
+      );
+      clock(`${MONDAY}T07:32`);
+      await settings.save(shop.owner, form(shop));
+      clock(`${MONDAY}T08:40`);
+      await marks.checkIn(shop.cashier, NEAR);
+      expect(await everywhere(shop, shop.cashier)).toMatchObject({
+        status: 'late',
+        late_minutes: 40,
+      });
+      clock('2027-05-04T05:00');
+      await job.run(new Date());
+      expect(await recordOf(missing, MONDAY)).toMatchObject({
+        check_in_at: null,
+        expected_start_at: bogota(`${MONDAY}T08:00`),
+      });
+    });
+
+    it('activa a las 9 y corrige la entrada a las 10: se califica con las 10', async () => {
+      const shop = await newStore();
+      const early = await hire(shop, 'Beto', shop.role.id);
+      clock(`${MONDAY}T09:00`);
+      await settings.save(shop.owner, form(shop));
+      await accept(shop.cashier);
+      await accept(early);
+      clock(`${MONDAY}T09:01`);
+      await marks.checkIn(early, NEAR);
+      clock(`${MONDAY}T09:02`);
+      await settings.save(
+        shop.owner,
+        form(shop, { schedule: starting('10:00') }),
+      );
+      clock(`${MONDAY}T10:40`);
+      await marks.checkIn(shop.cashier, NEAR);
+      expect(await everywhere(shop, shop.cashier)).toMatchObject({
+        status: 'late',
+        late_minutes: 40,
+      });
+      // Marcó antes de la corrección: no se le dice que no estaba en la lista.
+      expect(await everywhere(shop, early)).toMatchObject({
+        status: 'unscored',
+        unscored_reason: 'partial_day',
+      });
+    });
+
+    it('suspendida a la hora de entrada: el motivo no culpa a un cambio que nadie hizo', async () => {
+      const shop = await openShop();
+      await subscribe(shop.id, 'suspended');
+      clock(`${MONDAY}T08:05`);
+      await job.run(new Date());
+      await subscribe(shop.id, 'active');
+      clock(`${MONDAY}T09:00`);
+      await marks.checkIn(shop.cashier, NEAR);
+      const { unscored_reason, today } = await everywhere(shop, shop.cashier);
+      expect(unscored_reason).toBe('partial_day');
+      expect(today).toContain(
+        'la asistencia no estaba disponible a la hora de entrada',
+      );
+    });
+
+    it('apagar y encender después de marcar: no da una hora de activación posterior a la marca', async () => {
+      const shop = await newStore();
+      clock(`${MONDAY}T13:33`);
+      await settings.save(shop.owner, form(shop));
+      await accept(shop.cashier);
+      clock(`${MONDAY}T13:34`);
+      await marks.checkIn(shop.cashier, NEAR);
+      clock(`${MONDAY}T15:00`);
+      await settings.save(shop.owner, form(shop, { enabled: false }));
+      await settings.save(shop.owner, form(shop));
+      expect(await everywhere(shop, shop.cashier)).toMatchObject({
+        status: 'unscored',
+        unscored_reason: 'partial_day',
+      });
+    });
+
+    it('apagar y encender antes de la entrada no quita la calificación del día', async () => {
+      const shop = await openShop();
+      clock(`${MONDAY}T07:00`);
+      await settings.save(shop.owner, form(shop, { enabled: false }));
+      await settings.save(shop.owner, form(shop));
+      clock(`${MONDAY}T08:30`);
+      await marks.checkIn(shop.cashier, NEAR);
+      expect(await everywhere(shop, shop.cashier)).toMatchObject({
+        status: 'late',
+        late_minutes: 30,
+      });
+    });
+
+    it.each([
+      ['apagar y encender', [{ enabled: false }, {}]],
+      ['cambiar la hora de entrada', [{ schedule: starting('10:00') }]],
+      ['quitar el día laboral', [{ schedule: daysOff() }]],
+    ] as [string, Partial<SaveAttendanceSettingsDto>[]][])(
+      '%s con la entrada ya cerrada conserva la ausencia',
+      async (_case, steps) => {
+        const shop = await openShop();
+        clock(`${MONDAY}T12:00`);
+        await job.run(new Date());
+        clock(`${MONDAY}T20:30`);
+        for (const step of steps) {
+          await settings.save(shop.owner, form(shop, step));
+        }
+        const { absent } = await report.live(shop.owner);
+        expect(absent.map(({ user_id }) => user_id)).toEqual([shop.cashier.id]);
+        clock('2027-05-04T05:00');
+        await job.run(new Date());
+        expect(await recordOf(shop.cashier, MONDAY)).toMatchObject({
+          check_in_at: null,
+          expected_start_at: bogota(`${MONDAY}T08:00`),
+        });
+      },
+    );
   });
 
   it('tienda inactiva: no acumula ausencias', async () => {

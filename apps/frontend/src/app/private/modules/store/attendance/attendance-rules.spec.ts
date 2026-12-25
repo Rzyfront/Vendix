@@ -1,4 +1,13 @@
-import { clock, day, distanceText, duration, judge, longDay } from './attendance-format';
+import {
+  clock,
+  day,
+  delay,
+  distanceText,
+  duration,
+  judge,
+  longDay,
+  resultText,
+} from './attendance-format';
 import { gpsHelp } from './attendance-gps-help';
 
 describe('Asistencia · textos y rango (QUI-1375)', () => {
@@ -25,6 +34,19 @@ describe('Asistencia · textos y rango (QUI-1375)', () => {
     expect(longDay('2027-05-03')).toContain('lunes');
     expect(distanceText(35.4)).toBe('35 m');
     expect(distanceText(1_200)).toBe('1,2 km');
+  });
+
+  it('lee el retraso largo en horas y nunca «A tiempo» si no se calificó', () => {
+    expect([11, 59, 60, 330, 334].map(delay)).toEqual([
+      '11 min',
+      '59 min',
+      '1 h',
+      '5 h 30 min',
+      '5 h 34 min',
+    ]);
+    expect(resultText({ status: 'late', late_minutes: 334 })).toBe('5 h 34 min tarde');
+    expect(resultText({ status: 'on_time', late_minutes: 0 })).toBe('A tiempo');
+    expect(resultText({ status: 'unscored', late_minutes: 0 })).toBe('Sin evaluar');
   });
 
   it('da los pasos de cada equipo y navegador', () => {

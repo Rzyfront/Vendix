@@ -125,6 +125,8 @@ describe('PurchaseOrdersService.receive()', () => {
     // Mocked tx object that the $transaction callback receives — it carries
     // every Prisma model the receive() flow touches.
     const buildTxMock = () => ({
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      $executeRaw: jest.fn().mockResolvedValue(0),
       purchase_order_receptions: { create: jest.fn().mockResolvedValue({ id: 1 }) },
       purchase_order_reception_items: { create: jest.fn().mockResolvedValue({}) },
       purchase_order_items: {
@@ -556,6 +558,8 @@ describe('PurchaseOrdersService.receive()', () => {
                 order_number: 'PO-20260706-216',
               }),
             },
+            $queryRaw: jest.fn().mockResolvedValue([]),
+            $executeRaw: jest.fn().mockResolvedValue(0),
             purchase_order_receptions: { create: jest.fn() },
             purchase_order_reception_items: { create: jest.fn() },
           }),
@@ -653,6 +657,7 @@ describe('PurchaseOrdersService.receive()', () => {
     const mockOrderInStatus = (status: string) => {
       const tx = {
         $queryRaw: jest.fn().mockResolvedValue([]),
+        $executeRaw: jest.fn().mockResolvedValue(0),
         purchase_orders: {
           findUnique: jest.fn().mockResolvedValue({
             id: PO_ID,
@@ -1985,6 +1990,8 @@ describe('PurchaseOrdersService.receive()', () => {
       (prismaService.$transaction as jest.Mock).mockImplementation(
         async (callback: any) =>
           callback({
+            $queryRaw: jest.fn().mockResolvedValue([]),
+            $executeRaw: jest.fn().mockResolvedValue(0),
             purchase_orders: { findUnique: jest.fn().mockResolvedValue(null) },
             purchase_order_items: { findMany: jest.fn() },
           }),
@@ -2073,6 +2080,8 @@ describe('PurchaseOrdersService.receive()', () => {
       };
 
       const buildTxMock = () => ({
+        $queryRaw: jest.fn().mockResolvedValue([]),
+        $executeRaw: jest.fn().mockResolvedValue(0),
         purchase_order_receptions: {
           create: jest.fn().mockResolvedValue({ id: receptionId }),
         },
@@ -2355,6 +2364,8 @@ describe('PurchaseOrdersService.receive()', () => {
         };
 
         const buildTxMock = () => ({
+          $queryRaw: jest.fn().mockResolvedValue([]),
+          $executeRaw: jest.fn().mockResolvedValue(0),
           purchase_order_receptions: {
             create: jest.fn().mockResolvedValue({ id: receptionId }),
           },
@@ -2794,6 +2805,25 @@ describe('PurchaseOrdersService.getCostPreview()', () => {
     // Parity: matches the cost_per_unit receive() would persist (595), NOT the
     // pre-fix 730.
     expect(result.items[0].new_cost_per_unit).toBe(595);
+  });
+
+  it('dice si el producto lleva número de serie, para pedirlos antes de recibir', async () => {
+    const previewFor = async (requires_serial_numbers: boolean) => {
+      const service = await buildPreviewService({
+        taxResponsibilities: ['O-48'],
+        isIngredient: false,
+        purchaseToStockFactor: null,
+        scopedAggregate: { quantity: 0, cost_per_unit: 0 },
+        productOverrides: { requires_serial_numbers },
+      });
+      const result = await service.getCostPreview({
+        location_id: LOCATION_ID,
+        items: [{ product_id: PRODUCT_ID, quantity: 1, unit_cost: 1000 }],
+      } as any);
+      return result.items[0].requires_serial_numbers;
+    };
+    await expect(previewFor(true)).resolves.toBe(true);
+    await expect(previewFor(false)).resolves.toBe(false);
   });
 
   it('capitalizes IVA for O-49 but excludes it for O-48 — the exact 1.19 divergence disappears', async () => {
@@ -5950,6 +5980,21 @@ describe('PurchaseOrdersService.findNewItemConflicts()', () => {
         product_state: 'active',
       },
     ]);
+  });
+
+  it('avisa cuando el producto que ya existe lleva número de serie', async () => {
+    prismaService.products.findMany.mockResolvedValue([
+      { id: 5, name: 'Celular', sku: 'SKU-1', barcode: null, state: 'active', requires_serial_numbers: true },
+    ]);
+
+    const res = await service.findNewItemConflicts({
+      items: [{ line_index: 0, sku: 'SKU-1', barcode: '' }],
+    } as any);
+
+    expect(res.conflicts[0]).toMatchObject({
+      product_id: 5,
+      requires_serial_numbers: true,
+    });
   });
 
   it('código de barras que ya existe (SKU distinto): conflicto kind=barcode', async () => {
