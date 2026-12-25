@@ -159,6 +159,10 @@ export const IMPORT_REVIEW_COPY = {
     'Columna «Proveedor»: Para crear proveedores, sube una hoja con su NIT o código. El dato queda en tu archivo guardado',
   bringsTarget: (module: string): string => `Este archivo trae ${module}`,
   remembered: (when: string): string => `Recordado de tu importación del ${when}`,
+  openingTotals: (debits: string, credits: string, difference: string): string =>
+    `Débitos $${debits} · Créditos $${credits} · Diferencia $${difference}`,
+  openingPlug: (line: string, account: string, side: string, amount: string): string =>
+    `Vendix agrega la línea «${line}» en ${account}: $${amount} al ${side}`,
   doubtfulFormat: 'Hay columnas con un formato dudoso: revísalas en Columnas',
 
   // Columns
