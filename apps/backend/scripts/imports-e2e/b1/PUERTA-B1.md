@@ -1,10 +1,17 @@
 # Puerta para publicar B1 en `main` (ODD §18.4)
 
-No frena el PR a `develop`. Aurora la revisa antes de publicar. Lo que ya quedó probado por API está en [`INFORME.md`](INFORME.md); aquí va solo lo que **necesita a una persona o a AWS**.
+Esta lista no frena el PR a `develop`; **u6-33 sí** (ver abajo). Aurora la revisa antes de publicar. Lo que ya quedó probado por API está en [`INFORME.md`](INFORME.md); aquí va solo lo que **necesita a una persona o a AWS**.
 
 Los tres defectos que frenaban la puerta (no se podía subir ningún archivo; las empresas de Alegra fallaban al cargar; se perdía el celular) ya están corregidos en `feat/importador-universal` y comprobados aquí (C00 y C02).
 
-Se publica sabiendo que queda abierto el defecto D4 del informe: una carga cortada por una caída y sin «Continuar» en 7 días se cierra con un recuento menor que lo que hay en el catálogo. No borra datos; lo arregla u6-32.
+**Deben estar integradas dos partes** que corrigen defectos abiertos del informe: u6-33 antes de entregar B1 a `develop`, y u6-32 antes de publicar en `main`.
+
+| ☐ | Parte | Qué pasa sin ella |
+|---|---|---|
+| ☐ | **u6-33** (D5) | Si el servidor va lento, cada página puede dejar hasta 100 productos creados sin su inventario, con un motivo que no es el verdadero. Con la máquina de prueba cargada le pasó a 834 de 2.300 productos. Volver a subir el archivo no lo arregla |
+| ☐ | **u6-32** (D4) | Una carga cortada por una caída y sin «Continuar» en 7 días se cierra con un recuento menor que lo que hay en el catálogo |
+
+Ninguno de los dos defectos borra ni duplica datos.
 
 ## 1. Lo que pide el ODD
 

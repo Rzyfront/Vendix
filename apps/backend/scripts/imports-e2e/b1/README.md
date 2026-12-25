@@ -14,7 +14,7 @@ cd apps/backend/scripts/imports-e2e/b1
 ./preparar.sh                       # contenedores, migraciones, seed y cliente Prisma de la rama (en /tmp)
 ./correr.sh aceptacion.e2e-spec.ts  # C00–C25 · un archivo por turno del cerrojo de pruebas
 ./correr.sh compuerta.e2e-spec.ts   # G01–G08 · nada de O2–O4, vías viejas, menú
-./correr.sh retencion.e2e-spec.ts   # R01–R05 · la purga con dos conexiones y fugas de datos personales
+./correr.sh retencion.e2e-spec.ts   # R01–R05 (R02 en dos órdenes) · la purga con dos conexiones y fugas de datos personales
 B1_DB=vendix_db_test ./correr.sh h1.e2e-spec.ts            # H1 · base solo con migraciones
 ./medir.sh M1                       # M1 | M2 | M3 · memoria, en Node a secas y con el heap del worker de producción
 B1_MEDIR=M4 ./correr.sh mediciones-carga.e2e-spec.ts       # M4 · páginas y borrador grande
