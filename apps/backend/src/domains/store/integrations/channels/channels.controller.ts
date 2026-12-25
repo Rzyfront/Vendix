@@ -14,7 +14,7 @@ import { CompleteWhatsappEmbeddedSignupDto } from './dto';
 import { MetaWhatsappEmbeddedSignupService } from './meta-whatsapp-embedded-signup.service';
 
 /**
- * Integraciones → Canales: connection and credentials of messaging channels
+ * Configuración → Conectores: connection and credentials of messaging channels
  * (WhatsApp Cloud today). Conversations live in the customers/CRM module.
  *
  * Permission names keep the historical `store:social_sales:*` rows: the guard

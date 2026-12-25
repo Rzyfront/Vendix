@@ -34,6 +34,9 @@ export const SETTINGS_CENTER_ROUTES: Routes = [
         canDeactivate: [settingsLeaveGuard],
         loadComponent: () => import('./pages/ecommerce-rules.page').then((c) => c.EcommerceRulesPage),
       },
+      // QUI-1384: the section was «Canales»; relative, so they keep the query params.
+      { path: 'canales/canales', redirectTo: 'conectores/conexiones' },
+      { path: 'canales', redirectTo: 'conectores' },
       {
         path: ':section',
         title: 'Configuración - Vendix',

@@ -104,7 +104,7 @@ describe('NotificationFlowDetailComponent', () => {
 
     const el = fixture.nativeElement as HTMLElement;
     expect(el.textContent).toContain('Conecta WhatsApp para usar este canal');
-    const link = el.querySelector('a[href="/admin/integrations/channels"]');
+    const link = el.querySelector('a[href="/admin/integrations/connectors"]');
     expect(link).toBeTruthy();
     expect(link?.textContent).toContain('Conectar WhatsApp');
   });

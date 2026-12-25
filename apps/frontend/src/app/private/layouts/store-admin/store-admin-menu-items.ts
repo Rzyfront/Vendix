@@ -976,9 +976,9 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         // Moved from the former "Integraciones" group (one child): configured
         // once. Reuses the persisted panel_ui key of the former "Social Sales"
         // entry so stores keep their visibility without a data migration.
-        label: 'Canales',
-        icon: 'message-circle',
-        route: '/admin/integrations/channels',
+        label: 'Conectores',
+        icon: 'plug',
+        route: '/admin/integrations/connectors',
         panelUiKey: 'marketing_social_sales',
       },
       {

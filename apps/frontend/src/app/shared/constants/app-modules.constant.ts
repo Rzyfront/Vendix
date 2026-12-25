@@ -397,8 +397,8 @@ export const APP_MODULES: {
         },
         {
           key: 'marketing_social_sales',
-          label: 'Canales (Integraciones)',
-          description: 'Conexión de WhatsApp y otros canales de mensajería',
+          label: 'Conectores',
+          description: 'Conexiones externas de la tienda (antes «Canales»): WhatsApp, mensajes y correo',
         },
       ],
     },

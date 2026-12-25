@@ -108,8 +108,8 @@ export const MODULE_ROUTES: Record<string, string> = {
   marketing_coupons: '/admin/marketing/coupons',
   marketing_anuncios: '/admin/marketing/anuncios',
   marketing_email_templates: '/admin/marketing/email-templates',
-  // Integraciones → Canales (key kept from the former Social Sales module)
-  marketing_social_sales: '/admin/integrations/channels',
+  // Configuración → Conectores (key kept from the former Social Sales module)
+  marketing_social_sales: '/admin/integrations/connectors',
 
   // Analíticas
   analytics: '/admin/analytics/overview',
@@ -515,6 +515,7 @@ export const STORE_MODULE_BY_KEY: Record<string, StoreModuleCatalogEntry> =
 
 /** Previous names (normalized) people still use for a renamed module. */
 const FORMER_MODULE_LABELS: Record<string, string> = {
+  canales: 'marketing_social_sales',
   'caja registradora': 'settings_cash_registers',
   'vendix print': 'settings_printers',
 };
