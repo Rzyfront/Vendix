@@ -58,6 +58,7 @@ import { findRefundOptions, resolveRefundAnswers } from './credit-note-refund-op
 import {
   BILLED_SALE_WHERE,
   OPEN_RETURN_NOTE_WHERE,
+  hasFreeReplacement,
   loadUndeliveredReturns,
   returnNoteOfRefund,
   type UndeliveredReturn,
@@ -447,24 +448,25 @@ export class CreditNotesService {
   }
 
   /**
-   * Otra nota ya lleva parte de la devolución, o se repuso: esta se guarda por sus
-   * unidades. Si la otra o la reposición se anulan, las suyas vuelven a quedar por decidir.
+   * Otra nota ya lleva parte de la devolución: esta se guarda por sus unidades. Si
+   * la otra se anula, las suyas vuelven a quedar por decidir.
    */
   private isPartOfReturn(row: UndeliveredReturn, dto: CreateCreditNoteDto): boolean {
     return (
-      (!!row.manual_notes?.length || !!row.untracked_units?.size || !!row.replaced_items) &&
+      (!!row.manual_notes?.length || !!row.untracked_units?.size) &&
       !dto.refund_answers?.some((answer) => answer.is_included)
     );
   }
 
   /**
-   * Con la devolución ya bloqueada por `createNote`: dos toques o dos equipos no dejan dos
-   * notas. Que no se haya repuesto lo revisa `assertReturnStillOpen`, por unidades.
+   * Con la devolución ya bloqueada por `createNote`: dos toques o dos equipos no dejan dos notas, ni
+   * una nota y una reposición sin cobro.
    */
   private async linkUndeliveredReturn(
     tx: Prisma.TransactionClient,
     return_id: number,
     credit_note_id: number,
+    store_id: number,
     user_id: number | undefined,
   ): Promise<void> {
     const live = await tx.dispatch_return_resolutions.findFirst({
@@ -479,9 +481,13 @@ export class CreditNotesService {
         return_dispatch_note_id: return_id,
         return_dispatch_note: { status: { in: ['confirmed', 'received'] } },
       },
-      select: { id: true },
+      select: { partial_collection_mode: true },
     });
     if (live || !stop) throw new VendixHttpException(ErrorCodes.INVOICING_RETURN_NOTE_001);
+    const uncollected = stop.partial_collection_mode === 'delivered_only';
+    if (await hasFreeReplacement(tx, store_id, { id: return_id, uncollected })) {
+      throw new VendixHttpException(ErrorCodes.INVOICING_RETURN_NOTE_002);
+    }
     const data = {
       decision: 'credit_note',
       credit_note_id,
@@ -1253,6 +1259,7 @@ export class CreditNotesService {
             tx,
             return_id,
             created.id,
+            context.store_id!,
             context.user_id,
           );
         }

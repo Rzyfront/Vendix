@@ -254,8 +254,7 @@ export class DispatchNoteFlowService {
     const returns = await loadUndeliveredReturns(
       tx,
       { credited: (invoice_id) => balance.credited(invoice_id, tx) },
-      // Reembolsada por completo, su nota sigue descontando estas unidades.
-      { store_id, order_ids: [order_id], include_closed_orders: true },
+      { store_id, order_ids: [order_id] },
     );
     return returns.find((row) => row.id === id)?.covering_notes?.[0];
   }

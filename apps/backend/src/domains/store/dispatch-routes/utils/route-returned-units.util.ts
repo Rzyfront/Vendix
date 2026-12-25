@@ -314,7 +314,7 @@ type ReturnsReader = Pick<Prisma.TransactionClient, 'orders' | 'dispatch_notes'>
 
 /**
  * Lo que ya volvió por la ruta, por línea. Una devolución anulada no cuenta, ni
- * las unidades que se repusieron: están otra vez en manos del cliente.
+ * la que se repuso al cliente: esas unidades están otra vez en sus manos.
  */
 export async function loadRouteReturnedUnits(
   db: ReturnsReader,
@@ -336,16 +336,20 @@ export async function loadRouteReturnedUnits(
   if (stops.length === 0) return units;
 
   const was_paid = paidReturns(order ?? {});
-  const replaced = await replacedUnits(db, args.store_id, stops);
+  const paid_ids = stops
+    .filter((stop) => stop.partial_collection_mode !== 'delivered_only')
+    .map((stop) => stop.return_dispatch_note!.id);
+  const replaced = await replacedReturnIds(db, args.store_id, paid_ids);
   for (const stop of stops) {
     const note = stop.return_dispatch_note!;
+    if (replaced.has(note.id)) continue;
     const kind =
       stop.partial_collection_mode === 'delivered_only' && !was_paid.has(stop)
         ? 'unpaid'
         : 'paid';
-    for (const item of withoutReplaced(note.dispatch_note_items, replaced.get(note.id))) {
+    for (const item of note.dispatch_note_items) {
       const line_id = orderLineOf(item, args.lines);
-      if (line_id == null || Number(item.dispatched_quantity) <= 0) continue;
+      if (line_id == null) continue;
       const line = units.get(line_id) ?? {
         paid: [],
         unpaid: { restocked: 0, discarded: 0 },
@@ -367,34 +371,13 @@ export async function loadRouteReturnedUnits(
   return units;
 }
 
-/** Unidades de un producto que se le volvieron a enviar al cliente. */
-export interface ReplacedUnits {
-  product_id: number | null;
-  product_variant_id: number | null;
-  quantity: number;
-}
-
-/**
- * Lo que se repuso de cada devolución, en una remisión o en una orden nueva. Solo
- * trae las que tienen una reposición viva. Es la única regla: quien necesite lo
- * que sigue por resolver lo saca con `withoutReplaced`, por unidades; una
- * devolución repuesta en parte no queda resuelta entera.
- */
-export async function replacedUnits(
+/** Devoluciones cuya mercancía se volvió a enviar (remisión u orden nueva). */
+export async function replacedReturnIds(
   db: ReturnsReader,
   store_id: number,
-  stops: ReadonlyArray<{
-    partial_collection_mode?: string | null;
-    return_dispatch_note?: { id: number } | null;
-  }>,
-): Promise<Map<number, ReplacedUnits[]>> {
-  const result = new Map<number, ReplacedUnits[]>();
-  // Lo no cobrado solo sale en una venta nueva, que se cobra y factura aparte.
-  const return_ids = stops
-    .filter((stop) => stop.partial_collection_mode !== 'delivered_only')
-    .flatMap((stop) => stop.return_dispatch_note?.id ?? []);
-  if (return_ids.length === 0) return result;
-  const product = { product_id: true, product_variant_id: true };
+  return_ids: number[],
+): Promise<Set<number>> {
+  if (return_ids.length === 0) return new Set();
   const [notes, orders] = await Promise.all([
     db.dispatch_notes.findMany({
       where: {
@@ -404,10 +387,7 @@ export async function replacedUnits(
         reason: 'replacement_shipment',
         status: { not: 'voided' },
       },
-      select: {
-        related_dispatch_id: true,
-        dispatch_note_items: { select: { ...product, dispatched_quantity: true } },
-      },
+      select: { related_dispatch_id: true },
     }),
     db.orders.findMany({
       where: {
@@ -417,62 +397,15 @@ export async function replacedUnits(
           internal_notes: { contains: replacementOrderMarker(id) },
         })),
       },
-      select: {
-        internal_notes: true,
-        order_items: { where: { cancelled_at: null }, select: { ...product, quantity: true } },
-      },
+      select: { internal_notes: true },
     }),
   ]);
-  const add = (id: number, units: ReplacedUnits[]) =>
-    result.set(id, [...(result.get(id) ?? []), ...units]);
-  for (const note of notes) {
-    add(
-      note.related_dispatch_id!,
-      note.dispatch_note_items.map(({ dispatched_quantity, ...item }) => ({
-        ...item,
-        quantity: Number(dispatched_quantity),
-      })),
-    );
-  }
-  for (const order of orders) {
-    const id = return_ids.find((row) => order.internal_notes?.includes(replacementOrderMarker(row)));
-    if (id == null) continue;
-    add(
-      id,
-      order.order_items.map((item) => ({ ...item, quantity: Number(item.quantity) })),
-    );
-  }
-  return result;
-}
-
-/**
- * Líneas de una devolución sin las unidades repuestas. Se quitan desde la última:
- * las notas y los reembolsos toman primero las primeras. Si hay una nota por
- * partes, sus unidades se descuentan antes de llamar aquí.
- */
-export function withoutReplaced<
-  T extends Pick<ReturnedItem, 'product_id' | 'product_variant_id' | 'dispatched_quantity'>,
->(items: readonly T[], replaced: readonly ReplacedUnits[] | undefined): T[] {
-  if (!replaced?.length) return [...items];
-  const pool = replaced.map((row) => ({ ...row }));
-  return [...items]
-    .reverse()
-    .map((item) => {
-      let left = Number(item.dispatched_quantity);
-      for (const row of pool) {
-        if (
-          row.product_id !== item.product_id ||
-          (row.product_variant_id ?? null) !== (item.product_variant_id ?? null)
-        ) {
-          continue;
-        }
-        const taken = Math.min(row.quantity, left);
-        row.quantity -= taken;
-        left -= taken;
-      }
-      return { ...item, dispatched_quantity: left };
-    })
-    .reverse();
+  return new Set([
+    ...notes.map((note) => note.related_dispatch_id!),
+    ...return_ids.filter((id) =>
+      orders.some((order) => order.internal_notes?.includes(replacementOrderMarker(id))),
+    ),
+  ]);
 }
 
 /**

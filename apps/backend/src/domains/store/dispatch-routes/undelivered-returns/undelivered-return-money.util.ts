@@ -11,9 +11,7 @@ import {
   ORDER_ROUTE_RETURNS,
   orderLineOf,
   paidReturnIds,
-  replacedUnits,
   routeUnitsOf,
-  withoutReplaced,
 } from '../utils/route-returned-units.util';
 
 const cents = (value: unknown): number => Math.round(Number(value ?? 0) * 100);
@@ -318,15 +316,9 @@ export interface OrderReturn extends RefundableReturn {
   is_unpaid: boolean;
 }
 
-/**
- * Reembolsos vivos de una orden y lo que volvió de ella por la ruta, con su nota.
- * Sin las unidades repuestas: ningún reembolso ni nota es de ellas.
- */
+/** Reembolsos vivos de una orden y lo que volvió de ella por la ruta, con su nota. */
 export async function loadReturnRefunds(
-  db: Pick<
-    Prisma.TransactionClient,
-    'orders' | 'refunds' | 'dispatch_route_stops' | 'dispatch_notes'
-  >,
+  db: Pick<Prisma.TransactionClient, 'orders' | 'refunds' | 'dispatch_route_stops'>,
   input: { store_id: number; order_id: number },
 ): Promise<{ returns: OrderReturn[]; refunds: RefundOfOrder[] }> {
   const order = await db.orders.findFirst({
@@ -341,7 +333,7 @@ export async function loadReturnRefunds(
     .filter((stop) => ['confirmed', 'received'].includes(stop.return_dispatch_note?.status ?? ''));
   if (!order || stops.length === 0) return { returns: [], refunds: [] };
   const return_ids = stops.map((stop) => stop.return_dispatch_note!.id);
-  const [refunds, noted, manual, replaced] = await Promise.all([
+  const [refunds, noted, manual] = await Promise.all([
     db.refunds.findMany({
       where: { order_id: input.order_id, state: { notIn: [...VOID_REFUND_STATES] } },
       orderBy: { id: 'asc' },
@@ -397,7 +389,6 @@ export async function loadReturnRefunds(
         },
       },
     }),
-    replacedUnits(db, input.store_id, stops),
   ]);
   const paid_ids = paidReturnIds(order);
   return {
@@ -422,14 +413,6 @@ export async function loadReturnRefunds(
       const by_manual = manualUnitsByLine(parts.flatMap((part) => part.items));
       const resolution = noted.find((row) => row.return_dispatch_note_id === note.id)
         ?.return_dispatch_note?.return_resolution;
-      const unnoted = note.dispatch_note_items.map((item) => {
-        const order_item_id = orderLineOf(item, order.order_items);
-        return {
-          ...item,
-          order_item_id,
-          dispatched_quantity: takeUnits(by_manual, order_item_id, Number(item.dispatched_quantity)),
-        };
-      });
       const rest = {
         id: note.id,
         settled_at: stop.settled_at,
@@ -438,10 +421,13 @@ export async function loadReturnRefunds(
         total: resolution?.credit_note ? Number(resolution.credit_note.total_amount) : null,
         debt_applied:
           resolution?.debt_applied_amount == null ? null : Number(resolution.debt_applied_amount),
-        items: withoutReplaced(unnoted, replaced.get(note.id)).map((item) => ({
-          order_item_id: item.order_item_id,
-          quantity: item.dispatched_quantity,
-        })),
+        items: note.dispatch_note_items.map((item) => {
+          const order_item_id = orderLineOf(item, order.order_items);
+          return {
+            order_item_id,
+            quantity: takeUnits(by_manual, order_item_id, Number(item.dispatched_quantity)),
+          };
+        }),
       };
       return [...parts, rest];
     }),

@@ -3,9 +3,8 @@ import {
   ORDER_ROUTE_RETURNS,
   orderLineOf,
   paidReturnIds,
-  replacedUnits,
+  replacedReturnIds,
   routeUnitsOf,
-  withoutReplaced,
 } from '../../dispatch-routes/utils/route-returned-units.util';
 import { VendixHttpException } from '../../../../common/errors';
 import { VOID_REFUND_STATES } from '../utils/order-kept-lines.util';
@@ -380,12 +379,8 @@ export interface UndeliveredReturn {
   untracked_units?: ReadonlyMap<number, number>;
   /** Notas vivas hechas por otro camino que descontaron todo o parte de ella. */
   covering_notes?: ReturnNote[];
-  /** Lo que quedaba por resolver ya se le envió al cliente sin cobrarlo (o va en camino). */
+  /** Ya se le envió otra vez al cliente sin cobrarlo (o va en camino). */
   replaced: boolean;
-  /** Lo que lleva su reposición viva, aunque sea una parte; sin ella no viene. */
-  replaced_items?: UndeliveredReturn['items'];
-  /** Lo que volvió, sin lo repuesto ni lo que lleva una nota hecha a mano. */
-  open_items?: UndeliveredReturn['items'];
   /** Lo que falta descontar de la factura; `null` = nada que decidir. */
   proposal: {
     invoice: {
@@ -411,12 +406,7 @@ type ReturnsReader = Pick<
 export async function loadUndeliveredReturns(
   prisma: ReturnsReader,
   balance: Pick<CreditNoteBalanceService, 'credited'>,
-  input: {
-    store_id: number;
-    order_ids: readonly number[];
-    /** También las órdenes canceladas o reembolsadas por completo. */
-    include_closed_orders?: boolean;
-  },
+  input: { store_id: number; order_ids: readonly number[] },
 ): Promise<UndeliveredReturn[]> {
   const { store_id } = input;
   if (input.order_ids.length === 0) return [];
@@ -438,11 +428,7 @@ export async function loadUndeliveredReturns(
   );
   const [orders, invoices, linked] = await Promise.all([
     prisma.orders.findMany({
-      where: {
-        id: { in: order_ids },
-        store_id,
-        ...(input.include_closed_orders ? {} : { state: { notIn: ['cancelled', 'refunded'] } }),
-      },
+      where: { id: { in: order_ids }, store_id, state: { notIn: ['cancelled', 'refunded'] } },
       select: {
         id: true,
         dispatch_notes: ORDER_ROUTE_RETURNS,
@@ -518,7 +504,13 @@ export async function loadUndeliveredReturns(
     }),
   ]);
 
-  const replaced = await replacedUnits(prisma, store_id, stops);
+  const replaced = await replacedReturnIds(
+    prisma,
+    store_id,
+    stops
+      .filter((stop) => stop.partial_collection_mode !== 'delivered_only')
+      .map((stop) => stop.return_dispatch_note!.id),
+  );
 
   const plan_invoices = new Map<number, Awaited<ReturnType<typeof readPlanInvoice>>>();
   for (const invoice of invoices) {
@@ -565,16 +557,6 @@ export async function loadUndeliveredReturns(
         own_stops.some((stop) => stop.dispatch_note.invoice_id === invoice.id),
     );
     const paid_ids = paidReturnIds(order);
-    /** Lo que volvió sin las unidades de las notas a mano y, luego, sin las repuestas. */
-    const openOf = (stop: StopRow) => {
-      const ret = stop.return_dispatch_note!;
-      const unnoted = withoutManualUnits(
-        ret.dispatch_note_items,
-        manualOf(stop),
-        order.order_items,
-      );
-      return { unnoted, open: withoutReplaced(unnoted, replaced.get(ret.id)) };
-    };
     const plans = planUndeliveredReturns({
       noted: untracked,
       covering,
@@ -603,7 +585,7 @@ export async function loadUndeliveredReturns(
         };
       }),
       returns: own_stops
-        .filter((stop) => !noteOf(stop))
+        .filter((stop) => !noteOf(stop) && !replaced.has(stop.return_dispatch_note!.id))
         .map((stop) => ({
           id: stop.return_dispatch_note!.id,
           uncollected: stop.partial_collection_mode === 'delivered_only',
@@ -612,7 +594,11 @@ export async function loadUndeliveredReturns(
             paid_ids.has(stop.return_dispatch_note!.id),
           settled_at: stop.settled_at,
           invoice_id: stop.dispatch_note.invoice_id,
-          items: openOf(stop).open,
+          items: withoutManualUnits(
+            stop.return_dispatch_note!.dispatch_note_items,
+            manualOf(stop),
+            order.order_items,
+          ),
         })),
     });
     for (const stop of own_stops) {
@@ -624,19 +610,6 @@ export async function loadUndeliveredReturns(
       const by_manual = !own_note && !plan?.lines.length && manual_notes.length > 0;
       const open_manual = manual_notes.find(({ note }) => note.status !== 'accepted')?.note;
       const invoice = plan && order_invoices.find((row) => row.id === plan.invoice_id);
-      const items = ret.dispatch_note_items.map((item) => {
-        const order_item_id = orderLineOf(item, order.order_items);
-        const line = order.order_items.find((row) => row.id === order_item_id);
-        return {
-          order_item_id,
-          product_name: [line?.product_name ?? item.product.name, line?.variant_attributes]
-            .filter(Boolean)
-            .join(' · '),
-          quantity: Number(item.dispatched_quantity),
-        };
-      });
-      const { unnoted, open } = openOf(stop);
-      const has_replacement = replaced.has(ret.id);
       rows.push({
         id: ret.id,
         dispatch_number: ret.dispatch_number,
@@ -650,7 +623,17 @@ export async function loadUndeliveredReturns(
           dispatch_number: stop.dispatch_note.dispatch_number,
         },
         order_id: order.id,
-        items,
+        items: ret.dispatch_note_items.map((item) => {
+          const order_item_id = orderLineOf(item, order.order_items);
+          const line = order.order_items.find((row) => row.id === order_item_id);
+          return {
+            order_item_id,
+            product_name: [line?.product_name ?? item.product.name, line?.variant_attributes]
+              .filter(Boolean)
+              .join(' · '),
+            quantity: Number(item.dispatched_quantity),
+          };
+        }),
         decision: ret.return_resolution?.decision ?? null,
         debt_applied_amount: ret.return_resolution?.debt_applied_amount ?? null,
         credit_note: own_note,
@@ -683,24 +666,7 @@ export async function loadUndeliveredReturns(
             (note) =>
               covering.get(ret.id)?.has(note.id) && !['cancelled', 'voided'].includes(note.status),
           ),
-        replaced: has_replacement && open.every((item) => Number(item.dispatched_quantity) <= 0),
-        ...(has_replacement
-          ? {
-              replaced_items: items
-                .map((item, index) => ({
-                  ...item,
-                  quantity: units(
-                    Number(unnoted[index].dispatched_quantity) -
-                      Number(open[index].dispatched_quantity),
-                  ),
-                }))
-                .filter((item) => item.quantity > 0),
-            }
-          : {}),
-        open_items: items.map((item, index) => ({
-          ...item,
-          quantity: Number(open[index].dispatched_quantity),
-        })),
+        replaced: replaced.has(ret.id),
         proposal:
           plan?.lines.length && invoice
             ? {
@@ -937,6 +903,17 @@ async function readPlanInvoice(
   };
 }
 
+/** ¿Lo que volvió ya se le envió otra vez al cliente, sin cobrarlo? */
+export async function hasFreeReplacement(
+  db: Parameters<typeof replacedReturnIds>[0],
+  store_id: number,
+  ret: { id: number; uncollected: boolean },
+): Promise<boolean> {
+  // Lo no cobrado solo sale en una venta nueva, que se cobra y factura aparte.
+  if (ret.uncollected) return false;
+  return (await replacedReturnIds(db, store_id, [ret.id])).has(ret.id);
+}
+
 /**
  * Nota de una devolución de ruta (la suya o una hecha a mano que lleva parte) que
  * ya descuenta (o va a descontar) unidades de este reembolso. El reembolso cubre lo que la persona dijo que había vuelto por la
@@ -946,7 +923,7 @@ async function readPlanInvoice(
 export async function returnNoteOfRefund(
   prisma: Pick<
     Prisma.TransactionClient,
-    'dispatch_route_stops' | 'dispatch_notes' | 'orders' | 'order_items' | 'refunds'
+    'dispatch_route_stops' | 'orders' | 'order_items' | 'refunds'
   >,
   refund: {
     id: number;
@@ -991,9 +968,7 @@ export async function returnNoteOfRefund(
       return_dispatch_note: {
         select: {
           id: true,
-          store_id: true,
           dispatch_note_items: {
-            orderBy: { id: 'asc' },
             select: {
               sales_order_item_id: true,
               product_id: true,
@@ -1050,12 +1025,6 @@ export async function returnNoteOfRefund(
     }),
   ]);
 
-  // Lo repuesto no está en la nota de la devolución: lo tiene el cliente.
-  const own_stops = stops.filter((stop) => stop.return_dispatch_note!.return_resolution?.credit_note);
-  const replaced = own_stops.length
-    ? await replacedUnits(prisma, own_stops[0].return_dispatch_note!.store_id, own_stops)
-    : undefined;
-
   type LinkedNote = { id: number; invoice_number: string | null; status: string };
   /** Unidades que lleva cada nota, por línea de la orden. */
   const pools = stops.flatMap((stop) => {
@@ -1077,17 +1046,10 @@ export async function returnNoteOfRefund(
       (ret.return_manual_notes ?? []).flatMap((row) => readManualItems(row.items)),
     );
     const left = new Map<number | null, number>();
-    const unnoted = ret.dispatch_note_items.map((item) => ({
-      ...item,
-      dispatched_quantity: takeUnits(
-        by_manual,
-        orderLineOf(item, lines),
-        Number(item.dispatched_quantity),
-      ),
-    }));
-    for (const item of withoutReplaced(unnoted, replaced?.get(ret.id))) {
+    for (const item of ret.dispatch_note_items) {
       const id = orderLineOf(item, lines);
-      left.set(id, (left.get(id) ?? 0) + item.dispatched_quantity);
+      const quantity = takeUnits(by_manual, id, Number(item.dispatched_quantity));
+      left.set(id, (left.get(id) ?? 0) + quantity);
     }
     return [
       {
