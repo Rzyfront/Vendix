@@ -8986,10 +8986,12 @@ describe('PaymentsService.createOrUpdateOrderFromPos — servicio agendado en ve
     jest.spyOn(service, 'orderHasSerializedItems').mockResolvedValue(false);
     jest.spyOn(service, 'generateOrderNumber').mockResolvedValue('POS-900');
     jest.spyOn(service, 'buildPosOrderItem').mockImplementation(async (_tx: any, item: any) => ({
+      // Forma real para varias líneas (`connect`); la de una línea lee `product_id`.
+      ...(item.product_id ? { products: { connect: { id: item.product_id } } } : {}),
       product_id: item.product_id, product_variant_id: null, product_name: 'Servicio',
       quantity: 1, unit_price: 50000, total_price: 50000, tax_amount_item: 0,
     }));
-    service.taxesService = { loadProductTaxAssignments: jest.fn().mockResolvedValue(new Map()) };
+    service.taxes_service = { loadProductTaxAssignments: jest.fn().mockResolvedValue(new Map()) };
     jest.spyOn(service, 'calculatePosPromotionQuote').mockResolvedValue({
       total_discount: 0, order_promotions_snapshot: [], applied_promotions: [],
     });

@@ -59,8 +59,8 @@ describe('pos-order-lines.util (QUI-1396)', () => {
       expect(tx.order_item_taxes.createMany).toHaveBeenCalledWith({
         data: [
           { tax_name: 'IVA', order_item_id: 61 },
-          { tax_name: 'INC', order_item_id: 63 },
           { tax_name: 'IVA', order_item_id: 63 },
+          { tax_name: 'INC', order_item_id: 63 },
         ],
       });
       expect(tx.order_item_options.createMany).toHaveBeenCalledWith({

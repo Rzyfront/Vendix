@@ -123,7 +123,8 @@ export async function createPosOrderWithLines(tx: any, data: any): Promise<any> 
   }
 
   // El `create` anidado guarda la última línea primero, y así salen hoy en el
-  // recibo y en el detalle (van por id). Se conserva ese orden.
+  // recibo y en el detalle (van por id). Se conserva ese orden. Los
+  // impuestos y adiciones de cada línea sí van en su orden.
   const lines = [...sold].reverse();
   const { order_items: _lines, ...header } = data;
   const order = await tx.orders.create({
@@ -153,7 +154,7 @@ export async function createPosOrderWithLines(tx: any, data: any): Promise<any> 
   ).sort((a: { id: number }, b: { id: number }) => a.id - b.id);
 
   const taxes = lines.flatMap((line, index) =>
-    [...(line.order_item_taxes?.create ?? [])].reverse().map((tax: any) => ({
+    (line.order_item_taxes?.create ?? []).map((tax: any) => ({
       ...tax,
       order_item_id: created[index].id,
     })),
@@ -161,7 +162,7 @@ export async function createPosOrderWithLines(tx: any, data: any): Promise<any> 
   if (taxes.length > 0) await tx.order_item_taxes.createMany({ data: taxes });
 
   const options = lines.flatMap((line, index) =>
-    [...(line.order_item_options?.create ?? [])].reverse().map((option: any) => ({
+    (line.order_item_options?.create ?? []).map((option: any) => ({
       ...option,
       order_item_id: created[index].id,
     })),
