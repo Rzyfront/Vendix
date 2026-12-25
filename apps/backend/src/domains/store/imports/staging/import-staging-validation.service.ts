@@ -19,6 +19,7 @@ import {
   type ImportExistingHooks,
   type ImportMatchRow,
 } from '../match/import-existing.types';
+import type { CrmSegmentMembersImportTarget } from '../adapters/crm-segments/crm-segment-members.import-target';
 import type { InventoryAdjustmentsImportTarget } from '../adapters/inventory-adjustments.import-target';
 import { stockColumnMovement } from '../apply/import-apply.types';
 import { IMPORT_OUTCOME_CODES } from '../outcomes/import-row-outcomes.types';
@@ -110,9 +111,7 @@ type AsksLocation = Pick<InventoryAdjustmentsImportTarget, 'locationCard'>;
 const SEGMENT_TARGET = 'crm_segment_members';
 
 /** The segments target says which ones a table has to choose from. */
-interface AsksSegment {
-  segmentOptions(storeId: number, runId: number, table: Pick<StagingTableRecord, 'id'>): Promise<ImportDecisionOption[] | null>;
-}
+type AsksSegment = Pick<CrmSegmentMembersImportTarget, 'segmentOptions'>;
 
 const isInitialStockSheet = (table: Pick<StagingTableRecord, 'target_key' | 'movement'>): boolean =>
   table.target_key === STOCK_TARGET && table.movement === INITIAL_STOCK;
