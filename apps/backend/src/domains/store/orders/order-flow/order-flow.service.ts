@@ -279,8 +279,10 @@ import type { OrderEventSource } from '../order-history/order-history.types';
 import {
   prorateWithholdingLines,
   resolvePaymentReceivedSaleFields,
+  withRecognizedSale,
   type PaymentReceivedSaleFields,
 } from '../../payments/utils/payment-sale-share.util';
+import { resolveDispatchPaymentSale } from './utils/dispatch-payment-sale.util';
 import {
   chargedTipField,
   resolveChargedTips,
@@ -652,6 +654,32 @@ function returnedAbonoFilter(
 function kitchenReadyMark(status: string | null | undefined): { kitchen_ready?: true } {
   return status === 'ready' ? { kitchen_ready: true } : {};
 }
+
+/**
+ * Códigos de medio de pago de la planilla → tipo del catálogo de medios. La
+ * tarjeta en ruta se cobra con «Datáfono» (`voucher`); `card` es Stripe.
+ */
+const ROUTE_PAYMENT_METHOD_TYPES: Record<string, payment_methods_type_enum> = {
+  cash: 'cash',
+  transfer: 'bank_transfer',
+  card: 'voucher',
+};
+
+/** Lo que dejó registrado `applyDispatchCodPayment`. */
+export type DispatchCodPaymentResult =
+  | { payment_id: number; already_registered: true }
+  | {
+      payment_id: number;
+      already_registered: false;
+      order_id: number;
+      order_number: string;
+      /** Dinero aplicado a la orden. */
+      amount: number;
+      /** Retención del cliente aplicada a la orden. */
+      withheld: number;
+      /** Porción de la venta que asienta este recaudo (`null` = sin reparto). */
+      sale: PaymentReceivedSaleFields | null;
+    };
 
 @Injectable()
 export class OrderFlowService {
@@ -9664,10 +9692,10 @@ export class OrderFlowService {
     currency?: string;
     paymentMethod?: string;
     /**
-     * Customer withholding (retención sufrida) declared on the route stop.
-     * Only honored for credit-sale orders (payment_form '2'): it settles that
-     * much of the balance/installments/AR on top of the cash `amount`. COD
-     * ignores it (unchanged behavior).
+     * Customer withholding (retención sufrida) declared on the route stop. It
+     * settles that much of the balance on top of the money `amount`: a credit
+     * sale also lowers its installments/AR, and any other order keeps it in
+     * `payments.withheld_amount` (QUI-576), like the POS.
      */
     withholdingAmount?: number;
     withholdingBreakdown?: {
@@ -9691,7 +9719,12 @@ export class OrderFlowService {
      * pasarlo explícito.
      */
     source?: OrderEventSource;
-  }): Promise<void> {
+    /**
+     * Varias paradas guardadas juntas: las parciales que van después de esta.
+     * Lo que ellas devolvieron no cambia la venta que asienta este pago.
+     */
+    laterPartialStopIds?: number[];
+  }): Promise<DispatchCodPaymentResult | null> {
     // 1. Resolve the REAL COD order id from the dispatch note (store-scoped).
     const dispatchNote = await this.prisma.dispatch_notes.findFirst({
       where: { id: input.dispatchNoteId, store_id: input.storeId },
@@ -9704,7 +9737,7 @@ export class OrderFlowService {
       this.logger.debug(
         `[applyDispatchCodPayment] dispatch_note #${input.dispatchNoteId} has no order_id — NO-OP (${input.correlationKey})`,
       );
-      return;
+      return null;
     }
 
     // 2. Idempotency guard: bail if a payment for this correlation key exists.
@@ -9716,7 +9749,7 @@ export class OrderFlowService {
       this.logger.debug(
         `[applyDispatchCodPayment] Payment already registered for ${input.correlationKey} (payment #${existing.id}) — NO-OP`,
       );
-      return;
+      return { payment_id: existing.id, already_registered: true };
     }
 
     // 3. Load the COD order (scope merges orders.store_id via direct field).
@@ -9737,7 +9770,7 @@ export class OrderFlowService {
       this.logger.warn(
         `[applyDispatchCodPayment] COD order #${orderId} not found in store #${input.storeId} — skipped (${input.correlationKey})`,
       );
-      return;
+      return null;
     }
     // Cuenta dividida: el recaudo de despacho no cobra la orden principal.
     assertNoActiveFinancialSplit(order);
@@ -9752,9 +9785,15 @@ export class OrderFlowService {
       this.logger.debug(
         `[applyDispatchCodPayment] credit order #${order.id} outside a route collection — NO-OP (${input.correlationKey})`,
       );
-      return;
+      return null;
     }
-    if (!isCreditSale && !(input.amount > 0)) return;
+    if (
+      !isCreditSale &&
+      !(input.amount > 0) &&
+      !(input.stopId != null && Number(input.withholdingAmount) > 0)
+    ) {
+      return null;
+    }
 
     // 4. Record the payment row + decrement the balance, mirroring
     //    registerCreditPayment. payments has no store_id column (scoped via the
@@ -9810,32 +9849,83 @@ export class OrderFlowService {
         newRemaining = Math.max(remaining - applied - withholdingApplied, 0);
         if (!(applied > 0) && !(withholdingApplied > 0)) return null;
       } else {
-        applied = Math.min(input.amount, Math.max(remaining, 0));
-        newRemaining = Math.max(remaining - input.amount, 0);
+        // La retención que practicó el cliente también salda la orden: sin
+        // ella quedaba debiendo para siempre lo que ya había retenido.
+        withholdingApplied =
+          input.stopId != null
+            ? Math.min(
+                Math.max(Number(input.withholdingAmount || 0), 0),
+                Math.max(remaining, 0),
+              )
+            : 0;
+        const owed = Math.round((remaining - withholdingApplied) * 100) / 100;
+        applied = Math.min(input.amount, Math.max(owed, 0));
+        newRemaining = Math.max(owed - input.amount, 0);
       }
       const newTotalPaid = Number(locked.total_paid) + applied;
+      // `withheld_amount` es de los pagos de contado; el crédito lleva su
+      // retención en la cartera.
+      const withheld = isCreditSale ? 0 : withholdingApplied;
+      const gatewayResponse = {
+        payment_type:
+          input.stopId != null ? 'dispatch_route' : 'dispatch_note',
+        dispatch_note_id: input.dispatchNoteId,
+        stop_id: input.stopId ?? null,
+        payment_method: paymentMethod,
+        collected_amount: input.amount,
+      };
+      const storePaymentMethodId =
+        input.stopId != null
+          ? await this.resolveRoutePaymentMethodId(
+              tx,
+              input.storeId,
+              paymentMethod,
+            )
+          : null;
 
       const payment = await tx.payments.create({
         data: {
           order_id: order.id,
           customer_id: order.customer_id ?? undefined,
           amount: applied,
+          ...(withheld > 0 ? { withheld_amount: withheld } : {}),
+          ...(storePaymentMethodId != null
+            ? { store_payment_method_id: storePaymentMethodId }
+            : {}),
           currency: input.currency ?? order.currency ?? 'COP',
           state: 'succeeded',
           gateway_reference: input.correlationKey,
           collected_by_user_id:
             input.collectedByUserId ?? input.cashUserId ?? null,
           paid_at: new Date(),
-          gateway_response: {
-            payment_type:
-              input.stopId != null ? 'dispatch_route' : 'dispatch_note',
-            dispatch_note_id: input.dispatchNoteId,
-            stop_id: input.stopId ?? null,
-            payment_method: paymentMethod,
-            collected_amount: input.amount,
-          },
+          gateway_response: gatewayResponse,
         },
       });
+
+      // Qué parte de la venta (base, impuesto, flete, descuento) asienta este
+      // recaudo; se guarda en el pago, como en el POS, para que otro cobro o
+      // una devolución la descuenten tal cual.
+      let sale: PaymentReceivedSaleFields | null = null;
+      if (input.stopId != null && !isCreditSale) {
+        try {
+          sale = await resolveDispatchPaymentSale(tx, {
+            order_id: order.id,
+            payment_id: payment.id,
+            settled: Math.round((applied + withheld) * 100) / 100,
+            later_partial_stop_ids: input.laterPartialStopIds,
+          });
+        } catch (error) {
+          this.logger.warn(
+            `[applyDispatchCodPayment] order #${order.id}: no se pudo repartir la venta del recaudo (${input.correlationKey}): ${(error as Error).message}`,
+          );
+        }
+        if (sale) {
+          await tx.payments.update({
+            where: { id: payment.id },
+            data: { gateway_response: withRecognizedSale(gatewayResponse, sale) },
+          });
+        }
+      }
 
       await tx.orders.updateMany({
         where: { id: order.id, store_id: input.storeId },
@@ -9879,15 +9969,15 @@ export class OrderFlowService {
           stop_id: input.stopId ?? null,
         },
       });
-      return { paymentId: payment.id, applied, withholdingApplied, newRemaining };
+      return { paymentId: payment.id, applied, withholdingApplied, newRemaining, sale };
     });
     if (!settled) {
       this.logger.debug(
         `[applyDispatchCodPayment] nothing left to settle for ${input.correlationKey} — NO-OP`,
       );
-      return;
+      return null;
     }
-    const { applied, withholdingApplied, newRemaining } = settled;
+    const { applied, withholdingApplied, newRemaining, sale } = settled;
 
     // Post-commit: the AR listener applies the payment to the order's
     // receivable (same event `registerCreditPayment` emits). Idempotent per
@@ -9939,6 +10029,39 @@ export class OrderFlowService {
         Math.round(newRemaining * 100) / 100
       }`,
     );
+    return {
+      payment_id: settled.paymentId,
+      already_registered: false,
+      order_id: order.id,
+      order_number: order.order_number,
+      amount: applied,
+      withheld: withholdingApplied,
+      sale,
+    };
+  }
+
+  /**
+   * Medio de pago de la tienda que corresponde al código de la parada
+   * (`cash`/`transfer`/`card`), para que el recaudo salga en los reportes por
+   * medio de pago. Sin coincidencia queda sin asignar, como siempre.
+   */
+  private async resolveRoutePaymentMethodId(
+    tx: Prisma.TransactionClient,
+    storeId: number,
+    code: string,
+  ): Promise<number | null> {
+    const type = ROUTE_PAYMENT_METHOD_TYPES[code];
+    if (!type || !tx.store_payment_methods) return null;
+    const method = await tx.store_payment_methods.findFirst({
+      where: {
+        store_id: storeId,
+        state: 'enabled',
+        system_payment_method: { type, processing_mode: { not: 'ON_DELIVERY' } },
+      },
+      orderBy: { id: 'asc' },
+      select: { id: true },
+    });
+    return method?.id ?? null;
   }
 
   /**

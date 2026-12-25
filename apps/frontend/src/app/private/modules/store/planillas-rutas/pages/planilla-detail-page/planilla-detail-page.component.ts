@@ -299,6 +299,12 @@ type StopCollectionState = 'prepaid' | 'collected' | 'pending_cod' | 'pending_ca
                 </div>
               }
 
+              @if (r.notes) {
+                <p class="mt-3 text-sm text-text-primary whitespace-pre-line break-words" data-testid="route_notes">
+                  <span class="text-text-secondary">Notas:</span> {{ r.notes }}
+                </p>
+              }
+
               <p class="mt-3 text-sm text-text-secondary">
                 {{ settlementCashLabel() }}
               </p>
@@ -396,6 +402,7 @@ type StopCollectionState = 'prepaid' | 'collected' | 'pending_cod' | 'pending_ca
     @if (releaseStop()) {
       <app-stop-release-modal
         [stop]="releaseStop()!"
+        [busy]="actionLoading()"
         (close)="releaseStop.set(null)"
         (submitted)="onRelease($event)"
       ></app-stop-release-modal>
@@ -1493,7 +1500,9 @@ export class PlanillaDetailPageComponent {
           ) {
             // Already settled elsewhere / double submit: refresh, not an error.
             this.settleStop.set(null);
-            this.toast.info('La parada ya estaba liquidada');
+            this.toast.info(
+              /^La planilla ya se/.test(msg) ? msg : 'La parada ya estaba liquidada',
+            );
             this.load();
             return;
           }

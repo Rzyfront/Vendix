@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import { computeCashCollected } from '../../analytics/analytics-metrics.contract';
 import type { QuickCloseAction } from '../dto/quick-close.dto';
+import { stopPaymentLines, type StopPaymentBreakdown } from './stop-payment-breakdown';
 
 /**
  * QUI-1376 — pure rules of the quick close (no Prisma, no writes). The settle
@@ -92,16 +93,15 @@ export function nextOrderBalance(
     /** Value written off because it was not delivered (already capped). */
     written_off: number;
     collected: number;
+    /** What the customer withheld settles the order too, cash or credit sale. */
     withholding: number;
-    /** Only a credit sale applies the withholding to the balance. */
-    is_credit: boolean;
   },
 ): number {
   const cents =
     toCents(balance) -
     toCents(settle.written_off) -
     toCents(settle.collected) -
-    (settle.is_credit ? toCents(settle.withholding) : 0);
+    toCents(settle.withholding);
   return fromCents(Math.max(cents, 0));
 }
 
@@ -209,6 +209,8 @@ export interface QuickCloseRow {
   max_collected: number;
   withholding_amount: number;
   payment_method: string;
+  /** Collected with several methods in the detailed path (`mixed`). */
+  payment_breakdown?: StopPaymentBreakdown;
   is_prepaid: boolean;
   is_installments: boolean;
   needs_withholding: boolean;
@@ -254,11 +256,13 @@ export function summarizeQuickClose(rows: QuickCloseRow[]): QuickCloseSummary {
 
   const methods = new Map<string, { cents: number; stops: number }>();
   for (const row of rows.filter(isCollectable)) {
-    if (toCents(row.collected_amount) <= 0) continue;
-    const cur = methods.get(row.payment_method) ?? { cents: 0, stops: 0 };
-    cur.cents += toCents(row.collected_amount);
-    cur.stops += 1;
-    methods.set(row.payment_method, cur);
+    for (const line of stopPaymentLines(row)) {
+      const method = line.method ?? row.payment_method;
+      const cur = methods.get(method) ?? { cents: 0, stops: 0 };
+      cur.cents += toCents(line.amount);
+      cur.stops += 1;
+      methods.set(method, cur);
+    }
   }
 
   return {
@@ -285,6 +289,7 @@ export function summarizeQuickClose(rows: QuickCloseRow[]): QuickCloseSummary {
             is_prepaid: false,
             payment_method: r.payment_method,
             collected_amount: r.collected_amount,
+            payment_breakdown: r.payment_breakdown,
           })),
         ),
       ),

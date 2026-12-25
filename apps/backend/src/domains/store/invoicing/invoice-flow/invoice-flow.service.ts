@@ -63,6 +63,11 @@ import {
   assertDraftLinesStillSold,
   billsOrderLines,
 } from '../utils/order-refunded-lines.util';
+import {
+  ORDER_ROUTE_RETURNS,
+  undeliveredValue,
+  type OrderRouteReturns,
+} from '../../dispatch-routes/utils/route-returned-units.util';
 import { VOID_REFUND_STATES } from '../utils/order-kept-lines.util';
 import { InvoiceRetryQueueService } from '../services/invoice-retry-queue.service';
 import { FiscalTransmissionLedgerService } from '../services/fiscal-transmission-ledger.service';
@@ -1299,6 +1304,7 @@ export class InvoiceFlowService {
       select: {
         grand_total: true,
         payment_form: true,
+        dispatch_notes: ORDER_ROUTE_RETURNS,
         payments: {
           select: {
             state: true,
@@ -6366,6 +6372,9 @@ export const UNITLESS_REFUNDS = {
  * devuelto por unidades ya no se factura (`keepUnrefundedOrderUnits`). Lo
  * devuelto sin decir qué unidades (pasarela) sí es saldo, porque la orden sigue
  * completa. Solo cuenta si el llamador cargó `refunds: UNITLESS_REFUNDS`.
+ *
+ * QUI-1376 — lo que una ruta no entregó ni cobró tampoco se debe ni se factura.
+ * Solo cuenta si el llamador cargó `dispatch_notes: ORDER_ROUTE_RETURNS`.
  */
 export function computeOrderUnpaidBalance(order: {
   grand_total?: Prisma.Decimal | number | string | null;
@@ -6374,7 +6383,7 @@ export function computeOrderUnpaidBalance(order: {
     amount: Prisma.Decimal | number | string;
     refunds?: ReadonlyArray<{ amount: Prisma.Decimal | number | string }> | null;
   }> | null;
-}): { settled: Prisma.Decimal; remaining: Prisma.Decimal } {
+} & OrderRouteReturns): { settled: Prisma.Decimal; remaining: Prisma.Decimal } {
   const settled = (order.payments ?? []).reduce(
     (sum, payment) =>
       ['succeeded', 'captured'].includes(String(payment.state))
@@ -6388,6 +6397,8 @@ export function computeOrderUnpaidBalance(order: {
           : sum,
     new Prisma.Decimal(0),
   );
-  const remaining = new Prisma.Decimal(order.grand_total ?? 0).minus(settled);
+  const remaining = new Prisma.Decimal(order.grand_total ?? 0)
+    .minus(undeliveredValue(order))
+    .minus(settled);
   return { settled, remaining };
 }

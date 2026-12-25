@@ -7,8 +7,10 @@
 ## Liquidar parada (`cash-settlement.service.ts`)
 
 Desde 2026-10-14 el recaudo en ruta NO exige caja: `settleStop` no escribe `cash_register_movements` ni llama `assertSessionForSales` (`recordCashMovement` está `@deprecated`). Orden:
-1. `emitPaymentReceived` si `collected_amount + anticipo_amount > 0` y no prepagada: `payment.received` con `source_type='dispatch_route'`, `source_id=route_id`, `stop_id`, `order_id=sales_order_id` (puede ser null), `payment_id: null`, `withholding_breakdown` `[{code, amount}]`, montos completos.
-2. `emitRefundCompleted` si `change_amount > 0`: con `sales_order_id`, inserta `refunds` (`state='completed'`, `refund_method='cash_on_route'`); siempre emite `refund.completed` (`source_type='dispatch_route_change'`, `source_id=stop_id`).
+1. `RouteFlowService.registerAndAnnounceCollection` si `collected_amount + anticipo_amount > 0` y no prepagada: registra el pago con `OrderFlowService.applyDispatchCodPayment` (llave `dispatch_route_stop:{stop}`; con recaudo combinado, `…:{medio}` desde el segundo) y luego `emitPaymentReceived`: `payment.received` con `source_type='dispatch_route'`, `source_id=route_id`, `stop_id`, `order_id: null`, el `payment_id` real, `order_number`, `withholding_breakdown` `[{code, amount}]` y la venta repartida en base, impuesto, envío y descuento (`resolveDispatchPaymentSale`). El asiento y la comisión se atan a `payment_id` y usan lo que saldó la orden. Al liquidar, el saldo se revisa otra vez con la orden bloqueada: si alguien pagó antes → `DISPATCH_ROUTE_COLLECTION_MISMATCH`.
+2. Si el registro falla, el evento sale con `payment_id: null` y `PaymentFromDispatchRouteListener` lo reintenta (idempotente por la misma llave).
+3. `change_amount` (vueltas) es informativo: lo recaudado ya viene neto. No crea `refunds` ni emite `refund.completed`.
+4. `emitWithholding` guarda la retención con su `order_id`, sobre lo entregado.
 
 ## Cerrar contra caja
 
@@ -58,7 +60,7 @@ Nunca deriva `partial` (el operador lo elige y envía `partial_items` + `partial
 
 - Lista (`components/planillas-list`): cards en `<md`, tabla en `>=md`.
 - Detalle (`pages/planilla-detail-page`): cards por parada (verde entregada, rojo liberada/rechazada; `partial` histórico verde), botones grandes Liquidar/Liberar.
-- Wizard, modales settle/release/close (bottom-sheet móvil; el de cierre calcula la diferencia en vivo), visor PDF (blob + `URL.createObjectURL`), mapa, monitor, stats.
+- Wizard, modales settle/release/close (bottom-sheet móvil; el de cierre calcula la diferencia en vivo contra el efectivo y pide motivo si no cuadra), visor PDF (blob + `URL.createObjectURL`), mapa, monitor, stats.
 - Sidebar ("Rutas") → `orders_dispatch_routes` en `menu-filter.service.ts`.
 
 ## Backend

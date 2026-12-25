@@ -225,6 +225,7 @@ const STOP_PAYMENT_METHOD_LABELS: Readonly<Record<string, string>> = {
   transfer: 'Transferencia',
   card: 'Tarjeta',
   credit: 'Crédito',
+  mixed: 'Combinado',
 };
 
 /**
@@ -350,6 +351,7 @@ export interface WithholdingBreakdown {
 export interface DispatchAggStopRow extends StopPickInput {
   is_prepaid: boolean;
   payment_method: string | null;
+  payment_breakdown?: unknown;
   collected_amount: unknown;
   anticipo_amount: unknown;
   withholding_amount: unknown;
@@ -380,6 +382,7 @@ export interface DispatchNoteAggRow {
   stop_status: string;
   is_prepaid: boolean;
   payment_method: string | null;
+  payment_breakdown?: unknown;
   collected_amount: number;
   anticipo_amount: number;
   withholding_amount: number;
@@ -921,6 +924,7 @@ export class DispatchAnalyticsService {
         stop_status: stop.status,
         is_prepaid: stop.is_prepaid,
         payment_method: stop.payment_method,
+        payment_breakdown: stop.payment_breakdown ?? null,
         collected_amount: toNumber(stop.collected_amount),
         anticipo_amount: toNumber(stop.anticipo_amount),
         withholding_amount: toNumber(stop.withholding_amount),
@@ -1125,6 +1129,7 @@ export class DispatchAnalyticsService {
           s.status,
           s.is_prepaid,
           s.payment_method,
+          s.payment_breakdown,
           s.collected_amount,
           s.anticipo_amount,
           s.withholding_amount,
@@ -1160,8 +1165,13 @@ export class DispatchAnalyticsService {
         COUNT(*) FILTER (WHERE status IN ('delivered','partial')) AS delivered,
         COUNT(*) FILTER (WHERE status = 'rejected') AS rejected,
         COUNT(*) FILTER (WHERE status = 'released') AS released,
-        COALESCE(SUM(CASE WHEN NOT is_prepaid AND (payment_method IS NULL OR payment_method = 'cash')
-          THEN collected_amount + anticipo_amount ELSE 0 END), 0) AS cash_collected,
+        COALESCE(SUM(CASE
+          WHEN is_prepaid THEN 0
+          WHEN jsonb_typeof(payment_breakdown) = 'object'
+            THEN COALESCE((payment_breakdown->>'cash')::numeric, 0)
+          WHEN payment_method IS NULL OR payment_method = 'cash'
+            THEN collected_amount + anticipo_amount
+          ELSE 0 END), 0) AS cash_collected,
         COALESCE(SUM(CASE WHEN status IN ('delivered','partial')
           THEN collected_amount + anticipo_amount + withholding_amount +
             (CASE WHEN is_prepaid THEN grand_total ELSE 0 END)
@@ -1339,6 +1349,7 @@ export class DispatchAnalyticsService {
             status: true,
             is_prepaid: true,
             payment_method: true,
+            payment_breakdown: true,
             collected_amount: true,
             anticipo_amount: true,
             withholding_amount: true,
@@ -1368,6 +1379,7 @@ export class DispatchAnalyticsService {
       const cashInputs: DispatchCashStopInput[] = r.stops.map((s: any) => ({
         is_prepaid: s.is_prepaid,
         payment_method: s.payment_method,
+        payment_breakdown: s.payment_breakdown,
         collected_amount: toNumber(s.collected_amount),
         anticipo_amount: toNumber(s.anticipo_amount),
       }));
@@ -1600,6 +1612,7 @@ function toCashInput(r: DispatchNoteAggRow): DispatchCashStopInput {
   return {
     is_prepaid: r.is_prepaid,
     payment_method: r.payment_method,
+    payment_breakdown: r.payment_breakdown,
     collected_amount: r.collected_amount,
     anticipo_amount: r.anticipo_amount,
   };

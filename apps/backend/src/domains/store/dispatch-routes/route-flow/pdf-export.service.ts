@@ -1086,6 +1086,11 @@ export class PdfExportService {
       y += line_h;
     }
     doc.y = y + this.sz(L, 10);
+    // Las notas de una ruta cerrada llevan el motivo de la diferencia (QUI-1376).
+    if (this.isClosedRoute(route) && route.notes?.trim()) {
+      doc.text(`Notas: ${route.notes.trim()}`, L.margin, doc.y, { width: L.content });
+      doc.moveDown(0.4);
+    }
     this.hr(doc, L);
   }
 

@@ -1054,6 +1054,11 @@ jobs:
           src/domains/store/dispatch-routes/route-flow/route-sheet-scanner.service.spec.ts
           src/domains/store/dispatch-routes/route-flow/route-flow.service.spec.ts
           src/domains/store/dispatch-routes/route-flow/route-flow.partial-delivery.spec.ts
+          src/domains/store/dispatch-routes/route-flow/cash-settlement.service.spec.ts
+          src/domains/store/dispatch-routes/utils/route-returned-units.util.spec.ts
+          src/domains/store/commissions/services/commission-events.listener.spec.ts
+          src/domains/store/dispatch-notes/dispatch-notes-create-from-order.spec.ts
+          src/domains/store/dispatch-notes/listeners/dispatch-note-events.listener.spec.ts
           src/domains/store/dispatch-routes/route-flow/route-flow.controller.quick-close.spec.ts
           src/domains/store/dispatch-routes/utils/quick-close.util.spec.ts
           src/domains/store/dispatch-notes/dispatch-notes.receipt-scan.ingest.spec.ts
@@ -1187,6 +1192,14 @@ jobs:
         run: >-
           npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
           src/domains/store/attendance/attendance.postgres.integration.spec.ts
+      # QUI-1376: el cierre parada por parada deja orden, bodega, seriales y caja
+      # iguales a lo entregado; solo la base real muestra bloqueos y duplicados.
+      - name: Jest — cierre detallado de ruta contra Postgres
+        working-directory: apps/backend
+        run: >-
+          npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
+          src/domains/store/dispatch-routes/route-flow/detailed-close.postgres.integration.spec.ts
+
       # QUI-1380: código de un solo uso, un celular por persona, tope con envíos
       # simultáneos y avisos sin repetir; Meta es un doble, no sale ningún mensaje.
       - name: Jest — WhatsApp propio de Vendix contra Postgres
@@ -2003,6 +2016,9 @@ jobs:
           --include='**/dispatch-notes/utils/active-route-stop.util.spec.ts'
           --include='**/planillas-rutas/components/route-sheet-scanner-modal/route-sheet-scanner-modal.component.spec.ts'
           --include='**/planillas-rutas/components/stop-settle-modal/stop-settle-modal.component.spec.ts'
+          --include='**/planillas-rutas/components/partial-delivery-editor/partial-delivery-editor.component.spec.ts'
+          --include='**/planillas-rutas/components/planilla-close-modal/planilla-close-modal.component.spec.ts'
+          --include='**/planillas-rutas/components/stop-release-modal/stop-release-modal.component.spec.ts'
           --include='**/planillas-rutas/components/planilla-quick-close/planilla-quick-close.component.spec.ts'
           --include='**/planillas-rutas/pages/planilla-detail-page/planilla-detail-page.not-found.spec.ts'
           --include='**/reports/config/report-industries.spec.ts'

@@ -1,0 +1,619 @@
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { RequestContextService } from '@common/context/request-context.service';
+import { OperatingScopeService } from '@common/services/operating-scope.service';
+import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import {
+  assertDisposableDatabase,
+  describeDestructiveE2E,
+} from '../../../../testing/destructive-e2e.guard';
+import { DispatchNoteFlowService } from '../../dispatch-notes/dispatch-note-flow/dispatch-note-flow.service';
+import { DispatchNoteEventsListener } from '../../dispatch-notes/listeners/dispatch-note-events.listener';
+import { DispatchNumberGenerator } from '../../dispatch-notes/utils/dispatch-number-generator';
+import { InventorySerialNumbersService } from '../../inventory/serial-numbers/inventory-serial-numbers.service';
+import { CostingMethodResolverService } from '../../inventory/shared/services/costing-method-resolver.service';
+import { CostingService } from '../../inventory/shared/services/costing.service';
+import { OrderStockCommitService } from '../../inventory/shared/services/order-stock-commit.service';
+import { SellableStockAllocator } from '../../inventory/shared/services/sellable-stock-allocator.service';
+import { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
+import { StockValidatorService } from '../../inventory/shared/services/stock-validator.service';
+import { InventoryTransactionsService } from '../../inventory/transactions/inventory-transactions.service';
+import { PaymentFromDispatchRouteListener } from '../../orders/order-flow/listeners/payment-from-dispatch-route.listener';
+import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
+import { RefundCalculationService } from '../../orders/order-flow/services/refund-calculation.service';
+import { RefundFlowService } from '../../orders/order-flow/services/refund-flow.service';
+import { InvoicingService } from '../../invoicing/invoicing.service';
+import { OrderHistoryService } from '../../orders/order-history/order-history.service';
+import { CashSettlementService } from './cash-settlement.service';
+import { RouteFlowService } from './route-flow.service';
+
+/**
+ * QUI-1376 — como encargado de despacho, quiero que al liquidar y cerrar una
+ * ruta la orden, la bodega y la caja queden iguales a lo entregado y cobrado.
+ */
+describeDestructiveE2E('Cierre detallado de ruta contra Postgres real (QUI-1376)', () => {
+  jest.setTimeout(60_000);
+  const prisma = new StorePrismaService();
+  const globalPrisma = new GlobalPrismaService();
+  const db = prisma.withoutScope();
+  const run = Date.now();
+  let organization_id: number;
+  let user_id: number;
+  let customer_id: number;
+  let sequence = 0;
+
+  const events = new EventEmitter2();
+  /** Avisos en curso: liquidar no los espera, la prueba sí. */
+  let running: Promise<unknown>[] = [];
+  const on = (name: string, handler: (payload: any) => Promise<unknown>) =>
+    events.on(name, (payload: any) => {
+      const work = handler(payload);
+      running.push(work);
+      return work;
+    });
+  const drain = async () => {
+    while (running.length > 0) await Promise.all(running.splice(0));
+  };
+
+  const scope = new OperatingScopeService(prisma);
+  const serials = new InventorySerialNumbersService(prisma);
+  const stock = new StockLevelManager(
+    prisma,
+    new InventoryTransactionsService(prisma),
+    { emit: jest.fn() } as any,
+    scope,
+    new CostingService(prisma, globalPrisma, scope),
+    new CostingMethodResolverService(globalPrisma),
+  );
+  const allocator = new SellableStockAllocator(prisma);
+  const validator = new StockValidatorService(prisma, stock, allocator);
+  const commit = new OrderStockCommitService(
+    prisma,
+    stock,
+    allocator,
+    { isSerialized: async () => false } as any,
+    {} as any,
+    undefined,
+    validator,
+  );
+  const runner = {
+    runInStoreContext: (_id: number, fn: () => Promise<unknown>) => fn(),
+  } as any;
+  const session = { assertSessionForSales: async () => undefined } as any;
+  const orderFlow = new OrderFlowService(
+    prisma,
+    events,
+    { getSettings: async () => ({}) } as any,
+    session,
+    {} as any,
+    stock,
+    {} as any,
+    commit,
+    { log: async () => undefined, logCustom: async () => undefined } as any,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    new OrderHistoryService(prisma),
+    validator,
+    allocator,
+  );
+  const routes = new RouteFlowService(
+    prisma,
+    events,
+    new CashSettlementService(prisma, events, session),
+    {} as any,
+    orderFlow,
+    new DispatchNoteFlowService(prisma, events, {} as any, {} as any, orderFlow),
+    new DispatchNumberGenerator(prisma),
+  );
+  const payments = new PaymentFromDispatchRouteListener(orderFlow, runner);
+  const notes = new DispatchNoteEventsListener(
+    prisma, stock, commit, serials, events, undefined, orderFlow, runner, validator,
+  );
+  on('payment.received', (e) => payments.handlePaymentReceived(e));
+  on('dispatch_note.delivered', (e) => notes.handleDelivered(e));
+  on('dispatch_note.received', (e) => notes.handleReceived(e));
+
+  const refunds = new RefundFlowService(
+    prisma,
+    events,
+    new RefundCalculationService(prisma),
+    stock,
+    {} as any,
+    session,
+    { recordRefundMovement: async () => ({ status: 'recorded' }) } as any,
+    { isSerialized: async () => false } as any,
+    serials,
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any,
+  );
+  let accounting_entity_id: number;
+  const invoicing = new InvoicingService(
+    prisma,
+    {} as any,
+    { emit: jest.fn() } as any,
+    { resolveAccountingEntityForFiscal: async () => ({ id: accounting_entity_id }) } as any,
+    {} as any,
+    {} as any,
+    { assertAreaActive: async () => undefined } as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any,
+  );
+
+  type Trip = Awaited<ReturnType<typeof openRoute>>;
+
+  const asStaff = <T>(store_id: number, fn: () => Promise<T>): Promise<T> =>
+    RequestContextService.runIsolated(
+      {
+        store_id,
+        organization_id,
+        user_id,
+        is_super_admin: false,
+        is_owner: true,
+        permissions: [],
+      } as never,
+      fn,
+    );
+
+  /** Tienda propia con la caja abierta y una ruta en la calle: 5 × 1.000. */
+  async function openRoute(options: { box_units?: number; serials?: number; paid?: boolean } = {}) {
+    sequence += 1;
+    const tag = `d${run}-${sequence}`;
+    const store = await db.stores.create({
+      data: { name: tag, slug: tag, organization_id, store_settings: { create: { settings: {} } } },
+    });
+    const location = await db.inventory_locations.create({
+      data: { organization_id, store_id: store.id, name: 'Principal', code: tag, is_default: true },
+    });
+    await db.stores.update({
+      where: { id: store.id },
+      data: { default_location_id: location.id },
+    });
+    const product = await db.products.create({
+      data: {
+        store_id: store.id,
+        name: 'Producto',
+        slug: tag,
+        base_price: 1000,
+        cost_price: 600,
+        track_inventory: true,
+        stock_quantity: 1000,
+        stock_levels: {
+          create: { location_id: location.id, quantity_on_hand: 1000, quantity_available: 1000 },
+        },
+      },
+    });
+    const register = await db.cash_registers.create({
+      data: { store_id: store.id, name: 'Caja', code: tag },
+    });
+    const cash = await db.cash_register_sessions.create({
+      data: { cash_register_id: register.id, store_id: store.id, opened_by: user_id, opening_amount: 0 },
+    });
+    const units = 5 * (options.box_units ?? 1);
+    const order = await db.orders.create({
+      data: {
+        store_id: store.id,
+        order_number: tag,
+        customer_id,
+        state: 'shipped',
+        channel: 'pos',
+        delivery_type: 'home_delivery',
+        subtotal_amount: 5000,
+        grand_total: 5000,
+        remaining_balance: options.paid ? 0 : 5000,
+        total_paid: options.paid ? 5000 : 0,
+        ...(options.paid
+          ? { payments: { create: { amount: 5000, state: 'succeeded', currency: 'COP' } } }
+          : {}),
+        order_items: {
+          create: {
+            product_id: product.id,
+            product_name: 'Producto',
+            quantity: 5,
+            unit_price: 1000,
+            total_price: 5000,
+            ...(options.box_units ? { stock_units_consumed: units } : {}),
+          },
+        },
+      },
+      include: { order_items: true },
+    });
+    await asStaff(store.id, () =>
+      stock.reserveStock(
+        product.id, undefined, location.id, units, 'order', order.id, user_id, false,
+      ),
+    );
+    const note = await db.dispatch_notes.create({
+      data: {
+        store_id: store.id,
+        dispatch_number: tag,
+        status: 'confirmed',
+        customer_id,
+        customer_name: 'Cliente',
+        order_id: order.id,
+        dispatch_location_id: location.id,
+        needs_collection: true,
+        subtotal_amount: 5000,
+        grand_total: 5000,
+        dispatch_note_items: {
+          create: {
+            product_id: product.id,
+            location_id: location.id,
+            ordered_quantity: 5,
+            dispatched_quantity: 5,
+            unit_price: 1000,
+            total_price: 5000,
+            sales_order_item_id: order.order_items[0].id,
+          },
+        },
+      },
+      include: { dispatch_note_items: true },
+    });
+    const line_id = note.dispatch_note_items[0].id;
+    const serial_ids: number[] = [];
+    for (let n = 0; n < (options.serials ?? 0); n++) {
+      const serial = await db.inventory_serial_numbers.create({
+        data: {
+          product_id: product.id,
+          serial_number: `${tag}-${n}`,
+          status: 'reserved',
+          location_id: location.id,
+        },
+      });
+      serial_ids.push(serial.id);
+      await db.sales_document_serials.create({
+        data: {
+          serial_number_id: serial.id,
+          document_item_type: 'dispatch_note_item',
+          document_item_id: line_id,
+        },
+      });
+    }
+    const route = await db.dispatch_routes.create({
+      data: {
+        store_id: store.id,
+        route_number: tag,
+        status: 'dispatched',
+        planned_date: new Date('2026-12-24'),
+        driver_user_id: user_id,
+      },
+    });
+    const stop = await db.dispatch_route_stops.create({
+      data: { route_id: route.id, dispatch_note_id: note.id, stop_sequence: 1 },
+    });
+    return {
+      store_id: store.id,
+      route_id: route.id,
+      stop_id: stop.id,
+      order_id: order.id,
+      order_item_id: order.order_items[0].id,
+      product_id: product.id,
+      session_id: cash.id,
+      line_id,
+      serial_ids,
+    };
+  }
+
+  const settle = (trip: Trip, dto: object) =>
+    asStaff(trip.store_id, () =>
+      routes.settleStop(trip.route_id, trip.stop_id, { change_amount: 0, ...dto } as any),
+    );
+  const close = async (trip: Trip, declared_cash: number) => {
+    await drain();
+    await asStaff(trip.store_id, () =>
+      routes.close(trip.route_id, { declared_cash, cash_register_session_id: trip.session_id }),
+    );
+    await drain();
+  };
+  /** 2 de 5 unidades vuelven y solo se cobra lo entregado (3.000). */
+  const partial = (trip: Trip, line: object = {}) => ({
+    result: 'partial',
+    partial_collection_mode: 'delivered_only',
+    partial_items: [
+      {
+        dispatch_note_item_id: trip.line_id,
+        undelivered_quantity: 2,
+        reason: 'rejected_by_customer',
+        disposition: 'restock',
+        ...line,
+      },
+    ],
+    collected_amount: 3000,
+    payment_method: 'cash',
+  });
+
+  const outcome = async (trip: Trip) => {
+    const order = await db.orders.findUniqueOrThrow({
+      where: { id: trip.order_id },
+      include: { payments: { orderBy: { id: 'asc' } } },
+    });
+    const level = await db.stock_levels.findFirstOrThrow({
+      where: { product_id: trip.product_id },
+    });
+    const route = await db.dispatch_routes.findUniqueOrThrow({ where: { id: trip.route_id } });
+    const moves = await db.cash_register_movements.findMany({
+      where: { store_id: trip.store_id, type: 'sale' },
+      orderBy: { id: 'asc' },
+    });
+    return {
+      order: order.state,
+      debt: Number(order.remaining_balance),
+      payments: order.payments.map((p) => [Number(p.amount), Number(p.withheld_amount ?? 0)]),
+      on_hand: Number(level.quantity_on_hand),
+      reserved: Number(level.quantity_reserved),
+      cash: moves.map((m) => [m.payment_method, Number(m.amount)]),
+      variance: route.cash_variance == null ? null : Number(route.cash_variance),
+    };
+  };
+  const returns = (trip: Trip) =>
+    db.dispatch_notes.findMany({
+      where: { store_id: trip.store_id, subtype: 'customer_return' },
+    });
+
+  beforeAll(async () => {
+    assertDisposableDatabase();
+    const organization = await db.organizations.create({
+      data: { name: `Detallado ${run}`, slug: `detallado-${run}`, email: `d-${run}@test.local` },
+    });
+    organization_id = organization.id;
+    const person = (name: string) =>
+      db.users.create({
+        data: {
+          username: `${name}-${run}`,
+          email: `${name}-${run}@test.local`,
+          password: 'x',
+          first_name: name,
+          last_name: 'Prueba',
+          organization_id,
+        },
+      });
+    user_id = (await person('conductor')).id;
+    customer_id = (await person('cliente')).id;
+    accounting_entity_id = (
+      await db.accounting_entities.create({
+        data: { organization_id, scope: 'ORGANIZATION', name: `Detallado ${run}`, legal_name: 'Detallado' },
+      })
+    ).id;
+  });
+
+  afterEach(async () => {
+    await Promise.allSettled(running.splice(0));
+  });
+
+  afterAll(async () => {
+    await prisma.$disconnect?.();
+    await globalPrisma.$disconnect?.();
+  });
+
+  it('la retención del cliente también salda la orden', async () => {
+    const trip = await openRoute();
+    await db.users.update({
+      where: { id: customer_id },
+      data: { is_withholding_agent: true },
+    });
+    try {
+      await settle(trip, {
+        result: 'delivered',
+        collected_amount: 4900,
+        withholding_amount: 100,
+        withholding_breakdown: { retefuente: 100 },
+        payment_method: 'cash',
+      });
+      await close(trip, 4900);
+    } finally {
+      await db.users.update({
+        where: { id: customer_id },
+        data: { is_withholding_agent: false },
+      });
+    }
+    expect(await outcome(trip)).toEqual({
+      order: 'finished',
+      debt: 0,
+      payments: [[4900, 100]],
+      on_hand: 995,
+      reserved: 0,
+      cash: [['cash', 4900]],
+      variance: 0,
+    });
+  });
+
+  it('recaudo combinado de una entrega parcial: un pago por medio y vuelven 2 unidades', async () => {
+    const trip = await openRoute();
+    await settle(trip, { ...partial(trip), payment_breakdown: { cash: 2000, transfer: 1000 } });
+    await close(trip, 2000);
+    expect(await outcome(trip)).toEqual({
+      order: 'finished',
+      debt: 0,
+      payments: [[2000, 0], [1000, 0]],
+      on_hand: 997,
+      reserved: 0,
+      cash: [['cash', 2000], ['transfer', 1000]],
+      variance: 0,
+    });
+  });
+
+  it('una caja de 10 que vuelve repone sus 10 unidades', async () => {
+    const trip = await openRoute({ box_units: 10 });
+    await settle(trip, partial(trip));
+    await close(trip, 3000);
+    expect((await outcome(trip)).on_hand).toBe(1000 - 30);
+  });
+
+  it('vuelven a bodega los seriales elegidos y los demás quedan vendidos', async () => {
+    const trip = await openRoute({ serials: 5 });
+    await expect(settle(trip, partial(trip))).rejects.toMatchObject({
+      errorCode: 'DISPATCH_ROUTE_PARTIAL_INVALID',
+    });
+    const back = [trip.serial_ids[1], trip.serial_ids[3]];
+    await settle(trip, partial(trip, { serial_number_ids: back }));
+    await close(trip, 3000);
+    const rows = await db.inventory_serial_numbers.findMany({
+      where: { id: { in: trip.serial_ids } },
+      orderBy: { id: 'asc' },
+    });
+    expect(rows.map((r) => r.status)).toEqual([
+      'sold', 'in_stock', 'sold', 'in_stock', 'sold',
+    ]);
+  });
+
+  it('la factura posterior sale por lo entregado, no por el total de la orden', async () => {
+    const trip = await openRoute();
+    await settle(trip, partial(trip));
+    await close(trip, 3000);
+    const invoice = await asStaff(trip.store_id, () =>
+      invoicing.createFromOrder(trip.order_id),
+    );
+    expect(Number(invoice.total_amount)).toBe(3000);
+    expect(invoice.invoice_items.map((i: any) => Number(i.quantity))).toEqual([3]);
+  });
+
+  it('reembolsar lo que ya volvió por la ruta no repone la bodega otra vez', async () => {
+    const trip = await openRoute({ paid: true });
+    await settle(trip, {
+      ...partial(trip),
+      partial_collection_mode: undefined,
+      collected_amount: 0,
+      payment_method: undefined,
+    });
+    await close(trip, 0);
+    const refund = (quantity: number) =>
+      asStaff(trip.store_id, () =>
+        refunds.createRefund(trip.order_id, {
+          items: [
+            { order_item_id: trip.order_item_id, quantity, inventory_action: 'restock' },
+          ],
+          include_shipping: false,
+          reason: 'No se entregó',
+          refund_method: 'cash',
+        } as any),
+      );
+    expect((await outcome(trip)).on_hand).toBe(997);
+    await refund(2);
+    expect((await outcome(trip)).on_hand).toBe(997);
+    // Una de las que sí recibió el cliente vuelve de verdad.
+    await refund(1);
+    expect((await outcome(trip)).on_hand).toBe(998);
+  });
+
+  it('un pago en línea que entra mientras se liquida no se cobra dos veces', async () => {
+    const trip = await openRoute();
+    let settling: Promise<unknown> | undefined;
+    await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${trip.order_id} FOR UPDATE`;
+      settling = settle(trip, {
+        result: 'delivered',
+        collected_amount: 5000,
+        payment_method: 'cash',
+      }).catch((error) => error);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      await tx.orders.update({
+        where: { id: trip.order_id },
+        data: { remaining_balance: 0, total_paid: 5000 },
+      });
+    });
+    expect(await settling).toMatchObject({
+      errorCode: 'DISPATCH_ROUTE_COLLECTION_MISMATCH',
+    });
+    expect((await outcome(trip)).payments).toEqual([]);
+  });
+
+  it('la tarjeta cobrada en ruta queda como Datáfono, no como Stripe', async () => {
+    const trip = await openRoute();
+    const method = async (type: 'card' | 'voucher') => {
+      const system = await db.system_payment_methods.create({
+        data: { name: `${type}-${run}`, display_name: type, type, provider: 'test' },
+      });
+      return db.store_payment_methods.create({
+        data: { store_id: trip.store_id, system_payment_method_id: system.id, state: 'enabled' },
+      });
+    };
+    await method('card');
+    const terminal = await method('voucher');
+    await settle(trip, { result: 'delivered', collected_amount: 5000, payment_method: 'card' });
+    await close(trip, 0);
+    const [payment] = await db.payments.findMany({ where: { order_id: trip.order_id } });
+    expect(payment.store_payment_method_id).toBe(terminal.id);
+  });
+
+  it('el motivo del cierre se suma a las notas de la ruta', async () => {
+    const trip = await openRoute();
+    await db.dispatch_routes.update({
+      where: { id: trip.route_id },
+      data: { notes: 'Salida temprano' },
+    });
+    await settle(trip, { result: 'rejected', collected_amount: 0 });
+    await drain();
+    await asStaff(trip.store_id, () =>
+      routes.close(trip.route_id, {
+        declared_cash: 100,
+        cash_register_session_id: trip.session_id,
+        notes: 'Sobró del cambio',
+      }),
+    );
+    const route = await db.dispatch_routes.findUniqueOrThrow({ where: { id: trip.route_id } });
+    expect(route.notes).toBe('Salida temprano\nCierre: Sobró del cambio');
+  });
+
+  it('dos toques a la vez dejan una entrega, un pago y una devolución', async () => {
+    const trip = await openRoute();
+    const taps = await Promise.allSettled([
+      settle(trip, partial(trip)),
+      settle(trip, partial(trip)),
+    ]);
+    expect(taps.filter((t) => t.status === 'fulfilled')).toHaveLength(1);
+    await close(trip, 3000);
+    expect((await outcome(trip)).payments).toEqual([[3000, 0]]);
+    expect(await returns(trip)).toHaveLength(1);
+  });
+
+  it('una ruta que otro equipo anuló primero no recibe el cobro', async () => {
+    const trip = await openRoute();
+    // El otro equipo tiene la planilla tomada y la anula mientras se liquida.
+    let settling: Promise<unknown> | undefined;
+    await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM dispatch_routes WHERE id = ${trip.route_id} FOR UPDATE`;
+      settling = settle(trip, {
+        result: 'delivered',
+        collected_amount: 5000,
+        payment_method: 'cash',
+      }).catch((error) => error);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      await tx.dispatch_routes.update({
+        where: { id: trip.route_id },
+        data: { status: 'voided' },
+      });
+    });
+    expect(await settling).toMatchObject({
+      errorCode: 'DISPATCH_ROUTE_STOP_ALREADY_SETTLED',
+    });
+    expect(await outcome(trip)).toMatchObject({ debt: 5000, payments: [], on_hand: 1000 });
+  });
+
+  it('una remisión rechazada no cobra, no descuenta bodega y puede salir en otra ruta', async () => {
+    const trip = await openRoute();
+    await expect(
+      settle(trip, { result: 'rejected', collected_amount: 1000, payment_method: 'cash' }),
+    ).rejects.toMatchObject({ errorCode: 'DISPATCH_ROUTE_COLLECTION_MISMATCH' });
+    await settle(trip, { result: 'rejected', collected_amount: 0, reason: 'No estaba' });
+    await close(trip, 0);
+    expect(await outcome(trip)).toMatchObject({
+      debt: 5000,
+      payments: [],
+      on_hand: 1000,
+      cash: [],
+      variance: 0,
+    });
+    const note = await db.dispatch_route_stops.findUniqueOrThrow({
+      where: { id: trip.stop_id },
+      include: { dispatch_note: true },
+    });
+    expect(note.dispatch_note.status).toBe('confirmed');
+  });
+});

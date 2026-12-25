@@ -978,6 +978,18 @@ describe('NotificationsEventsListener — customer order notifications (QUI-854)
     expect(notificationsService.sendToUser).not.toHaveBeenCalled();
   });
 
+  it('una parada de ruta saldada solo con retención no avisa un pago de $0', async () => {
+    const { listener, notificationsService } = buildListener(null);
+    const event = {
+      store_id: 1, order_id: null as any, order_number: 'ORD-1', currency: 'COP',
+      payment_method: 'cash', source_type: 'dispatch_route',
+    };
+    await listener.handlePaymentReceived({ ...event, amount: 0 });
+    expect(notificationsService.createAndBroadcast).not.toHaveBeenCalled();
+    await listener.handlePaymentReceived({ ...event, amount: 500 });
+    expect(notificationsService.createAndBroadcast).toHaveBeenCalledTimes(1);
+  });
+
   it('sends the payment received to the order customer', async () => {
     const { listener, notificationsService } = buildListener({
       customer_id: 12,

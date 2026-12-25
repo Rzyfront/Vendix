@@ -18,6 +18,8 @@ export interface CustomerReturnLineInput {
   discount_amount?: number | string | Prisma.Decimal | null;
   tax_amount?: number | string | Prisma.Decimal | null;
   lot_serial?: string | null;
+  /** Order line the unit was sold on (package factor, sale value). */
+  sales_order_item_id?: number | null;
   // QUI-1127 — why the unit came back and where it goes.
   return_reason?: string | null;
   return_reason_note?: string | null;
@@ -106,6 +108,9 @@ export function buildCustomerReturnNoteData(
           Number(item.discount_amount || 0) +
           Number(item.tax_amount || 0),
         lot_serial: item.lot_serial,
+        ...(item.sales_order_item_id != null
+          ? { sales_order_item_id: item.sales_order_item_id }
+          : {}),
         return_reason: item.return_reason,
         return_reason_note: item.return_reason_note,
         return_disposition: item.return_disposition,

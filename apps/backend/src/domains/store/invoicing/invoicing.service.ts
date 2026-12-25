@@ -160,6 +160,7 @@ import {
   projectOrderInvoiceLines,
   selectBillableOrderInvoiceLines,
 } from './utils/order-invoice-lines.util';
+import { ORDER_ROUTE_RETURNS } from '../dispatch-routes/utils/route-returned-units.util';
 import {
   KEPT_LINE_REFUNDS,
   KEPT_SHIPPING_REFUNDS,
@@ -1225,9 +1226,13 @@ export class InvoicingService {
         shipping_cost: true,
         shipping_tax_amount: true,
         refunds: KEPT_SHIPPING_REFUNDS,
+        dispatch_notes: ORDER_ROUTE_RETURNS,
         order_items: {
           where: { cancelled_at: null },
           select: {
+            id: true,
+            product_id: true,
+            product_variant_id: true,
             quantity: true,
             unit_price: true,
             total_price: true,
@@ -3636,6 +3641,7 @@ export class InvoicingService {
           },
         },
         refunds: KEPT_SHIPPING_REFUNDS,
+        dispatch_notes: ORDER_ROUTE_RETURNS,
         // Step 8 — invoice-flow wiring. `legal_name`, `verification_digit`,
         // `tax_regime`, `person_type`, `fiscal_responsibilities`, `ciiu_code`
         // and `is_withholding_agent` were added to `users` by Steps 1-2;
@@ -3679,8 +3685,9 @@ export class InvoicingService {
     if (!order_row) {
       throw new VendixHttpException(ErrorCodes.INVOICING_FIND_003);
     }
-    // QUI-1261 — de aquí en adelante la orden es lo que el cliente CONSERVA.
-    // Sin reembolsos es la misma fila, sin tocar.
+    // QUI-1261 — de aquí en adelante la orden es lo que el cliente CONSERVA:
+    // sin lo reembolsado ni lo que una ruta no entregó ni cobró (QUI-1376).
+    // Sin nada de eso es la misma fila, sin tocar.
     const order = keepUnrefundedOrderUnits(order_row);
 
     assertNoActiveFinancialSplit(order);

@@ -2168,11 +2168,23 @@ describe('OrderFlowService.applyDispatchCodPayment — credit orders (payment_fo
     expect(eventEmitter.emit).not.toHaveBeenCalled();
   });
 
-  it('contra entrega con C = 0: NO-OP aunque venga retención', async () => {
+  // QUI-1376: lo que retuvo el cliente ya no se le sigue debiendo a la orden.
+  it('contra entrega con C = 0 y retención: la orden baja lo retenido, sin plata', async () => {
     const { prismaMock, service } = build({ payment_form: '1', credit_type: null });
     await service.applyDispatchCodPayment(
       input(0, { withholdingAmount: 20, withholdingBreakdown: { retefuente: 20 } }),
     );
+    expect(prismaMock.payments.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ amount: 0, withheld_amount: 20 }),
+    });
+    expect(prismaMock.orders.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { total_paid: 0, remaining_balance: 280 } }),
+    );
+  });
+
+  it('contra entrega con C = 0 y sin retención: NO-OP', async () => {
+    const { prismaMock, service } = build({ payment_form: '1', credit_type: null });
+    expect(await service.applyDispatchCodPayment(input(0))).toBeNull();
     expect(prismaMock.payments.create).not.toHaveBeenCalled();
   });
 
@@ -2262,7 +2274,7 @@ describe('OrderFlowService.applyDispatchCodPayment — credit orders (payment_fo
     expect(payload).not.toHaveProperty('withholding_breakdown');
   });
 
-  it('contra entrega con retención: se ignora (saldo baja solo C, sin evento)', async () => {
+  it('contra entrega con retención: el saldo baja C + W y el pago guarda lo retenido (QUI-1376)', async () => {
     const { prismaMock, eventEmitter, service } = build({ payment_form: '1', credit_type: null });
 
     await service.applyDispatchCodPayment(
@@ -2270,8 +2282,11 @@ describe('OrderFlowService.applyDispatchCodPayment — credit orders (payment_fo
     );
 
     expect(prismaMock.orders.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { total_paid: 100, remaining_balance: 200 } }),
+      expect.objectContaining({ data: { total_paid: 100, remaining_balance: 180 } }),
     );
+    expect(prismaMock.payments.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ amount: 100, withheld_amount: 20 }),
+    });
     expect(eventEmitter.emit).not.toHaveBeenCalledWith(
       'installment_payment.received',
       expect.anything(),
