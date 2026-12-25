@@ -60,6 +60,10 @@ import {
 } from './services/tiers-variants-exclusive.util';
 import { syncEnabledTierAssignments } from './services/tier-assignments-sync.util';
 import {
+  resolveScannedPresentations,
+  type ScannedPresentation,
+} from './services/scanned-presentation.util';
+import {
   saleUomsOf,
   syncProductSaleUoms,
   SaleUomRow,
@@ -2369,6 +2373,7 @@ export class ProductsService {
       final_price,
       active_promotion,
       sale_config_summary,
+      scanned_presentation,
       ...rest
     } = dto;
     if (Array.isArray(rest.product_variants)) {
@@ -3526,6 +3531,10 @@ export class ProductsService {
     const total = rankOutcome ? rankOutcome.total : countedTotal;
     let products = productsRaw;
 
+    const scannedPresentations = barcode
+      ? await resolveScannedPresentations(this.prisma, products, barcode)
+      : new Map<number, ScannedPresentation>();
+
     // Prisma devuelve el `id: { in: [...] }` en su propio orden: se restaura el
     // que calculó el ranking (destacados → más vendidos → newest, o relevancia
     // textual en el path rank).
@@ -3811,6 +3820,7 @@ export class ProductsService {
                 (product as any).product_price_tier_assignments?.find(
                   (assignment: any) => assignment.barcode === barcode,
                 )?.price_tier_id ?? null,
+              scanned_presentation: scannedPresentations.get(product.id) ?? null,
             }),
           };
         }),
@@ -4076,6 +4086,7 @@ export class ProductsService {
               (product as any).product_price_tier_assignments?.find(
                 (assignment: any) => assignment.barcode === barcode,
               )?.price_tier_id ?? null,
+            scanned_presentation: scannedPresentations.get(product.id) ?? null,
           }),
         };
       }),

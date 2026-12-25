@@ -100,7 +100,11 @@ import {
 } from '../inventory/shared/services/stock-validator.service';
 import { SellableStockAllocator } from '../inventory/shared/services/sellable-stock-allocator.service';
 import { ShippingCalculatorService } from '../shipping/shipping-calculator.service';
-import { resolveTierSnapshotsForItems } from '../products/services/tier-snapshot.util';
+import {
+  resolveTierSnapshotsForItems,
+  type TierSnapshot,
+} from '../products/services/tier-snapshot.util';
+import { resolvePresentationPrice } from '../products/services/scanned-presentation.util';
 import {
   buildOrderLineBreakdown,
   buildOrderTotalsBreakdown,
@@ -956,6 +960,12 @@ export class OrdersService {
       }
     }
 
+    const presentationShelf = await this.applyScannedPresentationPrices(
+      store_id,
+      createOrderDto.items,
+      tierSnapshots,
+    );
+
     // Validar horario de atención antes de crear la orden
     if (!createOrderDto.skip_schedule_validation) {
       await this.scheduleValidationService.validateOrThrow(store_id, true);
@@ -1066,6 +1076,7 @@ export class OrdersService {
       createOrderDto.items,
       lineTaxByProductId,
     );
+    presentationShelf.forEach((price, index) => shelfByIndex.set(index, price));
     const stationRentalRatesByIndex = await this.resolveStationRentalLineRates(
       createOrderDto.items,
       stationRateProductIds,
@@ -2188,6 +2199,8 @@ export class OrdersService {
               },
             },
             product_variants: true,
+            // Si la caja guardada sigue activa: el POS la reenvía como caja.
+            applied_price_tier: { select: { is_active: true } },
             // Desglose por línea: el `pos_sale_ticket` y el detalle de
             // orden necesitan las filas de `order_item_taxes` para
             // pintar el IVA. Sin esto, la cabecera trae `tax_amount` pero
@@ -4304,15 +4317,19 @@ export class OrdersService {
    * Same POS price-override permission check as `PaymentsService.requireActivePermission`
    * and `ServiceSessionsService.requirePosPriceOverridePermission`.
    */
-  private requirePosPriceOverridePermission(): void {
+  private canOverridePosPrice(): boolean {
     const ctx = RequestContextService.getContext();
     const roles = ctx?.roles || [];
-    const allowed =
+    return (
       ctx?.is_super_admin === true ||
       roles.includes('super_admin') ||
       roles.includes('SUPER_ADMIN') ||
-      (ctx?.permissions || []).includes('store:pos:price_override');
-    if (!allowed) {
+      (ctx?.permissions || []).includes('store:pos:price_override')
+    );
+  }
+
+  private requirePosPriceOverridePermission(): void {
+    if (!this.canOverridePosPrice()) {
       throw new VendixHttpException(
         ErrorCodes.AUTH_PERM_001,
         'No tienes permiso para realizar esta operación en POS.',
@@ -4838,6 +4855,7 @@ export class OrdersService {
       this.prisma,
       dto.items,
       ctx,
+      () => this.savedOrderLines(id),
     );
     // PESO legado: unidades de stock de cada pesada, calculadas por el
     // servidor con la unidad de stock del producto (nunca 0 con peso > 0).
@@ -4886,6 +4904,13 @@ export class OrdersService {
         );
       }
     }
+
+    const presentationShelf = await this.applyScannedPresentationPrices(
+      order.store_id,
+      dto.items,
+      tierSnapshots,
+      id,
+    );
 
     // P0-4 (auditoría impuestos por producto) — el desglose fiscal lo
     // reescribe el SERVIDOR: tasas del catálogo por línea (mismo plan que
@@ -4958,6 +4983,7 @@ export class OrdersService {
       dto.items,
       updateItemsRatesByProductId,
     );
+    presentationShelf.forEach((price, index) => updateItemsShelfByIndex.set(index, price));
     const discountAmount = roundMoney(Number(dto.discount_amount ?? 0));
     await this.assertApiDiscountNotGoverned(
       discountAmount,
@@ -5730,6 +5756,7 @@ export class OrdersService {
       this.prisma,
       dto.items,
       context,
+      () => this.savedOrderLines(orderId),
     );
     // PESO legado: unidades de stock de cada pesada, calculadas por el
     // servidor con la unidad de stock del producto (nunca 0 con peso > 0).
@@ -5754,6 +5781,14 @@ export class OrdersService {
             tierSnapshots[index]?.override_units_per_package,
           ) > 1,
       },
+    );
+
+    // 7b) La caja leída con su código la cobra el servidor a su precio.
+    const presentationShelf = await this.applyScannedPresentationPrices(
+      storeId,
+      dto.items,
+      tierSnapshots,
+      orderId,
     );
 
     // 8) Shipping validation (precio, método, rate, dirección). El servidor
@@ -6333,6 +6368,7 @@ export class OrdersService {
       dto.items,
       editorRatesByProductId,
     );
+    presentationShelf.forEach((price, index) => editorShelfByIndex.set(index, price));
     const planEditorLines = (
       candidates: PersistedOrderLineSnapshot[] | null,
       keptByIndex?: Map<number, PersistedOrderLineSnapshot>,
@@ -9596,6 +9632,174 @@ export class OrdersService {
       if (Number.isFinite(shelf) && shelf > 0) byIndex.set(index, shelf);
     }
     return byIndex;
+  }
+
+  private savedOrderLines(orderId: number) {
+    return this.prisma.order_items.findMany({
+      where: { order_id: orderId },
+      select: {
+        product_id: true,
+        product_variant_id: true,
+        applied_price_tier_id: true,
+        unit_price: true,
+        tax_amount_item: true,
+        final_unit_price: true,
+      },
+    });
+  }
+
+  /**
+   * Una caja leída con su código la cobra el servidor: recalcula el precio de
+   * la presentación y pisa el que mandó la pantalla. Igual con la caja guardada
+   * que conserva quien no puede elegir listas. Se respetan el precio que esa
+   * línea ya tenía guardado y el editado a mano por quien puede editarlo.
+   *
+   * Devuelve el precio de presentación por índice, para que el plan fiscal y el
+   * control de precio editado comparen contra la caja y no contra la unidad.
+   */
+  private async applyScannedPresentationPrices(
+    storeId: number,
+    items: Array<{
+      product_id?: number | null;
+      product_variant_id?: number | null;
+      product_name?: string;
+      applied_price_tier_id?: number | null;
+      quantity: number;
+      weight?: number | null;
+      unit_price: number;
+      final_unit_price?: number | null;
+      total_price?: number;
+      tax_amount_item?: number | null;
+      is_price_overridden?: boolean;
+      price_override_reason?: string;
+    }>,
+    tierSnapshots: Array<TierSnapshot | null>,
+    orderId?: number,
+  ): Promise<Map<number, number>> {
+    const shelfByIndex = new Map<number, number>();
+    const lines = items.flatMap((item, index) => {
+      const tier = tierSnapshots[index];
+      return tier &&
+        item.product_id != null &&
+        (tier.scanned || tier.without_permission) &&
+        planLineShelfPrice(item) == null
+        ? [{ item, index, tier, productId: Number(item.product_id) }]
+        : [];
+    });
+    if (lines.length === 0) return shelfByIndex;
+
+    const productIds = [...new Set(lines.map(({ productId }) => productId))];
+    const variantIds = lines
+      .map(({ item }) => item.product_variant_id)
+      .filter((id): id is number => typeof id === 'number');
+    const [products, variants, saved, rates] = await Promise.all([
+      this.prisma.products.findMany({
+        where: { id: { in: productIds }, store_id: storeId },
+        select: {
+          id: true,
+          base_price: true,
+          price_unit_quantity: true,
+          allow_pos_price_override: true,
+          product_type: true,
+          service_pricing_type: true,
+          service_duration_minutes: true,
+        },
+      }),
+      variantIds.length > 0
+        ? this.prisma.product_variants.findMany({
+            where: { id: { in: variantIds }, product_id: { in: productIds } },
+            select: {
+              id: true,
+              product_id: true,
+              price_override: true,
+              service_pricing_type: true,
+              service_duration_minutes: true,
+            },
+          })
+        : [],
+      orderId != null ? this.savedOrderLines(orderId) : [],
+      this.resolveLineTaxesForOrder(productIds),
+    ]);
+
+    for (const { item, index, tier, productId } of lines) {
+      const product = products.find((row) => row.id === productId);
+      if (!product) throw new VendixHttpException(ErrorCodes.PROD_FIND_001);
+      const variant =
+        item.product_variant_id != null
+          ? variants.find(
+              (row) => row.id === item.product_variant_id && row.product_id === productId,
+            )
+          : undefined;
+      if (item.product_variant_id != null && !variant) {
+        throw new VendixHttpException(ErrorCodes.PRODUCT_VARIANT_MISMATCH);
+      }
+      const shelf = roundMoney(resolvePresentationPrice(product, variant, tier));
+      const lineRates = rates.get(productId) ?? [];
+      const catalog = resolveLineTotals(
+        shelf,
+        lineRates.map((r) => ({
+          rate: Number(r.rate) > 0 ? Number(r.rate) : 0,
+          is_inclusive: r.is_inclusive === true,
+        })),
+      );
+      const catalogFinal = roundMoney(catalog.total);
+      const sent =
+        item.final_unit_price != null ? roundMoney(Number(item.final_unit_price)) : null;
+      const keepsSavedPrice =
+        sent !== null &&
+        saved.some(
+          (row) =>
+            row.product_id === productId &&
+            (row.product_variant_id ?? null) === (item.product_variant_id ?? null) &&
+            row.applied_price_tier_id === tier.tier_id &&
+            !differsByAtLeastCents(
+              row.final_unit_price != null
+                ? Number(row.final_unit_price)
+                : Number(row.unit_price) + Number(row.tax_amount_item ?? 0),
+              sent,
+              1,
+            ) &&
+            !differsByAtLeastCents(Number(row.unit_price), Number(item.unit_price), 1),
+        );
+      if (keepsSavedPrice) continue;
+
+      shelfByIndex.set(index, shelf);
+      const claimsEdit =
+        item.is_price_overridden === true || Boolean(item.price_override_reason);
+      if (claimsEdit && sent !== null && differsByAtLeastCents(sent, catalogFinal, 1)) {
+        if (tier.without_permission) {
+          await this.assertProductAllowsPriceOverride(storeId, productId, item.product_name);
+        }
+        continue;
+      }
+      // El motivo es opcional y el editor no marca el precio escrito a mano: el de
+      // quien puede editarlo en este producto se respeta, no se borra callado.
+      if (
+        sent !== null &&
+        differsByAtLeastCents(sent, catalogFinal, 1) &&
+        product.allow_pos_price_override === true &&
+        this.canOverridePosPrice()
+      ) {
+        continue;
+      }
+      item.unit_price = roundMoney(catalog.base);
+      item.final_unit_price = catalogFinal;
+      item.total_price = roundMoney(
+        catalog.base *
+          resolveLineUnits({
+            quantity: item.quantity,
+            weight: item.weight,
+            price_unit_quantity:
+              resolvePackSize(tier.units_per_package, tier.override_units_per_package) > 1
+                ? 1
+                : product.price_unit_quantity,
+          }),
+      );
+      item.tax_amount_item = undefined;
+      item.is_price_overridden = false;
+      item.price_override_reason = undefined;
+    }
+    return shelfByIndex;
   }
 
   /** Impuesto PRE-descuento de una línea planificada: `tax_rate × base`. */

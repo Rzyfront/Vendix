@@ -8365,6 +8365,17 @@ export class PaymentsService {
       tx,
       items,
       context,
+      existingOrder
+        ? () =>
+            tx.order_items.findMany({
+              where: { order_id: existingOrder.id },
+              select: {
+                product_id: true,
+                product_variant_id: true,
+                applied_price_tier_id: true,
+              },
+            })
+        : undefined,
     );
 
     // QUI-999: one batch load for the whole sale, outside the retry loop.
