@@ -50,7 +50,7 @@ Todo vive en `apps/backend/src/domains/store/mcp/`:
 2. **La fila es el permiso:** 30 minutos, una vez, atada a persona, tienda, conexión y datos. Vendix y WhatsApp reservan la misma fila (`pending → executing`).
 3. **Al aprobar se lee todo otra vez:** llave, persona, permisos, interruptores, plan, reglas y vista previa. Si algo cambió, no se aplica.
    Repetir una propuesta devuelve la misma solo si la vista previa no cambió; si cambió, la vieja queda `superseded`. Una fila más de 5 minutos en `executing` se muestra `unknown`.
-4. **El resumen lo escribe Vendix**, con todos los datos. Uno que no se puede mostrar completo no se propone.
+4. **El resumen lo escribe Vendix**, con todos los datos. Uno que no se puede mostrar completo no se propone. Una lista se muestra elemento por elemento, nunca solo cuántos son.
 5. **Dinero, facturas, nómina, borrar, quitar o anular no van aquí**, aunque la acción sea de las permitidas: se miran los datos (`refusedArgs`, `assertChangeData`), al proponer y al aprobar.
 6. **Proponer no es hacer.** La actividad dice «Propuso: …» y muestra el estado del cambio (`change_status`), también a quien administra. El vínculo va en `mcp_activity.params._change_id`. Actividad y cambios se borran a los 12 meses.
 

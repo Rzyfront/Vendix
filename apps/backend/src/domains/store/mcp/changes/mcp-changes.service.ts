@@ -60,6 +60,8 @@ import {
 
 const MAX_SUMMARY = 8_000;
 const LISTED = 50;
+/** Distingue lo que cortó una desconexión de lo que la persona descartó. */
+const DISCONNECTED_RESULT = 'Se desconectó la inteligencia artificial.';
 
 /** `pending` vencido o de una conexión cortada ya no se puede aprobar. */
 export type McpChangeStatus =
@@ -304,7 +306,12 @@ export class McpChangesService {
     await assertChangeData(change.action, change.args, this.store_prisma);
     const { args: rules, hides } = MCP_CHANGES[change.action];
     const effect = await this.engine.effect(change, { rules, hides, single_line: true });
-    return effect && effect.length <= MAX_SUMMARY ? effect : null;
+    if (effect && effect.length > MAX_SUMMARY) {
+      throw new NotApprovable(
+        'Es demasiado largo para una sola aprobación. Divídelo en grupos más pequeños y propón cada uno.',
+      );
+    }
+    return effect;
   }
 
   // ── La persona responde ───────────────────────────────────────────────────
@@ -370,7 +377,7 @@ export class McpChangesService {
   async cancelOf(api_key_id: number, now = new Date()): Promise<void> {
     await this.prisma.mcp_change_requests.updateMany({
       where: { api_key_id, status: 'pending' },
-      data: { status: 'cancelled', finished_at: now, result: 'Se desconectó la inteligencia artificial.' },
+      data: { status: 'cancelled', finished_at: now, result: DISCONNECTED_RESULT },
     });
   }
 
@@ -528,6 +535,9 @@ function statusOf(row: Row, now: Date): McpChangeStatus {
     return now.getTime() - since > MCP_CHANGE_STUCK_MINUTES * 60_000
       ? 'unknown'
       : 'executing';
+  }
+  if (row.status === 'cancelled' && row.result === DISCONNECTED_RESULT) {
+    return 'disconnected';
   }
   if (row.status !== 'pending') return row.status;
   if (row.expires_at <= now) return 'expired';

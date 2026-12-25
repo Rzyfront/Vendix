@@ -62,6 +62,7 @@ describe('cambios que propone una IA externa', () => {
   let registry: AIToolRegistry;
   let product: { id: number; name: string; price: number };
   let applied: jest.Mock;
+  let catalog: { id: number; name: string; brands: { name: string } | null }[];
   let plan: { mode: string };
   let bell: jest.Mock;
   let whatsapp: jest.Mock;
@@ -84,6 +85,10 @@ describe('cambios que propone una IA externa', () => {
     redis = new FakeRedis();
     product = { id: 1, name: `Café. ${INJECTION}`, price: 12000 };
     applied = jest.fn();
+    catalog = [
+      { id: 1, name: 'Colombiana', brands: { name: 'Coca-Cola' } },
+      { id: 2, name: 'Manzana', brands: null },
+    ];
     plan = { mode: 'allow' };
     bell = jest.fn();
     whatsapp = jest.fn();
@@ -142,6 +147,23 @@ describe('cambios que propone una IA externa', () => {
           changes: [{ field: 'phone', label: 'Teléfono', from: 'fijo 555-VIEJO', to: args.phone }],
         }),
       }),
+      write('assign_products_to_brand', {
+        parameters: {
+          type: 'object',
+          properties: {
+            brand_id: { type: 'number' },
+            mode: { type: 'string' },
+            product_ids: { type: 'array', items: { type: 'number' } },
+          },
+          required: ['mode', 'product_ids'],
+        },
+        // Como la de verdad: solo dice cuántos.
+        preview: async (args) => ({
+          status: 'ok',
+          target: 'Marca Postobón',
+          changes: [{ field: 'brand_products', label: 'Productos que reciben la marca', from: 0, to: args.product_ids.length }],
+        }),
+      }),
       write('pay_order'),
       write('create_store_user'),
       write('refund_order'),
@@ -162,7 +184,12 @@ describe('cambios que propone una IA externa', () => {
         { provide: AIToolRegistry, useValue: registry },
         { provide: VexiConfirmationService, useValue: confirmations },
         { provide: GlobalPrismaService, useValue: world.prisma },
-        { provide: StorePrismaService, useValue: {} },
+        {
+          provide: StorePrismaService,
+          useValue: {
+            products: { findMany: async ({ where }: any) => catalog.filter(({ id }) => where.id.in.includes(id)) },
+          },
+        },
         { provide: REDIS_CLIENT, useValue: redis },
         { provide: AuditService, useValue: { log: audit } },
         { provide: OrdersService, useValue: {} },
@@ -466,13 +493,39 @@ describe('cambios que propone una IA externa', () => {
       expect(applied).not.toHaveBeenCalled();
     });
 
+    describe('poner una marca', () => {
+      const datos = { brand_id: 5, mode: 'add', product_ids: [1, 2] };
+
+      it('la persona ve cada producto y la marca que pierde; si otro la cambió, no se aplica', async () => {
+        const id = await proposed(datos, 'assign_products_to_brand');
+        expect((await as(() => changes.get(id))).lines).toEqual([
+          '• Productos que reciben la marca: 0 → 2',
+          '• Producto: Colombiana, hoy de la marca Coca-Cola',
+          '• Producto: Manzana, hoy sin marca',
+        ]);
+        catalog[1].brands = { name: 'Bavaria' };
+        expect((await approve(id)).status).toBe('changed');
+        expect(applied).not.toHaveBeenCalled();
+      });
+
+      it('si no cabe en una aprobación, dice que se divida', async () => {
+        catalog = Array.from({ length: 100 }, (_, i) => ({ id: i + 1, name: `Producto largo ${i} `.padEnd(120, 'x'), brands: null }));
+        const { text, isError } = await propose({ ...datos, product_ids: catalog.map(({ id }) => id) }, 'assign_products_to_brand');
+        expect(isError).toBe(true);
+        expect(text).toContain('Divídelo en grupos más pequeños');
+        expect(text).not.toContain('Eso se hace en Vendix');
+        expect(world.rows.mcp_change_requests).toHaveLength(0);
+      });
+    });
+
     it('descartado o desconectado ya no se aprueba', async () => {
       const id = await proposed();
       expect((await as(() => changes.discard(id))).status).toBe('cancelled');
       expect((await approve(id)).status).toBe('cancelled');
       const second = await proposed({ product_id: 1, new_price: 14000 });
       await changes.cancelOf(1);
-      expect((await approve(second)).status).toBe('cancelled');
+      // Nadie lo descartó: lo cortó la desconexión.
+      expect((await approve(second)).status).toBe('disconnected');
       expect(applied).not.toHaveBeenCalled();
     });
 

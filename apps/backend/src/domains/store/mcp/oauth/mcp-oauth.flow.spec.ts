@@ -824,7 +824,7 @@ describe('conectar una IA iniciando sesión', () => {
       }
       expect((await ask(access)).status).toBe(401);
       const { status } = await as(() => app.get(McpChangesService).approve(1));
-      expect(['cancelled', 'failed']).toContain(status);
+      expect(status).toBe(by === 'la persona' ? 'disconnected' : 'failed');
       expect(applied).not.toHaveBeenCalled();
     });
   });
