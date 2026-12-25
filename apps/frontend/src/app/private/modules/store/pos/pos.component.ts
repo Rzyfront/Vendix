@@ -1171,6 +1171,7 @@ export class PosComponent {
       return;
     }
     if (this.saleReplacement.blocksUnconfirmed(this.cartState())) return;
+    if (this.waitsForPrices(() => this.onOpenChargeStation())) return;
     this.chargeStationStartMode.set('charge');
     if (this.cartState()?.linkedOrderId != null) {
       this.toastService.warning(
@@ -2504,6 +2505,39 @@ export class PosComponent {
       .subscribe();
   }
 
+  private waitingForPrices = false;
+
+  /** Una caja recién leída o una lista de precios que aún no tiene su precio. */
+  private pricesInFlight(): boolean {
+    return this.cartService.loading() || this.cartService.applyingTier();
+  }
+
+  /** `false` si mientras tanto se rechazó algo: el cajero lo revisa antes de seguir. */
+  private async pricesReady(): Promise<boolean> {
+    const rejected = this.cartService.rejectedSaveCount();
+    while (this.pricesInFlight()) {
+      if (this.destroyRef.destroyed) return false;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return !this.destroyRef.destroyed && this.cartService.rejectedSaveCount() === rejected;
+  }
+
+  /**
+   * `true` si hay precios en camino: `action` sigue sola cuando lleguen, para no
+   * cobrar una caja a precio de unidad. La vista en tabla ya espera por su lado.
+   */
+  private waitsForPrices(action: () => void): boolean {
+    if (!this.pricesInFlight()) return false;
+    if (!this.waitingForPrices) {
+      this.waitingForPrices = true;
+      void this.pricesReady().then((ready) => {
+        this.waitingForPrices = false;
+        if (ready) action();
+      });
+    }
+    return true;
+  }
+
   /**
    * CP-POS-CREAR-EDITAR-COBRAR-001 — Guardar must open the customer-selection
    * modal (Venta Anónima / Con Cliente) before persisting the order, like
@@ -2530,10 +2564,12 @@ export class PosComponent {
     if (this.isEditMode()) {
       // El servicio, no la copia: la copia se actualiza después del toque.
       if (this.loading() || this.cartService.loading()) return;
+      if (this.waitsForPrices(() => this.onSaveDraft())) return;
       this.showCartModal.set(false);
       this.updateExistingOrder();
       return;
     }
+    if (this.waitsForPrices(() => this.onSaveDraft())) return;
     // Close the mobile cart modal so the checkout shell is the only
     // full-screen dialog open at a time.
     this.showCartModal.set(false);
@@ -2558,6 +2594,7 @@ export class PosComponent {
       this.onSaveDraft();
       return;
     }
+    if (this.waitsForPrices(() => this.onOpenCreateModal())) return;
     // Close the mobile cart modal so the checkout shell is the only
     // full-screen dialog open at a time.
     this.showCartModal.set(false);
@@ -2643,6 +2680,7 @@ export class PosComponent {
   }
 
   onQuote(): void {
+    if (this.waitsForPrices(() => this.onQuote())) return;
     if (!this.selectedCustomer()) {
       this.toastService.warning(
         'Debes asignar un cliente para crear una cotización',
@@ -2761,6 +2799,7 @@ export class PosComponent {
   }
 
   onLayaway(): void {
+    if (this.waitsForPrices(() => this.onLayaway())) return;
     if (!this.selectedCustomer()) {
       this.toastService.warning(
         'Debes asignar un cliente para crear un plan separé',
@@ -3159,6 +3198,7 @@ export class PosComponent {
       return;
     }
     if (!this.cartState() || this.isEmpty) return;
+    if (this.waitsForPrices(() => this.onCheckout())) return;
 
     // CP-POS-MODAL-SCOPE-001 / Phase A.4 — edit mode now opens the shell
     // with `mode='edit'` (full wizard: Cliente + Cobro). The shell emits
@@ -3227,6 +3267,7 @@ export class PosComponent {
       this.showSplitAccounts.set(true);
       return;
     }
+    if (this.waitsForPrices(() => this.onCharge())) return;
     // CP-POS-MODAL-SCOPE-001 / Phase A.4 — when editing, route the Cobrar
     // CTA through the shell (mode='edit') so the cashier re-validates
     // cliente + payment before POST flow/pay. The shell still falls back to
@@ -4507,6 +4548,13 @@ export class PosComponent {
         status: 'error',
         message:
           'Esta venta está en modo edición de una orden existente, no en una venta nueva.',
+      };
+    }
+
+    if (this.pricesInFlight() && !(await this.pricesReady())) {
+      return {
+        status: 'error',
+        message: 'Un producto no se pudo agregar a la venta. Revísala antes de cobrar.',
       };
     }
 
