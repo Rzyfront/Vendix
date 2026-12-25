@@ -153,6 +153,12 @@ export const MAPPING_GROUP_DEFINITIONS: MappingGroupDefinition[] = [
     prefixes: ['ar.write_off.'],
   },
   {
+    key: 'opening_balance',
+    label: 'Saldos y cartera de apertura',
+    icon: 'scale',
+    prefixes: ['opening_balance.'],
+  },
+  {
     key: 'saas',
     label: 'Suscripción SaaS Vendix',
     icon: 'server',
