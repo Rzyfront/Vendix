@@ -12,7 +12,7 @@ import { StoreOrdersService } from '../../../../orders/services/store-orders.ser
 import { PosTicketService } from '../../../../pos/services/pos-ticket.service';
 import { KdsSseService, KitchenTicketsService } from '../../../kds/services';
 import { KitchenTicketPrintService } from '../../../kds/services/kitchen-ticket-print.service';
-import type { Table, TableSession, TableSessionOrderItem } from '../../interfaces';
+import type { PayTableSessionResult, Table, TableSession, TableSessionOrderItem } from '../../interfaces';
 import { AdminTablesSseService } from '../../services/admin-tables-sse.service';
 import { TablesService } from '../../services/tables.service';
 import { TableAccountWindowsComponent } from '../table-account-windows/table-account-windows.component';
@@ -194,7 +194,7 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
   it('cobra con los mismos datos que la cuenta; todo entregado, cierra y sigue en el plano', async () => {
     await open();
     host.choose('pay');
-    api.payTableSession.and.returnValue(of({} as never));
+    api.payTableSession.and.returnValue(of({} as PayTableSessionResult));
     api.getSession.and.returnValue(of(PAID));
     api.closeSession.and.returnValue(of({ ...PAID, closed_at: '2026-12-24T12:01:00Z' }));
     host.onPay(PAYMENT);
@@ -225,7 +225,7 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
   it('mientras se decide si cerrar tras cobrar, está ocupado; «No cerrar» termina en el plano', async () => {
     await open();
     host.choose('pay');
-    api.payTableSession.and.returnValue(of({} as never));
+    api.payTableSession.and.returnValue(of({} as PayTableSessionResult));
     const pending = session({ paid_at: 'x' }, {
       has_settled_payment: true, balance_due: 0, order_items: [{ ...ITEM, delivered_at: null }],
     });
