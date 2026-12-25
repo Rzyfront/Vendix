@@ -43,6 +43,7 @@ import {
   PaypalModule,
   BankTransferModule,
   WompiModule,
+  VoucherPaymentModule,
 } from './processors';
 import { CashPaymentProcessor } from './processors/cash/cash.processor';
 import { CashOnDeliveryPaymentProcessor } from './processors/cash-on-delivery/cash-on-delivery.processor';
@@ -50,6 +51,7 @@ import { StripeProcessor } from './processors/stripe/stripe.processor';
 import { PaypalProcessor } from './processors/paypal/paypal.processor';
 import { BankTransferProcessor } from './processors/bank-transfer/bank-transfer.processor';
 import { WompiProcessor } from './processors/wompi/wompi.processor';
+import { VoucherPaymentProcessor } from './processors/voucher/voucher.processor';
 import { WalletModule } from '../wallet/wallet.module';
 import { WalletPaymentProcessor } from '../wallet/services/wallet-payment.processor';
 import { PaymentLinksModule } from '../payment-links/payment-links.module';
@@ -84,6 +86,7 @@ import { createPaymentMethodListTools } from '../../../ai-engine/tools/domains/s
     StripeModule,
     PaypalModule,
     BankTransferModule,
+    VoucherPaymentModule,
     forwardRef(() => WompiModule),
     WalletModule,
     forwardRef(() => OrdersModule),
@@ -179,6 +182,7 @@ export class PaymentsModule implements OnModuleInit {
     private bankTransferProcessor: BankTransferProcessor,
     private wompiProcessor: WompiProcessor,
     private walletProcessor: WalletPaymentProcessor,
+    private voucherProcessor: VoucherPaymentProcessor,
     private sessionsService: SessionsService,
   ) {}
 
@@ -196,6 +200,7 @@ export class PaymentsModule implements OnModuleInit {
     );
     this.paymentGateway.registerProcessor('wompi', this.wompiProcessor);
     this.paymentGateway.registerProcessor('wallet', this.walletProcessor);
+    this.paymentGateway.registerProcessor('voucher', this.voucherProcessor);
 
     // O-30..O-32: cobro POS y reembolsos vía `PaymentsService`. Registro
     // descentralizado: vive aquí (módulo dueño) y no en `AIEngineModule`
