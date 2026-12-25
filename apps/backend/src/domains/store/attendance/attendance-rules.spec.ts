@@ -4,11 +4,14 @@ import {
   defaultRules,
   distanceText,
   isExcluded,
+  judge,
   lateMinutes,
   mustMark,
   planWorkday,
   resolveState,
   scheduleProblems,
+  unscoredNote,
+  unscoredTodayNote,
   workDateAt,
   WorkdayRules,
 } from './attendance-rules';
@@ -215,6 +218,108 @@ describe('quién marca', () => {
     expect(
       mustMark(cashier, { role_ids: [10], user_ids: [1] }, day, [always]),
     ).toBe(false);
+  });
+});
+
+describe('¿llegó a tiempo?', () => {
+  const at = (time: string) => new Date(`2027-05-03T${time}:00-05:00`);
+  const workday = {
+    is_workday: true,
+    is_partial: false,
+    expected_start_at: at('08:00'),
+    roster_at: at('08:00'),
+    roster_user_ids: [2],
+    starts_at: at('04:00'),
+    ends_at: new Date('2027-05-04T04:00:00-05:00'),
+  };
+  type Input = Parameters<typeof judge>[0];
+  const result = (over: Partial<Input> = {}) =>
+    judge({
+      record: {
+        user_id: 1,
+        check_in_at: at('13:34'),
+        expected_start_at: null,
+        late_minutes: 0,
+      },
+      workday,
+      excluded: false,
+      person_created_at: at('07:00'),
+      enabled_at: at('07:00'),
+      ...over,
+    });
+  const scored = (time: string) =>
+    result({
+      record: {
+        user_id: 1,
+        check_in_at: at(time),
+        expected_start_at: at('08:00'),
+        late_minutes: lateMinutes(at(time), at('08:00'), 10),
+      },
+    });
+
+  it('solo una entrada comparada con su hora es a tiempo o tarde', () => {
+    expect(scored('07:55').status).toBe('on_time');
+    expect(scored('08:10').status).toBe('on_time');
+    expect(scored('08:11')).toMatchObject({ status: 'late', late_minutes: 11 });
+    expect(scored('13:30')).toMatchObject({
+      status: 'late',
+      late_minutes: 330,
+    });
+  });
+
+  it('cada entrada sin calificar trae su motivo, nunca «a tiempo»', () => {
+    const partial = { ...workday, is_partial: true };
+    const cases: [Partial<Input>, string][] = [
+      [{ excluded: true }, 'excluded'],
+      [
+        {
+          workday: { ...workday, is_workday: false, expected_start_at: null },
+        },
+        'not_workday',
+      ],
+      [{ workday: partial, enabled_at: at('13:33') }, 'activated_late'],
+      [{ workday: partial }, 'partial_day'],
+      // Se volvió a encender otro día: ese encendido no explica este.
+      [
+        {
+          workday: partial,
+          enabled_at: new Date('2027-05-10T13:33:00-05:00'),
+        },
+        'partial_day',
+      ],
+      // Se volvió a encender después de la marca.
+      [{ workday: partial, enabled_at: at('15:00') }, 'partial_day'],
+      // Marcó antes de que se corrigiera la hora de entrada.
+      [{ workday: { ...workday, roster_user_ids: [1] } }, 'partial_day'],
+      [{ person_created_at: at('09:00') }, 'new_person'],
+      [{}, 'not_listed'],
+    ];
+    for (const [over, unscored_reason] of cases) {
+      const judged = result(over);
+      expect(judged).toEqual({
+        status: 'unscored',
+        late_minutes: 0,
+        unscored_reason,
+      });
+      for (const note of [unscoredNote, unscoredTodayNote]) {
+        const text = note(judged.unscored_reason, at('13:33'), BOGOTA);
+        expect(text).toMatch(/no cuenta: .+\.$/i);
+        expect(text).not.toContain('..');
+      }
+    }
+  });
+
+  it('dice a qué hora se activó, en la hora de la tienda', () => {
+    const plain = (text: string | null) => text?.replace(/\s/g, ' ');
+    expect(
+      plain(unscoredTodayNote('activated_late', at('13:33'), BOGOTA)),
+    ).toBe(
+      'Hoy no cuenta: la asistencia se activó a la 1:33 p. m. Desde mañana se registra si llegas a tiempo o tarde.',
+    );
+    expect(
+      plain(unscoredNote('activated_late', at('13:33'), 'Europe/Madrid')),
+    ).toBe('No cuenta: la asistencia se activó a las 8:33 p. m.');
+    expect(unscoredNote(null, null, BOGOTA)).toBeNull();
   });
 });
 
