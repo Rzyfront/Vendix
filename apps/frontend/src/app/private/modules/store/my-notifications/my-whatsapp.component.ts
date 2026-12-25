@@ -1,5 +1,5 @@
 import { HttpErrorResponse } from '@angular/common/http';
-import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, input, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { EMPTY, Observable, Subscription, catchError, exhaustMap, finalize, takeUntil, timer } from 'rxjs';
@@ -37,6 +37,9 @@ export class MyWhatsappComponent {
   private readonly toast = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
 
+  /** Quiet hours of the person, saved in «Avisos a mi manera»; `null` = not known yet. */
+  readonly quietOn = input<boolean | null>(null);
+
   readonly view = signal<MyWhatsappView | null>(null);
   readonly loadError = signal('');
   readonly busy = signal(false);
@@ -47,23 +50,16 @@ export class MyWhatsappComponent {
   readonly formError = signal('');
   readonly code = signal<WhatsappLinkCode | null>(null);
   readonly qr = signal<string | null>(null);
-  /** Hours typed and not saved yet. */
-  private readonly hours = signal<{ start: string; end: string } | null>(null);
 
   protected readonly storeOn = computed(() => {
     const store = this.view()?.store;
     return !!store && store.available && store.enabled;
   });
   protected readonly visible = computed(() => this.storeOn() || !!this.view()?.link || !!this.view()?.pending);
-  protected readonly quiet = computed(() => this.view()?.link?.quiet_hours ?? null);
-  protected readonly shownHours = computed(
-    () => this.hours() ?? { start: this.quiet()?.start ?? '', end: this.quiet()?.end ?? '' },
+  /** «Enviar siempre» only means something with quiet hours. */
+  protected readonly silenced = computed(
+    () => this.quietOn() ?? this.view()?.link?.quiet_hours.enabled ?? false,
   );
-  protected readonly hoursChanged = computed(() => {
-    const typed = this.hours();
-    const saved = this.quiet();
-    return !!typed && !!saved && (typed.start !== saved.start || typed.end !== saved.end);
-  });
 
   private polling?: Subscription;
 
@@ -148,10 +144,7 @@ export class MyWhatsappComponent {
       confirmVariant: 'danger',
     });
     if (!confirmed) return;
-    this.run(this.api.unlink(), (view) => {
-      this.hours.set(null);
-      this.view.set(view);
-    });
+    this.run(this.api.unlink(), (view) => this.view.set(view));
   }
 
   // ── What arrives and when ─────────────────────────────────────────────────
@@ -172,32 +165,6 @@ export class MyWhatsappComponent {
       }),
       this.api.setNotice(notice.key, change),
       (notices) => this.view.update((view) => view && { ...view, notices }),
-    );
-  }
-
-  setQuiet(enabled: boolean): void {
-    // The switch does not save hours still being typed.
-    this.hours.set(null);
-    this.saveQuiet(enabled);
-  }
-
-  setHour(edge: 'start' | 'end', value: string): void {
-    this.hours.set({ ...this.shownHours(), [edge]: value });
-  }
-
-  saveHours(): void {
-    this.saveQuiet(true);
-  }
-
-  private saveQuiet(enabled: boolean): void {
-    const quiet = { enabled, ...this.shownHours() };
-    this.optimistic(
-      (view) => ({ ...view, link: view.link && { ...view.link, quiet_hours: { ...view.link.quiet_hours, enabled } } }),
-      this.api.setQuietHours(quiet),
-      (view) => {
-        this.hours.set(null);
-        this.view.set(view);
-      },
     );
   }
 

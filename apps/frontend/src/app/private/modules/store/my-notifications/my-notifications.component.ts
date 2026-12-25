@@ -6,6 +6,7 @@ import {
   computed,
   inject,
   signal,
+  viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { CardComponent } from '../../../../shared/components/card/card.component';
@@ -14,6 +15,7 @@ import { ButtonComponent } from '../../../../shared/components/button/button.com
 import { AlertBannerComponent } from '../../../../shared/components/alert-banner/alert-banner.component';
 import { ToastService } from '../../../../shared/components/toast/toast.service';
 import { PushSubscriptionService } from '../../../../core/services/push-subscription.service';
+import { MyNoticeRulesComponent } from './my-notice-rules.component';
 import { MyWhatsappComponent } from './my-whatsapp.component';
 import {
   MyNotificationsService,
@@ -31,6 +33,7 @@ import {
     ToggleComponent,
     ButtonComponent,
     AlertBannerComponent,
+    MyNoticeRulesComponent,
     MyWhatsappComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -41,6 +44,8 @@ export class MyNotificationsComponent implements OnInit {
   private readonly service = inject(MyNotificationsService);
   private readonly toast = inject(ToastService);
   readonly push = inject(PushSubscriptionService);
+
+  private readonly rules = viewChild(MyNoticeRulesComponent);
 
   readonly loading = signal(true);
   readonly loadFailed = signal(false);
@@ -80,6 +85,11 @@ export class MyNotificationsComponent implements OnInit {
   ngOnInit(): void {
     this.loadPreferences();
     void this.refreshDeviceState();
+  }
+
+  /** Every notice saves by itself; only the hours typed wait for «Guardar». */
+  hasUnsavedChanges(): boolean {
+    return this.rules()?.hasUnsavedChanges() ?? false;
   }
 
   private loadPreferences(): void {

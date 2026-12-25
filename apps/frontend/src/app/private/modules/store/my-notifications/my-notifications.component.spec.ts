@@ -12,6 +12,8 @@ import {
   describeTestResult,
 } from './my-notifications.service';
 import { PushSubscriptionService } from '../../../../core/services/push-subscription.service';
+import { NoticeSoundPreferenceService } from '../../../../core/services/notice-sound-preference.service';
+import { StoreSettingsFacade } from '../../../../core/store/store-settings/store-settings.facade';
 import { environment } from '../../../../../environments/environment';
 
 const BASE = `${environment.apiUrl}/store/notifications`;
@@ -114,6 +116,11 @@ describe('MyNotificationsComponent', () => {
       providers: [
         provideHttpClient(),
         provideHttpClientTesting(),
+        { provide: StoreSettingsFacade, useValue: { notifications: () => null } },
+        {
+          provide: NoticeSoundPreferenceService,
+          useValue: { current: () => ({ enabled: true, volume: null, sound_id: null }), isFactory: () => true },
+        },
         {
           provide: PushSubscriptionService,
           useValue: {

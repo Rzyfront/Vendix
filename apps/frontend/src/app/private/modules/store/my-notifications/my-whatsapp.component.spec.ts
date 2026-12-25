@@ -48,7 +48,7 @@ describe('MyWhatsappComponent (QUI-1380)', () => {
 
   beforeEach(() => {
     api = jasmine.createSpyObj<VendixWhatsappService>('VendixWhatsappService', [
-      'mine', 'start', 'confirm', 'cancel', 'unlink', 'setReceiving', 'setQuietHours', 'setNotice',
+      'mine', 'start', 'confirm', 'cancel', 'unlink', 'setReceiving', 'setNotice',
     ]);
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'warning']);
     dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirm']);
@@ -170,13 +170,11 @@ describe('MyWhatsappComponent (QUI-1380)', () => {
     expect(toast.error).toHaveBeenCalledTimes(1);
   });
 
-  it('con horario sin mensajes ofrece «Enviar siempre», también para el cierre', () => {
+  it('con horario sin molestar ofrece «Enviar siempre», también para el cierre', () => {
     render(view({ link: LINK, notices: [ORDERS, CLOSE] }));
     expect(toggle('Enviar siempre: Cierres de caja')).toBeNull();
-    const quiet = { ...LINK, quiet_hours: { ...LINK.quiet_hours, enabled: true } };
-    api.setQuietHours.and.returnValue(of(view({ link: quiet, notices: [ORDERS, CLOSE] })));
-    click(toggle('Horario sin mensajes'));
-    expect(api.setQuietHours).toHaveBeenCalledOnceWith({ enabled: true, start: '21:00', end: '07:00' });
+    fixture.componentRef.setInput('quietOn', true);
+    fixture.detectChanges();
     api.setNotice.and.returnValue(of([ORDERS, { ...CLOSE, always: true }]));
     click(toggle('Enviar siempre: Cierres de caja'));
     expect(api.setNotice).toHaveBeenCalledOnceWith('cash_close', { always: true });

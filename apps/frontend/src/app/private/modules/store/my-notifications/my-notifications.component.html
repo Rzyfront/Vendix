@@ -49,7 +49,9 @@
     </div>
   </app-card>
 
-  <app-my-whatsapp />
+  <app-my-notice-rules #rules />
+
+  <app-my-whatsapp [quietOn]="rules.quietOn()" />
 
   @if (loading()) {
     <p class="text-sm text-[var(--color-text-secondary)]">

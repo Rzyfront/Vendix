@@ -91,10 +91,6 @@ export class VendixWhatsappService {
     return this.data(this.http.patch<{ data: MyWhatsappView }>(`${this.url}/receiving`, { enabled }));
   }
 
-  setQuietHours(quiet: QuietHours): Observable<MyWhatsappView> {
-    return this.data(this.http.patch<{ data: MyWhatsappView }>(`${this.url}/quiet-hours`, quiet));
-  }
-
   setNotice(key: string, change: { enabled?: boolean; always?: boolean }): Observable<MyWhatsappNotice[]> {
     return this.data(this.http.patch<{ data: MyWhatsappNotice[] }>(`${this.url}/notices/${key}`, change));
   }
