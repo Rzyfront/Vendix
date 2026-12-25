@@ -20,6 +20,7 @@ import {
 } from '@angular/forms';
 
 import { describeApiFailure } from '../../utils/invoicing-errors.util';
+import { supportAttachmentProblem } from './support-document-status.util';
 import { SupportDocumentService } from '../../services/support-document.service';
 import { SuppliersService } from '../../../inventory/services/suppliers.service';
 import { SupplierFormModalComponent } from '../../../inventory/suppliers/components/supplier-form-modal.component';
@@ -28,20 +29,31 @@ import type {
   Supplier,
   UpdateSupplierDto,
 } from '../../../inventory/interfaces';
+import {
+  PAYMENT_FORM_CASH,
+  PAYMENT_FORM_CREDIT,
+  PAYMENT_MEANS_OPTIONS,
+} from '../invoice-create/invoice-dian-catalogs';
+import type { InvoiceItem } from '../../interfaces/invoice.interface';
 import type {
   CreateSupportDocumentDto,
   PurchaseOrderSupportDraft,
   PurchaseOrderSupportDraftItem,
   PurchaseOrderSupportDraftTax,
+  SupportClosedDeclaration,
   SupportDocumentAdjustmentSource,
+  SupportDocumentDetail,
   SupportDocumentItemDto,
   SupportDocumentEmissionOutcome,
   SupportDocumentRow,
   SupportDocumentType,
+  SupportFormOptions,
   SupportMissingField,
+  UpdateSupportDocumentDto,
 } from '../../interfaces/support-document.interface';
 import {
   ButtonComponent,
+  FileUploadDropzoneComponent,
   IconComponent,
   InputComponent,
   ModalComponent,
@@ -50,9 +62,9 @@ import {
   ToastService,
 } from '../../../../../../shared/components/index';
 import type { SelectorOption } from '../../../../../../shared/components/selector/selector.component';
-import { toLocalDateString } from '../../../../../../shared/utils/date.util';
+import { formatDateOnlyUTC, toLocalDateString } from '../../../../../../shared/utils/date.util';
 import { CurrencyFormatService, CurrencyPipe } from '../../../../../../shared/pipes/currency';
-import { Subscription } from 'rxjs';
+import { Subscription, distinctUntilChanged, firstValueFrom } from 'rxjs';
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;
 
@@ -104,6 +116,19 @@ function dueDateGaps(form: {
   return [];
 }
 
+const VAT_RATES = [0, 5, 19];
+
+const DECLARATION_LABELS: Record<string, string> = {
+  vat: 'IVA',
+  inc: 'Impuesto al consumo',
+  withholding: 'Retención en la fuente',
+  reteiva: 'ReteIVA',
+  reteica: 'ReteICA',
+  ica: 'ICA',
+  exogenous: 'Información exógena',
+  income_tax_precierre: 'Renta',
+};
+
 const DUE_DATE_CODES = new Set(['DUE_DATE_REQUIRED', 'DUE_DATE_BEFORE_ISSUE']);
 
 /**
@@ -129,6 +154,7 @@ const DUE_DATE_CODES = new Set(['DUE_DATE_REQUIRED', 'DUE_DATE_BEFORE_ISSUE']);
     InputComponent,
     SelectorComponent,
     TextareaComponent,
+    FileUploadDropzoneComponent,
     IconComponent,
     CurrencyPipe,
     SupplierFormModalComponent,
@@ -186,12 +212,14 @@ const DUE_DATE_CODES = new Set(['DUE_DATE_REQUIRED', 'DUE_DATE_BEFORE_ISSUE']);
           }
         } @else {
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-          <app-selector
-            size="lg"
-            label="Tipo de documento"
-            formControlName="invoice_type"
-            [options]="typeOptions"
-          ></app-selector>
+          @if (!editing() && !adjustmentOf()) {
+            <app-selector
+              size="lg"
+              label="Tipo de documento"
+              formControlName="invoice_type"
+              [options]="typeOptions"
+            ></app-selector>
+          }
 
           <app-selector
             size="lg"
@@ -200,7 +228,7 @@ const DUE_DATE_CODES = new Set(['DUE_DATE_REQUIRED', 'DUE_DATE_BEFORE_ISSUE']);
             [options]="supplierOptions()"
             placeholder="Seleccione un proveedor"
             [required]="true"
-            [disabled]="suppliersLoading() || !!suppliersError() || submitting()"
+            [disabled]="suppliersLoading() || !!suppliersError() || submitting() || !!adjustmentOf()"
           ></app-selector>
         </div>
 
@@ -216,21 +244,51 @@ const DUE_DATE_CODES = new Set(['DUE_DATE_REQUIRED', 'DUE_DATE_BEFORE_ISSUE']);
         }
         }
 
-        @if (form.controls['invoice_type'].value === 'support_adjustment_note') {
-          <app-input
-            size="lg"
-            label="ID del documento soporte original"
-            type="number"
-            formControlName="related_invoice_id"
-            [control]="form.controls['related_invoice_id']"
-            placeholder="ID del documento soporte aceptado por la DIAN"
-            [required]="true"
-            min="1"
-          ></app-input>
+        @if (supplierMissing().length > 0) {
+          <div class="space-y-2 rounded-lg border border-warning/40 bg-warning-light p-3 text-sm" role="alert" data-testid="supplier-missing">
+            <p class="font-medium text-text-primary">Faltan datos del proveedor</p>
+            <ul class="list-disc space-y-1 pl-5 text-text-primary">
+              @for (m of supplierMissing(); track m.label) {
+                <li>{{ m.label }}</li>
+              }
+            </ul>
+            <app-button variant="outline" size="sm" [disabled]="submitting()" (clicked)="completeSupplier()">Completar proveedor</app-button>
+          </div>
+        }
+        @if (readinessError(); as error) {
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-error/30 bg-error-light p-3 text-sm text-error" role="alert">
+            <span>{{ error }}</span>
+            <app-button variant="outline" size="sm" [disabled]="submitting()" (clicked)="loadReadiness()">Reintentar</app-button>
+          </div>
+        }
+
+        @if (isAdjustment()) {
           @if (adjustmentOf(); as original) {
-            <p class="text-xs text-text-secondary" role="note">
-              Corrige el documento soporte {{ original.invoice_number }} (ID {{ original.id }}), aceptado por la DIAN.
+            <p class="text-sm text-text-secondary" role="note">
+              Corrige el documento soporte {{ original.invoice_number }}. Escribe solo lo que se resta; la retención se devuelve en proporción.
             </p>
+          } @else {
+            <app-input
+              size="lg"
+              label="ID del documento soporte original"
+              type="number"
+              formControlName="related_invoice_id"
+              [control]="form.controls['related_invoice_id']"
+              placeholder="ID del documento soporte aceptado por la DIAN"
+              [required]="true"
+              min="1"
+            ></app-input>
+          }
+          @if (closedDeclarations().length > 0) {
+            <div class="space-y-1 rounded-lg border border-warning/40 bg-warning-light p-3 text-sm text-text-primary" role="alert" data-testid="closed-declarations">
+              <p class="font-medium">Este documento ya está en declaraciones cerradas</p>
+              <ul class="list-disc pl-5">
+                @for (d of closedDeclarations(); track d.id) {
+                  <li>{{ declarationLabel(d) }}</li>
+                }
+              </ul>
+              <p>La nota no las cambia. Revisa con tu contador si debes corregirlas.</p>
+            </div>
           }
         }
 
@@ -245,8 +303,9 @@ const DUE_DATE_CODES = new Set(['DUE_DATE_REQUIRED', 'DUE_DATE_BEFORE_ISSUE']);
           ></app-input>
           <app-input
             size="lg"
-            label="Fecha de pago"
+            [label]="onCredit() ? 'Vence' : 'Fecha de pago'"
             type="date"
+            [required]="onCredit()"
             formControlName="due_date"
             [control]="form.controls['due_date']"
           ></app-input>
@@ -266,21 +325,47 @@ const DUE_DATE_CODES = new Set(['DUE_DATE_REQUIRED', 'DUE_DATE_BEFORE_ISSUE']);
           </div>
         }
 
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-          <app-input
-            size="lg"
-            label="Retenciones aplicadas"
-            [currency]="true"
-            formControlName="withholding_amount"
-            [control]="form.controls['withholding_amount']"
-            placeholder="0"
-          ></app-input>
-        </div>
-        @if (!isPoMode() && form.controls['invoice_type'].value === 'support_document') {
-          <p class="text-xs text-text-secondary" role="note">
-            Si tu tienda es agente de retención, al emitir se calcula con tu concepto de «Compras», si lo tienes activo.
-            Si pagas honorarios o arriendo, revisa antes esa retención con tu contador.
-          </p>
+        @if (isPoMode()) {
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <app-input
+              size="lg"
+              label="Retenciones aplicadas"
+              [currency]="true"
+              formControlName="withholding_amount"
+              [control]="form.controls['withholding_amount']"
+              placeholder="0"
+            ></app-input>
+          </div>
+        } @else if (!isAdjustment()) {
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <app-selector
+              size="lg"
+              label="Forma de pago"
+              formControlName="payment_form"
+              [options]="paymentFormOptions"
+              [required]="true"
+              [disabled]="submitting()"
+            ></app-selector>
+            <app-selector
+              size="lg"
+              label="Medio de pago"
+              formControlName="payment_means_code"
+              [options]="paymentMeansOptions"
+              [required]="true"
+              [disabled]="submitting()"
+            ></app-selector>
+            @if (accountOptions().length > 0) {
+              <app-selector
+                size="lg"
+                label="Cuenta contable del gasto"
+                formControlName="expense_account_code"
+                [options]="accountOptions()"
+                [searchable]="true"
+                placeholder="La de siempre"
+                [disabled]="submitting()"
+              ></app-selector>
+            }
+          </div>
         }
 
         <!-- Ítems -->
@@ -354,15 +439,25 @@ const DUE_DATE_CODES = new Set(['DUE_DATE_REQUIRED', 'DUE_DATE_BEFORE_ISSUE']);
                     formControlName="discount_amount"
                     [control]="item.get('discount_amount')"
                   ></app-input>
-                  <app-input
-                    size="lg"
-                    label="IVA"
-                    [currency]="true"
-                    formControlName="tax_amount"
-                    [control]="item.get('tax_amount')"
-                    [readonly]="isPoMode()"
-                    [helperText]="isPoMode() ? 'Según las tarifas de la OC' : ''"
-                  ></app-input>
+                  @if (isPoMode()) {
+                    <app-input
+                      size="lg"
+                      label="IVA"
+                      [currency]="true"
+                      formControlName="tax_amount"
+                      [control]="item.get('tax_amount')"
+                      [readonly]="true"
+                      helperText="Según las tarifas de la OC"
+                    ></app-input>
+                  } @else {
+                    <app-selector
+                      size="lg"
+                      label="Impuesto"
+                      formControlName="tax_rate"
+                      [options]="taxRateOptions()"
+                      [disabled]="submitting()"
+                    ></app-selector>
+                  }
                 </div>
               </div>
             }
@@ -374,6 +469,62 @@ const DUE_DATE_CODES = new Set(['DUE_DATE_REQUIRED', 'DUE_DATE_BEFORE_ISSUE']);
             </div>
           }
         </div>
+
+        @if (!isPoMode() && !isAdjustment()) {
+          <section class="space-y-3" aria-label="Retenciones" data-testid="withholdings">
+            @if (canUseAutomaticWithholding()) {
+              <app-selector
+                size="lg"
+                label="Retenciones"
+                formControlName="withholding_mode"
+                [options]="withholdingModeOptions"
+                [disabled]="submitting()"
+              ></app-selector>
+            }
+            @if (choosingWithholdings()) {
+              @if (withholdingOptions().length > 0) {
+                <app-selector
+                  size="lg"
+                  [label]="canUseAutomaticWithholding() ? '' : 'Retenciones'"
+                  placeholder="Agregar retención"
+                  formControlName="withholding_pick"
+                  [options]="withholdingOptions()"
+                  [searchable]="true"
+                  [disabled]="submitting()"
+                ></app-selector>
+              } @else if (withholdingLines().length === 0) {
+                <p class="text-sm text-text-secondary" role="note">Tu tienda no tiene conceptos de retención activos.</p>
+              }
+              @for (line of withholdingLines(); track line.id) {
+                <div class="flex items-center justify-between gap-2 rounded-lg border border-border px-3 py-2 text-sm">
+                  <span class="min-w-0 break-words">{{ line.name }}</span>
+                  <span class="flex shrink-0 items-center gap-1 whitespace-nowrap">
+                    −{{ line.amount | currency }}
+                    <app-button variant="ghost" size="sm" [ariaLabel]="'Quitar ' + line.name" [disabled]="submitting()" (clicked)="removeWithholding(line.id)">
+                      <app-icon slot="icon" name="x" [size]="14"></app-icon>
+                    </app-button>
+                  </span>
+                </div>
+                @if (line.min_base; as minBase) {
+                  <p class="text-xs text-warning">
+                    La compra no llega a la base mínima ({{ minBase | currency }}). Quítala si no corresponde.
+                  </p>
+                }
+              }
+            }
+          </section>
+        }
+
+        @if (!isPoMode()) {
+          <dl class="ml-auto w-full space-y-1 text-sm sm:max-w-xs" data-testid="totals">
+            <div class="flex justify-between"><dt class="text-text-secondary">Subtotal</dt><dd>{{ totals().subtotal | currency }}</dd></div>
+            <div class="flex justify-between"><dt class="text-text-secondary">Impuestos</dt><dd>{{ totals().tax | currency }}</dd></div>
+            <div class="flex justify-between font-semibold"><dt>Total</dt><dd>{{ totals().total | currency }}</dd></div>
+            @if (withholdingLines().length > 0) {
+              <div class="flex justify-between"><dt class="text-text-secondary">A pagar al proveedor</dt><dd>{{ totals().payable | currency }}</dd></div>
+            }
+          </dl>
+        }
 
         @if (isPoMode() && draft(); as d) {
           <div class="rounded-lg border border-border p-3 text-sm space-y-1" role="note">
@@ -412,6 +563,17 @@ const DUE_DATE_CODES = new Set(['DUE_DATE_REQUIRED', 'DUE_DATE_BEFORE_ISSUE']);
           [rows]="3"
         ></app-textarea>
 
+        @if (!isPoMode() && !isAdjustment()) {
+          <app-file-upload-dropzone
+            label="Adjuntar soporte del proveedor"
+            [helperText]="editing()?.supplier_attachment_key ? 'Reemplaza el soporte actual. PDF, JPG o PNG' : 'PDF, JPG o PNG'"
+            accept="application/pdf,image/jpeg,image/png"
+            [disabled]="submitting()"
+            (fileSelected)="onFile($event)"
+            (fileRemoved)="file.set(null)"
+          ></app-file-upload-dropzone>
+        }
+
         @if (submitError(); as errorMsg) {
           <div
             class="text-sm text-error bg-error-light border border-error/30 rounded-lg p-3 flex items-start gap-2"
@@ -441,7 +603,7 @@ const DUE_DATE_CODES = new Set(['DUE_DATE_REQUIRED', 'DUE_DATE_BEFORE_ISSUE']);
                   El documento soporte se envió a la DIAN. Consulta su estado en el detalle del documento.
                 }
               } @else {
-                El documento soporte se creó, pero la DIAN no lo aceptó{{ result.message ? ': ' + result.message : '.' }} Puedes revisarlo y reintentar desde el detalle del documento.
+                {{ isAdjustment() ? 'La nota de ajuste se creó' : 'El documento soporte se creó' }}, pero la DIAN no lo aceptó{{ result.message ? ': ' + result.message : '.' }} Puedes revisarlo y reintentar desde el detalle del documento.
               }
             </span>
           </div>
@@ -461,22 +623,20 @@ const DUE_DATE_CODES = new Set(['DUE_DATE_REQUIRED', 'DUE_DATE_BEFORE_ISSUE']);
               [disabled]="submitDisabled()"
               [loading]="submitting()"
             >
-              {{ isPoMode() ? 'Generar documento soporte' : 'Crear documento soporte' }}
+              {{ submitLabel() }}
             </app-button>
           }
         </div>
       </div>
     </app-modal>
 
-    @if (isPoMode()) {
-      <app-supplier-form-modal
-        [isOpen]="supplierModalOpen()"
-        [supplier]="supplierForModal()"
-        [isSubmitting]="supplierSaving()"
-        (cancel)="closeSupplierModal()"
-        (save)="onSaveSupplier($event)"
-      ></app-supplier-form-modal>
-    }
+    <app-supplier-form-modal
+      [isOpen]="supplierModalOpen()"
+      [supplier]="supplierForModal()"
+      [isSubmitting]="supplierSaving()"
+      (cancel)="closeSupplierModal()"
+      (save)="onSaveSupplier($event)"
+    ></app-supplier-form-modal>
   `,
 })
 export class SupportDocumentCreateComponent {
@@ -505,8 +665,16 @@ export class SupportDocumentCreateComponent {
       ? 'Generar documento soporte'
       : this.adjustmentOf()
         ? 'Nueva nota de ajuste'
-        : 'Nuevo documento soporte',
+        : this.editing()
+          ? this.correcting()
+            ? 'Corregir documento soporte'
+            : 'Editar documento soporte'
+          : 'Nuevo documento soporte',
   );
+
+  /** Borrador a editar o rechazado a corregir, que conserva su número (QUI-1382). */
+  readonly editing = input<SupportDocumentDetail | null>(null);
+  readonly correcting = computed(() => this.editing()?.status === 'rejected');
 
   readonly created = output<SupportDocumentRow>();
 
@@ -516,6 +684,23 @@ export class SupportDocumentCreateComponent {
   private currencyService = inject(CurrencyFormatService);
   private toast = inject(ToastService);
   private destroyRef = inject(DestroyRef);
+
+  // ── Alta manual y corrección (QUI-1382) ──────────────────
+  readonly paymentMeansOptions = PAYMENT_MEANS_OPTIONS;
+  readonly withholdingModeOptions: SelectorOption[] = [
+    { value: 'auto', label: 'Según la configuración de mi tienda' },
+    { value: 'choose', label: 'Elegir retenciones' },
+  ];
+  private readonly formOptions = signal<SupportFormOptions | null>(null);
+  readonly supplierMissing = signal<SupportMissingField[]>([]);
+  readonly readinessLoading = signal(false);
+  readonly readinessError = signal<string | null>(null);
+  readonly closedDeclarations = signal<SupportClosedDeclaration[]>([]);
+  readonly file = signal<File | null>(null);
+  private readonly withholdingIds = signal<number[]>([]);
+  private optionsRequest?: Subscription;
+  private readinessRequest?: Subscription;
+  private declarationsRequest?: Subscription;
 
   readonly submitting = signal(false);
   readonly submitError = signal<string | null>(null);
@@ -541,8 +726,8 @@ export class SupportDocumentCreateComponent {
   private clientRequestId: string | null = null;
 
   readonly paymentFormOptions: SelectorOption[] = [
-    { value: '1', label: 'Contado' },
-    { value: '2', label: 'Crédito' },
+    { value: PAYMENT_FORM_CASH, label: 'Contado' },
+    { value: PAYMENT_FORM_CREDIT, label: 'Crédito' },
   ];
 
   /**
@@ -579,13 +764,135 @@ export class SupportDocumentCreateComponent {
     if (this.submitting() || this.form.invalid || this.itemsArray.length === 0) {
       return true;
     }
-    if (!this.isPoMode()) return false;
+    if (!this.isPoMode()) {
+      return (
+        !this.isAdjustment() &&
+        (this.readinessLoading() || this.supplierMissing().length > 0)
+      );
+    }
     return (
       this.draftLoading() ||
       !this.draft() ||
       this.activeDocument() != null ||
       this.effectiveMissing().length > 0
     );
+  });
+
+  readonly isAdjustment = computed(() => {
+    this.formTick();
+    return this.form.controls['invoice_type'].value === 'support_adjustment_note';
+  });
+  readonly onCredit = computed(() => {
+    this.formTick();
+    return (
+      !this.isAdjustment() &&
+      this.form.controls['payment_form'].value === PAYMENT_FORM_CREDIT
+    );
+  });
+
+  readonly submitLabel = computed(() => {
+    if (this.isPoMode()) return 'Generar documento soporte';
+    if (this.editing()) return 'Guardar';
+    const name = this.isAdjustment() ? 'nota de ajuste' : 'documento soporte';
+    return this.formOptions()?.auto_emit ? 'Crear y enviar a la DIAN' : `Crear ${name}`;
+  });
+
+  readonly accountOptions = computed<SelectorOption[]>(() =>
+    (this.formOptions()?.accounts ?? []).map(({ code, name }) => ({
+      value: code,
+      label: `${code} · ${name}`,
+    })),
+  );
+
+  /** 0, 5 y 19 %, más la tarifa que ya traiga el documento que se corrige. */
+  readonly taxRateOptions = computed<SelectorOption[]>(() => {
+    const own = (this.editing()?.invoice_taxes ?? []).map((tax) => ({
+      value: Number(tax.tax_rate),
+      label: `${tax.tax_name} ${Number(tax.tax_rate)} %`,
+    }));
+    const base = VAT_RATES.map((rate) => ({
+      value: rate,
+      label: rate === 0 ? 'Sin impuesto' : `IVA ${rate} %`,
+    }));
+    const extra = own.filter(
+      (option, index) =>
+        !VAT_RATES.includes(option.value) &&
+        own.findIndex((other) => other.value === option.value) === index,
+    );
+    return [...base, ...extra];
+  });
+
+  /** Las ya elegidas en el documento se conservan como lista. */
+  readonly canUseAutomaticWithholding = computed(
+    () => !Array.isArray(this.editing()?.supplier_withholdings),
+  );
+  readonly choosingWithholdings = computed(() => {
+    this.formTick();
+    return (
+      !this.canUseAutomaticWithholding() ||
+      this.form.controls['withholding_mode'].value === 'choose'
+    );
+  });
+  readonly withholdingOptions = computed<SelectorOption[]>(() =>
+    (this.formOptions()?.withholding_concepts ?? [])
+      .filter((concept) => !this.withholdingIds().includes(concept.id))
+      .map((concept) => ({
+        value: concept.id,
+        label: `${concept.name} (${round2(concept.rate * 10000) / 100} %)`,
+      })),
+  );
+  private readonly amounts = computed(() => {
+    this.formTick();
+    return this.itemsArray.controls.reduce(
+      (sum, control) => {
+        const line = control.getRawValue() as Record<string, unknown>;
+        const base = round2(
+          (Number(line['quantity']) || 0) * (Number(line['unit_price']) || 0) -
+            (Number(line['discount_amount']) || 0),
+        );
+        return {
+          subtotal: round2(sum.subtotal + base),
+          tax: round2(
+            sum.tax + round2((base * (Number(line['tax_rate']) || 0)) / 100),
+          ),
+        };
+      },
+      { subtotal: 0, tax: 0 },
+    );
+  });
+  /** Vista previa: el servidor recalcula con la misma tarifa al guardar. */
+  readonly withholdingLines = computed(() => {
+    if (this.isAdjustment() || !this.choosingWithholdings()) return [];
+    const { subtotal, tax } = this.amounts();
+    const concepts = this.formOptions()?.withholding_concepts;
+    return this.withholdingIds().map((id) => {
+      const concept = concepts?.find((candidate) => candidate.id === id);
+      if (!concept) {
+        const saved = this.editing()?.supplier_withholdings?.find(
+          (line) => line.concept_id === id,
+        );
+        const name = saved?.name ?? 'Retención';
+        return {
+          id,
+          name: concepts ? `${name} (ya no disponible, quítala)` : name,
+          amount: saved?.amount ?? 0,
+          min_base: 0,
+        };
+      }
+      const base = concept.withholding_type === 'reteiva' ? tax : subtotal;
+      return {
+        id,
+        name: concept.name,
+        amount: round2(base * concept.rate),
+        min_base: subtotal < concept.min_base ? concept.min_base : 0,
+      };
+    });
+  });
+  readonly totals = computed(() => {
+    const { subtotal, tax } = this.amounts();
+    const total = round2(subtotal + tax);
+    const withheld = this.withholdingLines().reduce((sum, line) => sum + line.amount, 0);
+    return { subtotal, tax, total, payable: round2(total - withheld) };
   });
 
   /**
@@ -620,6 +927,10 @@ export class SupportDocumentCreateComponent {
       issue_date: [toLocalDateString(), Validators.required],
       due_date: [''],
       payment_form: [null as string | null],
+      payment_means_code: ['10'],
+      expense_account_code: [''],
+      withholding_mode: ['auto'],
+      withholding_pick: [null as number | null],
       withholding_amount: [0],
       notes: [''],
       items: this.fb.array([]),
@@ -630,6 +941,37 @@ export class SupportDocumentCreateComponent {
       .subscribe(() => {
         this.syncDerivedTaxes();
         this.formTick.update((n) => n + 1);
+      });
+
+    // Elegir una retención la agrega a la lista y deja el selector vacío.
+    this.form.controls['withholding_pick'].valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((id) => {
+        if (id == null || id === '') return;
+        this.withholdingIds.update((ids) =>
+          ids.includes(Number(id)) ? ids : [...ids, Number(id)],
+        );
+        this.form.controls['withholding_pick'].setValue(null);
+      });
+
+    this.form.controls['payment_form'].valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((form) => {
+        // En modo OC lo avisa la lista de faltantes.
+        const due = this.form.controls['due_date'];
+        due.setValidators(
+          form === PAYMENT_FORM_CREDIT && !this.isPoMode() ? Validators.required : null,
+        );
+        due.updateValueAndValidity({ emitEvent: false });
+      });
+
+    // La tarifa oficial depende de la fecha de la compra.
+    this.form.controls['issue_date'].valueChanges
+      .pipe(distinctUntilChanged(), takeUntilDestroyed(this.destroyRef))
+      .subscribe((date) => {
+        if (this.isOpen() && /^\d{4}-\d{2}-\d{2}$/.test(date ?? '')) {
+          this.loadFormOptions(date);
+        }
       });
 
     // Cuando cambia a nota de ajuste, related_invoice_id se vuelve obligatorio.
@@ -644,6 +986,7 @@ export class SupportDocumentCreateComponent {
           ctrl.setValue(null, { emitEvent: false });
         }
         ctrl.updateValueAndValidity({ emitEvent: false });
+        this.loadReadiness();
       });
 
     // Si el usuario selecciona manualmente un proveedor, marcamos el flag
@@ -655,6 +998,7 @@ export class SupportDocumentCreateComponent {
         if (value != null && value !== initial) {
           this.supplierTouchedByUser.set(true);
         }
+        this.loadReadiness();
       });
 
     // Si llega un initialSupplierId después de creado el form (input() tarda),
@@ -676,6 +1020,7 @@ export class SupportDocumentCreateComponent {
         if (open) {
           this.reset();
           this.loadSuppliers();
+          this.openManual();
         } else {
           this.cancelSupplierLoad();
           this.reset();
@@ -775,6 +1120,9 @@ export class SupportDocumentCreateComponent {
       unit_price: [v?.unit_price ?? 0, [Validators.required, Validators.min(0)]],
       discount_amount: [v?.discount_amount ?? 0],
       tax_amount: [v?.tax_amount ?? 0],
+      tax_rate: [0],
+      product_id: [v?.product_id ?? null],
+      product_variant_id: [v?.product_variant_id ?? null],
       // Tarifas de la OC (modo OC). Sin ellas el servidor rechaza la cuota.
       taxes: this.fb.control<PurchaseOrderSupportDraftTax[]>(v?.taxes ?? []),
     });
@@ -828,50 +1176,273 @@ export class SupportDocumentCreateComponent {
       this.submitFromPurchaseOrder();
       return;
     }
+    if (this.submitDisabled()) return;
+    void this.submitManual();
+  }
+
+  private async submitManual(): Promise<void> {
     this.submitting.set(true);
     this.submitError.set(null);
+    const editing = this.editing();
+    let saved: SupportDocumentRow;
+    try {
+      const response = await firstValueFrom(
+        editing
+          ? this.service.update(editing.id, this.updatePayload(), this.correcting())
+          : this.service.create(this.createPayload()),
+      );
+      if (!response?.success || !response.data) {
+        this.submitError.set(response?.message ?? 'No se pudo guardar el documento soporte.');
+        this.submitting.set(false);
+        return;
+      }
+      saved = response.data;
+    } catch (error) {
+      this.handleManualError(error);
+      this.submitting.set(false);
+      return;
+    }
 
+    const file = this.file();
+    if (file) {
+      // El documento ya quedó guardado: un adjunto que falla no lo deshace.
+      try {
+        await firstValueFrom(this.service.uploadAttachment(saved.id, file));
+      } catch {
+        this.toast.warning(
+          'El documento quedó guardado, pero el soporte no se pudo adjuntar. Adjúntalo desde el detalle.',
+        );
+      }
+    }
+    this.submitting.set(false);
+    this.created.emit(saved);
+    const { emission } = saved as unknown as { emission?: SupportDocumentEmissionOutcome };
+    if (emission) this.emissionResult.set(emission);
+    else this.onClose();
+  }
+
+  private createPayload(): CreateSupportDocumentDto {
     const raw = this.form.getRawValue();
-    const dto: CreateSupportDocumentDto = {
+    const is_note = raw.invoice_type === 'support_adjustment_note';
+    return {
+      ...this.commonPayload(),
       invoice_type: raw.invoice_type,
       supplier_id: Number(raw.supplier_id),
       issue_date: raw.issue_date,
-      due_date: raw.due_date || undefined,
-      withholding_amount: Number(raw.withholding_amount) || 0,
-      notes: raw.notes || undefined,
-      related_invoice_id:
-        raw.invoice_type === 'support_adjustment_note'
-          ? Number(raw.related_invoice_id)
-          : undefined,
-      items: raw.items.map((it: any) => ({
-        description: it.description,
-        quantity: Number(it.quantity),
-        unit_price: Number(it.unit_price),
-        discount_amount: Number(it.discount_amount) || 0,
-        tax_amount: Number(it.tax_amount) || 0,
-      })),
+      items: this.itemsPayload(),
+      ...(is_note
+        ? { related_invoice_id: Number(raw.related_invoice_id) }
+        : this.purchasePayload()),
+      client_request_id: this.clientRequestId ?? undefined,
+      ...(this.formOptions()?.auto_emit ? { emit_immediately: true } : {}),
     };
+  }
 
-    this.service
-      .create(dto)
+  private updatePayload(): UpdateSupportDocumentDto {
+    const raw = this.form.getRawValue();
+    return {
+      ...this.commonPayload(),
+      supplier_id: Number(raw.supplier_id),
+      issue_date: raw.issue_date,
+      notes: raw.notes ?? '',
+      items: this.itemsPayload(),
+      ...this.purchasePayload(),
+      expense_account_code: raw.expense_account_code ?? '',
+    };
+  }
+
+  private commonPayload() {
+    const raw = this.form.getRawValue();
+    return {
+      due_date: raw.due_date || undefined,
+      notes: raw.notes || undefined,
+    };
+  }
+
+  private purchasePayload() {
+    const raw = this.form.getRawValue();
+    return {
+      payment_form: raw.payment_form,
+      payment_means_code: raw.payment_means_code,
+      expense_account_code: raw.expense_account_code || undefined,
+      ...(this.choosingWithholdings()
+        ? { withholding_concept_ids: this.withholdingIds() }
+        : {}),
+    };
+  }
+
+  private itemsPayload(): SupportDocumentItemDto[] {
+    const own = this.editing()?.invoice_taxes ?? [];
+    return (this.itemsArray.getRawValue() as Record<string, unknown>[]).map((it) => {
+      const rate = Number(it['tax_rate']) || 0;
+      const tax = own.find((candidate) => Number(candidate.tax_rate) === rate);
+      return {
+        ...(it['product_id'] ? { product_id: Number(it['product_id']) } : {}),
+        ...(it['product_variant_id']
+          ? { product_variant_id: Number(it['product_variant_id']) }
+          : {}),
+        description: String(it['description'] ?? ''),
+        quantity: Number(it['quantity']),
+        unit_price: Number(it['unit_price']),
+        discount_amount: Number(it['discount_amount']) || 0,
+        ...(rate > 0
+          ? {
+              taxes: [
+                {
+                  tax_name: tax?.tax_name ?? 'IVA',
+                  tax_rate: rate,
+                  tax_type: tax?.tax_type ?? 'iva',
+                },
+              ],
+              is_inclusive: false,
+            }
+          : { tax_amount: 0 }),
+      };
+    });
+  }
+
+  private handleManualError(error: unknown): void {
+    const failure = describeApiFailure(error);
+    const missing = (failure.details as { missing?: SupportMissingField[] } | null)?.missing;
+    if (failure.errorCode === 'INVOICING_SUPPORT_PO_001' && Array.isArray(missing)) {
+      this.supplierMissing.set(missing);
+      this.submitError.set('Completa los datos del proveedor para continuar.');
+      return;
+    }
+    this.submitError.set(this.extractError(error));
+  }
+
+  /** Alta manual, corrección y nota: opciones, documento a editar y avisos. */
+  private openManual(): void {
+    if (this.isPoMode()) return;
+    this.clientRequestId = this.newRequestId();
+    const editing = this.editing();
+    if (editing) this.applyDocument(editing);
+    this.loadFormOptions(this.form.controls['issue_date'].value);
+    const original = this.adjustmentOf();
+    if (original) this.loadClosedDeclarations(original.id);
+    else this.loadReadiness();
+  }
+
+  private applyDocument(document: SupportDocumentDetail): void {
+    for (const item of document.invoice_items ?? document.items ?? []) {
+      this.itemsArray.push(this.itemFromDocument(item), { emitEvent: false });
+    }
+    this.withholdingIds.set(
+      (document.supplier_withholdings ?? []).map((line) => line.concept_id),
+    );
+    const { payment_form, payment_means_code } = document as {
+      payment_form?: string | null;
+      payment_means_code?: string | null;
+    };
+    this.form.patchValue({
+      supplier_id: document.supplier_id ?? document.supplier?.id ?? null,
+      issue_date: String(document.issue_date).slice(0, 10),
+      due_date: document.due_date ? String(document.due_date).slice(0, 10) : '',
+      payment_form: payment_form ?? PAYMENT_FORM_CASH,
+      payment_means_code: payment_means_code ?? '10',
+      expense_account_code: document.expense_account_code ?? '',
+      notes: document.notes ?? '',
+    });
+  }
+
+  private itemFromDocument(item: InvoiceItem): FormGroup {
+    const quantity = Number(item.quantity) || 0;
+    const unit_price = Number(item.unit_price) || 0;
+    const discount_amount = Number(item.discount_amount) || 0;
+    const base = quantity * unit_price - discount_amount;
+    const percent = base > 0 ? (Number(item.tax_amount) / base) * 100 : 0;
+    // La tarifa guardada más cercana: la cuota de la línea viene redondeada.
+    const tax_rate = this.taxRateOptions()
+      .map((option) => Number(option.value))
+      .reduce((best, rate) =>
+        Math.abs(rate - percent) < Math.abs(best - percent) ? rate : best,
+      );
+    const group = this.buildItemGroup({
+      description: item.description || item.product_name,
+      quantity,
+      unit_price,
+      discount_amount,
+      product_id: item.product_id,
+      product_variant_id: (item as { product_variant_id?: number }).product_variant_id,
+    });
+    group.patchValue({ tax_rate }, { emitEvent: false });
+    return group;
+  }
+
+  private loadFormOptions(date: string): void {
+    if (this.isPoMode()) return;
+    this.optionsRequest?.unsubscribe();
+    this.optionsRequest = this.service
+      .getFormOptions(date)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (response) => this.formOptions.set(response?.data ?? null),
+        error: (error: unknown) =>
+          this.submitError.set(
+            describeApiFailure(error).message ??
+              'No se pudieron cargar las cuentas y retenciones.',
+          ),
+      });
+  }
+
+  /** Qué le falta a la ficha del proveedor elegido. La nota ya tiene sus datos. */
+  loadReadiness(): void {
+    this.readinessRequest?.unsubscribe();
+    this.supplierMissing.set([]);
+    this.readinessError.set(null);
+    this.readinessLoading.set(false);
+    const supplier_id = Number(this.form.controls['supplier_id'].value);
+    const is_note =
+      this.form.controls['invoice_type'].value === 'support_adjustment_note';
+    if (!supplier_id || is_note || this.isPoMode() || !this.isOpen()) return;
+    this.readinessLoading.set(true);
+    this.readinessRequest = this.service
+      .getSupplierReadiness(supplier_id)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response) => {
-          this.submitting.set(false);
-          if (response?.success && response.data) {
-            this.created.emit(response.data);
-            this.onClose();
-          } else {
-            this.submitError.set(
-              response?.message ?? 'No se pudo crear el documento soporte.',
-            );
-          }
+          this.readinessLoading.set(false);
+          this.supplierMissing.set(response?.data?.missing ?? []);
         },
-        error: (err) => {
-          this.submitting.set(false);
-          this.submitError.set(this.extractError(err));
+        error: (error: unknown) => {
+          // El servidor lo vuelve a comprobar al guardar.
+          this.readinessLoading.set(false);
+          this.readinessError.set(
+            describeApiFailure(error).message ?? 'No se pudo revisar el proveedor.',
+          );
         },
       });
+  }
+
+  private loadClosedDeclarations(id: number): void {
+    this.declarationsRequest?.unsubscribe();
+    this.declarationsRequest = this.service
+      .getClosedDeclarations(id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (response) => this.closedDeclarations.set(response?.data ?? []),
+        error: () =>
+          this.submitError.set(
+            'No se pudo revisar si este documento ya está en una declaración cerrada.',
+          ),
+      });
+  }
+
+  declarationLabel(declaration: SupportClosedDeclaration): string {
+    const name =
+      DECLARATION_LABELS[declaration.declaration_type] ?? declaration.declaration_type;
+    return `${name}: ${formatDateOnlyUTC(declaration.period_start)} a ${formatDateOnlyUTC(declaration.period_end)}`;
+  }
+
+  removeWithholding(id: number): void {
+    this.withholdingIds.update((ids) => ids.filter((other) => other !== id));
+  }
+
+  onFile(file: File): void {
+    const problem = supportAttachmentProblem(file);
+    this.file.set(problem ? null : file);
+    if (problem) this.toast.error(problem);
   }
 
   // ── Modo OC (QUI-684) ───────────────────────────────────
@@ -995,7 +1566,9 @@ export class SupportDocumentCreateComponent {
   }
 
   completeSupplier(): void {
-    const supplierId = this.draft()?.supplier?.id;
+    const supplierId = this.isPoMode()
+      ? this.draft()?.supplier?.id
+      : Number(this.form.controls['supplier_id'].value) || null;
     if (supplierId == null || this.submitting()) return;
     this.suppliersService
       .getSupplierById(supplierId)
@@ -1020,7 +1593,7 @@ export class SupportDocumentCreateComponent {
   onSaveSupplier(data: CreateSupplierDto | UpdateSupplierDto): void {
     const supplier = this.supplierForModal();
     const poId = this.purchaseOrderId();
-    if (!supplier || poId == null) return;
+    if (!supplier) return;
     this.supplierSaving.set(true);
     this.suppliersService
       .updateSupplier(supplier.id, data as UpdateSupplierDto)
@@ -1030,7 +1603,8 @@ export class SupportDocumentCreateComponent {
           this.supplierSaving.set(false);
           this.closeSupplierModal();
           this.toast.success('Proveedor actualizado correctamente');
-          this.loadDraft(poId, false);
+          if (poId != null) this.loadDraft(poId, false);
+          else this.loadReadiness();
         },
         error: (error: unknown) => {
           this.supplierSaving.set(false);
@@ -1151,10 +1725,24 @@ export class SupportDocumentCreateComponent {
       related_invoice_id: original?.id ?? null,
       issue_date: toLocalDateString(),
       due_date: '',
-      payment_form: null,
+      payment_form: this.isPoMode() ? null : PAYMENT_FORM_CASH,
+      payment_means_code: '10',
+      expense_account_code: '',
+      withholding_mode: 'auto',
+      withholding_pick: null,
       withholding_amount: 0,
       notes: '',
     });
+    this.optionsRequest?.unsubscribe();
+    this.readinessRequest?.unsubscribe();
+    this.declarationsRequest?.unsubscribe();
+    this.formOptions.set(null);
+    this.supplierMissing.set([]);
+    this.readinessLoading.set(false);
+    this.readinessError.set(null);
+    this.closedDeclarations.set([]);
+    this.file.set(null);
+    this.withholdingIds.set([]);
     this.itemsArray.clear();
     this.draft.set(null);
     this.draftError.set(null);

@@ -13,6 +13,7 @@ import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import {
   ECOMMERCE_INVOICING_SETTINGS_DEFAULTS,
   EcommerceInvoicingSettings,
+  InvoicingSettings,
   POS_INVOICING_SETTINGS_DEFAULTS,
   PosDianFailurePolicy,
   PosInvoicingSettings,
@@ -73,8 +74,8 @@ interface FailurePolicyOption {
       anchorId="section-pos-invoicing"
       icon="receipt"
       iconTone="green"
-      title="Emisión automática de factura"
-      hint="Gobierna los dos carriles de venta de la tienda: mostrador (POS) y tienda en línea. Cada uno se enciende o apaga por separado.">
+      title="Emisión automática"
+      hint="Mostrador (POS), tienda en línea y documentos soporte se encienden o apagan por separado.">
       <app-setting-toggle
         label="Venta en mostrador (POS)"
         [description]="posAutoEmitDescription()"
@@ -88,6 +89,17 @@ interface FailurePolicyOption {
         [disabled]="saving()"
         [ngModel]="ecommerceAutoEmit()"
         (ngModelChange)="ecommerceAutoEmit.set($event)" />
+
+      <app-setting-toggle
+        label="Documentos soporte"
+        [description]="
+          supportAutoEmit()
+            ? 'Al crear un documento soporte, Vendix lo envía a la DIAN.'
+            : 'El documento soporte queda en borrador y lo envías desde su detalle.'
+        "
+        [disabled]="saving()"
+        [ngModel]="supportAutoEmit()"
+        (ngModelChange)="supportAutoEmit.set($event)" />
 
       <p class="field-label">Mostrador (POS)</p>
 
@@ -400,11 +412,21 @@ export class PosInvoicingSettingsSection {
     ECOMMERCE_INVOICING_SETTINGS_DEFAULTS,
   );
 
+  /** Documento soporte creado a mano (QUI-1382). Ausente = apagado. */
+  protected readonly supportAutoEmit = signal(false);
+  private readonly persistedSupport = signal(false);
+  private readonly supportDirty = computed(
+    () => this.supportAutoEmit() !== this.persistedSupport(),
+  );
+
   protected readonly saving = signal(false);
 
   constructor() {
     this.seedPos(this.store.settings().invoicing?.pos);
     this.seedEcommerce(this.store.settings().invoicing?.ecommerce);
+    this.seedSupport(
+      this.store.settings().invoicing?.support_document?.auto_emit,
+    );
   }
 
   protected readonly posAutoEmitDescription = computed(() =>
@@ -453,7 +475,8 @@ export class PosInvoicingSettingsSection {
   protected readonly dirty = computed(
     () =>
       Object.keys(this.posChanges()).length > 0 ||
-      Object.keys(this.ecommerceChanges()).length > 0,
+      Object.keys(this.ecommerceChanges()).length > 0 ||
+      this.supportDirty(),
   );
 
   protected onPolicyChange(next: PosDianFailurePolicy): void {
@@ -464,6 +487,7 @@ export class PosInvoicingSettingsSection {
   protected discard(): void {
     this.seedPos(this.persisted());
     this.seedEcommerce(this.persistedEcommerce());
+    this.seedSupport(this.persistedSupport());
   }
 
   protected async save(): Promise<void> {
@@ -475,12 +499,15 @@ export class PosInvoicingSettingsSection {
     // Sólo las sub-claves con cambios: si únicamente cambió un carril, el
     // otro NO viaja en el body — mandarlo de más reescribiría con valores
     // viejos lo que otra pantalla acabara de cambiar en esa sub-clave.
-    const invoicing: { pos?: PosInvoicingSettings; ecommerce?: EcommerceInvoicingSettings } = {};
+    const invoicing: InvoicingSettings = {};
     if (Object.keys(posPayload).length > 0) {
       invoicing.pos = posPayload;
     }
     if (Object.keys(ecommercePayload).length > 0) {
       invoicing.ecommerce = ecommercePayload;
+    }
+    if (this.supportDirty()) {
+      invoicing.support_document = { auto_emit: this.supportAutoEmit() };
     }
 
     this.saving.set(true);
@@ -500,6 +527,10 @@ export class PosInvoicingSettingsSection {
       this.seedEcommerce(
         savedEcommerce ?? { ...this.persistedEcommerce(), ...ecommercePayload },
       );
+      this.seedSupport(
+        response?.data?.invoicing?.support_document?.auto_emit ??
+          this.supportAutoEmit(),
+      );
 
       // La copia del shell queda rancia tras el PATCH y volver a esta pestaña
       // la re-sembraría con los valores viejos. Se parchea sólo esta sección
@@ -511,6 +542,7 @@ export class PosInvoicingSettingsSection {
           ...(current.invoicing ?? {}),
           pos: this.persisted(),
           ecommerce: this.persistedEcommerce(),
+          support_document: { auto_emit: this.persistedSupport() },
         },
       }));
 
@@ -542,6 +574,11 @@ export class PosInvoicingSettingsSection {
     this.persisted.set(normalized);
     this.autoEmit.set(normalized.auto_emit);
     this.onFailure.set(normalized.on_failure);
+  }
+
+  private seedSupport(auto_emit: boolean | undefined): void {
+    this.persistedSupport.set(auto_emit === true);
+    this.supportAutoEmit.set(auto_emit === true);
   }
 
   /** Igual que `seedPos`, pero para el carril de tienda en línea. */

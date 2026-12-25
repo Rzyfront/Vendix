@@ -18,6 +18,7 @@ import {
 import { loadDianConfigs } from '../../state/actions/invoicing.actions';
 import type {
   SupportDocumentAdjustmentSource,
+  SupportDocumentDetail,
   SupportDocumentRow,
 } from '../../interfaces/support-document.interface';
 import type { Invoice } from '../../interfaces/invoice.interface';
@@ -56,6 +57,7 @@ import type { Invoice } from '../../interfaces/invoice.interface';
         <app-support-document-create
           [(isOpen)]="isCreateModalOpen"
           [adjustmentOf]="adjustmentOf()"
+          [editing]="editing()"
           (created)="onCreated($event)"
         ></app-support-document-create>
       }
@@ -65,6 +67,7 @@ import type { Invoice } from '../../interfaces/invoice.interface';
           [(isOpen)]="isDetailModalOpen"
           [documentId]="detailDocumentId()"
           (adjust)="openAdjustmentNote($event)"
+          (edit)="openEdit($event)"
           (openRelated)="openDocumentById($event)"
           (changed)="reloadList()"
         ></app-support-document-detail>
@@ -104,6 +107,8 @@ export class SupportDocumentsPageComponent {
   readonly detailDocumentId = signal<number | null>(null);
   /** Original aceptado que la próxima creación corrige (null = documento nuevo). */
   readonly adjustmentOf = signal<SupportDocumentAdjustmentSource | null>(null);
+  /** Borrador a editar o rechazado a corregir. */
+  readonly editing = signal<SupportDocumentDetail | null>(null);
   readonly notConfiguredReason = signal<DianGateReason>('missing');
 
   // Gate DIAN — la configuración de TIPO `support_document`: la habilitación
@@ -176,6 +181,12 @@ export class SupportDocumentsPageComponent {
     this.openCreate(original);
   }
 
+  openEdit(document: SupportDocumentDetail): void {
+    this.adjustmentOf.set(null);
+    this.editing.set(document);
+    this.isCreateModalOpen.set(true);
+  }
+
   private openCreate(original: SupportDocumentAdjustmentSource | null): void {
     if (this.dianConfigsLoading()) return;
 
@@ -186,14 +197,16 @@ export class SupportDocumentsPageComponent {
       return;
     }
     this.adjustmentOf.set(original);
+    this.editing.set(null);
     this.isCreateModalOpen.set(true);
   }
 
-  onCreated(_invoice: Invoice | SupportDocumentRow): void {
+  onCreated(document: Invoice | SupportDocumentRow): void {
     // Tras un create exitoso, el form ya emite el documento por `created` y se
     // cierra. El listado debe re-cargar para mostrar la nueva fila.
-    this.adjustmentOf.set(null);
     this.reloadList();
+    // Lo corregido se revisa y se reenvía desde el detalle.
+    if (this.editing()) this.openDocumentById(document.id);
   }
 
   reloadList(): void {

@@ -264,6 +264,8 @@ export interface InvoicingSettings {
   aiu?: AiuSettings;
   pos?: PosInvoicingSettings;
   ecommerce?: EcommerceInvoicingSettings;
+  /** Documento soporte creado a mano. Sin valor: se envía a mano. */
+  support_document?: { auto_emit?: boolean };
 }
 
 /**

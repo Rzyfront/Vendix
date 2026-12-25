@@ -28,11 +28,17 @@ import {
   canDownloadSupportPdf,
   canEmitSupportDocument,
   downloadSupportXml,
+  supportAttachmentProblem,
+  supportNotReceived,
   supportStatusLabel,
   supportStatusVariant,
   supportTypeLabel,
 } from './support-document-status.util';
 import type { RelatedNote } from '../../interfaces/invoice.interface';
+import {
+  PAYMENT_FORM_OPTIONS,
+  PAYMENT_MEANS_OPTIONS,
+} from '../invoice-create/invoice-dian-catalogs';
 import { SupportDocumentService } from '../../services/support-document.service';
 import type {
   SupportDocumentAdjustmentSource,
@@ -47,6 +53,7 @@ import {
   IconComponent,
   ModalComponent,
 } from '../../../../../../shared/components/index';
+import type { SelectorOption } from '../../../../../../shared/components/selector/selector.component';
 import type { BadgeVariant } from '../../../../../../shared/components/badge/badge.component';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
@@ -103,7 +110,8 @@ interface DetailLine {
  * Acciones según el estado (política de producto del ticket):
  * - Aceptado con CUDS → «Nota de ajuste»: un soporte aceptado NO se anula, se
  *   corrige con nota de ajuste (tipo 95) que referencia su CUDS.
- * - Rechazado → «Anular» (el backend solo anula lo que la DIAN rechazó).
+ * - Rechazado → «Corregir», «Reenviar a la DIAN» (mismo número) o «Anular».
+ * - En proceso → «Consultar estado», que guarda la respuesta definitiva.
  * - Borrador / validado → «Descartar» (nunca salió hacia la DIAN).
  * - Con CUDS → «Consultar en DIAN»: lectura en vivo, no cambia el estado local.
  * - Borrador / validado → «Emitir a la DIAN»: validar y enviar, igual que la factura.
@@ -155,6 +163,18 @@ interface DetailLine {
                 <p class="text-xs text-text-secondary">NIT / documento: {{ taxId }}</p>
               }
             </div>
+            @if (paymentText(); as payment) {
+              <div>
+                <p class="text-xs text-text-secondary">Pago</p>
+                <p class="text-sm text-text-primary">{{ payment }}</p>
+              </div>
+            }
+            @if (doc.expense_account_code) {
+              <div>
+                <p class="text-xs text-text-secondary">Cuenta contable del gasto</p>
+                <p class="text-sm text-text-primary">{{ doc.expense_account_code }}</p>
+              </div>
+            }
             @if (doc.related_invoice_id) {
               <div class="sm:col-span-2">
                 <p class="text-xs text-text-secondary">Documento soporte que corrige</p>
@@ -182,6 +202,17 @@ interface DetailLine {
               </div>
             }
           </section>
+
+          @if (notReceived()) {
+            <p class="rounded-lg border border-warning/40 bg-warning-light p-3 text-sm text-text-primary" role="alert" data-testid="not-received">
+              La DIAN no recibió este documento. Reenvíalo: conserva su número.
+            </p>
+          } @else if (inProcess()) {
+            <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning-light p-3 text-sm text-text-primary" role="status" data-testid="in-process">
+              <span>La DIAN está procesando este documento. No lo envíes de nuevo.</span>
+              <app-button variant="outline" size="sm" data-testid="action-confirm" [loading]="acting()" [disabled]="acting()" (clicked)="confirmStatus()">Consultar estado</app-button>
+            </div>
+          }
 
           @if (rejection(); as rej) {
             <div role="alert" class="space-y-2 rounded-lg border border-error bg-error-light p-3" data-testid="dian-rejection">
@@ -271,10 +302,18 @@ interface DetailLine {
             <dl class="space-y-1 text-sm">
               <div class="flex justify-between"><dt class="text-text-secondary">Subtotal</dt><dd>{{ amount(doc.subtotal_amount) | currency }}</dd></div>
               <div class="flex justify-between"><dt class="text-text-secondary">Impuestos</dt><dd>{{ amount(doc.tax_amount) | currency }}</dd></div>
-              @if (amount(doc.withholding_amount) > 0) {
-                <div class="flex justify-between"><dt class="text-text-secondary">Retenciones</dt><dd>{{ amount(doc.withholding_amount) | currency }}</dd></div>
-              }
               <div class="flex justify-between font-semibold"><dt>Total</dt><dd>{{ amount(doc.total_amount) | currency }}</dd></div>
+              @for (line of doc.supplier_withholdings ?? []; track line.concept_id) {
+                <div class="flex justify-between gap-3"><dt class="text-text-secondary">{{ line.name || 'Retención' }}</dt><dd>−{{ amount(line.amount) | currency }}</dd></div>
+              }
+              @if (amount(doc.withholding_amount) > 0) {
+                @if (!doc.supplier_withholdings?.length) {
+                  <div class="flex justify-between"><dt class="text-text-secondary">Retenciones</dt><dd>−{{ amount(doc.withholding_amount) | currency }}</dd></div>
+                }
+                @if (showNotes()) {
+                  <div class="flex justify-between"><dt class="text-text-secondary">A pagar al proveedor</dt><dd>{{ amount(doc.total_amount) - amount(doc.withholding_amount) | currency }}</dd></div>
+                }
+              }
             </dl>
           </section>
 
@@ -282,7 +321,7 @@ interface DetailLine {
           <section class="space-y-2 rounded-lg border border-border p-3" aria-label="Estado en la DIAN">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <h4 class="text-sm font-medium text-text-primary">Estado en la DIAN</h4>
-              @if (canQueryDian()) {
+              @if (canQueryDian() && !inProcess()) {
                 <app-button
                   variant="outline"
                   size="sm"
@@ -320,7 +359,7 @@ interface DetailLine {
                 }
                 <p class="text-xs text-text-secondary">Consultado: {{ result.checkedAt }}</p>
               </div>
-            } @else {
+            } @else if (!inProcess()) {
               <p class="text-sm text-text-secondary">Consulta el estado real del documento en la DIAN con su CUDS.</p>
             }
           </section>
@@ -342,6 +381,19 @@ interface DetailLine {
                 </app-button>
               } @else {
                 <p class="text-xs text-text-secondary">El XML firmado existe después de transmitir el documento a la DIAN.</p>
+              }
+              @if (showNotes()) {
+                @if (doc.supplier_attachment_key) {
+                  <app-button variant="outline" size="sm" data-testid="action-attachment" [disabled]="attaching()" (clicked)="openAttachment()">
+                    <app-icon slot="icon" name="eye" [size]="14"></app-icon>
+                    Ver soporte del proveedor
+                  </app-button>
+                }
+                <input #attachmentInput type="file" class="hidden" accept="application/pdf,image/jpeg,image/png" aria-label="Soporte del proveedor" (change)="uploadAttachment($event)" />
+                <app-button variant="outline" size="sm" data-testid="action-attach" [loading]="attaching()" [disabled]="attaching()" (clicked)="attachmentInput.click()">
+                  <app-icon slot="icon" name="upload-cloud" [size]="14"></app-icon>
+                  {{ doc.supplier_attachment_key ? 'Reemplazar soporte' : 'Adjuntar soporte del proveedor' }}
+                </app-button>
               }
             </div>
           </section>
@@ -404,7 +456,18 @@ interface DetailLine {
               [disabled]="acting()"
               (clicked)="emitToDian()"
             >
-              Emitir a la DIAN
+              {{ status() === 'rejected' ? 'Reenviar a la DIAN' : 'Emitir a la DIAN' }}
+            </app-button>
+          }
+          @if (canEdit()) {
+            <app-button
+              customClasses="w-full sm:w-auto"
+              variant="outline"
+              data-testid="action-edit"
+              [disabled]="acting()"
+              (clicked)="requestEdit()"
+            >
+              {{ status() === 'rejected' ? 'Corregir' : 'Editar' }}
             </app-button>
           }
           @if (canDiscard()) {
@@ -456,6 +519,9 @@ export class SupportDocumentDetailComponent {
   /** Pide abrir el form de nota de ajuste prellenado con este original. */
   readonly adjust = output<SupportDocumentAdjustmentSource>();
 
+  /** Pide abrir el form para editar un borrador o corregir un rechazado. */
+  readonly edit = output<SupportDocumentDetail>();
+
   /** El documento cambió de estado (anulado o descartado): el listado recarga. */
   readonly changed = output<SupportDocumentRow>();
 
@@ -477,6 +543,7 @@ export class SupportDocumentDetailComponent {
   readonly acting = signal(false);
   readonly actionError = signal<string | null>(null);
   readonly pdfLoading = signal(false);
+  readonly attaching = signal(false);
   readonly notes = signal<RelatedNote[]>([]);
   readonly notesLoading = signal(false);
   readonly notesError = signal<string | null>(null);
@@ -501,8 +568,29 @@ export class SupportDocumentDetailComponent {
     return doc ? `${this.typeLabel()} ${doc.invoice_number}` : 'Documento soporte';
   });
   readonly typeLabel = computed(() => supportTypeLabel(this.document()?.invoice_type));
-  readonly statusLabel = computed(() => supportStatusLabel(this.status()));
-  readonly statusVariant = computed<BadgeVariant>(() => supportStatusVariant(this.status()));
+  readonly statusLabel = computed(() =>
+    supportStatusLabel(this.status(), this.document()?.dian_status),
+  );
+  readonly statusVariant = computed<BadgeVariant>(() =>
+    this.notReceived() ? 'warning' : supportStatusVariant(this.status()),
+  );
+  readonly notReceived = computed(() =>
+    supportNotReceived(this.status(), this.document()?.dian_status),
+  );
+  readonly inProcess = computed(() => this.status() === 'sent' && !!this.cuds());
+  readonly paymentText = computed(() => {
+    const doc = this.document() as
+      | { payment_form?: string | null; payment_means_code?: string | null }
+      | null;
+    const label = (options: SelectorOption[], value?: string | null) =>
+      options.find((option) => option.value === value)?.label;
+    return [
+      label(PAYMENT_FORM_OPTIONS, doc?.payment_form),
+      label(PAYMENT_MEANS_OPTIONS, doc?.payment_means_code),
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  });
   readonly issueDate = computed(() => {
     const value = this.document()?.issue_date;
     return value ? formatDateOnlyUTC(String(value)) : '—';
@@ -545,12 +633,16 @@ export class SupportDocumentDetailComponent {
   });
   readonly rejection = computed<DianRejection | null>(() => {
     const doc = this.document();
-    if (!doc) return null;
+    if (!doc || this.notReceived()) return null;
     const live = this.liveRejection();
     if (live && (live.invoiceId == null || live.invoiceId === doc.id)) return live;
     return readPersistedDianRejection(doc);
   });
   readonly canAdjust = computed(() => this.isAcceptedSupport() && !!this.cuds());
+  /** La nota de ajuste rechazada se reenvía o se anula; no se corrige aquí. */
+  readonly canEdit = computed(
+    () => this.showNotes() && (this.status() === 'draft' || this.status() === 'rejected'),
+  );
   readonly canVoid = computed(() => this.status() === 'rejected');
   readonly canDiscard = computed(() => {
     const status = this.status();
@@ -616,7 +708,11 @@ export class SupportDocumentDetailComponent {
     validate$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (response) => {
         this.acting.set(false);
-        this.toast.success('Documento enviado a la DIAN.');
+        if (response?.data?.status === 'accepted') {
+          this.toast.success('La DIAN aceptó el documento.');
+        } else {
+          this.toast.info('La DIAN está procesando el documento. Consulta su estado en unos minutos.');
+        }
         if (response?.data) this.changed.emit(response.data);
         this.load(id);
       },
@@ -628,6 +724,95 @@ export class SupportDocumentDetailComponent {
         this.load(id);
       },
     });
+  }
+
+  /** Guarda la respuesta definitiva de un documento que quedó en proceso. */
+  confirmStatus(): void {
+    const doc = this.document();
+    if (!doc || !this.inProcess() || this.acting()) return;
+    this.acting.set(true);
+    this.actionError.set(null);
+    this.service
+      .confirm(doc.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (response) => {
+          this.acting.set(false);
+          const result = response?.data;
+          if (!result || result.outcome === 'in_process') {
+            this.toast.info('La DIAN todavía está procesando el documento.');
+            return;
+          }
+          if (result.outcome === 'accepted') this.toast.success('La DIAN aceptó el documento.');
+          this.changed.emit(result.invoice);
+          this.load(doc.id);
+        },
+        error: (error: unknown) => {
+          this.acting.set(false);
+          this.actionError.set(
+            describeApiFailure(error).message ?? 'No fue posible consultar el estado en la DIAN.',
+          );
+        },
+      });
+  }
+
+  requestEdit(): void {
+    const doc = this.document();
+    if (!doc || !this.canEdit() || this.acting()) return;
+    this.edit.emit(doc);
+    this.isOpen.set(false);
+  }
+
+  openAttachment(): void {
+    const doc = this.document();
+    if (!doc || this.attaching()) return;
+    this.service
+      .getAttachment(doc.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (response) => this.openUrl(response?.data?.url),
+        error: (error: unknown) => this.toast.error(describeApiFailure(error).message),
+      });
+  }
+
+  uploadAttachment(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    const doc = this.document();
+    if (!file || !doc || this.attaching()) return;
+    const problem = supportAttachmentProblem(file);
+    if (problem) {
+      this.toast.error(problem);
+      return;
+    }
+    this.attaching.set(true);
+    this.service
+      .uploadAttachment(doc.id, file)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.attaching.set(false);
+          this.toast.success('Soporte del proveedor guardado.');
+          this.load(doc.id);
+        },
+        error: (error: unknown) => {
+          this.attaching.set(false);
+          this.toast.error(describeApiFailure(error).message);
+        },
+      });
+  }
+
+  private openUrl(url: string | null | undefined): void {
+    if (!url) {
+      this.toast.error('No se pudo abrir el archivo.');
+      return;
+    }
+    if (!window.open(url, '_blank', 'noopener')) {
+      this.toast.warning(
+        'El navegador bloqueó la ventana del documento. Permite las ventanas emergentes para este sitio.',
+      );
+    }
   }
 
   downloadPdf(): void {
