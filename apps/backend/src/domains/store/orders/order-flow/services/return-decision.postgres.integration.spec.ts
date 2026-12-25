@@ -856,6 +856,34 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
       expect(await db.refunds.count({ where: { order_id: sale.id } })).toBe(0);
     });
 
+    it('a crédito, reponer o asumir no cambia lo que debe el cliente, y los lotes siguen como en una venta', async () => {
+      const shop = await openShop();
+      const product = await addProduct(shop, 10, { requires_batch_tracking: true });
+      await db.inventory_batches.create({
+        data: { product_id: product, batch_number: `L-${run}`, quantity: 10, location_id: shop.locationId },
+      });
+      const sale = await sell(shop, [{ product_id: product, quantity: 2 }], {
+        paid: 500, order: { payment_form: '2', credit_type: 'free' },
+      });
+      await db.accounts_receivable.create({
+        data: {
+          store_id: shop.storeId, organization_id: organizationId, customer_id: customerId,
+          source_type: 'credit_sale', source_id: sale.id, original_amount: 2000, paid_amount: 500,
+          balance: 1500, issue_date: new Date(), due_date: new Date(),
+        },
+      });
+      const facts = async () => [
+        await moneyOf(sale),
+        await db.accounts_receivable.findMany({ where: { source_id: sale.id, store_id: shop.storeId } }),
+        await db.inventory_batches.findMany({ where: { product_id: product } }),
+      ];
+      const before = await facts();
+      await decide(sale, [line(sale.items[0], 'replace', 'write_off')]);
+      await decide(sale, [line(sale.items[0], 'customer_assumes', 'no_return')]);
+      expect(await facts()).toEqual(before);
+      expect(await onHand(shop, product)).toBe(7);
+    });
+
     it('lo que no se ha entregado no se repone: contraentrega en camino', async () => {
       const shop = await openShop();
       const product = await addProduct(shop);
