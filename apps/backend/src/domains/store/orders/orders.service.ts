@@ -8721,7 +8721,8 @@ export class OrdersService {
     if (!order) throw new VendixHttpException(ErrorCodes.ORD_FIND_001);
     const reservation = order.lodging_folio?.reservation;
     if (!reservation) return null;
-    const { received, movements } = splitDepositsForOrderDetail(reservation.deposits);
+    const { received, movements } =
+      splitDepositsForOrderDetail<LodgingDepositProjection>(reservation.deposits);
     return {
       reservation_number: reservation.reservation_number,
       deposits: received,
