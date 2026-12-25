@@ -4,6 +4,8 @@ No frena el PR a `develop`. Aurora la revisa antes de publicar. Lo que ya quedó
 
 Los tres defectos que frenaban la puerta (no se podía subir ningún archivo; las empresas de Alegra fallaban al cargar; se perdía el celular) ya están corregidos en `feat/importador-universal` y comprobados aquí (C00 y C02).
 
+Se publica sabiendo que queda abierto el defecto D4 del informe: una carga cortada por una caída y sin «Continuar» en 7 días se cierra con un recuento menor que lo que hay en el catálogo. No borra datos; lo arregla u6-32.
+
 ## 1. Lo que pide el ODD
 
 | ☐ | Requisito | Quién |

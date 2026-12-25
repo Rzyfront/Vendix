@@ -24,6 +24,8 @@ B1_MEDIR=M4E ./correr.sh mediciones-carga.e2e-spec.ts      # M4E · editar una c
 ./limpiar.sh                        # borra contenedores y temporales
 ```
 
+**`preparar.sh` no admite dos corridas a la vez.** Los contenedores tienen nombre fijo y lo primero que hace es borrarlos: lanzarlo mientras otra persona o agente prueba le destruye su base. Antes, mira que no estén vivos (`docker ps | grep b1_aceptacion`).
+
 La pantalla se comprueba aparte, con Karma (los 506 specs del informe):
 
 ```bash
