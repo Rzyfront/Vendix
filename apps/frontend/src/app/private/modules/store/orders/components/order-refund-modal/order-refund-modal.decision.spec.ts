@@ -289,6 +289,74 @@ describe('OrderRefundModalComponent — ¿Qué hacemos con esta devolución? (QU
     expect(sent().money).toEqual(jasmine.objectContaining({ refund_method: 'cash' }));
   });
 
+  it('si falla el cálculo tras agregar un producto, no muestra el valor anterior ni deja confirmar', async () => {
+    const modal = await reach([line(), line({ order_item_id: 2 })]);
+    modal.prevStep();
+    modal.toggleItem(1);
+    modal.nextStep();
+    await settle();
+    const decideMoney = async () => {
+      await tap('return-choice-refund');
+      await tap('return-whole');
+      await tap('return-product-restock');
+    };
+    await decideMoney();
+    const quote = (total: number) => ({
+      items: [], subtotal_refund: total, tax_refund: 0, shipping_refund: 0, total_refund: total,
+      is_full_refund: false, already_refunded: 0, max_refundable: 2000,
+    }) as unknown as RefundCalculationResult;
+    const [second, retry] = [new Subject<RefundCalculationResult>(), new Subject<RefundCalculationResult>()];
+    api['previewRefund'].and.returnValues(answers.preview, second, retry);
+    modal.nextStep();
+    answers.preview.next(quote(1000));
+    await settle();
+    expect(summary()).toContain('Se devuelven $1000 en efectivo.');
+    expect(modal.canSubmit()).toBeTrue();
+
+    modal.prevStep();
+    modal.prevStep();
+    modal.toggleItem(1);
+    modal.nextStep();
+    await settle();
+    await decideMoney();
+    modal.nextStep();
+    second.error(new Error('Sin conexión'));
+    await settle();
+    expect(modal.previewError()).toBe('Sin conexión');
+    expect(find('return-summary')).toBeNull();
+    expect(modal.canSubmit()).toBeFalse();
+    modal.submitRefund();
+    expect(api['decideReturn']).not.toHaveBeenCalled();
+
+    modal.loadPreview();
+    retry.next(quote(2000));
+    await settle();
+    expect(summary()).toContain('Se devuelven $2000 en efectivo.');
+    expect(modal.canSubmit()).toBeTrue();
+  });
+
+  it('si falla solo el saldo a favor, no resume la mitad ni deja confirmar', async () => {
+    const modal = await reach([line(), line({ order_item_id: 2 })]);
+    await tap('return-per-product');
+    for (const [id, choice] of [[1, 'refund'], [2, 'store_credit']] as const) {
+      await tap(`return-choice-${choice}`, find(`return-group-${id}`)!);
+      await tap('return-product-restock', find(`return-group-${id}`)!);
+    }
+    const credit = new Subject<RefundCalculationResult>();
+    api['previewRefund'].and.returnValues(answers.preview, credit);
+    modal.nextStep();
+    answers.preview.next({
+      items: [], subtotal_refund: 1000, tax_refund: 0, shipping_refund: 0, total_refund: 1000,
+      is_full_refund: false, already_refunded: 0, max_refundable: 2000,
+    } as unknown as RefundCalculationResult);
+    await settle();
+    expect(find('return-summary')).withContext('falta el saldo a favor').toBeNull();
+    credit.error(new Error('Sin conexión'));
+    await settle();
+    expect(find('return-summary')).toBeNull();
+    expect(modal.canSubmit()).toBeFalse();
+  });
+
   it('dinero y saldo a favor: pregunta qué volvió con la ruta y dice si juntos cierran el pedido', async () => {
     const modal = await reach([line(), line({ order_item_id: 2 })]);
     await tap('return-per-product');
