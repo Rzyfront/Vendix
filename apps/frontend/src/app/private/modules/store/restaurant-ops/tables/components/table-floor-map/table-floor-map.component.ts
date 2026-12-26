@@ -64,7 +64,6 @@ import {
   clampPan,
   easePan,
   FLOOR_CARD,
-  FLOOR_DETAIL,
   FLOOR_DRAW_SCALE,
   FLOOR_FIT,
   FLOOR_MOTION,
@@ -363,7 +362,7 @@ export class TableFloorMapComponent {
   private readonly alignPreview = signal<Map<number, XY> | null>(null);
   readonly isPreviewing = computed(() => this.alignPreview() != null);
   /** Acercamiento y lugar de la vista antes de mostrar el resultado. */
-  private viewBeforeAlign: { zoom: number; x: number; y: number } | null = null;
+  private viewBeforeAlign: FloorView | null = null;
   private readonly lastAlign = signal<{
     before: TablePosition[];
     after: TablePosition[];
@@ -500,6 +499,13 @@ export class TableFloorMapComponent {
   /** Vista guardada que se aplica en cuanto el plano tenga tamaño. */
   private viewToRestore: FloorViewSnapshot | null = null;
   private static readonly MAX_FIT_ATTEMPTS = 5;
+  /**
+   * Última vista con todas las mesas; `null` si aún no hubo qué encuadrar.
+   * Mientras el mapa siga en ella, nadie lo ha movido.
+   */
+  private wholeView: FloorView | null = null;
+  /** Quien edita ya acomodó mesas: el mapa no se mueve solo por eso. */
+  private layoutEdited = false;
 
   constructor() {
     interval(1000)
@@ -534,8 +540,14 @@ export class TableFloorMapComponent {
         wrapper.style.setProperty('--floor-control-height', `${blockSize}px`);
       });
       controlsSize.observe(controls);
+      // También cambia de tamaño sin la ventana: menú lateral, pestañas, paneles.
+      const viewportSize = new ResizeObserver(([entry]) => {
+        if (entry.contentRect.width > 0) this.keepWholeFloor();
+      });
+      viewportSize.observe(this.viewport()!.nativeElement);
       this.destroyRef.onDestroy(() => {
         controlsSize.disconnect();
+        viewportSize.disconnect();
         window.removeEventListener('resize', onResize);
         screen?.removeEventListener('resize', onResize);
         screen?.removeEventListener('scroll', onResize);
@@ -592,6 +604,7 @@ export class TableFloorMapComponent {
           this.hasInitialFit = true;
           this.openView();
         } else if (list.length > 0 && this.pointers.size === 0 && this.focusedId() === null && !this.holdsSearchView()) {
+          if (!this.layoutEdited && this.keepWholeFloor()) return;
           // Al pasar a «Mis mesas» la vista no se queda en un lugar vacío.
           const view = this.clampView(this.view());
           if (!sameView(view, this.view())) {
@@ -1200,6 +1213,7 @@ export class TableFloorMapComponent {
     this.localPositions.update((m) => new Map(m).set(id, spot));
     this.endTableDrag();
     this.lastAlign.set(null);
+    this.layoutEdited = true;
     this.tablesRepositioned.emit({
       positions: this.unsavedPositions(),
       source: 'drag',
@@ -1287,11 +1301,7 @@ export class TableFloorMapComponent {
       );
       return;
     }
-    this.viewBeforeAlign = {
-      zoom: this.zoom(),
-      x: this.panX(),
-      y: this.panY(),
-    };
+    this.viewBeforeAlign = this.isWholeView(this.view()) ? null : this.view();
     this.alignPreview.set(next);
     this.resetView();
   }
@@ -1299,7 +1309,11 @@ export class TableFloorMapComponent {
   cancelAlign(): void {
     this.alignPreview.set(null);
     const view = this.viewBeforeAlign;
-    if (!view) return;
+    if (!view) {
+      // Nadie había movido el mapa: otra vez todas las mesas.
+      this.frame();
+      return;
+    }
     this.stopMotion();
     this.zoom.set(view.zoom);
     this.panX.set(view.x);
@@ -1318,6 +1332,7 @@ export class TableFloorMapComponent {
     });
     this.localPositions.set(preview);
     this.lastAlign.set({ before, after });
+    this.layoutEdited = true;
     this.tablesRepositioned.emit({ positions: after, source: 'align' });
   }
 
@@ -1524,7 +1539,9 @@ export class TableFloorMapComponent {
     this.onFocusLost();
     const view = this.viewBeforeSearch;
     this.viewBeforeSearch = null;
-    if (view) this.travelTo(this.clampView(view));
+    if (!view) return;
+    if (this.isWholeView(view)) this.resetView();
+    else this.travelTo(this.clampView(view));
   }
 
   /** Mide lo que se ve del plano; el buscador lo pide al abrirse y al escribir. */
@@ -1667,25 +1684,40 @@ export class TableFloorMapComponent {
   /** Botón «Encuadrar»: todas las mesas a la vista. */
   resetView(): void {
     this.followsFocus = false;
-    this.frame(ZOOM_MIN, true);
+    this.frame(true);
   }
 
   /**
-   * Vista al abrir: todas las mesas si así se leen; si no, un acercamiento
-   * legible desde la primera, y el resto se recorre. Al volver de «Ver orden»
-   * queda donde estaba (QUI-1389).
+   * Vista al abrir: la misma de «Encuadrar», sin viaje. Al volver de «Ver
+   * orden» queda donde estaba (QUI-1389).
    */
   private openView(): void {
     if (!this.editable()) {
       this.viewToRestore = this.tablesService.floorViewToRestore ?? null;
       this.tablesService.floorViewToRestore = null;
     }
-    this.frame(FLOOR_DETAIL.readableZoom);
+    this.frame();
+  }
+
+  private isWholeView(view: FloorView): boolean {
+    return !this.wholeView || sameView(view, this.wholeView);
   }
 
   /**
-   * Encuadra las mesas en el viewport, sin alejar más que `minZoom`. Con
-   * `smooth` el mapa viaja; al abrir la pantalla aparece ya encuadrado.
+   * Si nadie ha movido el mapa, sigue mostrando todas las mesas aunque cambien
+   * el tamaño o la lista. `false` si la vista es de la persona y no se toca.
+   */
+  private keepWholeFloor(): boolean {
+    if (this.cells().length === 0 || this.pointers.size > 0 || this.focusedId() !== null) return false;
+    if (!this.isWholeView(this.view())) return false;
+    this.fitRetries = 0;
+    this.frame(this.travel.active);
+    return true;
+  }
+
+  /**
+   * Encuadra todas las mesas en el viewport. Con `smooth` el mapa viaja; al
+   * abrir la pantalla aparece ya encuadrado.
    *
    * Si el contenedor todavía no tiene dimensiones (display:none
    * todavía, layout aún no midió), agenda un reintento vía rAF en lugar
@@ -1693,12 +1725,13 @@ export class TableFloorMapComponent {
    * éxito, abandona — el lienzo permanecerá en su estado actual y la
    * siguiente interacción (o un `refit()` explícito) lo reagenda.
    */
-  private frame(minZoom: number, smooth = false): void {
+  private frame(smooth = false): void {
     if (!smooth) this.stopMotion();
     const rect = this.viewport()?.nativeElement.getBoundingClientRect();
     const bounds = this.bounds();
     if (!rect || !bounds) {
       this.stopMotion();
+      this.wholeView = null;
       this.setView({ x: 0, y: 0, zoom: 1 });
       return;
     }
@@ -1714,12 +1747,28 @@ export class TableFloorMapComponent {
         this.pendingFitFrame = requestAnimationFrame(() => {
           this.pendingFitFrame = null;
           this.fitRetries++;
-          this.frame(minZoom, smooth);
+          this.frame(smooth);
         });
       }
       return;
     }
     this.fitRetries = 0;
+
+    const spanX = bounds.right - bounds.left;
+    const spanY = bounds.bottom - bounds.top;
+    const roomX = rect.width - FLOOR_FIT.paddingX * 2;
+    const roomY = rect.height - FLOOR_FIT.paddingTop - FLOOR_FIT.paddingBottom;
+    const zoom = this.clampZoom(frameZoom({ width: spanX, height: spanY }, rect, ZOOM_MIN));
+    // Lo que cabe va centrado; lo que no, empieza por el borde.
+    const spareY = rect.height - spanY * zoom - FLOOR_FIT.paddingBottom;
+    // Si caben justas, suben un poco antes que cortar la última fila.
+    const top = spareY > 0 ? Math.min(FLOOR_FIT.paddingTop, spareY) : FLOOR_FIT.paddingTop;
+    const view: FloorView = {
+      x: (spanX * zoom <= roomX + 1 ? (rect.width - spanX * zoom) / 2 : FLOOR_FIT.paddingX) - bounds.left * zoom,
+      y: top + Math.max(0, (roomY - spanY * zoom) / 2) - bounds.top * zoom,
+      zoom,
+    };
+    this.wholeView = view;
 
     const saved = this.viewToRestore;
     this.viewToRestore = null;
@@ -1732,20 +1781,6 @@ export class TableFloorMapComponent {
       return;
     }
 
-    const spanX = bounds.right - bounds.left;
-    const spanY = bounds.bottom - bounds.top;
-    const roomX = rect.width - FLOOR_FIT.paddingX * 2;
-    const roomY = rect.height - FLOOR_FIT.paddingTop - FLOOR_FIT.paddingBottom;
-    const zoom = this.clampZoom(frameZoom({ width: spanX, height: spanY }, rect, minZoom));
-    // Lo que cabe va centrado; lo que no, empieza por el borde.
-    const spareY = rect.height - spanY * zoom - FLOOR_FIT.paddingBottom;
-    // Si caben justas, suben un poco antes que cortar la última fila.
-    const top = spareY > 0 ? Math.min(FLOOR_FIT.paddingTop, spareY) : FLOOR_FIT.paddingTop;
-    const view: FloorView = {
-      x: (spanX * zoom <= roomX + 1 ? (rect.width - spanX * zoom) / 2 : FLOOR_FIT.paddingX) - bounds.left * zoom,
-      y: top + Math.max(0, (roomY - spanY * zoom) / 2) - bounds.top * zoom,
-      zoom,
-    };
     if (smooth) this.travelTo(view);
     else this.setView(view);
   }
@@ -1758,8 +1793,8 @@ export class TableFloorMapComponent {
    *  - el padre directo via `[ref]` o `viewChild` cuando necesita
    *    forzar un reencuadre sin esperar al effect.
    *
-   * Hace queue en microtask + 1 frame de rAF para garantizar que el
-   * navegador ya pintó el viewport con sus dimensiones reales.
+   * Con el plano ya a la vista encuadra enseguida, sin que se alcance a ver
+   * la vista anterior; si aún no tiene tamaño, espera al siguiente cuadro.
    */
   refit(): void {
     this.hasInitialFit = false;
@@ -1767,6 +1802,11 @@ export class TableFloorMapComponent {
     if (this.pendingFitFrame != null) {
       cancelAnimationFrame(this.pendingFitFrame);
       this.pendingFitFrame = null;
+    }
+    if (this.viewport()?.nativeElement.clientWidth) {
+      this.hasInitialFit = true;
+      untracked(() => this.openView());
+      return;
     }
     queueMicrotask(() => {
       requestAnimationFrame(() => {

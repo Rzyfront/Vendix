@@ -52,12 +52,12 @@ export const FLOOR_FIT = { paddingX: 20, paddingTop: 72, paddingBottom: 20, minZ
 
 /** Acercamiento desde el que se ve cada nivel; el margen evita el parpadeo. */
 export const FLOOR_DETAIL = {
-  // A más de `margin` por debajo de `readableZoom`: abrir el plano, o volver a esa
-  // vista desde lejos, nunca cae en el nivel lejano por centésimas.
+  // A más de `margin` por debajo de `readableZoom`: enfocar una mesa desde lejos
+  // nunca cae en el nivel lejano por centésimas.
   midFrom: 0.57,
   fullFrom: 0.66,
   margin: 0.02,
-  /** Con menos acercamiento la letra no se lee: el plano nunca abre por debajo. */
+  /** Con menos acercamiento la letra no se lee: el buscador no enfoca por debajo si cabe. */
   readableZoom: 0.6,
   /** Con el teclado del celular encima, lo mínimo que se cede para ver también la lista. */
   tightZoom: 0.46,
