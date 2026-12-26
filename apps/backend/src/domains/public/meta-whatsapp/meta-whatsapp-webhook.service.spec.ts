@@ -103,6 +103,40 @@ describe('MetaWhatsappWebhookService', () => {
     );
   });
 
+  describe('número propio de Vendix (QUI-1380)', () => {
+    const change = (phone_number_id: string) => ({
+      field: 'messages',
+      value: { metadata: { phone_number_id }, messages: [{ id: `wamid.${phone_number_id}`, type: 'text' }] },
+    });
+    const setup = () => {
+      const created = createService();
+      created.prisma.platform_settings.findUnique.mockImplementation(({ where }: any) =>
+        Promise.resolve(
+          where.key === 'vendix_whatsapp:channel' ? { value: { phone_number_id: 'vendix' } } : null,
+        ),
+      );
+      return created;
+    };
+
+    it('descarta sus eventos: ni se guardan ni llegan al CRM', async () => {
+      const { service, prisma, inboundQueue } = setup();
+      await expect(
+        service.ingest({ entry: [{ id: 'waba-1', changes: [change('vendix')] }] }),
+      ).resolves.toMatchObject({ received: true, queued: false });
+      expect(prisma.social_webhook_events.create).not.toHaveBeenCalled();
+      expect(inboundQueue.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('deja pasar igual el mensaje de otro número de la misma cuenta', async () => {
+      const { service, prisma } = setup();
+      await service.ingest({ entry: [{ id: 'waba-1', changes: [change('vendix'), change('crm')] }] });
+      expect(prisma.social_webhook_events.create.mock.calls[0][0].data).toMatchObject({
+        provider_message_id: 'wamid.crm',
+        payload: { entry: [{ id: 'waba-1', changes: [change('crm')] }] },
+      });
+    });
+  });
+
   it('enqueues the stored event in crm-inbound', async () => {
     const { service, inboundQueue } = createService();
 

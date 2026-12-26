@@ -26,6 +26,8 @@ import {
   DEFAULT_STORE_TIMEZONE,
   localDateString,
 } from '../../../common/utils/store-timezone.util';
+import { toolFailure } from '../tool-error-guide';
+import { readBack } from './read-back';
 
 /**
  * FV4 · TV4 (R1, R14 · RV1.1) — Vex en cartera.
@@ -59,7 +61,7 @@ export interface ReceivablesVexToolDeps {
     'findAll' | 'findOne' | 'writeOff'
   >;
   agingService: Pick<ArAgingService, 'getAgingReport' | 'getAgingDetail'>;
-  agreementService: Pick<PaymentAgreementService, 'create'>;
+  agreementService: Pick<PaymentAgreementService, 'create' | 'findByAr'>;
   customersService: Pick<CustomersService, 'findOne' | 'update'>;
   s3: Pick<S3Service, 'uploadFile' | 'getPresignedUrl'>;
   /** Zona horaria de la tienda (fallback America/Bogota). */
@@ -117,12 +119,7 @@ const BUCKET_LABELS = Object.fromEntries(
 const SCOPE_NOTE =
   'Los ids son solo para encadenar herramientas: nunca los muestres; nombra al cliente y el número de documento.';
 const DELIVERY_NOTE =
-  'Muestra el archivo con vex_render_file pasando s3_key y file_name (nunca download_url: vence en 15 minutos). No describas cifras que no leíste; los totales de arriba son los del archivo.';
-
-function describeError(error: any): string {
-  const detail = error?.response?.message ?? error?.message ?? String(error);
-  return Array.isArray(detail) ? detail.join('; ') : String(detail);
-}
+  'Muestra el archivo con vex_render_file pasando s3_key y filename, que es el file_name de aquí (nunca download_url: vence en 15 minutos). No describas cifras que no leíste; los totales de arriba son los del archivo.';
 
 const guard =
   (
@@ -138,7 +135,7 @@ const guard =
     try {
       return JSON.stringify(await fn(args ?? {}, context));
     } catch (error: any) {
-      return JSON.stringify({ error: describeError(error) });
+      return JSON.stringify(toolFailure(error, DOMAIN));
     }
   };
 
@@ -426,7 +423,7 @@ export function createReceivablesVexTools(
     if (!ar) {
       return {
         ok: false,
-        message: 'La cuenta por cobrar no existe o no es de esta tienda.',
+        message: 'La cuenta por cobrar no existe o no es de esta tienda. Búscala con list_receivables o get_customer_statement.',
       };
     }
     const label = receivableLabel(ar);
@@ -498,7 +495,7 @@ export function createReceivablesVexTools(
     if (!ar) {
       return {
         ok: false,
-        message: 'La cuenta por cobrar no existe o no es de esta tienda.',
+        message: 'La cuenta por cobrar no existe o no es de esta tienda. Búscala con list_receivables o get_customer_statement.',
       };
     }
     const label = receivableLabel(ar);
@@ -599,7 +596,8 @@ export function createReceivablesVexTools(
     } catch {
       return {
         ok: false,
-        message: 'El cliente no existe o no es de esta tienda.',
+        message:
+          'El cliente no existe o no es de esta tienda. Búscalo con list_receivables o get_customer_statement.',
       };
     }
     const name =
@@ -647,7 +645,7 @@ export function createReceivablesVexTools(
       domain: DOMAIN,
       readOnly: true,
       description:
-        'Cartera por edades de la tienda, igual que el reporte «Antigüedad de cartera» de la pantalla: saldo por cobrar al día, de 1 a 30, 31 a 60, 61 a 90, 91 a 120 y más de 120 días vencido, total y número de cuentas, más los clientes que más deben con su saldo por edad. Solo cartera abierta (abierta, parcial o vencida). No incluye cupo de crédito. Es una consulta: no pide confirmación.',
+        'Muestra la cartera por edades de la tienda, igual que el reporte «Antigüedad de cartera» de la pantalla. Úsala para «cuánto me deben y hace cuánto» o «quiénes son los que más me deben». No la uses para ver las cuentas una por una (list_receivables) ni el detalle de un cliente (get_customer_statement). No tiene requisitos. Devuelve el saldo al día y vencido (1 a 30, 31 a 60, 61 a 90, 91 a 120 y más de 120 días), total, número de cuentas y los clientes que más deben con su saldo por edad; solo cartera abierta (abierta, parcial o vencida), sin cupo de crédito. No pide confirmación. Ejemplo: {"top_customers": 10}',
       parameters: {
         type: 'object',
         properties: {
@@ -723,7 +721,7 @@ export function createReceivablesVexTools(
       domain: DOMAIN,
       readOnly: true,
       description:
-        'Estado de cuenta de un cliente en la cartera de la tienda: datos de cobro (correo y teléfono), cada cuenta por cobrar (documento, emisión, vencimiento, estado, valor, abonado, saldo, días vencidos y rango de edad), sus abonos y sus acuerdos de pago activos (número, estado, cuotas y total), y los totales con la cartera abierta por edades. Pasa customer_id (de list_receivables o get_receivables_aging) o el nombre del cliente. No incluye cupo de crédito. Es una consulta: no pide confirmación.',
+        'Da el estado de cuenta de un cliente en la cartera de la tienda. Úsala para «cuánto me debe este cliente y de qué facturas» o «muéstrame los abonos de este cliente». No la uses para la cartera de todos los clientes (get_receivables_aging) ni para descargar el archivo (export_receivables_report). Requiere customer_id (de list_receivables o get_receivables_aging) o el nombre de un cliente con cuentas por cobrar. Devuelve cada cuenta (documento, fechas, estado, valor, abonado, saldo, días vencidos y rango de edad) con sus abonos y acuerdos de pago, los totales y la cartera abierta por edades, más el teléfono de cobro; el correo solo con detail: true. No incluye cupo de crédito.',
       parameters: {
         type: 'object',
         properties: {
@@ -739,6 +737,11 @@ export function createReceivablesVexTools(
             type: 'boolean',
             description:
               'Incluir cuentas pagadas, castigadas o anuladas (por defecto sí).',
+          },
+          detail: {
+            type: 'boolean',
+            description:
+              'true para incluir el correo de cobro del cliente (por defecto no).',
           },
         },
       },
@@ -800,6 +803,9 @@ export function createReceivablesVexTools(
               (p) => ({
                 date: isoDay(p.payment_date),
                 amount: num(p.amount),
+                ...(num(p.given_back_amount) > 0
+                  ? { returned_amount: num(p.given_back_amount) }
+                  : {}),
                 ...(cleanString(p.payment_method)
                   ? { method: p.payment_method }
                   : {}),
@@ -820,7 +826,9 @@ export function createReceivablesVexTools(
         return {
           customer: first.customer?.name || 'Cliente sin nombre',
           collection_profile: {
-            email: first.customer?.email ?? null,
+            ...(args.detail === true
+              ? { email: first.customer?.email ?? null }
+              : {}),
             phone: first.customer?.phone ?? null,
           },
           as_of: await storeDay(deps, context.store_id, now),
@@ -845,7 +853,7 @@ export function createReceivablesVexTools(
       domain: DOMAIN,
       readOnly: true,
       description:
-        'Exporta a Excel la cartera por edades, con los totales del reporte «Antigüedad de cartera» de la pantalla: hoja «Edades» (saldo por rango), hoja «Detalle» (una fila por cuenta abierta: cliente, documento, emisión, vencimiento, estado, días vencidos, rango, valor, abonado y saldo) y hoja «Filtros». Opcional: un solo cliente (customer_id o nombre). Es una consulta: no pide confirmación. Úsala solo cuando la persona pide descargar o exportar.',
+        'Exporta a Excel la cartera por edades, con los totales del reporte «Antigüedad de cartera». Úsala para «descárgame la cartera en Excel» o «expórtame lo que me debe Ana», solo cuando la persona pide descargar o exportar. No la uses para consultar saldos en el chat (get_receivables_aging) ni el estado de cuenta (get_customer_statement). Requiere que haya cartera abierta. Puedes limitarla a un cliente (customer_id o nombre). Devuelve el archivo con las hojas «Edades», «Detalle» (una fila por cuenta abierta) y «Filtros», las cifras y el enlace, que vence en 15 minutos.',
       parameters: {
         type: 'object',
         properties: {
@@ -1024,7 +1032,7 @@ export function createReceivablesVexTools(
       version: '1',
       domain: DOMAIN,
       description:
-        'Cambia los datos de cobro de un cliente de la cartera: correo (al que llegan los recordatorios de cuota) y teléfono, con el mismo servicio de la pantalla de clientes. Pasa customer_id (de get_customer_statement o list_receivables) y solo los campos que cambian; vacío borra el dato. No toca el cupo de crédito ni la identidad fiscal del cliente.',
+        'Cambia los datos de cobro de un cliente: el correo (al que llegan los recordatorios de cuota) y el teléfono, igual que la pantalla de clientes. Úsala para «cambia el correo de cobro de Ana» o «actualiza su teléfono». No la uses para acordar cuotas (create_payment_agreement) ni para castigar la deuda (write_off_receivable). Requiere que el cliente exista en la tienda y permiso para ver y editar clientes. Pasa customer_id (de get_customer_statement o list_receivables) y solo los campos que cambian; vacío borra el dato. No toca el cupo de crédito ni la identidad fiscal. Devuelve el cliente y los datos cambiados.',
       parameters: {
         type: 'object',
         properties: {
@@ -1085,6 +1093,21 @@ export function createReceivablesVexTools(
               value ?? '(vacío)',
             ]),
           ),
+          ...(await readBack(
+            () =>
+              deps.customersService.findOne(
+                context.store_id!,
+                plan.customer_id,
+              ) as Promise<any>,
+            (saved) =>
+              Object.fromEntries(
+                Object.keys(plan.patch).map((field) => [
+                  PROFILE_LABELS[field],
+                  saved[field] || '(vacío)',
+                ]),
+              ),
+            'get_customer_statement',
+          )),
         };
       }),
     },
@@ -1095,7 +1118,7 @@ export function createReceivablesVexTools(
       version: '1',
       domain: DOMAIN,
       description:
-        'Crea un acuerdo de pago sobre el saldo de una cuenta por cobrar, igual que la pantalla de cartera: número de cuotas (mensuales), fecha de la primera cuota (AAAA-MM-DD), interés opcional sobre el saldo (0 a 9,9999 %) y notas. La vista previa muestra cada cuota con su fecha y monto antes de confirmar. Un acuerdo por confirmación, nunca en lote. Pasa receivable_id de get_customer_statement o list_receivables.',
+        'Crea un acuerdo de pago en cuotas mensuales sobre el saldo de una cuenta por cobrar, igual que la pantalla de cartera. Úsala para «ponle a Ana tres cuotas» o «acordemos pagos mensuales de esa factura». No la uses para registrar un abono (collect_receivable) ni para dar la deuda por perdida (write_off_receivable). Requiere una cuenta abierta, parcial o vencida con saldo; pasa su receivable_id de get_customer_statement o list_receivables. Admite interés sobre el saldo (0 a 9,9999 %) y notas, y la vista previa muestra cada cuota antes de confirmar. Un acuerdo por confirmación, nunca en lote. Devuelve el número del acuerdo y sus cuotas.',
       parameters: {
         type: 'object',
         properties: {
@@ -1116,7 +1139,10 @@ export function createReceivablesVexTools(
             description:
               'Interés total sobre el saldo, en porcentaje (0 por defecto).',
           },
-          notes: { type: 'string' },
+          notes: {
+            type: 'string',
+            description: 'Notas del acuerdo (opcional).',
+          },
         },
         required: ['receivable_id', 'num_installments', 'start_date'],
       },
@@ -1214,6 +1240,24 @@ export function createReceivablesVexTools(
               ? { state: INSTALLMENT_STATE_LABELS[inst.state] ?? inst.state }
               : {}),
           })),
+          ...(await readBack(
+            async () =>
+              (
+                (await deps.agreementService.findByAr(plan.ar.id)) as any[]
+              ).find((saved) => saved.id === agreement?.id),
+            (saved: any) => ({
+              acuerdo: saved.agreement_number,
+              estado: AGREEMENT_STATE_LABELS[saved.state] ?? saved.state,
+              total: num(saved.total_amount),
+              cuotas: (saved.agreement_installments ?? []).map((inst: any) => ({
+                numero: inst.installment_number,
+                vence: isoDay(inst.due_date),
+                valor: num(inst.amount),
+                estado: INSTALLMENT_STATE_LABELS[inst.state] ?? inst.state,
+              })),
+            }),
+            'get_customer_statement',
+          )),
         };
       }),
     },
@@ -1224,7 +1268,7 @@ export function createReceivablesVexTools(
       version: '1',
       domain: DOMAIN,
       description:
-        'Castiga una cuenta por cobrar incobrable, igual que «Castigar» en la pantalla de cartera: sale de la cartera por cobrar y se registra el asiento de castigo. Exige el motivo. La vista previa muestra el saldo antes y después. Es irreversible: de a una, nunca en un lote. Pasa receivable_id de get_customer_statement o list_receivables.',
+        'Castiga una cuenta por cobrar incobrable, igual que «Castigar» en la pantalla de cartera: sale de la cartera y se registra el asiento de castigo. Úsala para «ese cliente desapareció, castiga la deuda» o «da por perdida esa factura». No la uses para registrar un pago (collect_receivable) ni para dar plazos (create_payment_agreement). Requiere una cuenta abierta, parcial o vencida y el motivo. La vista previa muestra el saldo antes y después; pasa receivable_id de get_customer_statement o list_receivables. Es irreversible: de a una, nunca en un lote. Devuelve el valor castigado y el saldo resultante.',
       parameters: {
         type: 'object',
         properties: {
@@ -1292,19 +1336,34 @@ export function createReceivablesVexTools(
         }
         const plan = await planWriteOff(args ?? {});
         if (!plan.ok) return { error: plan.message };
-        await deps.accountsReceivableService.writeOff(
+        const row: any = await deps.accountsReceivableService.writeOff(
           plan.ar.id,
           context.user_id,
           plan.reason,
         );
+        const check = await readBack(
+          () =>
+            deps.accountsReceivableService.findOne(plan.ar.id) as Promise<any>,
+          // El castigo cambia el estado; el saldo de la fila no se toca.
+          (saved) => ({
+            estado: AR_STATUS_LABELS[saved.status] ?? saved.status,
+            saldo_castigado: num(saved.balance),
+          }),
+          'get_receivable',
+        );
+        // Un abono entre el plan y el castigo baja el saldo: manda el guardado.
+        const writtenOff = check.verificado
+          ? check.quedo.saldo_castigado
+          : num(row?.balance ?? plan.balance);
         return {
           applied: true,
           receivable: plan.label,
           status: 'Castigada',
-          written_off_amount: plan.balance,
-          balance_before: plan.balance,
+          written_off_amount: writtenOff,
+          balance_before: writtenOff,
           balance_after: 0,
           reason: plan.reason,
+          ...check,
         };
       }),
     },

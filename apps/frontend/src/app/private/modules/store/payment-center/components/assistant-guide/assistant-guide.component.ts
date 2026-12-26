@@ -7,7 +7,7 @@ import {
   SpinnerComponent,
   type ScrollableTab,
 } from '../../../../../../shared/components';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import { AssistantGmailCode } from '../../interfaces/payment-assistant.interface';
 
 export type AssistantGuideTab = 'bancolombia' | 'gmail' | 'outlook';
@@ -17,8 +17,10 @@ export const BANCOLOMBIA_SENDER_DOMAIN = 'notificacionesbancolombia.com';
 
 /**
  * QUI-1197 F3 · Guía corta dentro de la pantalla (S3): qué activar en el banco
- * y cómo reenviar los avisos desde Gmail u Outlook. En Gmail muestra el código
- * de confirmación de reenvío cuando Vendix lo recibe.
+ * y cómo hacer llegar los avisos desde Gmail (reenviar) u Outlook (redirigir:
+ * «Reenviar a» cambia el remitente y el aviso se descarta). En Gmail muestra el
+ * código de confirmación o, si no lo hay, el enlace de Google para que lo abra
+ * la persona; nunca se abre solo.
  */
 @Component({
   selector: 'app-assistant-guide',
@@ -50,7 +52,7 @@ export const BANCOLOMBIA_SENDER_DOMAIN = 'notificacionesbancolombia.com';
               Haz o pide una transferencia de prueba pequeña y revisa que el aviso llegue a ese correo. Los avisos
               llegan desde el dominio <span class="font-mono">{{ senderDomain }}</span>.
             </li>
-            <li>Sigue con la pestaña de tu correo (Gmail u Outlook) para reenviarlos a Vendix.</li>
+            <li>Sigue con la pestaña de tu correo (Gmail u Outlook) para que lleguen a Vendix.</li>
           </ol>
         }
         @case ('gmail') {
@@ -64,9 +66,13 @@ export const BANCOLOMBIA_SENDER_DOMAIN = 'notificacionesbancolombia.com';
               @if (address()) {
                 (<span class="font-mono break-all">{{ address() }}</span>)
               }
-              y confirma. Gmail envía un código a esa dirección y Vendix lo muestra aquí abajo.
+              y confirma. Gmail envía a esa dirección un código o un enlace, y Vendix lo muestra aquí abajo.
             </li>
-            <li>Escribe el código en Gmail y pulsa <strong>Verificar</strong>.</li>
+            <li>
+              Si aparece un código, escríbelo en Gmail y pulsa <strong>Verificar</strong>. Si aparece un botón, púlsalo
+              y confirma en la página de Google.
+            </li>
+            <li>Deja <strong>desactivado</strong> el reenvío de todo tu correo.</li>
             <li>
               Crea un filtro para reenviar solo los avisos del banco: en la búsqueda escribe
               <span class="font-mono">from:{{ senderDomain }}</span>, pulsa
@@ -77,26 +83,43 @@ export const BANCOLOMBIA_SENDER_DOMAIN = 'notificacionesbancolombia.com';
 
           <div class="mt-4 rounded-xl border border-border bg-background p-3">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <p class="text-sm font-semibold">Código de confirmación de Gmail</p>
+              <p class="text-sm font-semibold">Confirmación de Gmail</p>
               @if (canEdit()) {
                 <app-button variant="ghost" size="sm" [loading]="loadingCode()" (clicked)="refreshCode.emit()">
                   <app-icon slot="icon" name="refresh-cw" [size]="14" />
-                  Buscar código
+                  Buscar confirmación
                 </app-button>
               }
             </div>
             @if (!canEdit()) {
-              <p class="mt-1 text-xs text-text-secondary">Solo quien puede validar pagos ve el código.</p>
+              <p class="mt-1 text-xs text-text-secondary">Solo quien puede validar pagos ve esta confirmación.</p>
             } @else if (loadingCode() && !visibleCode()) {
               <div class="mt-2"><app-spinner size="sm" /></div>
             } @else if (visibleCode(); as code) {
-              <p class="mt-2 font-mono text-2xl font-bold tracking-widest text-primary">{{ code.code }}</p>
+              @if (code.code) {
+                <p class="mt-2 font-mono text-2xl font-bold tracking-widest text-primary">{{ code.code }}</p>
+              } @else {
+                <p class="mt-1 text-xs text-text-secondary">
+                  Gmail envió un enlace en lugar de un código. Ábrelo solo si fuiste tú quien agregó la dirección de
+                  Vendix en tu Gmail.
+                </p>
+                <a
+                  [href]="code.link"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="gmail-confirm-link"
+                  class="mt-2 inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-primary px-4 text-sm font-semibold text-white hover:opacity-90"
+                >
+                  <app-icon name="external-link" [size]="16" />
+                  Confirmar en Google
+                </a>
+              }
               @if (code.expires_at) {
                 <p class="mt-1 text-xs text-text-secondary">Vigente hasta {{ formatDate(code.expires_at) }}.</p>
               }
             } @else {
               <p class="mt-1 text-xs text-text-secondary">
-                Aún no llega el código. Agrega la dirección en Gmail y pulsa «Buscar código» en unos segundos.
+                Aún no llega la confirmación. Agrega la dirección en Gmail y pulsa «Buscar confirmación» en unos segundos.
               </p>
             }
           </div>
@@ -111,17 +134,19 @@ export const BANCOLOMBIA_SENDER_DOMAIN = 'notificacionesbancolombia.com';
               Condición: <strong>De</strong> contiene <span class="font-mono">{{ senderDomain }}</span>.
             </li>
             <li>
-              Acción: <strong>Reenviar a</strong> la dirección de Vendix
+              Acción: <strong>Redirigir a</strong> la dirección de Vendix
               @if (address()) {
                 (<span class="font-mono break-all">{{ address() }}</span>)
               }
-              y guarda la regla.
+              y guarda la regla. <strong>No elijas «Reenviar a»</strong>: cambia el remitente y Vendix descarta el aviso.
             </li>
-            <li>Pulsa «Probar» en esta pantalla y reenvía un aviso para confirmar que llega.</li>
+            <li>
+              Pulsa «Probar» en esta pantalla y pide una transferencia pequeña. No reenvíes a mano un correo viejo.
+            </li>
           </ol>
           <app-alert-banner class="mt-4" variant="warning" icon="alert-triangle">
-            En cuentas de Microsoft 365 de empresa, el administrador puede tener bloqueado el reenvío a correos
-            externos. Si el aviso no llega, pídele que lo permita para esta dirección.
+            En cuentas de Microsoft 365 de empresa, el administrador puede tener bloqueado el envío automático a
+            correos externos. Si el aviso no llega, pídele que lo permita para esta dirección.
           </app-alert-banner>
         }
       }
@@ -144,10 +169,10 @@ export class AssistantGuideComponent {
   ];
   readonly active = signal<AssistantGuideTab>('bancolombia');
 
-  /** The Gmail code only while it is valid. */
+  /** The Gmail confirmation (code or Google link) only while it is valid. */
   readonly visibleCode = computed(() => {
     const code = this.gmailCode();
-    if (!code?.available || !code.code) return null;
+    if (!code?.available || (!code.code && !code.link)) return null;
     if (code.expires_at && new Date(code.expires_at).getTime() <= Date.now()) return null;
     return code;
   });
@@ -155,11 +180,11 @@ export class AssistantGuideComponent {
   select(id: string): void {
     if (id !== 'bancolombia' && id !== 'gmail' && id !== 'outlook') return;
     this.active.set(id);
-    // Opening the Gmail guide looks for the code, so nobody has to press «Buscar código» first.
+    // Opening the Gmail guide looks for the confirmation, so nobody has to press «Buscar confirmación» first.
     if (id === 'gmail' && this.canEdit() && !this.visibleCode() && !this.loadingCode()) this.refreshCode.emit();
   }
 
   formatDate(value: string): string {
-    return formatStoreDateTime(value, this.timezone());
+    return formatPanelDateTime(value, this.timezone());
   }
 }

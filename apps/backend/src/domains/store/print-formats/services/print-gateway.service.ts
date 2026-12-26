@@ -29,6 +29,10 @@ import { validatePrintFormatDefinition } from '../schemas/ajv-instance';
 import { normalizeDefinition } from '../schemas/definition-normalizer';
 import { normalizeRollPaper, normalizeTemplateDefinition } from '../lib/normalize-roll-paper';
 import { signStoreLogoUrl } from '../lib/print-logo.util';
+import { startEarly } from '../lib/early-read.util';
+import { RequestContextService } from '../../../../common/context/request-context.service';
+import { fitRollPaper } from '../lib/fit-roll-paper';
+import { printedItemsKey } from '../lib/printed-items-key';
 import {
   PdfPrintDesign,
   PdfPrintDesignResolver,
@@ -90,6 +94,8 @@ export interface RenderResult {
   printable_width_mm: number;
   /** Ancho de contenido efectivo (mm) = el `.print-container` del composer. */
   content_width_mm: number;
+  /** Solo Vendix Print (con `rollWidthMm`): huella de las líneas de la hoja. */
+  items_key?: string;
 }
 
 export interface PreviewResult {
@@ -187,9 +193,12 @@ export class PrintGatewayService implements PdfPrintDesignResolver {
     formatType: print_format_type_enum,
     mode: 'dummy' | 'tokenized' = 'dummy',
     preview = false,
+    timezone = this.resolveGatewayTimezone(storeId),
   ): Promise<string> {
-    const tz = await this.resolveGatewayTimezone(storeId);
-    const images = await this.resolvePrintImages(storeId, definition, preview, FISCAL_FORMATS.has(formatType as string));
+    const [tz, images] = await Promise.all([
+      timezone,
+      this.resolvePrintImages(storeId, definition, preview, FISCAL_FORMATS.has(formatType as string)),
+    ]);
     return images
       ? this.composer.compose(definition, data, mode, tz, images)
       : this.composer.compose(definition, data, mode, tz);
@@ -475,6 +484,8 @@ export class PrintGatewayService implements PdfPrintDesignResolver {
     documentId: number | string,
     engine: 'html' | 'pdf' = 'html',
     bodyOnly: boolean = false,
+    /** Vendix Print: rollo de la impresora de destino. Solo afecta al HTML. */
+    rollWidthMm?: number,
   ): Promise<RenderResult> {
     const start = Date.now();
     // ADR-15 §4 — el registro (no una lista literal aparte) decide qué
@@ -490,6 +501,13 @@ export class PrintGatewayService implements PdfPrintDesignResolver {
         `El motor 'pdf' no está disponible para el formato ${formatType}; formatos con motor PDF: ${pdfSupportedFormats.join(', ')}.`,
       );
     }
+    // QUI-1396 — los datos del documento no dependen de la plantilla: se leen a
+    // la vez. Se esperan más abajo, así que un formato apagado o una plantilla
+    // sin conformidad fiscal siguen respondiendo antes que un documento ausente.
+    const dataRead = startEarly(async () =>
+      this.registry.getProvider(formatType).fetchDocumentData(storeId, documentId),
+    );
+    const timezone = this.resolveGatewayTimezone(storeId);
     const profileTemplateId = await this.resolveProfileTemplateId(
       storeId,
       formatType,
@@ -585,10 +603,18 @@ export class PrintGatewayService implements PdfPrintDesignResolver {
     }
 
     // Obtener datos del provider
-    const provider = this.registry.getProvider(formatType);
-    const data = await provider.fetchDocumentData(storeId, documentId);
+    const data = await dataRead;
 
-    const html = await this.composeForStore(storeId, effective.definition, data, formatType);
+    const definition = fitRollPaper(effective.definition, rollWidthMm);
+    const html = await this.composeForStore(
+      storeId,
+      definition,
+      data,
+      formatType,
+      'dummy',
+      false,
+      timezone,
+    );
 
     const elapsed = Date.now() - start;
     this.logger.log(
@@ -604,13 +630,18 @@ export class PrintGatewayService implements PdfPrintDesignResolver {
     // sentinel label so the metric is never silently dropped.
     let organizationId = 'unknown';
     try {
-      const storeRow = await this.prisma.stores.findFirst({
-        where: { id: storeId },
-        select: { organization_id: true },
-      });
-      if (storeRow?.organization_id != null) {
-        organizationId = String(storeRow.organization_id);
-      }
+      // The request already knows the organization of its own store.
+      const context = RequestContextService.getContext();
+      const known = context?.store_id === storeId ? context.organization_id : null;
+      const owner =
+        known ??
+        (
+          await this.prisma.stores.findFirst({
+            where: { id: storeId },
+            select: { organization_id: true },
+          })
+        )?.organization_id;
+      if (owner != null) organizationId = String(owner);
     } catch {
       // Swallow — Prometheus must NEVER break a render.
     }
@@ -621,21 +652,22 @@ export class PrintGatewayService implements PdfPrintDesignResolver {
       duration_seconds: elapsed / 1000,
     });
 
-    const geometry = resolvePrintGeometry(effective.definition.paper);
+    const geometry = resolvePrintGeometry(definition.paper);
     return {
       format_type: formatType,
       html: bodyOnly ? this.extractBodyContent(html) : html,
       pdf_buffer,
       body_only: bodyOnly,
-      copies: effective.definition.paper.copies || 1,
-      is_roll: effective.definition.paper.is_roll,
+      copies: definition.paper.copies || 1,
+      is_roll: definition.paper.is_roll,
       // Papel conocido: el ancho sale del formato, no de un width_mm rancio del merge.
       width_mm:
-        effective.definition.paper.format === 'custom'
-          ? effective.definition.paper.width_mm
+        definition.paper.format === 'custom'
+          ? definition.paper.width_mm
           : geometry.paper_width_mm,
       printable_width_mm: geometry.printable_width_mm,
       content_width_mm: geometry.content_width_mm,
+      ...(rollWidthMm !== undefined && { items_key: printedItemsKey(data.items) }),
     };
   }
 

@@ -42,7 +42,6 @@ const PUBLIC_TOOLS = [
   'write_endpoint',
   // capability catalog metadata
   'list_capabilities',
-  'explain_capability',
   // ai-toolbox over the caller's chat content
   'ai_extract_document',
   // checks the read permission of each table it matches, section by section
@@ -277,7 +276,10 @@ describe('T13 role gate — the whole tool catalog', () => {
     // The importer tools are hidden from every role until its delivery (O5).
     const hidden = (t: RegisteredTool) => t.domain === 'storefront' || (t.domain === 'imports' && !importVexEnabled());
     expect(registry.getAvailableDefinitions(every)).toHaveLength(
-      registry.getAll().filter((t) => !hidden(t)).length,
+      registry
+        .getAll()
+        // The organization panel's own reads are not offered in a store turn.
+        .filter((t) => !hidden(t) && !t.orgPanelOnly).length,
     );
     expect(registry.getDeniedPermissions(every)).toEqual([]);
   });

@@ -9,7 +9,8 @@ Parameters:
   ResourcePrefix:
     Type: String
     Default: vendix-email
-    AllowedPattern: '[a-z][a-z0-9-]{2,35}'
+    AllowedPattern: '[a-z][a-z0-9-]{2,34}'
+    Description: Up to 35 characters so the derived bucket name stays within the S3 limit of 63.
   ReceiptRuleSetName:
     Type: String
     Description: Existing rule set inspected and approved by operator; never created or activated here.
@@ -80,6 +81,7 @@ Conditions:
     Fn::Not:
       - Fn::Equals: [{Ref: AfterReceiptRuleName}, '']
 Resources:
+  # The bucket and both queues are retained even when a creation fails: see README.md to undo it.
   InboundBucket:
     Type: AWS::S3::Bucket
     DeletionPolicy: Retain
@@ -200,10 +202,12 @@ Resources:
         deadLetterTargetArn: {Fn::GetAtt: [DeadLetterQueue, Arn]}
         maxReceiveCount: 5
       Tags: [{Key: EmailReception, Value: {Ref: Environment}}]
-  QueuePolicy:
+  # SQS accepts exactly one resource per statement and only reports it at creation time,
+  # so each queue has its own policy naming only that queue.
+  InboundQueuePolicy:
     Type: AWS::SQS::QueuePolicy
     Properties:
-      Queues: [{Ref: InboundQueue}, {Ref: DeadLetterQueue}]
+      Queues: [{Ref: InboundQueue}]
       PolicyDocument:
         Version: '2012-10-17'
         Statement:
@@ -238,13 +242,24 @@ Resources:
             Effect: Deny
             Principal: '*'
             Action: 'sqs:*'
-            Resource:
-              - {Fn::GetAtt: [InboundQueue, Arn]}
-              - {Fn::GetAtt: [DeadLetterQueue, Arn]}
+            Resource: {Fn::GetAtt: [InboundQueue, Arn]}
+            Condition: {Bool: {'aws:SecureTransport': 'false'}}
+  DeadLetterQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [{Ref: DeadLetterQueue}]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyNonTLS
+            Effect: Deny
+            Principal: '*'
+            Action: 'sqs:*'
+            Resource: {Fn::GetAtt: [DeadLetterQueue, Arn]}
             Condition: {Bool: {'aws:SecureTransport': 'false'}}
   ReceiptSubscription:
     Type: AWS::SNS::Subscription
-    DependsOn: QueuePolicy
+    DependsOn: [InboundQueuePolicy, DeadLetterQueuePolicy]
     Properties:
       TopicArn: {Ref: ReceiptTopic}
       Protocol: sqs

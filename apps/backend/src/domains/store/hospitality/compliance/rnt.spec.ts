@@ -69,7 +69,7 @@ describe('RNT (H4.3)', () => {
     it('without RNT the VAT exemption is not applied and says why', () => {
       const reasons = vatExemptionBlockers('', holder);
       expect(reasons).toEqual([RNT_MISSING_REASON]);
-      expect(RNT_MISSING_REASON).toBe('La tienda no tiene RNT: regístralo en Configuración → Hotelería');
+      expect(RNT_MISSING_REASON).toBe('La tienda no tiene RNT: regístralo en Configuración → Industria → Hotelería');
     });
 
     it('with RNT the same guest takes the exemption', () => {

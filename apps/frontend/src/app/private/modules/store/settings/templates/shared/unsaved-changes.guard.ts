@@ -1,6 +1,6 @@
 import { DestroyRef, inject, type Signal } from '@angular/core';
 import type { CanDeactivateFn } from '@angular/router';
-import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
+import { DialogService, UNSAVED_CHANGES_DIALOG } from '../../../../../../shared/components/dialog/dialog.service';
 
 /** An editor page the guard can ask whether it has unsaved changes. */
 export interface UnsavedChangesAware {
@@ -25,7 +25,7 @@ export const unsavedChangesGuard: CanDeactivateFn<UnsavedChangesAware> = (editor
     confirmText: 'Salir sin guardar',
     cancelText: 'Seguir editando',
     confirmVariant: 'danger',
-  });
+  }, UNSAVED_CHANGES_DIALOG);
 };
 
 /**

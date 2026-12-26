@@ -52,6 +52,10 @@ describe('OrdersService.update — customer_changed', () => {
       order_financial_accounts: { findMany: jest.fn().mockResolvedValue([]) },
       store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
       accounts_receivable: { findFirst: jest.fn().mockResolvedValue(null) },
+      // findOne: abonos de cartera y dueño de un borrador en $0.
+      ar_payments: { findMany: jest.fn().mockResolvedValue([]) },
+      table_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
+      service_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
     };
     const orderHistoryService = {
       record: jest.fn().mockResolvedValue(null),

@@ -43,7 +43,7 @@
           >
             <span class="brand-logo">
               @if (brand.logo_url) {
-                <img [src]="brand.logo_url" [alt]="brand.name" loading="lazy" />
+                <img [appImage]="brand.logo_url" [imageSizes]="brand.logo_url_sizes" [fixedWidth]="logoWidth" [alt]="brand.name" />
               } @else {
                 <span>{{ brand.name.slice(0, 1) }}</span>
               }

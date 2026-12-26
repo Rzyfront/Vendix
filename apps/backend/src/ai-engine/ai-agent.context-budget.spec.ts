@@ -35,6 +35,7 @@ describe('AIAgentService T21 context_budget forwarding (agentic stream)', () => 
       ]),
       getDeniedPermissions: jest.fn(() => []),
       canonicalName: (n: string) => n,
+      resolveProviderCall: <T>(call: T) => call,
       matchesScope: () => true,
       get: (n: string) => ({ name: n, domain: 'things' }),
       getDeprecation: () => undefined,

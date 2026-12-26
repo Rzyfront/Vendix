@@ -35,7 +35,6 @@ const PLUMBING_TOOLS: ReadonlySet<string> = new Set([
   'describe_tool',
   'list_capabilities',
   'list_endpoints',
-  'explain_capability',
   'call_endpoint',
   'write_endpoint',
   'finish_turn',

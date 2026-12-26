@@ -10,7 +10,9 @@ import {
   ElementRef,
   AfterViewInit,
 } from '@angular/core';
-import { RouterModule, Router } from '@angular/router';
+import { toSignal } from '@angular/core/rxjs-interop';
+import { NavigationEnd, RouterModule, Router } from '@angular/router';
+import { filter, map } from 'rxjs';
 import { IconComponent } from '../icon/icon.component';
 import { BadgeComponent } from '../badge/badge.component';
 import { ToastService } from '../toast/toast.service';
@@ -30,6 +32,25 @@ export interface MenuItem {
   route?: string;
   queryParams?: Record<string, string>;
   children?: MenuItem[];
+  /**
+   * Third form of an entry, besides direct link and dropdown: it opens a modal
+   * with its sections (`sectionsRequested`) instead of unfolding its children.
+   * The value is the page with those same sections, which is where it goes on
+   * a phone.
+   */
+  sectionsRoute?: string;
+  /**
+   * QUI-1392: identity of the entry inside its group for the panel order
+   * (`RECOMMENDED_PANEL_ORDER`). Unlike `panelUiKey`, no two siblings share it,
+   * and it never decides visibility.
+   */
+  orderKey?: string;
+  /**
+   * QUI-1392: the same identity in the organization sidebar, which has no order
+   * of its own (`ORG_PANEL_NODES`). It is only good for hiding the entry in
+   * «Mi panel».
+   */
+  hideKey?: string;
   badge?: string;
   action?: (item: MenuItem) => void;
   /**
@@ -49,6 +70,31 @@ export interface MenuItem {
    * Usuarios), so nobody can lock the owner out of undoing a block.
    */
   ownerAlwaysVisible?: boolean;
+  /**
+   * QUI-1228: opt-out `panel_ui` key that also closes this entry although it
+   * lives in another group. «Cajas» moved from Configuración to Finanzas and
+   * keeps hiding (menu and link) when `settings` is switched off for the user
+   * or the store, exactly as before. The owner always passes this layer.
+   */
+  panelUiSectionKey?: string;
+  /**
+   * Opened by its permission alone: it belongs to no module that can be
+   * switched off, and it stays open inside a group whose panel key is off (the
+   * group then shows with nothing else). Never the landing page of a person.
+   */
+  permissionOnly?: boolean;
+  /**
+   * Whoever was given this permission opens the entry even with its module off
+   * for them; it then behaves as `permissionOnly`. The store ceiling and the
+   * industry still close it. Not for the owner nor the admins: they hold every
+   * permission, so a module they switched off stays off.
+   */
+  permissionOpens?: string;
+  /**
+   * QUI-1392: it borrows the key of another module, so it does not hold its
+   * group in the menu once everything else in it is switched off.
+   */
+  leavesWithGroup?: boolean;
   requiresFeature?: string;
   /**
    * Clave de panel_ui cuando el nodo viene del catálogo (no del sidebar):
@@ -247,6 +293,31 @@ export interface MenuItem {
 
       <!-- Menu Items -->
       <nav class="menu-wrapper">
+        @if (favorites().length) {
+          <section class="menu-favorites" aria-label="Favoritos" data-testid="sidebar-favorites">
+            <p class="menu-favorites-title" aria-hidden="true">
+              <app-icon name="star" [size]="12"></app-icon>
+              <span class="menu-text">Favoritos</span>
+            </p>
+            <ul class="menu-list">
+              @for (item of favorites(); track item.route) {
+                <li>
+                  <a
+                    [routerLink]="item.route"
+                    routerLinkActive="active"
+                    [routerLinkActiveOptions]="{ exact: !!item.exactActive }"
+                    class="menu-item"
+                    [attr.title]="compactTitle(item)"
+                    (click)="onMenuItemClick(item)"
+                  >
+                    <app-icon [name]="item.icon" [size]="18" class="flex-shrink-0"></app-icon>
+                    <span class="menu-text">{{ item.label }}</span>
+                  </a>
+                </li>
+              }
+            </ul>
+          </section>
+        }
         <ul class="menu-list">
           @for (item of menuItems(); track item.label) {
             <li>
@@ -269,6 +340,23 @@ export interface MenuItem {
                     {{ item.lockedBadge || defaultLockedBadge }}
                   </app-badge>
                 </button>
+              } @else if (item.sectionsRoute) {
+                <button
+                  type="button"
+                  class="menu-item"
+                  [class.active]="isSectionsActive(item)"
+                  [attr.title]="compactTitle(item)"
+                  [attr.aria-haspopup]="isMobile() ? null : 'dialog'"
+                  (click)="onSectionsItemClick(item)"
+                >
+                  <app-icon
+                    [name]="item.icon"
+                    [size]="item.iconSize || 18"
+                    class="flex-shrink-0"
+                  ></app-icon>
+                  <span class="menu-text">{{ item.label }}</span>
+                  <app-icon name="layout-grid" [size]="14" class="chevron"></app-icon>
+                </button>
               } @else if (!item.children) {
                 <a
                   [routerLink]="item.route"
@@ -277,6 +365,7 @@ export interface MenuItem {
                   #rla="routerLinkActive"
                   [class.active]="rla.isActive"
                   class="menu-item"
+                  [attr.title]="compactTitle(item)"
                   (click)="onMenuItemClick(item)"
                 >
                   <app-icon
@@ -298,7 +387,11 @@ export interface MenuItem {
                   }
                 </a>
               } @else {
-                <button (click)="toggleSubmenu(item.label)" class="menu-item">
+                <button
+                  (click)="toggleSubmenu(item.label)"
+                  class="menu-item"
+                  [attr.title]="compactTitle(item)"
+                >
                   <app-icon
                     [name]="item.icon"
                     [size]="item.iconSize || 18"
@@ -394,6 +487,8 @@ export interface MenuItem {
 export class SidebarComponent implements AfterViewInit {
   // --- Inputs ---
   readonly menuItems = input<MenuItem[]>([]);
+  /** QUI-1395: atajos de la persona, tomados de `menuItems`. Van de primeros. */
+  readonly favorites = input<MenuItem[]>([]);
   readonly title = input<string>('Vendix Corp');
   readonly vlink = input<string>('vlink-slug');
   /** False hides the public-page link (apps without a public page). */
@@ -407,6 +502,10 @@ export class SidebarComponent implements AfterViewInit {
 
   // --- Outputs ---
   readonly expandSidebar = output<void>();
+  /** QUI-1395: se eligió una entrada; abrir un grupo no cuenta. */
+  readonly itemChosen = output<void>();
+  /** An entry with `sectionsRoute` was chosen: the layout opens its modal. */
+  readonly sectionsRequested = output<MenuItem>();
 
   // --- Dependencies ---
   private readonly renderer = inject(Renderer2);
@@ -425,6 +524,13 @@ export class SidebarComponent implements AfterViewInit {
   protected readonly defaultLockedTooltip = DEFAULT_LOCKED_TOOLTIP;
 
   // --- Private state ---
+  private readonly currentPath = toSignal(
+    this.router.events.pipe(
+      filter((event) => event instanceof NavigationEnd),
+      map((event) => event.urlAfterRedirects.split(/[?#]/)[0]),
+    ),
+    { initialValue: this.router.url.split(/[?#]/)[0] },
+  );
   private readonly openSubmenus = signal<Set<string>>(new Set());
   private resizeListener: () => void;
   private documentClickListener?: () => void;
@@ -515,7 +621,8 @@ export class SidebarComponent implements AfterViewInit {
   getSidebarClasses(): string {
     const classes = ['sidebar'];
 
-    if (this.collapsed()) {
+    // En celular el menú siempre va completo, con su pie (QUI-1395).
+    if (this.collapsed() && !this.isMobile()) {
       classes.push('collapsed');
     }
 
@@ -657,6 +764,7 @@ export class SidebarComponent implements AfterViewInit {
     // desde la sección "Módulos del Panel" en Settings → General; un click
     // de sidebar ya no debe mermar silenciosamente ese contador.
     void item;
+    this.itemChosen.emit();
 
     // Close mobile sidebar when menu item is clicked
     if (this.isMobile()) {
@@ -664,6 +772,29 @@ export class SidebarComponent implements AfterViewInit {
         this.closeMobileSidebar();
       }, 150); // Small delay to allow navigation to start
     }
+  }
+
+  /** On a phone the sections are a full page; elsewhere, a modal. */
+  onSectionsItemClick(item: MenuItem): void {
+    if (this.isMobile()) {
+      void this.router.navigateByUrl(item.sectionsRoute!);
+      this.onMenuItemClick(item);
+      return;
+    }
+    this.sectionsRequested.emit(item);
+  }
+
+  /** Con el menú compacto solo se ve el ícono: el nombre va al pasar el cursor. */
+  protected compactTitle(item: MenuItem): string | null {
+    return this.collapsed() && !this.isMobile() ? item.label : null;
+  }
+
+  /** Lit on its sections page and on the screens of its children. */
+  isSectionsActive(item: MenuItem): boolean {
+    const path = this.currentPath();
+    return [item.sectionsRoute, ...(item.children ?? []).map((child) => child.route)].some(
+      (route) => !!route && (path === route || path.startsWith(`${route}/`)),
+    );
   }
 
   onLockedItemClick(item?: MenuItem): void {

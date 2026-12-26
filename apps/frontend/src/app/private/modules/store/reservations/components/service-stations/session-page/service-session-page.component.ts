@@ -74,6 +74,8 @@ import { CATALOG_FETCH_LIMIT, CATALOG_INITIAL_LIMIT, CATALOG_SEARCH_LIMIT, merge
 import { storeWallTimeToIso } from '../service-stations-time.util';
 import { LIVE_EVENT_DEBOUNCE_MS, serviceSessionProgress$ } from '../service-session-progress.util';
 import { Actions } from '@ngrx/effects';
+import { PanelHistoryService } from '../../../../../../../shared/services/panel-history.service';
+import { panelHour } from '../../../../../../../shared/utils/panel-reading.util';
 
 /** QUI-1192: the account line carries its service state (delivery, kitchen); see `StationServiceLine`. */
 type SessionOrderItem = StationServiceLine;
@@ -213,6 +215,7 @@ function toCents(value: number | string | null | undefined): number {
 export class ServiceSessionPageComponent {
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
+  private readonly panelHistory = inject(PanelHistoryService);
   private readonly http = inject(HttpClient);
   private readonly destroyRef = inject(DestroyRef);
   private readonly actions = inject(Actions);
@@ -341,11 +344,11 @@ export class ServiceSessionPageComponent {
   private wallTimeLabel(iso: string | null | undefined): string | null {
     const date = iso ? new Date(iso) : null;
     if (!date || !Number.isFinite(date.getTime())) return null;
-    return new Intl.DateTimeFormat('es-CO', {
+    return new Intl.DateTimeFormat('es-CO', panelHour({
       timeZone: this.timezone() || 'America/Bogota',
       hour: '2-digit',
       minute: '2-digit',
-    }).format(date);
+    })).format(date);
   }
 
   readonly nextReservation = computed<NextReservation | null>(
@@ -1144,14 +1147,14 @@ export class ServiceSessionPageComponent {
   /** Every extension asks first, with the new end time and the price of the added time; cancel changes nothing. */
   private async confirmAndExtend(plannedEndAt: string, minutes: number): Promise<void> {
     if (this.extending()) return;
-    const endText = new Intl.DateTimeFormat('es-CO', {
+    const endText = new Intl.DateTimeFormat('es-CO', panelHour({
       timeZone: this.timezone() || 'America/Bogota',
       weekday: 'short',
       day: 'numeric',
       month: 'short',
       hour: '2-digit',
       minute: '2-digit',
-    }).format(new Date(plannedEndAt));
+    })).format(new Date(plannedEndAt));
     const price = this.extensionPrice(minutes);
     const priceText =
       price != null
@@ -1249,7 +1252,7 @@ export class ServiceSessionPageComponent {
             });
           }
           this.toast.success('Atención finalizada con éxito.');
-          void this.router.navigate([STATIONS_ROUTE]);
+          this.leaveFinished();
         },
         error: (error: unknown) => {
           this.saving.set(false);
@@ -1260,15 +1263,21 @@ export class ServiceSessionPageComponent {
       });
   }
 
+  /** The session ended: «Atrás» must not reopen it (QUI-1374). */
+  private leaveFinished(): void {
+    this.panelHistory.finish();
+    void this.router.navigate([STATIONS_ROUTE]);
+  }
+
   /** S4: the deposit settled the account and the session was closed: same ending as a normal close. */
   onDepositCoveredClose(): void {
     this.toast.success('Atención finalizada con éxito.');
-    void this.router.navigate([STATIONS_ROUTE]);
+    this.leaveFinished();
   }
 
   /** S5: the session was cancelled: back to the stations page. */
   onSessionCancelled(): void {
-    void this.router.navigate([STATIONS_ROUTE]);
+    this.leaveFinished();
   }
 
   closeLeavingBalance(): void {
@@ -1283,7 +1292,7 @@ export class ServiceSessionPageComponent {
           this.saving.set(false);
           this.showCloseDialog.set(false);
           this.toast.success('Atención cerrada. La cuenta quedó por cobrar.');
-          void this.router.navigate([STATIONS_ROUTE]);
+          this.leaveFinished();
         },
         error: (error: unknown) => {
           this.saving.set(false);
@@ -1430,7 +1439,7 @@ export class ServiceSessionPageComponent {
 
   onPaymentSubmitted(submit: PaymentSubmit): void {
     const order = this.payTarget();
-    if (!order) return;
+    if (!order || this.paying()) return;
     if (submit.storePaymentMethodId == null) {
       this.toast.error('Selecciona un método de pago válido');
       return;

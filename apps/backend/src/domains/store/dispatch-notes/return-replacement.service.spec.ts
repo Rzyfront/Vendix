@@ -151,7 +151,7 @@ describe('ReturnReplacementService', () => {
     };
     moduleRef = { get: jest.fn(() => ordersService) };
     jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(USER_ID);
-    service = new ReturnReplacementService(prisma, numbers, moduleRef);
+    service = new ReturnReplacementService(prisma, numbers, moduleRef, {} as never);
     jest.spyOn(service as any, 'ordersService').mockResolvedValue(ordersService);
   });
 
@@ -202,8 +202,8 @@ describe('ReturnReplacementService', () => {
     it('por defecto anexa la reposición en borrador a $0 a la orden original, ligada a la devolución, con todos los ítems devueltos', async () => {
       const out = await service.create(RETURN_NOTE.id);
 
-      // eligibility re-checked with the return row locked
-      expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+      // eligibility re-checked with the return and its order locked
+      expect(tx.$queryRaw).toHaveBeenCalledTimes(2);
       expect(numbers.generateNextNumber).toHaveBeenCalledWith(STORE_ID, tx);
 
       const data = tx.dispatch_notes.create.mock.calls[0][0].data;
@@ -480,6 +480,24 @@ describe('ReturnReplacementService', () => {
       expect(tx.dispatch_notes.create).not.toHaveBeenCalled();
       expect(numbers.generateNextNumber).not.toHaveBeenCalled();
     });
+  });
+
+  it.each([
+    ['draft', false],
+    ['accepted', false],
+    ['rejected', false],
+    ['voided', true],
+    ['cancelled', true],
+  ])('QUI-1383: con una nota crédito «%s», reponer sin cobrar = %s', async (status, available) => {
+    wire(prisma, { returnNote: { ...RETURN_NOTE, return_resolution: { credit_note: { status } } } });
+    const view = await service.describe({
+      id: RETURN_NOTE.id,
+      subtype: 'customer_return',
+      reason: null,
+      related_dispatch_id: ORIGINAL.id,
+    });
+    expect(view!.destinations.original_order.available).toBe(available);
+    if (!available) expect(view!.blocked_reason).toBe('credited');
   });
 
   it('una devolución que ya tiene reposición activa no crea otra', async () => {

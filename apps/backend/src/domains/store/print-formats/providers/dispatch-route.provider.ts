@@ -3,6 +3,7 @@ import { print_format_type_enum } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { customerDisplayName } from '../../../../common/helpers/customer-display-name.helper';
+import { withLiveRouteTotals } from '../../dispatch-routes/utils/release-note-stops';
 import { IDocumentDataProvider } from '../interfaces/document-data-provider.interface';
 import { RecentDocumentSummary } from '../interfaces/document-index.interface';
 import { StandardPrintDataModel } from '../interfaces/standard-print-data.model';
@@ -110,7 +111,8 @@ export class DispatchRouteDataProvider implements IDocumentDataProvider {
       );
     }
 
-    return this.mapRouteToPrintData(route);
+    const [live] = await withLiveRouteTotals(this.prisma, [route]);
+    return this.mapRouteToPrintData(live);
   }
 
   async getSampleData(_storeId?: number): Promise<StandardPrintDataModel> {
@@ -205,7 +207,7 @@ export class DispatchRouteDataProvider implements IDocumentDataProvider {
     storeId: number,
     limit: number,
   ): Promise<RecentDocumentSummary[]> {
-    const rows = await this.prisma.dispatch_routes.findMany({
+    const routes = await this.prisma.dispatch_routes.findMany({
       where: { store_id: storeId },
       orderBy: { planned_date: 'desc' },
       take: limit,
@@ -213,9 +215,14 @@ export class DispatchRouteDataProvider implements IDocumentDataProvider {
         id: true,
         route_number: true,
         planned_date: true,
+        status: true,
         total_to_collect: true,
+        total_prepaid: true,
       },
     });
+    // `StorePrismaService` devuelve filas sin tipo: sin esto se pierden sus columnas.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const rows = await withLiveRouteTotals<any>(this.prisma, routes);
     const fmt = new Intl.DateTimeFormat('es-CO', {
       dateStyle: 'short',
       timeStyle: 'short',

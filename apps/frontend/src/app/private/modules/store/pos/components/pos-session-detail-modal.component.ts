@@ -1,7 +1,7 @@
 import {Component, input, output, effect, untracked, inject, signal, computed, DestroyRef, afterNextRender} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { finalize } from 'rxjs';
-import { DatePipe, NgTemplateOutlet } from '@angular/common';
+import { NgTemplateOutlet } from '@angular/common';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import {
   BadgeComponent,
@@ -16,22 +16,30 @@ import {
   CashRegisterSession,
   CashRegisterMovement,
   CashSessionCloseReport,
+  SessionReversalKind,
 } from '../services/pos-cash-register.service';
 import { CashSessionReportComponent, cashMethodLabel } from './cash-session-report.component';
 import { CashSessionProductsComponent } from './cash-session-products.component';
+import { CashSessionReversalsComponent } from './cash-session-reversals.component';
+import {
+  CASH_SESSION_OPEN_PARAM,
+  CASH_SESSION_RETURN_PARAM,
+  CashSessionReturn,
+} from '../services/cash-session-return.service';
+import { CashSessionSendsComponent } from './cash-session-sends.component';
+import { PosAISummaryModalComponent } from './pos-ai-summary-modal.component';
+import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { CashSessionReportPrintService } from '../services/cash-session-report-print.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { StoreSettingsService } from '../../settings/general/services/store-settings.service';
 import { extractApiError } from '../../../../../shared/utils/http-error.util';
+import { PanelDatePipe } from '../../../../../shared/pipes/panel-date.pipe';
 
 /** QUI-1171 — 403 de `close-report` de una caja abierta con cierre ciego. */
 const BLIND_CLOSE_CODE = 'CASH_SESSION_BLIND_CLOSE_001';
 export const BLIND_CLOSE_OPEN_NOTICE =
   'No disponible mientras la caja esté abierta: cierre de caja ciego activo';
-
-/** QUI-1288 — query param con el que una orden regresa al detalle de su sesión. */
-export const CASH_SESSION_RETURN_PARAM = 'cash_session';
 
 /**
  * QUI-1288 — al volver de una orden abierta desde el detalle de una sesión,
@@ -41,12 +49,15 @@ export const CASH_SESSION_RETURN_PARAM = 'cash_session';
 export function takeCashSessionReturnParam(): number | null {
   const route = inject(ActivatedRoute);
   const router = inject(Router);
+  const opened = inject(CashSessionReturn);
   const id = Number(route.snapshot.queryParamMap.get(CASH_SESSION_RETURN_PARAM));
   if (!Number.isInteger(id) || id <= 0) return null;
+  // QUI-1378 — los listados que estaban desplegados vuelven desplegados.
+  opened.remember(id, route.snapshot.queryParamMap.get(CASH_SESSION_OPEN_PARAM));
   afterNextRender(() => {
     router.navigate([], {
       relativeTo: route,
-      queryParams: { [CASH_SESSION_RETURN_PARAM]: null },
+      queryParams: { [CASH_SESSION_RETURN_PARAM]: null, [CASH_SESSION_OPEN_PARAM]: null },
       queryParamsHandling: 'merge',
       replaceUrl: true,
     });
@@ -57,7 +68,7 @@ export function takeCashSessionReturnParam(): number | null {
 @Component({
   selector: 'app-pos-session-detail-modal',
   standalone: true,
-  imports: [DatePipe, NgTemplateOutlet, RouterLink, BadgeComponent, ButtonComponent, ModalComponent, IconComponent, CurrencyPipe, CashSessionReportComponent, CashSessionProductsComponent],
+  imports: [PanelDatePipe, NgTemplateOutlet, RouterLink, BadgeComponent, ButtonComponent, ModalComponent, IconComponent, CurrencyPipe, CashSessionReportComponent, CashSessionProductsComponent, CashSessionReversalsComponent, CashSessionSendsComponent, PosAISummaryModalComponent],
   template: `
     <app-modal
       [isOpen]="isOpen()"
@@ -99,11 +110,11 @@ export function takeCashSessionReturnParam(): number | null {
           </div>
           <div>
             <span class="sd-meta-label">Apertura:</span>
-            <span class="sd-meta-value">{{ session()?.opened_at | date : 'short' }}</span>
+            <span class="sd-meta-value">{{ session()?.opened_at | panelDate: 'd/MM/y, h:mm a' : undefined : 'es-CO' }}</span>
           </div>
           <div>
             <span class="sd-meta-label">Cierre:</span>
-            <span class="sd-meta-value">{{ session()?.closed_at ? (session()?.closed_at | date : 'short') : '—' }}</span>
+            <span class="sd-meta-value">{{ session()?.closed_at ? (session()?.closed_at | panelDate: 'd/MM/y, h:mm a' : undefined : 'es-CO') : '—' }}</span>
           </div>
           @if (!blindView()) {
           <div>
@@ -191,8 +202,19 @@ export function takeCashSessionReturnParam(): number | null {
           <div class="ai-saved-summary-header">
             <app-icon name="sparkles" [size]="16"></app-icon>
             <span class="sd-ai-title">Resumen IA</span>
+            @if (session()?.status === 'closed') {
+              <app-button
+                class="sd-ai-open"
+                variant="outline"
+                size="sm"
+                data-testid="open-ai-summary"
+                (clicked)="showAiSummary.set(true)"
+              >
+                {{ renderedAiSummary() ? 'Abrir resumen' : 'Generar resumen' }}
+              </app-button>
+            }
           </div>
-          @if (session()?.ai_summary) {
+          @if (renderedAiSummary()) {
             <div class="ai-saved-summary-content" [innerHTML]="renderedAiSummary()"></div>
           } @else {
             <div class="ai-no-summary">
@@ -209,6 +231,16 @@ export function takeCashSessionReturnParam(): number | null {
           </div>
         } @else if (report(); as rep) {
           <app-cash-session-report [report]="rep"></app-cash-session-report>
+          @if (rep.reversals; as reversals) {
+            <app-cash-session-reversals
+              [sessionId]="rep.session.id"
+              [totals]="reversals"
+              [returnUrl]="returnUrl()"
+              [(open)]="openReversals"
+              (explained)="refreshReport()"
+              (leave)="onOpenOrder()"
+            ></app-cash-session-reversals>
+          }
         } @else if (blindOpenNotice()) {
           <div class="sd-empty" data-testid="blind-open-notice">
             <app-icon name="lock" [size]="24" class="sd-empty-icon"></app-icon>
@@ -222,6 +254,11 @@ export function takeCashSessionReturnParam(): number | null {
               Reintentar
             </app-button>
           </div>
+        }
+
+        <!-- QUI-1379: a quién le llegó este cierre -->
+        @if (sendsVisible()) {
+          <app-cash-session-sends [sessionId]="session()!.id"></app-cash-session-sends>
         }
 
         <!-- Movements List -->
@@ -289,6 +326,13 @@ export function takeCashSessionReturnParam(): number | null {
       </div>
     </app-modal>
 
+    <app-pos-ai-summary-modal
+      [isOpen]="showAiSummary()"
+      [sessionId]="session()?.id ?? null"
+      (isOpenChange)="showAiSummary.set($event)"
+      (summaryReady)="onAiSummaryReady($event)"
+    ></app-pos-ai-summary-modal>
+
     <ng-template #movRow let-mov let-link="link">
                   <!-- Type icon -->
                   <div
@@ -310,7 +354,7 @@ export function takeCashSessionReturnParam(): number | null {
                       }
                     </p>
                     <p class="sd-row-sub">
-                      {{ mov.created_at | date : 'shortTime' }}
+                      {{ mov.created_at | panelDate: 'h:mm a' : undefined : 'es-CO' }}
                       @if (mov.payment_method && mov.type === 'sale') {
                         · {{ paymentMethodLabel(mov.payment_method) }}
                       }
@@ -512,6 +556,8 @@ export function takeCashSessionReturnParam(): number | null {
       font-size: 14px;
       font-weight: 500;
     }
+
+    .sd-ai-open { margin-left: auto; }
 
     .sd-ai-empty {
       font-size: 14px;
@@ -760,11 +806,18 @@ export class PosSessionDetailModalComponent {
   readonly movements = signal<CashRegisterMovement[]>([]);
   readonly loading = signal(false);
   readonly renderedAiSummary = signal('');
+  /** QUI-1396 — ventana del resumen con IA; solo de una caja cerrada. */
+  readonly showAiSummary = signal(false);
+  /** El resumen que quedó guardado, para que la lista de atrás no muestre el viejo. */
+  readonly aiSummaryChange = output<{ sessionId: number; summary: string }>();
 
   readonly report = signal<CashSessionCloseReport | null>(null);
   /** QUI-1288 — pestaña visible del detalle. */
   readonly activeTab = signal<'summary' | 'products'>('summary');
   readonly reportLoading = signal(false);
+  /** QUI-1378 — listados desplegados; viajan en `returnUrl()`. */
+  readonly openReversals = signal<SessionReversalKind[]>([]);
+  private reversalsOf: number | null = null;
   readonly printing = signal(false);
   /**
    * QUI-1171 — Cajas registradoras pidió el reporte de una caja abierta con
@@ -786,12 +839,20 @@ export class PosSessionDetailModalComponent {
   readonly totalSales = signal(0);
   readonly totalRefunds = signal(0);
 
-  private router = inject(Router);
+  private sessionReturn = inject(CashSessionReturn);
   private cashRegisterService = inject(PosCashRegisterService);
   private reportPrint = inject(CashSessionReportPrintService);
   private toastService = inject(ToastService);
   private settingsFacade = inject(StoreSettingsFacade);
   private storeSettingsService = inject(StoreSettingsService);
+  private auth = inject(AuthFacade);
+
+  /** QUI-1379 — solo de una caja cerrada y con el permiso de reportes de caja. */
+  readonly sendsVisible = computed(
+    () =>
+      this.session()?.status === 'closed' &&
+      (this.auth.isOwner() || this.auth.hasPermission('store:cash_registers:reports')),
+  );
 
   /**
    * QUI-1171 — el POS pasa `true`: con «Cierre de caja ciego» activo el cajero
@@ -815,7 +876,13 @@ export class PosSessionDetailModalComponent {
         untracked(() => {
           this.movements.set([]);
           this.report.set(null);
+          const id = this.session()!.id;
+          const reopened = this.sessionReturn.take(id);
+          // La misma sesión refrescada conserva lo que la persona desplegó.
+          if (reopened.length || this.reversalsOf !== id) this.openReversals.set(reopened);
+          this.reversalsOf = id;
           this.activeTab.set('summary');
+          this.showAiSummary.set(false);
           this.blindOpenNotice.set(false);
           this.totalSales.set(0);
           this.totalRefunds.set(0);
@@ -851,6 +918,12 @@ export class PosSessionDetailModalComponent {
     });
   }
 
+  onAiSummaryReady(summary: string): void {
+    this.renderedAiSummary.set(markdownToHtml(summary));
+    const sessionId = this.session()?.id;
+    if (sessionId) this.aiSummaryChange.emit({ sessionId, summary });
+  }
+
   loadReport(): void {
     const session = this.session();
     if (!session || this.blindView()) return;
@@ -875,6 +948,21 @@ export class PosSessionDetailModalComponent {
           );
           this.reportLoading.set(false);
         },
+      });
+  }
+
+  /** QUI-1378 — cifras al día tras aclarar un producto, sin cerrar el listado. */
+  refreshReport(): void {
+    const id = this.session()?.id;
+    if (!id || this.blindView()) return;
+    this.cashRegisterService
+      .getCloseReport(id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (report) => {
+          if (this.session()?.id === id) this.report.set(report);
+        },
+        error: () => undefined,
       });
   }
 
@@ -969,10 +1057,7 @@ export class PosSessionDetailModalComponent {
    * reabrir este detalle de sesión.
    */
   returnUrl(): string {
-    const id = this.session()?.id;
-    const tree = this.router.parseUrl(this.router.url);
-    if (id != null) tree.queryParams = { ...tree.queryParams, [CASH_SESSION_RETURN_PARAM]: String(id) };
-    return this.router.serializeUrl(tree);
+    return this.sessionReturn.url(this.session()?.id, this.openReversals());
   }
 
   /** La navegación la hace el enlace; el modal se cierra para no quedar encima. */

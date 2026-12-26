@@ -26,7 +26,7 @@ describe('AnalyticsController dispatch routes XLSX export (QUI-1026)', () => {
       rows: [{ route_number: 'R-001', route_code: 'ABC', status: 'Cerrada', paradas_total: 4 }],
     });
     const dispatch = { getPlanillasForExport } as unknown as DispatchAnalyticsService;
-    controller = new AnalyticsController(null!, null!, null!, null!, null!, null!, null!, null!, dispatch, null!, new ResponseService(), prisma, null!, null!);
+    controller = new AnalyticsController(null!, null!, null!, null!, null!, null!, null!, null!, dispatch, null!, new ResponseService(), prisma, null!, null!, { describe: jest.fn().mockResolvedValue([]) } as any);
     headers = {};
     body = undefined;
     res = {
@@ -55,7 +55,7 @@ describe('AnalyticsController dispatch routes XLSX export (QUI-1026)', () => {
     expect(Buffer.isBuffer(body)).toBe(true);
     const workbook = new Workbook();
     await workbook.xlsx.load(body! as unknown as ArrayBuffer);
-    expect(workbook.worksheets.map((sheet) => sheet.name)).toEqual(['Rutas']);
+    expect(workbook.worksheets.map((sheet) => sheet.name)).toEqual(['Rutas', 'Filtros aplicados']);
     expect(workbook.getWorksheet('Planillas')).toBeUndefined();
 
     const sheet = workbook.getWorksheet('Rutas')!;

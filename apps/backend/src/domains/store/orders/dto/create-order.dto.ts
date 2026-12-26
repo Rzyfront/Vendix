@@ -186,6 +186,16 @@ export class CreateOrderItemDto {
   applied_price_tier_id?: number;
 
   /**
+   * Código de barras leído, cuando es el propio de la presentación aplicada.
+   * Prueba que la caja se leyó y no se eligió de una lista: sin el permiso de
+   * listas, el servidor solo acepta la presentación si este código es el suyo.
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  scanned_barcode?: string;
+
+  /**
    * Bug 7 — Tipo de producto de la línea (opcional). El frontend POS lo envía
    * para que `resolveInitialOrderState` detecte si la orden lleva un plato
    * (`product_type='prepared'`) y active el flujo `pending_delivery`.

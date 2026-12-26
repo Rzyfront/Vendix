@@ -19,7 +19,7 @@ import {
  * —el contador solo crecería— así que se excluyen del listado. Valores del
  * `payment_methods_type_enum`; si mañana entra otro método de caja, va aquí.
  */
-const METHODS_WITHOUT_BANK_ACCOUNT = ['cash', 'cash_on_delivery'] as const;
+export const METHODS_WITHOUT_BANK_ACCOUNT = ['cash', 'cash_on_delivery'] as const;
 
 /**
  * `payments` NO tiene relación `payment_methods`: el método se alcanza vía

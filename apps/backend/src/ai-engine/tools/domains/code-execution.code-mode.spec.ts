@@ -7,7 +7,10 @@ import {
   CODEMODE_LIMITS,
   CodeModeError,
 } from '../../sandbox/interfaces/codemode-protocol.interface';
-import { collectToolCatalog } from '../tool-catalog.test-helper';
+import {
+  collectRegisteredTools,
+  collectToolCatalog,
+} from '../tool-catalog.test-helper';
 import type { RegisteredTool } from '../interfaces/tool.interface';
 
 const STORE = 3;
@@ -16,6 +19,13 @@ const READ = 'get_stock_levels';
 const READ2 = 'list_orders';
 const live = new Map<string, RegisteredTool>(
   collectToolCatalog().map((e) => [e.tool.name, e.tool]),
+);
+
+/** Old name of each joined read → the name it has today. */
+const renamed = new Map(
+  collectRegisteredTools()
+    .filter((e) => e.tool.mergedInto)
+    .map((e) => [e.tool.name, e.tool.mergedInto!.tool]),
 );
 
 function setup(
@@ -31,7 +41,10 @@ function setup(
 ) {
   const tools = new Map(live);
   for (const t of o.extraTools ?? []) tools.set(t.name, t);
-  const registry = { get: jest.fn((name: string) => tools.get(name)) };
+  const registry = {
+    get: jest.fn((name: string) => tools.get(name)),
+    canonicalName: (name: string) => renamed.get(name) ?? name,
+  };
   const policy = new CodeModePolicyService(registry as never, {} as never);
   const runner = {
     available: jest.fn().mockReturnValue(o.available ?? true),
@@ -223,6 +236,20 @@ describe('run_code result to the model', () => {
       status: 'ok', result: { total: 3 }, logs: ['hola'],
       calls: [{ seq: 1, tool: READ, status: 'ok', rows: 4 }], rows_seen: 4,
     });
+  });
+
+  it('accepts the old name of a joined read, authorized by its new name', async () => {
+    const f = setup({ initialNames: ['find_customer'] });
+    const tools = ['lookup_customer'];
+    expect((await f.call({ tools })).error).toBeUndefined();
+    // The script calls tools.lookup_customer(...): the runner keeps that name.
+    expect(f.runner.run).toHaveBeenCalledWith(expect.objectContaining({ tools }));
+
+    const g = setup({ initialNames: [READ] });
+    expect((await g.call({ tools })).error).toBe(
+      'No están autorizadas en este turno: lookup_customer.',
+    );
+    expect(g.runner.run).not.toHaveBeenCalled();
   });
 
   it('is partial when a call failed, and caps result and logs', async () => {

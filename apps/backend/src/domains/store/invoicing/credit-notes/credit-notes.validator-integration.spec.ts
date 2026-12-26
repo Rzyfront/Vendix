@@ -58,6 +58,7 @@ describe('CreditNotesService.createCreditNote — integración con FiscalDocumen
       invoice_items: ['createMany', 'findMany'],
       invoice_taxes: ['createMany'],
       dian_document_events: ['findFirst'],
+      dispatch_route_stops: ['findMany'],
       products: ['findMany'],
       product_variants: ['findMany'],
       store_settings: ['findFirst'],
@@ -92,6 +93,7 @@ describe('CreditNotesService.createCreditNote — integración con FiscalDocumen
       return null;
     });
     prisma.dian_document_events.findFirst.mockResolvedValue(null);
+    prisma.dispatch_route_stops.findMany.mockResolvedValue([]);
     prisma.invoices.findMany.mockResolvedValue([]);
     prisma.store_settings.findFirst.mockResolvedValue(null);
     prisma.tax_rates.findMany.mockResolvedValue([]);

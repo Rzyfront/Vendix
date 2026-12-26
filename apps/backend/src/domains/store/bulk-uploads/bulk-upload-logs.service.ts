@@ -99,18 +99,25 @@ export class BulkUploadLogsService {
    * Para el analyze de las cargas que suben el archivo: nombre limpio, huella
    * y la carga anterior de esta tienda con la misma huella (si la hay). El
    * cliente devuelve `file_name` y `file_hash` en el commit.
+   *
+   * `source_hash`: huella del archivo elegido por la persona cuando el navegador
+   * lo aligeró antes de subirlo; así se reconoce igual que las cargas anteriores.
    */
   async describeFile(
     upload_type: BulkUploadType,
     buffer: Buffer,
     original_name?: string,
+    source_hash?: string,
   ): Promise<{
     file_name: string;
     file_hash: string;
     duplicate_of: BulkUploadDuplicateInfo | null;
   }> {
     const file_name = normalizeUploadFileName(original_name);
-    const file_hash = computeBulkFileFingerprint(buffer, file_name);
+    const file_hash =
+      source_hash && BULK_FILE_HASH_PATTERN.test(source_hash)
+        ? source_hash
+        : computeBulkFileFingerprint(buffer, file_name);
     const duplicate_of = await this.findDuplicateSafe(upload_type, file_hash);
     return { file_name, file_hash, duplicate_of };
   }

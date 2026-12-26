@@ -39,6 +39,7 @@ import {
   resolveCalendarRange,
 } from '../calendar-range.util';
 import { CalendarGridAutoScroll } from '../calendar-scroll.util';
+import { panelClock } from '../../../../../../../shared/utils/panel-reading.util';
 
 /**
  * A free slot = a time range where the provider has capacity and no booking.
@@ -429,7 +430,7 @@ export class CalendarWeekViewComponent {
     const [hours, minutes] = time.split(':').map(Number);
     const ampm = hours % 24 >= 12 ? 'PM' : 'AM'; // "24:00" (end of day) = 12:00 AM
     const h = hours % 12 || 12;
-    return `${h}:${minutes.toString().padStart(2, '0')} ${ampm}`;
+    return panelClock(time, `${h}:${minutes.toString().padStart(2, '0')} ${ampm}`);
   }
 
   private parseTimeToMinutes(time: string): number {

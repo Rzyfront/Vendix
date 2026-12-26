@@ -7,6 +7,7 @@ import {
 } from '@angular/core';
 import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { tap } from 'rxjs';
 
 import {
   TableColumn,
@@ -25,6 +26,8 @@ import {
   EmptyStateComponent,
   CardComponent,
 } from '../../../../../../shared/components/index';
+import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import { PurchaseTaxConfirmService } from '../../../../../../shared/components/purchase-tax-confirm-modal';
 
 import { PurchaseOrdersService } from '../../../inventory/services';
 import { SuppliersService } from '../../../inventory/services';
@@ -34,6 +37,13 @@ import {
 } from '../../../inventory/interfaces';
 import { PurchaseOrderStats } from './purchase-order-stats.component';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
+import {
+  ListUrlConfig,
+  ListUrlStateService,
+  lastPageIfEmptied,
+  urlDate,
+  urlOneOf,
+} from '../../../../../../shared/services/list-url-state.service';
 import { PurchaseOrderPrintService } from '../services/purchase-order-print.service';
 import {
   PURCHASE_ORDER_SORT_DEFAULT,
@@ -45,6 +55,17 @@ import {
   parseSortValue,
   saveSortPreference,
 } from '../utils/purchase-order-sort.util';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
+
+/** QUI-1331 — lo que se conserva al abrir una orden y volver. El orden ya se guarda aparte. */
+const LIST_URL: ListUrlConfig = {
+  path: '/admin/orders/purchase-orders',
+  rules: {
+    status: urlOneOf(['draft', 'ordered', 'partial', 'received', 'cancelled']),
+    start_date: urlDate(),
+    end_date: urlDate(),
+  },
+};
 
 @Component({
   selector: 'app-purchase-order-list',
@@ -64,6 +85,7 @@ export class PurchaseOrderListComponent {
   private printService = inject(PurchaseOrderPrintService);
   private router = inject(Router);
   private destroyRef = inject(DestroyRef);
+  private listUrl = inject(ListUrlStateService);
 
   readonly viewOrder = output<PurchaseOrder>();
   readonly create = output<void>();
@@ -77,7 +99,7 @@ export class PurchaseOrderListComponent {
   readonly totalItems = signal(0);
 
   // Pagination
-  filters = { page: 1, limit: 10 };
+  filters = { page: 1, limit: initialPageSize(10) };
 
   /**
    * CP-ID-VNDX-2026-08-18-PO-PROD — F2.S5: ordenamiento con enum cerrado.
@@ -94,6 +116,7 @@ export class PurchaseOrderListComponent {
   // Filter state
   searchTerm = '';
   selectedStatus = '';
+  private dateRange: { start_date: string; end_date: string } | null = null;
 
   // Filter configuration for the options dropdown
   filterConfigs: FilterConfig[] = [
@@ -109,6 +132,16 @@ export class PurchaseOrderListComponent {
         { value: 'received', label: 'Recibida' },
         { value: 'cancelled', label: 'Cancelada' },
       ],
+    },
+    {
+      key: 'order_date',
+      label: 'Fecha de la orden',
+      type: 'date-range',
+      startKey: 'start_date',
+      endKey: 'end_date',
+      calendar: true,
+      withTime: true,
+      emptyWhenUnset: true,
     },
     // El orden es un filtro más del dropdown. `defaultValue` es lo que el
     // padre restaura cuando el usuario pulsa "Limpiar" — nunca queda en null,
@@ -293,17 +326,41 @@ export class PurchaseOrderListComponent {
     ],
   };
 
+  private readonly purchaseTaxConfirm = inject(PurchaseTaxConfirmService);
+
   constructor(
     private purchaseOrdersService: PurchaseOrdersService,
     private suppliersService: SuppliersService,
     private dialogService: DialogService,
     private toastService: ToastService,
   ) {
+    const { search, page, values } = this.listUrl.read(LIST_URL);
+    this.searchTerm = search;
+    this.filters.page = page;
+    this.applyFilterValues(values);
     // Hidratar el orden desde el caché del cliente ANTES del primer load, para
     // no disparar dos peticiones (una con el default y otra con la preferencia).
     this.applySortValue(loadSortPreference() ?? PURCHASE_ORDER_SORT_DEFAULT);
     this.loadOrders();
     this.loadSuppliers();
+  }
+
+  private applyFilterValues(values: FilterValues): void {
+    this.filterValues = values;
+    this.selectedStatus = (values['status'] as string) || '';
+    const start_date = (values['start_date'] as string) || '';
+    const end_date = (values['end_date'] as string) || '';
+    this.dateRange = start_date || end_date ? { start_date, end_date } : null;
+  }
+
+  /** Deja los filtros en la URL y recarga la lista. */
+  private saveAndLoad(): void {
+    this.listUrl.write(LIST_URL, {
+      search: this.searchTerm,
+      page: this.filters.page,
+      values: this.filterValues,
+    });
+    this.loadOrders();
   }
 
   /**
@@ -339,6 +396,8 @@ export class PurchaseOrderListComponent {
     if (this.searchTerm) {
       query.search = this.searchTerm;
     }
+    if (this.dateRange?.start_date) query.start_date = this.dateRange.start_date;
+    if (this.dateRange?.end_date) query.end_date = this.dateRange.end_date;
 
     this.purchaseOrdersService
       .getPurchaseOrders(query)
@@ -346,6 +405,11 @@ export class PurchaseOrderListComponent {
       .subscribe({
         next: (response: any) => {
           const orders = response.data || response;
+          const last = lastPageIfEmptied(Array.isArray(orders) ? orders.length : 0, response.meta?.pagination?.total ?? response.meta?.total, this.filters.page, this.filters.limit);
+          if (last) {
+            this.onPageChange(last);
+            return;
+          }
           // QUI-711: campo derivado por fila (el TableComponent no pasa la fila al colorFn).
           const parsedOrders: PurchaseOrder[] = (Array.isArray(orders) ? orders : []).map(
             (order: any) => ({
@@ -454,19 +518,18 @@ export class PurchaseOrderListComponent {
 
   onPageChange(page: number): void {
     this.filters.page = page;
-    this.loadOrders();
+    this.saveAndLoad();
   }
 
   // Filter event handlers
   onSearchChange(term: string): void {
     this.searchTerm = term;
     this.filters.page = 1;
-    this.loadOrders();
+    this.saveAndLoad();
   }
 
   onFilterChange(values: FilterValues): void {
-    this.filterValues = values;
-    this.selectedStatus = (values['status'] as string) || '';
+    this.applyFilterValues(values);
 
     // El sort viaja como un filtro más. "Limpiar" individual lo deja en null,
     // por eso se cae al default en vez de mandar un sort_by vacío al backend.
@@ -479,19 +542,20 @@ export class PurchaseOrderListComponent {
     }
 
     this.filters.page = 1;
-    this.loadOrders();
+    this.saveAndLoad();
   }
 
   clearFilters(): void {
     this.searchTerm = '';
     this.selectedStatus = '';
+    this.dateRange = null;
     this.filterValues = {};
     // El listado no puede quedarse sin criterio de orden: "Limpiar" restaura
     // el default declarado en la FilterConfig y lo persiste como preferencia.
     this.applySortValue(PURCHASE_ORDER_SORT_DEFAULT);
     saveSortPreference(PURCHASE_ORDER_SORT_DEFAULT);
     this.filters.page = 1;
-    this.loadOrders();
+    this.saveAndLoad();
   }
 
   onActionClick(action: string): void {
@@ -508,7 +572,7 @@ export class PurchaseOrderListComponent {
    * lista vacía dijera siempre "ajusta tus filtros" aunque no hubiera ninguno.
    */
   get hasFilters(): boolean {
-    return !!(this.searchTerm || this.selectedStatus);
+    return !!(this.searchTerm || this.selectedStatus || this.dateRange);
   }
 
   // Get empty state title based on filters
@@ -542,19 +606,27 @@ export class PurchaseOrderListComponent {
     });
     if (!confirmed) return;
 
-    this.purchaseOrdersService
-      .approvePurchaseOrder(order.id)
+    let taxesSaved = false;
+    this.purchaseTaxConfirm
+      .approve(
+        () => this.purchaseOrdersService.approvePurchaseOrder(order.id),
+        (lines) =>
+          this.purchaseOrdersService
+            .confirmLineTaxes(order.id, lines)
+            .pipe(tap(() => (taxesSaved = true))),
+      )
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: (approved) => {
+          if (!approved) return;
           this.toastService.success('Orden aprobada exitosamente');
           this.loadOrders();
         },
         error: (error: any) => {
           console.error('Error approving purchase order:', error);
-          this.toastService.error(
-            typeof error === 'string' ? error : 'Error al aprobar la orden.',
-          );
+          this.toastService.error(parseApiError(error).userMessage);
+          // El IVA ya cambió el total aunque la aprobación no pasara.
+          if (taxesSaved) this.loadOrders();
         },
       });
   }

@@ -223,6 +223,30 @@ export class AgentRecoveryService {
     );
   }
 
+  /**
+   * Whether this read must go through `beforeCall` instead of beside others.
+   * A page with more rows is not a failure to recover from: it only holds the
+   * very same call, which `beforeCall` would suppress.
+   */
+  holdsParallelRead(
+    state: AgentRecoveryState | undefined,
+    tool_name: string,
+    args: unknown,
+  ): boolean {
+    if (!state) return false;
+    return (
+      state.unknown_effect ||
+      state.exhausted ||
+      state.failures.some(
+        (f) =>
+          !f.resolved &&
+          (f.kind !== 'incomplete_data' ||
+            (f.tool_hash === digest(tool_name) &&
+              f.args_hash === digest(canonical(args)))),
+      )
+    );
+  }
+
   beforeCall(
     input: RecoveryCallInput,
     previous?: AgentRecoveryState,

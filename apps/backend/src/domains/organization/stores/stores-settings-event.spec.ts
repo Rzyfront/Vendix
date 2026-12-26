@@ -67,6 +67,23 @@ describe('Organization StoresService · updateStoreSettings avisa del cambio', (
     });
   });
 
+  it.each([
+    ['PATCH /organization/stores/:id', 'update'],
+    ['PATCH /organization/stores/:id/settings', 'updateStoreSettings'],
+  ] as const)('QUI-1392: %s conserva el orden del panel e ignora el que llega', async (_route, method) => {
+    const received = { STORE_ADMIN: { modules: ['inventado'], submodules: {} } };
+    const panel_order = { STORE_ADMIN: { modules: ['products'], submodules: {} } };
+    for (const [stored, expected] of [
+      [{ panel_order }, { panel_order, general: { name: 'Nueva' } }],
+      [{}, { general: { name: 'Nueva' } }],
+    ]) {
+      const { service, prisma } = build(undefined, stored);
+      prisma.stores.update = jest.fn().mockResolvedValue({ id: 9 });
+      await service[method](9, { settings: { general: { name: 'Nueva' }, panel_order: received } } as any);
+      expect(prisma.store_settings.upsert.mock.calls[0][0].update.settings).toEqual(expected);
+    }
+  });
+
   it('lee y escribe dentro de una transacción que bloquea la fila de ajustes', async () => {
     const { service, prisma } = build(undefined, {});
     await service.updateStoreSettings(9, { settings: { inventory: { low_stock_threshold: 6 } } } as any);

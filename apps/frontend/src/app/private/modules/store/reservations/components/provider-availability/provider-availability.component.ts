@@ -45,6 +45,8 @@ import {
 } from '../../interfaces/reservation.interface';
 import { bookingDaySpan } from '../calendar/booking-day-span.util';
 import { agendaQueryParams, agendaUrl } from '../../../scheduling/scheduling-tabs';
+import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
+import { panelClock } from '../../../../../../shared/utils/panel-reading.util';
 
 /**
  * Provider availability dashboard.
@@ -75,6 +77,7 @@ import { agendaQueryParams, agendaUrl } from '../../../scheduling/scheduling-tab
   host: { '[class.pa-embedded]': 'embedded()' },
 })
 export class ProviderAvailabilityComponent {
+  private readonly panelHistory = inject(PanelHistoryService);
   /** Montada en Agenda → Configuración: sin cabecera propia (agenda-unificada F1). */
   readonly embedded = input(false);
   private service = inject(ReservationsService);
@@ -341,16 +344,16 @@ export class ProviderAvailabilityComponent {
   /** Filters surfaced in the "Filtros" dropdown. */
   readonly dropdownFilters: FilterConfig[] = [
     {
-      key: 'date_from',
-      label: 'Desde',
-      type: 'date',
-      placeholder: 'Fecha inicio',
-    },
-    {
-      key: 'date_to',
-      label: 'Hasta',
-      type: 'date',
-      placeholder: 'Fecha fin',
+      key: 'date_range',
+      label: 'Fechas',
+      type: 'date-range',
+      startKey: 'date_from',
+      endKey: 'date_to',
+      calendar: true,
+      presetRange: 'fullPeriod',
+      emptyWhenUnset: true,
+      // La cuadrícula pinta un día por columna: necesita inicio y fin.
+      requireBothEnds: true,
     },
     {
       key: 'slot_minutes',
@@ -494,7 +497,7 @@ export class ProviderAvailabilityComponent {
     const rangeText = blocks
       .map((r) => `${this.formatHm(r.start)} – ${this.formatHm(r.end)}`)
       .join(', ');
-    return `${rangeText} (${slotM} min por slot)`;
+    return `${this.readHours(rangeText)} (${slotM} min por slot)`;
   });
 
   /**
@@ -532,6 +535,13 @@ export class ProviderAvailabilityComponent {
     const period = h24 >= 12 ? 'PM' : 'AM';
     const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
     return `${h12}:${String(m).padStart(2, '0')} ${period}`;
+  }
+
+  /** Las horas de un texto de `formatHm` como las lee la persona (QUI-1395). */
+  readHours(text: string): string {
+    return text.replace(/(\d{1,2}):(\d{2}) (AM|PM)/g, (own, hour: string, minute: string, period: string) =>
+      panelClock(`${(Number(hour) % 12) + (period === 'PM' ? 12 : 0)}:${minute}`, own),
+    );
   }
 
   openDetail(provider: ProviderAvailabilityRow, date: string): void {
@@ -638,7 +648,7 @@ export class ProviderAvailabilityComponent {
     const h24 = (this.DAY_START / 60) + hourIndex;
     const period = h24 >= 12 ? 'PM' : 'AM';
     const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
-    return `${h12} ${period}`;
+    return panelClock(`${h24}:00`, `${h12} ${period}`);
   }
 
   /**
@@ -792,7 +802,7 @@ export class ProviderAvailabilityComponent {
    * markup and the routes are easy to find/change in one place.
    */
   goBack(): void {
-    this.router.navigateByUrl(agendaUrl('calendario'));
+    this.panelHistory.back(agendaUrl('calendario'));
   }
 
   goToSchedules(): void {

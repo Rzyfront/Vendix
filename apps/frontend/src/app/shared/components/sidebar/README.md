@@ -34,6 +34,7 @@ menuItems: MenuItem[] = [
 | Input          | Tipo       | Default       | Descripcion                                 |
 | -------------- | ---------- | ------------- | ------------------------------------------- |
 | menuItems      | MenuItem[] | []            | Items del menu (ver interfaz abajo)         |
+| favorites      | MenuItem[] | []            | Atajos de la persona, antes del menú        |
 | title          | string     | 'Vendix Corp' | Nombre de la organizacion en el header      |
 | vlink          | string     | 'vlink-slug'  | Slug del storefront (se construye como URL) |
 | domainHostname | string     | null          | Hostname completo del dominio (opcional)    |
@@ -48,6 +49,7 @@ menuItems: MenuItem[] = [
 | Output        | Tipo         | Descripcion                                                                                   |
 | ------------- | ------------ | --------------------------------------------------------------------------------------------- |
 | expandSidebar | EventEmitter | Emite cuando se hace click en un submenu mientras esta colapsado (indica que debe expandirse) |
+| itemChosen | EventEmitter | Emite al elegir una entrada (abrir un grupo no cuenta) |
 
 ## Interfaz MenuItem
 

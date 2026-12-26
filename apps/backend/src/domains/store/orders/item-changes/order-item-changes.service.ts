@@ -1,3 +1,4 @@
+import { RETURNED_DISCOUNT_EDIT_MESSAGE } from '../shared/refund-cancelled-lines.util';
 import { assertSaleNatureProducts } from '../../products/services/product-usage-nature.util';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -845,6 +846,11 @@ export class OrderItemChangesService {
         },
         table_sessions: { select: { id: true }, take: 1 },
         order_promotions: { select: { id: true, promotion_id: true, discount_amount: true } },
+        refunds: {
+          where: { state: 'completed', order_discount_amount: { gt: 0 } },
+          select: { id: true },
+          take: 1,
+        },
       },
     });
     if (!order) throw new VendixHttpException(ErrorCodes.ORD_FIND_001);
@@ -870,6 +876,13 @@ export class OrderItemChangesService {
       throw new VendixHttpException(ErrorCodes.ORD_EDIT_NOT_ALLOWED_001);
     }
     assertNoActiveFinancialSplit(order);
+    // QUI-1397 — al recalcular se volvería a cobrar lo que ya se perdonó.
+    if (!emptied && order.refunds?.length) {
+      throw new VendixHttpException(
+        ErrorCodes.ORD_EDIT_NOT_ALLOWED_001,
+        RETURNED_DISCOUNT_EDIT_MESSAGE,
+      );
+    }
     if (emptied) await this.assertReopenable(db, order);
     if (emptied === 'new_order') {
       const openTable = await db.table_sessions.findFirst({

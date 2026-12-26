@@ -26,7 +26,8 @@ describe('PricingComponent offers (SEO-OPS-18)', () => {
   ];
 
   it('arma una oferta por plan con el precio, la moneda, la vigencia y el período de la API', () => {
-    const ld = buildPricingJsonLd(data, 'https://vendix.com') as { url: string; offers: Array<Record<string, any>> };
+    const ld = buildPricingJsonLd(data, 'https://vendix.com') as { url: string; image: string; offers: Array<Record<string, any>> };
+    expect(ld.image).toBe('https://vendix.com/og-image.png');
     expect(ld.url).toBe('https://vendix.com/pricing');
     expect(ld.offers.length).toBe(2);
     expect(ld.offers[0]).toEqual(jasmine.objectContaining({

@@ -65,20 +65,15 @@
               [control]="asOfControl"
             />
           } @else {
-            <app-input
-              label="Desde"
-              type="date"
-              size="sm"
-              customWrapperClass="flex-1 md:w-40"
-              [control]="range.controls.from"
-            />
-            <app-input
-              label="Hasta"
-              type="date"
-              size="sm"
-              customWrapperClass="flex-1 md:w-40"
-              [control]="range.controls.to"
-            />
+            <app-date-range-picker
+              class="flex-1 md:w-72"
+              label="Fechas"
+              [block]="true"
+              [initialFrom]="range.controls.from.value"
+              [initialTo]="range.controls.to.value"
+              [showClear]="false"
+              (dateRangeChange)="range.setValue({ from: $event.from ?? '', to: $event.to ?? '' })"
+            ></app-date-range-picker>
           }
         </div>
       </div>

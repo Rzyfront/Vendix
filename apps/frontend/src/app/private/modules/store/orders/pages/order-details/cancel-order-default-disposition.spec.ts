@@ -61,14 +61,14 @@ describe('OrderDetailsPageComponent — reusar en cancelación de varios platos'
   it('QUI-1308: un motivo rápido llena el motivo, se puede editar y se envía; reabrir lo limpia', () => {
     const { component, cancel } = setup(0);
     component.openCancelModal();
-    component.pickCancelReason('Producto agotado');
-    expect(component.cancelForm.value.reason).toBe('Producto agotado');
+    component.pickCancelReason('Agotado');
+    expect(component.cancelForm.value.reason).toBe('Agotado');
     expect(component.cancelForm.valid).toBeTrue();
-    expect(component.cancelReasonText()).toBe('Producto agotado');
+    expect(component.cancelReasonText()).toBe('Agotado');
 
-    component.cancelForm.patchValue({ reason: 'Producto agotado: sin pollo' });
+    component.cancelForm.patchValue({ reason: 'Agotado: sin pollo' });
     component.submitCancellation();
-    expect(cancel).toHaveBeenCalledWith('42', { reason: 'Producto agotado: sin pollo' });
+    expect(cancel).toHaveBeenCalledWith('42', { reason: 'Agotado: sin pollo' });
 
     component.openCancelModal();
     expect(component.cancelReasonText()).toBe('');

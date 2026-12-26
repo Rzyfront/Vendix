@@ -25,6 +25,7 @@ import {
   StickyHeaderTab,
   StickyHeaderActionButton,
 } from '../../../../../../shared/components/sticky-header/sticky-header.component';
+import { reloadOnPageSizeChange } from '../../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-reports-shell',
@@ -53,8 +54,12 @@ export class ReportsShellComponent {
       this.store.dispatch(ReportsActions.clearReport());
       return;
     }
+    reloadOnPageSizeChange(() => {
+      if (this.extractReportId(this.router.url)) this.store.dispatch(ReportsActions.loadReportData());
+    });
     const urlRange = queryParamsToDateRange(this.route.snapshot.queryParamMap);
     if (urlRange) {
+      this.dateRangeSync.setDateRange(urlRange);
       this.store.dispatch(ReportsActions.setDateRange({ dateRange: urlRange }));
     } else {
       // Fallback: sync from analytics via shared service

@@ -1,5 +1,5 @@
 import { Component, DestroyRef, inject, signal } from '@angular/core';
-import { ActivatedRoute, Router, RouterModule } from '@angular/router';
+import { ActivatedRoute, RouterModule } from '@angular/router';
 import { DatePipe } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { HttpClient } from '@angular/common/http';
@@ -12,6 +12,7 @@ import {
   ToastService,
 } from '../../../../../../shared/components';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
+import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 
 interface PayoutCommission {
   id: string | number;
@@ -54,7 +55,7 @@ interface PayoutBatchDetail {
       <button
         type="button"
         class="flex items-center gap-2 text-text-secondary hover:text-text-primary text-sm"
-        (click)="router.navigate(['/super-admin/subscriptions/payouts'])"
+        (click)="panelHistory.back('/super-admin/subscriptions/payouts')"
       >
         <app-icon name="arrow-left" [size]="18"></app-icon>
         <span>Volver</span>
@@ -152,7 +153,7 @@ interface PayoutBatchDetail {
   `,
 })
 export class PayoutDetailComponent {
-  readonly router = inject(Router);
+  protected readonly panelHistory = inject(PanelHistoryService);
   private route = inject(ActivatedRoute);
   private destroyRef = inject(DestroyRef);
   private http = inject(HttpClient);

@@ -89,12 +89,20 @@ const SALES_BY_USER_SELLER_SELECT = {
   users_orders_seller: { select: SALES_BY_USER_PERSON_SELECT },
   refunds: {
     where: { state: { in: [...REFUND_CASH_OUT_STATES] } },
-    select: { amount: true },
+    select: { amount: true, order_effect: true, order_discount_amount: true },
   },
 } satisfies Prisma.ordersSelect;
 
-function sumRefunds(refunds?: Array<{ amount: unknown }>): number {
-  return (refunds ?? []).reduce((sum, refund) => sum + Number(refund.amount), 0);
+/** Sin lo que ya bajó el total de la orden ni lo que el cliente sigue debiendo (QUI-1397). */
+function sumRefunds(
+  refunds?: Array<{ amount: unknown; order_effect?: string | null; order_discount_amount?: unknown }>,
+): number {
+  return (refunds ?? [])
+    .filter((refund) => refund.order_effect !== 'owed')
+    .reduce(
+      (sum, refund) => sum + Number(refund.amount) - Number(refund.order_discount_amount ?? 0),
+      0,
+    );
 }
 
 /**
@@ -1069,15 +1077,17 @@ export class SalesAnalyticsService {
         COUNT(DISTINCT o.id) AS order_count,
         COALESCE(SUM(oi.units), 0) AS units_sold
       FROM orders o
-      LEFT JOIN (
-        SELECT order_id, SUM(quantity) AS units
-        FROM order_items
-        -- [resid-fiscal] — Excluir cancelados del trend de unidades
-        -- vendidas por período (los dos queries que comparten este
-        -- LEFT JOIN — trend bucketed y trend intradía).
-        WHERE cancelled_at IS NULL
-        GROUP BY order_id
-      ) oi ON oi.order_id = o.id
+      -- QUI-1396: LATERAL suma solo los artículos de las órdenes del período;
+      -- agrupar aparte recorría los de todas las tiendas.
+      LEFT JOIN LATERAL (
+        SELECT SUM(items.quantity) AS units
+        FROM order_items items
+        WHERE items.order_id = o.id
+          -- [resid-fiscal] — Excluir cancelados del trend de unidades
+          -- vendidas por período (los dos queries que comparten este
+          -- LEFT JOIN — trend bucketed y trend intradía).
+          AND items.cancelled_at IS NULL
+      ) oi ON TRUE
       WHERE o.store_id = ${storeId}
         AND o.state IN ('delivered', 'finished')
         AND o.created_at >= ${startDate}
@@ -1087,7 +1097,13 @@ export class SalesAnalyticsService {
       ORDER BY 1 ASC
     `;
 
-    const mapped = results.map((r) => {
+    const mapped: Array<{
+      period: string;
+      revenue: number;
+      orders: number;
+      units_sold: number;
+      average_order_value: number;
+    }> = results.map((r) => {
       const revenue = Number(r.revenue);
       const orders = Number(r.order_count);
       return {
@@ -1136,17 +1152,22 @@ export class SalesAnalyticsService {
         COUNT(DISTINCT o.id) AS order_count,
         COALESCE(SUM(oi.units), 0) AS units_sold
       FROM orders o
-      LEFT JOIN (
-        SELECT order_id, SUM(quantity) AS units
-        FROM order_items
-        -- [resid-fiscal] — Excluir cancelados del trend de unidades
-        -- vendidas por período (los dos queries que comparten este
-        -- LEFT JOIN — trend bucketed y trend intradía).
-        WHERE cancelled_at IS NULL
-        GROUP BY order_id
-      ) oi ON oi.order_id = o.id
+      -- QUI-1396: LATERAL suma solo los artículos de las órdenes del período;
+      -- agrupar aparte recorría los de todas las tiendas.
+      LEFT JOIN LATERAL (
+        SELECT SUM(items.quantity) AS units
+        FROM order_items items
+        WHERE items.order_id = o.id
+          -- [resid-fiscal] — Excluir cancelados del trend de unidades
+          -- vendidas por período (los dos queries que comparten este
+          -- LEFT JOIN — trend bucketed y trend intradía).
+          AND items.cancelled_at IS NULL
+      ) oi ON TRUE
       WHERE o.store_id = ${storeId}
         AND o.state IN ('delivered', 'finished')
+        -- QUI-1396: cota amplia (un día local dura 25 h como mucho) para poder
+        -- usar el índice; el día exacto lo decide la condición siguiente.
+        AND o.created_at >= (NOW() AT TIME ZONE 'UTC') - INTERVAL '26 hours'
         AND (o.created_at AT TIME ZONE 'UTC' AT TIME ZONE ${tzSql})::date
             = (NOW() AT TIME ZONE ${tzSql})::date
         ${channel ? Prisma.sql`AND o.channel = ${channel}::order_channel_enum` : Prisma.empty}
@@ -2154,6 +2175,7 @@ export class SalesAnalyticsService {
             subtotal_refund: true,
             tax_refund: true,
             shipping_refund: true,
+            order_effect: true,
             refund_items: { select: { id: true }, take: 1 },
           },
         },

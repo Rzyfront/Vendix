@@ -17,9 +17,11 @@ export interface GatewayTablePaymentEvent {
   overpaid_amount: number;
   /** What did not reach accounting and must be reconciled by hand. */
   unbooked_amount: number;
+  /** QUI-1360 — late money of a credit check, already booked as customer balance. */
+  customer_balance?: number;
   /**
    * The payment was approved after its charge was voided, or with the order
-   * already cancelled/refunded. None of it is booked.
+   * already cancelled/refunded. None of it is booked as a sale.
    */
   late?: 'charge_voided' | 'order_closed';
 }

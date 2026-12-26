@@ -87,6 +87,16 @@ export class UpdateMembershipPlanDto {
   @Type(() => Number)
   product_id?: number;
 
+  /** Impuesto del plan (IVA/INC de la tienda). `null` = sin impuesto. */
+  @IsOptional()
+  @IsInt()
+  tax_category_id?: number | null;
+
+  /** `true` = `price` ya trae el impuesto. Sin él, manda la regla del impuesto. */
+  @IsOptional()
+  @IsBoolean()
+  tax_is_inclusive?: boolean;
+
   @IsOptional()
   @IsBoolean()
   @Transform(({ value }) =>

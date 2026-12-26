@@ -1,6 +1,7 @@
 import { Component, computed, inject, output } from '@angular/core';
 import { BadgeComponent, ButtonComponent, IconComponent } from '../../../../../../shared/components/index';
 import { WorkflowEditorStore } from '../workflow-editor.store';
+import { panelHour } from '../../../../../../shared/utils/panel-reading.util';
 
 /** Status chip, save state and the Validar/Simular/Publicar/Exportar/Historial/JSON bar. */
 @Component({
@@ -74,6 +75,6 @@ export class EditorToolbarComponent {
     if (this.store.saveError()) return 'No se pudo guardar';
     if (this.store.dirty()) return 'Cambios sin guardar…';
     const saved = this.store.lastSavedAt();
-    return saved ? `Guardado ${saved.toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' })}` : 'Borrador al día';
+    return saved ? `Guardado ${saved.toLocaleTimeString('es-CO', panelHour({ hour: '2-digit', minute: '2-digit' }))}` : 'Borrador al día';
   });
 }

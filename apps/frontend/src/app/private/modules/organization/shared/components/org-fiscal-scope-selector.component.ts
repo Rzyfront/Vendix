@@ -1,4 +1,4 @@
-import { Component, DestroyRef, computed, effect, inject, input, output, signal } from '@angular/core';
+import { Component, DestroyRef, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import {
@@ -166,11 +166,12 @@ export class OrgFiscalScopeSelectorComponent {
   });
 
   constructor() {
+    // Only a new value from the page moves the choice. Tracking `currentStoreId`
+    // here undid the selector's own choice before the page received it, and the
+    // effect below chose again: an endless loop that froze the browser.
     effect(() => {
       const selected = this.selectedStoreId();
-      if (selected !== this.currentStoreId()) {
-        this.currentStoreId.set(selected);
-      }
+      untracked(() => this.currentStoreId.set(selected));
     });
 
     // A view that stops offering the current choice moves to a valid one:

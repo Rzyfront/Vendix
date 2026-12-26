@@ -41,6 +41,7 @@ import {
   planPriceSummary,
   resolvePlanPackagePrice,
 } from '../../../reservations/utils/plan-pricing.util';
+import { PanelClockPipe } from '../../../../../../shared/pipes/panel-clock.pipe';
 
 interface DepartureDraft {
   capacity: number | null;
@@ -79,6 +80,7 @@ const MODE_LABELS: Record<PlanDepartureMode, string> = {
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    PanelClockPipe,
     FormsModule,
     ReactiveFormsModule,
     ButtonComponent,
@@ -363,7 +365,7 @@ const MODE_LABELS: Record<PlanDepartureMode, string> = {
                           <dd class="text-text-primary">{{ dep.capacity }}</dd>
                           @if (dep.departure_time) {
                             <dt>Hora de salida</dt>
-                            <dd class="text-text-primary">{{ dep.departure_time }}</dd>
+                            <dd class="text-text-primary">{{ dep.departure_time | panelClock }}</dd>
                           }
                           <dt>Vendidos</dt>
                           <dd class="text-text-primary">{{ dep.seats_sold }}</dd>

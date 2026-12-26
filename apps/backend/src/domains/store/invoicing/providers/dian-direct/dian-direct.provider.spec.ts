@@ -518,7 +518,7 @@ describe('DianDirectProvider.sendSupportAdjustmentNote — tipo 95 y CUDS del or
     range_to: '5000',
   };
 
-  const annexCuds = (signed: string) => {
+  const annexCuds = (signed: string, seller_id = '123456789') => {
     const issue_time = /<cbc:IssueTime>([^<]+)<\/cbc:IssueTime>/.exec(signed)![1];
     return createHash('sha384')
       .update(
@@ -529,7 +529,7 @@ describe('DianDirectProvider.sendSupportAdjustmentNote — tipo 95 y CUDS del or
           '01' +
           '0.00' +
           '1000.00' +
-          '123456789' + // NumSNO — vendedor no obligado (CC, sin DV)
+          seller_id + // NumSNO — vendedor no obligado (CC, sin DV)
           '900123456' + // NITABS — comprador que expide, sin DV
           '12345' + // Software-PIN
           '2', // habilitación
@@ -569,6 +569,37 @@ describe('DianDirectProvider.sendSupportAdjustmentNote — tipo 95 y CUDS del or
       '<sts:InvoiceAuthorization>18764000001234</sts:InvoiceAuthorization>',
     );
     expect(response.cuds).toBe(annexCuds(signed));
+  });
+
+  it('un pasaporte con letras va igual en el XML, el CUDS y el QR', async () => {
+    const { provider, signXml } = makeSendProvider();
+    // El vendedor sale de los datos del documento, no del doble fijo.
+    delete (provider as any).buildCustomerData;
+
+    const response = await provider.sendSupportDocument(
+      adjustment({
+        invoice_type: 'support_document',
+        original_invoice_number: undefined,
+        original_invoice_cufe: undefined,
+        original_invoice_issue_date: undefined,
+        control: DS_CONTROL,
+        customer_document_type: '41',
+        customer_tax_id: 'AB123456',
+        customer_verification_digit: undefined,
+        support_seller: { resident: false },
+        customer_address: {
+          address_line: '1 Main St',
+          city_name: 'Miami',
+          department_name: 'Florida',
+          country_code: 'US',
+        },
+      }) as any,
+    );
+
+    const signed: string = signXml.mock.calls[0][0];
+    expect(signed).toContain('>AB123456</cbc:CompanyID>');
+    expect(response.qr_code).toContain('DocAdq: AB123456');
+    expect(response.cuds).toBe(annexCuds(signed, 'AB123456'));
   });
 
   it('no firma ni transmite un documento soporte sin resolución de numeración', async () => {

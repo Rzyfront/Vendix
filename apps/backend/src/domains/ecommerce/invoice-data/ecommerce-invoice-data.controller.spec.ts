@@ -1,3 +1,4 @@
+import { ImageSizesInterceptor } from '@common/public-images/image-sizes.interceptor';
 import { EcommerceInvoiceDataController } from './ecommerce-invoice-data.controller';
 
 describe('EcommerceInvoiceDataController (paso 4: comprobante guest)', () => {
@@ -40,6 +41,13 @@ describe('EcommerceInvoiceDataController (paso 4: comprobante guest)', () => {
       sseService,
     };
   };
+
+  it('el resumen del pedido agrega los tamaños de imagen; el comprobante no', () => {
+    const interceptors = (method: 'getOrderSummary' | 'getGuestPaymentReceiptUrl') =>
+      Reflect.getMetadata('__interceptors__', EcommerceInvoiceDataController.prototype[method]) ?? [];
+    expect(interceptors('getOrderSummary')).toContain(ImageSizesInterceptor);
+    expect(interceptors('getGuestPaymentReceiptUrl')).not.toContain(ImageSizesInterceptor);
+  });
 
   it('GET receipt-url delega (token, paymentId) y envuelve en success', async () => {
     const payload = {

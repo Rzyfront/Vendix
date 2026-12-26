@@ -23,11 +23,13 @@ import {
   SubscriptionEvent,
 } from '../../interfaces/subscription-admin.interface';
 import { SubscriptionAdminService } from '../../services/subscription-admin.service';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 @Component({
   selector: 'app-subscription-detail-modal',
   standalone: true,
   imports: [
+    PanelDatePipe,
     CommonModule,
     ModalComponent,
     IconComponent,
@@ -210,7 +212,7 @@ import { SubscriptionAdminService } from '../../services/subscription-admin.serv
                               {{ inv.total | currency: (s.currency_code || 'COP') : 'symbol-narrow' : '1.0-0' }}
                             </td>
                             <td class="py-2.5 px-3 text-text-secondary">
-                              {{ inv.due_at | date: 'shortDate' }}
+                              {{ inv.due_at | panelDate: 'shortDate' }}
                             </td>
                           </tr>
                         }
@@ -256,7 +258,7 @@ import { SubscriptionAdminService } from '../../services/subscription-admin.serv
                           }
                           @if (step.date) {
                             <span class="text-[10px] font-bold text-text-secondary/70 uppercase tracking-tighter block mt-1">
-                              {{ step.date | date: 'medium' }}
+                              {{ step.date | panelDate: 'medium' }}
                             </span>
                           }
                           <!-- Expandable payload preview if available -->

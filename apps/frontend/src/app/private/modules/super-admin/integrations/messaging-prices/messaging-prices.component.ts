@@ -1,4 +1,4 @@
-import { DatePipe, NgTemplateOutlet } from '@angular/common';
+import { NgTemplateOutlet } from '@angular/common';
 import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
@@ -15,6 +15,7 @@ import {
   UpdateMessagingPricesDto,
 } from './interfaces/messaging-prices.interface';
 import { MessagingPricesService } from './services/messaging-prices.service';
+import { PanelDatePipe } from '../../../../../shared/pipes/panel-date.pipe';
 
 export type TableKey = 'sms_price_table' | 'whatsapp_price_table';
 export type ScalarKey =
@@ -67,7 +68,7 @@ export function formatUsd(value: number): string {
 @Component({
   selector: 'app-messaging-prices',
   standalone: true,
-  imports: [DatePipe, NgTemplateOutlet, ButtonComponent, IconComponent],
+  imports: [PanelDatePipe, NgTemplateOutlet, ButtonComponent, IconComponent],
   templateUrl: './messaging-prices.component.html',
 })
 export class MessagingPricesComponent {

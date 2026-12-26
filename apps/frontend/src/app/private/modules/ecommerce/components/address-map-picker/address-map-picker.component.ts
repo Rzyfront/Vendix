@@ -67,6 +67,19 @@ const FALLBACK_STYLE = {
   ],
 };
 
+const RADIUS_LAYER = 'amp-radius';
+const METERS_PER_DEGREE = 111_320;
+
+/** Closed ring of `[lng, lat]` around a point; exact enough for a range of kilometres. */
+export function circleRing(center: LatLng, radiusM: number, steps = 64): [number, number][] {
+  const dLat = radiusM / METERS_PER_DEGREE;
+  const dLng = dLat / Math.max(0.01, Math.cos((center.lat * Math.PI) / 180));
+  return Array.from({ length: steps + 1 }, (_, i): [number, number] => {
+    const angle = (2 * Math.PI * (i % steps)) / steps;
+    return [center.lng + dLng * Math.cos(angle), center.lat + dLat * Math.sin(angle)];
+  });
+}
+
 /**
  * Custom "locate me" map control. Renders identically to MapLibre's native
  * `GeolocateControl` (reuses its `.maplibregl-ctrl-geolocate` /
@@ -166,8 +179,14 @@ export class AddressMapPickerComponent implements AfterViewInit, OnDestroy {
    * 2026-09-27) so the hint sits in the same "map column" rhythm as the
    * warning/loading-chip/precision-badge indicators that live ABOVE the map
    * in the parent template — aviso → hint → mapa, one flex column, one gap.
+   * `'none'`: the shipping origin (QUI-1373), where the pin IS the saved value.
    */
-  readonly hintPosition = input<'top' | 'bottom'>('bottom');
+  readonly hintPosition = input<'top' | 'bottom' | 'none'>('bottom');
+  /** Metres of a range drawn around the point, always in full view. Null → no circle. */
+  readonly radiusM = input<number | null>(null);
+  /** Replaces the delivery texts where the point is not a delivery (empty = those texts). */
+  readonly hint = input('');
+  readonly failedText = input('No pudimos mostrar el mapa. Usa tu ubicación para ubicar la entrega.');
   /** Emitted with the new coordinate whenever the marker is moved. */
   readonly located = output<LatLng>();
   /**
@@ -242,6 +261,13 @@ export class AddressMapPickerComponent implements AfterViewInit, OnDestroy {
       } else if (!next && this.map && this.marker) {
         this.clearMarker();
       }
+    });
+
+    // After the re-centering above, so a range frames the map instead of the point zoom.
+    effect(() => {
+      this.center();
+      this.radiusM();
+      this.drawRadius();
     });
 
     // Visual framing only: never creates a marker nor emits a coordinate.
@@ -416,6 +442,7 @@ export class AddressMapPickerComponent implements AfterViewInit, OnDestroy {
     }
     // Ensure correct sizing after the container transitions into view.
     this.map.resize();
+    this.drawRadius();
   }
 
   /** (Re)starts the load watchdog: first expiry swaps style, second fails the map. */
@@ -510,7 +537,9 @@ export class AddressMapPickerComponent implements AfterViewInit, OnDestroy {
       this.marker = new this.maplibregl.Marker({
         draggable: true,
         color: '#16a34a',
-        anchor: 'bottom',
+        // With a range drawn, the tip must sit on its centre: MapLibre's default
+        // offset already does that for a centred pin, and lifts a 'bottom' one ~18px.
+        anchor: this.radiusM() == null ? 'bottom' : 'center',
       })
         .setLngLat([coord.lng, coord.lat])
         .addTo(this.map);
@@ -519,6 +548,51 @@ export class AddressMapPickerComponent implements AfterViewInit, OnDestroy {
     } else {
       this.marker.setLngLat([coord.lng, coord.lat]);
     }
+  }
+
+  /** Draws (or clears) the range and frames it whole. */
+  private drawRadius(): void {
+    if (!this.map || !this.mapLoaded) return;
+    const center = this.center();
+    const radius = this.radiusM();
+    const ring = center && radius ? circleRing(center, radius) : null;
+    const source = this.map.getSource?.(RADIUS_LAYER);
+    if (!ring && !source) return;
+    const data = {
+      type: 'Feature',
+      properties: {},
+      geometry: { type: 'Polygon', coordinates: ring ? [ring] : [] },
+    };
+    if (source) {
+      source.setData(data);
+    } else {
+      const color =
+        getComputedStyle(this.mapContainer().nativeElement).getPropertyValue('--color-primary').trim() ||
+        '#16a34a';
+      this.map.addSource(RADIUS_LAYER, { type: 'geojson', data });
+      this.map.addLayer({
+        id: RADIUS_LAYER,
+        type: 'fill',
+        source: RADIUS_LAYER,
+        paint: { 'fill-color': color, 'fill-opacity': 0.15 },
+      });
+      this.map.addLayer({
+        id: `${RADIUS_LAYER}-line`,
+        type: 'line',
+        source: RADIUS_LAYER,
+        paint: { 'line-color': color, 'line-width': 2 },
+      });
+    }
+    if (!ring) return;
+    const lngs = ring.map(([lng]) => lng);
+    const lats = ring.map(([, lat]) => lat);
+    this.map.fitBounds(
+      [
+        [Math.min(...lngs), Math.min(...lats)],
+        [Math.max(...lngs), Math.max(...lats)],
+      ],
+      { padding: 24, maxZoom: 18, duration: 300 },
+    );
   }
 
   /** Removes a stale address point without emitting a user location change. */

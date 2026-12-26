@@ -22,6 +22,8 @@ export class FiscalTransmissionLedgerService {
     provider_data: unknown;
     dian_configuration_id?: number | null;
     user_id?: number | null;
+    /** Documento rechazado que se corrigió: reenvía contenido nuevo con su número. */
+    allow_corrected_payload?: boolean;
   }) {
     const document_type = this.invoiceDocumentType(params.invoice.invoice_type);
     const accounting_entity_id = params.invoice.accounting_entity_id;
@@ -48,7 +50,14 @@ export class FiscalTransmissionLedgerService {
     });
 
     if (existing) {
-      if (existing.request_hash && existing.request_hash !== request_hash) {
+      const corrected =
+        params.allow_corrected_payload === true &&
+        ['rejected', 'error'].includes(existing.transmission_status);
+      if (
+        existing.request_hash &&
+        existing.request_hash !== request_hash &&
+        !corrected
+      ) {
         throw new VendixHttpException(
           ErrorCodes.FISCAL_IDEMPOTENCY_CONFLICT,
           'The fiscal retry payload does not match the original transmission.',
@@ -81,6 +90,7 @@ export class FiscalTransmissionLedgerService {
       return client.fiscal_transmissions.update({
         where: { id: existing.id },
         data: {
+          ...(corrected ? { request_hash } : {}),
           transmission_status:
             existing.transmission_status === 'error' ? 'retrying' : 'queued',
           retry_count:
@@ -180,7 +190,10 @@ export class FiscalTransmissionLedgerService {
       throw new VendixHttpException(
         ErrorCodes.FISCAL_IDEMPOTENCY_CONFLICT,
         'The fiscal transmission cannot be submitted from its current terminal state.',
-        { fiscal_transmission_id: transmission_id },
+        {
+          fiscal_transmission_id: transmission_id,
+          transmission_status: current.transmission_status,
+        },
       );
     }
     throw new VendixHttpException(
@@ -193,6 +206,96 @@ export class FiscalTransmissionLedgerService {
   /** @deprecated usar claimSubmission. */
   async markSubmitted(transmission_id: number): Promise<void> {
     return this.claimSubmission(transmission_id);
+  }
+
+  /** La DIAN recibió el documento y aún no da resultado: sigue en curso. */
+  async markInProcess(
+    transmission_id: number,
+    response: ProviderResponse,
+  ): Promise<void> {
+    await this.prisma.withoutScope().fiscal_transmissions.update({
+      where: { id: transmission_id },
+      data: {
+        dian_status: 'pending',
+        tracking_id: response.tracking_id,
+        cufe: response.cufe,
+        cude: response.cude,
+        cuds: response.cuds,
+        cune: response.cune,
+        qr_code: response.qr_code,
+        xml_document: response.xml_document,
+        provider_response: this.providerEvidence(response),
+        updated_at: new Date(),
+      },
+    });
+  }
+
+  /**
+   * Un único llamador puede aplicar el resultado de un documento en proceso:
+   * dos consultas a la vez no contabilizan la compra dos veces. Guarda la llave
+   * aceptada para poder terminar si el proceso se corta enseguida.
+   */
+  async claimAcceptance(
+    transmission_id: number,
+    accepted: { cuds: string; tracking_id: string },
+  ): Promise<boolean> {
+    const result = await this.prisma
+      .withoutScope()
+      .fiscal_transmissions.updateMany({
+        where: {
+          id: transmission_id,
+          transmission_status: { notIn: ['accepted', 'cancelled'] },
+        },
+        data: {
+          ...accepted,
+          transmission_status: 'accepted',
+          dian_status: 'accepted',
+          accepted_at: new Date(),
+          updated_at: new Date(),
+        },
+      });
+    return result.count === 1;
+  }
+
+  /** Suelta una reserva que no llegó a transmitirse. */
+  async releaseSubmission(transmission_id: number): Promise<void> {
+    await this.prisma.withoutScope().fiscal_transmissions.updateMany({
+      where: { id: transmission_id, transmission_status: 'submitted' },
+      data: { transmission_status: 'rejected', updated_at: new Date() },
+    });
+  }
+
+  /**
+   * La DIAN no respondió: pudo haber aceptado el documento. Guarda la llave y el
+   * XML de ESTE intento para preguntarle por él antes de cambiar nada.
+   */
+  async markUnanswered(
+    transmission_id: number,
+    error: unknown,
+    response: ProviderResponse,
+  ): Promise<void> {
+    await this.markError(transmission_id, error);
+    await this.prisma.withoutScope().fiscal_transmissions.updateMany({
+      where: { id: transmission_id, transmission_status: 'error' },
+      data: {
+        tracking_id: response.tracking_id,
+        cuds: response.cuds,
+        qr_code: response.qr_code,
+        xml_document: response.xml_document,
+        provider_response: this.providerEvidence(response),
+      },
+    });
+  }
+
+  async findInvoiceTransmission(invoice: { id: number; organization_id: number }) {
+    return this.prisma.withoutScope().fiscal_transmissions.findFirst({
+      where: {
+        organization_id: invoice.organization_id,
+        source_type: 'invoice',
+        source_id: invoice.id,
+      },
+      orderBy: { id: 'desc' },
+    });
   }
 
   async markAccepted(

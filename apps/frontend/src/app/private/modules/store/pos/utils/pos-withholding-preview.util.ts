@@ -9,16 +9,19 @@
  * Así el neto que muestra y cobra el POS coincide con el que calcula el backend.
  *
  * LIMITACIÓN CONOCIDA (P3-3, sin arreglar a propósito): el impuesto
- * post-descuento del resumen se reparte entre bienes y servicios en proporción
- * al impuesto PRE-descuento de cada grupo, como si el descuento fuera global.
+ * post-descuento del resumen ya respeta el alcance de cada promoción
+ * (`pos-discount-tax.util.ts`), así que su TOTAL es el de la orden. Lo
+ * aproximado es la división entre grupos: se reparte entre bienes y servicios
+ * en proporción al impuesto PRE-descuento de cada grupo, como si el descuento
+ * fuera global.
  * Una promoción de alcance `product` o `category` en el backend reduce el
  * impuesto SÓLO de las líneas objetivo (`retaxPosOrderItemsAfterDiscount` con
  * `discountSplit`). En un carrito mixto (bienes + servicios) con una promoción
  * sobre un solo grupo y un concepto ReteIVA activo, el `ivaAmount` por grupo
  * de este preview puede diferir unos pesos del que calcula el cobro: el neto
  * mostrado no cuadra con el del backend y, en multimétodo, el cobro se
- * rechaza con `PAY_MULTI_TENDER_SUM_MISMATCH`. Arreglo futuro: repartir el
- * descuento de la promoción por alcance antes de agrupar.
+ * rechaza con `PAY_MULTI_TENDER_SUM_MISMATCH`. Arreglo futuro: tomar el
+ * impuesto por línea de ese cálculo antes de agrupar.
  */
 import type { CartItem } from '../models/cart.model';
 import { resolveLineUnits } from './line-units.util';

@@ -43,6 +43,36 @@ export interface PendingBatchContinuation {
   in_flight?: boolean;
 }
 
+/** How to read the `[guardado: …]` / `[sin confirmar. …]` tail of a write. */
+const READ_BACK_RULE =
+  '- Entre corchetes va lo que se leyó después de guardar: si dice «guardado», responde con esos valores y no con los pedidos; si dice «sin confirmar», di que se envió pero no pudiste confirmarlo y que no lo repita sin revisarlo. NO vuelvas a proponer ese cambio.';
+
+/** Writes of the single-step path the goal carries, newest last. */
+const MAX_APPLIED_READ_BACKS = 10;
+
+/**
+ * What the approved single writes read back since the person last wrote, from
+ * the `tool` rows of `VexiActivityService.recordApplied` (those rows never
+ * reach the model on their own). Empty when no write read anything back.
+ */
+export function appliedReadBackNote(
+  messages: ReadonlyArray<{ role: string; tool_calls?: unknown }>,
+): string {
+  const lines: string[] = [];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const { role, tool_calls } = messages[i];
+    if (role === 'user' || lines.length >= MAX_APPLIED_READ_BACKS) break;
+    if (role !== 'tool' || !Array.isArray(tool_calls)) continue;
+    const call = tool_calls[0] as { name?: unknown; readback?: unknown } | null;
+    if (typeof call?.readback === 'string') {
+      lines.unshift(`- ${String(call.name)}: aplicado [${call.readback}]`);
+    }
+  }
+  return lines.length
+    ? ['', 'Resultado de lo aprobado:', ...lines, READ_BACK_RULE].join('\n')
+    : '';
+}
+
 function asStepRecords(raw: unknown): WriteBatchStepRecord[] {
   if (!Array.isArray(raw)) return [];
   return raw
@@ -59,6 +89,13 @@ function asSummary(raw: unknown): WriteBatchSummary | null {
 }
 
 function formatStepLine(step: WriteBatchStepRecord): string {
+  const line = formatStepOutcome(step);
+  return step.status === 'applied' && step.result_readback
+    ? `${line} [${step.result_readback}]`
+    : line;
+}
+
+function formatStepOutcome(step: WriteBatchStepRecord): string {
   const order = step.order ?? 0;
   const label = step.label.trim() || step.tool;
   switch (step.status) {
@@ -97,6 +134,9 @@ function formatBatchOutcomeDetails(batch: DecidedBatchRecord): string {
     lines.push('Detalle por paso:');
     for (const step of steps.slice(0, 25)) {
       lines.push(formatStepLine(step));
+    }
+    if (steps.some((s) => s.status === 'applied' && s.result_readback)) {
+      lines.push(READ_BACK_RULE);
     }
   }
   return lines.join('\n');
@@ -154,6 +194,7 @@ export function buildBatchContinuationGoal(batch: DecidedBatchRecord): string {
     'Instrucciones:',
     '- Si falta alguna parte de la petición original de la persona (por ejemplo, un paso siguiente que dependía de estos cambios), confirma brevemente en una frase qué quedó hecho y continúa de inmediato usando los datos que ya tienes; si el siguiente paso también modifica datos, propón una tarjeta NUEVA (esta aprobación nunca aprueba escrituras siguientes).',
     '- Si estos cambios eran lo único que pidió la persona, confirma en 1 o 2 frases que ya quedó hecho con un resumen corto de lo aplicado, y NO inventes tareas nuevas.',
+    '- Si el resumen de un paso dice que algo no se guardó, quedó sin confirmar o está por revisar, dilo con su nombre: NO digas que todo quedó hecho.',
     '- Si la persona desmarcó algún paso, respétalo y no lo vuelvas a proponer salvo que lo pida.',
     '- Mismo idioma y tono de la persona (español neutro, sin voseo).',
   ].join('\n');

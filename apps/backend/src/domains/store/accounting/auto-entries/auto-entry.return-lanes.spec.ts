@@ -118,6 +118,7 @@ const build = () => {
     invoice_items: [],
     withholding_concepts: [],
     fiscal_transmissions: [],
+    order_events: [],
   };
   const table = (name: string) => ({
     findMany: jest.fn(async ({ where }: any = {}) => t[name].filter((r) => matches(r, where))),
@@ -245,10 +246,12 @@ const build = () => {
   let clock = 0;
   const tick = () => new Date(2026, 0, 1, 0, ++clock);
   const money = (n: number) => Math.round(n * 100) / 100;
-  const items = (parts: Record<number, number>) =>
+  const items = (parts: Record<number, number>, units?: number) =>
     Object.entries(parts).map(([product, gross]) => ({
+      ...(units ? { quantity: units } : {}),
       product_id: Number(product),
       product_variant_id: null,
+      source_invoice_item_id: Number(product),
       total_amount: gross,
       tax_amount: money(gross - gross / 1.19),
     }));
@@ -264,7 +267,7 @@ const build = () => {
     account_code: null,
   });
 
-  const invoice = async (id: number, opts: { base?: number; self?: number; status?: string } = {}) => {
+  const invoice = async (id: number, opts: { base?: number; self?: number; status?: string; units?: number; parts?: Record<number, number> } = {}) => {
     const base = opts.base ?? 1000;
     const total = money(base * 1.19);
     t.invoices.push({
@@ -278,7 +281,7 @@ const build = () => {
       tax_amount: money(base * 0.19),
       invoice_taxes: [{ tax_type: 'iva', tax_amount: money(base * 0.19), tax_rate: 19 }],
       created_at: tick(),
-      invoice_items: items({ [A]: total / 2, [B]: total / 2 }),
+      invoice_items: items(opts.parts ?? { [A]: total / 2, [B]: total / 2 }, opts.units),
     });
     return service.onInvoiceValidated({
       invoice_id: id,
@@ -354,7 +357,19 @@ const build = () => {
   const note = async (
     id: number,
     base: number,
-    opts: { of?: number; refund_id?: number; product?: number; parts?: Record<number, number> } = {},
+    opts: {
+      of?: number;
+      refund_id?: number;
+      product?: number;
+      units?: number;
+      parts?: Record<number, number>;
+      /** What the person said about each refund (QUI-1370). */
+      answers?: Record<number, boolean>;
+      /** It documents what came back with a delivery route (QUI-1383). */
+      by_route?: boolean;
+      /** Hand-made: of `units`, how many it carries of a route return (QUI-1383). */
+      route_units?: number;
+    } = {},
   ) => {
     const total = money(base * 1.19);
     const related = t.invoices.find((i) => i.id === (opts.of ?? 10))!;
@@ -373,7 +388,32 @@ const build = () => {
         related_invoice_id: related.id,
         related_invoice: related,
         created_at: tick(),
-        invoice_items: items(opts.parts ?? { [opts.product ?? A]: total }),
+        invoice_items: items(opts.parts ?? { [opts.product ?? A]: total }, opts.units),
+        ...(opts.by_route ? { return_resolution: { id } } : {}),
+        ...(opts.route_units
+          ? {
+              return_manual_notes: [
+                {
+                  items: [
+                    {
+                      order_item_id: null,
+                      source_invoice_item_id: opts.product ?? A,
+                      quantity: opts.route_units,
+                    },
+                  ],
+                },
+              ],
+            }
+          : {}),
+        ...(opts.answers
+          ? {
+              refund_answers: Object.entries(opts.answers).map(([refund_id, is_included]) => ({
+                id: id * 100 + Number(refund_id),
+                refund_id: Number(refund_id),
+                is_included,
+              })),
+            }
+          : {}),
       });
     }
     return service.onCreditNoteAccepted({
@@ -392,6 +432,9 @@ const build = () => {
     base: number,
     opts: {
       product?: number;
+      units?: number;
+      /** Of `units`, how many had come back with the route (QUI-1383). */
+      route_units?: number;
       no_items?: boolean;
       channel?: string;
       withholding?: number;
@@ -420,6 +463,8 @@ const build = () => {
           ? []
           : [
               {
+                ...(opts.units ? { quantity: opts.units } : {}),
+                route_returned_quantity: opts.route_units ?? null,
                 refund_amount: total,
                 tax_amount: tax,
                 order_items: {
@@ -971,6 +1016,245 @@ describe('Devoluciones de una venta a crédito del POS facturada (QUI-1280)', ()
   });
 });
 
+/**
+ * QUI-1342 — Como responsable de la contabilidad, quiero que cada devolución de
+ * una venta a crédito se descuente completa y una sola vez, y que volver a
+ * facturar la venta vuelva a registrar su ingreso, para declarar lo correcto.
+ */
+describe('Venta a crédito: devoluciones distintas y volver a facturar (QUI-1342)', () => {
+  const round = (n: number) => Math.round(n * 100) / 100 || 0;
+  /** 1.000 de venta: 5 unidades de A y 5 de B, a 100 cada una. */
+  const sold = async () => {
+    const ctx = build();
+    ctx.creditSale();
+    await ctx.invoice(10, { units: 5 });
+    return ctx;
+  };
+  /** Sale still in the books, without tax. */
+  const income = (ctx: Ctx) => round(0 - ctx.balance('413505') - ctx.balance('417505'));
+  const expectSale = (ctx: Ctx, base: number) => {
+    expect(income(ctx)).toBe(base);
+    expect(ctx.balance('240802')).toBe(round(-base * 0.19));
+  };
+  const both = [
+    ['reembolso y luego nota', false],
+    ['nota y luego reembolso', true],
+  ] as const;
+  const run = async (events: (() => Promise<unknown>)[], reverse: boolean) => {
+    for (const event of reverse ? [...events].reverse() : events) await event();
+  };
+
+  it.each(both)('%s: nota sin ligar de otras unidades del mismo producto, se restan las dos', async (_name, note_first) => {
+    const ctx = await sold();
+    await run([
+      () => ctx.refund(31, 200, { units: 2 }),
+      () => ctx.note(20, 300, { units: 3 }),
+    ], note_first);
+    expectSale(ctx, 500);
+  });
+
+  it.each(both)('%s: al ligar después la nota del reembolso no se resta otra vez', async (_name, note_first) => {
+    const ctx = await sold();
+    await run([
+      () => ctx.refund(31, 200, { units: 2 }),
+      () => ctx.note(20, 300, { units: 3 }),
+    ], note_first);
+    await ctx.note(21, 200, { units: 2, refund_id: 31 });
+    expectSale(ctx, 500);
+  });
+
+  it.each(both)('%s: mismas unidades es la misma devolución', async (_name, note_first) => {
+    const ctx = await sold();
+    await run([
+      () => ctx.refund(31, 200, { units: 2 }),
+      () => ctx.note(20, 200, { units: 2 }),
+    ], note_first);
+    expectSale(ctx, 800);
+  });
+
+  /**
+   * QUI-1383 — 2 de las 5 unidades de A volvieron con la ruta y su nota bajó la
+   * deuda; `money` = base que sale por lo que se reembolsa después.
+   */
+  it.each([
+    ['2 de la ruta y 1 del cliente, con sobrante', 3, 2, 136.13, 700],
+    ['2 de la ruta y 1 del cliente, sin sobrante', 3, 2, 100, 700],
+    ['solo las 2 de la ruta', 2, 2, 36.13, 800],
+    ['1 de las 2 de la ruta, con todo el sobrante', 1, 1, 36.13, 800],
+    ['1 que tenía el cliente', 1, 0, 100, 700],
+    ['2 que tenía el cliente', 2, 0, 200, 600],
+  ] as const)('QUI-1383: nota de la ruta y luego reembolso de %s', async (_name, units, route_units, money, left) => {
+    const ctx = await sold();
+    await ctx.note(20, 200, { units: 2, by_route: true });
+    await ctx.refund(31, money, { units, route_units });
+    expectSale(ctx, left);
+  });
+
+  it.each([
+    ['ligada al reembolso', { refund_id: 31 }],
+    ['hecha a mano', {}],
+    ['hecha a mano y respondida', { answers: { 31: true } }],
+  ])('QUI-1383: la nota de la unidad que tenía el cliente, %s, no se resta otra vez', async (_name, link) => {
+    const ctx = await sold();
+    await ctx.note(20, 200, { units: 2, by_route: true });
+    await ctx.refund(31, 136.13, { units: 3, route_units: 2 });
+    await ctx.note(21, 100, { units: 1, ...link });
+    expectSale(ctx, 700);
+  });
+
+  it('QUI-1383: el reembolso mixto primero y la nota de la ruta después', async () => {
+    const ctx = await sold();
+    await ctx.refund(31, 300, { units: 3, route_units: 2 });
+    expectSale(ctx, 700);
+    await ctx.note(20, 200, { units: 2, by_route: true });
+    expectSale(ctx, 700);
+  });
+
+  /**
+   * QUI-1383 — volvieron 2 unidades y la nota se hizo a mano por 3: las 2 son la
+   * misma devolución que su reembolso; la tercera es otra.
+   */
+  describe.each(both)('%s: nota a mano por 3 que lleva las 2 de la ruta', (_name, note_first) => {
+    it.each([
+      ['las 2, con la venta ya pagada', 2, 2, 200, 700],
+      ['las 2, solo el sobrante del abono', 2, 2, 36.13, 700],
+      ['las 2, sin decir de dónde volvieron', 2, undefined, 200, 700],
+      ['1 de las 2', 1, 1, 100, 700],
+      ['las 2 y la que tenía el cliente', 3, 2, 300, 700],
+      ['2 que tenía el cliente', 2, 0, 200, 600],
+    ] as const)('y reembolso de %s', async (_case, units, route_units, money, left) => {
+      const ctx = await sold();
+      await run([
+        () => ctx.refund(31, money, { units, route_units }),
+        () => ctx.note(20, 300, { units: 3, route_units: 2 }),
+      ], note_first);
+      expectSale(ctx, left);
+    });
+
+    it('el reembolso por el que ya se respondió es otra devolución', async () => {
+      const ctx = await sold();
+      await run([
+        () => ctx.refund(31, 100, { units: 1, route_units: 0 }),
+        () => ctx.note(20, 300, { units: 3, route_units: 2, answers: { 31: true } }),
+      ], note_first);
+      expectSale(ctx, 700);
+      await ctx.refund(32, 200, { units: 2, route_units: 2 });
+      expectSale(ctx, 700);
+    });
+  });
+
+  it('QUI-1383: dos notas a mano que se reparten lo de la ruta y un solo reembolso', async () => {
+    const ctx = await sold();
+    await ctx.note(20, 100, { units: 1, route_units: 1 });
+    await ctx.note(21, 300, { units: 3, route_units: 1 });
+    await ctx.refund(31, 200, { units: 2, route_units: 2 });
+    expectSale(ctx, 600);
+  });
+
+  it('una nota que junta dos reembolsos no se resta otra vez', async () => {
+    const ctx = await sold();
+    await ctx.refund(31, 200, { units: 2 });
+    await ctx.refund(32, 100, { units: 1 });
+    await ctx.note(20, 300, { units: 3 });
+    expectSale(ctx, 700);
+  });
+
+  it('dos notas que documentan por partes un reembolso no se restan otra vez', async () => {
+    const ctx = await sold();
+    await ctx.refund(31, 500, { units: 5 });
+    await ctx.note(20, 200, { units: 2 });
+    await ctx.note(21, 300, { units: 3 });
+    expectSale(ctx, 500);
+  });
+
+  it('si juntas pasan de lo vendido, es la misma devolución', async () => {
+    const ctx = await sold();
+    await ctx.refund(31, 300, { units: 3 });
+    await ctx.note(20, 400, { units: 4 });
+    expectSale(ctx, 600);
+  });
+
+  it('una venta pagada en el POS conserva su regla', async () => {
+    const ctx = build();
+    ctx.posSale();
+    await ctx.invoice(10, { units: 5 });
+    await ctx.refund(31, 200, { units: 2 });
+    const before = ctx.t.accounting_entries.length;
+    await ctx.note(20, 300, { units: 3 });
+    const plain = build();
+    plain.posSale();
+    await plain.invoice(10);
+    await plain.refund(31, 200);
+    await plain.note(20, 300);
+    expect(ctx.t.accounting_entries.length).toBeGreaterThanOrEqual(before);
+    expect(income(ctx)).toBe(income(plain));
+  });
+
+  describe('factura anulada con nota y vuelta a facturar', () => {
+    const billedAgain = async (base = 1000) => {
+      const ctx = await sold();
+      await ctx.note(20, 1000, { of: 10, parts: { [A]: 595, [B]: 595 } });
+      expectSale(ctx, 0);
+      await ctx.invoice(25, { base, units: 5 });
+      return ctx;
+    };
+
+    it('la factura nueva vuelve a registrar el ingreso y la deuda, una sola vez', async () => {
+      const ctx = await billedAgain();
+      expectSale(ctx, 1000);
+      expect(ctx.balance('130505')).toBe(1190);
+      const entries = JSON.stringify(ctx.t.accounting_entries);
+      const row = ctx.t.invoices.findIndex((i) => i.id === 25);
+      const [copy] = ctx.t.invoices.splice(row, 1);
+      await ctx.invoice(25, { units: 5 });
+      ctx.t.invoices.splice(row, 1, copy);
+      expect(JSON.stringify(ctx.t.accounting_entries)).toBe(entries);
+    });
+
+    it.each(both)('%s: devolver la venta facturada de nuevo la deja en cero', async (_name, note_first) => {
+      const ctx = await billedAgain();
+      await run([
+        () => ctx.refund(31, 1000, { no_items: true }),
+        () => ctx.note(26, 1000, { of: 25, refund_id: 31, parts: { [A]: 595, [B]: 595 } }),
+      ], note_first);
+      expectSale(ctx, 0);
+    });
+
+    it('solo reembolso, sin nota de la factura nueva', async () => {
+      const ctx = await billedAgain();
+      await ctx.refund(31, 400, { units: 4 });
+      expectSale(ctx, 600);
+    });
+
+    it('anulada y facturada dos veces: el ingreso queda una vez', async () => {
+      const ctx = await billedAgain();
+      await ctx.note(26, 1000, { of: 25, parts: { [A]: 595, [B]: 595 } });
+      expectSale(ctx, 0);
+      await ctx.invoice(27, { units: 5 });
+      expectSale(ctx, 1000);
+    });
+
+    it('con una devolución anterior, la factura nueva solo registra lo que cobra', async () => {
+      const ctx = await sold();
+      await ctx.refund(31, 400, { units: 4 });
+      await ctx.note(20, 1000, { of: 10, parts: { [A]: 595, [B]: 595 } });
+      expectSale(ctx, 0);
+      await ctx.invoice(25, { base: 600, units: 3 });
+      expectSale(ctx, 600);
+    });
+
+    it('reemitida a otro titular: la nota no quitó el ingreso y la factura nueva no lo repite', async () => {
+      const ctx = await sold();
+      const request: Row = { order_id: ORDER, invoice_id: 10, status: 'processing', new_invoice_id: null };
+      ctx.t.invoice_data_requests.push(request);
+      await ctx.note(20, 1000, { of: 10, parts: { [A]: 595, [B]: 595 } });
+      await ctx.invoice(25, { units: 5 });
+      Object.assign(request, { status: 'completed', new_invoice_id: 25 });
+      expectSale(ctx, 1000);
+    });
+  });
+});
+
 describe('Nota crédito y reembolso que se contabilizan a la vez (QUI-1280)', () => {
   const lanes: Record<string, (ctx: Ctx) => Promise<unknown>> = {
     'venta a crédito': async (ctx) => {
@@ -1173,6 +1457,111 @@ describe('Re-emisión nominativa de una factura autorretenedora (QUI-1230)', () 
       expect(ctx.balance('110505')).toBe(0);
     }
   });
+});
+
+/**
+ * QUI-1370 — Como responsable de la contabilidad, quiero decir si la nota
+ * crédito incluye un reembolso ya hecho, para que los libros descuenten cada
+ * unidad una sola vez. Venta de 10 unidades a $100 más IVA.
+ */
+describe('La nota crédito dice qué reembolsos incluye (QUI-1370)', () => {
+  const round = (n: number) => Math.round(n * 100) / 100 || 0;
+  const SALES = {
+    'venta a crédito': async (ctx: Ctx) => {
+      ctx.creditSale();
+      await ctx.invoice(10, { units: 5 });
+    },
+    'venta pagada en el POS': async (ctx: Ctx) => {
+      ctx.posSale();
+      await ctx.invoice(10, { units: 5, status: 'not_applicable' });
+    },
+    'factura con su propio ingreso': async (ctx: Ctx) => {
+      await ctx.invoice(10, { units: 5 });
+      ctx.collect(1190);
+    },
+  };
+  const sold = async (sale: keyof typeof SALES) => {
+    const ctx = build();
+    await SALES[sale](ctx);
+    return ctx;
+  };
+  /** Income and tax went back for `base`, and the whole ledger balances. */
+  const expectDeducted = (ctx: Ctx, base: number, refunded: number, sale: string) => {
+    expect(round(1000 + ctx.balance('413505') + ctx.balance('417505'))).toBe(base);
+    expect(round(190 + ctx.balance('240802'))).toBe(round(base * 0.19));
+    if (sale !== 'venta a crédito') {
+      // The till only gives back what was refunded.
+      const cash = ctx.balance('110505') + ctx.balance('130505') + ctx.balance('280505');
+      expect(round(cash)).toBe(round(1190 - base * 1.19));
+    }
+    expect(refunded).toBeLessThanOrEqual(base);
+  };
+
+  const CASES = [
+    { name: 'reembolso de 2 y nota de 3 que incluye esas 2', refund: 2, note: 3, included: true, base: 300 },
+    { name: 'reembolso de 3 y nota de 2 de otras unidades', refund: 3, note: 2, included: false, base: 500 },
+    { name: 'reembolso de 2 y nota de 2 de otras unidades', refund: 2, note: 2, included: false, base: 400 },
+  ];
+  for (const sale of Object.keys(SALES) as (keyof typeof SALES)[]) {
+    describe(sale, () => {
+      for (const c of CASES) {
+        for (const note_first of [false, true]) {
+          it(`${c.name} → descuenta $${c.base}${note_first ? ' (la nota se contabiliza primero)' : ''}`, async () => {
+            const ctx = await sold(sale);
+            const refund = () => ctx.refund(31, c.refund * 100, { units: c.refund });
+            const note = () =>
+              ctx.note(20, c.note * 100, { units: c.note, answers: { 31: c.included } });
+            for (const event of note_first ? [note, refund] : [refund, note]) await event();
+            expectDeducted(ctx, c.base, c.refund * 100, sale);
+            // Repeated events do not move the books.
+            const entries = ctx.t.accounting_entries.length;
+            await note();
+            await refund();
+            expect(ctx.t.accounting_entries).toHaveLength(entries);
+          });
+        }
+      }
+
+      it('la nota incluye dos reembolsos y deja por fuera un tercero', async () => {
+        const ctx = await sold(sale);
+        await ctx.refund(31, 100, { units: 1 });
+        await ctx.refund(32, 100, { units: 1 });
+        await ctx.refund(33, 100, { units: 1 });
+        await ctx.note(20, 200, { units: 2, answers: { 31: true, 32: true, 33: false } });
+        expectDeducted(ctx, 300, 300, sale);
+      });
+
+      it('sin reembolsos previos la nota descuenta lo suyo, como siempre', async () => {
+        const ctx = await sold(sale);
+        await ctx.note(20, 300, { units: 3 });
+        expect(round(1000 + ctx.balance('413505') + ctx.balance('417505'))).toBe(300);
+        expect(round(190 + ctx.balance('240802'))).toBe(57);
+      });
+    });
+  }
+
+  it('un reembolso posterior a la nota, por el que no se preguntó, sigue la regla de siempre', async () => {
+    const ctx = await sold('venta a crédito');
+    await ctx.refund(31, 100, { units: 1 });
+    await ctx.note(20, 200, { units: 2, answers: { 31: false } });
+    await ctx.refund(32, 200, { units: 2 });
+    expectDeducted(ctx, 300, 300, 'venta a crédito');
+  });
+
+  for (const later of [
+    { name: '«Es otra devolución»: 1 + 5 + 2', included: false, base: 800 },
+    { name: 'incluye el primero: 5 + 2', included: true, base: 700 },
+  ]) {
+    it(`nota de 5 y otro reembolso de 2 después → descuenta $${later.base} (${later.name})`, async () => {
+      const ctx = build();
+      ctx.creditSale();
+      await ctx.invoice(10, { units: 10, parts: { [A]: 1190 } });
+      await ctx.refund(31, 100, { units: 1 });
+      await ctx.note(20, 500, { units: 5, answers: { 31: later.included } });
+      await ctx.refund(32, 200, { units: 2 });
+      expectDeducted(ctx, later.base, 300, 'venta a crédito');
+    });
+  }
 });
 
 describe('Autorretención: se reversa hasta lo devuelto acumulado (QUI-1244)', () => {
@@ -1929,11 +2318,11 @@ describe('Entrega del reembolso manual con un fallo dentro de su transacción (Q
       },
     };
     /** Like PostgreSQL: an error leaves nothing of the transaction. */
-    const $transaction = async (run: (client: any) => Promise<void>) => {
+    const $transaction = async (run: (client: any) => Promise<unknown>) => {
       const entries = [...t.accounting_entries];
       const failures = t.accounting_entry_failures.map((row) => ({ ...row }));
       try {
-        await run(tx);
+        return await run(tx);
       } catch (error) {
         t.accounting_entries = entries;
         t.accounting_entry_failures = failures;
@@ -2192,5 +2581,26 @@ describe('Orden sin ítems activos: factura en cualquier estado, entrada y salid
     await ctx.giveBack(31, GOODS);
     expectClosed(ctx);
     expect(ctx.balance('417505')).toBe(1000);
+  });
+});
+
+describe('Nota crédito total de una venta POS que ya había devuelto una parte (QUI-1397)', () => {
+  it.each([
+    ['un reembolso', false],
+    ['una orden de devolución', true],
+  ])('%s antes de la nota: la nota resta lo que queda y la última devolución no lo repite', async (_n, return_order) => {
+    const ctx = build();
+    ctx.posSale();
+    await ctx.invoice(10, { status: 'not_applicable' });
+    await ctx.refund(31, 500, { return_order });
+    await ctx.note(20, 1000, { parts: { [A]: 595, [B]: 595 } });
+    expect(ctx.balance('417505')).toBe(1000);
+    expect(ctx.balance('240802')).toBe(0);
+    expect(ctx.balance('280505')).toBe(-595);
+    await ctx.refund(32, 500, { product: B });
+    expect(ctx.balance('417505')).toBe(1000);
+    expect(ctx.balance('240802')).toBe(0);
+    expect(ctx.balance('280505')).toBe(0);
+    expect(ctx.balance('110505')).toBe(0);
   });
 });

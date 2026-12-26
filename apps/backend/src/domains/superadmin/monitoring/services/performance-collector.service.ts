@@ -10,7 +10,9 @@ export interface RequestRecord {
   method: string;
   path: string;
   statusCode: number;
-  duration: number; // ms
+  duration: number; // ms (respuesta en vivo: tiempo hasta el primer mensaje)
+  /** Respuesta en vivo (`@Sse`): una conexión, no un mensaje. */
+  live?: boolean;
   timestamp: number; // Date.now()
 }
 
@@ -104,6 +106,41 @@ export class PerformanceCollectorService
     this.bufferCount++;
 
     // Update minute bucket
+    const bucket = this.bucketAt(timestamp);
+
+    bucket.count++;
+    bucket.totalDuration += entry.duration;
+    if (entry.duration < bucket.minDuration)
+      bucket.minDuration = entry.duration;
+    if (entry.duration > bucket.maxDuration)
+      bucket.maxDuration = entry.duration;
+    this.countError(bucket, entry.statusCode);
+
+    // Lazy eviction of old minute buckets
+    this.recordsSinceEviction++;
+    if (this.recordsSinceEviction >= EVICTION_CHECK_INTERVAL) {
+      this.recordsSinceEviction = 0;
+      const cutoff = Date.now() - MAX_MINUTE_BUCKETS * 60_000;
+      for (const [key] of this.minuteBuckets) {
+        if (key < cutoff) this.minuteBuckets.delete(key);
+      }
+    }
+  }
+
+  /**
+   * Error de una respuesta en vivo que ya se había contado al enviar su primer
+   * mensaje: suma el error en el minuto en que ocurre, sin otra llamada.
+   */
+  recordLateError(statusCode: number): void {
+    this.countError(this.bucketAt(Date.now()), statusCode);
+  }
+
+  private countError(bucket: MinuteBucket, statusCode: number): void {
+    if (statusCode >= 400 && statusCode < 500) bucket.errors4xx++;
+    if (statusCode >= 500) bucket.errors5xx++;
+  }
+
+  private bucketAt(timestamp: number): MinuteBucket {
     const minuteKey = Math.floor(timestamp / 60_000) * 60_000;
     let bucket = this.minuteBuckets.get(minuteKey);
     if (!bucket) {
@@ -118,25 +155,7 @@ export class PerformanceCollectorService
       };
       this.minuteBuckets.set(minuteKey, bucket);
     }
-
-    bucket.count++;
-    bucket.totalDuration += entry.duration;
-    if (entry.duration < bucket.minDuration)
-      bucket.minDuration = entry.duration;
-    if (entry.duration > bucket.maxDuration)
-      bucket.maxDuration = entry.duration;
-    if (entry.statusCode >= 400 && entry.statusCode < 500) bucket.errors4xx++;
-    if (entry.statusCode >= 500) bucket.errors5xx++;
-
-    // Lazy eviction of old minute buckets
-    this.recordsSinceEviction++;
-    if (this.recordsSinceEviction >= EVICTION_CHECK_INTERVAL) {
-      this.recordsSinceEviction = 0;
-      const cutoff = Date.now() - MAX_MINUTE_BUCKETS * 60_000;
-      for (const [key] of this.minuteBuckets) {
-        if (key < cutoff) this.minuteBuckets.delete(key);
-      }
-    }
+    return bucket;
   }
 
   trackActiveRequest(delta: 1 | -1): void {

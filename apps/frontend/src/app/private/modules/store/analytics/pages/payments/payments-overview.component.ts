@@ -29,16 +29,14 @@ import {
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { OptionsDropdownComponent } from '../../../../../../shared/components/options-dropdown/options-dropdown.component';
 import {
-  DropdownAction,
   FilterValues,
   HeaderPinConfig,
 } from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
-import {
-  formatChartPeriod,
-  toLocalDateString,
-} from '../../../../../../shared/utils/date.util';
+import { formatChartPeriod } from '../../../../../../shared/utils/date.util';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 
+import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
+import { ExportButtonComponent } from '../../components/export-button/export-button.component';
 import { AnalyticsRefreshService, Refreshable } from '../../../shared/services/analytics-refresh.service';
 import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
 import { PaymentsReportService } from '../../../shared/services/payments-report.service';
@@ -93,6 +91,7 @@ interface StateRow {
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    ExportButtonComponent,
     CardComponent,
     ChartComponent,
     CurrencyPipe,
@@ -118,6 +117,7 @@ export class PaymentsOverviewComponent implements Refreshable {
   private readonly route = inject(ActivatedRoute);
   private readonly paymentsService = inject(PaymentsReportService);
   private readonly toast = inject(ToastService);
+  private readonly downloads = inject(ReportDownloadService);
   private readonly authFacade = inject(AuthFacade);
   private readonly dateRangeSync = inject(DateRangeSyncService);
   private readonly analyticsRefresh = inject(AnalyticsRefreshService);
@@ -147,10 +147,6 @@ export class PaymentsOverviewComponent implements Refreshable {
     ...stateToFilterValues(this.filters()),
     [PAYMENTS_PIN_FILTER_KEY]: this.pinned() ? 'true' : null,
   }));
-
-  readonly dropdownActions = computed<DropdownAction[]>(() => [
-    { action: 'export-xlsx', label: 'Exportar XLSX', icon: 'download', disabled: this.exporting() },
-  ]);
 
   // ── Derivados de presentación ────────────────────────────────────────────
 
@@ -286,7 +282,7 @@ export class PaymentsOverviewComponent implements Refreshable {
         return;
       }
     }
-    const fromUrl = queryParamsToState(qp);
+    const fromUrl = queryParamsToState(qp, this.dateRangeSync.dateRange());
     this.filters.set({ ...fromUrl, granularity: fromUrl.granularity ?? 'day' });
   }
 
@@ -319,31 +315,12 @@ export class PaymentsOverviewComponent implements Refreshable {
     this.refresh();
   }
 
-  onActionClick(action: string): void {
-    if (action === 'export-xlsx') this.exportXlsx();
-  }
-
-  private exportXlsx(): void {
-    if (this.exporting()) return;
-    this.exporting.set(true);
-    this.paymentsService
-      .exportPayments(stateToQuery(this.filters(), 1, 20))
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (blob) => {
-          const url = window.URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `pagos_${toLocalDateString()}.xlsx`;
-          a.click();
-          window.URL.revokeObjectURL(url);
-          this.exporting.set(false);
-        },
-        error: () => {
-          this.exporting.set(false);
-          this.toast.error('No se pudo exportar el reporte de pagos.');
-        },
-      });
+  exportReport(): void {
+    this.downloads.download(
+      this.paymentsService.exportPayments(stateToQuery(this.filters(), 1, 20)),
+      { base: 'pagos', range: this.filters().date_range },
+      this.exporting,
+    );
   }
 
   // ── Gráficas ─────────────────────────────────────────────────────────────

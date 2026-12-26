@@ -307,7 +307,12 @@ export class EmployeeFiscalProfileService {
       },
     );
 
-    const result = calculateFixedRateSemester(months, uvt_value, fiscal_year);
+    const result = calculateFixedRateSemester(
+      months,
+      uvt_value,
+      fiscal_year,
+      await this.payroll_rules_service.getSalaryTable(semester_start),
+    );
 
     // Escala de persistencia: 0..100 con 2 decimales (misma que la captura
     // manual vía DTO / Decimal(5,2) en employee_fiscal_profiles).

@@ -22,11 +22,8 @@ describe('PrintFormatsController.resolveForDocument — payment_pending (QUI-132
   const STORE = 3;
   const ORG = 7;
 
-  function build(target: { formatType: string; documentId: number; reason: string; requiresInvoiceEmission: boolean }) {
-    const fiscalGate = {
-      resolvePosPrintTarget: jest.fn().mockResolvedValue(target),
-      isOrderPaymentPending: jest.fn().mockResolvedValue(true),
-    };
+  function build(target: { formatType: string; documentId: number; reason: string; requiresInvoiceEmission: boolean; paymentPending?: boolean }) {
+    const fiscalGate = { resolvePosPrintTarget: jest.fn().mockResolvedValue(target) };
     const controller = new PrintFormatsController(
       {} as any,
       {} as any,
@@ -64,18 +61,25 @@ describe('PrintFormatsController.resolveForDocument — payment_pending (QUI-132
 
     const res: any = await controller.resolveForDocument(dto({}));
 
-    expect(fiscalGate.isOrderPaymentPending).not.toHaveBeenCalled();
+    expect(fiscalGate.resolvePosPrintTarget).toHaveBeenCalledWith(
+      expect.objectContaining({ orderId: 4312, includePaymentStatus: false }),
+    );
     expect(res.data).toEqual(
       expect.objectContaining({ format_type: 'pos_sale_ticket', document_id: 4312, payment_pending: false }),
     );
   });
 
   it('with include_payment_status reads the payment of the POS ticket', async () => {
-    const { controller, fiscalGate } = build(ticketTarget);
+    const { controller, fiscalGate } = build({ ...ticketTarget, paymentPending: true });
 
     const res: any = await controller.resolveForDocument(dto({ include_payment_status: true }));
 
-    expect(fiscalGate.isOrderPaymentPending).toHaveBeenCalledWith(STORE, 4312);
+    expect(fiscalGate.resolvePosPrintTarget).toHaveBeenCalledWith({
+      storeId: STORE,
+      organizationId: ORG,
+      orderId: 4312,
+      includePaymentStatus: true,
+    });
     expect(res.data.payment_pending).toBe(true);
   });
 
@@ -96,14 +100,13 @@ describe('PrintFormatsController.resolveForDocument — payment_pending (QUI-132
       organizationId: ORG,
       invoiceId: 90,
     });
-    expect(fiscalGate.isOrderPaymentPending).not.toHaveBeenCalled();
     expect(res.data).toEqual(
       expect.objectContaining({ format_type: 'pos_electronic_invoice', payment_pending: false }),
     );
   });
 
   it('with include_payment_status an order already invoiced resolves to the FE and is never payment_pending', async () => {
-    const { controller, fiscalGate } = build({
+    const { controller } = build({
       formatType: 'pos_electronic_invoice',
       documentId: 90,
       reason: 'electronic_invoice_already_issued',
@@ -112,7 +115,6 @@ describe('PrintFormatsController.resolveForDocument — payment_pending (QUI-132
 
     const res: any = await controller.resolveForDocument(dto({ include_payment_status: true }));
 
-    expect(fiscalGate.isOrderPaymentPending).not.toHaveBeenCalled();
     expect(res.data.payment_pending).toBe(false);
   });
 });

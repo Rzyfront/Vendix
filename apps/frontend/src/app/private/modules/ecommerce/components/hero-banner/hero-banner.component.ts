@@ -12,11 +12,14 @@ import {
 import { RouterModule, Router } from '@angular/router';
 import { TenantFacade } from '../../../../../../app/core/store';
 import { SliderProfileLogo } from '../../utils/slider-profile-logo.util';
+import { AppImageDirective } from '../../../../../shared/directives/app-image.directive';
+import { ImageSizes, LOGO_WIDTH, coverDisplay } from '../../../../../shared/utils/image-sizes.util';
 
 export interface HeroBannerConfig {
   title?: string;
   subtitle?: string;
   image_url?: string;
+  image_url_sizes?: ImageSizes | null;
   background_color?: string;
   text_color?: string;
   cta_text?: string;
@@ -26,6 +29,7 @@ export interface HeroBannerConfig {
 
 export interface SliderPhoto {
   url: string | null;
+  url_sizes?: ImageSizes | null;
   title: string;
   caption: string;
   action_type?:
@@ -46,12 +50,13 @@ export interface SliderPhoto {
 @Component({
   selector: 'app-hero-banner',
   standalone: true,
-  imports: [RouterModule],
+  imports: [RouterModule, AppImageDirective],
   templateUrl: './hero-banner.component.html',
   styleUrls: ['./hero-banner.component.scss'],
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class HeroBannerComponent implements OnInit {
+  protected readonly logoWidth = LOGO_WIDTH;
   readonly banner = input<Partial<HeroBannerConfig>>({});
   readonly slides = input<SliderPhoto[]>([]);
   readonly class = input<string>('');
@@ -128,6 +133,9 @@ export class HeroBannerComponent implements OnInit {
       title: current_slide?.title || bannerVal.title || '',
       subtitle: current_slide?.caption || bannerVal.subtitle || '',
       image_url: current_slide?.url || bannerVal.image_url || undefined,
+      image_url_sizes: current_slide?.url
+        ? current_slide.url_sizes
+        : bannerVal.image_url_sizes,
       background_color:
         bannerVal.background_color ||
         tenantConfig?.branding?.colors?.primary ||
@@ -139,7 +147,18 @@ export class HeroBannerComponent implements OnInit {
     };
   }
 
-  onProfileLogoError(url: string): void {
+  /** Altos máximos del banner en hero-banner.component.scss, con y sin logo. */
+  protected heroDisplay(): string {
+    return coverDisplay(this.banner_config.image_url_sizes, [
+      { media: '(min-width: 768px)', height: 448 },
+      { height: this.profileLogo() ? 212 : 176 },
+    ]);
+  }
+
+  /** Si falló un tamaño liviano, `appImage` prueba con el logo completo. */
+  onProfileLogoError(url: string, event?: Event): void {
+    const tried = (event?.target as Element | null)?.getAttribute('src');
+    if (tried && tried !== url) return;
     this.failedLogoUrl.set(url);
   }
 

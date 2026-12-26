@@ -112,6 +112,13 @@ describe('ApiPartnerDocumentsService', () => {
     expect(db.invoices.findMany.mock.calls.at(-1)[0].where.issue_date.lte.toISOString()).toBe('2027-12-03T04:59:59.999Z');
   });
 
+  it('a range with hour narrows to that minute, and either end works alone', async () => {
+    // Doc 1 is 10:00 of Dec 1 in Bogotá; doc 5 is 23:00.
+    expect((await service.list({ date_from: '2027-12-01T09:00', date_to: '2027-12-01T10:00' })).data.map((d) => d.id)).toEqual([1]);
+    expect((await service.list({ date_to: '2027-12-01T09:59' })).data).toEqual([]);
+    expect((await service.list({ date_from: '2027-12-01T10:01' })).data.map((d) => d.id)).toEqual([2, 5]);
+  });
+
   it('filtered to one comercio, the dates follow that store timezone', async () => {
     // 04:00Z of Dec 2 is 05:00 of Dec 2 in Madrid.
     expect((await service.list({ store_id: 8, date_from: '2027-12-02', date_to: '2027-12-02' })).data.map((d) => d.id)).toEqual([5]);

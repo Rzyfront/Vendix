@@ -8,10 +8,15 @@ import type {
   CreateSupportDocumentDto,
   PurchaseOrderSupportContext,
   PurchaseOrderSupportDraft,
+  SupportClosedDeclaration,
+  SupportConfirmation,
   SupportDocumentDetail,
   SupportDocumentDianStatus,
   SupportDocumentQuery,
   SupportDocumentRow,
+  SupportFormOptions,
+  SupportMissingField,
+  UpdateSupportDocumentDto,
 } from '../interfaces/support-document.interface';
 
 /**
@@ -126,6 +131,68 @@ export class SupportDocumentService {
     return this.http.post<ApiResponse<SupportDocumentRow>>(
       this.getApiUrl(`purchase-orders/${poId}/support-document`),
       dto,
+    );
+  }
+
+  // ── QUI-1382 ──────────────────────────────────────────────
+
+  /** Cuentas, retenciones vigentes en la fecha y ajuste de envío automático. */
+  getFormOptions(onDate?: string): Observable<ApiResponse<SupportFormOptions>> {
+    return this.http.get<ApiResponse<SupportFormOptions>>(
+      this.getApiUrl('support-documents/form-options'),
+      { params: onDate ? { on_date: onDate } : {} },
+    );
+  }
+
+  /** Qué le falta a la ficha del proveedor. */
+  getSupplierReadiness(
+    supplierId: number,
+  ): Observable<ApiResponse<{ ready: boolean; missing: SupportMissingField[] }>> {
+    return this.http.get<
+      ApiResponse<{ ready: boolean; missing: SupportMissingField[] }>
+    >(this.getApiUrl(`support-documents/suppliers/${supplierId}/readiness`));
+  }
+
+  /** Guarda un borrador o corrige un rechazado, que conserva su número. */
+  update(
+    id: number,
+    dto: UpdateSupportDocumentDto,
+    rejected: boolean,
+  ): Observable<ApiResponse<SupportDocumentRow>> {
+    return this.http.patch<ApiResponse<SupportDocumentRow>>(
+      this.getApiUrl(rejected ? `${id}/correct-support` : `${id}`),
+      dto,
+    );
+  }
+
+  /** Pregunta a la DIAN por un documento en proceso y guarda la respuesta. */
+  confirm(id: number): Observable<ApiResponse<SupportConfirmation>> {
+    return this.http.post<ApiResponse<SupportConfirmation>>(
+      this.getApiUrl(`${id}/confirm-support`),
+      {},
+    );
+  }
+
+  uploadAttachment(id: number, file: File): Observable<ApiResponse<unknown>> {
+    const body = new FormData();
+    body.append('file', file);
+    return this.http.post<ApiResponse<unknown>>(
+      this.getApiUrl(`${id}/supplier-attachment`),
+      body,
+    );
+  }
+
+  getAttachment(id: number): Observable<ApiResponse<{ url: string }>> {
+    return this.http.get<ApiResponse<{ url: string }>>(
+      this.getApiUrl(`${id}/supplier-attachment`),
+    );
+  }
+
+  getClosedDeclarations(
+    id: number,
+  ): Observable<ApiResponse<SupportClosedDeclaration[]>> {
+    return this.http.get<ApiResponse<SupportClosedDeclaration[]>>(
+      this.getApiUrl(`${id}/closed-declarations`),
     );
   }
 }

@@ -26,6 +26,7 @@ import {
   InventoryAdjustment,
   AdjustmentType,
   BatchCreateAdjustmentsRequest} from '../interfaces';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-stock-adjustments',
@@ -153,7 +154,7 @@ export class StockAdjustmentsComponent implements OnInit {
   readonly stats = signal({ total: 0, losses: 0, damages: 0, corrections: 0 });
 
   // Pagination
-  readonly pagination = signal({ page: 1, limit: 10, total: 0, totalPages: 0 });
+  readonly pagination = signal({ page: 1, limit: initialPageSize(10), total: 0, totalPages: 0 });
 
   // Filters
   current_type: AdjustmentType | 'all' = 'all';
@@ -314,7 +315,7 @@ constructor() {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
-          this.toastService.success('Ajustes creados como borrador');
+          this.toastService.success('Existencias actualizadas. Solo falta la aprobación.');
           this.showCreateModal.set(false);
           this.isSubmitting.set(false);
           this.refresh();
@@ -333,7 +334,7 @@ constructor() {
       .subscribe({
         next: () => {
           this.toastService.success(
-            'Ajustes creados y aprobados. Movimientos de inventario aplicados.',
+            'Existencias actualizadas y ajuste aprobado.',
           );
           this.showCreateModal.set(false);
           this.isSubmitting.set(false);
@@ -352,7 +353,7 @@ constructor() {
   async onApprove(adjustment: InventoryAdjustment): Promise<void> {
     const confirmed = await this.dialogService.confirm({
       title: 'Aprobar ajuste',
-      message: `¿Aprobar el ajuste de ${adjustment.products?.name || 'producto'}? (${adjustment.quantity_change > 0 ? '+' : ''}${adjustment.quantity_change} unidades)`,
+      message: `¿Aprobar el ajuste de ${adjustment.products?.name || 'producto'}? (${adjustment.quantity_change > 0 ? '+' : ''}${adjustment.quantity_change} unidades). Las existencias ya cambiaron; aprobar no las mueve.`,
       confirmText: 'Aprobar',
       cancelText: 'Cancelar'});
     if (!confirmed) return;

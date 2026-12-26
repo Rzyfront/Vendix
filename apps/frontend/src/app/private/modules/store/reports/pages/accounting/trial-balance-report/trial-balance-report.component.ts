@@ -2,8 +2,10 @@ import { Component, inject } from '@angular/core';
 import { Store } from '@ngrx/store';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ReportsActions } from '../../../state/reports.actions';
-import { selectLoading, selectIsForbidden, selectReportData, selectSummaryData, selectSelectedReport, selectCurrentPage, selectTotalPages, selectTotalItems, selectItemsPerPage, selectDateRange } from '../../../state/reports.selectors';
+import { selectLoading, selectIsForbidden, selectExporting, selectReportData, selectSummaryData, selectSelectedReport, selectCurrentPage, selectTotalPages, selectTotalItems, selectItemsPerPage, selectDateRange } from '../../../state/reports.selectors';
 import { ReportViewerComponent } from '../../../components/report-viewer/report-viewer.component';
+import { DateRangeSyncService } from '../../../../shared/services/date-range-sync.service';
+import { DateRangeFilter } from '../../../../analytics/interfaces/analytics.interface';
 
 @Component({
   selector: 'app-trial-balance-report',
@@ -15,6 +17,7 @@ import { ReportViewerComponent } from '../../../components/report-viewer/report-
       [data]="data() ?? null"
       [summaryData]="summaryData() ?? null"
       [loading]="loading()" [isForbidden]="isForbidden()"
+      [exportLoading]="exporting()"
       [currentPage]="currentPage()"
       [totalPages]="totalPages()"
       [totalItems]="totalItems()"
@@ -28,9 +31,11 @@ import { ReportViewerComponent } from '../../../components/report-viewer/report-
 })
 export class TrialBalanceReportComponent {
   private readonly store = inject(Store);
+  private readonly dateRangeSync = inject(DateRangeSyncService);
   readonly report = toSignal(this.store.select(selectSelectedReport));
   readonly loading = toSignal(this.store.select(selectLoading), { initialValue: false });
   readonly isForbidden = toSignal(this.store.select(selectIsForbidden), { initialValue: false });
+  readonly exporting = toSignal(this.store.select(selectExporting), { initialValue: false });
   readonly data = toSignal(this.store.select(selectReportData));
   readonly summaryData = toSignal(this.store.select(selectSummaryData));
   readonly currentPage = toSignal(this.store.select(selectCurrentPage), { initialValue: 1 });
@@ -43,7 +48,8 @@ export class TrialBalanceReportComponent {
     this.store.dispatch(ReportsActions.selectReport({ reportId: 'trial-balance' }));
   }
 
-  onDateRangeChange(dateRange: any): void {
+  onDateRangeChange(dateRange: DateRangeFilter): void {
+    this.dateRangeSync.setDateRange(dateRange);
     this.store.dispatch(ReportsActions.setDateRange({ dateRange }));
   }
 

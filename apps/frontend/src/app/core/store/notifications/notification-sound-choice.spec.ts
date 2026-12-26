@@ -71,6 +71,33 @@ describe('playNoticeSound', () => {
     expect(d.play).toHaveBeenCalledWith('chime', '/s/chime.mp3', 55);
   });
 
+  // QUI-1395: the sound the person chose on this device.
+  it('the personal tone replaces only the general one; its volume applies to all', async () => {
+    const personal = { enabled: true, volume: 20, sound_id: 'chime' };
+    const d = deps();
+    await playNoticeSound({ sound: { id: 'store-bell' } }, settings, d, personal);
+    expect(d.play).toHaveBeenCalledWith('chime', '/s/chime.mp3', 20);
+
+    const own = deps();
+    await playNoticeSound({ sound: { id: 'chime' } }, settings, own, { ...personal, volume: 0, sound_id: 'x' });
+    expect(own.play).toHaveBeenCalledWith('chime', '/s/chime.mp3', 0);
+  });
+
+  it('a silenced device does not ring, and the person never rings what the store muted', async () => {
+    const d = deps();
+    const personal = { enabled: true, volume: 100, sound_id: 'chime' };
+    await playNoticeSound({}, settings, d, { ...personal, enabled: false });
+    await playNoticeSound({}, { ...settings, sound_muted: true }, d, personal);
+    await playNoticeSound({ sound: { id: null } }, settings, d, personal);
+    expect(d.play).not.toHaveBeenCalled();
+  });
+
+  it('without a personal choice it plays as before', async () => {
+    const d = deps();
+    await playNoticeSound({}, settings, d, { enabled: true, volume: null, sound_id: null });
+    expect(d.play).toHaveBeenCalledWith('store-bell', '/s/bell.mp3', 55);
+  });
+
   it('a silent flow ({ id: null }) plays nothing and never reads the catalog', async () => {
     const d = deps();
     await playNoticeSound({ sound: { id: null } }, settings, d);

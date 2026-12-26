@@ -2,16 +2,25 @@ import { Injectable } from '@nestjs/common';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
-import { MAX_ACTIVE_API_KEYS } from './api-key.constants';
+import {
+  ApiKeyFamily,
+  MAX_ACTIVE_API_KEYS,
+  MAX_ACTIVE_MCP_KEYS_PER_STORE,
+  MAX_ACTIVE_MCP_KEYS_PER_USER,
+} from './api-key.constants';
 import {
   generateApiKey,
+  generateMcpApiKey,
+  INTEGRATION_KEYS_WHERE,
   isApiKeyEnvironment,
   isApiKeyScope,
+  isMcpApiKeyScope,
+  MCP_KEYS_WHERE,
 } from './api-key.util';
 import { CreateApiKeyDto } from './dto/create-api-key.dto';
 
 /** Never select the hash: nothing but the guard's lookup may ever read it. */
-const PUBLIC_SELECT = {
+export const PUBLIC_SELECT = {
   id: true,
   name: true,
   prefix: true,
@@ -40,6 +49,10 @@ export interface ApiKeyOwnerScope {
  * `list`/`create`/`revoke` work on the store of the request context; the
  * `*For` variants take the owner explicitly (the partner app manages the keys
  * of a store of its organization after checking it belongs to it).
+ *
+ * Reads and revocations only reach integration keys: the AI connections of
+ * people (`mcp`) are managed by `McpConnectionsService`, which reuses
+ * `createFor` with its own family.
  */
 @Injectable()
 export class StoreApiKeysService {
@@ -71,7 +84,7 @@ export class StoreApiKeysService {
 
   async listFor({ store_id }: ApiKeyOwnerScope) {
     return this.prisma.store_api_keys.findMany({
-      where: { store_id },
+      where: { store_id, ...INTEGRATION_KEYS_WHERE },
       select: PUBLIC_SELECT,
       orderBy: { created_at: 'desc' },
     });
@@ -91,12 +104,20 @@ export class StoreApiKeysService {
     { store_id, organization_id, user_id }: ApiKeyOwnerScope,
     dto: CreateApiKeyDto,
     now = new Date(),
+    family: ApiKeyFamily = 'integration',
+    /** Only `mcp`: the person signed in instead of copying a key. */
+    oauth?: { grant_id: string; client_name: string },
   ) {
+    const isMcp = family === 'mcp';
     const scopes = [...new Set(dto.scopes ?? [])];
-    if (scopes.length === 0 || !scopes.every(isApiKeyScope)) {
+    // One family per key: a list with scopes of both is rejected as a whole.
+    if (
+      scopes.length === 0 ||
+      !scopes.every(isMcp ? isMcpApiKeyScope : isApiKeyScope)
+    ) {
       throw new VendixHttpException(ErrorCodes.API_KEY_SCOPE_INVALID);
     }
-    const environment = dto.environment ?? 'live';
+    const environment = isMcp ? 'live' : (dto.environment ?? 'live');
     if (!isApiKeyEnvironment(environment)) {
       throw new VendixHttpException(ErrorCodes.API_KEY_ENVIRONMENT_INVALID);
     }
@@ -105,7 +126,9 @@ export class StoreApiKeysService {
     // can choose another identity.
     const acting_user_id = user_id;
 
-    const generated = generateApiKey(environment);
+    const generated = isMcp
+      ? generateMcpApiKey()
+      : generateApiKey(environment);
     // Count + insert under a lock on the store row, so two concurrent creations
     // cannot both pass the cap (same pattern as the workflow reference generator).
     const row = await this.prisma.$transaction(async (tx: any) => {
@@ -118,10 +141,33 @@ export class StoreApiKeysService {
         throw new VendixHttpException(ErrorCodes.API_KEY_STORE_OFFBOARDED);
       }
       const active = await tx.store_api_keys.count({
-        where: this.activeWhere(store_id, now),
+        where: {
+          ...this.activeWhere(store_id, now),
+          ...(isMcp ? MCP_KEYS_WHERE : INTEGRATION_KEYS_WHERE),
+        },
       });
-      if (active >= MAX_ACTIVE_API_KEYS) {
-        throw new VendixHttpException(ErrorCodes.API_KEY_LIMIT_REACHED);
+      if (
+        active >= (isMcp ? MAX_ACTIVE_MCP_KEYS_PER_STORE : MAX_ACTIVE_API_KEYS)
+      ) {
+        throw new VendixHttpException(
+          isMcp
+            ? ErrorCodes.MCP_CONNECTION_LIMIT_STORE
+            : ErrorCodes.API_KEY_LIMIT_REACHED,
+        );
+      }
+      if (isMcp) {
+        const own = await tx.store_api_keys.count({
+          where: {
+            ...this.activeWhere(store_id, now),
+            ...MCP_KEYS_WHERE,
+            acting_user_id,
+          },
+        });
+        if (own >= MAX_ACTIVE_MCP_KEYS_PER_USER) {
+          throw new VendixHttpException(
+            ErrorCodes.MCP_CONNECTION_LIMIT_USER,
+          );
+        }
       }
       return tx.store_api_keys.create({
         data: {
@@ -137,6 +183,13 @@ export class StoreApiKeysService {
           expires_at: dto.expires_in_days
             ? new Date(now.getTime() + dto.expires_in_days * DAY_MS)
             : null,
+          ...(isMcp && oauth
+            ? {
+                auth_method: 'oauth',
+                client_name: oauth.client_name,
+                oauth_grant_id: oauth.grant_id,
+              }
+            : {}),
         },
         select: PUBLIC_SELECT,
       });
@@ -165,7 +218,7 @@ export class StoreApiKeysService {
     onlyIf?: (row: { environment: string; scopes: string[] }) => boolean,
   ) {
     const row = await this.prisma.store_api_keys.findFirst({
-      where: { id, store_id },
+      where: { id, store_id, ...INTEGRATION_KEYS_WHERE },
       select: PUBLIC_SELECT,
     });
     if (!row) throw new VendixHttpException(ErrorCodes.API_KEY_NOT_FOUND);

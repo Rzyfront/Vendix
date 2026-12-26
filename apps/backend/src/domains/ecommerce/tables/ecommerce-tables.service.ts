@@ -23,7 +23,8 @@ import { NotificationsSseService } from '../../store/notifications/notifications
 import { NotificationsService } from '../../store/notifications/notifications.service';
 import { StorePaymentMethodsService } from '../../store/payments/services/store-payment-methods.service';
 import { WebhookHandlerService } from '../../store/payments/services/webhook-handler.service';
-import { getSettledOrderAmount } from '../../store/payments/services/payment-validator.service';
+import { getPaidTowardSale } from '../../store/payments/services/payment-validator.service';
+import { COMPLETED_REFUNDS_NET_SELECT } from '../../store/orders/shared/refund-cancelled-lines.util';
 import {
   creditOrderBalanceDue,
   creditSettledCents,
@@ -183,6 +184,8 @@ export interface BillItemView {
    * are passed through untouched to avoid double-signing.
    */
   image_url: string | null;
+  /** Miniatura firmada de `image_url` (aditivo). Puede no existir en S3. */
+  thumbnail_url: string | null;
   /** Adiciones de la línea (nombre y nota). Su valor ya está en el precio. */
   addons: string[];
   /**
@@ -262,12 +265,15 @@ const DINER_PAID_SELECT = {
   id: true,
   store_id: true,
   grand_total: true,
+  tip_amount: true,
   total_paid: true,
   remaining_balance: true,
   payment_form: true,
   active_financial_split_id: true,
+  refunds: COMPLETED_REFUNDS_NET_SELECT,
   payments: {
     select: {
+      id: true,
       state: true,
       amount: true,
       withheld_amount: true,
@@ -291,7 +297,7 @@ function dinerPaidAmount(
   if (order.payment_form === '2') {
     return Math.max(stored, creditSettledCents(order.payments) / 100);
   }
-  return getSettledOrderAmount(order).toNumber();
+  return Math.max(getPaidTowardSale(order).toNumber(), 0);
 }
 
 /** QUI-1360 — what the diner owes, with the same rule as the staff screen. */
@@ -1094,7 +1100,6 @@ export class EcommerceTablesService {
       where: { id: session.order_id },
       select: {
         currency: true,
-        tip_amount: true,
         // `remaining_balance` is not read: it is refreshed only when a payment
         // is applied and stays 0 on an unpaid draft tab while items accumulate.
         // The live balance is `grand_total` − settled payments.
@@ -1208,6 +1213,7 @@ export class EcommerceTablesService {
           tax_amount: Math.max(Math.round((lineTotalGross - netTotal) * 100) / 100, 0),
           cancelled_at: it.cancelled_at ?? null,
           image_url: signedImageUrl,
+          thumbnail_url: await this.s3Service.signThumbnailUrl(rawImageUrl),
           addons: orderItemAddonLabels(it.order_item_options),
           // QUI-1152: the diner sees only the text a person wrote, never the
           // schedule marker (`[BOOKING:{...}]`).

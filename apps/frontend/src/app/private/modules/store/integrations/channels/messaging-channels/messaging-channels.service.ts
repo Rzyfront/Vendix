@@ -16,7 +16,7 @@ interface ApiResponse<T> {
   message?: string;
 }
 
-/** SMS and email settings under Integraciones → Canales. */
+/** SMS and email settings of Conectores. */
 @Injectable({ providedIn: 'root' })
 export class MessagingChannelsService {
   private readonly http = inject(HttpClient);

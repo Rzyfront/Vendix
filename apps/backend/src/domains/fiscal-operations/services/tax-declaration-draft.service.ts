@@ -34,6 +34,9 @@ import {
 } from '../dto/fiscal-operations.dto';
 import { FiscalAuditService } from './fiscal-audit.service';
 import { FiscalRulesService } from './fiscal-rules.service';
+import { PlatformOrgService } from '@common/services/platform-org.service';
+import { LOCKED_DECLARATION_STATUSES } from './fiscal-declaration-status.util';
+import { loadPlatformSupportDocuments } from './platform-support-documents.util';
 import {
   BLOCKED_FORMAT_NOTICE,
   EXOGENOUS_DRAFT_NOTICE,
@@ -41,6 +44,8 @@ import {
   isBlockedLegacyFormat,
 } from '../../store/exogenous/exogenous-generator.service';
 import { ExogenousLineData } from '../../store/exogenous/interfaces/exogenous.interface';
+import { UNBOOKED_REFUND_KEY } from '../../store/accounting/auto-entries/manual-refund-accounting.util';
+import { readDiscountedTaxes } from '../../store/payments/utils/returned-charge-parts.util';
 import { prorateShippingTaxRefundCents } from '../../store/shipping/utils/shipping-tax.util';
 import { resolveCiiu } from '@common/helpers/fiscal-identity.helper';
 
@@ -58,13 +63,6 @@ interface PreparedDeclarationCalculation {
   period: ReturnType<typeof resolveFiscalPeriodRange>;
   calculation: DeclarationCalculation;
 }
-
-const LOCKED_DECLARATION_STATUSES: tax_declaration_status_enum[] = [
-  'approved',
-  'submitted',
-  'accepted',
-  'paid',
-];
 
 const DEFAULT_FISCAL_JURISDICTION_KEY = 'CO-DIAN';
 
@@ -177,6 +175,7 @@ const REFUND_TAXES = {
   subtotal_refund: true,
   tax_refund: true,
   shipping_refund: true,
+  gateway_response: true,
   refund_items: { select: { tax_amount: true, order_items: { select: SALE_LINE_TAXES } } },
 } satisfies Prisma.refundsSelect;
 type RefundTaxes = Prisma.refundsGetPayload<{ select: typeof REFUND_TAXES }>;
@@ -278,6 +277,30 @@ function cancelledVatSteps(
   return { steps, out };
 }
 
+interface MixedInvoiceForExcludedBase {
+  invoice_items?: Array<{
+    iva_excluded: boolean;
+    tax_amount: unknown;
+    total_amount: unknown;
+  }>;
+}
+
+/**
+ * QUI-1208 — base EXCLUIDA dentro de una factura que además lleva impuestos: los
+ * productos que estaban marcados «Excluido de IVA» al facturar. Una línea sin
+ * impuesto que nadie marcó no se adivina.
+ */
+export function mixedInvoiceExcludedBase(
+  invoice: MixedInvoiceForExcludedBase,
+): Prisma.Decimal {
+  return (invoice.invoice_items ?? [])
+    .filter((item) => item.iva_excluded && Number(item.tax_amount) === 0)
+    .reduce(
+      (sum, item) => sum.plus(new Prisma.Decimal(String(item.total_amount))),
+      new Prisma.Decimal(0),
+    );
+}
+
 @Injectable()
 export class TaxDeclarationDraftService {
   constructor(
@@ -286,6 +309,7 @@ export class TaxDeclarationDraftService {
     private readonly exogenousGenerator: ExogenousGeneratorService,
     private readonly fiscalRules: FiscalRulesService,
     private readonly eventEmitter: EventEmitter2,
+    private readonly platformOrg: PlatformOrgService,
   ) {}
 
   /**
@@ -1199,7 +1223,18 @@ export class TaxDeclarationDraftService {
           { invoice_type: 'pos_equivalent_document' },
         ],
       },
-      include: { invoice_taxes: true, supplier: true },
+      include: {
+        invoice_taxes: true,
+        supplier: true,
+        // QUI-1208: líneas excluidas dentro de una factura con otros impuestos.
+        invoice_items: {
+          select: {
+            iva_excluded: true,
+            tax_amount: true,
+            total_amount: true,
+          },
+        },
+      },
       orderBy: { issue_date: 'asc' },
     });
 
@@ -1409,6 +1444,10 @@ export class TaxDeclarationDraftService {
       ) {
         const subtotal = this.parseFiniteMoney(invoice.subtotal_amount);
         if (subtotal) excludedBase = excludedBase.plus(subtotal.mul(direction.sign));
+      } else if (direction.line_type === 'vat_generated') {
+        excludedBase = excludedBase.plus(
+          mixedInvoiceExcludedBase(invoice).mul(direction.sign),
+        );
       }
       if (!hasUsableVatRow) continue;
       const signedTax = invoiceTax.mul(direction.sign);
@@ -1504,6 +1543,33 @@ export class TaxDeclarationDraftService {
           effect_kind: effect.effect_kind,
           qualification_id: effect.qualification_id,
           effective_date: effect.effective_date,
+        },
+      });
+    }
+
+    // QUI-1377: compras de Vendix con documento soporte. Como el de una tienda,
+    // su IVA solo es descontable cuando la DIAN lo aceptó.
+    const platformSupport = await this.platformSupportDocuments(context, period);
+    const supportWithVat = platformSupport.filter(
+      (document) => !document.tax_amount.isZero(),
+    );
+    for (const document of supportWithVat) {
+      if (!document.dian_accepted) continue;
+      deductible = deductible.plus(document.tax_amount);
+      taxableBase = taxableBase.plus(document.base_amount);
+      lines.push({
+        declaration_id: 0,
+        line_type: 'vat_deductible',
+        source_type: document.source_type,
+        source_id: document.id,
+        third_party_name: document.vendor_name,
+        third_party_tax_id: document.vendor_nit,
+        description: `${document.label} ${document.invoice_number}`,
+        base_amount: this.moneyNumber(document.base_amount),
+        tax_amount: this.moneyNumber(document.tax_amount),
+        metadata: {
+          dian_status: document.dian_status,
+          issue_date: document.issue_date,
         },
       });
     }
@@ -1665,6 +1731,61 @@ export class TaxDeclarationDraftService {
         metadata: { without_electronic_document: true, later_refund_id: refund.id },
       });
     }
+    // QUI-1397 — money given back that stayed as a discount lowered the taxes of the
+    // sale itself. Same rule: the sale keeps the VAT it had in its own period and the
+    // discount subtracts where it was given. Before the sale date, the sale was
+    // already made for less. Whatever happened to the order later counts apart.
+    const discounts = await this.prisma.refunds.findMany({
+      where: {
+        state: 'completed',
+        order_discount_amount: { gt: 0 },
+        OR: [{ order_effect_at: periodRange }, { orders: { OR: saleDateInPeriod } }],
+        orders: orderWhere,
+      },
+      select: {
+        id: true,
+        order_id: true,
+        order_effect_at: true,
+        gateway_response: true,
+        orders: {
+          select: {
+            order_number: true,
+            customer_alias: true,
+            completed_at: true,
+            placed_at: true,
+            created_at: true,
+            ...SALE_RECOGNITION,
+          },
+        },
+      },
+      orderBy: { id: 'asc' },
+    });
+    const inPeriod = (date: Date) => date >= periodRange.gte && date < periodRange.lt;
+    for (const discount of discounts) {
+      const soldAt = resolveSaleDocumentDate(discount.orders);
+      const givenAt = discount.order_effect_at;
+      if (!soldAt || !givenAt || givenAt < soldAt || wasNeverRecognized(discount.orders)) continue;
+      const soldHere = inPeriod(soldAt);
+      if (soldHere === inPeriod(givenAt)) continue;
+      const { tax, base } = this.vatOf(readDiscountedTaxes(discount.gateway_response));
+      if (tax.isZero()) continue;
+      const sign = soldHere ? 1 : -1;
+      generated = generated.plus(tax.mul(sign));
+      taxableBase = taxableBase.plus(base.mul(sign));
+      lines.push({
+        declaration_id: 0,
+        line_type: 'vat_generated',
+        source_type: soldHere ? 'order' : 'refund',
+        source_id: soldHere ? discount.order_id : discount.id,
+        third_party_name: discount.orders.customer_alias ?? undefined,
+        description: soldHere
+          ? `Venta sin documento electrónico ${discount.orders.order_number}, con descuento en otro período`
+          : `Descuento de venta sin documento electrónico ${discount.orders.order_number}`,
+        base_amount: this.moneyNumber(base.mul(sign)),
+        tax_amount: this.moneyNumber(tax.mul(sign)),
+        metadata: { without_electronic_document: true, discount_refund_id: discount.id },
+      });
+    }
     // Returning every product closes the sale as refunded even if the store kept
     // the shipping: the IVA of that part was charged and stays in its period.
     const refundedWithShipping = await this.prisma.orders.findMany({
@@ -1680,12 +1801,16 @@ export class TaxDeclarationDraftService {
         customer_alias: true,
         grand_total: true,
         ...SALE_SHIPPING,
-        refunds: { ...SALE_SHIPPING.refunds, select: { id: true, shipping_refund: true, amount: true } },
+        refunds: { ...SALE_SHIPPING.refunds, select: { id: true, shipping_refund: true, amount: true, order_discount_amount: true } },
       },
       orderBy: { id: 'asc' },
     });
     for (const order of refundedWithShipping) {
-      const returned = order.refunds.reduce((sum, row) => sum + toCents(row.amount), 0);
+      // What stayed as a discount already left `grand_total`.
+      const returned = order.refunds.reduce(
+        (sum, row) => sum + toCents(row.amount) - toCents(row.order_discount_amount),
+        0,
+      );
       const shippingReturned = order.refunds.reduce(
         (sum, row) => sum + toCents(row.shipping_refund),
         0,
@@ -1904,6 +2029,15 @@ export class TaxDeclarationDraftService {
             invoice_type: invoice.invoice_type,
             dian_status: invoice.dian_status,
           })),
+          ...supportWithVat
+            .filter((document) => !document.dian_accepted)
+            .map((document) => ({
+              code: 'DIAN_NOT_ACCEPTED',
+              vendor_support_document_id: document.id,
+              invoice_number: document.invoice_number,
+              invoice_type: 'support_document',
+              dian_status: document.dian_status,
+            })),
           ...receivedQualificationWarnings,
           { code: 'SOURCE_COVERAGE_UNKNOWN' },
           ...(undatedReceivedDocumentCount > 0
@@ -1953,6 +2087,18 @@ export class TaxDeclarationDraftService {
     ];
   }
 
+  private platformSupportDocuments(
+    context: FiscalOperationsContext,
+    period: ReturnType<typeof resolveFiscalPeriodRange>,
+  ) {
+    return loadPlatformSupportDocuments(
+      this.prisma,
+      this.platformOrg,
+      context,
+      period,
+    );
+  }
+
   private parseFiniteMoney(
     value: Prisma.Decimal | string | number | null | undefined,
   ): Prisma.Decimal | null {
@@ -2000,16 +2146,27 @@ export class TaxDeclarationDraftService {
     shipping_tax_amount: Prisma.Decimal | null;
     order_items: Array<Pick<SaleLineTaxes, 'order_item_taxes'>>;
   }): { tax: Prisma.Decimal; base: Prisma.Decimal } {
-    let tax = new Prisma.Decimal(0);
-    let base = new Prisma.Decimal(0);
-    for (const row of [
+    return this.vatOf([
       ...order.order_items.flatMap((item) => item.order_item_taxes),
       {
         tax_type: order.shipping_tax_type,
         tax_rate: order.shipping_tax_rate,
         tax_amount: order.shipping_tax_amount,
       },
-    ]) {
+    ]);
+  }
+
+  /** IVA inside some tax rows, with its base. */
+  private vatOf(
+    rows: ReadonlyArray<{
+      tax_type: string | null;
+      tax_rate: Prisma.Decimal | number | null;
+      tax_amount: Prisma.Decimal | number | null;
+    }>,
+  ): { tax: Prisma.Decimal; base: Prisma.Decimal } {
+    let tax = new Prisma.Decimal(0);
+    let base = new Prisma.Decimal(0);
+    for (const row of rows) {
       // Untyped rows mean IVA (vendix-tax-typing).
       if (row.tax_type != null && row.tax_type !== 'iva') continue;
       const amount = this.parseFiniteMoney(row.tax_amount);
@@ -2075,7 +2232,14 @@ export class TaxDeclarationDraftService {
   ): { tax: Prisma.Decimal; base: Prisma.Decimal } {
     const zero = new Prisma.Decimal(0);
     const tax = this.parseFiniteMoney(refund.tax_refund) ?? zero;
-    const base = this.parseFiniteMoney(refund.subtotal_refund) ?? zero;
+    // Money never booked as a sale (QUI-1397) is in the subtotal and is not a VAT base.
+    const unbooked = Number(
+      (refund.gateway_response as Prisma.JsonObject | null)?.[UNBOOKED_REFUND_KEY] ?? 0,
+    );
+    const base = Prisma.Decimal.max(
+      (this.parseFiniteMoney(refund.subtotal_refund) ?? zero).minus(unbooked),
+      zero,
+    );
     const lineTaxes = (line: SaleLineTaxes | null | undefined) => {
       const totals = { all: zero, vat: zero, vatBase: zero };
       for (const row of line?.order_item_taxes ?? []) {
@@ -2313,24 +2477,71 @@ export class TaxDeclarationDraftService {
       return !conceptName.includes('iva') && !conceptName.includes('ica');
     });
 
-    const withholding = filtered.reduce(
-      (sum, item) => sum + Number(item.withholding_amount || 0),
-      0,
+    // QUI-1377: lo retenido en los documentos soporte de la plataforma. Se debe
+    // aunque la DIAN no haya aceptado el documento: ya se le retuvo al proveedor.
+    const platformSupport = (
+      await this.platformSupportDocuments(context, period)
+    ).flatMap((document) =>
+      document.withholdings
+        .filter(
+          (line) =>
+            line.role === 'practiced' &&
+            line.withholding_type === targetWithholdingType,
+        )
+        .map((line) => ({ document, line })),
     );
-    const base = filtered.reduce(
-      (sum, item) => sum + Number(item.base_amount || 0),
-      0,
+
+    const supportLines = platformSupport.map(
+      ({ document, line }): Prisma.tax_declaration_linesCreateManyInput => ({
+        declaration_id: 0,
+        line_type: 'withholding_practiced',
+        source_type: document.source_type,
+        source_id: document.id,
+        third_party_name: document.vendor_name,
+        third_party_tax_id: document.vendor_nit,
+        concept_code: line.concept_code,
+        description: `${line.concept_code} - ${line.name ?? 'Retención'} · ${document.label} ${document.invoice_number}`,
+        base_amount: line.base,
+        withholding_amount: line.amount,
+        metadata: {
+          counterparty_type: 'supplier',
+          withholding_rate: line.rate,
+          issue_date: document.issue_date.toISOString().slice(0, 10),
+        },
+      }),
     );
+
+    const withholding = this.moneyNumber(
+      [
+        ...filtered.map((item) => item.withholding_amount),
+        ...platformSupport.map(({ line }) => line.amount),
+      ].reduce<Prisma.Decimal>(
+        (sum, amount) => sum.plus(amount || 0),
+        new Prisma.Decimal(0),
+      ),
+    );
+    const base = this.moneyNumber(
+      [
+        ...filtered.map((item) => item.base_amount),
+        ...platformSupport.map(({ line }) => line.base),
+      ].reduce<Prisma.Decimal>(
+        (sum, amount) => sum.plus(amount || 0),
+        new Prisma.Decimal(0),
+      ),
+    );
+    // Una nota de ajuste puede restar más de lo que se retuvo en su mes.
+    const favor = Math.max(withholding * -1, 0);
 
     return {
       totals: {
         gross_base_amount: base,
         taxable_base_amount: base,
         withholding_amount: withholding,
-        balance_due: withholding,
-        total_payable: withholding,
+        balance_due: Math.max(withholding, 0),
+        balance_favor: favor,
+        total_payable: Math.max(withholding, 0),
       },
-      lines: filtered.map((item) => {
+      lines: filtered.map<Prisma.tax_declaration_linesCreateManyInput>((item) => {
         // Retención laboral (nómina): invoice_id=null y counterparty_type=
         // 'employee'. Debe ser distinguible de las retenciones de compras en
         // la declaración (descripción y metadata propias).
@@ -2356,7 +2567,7 @@ export class TaxDeclarationDraftService {
             uvt_value_used: item.uvt_value_used,
           },
         };
-      }),
+      }).concat(supportLines),
       rules_snapshot: await this.resolveRulesSnapshot(
         context,
         type,
@@ -2365,20 +2576,41 @@ export class TaxDeclarationDraftService {
       source_snapshot: {
         withholding_calculation_count: filtered.length,
         withholding_calculation_ids: filtered.map((item) => item.id),
+        vendor_support_document_ids: [
+          ...new Set(
+            platformSupport
+              .filter(
+                ({ document }) =>
+                  document.source_type === 'vendor_support_document',
+              )
+              .map(({ document }) => document.id),
+          ),
+        ],
       },
       validation_summary: {
-        warnings: filtered
-          // Las filas laborales (nómina) no tienen proveedor por diseño:
-          // no deben generar la advertencia SUPPLIER_WITHOUT_TAX_ID.
-          .filter(
-            (item) =>
-              item.counterparty_type !== 'employee' && !item.supplier?.tax_id,
-          )
-          .map((item) => ({
-            code: 'SUPPLIER_WITHOUT_TAX_ID',
-            supplier_id: item.supplier_id,
-            supplier_name: item.supplier?.name ?? null,
-          })),
+        warnings: [
+          ...(favor > 0
+            ? [
+                {
+                  code: 'WITHHOLDING_BALANCE_IN_FAVOR',
+                  amount: favor,
+                  message: `Las notas de ajuste restan más de lo retenido en este período: quedan $${favor.toLocaleString('es-CO')} a favor. Vendix no los pasa al período siguiente: revisa con tu contador cómo descontarlos.`,
+                },
+              ]
+            : []),
+          ...filtered
+            // Las filas laborales (nómina) no tienen proveedor por diseño:
+            // no deben generar la advertencia SUPPLIER_WITHOUT_TAX_ID.
+            .filter(
+              (item) =>
+                item.counterparty_type !== 'employee' && !item.supplier?.tax_id,
+            )
+            .map((item) => ({
+              code: 'SUPPLIER_WITHOUT_TAX_ID',
+              supplier_id: item.supplier_id,
+              supplier_name: item.supplier?.name ?? null,
+            })),
+        ],
       },
     };
   }

@@ -40,6 +40,7 @@ import {
   ACCOUNTING_FILTER_LABELS,
   ENTRY_TYPE_OPTIONS,
 } from '../../../../store/accounting/components/shared/accounting-filter.labels';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 /** FT2 · RT2.1: claves del panel «Más filtros» en la URL. */
 const ADVANCED_KEYS = Object.keys(EMPTY_ADVANCED_FILTERS) as Array<keyof JournalEntryAdvancedFilters>;
@@ -299,7 +300,7 @@ export class OrgJournalEntriesComponent {
   readonly advancedFilters = signal<JournalEntryAdvancedFilters>({ ...EMPTY_ADVANCED_FILTERS });
   /** FT2 · RT2.1: tipos de documento origen (del backend, sin duplicar etiquetas). */
   private readonly sourceDocumentTypeOptions = signal<Array<{ value: string; label: string }>>([]);
-  readonly meta = signal<PageMeta>({ total: 0, page: 1, limit: 25, totalPages: 1 });
+  readonly meta = signal<PageMeta>({ total: 0, page: 1, limit: initialPageSize(25), totalPages: 1 });
   readonly createOpen = signal(false);
   /** P3-4: «Nuevo asiento» only for who may create (the API answers 403). */
   readonly canCreate = computed(() =>
@@ -495,7 +496,7 @@ export class OrgJournalEntriesComponent {
           return this.service
             .getJournalEntries({
               page: Number.isFinite(page) && page > 0 ? page : 1,
-              limit: 25,
+              limit: initialPageSize(25),
               ...(storeId ? { store_id: storeId } : {}),
               ...(search ? { search } : {}),
               ...(status ? { status } : {}),

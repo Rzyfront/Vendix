@@ -28,6 +28,7 @@ import {
   RelatedNote,
   IssueNoteResult,
   InvoiceNoteContext,
+  NoteRefundOption,
 } from '../interfaces/invoice.interface';
 
 /**
@@ -170,6 +171,13 @@ export class InvoicingService {
     return this.http.get<ApiResponse<InvoiceNoteContext>>(
       this.getApiUrl(`${id}/note-context`),
       { params: { note_type: noteType } },
+    );
+  }
+
+  /** QUI-1370: reembolsos de la venta por los que pregunta la nota crédito. */
+  getRefundOptions(id: number): Observable<ApiResponse<NoteRefundOption[]>> {
+    return this.http.get<ApiResponse<NoteRefundOption[]>>(
+      this.getApiUrl(`${id}/refund-options`),
     );
   }
 

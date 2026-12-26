@@ -17,13 +17,25 @@ import {
   ToastService,
 } from '../../../../../../../shared/components/index';
 import { CurrencyPipe } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import {
+  ListUrlConfig,
+  ListUrlStateService,
+  lastPageIfEmptied,
+} from '../../../../../../../shared/services/list-url-state.service';
 import { toWorkflowError } from '../../../utils/workflow-errors.util';
 import { CollectionView, RecordRow } from '../../interfaces/records.interfaces';
 import { RecordsApiService } from '../../services/records-api.service';
 import { formatRecordValue } from '../../utils/records-ui.util';
+import { initialPageSize } from '../../../../../../../shared/utils/panel-reading.util';
 
 /** Columns beyond reference and title (the rest is in the detail). */
 const EXTRA_COLUMNS = 3;
+
+/** Cada colección tiene su propia lista. */
+const listUrlOf = (collectionId: number): ListUrlConfig => ({
+  path: `/admin/workflows/records/collections/${collectionId}`,
+  rules: {},
+});
 
 type RecordView = RecordRow & Record<string, unknown>;
 
@@ -74,6 +86,7 @@ type RecordView = RecordRow & Record<string, unknown>;
           <app-list-search-bar
             [label]="c.name"
             placeholder="Buscar por título o referencia..."
+            [searchValue]="initialSearch()"
             (searchChange)="onSearch($event)"
             [showOptions]="false"
           />
@@ -128,18 +141,21 @@ export class RecordsListPageComponent implements OnInit {
   private readonly api = inject(RecordsApiService);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
+  private readonly listUrl = inject(ListUrlStateService);
   private readonly toast = inject(ToastService);
   private readonly dialog = inject(DialogService);
   private readonly currencyPipe = inject(CurrencyPipe);
   private readonly destroyRef = inject(DestroyRef);
 
-  readonly limit = 10;
+  readonly limit = initialPageSize(10);
   readonly collection = signal<CollectionView | null>(null);
   readonly records = signal<RecordRow[]>([]);
   readonly loading = signal(true);
   readonly loadError = signal('');
   readonly listError = signal('');
   readonly searchTerm = signal('');
+  /** Solo pinta el texto con el que se abrió; lo que se escribe llega por `searchChange`. */
+  readonly initialSearch = signal('');
   readonly page = signal(1);
   readonly totalItems = signal(0);
   readonly totalPages = computed(() => Math.ceil(this.totalItems() / this.limit) || 1);
@@ -217,6 +233,10 @@ export class RecordsListPageComponent implements OnInit {
       this.loadError.set('No se encontró la colección.');
       return;
     }
+    const { search, page } = this.listUrl.read(listUrlOf(id));
+    this.initialSearch.set(search);
+    this.searchTerm.set(search);
+    this.page.set(page);
     this.api
       .getCollection(id)
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -251,11 +271,17 @@ export class RecordsListPageComponent implements OnInit {
   onSearch(term: string): void {
     this.searchTerm.set(term ?? '');
     this.page.set(1);
-    this.load();
+    this.saveAndLoad();
   }
 
   onPageChange(page: number): void {
     this.page.set(page);
+    this.saveAndLoad();
+  }
+
+  private saveAndLoad(): void {
+    const c = this.collection();
+    if (c) this.listUrl.write(listUrlOf(c.id), { search: this.searchTerm().trim(), page: this.page(), values: {} });
     this.load();
   }
 
@@ -295,6 +321,11 @@ export class RecordsListPageComponent implements OnInit {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (res) => {
+          const last = lastPageIfEmptied(res.data?.length ?? 0, res.meta?.total, this.page(), this.limit);
+          if (last) {
+            this.onPageChange(last);
+            return;
+          }
           this.records.set(res.data ?? []);
           this.totalItems.set(res.meta?.total ?? 0);
           this.loading.set(false);

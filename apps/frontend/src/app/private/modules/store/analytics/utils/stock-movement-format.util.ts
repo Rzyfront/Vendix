@@ -1,4 +1,4 @@
-import { formatStoreDateTime } from '../../../../../shared/utils/date.util';
+import { formatPanelDateTime, formatStoreDateTime } from '../../../../../shared/utils/date.util';
 import { StockMovementReport } from '../interfaces/inventory-analytics.interface';
 
 /**
@@ -15,7 +15,7 @@ export function formatMovementDateTime(
   tz: string,
 ): string {
   if (!value) return '';
-  return formatStoreDateTime(value, tz);
+  return formatPanelDateTime(value, tz);
 }
 
 /** Raw UTC instant for the tooltip (`DD/MM/YYYY HH:mm UTC`); `''` when missing or invalid. */

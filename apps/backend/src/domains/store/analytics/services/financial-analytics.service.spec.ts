@@ -1,3 +1,4 @@
+import { FinancialAnalyticsCacheInvalidationListener } from '../listeners/financial-analytics-cache-invalidation.listener';
 import {
   CASH_SESSIONS_EXPORT_CAP,
   FinancialAnalyticsService,
@@ -22,6 +23,7 @@ type MockStorePrismaService = {
     findMany?: jest.Mock;
   };
   expenses: { aggregate: jest.Mock; findMany: jest.Mock };
+  order_return_decisions: { groupBy?: jest.Mock; findMany: jest.Mock };
   cash_register_sessions: {
     findMany: jest.Mock;
     count: jest.Mock;
@@ -62,6 +64,7 @@ describe('FinancialAnalyticsService', () => {
       order_items: { findMany: jest.fn() },
       refunds: { aggregate: jest.fn() },
       expenses: { aggregate: jest.fn(), findMany: jest.fn() },
+      order_return_decisions: { findMany: jest.fn().mockResolvedValue([]) },
       cash_register_sessions: {
         findMany: jest.fn(),
         count: jest.fn(),
@@ -504,9 +507,9 @@ describe('FinancialAnalyticsService', () => {
         .map((call: unknown[]) => sqlOf(call))
         .filter((sql: string) => /AS cogs/.test(sql));
 
-      // aggregateCogs (actual + anterior) y aggregateCashIncome (actual,
-      // anterior y acumulado).
-      expect(cogsSql.length).toBeGreaterThanOrEqual(5);
+      // aggregateCogs y aggregateCashIncome, cada uno actual + anterior. El
+      // acumulado no usa costo y no lo calcula (QUI-1396).
+      expect(cogsSql.length).toBe(4);
       for (const sql of cogsSql) {
         expect(sql).toContain(
           '(COALESCE(oi.stock_units_consumed, oi.quantity) * COALESCE(oi.cost_price, 0))',
@@ -522,7 +525,8 @@ describe('FinancialAnalyticsService', () => {
         .map((call: unknown[]) => sqlOf(call))
         .filter((sql: string) => /AS cogs|AS restocked_cogs/.test(sql));
 
-      expect(costSql.length).toBeGreaterThanOrEqual(8);
+      // Los cuatro de arriba y el costo repuesto (causación, caja y caja anterior).
+      expect(costSql.length).toBe(7);
       for (const sql of costSql) {
         expect(sql).toMatch(/oi\.cancelled_at IS NULL\)?\s+OR EXISTS \(\s+SELECT 1 FROM order_events oe/);
         expect(sql).toContain("oe.payload->>'refunded' = 'true'");
@@ -575,8 +579,8 @@ describe('FinancialAnalyticsService', () => {
 
       expect(cashSql.length).toBeGreaterThanOrEqual(1);
       for (const sql of cashSql) {
-        expect(sql).toContain('SUM(p.amount + p.withheld_amount) AS paid_in_window');
-        expect(sql).not.toMatch(/SUM\(p\.amount\) AS paid_in_window/);
+        expect(sql).toContain('p.amount + p.withheld_amount AS income');
+        expect(sql).not.toMatch(/p\.amount AS income/);
       }
     });
   });
@@ -649,6 +653,8 @@ describe('FinancialAnalyticsService', () => {
       ['el envío devuelto se sigue restando', { subtotal: 56, tax: 14, shipping: 10 }, { subtotal: 24, tax: 6, shipping: 3 }, { amount: 30, tax: 6 }, 77, 63, 14],
       // QUI-1311: la orden cancelada ya no suma venta ni envío; su reembolso completo no se resta.
       ['orden devuelta con envío y luego cancelada: queda 0', { subtotal: 0, tax: 0 }, { subtotal: 80, tax: 20, shipping: 10 }, { amount: 110, tax: 20, shipping: 10 }, 0, 0, 0],
+      // QUI-1397: venta de 100 pagada con 105 y devuelta completa; los 5 de más nunca fueron venta.
+      ['devuelta con dinero de más: queda 0, no −5', { subtotal: 80, tax: 20 }, { subtotal: 85, tax: 20 }, { amount: 5, tax: 0 }, 0, 0, 0],
     ])('%s', async (_name, order, refund, cancelled, balance, revenue, netTax) => {
       arrange(order, refund, cancelled);
 
@@ -673,8 +679,13 @@ describe('FinancialAnalyticsService', () => {
         .map((call: unknown[]) => sqlOf(call))
         .find((s: string) => /AS cancelled_amount/.test(s));
       expect(sql).toContain('oi.cancelled_at IS NOT NULL');
+      // QUI-1397: lo que quedó como descuento ya bajó el total de la orden.
+      expect(sql).toContain('COALESCE(line.amount, 0) + unsold.amount + COALESCE(r.order_discount_amount, 0)');
       expect(sql).toContain('o.store_id =');
       expect(sql).toContain('r.created_at >=');
+      // QUI-1397: lo que nunca fue venta tampoco se resta, sin pasar del subtotal devuelto.
+      expect(sql).toContain('COALESCE(line.amount, 0) + unsold.amount');
+      expect(sql).toContain('LEAST(unsold.amount, COALESCE(r.subtotal_refund, 0))');
     });
 
     it('panel: la venta cobrada conserva el impuesto y el total de la línea reembolsada', async () => {
@@ -684,7 +695,8 @@ describe('FinancialAnalyticsService', () => {
       const cash = prisma.$queryRaw.mock.calls
         .map((call: unknown[]) => sqlOf(call))
         .filter((s: string) => /paid_per_order/.test(s));
-      expect(cash.length).toBe(3);
+      // Actual y anterior.
+      expect(cash.length).toBe(2);
       for (const sql of cash) {
         expect(sql).toContain('o.grand_total + COALESCE(cr.amount, 0)');
         expect(sql).toContain('+ COALESCE(cr.tax, 0)');
@@ -764,6 +776,26 @@ describe('FinancialAnalyticsService', () => {
       expect(result.bottom_line.net_profit).toBe(0);
     });
 
+    it('QUI-1402: lo repuesto suma al costo y lo que volvió lo baja; en caja, según lo pagado', async () => {
+      mockSql(60000);
+      const sql = prisma.$queryRaw.getMockImplementation()!;
+      // Volvieron 300 y el pedido está pagado a la mitad.
+      prisma.$queryRaw.mockImplementation((...args: unknown[]) =>
+        /AS returned_cogs/.test(sqlOf(args))
+          ? Promise.resolve([{ income: 100000, cogs: 60000, returned_cogs: 150 }])
+          : /AS delivered_cost/.test(sqlOf(args))
+            ? Promise.resolve([{ delivered_cost: 900, returned_sale_cost: 300 }])
+            : sql(...args),
+      );
+
+      const result = await service.getProfitLossSummary(QUERY as any);
+
+      expect(result.costs.return_decision_cogs).toBe(600);
+      expect(result.costs.cost_of_goods_sold).toBe(600);
+      expect(result.bottom_line.net_profit).toBe(-600);
+      expect(result.cash.net_profit).toBe(-750);
+    });
+
     it('merma o sin devolución: el costo se queda (no hay reversa)', async () => {
       mockSql(0);
 
@@ -805,6 +837,109 @@ describe('FinancialAnalyticsService', () => {
           'LEAST(ri.quantity::numeric / NULLIF(oi.quantity, 0), 1)',
         );
       }
+    });
+  });
+
+  describe('getProfitLossSummary — sobrante devuelto al cliente (QUI-1360)', () => {
+    const sqlOf = (args: unknown[]): string => {
+      const [first, ...values] = args;
+      if (!Array.isArray(first)) return (first as { sql: string }).sql;
+      return Prisma.sql(
+        first as unknown as TemplateStringsArray,
+        ...(values as never[]),
+      ).sql;
+    };
+    const cashOutSql = () =>
+      prisma.$queryRaw.mock.calls
+        .map((call: unknown[]) => sqlOf(call))
+        .filter((sql: string) => /cash_out\.amount/.test(sql));
+
+    beforeEach(() => {
+      prisma.orders.aggregate.mockResolvedValue({ _sum: {}, _count: { id: 0 } });
+      prisma.refunds.aggregate.mockResolvedValue({ _sum: {} });
+      prisma.expenses.aggregate.mockResolvedValue({ _sum: { amount: 0 } });
+      // El cliente pagó 30.000 en línea, sobraban 20.000 y se le devolvieron.
+      prisma.$queryRaw.mockImplementation((...args: unknown[]) => {
+        const sql = sqlOf(args);
+        if (/paid_per_order/.test(sql)) {
+          return Promise.resolve([{ income: 30000, passthrough_tax: 0, cogs: 4000 }]);
+        }
+        if (/AS accumulated_income/.test(sql)) {
+          return Promise.resolve([{ accumulated_income: 70000 }]);
+        }
+        if (/cash_out\.amount/.test(sql)) {
+          return Promise.resolve([
+            {
+              amount: 20000, tax_refund: 0, refund_count: 1,
+              previous_amount: 5000, previous_tax_refund: 0,
+              accumulated_amount: 25000,
+            },
+          ]);
+        }
+        return Promise.resolve([]);
+      });
+    });
+
+    it('sale de la ganancia y del balance, también del acumulado', async () => {
+      const { cash } = await service.getProfitLossSummary(QUERY as any);
+
+      expect(cash.refunds).toBe(20000);
+      expect(cash.net_profit).toBe(6000);
+      expect(cash.balance).toBe(10000);
+      // Cada ventana usa lo suyo: 70.000 − 25.000 y 30.000 − 5.000.
+      expect(cash.balance_accumulated).toBe(45000);
+      expect(cash.comparison.balance).toBe(25000);
+    });
+
+    it('QUI-1396: el acumulado suma lo saldado de la tienda, sin fecha de inicio', async () => {
+      await service.getProfitLossSummary(QUERY as any);
+
+      const sqls = prisma.$queryRaw.mock.calls
+        .map((call: unknown[]) => sqlOf(call))
+        .filter((sql: string) => /AS accumulated_income/.test(sql));
+      expect(sqls).toHaveLength(1);
+      expect(sqls[0]).toContain('SUM(p.amount + p.withheld_amount)');
+      expect(sqls[0]).toContain('o.store_id = ');
+      expect(sqls[0]).toContain('COALESCE(p.paid_at, p.created_at) <= ');
+      expect(sqls[0]).not.toContain('>=');
+    });
+
+    it('se busca en los pagos de la tienda, en su fecha, y sin lo abonado a otra venta', async () => {
+      await service.getProfitLossSummary(QUERY as any);
+
+      // período actual, anterior y acumulado salen de una sola lectura
+      const sqls = cashOutSql();
+      expect(sqls).toHaveLength(1);
+      for (const sql of sqls) {
+        const surplus = sql.split('UNION ALL')[1];
+        expect(surplus).toContain("p.gateway_response -> 'surplus_resolutions'");
+        expect(surplus).toContain("sr.item ->> 'kind' = 'returned'");
+        expect(surplus).toContain('o.store_id = ');
+        expect(surplus).toContain('surplus.returned_at <= ');
+      }
+      // Solo el acumulado va sin fecha de inicio.
+      expect(sqls[0].match(/FILTER \(WHERE cash_out\.at >= /g)).toHaveLength(5);
+      expect(sqls[0]).toContain('COALESCE(SUM(cash_out.amount), 0) AS accumulated_amount');
+    });
+
+    it('lo devuelto no pagó la venta: no trae impuesto ni costo', async () => {
+      await service.getProfitLossSummary(QUERY as any);
+
+      const income = prisma.$queryRaw.mock.calls
+        .map((call: unknown[]) => sqlOf(call))
+        .filter((sql: string) => /paid_per_order/.test(sql));
+      expect(income).toHaveLength(2);
+      for (const sql of income) {
+        expect(sql).toContain('p.amount + p.withheld_amount - sp.returned AS toward_sale');
+        expect(sql).toContain('COALESCE(SUM(paid_in_window), 0) AS income');
+      }
+    });
+
+    it('al devolverlo se borra la caché de la tienda', async () => {
+      const invalidateCache = jest.fn();
+      const listener = new FinancialAnalyticsCacheInvalidationListener({ invalidateCache } as any);
+      await listener.handleSurplusResolved({ store_id: 1 } as any);
+      expect(invalidateCache).toHaveBeenCalledWith(1);
     });
   });
 
@@ -2009,6 +2144,8 @@ describe('FinancialAnalyticsService', () => {
       /** Money returned that was never a sale (QUI-1311): [current, previous]. */
       unbooked?: [number, number];
       series?: Array<{ period: string; amount: number; count: number }>;
+      /** Returns settled without a refund (QUI-1402), already grouped. */
+      withoutRefund?: unknown[];
     }) => {
       prisma.refunds.aggregate
         .mockResolvedValueOnce({
@@ -2028,6 +2165,7 @@ describe('FinancialAnalyticsService', () => {
           _count: { id: opts.previous.count },
         });
       prisma.refunds.groupBy = jest.fn().mockResolvedValue([]);
+      prisma.order_return_decisions.groupBy = jest.fn().mockResolvedValue(opts.withoutRefund ?? []);
       const revenueAgg = (subtotal: number) => ({
         _sum: {
           subtotal_amount: subtotal,
@@ -2109,6 +2247,27 @@ describe('FinancialAnalyticsService', () => {
       // avg 150 vs 100 → +50 %
       expect(result.average_refund_growth).toBe(50);
       expect(result.refunds_count_growth).toBe(100);
+    });
+
+    it('QUI-1402: lo repuesto muestra lo que asumió la tienda y no entra en lo reembolsado', async () => {
+      setupSummary({
+        current: { amount: 300, subtotal: 300, tax: 0, shipping: 0, count: 2 },
+        previous: { amount: 100, count: 1 },
+        revenue: [3000, 2000],
+        withoutRefund: [
+          { decision: 'replace', replacement_status: 'delivered', _sum: { quantity: 3, replacement_cost: 90, returned_cost: 30 } },
+          { decision: 'replace', replacement_status: 'pending', _sum: { quantity: 2, replacement_cost: 0, returned_cost: 10 } },
+          { decision: 'customer_assumes', replacement_status: null, _sum: { quantity: 1, replacement_cost: 0, returned_cost: 5 } },
+        ],
+      });
+
+      const result = await service.getRefundsSummary(QUERY as any);
+
+      expect(result.without_refund).toEqual({
+        replaced_units: 3, pending_units: 2, customer_units: 1, store_cost: 60,
+      });
+      expect(result.total_refunds).toBe(300);
+      expect(result.return_rate).toBe(10);
     });
 
     it('QUI-1311: cancelar una venta ya reembolsada no mueve la tasa ni infla los ingresos', async () => {

@@ -40,6 +40,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     route: '/admin/reports/overview/overview-summary',
     requiresDateRange: true,
     requiresFiscalPeriod: false,
+    periodMode: 'mixed',
     type: 'summary' as ReportType,
     summaryLayout: {
       fields: [
@@ -62,7 +63,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'net_profit_growth', header: 'Crec. Ganancia', type: 'percentage' },
       { key: 'taxes_growth', header: 'Crec. Impuestos', type: 'percentage' },
     ],
-    exportFilename: 'resumen-general',
+    exportFilename: 'resumen_general',
     stats: [
       { key: 'total_income', label: 'Ingresos Totales', type: 'currency', icon: 'dollar-sign' },
       { key: 'total_expenses', label: 'Gastos Totales', type: 'currency', icon: 'trending-down' },
@@ -70,6 +71,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'total_taxes', label: 'Impuestos', type: 'currency', icon: 'percent' },
     ],
     dataEndpoint: 'store/analytics/overview/summary',
+    exportEndpoint: 'store/analytics/overview/summary/export',
   },
 
   // ─── COMPRAS (5) ─────────────────────────────────────────────────────────────────
@@ -114,7 +116,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'iva_amount', header: 'Total IVA', type: 'currency', footer: 'sum' },
       { key: 'total_with_iva', header: 'Total con IVA', type: 'currency', footer: 'sum' },
     ],
-    exportFilename: 'resumen-compras',
+    exportFilename: 'resumen_compras',
     stats: [
       { key: 'total_spent', label: 'Total Compras', type: 'currency', icon: 'dollar-sign' },
       { key: 'total_orders', label: 'Ordenes', type: 'number', icon: 'file-text' },
@@ -122,7 +124,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'average_order_value', label: 'Ticket Promedio', type: 'currency', icon: 'calculator' },
     ],
     dataEndpoint: 'store/analytics/purchases/summary',
-    exportEndpoint: 'store/analytics/purchases/export',
+    exportEndpoint: 'store/analytics/purchases/summary/export',
   },
   {
     id: 'purchase-by-supplier',
@@ -141,7 +143,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'pending_orders', header: 'Pendientes', type: 'number' },
       { key: 'last_order_date', header: 'Última Orden', type: 'date' },
     ],
-    exportFilename: 'compras-por-proveedor',
+    exportFilename: 'compras_por_proveedor',
     stats: [
       { key: 'order_count', label: 'Total Ordenes', type: 'number', icon: 'file-text' },
       { key: 'total_spent', label: 'Total Comprado', type: 'currency', icon: 'dollar-sign' },
@@ -149,6 +151,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: '_count', label: 'Proveedores', type: 'number', icon: 'building-2' },
     ],
     dataEndpoint: 'store/analytics/purchases/by-supplier',
+    exportEndpoint: 'store/analytics/purchases/by-supplier/export',
   },
 
   {
@@ -199,6 +202,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     route: '/admin/reports/purchases/payable-aging',
     requiresDateRange: true,
     requiresFiscalPeriod: false,
+    periodMode: 'snapshot',
     type: 'list' as ReportType,
     serverPagination: true,
     trackKey: 'supplier_id',
@@ -263,6 +267,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     route: '/admin/reports/purchases/support-documents',
     requiresDateRange: true,
     requiresFiscalPeriod: false,
+    periodMode: 'day',
     type: 'list' as ReportType,
     trackKey: 'id',
     serverPagination: true,
@@ -315,7 +320,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'approved_reviews', header: 'Aprobadas', type: 'number' },
       { key: 'total_helpful_votes', header: 'Votos Útiles', type: 'number' },
     ],
-    exportFilename: 'resumen-resenas',
+    exportFilename: 'resumen_resenas',
     stats: [
       { key: 'average_rating', label: 'Calificación Promedio', type: 'number', icon: 'star' },
       { key: 'total_reviews', label: 'Total Reseñas', type: 'number', icon: 'message-square' },
@@ -433,7 +438,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'revenue_growth', header: 'Crecimiento', type: 'percentage' },
       { key: 'orders_growth', header: 'Crec. Ordenes', type: 'percentage' },
     ],
-    exportFilename: 'sales_summary',
+    exportFilename: 'resumen_ventas',
     stats: [
       { key: 'total_revenue', label: 'Ventas Totales', type: 'currency', icon: 'dollar-sign' },
       { key: 'total_orders', label: 'Total Pedidos', type: 'number', icon: 'shopping-cart' },
@@ -474,7 +479,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'cash_register_id', label: 'Caja', placeholder: 'Todas', optionsSource: 'cash_registers' },
       { key: 'cash_session_id', label: 'Sesión de caja', placeholder: 'Todas', optionsSource: 'cash_sessions' },
     ],
-    exportFilename: 'sales_by_product',
+    exportFilename: 'ventas_por_producto',
     stats: [
       { key: 'units_sold', label: 'Unidades Vendidas', type: 'number', icon: 'package' },
       { key: 'revenue', label: 'Ingreso Total', type: 'currency', icon: 'dollar-sign' },
@@ -482,6 +487,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'profit_margin', label: 'Margen', type: 'percentage', icon: 'percent' },
     ],
     dataEndpoint: 'store/analytics/sales/by-product',
+    exportEndpoint: 'store/analytics/sales/by-product/export',
   },
 
   {
@@ -503,7 +509,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'revenue', header: 'Total Ventas', type: 'currency', footer: 'sum' },
       { key: 'percentage_of_total', header: 'Participación', type: 'percentage' },
     ],
-    exportFilename: 'sales_by_category',
+    exportFilename: 'ventas_por_categoria',
     stats: [
       { key: 'units_sold', label: 'Unidades Vendidas', type: 'number', icon: 'package' },
       { key: 'revenue', label: 'Total Ventas', type: 'currency', icon: 'dollar-sign' },
@@ -511,6 +517,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: '_count', label: 'Categorías', type: 'number', icon: 'tags' },
     ],
     dataEndpoint: 'store/analytics/sales/by-category',
+    exportEndpoint: 'store/analytics/sales/by-category/export',
   },
 
   {
@@ -533,7 +540,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'average_order_value', header: 'Ticket Promedio', type: 'currency', footer: 'average' },
       { key: 'last_order_date', header: 'Última Compra', type: 'date' },
     ],
-    exportFilename: 'sales_by_customer',
+    exportFilename: 'ventas_por_cliente',
     stats: [
       { key: 'total_spent', label: 'Total Compras', type: 'currency', icon: 'dollar-sign' },
       { key: 'total_orders', label: 'Cantidad Ordenes', type: 'number', icon: 'shopping-cart' },
@@ -541,6 +548,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: '_count', label: 'Clientes', type: 'number', icon: 'users' },
     ],
     dataEndpoint: 'store/analytics/sales/by-customer',
+    exportEndpoint: 'store/analytics/sales/by-customer/export',
   },
 
   {
@@ -563,7 +571,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'transaction_count', header: 'Transacciones', type: 'number', footer: 'sum' },
       { key: 'percentage', header: 'Participación', type: 'percentage' },
     ],
-    exportFilename: 'sales_by_payment',
+    exportFilename: 'ventas_por_medio_de_pago',
     stats: [
       { key: 'total_amount', label: 'Monto Total', type: 'currency', icon: 'dollar-sign' },
       { key: 'transaction_count', label: 'Transacciones', type: 'number', icon: 'credit-card' },
@@ -571,6 +579,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: '_count', label: 'Métodos', type: 'number', icon: 'wallet' },
     ],
     dataEndpoint: 'store/analytics/sales/by-payment-method',
+    exportEndpoint: 'store/analytics/sales/by-payment-method/export',
   },
 
   {
@@ -786,7 +795,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'order_count', header: 'Cantidad Ordenes', type: 'number', footer: 'sum' },
       { key: 'avg_ticket', header: 'Ticket Promedio', type: 'currency', footer: 'average' },
     ],
-    exportFilename: 'sales_trends',
+    exportFilename: 'tendencias_ventas',
     stats: [
       { key: 'total_sales', label: 'Total Ventas', type: 'currency', icon: 'dollar-sign' },
       { key: 'order_count', label: 'Cantidad Ordenes', type: 'number', icon: 'shopping-cart' },
@@ -794,6 +803,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: '_count', label: 'Días con Ventas', type: 'number', icon: 'calendar' },
     ],
     dataEndpoint: 'store/analytics/sales/trends',
+    exportEndpoint: 'store/analytics/sales/trends/export',
   },
 
   {
@@ -878,6 +888,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     route: '/admin/reports/inventory/inventory-overview',
     requiresDateRange: true,
     requiresFiscalPeriod: false,
+    periodMode: 'snapshot',
     type: 'summary' as ReportType,
     summaryLayout: {
       fields: [
@@ -893,7 +904,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'low_stock_count', header: 'Bajo Stock', type: 'number' },
       { key: 'out_of_stock_count', header: 'Sin Stock', type: 'number' },
     ],
-    exportFilename: 'resumen-inventario',
+    exportFilename: 'resumen_inventario',
     stats: [
       { key: 'total_stock_value', label: 'Valor en Stock', type: 'currency', icon: 'dollar-sign' },
       { key: 'total_quantity_on_hand', label: 'Unidades en Mano', type: 'number', icon: 'layers' },
@@ -901,6 +912,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'out_of_stock_count', label: 'Sin Stock', type: 'number', icon: 'x-circle' },
     ],
     dataEndpoint: 'store/analytics/inventory/summary',
+    exportEndpoint: 'store/analytics/inventory/summary/export',
   },
   {
     id: 'inventory-stock-info',
@@ -912,6 +924,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     route: '/admin/reports/inventory/inventory-stock-info',
     requiresDateRange: true,
     requiresFiscalPeriod: false,
+    periodMode: 'snapshot',
     type: 'list' as ReportType,
     trackKey: 'product_id',
     columns: [
@@ -923,7 +936,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'cost_per_unit', header: 'Costo Unit.', type: 'currency', transform: formatStockMoneyCell },
       { key: 'total_value', header: 'Valor Total', type: 'currency', footer: 'sum', transform: formatStockMoneyCell },
     ],
-    exportFilename: 'info-stock',
+    exportFilename: 'info_stock',
     stats: [
       { key: 'total_value', label: 'Valor Total', type: 'currency', icon: 'dollar-sign' },
       { key: 'quantity_on_hand', label: 'En Mano', type: 'number', icon: 'layers' },
@@ -1082,6 +1095,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     route: '/admin/reports/inventory/inventory-valuation',
     requiresDateRange: true,
     requiresFiscalPeriod: false,
+    periodMode: 'snapshot',
     type: 'list' as ReportType,
     trackKey: 'location_id',
     columns: [
@@ -1091,7 +1105,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'total_value', header: 'Valor Total', type: 'currency', footer: 'sum' },
       { key: 'percentage_of_total', header: 'Participación', type: 'percentage' },
     ],
-    exportFilename: 'inventory_valuation',
+    exportFilename: 'valoracion_inventario',
     stats: [
       { key: 'total_quantity', label: 'Cantidad Total', type: 'number', icon: 'layers' },
       { key: 'total_value', label: 'Valor Total', type: 'currency', icon: 'dollar-sign' },
@@ -1099,6 +1113,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'total_locations', label: 'Ubicaciones', type: 'number', icon: 'map-pin' },
     ],
     dataEndpoint: 'store/analytics/inventory/valuation',
+    exportEndpoint: 'store/analytics/inventory/valuation/export',
   },
 
   {
@@ -1123,7 +1138,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'to_location', header: 'Hacia', type: 'text' },
       { key: 'reason', header: 'Razón', type: 'text' },
     ],
-    exportFilename: 'inventory_movements',
+    exportFilename: 'movimientos_inventario',
     stats: [
       { key: '_count', label: 'Total Movimientos', type: 'number', icon: 'arrow-left-right' },
       { key: 'quantity', label: 'Cantidad Total', type: 'number', icon: 'layers' },
@@ -1154,7 +1169,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'transaction_count', header: 'Transacciones', type: 'number', footer: 'sum' },
       { key: 'percentage', header: 'Participación', type: 'percentage' },
     ],
-    exportFilename: 'inventory_movement_analysis',
+    exportFilename: 'analisis_movimientos',
     stats: [
       { key: '_count', label: 'Tipos de Movimiento', type: 'number', icon: 'arrow-left-right' },
       { key: 'total_quantity', label: 'Cantidad Total', type: 'number', icon: 'layers' },
@@ -1162,6 +1177,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'percentage', label: 'Participación', type: 'percentage', icon: 'pie-chart' },
     ],
     dataEndpoint: 'store/analytics/inventory/movement-summary',
+    exportEndpoint: 'store/analytics/inventory/movement-summary/export',
   },
 
   {
@@ -1294,7 +1310,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'avg_units_per_order', header: 'Unid/Orden', type: 'number', footer: 'average' },
       { key: 'return_rate', header: 'Tasa Devolución', type: 'percentage' },
     ],
-    exportFilename: 'product_performance',
+    exportFilename: 'rendimiento_productos',
     stats: [
       { key: 'units_sold', label: 'Unidades Vendidas', type: 'number', icon: 'package' },
       { key: 'revenue', label: 'Ingreso', type: 'currency', icon: 'dollar-sign' },
@@ -1325,7 +1341,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'average_price', header: 'Precio Promedio', type: 'currency', footer: 'average' },
       { key: 'profit_margin', header: 'Margen', type: 'percentage', footer: 'average' },
     ],
-    exportFilename: 'product_top_sellers',
+    exportFilename: 'productos_mas_vendidos',
     stats: [
       { key: 'units_sold', label: 'Unidades Vendidas', type: 'number', icon: 'trophy' },
       { key: 'revenue', label: 'Ingreso Total', type: 'currency', icon: 'dollar-sign' },
@@ -1333,6 +1349,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'profit_margin', label: 'Margen', type: 'percentage', icon: 'percent' },
     ],
     dataEndpoint: 'store/analytics/products/top-sellers',
+    exportEndpoint: 'store/analytics/products/top-sellers/export',
   },
 
   {
@@ -1356,7 +1373,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'margin', header: 'Margen (%)', type: 'percentage', footer: 'average' },
       { key: 'units_sold', header: 'Unidades', type: 'number', footer: 'sum' },
     ],
-    exportFilename: 'product_profitability',
+    exportFilename: 'rentabilidad_productos',
     stats: [
       { key: 'revenue', label: 'Ingresos', type: 'currency', icon: 'dollar-sign' },
       { key: 'total_cost', label: 'Costo Total', type: 'currency', icon: 'trending-down' },
@@ -1396,7 +1413,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'value', header: 'Valor', type: 'number' },
       { key: 'change', header: 'Cambio', type: 'percentage' },
     ],
-    exportFilename: 'customer_summary',
+    exportFilename: 'resumen_clientes',
     stats: [
       { key: 'total_customers', label: 'Total Clientes', type: 'number', icon: 'users' },
       { key: 'active_customers', label: 'Clientes Activos', type: 'number', icon: 'user-check' },
@@ -1437,7 +1454,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'revenue', header: 'Ingreso', type: 'currency', footer: 'sum' },
       { key: 'revenue_percentage', header: '% ingreso', type: 'percentage' },
     ],
-    exportFilename: 'adquisicion-clientes',
+    exportFilename: 'adquisicion_clientes',
     stats: [
       { key: 'total_new_customers', label: 'Clientes nuevos', type: 'number', icon: 'user-plus' },
       { key: 'total_customers', label: 'Acumulado al cierre', type: 'number', icon: 'users' },
@@ -1445,6 +1462,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'total_revenue', label: 'Ingreso de la cohorte', type: 'currency', icon: 'dollar-sign' },
     ],
     dataEndpoint: 'store/analytics/customers/channels',
+    exportEndpoint: 'store/analytics/customers/channels/export',
   },
   {
     id: 'customer-abandoned-carts',
@@ -1471,7 +1489,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'recovery_rate', header: 'Tasa Recuperación', type: 'percentage' },
       { key: 'recovered_value', header: 'Valor Recuperado', type: 'currency' },
     ],
-    exportFilename: 'carritos-abandonados',
+    exportFilename: 'carritos_abandonados',
     stats: [
       { key: 'total_abandoned_carts', label: 'Carritos Abandonados', type: 'number', icon: 'shopping-cart' },
       { key: 'total_abandoned_value', label: 'Valor Total', type: 'currency', icon: 'dollar-sign' },
@@ -1571,6 +1589,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     route: '/admin/reports/accounting/trial-balance',
     requiresDateRange: true,
     requiresFiscalPeriod: true,
+    periodMode: 'day',
     type: 'summary' as ReportType,
     summaryLayout: {
       fields: [
@@ -1585,7 +1604,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'total_credit', header: 'Crédito', type: 'currency', footer: 'sum' },
       { key: 'balance', header: 'Saldo', type: 'currency', footer: 'sum' },
     ],
-    exportFilename: 'trial_balance',
+    exportFilename: 'balance_de_prueba',
     stats: [
       { key: 'totals_total_debit', label: 'Total Débitos', type: 'currency', icon: 'arrow-up' },
       { key: 'totals_total_credit', label: 'Total Créditos', type: 'currency', icon: 'arrow-down' },
@@ -1593,6 +1612,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'balance', label: 'Saldo Neto', type: 'currency', icon: 'scale' },
     ],
     dataEndpoint: 'store/accounting/reports/trial-balance',
+    exportEndpoint: 'store/accounting/reports/trial-balance/export',
     fullViewRoute: '/admin/accounting/reports/trial-balance',
   },
 
@@ -1607,6 +1627,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     route: '/admin/reports/accounting/balance-sheet',
     requiresDateRange: true,
     requiresFiscalPeriod: true,
+    periodMode: 'day',
     type: 'nested' as ReportType,
     trackKey: 'account_code',
     columns: [
@@ -1614,7 +1635,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'account_name', header: 'Cuenta', type: 'text' },
       { key: 'balance', header: 'Monto', type: 'currency', footer: 'sum' },
     ],
-    exportFilename: 'balance_sheet',
+    exportFilename: 'balance_general',
     stats: [
       { key: 'total_assets', label: 'Total Activos', type: 'currency', icon: 'trending-up' },
       { key: 'total_liabilities', label: 'Total Pasivos', type: 'currency', icon: 'trending-down' },
@@ -1622,6 +1643,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: '_count', label: 'Total Cuentas', type: 'number', icon: 'list' },
     ],
     dataEndpoint: 'store/accounting/reports/balance-sheet',
+    exportEndpoint: 'store/accounting/reports/balance-sheet/export',
     fullViewRoute: '/admin/accounting/reports/balance-sheet',
   },
 
@@ -1636,6 +1658,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     route: '/admin/reports/accounting/income-statement',
     requiresDateRange: true,
     requiresFiscalPeriod: true,
+    periodMode: 'day',
     type: 'nested' as ReportType,
     trackKey: 'account_code',
     columns: [
@@ -1643,7 +1666,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'account_name', header: 'Cuenta', type: 'text' },
       { key: 'balance', header: 'Monto', type: 'currency', footer: 'sum' },
     ],
-    exportFilename: 'income_statement',
+    exportFilename: 'estado_de_resultados',
     stats: [
       { key: 'total_revenue', label: 'Ingresos', type: 'currency', icon: 'trending-up' },
       { key: 'total_costs', label: 'Costos', type: 'currency', icon: 'trending-down' },
@@ -1651,6 +1674,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: '_count', label: 'Total Cuentas', type: 'number', icon: 'list' },
     ],
     dataEndpoint: 'store/accounting/reports/income-statement',
+    exportEndpoint: 'store/accounting/reports/income-statement/export',
     fullViewRoute: '/admin/accounting/reports/income-statement',
   },
 
@@ -1665,6 +1689,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     route: '/admin/reports/accounting/general-ledger',
     requiresDateRange: true,
     requiresFiscalPeriod: true,
+    periodMode: 'day',
     type: 'list' as ReportType,
     trackKey: 'entry_number',
     columns: [
@@ -1675,7 +1700,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'credit_amount', header: 'Crédito', type: 'currency', footer: 'sum' },
       { key: 'running_balance', header: 'Saldo', type: 'currency' },
     ],
-    exportFilename: 'general_ledger',
+    exportFilename: 'libro_mayor',
     stats: [
       { key: 'debit_amount', label: 'Total Débitos', type: 'currency', icon: 'arrow-up' },
       { key: 'credit_amount', label: 'Total Créditos', type: 'currency', icon: 'arrow-down' },
@@ -1683,6 +1708,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'running_balance', label: 'Saldo', type: 'currency', icon: 'scale' },
     ],
     dataEndpoint: 'store/accounting/reports/general-ledger',
+    exportEndpoint: 'store/accounting/reports/general-ledger/export',
     fullViewRoute: '/admin/accounting/reports/general-ledger',
   },
 
@@ -1699,6 +1725,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     route: '/admin/reports/accounting/subsidiary-ledger',
     requiresDateRange: true,
     requiresFiscalPeriod: false,
+    periodMode: 'day',
     type: 'list' as ReportType,
     trackKey: 'entry_number',
     columns: [
@@ -1712,8 +1739,9 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'credit_amount', header: 'Crédito', type: 'currency', footer: 'sum' },
       { key: 'running_balance', header: 'Saldo', type: 'currency' },
     ],
-    exportFilename: 'subsidiary_ledger',
+    exportFilename: 'libro_auxiliar',
     dataEndpoint: 'store/accounting/reports/auxiliary-ledger',
+    exportEndpoint: 'store/accounting/reports/auxiliary-ledger/export',
     // Sin cuenta ni tercero el endpoint responde 400: solo lo consulta su pantalla.
     ownScreen: true,
     fullViewRoute: '/admin/accounting/reports/subsidiary-ledger',
@@ -1748,7 +1776,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'total_tax', header: 'Impuesto Registrado', type: 'currency', footer: 'sum' },
       { key: 'tax_rate', header: 'Tasa', type: 'percentage', transform: formatPercentFromFraction },
     ],
-    exportFilename: 'tax_summary',
+    exportFilename: 'resumen_impuestos',
     stats: [
       { key: 'total_tax_collected', label: 'Impuestos Registrados', type: 'currency', icon: 'dollar-sign' },
       { key: 'total_tax_refunded', label: 'Impuestos Reembolsados', type: 'currency', icon: 'rotate-ccw' },
@@ -1787,6 +1815,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'shipping_refunds', label: 'Envíos', type: 'currency', icon: 'truck' },
     ],
     dataEndpoint: 'store/analytics/financial/refunds',
+    exportEndpoint: 'store/analytics/financial/refunds/export',
   },
 
   {
@@ -1862,6 +1891,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     route: '/admin/reports/financial/expenses-summary',
     requiresDateRange: true,
     requiresFiscalPeriod: false,
+    periodMode: 'day',
     type: 'list' as ReportType,
     trackKey: 'category_name',
     columns: [
@@ -1893,6 +1923,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     route: '/admin/reports/financial/profit-loss',
     requiresDateRange: true,
     requiresFiscalPeriod: false,
+    periodMode: 'mixed',
     type: 'nested' as ReportType,
     trackKey: 'account_code',
     columns: [
@@ -1900,7 +1931,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'amount', header: 'Monto', type: 'currency', footer: 'sum' },
       { key: 'percentage', header: 'Porcentaje', type: 'percentage' },
     ],
-    exportFilename: 'profit_loss',
+    exportFilename: 'perdidas_y_ganancias',
     stats: [
       { key: 'gross_revenue', label: 'Ingresos Brutos', type: 'currency', icon: 'trending-up' },
       { key: 'cogs', label: 'Costo Mercancía', type: 'currency', icon: 'trending-down' },
@@ -1908,7 +1939,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'net_margin', label: 'Margen Neto', type: 'percentage', icon: 'percent' },
     ],
     dataEndpoint: 'store/analytics/financial/profit-loss',
-    exportEndpoint: 'store/analytics/financial/export',
+    exportEndpoint: 'store/analytics/financial/profit-loss/export',
   },
 
   // ─── NÓMINA (3) ───────────────────────────────────────────────────────────────
@@ -1924,6 +1955,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     route: '/admin/reports/payroll/payroll-summary',
     requiresDateRange: true,
     requiresFiscalPeriod: false,
+    periodMode: 'day',
     type: 'list' as ReportType,
     trackKey: 'payroll_number',
     columns: [
@@ -1938,7 +1970,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'employer_costs', header: 'Costos Patronales', type: 'currency', footer: 'sum' },
       { key: 'net_pay', header: 'Neto', type: 'currency', footer: 'sum' },
     ],
-    exportFilename: 'resumen-nomina',
+    exportFilename: 'resumen_nomina',
     stats: [
       { key: 'total_earnings', label: 'Total Devengado', type: 'currency', icon: 'banknote' },
       { key: 'total_deductions', label: 'Total Deducciones', type: 'currency', icon: 'trending-down' },
@@ -1969,6 +2001,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     route: '/admin/reports/payroll/payroll-by-employee',
     requiresDateRange: true,
     requiresFiscalPeriod: false,
+    periodMode: 'day',
     type: 'list' as ReportType,
     trackKey: 'employee_name',
     columns: [
@@ -1982,7 +2015,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'deductions', header: 'Deducciones', type: 'currency', footer: 'sum' },
       { key: 'net_pay', header: 'Neto', type: 'currency', footer: 'sum' },
     ],
-    exportFilename: 'nomina-por-empleado',
+    exportFilename: 'nomina_por_empleado',
     stats: [
       { key: 'earnings', label: 'Total Devengado', type: 'currency', icon: 'banknote' },
       { key: 'deductions', label: 'Total Deducciones', type: 'currency', icon: 'trending-down' },
@@ -2006,6 +2039,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     route: '/admin/reports/payroll/payroll-provisions',
     requiresDateRange: true,
     requiresFiscalPeriod: false,
+    periodMode: 'day',
     type: 'list' as ReportType,
     trackKey: 'employee_name',
     columns: [
@@ -2017,7 +2051,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'vacation', header: 'Vacaciones', type: 'currency', footer: 'sum' },
       { key: 'total_provisions', header: 'Total Provisiones', type: 'currency', footer: 'sum' },
     ],
-    exportFilename: 'provisiones-laborales',
+    exportFilename: 'provisiones_laborales',
     stats: [
       { key: 'severance', label: 'Cesantías', type: 'currency', icon: 'piggy-bank' },
       { key: 'bonus', label: 'Prima', type: 'currency', icon: 'coins' },
@@ -2123,6 +2157,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     route: '/admin/reports/dispatch/dispatch-vehiculos',
     requiresDateRange: true,
     requiresFiscalPeriod: false,
+    periodMode: 'snapshot',
     type: 'list' as ReportType,
     trackKey: 'plate',
     columns: [
@@ -2274,7 +2309,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     requiresDateRange: false,
     requiresFiscalPeriod: false,
     columns: [],
-    exportFilename: 'cierre-del-dia',
+    exportFilename: 'cierre_del_dia',
     dataEndpoint: 'store/hospitality/night-audit',
   },
   {
@@ -2289,7 +2324,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     requiresDateRange: true,
     requiresFiscalPeriod: false,
     columns: [],
-    exportFilename: 'indicadores-hotel',
+    exportFilename: 'indicadores_hotel',
     dataEndpoint: 'store/hospitality/reports/performance',
   },
   {
@@ -2304,7 +2339,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     requiresDateRange: false,
     requiresFiscalPeriod: false,
     columns: [],
-    exportFilename: 'ritmo-de-reservas',
+    exportFilename: 'ritmo_de_reservas',
     dataEndpoint: 'store/hospitality/reports/pickup',
   },
   {
@@ -2319,7 +2354,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     requiresDateRange: true,
     requiresFiscalPeriod: false,
     columns: [],
-    exportFilename: 'cancelaciones-hotel',
+    exportFilename: 'cancelaciones_hotel',
     dataEndpoint: 'store/hospitality/reports/cancellations',
   },
   {

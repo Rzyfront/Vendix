@@ -1,6 +1,7 @@
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { of } from 'rxjs';
+import { VexTurnActivityService } from '../../../../../core/services/vex-turn-activity.service';
 import { VexChatStore } from './vex-chat.store';
 import { VexApiService } from '../services/vex-api.service';
 import { VexiApiService } from '../../../../../core/services/vexi-api.service';
@@ -30,6 +31,18 @@ describe('B4/M3 Vex plan store and own cards', () => {
       providers: [
         VexChatStore,
         { provide: VexApiService, useValue: api },
+        {
+          provide: VexTurnActivityService,
+          useValue: {
+            start: () => undefined,
+            stop: () => undefined,
+            setOpen: () => undefined,
+            watch: () => undefined,
+            markSeen: () => undefined,
+            statusOf: () => null,
+            stopTurn: () => Promise.resolve(),
+          },
+        },
         { provide: VexiApiService, useValue: {} },
         { provide: VexiVoicePipelineService, useValue: {} },
         {

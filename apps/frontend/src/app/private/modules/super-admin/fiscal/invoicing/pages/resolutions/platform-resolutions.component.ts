@@ -404,14 +404,20 @@ export class PlatformResolutionsComponent implements OnInit, OnDestroy {
 
   /** Abre el alta con el tipo indicado (CTA «Crear serie» de la tarjeta). */
   onCreateSeries(type: FiscalDocumentType): void {
-    if (type !== 'credit_note' && type !== 'debit_note') return;
+    if (!this.isNoteDocType(type)) return;
     this.openModal();
     this.form.controls.document_type.setValue(type);
     this.formInvalid.set(this.form.invalid);
   }
 
-  private isNoteDocType(type: string | null | undefined): boolean {
-    return type === 'credit_note' || type === 'debit_note';
+  private isNoteDocType(
+    type: string | null | undefined,
+  ): type is 'credit_note' | 'debit_note' | 'support_adjustment_note' {
+    return (
+      type === 'credit_note' ||
+      type === 'debit_note' ||
+      type === 'support_adjustment_note'
+    );
   }
 
   private setRangoFinalMin(min: number): void {
@@ -447,7 +453,10 @@ export class PlatformResolutionsComponent implements OnInit, OnDestroy {
     const end = new Date(now);
     end.setFullYear(now.getFullYear() + INTERNAL_SERIES_FORM_VALIDITY_YEARS);
     const seed = {
-      prefix: requirementsFor(type as FiscalDocumentType).internal_series_prefix ?? '',
+      // El prefijo de la plataforma admite 4 caracteres (NASVS → NASV).
+      prefix: (
+        requirementsFor(type as FiscalDocumentType).internal_series_prefix ?? ''
+      ).slice(0, 4),
       range_from: 1,
       range_to: INTERNAL_SERIES_INITIAL_RANGE,
       valid_from: toLocalDateString(now),

@@ -322,6 +322,17 @@
         </span>
       </app-tooltip>
     }
+    @if (flow.external_recipients) {
+      <app-tooltip [content]="externalRecipientsTooltip" position="top" color="default">
+        <span
+          aria-hidden="true"
+          class="inline-flex h-6 w-6 items-center justify-center rounded-md"
+          [class]="flow.enabled ? 'bg-primary-50 text-primary' : 'text-text-secondary opacity-40'"
+        >
+          <app-icon name="send" [size]="13" />
+        </span>
+      </app-tooltip>
+    }
     @if (flow.lock) {
       <app-tooltip [content]="flow.lock.reason" position="left" color="default">
         <span

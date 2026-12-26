@@ -206,6 +206,7 @@ export class ApiV1SupportDocumentsService {
     const raw = (body ?? {}) as Record<string, unknown>;
     const { core, supplier } = await this.parseSupportDocument(raw);
     if (principal.environment === 'test') {
+      this.testMode.assertSupportDocumentRules(core);
       const document = this.testMode.supportDocument(principal, key, body, core, supplier);
       await this.webhookEvents?.publishSimulation(principal.store_id, document);
       return {

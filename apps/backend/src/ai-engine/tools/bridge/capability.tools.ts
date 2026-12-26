@@ -4,6 +4,7 @@ import {
   pageParameters,
 } from '../discovery-pagination';
 import { RegisteredTool } from '../interfaces/tool.interface';
+import { givenArg } from '../tool-args.validator';
 import {
   Capability,
   CapabilityRegistryService,
@@ -61,6 +62,14 @@ function summaryFields<T extends Capability>(
 /** Past this, one answer crowds the conversation out of the window. */
 const MAX_CAPABILITIES_PER_ANSWER = 60;
 
+const CAPABILITY_ACTIONS = [
+  'consultar',
+  'registrar',
+  'modificar',
+  'reemplazar',
+  'archivar',
+] as const;
+
 /**
  * The map of what this person can do, in business language.
  *
@@ -89,7 +98,7 @@ export function createCapabilityTools({
       domain: 'capabilities',
       readOnly: true,
       description:
-        'Tu mapa de lo que ESTA persona puede hacer en la aplicación, agrupado por área del negocio. Empieza aquí cuando te pregunten "¿qué puedes hacer?" o cuando no sepas si algo está a tu alcance: se deriva de los permisos reales del usuario, así que lo que aparece acá lo puedes hacer y lo que no aparece no. Llámala sin parámetros para ver las áreas; con `domain` para ver los procesos concretos de una, con los campos exactos que pide cada uno. Para dudas de dónde vive algo en pantalla, combínala con ui_explain_module.',
+        'Muestra lo que esta persona puede hacer en la aplicación, por área del negocio, y con action el detalle de un proceso. Úsala para «¿qué puedes hacer?», cuando no sepas si algo está a tu alcance y, con domain y action, antes de proponer un cambio que no hayas hecho en esta conversación, para no pedir datos de más ni omitir uno. No la uses para explicar dónde está algo en pantalla (combínala con ui_explain_module) ni para ejecutar el cambio (write_endpoint). No tiene requisitos. Sale de los permisos reales de la persona, así que lo que aparece lo puedes hacer y lo que no aparece no. Devuelve, sin domain, las áreas; con domain, los procesos, sus campos y las herramientas de esa área; con action, qué datos pide, cuáles son obligatorios, qué valores aceptan, si necesita adjunto y si no se puede deshacer; por páginas con cursor.',
       parameters: {
         type: 'object',
         properties: {
@@ -98,6 +107,12 @@ export function createCapabilityTools({
             type: 'string',
             description:
               'Área del negocio a detallar, como "expenses", "purchase-orders", "payroll", "tables", "memberships". Omítela para ver la lista completa de áreas.',
+          },
+          action: {
+            type: 'string',
+            enum: [...CAPABILITY_ACTIONS],
+            description:
+              'Con domain: detalla los procesos de esa acción antes de proponerla.',
           },
         },
         required: [],
@@ -228,8 +243,12 @@ export function createCapabilityTools({
       version: '1',
       domain: 'capabilities',
       readOnly: true,
+      mergedInto: {
+        tool: 'list_capabilities',
+        when: (args) => givenArg(args.action),
+      },
       description:
-        'Detalla un proceso concreto antes de ejecutarlo: qué hace, qué datos pide, cuáles son obligatorios, qué valores acepta cada campo, si necesita un documento adjunto y si su efecto es irreversible. Úsala antes de proponer un cambio que no hayas hecho antes en esta conversación, para no pedirle a la persona un dato que no hace falta ni omitir uno que sí.',
+        'Detalla un proceso antes de ejecutarlo: qué hace, qué datos pide, cuáles son obligatorios, qué valores acepta cada uno, si necesita un adjunto y si no se puede deshacer. Úsala antes de proponer un cambio que no hayas hecho en esta conversación, para no pedir datos de más ni omitir uno. No la uses para ver qué áreas hay (list_capabilities) ni para ejecutar el cambio (write_endpoint). Requiere el área tal como la devuelve list_capabilities. Devuelve los procesos de esa acción por páginas con cursor.',
       parameters: {
         type: 'object',
         properties: {
@@ -241,13 +260,7 @@ export function createCapabilityTools({
           },
           action: {
             type: 'string',
-            enum: [
-              'consultar',
-              'registrar',
-              'modificar',
-              'reemplazar',
-              'archivar',
-            ],
+            enum: [...CAPABILITY_ACTIONS],
             description: 'Qué quieres hacer.',
           },
         },
@@ -273,8 +286,9 @@ export function createCapabilityTools({
               total: page.total,
               has_more: page.has_more,
               cursor: page.cursor,
-              next_step:
-                'Verifica existencia y contrato/preflight del dominio; cada escritura necesita su aprobación.',
+              next_step: page.total
+                ? 'Verifica que el registro exista (o que no exista ya, si vas a crearlo); cada cambio necesita su aprobación.'
+                : 'No hay procesos de esa acción en esa área para esta persona: revisa los nombres de área con list_capabilities sin domain.',
             });
           } catch (error) {
             return discoveryError(error);

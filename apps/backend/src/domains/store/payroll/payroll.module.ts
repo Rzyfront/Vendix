@@ -18,6 +18,7 @@ import { PayrollReportsExportService } from '../reports/payroll/payroll-reports-
 import { PayrollReportsService } from '../reports/payroll/payroll-reports.service';
 import { ResponseModule } from '../../../common/responses/response.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
+import { AuthModule } from '../../auth/auth.module';
 import { S3Module } from '../../../common/services/s3.module';
 import { PayrollProviderModule } from './providers/payroll-provider.module';
 import { EmployeesController } from './employees/employees.controller';
@@ -48,6 +49,7 @@ import { PilaReportService } from './pila/pila-report.service';
 import { BANK_BATCH_BUILDER_REGISTRY } from './bank-export/interfaces/bank-batch-builder.interface';
 import { BancolombiaBatchBuilder } from './bank-export/builders/bancolombia-batch.builder';
 import { DaviviendaBatchBuilder } from './bank-export/builders/davivienda-batch.builder';
+import { createSettlementListTools } from '../../../ai-engine/tools/domains/store-lists-read.tools';
 
 @Module({
   imports: [
@@ -60,6 +62,8 @@ import { DaviviendaBatchBuilder } from './bank-export/builders/davivienda-batch.
     // payroll reports. Neither module imports this one: no DI cycle.
     StorePayrollSettingsModule,
     ReportsModule,
+    // Access link of the accounts created by the employee import.
+    AuthModule,
   ],
   controllers: [
     EmployeesController,
@@ -198,6 +202,11 @@ export class PayrollModule implements OnModuleInit {
         payrollReports: this.payrollReports,
         payrollReportsExport: this.payrollReportsExport,
         s3: this.s3,
+      }),
+    );
+    this.toolRegistry.registerMany(
+      createSettlementListTools({
+        settlementsService: this.settlementsService,
       }),
     );
   }

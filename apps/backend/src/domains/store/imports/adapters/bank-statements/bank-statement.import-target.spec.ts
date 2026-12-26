@@ -276,14 +276,28 @@ describeTwoStores('BankStatementImportTarget · carga y deshacer sobre Postgres'
   /** Services over the harness tx; `scope` is the organization's fiscal scope. */
   const services = (h: TwoStoreHarness, scope: 'STORE' | 'ORGANIZATION' = 'STORE') => {
     const accounts = new BankAccountsService(h.tx as never, { getFiscalScope: async () => scope } as never);
-    const transactions = new BankTransactionsService(h.tx as never, accounts, bankStatementParserFactory());
+    // develop (QUI-1330): the per-store switch and the statements service;
+    // the importer's insert path never reaches them.
+    const transactions = new BankTransactionsService(
+      h.tx as never,
+      accounts,
+      bankStatementParserFactory(),
+      forbidden('bank reconciliation access'),
+      forbidden('bank statements service'),
+    );
     return { accounts, transactions };
   };
 
   const target = (h: TwoStoreHarness, scope: 'STORE' | 'ORGANIZATION' = 'STORE') => {
     const { accounts } = services(h, scope);
     // In the tx path the writer never uses its scoped client.
-    const transactions = new BankTransactionsService(forbidden('scoped prisma of the writer'), accounts, bankStatementParserFactory());
+    const transactions = new BankTransactionsService(
+      forbidden('scoped prisma of the writer'),
+      accounts,
+      bankStatementParserFactory(),
+      forbidden('bank reconciliation access'),
+      forbidden('bank statements service'),
+    );
     return new BankStatementImportTarget({ withoutScope: () => h.tx } as never, transactions, accounts);
   };
 

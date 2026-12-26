@@ -10,6 +10,8 @@ Una Response Headers Policy (`vendix-security-headers`, definida en `security-he
 | `X-Content-Type-Options` | `nosniff` |
 | `Referrer-Policy` | `strict-origin-when-cross-origin` |
 
+**Dominio de imágenes:** es otra distribución, con su propia política (`images/headers-policy.json`, `vendix-public-images`). `apply-security-headers.sh` no la toca. Se instala y se revierte con `images/README.md`.
+
 Todas con `Override: true`, para que no dependan de lo que devuelva S3. No cambia la app, el DNS, los certificados ni S3.
 
 ## Qué queda fuera y por qué

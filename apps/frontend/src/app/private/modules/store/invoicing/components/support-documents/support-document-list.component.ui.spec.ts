@@ -24,8 +24,8 @@ describe('support document list UI source guards', () => {
     expect(template).toContain('[filterValues]="filterValues()"');
     expect(source).toContain("key: 'status'");
     expect(source).toContain("key: 'invoice_type'");
-    expect(source).toContain("key: 'date_from', label: 'Desde', type: 'date'");
-    expect(source).toContain("key: 'date_to', label: 'Hasta', type: 'date'");
+    expect(source).toContain("startKey: 'date_from'");
+    expect(source).toContain("endKey: 'date_to'");
     expect(source).toContain("action: 'create'");
     expect(source).toContain("action: 'refresh'");
   });

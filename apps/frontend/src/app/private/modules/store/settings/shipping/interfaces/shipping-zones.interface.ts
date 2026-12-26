@@ -46,6 +46,9 @@ export interface ShippingRateMethod {
   name: string;
   type: string;
   logo_url?: string;
+  /** Solo en `with-rates`. */
+  is_active?: boolean;
+  is_system?: boolean;
 }
 
 /**
@@ -101,6 +104,11 @@ export interface ShippingRate {
 
   created_at?: string;
   updated_at?: string;
+}
+
+/** Zona con las tarifas de TODOS los métodos (`GET shipping-zones/with-rates`). */
+export interface ShippingZoneWithRates extends ShippingZone {
+  shipping_rates: ShippingRate[];
 }
 
 // ===== STATISTICS =====
@@ -180,7 +188,8 @@ export interface ShippingRateTaxOptions {
 
 export interface CreateZoneDto {
   name: string;
-  display_name?: string;
+  /** null = quitar el nombre para mostrar (en edición). */
+  display_name?: string | null;
   countries: string[];
   regions?: string[];
   cities?: string[];
@@ -208,6 +217,5 @@ export interface CreateRateDto {
   tax_is_inclusive?: boolean;
 }
 
-export interface UpdateRateDto extends Partial<
-  Omit<CreateRateDto, 'shipping_zone_id'>
-> {}
+/** `shipping_zone_id` distinto al actual mueve la tarifa a esa zona. */
+export interface UpdateRateDto extends Partial<CreateRateDto> {}

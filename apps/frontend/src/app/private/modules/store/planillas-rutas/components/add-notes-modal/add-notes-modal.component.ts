@@ -7,10 +7,13 @@ import {
   input,
   output,
   signal,
+  viewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Subscription } from 'rxjs';
+import { RouteSerialsComponent } from '../route-serials/route-serials.component';
+import { ConfirmDispatchNoteItemSerialsDto } from '../../../dispatch-notes/interfaces/dispatch-note.interface';
 import { PlanillasRutasService } from '../../services/planillas-rutas.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { ModalComponent } from '../../../../../../shared/components/modal/modal.component';
@@ -81,6 +84,7 @@ interface AvailableNote {
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     FormsModule,
+    RouteSerialsComponent,
     ModalComponent,
     IconComponent,
     InputsearchComponent,
@@ -461,9 +465,11 @@ interface AvailableNote {
         </app-button>
       </div>
     </app-modal>
+    <app-route-serials></app-route-serials>
   `,
 })
 export class AddNotesModalComponent {
+  private readonly serials = viewChild(RouteSerialsComponent);
   private readonly service = inject(PlanillasRutasService);
   private readonly toast = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
@@ -690,13 +696,7 @@ export class AddNotesModalComponent {
             this.fetchNotesPage(lastPage);
             return;
           }
-          if (notes.length > 0) {
-            this.knownNotes.update((prev) => {
-              const next = new Map(prev);
-              for (const n of notes) next.set(n.id, n);
-              return next;
-            });
-          }
+          this.rememberNotes(notes);
           this.availableNotes.set(notes);
           this.notesTotal.set(total);
           this.notesPage.set(page);
@@ -718,6 +718,15 @@ export class AddNotesModalComponent {
           this.loadingNotes.set(false);
         },
       });
+  }
+
+  private rememberNotes(notes: AvailableNote[]): void {
+    if (notes.length === 0) return;
+    this.knownNotes.update((prev) => {
+      const next = new Map(prev);
+      for (const n of notes) next.set(n.id, n);
+      return next;
+    });
   }
 
   /**
@@ -829,13 +838,14 @@ export class AddNotesModalComponent {
   }
 
   /** Modo A: agrega las remisiones ya seleccionadas como paradas (addStops). */
-  private confirmFromNotes(): void {
+  private confirmFromNotes(item_serials?: ConfirmDispatchNoteItemSerialsDto[]): void {
     const ids = this.selectedIds();
     if (ids.length === 0) return;
     this.submitting.set(true);
     this.service
       .addStops(this.routeId(), {
         stops: ids.map((id) => ({ dispatch_note_id: id })),
+        ...(item_serials ? { item_serials } : {}),
       })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -845,6 +855,7 @@ export class AddNotesModalComponent {
         },
         error: (e) => {
           this.submitting.set(false);
+          if (this.serials()?.ask(e, (s) => this.confirmFromNotes(s))) return;
           this.toast.error(e?.message || 'No se pudieron agregar las remisiones');
         },
       });
@@ -906,23 +917,7 @@ export class AddNotesModalComponent {
             return;
           }
 
-          this.service
-            .addStops(this.routeId(), {
-              stops: created.map((c) => ({ dispatch_note_id: c.dispatch_note_id })),
-            })
-            .pipe(takeUntilDestroyed(this.destroyRef))
-            .subscribe({
-              next: () => {
-                this.submitting.set(false);
-                this.added.emit();
-              },
-              error: (e) => {
-                this.submitting.set(false);
-                this.toast.error(
-                  e?.message || 'No se pudieron agregar las remisiones a la ruta',
-                );
-              },
-            });
+          this.addCreated(created.map((c) => c.dispatch_note_id));
         },
         error: (e) => {
           this.submitting.set(false);
@@ -932,5 +927,62 @@ export class AddNotesModalComponent {
           );
         },
       });
+  }
+
+  /** Modo B, segundo paso: lo creado entra a la ruta. */
+  private addCreated(
+    ids: number[],
+    item_serials?: ConfirmDispatchNoteItemSerialsDto[],
+  ): void {
+    this.submitting.set(true);
+    this.service
+      .addStops(this.routeId(), {
+        stops: ids.map((id) => ({ dispatch_note_id: id })),
+        ...(item_serials ? { item_serials } : {}),
+      })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.submitting.set(false);
+          this.added.emit();
+        },
+        error: (e) => {
+          this.submitting.set(false);
+          const asked = this.serials()?.ask(
+            e,
+            (s) => this.addCreated(ids, s),
+            () => this.keepCreated(ids),
+          );
+          if (asked) return;
+          this.toast.error(e?.message || 'No se pudieron agregar las remisiones a la ruta');
+          this.keepCreated(ids);
+        },
+      });
+  }
+
+  /**
+   * Las remisiones ya existen pero no entraron a la ruta: quedan elegidas en
+   * «Remisiones existentes», para no volver a crearlas sobre las mismas órdenes.
+   */
+  private keepCreated(ids: number[]): void {
+    this.selectedOrderIds.set([]);
+    this.ordersPicker.reload();
+    this.selectedIds.set(ids);
+    this.noteSearch.set('');
+    this.setMode('notes');
+    this.loadAvailableNotes();
+    // Pueden ser más que una página: se piden por id para mostrarlas elegidas.
+    this.service
+      .listAvailableDispatchNotes({ ids, page: 1, limit: ids.length })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res) => this.rememberNotes((res?.data ?? []) as AvailableNote[]),
+        error: () => undefined, // La lista de arriba ya muestra su propio error.
+      });
+    this.toast.info(
+      ids.length === 1
+        ? 'La remisión se creó, pero no entró a la ruta. Quedó elegida en «Remisiones existentes».'
+        : `Las ${ids.length} remisiones se crearon, pero no entraron a la ruta. Quedaron elegidas en «Remisiones existentes».`,
+    );
   }
 }

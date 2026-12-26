@@ -24,11 +24,11 @@ import {
   ResponsiveDataViewComponent,
   StatsComponent,
   TableColumn,
-  ToastService,
   TooltipComponent,
   SpinnerComponent,
 } from '../../../../../../../shared/components/index';
-import { ReportExportService } from '../../../../reports/services/report-export.service';
+import { ReportDownloadService } from '../../../../../../../shared/services/report-download.service';
+import { ExportButtonComponent } from '../../../../analytics/components/export-button/export-button.component';
 import { hospitalityChartColors } from '../../../shared/chart-theme';
 import { HospitalityLoadErrorComponent } from '../../../shared/load-error.component';
 import { LodgingPickupReport } from '../../interfaces/pickup.interface';
@@ -115,6 +115,7 @@ function matches(term: string, ...values: (string | null | undefined)[]): boolea
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    ExportButtonComponent,
     SpinnerComponent,
     FormsModule,
     StatsComponent,
@@ -204,6 +205,7 @@ function matches(term: string, ...values: (string | null | undefined)[]): boolea
               />
               <app-options-dropdown
                 class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
+                [adaptive]="true"
                 [filters]="filterConfigs"
                 [filterValues]="filterValues()"
                 [actions]="dropdownActions()"
@@ -212,6 +214,7 @@ function matches(term: string, ...values: (string | null | undefined)[]): boolea
                 (clearAllFilters)="onFilterChange({})"
                 (actionClick)="onActionClick($event)"
               />
+              <vendix-export-button [loading]="exporting()" [disabled]="!report()" (export)="export()" />
             </div>
           </div>
         </div>
@@ -271,8 +274,7 @@ function matches(term: string, ...values: (string | null | undefined)[]): boolea
 })
 export class HospitalityPickupPageComponent implements OnInit {
   private readonly reservationsService = inject(LodgingReservationsService);
-  private readonly exportService = inject(ReportExportService);
-  private readonly toastService = inject(ToastService);
+  private readonly downloads = inject(ReportDownloadService);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly metrics = METRICS;
@@ -303,13 +305,6 @@ export class HospitalityPickupPageComponent implements OnInit {
   ];
 
   readonly dropdownActions = computed<DropdownAction[]>(() => [
-    {
-      label: this.exporting() ? 'Exportando...' : 'Exportar a Excel',
-      icon: 'download',
-      action: 'export',
-      variant: 'outline',
-      disabled: this.exporting() || !this.report(),
-    },
     { label: 'Actualizar', icon: 'refresh-cw', action: 'refresh', variant: 'outline' },
   ]);
 
@@ -435,7 +430,6 @@ export class HospitalityPickupPageComponent implements OnInit {
 
   onActionClick(action: string): void {
     if (action === 'refresh') this.load();
-    if (action === 'export') this.export();
   }
 
   load(): void {
@@ -460,21 +454,12 @@ export class HospitalityPickupPageComponent implements OnInit {
   /** Downloads the XLSX of the current horizon (the backend builds it). */
   export(): void {
     const report = this.report();
-    if (!report || this.exporting()) return;
-    this.exporting.set(true);
-    this.reservationsService
-      .exportPickup(Number(this.filterValues()['days']))
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (blob) => {
-          this.exporting.set(false);
-          this.exportService.downloadBlob(blob, `ritmo_de_reservas_${report.from}_${report.to}`);
-        },
-        error: () => {
-          this.exporting.set(false);
-          this.toastService.error('No se pudo exportar el reporte');
-        },
-      });
+    if (!report) return;
+    this.downloads.download(
+      this.reservationsService.exportPickup(Number(this.filterValues()['days'])),
+      { base: 'ritmo_de_reservas', range: { start_date: report.from, end_date: report.to } },
+      this.exporting,
+    );
   }
 
   /** Projected occupancy without rooms (null) shows "—", never 0. */

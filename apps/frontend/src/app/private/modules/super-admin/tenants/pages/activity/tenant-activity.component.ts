@@ -24,6 +24,7 @@ import {
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import type { AuditLog } from '../../../audit/interfaces/audit.interface';
 import { TenantContextStore } from '../../state/tenant-context.store';
+import { panelHour } from '../../../../../../shared/utils/panel-reading.util';
 
 // ---------------------------------------------------------------------------
 // Contrato
@@ -488,7 +489,7 @@ export class TenantActivityComponent {
    */
   private readonly dateTimeFormatter = computed(
     () =>
-      new Intl.DateTimeFormat('es-CO', {
+      new Intl.DateTimeFormat('es-CO', panelHour({
         timeZone: this.timezone(),
         day: '2-digit',
         month: '2-digit',
@@ -496,7 +497,7 @@ export class TenantActivityComponent {
         hour: '2-digit',
         minute: '2-digit',
         hourCycle: 'h23',
-      }),
+      })),
   );
 
   private readonly dateFormatter = computed(

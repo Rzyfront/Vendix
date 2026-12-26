@@ -43,6 +43,7 @@ import {
   SerialNumberStatus,
   SerialNumbersService,
 } from '../../services/serial-numbers.service';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 /**
  * Stock level slice consumed by the modal. Mirrors the shape the parent passes
@@ -145,7 +146,7 @@ export class ProductSerialsManagerModalComponent {
   readonly serials = signal<SerialRow[]>([]);
   readonly total = signal(0);
   readonly page = signal(1);
-  readonly limit = signal(10);
+  readonly limit = signal(initialPageSize(10));
   readonly isLoading = signal(false);
   /** Guards the lazy load so it only fires once per open cycle. */
   private readonly loaded = signal(false);

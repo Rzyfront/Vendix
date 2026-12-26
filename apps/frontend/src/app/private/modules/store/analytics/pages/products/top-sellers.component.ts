@@ -1,4 +1,4 @@
-import {Component, OnInit, inject, signal, computed,
+import {Component, OnDestroy, OnInit, inject, signal, computed,
   DestroyRef} from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { ActivatedRoute } from '@angular/router';
@@ -15,7 +15,7 @@ import {
 import {
   FilterConfig,
   FilterValues,
-  DropdownAction } from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
+} from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 
 import { DateRangeFilter } from '../../interfaces/analytics.interface';
@@ -28,13 +28,17 @@ import * as ProductsSelectors from './state/products-analytics.selectors';
 import { EChartsOption } from 'echarts';
 import { getViewsByCategory, AnalyticsView } from '../../config/analytics-registry';
 import { AnalyticsCardComponent } from '../../components/analytics-card/analytics-card.component';
-import { queryParamsToDateRange } from '../../../shared/utils/date-range-params.util';
 import { truncateLabel } from '../../../../../../shared/utils/chart-labels.util';
+import { AnalyticsService } from '../../services/analytics.service';
+import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
+import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
+import { ExportButtonComponent } from '../../components/export-button/export-button.component';
 
 @Component({
   selector: 'vendix-top-sellers',
   standalone: true,
   imports: [
+    ExportButtonComponent,
     CommonModule,
     CardComponent,
     ChartComponent,
@@ -52,9 +56,12 @@ import { truncateLabel } from '../../../../../../shared/utils/chart-labels.util'
       }
     `,
   ]})
-export class TopSellersComponent implements OnInit {
+export class TopSellersComponent implements OnInit, OnDestroy {
+  private readonly dateRangeSync = inject(DateRangeSyncService);
+  private readonly downloads = inject(ReportDownloadService);
   private destroyRef = inject(DestroyRef);
   private store = inject(Store);
+  private readonly analyticsService = inject(AnalyticsService);
   private currencyService = inject(CurrencyFormatService);
   private readonly route = inject(ActivatedRoute);
 topSellers$: Observable<TopSellingProduct[]> = this.store.select(
@@ -88,7 +95,7 @@ topSellers$: Observable<TopSellingProduct[]> = this.store.select(
     {
       key: 'date_range',
       label: 'Período',
-      type: 'date-range' },
+      type: 'date-range', calendar: true, withTime: true },
   ];
 
   filterValues: FilterValues = {
@@ -108,7 +115,7 @@ topSellers$: Observable<TopSellingProduct[]> = this.store.select(
   ngOnInit(): void {
     this.currencyService.loadCurrency();
 
-    const urlRange = queryParamsToDateRange(this.route.snapshot.queryParamMap);
+    const urlRange = this.dateRangeSync.initialRange(this.route.snapshot.queryParamMap);
     if (urlRange) {
       this.dateRange.set(urlRange);
       this.filterValues = {
@@ -141,6 +148,11 @@ topSellers$: Observable<TopSellingProduct[]> = this.store.select(
           };
         }
       });
+  }
+
+  /** Como las demás vistas: al volver, el período es el compartido y no uno viejo. */
+  ngOnDestroy(): void {
+    this.store.dispatch(ProductsActions.clearProductsAnalyticsState());
   }
 
   onFiltersDropdownChange(values: FilterValues): void {
@@ -262,21 +274,11 @@ topSellers$: Observable<TopSellingProduct[]> = this.store.select(
   }
 
   exportReport(): void {
-    this.exporting.set(true);
-    setTimeout(() => this.exporting.set(false), 1000);
+    this.downloads.download(
+      this.analyticsService.exportReport('products/top-sellers', { date_range: this.dateRange() }),
+      { base: 'productos_mas_vendidos', range: this.dateRange() },
+      this.exporting,
+    );
   }
 
-  readonly dropdownActions = computed<DropdownAction[]>(() => [
-    {
-      action: 'export-xlsx',
-      label: 'Exportar XLSX',
-      icon: 'download',
-    },
-  ]);
-
-  onActionsDropdownClick(action: string): void {
-    if (action === 'export-xlsx') {
-      this.exportReport();
-    }
-  }
 }

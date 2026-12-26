@@ -15,12 +15,13 @@ import {
   ToastService,
 } from '../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency/currency.pipe';
-import { formatStoreDate, formatStoreDateTime } from '../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../shared/utils/date.util';
 import {
   ReceivedCertificateRow,
   ReceivedCertificatesQuery,
 } from '../interfaces/received-certificate.interface';
 import { WithholdingReceivedCertificatesService } from '../services/withholding-received-certificates.service';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 /**
  * Certificate status colors. The table looks the badge up by `String(value)`
@@ -72,6 +73,7 @@ const STATUS_COLORS = {
             ></app-inputsearch>
             <app-options-dropdown
               class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
+              [adaptive]="true"
               [filters]="filterConfigs"
               [filterValues]="filterValues()"
               [isLoading]="loading()"
@@ -117,7 +119,7 @@ export class WithholdingReceivedCertificatesComponent {
   readonly loading = signal(false);
   readonly totalItems = signal(0);
   readonly page = signal(1);
-  readonly limit = 10;
+  readonly limit = initialPageSize(10);
   readonly search = signal('');
   readonly filterValues = signal<FilterValues>({});
   private readonly downloading = signal<number | null>(null);
@@ -140,6 +142,9 @@ export class WithholdingReceivedCertificatesComponent {
       key: 'range',
       label: 'Fecha de la venta',
       type: 'date-range',
+      calendar: true,
+      withTime: true,
+      emptyWhenUnset: true,
     },
   ];
 
@@ -308,12 +313,13 @@ export class WithholdingReceivedCertificatesComponent {
     return value ? 'Con certificado' : 'Sin certificado';
   }
 
+  /** Con hora: el filtro permite elegirla. */
   private dateText(value: string | null): string {
-    return value ? formatStoreDate(value, this.timezone()) : '—';
+    return value ? this.dateTimeText(value) : '—';
   }
 
   private dateTimeText(value: string): string {
-    return formatStoreDateTime(value, this.timezone());
+    return formatPanelDateTime(value, this.timezone());
   }
 
   /** Store default currency format (with decimals), same as the order detail. */

@@ -1,16 +1,11 @@
-import {
-  Injectable,
-  BadRequestException,
-  Logger,
-  Optional,
-} from '@nestjs/common';
-import { ModuleRef } from '@nestjs/core';
+import { Injectable, BadRequestException, Logger } from '@nestjs/common';
 import { randomBytes } from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import * as XLSX from 'xlsx';
 import * as bcrypt from 'bcryptjs';
 import type { Prisma, app_type_enum } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { AuthService } from '../../../auth/auth.service';
 import { EmployeesService } from './employees.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ResponseService } from '@common/responses/response.service';
@@ -145,9 +140,9 @@ export class EmployeesBulkService {
     private readonly defaultPanelUIService: DefaultPanelUIService,
     private readonly s3Service: S3Service,
     private readonly staffProvisioning: StaffProvisioningService,
-    // Resolves AuthService lazily for `provisioning: 'invite'` only (the same
-    // pattern as settings.service.ts): PayrollModule does not import AuthModule.
-    @Optional() private readonly moduleRef?: ModuleRef,
+    // Access link of the accounts this upload creates (legacy path) and the
+    // reset email of `provisioning: 'invite'` (the importer).
+    private readonly authService: AuthService,
   ) {}
 
   async generateExcelTemplate(): Promise<Buffer> {
@@ -859,6 +854,8 @@ export class EmployeesBulkService {
       // if the row fails afterwards (the importer's undo only sees rows that
       // succeed, so a failed row must not leave access behind).
       let accessWrites: RowAccessWrites | null = null;
+      // Outcome of the access link of an account created by this row.
+      let accessLinkNote = '';
       try {
         // Normalize contract type
         const rawContract = (empData.contract_type || '')
@@ -949,6 +946,11 @@ export class EmployeesBulkService {
         let roleIdsAdded: number[] = [];
         let defaultsChanged: BulkEmployeeDefaultsChanged | undefined;
         let userEmail: string | null = null;
+        let newAccount: {
+          id: number;
+          email: string;
+          first_name: string;
+        } | null = null;
 
         if (isNewEmployee && empData.is_user) {
           if (!empData.email) {
@@ -997,11 +999,12 @@ export class EmployeesBulkService {
             userEmail = existingUser.email ?? null;
             userLinked = true;
           } else {
-            // Create new user. `invite` (§11): a random password nobody sees
-            // (only its hash is stored); the person sets their own with the
-            // reset email. The legacy path keeps its fixed password (R-K19).
+            // Create new user: a random password nobody sees (only its hash is
+            // stored); the person sets their own with the link. `invite` (§11)
+            // sends it once the whole row is written; the legacy path sends
+            // the access link before writing the employee.
             const hashedPassword = await bcrypt.hash(
-              invite ? randomBytes(32).toString('hex') : 'Vendix2024!',
+              randomBytes(32).toString('hex'),
               10,
             );
             let username = `${empData.first_name.toLowerCase().replace(/\s+/g, '')}.${empData.last_name.toLowerCase().replace(/\s+/g, '')}`;
@@ -1060,6 +1063,14 @@ export class EmployeesBulkService {
                 organizationId,
                 storeUserCreated: false,
                 userRoleRowIdsAdded: [],
+              };
+            }
+            // `invite` sends its own email after the row (sendAccessInvitation).
+            if (!invite) {
+              newAccount = {
+                id: newUser.id,
+                email: normalizeEmail(empData.email),
+                first_name: empData.first_name.trim(),
               };
             }
           }
@@ -1166,6 +1177,19 @@ export class EmployeesBulkService {
               };
             }
           }
+
+          // Before the employee is written: if that step fails, a retry links
+          // the account as an existing one and would never send the link.
+          if (newAccount) {
+            const sent = await this.authService.sendAccessLink({
+              ...newAccount,
+              organization_id: organizationId,
+              store_id: storeId,
+            });
+            accessLinkNote = sent
+              ? `. Se envió a ${newAccount.email} el enlace para crear su contraseña`
+              : `. No se pudo enviar a ${newAccount.email} el enlace para crear su contraseña: puede pedirlo en «¿Olvidaste tu contraseña?» al iniciar sesión`;
+          }
         }
 
         // Create/update/associate employee using EmployeesService
@@ -1230,7 +1254,7 @@ export class EmployeesBulkService {
           message:
             action === 'created'
               ? userCreated
-                ? 'Empleado creado y usuario del sistema generado'
+                ? `Empleado creado y usuario del sistema generado${accessLinkNote}`
                 : userLinked
                   ? 'Empleado creado y vinculado a usuario existente'
                   : 'Empleado creado exitosamente'
@@ -1286,7 +1310,9 @@ export class EmployeesBulkService {
         results.push({
           employee: null,
           status: 'error',
-          message: safeMessage,
+          message: accessLinkNote
+            ? `${safeMessage.replace(/\.$/, '')}${accessLinkNote}`
+            : safeMessage,
           error: error.constructor.name,
           ...(accessWithdrawn !== undefined
             ? { access_withdrawn: accessWithdrawn }
@@ -1422,17 +1448,7 @@ export class EmployeesBulkService {
         orgSlugs.set(organizationId, organization?.slug ?? undefined);
       }
       const slug = orgSlugs.get(organizationId);
-      // Lazy import: AuthService pulls the auth and email graph, which the
-      // legacy path (and its specs) never needs.
-      const { AuthService } = await import('../../../auth/auth.service');
-      const auth = this.moduleRef?.get(AuthService, { strict: false });
-      if (!auth) {
-        this.logger.warn(
-          `invite of user ${userId}: AuthService is not available; reset email not requested`,
-        );
-        return false;
-      }
-      await auth.forgotPassword(email, slug);
+      await this.authService.forgotPassword(email, slug);
       return true;
     } catch (error) {
       this.logger.warn(

@@ -46,6 +46,7 @@ export function attributeRefundTipCents<
     subtotal_refund?: MoneyLike;
     tax_refund?: MoneyLike;
     shipping_refund?: MoneyLike;
+    order_effect?: string | null;
     refund_items?: ReadonlyArray<unknown> | null;
   },
 >(rows: ReadonlyArray<T>, orderTipAmount: MoneyLike): Map<T, number> {
@@ -74,6 +75,7 @@ export function totalRefundedTipCents(
     subtotal_refund?: MoneyLike;
     tax_refund?: MoneyLike;
     shipping_refund?: MoneyLike;
+    order_effect?: string | null;
     refund_items?: ReadonlyArray<unknown> | null;
   }>,
   orderTipAmount: MoneyLike,

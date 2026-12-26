@@ -16,6 +16,7 @@ import {
   ToastService,
 } from '../../../../../../../shared/components/index';
 import type { MenuFull, MenuSection, MenuSectionItem } from '../../interfaces';
+import { PanelClockPipe } from '../../../../../../../shared/pipes/panel-clock.pipe';
 
 /**
  * QUI-862 — la fila de cada producto de la carta (Operaciones → Cartas) no
@@ -101,7 +102,7 @@ describe('MenuBuilderPageComponent — precio de cada producto (QUI-862)', () =>
     })
       .overrideComponent(MenuBuilderPageComponent, {
         set: {
-          imports: [DragDropModule, CurrencyPipe],
+          imports: [DragDropModule, CurrencyPipe, PanelClockPipe],
           schemas: [NO_ERRORS_SCHEMA],
         },
       })

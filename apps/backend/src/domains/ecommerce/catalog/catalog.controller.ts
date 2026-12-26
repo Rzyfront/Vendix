@@ -1,4 +1,5 @@
-import { Body, Controller, Get, Param, ParseIntPipe, Post, Query, Header } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseIntPipe, Post, Query, Header, UseInterceptors } from '@nestjs/common';
+import { ImageSizesInterceptor } from '@common/public-images/image-sizes.interceptor';
 import { Throttle } from '@nestjs/throttler';
 import { CatalogService } from './catalog.service';
 import { ServicePlanPublicService } from './service-plan-public.service';
@@ -7,6 +8,7 @@ import { PlanQuoteDto } from './dto/plan-quote.dto';
 import { Public } from '@common/decorators/public.decorator';
 
 @Controller('ecommerce/catalog')
+@UseInterceptors(ImageSizesInterceptor)
 export class CatalogController {
   constructor(
     private readonly catalog_service: CatalogService,
@@ -28,11 +30,16 @@ export class CatalogController {
   @Public()
   @Get('categories')
   @Header('Cache-Control', 'no-store')
-  async getCategories(@Query('with_products') with_products?: string) {
+  async getCategories(
+    @Query('with_products') with_products?: string,
+    @Query('mark_products') mark_products?: string,
+  ) {
     // store_id se resuelve automáticamente desde el dominio por DomainResolverMiddleware
     // QUI-1292: `with_products=true` deja solo las categorías con productos visibles.
     const data = await this.catalog_service.getCategories({
       with_products: with_products === 'true',
+      // Todas las categorías, marcadas con `has_products`.
+      mark_products: mark_products === 'true',
     });
     return { success: true, data };
   }

@@ -133,46 +133,6 @@
   color: var(--color-success);
 }
 
-/* Quick Amounts */
-.quick-amounts {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-
-.quick-btn {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 10px 12px;
-  border: 2px solid var(--color-border);
-  border-radius: 10px;
-  background: var(--color-surface);
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--color-text-primary);
-  cursor: pointer;
-  transition: all 0.2s;
-}
-
-.quick-btn:hover {
-  border-color: var(--color-primary);
-}
-
-.quick-btn.primary {
-  border-color: var(--color-primary);
-  background: rgba(var(--color-primary-rgb), 0.05);
-}
-
-.quick-btn .quick-value {
-  color: var(--vx-primary-text, var(--color-primary));
-}
-
-.quick-btn.primary app-icon {
-  color: var(--vx-primary-text, var(--color-primary));
-}
-
 /* Keypad */
 .keypad {
   display: grid;
@@ -346,11 +306,28 @@
     gap: 16px;
   }
 }
-.payment-footer {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  width: 100%;
+/* Avisos y datos de la orden dentro de las columnas del cobrador. */
+.payment-slot {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.payment-slot:empty {
+  display: none;
+}
+
+.payment-slot .credit-cap,
+.payment-slot .credit-cap-error {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+}
+
+.payment-slot .paid-lines {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
 }
 
 .credit-cap,

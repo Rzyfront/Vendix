@@ -136,6 +136,8 @@ export interface LaborWithholdingInput {
   uvt_value: number;
   /** Año fiscal del período (selecciona la versión de la tabla). */
   year: number;
+  /** Tabla oficial vigente en el período (QUI-1208); sin ella, la del código. */
+  table?: Art383Bracket[] | null;
   /** Deducciones art. 387 ET que el empleado acredita (opcional). */
   art_387_deductions?: Art387Deductions;
   /**
@@ -393,6 +395,7 @@ export function calculateFixedRateSemester(
   months: MonthlyIncomeForSemesterRate[],
   uvt_value: number,
   year: number,
+  table?: Art383Bracket[] | null,
 ): FixedRateSemesterResult {
   if (!(uvt_value > 0)) {
     throw new Error(
@@ -445,6 +448,7 @@ export function calculateFixedRateSemester(
     pension_deduction: average_pension_deduction,
     uvt_value,
     year,
+    table,
     ...(average_387 ? { art_387_deductions: average_387 } : {}),
     procedure: 'proc1',
   });
@@ -478,10 +482,9 @@ export function calculateFixedRateSemester(
 function applyArt383Procedure1(
   base_depurada: number,
   base_uvt: number,
-  year: number,
+  table: Art383Bracket[],
   uvt_value: number,
 ): { retention_raw: number; marginal_rate: number } {
-  const table = getArt383Table(year);
   const bracket =
     table.find(
       (candidate) => candidate.to_uvt === null || base_uvt <= candidate.to_uvt,
@@ -521,6 +524,7 @@ export function calculateLaborWithholding(
     procedure = 'proc1',
     fixed_retention_rate,
   } = input;
+  const table = input.table?.length ? input.table : getArt383Table(year);
 
   if (!(uvt_value > 0)) {
     throw new Error(
@@ -604,7 +608,7 @@ export function calculateLaborWithholding(
       const proc1 = applyArt383Procedure1(
         base_depurada,
         base_uvt,
-        year,
+        table,
         uvt_value,
       );
       return {
@@ -633,7 +637,7 @@ export function calculateLaborWithholding(
   }
 
   // Proc. 1: tabla progresiva del art. 383 ET
-  const proc1 = applyArt383Procedure1(base_depurada, base_uvt, year, uvt_value);
+  const proc1 = applyArt383Procedure1(base_depurada, base_uvt, table, uvt_value);
   return {
     retention: Math.max(roundToHundred(proc1.retention_raw), 0),
     base_depurada,

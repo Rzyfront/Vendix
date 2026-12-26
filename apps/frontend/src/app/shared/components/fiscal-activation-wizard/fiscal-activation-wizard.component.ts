@@ -36,6 +36,7 @@ import { FiscalAccountingMappingsStepComponent } from './steps/fiscal-accounting
 import { FiscalInitialInventoryStepComponent } from './steps/fiscal-initial-inventory-step.component';
 import { FiscalPayrollConfigStepComponent } from './steps/fiscal-payroll-config-step.component';
 import { FiscalValidationStepComponent } from './steps/fiscal-validation-step.component';
+import { PanelHistoryService } from '../../services/panel-history.service';
 
 @Component({
   selector: 'app-fiscal-activation-wizard',
@@ -499,6 +500,7 @@ export class FiscalActivationWizardComponent implements OnInit {
   readonly service = inject(FiscalActivationWizardService);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
+  private readonly panelHistory = inject(PanelHistoryService);
 
   readonly step = viewChild<FiscalWizardStepHost>('step');
 
@@ -702,6 +704,7 @@ export class FiscalActivationWizardComponent implements OnInit {
     if (!stepHost) return;
     const result = await stepHost.submit();
     if (result === null) return;
+    this.panelHistory.finish();
     await this.router.navigate(['/admin/fiscal']);
   }
 

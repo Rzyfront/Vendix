@@ -26,8 +26,10 @@ import {
 import {
   resolveLineUnits,
   resolveSaleUnitSnapshot,
+  scannedBarcodeOf,
   resolveStockUnitsConsumed,
 } from '../utils/line-units.util';
+import { returnedMoneyBlocker } from '../utils/returned-money.util';
 import {
   PaymentMethod,
   PaymentRequest,
@@ -42,6 +44,7 @@ import {
 import { PosApiService } from './pos-api.service';
 import { PosScheduledOrderService } from './pos-scheduled-order.service';
 import { PosSellerCodeService } from './pos-seller-code.service';
+import { PosSaleReplacementService, REPLACED_SALE_UNREAD_MESSAGE } from './pos-sale-replacement.service';
 import type { TableStatus } from '../../restaurant-ops/tables/interfaces';
 // B15(2) — cobro multimétodo sobre una orden adoptada: reusa el mismo
 // `flow/pay` que ya usa `pos-payment-step.component.ts` para el borrador
@@ -277,6 +280,25 @@ export class PosPaymentService {
     return { ...body, schedule };
   }
 
+  /**
+   * Registra una venta en firme. QUI-1341 — si reemplaza una venta a crédito sin
+   * productos lleva cuál, y al guardarse informa qué pasó con ella. Si aún no se
+   * pudo leer cuál es, no se registra.
+   */
+  private postSale(body: object, cartState: CartState): Observable<any> {
+    if (this.saleReplacement?.isUnread(cartState)) {
+      return throwError(() => new Error(REPLACED_SALE_UNREAD_MESSAGE));
+    }
+    return this.http
+      .post<any>(this.apiUrl, { ...body, ...this.saleReplacement?.payload(cartState) })
+      .pipe(
+        tap((response) => {
+          const data = response?.data || response;
+          if (data?.success) this.saleReplacement?.finish(data.replaced_order);
+        }),
+      );
+  }
+
   constructor(
     private http: HttpClient,
     private storeContextService: StoreContextService,
@@ -287,6 +309,7 @@ export class PosPaymentService {
     // Opcional: los specs construyen el servicio a mano sin este colaborador.
     private scheduledOrders?: PosScheduledOrderService,
     private sellerCode?: PosSellerCodeService,
+    private saleReplacement?: PosSaleReplacementService,
   ) {}
 
   /**
@@ -419,6 +442,7 @@ export class PosPaymentService {
       applied_price_tier_id: isCustomItem
         ? null
         : item.applied_price_tier_id || null,
+      ...(isCustomItem ? {} : scannedBarcodeOf(item)),
       // Unidades de stock reales de la línea: pesada convertida a la unidad
       // de stock, o paquetes × empaque. La unidad de venta ya viene en unidad
       // mínima y NO se vuelve a multiplicar (ver `resolveStockUnitsConsumed`).
@@ -790,7 +814,7 @@ export class PosPaymentService {
       sale_data.customer_alias = customerAlias;
     }
 
-    return this.http.post<any>(this.apiUrl, this.withSchedule(sale_data, cartState)).pipe(
+    return this.postSale(this.withSchedule(sale_data, cartState), cartState).pipe(
       map((response) => {
         const data = response.data || response;
         if (data.success) {
@@ -1022,7 +1046,7 @@ export class PosPaymentService {
       }
     }
 
-    return this.http.post<any>(this.apiUrl, this.withSchedule(sale_data, cartState)).pipe(
+    return this.postSale(this.withSchedule(sale_data, cartState), cartState).pipe(
       map((response) => {
         const data = response.data || response;
         if (data.success) {
@@ -1122,7 +1146,7 @@ export class PosPaymentService {
       booking_ids: this.savedBookingIds(cartState),
     };
 
-    return this.http.post<any>(this.apiUrl, credit_data).pipe(
+    return this.postSale(credit_data, cartState).pipe(
       map((response) => {
         const data = response.data || response;
         if (data.success) {
@@ -1232,7 +1256,7 @@ export class PosPaymentService {
       },
     };
 
-    return this.http.post<any>(this.apiUrl, credit_data).pipe(
+    return this.postSale(credit_data, cartState).pipe(
       map((response) => {
         const data = response.data || response;
         if (data.success) {
@@ -1252,39 +1276,17 @@ export class PosPaymentService {
   }
 
   /**
-   * Guardar borrador de orden
+   * Cuerpo de un borrador («Crear orden»), sin código de vendedor. Lo comparten
+   * `saveDraft` y la orden armada desde un chat (QUI-1312): una sola versión de
+   * qué viaja por línea, promoción y envío.
    */
-  /**
-   * Guarda el carrito como borrador (`is_draft: true`, sin pago).
-   *
-   * `shipping` es el contexto del wizard de Envío. Sin él, un borrador
-   * guardado DESDE ese wizard nacía como orden de mostrador: método, costo,
-   * dirección y notas de envío se perdían en silencio y la orden quedaba sin
-   * forma de despacharse. Cuando viene, el borrador persiste las mismas claves
-   * que `processShippingSale` y el total incluye el costo del envío.
-   */
-  saveDraft(
+  buildDraftPayload(
     cartState: CartState,
-    createdBy: string,
+    user_id: ReturnType<StoreContextService['getUserId']>,
     customerAlias?: string,
     shipping?: PosShippingSaleData | null,
-  ): Observable<any> {
-    // Drafts are NOT transactional — no cash register session required.
-    if (shipping?.manualCostOverride &&
-      (shipping.manualShippingPrice == null ||
-        !Number.isFinite(shipping.manualShippingPrice) || shipping.manualShippingPrice < 0)) {
-      return throwError(() => new Error('Calcula el costo manual de envío antes de guardar.'));
-    }
-    const user_id = this.storeContextService.getUserId();
-    if (!user_id) {
-      return throwError(() => new Error('Usuario no identificado.'));
-    }
-
-    // QUI-1089: a draft also creates the station booking with the order, so
-    // the "station + add-ons" rule applies here too.
-    const stationWithOptions = stationBookingWithOptionsBlocker(cartState);
-    if (stationWithOptions) return throwError(() => new Error(stationWithOptions));
-
+    takeawayOrder = false,
+  ): Record<string, any> {
     const register_id = this.getRegisterId(); // Optional for drafts
 
     // Drafts: backend still recalculates discounts when saved.
@@ -1296,12 +1298,12 @@ export class PosPaymentService {
     // mutuamente excluyente con customer_id; nunca ''.
     const customer = cartState.customer;
     const effectiveAlias = (customerAlias ?? '').trim() || undefined;
-    const draft_data: Record<string, any> = {
+    return {
       ...(customer?.id ? { customer_id: customer.id } : {}),
       ...(effectiveAlias && !customer?.id ? { customer_alias: effectiveAlias } : {}),
       ...(customer?.email ? { customer_email: customer.email } : {}),
       store_id: this.getStoreId(),
-      items: this.mapCartItemsForPos(cartState),
+      items: this.mapCartItemsForPos(cartState, takeawayOrder),
       subtotal: Number(cartState.summary.subtotal.toFixed(2)),
       tax_amount: Number(cartState.summary.taxAmount.toFixed(2)),
       promotion_ids: this.getAppliedPromotionIds(cartState),
@@ -1338,7 +1340,6 @@ export class PosPaymentService {
         : {}),
       ...(register_id ? { register_id } : {}),
       seller_user_id: user_id,
-      ...this.sellerCode?.payload(),
       internal_notes: shipping?.deliveryNotes || cartState.notes || '',
       // B7 — el borrador también debe conservar la nota de envío en el canal
       // que el ticket de despacho lee (`order.notes`), no solo en
@@ -1346,8 +1347,46 @@ export class PosPaymentService {
       notes: buildShippingNotes(cartState.notes, shipping?.deliveryNotes) || undefined,
       update_inventory: false,
     };
+  }
 
-    return this.http.post<any>(this.apiUrl, draft_data).pipe(
+  /**
+   * Guardar borrador de orden
+   */
+  /**
+   * Guarda el carrito como borrador (`is_draft: true`, sin pago).
+   *
+   * `shipping` es el contexto del wizard de Envío. Sin él, un borrador
+   * guardado DESDE ese wizard nacía como orden de mostrador: método, costo,
+   * dirección y notas de envío se perdían en silencio y la orden quedaba sin
+   * forma de despacharse. Cuando viene, el borrador persiste las mismas claves
+   * que `processShippingSale` y el total incluye el costo del envío.
+   */
+  saveDraft(
+    cartState: CartState,
+    createdBy: string,
+    customerAlias?: string,
+    shipping?: PosShippingSaleData | null,
+  ): Observable<any> {
+    // Drafts are NOT transactional — no cash register session required.
+    if (shipping?.manualCostOverride &&
+      (shipping.manualShippingPrice == null ||
+        !Number.isFinite(shipping.manualShippingPrice) || shipping.manualShippingPrice < 0)) {
+      return throwError(() => new Error('Calcula el costo manual de envío antes de guardar.'));
+    }
+    const user_id = this.storeContextService.getUserId();
+    if (!user_id) {
+      return throwError(() => new Error('Usuario no identificado.'));
+    }
+
+    // QUI-1089: a draft also creates the station booking with the order, so
+    // the "station + add-ons" rule applies here too.
+    const stationWithOptions = stationBookingWithOptionsBlocker(cartState);
+    if (stationWithOptions) return throwError(() => new Error(stationWithOptions));
+
+    return this.http.post<any>(this.apiUrl, {
+      ...this.buildDraftPayload(cartState, user_id, customerAlias, shipping),
+      ...this.sellerCode?.payload(),
+    }).pipe(
       map((response) => {
         const data = response.data || response;
         if (data.success) {
@@ -1494,10 +1533,12 @@ export class PosPaymentService {
     // start another tender against a pending provider charge, and clear an old
     // tip through flow/pay rather than the legacy endpoint (which has no tip
     // contract and could collect an invisible residual balance).
-    if (!(paymentRequest.tip_amount != null && paymentRequest.tip_amount > 0) &&
-        previousTipOnOrder === undefined) {
+    if (previousTipOnOrder === undefined) {
+      const hasNewTip = paymentRequest.tip_amount != null && paymentRequest.tip_amount > 0;
       return this.ordersService.getOrderById(String(orderId)).pipe(switchMap((order) => {
-        const pendingDigital = order.payments?.find((payment) =>
+        const blocker = returnedMoneyBlocker(order);
+        if (blocker) return throwError(() => new Error(blocker));
+        const pendingDigital = !hasNewTip && order.payments?.find((payment) =>
           payment.state === 'pending' &&
           ['wallet', 'wompi'].includes(
             payment.store_payment_method?.system_payment_method?.type ?? '',

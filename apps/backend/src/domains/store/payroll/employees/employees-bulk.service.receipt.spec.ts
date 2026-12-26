@@ -6,8 +6,9 @@ import {
   provisioningReceipt,
 } from '../../imports/adapters/employees.import-target';
 
-// The writer imports AuthService lazily (only for `provisioning: 'invite'`);
-// the real one pulls the auth and email graph, which this unit never needs.
+// The writer receives AuthService by injection (develop's access link and the
+// importer's invite email); the real one pulls the auth and email graph, which
+// this unit never needs.
 jest.mock('../../../auth/auth.service', () => ({
   AuthService: class AuthService {},
 }));
@@ -48,7 +49,7 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
   let usersCreate: jest.Mock;
   let provisionStaffMembership: jest.Mock;
   let forgotPassword: jest.Mock;
-  let moduleRefGet: jest.Mock;
+  let sendAccessLink: jest.Mock;
   let tx: Record<string, unknown>;
   let service: EmployeesBulkService;
 
@@ -153,7 +154,7 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
     };
 
     forgotPassword = jest.fn().mockResolvedValue({ message: 'ok' });
-    moduleRefGet = jest.fn(() => ({ forgotPassword }));
+    sendAccessLink = jest.fn().mockResolvedValue(true);
 
     service = new EmployeesBulkService(
       prisma as any,
@@ -162,7 +163,7 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
       {} as any,
       {} as any,
       staffProvisioning as any,
-      { get: moduleRefGet } as any,
+      { forgotPassword, sendAccessLink } as any,
     );
     jest
       .spyOn(RequestContextService, 'getContext')
@@ -366,7 +367,9 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
     expect(res.results[0]).toMatchObject({
       status: 'success',
       action: 'created',
-      message: 'Empleado creado y usuario del sistema generado',
+      // develop: the legacy path sends the access link before the employee.
+      message:
+        'Empleado creado y usuario del sistema generado. Se envió a ana@tienda.co el enlace para crear su contraseña',
       user_created: true,
       user_linked: false,
     });
@@ -634,7 +637,8 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
 
       expect(forgotPassword).toHaveBeenCalledTimes(1);
       expect(forgotPassword).toHaveBeenCalledWith('ana@tienda.co', 'tienda-ana');
-      expect(moduleRefGet).toHaveBeenCalledWith(expect.any(Function), { strict: false });
+      // One email only: the legacy access link is not sent on top of it.
+      expect(sendAccessLink).not.toHaveBeenCalled();
       expect(res.results[0]).toMatchObject({
         status: 'success',
         action: 'created',
@@ -714,22 +718,33 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
       expect(usersCreate.mock.calls[0][0].data.state).toBe('pending_verification');
     });
 
-    it('sin AuthService disponible: invitation_requested=false, sin lanzar', async () => {
-      moduleRefGet.mockReturnValue(undefined);
-
+    it('el mensaje de la fila no anuncia el enlace de la vía vieja (solo sale el correo de restablecimiento)', async () => {
       const res = await service.uploadEmployees({ employees: [row()] } as any, {}, INVITE);
 
-      expect(res.results[0]).toMatchObject({ status: 'success', invitation_requested: false });
+      expect(res.results[0]).toMatchObject({
+        status: 'success',
+        message: 'Empleado creado y usuario del sistema generado',
+        invitation_requested: true,
+      });
+      expect(sendAccessLink).not.toHaveBeenCalled();
+      expect(forgotPassword).toHaveBeenCalledTimes(1);
     });
 
-    it('sin la opción: igual que la caracterización de u0-06 (active, Vendix2024!, sin correo)', async () => {
+    it('sin la opción: vía de develop (active, contraseña aleatoria, enlace de acceso antes del empleado)', async () => {
       const res = await service.uploadEmployees({ employees: [row()] } as any, {});
 
       const data = usersCreate.mock.calls[0][0].data;
       expect(data.state).toBe('active');
-      expect(await bcrypt.compare('Vendix2024!', data.password)).toBe(true);
+      expect(await bcrypt.compare('Vendix2024!', data.password)).toBe(false);
+      expect(sendAccessLink).toHaveBeenCalledTimes(1);
+      expect(sendAccessLink).toHaveBeenCalledWith({
+        id: 900,
+        email: 'ana@tienda.co',
+        first_name: 'Ana',
+        organization_id: ORG_ID,
+        store_id: STORE_ID,
+      });
       expect(forgotPassword).not.toHaveBeenCalled();
-      expect(moduleRefGet).not.toHaveBeenCalled();
       expect(res.results[0]).not.toHaveProperty('invitation_requested');
     });
   });

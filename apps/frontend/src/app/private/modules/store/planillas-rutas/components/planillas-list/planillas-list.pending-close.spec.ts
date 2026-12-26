@@ -92,4 +92,16 @@ describe('PlanillasListComponent — rutas pendientes de cierre (QUI-1124)', () 
     expect(service.list.calls.mostRecent().args[0]?.pending_close).toBeUndefined();
     expect(banner()?.textContent).toContain('1 ruta pendiente');
   });
+
+  it('la fecha es la del día de la tienda, en la tabla y en la tarjeta del celular', () => {
+    const list = fixture.componentInstance;
+    const column = list.tableColumns.find((c) => c.key === 'planned_date')!;
+    const detail = list.cardConfig.detailKeys!.find((d) => d.key === 'planned_date')!;
+    for (const shown of [column.transform!, detail.transform!]) {
+      // 25 de diciembre a las 8:30 p. m. en Colombia.
+      expect(shown('2026-12-26T01:30:00.000Z')).toBe('25/12/2026');
+      // Las rutas creadas solo con el día siguen mostrando ese día.
+      expect(shown('2026-12-26T00:00:00.000Z')).toBe('26/12/2026');
+    }
+  });
 });

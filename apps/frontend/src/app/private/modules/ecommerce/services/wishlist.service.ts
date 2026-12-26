@@ -5,6 +5,7 @@ import { tap } from 'rxjs/operators';
 import { toObservable } from '@angular/core/rxjs-interop';
 import { TenantFacade } from '../../../../core/store/tenant/tenant.facade';
 import { environment } from '../../../../../environments/environment';
+import { ImageSizes } from '../../../../shared/utils/image-sizes.util';
 
 export interface WishlistItem {
     id: number;
@@ -20,6 +21,7 @@ export interface WishlistItem {
         sku: string | null;
         stock_quantity: number | null;
         image_url: string | null;
+        image_url_sizes?: ImageSizes | null;
     };
     variant: {
         name: string;

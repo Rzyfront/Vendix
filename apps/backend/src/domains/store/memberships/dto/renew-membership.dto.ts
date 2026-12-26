@@ -1,4 +1,5 @@
 import {
+  IsDateString,
   IsInt,
   IsNumber,
   IsOptional,
@@ -27,6 +28,11 @@ export class RenewMembershipDto {
   @Type(() => Number)
   @Min(0)
   amount?: number;
+
+  /** Vencimiento que veía quien cobra (`null` = sin período). Si cambió: 409. */
+  @IsOptional()
+  @IsDateString()
+  expected_period_end?: string | null;
 
   @IsOptional()
   @IsString()

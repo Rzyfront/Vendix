@@ -4,6 +4,7 @@ import { createProductionTools } from '../../../ai-engine/tools/domains/menus.to
 import { ResponseModule } from '@common/responses/response.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { InventoryModule } from '../inventory/inventory.module';
+import { InventoryAdjustmentsService } from '../inventory/adjustments/inventory-adjustments.service';
 import { OrderStockCommitModule } from '../inventory/shared/order-stock-commit.module';
 import { RecipesModule } from '../recipes/recipes.module';
 import { S3Module } from '@common/services/s3.module';
@@ -59,6 +60,8 @@ export class ProductionOrdersModule implements OnModuleInit {
   constructor(
     private readonly toolRegistry: AIToolRegistry,
     private readonly productionOrdersService: ProductionOrdersService,
+    // Viene de `InventoryAdjustmentsModule`, re-exportado por `InventoryModule`.
+    private readonly adjustmentsService: InventoryAdjustmentsService,
   ) {}
 
   /**
@@ -69,6 +72,7 @@ export class ProductionOrdersModule implements OnModuleInit {
     this.toolRegistry.registerMany(
       createProductionTools({
         productionOrdersService: this.productionOrdersService,
+        adjustmentsService: this.adjustmentsService,
       }),
     );
   }

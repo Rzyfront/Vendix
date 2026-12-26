@@ -322,7 +322,7 @@ function projectedIds(
     case 'list_dispatch_routes':
       add('route_id', record(d.planilla).route_id);
       break;
-    case 'lookup_customer':
+    case 'find_customer':
       if (Array.isArray(d.customers) && d.customers.length === 1)
         add('customer_id', record(d.customers[0]).customer_id);
       break;
