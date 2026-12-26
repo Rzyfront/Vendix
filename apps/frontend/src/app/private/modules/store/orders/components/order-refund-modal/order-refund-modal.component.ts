@@ -1759,6 +1759,7 @@ export class OrderRefundModalComponent {
   private withQuantity(item: ReturnItemState, quantity: number): ReturnItemState {
     return {
       ...item, quantity, isOutOfStock: false, replaceLater: false,
+      ...(item.lostUnits ? { lostUnits: 0, inventoryAction: null } : {}),
       returnedSerialIds: [], replacementSerialIds: [],
     };
   }

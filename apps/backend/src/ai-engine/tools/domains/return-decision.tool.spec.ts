@@ -1,4 +1,5 @@
 import { createReturnDecisionTool, refundDecisionProblem, returnChoices } from './return-decision.tool';
+import { describeToolError } from '../tool-error-guide';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 
 const CONTEXT = { store_id: 7, user_id: 9 } as never;
@@ -92,6 +93,21 @@ describe('resolve_return (QUI-1402)', () => {
     const args = { decision: 'replace', inventory_action: 'no_return', replacement_serial_ids: [40] };
     expect(await preview(decide(args))).toMatchObject({ status: 'ok' });
     expect((await preview(decide({ ...args, returned_serial_ids: [11] }))).message).toContain('ya está en la tienda');
+  });
+
+  it('si solo una parte ya está en la tienda, no propone «no volvió» para todas', async () => {
+    const { preview } = build({ held: 1, returnable: 1 });
+    const args = { quantity: 2, inventory_action: 'restock' };
+    const replace = (await preview(decide({ ...args, decision: 'replace' }))).message;
+    expect(replace).toContain('primero repón 1 unidad con no_return y después 1 unidad con restock');
+    const assumed = (await preview(decide({ ...args, decision: 'customer_assumes' }))).message;
+    expect(assumed).toContain('Registra solo 1 unidad');
+    expect(assumed).not.toContain('no_return');
+  });
+
+  it('el rechazo de lo que ya volvió dice qué hacer si otras faltan por volver', () => {
+    const { message } = describeToolError(new VendixHttpException(ErrorCodes.RET_DECISION_ALREADY_BACK_001));
+    expect(message).toContain('haz dos devoluciones');
   });
 
   it('si el cliente tiene varios seriales, pregunta cuál es de esta devolución', async () => {

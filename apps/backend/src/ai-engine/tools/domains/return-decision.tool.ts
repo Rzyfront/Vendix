@@ -137,6 +137,12 @@ export function createReturnDecisionTool(deps: {
       if (!line.is_delivered) return { error: `«${name}» todavía no se ha entregado: solo se puede devolver su dinero.` };
       if (item.quantity > line.decidable) return { error: `De «${name}» quedan ${units(line.decidable)} por decidir.` };
       if (item.inventory_action !== 'no_return' && item.quantity > line.held) {
+        if (line.held > 0) {
+          const rest = item.decision === 'replace'
+            ? `Hazlo en dos devoluciones: primero repón ${units(item.quantity - line.held)} con no_return y después ${units(line.held)} con ${item.inventory_action}.`
+            : `Registra solo ${units(line.held)}: las demás no lo necesitan.`;
+          return { error: `Parte de «${name}» ya está en la tienda: solo pueden volver ${units(line.held)}. ${rest}` };
+        }
         return { error: `De «${name}» solo pueden volver ${units(line.held)} a la tienda. Pregúntale si el producto no volvió (no_return).` };
       }
       if ((item.returned_serial_ids ?? []).some((id) => !line.sold_serials.some((serial) => serial.id === id))) {

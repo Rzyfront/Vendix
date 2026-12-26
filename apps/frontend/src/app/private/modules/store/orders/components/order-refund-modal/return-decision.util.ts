@@ -26,6 +26,8 @@ export interface ReturnItemState {
   replaceLater: boolean;
   /** Solo se devuelve una parte de su dinero. */
   isPart?: boolean;
+  /** Las que faltan y la persona dijo que no van a volver: su dinero sale junto con las demás. */
+  lostUnits?: number;
   returnedSerialIds: number[];
   replacementSerialIds: number[];
   // CP-REFUND-FLOW-REDESIGN paso 6/8 — un plato ya disparado (`isFiredDish`) devuelve sus
@@ -77,9 +79,16 @@ export interface ReturnSplit {
   is_store_first: boolean;
 }
 
-export function splitOf(item: ReturnItemState): ReturnSplit | null {
+function partsOf(item: ReturnItemState): ReturnSplit | null {
   // Una parte del dinero de algo sin entregar no mueve el producto.
   if (item.isPart && !item.limits.is_delivered) return null;
+  // Las de una remisión no se deciden aquí: esa opción ya dice por qué no se puede.
+  if (
+    (item.decision === 'replace' || item.decision === 'customer_assumes') &&
+    item.quantity > item.limits.decidable
+  ) {
+    return null;
+  }
   const in_store = inStoreOf(item);
   if (item.quantity <= returnableOf(item) || item.quantity <= in_store) return null;
   const missing = item.quantity - in_store;
@@ -89,15 +98,32 @@ export function splitOf(item: ReturnItemState): ReturnSplit | null {
   return { in_store, missing, now, later, is_store_first };
 }
 
+/** Lo que falta no va a volver: «no vuelve» sirve para todas. Con otra cantidad hay que decirlo otra vez. */
+export function lostSplitOf(item: ReturnItemState): ReturnSplit | null {
+  if (item.decision !== 'refund' || item.isPart) return null;
+  const parts = partsOf(item);
+  return parts?.missing === item.lostUnits ? parts : null;
+}
+
+export const splitOf = (item: ReturnItemState): ReturnSplit | null =>
+  lostSplitOf(item) ? null : partsOf(item);
+
+/** Al reponer varios, uno está repartido: «vuelve» puede ser cierto para los demás y no para él. */
+export const isSharedReplaceSplit = (items: readonly ReturnItemState[]): boolean =>
+  items.length > 1 &&
+  items.some((item) => item.decision === 'replace' && inStoreOf(item) > 0 && returnableOf(item) > 0);
+
 /** Unos productos ya están en la tienda y otros pueden volver: una sola respuesta no sirve para todos. */
 export const isMixedBack = (items: readonly ReturnItemState[]): boolean =>
-  items.some((item) => !!item.decision && !splitOf(item) && item.quantity > returnableOf(item)) &&
-  items.some((item) => !blockedAction(item, 'restock'));
+  isSharedReplaceSplit(items) ||
+  (items.some((item) => !!item.decision && !splitOf(item) && item.quantity > returnableOf(item)) &&
+    items.some((item) => !blockedAction(item, 'restock')));
 
 export function productActionLabel(item: ReturnItemState, action: InventoryAction): string {
   if (action === 'restock') return 'Vuelve a la venta';
   if (action === 'write_off') return 'Está dañado';
   if (item.isPart && !item.limits.is_delivered) return 'Sigue en el pedido';
+  if (lostSplitOf(item)) return 'No vuelve nada más';
   if (item.quantity > returnableOf(item)) return 'Ya está en la tienda';
   // Puede ser una que ya está en la tienda o una que tiene el cliente.
   if (item.quantity <= inStoreOf(item)) return 'No vuelve ahora';

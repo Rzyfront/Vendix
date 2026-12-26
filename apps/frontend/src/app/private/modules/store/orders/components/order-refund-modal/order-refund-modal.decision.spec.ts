@@ -619,6 +619,113 @@ describe('OrderRefundModalComponent — ¿Qué hacemos con esta devolución? (QU
       });
     }
 
+    const card = async (lines: ReturnLineOptions[]) => {
+      const modal = await reach(lines, {
+        order: { payments: [{ state: 'succeeded', store_payment_method: { system_payment_method: { type: 'wompi' } } }] },
+      });
+      modal.availableMethods.update((methods) => [
+        ...methods, { value: 'original_payment', label: 'Pago original', icon: 'rotate-ccw', available: true },
+      ]);
+      return modal;
+    };
+
+    it('con tarjeta, si lo que falta no va a volver, devuelve todo junto sin entrar nada a bodega', async () => {
+      const modal = await card([mixed()]);
+      await tap('return-choice-refund');
+      await tap('return-whole');
+      expect(modal.canAdvance()).withContext('hay que decirlo').toBeFalse();
+      await tap('return-split-lost');
+      expect(find('return-split')).toBeNull();
+      expect(text('return-lost')).toContain('1 ya está en la tienda y 1 no va a volver');
+      expect(text('return-product-no_return')).toBe('No vuelve nada más');
+      expect(find('return-product-restock')!.disabled).toBeTrue();
+      expect(modal.canAdvance()).toBeTrue();
+      expect(modal['buildDecision']().lines).toEqual([
+        jasmine.objectContaining({ quantity: 2, decision: 'refund', inventory_action: 'no_return' }),
+      ]);
+    });
+
+    it('se puede deshacer, y cambiar la decisión, la parte o la cantidad obliga a decirlo otra vez', async () => {
+      const modal = await card([mixed()]);
+      const lose = async () => {
+        await tap('return-choice-refund');
+        await tap('return-whole');
+        await tap('return-split-lost');
+        expect(modal.canAdvance()).toBeTrue();
+      };
+      await lose();
+      await tap('return-lost-undo');
+      expect(find('return-split')).not.toBeNull();
+      expect(modal.selectedItems()[0].inventoryAction).toBeNull();
+      await lose();
+      await tap('return-choice-store_credit');
+      expect(find('return-split')).not.toBeNull();
+      expect(modal.canAdvance()).toBeFalse();
+      await lose();
+      await tap('return-part');
+      expect(find('return-split')).not.toBeNull();
+      expect(find('return-split-lost')).toBeNull();
+      expect(modal.canAdvance()).toBeFalse();
+      await lose();
+      modal.decrementQuantity(1);
+      await settle();
+      expect(modal.canAdvance()).toBeFalse();
+      modal.incrementQuantity(1);
+      await settle();
+      expect(find('return-split')).not.toBeNull();
+    });
+
+    it('con otro medio de pago no ofrece «Lo que falta no va a volver»', async () => {
+      await reach([mixed()]);
+      await tap('return-choice-refund');
+      await tap('return-whole');
+      expect(find('return-split-lost')).toBeNull();
+    });
+
+    it('reponer varios con uno repartido lleva a decidir por producto, también si se baja la cantidad', async () => {
+      const modal = await reach([mixed(), line({ order_item_id: 2 })]);
+      const isStopped = () => {
+        expect(find('return-split-now')).toBeNull();
+        expect(find('return-mixed')).not.toBeNull();
+        expect(find('return-product-restock')!.disabled).toBeTrue();
+        expect(modal.canAdvance()).toBeFalse();
+      };
+      await tap('return-choice-replace');
+      isStopped();
+      modal.decrementQuantity(1);
+      await settle();
+      isStopped();
+      modal.incrementQuantity(1);
+      await tap('return-mixed-split');
+      const [a, b] = [find('return-group-1')!, find('return-group-2')!];
+      await tap('return-split-now', a);
+      await tap('return-product-restock', b);
+      expect(modal.canAdvance()).toBeTrue();
+      expect(modal['buildDecision']().lines.map((row) => [row.quantity, row.inventory_action])).toEqual([
+        [1, 'no_return'], [1, 'restock'],
+      ]);
+      // Volver a una sola respuesta no deja entrar otra vez la que ya estaba.
+      await tap('return-per-product');
+      await tap('return-choice-replace');
+      isStopped();
+    });
+
+    for (const choice of ['replace', 'customer_assumes']) {
+      it(`«${choice}» con más de las que se pueden decidir no ofrece separar ni deja seguir`, async () => {
+        const modal = await reach([mixed({ decidable: 1 })]);
+        modal.decrementQuantity(1);
+        await settle();
+        await tap(`return-choice-${choice}`);
+        await tap('return-product-restock');
+        expect(modal.canAdvance()).toBeTrue();
+        modal.incrementQuantity(1);
+        await settle();
+        expect(find('return-split')).toBeNull();
+        expect(find(`return-choice-${choice}`)!.textContent).toContain('Ya volvió con una remisión');
+        expect(modal.canAdvance()).toBeFalse();
+      });
+    }
+
     it('al reponer con serial lo que ya está en la tienda no pregunta por los del cliente', async () => {
       const serial = (id: number) => ({ id, serial_number: `S-${id}` });
       const modal = await reach([mixed({

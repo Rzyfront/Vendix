@@ -16,7 +16,9 @@ import {
   blockedAction,
   blockedChoice,
   isMixedBack,
+  isSharedReplaceSplit,
   isShort,
+  lostSplitOf,
   MoneyBlocks,
   namesOf,
   PRODUCT_ACTIONS,
@@ -151,7 +153,7 @@ const OPTION =
 
         @if (first.decision) {
           @for (item of group.items; track item.orderItem.id) {
-            @if (split(item); as parts) {
+            @if (splitIn(group, item); as parts) {
               <div
                 class="p-3 rounded-xl border border-warning/25 bg-warning/10 flex flex-wrap items-center justify-between gap-2"
                 role="status"
@@ -169,18 +171,49 @@ const OPTION =
                       <span class="block mt-1" data-testid="return-split-card">
                         Para devolver todo a la tarjeta: sigue con {{ parts.now }}, elige «El cliente lo asume»
                         y di qué pasa con lo que vuelve. Después devuelve el dinero de todo junto.
+                        Si lo que falta no va a volver, dilo aquí y devuelve todo de una vez.
                       </span>
                     }
                   } @else {
                     Sigue solo con lo que falta por volver.
                   }
                 </p>
+                <div class="flex flex-wrap gap-2">
+                  <app-button
+                    variant="outline"
+                    size="sm"
+                    data-testid="return-split-now"
+                    (clicked)="keepNow(group, item, parts)"
+                  >Seguir con {{ parts.now }}</app-button>
+                  @if (isCardRefund() && item.decision === 'refund' && !item.isPart) {
+                    <app-button
+                      variant="ghost"
+                      size="sm"
+                      data-testid="return-split-lost"
+                      (clicked)="setLost(group, item, parts.missing)"
+                    >Lo que falta no va a volver</app-button>
+                  }
+                </div>
+              </div>
+            }
+            @if (lost(item); as parts) {
+              <div
+                class="p-3 rounded-xl border border-warning/25 bg-warning/10 flex flex-wrap items-center justify-between gap-2"
+                role="status"
+                data-testid="return-lost"
+              >
+                <p class="text-sm text-text-primary min-w-0">
+                  De {{ item.quantity }} × «{{ item.orderItem.product_name }}»,
+                  {{ parts.in_store }} ya {{ parts.in_store === 1 ? 'está' : 'están' }} en la tienda y
+                  {{ parts.missing }} no {{ parts.missing === 1 ? 'va' : 'van' }} a volver.
+                  No entra nada más a bodega.
+                </p>
                 <app-button
-                  variant="outline"
+                  variant="ghost"
                   size="sm"
-                  data-testid="return-split-now"
-                  (clicked)="keepNow(group, item, parts)"
-                >Seguir con {{ parts.now }}</app-button>
+                  data-testid="return-lost-undo"
+                  (clicked)="setLost(group, item, 0)"
+                >Cambiar</app-button>
               </div>
             }
           }
@@ -333,7 +366,7 @@ export class ReturnDecisionStepComponent {
   ];
   readonly names = namesOf;
   readonly short = isShort;
-  readonly split = splitOf;
+  readonly lost = lostSplitOf;
   readonly mixed = isMixedBack;
   readonly actionLabel = productActionLabel;
 
@@ -353,6 +386,11 @@ export class ReturnDecisionStepComponent {
     return null;
   }
 
+  /** Al reponer varios juntos no basta con bajar la cantidad: primero se decide por producto. */
+  splitIn(group: DecisionGroup, item: ReturnItemState): ReturnSplit | null {
+    return isSharedReplaceSplit(group.items) ? null : splitOf(item);
+  }
+
   isActionBlocked(group: DecisionGroup, action: InventoryAction): boolean {
     return isMixedBack(group.items) || group.items.some((item) => blockedAction(item, action));
   }
@@ -370,9 +408,9 @@ export class ReturnDecisionStepComponent {
     this.change.emit({
       id: group.id,
       patch: {
-        decision, replaceLater: false, isOutOfStock: false,
-        // «Sigue en el pedido» solo responde por una parte del dinero.
-        ...(group.items.some((item) => item.isPart && item.decision !== decision)
+        decision, replaceLater: false, isOutOfStock: false, lostUnits: 0,
+        // «Sigue en el pedido» solo responde por una parte del dinero, y «no vuelve nada más», por todo.
+        ...(group.items.some((item) => lostSplitOf(item) || (item.isPart && item.decision !== decision))
           ? { inventoryAction: null }
           : {}),
         returnedSerialIds: [], replacementSerialIds: [],
@@ -386,14 +424,21 @@ export class ReturnDecisionStepComponent {
 
   /** Deja en esta devolución solo las que admiten una misma respuesta. */
   keepNow(group: DecisionGroup, item: ReturnItemState, { now, is_store_first }: ReturnSplit): void {
-    // Las que ya están en la tienda no vuelven a entrar. Compartida, la respuesta es de todos:
-    // se vuelve a preguntar.
-    const inventoryAction = is_store_first && group.items.length === 1 ? 'no_return' : null;
+    // Las que ya están en la tienda no vuelven a entrar.
+    const inventoryAction = is_store_first ? 'no_return' : null;
     this.change.emit({ id: group.id, patch: { inventoryAction } });
     this.patch(item, {
       quantity: now, isOutOfStock: false, replaceLater: false,
       returnedSerialIds: [], replacementSerialIds: [],
     });
+  }
+
+  /** Con `units`, la persona dice que esas no van a volver; con 0, lo deshace. */
+  setLost(group: DecisionGroup, item: ReturnItemState, units: number): void {
+    // Compartida, la respuesta es de todos: se vuelve a preguntar.
+    const inventoryAction = units > 0 && group.items.length === 1 ? 'no_return' : null;
+    this.change.emit({ id: group.id, patch: { inventoryAction } });
+    this.patch(item, { lostUnits: units });
   }
 
   patch(item: ReturnItemState, patch: Partial<ReturnItemState>): void {
