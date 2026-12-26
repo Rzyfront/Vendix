@@ -507,7 +507,7 @@ class Harness {
   readonly queue = new MemoryQueue();
   readonly tx = new MemoryTransactions(this.store);
   readonly handlers = new Map<ImportTargetKey, FakeHandler>();
-  readonly registry = { get: (key: ImportTargetKey) => this.handlers.get(key) ?? null } as unknown as ImportTargetRegistry;
+  readonly registry = { get: (key: ImportTargetKey) => this.handlers.get(key) ?? null, list: () => [...this.handlers.values()] } as unknown as ImportTargetRegistry;
   readonly notify = jest.fn(async (_input: unknown): Promise<{ status: string }[]> => [{ status: 'delivered' }]);
   readonly interrupted = new MemoryInterrupted();
   readonly hooks = { afterMove: jest.fn(async (_move: ImportRunMove) => undefined) };

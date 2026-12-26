@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
+import { periodWaitsForInitialStock } from '../../imports/accounting/initial-stock-period';
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
 
 /** Puerta por la que llega el cierre o la reapertura (queda en la auditoría). */
@@ -490,6 +491,15 @@ export class FiscalPeriodLifecycleService {
           ErrorCodes.FISCAL_PERIOD_HAS_DRAFT_ENTRIES,
           `El mes tiene ${drafts} asientos en borrador. Publícalos o elimínalos antes de cerrarlo.`,
           { draft_entries: drafts },
+        );
+      }
+
+      // An import took the initial stock of this month out and has not
+      // published the entries that replace it (importer §6.5.1).
+      if (await periodWaitsForInitialStock(tx, period.organization_id, periodId)) {
+        throw new VendixHttpException(
+          ErrorCodes.ACC_CONFLICT_001,
+          'Inventario inicial revertido, falta publicar los asientos: espera a que termine la importación para cerrar el mes.',
         );
       }
 

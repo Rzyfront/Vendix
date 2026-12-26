@@ -14,6 +14,7 @@ import {
   type NeedsInputReason,
 } from '../contracts/imports-contract';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
+import { INITIAL_STOCK_REGISTER, INITIAL_STOCK_REGISTER_EFFECT } from '../accounting/initial-stock-period';
 import { importScopedQueryRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
 import { importDraftExpiry, renewImportDraftLife } from '../runs/import-run-draft-life';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
@@ -112,6 +113,8 @@ export interface ImportReconcileSummary {
   reemitted: number;
   /** Ended runs whose `import.run.finished` (Vex reservation) was emitted late. */
   finished_reclaimed: number;
+  /** Runs whose initial stock counts again after a cut (§6.5.1). */
+  settled: number;
 }
 
 interface CandidateRun {
@@ -185,6 +188,9 @@ const record = (value: unknown): Record<string, unknown> | null =>
  *    dead load, and also for a `partial` that is later closed. At most once
  *    per run every `IMPORT_RECONCILER_REEMIT_BACKOFF_SECONDS`.
  *
+ * 6. **Initial stock taken out** by a load that never published its entries,
+ *    or by one already undone (§6.5.1, u3-11): its target makes it count again.
+ *
  * `reverting` runs belong to the undo engine (u3-13).
  */
 @Injectable()
@@ -226,6 +232,7 @@ export class ImportApplyReconciler {
       expired: 0,
       reemitted: 0,
       finished_reclaimed: 0,
+      settled: 0,
     };
     for await (const run of this.candidates({ status: 'applying' })) {
       await this.isolated(run, async () => {
@@ -300,12 +307,29 @@ export class ImportApplyReconciler {
         if (await this.repo.reclaimFinished(run)) summary.finished_reclaimed += 1;
       });
     }
+    // A load that took out the initial stock and never published its entries,
+    // or an undo that took them all back, cut before its last step (u3-11).
+    const settleDue = {
+      status: { notIn: ['queued', 'applying', 'reverting'] },
+      items: {
+        some: {
+          entity: INITIAL_STOCK_REGISTER,
+          effects: { some: { kind: INITIAL_STOCK_REGISTER_EFFECT, compensated_by_ref_id: null, ref_status: 'posted' } },
+        },
+        none: { entity: 'journal_entries', action: 'posted', revert_status: { not: 'reverted' } },
+      },
+    };
+    for await (const run of this.candidates(settleDue)) {
+      await this.isolated(run, async () => {
+        if (await this.settle(run)) summary.settled += 1;
+      });
+    }
     if (Object.values(summary).some((n) => n > 0)) {
       this.logger.log(
         `[ImportReconciler] interrupted=${summary.interrupted} ready=${summary.back_to_ready} ` +
           `cancelled=${summary.cancelled} queue_recovered=${summary.queue_recovered} ` +
           `approval_closed=${summary.approval_closed} approval_resumed=${summary.approval_resumed} ` +
-          `expired=${summary.expired} reemitted=${summary.reemitted} finished_reclaimed=${summary.finished_reclaimed}`,
+          `expired=${summary.expired} reemitted=${summary.reemitted} finished_reclaimed=${summary.finished_reclaimed} settled=${summary.settled}`,
       );
     }
     return summary;
@@ -481,6 +505,16 @@ export class ImportApplyReconciler {
           `[ImportReconciler] afterCommit ${handler.key} run=${run.public_id}: ${(error as Error)?.message ?? error}`,
         );
       }
+    }
+    return any;
+  }
+
+  private async settle(run: CandidateRun): Promise<boolean> {
+    let any = false;
+    for (const handler of this.registry.list() as unknown as ImportApplyHandler[]) {
+      if (!handler.settle) continue;
+      await handler.settle({ id: run.id, store_id: run.store_id });
+      any = true;
     }
     return any;
   }

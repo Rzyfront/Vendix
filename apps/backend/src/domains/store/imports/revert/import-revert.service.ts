@@ -4,6 +4,7 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { Prisma } from '@prisma/client';
 import type { Queue } from 'bullmq';
+import { INITIAL_STOCK_REGISTER } from '../accounting/initial-stock-period';
 import { RequestContextService, type RequestContext } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { withJobOrigin, type JobOriginSource } from '@common/queue/job-origin';
@@ -354,6 +355,10 @@ export interface ImportRevertHandler {
   requestRevertApprovals?(items: ImportRunItem[]): Promise<ImportRevertApprovalCounts>;
   /** State of those requests, read-only; `required` counts what needs one, asked for or not. */
   revertApprovalState?(items: ImportRunItem[], db: ImportApplyDb): Promise<ImportRevertApprovalCounts>;
+  /** What the preview says of undoing `undoing` (items that will go), read-only. */
+  revertNotices?(run: { id: number; store_id: number }, undoing: readonly number[], db: ImportApplyDb): Promise<string[]>;
+  /** Last step of an undo, once its items are done and before the run leaves `reverting`. Idempotent. */
+  settle?(run: { id: number; store_id: number }): Promise<unknown>;
 }
 
 export interface ImportRevertApprovalCounts {
@@ -910,7 +915,8 @@ const GROUP_ITEM_MS = 1_000;
  */
 export function importRevertTxOptions(unit: Pick<ImportRevertUnit, 'items' | 'kind'>): ImportTransactionOptions {
   const { accountingTable, revertItem } = IMPORT_LIMITS.tx;
-  if (unit.kind === 'target') return accountingTable;
+  // Undoing the last historical entry also brings back up to 500 initial loads (§6.5.1).
+  if (unit.kind === 'target' || unit.items.some((i) => i.target === 'journal_entries')) return accountingTable;
   return {
     ...revertItem,
     timeout: Math.min(accountingTable.timeout, revertItem.timeout + (unit.items.length - 1) * GROUP_ITEM_MS),
@@ -1483,6 +1489,28 @@ export class ImportRevertEngine {
       return item.entity;
     }
     return table;
+  }
+
+  /** `revertNotices` of the targets of the run. */
+  async notices(db: ImportApplyDb, run: ImportRevertRunRow, scope: readonly ImportRevertItem[], held: ReadonlyMap<number, unknown>, live: readonly ImportRevertItem[]): Promise<string[]> {
+    const out: string[] = [];
+    for (const target of new Set(live.map((i) => i.target))) {
+      const going = scope.filter((i) => i.target === target && !held.has(i.id)).map((i) => i.id);
+      if (scope.some((i) => i.target === target)) out.push(...((await this.handler(target)?.revertNotices?.(run, going, db)) ?? []));
+    }
+    return out;
+  }
+
+  /** `settle` of every target: never stops the end of the undo, the reconciler tries again. */
+  async settle(run: ImportRevertRunRow): Promise<void> {
+    for (const handler of this.registry.list() as unknown as ImportRevertHandler[]) {
+      if (!handler.settle) continue;
+      try {
+        await handler.settle(run);
+      } catch (error) {
+        this.logger.warn(`[ImportRevert] settle ${handler.key} run=${run.public_id}: ${(error as Error)?.message ?? error}`);
+      }
+    }
   }
 
   /** Live items of the run described for the planner. */
@@ -2068,6 +2096,7 @@ export class ImportRevertService {
           new Set(plan.scope.filter((i) => withoutEntry.has(i.id)).map((i) => i.node)),
           importRevertValueWithoutEntry(data.effects, new Set(plan.scope.filter((i) => !held.has(i.id)).map((i) => i.id))),
         ),
+        ...(await this.engine.notices(db, run, plan.scope, held, data.live)),
         ...(approvalRequired > 0 ? [APPROVAL_NOTICE] : []),
       ],
     };
@@ -3087,6 +3116,7 @@ export class PrismaImportRevertStore extends ImportRevertStore {
           i."revert_id", i."reverted_at"
         FROM "import_run_items" i
         WHERE i."run_id" = ${run.id} AND ${tenantSql(storeScope(run.store_id), 'i')}
+          AND i."entity" <> ${INITIAL_STOCK_REGISTER}
           ${live ? Prisma.sql`AND i."revert_status" IN ('pending', 'blocked', 'failed')` : Prisma.empty}
           ${options.ids ? Prisma.sql`AND i."id" = ANY(${[...options.ids]}::bigint[])` : Prisma.empty}
         ORDER BY i."id"`,

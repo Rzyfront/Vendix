@@ -271,6 +271,7 @@ describe('Flujos P1.1 producers: finance, payroll, accounting, suppliers', () =>
         fiscal_operation_events: { create: jest.fn().mockResolvedValue({}) },
         fiscal_close_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
         $executeRaw: jest.fn().mockResolvedValue(1),
+        $queryRaw: jest.fn().mockResolvedValue([]),
       };
       const prisma = {
         ...noGoverningFlow(),

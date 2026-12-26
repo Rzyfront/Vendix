@@ -723,6 +723,30 @@ describeTwoStores('ImportApplyReconciler · Postgres (u2-07)', () => {
     });
   });
 
+  it('una carga que sacó el inventario inicial y se cortó antes de reponerlo: el destino lo repone; si publicó sus asientos, no (u3-11)', async () => {
+    await withTwoStores(async (h) => {
+      const settle = jest.fn(async () => ({ waiting: 0 }));
+      const env = await makeEnv(h, [{ ...widgetHandler('products'), settle }]);
+      const { run } = await setupRun(h, h.a, skus('IS', 1));
+      const tenant = { run_id: run.id, store_id: h.a.store_id, organization_id: h.a.organization_id };
+      const { id: table_id } = await h.tx.import_tables.findFirstOrThrow({ where: { run_id: run.id } });
+      const register = await h.tx.import_run_items.create({
+        data: { ...tenant, table_id, entity: 'initial_stock_entries', action: 'linked', group_key: '1435', revert_status: 'not_applicable' },
+      });
+      await h.tx.import_run_effects.create({
+        data: { ...tenant, item_id: register.id, kind: 'relation_link', ref_table: 'accounting_entries', ref_id: 1, ref_status: 'posted' },
+      });
+      await h.tx.import_runs.update({ where: { id: run.id }, data: { status: 'partial', completed_at: new Date(env.clock.now()) } });
+      expect(await env.reconciler.reconcile(new Date(env.clock.now()))).toMatchObject({ settled: 1 });
+      expect(settle).toHaveBeenCalledWith({ id: run.id, store_id: h.a.store_id });
+
+      settle.mockClear();
+      await h.tx.import_run_items.create({ data: { ...tenant, table_id, entity: 'journal_entries', entity_id: 7, action: 'posted' } });
+      expect(await env.reconciler.reconcile(new Date(env.clock.now()))).toMatchObject({ settled: 0 });
+      expect(settle).not.toHaveBeenCalled();
+    });
+  });
+
   it('el latido de 2 min es el umbral del contrato', () => {
     expect(IMPORT_LIMITS.heartbeatStaleMs).toBe(2 * MINUTE);
   });

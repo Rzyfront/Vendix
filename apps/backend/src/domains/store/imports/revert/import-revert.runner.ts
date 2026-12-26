@@ -361,6 +361,8 @@ export class ImportRevertRunner {
       if (stop?.kind === 'chain') return 'chained';
       if (stop?.kind === 'stop') return this.finish(state, stop.code, true);
     }
+    // Too many records for the transaction of the last item go by pages here (§6.5.1).
+    await this.engine.settle(run);
     return this.finish(state, undefined, true);
   }
 

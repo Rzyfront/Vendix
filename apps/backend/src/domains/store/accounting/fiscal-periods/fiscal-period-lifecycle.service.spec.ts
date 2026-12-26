@@ -43,6 +43,7 @@ describe('FiscalPeriodLifecycleService · C1', () => {
     const row = overrides.period ?? period;
     const tx: any = {
       $executeRaw: jest.fn().mockResolvedValue(1),
+      $queryRaw: jest.fn().mockResolvedValue([]),
       fiscal_periods: {
         findUnique: jest.fn().mockResolvedValue(row),
         // r2 H13: the lifecycle reads the period by id with findFirst (tenant
@@ -181,6 +182,18 @@ describe('FiscalPeriodLifecycleService · C1', () => {
       expect(error).toBeInstanceOf(VendixHttpException);
       expect(error.getStatus()).toBe(409);
       expect(error.errorCode).toBe('FISCAL_PERIOD_HAS_DRAFT_ENTRIES');
+      expect(tx.fiscal_periods.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('an import took its initial stock out and has not published the entries -> ACC_CONFLICT_001 (importer §6.5.1)', async () => {
+      const { service, tx } = build();
+      tx.$queryRaw.mockResolvedValueOnce([{ id: 1n }]);
+      const error: any = await run(manager, () =>
+        service.closePeriod(6, { source: 'accounting' }),
+      ).catch((e) => e);
+      expect(error).toBeInstanceOf(VendixHttpException);
+      expect(error.errorCode).toBe('ACC_CONFLICT_001');
+      expect(error.message).toContain('Inventario inicial revertido, falta publicar los asientos');
       expect(tx.fiscal_periods.updateMany).not.toHaveBeenCalled();
     });
 
