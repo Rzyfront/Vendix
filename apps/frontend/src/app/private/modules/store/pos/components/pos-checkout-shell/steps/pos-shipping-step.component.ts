@@ -252,6 +252,13 @@ export class PosShippingStepComponent {
   private quoteGeneration = 0;
   /** Manual tax quotes depend on amount/rate, not on address requotes. */
   private manualQuoteGeneration = 0;
+  /**
+   * Tarifa que el cajero tenía al rechazarse el cobro o el borrador: la
+   * recotización la vuelve a elegir. Vive hasta que llega esa respuesta;
+   * cambiar de método, dirección, cliente o precio la descarta
+   * (`invalidateQuote`).
+   */
+  private rejectedRateId: number | null = null;
   private walletMultiAttemptKey: string | null = null;
   private walletMultiAttemptSignature: string | null = null;
   readonly shippingRateId = signal<number | null>(null);
@@ -869,7 +876,8 @@ export class PosShippingStepComponent {
           .subscribe({
             // Domicilio ya elegido sin dirección: el valor aparece en cuanto llega.
             next: () => {
-              if (!this.address()?.city && this.fixedRateApplies() && !this.manualCostOverride() &&
+              // Con tarifa puesta ya se aplicó: repetirlo perdería la elegida.
+              if (this.shippingRateId() == null && !this.address()?.city && this.fixedRateApplies() && !this.manualCostOverride() &&
                 (!this.originalShipping() || this.hasShippingChanges())) {
                 this.calculateShippingCost();
               }
@@ -1426,6 +1434,7 @@ export class PosShippingStepComponent {
 
   private invalidateQuote(preserveBreakdown = false): void {
     this.quoteGeneration++;
+    this.rejectedRateId = null;
     this.isCalculatingShipping.set(false);
     this.quoteError.set(null);
     this.quoteServerFailed.set(false);
@@ -1599,7 +1608,10 @@ export class PosShippingStepComponent {
   }
 
   private calculateShippingCost(): void {
+    // Volver a cotizar lo mismo (p. ej. «Reintentar») no olvida la elección.
+    const rejectedRateId = this.rejectedRateId;
     this.invalidateQuote();
+    this.rejectedRateId = rejectedRateId;
     const generation = this.quoteGeneration;
     const method = this.selectedShippingMethod();
     if (!method || !this.cartState()?.items?.length) return;
@@ -1634,9 +1646,10 @@ export class PosShippingStepComponent {
         this.applyQuoteOptions(method, cached);
         return;
       }
-      if (preview) {
+      if (preview && this.rejectedRateId == null) {
         // La precarga de la ciudad de cobertura sigue en vuelo (o falló): al
         // llegar se aplica sola; sin ella el valor espera a la dirección.
+        // Tras un rechazo no hay precarga en camino: se vuelve a pedir abajo.
         this.resetQuoteResult();
         return;
       }
@@ -1683,16 +1696,19 @@ export class PosShippingStepComponent {
     // B6 — el backend devuelve TODAS las tarifas del método (zona/tipo
     // variados), no solo una. Antes `.find` se quedaba con la primera y
     // descartaba el resto; ahora se conservan todas para el selector y
-    // se preselecciona la tarifa original (si sigue vigente) o la primera.
+    // se preselecciona la tarifa que el cajero tenía al rechazarse el cobro,
+    // la original (si sigue vigente) o la primera.
     const matches = options.filter((o) => o.method_id === method.id);
     this.rateOptions.set(matches);
+    const rejectedRateId = this.rejectedRateId;
+    this.rejectedRateId = null;
     if (matches.length > 0) {
       const original = this.originalShipping();
-      const preferred =
-        original?.shippingRateId != null
-          ? matches.find((o) => (o.rate_id ?? o.id) === original.shippingRateId)
-          : undefined;
-      this.applyRateSelection(preferred ?? matches[0]);
+      const byRate = (rateId: number | null | undefined) =>
+        rateId != null ? matches.find((o) => (o.rate_id ?? o.id) === rateId) : undefined;
+      this.applyRateSelection(
+        byRate(rejectedRateId) ?? byRate(original?.shippingRateId) ?? matches[0],
+      );
     } else {
       this.calculatedShippingCost.set(null);
       this.shippingRateId.set(null);
@@ -1844,8 +1860,9 @@ export class PosShippingStepComponent {
 
   /**
    * El cobro o el borrador se rechazó por el envío (`client_shipping_cost`): las
-   * tarifas fijas guardadas ya no valen. Se borran y se vuelve a cotizar; un
-   * precio puesto a mano o el envío original de la orden no se tocan.
+   * tarifas fijas guardadas ya no valen. Se borran y se vuelve a cotizar con
+   * la misma tarifa elegida (la recogida en tienda no la conserva); un precio
+   * puesto a mano o el envío original de la orden no se tocan.
    */
   requoteRejectedShipping(error: unknown): void {
     const details = (error as { details?: unknown } | null)?.details;
@@ -1854,6 +1871,7 @@ export class PosShippingStepComponent {
     this.fixedQuoteRequests.clear();
     if (this.manualCostOverride()) return;
     if (this.originalShipping() && !this.hasShippingChanges()) return;
+    if (!this.isPickupMethod()) this.rejectedRateId = this.shippingRateId() ?? this.rejectedRateId;
     this.calculateShippingCost();
   }
 

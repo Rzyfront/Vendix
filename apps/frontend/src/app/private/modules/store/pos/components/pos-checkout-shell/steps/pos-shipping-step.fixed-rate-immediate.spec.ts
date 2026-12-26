@@ -195,6 +195,96 @@ describe('PosShippingStepComponent — tarifa fija inmediata (hotfix pos-cliente
     expect(component.quoteError()).toContain('No hay una tarifa disponible');
   });
 
+  it('cobro rechazado con la segunda tarifa fija elegida: sigue elegida, con su costo e impuesto nuevos', () => {
+    const rate = (id: number, cost: number, tax: number): PosShippingOption => ({
+      ...option(1, cost), id, rate_id: id,
+      base: cost - tax, shipping_tax_amount: tax, tax_is_inclusive: true,
+    });
+    mount(cart(), [fixedMethod]);
+    quotes[0].response.next([rate(51, 6000, 0), rate(52, 11900, 1900)]);
+    quotes[0].response.complete();
+    component.selectShippingMethod(fixedMethod, { advance: false });
+    component.onAddressChange(typed, true);
+    fixture.detectChanges();
+    component.onRateSelected(52);
+    expect(component.totalWithShipping()).toBe(31900);
+
+    component.requoteRejectedShipping({ details: { shipping_rate_id: 52, client_shipping_cost: 11900 } });
+    fixture.detectChanges();
+    quotes[1].response.next([rate(51, 7000, 0), rate(52, 14280, 2280)]);
+    quotes[1].response.complete();
+    fixture.detectChanges();
+
+    expect(calculate).toHaveBeenCalledTimes(2);
+    expect(component.shippingRateId()).toBe(52);
+    expect(component.shippingCost()).toBe(14280);
+    expect(component.shippingTaxBreakdown()).toEqual({ base: 12000, tax: 2280, taxIsInclusive: true });
+    expect(component.totalWithShipping()).toBe(34280);
+  });
+
+  /**
+   * Como cajero, si el borrador a domicilio se rechaza cuando todavía no hay
+   * dirección, quiero ver la tarifa que elegí con su valor nuevo, no $0.
+   */
+  describe('borrador rechazado sin dirección', () => {
+    const rate = (id: number, cost: number): PosShippingOption => ({ ...option(1, cost), id, rate_id: id });
+    const answer = (index: number, options: PosShippingOption[]) => {
+      quotes[index].response.next(options);
+      quotes[index].response.complete();
+      fixture.detectChanges();
+    };
+    const reject = () => {
+      component.requoteRejectedShipping({ details: { client_shipping_cost: 9500 } });
+      fixture.detectChanges();
+    };
+    beforeEach(() => {
+      mount(cart(), [fixedMethod]);
+      answer(0, [rate(51, 7000), rate(52, 9500)]);
+      component.selectShippingMethod(fixedMethod, { advance: false });
+      fixture.detectChanges();
+      component.onRateSelected(52);
+      reject();
+    });
+
+    it('vuelve a cotizar y sigue la segunda tarifa con su valor nuevo', () => {
+      expect(calculate).toHaveBeenCalledTimes(2);
+      expect(quotes[1].address['city']).toBe('Cali');
+      answer(1, [rate(51, 7000), rate(52, 9900)]);
+      expect(component.isCalculatingShipping()).toBeFalse();
+      expect(component.buildShippingContext()).toEqual(
+        jasmine.objectContaining({ shippingRateId: 52, shippingCost: 9900 }),
+      );
+      expect(component.totalWithShipping()).toBe(29900);
+    });
+
+    it('si la recotización falla, «Reintentar» conserva la elegida', () => {
+      quotes[1].response.error({ status: 503 });
+      fixture.detectChanges();
+      component.retryQuote();
+      expect(calculate).toHaveBeenCalledTimes(3);
+      answer(2, [rate(51, 7000), rate(52, 9900)]);
+      expect(component.shippingRateId()).toBe(52);
+      expect(component.shippingCost()).toBe(9900);
+    });
+
+    it('si el carrito cambia mientras llega la recotización, no pasa a la primera', () => {
+      const changed = cart();
+      changed.items[0].quantity = 2;
+      fixture.componentRef.setInput('cartState', changed);
+      fixture.detectChanges();
+      expect(calculate).toHaveBeenCalledTimes(3);
+      answer(2, [rate(51, 7000), rate(52, 9900)]);
+      expect(component.shippingRateId()).toBe(52);
+      expect(component.shippingCost()).toBe(9900);
+    });
+
+    it('si la elegida ya no viene, queda la primera', () => {
+      answer(1, [rate(51, 7200)]);
+      expect(component.shippingRateId()).toBe(51);
+      expect(component.shippingCost()).toBe(7200);
+    });
+  });
+
   it('si la precarga aún no llega, el valor aparece en cuanto responde (sin dirección)', () => {
     mount(cart(), [fixedMethod]);
     component.selectShippingMethod(fixedMethod, { advance: false });
