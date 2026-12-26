@@ -5,6 +5,7 @@ import {
   EmailProvider,
   EmailResult,
   EmailConfig,
+  EmailConfigSummary,
   EmailAttachment,
   EmailSendOptions,
   OutboundEmailLogContext,
@@ -578,11 +579,17 @@ export class EmailService implements OnModuleInit {
   }
 
   // Métodos de utilidad
-  getConfig(): EmailConfig {
-    // Retornar config sin exponer el API key
+  /** Resumen para mostrar, campo por campo: uno nuevo no sale hasta sumarlo aquí. */
+  getConfig(): EmailConfigSummary {
+    const { provider, apiKey, domain, fromEmail, fromName, smtp } = this.config;
     return {
-      ...this.config,
-      apiKey: this.config.apiKey ? '***HIDDEN***' : undefined,
+      provider,
+      apiKey: apiKey ? '***HIDDEN***' : undefined,
+      domain,
+      fromEmail,
+      fromName,
+      smtp: smtp && { host: smtp.host, port: smtp.port, secure: smtp.secure },
+      sesConfigurationSet: this.config.sesConfigurationSet,
     };
   }
 

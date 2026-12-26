@@ -177,6 +177,11 @@ describe('Conexión MCP inicial retirada (QUI-1385)', () => {
     expect(scan.mcpPaths).toEqual(['mcp']);
   });
 
+  it('la aplicación no monta rutas bajo /test', () => {
+    expect(scan.paths).toContain('email');
+    expect(scan.paths.filter((p) => /^test(\/|$)/.test(p))).toEqual([]);
+  });
+
   describe.each(ROLES)('sesión %s', (role) => {
     const token = jwt.sign(
       { sub: 1, organization_id: 1, store_id: 1, roles: [role] },

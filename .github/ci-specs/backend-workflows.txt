@@ -488,6 +488,7 @@ src/domains/superadmin/support/support.service.stats.spec.ts
 src/domains/superadmin/workflows-ops/workflows-ops-alerts.service.spec.ts
 src/domains/superadmin/workflows-ops/workflows-ops-metrics.service.spec.ts
 src/domains/superadmin/workflows-ops/workflows-ops.controller.spec.ts
+src/email/email.service.spec.ts
 src/email/outbound-log/delivery-reason.spec.ts
 src/email/outbound-log/email-send-sites.audit.spec.ts
 src/email/outbound-log/outbound-email-recorder.service.spec.ts
