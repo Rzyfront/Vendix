@@ -8329,7 +8329,8 @@ export class PaymentsService {
       const paid = await tx.payments.findFirst({
         where: {
           order_id: existingOrder.id,
-          state: { in: ['succeeded', 'captured'] },
+          // Un abono devuelto en parte todavía tiene dinero en la tienda.
+          state: { in: ['succeeded', 'captured', 'partially_refunded'] },
         },
         select: { id: true },
       });

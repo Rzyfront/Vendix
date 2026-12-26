@@ -2214,9 +2214,56 @@ describe('PaymentsService', () => {
       expect(caught.getStatus()).toBe(409);
       expect(caught.message).toContain('POS-41');
       expect(client.payments.findFirst).toHaveBeenCalledWith(expect.objectContaining({
-        where: { order_id: 41, state: { in: ['succeeded', 'captured'] } },
+        where: { order_id: 41, state: { in: ['succeeded', 'captured', 'partially_refunded'] } },
       }));
       expect(client.orders.create).not.toHaveBeenCalled();
+    });
+
+    describe('un abono devuelto en parte: la tienda todavía tiene dinero de la orden', () => {
+      /** La orden con estos pagos guardados: `findFirst` respeta el filtro de estado. */
+      const withPayments = (...states: string[]) => {
+        const client = tx({ ...order, state: 'created' });
+        const rows = states.map((state, index) => ({ id: 9 + index, state }));
+        client.payments.findFirst.mockImplementation(async ({ where }: any) =>
+          rows.find((row) => where.state.in.includes(row.state)) ?? null);
+        jest.spyOn(service as any, 'orderHasSerializedItems').mockResolvedValue(false);
+        jest.spyOn(service as any, 'buildPosOrderItem').mockResolvedValue({
+          product_name: 'Artículo', quantity: 1, total_price: 1000, tax_amount_item: 0,
+        });
+        jest.spyOn(service as any, 'calculatePosPromotionQuote').mockResolvedValue({
+          total_discount: 0, order_promotions_snapshot: [], applied_promotions: [],
+        });
+        jest.spyOn(service as any, 'calculatePosCouponDiscount').mockResolvedValue({
+          coupon_id: null, coupon_code: null, discount_amount: 0,
+        });
+        return client;
+      };
+      const SALES: Array<[string, Record<string, unknown>]> = [
+        ['de contado', { requires_payment: true }],
+        ['a crédito', { requires_payment: false, payment_form: '2' }],
+      ];
+
+      it.each(SALES)('%s: no se cobra completa, responde como una orden con un pago', async (_name, sale) => {
+        const client = withPayments('partially_refunded', 'cancelled');
+        const error = await (service as any)
+          .createOrUpdateOrderFromPos(client, dto(sale), user)
+          .catch((failure: unknown) => failure);
+
+        expect(error).toBeInstanceOf(VendixHttpException);
+        expect(error.errorCode).toBe(ErrorCodes.POS_DRAFT_DUPLICATE_ORDER_001.code);
+        expect(error.message).toContain('La orden POS-41 ya tiene un pago registrado');
+        expect(client.orders.update).not.toHaveBeenCalled();
+      });
+
+      it.each(
+        [[], ['refunded'], ['pending'], ['failed'], ['cancelled']].flatMap((states) =>
+          SALES.map(([name, sale]) => [states.join() || 'sin pagos', name, states, sale] as const)),
+      )('%s, %s: se cobra igual que antes', async (_label, _name, states, sale) => {
+        const client = withPayments(...states);
+        const result = await (service as any).createOrUpdateOrderFromPos(client, dto(sale), user);
+        expect(result.order.id).toBe(41);
+        expect(client.orders.update).toHaveBeenCalled();
+      });
     });
 
     it('rejects a non-chargeable order state before writing a payment', async () => {

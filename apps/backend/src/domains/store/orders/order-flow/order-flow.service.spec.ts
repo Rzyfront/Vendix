@@ -8542,7 +8542,7 @@ describe('OrderFlowService.payOrder — B4/B8 delivered/finished sin pago liquid
   const DTO: any = { store_payment_method_id: 1, payment_type: PaymentType.DIRECT };
 
   const buildHarness = (opts: {
-    preClaimState: 'delivered' | 'finished';
+    preClaimState: 'created' | 'delivered' | 'finished';
     settledCount?: number;
     paymentForm?: string | null;
     payments?: unknown[];
@@ -8744,6 +8744,31 @@ describe('OrderFlowService.payOrder — B4/B8 delivered/finished sin pago liquid
     expect(h.updateOrderState).toHaveBeenCalledWith(
       ORDER_ID, preClaimState, expect.objectContaining({ remaining_balance: 0 }), { historyFromState: preClaimState },
     );
+  });
+
+  // Pedido de 100.000 con abono de 40.000 y 20.000 devueltos.
+  it.each(
+    (['created', 'delivered', 'finished'] as const).flatMap((preClaimState) => [
+      [preClaimState, 'descuento', 80000, 20000, 60000] as const,
+      [preClaimState, 'lo sigue debiendo', 100000, 0, 80000] as const,
+    ]),
+  )('%s con un abono devuelto en parte (%s) → cobra solo lo que falta', async (
+    preClaimState, effect, grand_total, order_discount_amount, due,
+  ) => {
+    const h = buildHarness({
+      preClaimState, sale: { grand_total, remaining_balance: due },
+      payments: [{ id: 1, state: 'partially_refunded', amount: 40000, withheld_amount: 0 }],
+      refunds: [{
+        state: 'completed', amount: 20000, payment_id: 1, refund_items: [], order_discount_amount,
+        order_effect: effect === 'descuento' ? 'discount' : 'owed',
+      }],
+    });
+    jest.spyOn(h.service as any, 'hasPendingKitchenItems').mockResolvedValue(false);
+
+    await h.service.payOrder(ORDER_ID, DTO);
+
+    expect(h.prismaMock.payments.create).toHaveBeenCalledTimes(1);
+    expect(Number(h.prismaMock.payments.create.mock.calls[0][0].data.amount)).toBe(due);
   });
 
   describe('ruta «solo lo entregado»: total 130, condonó 30 y recaudó 70', () => {
