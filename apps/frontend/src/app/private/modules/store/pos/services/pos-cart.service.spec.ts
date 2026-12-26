@@ -22,6 +22,7 @@ import {
   resolveSaleQuantity,
   resolveSaleUnitSnapshot,
 } from '../utils/line-units.util';
+import { grossBeforeDiscount } from '../utils/pos-discount-tax.util';
 import { PriceResolverService } from '../../../../../shared/services/pricing';
 import { PriceTierCacheService } from '../../price-tiers/services/price-tier-cache.service';
 import { WithholdingTaxService } from '../../withholding-tax/services/withholding-tax.service';
@@ -3791,7 +3792,44 @@ describe('PosCartService — loadFromOrder repone shippingContext (flete del bor
       expect(service.couponBase()).toBe(37130);
       await firstValueFrom(service.applyPromotions([]));
       await firstValueFrom(service.removeCoupon());
-      expect(summary().grossBeforeDiscount).toBeUndefined();
+      expect(summary().grossBeforeDiscount).toBe(40700);
+    });
+
+    it('impuesto incluido en el precio y sin promoción: propina y cupón parten del precio publicado', async () => {
+      service.cartState.set({ ...service.getCurrentState(), items: [] });
+      spyOn(service as any, 'resolveUnitPrice').and.returnValue(18500);
+      (TestBed.inject(PosSaleUnitService) as any).configFor = () =>
+        ({ priceUnitQuantity: 1, unitsPerCapture: 1, captureUnit: null });
+      const lunch: any = {
+        id: '9', name: 'Almuerzo', price: 18500, final_price: 18500, track_inventory: false, stock: 0,
+        has_variants: false, product_variants: [],
+        tax_assignments: [{ tax_categories: { tax_rates: [{ rate: 0.08, is_inclusive: true }] } }],
+      };
+      await firstValueFrom(service.addToCart({ product: lunch, quantity: 1 }));
+      expect(grossBeforeDiscount(summary())).toBe(18500);
+      expect(service.couponBase()).toBe(18500);
+
+      await firstValueFrom(service.applyCouponDiscount({
+        coupon_id: 9, code: 'DIEZ', discount_type: 'PERCENTAGE', discount_value: 10, discount_amount: 1850,
+      }));
+      expect(summary().total).toBe(16650);
+      expect(grossBeforeDiscount(summary())).toBe(18500);
+    });
+
+    it('orden reabierta que pierde su promoción: el IVA vuelve completo', async () => {
+      // Las líneas de la orden llegan sin tarifas y con el IVA ya rebajado.
+      const saved = (item: any, taxAmount: number) => ({
+        ...item, taxAmount, product: { ...item.product, tax_assignments: undefined, track_inventory: false },
+      });
+      const other = { ...soap, id: 'c', product: { ...soap.product, id: '3' } };
+      service.cartState.set({
+        ...service.getCurrentState(), items: [saved(soap, 5130), saved(other, 5130), saved(cookie, 0)],
+        appliedDiscounts: [], linkedOrderId: 7,
+      });
+      await firstValueFrom(service.updateCartItem({ itemId: 'a', quantity: 2 }));
+      expect(summary()).toEqual(jasmine.objectContaining({
+        subtotal: 55000, discountAmount: 0, taxAmount: 9500, total: 64500, grossBeforeDiscount: 64500,
+      }));
     });
 
     it('sin descuentos todo queda como siempre', async () => {

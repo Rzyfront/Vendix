@@ -1,3 +1,8 @@
+import { resolveLineTotals } from '@money-kernel/tax-inclusive-math';
+import {
+  applyGrossDiscountRetax,
+  resolveGrossDiscountByLine,
+} from '../../../../../../../../backend/src/domains/store/taxes/utils/order-discount-tax.util';
 import type { CartDiscount, CartItem, PromotionLineScope } from '../models/cart.model';
 import { discountedCartTotals, promotionLineScope } from './pos-discount-tax.util';
 
@@ -99,6 +104,52 @@ describe('discountedCartTotals (igual que la orden guardada)', () => {
   it('la promoción de un código reemplaza a la automática y va a sus productos', () => {
     const code = { ...promo(1000, { product_ids: [2] }), promotion_id: undefined, code_promotion_id: 8 };
     expect(discountedCartTotals([soap(), cookie()], [code]).taxAmount).toBe(5700);
+  });
+});
+
+describe('contra las funciones del servidor', () => {
+  it('reparte y recalcula igual en 400 carritos variados', () => {
+    let seed = 2211;
+    const next = (max: number) => {
+      seed = (seed * 48271) % 2147483647;
+      return seed % max;
+    };
+    const round2 = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
+    const RATES = [[], [0.19], [0.05], [0.08], [0.19, 0.08]];
+
+    for (let n = 0; n < 400; n++) {
+      const items: CartItem[] = [];
+      const server = Array.from({ length: 1 + next(5) }, (_, i) => {
+        const rates = RATES[next(RATES.length)];
+        const finalPrice = (100 + next(5_000_000)) / 100;
+        const units = 1 + next(4);
+        const unit = resolveLineTotals(finalPrice, rates.map((rate) => ({ rate, is_inclusive: true })));
+        items.push(line(i + 1, finalPrice, unit.base, rates, units));
+        const base = round2(unit.base * units);
+        const tax = unit.taxes.reduce((total, row) => total + round2(row.amount * units), 0);
+        return { base, grossOriginal: round2(base + tax), taxRows: rates.map((rate) => ({ rate })) };
+      });
+      const gross = server.map((row) => row.grossOriginal);
+      const target = next(items.length);
+      const scoped = next(2) === 1;
+      const promotionTotal = round2((gross[target] * next(101)) / 100);
+      const couponTotal = round2(((gross.reduce((a, b) => a + b, 0) - promotionTotal) * next(101)) / 100);
+      const expected = applyGrossDiscountRetax(
+        server,
+        resolveGrossDiscountByLine(gross, {
+          promotionTotal,
+          promotionByLine: scoped ? gross.map((_, i) => (i === target ? promotionTotal : 0)) : null,
+          couponTotal,
+        }),
+      );
+      const actual = discountedCartTotals(items, [
+        promo(promotionTotal, scoped ? { product_ids: [target + 1] } : undefined),
+        coupon(couponTotal),
+      ]);
+      expect([actual.discountAmount, actual.taxAmount])
+        .withContext(`carrito ${n}`)
+        .toEqual([expected.totalBaseDiscount, expected.totalTax]);
+    }
   });
 });
 

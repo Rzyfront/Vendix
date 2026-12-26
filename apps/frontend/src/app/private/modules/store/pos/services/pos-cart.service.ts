@@ -83,8 +83,10 @@ import {
   WeighedAs,
 } from '../utils/line-units.util';
 import {
+  cartGrossTotal,
   discountedCartTotals,
   grossBeforeDiscount,
+  lineTaxBeforeDiscount,
   promotionLineScope,
   PromotionRules,
 } from '../utils/pos-discount-tax.util';
@@ -4541,7 +4543,7 @@ export class PosCartService {
         discounts.reduce((total, discount) => total + discount.amount, 0),
       ),
     );
-    const preDiscountTax = items.reduce((sum, item) => sum + item.taxAmount, 0);
+    const preDiscountTax = items.reduce((sum, item) => sum + lineTaxBeforeDiscount(item), 0);
 
     // C.6 (R-4) — el subtotal es la base NETA recibida (`unitPrice` neto ×
     // `lineUnits`), nunca `grossTotal − taxAmount`: con truncado DIAN la
@@ -4561,7 +4563,7 @@ export class PosCartService {
             subtotal,
             discountAmount: 0,
             taxAmount: this.roundMoney(preDiscountTax),
-            grossBeforeDiscount: undefined,
+            grossBeforeDiscount: cartGrossTotal(items),
           };
 
     // Total = bruto − descuento en bruto (== subtotal − descuento base + impuesto).

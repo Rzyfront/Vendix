@@ -363,6 +363,25 @@ function retax(lines: ReadonlyArray<DiscountLine>, discounts: ReadonlyArray<numb
   };
 }
 
+/**
+ * Productos con impuesto antes del descuento, como `calculatedSubtotalGross` del
+ * servidor. Sale del precio final: con el impuesto ya incluido en el precio
+ * publicado, subtotal + impuesto lo contaría dos veces.
+ */
+export function cartGrossTotal(items: ReadonlyArray<CartItem>): number {
+  return round2(sum(items.map((item) => toDiscountLine(item).gross)));
+}
+
+/**
+ * Impuesto de la línea sin descuento. La de una orden guardada llega sin tarifas
+ * y con el impuesto ya rebajado: el completo es su bruto menos su base.
+ */
+export function lineTaxBeforeDiscount(item: CartItem): number {
+  if (lineRates(item).length > 0) return item.taxAmount;
+  const { base, gross } = toDiscountLine(item);
+  return round2(gross - base);
+}
+
 /** Subtotal, descuento e IVA del carrito con descuentos, como los guarda la orden. */
 export function discountedCartTotals(
   items: ReadonlyArray<CartItem>,
@@ -413,10 +432,7 @@ export function promotionLineScope(promotion: {
   return undefined;
 }
 
-/**
- * Productos con IVA antes del descuento, como `calculatedSubtotalGross` del
- * servidor. Sin descuento es subtotal + IVA.
- */
+/** Base de la propina y del cupón: el bruto que calculó el carrito (`cartGrossTotal`). */
 export function grossBeforeDiscount(summary: Partial<CartSummary> | null | undefined): number {
   return (
     summary?.grossBeforeDiscount ??
