@@ -51,7 +51,7 @@ import {
   isEmptyValue,
   type PartyDocumentFields,
 } from './import-party-document';
-import { withdrawAddresses } from './party-existing-address';
+import { hasIncompleteAddress, incompleteAddressIssue, SUPPLIER_ADDRESS, withdrawAddresses } from './party-existing-address';
 import {
   PartyImportTargetAdapter,
   profileSynonyms,
@@ -416,10 +416,14 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter imple
     return Promise.resolve([]);
   }
 
-  /** Two rows of the file to create with one NIT and two codes: both are created, and the person knows. */
+  /**
+   * Two rows of the file that leave one NIT in two suppliers, new or chosen to
+   * change: both are loaded, and the person knows.
+   */
   async fileRepeats(scope: ImportFileScope): Promise<Map<number, ImportRowIssue>> {
-    const rows = await fileRowsWith(this.prisma.withoutScope() as unknown as ExistingRawClient, scope, 'tax_id');
+    const rows = await fileRowsWith(this.prisma.withoutScope() as unknown as ExistingRawClient, scope, 'tax_id', { chosen: true });
     const pairs = sameDocumentRows(rows, supplierDocument, (row, other) => {
+      if (row.existing_id !== null && other.existing_id !== null) return row.existing_id !== other.existing_id;
       const [code, theirs] = [textKey(row.data.code), textKey(other.data.code)];
       return !!code && !!theirs && code !== theirs;
     });
@@ -429,7 +433,10 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter imple
         {
           field: 'tax_id',
           code: this.fileRepeatCodes[0],
-          message: `La ${fileRowOf(other, row)} trae el mismo NIT con otro código: son dos proveedores distintos para Vendix. Si es el mismo, excluye una de las dos.`,
+          message:
+            row.existing_id !== null && other.existing_id !== null
+              ? `La ${fileRowOf(other, row)} deja el mismo NIT en otro proveedor que ya tienes: los dos quedan con ese NIT. Corrige el que no sea.`
+              : `La ${fileRowOf(other, row)} trae el mismo NIT con otro código: son dos proveedores distintos para Vendix. Si es el mismo, excluye una de las dos.`,
           severity: 'warning' as const,
         },
       ]),
@@ -563,19 +570,8 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter imple
     scope: ImportValidateScope,
   ): ImportRowIssue[] {
     const issues = super.validateRowData(row, scope);
-    const { address_line1: line, city } = row.data;
-    if (
-      (!isEmptyValue(line) || !isEmptyValue(city)) &&
-      (isEmptyValue(line) || isEmptyValue(city))
-    ) {
-      issues.push({
-        field: isEmptyValue(line) ? 'address_line1' : 'city',
-        code: 'incomplete_address',
-        message:
-          'Si incluyes la dirección del proveedor, indica tanto la dirección como la ciudad.',
-        severity: 'error',
-      });
-    }
+    // The supplier goes in without an address, never with half of one (D21).
+    if (hasIncompleteAddress(row.data, SUPPLIER_ADDRESS)) issues.push(incompleteAddressIssue(row.data, SUPPLIER_ADDRESS));
     return issues;
   }
 }

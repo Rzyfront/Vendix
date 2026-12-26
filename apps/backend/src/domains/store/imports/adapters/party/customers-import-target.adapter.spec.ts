@@ -303,7 +303,12 @@ describe('CustomersImportTargetAdapter — validateRows', () => {
       out.find((v) => v.row_id === id)?.issues.map((i) => i.code);
     expect(codes(1)).toContain('missing_legal_name');
     expect(codes(2)).toContain('name_or_document_required');
-    expect(codes(3)).toContain('missing_city');
+    // Half an address is a notice, not an error: the customer goes in without it (u5-23).
+    expect(out.find((v) => v.row_id === 3)).toMatchObject({
+      action: 'create',
+      status: 'warning',
+      issues: [{ code: 'missing_city', field: 'city', severity: 'warning', message: 'La dirección no se guardó: falta la ciudad' }],
+    });
   });
 
   it('takes the single name column of a company as its legal name, in the preview and in the load', async () => {

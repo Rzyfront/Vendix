@@ -13,7 +13,7 @@ import { IMPORT_MATCHED_OTHER_STORE, type ImportExistingChange } from '../../mat
 import { computeImportAfterHash } from '../bulk-import-target.adapter';
 import { COLLATERAL_EFFECT_KIND, collateralEffect } from '../import-adapter.helpers';
 import { canonicalPartyDocument, isEmptyValue, partyPersonType, type PartyDocumentFields } from './import-party-document';
-import { ADDRESS_TABLE } from './party-existing-address';
+import { ADDRESS_TABLE, CUSTOMER_ADDRESS, incompleteAddressIssue } from './party-existing-address';
 
 /**
  * «Actualizar» and «Reemplazar» over a customer of the store (§18.4.3, u6-17).
@@ -430,7 +430,7 @@ export class CustomersExistingWriter {
     if (!line) return null;
     const city = text(data.city);
     if (!city) {
-      issues.push({ field: 'city', code: 'required', message: 'Falta la ciudad de la dirección.', severity: 'error' });
+      issues.push(incompleteAddressIssue(data, CUSTOMER_ADDRESS, record.addresses.length > 0));
       return null;
     }
     const municipality = text(data.municipality_code);

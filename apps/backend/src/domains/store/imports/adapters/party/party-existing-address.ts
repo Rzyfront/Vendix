@@ -1,7 +1,8 @@
 import { importScopedQueryRaw, importScopedSql, tenantSql } from '../../common/import-tenant-sql';
 import type { RevertCtx } from '../../contracts/import-target-handler.types';
-import type { ImportRunEffect } from '../../contracts/imports-contract';
+import type { ImportRowIssue, ImportRunEffect } from '../../contracts/imports-contract';
 import { COLLATERAL_EFFECT_KIND } from '../import-adapter.helpers';
+import { isEmptyValue } from './import-party-document';
 
 /**
  * Addresses a chosen row adds to a customer or to a supplier the store already
@@ -33,4 +34,67 @@ export async function withdrawAddresses(effects: readonly ImportRunEffect[], sto
   }
   const free = ids.filter((id) => !used.has(id));
   if (free.length > 0) await ctx.tx.addresses.deleteMany({ where: { id: { in: free }, store_id: storeId } });
+}
+
+/** Cells of a row that make its address, and what a notice calls each one. */
+export interface AddressCells {
+  line: string;
+  city: string;
+  labels: Readonly<Record<string, string>>;
+  code: 'incomplete_address' | 'missing_city';
+}
+
+/** A city without a street is half an address too: the writer of suppliers takes both or none. */
+export const SUPPLIER_ADDRESS: AddressCells = {
+  line: 'address_line1',
+  city: 'city',
+  labels: {
+    address_line1: 'la dirección',
+    address_line2: 'el complemento',
+    city: 'la ciudad',
+    state_province: 'el departamento',
+    country_code: 'el país',
+    postal_code: 'el código postal',
+  },
+  code: 'incomplete_address',
+};
+
+export const CUSTOMER_ADDRESS: AddressCells = {
+  line: 'address_line_1',
+  city: 'city',
+  labels: {
+    location_name: 'el nombre de la sede',
+    address_line_1: 'la dirección',
+    address_line_2: 'el complemento',
+    city: 'la ciudad',
+    state: 'el departamento',
+    municipality_code: 'el código DANE',
+    country: 'el país',
+  },
+  code: 'missing_city',
+};
+
+/** Street without city, or a supplier's city without street: nothing of it can be saved (D21). */
+export function hasIncompleteAddress(data: Record<string, unknown>, cells: AddressCells): boolean {
+  const [line, city] = [!isEmptyValue(data[cells.line]), !isEmptyValue(data[cells.city])];
+  return cells.code === 'incomplete_address' ? line !== city : line && !city;
+}
+
+/** `row` without the cells of an address that cannot be saved: the writer never gets half of one. */
+export function withoutIncompleteAddress<R extends { data: Record<string, unknown> }>(row: R, cells: AddressCells): R {
+  if (!hasIncompleteAddress(row.data, cells)) return row;
+  return { ...row, data: Object.fromEntries(Object.entries(row.data).filter(([field]) => !(field in cells.labels))) };
+}
+
+/** «La ciudad no se guardó: falta la dirección». `kept`: the record has an address, and it stays. */
+export function incompleteAddressIssue(data: Record<string, unknown>, cells: AddressCells, kept = false): ImportRowIssue {
+  const lost = Object.entries(cells.labels).flatMap(([field, name]) => (isEmptyValue(data[field]) ? [] : [name]));
+  const names = lost.length > 1 ? `${lost.slice(0, -1).join(', ')} y ${lost[lost.length - 1]}` : lost[0];
+  const missing = isEmptyValue(data[cells.line]) ? cells.line : cells.city;
+  return {
+    field: missing,
+    code: cells.code,
+    message: `${names[0].toUpperCase()}${names.slice(1)} no se ${lost.length > 1 ? 'guardaron' : 'guardó'}: falta ${cells.labels[missing]}${kept ? '. La que ya tiene queda como está.' : ''}`,
+    severity: 'warning',
+  };
 }

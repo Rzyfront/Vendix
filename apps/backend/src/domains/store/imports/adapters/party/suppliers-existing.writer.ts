@@ -1,15 +1,17 @@
 import { Prisma } from '@prisma/client';
 import { changedSincePreview, type ChosenRowsWriter, type ChosenUnitPlan } from '../../apply/import-chosen-rows';
 import type { ImportApplyRowEffect, ImportApplyRowResult } from '../../apply/import-apply.types';
+import { importScopedExecuteRaw, importScopedSql, tenantSql } from '../../common/import-tenant-sql';
 import type { ApplyCtx } from '../../contracts/import-target-handler.types';
 import type { ImportRowIssue } from '../../contracts/imports-contract';
 import { chosenValue, type ImportChosenRow, type ImportChosenScope } from '../../match/import-existing-choice';
+import { partiesWithDocument, readExistingSuppliers, type ExistingRawClient } from '../../match/import-existing.reader';
 import { changeOf, documentForms, nameKey, sameDocument, textKey, type ChangeKind, type TypedDocument } from '../../match/import-existing.core';
 import type { ImportExistingChange } from '../../match/import-existing.types';
 import { computeImportAfterHash } from '../bulk-import-target.adapter';
 import { collateralEffect } from '../import-adapter.helpers';
 import { canonicalPartyDocument, isEmptyValue, type PartyDocumentFields } from './import-party-document';
-import { ADDRESS_TABLE } from './party-existing-address';
+import { ADDRESS_TABLE, incompleteAddressIssue, SUPPLIER_ADDRESS } from './party-existing-address';
 
 /**
  * «Actualizar» and «Reemplazar» over a supplier the store sees (§18.4.3,
@@ -122,6 +124,7 @@ export class SuppliersExistingWriter {
   private async write(row: ImportChosenRow, record: SupplierRecord, patch: SupplierPatch, ctx: ApplyCtx): Promise<ImportApplyRowResult> {
     const before = this.columnsOf(record);
     const data = { ...patch.data };
+    if (data[this.deps.document.number]) await this.noticeTakenDocument(row, record, data, ctx);
     const effects: ImportApplyRowEffect[] = [];
     if (patch.address === null) data.address_id = null;
     if (patch.address) {
@@ -150,6 +153,36 @@ export class SuppliersExistingWriter {
       effects,
       ...(patch.reactivates ? { reactivated: true as const } : {}),
     };
+  }
+
+  /**
+   * Another supplier may have taken the NIT after the preview. Two suppliers
+   * with one NIT are allowed, as in the rest of the importer
+   * (`tax_id_other_supplier`): the row is loaded and says so.
+   */
+  private async noticeTakenDocument(row: ImportChosenRow, record: SupplierRecord, data: Record<string, unknown>, ctx: ApplyCtx): Promise<void> {
+    const { store_id, organization_id, run_id } = ctx.snapshot;
+    const document = this.deps.documentOf({ ...record, ...data });
+    const found = await readExistingSuppliers(ctx.tx as unknown as ExistingRawClient, { store_id, organization_id }, {
+      codes: [],
+      tax_ids: documentForms(document),
+      names: [],
+    });
+    const owner = partiesWithDocument(found.tax_id, document).find((supplier) => supplier.active && supplier.id !== record.id);
+    if (!owner) return;
+    const issue: ImportRowIssue & { stage: 'apply' } = {
+      field: this.deps.document.number,
+      code: 'tax_id_other_supplier',
+      message: `El documento «${data[this.deps.document.number]}» también es del proveedor «${owner.label}»: los dos quedaron con él. Corrige el que no sea.`,
+      severity: 'warning',
+      stage: 'apply',
+    };
+    await importScopedExecuteRaw(
+      ctx.tx as never,
+      importScopedSql`UPDATE "import_staging_rows" AS s
+        SET "errors" = COALESCE(s."errors", '[]'::jsonb) || ${JSON.stringify([issue])}::jsonb
+        WHERE s."id" = ${BigInt(row.id)} AND s."run_id" = ${run_id} AND ${tenantSql({ store_id }, 's')}`,
+    );
   }
 
   private where(ids: number[], ctx: ApplyCtx): Prisma.suppliersWhereInput {
@@ -244,6 +277,10 @@ export class SuppliersExistingWriter {
     const stored = record.addresses;
     const now = (field: AddressField): string | null => text(stored?.[field]);
     const sent = (values.address ?? {}) as Partial<AddressValues>;
+    if (this.isPartialAddress(written, now)) {
+      patch.issues.push(incompleteAddressIssue(written, SUPPLIER_ADDRESS, !!stored));
+      return;
+    }
     // The details of an address belong to it: another street starts without them.
     const same = isEmptyValue(written.address_line1) || nameKey(written.address_line1) === nameKey(now('address_line1'));
     const next = Object.fromEntries(
@@ -263,12 +300,25 @@ export class SuppliersExistingWriter {
     next.city ??= now('city');
     next.country_code = (next.country_code ?? now('country_code') ?? 'CO').toUpperCase();
     if (!next.city) {
-      patch.issues.push({ field: 'city', code: 'incomplete_address', message: 'Falta la ciudad de la dirección del proveedor.', severity: 'error' });
+      patch.issues.push(incompleteAddressIssue(written, SUPPLIER_ADDRESS, !!stored));
       return;
     }
     const changes = ADDRESS_FIELDS.flatMap((field) => changeOf(field, now(field), next[field], 'text', true));
     if (changes.length === 0) return;
     patch.changes.push(...changes);
     patch.address = next;
+  }
+
+  /**
+   * The file brings something of an address without its street. Another city
+   * is not put on the stored street, and an empty street does not clear the
+   * address when the rest of it is written. The same city, or only details,
+   * complete the stored one.
+   */
+  private isPartialAddress(written: Record<AddressField, unknown>, now: (field: AddressField) => string | null): boolean {
+    if (!isEmptyValue(written.address_line1)) return false;
+    // «Reemplazar» with the street empty.
+    if (written.address_line1 === null) return (['address_line2', 'city', 'state_province', 'postal_code'] as const).some((field) => !isEmptyValue(written[field]));
+    return !isEmptyValue(written.city) && (!now('address_line1') || nameKey(written.city) !== nameKey(now('city')));
   }
 }

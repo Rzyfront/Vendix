@@ -220,6 +220,8 @@ describe('SuppliersImportTargetAdapter — validateRows', () => {
           row(2, { name: 'B', code: 'P2', address_line1: 'Cra 1' }),
           row(3, { name: 'C' }),
           row(4, { name: 'D', code: 'P4', document_type: 'NIT', tax_id: '900123456', verification_digit: 'X' }),
+          row(5, { name: 'E', code: 'P5', city: 'Cali', state_province: 'Valle' }),
+          row(6, { name: 'F', code: 'P6', address_line1: 'Cra 1', city: 'Cali' }),
         ],
         { table_id: '1', movement: 'create' },
       ),
@@ -227,7 +229,18 @@ describe('SuppliersImportTargetAdapter — validateRows', () => {
     const codes = (id: number) =>
       out.find((v) => v.row_id === id)?.issues.map((i) => i.code);
     expect(codes(1)).toContain('nit_dv_mismatch');
-    expect(codes(2)).toContain('incomplete_address');
+    // Half an address is a notice, not an error: the supplier goes in without it (u5-23).
+    const notice = (id: number) => out.find((v) => v.row_id === id);
+    expect(notice(2)).toMatchObject({
+      action: 'create',
+      status: 'warning',
+      issues: [{ code: 'incomplete_address', field: 'city', severity: 'warning', message: 'La dirección no se guardó: falta la ciudad' }],
+    });
+    expect(notice(5)).toMatchObject({
+      action: 'create',
+      issues: [{ code: 'incomplete_address', field: 'address_line1', message: 'La ciudad y el departamento no se guardaron: falta la dirección' }],
+    });
+    expect(codes(6)).toEqual([]);
     expect(codes(4)).toContain('invalid_dv');
     expect(codes(3)).toContain('required');
   });

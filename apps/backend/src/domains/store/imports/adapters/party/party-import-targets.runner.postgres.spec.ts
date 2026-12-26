@@ -577,7 +577,7 @@ describeDestructiveE2E('u3-04 · party targets through the real runner (Postgres
   };
   const consecutive = (n: number) => Array.from({ length: n }, (_, i) => i + 1);
 
-  it('100 new customers in one load: 100 created with their 100 items, in pages of 25, none out of time', async () => {
+  it('100 new customers in one load: 100 created with their 100 items, in pages of 10, none out of time', async () => {
     const rows = customers(100);
     const { pages, spy } = spyPages('customers');
     const job = await load(a, [{ target: 'customers', rows }]);
@@ -585,7 +585,7 @@ describeDestructiveE2E('u3-04 · party targets through the real runner (Postgres
 
     const run = await db().import_runs.findUniqueOrThrow({ where: { id: job.run_id } });
     expect(run.status).toBe('completed');
-    expect(pages.map((page) => page.length)).toEqual([25, 25, 25, 25]);
+    expect(pages.map((page) => page.length)).toEqual(Array(10).fill(10));
     expect(pages.flat()).toEqual(consecutive(100));
     const staged = await rowsOf(job);
     expect(JSON.stringify(staged)).not.toContain(PARTY_PAGE_TIME_CODE);
@@ -603,26 +603,46 @@ describeDestructiveE2E('u3-04 · party targets through the real runner (Postgres
     ).toBe(100);
   });
 
-  it('a cut between two pages of 25: the load resumes without skipping nor repeating a customer', async () => {
+  it('60 new customers on a server that takes 0.7 s for each one all go in, none out of time (u5-23)', async () => {
+    const slow = 700;
+    const real = CustomersService.prototype.create;
+    const spy = jest.spyOn(CustomersService.prototype, 'create').mockImplementation(async function (this: CustomersService, ...args) {
+      const from = Date.now();
+      const saved = await real.apply(this, args);
+      await new Promise((resolve) => setTimeout(resolve, Math.max(0, slow - (Date.now() - from))));
+      return saved;
+    });
+    const job = await load(a, [{ target: 'customers', rows: customers(60) }]);
+    const calls = spy.mock.calls.length;
+    spy.mockRestore();
+
+    expect(calls).toBe(60);
+    const run = await db().import_runs.findUniqueOrThrow({ where: { id: job.run_id } });
+    expect(run).toMatchObject({ status: 'completed', counters: { created: 60, errors: 0 } });
+    expect(JSON.stringify(await rowsOf(job))).not.toContain(PARTY_PAGE_TIME_CODE);
+    expect(await itemsOf(job)).toHaveLength(60);
+  });
+
+  it('a cut between two pages of 10: the load resumes without skipping nor repeating a customer', async () => {
     const rows = customers(60);
     const job = await createRun(a, [{ target: 'customers', rows }]);
     const { pages, spy } = spyPages('customers', () => (signals.shutdown = true));
     expect(await inStore(a, () => runner.execute(job, JOB))).toBe('chained');
-    expect(await itemsOf(job)).toHaveLength(25);
+    expect(await itemsOf(job)).toHaveLength(10);
 
     spy.mockRestore();
     signals.shutdown = false;
     const resumed = spyPages('customers');
     expect(await inStore(a, () => runner.execute(job, JOB))).toBe('completed');
     resumed.spy.mockRestore();
-    expect([...pages, ...resumed.pages].map((page) => page.length)).toEqual([25, 25, 10]);
+    expect([...pages, ...resumed.pages].map((page) => page.length)).toEqual(Array(6).fill(10));
     expect([...pages, ...resumed.pages].flat()).toEqual(consecutive(60));
     const items = await itemsOf(job);
     expect(new Set(items.map((i) => i.entity_id)).size).toBe(60);
     expect(items).toHaveLength(60);
   });
 
-  it('12 members of one new plan (two writer calls) share a single plan', async () => {
+  it('12 members of one new plan (two pages) share a single plan', async () => {
     const plan = `Trimestral ${uid()}`;
     const job = await load(a, [
       {
