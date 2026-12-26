@@ -262,7 +262,10 @@ describe('ReorderTablesModalComponent (QUI-1386)', () => {
       const edge = scroll.getBoundingClientRect().bottom - 3;
       mouse(document, 'mousemove', x, edge - 1);
       mouse(document, 'mousemove', x, edge);
-      await new Promise((resolve) => setTimeout(resolve, 400));
+      // Espera el avance en vez de un tiempo fijo: con el hilo ocupado llega tarde.
+      for (let i = 0; i < 100 && scroll.scrollTop === 0; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
       expect(scroll.scrollTop).toBeGreaterThan(0);
       mouse(document, 'mouseup', x, edge);
       await new Promise((resolve) => setTimeout(resolve, 400));
@@ -272,7 +275,9 @@ describe('ReorderTablesModalComponent (QUI-1386)', () => {
         ['Terraza', 84],
       ]);
       expect(component.drafts()[1].tables.every((table) => table.id > 100)).toBeTrue();
-    });
+      // Pinta 168 filas y arrastra de verdad: con la suite completa en CI tarda
+      // 5 a 7 s y pasaba el plazo de 5 s de Jasmine sin que nada estuviera mal.
+    }, 30_000);
 
     it('«Ordenar por número» ordena cada zona y se desactiva', () => {
       component.move(null, 0, 1);
