@@ -1153,8 +1153,8 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     const cols = await asUser(AUTHOR, async () => w.view.columns(await w.access.reload(run), tableId));
     expect(cols.required_missing).toEqual(['name']);
     // D20: the fields to map by hand, with the name the person reads (u5-03a).
-    expect(cols.fields).toContainEqual({ key: 'name', label: 'Nombre', required: true });
-    expect(cols.fields).toContainEqual({ key: 'price', label: 'Precio', required: false });
+    expect(cols.fields).toContainEqual({ key: 'name', label: 'Nombre', required: true, type: 'string' });
+    expect(cols.fields).toContainEqual({ key: 'price', label: 'Precio', required: false, type: 'money' });
     expect(cols.columns[0].samples).toEqual(['SKU-1', 'SKU-2']);
     await expectHttp(
       asUser(AUTHOR, () => w.staging.setColumn(run.public_id, tableId, '1', { revision: run.revision, field: 'name' })),
@@ -1362,7 +1362,12 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       const ops = [{ op: 'split', col: 0, separator: ';' }];
       await asUser(AUTHOR, () => w.staging.setLayout(run.public_id, tableId, { revision: run.revision, ops }));
       const cols = await asUser(AUTHOR, async () => w.view.columns(await w.access.reload(run), tableId));
-      expect(cols.layout_ops).toEqual(ops);
+      expect(cols.layout_ops).toEqual([{ ...ops[0], parts: 3 }]);
+      // «Revisar» sends them back as they came, with the next adjustment.
+      const current = await w.access.reload(run);
+      await asUser(AUTHOR, () => w.staging.setLayout(run.public_id, tableId, { revision: current.revision, ops: cols.layout_ops }));
+      const again = await asUser(AUTHOR, async () => w.view.columns(await w.access.reload(run), tableId));
+      expect(again.layout_ops).toEqual(cols.layout_ops);
       expect(cols.structural).toBe(true);
       expect(cols.fields.find((f) => f.key === 'base_price')).toMatchObject({ type: 'money' });
 

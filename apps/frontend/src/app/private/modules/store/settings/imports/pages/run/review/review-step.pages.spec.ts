@@ -117,7 +117,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
           queries.push(params.toString());
           let rows = server.rows[table] ?? [importRowFixture(2), importRowFixture(3)];
           if (params.get('action') === 'error') rows = rows.filter((row) => row.action === 'error');
-          if (params.get('doubtful') === 'true') rows = rows.filter((row) => row.doubtful);
+          if (params.get('doubtful') === 'true') rows = rows.filter((row) => row.cells.some((cell) => cell.doubt));
           const total = params.has('error_code') ? server.counts[params.get('error_field') ?? ''] : server.counts['*'];
           const size = Number(params.get('page_size'));
           const page = Number(params.get('page') ?? 1);
@@ -474,7 +474,6 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       server.rows['10'] = [
         importRowFixture(2),
         importRowFixture(3, {
-          doubtful: true,
           cells: [{ column: '0', value: 'Gorra' }, { column: '1', value: 'G-1' }, { column: '2', value: '20000', confidence: 'low', doubt: { code: 'low_confidence', message: 'La cifra se ve borrosa' } }],
         }),
       ];

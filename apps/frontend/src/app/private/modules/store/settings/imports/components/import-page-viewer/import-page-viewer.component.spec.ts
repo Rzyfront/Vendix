@@ -23,7 +23,7 @@ describe('ImportPageViewer (u5-03, §14.4 «Origen» · §11.2)', () => {
     return fixture.nativeElement;
   };
   const button = (label: string): HTMLButtonElement | undefined =>
-    Array.from(fixture.nativeElement.querySelectorAll<HTMLButtonElement>('button')).find(
+    Array.from((fixture.nativeElement as HTMLElement).querySelectorAll<HTMLButtonElement>('button')).find(
       (entry) => entry.getAttribute('aria-label') === label || entry.textContent!.trim() === label,
     );
   beforeEach(() => {

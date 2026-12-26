@@ -38,7 +38,7 @@ describe('ImportDocumentHeader (u5-03, §14.4 «Datos de la factura»)', () => {
   };
   const field = (key: string): HTMLElement => fixture.nativeElement.querySelector(`[data-header="${key}"]`);
   const warnings = (): string =>
-    Array.from(fixture.nativeElement.querySelectorAll<HTMLElement>('[data-testid="header-warning"]'))
+    Array.from((fixture.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('[data-testid="header-warning"]'))
       .map((line) => line.textContent!.trim())
       .join('|');
 

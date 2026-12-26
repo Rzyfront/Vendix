@@ -170,7 +170,7 @@ describe('ImportColumnMapper (u5-03a, §14.4 «Columnas», D20)', () => {
       // La última no tiene con quién unirse.
       expect(say('Unir con la siguiente', line('2'))).toBeUndefined();
       say('Usar esta fila como encabezados')!.click();
-      fixture.nativeElement.querySelector<HTMLInputElement>('input[aria-label="Marcar la fila 2 para quitarla"]')!.click();
+      (fixture.nativeElement as HTMLElement).querySelector<HTMLInputElement>('input[aria-label="Marcar la fila 2 para quitarla"]')!.click();
       fixture.detectChanges();
       say('Quitar esta fila')!.click();
       expect(ops).toEqual([

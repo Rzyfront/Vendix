@@ -87,7 +87,7 @@ export class AnalyzeManualEntryComponent {
     value: target,
     label: IMPORT_TARGET_LABELS[target],
   }));
-  readonly reader: ImportPageReader = (source, page) => this.review.page(source, page);
+  readonly reader: ImportPageReader = (source, page) => this.review.readPage(source, page);
   /** The table started in this visit. */
   private readonly tableId = signal<string | null>(null);
   private readonly wantedRow = signal<string | null>(null);

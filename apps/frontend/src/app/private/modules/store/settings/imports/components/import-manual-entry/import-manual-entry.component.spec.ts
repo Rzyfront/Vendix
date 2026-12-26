@@ -32,7 +32,7 @@ describe('ImportManualEntry (u5-03, §14.4 «Escribir a mano» · §8.5)', () =>
     return fixture.nativeElement;
   };
   const button = (label: string): HTMLButtonElement =>
-    Array.from(fixture.nativeElement.querySelectorAll<HTMLButtonElement>('button')).find((entry) => entry.textContent!.trim() === label)!;
+    Array.from((fixture.nativeElement as HTMLElement).querySelectorAll<HTMLButtonElement>('button')).find((entry) => entry.textContent!.trim() === label)!;
   const pick = (index: number, label: string): void => {
     const select = fixture.nativeElement.querySelectorAll('select')[index] as HTMLSelectElement;
     select.selectedIndex = Array.from(select.options).findIndex((option) => option.text.trim() === label);

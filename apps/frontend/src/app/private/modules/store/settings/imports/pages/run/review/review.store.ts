@@ -385,7 +385,7 @@ export class ReviewStore {
     return saved ? removed : null;
   }
 
-  page(sourceId: number, page: number): Observable<ImportPageContent> {
+  readPage(sourceId: number, page: number): Observable<ImportPageContent> {
     return this.api.page(this.view()?.public_id ?? '', sourceId, page);
   }
 

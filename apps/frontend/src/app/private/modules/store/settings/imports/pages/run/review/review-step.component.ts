@@ -1500,7 +1500,7 @@ export class ReviewStepComponent {
     const first = this.review.rows()?.rows.map((row) => importRowPage(row.row_ref)).find((page) => page !== null);
     return (table && importTablePage(table)) ?? first ?? 1;
   });
-  readonly reader: ImportPageReader = (source, page) => this.review.page(source, page);
+  readonly reader: ImportPageReader = (source, page) => this.review.readPage(source, page);
   readonly viewerOpen = signal(false);
   readonly viewerPage = signal(1);
   private readonly looked = signal<ImportReviewRow | null>(null);
