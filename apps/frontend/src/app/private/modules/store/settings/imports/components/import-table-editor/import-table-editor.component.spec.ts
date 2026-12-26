@@ -351,4 +351,66 @@ describe('ImportTableEditor (u5-03a, §14.4 «Tabla» · §14.8)', () => {
     expect(cell(1, 1).getAttribute('aria-readonly')).toBe('true');
     expect(el.querySelector('button[aria-label^="Excluir"]')).toBeNull();
   });
+
+  describe('documentos y tablas a mano (u5-03)', () => {
+    const doubtful = importRowFixture(2, {
+      cells: [
+        { column: '0', value: 'Camisa Azul' },
+        { column: '1', value: 'CA-1' },
+        { column: '2', value: '45000', confidence: 'low', doubt: { code: 'low_confidence', message: 'La cifra se ve borrosa' } },
+      ],
+    });
+
+    it('una celda leída con duda dice el motivo, en la cuadrícula y en el teléfono', () => {
+      const el = show([doubtful]);
+      const note = el.querySelector(`#${cell(1, 3).getAttribute('aria-describedby')}`)!;
+      expect(note.textContent).toContain('La cifra se ve borrosa');
+      expect(cell(1, 3).getAttribute('aria-invalid')).toBeNull();
+      wide.set(false);
+      fixture.detectChanges();
+      expect(el.querySelector('[data-row]')!.textContent).toContain('La cifra se ve borrosa');
+    });
+
+    it('en el teléfono, 30 columnas: 3 datos y «Ver 27 campos más»', () => {
+      wide.set(false);
+      const el = show([importRowFixture(2)]);
+      const refs = Array.from({ length: 30 }, (_, index) => `${index}`);
+      fixture.componentRef.setInput(
+        'tableColumns',
+        importColumnsFixture({
+          columns: refs.map((column) => ({ column, header: `C${column}`, samples: [], field: `f${column}`, decided_by: 'rule' })),
+        }),
+      );
+      fixture.componentRef.setInput(
+        'page',
+        importRowsFixture([importRowFixture(2, { cells: refs.map((column) => ({ column, value: `v${column}` })) })]),
+      );
+      fixture.detectChanges();
+      expect(el.querySelectorAll('[data-row] dl > div').length).toBe(3);
+      expect(el.querySelector('[data-more]')!.textContent).toContain('Ver 27 campos más');
+    });
+
+    it('a mano: «Agregar fila», «Quitar fila», y Enter en la última celda sigue con otra fila', async () => {
+      const el = show([importRowFixture(1), importRowFixture(2)]);
+      fixture.componentRef.setInput('manual', true);
+      fixture.detectChanges();
+      const added = jasmine.createSpy('addRow');
+      const removed: number[] = [];
+      fixture.componentInstance.addRow.subscribe(added);
+      fixture.componentInstance.removeRow.subscribe((row) => removed.push(row.row_number));
+      el.querySelector<HTMLButtonElement>('[data-add-row] button')!.click();
+      expect(added).toHaveBeenCalledTimes(1);
+      el.querySelector<HTMLButtonElement>('button[aria-label="Quitar Producto 2"]')!.click();
+      expect(removed).toEqual([2]);
+
+      cell(2, 3).focus();
+      await press('Enter');
+      const editor = el.querySelector<HTMLInputElement>('[data-editor]')!;
+      editor.value = '99';
+      editor.dispatchEvent(new Event('input'));
+      await press('Enter');
+      expect(edits.map((edit) => edit.cells)).toEqual([{ '2': '99' }]);
+      expect(added).toHaveBeenCalledTimes(2);
+    });
+  });
 });

@@ -10,18 +10,27 @@ import type { ImportRowIssue } from '../../../../../../../shared/constants/impor
 
 /** From here on the rows are a grid; below, one card per row (ODD §14.4 «Tabla»). */
 const WIDE_QUERY = '(min-width: 1024px)';
+/** From here on the original document fits beside the rows (ODD §14.4 «Origen»). */
+const PANEL_QUERY = '(min-width: 1280px)';
+
+const screenSignal = (media: string): Signal<boolean> => {
+  const matches = signal(true);
+  if (typeof matchMedia === 'function') {
+    const query = matchMedia(media);
+    matches.set(query.matches);
+    query.addEventListener('change', (event) => matches.set(event.matches));
+  }
+  return matches.asReadonly();
+};
 
 export const IMPORT_WIDE_SCREEN = new InjectionToken<Signal<boolean>>('IMPORT_WIDE_SCREEN', {
   providedIn: 'root',
-  factory: () => {
-    const wide = signal(true);
-    if (typeof matchMedia === 'function') {
-      const query = matchMedia(WIDE_QUERY);
-      wide.set(query.matches);
-      query.addEventListener('change', (event) => wide.set(event.matches));
-    }
-    return wide.asReadonly();
-  },
+  factory: () => screenSignal(WIDE_QUERY),
+});
+
+export const IMPORT_PANEL_SCREEN = new InjectionToken<Signal<boolean>>('IMPORT_PANEL_SCREEN', {
+  providedIn: 'root',
+  factory: () => screenSignal(PANEL_QUERY),
 });
 
 /** A column of the table: one the file brings, or data taken from another cell. */
@@ -41,6 +50,8 @@ export interface ImportEditorCell {
   error: string | null;
   /** «Usamos el código de barras como SKU». */
   note: string | null;
+  /** Why the AI is not sure of it. */
+  doubt: string | null;
 }
 
 export type ImportRowTone = 'success' | 'warning' | 'error' | 'neutral' | 'info';
@@ -107,9 +118,10 @@ export function importEditorRow(row: ImportReviewRow, columns: readonly ImportEd
       before: cell?.before ?? null,
       error: cell?.error?.message ?? null,
       note: cell?.derived ? (IMPORT_REVIEW_COPY.derived[column.field ?? ''] ?? IMPORT_REVIEW_COPY.derivedOther) : null,
+      doubt: cell?.doubt?.message ?? (cell?.confidence === 'low' ? IMPORT_REVIEW_COPY.document.doubt : null),
     };
   });
-  const shown = new Set(cells.map((cell) => cell.error));
+  const shown = new Set(cells.flatMap((cell) => [cell.error, cell.doubt]));
   const named = cells.find((cell) => cell.column.field === 'name' && cell.value) ?? cells.find((cell) => cell.value);
   return {
     row,
@@ -126,11 +138,18 @@ export function importEditorRow(row: ImportReviewRow, columns: readonly ImportEd
   };
 }
 
-/** Up to 3 cells of a card: the ones to fix, then the ones that change, then the first ones. */
+/** Up to 3 cells of a card: the ones to fix, the doubtful ones, the ones that change then the first ones. */
 export function importCardCells(row: ImportEditorRow): ImportEditorCell[] {
-  const weight = (cell: ImportEditorCell): number => (cell.error ? 0 : cell.before !== null ? 1 : cell.note ? 2 : 3);
+  const weight = (cell: ImportEditorCell): number => (cell.error ? 0 : cell.doubt ? 1 : cell.before !== null ? 2 : cell.note ? 3 : 4);
   return row.cells
-    .filter((cell) => cell.error || cell.value !== row.name)
+    .filter((cell) => cell.error || cell.doubt || cell.value !== row.name)
     .sort((a, b) => weight(a) - weight(b))
     .slice(0, 3);
+}
+
+/** Data of a row its card does not show; the name counts only when there is something else to see. */
+export function importHiddenCells(row: ImportEditorRow): number {
+  const shown = importCardCells(row);
+  const others = row.cells.filter((cell) => !shown.includes(cell) && cell.value !== row.name).length;
+  return others > 0 ? row.cells.length - shown.length : 0;
 }

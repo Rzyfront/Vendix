@@ -277,6 +277,12 @@ export class ImportConfirmModalComponent {
       this.conflict.emit();
       return;
     }
+    if (errorCode === 'IMPORT_SPLIT_ORDER') {
+      // «Carga primero la parte 1» is a strip of «Revisar», with its link.
+      this.closed.emit();
+      this.refused.emit();
+      return;
+    }
     // What the importer refuses comes with its reason and what to do.
     const status = (error as { status?: number })?.status;
     const explained = (status === 409 || status === 503) && errorCode !== null && !!devMessage;

@@ -10,6 +10,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
 
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
@@ -22,7 +23,14 @@ import type {
   ImportDecisionOption,
   ImportDecisionView,
 } from '../../../../../../../shared/constants/imports-contract';
-import { IMPORT_APPROVAL_HINTS, IMPORT_REVIEW_COPY, importOptionLabel } from '../../constants/copy/review';
+import {
+  IMPORT_APPROVAL_HINTS,
+  IMPORT_REVIEW_COPY,
+  importLastingText,
+  importNeedsTyped,
+  importOptionLabel,
+  importTypedConsequence,
+} from '../../constants/copy/review';
 
 export interface ImportDecisionAnswer {
   value: string;
@@ -32,6 +40,10 @@ export interface ImportDecisionAnswer {
 /** With more options than these, a card shows the likely ones and «Otro…» (§14.5). */
 export const IMPORT_DECISION_MAX_PILLS = 6;
 const LIKELY_PILLS = 3;
+
+/** «Corregir el archivo»: the answer is another file. */
+const FIX_VALUE = 'fix';
+const MAPPING_ROUTE = '/admin/accounting/account-mappings';
 
 let nextId = 0;
 
@@ -43,7 +55,7 @@ let nextId = 0;
 @Component({
   selector: 'app-import-decision-card',
   standalone: true,
-  imports: [ButtonComponent, FormsModule, IconComponent, InputComponent, SelectorComponent],
+  imports: [ButtonComponent, FormsModule, IconComponent, InputComponent, RouterLink, SelectorComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
@@ -129,15 +141,16 @@ let nextId = 0;
           @for (option of pills(); track option.value) {
             <button
               type="button"
-              class="inline-flex min-h-8 items-center gap-1 rounded-full border px-3 py-1 text-left text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20 disabled:opacity-60"
+              class="inline-flex min-h-8 items-center gap-1 rounded-full border px-3 py-1 text-left text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20 disabled:opacity-60 aria-disabled:opacity-60"
               [class]="
                 option.value === decision().chosen
                   ? 'border-primary/25 bg-primary/15 text-primary-on-tint'
                   : 'border-border bg-surface text-text-primary hover:bg-primary/10'
               "
               [attr.aria-pressed]="option.value === decision().chosen"
-              [disabled]="readOnly() || busy()"
-              (click)="answer.emit({ value: option.value })"
+              [disabled]="readOnly()"
+              [attr.aria-disabled]="busy() ? 'true' : null"
+              (click)="choose(option.value)"
             >
               {{ option.label }}
               @if (option.value === decision().suggested) {
@@ -161,8 +174,39 @@ let nextId = 0;
 
       <ng-content />
 
+      @if (lasting()) {
+        <p class="flex items-start gap-1.5 text-xs text-text-secondary" data-testid="lasting">
+          <app-icon name="info" [size]="12" class="mt-0.5 shrink-0" aria-hidden="true" />
+          {{ lasting() }}
+        </p>
+      }
+      @if (decision().kind === 'puc_leaf_mapped') {
+        <a
+          class="inline-flex w-fit items-center gap-1 rounded-md text-xs font-semibold text-primary-on-tint underline underline-offset-2"
+          target="_blank"
+          rel="noopener"
+          [routerLink]="mappingRoute"
+        >
+          {{ copy.goToMapping }}
+          <span class="sr-only">, {{ copy.match.openHint }}</span>
+          <app-icon name="external-link" [size]="12" aria-hidden="true" />
+        </a>
+      }
+      @if (high() && fixing() && !readOnly()) {
+        <div class="flex flex-wrap items-center gap-2" data-testid="fix">
+          <p class="text-xs text-text-secondary">{{ copy.fixHint }}</p>
+          <app-button variant="outline" size="sm" (clicked)="correctFile.emit()">
+            <app-icon slot="icon" name="refresh-cw" [size]="14" />
+            {{ copy.uploadCorrected }}
+          </app-button>
+        </div>
+      }
+
       @if (high()) {
-        @if (decision().requires_typed_confirmation && !leavesOut()) {
+        @if (needsTyped()) {
+          @if (consequence()) {
+            <p class="text-xs font-semibold text-warning" data-testid="consequence">{{ consequence() }}</p>
+          }
           <app-input
             size="sm"
             [label]="copy.typedLabel"
@@ -192,8 +236,11 @@ export class ImportDecisionCardComponent {
   readonly busy = input(false);
   readonly readOnly = input(false);
   readonly answer = output<ImportDecisionAnswer>();
+  /** «Subir versión corregida», when the answer is to correct the file. */
+  readonly correctFile = output<void>();
 
   readonly copy = IMPORT_REVIEW_COPY;
+  readonly mappingRoute = MAPPING_ROUTE;
   private readonly uid = ++nextId;
   readonly titleId = `import-decision-${this.uid}`;
   readonly errorId = `import-decision-error-${this.uid}`;
@@ -209,7 +256,11 @@ export class ImportDecisionCardComponent {
   readonly inventory = computed(() => ['movement', 'column_movement', 'location', 'approval'].includes(this.decision().kind));
   /** Resolved before: what stays. Open: nothing is marked beforehand. */
   readonly selected = computed(() => this.marked() ?? this.decision().chosen ?? null);
-  readonly leavesOut = computed(() => ['skip', 'none', 'ignore'].includes(this.selected() ?? ''));
+  /** CARGAR is only asked for the answers that load anyway. */
+  readonly needsTyped = computed(() => importNeedsTyped(this.decision(), this.selected()));
+  readonly consequence = computed(() => importTypedConsequence(this.decision().kind));
+  readonly lasting = computed(() => importLastingText(this.decision()));
+  readonly fixing = computed(() => this.selected() === FIX_VALUE);
 
   readonly options = computed<ImportDecisionOption[]>(() => {
     const decision = this.decision();
@@ -222,8 +273,11 @@ export class ImportDecisionCardComponent {
 
   /** The suggested one first; the rest as the server ranks them. */
   private readonly ranked = computed(() => {
-    const suggested = this.decision().suggested;
-    return [...this.options()].sort((a, b) => Number(b.value === suggested) - Number(a.value === suggested));
+    const { suggested, kind } = this.decision();
+    const options = [...this.options()];
+    // Segments are the person's own names: they are looked for by name.
+    if (kind === 'segment') options.sort((a, b) => a.label.localeCompare(b.label, 'es'));
+    return options.sort((a, b) => Number(b.value === suggested) - Number(a.value === suggested));
   });
   readonly pills = computed(() =>
     this.ranked().length > IMPORT_DECISION_MAX_PILLS ? this.ranked().slice(0, LIKELY_PILLS) : this.ranked(),
@@ -264,8 +318,13 @@ export class ImportDecisionCardComponent {
     if (value !== null && value !== '') this.select(String(value));
   }
 
+  /** Low impact: choosing is saving. The option keeps the focus while it is being saved. */
+  choose(value: string): void {
+    if (!this.busy() && !this.readOnly()) this.answer.emit({ value });
+  }
+
   onOther(value: string | number | null): void {
-    if (value !== null && value !== '') this.answer.emit({ value: String(value) });
+    if (value !== null && value !== '') this.choose(String(value));
   }
 
   save(): void {
@@ -275,7 +334,7 @@ export class ImportDecisionCardComponent {
       this.host.nativeElement.querySelector<HTMLElement>('input, select, button')?.focus();
       return;
     }
-    const mustType = this.decision().requires_typed_confirmation && !this.leavesOut();
+    const mustType = this.needsTyped();
     const typed = this.typed().trim();
     this.typedMissing.set(mustType && typed.toUpperCase() !== this.copy.typedWord);
     if (this.typedMissing()) return;

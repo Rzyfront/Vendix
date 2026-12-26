@@ -32,6 +32,7 @@ import {
   importCardCells,
   importEditorColumns,
   importEditorRow,
+  importHiddenCells,
 } from './table-editor-model';
 
 interface EditingCell {
@@ -48,8 +49,8 @@ interface EditingCell {
  * The choice of each repeated row comes in `<ng-template #rowChoice let-row>`
  * and the one for all of them in `[choiceForAll]`, above the rows (u6-18).
  *
- * u5-03 adds the confidence of a cell next to its `note` (`table-editor-model.ts`)
- * and the page of the document beside the grid (`review-step.component.ts`).
+ * A table written by hand (`manual`) also adds and removes rows, and shows
+ * the photo it is copied from above the form of a row (`#rowPhoto`).
  */
 @Component({
   selector: 'app-import-table-editor',
@@ -142,7 +143,7 @@ interface EditingCell {
                     [attr.data-c]="c + 1"
                     [attr.tabindex]="tabindexOf(r + 1, c + 1)"
                     [attr.aria-invalid]="cell.error ? 'true' : null"
-                    [attr.aria-describedby]="cell.error || cell.note ? noteId(r, c) : null"
+                    [attr.aria-describedby]="cell.error || cell.doubt || cell.note ? noteId(r, c) : null"
                     [attr.aria-readonly]="editable(line, cell) ? null : 'true'"
                     (dblclick)="startEdit(line, cell)"
                   >
@@ -167,13 +168,13 @@ interface EditingCell {
                           <span class="sr-only">, {{ copy.match.afterLabel }} </span>
                         }
                         @if (cell.value) {
-                          {{ cell.value }}
+                          <span [class]="cell.doubt ? 'underline decoration-warning decoration-2 underline-offset-4' : ''">{{ cell.value }}</span>
                         } @else {
                           <span class="text-text-secondary">{{ copy.emptyCell }}</span>
                         }
                       </span>
                     }
-                    @if (cell.error || cell.note) {
+                    @if (cell.error || cell.doubt || cell.note) {
                       <span
                         class="mt-0.5 flex items-start gap-1 text-xs"
                         [class]="cell.error ? 'text-error' : 'text-text-secondary'"
@@ -181,11 +182,12 @@ interface EditingCell {
                       >
                         <app-icon
                           class="mt-0.5 shrink-0"
-                          [name]="cell.error ? 'alert-circle' : 'info'"
+                          [name]="cell.error ? 'alert-circle' : cell.doubt ? 'alert-triangle' : 'info'"
+                          [class]="!cell.error && cell.doubt ? 'text-warning' : ''"
                           [size]="12"
                           aria-hidden="true"
                         />
-                        {{ cell.error ?? cell.note }}
+                        {{ cell.error ?? cell.doubt ?? cell.note }}
                       </span>
                     }
                   </td>
@@ -222,11 +224,11 @@ interface EditingCell {
                       [attr.data-r]="r + 1"
                       [attr.data-c]="columns().length + 2"
                       [attr.tabindex]="tabindexOf(r + 1, columns().length + 2)"
-                      [attr.aria-label]="line.row.excluded ? copy.includeRow(line.name) : copy.excludeRow(line.name)"
-                      (click)="toggleExcluded(line.row)"
+                      [attr.aria-label]="actionName(line)"
+                      (click)="act(line.row)"
                     >
-                      <app-icon [name]="line.row.excluded ? 'rotate-ccw' : 'eye-off'" [size]="14" aria-hidden="true" />
-                      {{ line.row.excluded ? copy.include : copy.exclude }}
+                      <app-icon [name]="actionIcon(line.row)" [size]="14" aria-hidden="true" />
+                      {{ actionText(line.row) }}
                     </button>
                   </td>
                 }
@@ -259,11 +261,16 @@ interface EditingCell {
                       <span aria-hidden="true"> → </span>
                       <span class="sr-only">, {{ copy.match.afterLabel }} </span>
                     }
-                    {{ cell.value || copy.emptyCell }}
-                    @if (cell.error || cell.note) {
-                      <span class="block" [class]="cell.error ? 'text-error' : 'text-text-secondary'">{{
-                        cell.error ?? cell.note
-                      }}</span>
+                    <span [class]="cell.doubt ? 'underline decoration-warning decoration-2 underline-offset-4' : ''">{{
+                      cell.value || copy.emptyCell
+                    }}</span>
+                    @if (cell.error || cell.doubt || cell.note) {
+                      <span class="flex items-start gap-1" [class]="cell.error ? 'text-error' : 'text-text-secondary'">
+                        @if (!cell.error && cell.doubt) {
+                          <app-icon name="alert-triangle" [size]="12" class="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
+                        }
+                        {{ cell.error ?? cell.doubt ?? cell.note }}
+                      </span>
                     }
                   </dd>
                 </div>
@@ -290,11 +297,11 @@ interface EditingCell {
                 <app-button
                   variant="ghost"
                   size="sm"
-                  [ariaLabel]="line.row.excluded ? copy.includeRow(line.name) : copy.excludeRow(line.name)"
-                  (clicked)="toggleExcluded(line.row)"
+                  [ariaLabel]="actionName(line)"
+                  (clicked)="act(line.row)"
                 >
-                  <app-icon slot="icon" [name]="line.row.excluded ? 'rotate-ccw' : 'eye-off'" [size]="14" />
-                  {{ line.row.excluded ? copy.include : copy.exclude }}
+                  <app-icon slot="icon" [name]="actionIcon(line.row)" [size]="14" />
+                  {{ actionText(line.row) }}
                 </app-button>
                 @if (!line.row.excluded) {
                   <app-button
@@ -316,8 +323,19 @@ interface EditingCell {
         [(isOpen)]="formOpen"
         [row]="formRow()"
         [readOnly]="readOnly() || !!formRow()?.row?.excluded"
+        [fields]="fields()"
+        [photo]="rowPhoto() ?? null"
         (edited)="cellsEdited.emit($event)"
       />
+    }
+
+    @if (manual() && !readOnly()) {
+      <div class="mt-2">
+        <app-button variant="outline" size="sm" [loading]="busy()" data-add-row (clicked)="addRow.emit()">
+          <app-icon slot="icon" name="plus" [size]="14" />
+          {{ copy.manual.addRow }}
+        </app-button>
+      </div>
     }
 
     @if (totalPages() > 1) {
@@ -349,13 +367,21 @@ export class ImportTableEditorComponent {
   readonly readOnly = input(false);
 
   readonly cellsEdited = output<ImportCellsEdit>();
+  /** Written by hand: its rows are added and removed. */
+  readonly manual = input(false);
+  readonly addRow = output<void>();
+  readonly removeRow = output<ImportReviewRow>();
   readonly excludedChange = output<{ row: ImportReviewRow; excluded: boolean }>();
   readonly pageChange = output<number>();
   readonly openColumns = output<string>();
+  /** The row being looked at, to find it in the original document. */
+  readonly rowFocused = output<ImportReviewRow>();
   /** Alt+↓. */
   readonly nextPending = output<void>();
 
   readonly rowChoice = contentChild<TemplateRef<{ $implicit: ImportReviewRow }>>('rowChoice');
+  /** What the form of a row on a phone shows above its data. */
+  readonly rowPhoto = contentChild<TemplateRef<unknown>>('rowPhoto');
 
   readonly copy = IMPORT_REVIEW_COPY;
   readonly cardCells = importCardCells;
@@ -448,14 +474,44 @@ export class ImportTableEditorComponent {
     this.excludedChange.emit({ row, excluded: !row.excluded });
   }
 
-  /** Cells the card of a row does not show; its name is already the title. */
-  hiddenCells(line: ImportEditorRow): number {
-    const shown = new Set(importCardCells(line));
-    return line.cells.filter((cell) => !shown.has(cell) && cell.value !== line.name).length;
+  /** «Quitar fila» in a table written by hand; the rows of a file are only left out. */
+  act(row: ImportReviewRow): void {
+    if (this.manual()) this.removeRow.emit(row);
+    else this.toggleExcluded(row);
+  }
+
+  actionText(row: ImportReviewRow): string {
+    if (this.manual()) return this.copy.manual.removeRow;
+    return row.excluded ? this.copy.include : this.copy.exclude;
+  }
+
+  actionName({ row, name }: ImportEditorRow): string {
+    if (this.manual()) return this.copy.manual.removeRowOf(name);
+    return row.excluded ? this.copy.includeRow(name) : this.copy.excludeRow(name);
+  }
+
+  actionIcon(row: ImportReviewRow): string {
+    return this.manual() ? 'trash-2' : row.excluded ? 'rotate-ccw' : 'eye-off';
+  }
+
+  readonly hiddenCells = importHiddenCells;
+
+  /** Starts writing a row just added; `false` while its page has not arrived. */
+  writeRow(rowRef: string): boolean {
+    const r = this.lines().findIndex((line) => line.row.row_ref === rowRef);
+    if (r < 0) return false;
+    const line = this.lines()[r];
+    if (!this.wide()) this.openForm(line);
+    else {
+      this.wanted.set({ r: r + 1, c: 1 });
+      if (line.cells[0]) this.startEdit(line, line.cells[0]);
+    }
+    return true;
   }
 
   openForm(line: ImportEditorRow): void {
     this.formRef.set(line.row.row_ref);
+    this.rowFocused.emit(line.row);
     this.formOpen.set(true);
   }
 
@@ -494,6 +550,8 @@ export class ImportTableEditorComponent {
     this.focusInside = true;
     const cell = (event.target as HTMLElement).closest<HTMLElement>('[data-r]');
     if (cell) this.wanted.set({ r: Number(cell.dataset['r']), c: Number(cell.dataset['c']) });
+    const row = cell && this.lines()[Number(cell.dataset['r']) - 1]?.row;
+    if (row) this.rowFocused.emit(row);
   }
 
   onFocusOut(event: FocusEvent): void {
@@ -519,7 +577,11 @@ export class ImportTableEditorComponent {
     if (this.editing()) {
       if (event.key === 'Enter') {
         event.preventDefault();
-        this.commit(true);
+        const { r, c } = this.active();
+        // Enter in the last cell of a table by hand goes on with another row.
+        const last = this.manual() && r === this.lines().length && c === this.columns().length;
+        this.commit(!last);
+        if (last) this.addRow.emit();
       } else if (event.key === 'Escape') {
         event.preventDefault();
         this.editing.set(null);

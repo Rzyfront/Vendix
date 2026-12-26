@@ -113,4 +113,87 @@ describe('ImportFilesPanel (u5-03a, §14.4 «Archivos», D21)', () => {
     expect(button('Quitar archivo')).toBeUndefined();
     expect(button('Importar esta hoja')).toBeUndefined();
   });
+
+  /** Como dueño de una tienda, en Revisar, quiero resolver desde «Archivos» lo que no entró solo. */
+  describe('salidas de cada archivo (u5-03)', () => {
+    const limited = (rows: number, can_split: boolean) =>
+      importSourceFixture({
+        status: 'pending_analysis',
+        row_limit: { rows, max: 50_000, split_max: 100_000, can_split, reason: `Tu archivo tiene ${rows} filas` },
+      });
+    const received = (document: ImportReviewTable['received_document']): ImportReviewTable =>
+      importTableFixture({ target: null, received_document: document });
+
+    it('73.412 filas: «Dividir en 2 importaciones»; 120.000: solo «Quitar archivo»; ya dividida: ni aviso ni botón', () => {
+      show([], [limited(73_412, true)]);
+      const split = jasmine.createSpy('split');
+      fixture.componentInstance.split.subscribe(split);
+      button('Dividir en 2 importaciones')!.click();
+      expect(split).toHaveBeenCalledTimes(1);
+
+      fixture.componentRef.setInput('sources', [limited(120_000, false)]);
+      fixture.detectChanges();
+      expect(button('Dividir en 2 importaciones')).toBeUndefined();
+      const notice = fixture.nativeElement.querySelector('[data-pending="row_limit:1"]') as HTMLElement;
+      expect(Array.from(notice.querySelectorAll('button')).map((entry) => entry.textContent!.trim())).toEqual(['Quitar archivo']);
+
+      fixture.componentRef.setInput('sources', [limited(73_412, true)]);
+      fixture.componentRef.setInput('divided', true);
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('[data-pending^="row_limit"]')).toBeNull();
+      expect(button('Dividir en 2 importaciones')).toBeUndefined();
+    });
+
+    it('factura electrónica: pendiente se registra, si falló dice por qué y se reintenta, registrada no tiene botón', () => {
+      const el = show([received({ status: 'pending', action: 'register' })]);
+      const sent: string[] = [];
+      fixture.componentInstance.registerDocument.subscribe((id) => sent.push(id));
+      const zone = (): HTMLElement => el.querySelector('[data-testid="received"]')!;
+      expect(zone().textContent).toContain('Factura electrónica: se registra en Documentos recibidos');
+      button('Registrar en Documentos recibidos', zone())!.click();
+      expect(sent).toEqual(['10']);
+
+      const put = (document: ImportReviewTable['received_document']): void => {
+        fixture.componentRef.setInput('tables', [received(document)]);
+        fixture.detectChanges();
+      };
+      put({ status: 'failed', action: 'retry', message: 'El NIT del comprador no es el de tu tienda' });
+      expect(zone().textContent).toContain('El NIT del comprador no es el de tu tienda');
+      button('Reintentar', zone())!.click();
+      expect(sent).toEqual(['10', '10']);
+
+      put({ status: 'registered', action: null, document_id: 5 });
+      expect(zone().textContent).toContain('Registrada en Documentos recibidos');
+      expect(zone().querySelector('button')).toBeNull();
+    });
+
+    it('páginas sin leer: se ven sin abrir nada y «Escribir a mano» las lleva', () => {
+      const el = show([], [importSourceFixture({ format: 'pdf', pages_total: 9, pages_unread: [3, 4, 5, 8] })]);
+      expect(el.querySelector('[data-testid="unread"]')!.textContent).toContain('págs. 3–5 y 8 sin leer');
+      const asked: object[] = [];
+      fixture.componentInstance.writeByHand.subscribe((pages) => asked.push(pages));
+      button('Escribir a mano')!.click();
+      expect(asked).toEqual([{ source_id: 1, pages: [3, 4, 5, 8] }]);
+    });
+
+    it('«Agregar archivo» no está dentro de la cabecera de la tarjeta plegable', () => {
+      show([importTableFixture()]);
+      expect(button('Agregar archivo')!.closest('app-expandable-card')).toBeNull();
+    });
+
+    it('«Subir versión corregida» dice de qué archivo es', () => {
+      const el = show([importTableFixture({ left_out: true })]);
+      const sent: { source_id: number; file: File }[] = [];
+      fixture.componentInstance.fileCorrected.subscribe((change) => sent.push(change));
+      const picker = el.querySelector<HTMLInputElement>('input[data-corrected]')!;
+      spyOn(picker, 'click');
+      el.querySelector<HTMLButtonElement>('button[aria-label="Subir versión corregida de productos_siigo.xlsx"]')!.click();
+      expect(picker.click).toHaveBeenCalledTimes(1);
+      const data = new DataTransfer();
+      data.items.add(new File(['a'], 'corregido.xlsx'));
+      picker.files = data.files;
+      picker.dispatchEvent(new Event('change'));
+      expect(sent.map(({ source_id, file }) => [source_id, file.name])).toEqual([[1, 'corregido.xlsx']]);
+    });
+  });
 });
