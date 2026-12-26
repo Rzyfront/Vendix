@@ -49,6 +49,7 @@ describe('PaymentsService — impuesto del envío en la venta POS', () => {
       create: jest.fn(),
     },
     payments: { findFirst: jest.fn().mockResolvedValue(null) },
+    refunds: { findFirst: jest.fn().mockResolvedValue(null) },
     bookings: { updateMany: jest.fn() },
     order_items: { findMany: jest.fn().mockResolvedValue([]), update: jest.fn() },
     // QUI-999: el cobro de un borrador existente cuenta sus adiciones.

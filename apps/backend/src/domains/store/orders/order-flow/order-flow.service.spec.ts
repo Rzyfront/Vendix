@@ -8771,6 +8771,29 @@ describe('OrderFlowService.payOrder — B4/B8 delivered/finished sin pago liquid
     expect(Number(h.prismaMock.payments.create.mock.calls[0][0].data.amount)).toBe(due);
   });
 
+  // Pedido de 100.000 con abono de 40.000 devuelto completo.
+  it.each([
+    ['descuento', 'discount', 60000, 40000],
+    ['lo sigue debiendo', 'owed', 100000, 0],
+  ] as const)('created con un abono devuelto completo (%s) → cobra solo lo que falta', async (
+    _label, order_effect, due, order_discount_amount,
+  ) => {
+    const h = buildHarness({
+      preClaimState: 'created', sale: { grand_total: due, remaining_balance: due },
+      payments: [{ id: 1, state: 'refunded', amount: 40000, withheld_amount: 0 }],
+      refunds: [{
+        state: 'completed', amount: 40000, payment_id: 1, refund_items: [],
+        order_discount_amount, order_effect,
+      }],
+    });
+    jest.spyOn(h.service as any, 'hasPendingKitchenItems').mockResolvedValue(false);
+
+    await h.service.payOrder(ORDER_ID, DTO);
+
+    expect(h.prismaMock.payments.create).toHaveBeenCalledTimes(1);
+    expect(Number(h.prismaMock.payments.create.mock.calls[0][0].data.amount)).toBe(due);
+  });
+
   describe('ruta «solo lo entregado»: total 130, condonó 30 y recaudó 70', () => {
     const payments = [
       { id: 1, state: 'succeeded', amount: 30, withheld_amount: 0 },

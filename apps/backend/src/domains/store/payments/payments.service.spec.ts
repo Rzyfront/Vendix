@@ -2068,6 +2068,7 @@ describe('PaymentsService', () => {
         create: jest.fn(),
       },
       payments: { findFirst: jest.fn().mockResolvedValue(paid) },
+      refunds: { findFirst: jest.fn().mockResolvedValue(null) },
       bookings: { updateMany: jest.fn() },
       order_items: {
         findMany: jest.fn().mockResolvedValue([]),
@@ -2263,6 +2264,55 @@ describe('PaymentsService', () => {
         const result = await (service as any).createOrUpdateOrderFromPos(client, dto(sale), user);
         expect(result.order.id).toBe(41);
         expect(client.orders.update).toHaveBeenCalled();
+      });
+
+      describe('abono devuelto completo', () => {
+        /** `findFirst` respeta la orden, el estado y lo que se eligió. */
+        const withRefund = (state: string, order_effect: string | null) => {
+          const client = withPayments('refunded');
+          const row: Record<string, unknown> = { id: 7, order_id: 41, state, order_effect };
+          client.refunds.findFirst.mockImplementation(async ({ where }: any) =>
+            Object.entries(where).every(([key, value]) => row[key] === value) ? row : null);
+          return client;
+        };
+
+        it.each(SALES)('como descuento, %s: no se cobra sin el descuento, manda a la orden', async (_name, sale) => {
+          const client = withRefund('completed', 'discount');
+          const error = await (service as any)
+            .createOrUpdateOrderFromPos(client, dto(sale), user)
+            .catch((failure: unknown) => failure);
+
+          expect(error).toBeInstanceOf(VendixHttpException);
+          expect(error.errorCode).toBe(ErrorCodes.POS_DRAFT_DUPLICATE_ORDER_001.code);
+          expect(error.message).toBe(
+            'La orden POS-41 tiene un descuento por una devolución. Cobra lo que falta desde el detalle de la orden.',
+          );
+          expect(client.orders.update).not.toHaveBeenCalled();
+        });
+
+        it.each(
+          ([
+            ['lo sigue debiendo', 'completed', 'owed'],
+            ['anticipo o devolución sin elegir', 'completed', null],
+            ['descuento pendiente', 'processing', 'discount'],
+            ['descuento fallido', 'failed', 'discount'],
+          ] as const).flatMap(([label, state, effect]) =>
+            SALES.map(([name, sale]) => [label, name, state, effect, sale] as const)),
+        )('%s, %s: se cobra igual que antes', async (_label, _name, state, effect, sale) => {
+          const client = withRefund(state, effect);
+          const result = await (service as any).createOrUpdateOrderFromPos(client, dto(sale), user);
+          expect(result.order.id).toBe(41);
+          expect(client.orders.update).toHaveBeenCalled();
+        });
+
+        it('una cuenta de mesa sigue por su propio cobro', async () => {
+          const client = withRefund('completed', 'discount');
+          const table = jest.spyOn(service as any, 'applyPosPaymentToTableSession')
+            .mockResolvedValue({ order: { id: 41 } });
+          await (service as any).createOrUpdateOrderFromPos(client, dto({ table_session_id: 107 }), user);
+          expect(table).toHaveBeenCalledTimes(1);
+          expect(client.refunds.findFirst).not.toHaveBeenCalled();
+        });
       });
     });
 

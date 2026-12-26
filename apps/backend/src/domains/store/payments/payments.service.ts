@@ -8340,6 +8340,17 @@ export class PaymentsService {
           `La orden ${orderLabel} ya tiene un pago registrado. Actualiza la lista de órdenes antes de intentarlo de nuevo.`,
         );
       }
+      // Este cobro recalcula el total desde las líneas y perdería ese descuento.
+      const discounted = await tx.refunds.findFirst({
+        where: { order_id: existingOrder.id, state: 'completed', order_effect: 'discount' },
+        select: { id: true },
+      });
+      if (discounted) {
+        throw new VendixHttpException(
+          ErrorCodes.POS_DRAFT_DUPLICATE_ORDER_001,
+          `La orden ${orderLabel} tiene un descuento por una devolución. Cobra lo que falta desde el detalle de la orden.`,
+        );
+      }
       if (!dto.schedule) {
         await this.assertAdoptedOptionsScheduled(tx, existingOrder.id, dtoStoreId);
       }
