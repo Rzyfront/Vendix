@@ -97,6 +97,7 @@ describe('SplitAccountsPanelComponent', () => {
   const text = (): string =>
     (fixture.nativeElement as HTMLElement).textContent!.replace(/\s+/g, ' ');
 
+  const pos = signal<{ show_onscreen_keypad?: boolean } | null>(null);
   const create = async (
     opts: { group?: SplitResult | null; allowCreate?: boolean; items?: unknown[] } = {},
   ) => {
@@ -145,7 +146,7 @@ describe('SplitAccountsPanelComponent', () => {
         { provide: AuthFacade, useValue: { hasPermission: () => true, userRoles: () => ['owner'], userPermissions: () => [] } },
         { provide: InvoicingService, useValue: { emitFinancialAccount: () => of({ success: true, data: {} }) } },
         { provide: DianConfigApiService, useValue: { getDianEmissionStatus: () => of({ data: { is_live: true } }) } },
-        { provide: StoreSettingsFacade, useValue: { timezone: signal('America/Bogota') } },
+        { provide: StoreSettingsFacade, useValue: { timezone: signal('America/Bogota'), pos } },
         {
           provide: CurrencyFormatService,
           useValue: {
@@ -635,6 +636,27 @@ describe('SplitAccountsPanelComponent', () => {
       expect(collector.componentInstance.allowAmountOverrideIn()).toBeTrue();
       expect(collector.componentInstance.allowMultiTenderIn()).toBeTrue();
       expect(collector.componentInstance.amount()).toBe(15000);
+    });
+
+    it('T143: el teclado del cobro sigue el ajuste «Teclado táctil» de la tienda', async () => {
+      await create({ allowCreate: false });
+      const shown = () => {
+        component.openPayment(account({ available_to_pay: '15000.00' }));
+        fixture.detectChanges();
+        const keypad = fixture.debugElement
+          .query(By.directive(PaymentCollectorComponent))
+          .componentInstance.config().showKeypad;
+        component.paymentOpen.set(false);
+        fixture.detectChanges();
+        return keypad;
+      };
+      pos.set(null);
+      expect(shown()).withContext('sin guardar').toBeTrue();
+      pos.set({ show_onscreen_keypad: false });
+      expect(shown()).withContext('apagado').toBeFalse();
+      pos.set({ show_onscreen_keypad: true });
+      expect(shown()).withContext('encendido').toBeTrue();
+      pos.set(null);
     });
 
     const cash: PaymentSubmit = {

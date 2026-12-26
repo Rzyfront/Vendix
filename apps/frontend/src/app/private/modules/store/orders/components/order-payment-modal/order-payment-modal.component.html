@@ -72,7 +72,7 @@
     [customer]="abonoCustomer()"
     [walletInfo]="walletInfo()"
     (walletLookup)="onWalletLookup($event)"
-    [showKeypad]="true"
+    [showKeypad]="showOnscreenKeypad()"
     (submit)="submitPayment($event)"
     (closed)="close()"
   >

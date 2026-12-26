@@ -54,6 +54,11 @@ method or the split on the right; one column on phones. `columns` projects
 
 - `autoSelectMethod`: opens with a method chosen (`preferredMethod` if available,
   else cash, else the first direct one), so charging takes one tap.
+- Cash arrives filled with the total; there are no quick-amount buttons. Bind
+  `[showKeypad]` to the store's «Teclado táctil» with `isOnscreenKeypadEnabled`
+  (`core/utils/onscreen-keypad.util.ts`); it is off in every context default.
+- «Otro monto» (tip) always opens in money, showing what the current tip is worth
+  without changing it; it reopens in % only if the person typed a percentage.
 - `paymentResetKey`: change it on every opening to start from scratch.
 - The reference is never required; it travels only when typed.
 - A method with bank accounts always arrives with the first one chosen.

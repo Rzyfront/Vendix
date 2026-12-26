@@ -212,7 +212,7 @@ export class PaymentCollectorComponent implements OnInit {
    * Visual variant. `default` keeps today's rendering for every context.
    * `pos-flat` (POS only) renders the single-section cobro: segmented
    * Contado/Crédito + Pago único/Multimétodo + Propina chip, every enabled
-   * method in ONE full-width row, one amount input (no quick amounts) and the
+   * method in ONE full-width row, one amount input and the
    * partial-payment (abono) rules. The collector has no submit/back buttons of
    * its own, so the parent drives the CTA through `triggerSubmit()`.
    */
@@ -298,6 +298,15 @@ export class PaymentCollectorComponent implements OnInit {
   // a snake_case al backend.
   readonly tipType = signal<'percentage' | 'fixed'>('fixed');
   readonly tipExpanded = signal(false);
+  /**
+   * Campo de «Otro monto». Abre en dinero aunque la propina puesta sea un
+   * porcentaje: muestra cuánto vale y `tipType`/`tipControl` (lo que se cobra)
+   * no cambian hasta que la persona escriba.
+   */
+  readonly tipInputControl = new FormControl<number>(0, { nonNullable: true });
+  readonly tipInputType = signal<'percentage' | 'fixed'>('fixed');
+  /** La persona escribió un porcentaje: al reabrir se conserva así. */
+  private tipPercentTyped = false;
   readonly tipWaiterId = signal<number | null>(null);
   /** Casilla «Pago incluye propina» (propina sugerida). Desmarcada por defecto. */
   readonly suggestedTipAccepted = signal(false);
@@ -377,7 +386,7 @@ export class PaymentCollectorComponent implements OnInit {
    * plantilla via computed.
    */
   readonly tipSuffix = computed<string>(() =>
-    this.tipType() === 'percentage' ? '%' : this.currencySymbol(),
+    this.tipInputType() === 'percentage' ? '%' : this.currencySymbol(),
   );
 
   /**
@@ -406,6 +415,7 @@ export class PaymentCollectorComponent implements OnInit {
     const suggested = this.tipPolicy()?.suggested;
     if (!suggested) return;
     this.suggestedTipAccepted.set(checked);
+    this.tipPercentTyped = false;
     if (checked) {
       this.tipType.set(suggested.type);
       this.tipControl.setValue(suggested.value);
@@ -419,10 +429,31 @@ export class PaymentCollectorComponent implements OnInit {
     this.rebalanceLegs();
   }
 
-  /** Cambia el tipo de propina (monto / porcentaje) y reajusta los tramos. */
+  /**
+   * Cambia el tipo de propina (monto / porcentaje) y reajusta los tramos. Pasar
+   * a dinero un porcentaje ya puesto solo cambia cómo se ve: el total no se mueve.
+   */
   setTipType(type: 'percentage' | 'fixed'): void {
+    this.tipInputType.set(type);
+    if (type === 'fixed') {
+      this.tipPercentTyped = false;
+      if (this.tipType() === 'percentage' && this.tipAmount() > 0) return;
+    }
     this.tipType.set(type);
     this.rebalanceLegs();
+  }
+
+  /** Abre o cierra «Otro monto». Cerrar sin escribir deja la propina como estaba. */
+  toggleTipEditor(): void {
+    if (this.tipExpanded()) this.tipExpanded.set(false);
+    else this.openTipEditor();
+  }
+
+  /** Siempre en dinero, salvo un porcentaje que la persona escribió (o por corregir). */
+  private openTipEditor(): void {
+    const keepPercent = this.tipPercentTyped || !!this.tipValidationError();
+    this.tipInputType.set(keepPercent ? this.tipType() : 'fixed');
+    this.tipExpanded.set(true);
   }
 
   // ── Independent state slices (signals) ──────────────────────────────────
@@ -849,18 +880,6 @@ export class PaymentCollectorComponent implements OnInit {
     return !!info && this.toCents(info.balance) >= this.toCents(this.effectiveTotal());
   });
 
-  /** Suggested round cash amounts for quick tender. */
-  readonly quickAmounts = computed<number[]>(() => {
-    const total = this.effectiveTotal();
-    if (total <= 0) return [];
-    const roundUp = (step: number) => Math.ceil(total / step) * step;
-    const candidates = [total, roundUp(1000), roundUp(5000), roundUp(10000), roundUp(20000), roundUp(50000)];
-    return Array.from(new Set(candidates))
-      .filter((v) => v >= total)
-      .sort((a, b) => a - b)
-      .slice(0, 4);
-  });
-
   // ── Multi-tender legs (5a2) ──────────────────────────────────────────────
   // Split-contado mode: the total is covered by 1..maxMultiLegs direct-method
   // legs instead of a single method. Active only while `multiEnabled()`; the
@@ -1203,6 +1222,27 @@ export class PaymentCollectorComponent implements OnInit {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(() => this.rebalanceLegs());
 
+    // Lo que la persona escribe en «Otro monto» pasa a ser la propina.
+    this.tipInputControl.valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((value) => {
+        this.tipPercentTyped = this.tipInputType() === 'percentage' && value > 0;
+        this.tipType.set(this.tipInputType());
+        this.tipControl.setValue(value);
+      });
+
+    // El campo muestra la propina puesta, en dinero si es lo que está a la vista.
+    // `emitEvent: false`: mostrarla no cuenta como escribirla.
+    effect(() => {
+      const asMoney = this.tipInputType() === 'fixed' && this.tipType() === 'percentage';
+      const shown = asMoney ? this.tipAmount() : this.tip();
+      untracked(() => {
+        if (this.tipInputControl.value !== shown) {
+          this.tipInputControl.setValue(shown, { emitEvent: false });
+        }
+      });
+    });
+
     // Flag genuine operator edits to the cash amount (keypad / typing). Skips
     // programmatic writes guarded by suppressCashEdit. Runs outside any reactive
     // context, so a plain subscription (not an effect) is correct here.
@@ -1325,7 +1365,7 @@ export class PaymentCollectorComponent implements OnInit {
     const error = this.getFirstValidationError();
     if (!error) return;
     this.flashSection.set(error.section);
-    if (error.section === 'tip') this.tipExpanded.set(true);
+    if (error.section === 'tip' && !this.tipExpanded()) this.openTipEditor();
     this.flashMessage.set(error.message);
     // Wallet/crédito sin cliente: el collector no captura clientes, así que se lo
     // pide al padre por el mismo escape que ya usan setMode('credito') y
@@ -1825,6 +1865,7 @@ export class PaymentCollectorComponent implements OnInit {
   /** `pos-flat`: «Quitar» on the tip chip — no tip at all (suggested unchecked). */
   clearTip(): void {
     this.suggestedTipAccepted.set(false);
+    this.tipPercentTyped = false;
     this.tipExpanded.set(false);
     this.tipControl.setValue(0);
   }
@@ -1905,7 +1946,7 @@ export class PaymentCollectorComponent implements OnInit {
     }
   }
 
-  // ── Keypad / quick cash ──────────────────────────────────────────────────
+  // ── Keypad ──────────────────────────────────────────────────
   appendDigit(digit: number): void {
     // El recibido llega lleno con el total: el primer dígito lo reemplaza.
     const current = this.manuallyEditedCash() ? this.wholeCash() : 0;
@@ -1928,14 +1969,6 @@ export class PaymentCollectorComponent implements OnInit {
 
   clearCash(): void {
     this.cashReceivedControl.setValue(0);
-  }
-
-  setCash(amount: number): void {
-    this.cashReceivedControl.setValue(amount);
-  }
-
-  setFullAmount(): void {
-    this.cashReceivedControl.setValue(this.effectiveTotal());
   }
 
   // ── Internals ────────────────────────────────────────────────────────────
@@ -2329,6 +2362,8 @@ export class PaymentCollectorComponent implements OnInit {
     // colgados del cobro anterior y el siguiente submit los enviaba
     // al backend sin que el operador los hubiera pedido.
     this.tipType.set('fixed');
+    this.tipInputType.set('fixed');
+    this.tipPercentTyped = false;
     this.tipExpanded.set(false);
     this.tipWaiterId.set(null);
     this.amountOverrideControl.setValue(null);

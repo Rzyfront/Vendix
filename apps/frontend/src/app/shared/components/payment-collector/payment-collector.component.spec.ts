@@ -720,7 +720,7 @@ describe('PaymentCollectorComponent — recibido y vuelto al escribir el monto d
     component.setMultiEnabled(false);
     component.selectMethod(multiCashMethod);
     fixture.detectChanges();
-    component.setCash(20000);
+    component.cashReceivedControl.setValue(20000);
 
     const out = submitted();
     expect(out.amount).toBe(17900);
@@ -828,7 +828,6 @@ describe('PaymentCollectorComponent — restaurant tip amount', () => {
 
     expect(component.tipAmount()).toBe(11900);
     expect(component.effectiveTotal()).toBe(116900);
-    expect(component.quickAmounts()[0]).toBe(116900);
   });
 
   it('does not add a hidden tip to a credit plan', () => {
@@ -1516,23 +1515,12 @@ describe('PaymentCollectorComponent — POS flat variant (S7/S10 cobro unificado
     });
   }
 
-  it('S10: no quick-amount buttons in POS flat; non-POS flat keeps them', () => {
+  it('S10: cash in POS flat says how much change to give back', () => {
     mount();
     component.selectMethod(multiCashMethod, { advance: false });
     fixture.detectChanges();
-    expect((fixture.nativeElement as HTMLElement).querySelector('.quick-btn')).toBeNull();
     expect(text()).not.toContain('Exacto');
     expect(text()).toContain('Cambio a entregar');
-
-    // Regression: the classic flat layout in another context still shows them.
-    const other = TestBed.createComponent(PaymentCollectorComponent);
-    other.componentRef.setInput('amount', 100000);
-    other.componentRef.setInput('context', 'order');
-    other.componentRef.setInput('paymentMethods', [multiCashMethod]);
-    other.detectChanges();
-    other.componentInstance.selectMethod(multiCashMethod);
-    other.detectChanges();
-    expect((other.nativeElement as HTMLElement).querySelector('.quick-btn')).not.toBeNull();
   });
 
   it('S10: the single amount input is labelled «Recibido» for cash and «Monto» otherwise', () => {
@@ -1775,8 +1763,8 @@ describe('PaymentCollectorComponent — POS flat variant (S7/S10 cobro unificado
       editBtn()!.click();
       fixture.detectChanges();
       expect(tipInput()).not.toBeNull();
-      component.setTipType('fixed');
-      component.tipControl.setValue(7000);
+      tipInput()!.value = '7000';
+      tipInput()!.dispatchEvent(new Event('input'));
       fixture.detectChanges();
       tipInput()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
       fixture.detectChanges();

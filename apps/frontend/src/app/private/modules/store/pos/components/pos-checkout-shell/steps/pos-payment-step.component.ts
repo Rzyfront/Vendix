@@ -56,6 +56,7 @@ import { PosCartService } from '../../../services/pos-cart.service';
 import { PosRestaurantIntegrationService } from '../../../services/pos-restaurant-integration.service';
 import { extractApiError } from '../../../../../../../shared/utils/http-error.util';
 import { isTipPolicyActive } from '../../../../../../../core/utils/tip-policy.util';
+import { isOnscreenKeypadEnabled } from '../../../../../../../core/utils/onscreen-keypad.util';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import type { BusinessHours } from '../../../../../../../core/models/store-settings.interface';
 import { ERROR_MESSAGES } from '../../../../../../../core/utils/error-messages';
@@ -172,17 +173,6 @@ export interface PosReservationContext {
  * An edited or adopted order is never charged as an abono, reservation
  * included: the backend partial plan does not cover adopted orders.
  */
-/**
- * Touch keypad visibility: shown unless the store turned it off explicitly.
- * A store that never saved `show_onscreen_keypad` keeps it (behavior before
- * #1794), so touch terminals without a physical keyboard do not lose it.
- */
-export function isOnscreenKeypadEnabled(
-  pos: { show_onscreen_keypad?: boolean | null } | null | undefined,
-): boolean {
-  return pos?.show_onscreen_keypad !== false;
-}
-
 export function isAdoptedOrEditedOrder(
   editingOrderId: unknown,
   linkedOrderId: unknown,

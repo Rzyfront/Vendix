@@ -54,6 +54,7 @@ import { PosTicketService } from '../../../../pos/services/pos-ticket.service';
 import type { TicketData } from '../../../../pos/models/ticket.model';
 import { InvoicingService } from '../../../../invoicing/services/invoicing.service';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
+import { isOnscreenKeypadEnabled } from '../../../../../../../core/utils/onscreen-keypad.util';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { ChangeTitularSearchModalComponent } from '../../../../orders/components/change-titular-search-modal/change-titular-search-modal.component';
 import { CustomerModalComponent } from '../../../../customers/components/customer-modal/customer-modal.component';
@@ -200,6 +201,10 @@ export class SplitAccountsPanelComponent {
     { label: 'Confirmar' },
   ];
   readonly timezone = this.storeSettings.timezone;
+  /** «Teclado táctil» de la tienda: la misma regla en todos los cobros. */
+  protected readonly showOnscreenKeypad = computed(() =>
+    isOnscreenKeypadEnabled(this.storeSettings.pos()),
+  );
 
   readonly group = signal<SplitResult | null>(null);
   readonly preview = signal<SplitResult | null>(null);

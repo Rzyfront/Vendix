@@ -3,8 +3,8 @@ import { signal } from '@angular/core';
 import {
   PosPaymentStepComponent,
   isAdoptedOrEditedOrder,
-  isOnscreenKeypadEnabled,
 } from './pos-payment-step.component';
+import { isOnscreenKeypadEnabled } from '../../../../../../../core/utils/onscreen-keypad.util';
 
 describe('PosPaymentStepComponent — cobro de una sola sección (S9: un toque en «Cobrar»)', () => {
   const makeStep = (canSubmit: boolean) => {

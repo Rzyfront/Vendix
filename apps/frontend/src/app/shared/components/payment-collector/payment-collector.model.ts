@@ -116,7 +116,10 @@ export interface PaymentCollectorConfig {
   requireCustomer: boolean;
   /** Allow the operator to override the amount to charge. */
   allowAmountOverride: boolean;
-  /** Show the on-screen numeric keypad for cash. */
+  /**
+   * Show the on-screen numeric keypad for cash. Off in every context: a consumer
+   * that offers it binds the store setting (`isOnscreenKeypadEnabled`).
+   */
   showKeypad: boolean;
   /** Allow splitting the total across multiple payment methods (multi-tender). */
   allowMultiTender: boolean;
@@ -330,7 +333,7 @@ export const DEFAULT_CONFIG_BY_CONTEXT: Record<PaymentContext, PaymentCollectorC
     allowWallet: true,
     requireCustomer: false,
     allowAmountOverride: false,
-    showKeypad: true,
+    showKeypad: false,
     allowMultiTender: false,
   },
   ecommerce: {
@@ -370,7 +373,7 @@ export const DEFAULT_CONFIG_BY_CONTEXT: Record<PaymentContext, PaymentCollectorC
     allowWallet: false,
     requireCustomer: false,
     allowAmountOverride: false,
-    showKeypad: true,
+    showKeypad: false,
     allowMultiTender: false,
   },
   order: {

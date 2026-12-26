@@ -533,6 +533,7 @@
 **/restaurant-ops/tables/components/table-form-modal/table-form-modal.component.spec.ts
 **/restaurant-ops/tables/components/table-item-groups/table-item-groups.component.spec.ts
 **/restaurant-ops/tables/components/table-item-line/table-item-line.component.spec.ts
+**/restaurant-ops/tables/components/table-payment-modal/table-payment-modal.component.spec.ts
 **/restaurant-ops/tables/components/table-quick-actions/table-quick-actions.component.spec.ts
 **/restaurant-ops/tables/pages/table-session-page/table-session-page.a11y.spec.ts
 **/restaurant-ops/tables/pages/table-session-page/table-session-page.component.spec.ts

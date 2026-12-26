@@ -41,6 +41,7 @@ import {
 import { PosWalletService } from '../../../pos/services/pos-wallet.service';
 import { StorePaymentMethod } from '../../../settings/payments/interfaces/payment-methods.interface';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import { isOnscreenKeypadEnabled } from '../../../../../../core/utils/onscreen-keypad.util';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 
 /**
@@ -188,6 +189,10 @@ export class OrderPaymentModalComponent {
   });
   /** Política de propina configurada (el `allowTip` del template es el techo). */
   protected readonly tipPolicy = this.settingsFacade.tipPolicy;
+  /** «Teclado táctil» de la tienda: la misma regla en todos los cobros. */
+  protected readonly showOnscreenKeypad = computed(() =>
+    isOnscreenKeypadEnabled(this.settingsFacade.pos()),
+  );
   /** Base bruta de productos (la misma del backend): subtotal + IVA de la orden. */
   protected readonly tipBase = computed<number>(() => {
     const order = this.order();
