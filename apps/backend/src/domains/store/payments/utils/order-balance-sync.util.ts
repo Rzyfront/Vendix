@@ -4,6 +4,7 @@ import { colombiaToday } from 'src/common/services/official-fiscal-resolver';
 import { SETTLED_PAYMENT_STATES } from '../../orders/order-flow/order-cancellation-policy.util';
 import { formatMoneyEs } from '../../service-stations/station-booking-charge.util';
 import { forgivenByRoute, getPaidTowardSale, returnedCharges, type getSettledOrderAmount } from '../services/payment-validator.service';
+import { arAgingDaysOverdue } from '../../accounts-receivable/services/ar-aging.service';
 import { COMPLETED_REFUNDS_NET_SELECT } from '../../orders/shared/refund-cancelled-lines.util';
 import {
   creditMoneyCents,
@@ -268,6 +269,10 @@ const receivablesOf = (tx: Prisma.TransactionClient, order: { id: number; store_
 const isPastDue = (due_date: Date): boolean =>
   due_date < new Date(`${colombiaToday()}T00:00:00.000Z`);
 
+/** Cartera sorts by it, and the daily job skips an account that is already `overdue`. */
+const overdueDays = (due_date: Date): number =>
+  isPastDue(due_date) ? Math.max(arAgingDaysOverdue(due_date, new Date()), 0) : 0;
+
 /** With a payment agreement, its next installment says when the account is due (`registerPayment`). */
 const agreedDueDate = async (tx: Prisma.TransactionClient, receivable_id: number): Promise<Date | null> =>
   (
@@ -400,7 +405,10 @@ async function reopenCreditDebt(
         // Una cuenta castigada sigue castigada: su saldo ya se llevó a gasto.
         ...(row.status === 'written_off'
           ? {}
-          : { status: isPastDue(due_date) ? 'overdue' : stillPaid > 0 ? 'partial' : 'open' }),
+          : {
+              status: isPastDue(due_date) ? 'overdue' : stillPaid > 0 ? 'partial' : 'open',
+              days_overdue: overdueDays(due_date),
+            }),
         updated_at: new Date(),
       },
     });
@@ -463,7 +471,7 @@ export async function forgiveCreditDebt(
           : {
               status:
                 balance === 0 ? 'paid' : overdue ? 'overdue' : toCents(row.paid_amount) > 0 ? 'partial' : 'open',
-              ...(overdue ? {} : { days_overdue: 0 }),
+              days_overdue: overdue ? overdueDays(due_date) : 0,
             }),
         updated_at: new Date(),
       },

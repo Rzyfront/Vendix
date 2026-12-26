@@ -1129,7 +1129,7 @@ describe('QUI-1397 — devolver dinero sin que vuelva el producto', () => {
       const past = new Date(Date.now() - 2 * 86_400_000);
       h.rows('order_installments')[0].due_date = past;
       await h.refund(20000, 'owed');
-      expect(receivable(h)).toMatchObject({ due_date: past, status: 'overdue' });
+      expect(receivable(h)).toMatchObject({ due_date: past, status: 'overdue', days_overdue: 2 });
     });
 
     describe('con la primera cuota vencida y ya pagada', () => {
@@ -1156,7 +1156,7 @@ describe('QUI-1397 — devolver dinero sin que vuelva el producto', () => {
         const h = await paidFirst();
         await h.refund(20000, 'owed');
         expect(receivable(h)).toMatchObject({ status: 'overdue', due_date: past });
-        receivable(h).days_overdue = 30;
+        expect(receivable(h).days_overdue).toBe(30);
         await h.mark();
         expect(receivable(h)).toMatchObject({
           balance: 50000, status: 'partial', due_date: future, days_overdue: 0,
