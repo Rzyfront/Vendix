@@ -264,6 +264,7 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter imple
         'bank_account_type',
         'address_id',
       ],
+      matchTenant: 'organization_id',
       matchColumns: { code: 'code' },
       get matchWhere() {
         return visibleSuppliersWhere();

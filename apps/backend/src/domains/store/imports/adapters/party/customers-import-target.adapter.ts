@@ -43,6 +43,8 @@ import {
   customerNames,
   loadReadScope,
   partiesWithDocument,
+  idsByText,
+  MANY_VALUES,
   readExistingCustomers,
   requestReadScope,
   type ExistingRawClient,
@@ -497,6 +499,7 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
       ],
       // Only the document resolves an existing customer; the email is checked
       // apart against every user of the organization (see `validateRows`).
+      matchTenant: 'organization_id',
       matchColumns: {
         document_type: 'document_type',
         document_number: 'document_number',
@@ -1201,6 +1204,11 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
       : [];
   }
 
+  private idsWithEmail(emails: string[]): Promise<number[]> {
+    const { organization_id } = requestReadScope(this.key);
+    return idsByText(this.rawClient(), { organization_id }, 'users', [[{ column: 'email', values: emails }]]);
+  }
+
   /** Emails of non-archived users of the organization, any role. */
   private async emailsInUse(
     emails: string[],
@@ -1216,7 +1224,9 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
     ).users;
     const found = await users.findMany({
       where: {
-        email: { in: unique, mode: 'insensitive' },
+        ...(unique.length < MANY_VALUES
+          ? { email: { in: unique, mode: 'insensitive' } }
+          : { id: { in: await this.idsWithEmail(unique) } }),
         state: { not: 'archived' },
       },
       select: {
