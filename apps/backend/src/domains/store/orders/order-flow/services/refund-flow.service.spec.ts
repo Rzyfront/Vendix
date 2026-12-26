@@ -378,6 +378,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
     mockPrisma.refunds.findMany.mockResolvedValue([]);
     const db = mockPrisma as Record<string, unknown>;
     db.dispatch_notes = { findMany: jest.fn().mockResolvedValue([]) };
+    db.order_return_decisions = { findMany: jest.fn().mockResolvedValue([]) };
     db.orders = { ...mockPrisma.orders, findMany: jest.fn().mockResolvedValue([]) };
     const line = { order_item_id: 11, quantity: 2, inventory_action: 'no_return' };
     mockCalculationService.calculate.mockResolvedValue({ items: [line], total_refund: 0 });
@@ -1666,7 +1667,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       /** Efectivo $49.500 (pago 100) y billetera $69.500 (pago 101): el efectivo sale primero. */
       const cashThenWallet = async (
         total: number,
-        prior: { id: number; amount: number; refund_method?: string; credited?: number }[] = [],
+        prior: { id: number; amount: number; payment_id?: number; refund_method?: string; credited?: number }[] = [],
         payments = [{ id: 100, amount: 49500, type: 'cash' }, { id: 101, amount: 69500, type: 'wallet' }],
       ) => {
         const mock = mockPrisma as any;
@@ -1747,6 +1748,20 @@ describe('RefundFlowService — refund overhaul invariants', () => {
           amount: 40000, effective_channel: 'store_credit',
           payouts: [{ effective_channel: 'cash', amount: 40000 }],
         });
+      });
+
+      // QUI-1397 y QUI-1402: antes salió dinero sin producto, o una parte quedó a favor.
+      it.each([
+        ['$20.000 de la billetera, sin producto', { payment_id: 101, refund_method: 'store_credit', credited: 20000 }, 49500, 49500],
+        ['$20.000 del efectivo, sin producto', { payment_id: 100, refund_method: 'cash' }, 29500, 69500],
+        ['un producto de $20.000 que se dejó a favor', { payment_id: 100, refund_method: 'store_credit', credited: 20000 }, 29500, 69500],
+      ])('después de devolver %s, el resto sale una sola vez', async (_name, prior, cash, wallet) => {
+        const { creditForRefund, event } = await cashThenWallet(99000, [{ id: 1500, amount: 20000, ...prior }]);
+        expect(credited(creditForRefund)).toEqual([wallet]);
+        expect(event.payouts).toEqual([
+          { effective_channel: 'cash', amount: cash },
+          { effective_channel: 'store_credit', amount: wallet },
+        ]);
       });
 
       it('no acredita un pago en efectivo ni un bono', async () => {
