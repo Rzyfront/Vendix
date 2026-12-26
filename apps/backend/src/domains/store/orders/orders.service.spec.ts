@@ -6116,6 +6116,18 @@ describe('OrdersService', () => {
           Number(writtenData.tax_amount) /
             Number(writtenData.subtotal_amount),
         ).toBeCloseTo(0.19, 6);
+
+        // QUI-1435 — el cupón se calcula sobre lo que vale la línea (23,80),
+        // no sobre precio × cantidad de inventario (20.000).
+        mockPrismaService.orders.findFirst.mockResolvedValueOnce(
+          scaledDraftOrder as any,
+        );
+        mockCouponsService.validate.mockRejectedValueOnce(new Error('stop'));
+        await service
+          .updateOrderFromEditor(501, { ...scaledDto, coupon_code: 'DIEZ' })
+          .catch(() => undefined);
+        const [couponDto] = mockCouponsService.validate.mock.calls.at(-1) as any;
+        expect(couponDto.items[0].line_total).toBe(23.8);
       } finally {
         contextSpy.mockRestore();
       }
