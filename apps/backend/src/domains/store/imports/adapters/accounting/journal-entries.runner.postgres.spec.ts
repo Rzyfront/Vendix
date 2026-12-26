@@ -620,7 +620,10 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
     expect(JSON.stringify(seen)).toContain('El inventario inicial sigue revertido porque queda 1 asiento que lo incluye');
     await undo(store, job, request);
     expect([await inventory(store), await chainOf(loads.entries[0])]).toEqual([300, ['posted']]);
+    // In the transaction of the last entry: the step at the end of the undo has nothing to do.
+    const settle = jest.spyOn(target(), 'settle').mockResolvedValue({ waiting: 0 });
     await undo(store, job, { scope: 'items', item_ids: [Number(two.id)] });
+    expect(settle).toHaveBeenCalled();
     expect([await inventory(store), await chainOf(loads.entries[0])]).toEqual([1_000, ['voided', 'posted']]);
     await undo(store, job, { scope: 'items', item_ids: [Number(plain.id)] });
     expect([await inventory(store), await chainOf(loads.entries[0])]).toEqual([1_000, ['voided', 'posted']]);
