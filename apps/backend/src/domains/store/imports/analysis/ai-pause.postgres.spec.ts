@@ -213,6 +213,9 @@ describeDestructiveE2E('u4-08 · barrera y barrido de la lectura con IA (Postgre
     if (!prisma) return;
     const store_id = { in: stores.map((s) => s.store_id) };
     const organization_id = { in: stores.map((s) => s.organization_id) };
+    await db().import_decisions.deleteMany({ where: { store_id } });
+    await db().import_staging_rows.deleteMany({ where: { store_id } });
+    await db().import_tables.deleteMany({ where: { store_id } });
     await db().import_sources.deleteMany({ where: { store_id } });
     await db().import_runs.deleteMany({ where: { store_id } });
     await db().users.deleteMany({ where: { organization_id } });
@@ -360,5 +363,80 @@ describeDestructiveE2E('u4-08 · barrera y barrido de la lectura con IA (Postgre
     expect((await pauses.sweepOrphans()).asked).toBe(1);
     expect(await runOf(run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_consent', ai_resume_job_id: null });
     expect(jobs.size).toBe(0);
+  });
+
+  /** Staged tables of a run, `[table_key, rows]`; the first row of each was corrected by hand. */
+  async function stage(s: SpecStore, run: Row, tables: [string, number][]): Promise<Row> {
+    const tenant = { store_id: s.store_id, organization_id: s.organization_id, run_id: run.id };
+    const source = await db().import_sources.findFirstOrThrow({ where: { run_id: run.id } });
+    for (const [table_key, rows] of tables) {
+      const table = await db().import_tables.create({ data: { ...tenant, source_id: source.id, table_key } });
+      await db().import_decisions.create({ data: { ...tenant, table_id: table.id, kind: 'target', impact: 'high' } });
+      await db().import_staging_rows.createMany({
+        data: Array.from({ length: rows }, (_, i) => ({
+          ...tenant,
+          table_id: table.id,
+          row_number: i + 1,
+          row_ref: `${source.id}:${table_key}:f${i + 1}`,
+          raw: { cells: [`${table_key} f${i + 1}`], ...(i === 0 ? { edits: { '0': 'corregido' } } : {}) },
+          edited: i === 0,
+          action: 'create',
+          status: 'valid',
+        })),
+      });
+    }
+    return source;
+  }
+  const staged = async (run: Row): Promise<string[]> =>
+    (
+      await db().import_staging_rows.findMany({ where: { run_id: run.id }, orderBy: [{ table_id: 'asc' }, { row_number: 'asc' }] })
+    ).map((r: Row) => `${r.row_ref.split(':').slice(1).join(':')} ${r.raw.edits?.['0'] ?? r.raw.cells[0]}`);
+
+  it('u5-29: el proceso muere con una página a medias: al pedir el permiso esa página ya no tiene filas; las demás y la otra tienda, intactas', async () => {
+    const half = { pages: [3, 4], mode: 'image', estimate: 9_000, tokens_in: 0, tokens_out: 0, calls: 0, dedup_id: 'half', status: 'in_flight' };
+    const staged_from = [{ table_key: 'ai-p2', after: 2 }, { table_key: 'ai-p3', after: 0 }, { table_key: 'ai-p4', after: 0 }];
+    const seeded: Row[] = [];
+    for (const s of [a, b]) {
+      const run = await seedRun(s);
+      const now = importAiResumeNowJobId(run.public_id, 1);
+      await begin(s, run, now);
+      // The other store's reading is alive.
+      jobs.set(now, { id: now, data: { revision: 2 }, state: s === a ? 'failed' : 'active' });
+      const source = await stage(s, run, [['ai-p1', 2], ['ai-p2', 4], ['ai-p3', 3]]);
+      await db().import_sources.update({ where: { id: source.id }, data: { ai_batches: [{ ...half, staged_from }] } });
+      await silence(run);
+      seeded.push(run);
+    }
+    const [mine, other] = seeded;
+    const theirs = await staged(other);
+
+    // The database goes down half way: nothing changes.
+    await db().$executeRawUnsafe(`
+      CREATE OR REPLACE FUNCTION u529_down() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'db down'; END $$ LANGUAGE plpgsql`);
+    await db().$executeRawUnsafe(
+      'CREATE TRIGGER u529_down BEFORE UPDATE ON import_sources FOR EACH ROW EXECUTE FUNCTION u529_down()',
+    );
+    try {
+      expect(await pauses.sweepOrphans()).toMatchObject({ asked: 0 });
+    } finally {
+      await db().$executeRawUnsafe('DROP TRIGGER u529_down ON import_sources');
+      await db().$executeRawUnsafe('DROP FUNCTION u529_down()');
+    }
+    expect((await runOf(mine)).status).toBe('analyzing');
+    expect(await staged(mine)).toHaveLength(9);
+
+    const sweeps = await Promise.all([pauses.sweepOrphans(), pauses.sweepOrphans()]);
+    expect(sweeps[0].asked + sweeps[1].asked).toBe(1);
+    expect(await runOf(mine)).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_consent' });
+    expect((await runOf(mine)).ai_usage.entries).toHaveLength(1);
+    expect(await staged(mine)).toEqual(['ai-p1:f1 corregido', 'ai-p1:f2 ai-p1 f2', 'ai-p2:f1 corregido', 'ai-p2:f2 ai-p2 f2']);
+    const tables: Row[] = await db().import_tables.findMany({ where: { run_id: mine.id }, orderBy: { id: 'asc' } });
+    expect(tables.map((t) => t.table_key)).toEqual(['ai-p1', 'ai-p2']);
+    const [source] = await db().import_sources.findMany({ where: { run_id: mine.id } });
+    expect(source.ai_batches).toEqual([half]);
+    expect(source.pages_pending).toEqual([3, 4]);
+
+    expect(await staged(other)).toEqual(theirs);
+    expect((await runOf(other)).status).toBe('analyzing');
   });
 });
