@@ -889,7 +889,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
     it('solo quedan vendidos: sin botón y sin «Puedes deshacer hasta el…», también si no se deshizo nada', async () => {
       await open(loaded({ counters: counters({ blocked: 28 }) }));
       await latest(status({ status: 'completed', so_far: [importRevertRecordsFixture('products', { blocked: 14 })] }));
-      await preview(blocked14);
+      await preview({ ...blocked14, so_far: [importRevertRecordsFixture('products', { blocked: 14 })] });
       expect(part('revert-summary')).toBe('No se deshizo ningún registro · 14 bloqueados');
       expect(part('undo-until')).toBe('');
       expect(button('Deshacer importación')).toBeUndefined();
