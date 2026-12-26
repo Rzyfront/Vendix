@@ -1718,11 +1718,13 @@ export class RefundFlowService {
   /**
    * `onRecorded` corre una sola vez, en la misma transacción que registra el reembolso y
    * antes de llamar a la pasarela (QUI-1402: las decisiones que no devuelven dinero).
+   * `shippingSubtotal`: ver `CalculateRefundParams.shipping_subtotal`.
    */
   async createRefund(
     orderId: number,
     dto: CreateRefundDto,
     onRecorded?: (tx: Prisma.TransactionClient, refund: { id: number }) => Promise<void>,
+    shippingSubtotal?: number,
   ) {
     const order = await this.prisma.orders.findFirst({
       where: { id: orderId },
@@ -1804,6 +1806,7 @@ export class RefundFlowService {
         )
       ).items,
       include_shipping: dto.include_shipping,
+      ...(shippingSubtotal !== undefined ? { shipping_subtotal: shippingSubtotal } : {}),
       include_pending_states: true,
       include_tip: dto.include_tip === true,
       ...(dto.tip_mode !== undefined ? { tip_mode: dto.tip_mode } : {}),

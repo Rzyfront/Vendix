@@ -52,6 +52,31 @@ describe('order-history-audit.util', () => {
       expect(orderEventCategory(evt({ event_type: 'order_scheduled' }))).toBe('state');
     });
 
+    it('la devolución dice qué se decidió con cada producto y sale en «Ítems» (QUI-1402)', () => {
+      const decided = evt({
+        event_type: 'return_decided',
+        payload: {
+          reason: 'Llegó dañado',
+          lines: [
+            { product_name: 'Camisa', quantity: 1, decision: 'replace', replacement_status: 'delivered' },
+            { product_name: 'Gorra', quantity: 2, decision: 'replace', replacement_status: 'pending' },
+            { product_name: 'Bolso', quantity: 1, decision: 'customer_assumes', replacement_status: null },
+          ],
+        },
+      });
+      expect(orderEventLabel(decided, money)).toBe(
+        'Devolución registrada — 1 × Camisa: se repuso, 2 × Gorra: por reponer, 1 × Bolso: lo asumió el cliente',
+      );
+      expect(orderEventReason(decided)).toBe('Llegó dañado');
+      const delivered = evt({
+        event_type: 'replacement_delivered', payload: { product_name: 'Gorra', quantity: 2 },
+      });
+      expect(orderEventLabel(delivered, money)).toBe('Reposición entregada — 2 × Gorra');
+      for (const event_type of ['return_decided', 'replacement_delivered', 'replacement_cancelled'] as const) {
+        expect(orderEventCategory(evt({ event_type }))).toBe('items');
+      }
+    });
+
     it('Estado forzado vs cambio manual legal', () => {
       expect(
         orderEventLabel(

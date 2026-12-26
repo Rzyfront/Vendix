@@ -318,6 +318,54 @@ describe('OrderRefundModalComponent — ¿Qué hacemos con esta devolución? (QU
     expect(sent().lines.map((row) => row.route_returned_quantity)).toEqual([undefined, 1]);
   });
 
+  describe('dinero y saldo a favor con envío', () => {
+    const both = async (max_refundable: number) => {
+      const modal = await reach([line(), line({ order_item_id: 2 })], { order: { shipping_cost: 200 } });
+      await tap('return-per-product');
+      for (const [id, choice] of [[1, 'refund'], [2, 'store_credit']] as const) {
+        await tap(`return-choice-${choice}`, find(`return-group-${id}`)!);
+        await tap('return-product-restock', find(`return-group-${id}`)!);
+      }
+      modal.includeShipping.set(true);
+      const credit = new Subject<RefundCalculationResult>();
+      api['previewRefund'].and.returnValues(answers.preview, credit);
+      modal.nextStep();
+      const quote = {
+        items: [], subtotal_refund: 1000, tax_refund: 0, shipping_refund: 100, total_refund: 1100,
+        is_full_refund: false, already_refunded: 0, max_refundable,
+      } as unknown as RefundCalculationResult;
+      answers.preview.next(quote);
+      credit.next(quote);
+      await settle();
+      return modal;
+    };
+
+    it('cada parte lleva el envío de sus productos y se ve el total', async () => {
+      const modal = await both(2200);
+      expect(api['previewRefund'].calls.allArgs().map(([, dto]) => dto.include_shipping))
+        .toEqual([true, true]);
+      expect(find('credit-shipping')!.textContent).toContain('100');
+      expect(find('total-shipping')!.textContent).toContain('200');
+      expect(summary()).toContain('Se devuelven $1100 en efectivo.');
+      expect(summary()).toContain('Quedan $1100 a favor del cliente.');
+      expect(modal.canSubmit()).toBeTrue();
+      modal.submitRefund();
+      expect(sent().money!.include_shipping).toBeTrue();
+    });
+
+    it('si juntas pasan de lo que queda por devolver, lo dice antes de sacar dinero', async () => {
+      const modal = await both(2100);
+      expect(find('both-exceed-paid')).not.toBeNull();
+      expect(modal.canSubmit()).toBeFalse();
+    });
+  });
+
+  it('si todo está por reponer, lo dice en vez de «ya fueron reembolsadas»', async () => {
+    await reach([line({ available: 0, pending_replacement: 1 })]);
+    expect(document.body.textContent).toContain('está por reponer');
+    expect(document.body.textContent).not.toContain('ya fueron reembolsadas');
+  });
+
   it('reponer sin que vuelva pide decir cuál serial se repone', async () => {
     const serials = [{ id: 10, serial_number: 'SN-10' }, { id: 11, serial_number: 'SN-11' }];
     const modal = await reach([line({

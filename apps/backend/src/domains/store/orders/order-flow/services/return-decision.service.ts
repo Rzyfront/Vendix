@@ -191,7 +191,10 @@ export class ReturnDecisionService {
   }
 
   async decide(orderId: number, dto: CreateReturnDecisionDto, user: { id: number }) {
-    const own = await this.prisma.orders.findFirst({ where: { id: orderId }, select: { id: true } });
+    const own = await this.prisma.orders.findFirst({
+      where: { id: orderId },
+      select: { id: true, subtotal_amount: true },
+    });
     if (!own) throw new VendixHttpException(ErrorCodes.ORD_FIND_001);
     if (await this.isRecorded(orderId, dto.request_key)) return this.result(orderId, dto, true);
 
@@ -264,8 +267,8 @@ export class ReturnDecisionService {
                 bank_account_id:
                   method === 'bank_transfer' ? dto.money?.bank_account_id : undefined,
               })),
-              // El envío y la propina salen una sola vez.
-              include_shipping: is_first && dto.money?.include_shipping === true,
+              // Cada reembolso lleva el envío de sus productos; la propina sale una sola vez.
+              include_shipping: dto.money?.include_shipping === true,
               tip_mode: is_first ? (dto.money?.tip_mode ?? 'none') : 'none',
               ...(is_first && dto.money?.tip_amount !== undefined
                 ? { tip_amount: dto.money.tip_amount }
@@ -276,6 +279,7 @@ export class ReturnDecisionService {
               confirm_voided_payment: dto.money?.confirm_voided_payment,
             },
             record([...lines, ...carried]),
+            Number(own.subtotal_amount),
           );
           saved();
           carried = [];

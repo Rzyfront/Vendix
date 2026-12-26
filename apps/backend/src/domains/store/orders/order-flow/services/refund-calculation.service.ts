@@ -291,6 +291,12 @@ export interface CalculateRefundParams {
   items: RefundItemRequest[];
   include_shipping: boolean;
   /**
+   * QUI-1402 — subtotal del pedido sobre el que se reparte el envío, cuando una misma
+   * devolución sale en dos reembolsos: el primero pudo sacar sus líneas del pedido y
+   * bajar `subtotal_amount`. Ausente = el subtotal de hoy.
+   */
+  shipping_subtotal?: number;
+  /**
    * Step 1 (CP-REFUND-FLOW-REDESIGN): count `pending_approval`/`processing`
    * refunds against the ceiling, not just `completed`. Opt-in so
    * cancellation callers keep the legacy completed-only ceiling: their
@@ -751,14 +757,15 @@ export class RefundCalculationService {
     // devolver todos los productos de una venta con promoción devuelve el
     // envío completo. Sin descuento coincide con la proporción de siempre.
     let shipping_refund = 0;
-    if (include_shipping && subtotal_amount > 0) {
+    const shipping_subtotal = params.shipping_subtotal ?? subtotal_amount;
+    if (include_shipping && shipping_subtotal > 0) {
       const shipping_cost = Number(order.shipping_cost) || 0;
       const shipping_base_refund = calculatedItems.reduce(
         (sum, i) => sum + i.gross_amount,
         0,
       );
       shipping_refund =
-        shipping_cost * Math.min(1, shipping_base_refund / subtotal_amount);
+        shipping_cost * Math.min(1, shipping_base_refund / shipping_subtotal);
     }
 
     const products_refund = subtotal_refund + tax_refund + shipping_refund;

@@ -730,6 +730,64 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
       expect(await Promise.all(ids.map((id) => onHand(shop, id)))).toEqual([10, 9, 8]);
     });
 
+    const withShipping = {
+      paid: 2220,
+      order: { shipping_cost: 200, tip_amount: 20, grand_total: 2220, remaining_balance: 0 },
+    };
+    const shippingOf = async (sale: Sale) =>
+      (await db.refunds.findMany({ where: { order_id: sale.id }, orderBy: { id: 'asc' } })).map(
+        (row) => [row.refund_method, Number(row.shipping_refund), Number(row.amount)],
+      );
+
+    it('dinero y saldo a favor: entre los dos devuelven todo el envío, y la propina una sola vez', async () => {
+      const shop = await openShop();
+      const ids = [await addProduct(shop), await addProduct(shop)];
+      const sale = await sell(shop, ids.map((product_id) => ({ product_id })), withShipping);
+      const result = await decide(
+        sale,
+        [line(sale.items[0], 'refund', 'restock'), line(sale.items[1], 'store_credit', 'restock')],
+        { money: { refund_method: 'cash', include_shipping: true, tip_mode: 'full' } },
+      );
+      expect(result.money_error).toBeNull();
+      expect(await shippingOf(sale)).toEqual([['cash', 100, 1120], ['store_credit', 100, 1100]]);
+      const order = await db.orders.findUniqueOrThrow({ where: { id: sale.id } });
+      expect(order.state).toBe('refunded');
+    });
+
+    it('sin entregar: el primer reembolso saca su producto del pedido y el envío no cambia', async () => {
+      const shop = await openShop();
+      const ids = [await addProduct(shop), await addProduct(shop), await addProduct(shop)];
+      const sale = await sell(shop, ids.map((product_id) => ({ product_id })), {
+        deliver: false, state: 'processing', paid: 3300,
+        order: { shipping_cost: 300, grand_total: 3300, remaining_balance: 0 },
+      });
+      // Lo que hace la cancelación real con los totales: la línea sale y el envío se queda.
+      const flow = jest.spyOn(refundFlow as any, 'resolveOrderFlowService').mockResolvedValue({
+        getOrder: async () => ({}),
+        cancelRefundedUndeliveredLinesInTx: async (tx: any, _order: unknown, lines: any[]) => {
+          await tx.order_items.updateMany({
+            where: { id: { in: lines.map((row) => row.orderItemId) } },
+            data: { cancelled_at: new Date() },
+          });
+          await tx.orders.update({
+            where: { id: sale.id },
+            data: {
+              subtotal_amount: { decrement: 1000 * lines.length },
+              grand_total: { decrement: 1000 * lines.length },
+            },
+          });
+        },
+      });
+      const result = await decide(
+        sale,
+        [line(sale.items[0], 'refund', 'restock'), line(sale.items[1], 'store_credit', 'restock')],
+        { money: { refund_method: 'cash', include_shipping: true } },
+      );
+      flow.mockRestore();
+      expect(result.money_error).toBeNull();
+      expect(await shippingOf(sale)).toEqual([['cash', 100, 1100], ['store_credit', 100, 1100]]);
+    });
+
     it('si el dinero no se puede devolver, tampoco se repone nada', async () => {
       const shop = await openShop();
       const ids = [await addProduct(shop), await addProduct(shop)];

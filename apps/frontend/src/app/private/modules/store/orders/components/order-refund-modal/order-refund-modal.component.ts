@@ -349,11 +349,19 @@ interface ReturnSummaryRow {
             >
               <app-icon name="info" [size]="18" class="text-muted mt-0.5 flex-shrink-0" />
               <div class="min-w-0">
-                <p class="text-sm font-semibold text-text-primary">Sin saldo reembolsable</p>
-                <p class="text-xs text-text-secondary mt-1">
-                  Todas las líneas de esta orden ya fueron reembolsadas o
-                  canceladas. Cierra este diálogo para volver al detalle.
-                </p>
+                @if (hasPendingReplacement()) {
+                  <p class="text-sm font-semibold text-text-primary">Productos por reponer</p>
+                  <p class="text-xs text-text-secondary mt-1">
+                    Lo que queda de esta orden está por reponer. En «Devoluciones», entrégalo o
+                    márcalo como «Ya no se repone».
+                  </p>
+                } @else {
+                  <p class="text-sm font-semibold text-text-primary">Sin saldo reembolsable</p>
+                  <p class="text-xs text-text-secondary mt-1">
+                    Todas las líneas de esta orden ya fueron reembolsadas o
+                    canceladas. Cierra este diálogo para volver al detalle.
+                  </p>
+                }
               </div>
             </div>
           }
@@ -823,6 +831,22 @@ interface ReturnSummaryRow {
                   <span class="font-semibold text-text-primary min-w-0">Además, saldo a favor</span>
                   <span class="font-bold text-text-primary tabular-nums whitespace-nowrap">{{ credit.total_refund | currency }}</span>
                 </div>
+                @if (credit.shipping_refund > 0) {
+                  <div class="flex justify-between gap-3 px-3 text-xs text-text-secondary" data-testid="credit-shipping">
+                    <span class="min-w-0">Incluye envío</span>
+                    <span class="tabular-nums whitespace-nowrap">{{ credit.shipping_refund | currency }}</span>
+                  </div>
+                  <div class="flex justify-between gap-3 px-3 text-xs text-text-secondary" data-testid="total-shipping">
+                    <span class="min-w-0">Envío devuelto en total</span>
+                    <span class="tabular-nums whitespace-nowrap">{{ preview()!.shipping_refund + credit.shipping_refund | currency }}</span>
+                  </div>
+                }
+                @if (exceedsPaid()) {
+                  <div class="flex items-start gap-2 p-2.5 rounded-xl bg-warning/10 border border-warning/25 text-xs text-text-primary" role="alert" data-testid="both-exceed-paid">
+                    <app-icon name="alert-circle" [size]="14" class="text-warning mt-0.5 flex-shrink-0" />
+                    <span class="min-w-0 tabular-nums">El dinero y el saldo a favor suman más de lo que queda por devolver ({{ preview()!.max_refundable | currency }}).</span>
+                  </div>
+                }
               }
             </div>
           }
@@ -1118,6 +1142,7 @@ export class OrderRefundModalComponent {
     if (this.tipLeftBehind() > 0) return false;
     return preview.is_full_refund || this.bothMoneyCloseOrder();
   });
+  readonly hasPendingReplacement = signal(false);
   /** Unidades ya reembolsadas por línea. */
   private readonly refundedUnits = signal<ReadonlyMap<number, number>>(new Map());
   /** El dinero y el saldo a favor se cotizan aparte: juntos pueden cubrir todo el pedido. */
@@ -1130,6 +1155,17 @@ export class OrderRefundModalComponent {
         const now = money.find((row) => row.orderItem.id === item.id)?.quantity ?? 0;
         return (this.refundedUnits().get(item.id) ?? 0) + now >= item.quantity;
       });
+  });
+  /** Cada parte cabe sola, pero juntas pasan de lo pagado: la segunda fallaría tras salir el dinero. */
+  readonly exceedsPaid = computed(() => {
+    const preview = this.preview();
+    const credit = this.creditPreview();
+    if (!preview || !credit || !this.hasBothMoney()) return false;
+    const cents = (value: number) => Math.round(Number(value) * 100);
+    return (
+      cents(this.effectiveTotalRefund()) + cents(credit.total_refund) >
+      cents(preview.max_refundable) + 1
+    );
   });
   /** Líneas a saldo a favor que preguntan si ya habían vuelto con la ruta. */
   readonly creditRouteItems = computed(() =>
@@ -1173,7 +1209,7 @@ export class OrderRefundModalComponent {
       if (!this.areItemsDecided()) return false;
       if (this.isPartialMoney()) return this.partial.isReady();
       if (!this.movesMoney()) return true;
-      if (this.hasBothMoney() && !this.creditPreview()) return false;
+      if (this.hasBothMoney() && (!this.creditPreview() || this.exceedsPaid())) return false;
     }
     return this.isMoneyReady();
   });
@@ -1485,6 +1521,7 @@ export class OrderRefundModalComponent {
     const order = this.order();
     if (!order?.order_items) return;
     this.returnVersion = options.version;
+    this.hasPendingReplacement.set(options.lines.some((line) => line.pending_replacement > 0));
 
     // Bodega sugerida: la predeterminada de la tienda. El servidor tiene el mismo respaldo.
     const defaultLocationId = this.resolveDefaultLocationFromState();
@@ -2036,7 +2073,7 @@ export class OrderRefundModalComponent {
           location_id:
             item.inventoryAction === 'no_return' ? undefined : (item.locationId ?? undefined),
         })),
-        include_shipping: false,
+        include_shipping: this.includeShipping(),
         ...(this.hasTip() ? { tip_mode: 'none' as const, include_tip: false } : {}),
         refund_method: 'store_credit',
         reason: this.reason().trim(),
@@ -2199,6 +2236,7 @@ export class OrderRefundModalComponent {
     this.creditPreview.set(null);
     this.loadError.set(null);
     this.returnVersion = undefined;
+    this.hasPendingReplacement.set(false);
     this.requestKey = crypto.randomUUID();
     this.isPerProduct.set(false);
     this.isPart.set(null);
