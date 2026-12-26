@@ -114,14 +114,14 @@
             <h4 class="group-title" [attr.data-tone]="section.tone">
               {{ section.title }} <small>{{ section.items.length }}</small>
               @if (section.aside) {
-                <span class="aside">{{ section.aside }}</span>
+                &ngsp;<span class="aside">{{ section.aside }}</span>
               }
             </h4>
             <div class="grid">
               @for (item of section.items; track item.id) {
                 <button
                   type="button"
-                  class="card"
+                  class="pick"
                   role="radio"
                   [attr.data-table-id]="item.id"
                   [attr.aria-checked]="selectedTableId() === item.id"

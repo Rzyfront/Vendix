@@ -304,9 +304,14 @@ export class PosOpenTableModalComponent {
       error: (err) => {
         this.loading.set(false);
         this.loadFailed.set(true);
-        this.toastService.error(extractApiErrorMessage(err));
+        this.toastService.error(this.messageOf(err));
       },
     });
+  }
+
+  /** El servicio de mesas ya entrega el motivo como texto. */
+  private messageOf(err: unknown): string {
+    return typeof err === 'string' ? err : extractApiErrorMessage(err);
   }
 
   /** Relee sin que se note; si falla, queda lo que ya estaba en pantalla. */
@@ -458,7 +463,7 @@ export class PosOpenTableModalComponent {
         },
         error: (err) => {
           this.submitting.set(false);
-          const rawMsg = extractApiErrorMessage(err);
+          const rawMsg = this.messageOf(err);
           this.toastService.warning(
             rawMsg.toLowerCase().includes('abierta') ||
               rawMsg.toLowerCase().includes('open') ||

@@ -164,7 +164,8 @@ small { font-size: 12px; font-weight: 700; }
   &[hidden] { display: none; }
 }
 
-.card {
+// No se llama `card`: esa clase trae márgenes globales.
+.pick {
   display: block;
   min-width: 0;
   padding: 0;
@@ -262,6 +263,6 @@ small { font-size: 12px; font-weight: 700; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .card { transition: none; }
-  .card:hover { transform: none; }
+  .pick { transition: none; }
+  .pick:hover { transform: none; }
 }

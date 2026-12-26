@@ -113,3 +113,14 @@
   background: var(--color-primary);
   color: var(--color-text-on-primary);
 }
+
+// En celular la tarjeta es angosta: el chulo va debajo de los puestos, sin taparlos.
+@media (max-width: 479px) {
+  .info { padding-bottom: 25px; }
+  .mark {
+    right: 7px;
+    bottom: 5px;
+    width: 20px;
+    height: 20px;
+  }
+}

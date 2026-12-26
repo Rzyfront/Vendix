@@ -4,6 +4,7 @@ import { Router } from '@angular/router';
 import { NEVER, Observable, of, Subject, throwError } from 'rxjs';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
+import { CurrencyFormatService } from '../../../../../shared/pipes/currency/currency.pipe';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { STORE_TIMEZONE } from '../../../../../shared/services/store-timezone.token';
 import type { Table } from '../../restaurant-ops/tables/interfaces';
@@ -65,7 +66,7 @@ describe('PosOpenTableModalComponent (QUI-1434)', () => {
   const all = (selector: string): HTMLElement[] => Array.from(root().querySelectorAll<HTMLElement>(selector));
   const text = (selector: string): string => (root().querySelector(selector)?.textContent ?? '').replace(/\s+/g, ' ').trim();
   const card = (id: number): HTMLButtonElement | null => root().querySelector(`[data-table-id="${id}"]`);
-  const cardIds = (): number[] => all('.card').map((el) => Number(el.dataset['tableId']));
+  const cardIds = (): number[] => all('.pick').map((el) => Number(el.dataset['tableId']));
   const useButton = (): HTMLButtonElement => root().querySelector('.use button')!;
   const button = (label: string): HTMLButtonElement | undefined =>
     all('button').find((el) => el.textContent?.trim() === label) as HTMLButtonElement | undefined;
@@ -84,6 +85,16 @@ describe('PosOpenTableModalComponent (QUI-1434)', () => {
     useButton().click();
     await fixture.whenStable();
   };
+
+  /**
+   * Karma carga como globales las hojas importadas desde TypeScript
+   * (`organization/orders/orders-list.component.css`), que en celular recortan
+   * todo y deforman los botones. La app no las carga: aquí tampoco.
+   */
+  const strays = Array.from(document.styleSheets).filter((sheet) =>
+    Array.from(sheet.cssRules).some((rule) => rule.cssText.includes('max-width: fit-content !important')),
+  );
+  const useStrays = (on: boolean): void => strays.forEach((sheet) => (sheet.disabled = !on));
 
   async function resize(width: number): Promise<void> {
     if (!frame) return;
@@ -109,6 +120,7 @@ describe('PosOpenTableModalComponent (QUI-1434)', () => {
     openTableSession = jasmine.createSpy('openTableSession').and.returnValue(of({ session: { id: 1 } }));
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'warning', 'error']);
     navigate = jasmine.createSpy('navigate').and.resolveTo(true);
+    useStrays(false);
     await resize(1200);
     TestBed.configureTestingModule({
       imports: [HostComponent],
@@ -116,6 +128,7 @@ describe('PosOpenTableModalComponent (QUI-1434)', () => {
         { provide: PosRestaurantIntegrationService, useValue: { listTables, openTableSession } },
         { provide: StoreSettingsFacade, useValue: { pos: () => ({ allow_anonymous_sales: allowAnonymous }) } },
         { provide: AuthFacade, useValue: { userPermissions: () => permissions, userRoles: () => [] } },
+        { provide: CurrencyFormatService, useValue: { currencyCode: signal('COP') } },
         { provide: ToastService, useValue: toast },
         { provide: Router, useValue: { navigate } },
         { provide: STORE_TIMEZONE, useValue: () => 'America/Bogota' },
@@ -126,6 +139,7 @@ describe('PosOpenTableModalComponent (QUI-1434)', () => {
   afterEach(() => {
     fixture.destroy();
     fixture.nativeElement.remove();
+    useStrays(true);
     frame?.setAttribute('style', frameStyle);
     document.documentElement.removeAttribute('data-theme');
   });
@@ -199,6 +213,7 @@ describe('PosOpenTableModalComponent (QUI-1434)', () => {
       listTables.and.returnValue(throwError(() => 'Sin conexión'));
       await create();
       expect(text('.state')).toContain('No se pudieron cargar las mesas.');
+      expect(toast.error).toHaveBeenCalledOnceWith('Sin conexión');
       listTables.and.callFake(() => of(floor));
       button('Reintentar')!.click();
       await fixture.whenStable();
@@ -246,7 +261,7 @@ describe('PosOpenTableModalComponent (QUI-1434)', () => {
       const outside = jasmine.createSpy('cobro');
       document.addEventListener('keydown', outside);
       try {
-        expect(all('.card').filter((el) => el.tabIndex === 0).length).toBe(1);
+        expect(all('.pick').filter((el) => el.tabIndex === 0).length).toBe(1);
         const press = async (key: string): Promise<void> => {
           (document.activeElement as HTMLElement).dispatchEvent(
             new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
@@ -469,6 +484,16 @@ describe('PosOpenTableModalComponent (QUI-1434)', () => {
             const bottom = tile.getBoundingClientRect().bottom;
             expect(tile.querySelector('.info')!.getBoundingClientRect().bottom).toBeLessThanOrEqual(bottom + 0.5);
           }
+          const mark = card(1)!.querySelector('.mark')!.getBoundingClientRect();
+          for (const line of Array.from(card(1)!.querySelectorAll('.info > *'))) {
+            const range = document.createRange();
+            range.selectNodeContents(line);
+            const box = range.getBoundingClientRect();
+            const covered = box.right > mark.left && box.bottom > mark.top + 1;
+            expect(covered).withContext(`el chulo tapa «${line.textContent}»`).toBeFalse();
+          }
+          const cardBox = card(1)!.getBoundingClientRect();
+          expect(cardBox.left).toBe(card(1)!.parentElement!.getBoundingClientRect().left);
           expect(card(1)!.querySelector('.name')!.textContent).toBe(LONG);
           const number = card(2)!.querySelector('.number')!.getBoundingClientRect();
           expect(card(2)!.querySelector('.number')!.textContent).toBe('Barra');
