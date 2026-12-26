@@ -876,7 +876,8 @@ export class PosShippingStepComponent {
           .subscribe({
             // Domicilio ya elegido sin dirección: el valor aparece en cuanto llega.
             next: () => {
-              if (!this.address()?.city && this.fixedRateApplies() && !this.manualCostOverride() &&
+              // Con tarifa puesta ya se aplicó: repetirlo perdería la elegida.
+              if (this.shippingRateId() == null && !this.address()?.city && this.fixedRateApplies() && !this.manualCostOverride() &&
                 (!this.originalShipping() || this.hasShippingChanges())) {
                 this.calculateShippingCost();
               }
@@ -1645,9 +1646,10 @@ export class PosShippingStepComponent {
         this.applyQuoteOptions(method, cached);
         return;
       }
-      if (preview) {
+      if (preview && this.rejectedRateId == null) {
         // La precarga de la ciudad de cobertura sigue en vuelo (o falló): al
         // llegar se aplica sola; sin ella el valor espera a la dirección.
+        // Tras un rechazo no hay precarga en camino: se vuelve a pedir abajo.
         this.resetQuoteResult();
         return;
       }
