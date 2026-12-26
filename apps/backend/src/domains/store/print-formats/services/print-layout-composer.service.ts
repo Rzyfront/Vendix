@@ -26,6 +26,7 @@ import {
   inBothGroupsNote,
   REVERSALS_FAILED_NOTE,
   unassignedNote,
+  uncertainNote,
 } from '../../cash-registers/sessions/blind-close-email.template';
 import { cashMethodLabel } from '../../cash-registers/sessions/sales-by-method.util';
 import { stripBookingMarker } from '@common/utils/booking-note-marker.util';
@@ -2783,8 +2784,8 @@ export class PrintLayoutComposerService {
           )
         : '';
 
-    // QUI-1378 — en 0 si no hubo nada cancelado ni devuelto; no llega si no se
-    // sabe (cierres viejos). Mantener alineado con `reversalsSection` del frontend
+    // QUI-1378 — en 0 si no hubo nada cancelado ni devuelto; no llega si
+    // ningún grupo se puede asegurar. Mantener alineado con `reversalsSection` del frontend
     // (apps/frontend/.../pos/services/cash-session-report-print.service.ts).
     const rv = r.reversals;
     const reversalRows = (kind: string): string =>
@@ -2796,14 +2797,14 @@ export class PrintLayoutComposerService {
             `<div class="csr-empty">${esc(o.reason || 'Sin motivo')}${o.unexplained > 0 ? ' · Sin explicación' : ''}</div>`,
         )
         .join('');
-    const reversalGroup = (label: string, group: any, kind: string): string =>
+    const reversalGroup = (label: string, group: any, kind: 'cancellation' | 'refund'): string =>
       group.count > 0
         ? table(
             row(`${label} (${group.count})`, fmt(group.total), 'csr-strong') +
               row('Impuesto', fmt(group.tax), 'csr-sub'),
           ) + (rv.show_detail ? reversalRows(kind) : '')
         : rv.uncertain?.includes(kind)
-          ? ''
+          ? empty(uncertainNote(kind))
           : table(row(`${label} (0)`, fmt(0), 'csr-strong'));
     const reversalsHtml = rv
       ? block(

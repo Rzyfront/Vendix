@@ -19,7 +19,7 @@ const SESSION = {
 };
 
 describe('QUI-1378 · canceladas y devueltas de una sesión de caja', () => {
-  const setup = (rows: object[] = [row()]) => {
+  const setup = (rows: object[] = [row()], refunds_counted = 0) => {
     const tx = {
       $queryRaw: jest.fn(),
       order_events: { findFirst: jest.fn().mockResolvedValue(null) },
@@ -27,13 +27,12 @@ describe('QUI-1378 · canceladas y devueltas de una sesión de caja', () => {
     const prisma = {
       cash_register_sessions: { findFirst: jest.fn().mockResolvedValue(SESSION) },
       cash_register_movements: { findMany: jest.fn().mockResolvedValue([]) },
-      refunds: { count: jest.fn().mockResolvedValue(0) },
       store_settings: { findUnique: jest.fn().mockResolvedValue(null) },
       $transaction: jest.fn(async (run: (t: typeof tx) => unknown) => run(tx)),
     };
     const analytics = {
       forCashSession: jest.fn().mockResolvedValue({
-        rows, sales: new Map(), truncated: false, unassigned: 0, to_return: 0, cash_due: 0,
+        rows, sales: new Map(), truncated: false, unassigned: 0, to_return: 0, cash_due: 0, refunds_counted,
       }),
       hasUndatedCancellation: jest.fn().mockResolvedValue(false),
     };
@@ -107,10 +106,22 @@ describe('QUI-1378 · canceladas y devueltas de una sesión de caja', () => {
     jest.spyOn((service as any).logger, 'error').mockImplementation(() => undefined);
     analytics.forCashSession.mockRejectedValue(new Error('timeout'));
     await expect(service.closeBlock(SESSION, [])).resolves.toEqual({ reversals_failed: true });
-    const late = setup([]);
-    jest.spyOn((late.service as any).logger, 'error').mockImplementation(() => undefined);
-    late.analytics.hasUndatedCancellation.mockRejectedValue(new Error('timeout'));
-    await expect(late.service.closeBlock(SESSION, [])).resolves.toEqual({ reversals_failed: true });
+  });
+
+  it('si solo falla la comprobación del 0, lo que sí se leyó se conserva', async () => {
+    const late = (rows: object[], refunds_counted = 0) => {
+      const { service, analytics } = setup(rows, refunds_counted);
+      jest.spyOn((service as any).logger, 'error').mockImplementation(() => undefined);
+      analytics.hasUndatedCancellation.mockRejectedValue(new Error('timeout'));
+      return service.closeBlock(SESSION, []);
+    };
+    const refund = row({ key: 'refund:9', kind: 'refund', refund_id: 9, refund_paid_by: [] });
+    expect((await late([refund])).reversals).toMatchObject({
+      refunds: { count: 1 }, cancellations: { count: 0 }, uncertain: ['cancellation'],
+    });
+    expect((await late([])).reversals).toMatchObject({ refunds: { count: 0 }, uncertain: ['cancellation'] });
+    // Nothing certain left to show: it says it failed, not that there was nothing.
+    await expect(late([], 1)).resolves.toEqual({ reversals_failed: true });
   });
 
   it('sin canceladas ni devueltas el cierre dice 0', async () => {
@@ -127,20 +138,21 @@ describe('QUI-1378 · canceladas y devueltas de una sesión de caja', () => {
     expect(reversals).toMatchObject({ cancellations: { count: 0 }, money: { cash_out: 0 } });
   });
 
-  it('un cierre viejo cuyos datos contradicen el 0 no lo inventa', async () => {
+  it('el 0 que otro dato contradice no se inventa, y el otro grupo sí se muestra', async () => {
     const move = (reference: string) => ({ order_id: null, reference, amount: 5000, is_cash: true });
-    for (const reference of ['Cancelación orden #12', 'order_cancelled', 'refund:9']) {
-      await expect(setup([]).service.closeBlock(SESSION, [move(reference)])).resolves.toEqual({});
-    }
+    const doubt = async (s: ReturnType<typeof setup>, ...movements: ReturnType<typeof move>[]) =>
+      (await s.service.closeBlock(SESSION, movements)).reversals?.uncertain;
+    expect(await doubt(setup([]), move('Cancelación orden #12'))).toEqual(['cancellation']);
+    expect(await doubt(setup([]), move('order_cancelled'))).toEqual(['cancellation']);
+    expect(await doubt(setup([]), move('refund:9'))).toEqual(['refund']);
+    // The closing counts it here although its money went out of another register.
+    expect(await doubt(setup([], 1))).toEqual(['refund']);
     const undated = setup([]);
     undated.analytics.hasUndatedCancellation.mockResolvedValue(true);
-    await expect(undated.service.closeBlock(SESSION, [])).resolves.toEqual({});
-    const elsewhere = setup([]);
-    elsewhere.prisma.refunds.count.mockResolvedValue(1);
-    await expect(elsewhere.service.closeBlock(SESSION, [])).resolves.toEqual({});
-    // Only the group in doubt is left out.
-    const mixed = setup([row()]);
-    mixed.prisma.refunds.count.mockResolvedValue(1);
+    expect(await doubt(undated)).toEqual(['cancellation']);
+    // Neither is certain: there is nothing to show.
+    await expect(setup([], 1).service.closeBlock(SESSION, [move('order_cancelled')])).resolves.toEqual({});
+    const mixed = setup([row()], 1);
     expect((await mixed.service.closeBlock(SESSION, [])).reversals).toMatchObject({
       cancellations: { count: 1 }, uncertain: ['refund'],
     });

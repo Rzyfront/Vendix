@@ -29,6 +29,7 @@ import {
   SessionReversalKind,
   inBothGroupsNote,
   unassignedNote,
+  uncertainNote,
 } from '../services/pos-cash-register.service';
 
 const PAGE_SIZE = 20;
@@ -97,7 +98,7 @@ const OUTCOMES: { value: ReversalOutcome; label: string }[] = [
             class="crv-toggle"
             [attr.data-testid]="'reversals-toggle-' + s.kind"
             [attr.aria-expanded]="s.count > 0 ? isOpen(s.kind) : null"
-            [attr.aria-controls]="'crv-list-' + s.kind"
+            [attr.aria-controls]="s.count > 0 ? 'crv-list-' + s.kind : null"
             [disabled]="s.count === 0"
             (click)="toggle(s.kind)"
           >
@@ -161,6 +162,12 @@ const OUTCOMES: { value: ReversalOutcome; label: string }[] = [
             </div>
           }
         </div>
+      }
+
+      @if (!onlyUnexplained()) {
+        @for (kind of t.uncertain ?? []; track kind) {
+          <p class="crv-meta" [attr.data-testid]="'reversals-uncertain-' + kind">{{ uncertainNote(kind) }}</p>
+        }
       }
 
       @if (t.in_both > 0 && !onlyUnexplained()) {
@@ -365,6 +372,7 @@ export class CashSessionReversalsComponent {
   readonly outcomes = OUTCOMES;
   readonly inBothNote = inBothGroupsNote;
   readonly unassignedNote = unassignedNote;
+  readonly uncertainNote = uncertainNote;
   readonly lists = signal<Record<SessionReversalKind, ListState>>({
     cancellation: EMPTY,
     refund: EMPTY,

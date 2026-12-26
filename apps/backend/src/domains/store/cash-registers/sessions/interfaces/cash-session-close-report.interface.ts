@@ -137,7 +137,7 @@ export interface CashCloseReversals {
   unexplained: { count: number; total: number };
   /** Órdenes canceladas o devueltas en el turno sin caja identificable: fuera de estos totales. */
   unassigned: number;
-  /** Grupos en 0 que otros datos de la sesión contradicen (cierres viejos): no se muestran. */
+  /** Grupos en 0 que no se pueden asegurar (otro dato de la sesión lo contradice o no se pudo comprobar): se dice en vez del 0. */
   uncertain?: ('cancellation' | 'refund')[];
   /** Opción de la tienda: imprimir el listado o solo los totales. */
   show_detail: boolean;
@@ -240,7 +240,7 @@ export interface CashSessionCloseReport {
   };
   /** QUI-1288 — solo presente con la opción de la tienda activa. */
   products_sold?: CashCloseProductsSold;
-  /** QUI-1378 — en 0 si no hubo; ausente si no se sabe (cierres viejos). */
+  /** QUI-1378 — en 0 si no hubo; ausente si ningún grupo se puede asegurar. */
   reversals?: CashCloseReversals;
   /** QUI-1378 — hubo un error al leerlas: no es lo mismo que «no hubo nada». */
   reversals_failed?: true;

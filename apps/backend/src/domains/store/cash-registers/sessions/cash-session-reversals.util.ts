@@ -275,7 +275,7 @@ export function moneyOut(
 
 /**
  * Block of the closing report. Without cancellations or refunds it says 0;
- * `null` when there is nothing to show and that 0 cannot be trusted.
+ * `null` when there is nothing to show and neither 0 can be trusted.
  */
 export function buildCloseReversals(
   data: {
@@ -292,7 +292,7 @@ export function buildCloseReversals(
   const unassigned = data.unassigned ?? 0;
   const to_return = data.to_return ?? 0;
   const uncertain = data.uncertain ?? [];
-  if (!data.rows.length && !unassigned && !to_return && uncertain.length) return null;
+  if (!data.rows.length && !unassigned && !to_return && uncertain.length > 1) return null;
   const cancellations = data.rows.filter((r) => r.kind === 'cancellation');
   const refunds = data.rows.filter((r) => r.kind === 'refund');
   const unexplained = cancellations.filter((r) => r.unexplained);

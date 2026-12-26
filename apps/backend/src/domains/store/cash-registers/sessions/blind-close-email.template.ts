@@ -104,6 +104,10 @@ export const unassignedNote = (count: number): string =>
     ? '1 cancelación o devolución de este turno no tiene caja identificada: está en el reporte por período'
     : `${count} cancelaciones o devoluciones de este turno no tienen caja identificada: están en el reporte por período`;
 
+/** QUI-1378 — un grupo vacío cuyo 0 no se puede asegurar. */
+export const uncertainNote = (kind: 'cancellation' | 'refund'): string =>
+  `No se pudo confirmar si hubo ${kind === 'refund' ? 'devueltas' : 'canceladas'}: revisa el reporte por período`;
+
 export const REVERSALS_FAILED_NOTE = 'No se pudieron cargar las canceladas y devueltas';
 
 /** QUI-1378 — mismas cifras y mismo listado corto que el tiquete. */
@@ -131,7 +135,7 @@ function reversalLines(
             : []),
         ]
       : rv.uncertain?.includes(kind)
-        ? []
+        ? [uncertainNote(kind)]
         : [`${label} (0): ${money(0)}`];
   return [
     '',
@@ -187,7 +191,7 @@ export function buildBlindCloseEmail(
   const voided_orders = r.sales_summary?.cancelled?.count ?? 0;
   const voided = [
     // «Devueltas» ya las trae, con su impuesto: dos cifras se contradirían.
-    ...(r.reversals
+    ...(r.reversals && !r.reversals.uncertain?.includes('refund')
       ? []
       : [
           `Devoluciones (${r.returns.refunds_count}): ${money(r.returns.refunds_total)}`,

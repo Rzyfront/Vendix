@@ -152,6 +152,7 @@ describe('CashSessionReversalsComponent (QUI-1378)', () => {
       const toggle = byId(`reversals-toggle-${kind}`) as HTMLButtonElement;
       expect(toggle.disabled).toBeTrue();
       expect(getComputedStyle(toggle.querySelector('.crv-chevron')!).visibility).toBe('hidden');
+      expect(toggle.hasAttribute('aria-controls')).toBeFalse();
     }
     expect(host().querySelector('.crv-list, .crv-money')).toBeNull();
   });
@@ -165,6 +166,7 @@ describe('CashSessionReversalsComponent (QUI-1378)', () => {
     fixture.componentRef.setInput('totals', { ...TOTALS, refunds: NONE, uncertain: ['refund'] });
     await fixture.whenStable();
     expect(text()).not.toContain('Devueltas (');
+    expect(byId('reversals-uncertain-refund')!.textContent).toContain('No se pudo confirmar si hubo devueltas');
   });
 
   it('avisa las canceladas del turno sin caja identificada', async () => {
@@ -430,7 +432,9 @@ describe('Tiquete local del cierre: canceladas y devueltas (QUI-1378)', () => {
 
   it('un cierre viejo sin datos no inventa un 0', () => {
     expect(service.buildBody(report())).not.toContain('Canceladas y devueltas');
-    expect(service.buildBody(report({ ...TOTALS, refunds: NONE, uncertain: ['refund'] }))).not.toContain('Devueltas (');
+    const doubt = service.buildBody(report({ ...TOTALS, refunds: NONE, uncertain: ['refund'] }));
+    expect(doubt).not.toContain('Devueltas (');
+    expect(doubt).toContain('No se pudo confirmar si hubo devueltas');
   });
 
   it('dice si no se pudieron cargar y si alguna no tiene caja', () => {

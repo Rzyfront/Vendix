@@ -503,6 +503,8 @@ export class SaleReversalsAnalyticsService {
     to_return: number;
     /** Cash of the refunds listed whose way out of a cash register is still queued. */
     cash_due: number;
+    /** Refunds the closing counts as its own, wherever their money went out. */
+    refunds_counted: number;
   }> {
     const movements = await this.prisma.cash_register_movements.findMany({
       where: {
@@ -519,6 +521,7 @@ export class SaleReversalsAnalyticsService {
       ),
     );
     const refunds = await this.sessionRefunds(session, linkedRefundIds(movements), paidBack);
+    const refunds_counted = refunds.counted;
     const start = session.opened_at;
     const end = session.closed_at ?? new Date();
     const dataset = await this.load(session.store_id, start, end, {
@@ -543,7 +546,7 @@ export class SaleReversalsAnalyticsService {
     const toPlace = [...cancelled, ...loose.map((r) => r.row)];
     if (!toPlace.length) {
       const cash_due = await this.cashDue(session.store_id, dataset.rows);
-      return { ...dataset, unassigned: 0, to_return: 0, cash_due };
+      return { ...dataset, unassigned: 0, to_return: 0, cash_due, refunds_counted };
     }
 
     const orderIds = unique(toPlace.map((r) => r.order_id));
@@ -656,6 +659,7 @@ export class SaleReversalsAnalyticsService {
           .reduce((total, r) => total + r.refund_other + r.refund_cash, 0),
       ),
       cash_due: await this.cashDue(session.store_id, rows),
+      refunds_counted,
     };
   }
 
@@ -774,13 +778,14 @@ export class SaleReversalsAnalyticsService {
    * Refunds of a cash session. `own`: the ones it paid out. `loose`: the ones
    * nobody tied to a session, whoever made them; they are candidates until it is
    * known which one they belong to, because the rule of the closing gives the
-   * same refund to every session its person opened or closed.
+   * same refund to every session its person opened or closed. `counted`: how many
+   * that rule gives to this one.
    */
   private async sessionRefunds(
     session: CashSessionScope,
     linked: number[],
     paidBack: number[],
-  ): Promise<{ own: Set<number>; loose: Map<number, LooseRefund> }> {
+  ): Promise<{ own: Set<number>; loose: Map<number, LooseRefund>; counted: number }> {
     const rule = cashSessionRefundsWhere(session, linked);
     const select = {
       id: true, cash_session_id: true, notes: true, processed_at: true, refund_method: true,
@@ -840,7 +845,8 @@ export class SaleReversalsAnalyticsService {
       });
     }
     const ids = new Set<number>(own.map((r) => r.id).filter((id) => !loose.has(id)));
-    if (!loose.size) return { own: ids, loose };
+    const counted = own.length;
+    if (!loose.size) return { own: ids, loose, counted };
 
     // Written down in another session: they are of that one.
     const elsewhere = await this.prisma.cash_register_movements.findMany({
@@ -852,7 +858,7 @@ export class SaleReversalsAnalyticsService {
       select: { type: true, reference: true },
     });
     for (const id of linkedRefundIds(elsewhere)) loose.delete(id);
-    return { own: ids, loose };
+    return { own: ids, loose, counted };
   }
 
   // ------------------------------------------------------------------- views

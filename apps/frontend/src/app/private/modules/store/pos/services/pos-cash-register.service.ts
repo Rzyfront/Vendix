@@ -256,7 +256,7 @@ export interface CashSessionCloseReport {
     /** `net_quantity` null cuando las filas mezclan unidades (und y kg). */
     totals: { net_quantity: number | null; net_amount: number };
   };
-  /** QUI-1378 — en 0 si no hubo; ausente si no se sabe (cierres viejos). */
+  /** QUI-1378 — en 0 si no hubo; ausente si ningún grupo se puede asegurar. */
   reversals?: CashCloseReversals;
   /** Hubo un error al leerlas: no es lo mismo que «no hubo nada». */
   reversals_failed?: true;
@@ -288,7 +288,7 @@ export interface CashCloseReversals {
   unexplained: { count: number; total: number };
   /** Órdenes canceladas en el turno sin caja identificable: fuera de estos totales. */
   unassigned: number;
-  /** Grupos en 0 que otros datos de la sesión contradicen (cierres viejos): no se muestran. */
+  /** Grupos en 0 que no se pueden asegurar (otro dato de la sesión lo contradice o no se pudo comprobar): se dice en vez del 0. */
   uncertain?: SessionReversalKind[];
   show_detail: boolean;
   rows: {
@@ -321,6 +321,10 @@ export const unassignedNote = (count: number): string =>
   count === 1
     ? '1 cancelación o devolución de este turno no tiene caja identificada: está en el reporte por período'
     : `${count} cancelaciones o devoluciones de este turno no tienen caja identificada: están en el reporte por período`;
+
+/** QUI-1378 — un grupo vacío cuyo 0 no se puede asegurar. */
+export const uncertainNote = (kind: SessionReversalKind): string =>
+  `No se pudo confirmar si hubo ${kind === 'refund' ? 'devueltas' : 'canceladas'}: revisa el reporte por período`;
 
 export const REVERSALS_FAILED_NOTE = 'No se pudieron cargar las canceladas y devueltas';
 

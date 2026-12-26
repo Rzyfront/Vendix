@@ -19,6 +19,7 @@ import {
   inBothGroupsNote,
   REVERSALS_FAILED_NOTE,
   unassignedNote,
+  uncertainNote,
   type CashSessionCloseReport,
   type SessionReversalKind,
 } from './pos-cash-register.service';
@@ -325,7 +326,7 @@ export class CashSessionReportPrintService {
                 .join('')
             : '')
         : rv!.uncertain?.includes(kind)
-          ? ''
+          ? empty(uncertainNote(kind))
           : table(row(`${label} (0)`, fmt(0), 'strong'));
     const reversalsSection = rv
       ? section(

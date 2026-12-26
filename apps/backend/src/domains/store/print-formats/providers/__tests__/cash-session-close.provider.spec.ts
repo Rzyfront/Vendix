@@ -275,9 +275,11 @@ describe('CashSessionCloseDataProvider', () => {
 
     it('un cierre viejo sin datos no inventa un 0', async () => {
       expect(await render((cr) => delete cr.reversals)).not.toContain('Canceladas y devueltas');
-      expect(
-        await render((cr) => (cr.reversals = { ...reversals(), refunds: none, uncertain: ['refund'] })),
-      ).not.toContain('Devueltas (');
+      const doubt = await render(
+        (cr) => (cr.reversals = { ...reversals(), refunds: none, uncertain: ['refund'] }),
+      );
+      expect(doubt).not.toContain('Devueltas (');
+      expect(doubt).toContain('No se pudo confirmar si hubo devueltas');
     });
 
     it('dice si no se pudieron cargar y si alguna no tiene caja', async () => {

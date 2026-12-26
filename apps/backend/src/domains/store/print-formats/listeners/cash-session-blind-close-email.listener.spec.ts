@@ -276,7 +276,11 @@ describe('buildBlindCloseEmail — canceladas y devueltas (QUI-1378)', () => {
 
   it('un cierre viejo sin datos no inventa un 0', () => {
     expect(text()).not.toContain('CANCELADAS Y DEVUELTAS');
-    expect(text({ ...REVERSALS, refunds: none, uncertain: ['refund'] })).not.toContain('Devueltas (');
+    const doubt = text({ ...NOTHING, uncertain: ['refund'] });
+    expect(doubt).toContain('Canceladas (0): $0\nNo se pudo confirmar si hubo devueltas: revisa el reporte por período');
+    expect(doubt).not.toContain('Devueltas (');
+    // What the closing did count is not hidden.
+    expect(doubt).toContain('Devoluciones (1): $10.000');
   });
 
   it('dice si no se pudieron cargar y si alguna no tiene caja', () => {
