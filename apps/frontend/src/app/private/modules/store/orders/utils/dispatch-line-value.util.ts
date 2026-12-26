@@ -26,3 +26,19 @@ export function dispatchLineValue(unitPrice: number, quantity: number, ratio = 1
   const plain = Number(unitPrice) * quantity;
   return ratio === 1 ? plain : Math.round(plain * ratio * 100) / 100;
 }
+
+/**
+ * Impuesto de la línea COMPLETA de un producto pesado al vender; `undefined` en
+ * los demás. En esas líneas `tax_amount_item` no sirve solo: el Punto de Venta
+ * guarda el de toda la línea y las órdenes el de un kilo. Manda el desglose, y
+ * sin él se lee como lo hace el servidor (`resolveOrderLineTaxTotal`).
+ */
+export function weighedLineTax(line: OrderItem): number | undefined {
+  const weight = Number(line.weight ?? 0);
+  if (!(weight > 0)) return undefined;
+  const rows = line.order_item_taxes ?? [];
+  const tax = rows.length
+    ? rows.reduce((sum, row) => sum + Number(row?.tax_amount ?? 0), 0)
+    : Number(line.tax_amount_item ?? 0) * weight;
+  return Math.round(tax * 100) / 100;
+}

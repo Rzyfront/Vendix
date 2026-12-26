@@ -12,6 +12,7 @@ import {
 import {
   dispatchLineValue,
   dispatchPriceRatio,
+  weighedLineTax,
 } from '../../orders/utils/dispatch-line-value.util';
 import type { DispatchNoteExcelUpload } from '../utils/dispatch-note-bulk-upload.util';
 
@@ -61,6 +62,12 @@ export interface WizardItem {
    * para que no se lo confunda con el campo del DTO.
    */
   tax_amount_unit: number;
+  /**
+   * Impuesto de la línea COMPLETA de la orden, solo en productos pesados al
+   * vender (`weighedLineTax`): reemplaza a `tax_amount_unit` y se reparte por
+   * cantidad.
+   */
+  line_tax_total?: number;
   /** Descuento POR UNIDAD: `totals` lo multiplica por la cantidad despachada. */
   discount_amount: number;
   location_id?: number;
@@ -204,11 +211,7 @@ export class DispatchNoteWizardService {
       // (`updateItemQuantity`, `acceptAllPending` y `clearAll` sólo tocan
       // `dispatched_quantity`; si el impuesto se guardara ya compuesto quedaría
       // congelado en el valor de la semilla).
-      tax += dispatchLineValue(
-        item.tax_amount_unit,
-        item.dispatched_quantity,
-        item.price_ratio,
-      );
+      tax += this.lineTax(item);
     }
     return { subtotal, discount, tax, grandTotal: subtotal - discount + tax };
   });
@@ -216,6 +219,16 @@ export class DispatchNoteWizardService {
   /** Valor de la línea por lo que se despacha, sin impuesto. */
   lineValue(item: WizardItem): number {
     return dispatchLineValue(item.unit_price, item.dispatched_quantity, item.price_ratio);
+  }
+
+  /** Impuesto de la línea por lo que se despacha. */
+  private lineTax(item: WizardItem): number {
+    if (item.line_tax_total != null && item.ordered_quantity > 0) {
+      // Misma cuenta y redondeo del servidor al guardar (`shareOfOrderLine`).
+      const share = (item.line_tax_total * item.dispatched_quantity) / item.ordered_quantity;
+      return Math.round(share * 100) / 100;
+    }
+    return dispatchLineValue(item.tax_amount_unit, item.dispatched_quantity, item.price_ratio);
   }
 
   // canProceed por índice (customer_delivery: 5 pasos; inbound: 4 pasos):
@@ -478,6 +491,7 @@ export class DispatchNoteWizardService {
         // entre la cantidad una vez de más y el pie mostraba el impuesto de UNA
         // unidad para toda la línea.
         tax_amount_unit: oi.tax_amount_item ?? 0,
+        line_tax_total: weighedLineTax(oi),
         discount_amount: 0,
       };
     });
