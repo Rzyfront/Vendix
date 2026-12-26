@@ -21,13 +21,14 @@ type ApRow = {
   store_id: number | null;
   status: string;
   balance: number;
+  ap_payment_schedules: never[];
 };
 
 const ROWS: ApRow[] = [
-  { id: 1, organization_id: 1, store_id: 70, status: 'open', balance: 100 },
-  { id: 2, organization_id: 1, store_id: 71, status: 'open', balance: 200 },
-  { id: 3, organization_id: 1, store_id: null, status: 'open', balance: 300 },
-  { id: 4, organization_id: 2, store_id: 80, status: 'open', balance: 400 },
+  { id: 1, organization_id: 1, store_id: 70, status: 'open', balance: 100, ap_payment_schedules: [] },
+  { id: 2, organization_id: 1, store_id: 71, status: 'open', balance: 200, ap_payment_schedules: [] },
+  { id: 3, organization_id: 1, store_id: null, status: 'open', balance: 300, ap_payment_schedules: [] },
+  { id: 4, organization_id: 2, store_id: 80, status: 'open', balance: 400, ap_payment_schedules: [] },
 ];
 
 /** Evalúa el subconjunto de `where` que producen el servicio y el scoping. */
@@ -74,6 +75,8 @@ describe.each(['STORE', 'ORGANIZATION'] as const)(
             scoped('findFirst', (w) => ROWS.find((r) => matches(r, w)) ?? null),
           ),
         },
+        // El detalle también lee las cuotas; estas cuentas no tienen.
+        ap_payment_schedules: { findMany: jest.fn().mockResolvedValue([]) },
         $transaction: jest.fn(() => {
           throw new Error('no debería llegar a registrar el pago');
         }),

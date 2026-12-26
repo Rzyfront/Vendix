@@ -11,6 +11,7 @@ import {
 } from '../../../../common/utils/store-timezone.util';
 import { SessionsService } from '../../cash-registers/sessions/sessions.service';
 import type { CashSessionCloseReport } from '../../cash-registers/sessions/interfaces/cash-session-close-report.interface';
+import { buildCloseReversals } from '../../cash-registers/sessions/cash-session-reversals.util';
 import { IDocumentDataProvider } from '../interfaces/document-data-provider.interface';
 import { RecentDocumentSummary } from '../interfaces/document-index.interface';
 import { StandardPrintDataModel } from '../interfaces/standard-print-data.model';
@@ -241,6 +242,7 @@ export class CashSessionCloseDataProvider implements IDocumentDataProvider {
         coupons: [{ code: 'BIENVENIDA', count: 1, total: 5000 }],
         other: { count: 0, total: 0 },
       },
+      reversals: buildCloseReversals({ rows: [], sales: new Map() }, [], true),
       generated_at: iso,
     };
     return this.mapReportToPrintData(

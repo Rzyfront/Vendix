@@ -29,6 +29,7 @@ import {
   SessionReversalKind,
   inBothGroupsNote,
   unassignedNote,
+  uncertainNote,
 } from '../services/pos-cash-register.service';
 
 const PAGE_SIZE = 20;
@@ -96,8 +97,8 @@ const OUTCOMES: { value: ReversalOutcome; label: string }[] = [
             type="button"
             class="crv-toggle"
             [attr.data-testid]="'reversals-toggle-' + s.kind"
-            [attr.aria-expanded]="isOpen(s.kind)"
-            [attr.aria-controls]="'crv-list-' + s.kind"
+            [attr.aria-expanded]="s.count > 0 ? isOpen(s.kind) : null"
+            [attr.aria-controls]="s.count > 0 ? 'crv-list-' + s.kind : null"
             [disabled]="s.count === 0"
             (click)="toggle(s.kind)"
           >
@@ -110,7 +111,7 @@ const OUTCOMES: { value: ReversalOutcome; label: string }[] = [
               [class.crv-chevron-open]="isOpen(s.kind)"
             ></app-icon>
           </button>
-          @if (isOpen(s.kind)) {
+          @if (isOpen(s.kind) && s.count > 0) {
             <div [id]="'crv-list-' + s.kind" class="crv-list">
               @let list = lists()[s.kind];
               @for (g of list.rows; track g.key) {
@@ -161,6 +162,12 @@ const OUTCOMES: { value: ReversalOutcome; label: string }[] = [
             </div>
           }
         </div>
+      }
+
+      @if (!onlyUnexplained()) {
+        @for (kind of t.uncertain ?? []; track kind) {
+          <p class="crv-meta" [attr.data-testid]="'reversals-uncertain-' + kind">{{ uncertainNote(kind, t.refunds_elsewhere) }}</p>
+        }
       }
 
       @if (t.in_both > 0 && !onlyUnexplained()) {
@@ -365,6 +372,7 @@ export class CashSessionReversalsComponent {
   readonly outcomes = OUTCOMES;
   readonly inBothNote = inBothGroupsNote;
   readonly unassignedNote = unassignedNote;
+  readonly uncertainNote = uncertainNote;
   readonly lists = signal<Record<SessionReversalKind, ListState>>({
     cancellation: EMPTY,
     refund: EMPTY,
@@ -391,7 +399,7 @@ export class CashSessionReversalsComponent {
     const all = [
       { kind: 'cancellation' as const, label: 'Canceladas', ...t.cancellations },
       { kind: 'refund' as const, label: 'Devueltas', ...t.refunds },
-    ];
+    ].filter((s) => s.count > 0 || !t.uncertain?.includes(s.kind));
     // Lo devuelto ya dice qué se hizo con el producto: nunca queda pendiente.
     return this.onlyUnexplained() ? all.slice(0, 1) : all;
   });

@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { customerDisplayName } from '../../../../common/helpers/customer-display-name.helper';
+import { buildAgingBreakdown } from '../utils/aging-breakdown.util';
 
 /** Estados de una cuenta por cobrar que cuentan como cartera abierta. */
 export const AR_AGING_OPEN_STATUSES = ['open', 'partial', 'overdue'] as const;
@@ -124,6 +125,15 @@ export class ArAgingService {
       top_customers: Object.values(customer_breakdown)
         .sort((a, b) => b.total - a.total)
         .slice(0, 10),
+      // Cada saldo en su rango, por cliente: es lo que pinta «Vencimientos».
+      ...buildAgingBreakdown(
+        all.map((ar) => ({
+          id: ar.customer_id,
+          name: customerDisplayName(ar.customer) || null,
+          amount: Number(ar.balance),
+          bucket: arAgingBucketKey(arAgingDaysOverdue(ar.due_date, now)),
+        })),
+      ),
     };
   }
 
