@@ -1320,7 +1320,10 @@ export class InvoiceDataRequestsService {
         // Create a minimal user for invoicing purposes
         const username = `inv_${request.document_number}_${Date.now()}`;
         const bcrypt = await import('bcrypt');
-        const hashedPassword = await bcrypt.hash(username, 12);
+        const hashedPassword = await bcrypt.hash(
+          crypto.randomBytes(32).toString('hex'),
+          12,
+        );
 
         customer = await this.prisma.users.create({
           data: {

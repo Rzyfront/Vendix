@@ -18,6 +18,7 @@ import { PayrollReportsExportService } from '../reports/payroll/payroll-reports-
 import { PayrollReportsService } from '../reports/payroll/payroll-reports.service';
 import { ResponseModule } from '../../../common/responses/response.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
+import { AuthModule } from '../../auth/auth.module';
 import { S3Module } from '../../../common/services/s3.module';
 import { PayrollProviderModule } from './providers/payroll-provider.module';
 import { EmployeesController } from './employees/employees.controller';
@@ -61,6 +62,8 @@ import { createSettlementListTools } from '../../../ai-engine/tools/domains/stor
     // payroll reports. Neither module imports this one: no DI cycle.
     StorePayrollSettingsModule,
     ReportsModule,
+    // Access link of the accounts created by the employee import.
+    AuthModule,
   ],
   controllers: [
     EmployeesController,

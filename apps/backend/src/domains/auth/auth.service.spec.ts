@@ -1009,6 +1009,64 @@ describe('AuthService Login Flow', () => {
     );
   });
 
+  describe('sendAccessLink', () => {
+    const account = {
+      id: 41,
+      email: 'ana@mail.com',
+      first_name: 'Ana',
+      organization_id: 12,
+      store_id: 7,
+    };
+
+    beforeEach(() => {
+      mockPrismaService.password_reset_tokens.create.mockClear();
+      mockEmailService.sendPasswordResetEmail
+        .mockReset()
+        .mockResolvedValue({ success: true });
+      mockAuditService.logAuth.mockClear();
+    });
+
+    it('sends the recovery link and audits it in the store', async () => {
+      await expect(service.sendAccessLink(account)).resolves.toBe(true);
+
+      const { token, user_id } =
+        mockPrismaService.password_reset_tokens.create.mock.calls[0][0].data;
+      expect(user_id).toBe(41);
+      expect(mockEmailService.sendPasswordResetEmail).toHaveBeenCalledWith(
+        'ana@mail.com',
+        token,
+        'Ana',
+        undefined,
+      );
+      expect(mockAuditService.logAuth).toHaveBeenCalledWith(
+        41,
+        expect.anything(),
+        expect.objectContaining({
+          method: 'account_access_link',
+          email_sent: true,
+          organization_id: 12,
+          store_id: 7,
+        }),
+      );
+    });
+
+    it('returns false without throwing when the provider rejects or throws', async () => {
+      mockEmailService.sendPasswordResetEmail
+        .mockResolvedValueOnce({ success: false, error: 'MessageRejected' })
+        .mockRejectedValueOnce(new Error('timeout'));
+      await expect(service.sendAccessLink(account)).resolves.toBe(false);
+      await expect(service.sendAccessLink(account)).resolves.toBe(false);
+    });
+
+    it('returns false without sending when the token cannot be saved', async () => {
+      mockPrismaService.password_reset_tokens.create.mockRejectedValueOnce(
+        new Error('db down'),
+      );
+      await expect(service.sendAccessLink(account)).resolves.toBe(false);
+      expect(mockEmailService.sendPasswordResetEmail).not.toHaveBeenCalled();
+    });
+  });
+
   /**
    * QUI-943 — un usuario de tienda pedía recuperar la contraseña con el V-link
    * de su TIENDA (o sin V-link, porque el login de staff ya no lo exige) y el
