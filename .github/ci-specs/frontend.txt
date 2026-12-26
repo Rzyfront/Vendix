@@ -135,6 +135,7 @@
 **/dispatch-notes/components/dispatch-note-list/dispatch-note-list.component.spec.ts
 **/dispatch-notes/components/undelivered-returns/undelivered-returns.component.spec.ts
 **/dispatch-notes/components/wizard/route-step.component.spec.ts
+**/dispatch-notes/services/dispatch-note-wizard.service.spec.ts
 **/dispatch-notes/utils/active-route-stop.util.spec.ts
 **/dispatch-ticket/services/dispatch-ticket-print.service.spec.ts
 **/documents/pages/templates-editor/templates-editor-page.component.spec.ts
@@ -288,6 +289,7 @@
 **/orders/services/order-ticket.service.spec.ts
 **/orders/services/orders-list-sse.service.spec.ts
 **/orders/utils/cancel-credit-note.util.spec.ts
+**/orders/utils/dispatch-line-value.util.spec.ts
 **/orders/utils/emptied-order.util.spec.ts
 **/orders/utils/fiscal-alert-dictionary.spec.ts
 **/orders/utils/order-customer-tier-prompt.util.spec.ts
@@ -321,8 +323,8 @@
 **/planillas-rutas/components/planilla-close-modal/planilla-close-modal.component.spec.ts
 **/planillas-rutas/components/planilla-quick-close/planilla-quick-close.component.spec.ts
 **/planillas-rutas/components/planilla-wizard/planilla-wizard.component.spec.ts
-**/planillas-rutas/components/route-serials/route-serials.component.spec.ts
 **/planillas-rutas/components/planillas-list/planillas-list.pending-close.spec.ts
+**/planillas-rutas/components/route-serials/route-serials.component.spec.ts
 **/planillas-rutas/components/route-sheet-scanner-modal/route-sheet-scanner-modal.component.spec.ts
 **/planillas-rutas/components/stop-release-modal/stop-release-modal.component.spec.ts
 **/planillas-rutas/components/stop-settle-modal/stop-settle-modal.component.spec.ts

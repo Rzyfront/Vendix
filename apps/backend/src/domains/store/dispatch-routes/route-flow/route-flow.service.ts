@@ -53,6 +53,7 @@ import {
 import { DispatchNoteFlowService } from '../../dispatch-notes/dispatch-note-flow/dispatch-note-flow.service';
 import { DispatchNumberGenerator } from '../../dispatch-notes/utils/dispatch-number-generator';
 import { buildCustomerReturnNoteData } from '../../dispatch-notes/utils/customer-return-note.builder';
+import { scaledNoteLineBase } from '../../taxes/utils/final-price.util';
 import {
   MIXED_PAYMENT_METHOD,
   breakdownLines,
@@ -225,6 +226,8 @@ interface PartialReturnLine {
   /** Original discount/tax prorated to the undelivered units (cents-rounded). */
   discount_amount: number;
   tax_amount: number;
+  /** Value before discount and tax when it is not `unit_price × units`. */
+  line_base?: number;
   reason: string;
   reason_note?: string;
   disposition: 'restock' | 'discard';
@@ -1575,12 +1578,18 @@ export class RouteFlowService {
       undeliveredCents += backCents;
       const discountBack = Math.round(discount * ratio * 100) / 100;
       let taxBack = Math.round(tax * ratio * 100) / 100;
+      // Sold by weight, volume or dozen: the price is not the one of a dispatched
+      // unit, so the line is worth its part of the remisión.
+      const line_base =
+        scaledNoteLineBase({ ...line, quantity: dispatched }) != null
+          ? Math.round(backCents + (discountBack - taxBack) * 100) / 100
+          : undefined;
       // The rounding cent goes to the tax, so the return note is worth exactly
       // what stops being collected.
       const drift =
         backCents -
         Math.round((unit_price * qty - discountBack + taxBack) * 100);
-      if (tax > 0 && Math.abs(drift) <= 2) {
+      if (line_base === undefined && tax > 0 && Math.abs(drift) <= 2) {
         taxBack = Math.max(Math.round(taxBack * 100) + drift, 0) / 100;
       }
       lines.push({
@@ -1595,6 +1604,7 @@ export class RouteFlowService {
         unit_price,
         discount_amount: discountBack,
         tax_amount: taxBack,
+        ...(line_base !== undefined ? { line_base } : {}),
         reason: item.reason,
         reason_note: item.reason_note?.trim() || undefined,
         disposition: item.disposition,
@@ -2010,6 +2020,7 @@ export class RouteFlowService {
             unit_price: l.unit_price,
             discount_amount: l.discount_amount,
             tax_amount: l.tax_amount,
+            line_base: l.line_base,
             return_reason: l.reason,
             return_reason_note: l.reason_note,
             return_disposition: l.disposition,
