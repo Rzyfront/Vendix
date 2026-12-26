@@ -179,6 +179,8 @@ export interface StagingRowCount {
   status: string;
   excluded: boolean;
   matched_by?: string | null;
+  /** What the person does with the record it repeats (§18.4.3). */
+  existing_choice?: string | null;
   n: number;
 }
 
@@ -467,9 +469,9 @@ export class ImportStagingRepository {
     >(
       this.client,
       importScopedSql`
-      SELECT s.table_id, s.action, s.status, s.excluded, s.matched_by, count(*)::int AS n FROM import_staging_rows s
+      SELECT s.table_id, s.action, s.status, s.excluded, s.matched_by, s.existing_choice, count(*)::int AS n FROM import_staging_rows s
       WHERE ${tenantSql(scope, 's')} AND s.run_id = ${runId} ${left}
-      GROUP BY s.table_id, s.action, s.status, s.excluded, s.matched_by`,
+      GROUP BY s.table_id, s.action, s.status, s.excluded, s.matched_by, s.existing_choice`,
     );
     return rows.map((r) => ({ ...r, table_id: BigInt(r.table_id), n: Number(r.n) }));
   }

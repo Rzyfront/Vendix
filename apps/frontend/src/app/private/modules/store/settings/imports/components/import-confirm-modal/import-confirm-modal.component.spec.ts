@@ -10,6 +10,7 @@ import {
   importReviewFixture,
   importReviewProviders,
   importTableFixture,
+  useImportChoices,
 } from '../../pages/run/review/review.testing';
 import type { ImportReviewView } from '../../services/review.api';
 import { IMPORT_ENABLED_SCOPE } from '../../../../../../../shared/constants/import-decisions';
@@ -201,5 +202,74 @@ describe('Confirmar (u5-04a, §14.4 · §14.9 «Entrega básica»)', () => {
     for (const { icon } of fixture.componentInstance.lines()) expect(Object.keys(ICON_REGISTRY)).toContain(icon);
     button('Volver a revisar').click();
     expect(events).toEqual(['closed']);
+  });
+
+  describe('con los repetidos elegidos (u6-18, §18.4.3)', () => {
+    useImportChoices();
+    /** 50 nuevas, 29 que ya existían (28 se actualizan, 1 se creó aparte) y 1 posible repetido sin decidir. */
+    const chosen = (update: number, replace: number): ImportReviewView =>
+      importReviewFixture({
+        tables: [
+          importTableFixture({
+            counts: importCountsFixture({ total: 80, create: 51, update: update + replace, skip: 1 }),
+            existing: {
+              existing: 28,
+              possible: 1,
+              other_store: 0,
+              choices: {
+                existing: { update, replace, create_separate: 0, keep: 0 },
+                possible: { update: 0, replace: 0, create_separate: 0, keep: 1 },
+                other_store: { update: 0, replace: 0, create_separate: 0, keep: 0 },
+              },
+            },
+          }),
+        ],
+      });
+    const tally = (): string => el().querySelector('[data-testid="tally"]')!.textContent!.trim();
+    const box = (): HTMLInputElement | null => el().querySelector('[data-testid="accept-replace"]');
+
+    it('«Crear 51 · Actualizar 28 · Dejar 1», y sin reemplazos no pide nada más', () => {
+      render(chosen(28, 0));
+      expect(tally()).toBe('Crear 51 · Actualizar 28 · Dejar 1');
+      expect(line('products')).toBe('Productos: 51 se crean · 28 se actualizan');
+      expect(box()).toBeNull();
+      button('Cargar 79 registros').click();
+      http.expectOne(CONFIRM).flush({ success: true, data: { revision: 5, confirmed_revision: 5, status: 'queued' } });
+      expect(events).toEqual(['confirmed']);
+    });
+
+    it('«Reemplazar» se cuenta aparte y hay que aceptarlo: sin la casilla no se envía y el foco va a ella', () => {
+      render(chosen(26, 2));
+      expect(tally()).toBe('Crear 51 · Actualizar 26 · Reemplazar 2 · Dejar 1');
+      expect(line('products')).toBe('Productos: 51 se crean · 26 se actualizan · 2 se reemplazan');
+      document.body.appendChild(el());
+      button('Cargar').click();
+      fixture.detectChanges();
+      http.expectNone(CONFIRM);
+      expect(document.activeElement).toBe(box());
+      expect(box()!.getAttribute('aria-invalid')).toBe('true');
+      expect(document.getElementById(box()!.getAttribute('aria-describedby')!)!.textContent).toContain('Marca la casilla');
+      box()!.click();
+      fixture.detectChanges();
+      expect(box()!.getAttribute('aria-invalid')).toBeNull();
+      button('Cargar').click();
+      http.expectOne(CONFIRM).flush({ success: true, data: { revision: 5, confirmed_revision: 5, status: 'queued' } });
+      expect(events).toEqual(['confirmed']);
+    });
+
+    it('los conteos dicen cuántos asientos, por cuánto y contra qué cuentas', () => {
+      const side = { entries_count: 3, total: '90000.00', debit_account: { code: 'D-1', name: 'Mercancías' }, credit_account: { code: 'S-1', name: 'Sobrantes' } };
+      render({
+        ...chosen(28, 0),
+        stock_entry: stockEntry({
+          entries_count: 0,
+          counts: { surplus: side, shrinkage: { ...side, entries_count: 0 }, without_cost: 4 },
+        }),
+      });
+      expect(text()).toContain('En los productos que ya tienes, la cantidad queda como en tu archivo');
+      expect(text()).toContain('se registrarán 3 asientos por las unidades que se suman, por $90.000: D-1 Mercancías contra S-1 Sobrantes');
+      expect(text()).not.toContain('se restan');
+      expect(text()).toContain('4 filas de inventario no traen costo');
+    });
   });
 });

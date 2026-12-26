@@ -7,19 +7,33 @@ import type {
   ImportDecisionView,
   ImportExistingMatch,
   ImportRowAction,
+  ImportExistingFieldChange,
+  ImportRowChoice,
   ImportRowIssue,
   ImportRowStatus,
+  ImportSetExistingChoiceResult,
   ImportRunView,
   ImportTableView,
   ImportTargetKey,
   MovementKind,
 } from '../../../../../../shared/constants/imports-contract';
 
-/** Repeated rows of a table by what they matched; inside `counts.skip`. */
-export interface ImportExistingCounts {
-  existing: number;
-  possible: number;
-  other_store: number;
+/** What a repeated row matched: a code or document, only its name, or a customer of another store. */
+export type ImportExistingGroup = 'existing' | 'possible' | 'other_store';
+
+/** Repeated rows by what happens to them (§18.4.3); the ones with something else to correct are in none. */
+export interface ImportExistingChoiceCounts {
+  update: number;
+  replace: number;
+  /** «Crear aparte» still without a code of its own. */
+  create_separate: number;
+  keep: number;
+}
+
+/** Repeated rows of a table by what they matched, whatever was chosen for them. */
+export interface ImportExistingCounts extends Record<ImportExistingGroup, number> {
+  /** Absent when the table repeats nothing. */
+  choices?: Record<ImportExistingGroup, ImportExistingChoiceCounts>;
 }
 
 export interface ImportReviewTableColumn {
@@ -63,11 +77,7 @@ export interface ImportReviewCell {
   error?: { code: string; message: string };
 }
 
-export interface ImportRowChange {
-  field: string;
-  before: string | null;
-  after: string | null;
-}
+export type ImportRowChange = ImportExistingFieldChange;
 
 /** What a repeated row matched; without `by`, the record an update changes. */
 export type ImportRowMatch = Partial<Omit<ImportExistingMatch, 'changes'>> & { id?: number; code?: string };
@@ -83,6 +93,9 @@ export interface ImportReviewRow {
   cells: ImportReviewCell[];
   issues: ImportRowIssue[];
   match?: ImportRowMatch;
+  /** Only a repeated row: what the person chose and the answers it accepts. */
+  existing_choice?: ImportRowChoice;
+  existing_choices?: ImportRowChoice[];
   changes?: ImportRowChange[];
 }
 
@@ -200,6 +213,28 @@ export class ImportReviewApi {
   /** The same value, or the exclusion, for every row with an error. */
   editRows(publicId: string, tableId: string, revision: number, edit: ImportRowsBulkEdit): Observable<Revised & { updated: number }> {
     return this.patch(`${this.table(publicId, tableId)}/rows/bulk`, { revision, ...edit });
+  }
+
+  /** What to do with a repeated row; in Productos it goes with its whole product. */
+  setExistingChoice(
+    publicId: string,
+    tableId: string,
+    revision: number,
+    rowRef: string,
+    choice: ImportRowChoice,
+  ): Observable<ImportSetExistingChoiceResult & { row?: ImportReviewRow | null }> {
+    return this.patch(`${this.row(publicId, tableId, rowRef)}/existing-choice`, { revision, choice });
+  }
+
+  /** The same for every row of one group; the other groups stay as they were. */
+  setExistingChoices(
+    publicId: string,
+    tableId: string,
+    revision: number,
+    choice: ImportRowChoice,
+    match: ImportExistingGroup,
+  ): Observable<ImportSetExistingChoiceResult> {
+    return this.patch(`${this.table(publicId, tableId)}/rows/existing-choice`, { revision, choice, match });
   }
 
   decide(
