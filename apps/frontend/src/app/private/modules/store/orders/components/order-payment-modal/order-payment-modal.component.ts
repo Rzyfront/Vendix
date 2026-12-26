@@ -158,6 +158,8 @@ export class OrderPaymentModalComponent {
   readonly paymentError = input<unknown>(null);
   readonly canEditCoupon = input<boolean>(false);
   readonly isApplyingCoupon = input<boolean>(false);
+  /** La renta de una estación se cobra sin propina: su pantalla la apaga aquí. */
+  readonly allowTip = input<boolean>(true);
   readonly couponError = input<string | null>(null);
 
   // ── Signal Outputs ──────────────────────────────────────────
@@ -338,6 +340,28 @@ export class OrderPaymentModalComponent {
     return held > 0 && loaded ? sessionPaidLines(loaded.charge, loaded.orderId, held) : given;
   });
 
+  /** Saldo vivo del registro manual: total − lo ya pagado − lo no entregado − anticipo. */
+  private readonly manualLiveBalance = computed<number>(() => {
+    const order = this.order();
+    const total = (Number(order?.grand_total) || 0) - routeUndeliveredAmount(order?.payments);
+    // QUI-576 / M1 — la retención del cliente también salda la orden.
+    const owed = total - paidTowardSale(order) - this.effectiveHeldDeposit();
+    return Math.max(0, Math.round(owed * 100) / 100);
+  });
+
+  /**
+   * «Registrar Pago»: propina anterior que el saldo ya trae. El servidor guarda
+   * UNA propina por orden y la nueva reemplaza a la anterior, así que viaja la
+   * suma: si no, el total bajaría y lo cobrado no cuadraría con el saldo.
+   */
+  private readonly carriedTip = computed<number>(() => {
+    const order = this.order();
+    if (!this.manualPaymentPending() || this.isCreditOrder() || order?.state === 'draft') return 0;
+    // Un saldo guardado antes de la propina no la incluye.
+    const notInBalance = this.manualLiveBalance() - this.chargeAmount();
+    return Math.max(0, Math.round(((Number(order?.tip_amount) || 0) - notInBalance) * 100) / 100);
+  });
+
   readonly chargeAmount = computed<number>(() => {
     if (this.isCreditOrder()) {
       return this.creditBalance();
@@ -349,9 +373,7 @@ export class OrderPaymentModalComponent {
     const grandTotal = saleTotal - undelivered;
     const held = this.effectiveHeldDeposit();
     if (this.manualPaymentPending()) {
-      // QUI-576 / M1 — la retención del cliente también salda la orden.
-      const settledAmount = paidTowardSale(order);
-      const liveBalance = Math.max(0, Math.round((grandTotal - settledAmount - held) * 100) / 100);
+      const liveBalance = this.manualLiveBalance();
       return this.remainingBalance() > 0
         ? Math.min(this.remainingBalance(), liveBalance)
         : liveBalance;
@@ -477,7 +499,44 @@ export class OrderPaymentModalComponent {
     return Math.max(0, Math.round((this.chargeAmount() - Number(amount || 0)) * 100) / 100);
   }
 
+  /**
+   * El cobrador manda `amount` sin la propina con un método y con ella con
+   * varios. Aquí se separa la parte de la cuenta, que es la que se compara con
+   * el saldo, de lo que la propina le suma (o le quita, si reemplaza a otra).
+   */
+  private accountPart(submit: PaymentSubmit): number {
+    const tip =
+      (submit.tip ?? 0) > 0
+        ? Number(submit.tip) - this.replaceableTip()
+        : submit.removesPriorTip
+          ? -this.replaceableTip()
+          : 0;
+    const account = (submit.legs?.length ?? 0) >= 2 ? submit.amount - tip : submit.amount;
+    return Math.round(account * 100) / 100;
+  }
+
+  /**
+   * «Registrar Pago»: el servidor cobra exactamente `amount`, así que lleva la
+   * cuenta más la propina. Una cuenta `draft` se cobra siempre completa e ignora
+   * `amount`: ahí no se toca.
+   */
+  private withTipInAmount(submit: PaymentSubmit, account: number): PaymentSubmit {
+    const tip = Number(submit.tip ?? 0);
+    if (!this.manualPaymentPending() || this.isCreditOrder() || this.order()?.state === 'draft' || !(tip > 0)) {
+      return submit;
+    }
+    const out: PaymentSubmit = { ...submit, amount: Math.round((account + tip) * 100) / 100 };
+    const carried = this.carriedTip();
+    if (carried > 0) {
+      out.tip = Math.round((carried + tip) * 100) / 100;
+      out.tipType = 'fixed';
+      out.tipValue = out.tip;
+    }
+    return out;
+  }
+
   submitPayment(submit: PaymentSubmit): void {
+    const account = this.accountPart(submit);
     if (
       this.isProcessing() ||
       this.isApplyingCoupon() ||
@@ -485,9 +544,9 @@ export class OrderPaymentModalComponent {
       this.depositLookupBlocks() ||
       this.depositCoversAll() ||
       this.creditAmountExceedsBalance(submit.amount) ||
-      this.manualAmountExceedsBalance(submit.amount)
+      this.manualAmountExceedsBalance(account)
     ) return;
-    this.paymentSubmitted.emit(submit);
+    this.paymentSubmitted.emit(this.withTipInAmount(submit, account));
   }
 
   close(): void {

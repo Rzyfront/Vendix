@@ -681,3 +681,136 @@ describe('OrderPaymentModalComponent — qué falta para registrar el pago', () 
     fixture.destroy();
   });
 });
+
+/** T139 r1 — la propina de «Registrar Pago» se cobra: lo que dice el botón es lo que se envía. */
+describe('OrderPaymentModalComponent — «Registrar Pago» con propina', () => {
+  const methods = [
+    { id: 1, display_name: 'Efectivo', state: 'enabled', system_payment_method: { type: 'cash' } },
+    { id: 2, display_name: 'Tarjeta', state: 'enabled', system_payment_method: { type: 'card' } },
+  ];
+  type Collector = import('../../../../../../shared/components').PaymentCollectorComponent;
+
+  async function open(order: Record<string, unknown>, remainingBalance: number, extra: Record<string, unknown> = {}) {
+    TestBed.configureTestingModule({
+      imports: [OrderPaymentModalComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        provideHttpClient(),
+        {
+          provide: StoreSettingsFacade,
+          useValue: { tipPolicy: signal({ manualEnabled: true, suggested: null }) },
+        },
+        {
+          provide: CurrencyFormatService,
+          useValue: {
+            currencySymbol: signal('$'),
+            currencyDecimals: signal(0),
+            currencyFormatStyle: signal('dot_comma'),
+            loadCurrency: () => undefined,
+            format: (v: number | null | undefined) => `$${Number(v ?? 0)}`,
+          },
+        },
+      ],
+    });
+    const fixture = TestBed.createComponent(OrderPaymentModalComponent);
+    const inputs = {
+      isOpen: true,
+      manualPaymentPending: true,
+      remainingBalance,
+      paymentMethods: methods,
+      order: { id: 5, state: 'pending_payment', payments: [], ...order },
+      ...extra,
+    };
+    for (const [name, value] of Object.entries(inputs)) fixture.componentRef.setInput(name, value);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const collector = (fixture.componentInstance as unknown as { collector: () => Collector }).collector();
+    const sent: PaymentSubmit[] = [];
+    fixture.componentInstance.paymentSubmitted.subscribe((value) => sent.push(value));
+    const button = () => document.querySelector<HTMLButtonElement>('.payment-actions-submit button')!;
+    const cobrar = () => {
+      fixture.detectChanges();
+      const label = button().textContent ?? '';
+      button().click();
+      return label;
+    };
+    const split = (cash: number) => {
+      collector.setMultiEnabled(true);
+      collector.setLegAmount(0, cash);
+      collector.addLeg(collector.resolvedMethods().find((m) => m.type === 'card')!);
+    };
+    return { fixture, collector, sent, cobrar, split };
+  }
+  const legsTotal = (submit: PaymentSubmit) => submit.legs!.reduce((sum, leg) => sum + leg.amount, 0);
+
+  it('un método, saldo completo: envía la cuenta más la propina', async () => {
+    const { fixture, collector, sent, cobrar } = await open({ grand_total: 50000 }, 50000);
+    collector.tipControl.setValue(5000);
+    expect(cobrar()).toContain('$55000');
+    expect(sent).toEqual([jasmine.objectContaining({ amount: 55000, tip: 5000, amountReceived: 55000, change: 0 })]);
+    fixture.destroy();
+  });
+
+  it('un método, cobro parcial: queda debiendo solo la cuenta que falta', async () => {
+    const { fixture, collector, sent, cobrar } = await open({ grand_total: 50000 }, 50000);
+    collector.amountOverrideControl.setValue(30000);
+    collector.tipControl.setValue(5000);
+    expect(cobrar()).toContain('$35000');
+    expect(sent).toEqual([jasmine.objectContaining({ amount: 35000, tip: 5000 })]);
+    fixture.destroy();
+  });
+
+  it('dos métodos, saldo completo y parcial: cobra, y los tramos suman lo enviado', async () => {
+    for (const [override, total] of [[null, 55000], [30000, 35000]] as const) {
+      TestBed.resetTestingModule();
+      const { fixture, collector, sent, cobrar, split } = await open({ grand_total: 50000 }, 50000);
+      if (override) collector.amountOverrideControl.setValue(override);
+      collector.tipControl.setValue(5000);
+      split(20000);
+      expect(cobrar()).toContain(`$${total}`);
+      expect(sent).toHaveSize(1);
+      expect(sent[0].amount).toBe(total);
+      expect(legsTotal(sent[0])).toBe(total);
+      expect(sent[0].tip).toBe(5000);
+      fixture.destroy();
+    }
+  });
+
+  it('con centavos suma exacto', async () => {
+    const { fixture, collector, sent, cobrar } = await open({ grand_total: 11933.33 }, 11933.33);
+    collector.tipControl.setValue(1193.34);
+    cobrar();
+    expect(sent[0].amount).toBe(13126.67);
+    fixture.destroy();
+  });
+
+  it('si un abono anterior ya trajo propina, envía la suma: el servidor guarda una sola', async () => {
+    // Cuenta de 100.000 + propina 5.000; ya se pagaron 55.000 y faltan 50.000.
+    const { fixture, collector, sent, cobrar } = await open(
+      { grand_total: 105000, tip_amount: '5000.00', payments: [{ id: 1, state: 'succeeded', amount: 55000 }] },
+      50000,
+    );
+    collector.tipControl.setValue(3000);
+    expect(cobrar()).toContain('$53000');
+    expect(sent).toEqual([jasmine.objectContaining({ amount: 53000, tip: 8000, tipType: 'fixed', tipValue: 8000 })]);
+    fixture.destroy();
+  });
+
+  it('una propina que el saldo guardado aún no incluye se reemplaza, no se suma', async () => {
+    // Un intento fallido dejó la propina en el total, pero el saldo sigue en 50.000.
+    const { fixture, collector, sent, cobrar } = await open({ grand_total: 55000, tip_amount: '5000.00' }, 50000);
+    collector.tipControl.setValue(5000);
+    cobrar();
+    expect(sent).toEqual([jasmine.objectContaining({ amount: 55000, tip: 5000 })]);
+    fixture.destroy();
+  });
+
+  it('sin propina no cambia lo enviado, y sin propinas permitidas no se ofrece', async () => {
+    const { fixture, collector, sent, cobrar } = await open({ grand_total: 50000 }, 50000, { allowTip: false });
+    expect(collector.tipsOn()).toBeFalse();
+    cobrar();
+    expect(sent[0].amount).toBe(50000);
+    expect(sent[0].tip).toBeUndefined();
+    fixture.destroy();
+  });
+});

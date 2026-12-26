@@ -47,7 +47,7 @@ Drive submit from the parent using the exposed `canSubmit()` and
 
 ## Layouts and charging rules
 
-`layout`: `stepped` (default) · `flat` (POS) · `columns` (what `app-payment-modal`
+`layout`: `flat` (default, POS) · `stepped` · `columns` (what `app-payment-modal`
 and the order modal use): total and methods on the left, the detail of the chosen
 method or the split on the right; one column on phones. `columns` projects
 `[paymentHeader]` (left) and `[paymentNotice]` (right).

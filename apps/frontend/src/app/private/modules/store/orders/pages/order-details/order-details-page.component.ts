@@ -4654,13 +4654,16 @@ export class OrderDetailsPageComponent {
     }${done.reference ? ` (ref. ${done.reference})` : ''}.`;
   }
 
-  /** Mismo contenido que la huella del servidor: métodos, montos y cuota (y propina en contado). */
-  private abonoIdempotencyKey(dto: PayOrderDto, tip = 0): string {
+  /**
+   * Mismo contenido que la huella del servidor: métodos, montos y cuota. En contado
+   * suma la propina y el saldo: con otro saldo, el mismo monto es otro cobro.
+   */
+  private abonoIdempotencyKey(dto: PayOrderDto, tip = 0, balance = 0): string {
     const cents = (amount: unknown) => Math.round(Number(amount ?? 0) * 100);
     const legs = dto.payments?.length
       ? dto.payments.map((leg) => [leg.store_payment_method_id, cents(leg.amount)])
       : [[dto.store_payment_method_id, cents(dto.amount)]];
-    const content = JSON.stringify([this.orderId, legs, dto.installment_id ?? null, cents(tip)]);
+    const content = JSON.stringify([this.orderId, legs, dto.installment_id ?? null, cents(tip), cents(balance)]);
     if (this.abonoAttempt?.content !== content) {
       this.abonoAttempt = { content, key: crypto.randomUUID() };
     }
@@ -5010,7 +5013,7 @@ export class OrderDetailsPageComponent {
       // Every other contado lane keeps omitting it (partial not allowed there).
       dto.amount = submit.amount;
       // Un cobro parcial cuya respuesta se perdió no se registra otra vez al reintentar.
-      dto.idempotency_key = this.abonoIdempotencyKey(dto, submit.tip ?? 0);
+      dto.idempotency_key = this.abonoIdempotencyKey(dto, submit.tip ?? 0, this.remainingBalance());
     }
 
     // Propina (T3). El collector la trae ya resuelta a monto en `tip`, mas los

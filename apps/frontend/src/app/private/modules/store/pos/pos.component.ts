@@ -3445,7 +3445,7 @@ export class PosComponent {
         : {}),
       // Al quitar la propina se cobra el saldo completo: `amount` aún la trae.
       ...(submit.amount != null && !submit.removesPriorTip
-        ? { amount: Number(submit.amount) }
+        ? { amount: this.amountWithTip(order, submit) }
         : {}),
       ...(submit.reference ? { payment_reference: submit.reference } : {}),
       ...(submit.tip != null && submit.tip > 0
@@ -3527,6 +3527,15 @@ export class PosComponent {
           );
         },
       });
+  }
+
+  /** El servidor puede cobrar justo `amount`: lleva la propina, que reemplaza a la anterior. */
+  private amountWithTip(order: Order, submit: PaymentSubmit): number {
+    const amount = Number(submit.amount);
+    const tip = Number(submit.tip ?? 0);
+    return tip > 0
+      ? Math.round((amount + tip - (Number(order.tip_amount) || 0)) * 100) / 100
+      : amount;
   }
 
   /**

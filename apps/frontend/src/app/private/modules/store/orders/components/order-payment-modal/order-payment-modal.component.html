@@ -60,7 +60,7 @@
     [preSelectedInstallment]="preSelectedInstallment()"
     [isProcessing]="isProcessing() || isApplyingCoupon()"
     [allowAmountOverride]="isCreditOrder() || manualPaymentPending()"
-    [allowTip]="!isCreditOrder()"
+    [allowTip]="allowTip() && !isCreditOrder()"
     [tipPolicy]="tipPolicy()"
     [tipBase]="tipBase()"
     [replaceableTip]="replaceableTip()"

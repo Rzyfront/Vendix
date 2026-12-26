@@ -743,6 +743,55 @@ describe('SplitAccountsPanelComponent', () => {
       expect(keys[0]).not.toBe(keys[1]);
     });
 
+    describe('el servidor ya tenía ese cobro', () => {
+      const conflict = () =>
+        throwError(
+          () =>
+            new HttpErrorResponse({
+              status: 409,
+              error: { error_code: 'SPLIT_IDEMPOTENCY_CONFLICT', message: 'La clave de pago ya se usó' },
+            }),
+        );
+      const lostThenConflict = async () => {
+        await create({ allowCreate: false });
+        api.payFinancialAccount.and.returnValues(throwError(() => new Error('sin respuesta')), conflict(), conflict());
+        component.openPayment(account());
+        await component.pay({ ...cash, amount: 2500, amountReceived: 2500 });
+      };
+      const keys = () => api.payFinancialAccount.calls.allArgs().map((args: any[]) => args[2].idempotency_key);
+
+      it('trae el saldo al día, lo dice y el cobro siguiente es otro', async () => {
+        await lostThenConflict();
+        api.getFinancialSplit.and.returnValue(
+          of(groupOf(account({ total_paid: '2500.00', remaining_balance: '1500.00', available_to_pay: '1500.00' }))),
+        );
+        await component.pay({ ...cash, amount: 2500, amountReceived: 5000 });
+        expect(toast.warning.calls.mostRecent().args[0]).toContain('no se cobró otra vez');
+        expect(component.payingAccount()?.available_to_pay).toBe('1500.00');
+        expect(component.paymentReset()).toBe(1);
+        expect(component.paymentOpen()).toBeTrue();
+        await component.pay({ ...cash, amount: 1500 });
+        expect(keys()[1]).toBe(keys()[0]);
+        expect(keys()[2]).not.toBe(keys()[0]);
+      });
+
+      it('si la cuenta quedó pagada cierra la ventana', async () => {
+        await lostThenConflict();
+        api.getFinancialSplit.and.returnValue(of(groupOf(paid())));
+        await component.pay({ ...cash, amount: 2500, amountReceived: 5000 });
+        expect(component.paymentOpen()).toBeFalse();
+      });
+
+      it('si no pudo traer el saldo conserva la clave: reintentar tampoco duplica', async () => {
+        await lostThenConflict();
+        api.getFinancialSplit.and.returnValue(throwError(() => new Error('red')));
+        await component.pay({ ...cash, amount: 2500, amountReceived: 5000 });
+        expect(toast.warning.calls.mostRecent().args[0]).toContain('Recarga la página');
+        await component.pay({ ...cash, amount: 2500, amountReceived: 5000 });
+        expect(keys()[2]).toBe(keys()[0]);
+      });
+    });
+
     it('dos tramos iguales del mismo cobro llevan claves distintas', async () => {
       await create({ allowCreate: false });
       api.payFinancialAccount.and.returnValue(of(okResult()));

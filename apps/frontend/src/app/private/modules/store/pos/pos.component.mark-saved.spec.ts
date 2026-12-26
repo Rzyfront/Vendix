@@ -169,6 +169,18 @@ describe('POS «Cobrar saldo» con varios métodos', () => {
     ]);
   });
 
+  it('con un método, la propina va dentro del monto y reemplaza a la anterior', () => {
+    const { component, flowPayOrder } = setup();
+    const single = { ...submit, legs: undefined, amount: 50000, tip: 5000 };
+    component.onPaymentSubmitted(single);
+    expect(flowPayOrder.calls.mostRecent().args[1].amount).toBe(55000);
+
+    component.isCharging.set(false);
+    component.readyToPayOrder.set({ id: 777, grand_total: 50000, tip_amount: '2000.00' });
+    component.onPaymentSubmitted(single);
+    expect(flowPayOrder.calls.mostRecent().args[1].amount).toBe(53000);
+  });
+
   it('mientras un cobro está en curso no envía otro', () => {
     const { component, flowPayOrder } = setup(true);
     component.onPaymentSubmitted(submit);
