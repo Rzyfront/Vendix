@@ -106,6 +106,7 @@ Paths below are under `apps/backend/src/domains/store/invoicing/` (`BE`) unless 
 - A test set never sends sales invoices for another configuration type, and never spends real numbering, even unused. `BE/dian-config/test-set/dian-test-set.registry.ts` enforces it on enqueue AND in the worker (`DIAN_TEST_SET_011` type without a set, `DIAN_TEST_SET_012` numbering not of that document or not a test range).
 - New type: add `<type>-test-set.executor.ts` in that folder, register it in `DIAN_TEST_SET_EXECUTORS` and mirror its rule in `shared/components/dian/dian-test-set-rules.ts`. Do not touch the invoice set. The executor reserves its own numbering and writes its own result; common guards already ran.
 - "Test numbering" is decided by the RANGE (`isWithinHabilitationRange`), not by the resolution number or prefix.
+- Support document set (`support-test-set.*`): quantities come from the DIAN portal and travel with each send (defaults cite the DIAN guide). Its numbering differs per company, so `invoice_resolutions.is_test_numbering` marks it; a DB CHECK keeps marked rows inactive and `assertTestNumberingStaysTest` blocks turning them real. All lanes (store, organization, tenant console, platform) mount `app-dian-support-test-set-panel`.
 
 ## Review
 
