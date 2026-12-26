@@ -771,6 +771,8 @@ export class PosCheckoutShellComponent {
     if (tableId == null) return null;
     const session = this.integration.currentTableSession();
     if (!session || session.table_id !== tableId) return null;
+    // La mesa se volvió a elegir y esa cuenta ya no era la suya.
+    if (session.id === this.entregaStep()?.staleSessionId?.()) return null;
     return session.id ?? null;
   });
 
@@ -1393,12 +1395,16 @@ export class PosCheckoutShellComponent {
       .filter((legend) => legend !== null),
   );
 
-  /** S8: Cobro is optional (muted) while a table is chosen and «Cobrar ahora» was not tapped. */
+  /**
+   * S8: Cobro is optional (muted) while a table is chosen and «Cobrar ahora» was not tapped.
+   * Never for a saved order being edited: «Guardar en mesa» would add its products again.
+   */
   readonly cobroOptional = computed<boolean>(
     () =>
       this.effectiveMode() === 'create-payment' &&
       this.stepKeys().includes('cobro') &&
       this.entregaChoice() === 'mesa' &&
+      this.editingOrderId() == null &&
       !(this.entregaStep()?.needsTable?.() ?? false) &&
       !this.cobroExpanded(),
   );
@@ -1885,9 +1891,15 @@ export class PosCheckoutShellComponent {
     () => this.quickSaleHint() ?? this.primaryCta().hint ?? this.secondaryCta()?.hint ?? null,
   );
 
-  /** «Guardar borrador» stays where it exists today, except where the primary already saves. */
+  /**
+   * «Guardar borrador» stays where it exists today, except where the primary already saves
+   * and in a saved table order: it would add the same products to the table's check again.
+   */
   readonly showDraftButton = computed<boolean>(
-    () => !this.cobroOptional() && !(this.isReservation() && this.effectiveMode() === 'create-payment'),
+    () =>
+      !this.cobroOptional() &&
+      !(this.editingOrderId() != null && this.tableId() != null) &&
+      !(this.isReservation() && this.effectiveMode() === 'create-payment'),
   );
 
   onPrimaryAction(event?: UIEvent): void {

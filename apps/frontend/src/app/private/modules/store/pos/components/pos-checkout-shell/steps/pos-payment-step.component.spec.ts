@@ -190,7 +190,7 @@ describe('PosPaymentStepComponent — S7 abono (confirmación y envío)', () => 
       expect(charge.calls.mostRecent().args[4]).toBe(7);
     });
 
-    it('si otra persona la ocupó, no cobra, lo dice y deja volver a intentar', () => {
+    it('si ya tiene una cuenta, no cobra, lo dice y deja volver a intentar', () => {
       const taken = new Subject<void>();
       const { step, charge, completed } = makeStep({
         tableId: () => 7,
@@ -198,12 +198,12 @@ describe('PosPaymentStepComponent — S7 abono (confirmación y envío)', () => 
         handleStationDepositRejection: () => {},
       });
       submit(step);
-      taken.error(new Error('Otra persona ocupó Mesa 7.'));
+      taken.error(new Error('Mesa 7 ya tiene una cuenta abierta.'));
       expect(charge).not.toHaveBeenCalled();
       expect(completed).not.toHaveBeenCalled();
       expect(step.processing()).toBeFalse();
       expect(step.toastService.show).toHaveBeenCalledOnceWith(
-        jasmine.objectContaining({ variant: 'error', description: 'Otra persona ocupó Mesa 7.' }),
+        jasmine.objectContaining({ variant: 'error', description: 'Mesa 7 ya tiene una cuenta abierta.' }),
       );
     });
 

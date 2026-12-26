@@ -324,7 +324,7 @@
   @if (confirming(); as asked) {
     <div class="ask">
       <p>
-        La cuenta de <b>{{ asked.account.who }}</b>@if (asked.account.due) { ({{ asked.account.due.toLowerCase() }})} queda sin mesa.
+        La cuenta de <b>{{ asked.account.who }}</b>@if (asked.account.due) { ({{ asked.account.due.slice(0, 1).toLowerCase() + asked.account.due.slice(1) }})} queda sin mesa.
         @if (asked.account.owes === null) {
           Si debe algo, sigue por cobrar en Órdenes.
         } @else if (asked.account.owes) {

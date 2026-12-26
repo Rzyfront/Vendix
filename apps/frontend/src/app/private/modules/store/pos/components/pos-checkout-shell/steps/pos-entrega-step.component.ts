@@ -74,6 +74,11 @@ export class PosEntregaStepComponent {
   /** R1 — a scheduled order is picked up or delivered later: no table option. */
   readonly allowTable = input<boolean>(true);
   /**
+   * Orden ya guardada en edición: ni «Actualizar» ni su cobro envían la mesa,
+   * así que aquí se ve pero no se elige, no se cambia ni se reemplaza.
+   */
+  readonly tableLocked = input<boolean>(false);
+  /**
    * pos-envio-flujo — paso único: tipo de pedido + método de envío en la misma
    * lista. Sin él (edición de orden, pedido programado) se ven las 3 opciones
    * de siempre y el método se elige en el paso Envío.
@@ -115,7 +120,7 @@ export class PosEntregaStepComponent {
     const out: PedidoOption[] = [];
     if (this.showTable()) {
       out.push({ key: 'mesa', choice: 'mesa', methodId: null, title: 'Para consumir en mesa',
-        desc: 'Requiere abrir o asignar una mesa', icon: 'utensils' });
+        desc: this.tableLocked() ? 'Esta orden no tiene mesa asignada' : 'Requiere abrir o asignar una mesa', icon: 'utensils' });
     }
     out.push({ key: 'llevar', choice: 'llevar', methodId: null, title: 'Para llevar',
       desc: 'Entrega directa en mostrador', icon: 'shopping-bag' });
@@ -173,6 +178,11 @@ export class PosEntregaStepComponent {
   /** Mesa elegida por el operador en el picker (modo selección pura). */
   readonly pickedTable = signal<Table | null>(null);
   readonly openTablePicker = signal(false);
+  /**
+   * La cuenta que el POS recordaba en la mesa elegida, si al elegirla ya no era
+   * la que está abierta allí (otra persona la cerró o la reemplazó).
+   */
+  readonly staleSessionId = signal<number | null>(null);
 
   // ── Precedencia: operador siempre gana ────────────────────────────────────
   readonly effectiveTableId = computed<number | null>(
@@ -199,7 +209,7 @@ export class PosEntregaStepComponent {
   });
 
   readonly needsTable = computed<boolean>(
-    () => this.choice() === 'mesa' && this.effectiveTableId() == null,
+    () => !this.tableLocked() && this.choice() === 'mesa' && this.effectiveTableId() == null,
   );
 
   // ── Outputs ──────────────────────────────────────────────────────────────
@@ -218,7 +228,7 @@ export class PosEntregaStepComponent {
    * and is only chosen once a table is picked (cancelling leaves it unchosen).
    */
   onOptionClick(next: EntregaChoice): void {
-    if (next === 'mesa' && this.effectiveTableId() == null) {
+    if (next === 'mesa' && !this.tableLocked() && this.effectiveTableId() == null) {
       this.openTablePicker.set(true);
       return;
     }
@@ -257,7 +267,11 @@ export class PosEntregaStepComponent {
 
   onTableSelected(table: Table): void {
     this.openTablePicker.set(false);
-    if (!table) return;
+    if (!table || this.tableLocked()) return;
+    const known = this.integration.currentTableSession();
+    this.staleSessionId.set(
+      known?.table_id === table.id && known.id !== table.active_session?.id ? known.id : null,
+    );
     if (this.choice() !== 'mesa') this.onOptionChange('mesa');
     this.pickedTable.set(table);
     this.picked.set(true);

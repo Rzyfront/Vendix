@@ -489,10 +489,13 @@ export class PosRestaurantIntegrationService {
 
   // ─── Tables / open checks ────────────────────────────────────────
 
-  /** List tables for the floor map picker (used by the "Open Table" modal). */
-  listTables(): Observable<Table[]> {
+  /** List tables for the floor map picker (used by the "Open Table" modal); with an id, only that one. */
+  listTables(tableId?: number): Observable<Table[]> {
     return this.http
-      .get<ApiResponse<Table[]>>(`${this.apiUrl}/store/tables/floor-map`)
+      .get<ApiResponse<Table[]>>(
+        `${this.apiUrl}/store/tables/floor-map`,
+        tableId === undefined ? {} : { params: { table_ids: tableId } },
+      )
       .pipe(
         map((res) => res.data ?? []),
         catchError((err) =>
@@ -503,12 +506,14 @@ export class PosRestaurantIntegrationService {
 
   /**
    * Justo antes de cobrar en una mesa: el servidor carga la venta a la cuenta
-   * que esté abierta allí, así que si es de otra persona no se cobra. Falla con
+   * que esté abierta allí, así que si hay una no se cobra. Puede ser de otra
+   * persona o la que dejó abierta un pago digital rechazado de esta misma venta:
+   * por eso el mensaje manda a revisarla, no a cambiar de mesa. Falla con
    * un `Error` cuyo mensaje se le muestra al cajero; tampoco cobra a ciegas si
    * no se pudo comprobar. `ownOrderId`: la orden que se está cobrando.
    */
   ensureTableIsFree(tableId: number, ownOrderId: number | null): Observable<void> {
-    return this.listTables().pipe(
+    return this.listTables(tableId).pipe(
       timeout(TABLE_CHECK_MS),
       catchError(() =>
         throwError(() => new Error('No pudimos comprobar que la mesa siga libre. No se cobró nada: inténtalo otra vez.')),
@@ -519,7 +524,7 @@ export class PosRestaurantIntegrationService {
         if (!table || !account || account.closed_at) return;
         if (ownOrderId != null && Number(account.order_id) === Number(ownOrderId)) return;
         throw new Error(
-          `Otra persona ocupó ${tableTitleOf(table.name)}. No se cobró nada: vuelve a «Pedido» y toca «Cambiar mesa».`,
+          `${tableTitleOf(table.name)} ya tiene una cuenta abierta. No se cobró nada: revísala en Mesas antes de cobrar.`,
         );
       }),
     );

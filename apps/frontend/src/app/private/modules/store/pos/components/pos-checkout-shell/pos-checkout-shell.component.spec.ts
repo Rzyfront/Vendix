@@ -109,6 +109,8 @@ class EntregaStub {
   readonly tableId = input<number | null>(null);
   readonly initialChoice = input<string>('llevar');
   readonly allowTable = input(true);
+  readonly tableLocked = input(false);
+  readonly staleSessionId = signal<number | null>(null);
   readonly unified = input(false);
   readonly shippingMethods = input<readonly unknown[]>([]);
   readonly shippingMethodId = input<number | null>(null);
@@ -2386,6 +2388,32 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         expect(component.primaryCta().label).toBe('Guardar en mesa y enviar a cocina');
         (fixture.nativeElement.querySelector('[data-testid="pos-primary-cta"]') as HTMLButtonElement).click();
         expect(draft).toHaveBeenCalledTimes(1);
+      });
+
+      it('orden guardada en edición: tras «Actualizar» se cobra; no ofrece guardar otra vez en la mesa', () => {
+        fixture.componentRef.setInput('editingOrderId', 700);
+        fixture.componentRef.setInput('tableId', 15);
+        withTable();
+        emitCta({ label: 'Cobrar $1000', disabled: false, hint: null, kind: 'pay' });
+
+        expect(fixture.debugElement.query(By.directive(EntregaStub)).componentInstance.tableLocked()).toBeTrue();
+        expect(component.primaryCta().label).toBe('Cobrar $1000');
+        expect(component.secondaryCta()).toBeNull();
+        expect(component.showDraftButton()).toBeFalse();
+
+        fixture.componentRef.setInput('tableId', null);
+        expect(component.showDraftButton()).toBeTrue();
+      });
+
+      it('no cobra contra la cuenta recordada si al elegir la mesa ya no era la suya', () => {
+        (integrationMock as any).currentTableSession = () => ({ id: 50, order_id: 900, table_id: 7 });
+        withTable();
+        const entrega = (component as unknown as { entregaStep: () => EntregaStub }).entregaStep();
+        fixture.componentRef.setInput('tableId', 7);
+        expect(component.checkoutSessionId()).toBe(50);
+        entrega.staleSessionId.set(50);
+        expect(component.checkoutTableId()).toBe(7);
+        expect(component.checkoutSessionId()).toBeNull();
       });
 
       it('Enter en el último paso guarda en mesa (el CTA visible), nunca cobra la cuenta', () => {

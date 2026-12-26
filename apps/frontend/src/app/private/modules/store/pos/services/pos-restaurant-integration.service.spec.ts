@@ -73,8 +73,16 @@ describe('PosRestaurantIntegrationService — mesa al recargar por versión nuev
       expect(check(floor({ id: 1, order_id: 40, closed_at: null }), 40)).toBe('libre');
     });
 
-    it('con la cuenta de otra persona no cobra y dice qué mesa es', () => {
-      expect(check(floor({ id: 1, order_id: 40, closed_at: null }), 41)).toContain('Otra persona ocupó Mesa 7. No se cobró nada');
+    it('pregunta solo por esa mesa', () => {
+      const get = jasmine.createSpy('get').and.returnValue(floor(null));
+      boot({ get }).ensureTableIsFree(7, null).subscribe();
+      expect(get.calls.mostRecent().args[1]).toEqual({ params: { table_ids: 7 } });
+    });
+
+    it('con otra cuenta abierta no cobra, dice qué mesa es y manda a revisarla', () => {
+      expect(check(floor({ id: 1, order_id: 40, closed_at: null }), 41)).toBe(
+        'Mesa 7 ya tiene una cuenta abierta. No se cobró nada: revísala en Mesas antes de cobrar.',
+      );
     });
 
     it('sin conexión o sin respuesta tampoco cobra a ciegas', () => {

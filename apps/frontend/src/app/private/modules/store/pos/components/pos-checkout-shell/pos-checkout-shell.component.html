@@ -192,6 +192,7 @@
               [cartState]="cartState()"
               [tableId]="tableId()"
               [allowTable]="!scheduledActive()"
+              [tableLocked]="editingOrderId() !== null"
               [unified]="unifiedFlow()"
               [shippingMethods]="pedidoShippingMethods()"
               [shippingMethodId]="pedidoMethodId()"

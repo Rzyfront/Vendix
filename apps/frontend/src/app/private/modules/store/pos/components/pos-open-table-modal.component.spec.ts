@@ -438,6 +438,15 @@ describe('PosOpenTableModalComponent (QUI-1434)', () => {
       expect(closeTableSession).not.toHaveBeenCalled();
     });
 
+    it('el monto conserva las letras de su moneda', async () => {
+      TestBed.overrideProvider(CurrencyFormatService, {
+        useValue: { currencyCode: signal('PEN'), format: (n: number) => `S/ ${n}` },
+      });
+      await create();
+      await ask();
+      expect(text('.ask')).toContain('Ana Gómez (debe S/ 45000) queda sin mesa');
+    });
+
     it('Escape cierra solo la pregunta', async () => {
       await create();
       await ask();

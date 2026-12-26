@@ -50,7 +50,7 @@
             aria-hidden="true"
           ></span>
         </button>
-        @if (withTable) {
+        @if (withTable && !tableLocked()) {
           <button
             type="button"
             class="change-table"

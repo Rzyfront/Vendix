@@ -9,13 +9,15 @@ describe('PosEntregaStepComponent', () => {
   let fixture: ComponentFixture<PosEntregaStepComponent>;
   let component: PosEntregaStepComponent;
   let isRestaurant: WritableSignal<boolean>;
+  let session: WritableSignal<unknown>;
 
   beforeEach(async () => {
     isRestaurant = signal(false);
+    session = signal(null);
 
     const integrationMock = {
       isRestaurantMode: () => isRestaurant(),
-      currentTableSession: () => null,
+      currentTableSession: () => session(),
       hasOpenTableSession: () => false,
     };
 
@@ -258,6 +260,52 @@ describe('PosEntregaStepComponent', () => {
         expect(component.pickedTable()).toBeNull();
         expect(change()).toBeNull();
       }
+    });
+
+    it('al elegir una mesa cuya cuenta ya no es la recordada, la da por vencida; la propia no', () => {
+      session.set({ id: 50, table_id: 7 });
+      const pick = (id: number, active_session: unknown): void =>
+        component.onTableSelected({ id, name: `Mesa ${id}`, zone: null, active_session } as never);
+      pick(7, null);
+      expect(component.staleSessionId()).toBe(50);
+      pick(7, { id: 50 });
+      expect(component.staleSessionId()).toBeNull();
+      pick(9, null);
+      expect(component.staleSessionId()).toBeNull();
+    });
+
+    describe('orden guardada en edición: la mesa se ve, pero no se cambia', () => {
+      beforeEach(() => {
+        fixture.componentRef.setInput('tableLocked', true);
+        fixture.componentRef.setInput('picked', true);
+        component.choice.set('mesa');
+      });
+
+      it('con mesa, la muestra sin «Cambiar mesa» y tocar la tarjeta sigue adelante', () => {
+        session.set({ id: 50, table_id: 15, table: { id: 15, name: '15', zone: null } });
+        fixture.componentRef.setInput('tableId', 15);
+        fixture.detectChanges();
+        expect(card().querySelector('.option-row__table')!.textContent).toBe('Mesa 15');
+        expect(change()).toBeNull();
+        const advanced = jasmine.createSpy('advanced');
+        component.advanceRequested.subscribe(advanced);
+        card().querySelector<HTMLButtonElement>('[role="radio"]')!.click();
+        expect(advanced).toHaveBeenCalledTimes(1);
+        expect(component.openTablePicker()).toBeFalse();
+        component.onTableSelected({ id: 22, name: 'Mesa 22', zone: null } as never);
+        expect(component.checkoutTableId()).toBe(15);
+      });
+
+      it('sin mesa, no abre el selector ni bloquea el paso', () => {
+        fixture.detectChanges();
+        expect(card().textContent).toContain('Esta orden no tiene mesa asignada');
+        expect(component.needsTable()).toBeFalse();
+        const advanced = jasmine.createSpy('advanced');
+        component.advanceRequested.subscribe(advanced);
+        card().querySelector<HTMLButtonElement>('[role="radio"]')!.click();
+        expect(advanced).toHaveBeenCalledTimes(1);
+        expect(component.openTablePicker()).toBeFalse();
+      });
     });
 
     it('las flechas en «Cambiar mesa» no sueltan la mesa ni llegan al cobro', () => {
