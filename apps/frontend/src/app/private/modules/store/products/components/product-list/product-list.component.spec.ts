@@ -309,10 +309,12 @@ describe('ProductListComponent · Importar y Carga con plantilla (u5-08)', () =>
       'Carga con plantilla',
       'Carga de Imágenes',
       'Edición masiva',
+      // develop: «Impuestos por Excel» va junto a «Edición masiva» (mismo permiso).
+      'Impuestos por Excel',
       'Descargar Plantilla con Productos Actuales',
     ]);
     const icons = fixture.componentInstance.dropdownActions().map((a) => a.icon);
-    expect(icons).toEqual(['plus', 'upload-cloud', 'file-spreadsheet', 'image', 'list-checks', 'download']);
+    expect(icons).toEqual(['plus', 'upload-cloud', 'file-spreadsheet', 'image', 'list-checks', 'percent', 'download']);
     expect(new Set(icons).size).toBe(icons.length);
   });
 
@@ -329,6 +331,7 @@ describe('ProductListComponent · Importar y Carga con plantilla (u5-08)', () =>
     expect(menuLabels(await openActionsMenu(fixture))).toEqual([
       'Carga de Imágenes',
       'Edición masiva',
+      'Impuestos por Excel',
       'Descargar Plantilla con Productos Actuales',
     ]);
   });
