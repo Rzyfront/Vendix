@@ -18,6 +18,15 @@ const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0]);
 const listOf = (entries: Record<string, Buffer | string>) =>
   readProductImagesZip(zipOf(entries))?.images.map((i) => [i.folder, i.path]) ?? null;
 
+/** A Word document of one paragraph per line; `body`: raw XML instead. */
+const docx = (...lines: string[]) =>
+  zipOf({
+    '[Content_Types].xml': '<Types/>',
+    // Styles and theme of a real one: more than the first kilobytes of the entry.
+    'word/theme/theme1.xml': Array.from({ length: 4_000 }, (_, i) => (i * 7919).toString(36)).join(' '),
+    'word/document.xml': `<w:document><w:body>${lines.map((line) => (line.startsWith('<') ? line : `<w:p><w:r><w:t>${line}</w:t></w:r></w:p>`)).join('')}</w:body></w:document>`,
+  });
+
 describe('readProductImagesZip', () => {
   it('una fila por foto, con su carpeta; el orden es el de la carpeta y el nombre', () => {
     expect(listOf({ 'B-2/1.jpg': PNG, 'A-1/02.png': PNG, 'A-1/01.PNG': PNG })).toEqual([
@@ -41,13 +50,24 @@ describe('readProductImagesZip', () => {
   });
 
   it('una nota (.txt, .docx) al lado de las fotos no cambia el tipo de ZIP: se dice que no se carga', () => {
-    const zip = readProductImagesZip(zipOf({ 'A-1/1.jpg': PNG, 'A-1/descripcion.txt': 'Azul', 'B-2/frente/1.jpg': PNG, 'B-2/ficha.docx': 'x' }));
+    const zip = readProductImagesZip(zipOf({ 'A-1/1.jpg': PNG, 'A-1/descripcion.txt': 'Azul', 'B-2/frente/1.jpg': PNG, 'B-2/ficha.docx': docx('Camisa azul de algodón', 'Se lava en frío') }));
     expect(zip?.images.map((i) => i.folder)).toEqual(['A-1', 'B-2']);
     expect(zip?.skipped.sort()).toEqual(['A-1/descripcion.txt', 'B-2/ficha.docx']);
     // Data stays data: loose, in a folder without photos, or an XML or a table anywhere.
     for (const name of ['clientes.txt', 'datos/clientes.txt', 'A-1/factura.xml', 'A-1/precios.xlsx']) {
       expect(listOf({ 'A-1/1.jpg': PNG, [name]: 'x' })).toBeNull();
     }
+  });
+
+  it.each([
+    ['A-1/clientes.docx', docx('Lista de la temporada')],
+    ['A-1/Lista de precios.docx', docx('Lista')],
+    ['A-1/hoja.docx', docx('<w:tbl><w:tr/></w:tbl>')],
+    ['A-1/varios.docx', docx('Ana Ruiz 1020304050', 'Luis Paz 3001234567')],
+    ['A-1/varios.txt', 'Ana Ruiz 1020304050\nLuis Paz 3001234567'],
+    ['A-1/dañado.docx', Buffer.from('x')],
+  ])('entre carpetas de fotos, «%s» puede traer datos: no se omite como nota', (name, body) => {
+    expect(listOf({ 'A-1/1.jpg': PNG, 'B-2/1.jpg': PNG, [name]: body })).toBeNull();
   });
 
   it('un respaldo en .txt o .docx con fotos alrededor se lee como datos, también dentro de una carpeta que lo envuelve todo', () => {
