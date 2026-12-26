@@ -3381,6 +3381,46 @@ export class AuthService {
   }
 
   /**
+   * Envía a una cuenta recién creada el mismo enlace de `forgotPassword` para
+   * que la persona cree su contraseña. Nunca lanza: devuelve si salió. Si no,
+   * la persona lo pide de nuevo en «¿Olvidaste tu contraseña?».
+   */
+  async sendAccessLink(account: {
+    id: number;
+    email: string;
+    first_name: string;
+    organization_id: number;
+    store_id: number;
+  }): Promise<boolean> {
+    try {
+      const token = await this.issuePasswordResetToken(account);
+      const delivery = await this.deliverPasswordResetEmail(
+        account,
+        token,
+        'sendAccessLink',
+      );
+      await this.auditService.logAuth(account.id, AuditAction.PASSWORD_RESET, {
+        method: 'account_access_link',
+        success: true,
+        email_sent: delivery.sent,
+        ...(delivery.failureReason && {
+          email_failure_reason: delivery.failureReason,
+        }),
+        organization_id: account.organization_id,
+        store_id: account.store_id,
+      });
+      return delivery.sent;
+    } catch (error) {
+      this.logger.error(
+        `sendAccessLink: link for user ${account.id} was not issued: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return false;
+    }
+  }
+
+  /**
    * QUI-1045 — Las ramas de V-link de tienda y sin V-link descartan en la
    * consulta las cuentas que no pueden recuperar su clave, así que llegan a
    * `forgotPassword` como "sin cuenta". Deja constancia en el log (id y
@@ -3532,7 +3572,7 @@ export class AuthService {
   private async deliverPasswordResetEmail(
     user: { id: number; email: string | null; first_name: string },
     token: string,
-    flow: 'forgotPassword' | 'forgotPasswordCustomer',
+    flow: 'forgotPassword' | 'forgotPasswordCustomer' | 'sendAccessLink',
     options?: PasswordResetEmailOptions,
   ): Promise<{ sent: boolean; failureReason?: string }> {
     if (!user.email) {
