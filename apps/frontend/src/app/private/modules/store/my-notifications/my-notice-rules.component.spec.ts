@@ -139,6 +139,39 @@ describe('MyNoticeRulesComponent (QUI-1395)', () => {
     expect(api.saveQuiet).not.toHaveBeenCalled();
   });
 
+  it('las horas se leen completas en cada tamaño de interfaz y no se salen de la tarjeta', () => {
+    const root = document.documentElement;
+    const field = document.createElement('style');
+    // Phones and touch screens keep the field letter at 16 px or more (ui-scale.scss).
+    field.textContent = 'input[type="time"] { font-size: max(16px, 1rem) !important; }';
+    document.head.append(field);
+    try {
+      render(rules({ quiet: ON }));
+      for (const scale of ['small', 'compact', 'medium', 'normal', 'large']) {
+        root.setAttribute('data-ui-scale', scale);
+        for (const width of [328, 700, 1100]) {
+          el().style.width = `${width}px`;
+          const card = el().querySelector('section')!.getBoundingClientRect();
+          const boxes = Array.from(el().querySelectorAll<HTMLInputElement>('input[type="time"]')).map((input) => {
+            const box = input.getBoundingClientRect();
+            // What the browser needs for the whole hour, with its «a. m.» or «p. m.».
+            input.style.setProperty('width', 'max-content', 'important');
+            const needed = input.getBoundingClientRect().width;
+            input.style.removeProperty('width');
+            expect(box.width).withContext(`${scale} ${width}`).toBeGreaterThanOrEqual(needed - 0.5);
+            expect(box.right).withContext(`${scale} ${width}`).toBeLessThanOrEqual(card.right);
+            return box;
+          });
+          expect(boxes.length).toBe(2);
+          expect(boxes[1].left >= boxes[0].right || boxes[1].top >= boxes[0].bottom).toBeTrue();
+        }
+      }
+    } finally {
+      root.removeAttribute('data-ui-scale');
+      field.remove();
+    }
+  });
+
   it('si no se guarda, vuelve a como estaba', () => {
     const component = render();
     api.saveQuiet.and.returnValue(throwError(() => new HttpErrorResponse({ status: 500 })));

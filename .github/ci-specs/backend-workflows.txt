@@ -116,6 +116,7 @@ src/domains/store/accounting/bank-reconciliation/statement-reconciliation.servic
 src/domains/store/accounting/journal-entries/journal-entry-flow.service.spec.ts
 src/domains/store/accounting/listeners/dispatch-settlement.listener.spec.ts
 src/domains/store/accounts-receivable/accounts-receivable.given-back.spec.ts
+src/domains/store/accounts-payable/accounts-payable.cartera-screen.spec.ts
 src/domains/store/accounts-receivable/accounts-receivable.lifecycle.spec.ts
 src/domains/store/accounts-receivable/services/credit-surplus.service.spec.ts
 src/domains/store/ai-chat/ai-chat.batch-continuation.spec.ts
