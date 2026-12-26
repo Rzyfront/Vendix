@@ -486,6 +486,14 @@ export class AccountingEventsListener {
     );
   }
 
+  /** Se canceló un producto de una venta a crédito: sale de la venta y de la cartera. */
+  @OnEvent('credit_sale.reduced')
+  async handleCreditSaleReduced(event: CreditSaleLifecycleEvent) {
+    await this.runCreditSaleLifecycle('credit_sale.reduced', event, () =>
+      this.auto_entry_service.onCreditSaleReduced(event),
+    );
+  }
+
   /** QUI-1361 — reactivar esa venta la devuelve a la contabilidad. */
   @OnEvent('credit_sale.reactivated')
   async handleCreditSaleReactivated(event: CreditSaleLifecycleEvent) {
@@ -1162,6 +1170,8 @@ export class AccountingEventsListener {
     withholding_reversal?: WithholdingLine[];
     /** QUI-1231 — part of `amount` that returns the tip (its liability). */
     tip_amount?: number;
+    /** `amount` by channel, when part goes back to the wallet and the rest does not. */
+    payouts?: { effective_channel: string; amount: number }[];
   }) {
     if (event.delivery_id != null) return this.deliverRefund(event.delivery_id);
     // `not_booked` (QUI-1311): el cobro devuelto nunca se asentó, no hay qué reversar.
@@ -1197,6 +1207,7 @@ export class AccountingEventsListener {
         ...(Number(event.tip_amount ?? 0) > 0
           ? { tip_amount: Number(event.tip_amount) }
           : {}),
+        ...(event.payouts?.length ? { payouts: event.payouts } : {}),
       });
       this.logger.log(
         `Auto-entry created for refund.completed #${event.refund_id}`,

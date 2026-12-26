@@ -597,6 +597,27 @@ export function resolveNonCashMovementMethod(
   return channel;
 }
 
+/**
+ * Por dónde salió cada parte de un reembolso de una venta pagada con billetera y
+ * otros medios. `effectiveChannel` sale del primer pago de la orden, no del que
+ * se devolvió: `null` (basta con él) solo si todo salió justo por ese canal.
+ */
+export function splitWalletPayouts(
+  tramos: ReadonlyArray<{ amount: number; method: string }>,
+  effectiveChannel: EffectiveRefundChannel,
+): { effective_channel: EffectiveRefundChannel; amount: number }[] | null {
+  const byChannel = new Map<EffectiveRefundChannel, number>();
+  for (const tramo of tramos) {
+    const channel = resolveEffectiveRefundChannel('original_payment', tramo.method);
+    byChannel.set(channel, (byChannel.get(channel) ?? 0) + toCents(tramo.amount));
+  }
+  if (byChannel.size === 0) return null;
+  if (byChannel.size === 1 && byChannel.has(effectiveChannel)) return null;
+  return [...byChannel].map(([effective_channel, cents]) => ({
+    effective_channel, amount: fromCents(cents),
+  }));
+}
+
 @Injectable()
 export class RefundFlowService {
   private readonly logger = new Logger(RefundFlowService.name);
@@ -1482,6 +1503,15 @@ export class RefundFlowService {
     // pagos): solo si el cobro dejó un movimiento `sale` que contrarrestar.
     if (leg.payment_id != null) {
       await this.recordCancellationNonCashMovement(order, refund.id, leg.payment_id, Number(breakdown.cash ?? breakdown.amount), userId);
+    } else if (leg.ar_payment_id != null && channel === 'cash') {
+      await this.recordCancelledAbonoCashOut({
+        order,
+        organizationId: store?.organization_id ?? null,
+        refundId: refund.id,
+        arPaymentId: leg.ar_payment_id,
+        amount: Number(breakdown.cash ?? breakdown.amount),
+        userId,
+      });
     }
 
     // Wallet / voucher: la devolución es saldo interno; mismo crédito durable
@@ -1582,6 +1612,53 @@ export class RefundFlowService {
         `Order #${order.id}: non-cash counter-movement of payment #${paymentId} failed: ${error instanceof Error ? error.message : String(error)}`,
       );
       await this.auditCancellationRefundIssue(order, refundId, [paymentId], 'movement_write_failed', error);
+    }
+  }
+
+  /**
+   * Un abono de Cartera en efectivo entró al cajón de quien lo recibió (`cash_in` de
+   * `ar_payment`): al cancelar la venta sale una vez, del cajón de quien lo devuelve,
+   * como cualquier devolución en efectivo. Sin caja abierta queda en cola. Lo que
+   * nunca entró a una caja no sale de ninguna.
+   */
+  private async recordCancelledAbonoCashOut(input: {
+    order: { id: number; store_id: number };
+    organizationId: number | null;
+    refundId: number;
+    arPaymentId: number;
+    amount: number;
+    userId: number | null | undefined;
+  }): Promise<void> {
+    const { order, refundId } = input;
+    try {
+      const received = await this.prisma.cash_register_movements.findFirst({
+        where: {
+          store_id: order.store_id,
+          type: 'cash_in',
+          source_type: 'ar_payment',
+          source_id: input.arPaymentId,
+        },
+        select: { user_id: true },
+      });
+      if (!received) return;
+      const notice = await this.recordRefundCashRegisterMovement({
+        organization_id: input.organizationId,
+        store_id: order.store_id,
+        user_id: input.userId ?? received.user_id,
+        refund_id: refundId,
+        order_id: order.id,
+        payment_id: null,
+        amount: input.amount,
+        channel: 'cash',
+      });
+      if (notice.status === 'pending') {
+        await this.auditCancellationRefundIssue(order, refundId, [], 'cash_out_queued');
+      }
+    } catch (error) {
+      this.logger.error(
+        `Order #${order.id}: cash out of returned abono #${input.arPaymentId} failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      await this.auditCancellationRefundIssue(order, refundId, [], 'movement_write_failed', error);
     }
   }
 
@@ -2433,7 +2510,7 @@ export class RefundFlowService {
         const walletRefund =
           dto.refund_method === 'store_credit'
             ? cashRefund
-            : effectiveChannel === 'store_credit'
+            : dto.refund_method === 'original_payment'
               ? fromCents(
                   movementTramos
                     .filter((tramo) => tramo.method === 'wallet')
@@ -2549,6 +2626,11 @@ export class RefundFlowService {
           }
           const refund_tax_total =
             Math.round(product_tax_refund * 100 + shipping_tax_refund * 100) / 100;
+          const payouts =
+            dto.refund_method === 'original_payment' &&
+            channelPayments.some((p) => refundPaymentType(p) === 'wallet')
+              ? splitWalletPayouts(movementTramos, effectiveChannel)
+              : null;
 
           this.eventEmitter.emit('refund.completed', {
             refund_id: completedRefund.id,
@@ -2577,6 +2659,8 @@ export class RefundFlowService {
             // adivinarlo desde `refund_method` (que es intención del
             // operador, no el canal final).
             effective_channel: effectiveChannel,
+            // Con billetera y otros medios, cada parte sale de su cuenta.
+            ...(payouts ? { payouts } : {}),
             // QUI-576 (P0-2) — reversa de la retención sufrida por concepto
             // (CR 1355xx). Aditivo: ausente/[] sin retención.
             ...(calculation.withholding_reversal_lines?.length
@@ -4481,12 +4565,13 @@ export class RefundFlowService {
 
   /**
    * QUI-1397 — una tienda sin caja abierta, o que no registra los pagos que no son
-   * efectivo, no deja movimientos. Lo que un pago con billetera ya devolvió se lee
-   * entonces de los abonos: nunca vuelve a la billetera más de lo que se pagó con ella.
+   * efectivo, no deja movimientos. Lo que ya se devolvió se lee entonces de los
+   * abonos a la billetera y de los reembolsos anteriores: nunca vuelve a la billetera
+   * más de lo que se pagó con ella, ni sale otra vez el efectivo ya devuelto.
    */
-  private async countWalletCredits(
+  private async countEarlierRefunds(
     db: Prisma.TransactionClient | StorePrismaService,
-    orderId: number,
+    input: { orderId: number; refundId: number; total: number },
     payments: { id: number; type: string | null; amount: number }[],
     alreadyRefunded: Map<number, number>,
   ): Promise<void> {
@@ -4494,14 +4579,27 @@ export class RefundFlowService {
     if (!wallet.length) return;
     const client = db as Prisma.TransactionClient;
     const refunds = await client.refunds.findMany({
-      where: { order_id: orderId, payment_id: { in: wallet.map((p) => p.id) } },
-      select: { id: true },
+      where: { order_id: input.orderId, payment_id: { in: payments.map((p) => p.id) } },
+      select: {
+        id: true, payment_id: true, state: true, refund_method: true, amount: true,
+        withholding_reversed: true,
+      },
     });
     if (!refunds.length) return;
+    // «Billetera del cliente» sobre otro pago también abona, pero no devuelve este.
+    const walletIds = new Set(wallet.map((p) => p.id));
     const credits = await client.wallet_transactions.findMany({
       where: {
         type: 'credit', state: 'completed', reference_type: 'refund',
-        reference_id: { in: refunds.map((row) => row.id) },
+        reference_id: {
+          in: refunds
+            .filter(
+              (row) =>
+                row.refund_method !== 'store_credit' ||
+                (row.payment_id != null && walletIds.has(row.payment_id)),
+            )
+            .map((row) => row.id),
+        },
       },
       select: { amount: true },
     });
@@ -4512,6 +4610,30 @@ export class RefundFlowService {
       alreadyRefunded.set(
         payment.id,
         Math.max(alreadyRefunded.get(payment.id) ?? 0, fromCents(credited)),
+      );
+    }
+
+    // Lo que devolvieron los anteriores sin dejar rastro por pago salió en el mismo orden.
+    const earlier = refunds
+      .filter((row) => row.id !== input.refundId && row.state === 'completed')
+      .reduce(
+        (sum, row) => sum + toCents(row.amount ?? 0) - toCents(row.withholding_reversed ?? 0),
+        0,
+      );
+    const known = payments.reduce((sum, p) => sum + toCents(alreadyRefunded.get(p.id) ?? 0), 0);
+    const capacity = (p: { id: number; amount: number }) =>
+      Math.max(0, toCents(p.amount) - toCents(alreadyRefunded.get(p.id) ?? 0));
+    const room = payments.reduce((sum, p) => sum + capacity(p), 0) - toCents(input.total);
+    const untraced = Math.min(earlier - known, room);
+    if (untraced <= 0) return;
+    const { tramos } = allocateRefundAcrossPayments(
+      fromCents(untraced),
+      payments.map((p) => ({ payment_id: p.id, type: p.type, capacity: fromCents(capacity(p)) })),
+    );
+    for (const tramo of tramos) {
+      alreadyRefunded.set(
+        tramo.payment_id,
+        fromCents(toCents(alreadyRefunded.get(tramo.payment_id) ?? 0) + toCents(tramo.amount)),
       );
     }
   }
@@ -4550,8 +4672,8 @@ export class RefundFlowService {
             .filter((r) => r.payment_id != null)
             .map((r) => [r.payment_id as number, Number(r._sum.amount ?? 0)]),
         );
-        await this.countWalletCredits(
-          db ?? this.prisma, input.orderId, input.channelPayments, alreadyRefunded,
+        await this.countEarlierRefunds(
+          db ?? this.prisma, input, input.channelPayments, alreadyRefunded,
         );
       } catch (error) {
         this.logger.error(

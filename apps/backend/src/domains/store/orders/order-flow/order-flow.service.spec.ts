@@ -2626,7 +2626,7 @@ describe('OrderFlowService.cancelOrderItem — seam compartido', () => {
         { state: 'succeeded', amount: new Prisma.Decimal(10000.02) },
         { state: 'pending', amount: new Prisma.Decimal(156000) },
       ],
-    }, ORDER_ID);
+    }, ORDER_ID, { orderItemIds: [ITEM_ID] });
 
     expect(txMock.orders.update).toHaveBeenCalledWith({
       where: { id: ORDER_ID },
@@ -2641,7 +2641,7 @@ describe('OrderFlowService.cancelOrderItem — seam compartido', () => {
 
     await service['recalcOrderTotalsAfterItemCancelInTx'](txMock, {
       payments: [{ state: 'captured', amount: new Prisma.Decimal(40000) }],
-    }, ORDER_ID);
+    }, ORDER_ID, { orderItemIds: [ITEM_ID] });
 
     expect(txMock.orders.update).toHaveBeenCalledWith({
       where: { id: ORDER_ID },

@@ -1,4 +1,4 @@
-import { orderNetTotal, refundedStillOwed } from './order-net-total.util';
+import { orderNetTotal, orderSoldTotal, refundedStillOwed } from './order-net-total.util';
 
 describe('orderNetTotal', () => {
   const refund = (amount: number, items: [number, string | null][], state = 'completed'): any => ({
@@ -30,6 +30,31 @@ describe('orderNetTotal', () => {
   it('el envío devuelto se sigue restando', () => {
     // 100 de productos + 10 de envío; devuelve 30 de producto y 3 de envío.
     expect(orderNetTotal(80, [refund(33, [[30, CANCELLED]])])).toBe(77);
+  });
+
+  // Total − Reembolsado = Neto, tal como se ve en «Resumen de pago».
+  const summary = (grandTotal: number, refunds: any[]) => [
+    orderSoldTotal(grandTotal, refunds),
+    -refunds.filter((r) => r.state === 'completed').reduce((sum, r) => sum + r.amount, 0),
+    orderNetTotal(grandTotal, refunds),
+  ];
+
+  it('las tres cifras suman, entregada o no la orden', () => {
+    // Devuelta completa sin entregar: el total guardado quedó en 0.
+    expect(summary(0, [refund(10000, [[10000, CANCELLED]])])).toEqual([10000, -10000, 0]);
+    // Un producto devuelto sin entregar.
+    expect(summary(45000, [refund(23800, [[23800, CANCELLED]])])).toEqual([68800, -23800, 45000]);
+    // Entregada: el total guardado no baja y se ve igual que siempre.
+    expect(summary(68800, [refund(23800, [[23800, null]])])).toEqual([68800, -23800, 45000]);
+    // Con envío devuelto, y con una devolución en trámite que no cuenta.
+    expect(
+      summary(80, [refund(33, [[30, CANCELLED]]), refund(5, [[5, null]], 'pending_approval')]),
+    ).toEqual([110, -33, 77]);
+    // Dinero sin producto que quedó como descuento.
+    expect(
+      summary(80, [{ state: 'completed', amount: 20, order_discount_amount: 20, refund_items: [] }]),
+    ).toEqual([100, -20, 80]);
+    expect(summary(100, [])).toEqual([100, -0, 100]);
   });
 
   it('ignora reembolsos que aún no movieron dinero', () => {

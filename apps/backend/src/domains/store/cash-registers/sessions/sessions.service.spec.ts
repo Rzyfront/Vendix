@@ -2201,6 +2201,57 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
       expect(r.outflows).toEqual([]);
     });
 
+    describe('devolución con saldo a favor', () => {
+      const walletBack = {
+        id: 10, type: 'refund', amount: 9000, payment_method: 'wallet', reference: 'refund:11', order_id: 1, created_at: T(20),
+      };
+
+      it('no aparece sola como salida ni baja el total; el efectivo esperado no cambia', async () => {
+        wire(base, [ord(1, 100000)]);
+        const before = await service.getCloseReport(SESSION_ID);
+        for (const payment_method of ['wallet', 'store_credit']) {
+          wire(base, [ord(1, 100000)]);
+          prismaMock.cash_register_movements.findMany.mockResolvedValue([...movs, { ...walletBack, payment_method }]);
+          const after = await service.getCloseReport(SESSION_ID);
+          expect(after.consolidated).toEqual(before.consolidated);
+          expect(after.outflows).toEqual(before.outflows);
+          expect(after.cash.expected).toBe(before.cash.expected);
+        }
+      });
+
+      it('si el saldo a favor también entró en esa caja, se ven las dos', async () => {
+        wire(base, [ord(1, 100000)]);
+        prismaMock.cash_register_movements.findMany.mockResolvedValue([
+          ...movs, { ...walletBack, id: 11, type: 'sale', reference: null }, walletBack,
+        ]);
+        const report = await service.getCloseReport(SESSION_ID);
+        expect(report.consolidated.rows.find((r) => r.method === 'wallet')).toMatchObject({
+          entered: 9000, exited: 9000, expected: 0,
+        });
+      });
+
+      it('un cierre anterior sigue mostrando lo mismo', async () => {
+        wire({ ...base, status: 'closed', closed_at: T(21), actual_closing_amount: 187000, summary: {} }, [ord(1, 100000)]);
+        prismaMock.cash_register_movements.findMany.mockResolvedValue([...movs, walletBack]);
+        const report = await service.getCloseReport(SESSION_ID);
+        expect(report.consolidated.rows.find((r) => r.method === 'wallet')).toMatchObject({ exited: 9000 });
+      });
+
+      it('cerrar la caja guarda el resumen sin esa salida', async () => {
+        prismaMock.cash_register_sessions.findFirst
+          .mockResolvedValueOnce({ ...OPEN_SESSION })
+          .mockResolvedValueOnce({ ...OPEN_SESSION, status: 'closed' });
+        prismaMock.cash_register_movements.findMany.mockResolvedValue([...movs, walletBack]);
+        prismaMock.orders = { findMany: jest.fn().mockResolvedValue([]) };
+        prismaMock.refunds = { findMany: jest.fn().mockResolvedValue([]) };
+        await service.closeSession(SESSION_ID, { actual_closing_amount: 187000 } as any);
+        const { data } = prismaMock.cash_register_sessions.updateMany.mock.calls[0][0];
+        expect(data.summary.consolidated.rows.map((r: any) => r.method)).not.toContain('wallet');
+        expect(data.summary.outflows).toHaveLength(4);
+        expect(data.expected_closing_amount).toBe(187000);
+      });
+    });
+
     it('sesión cerrada sin snapshot (vieja): calcula en vivo con counted', async () => {
       wire({ ...base, status: 'closed', closed_at: T(21), actual_closing_amount: 186000, expected_closing_amount: 187000, difference: -1000, summary: { by_type: {} } }, [ord(1, 100000)]);
       const r = await service.getCloseReport(SESSION_ID);

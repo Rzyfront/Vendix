@@ -43,6 +43,13 @@ export type OrderEventType =
    * `reason`, `from_remaining_balance`, `to_remaining_balance`,
    * `dispatch_note_id`, `return_dispatch_note_id`, `route_id`, `stop_id`. */
   | 'balance_adjusted'
+  /** Venta a crédito: se canceló un producto y su valor dejó de deberse. `amount` =
+   * lo que bajó la deuda. Payload: `order_item_ids`, `from_remaining_balance`,
+   * `to_remaining_balance` y lo que sale de la contabilidad (`sale_amount`,
+   * `tip_amount`, `tax_amount`, `tax_breakdown`; `closes_sale`: la orden quedó en
+   * cero y sale todo lo que quede de la venta). No es una condonación: el
+   * total de la orden ya bajó, así que no se resta de él. */
+  | 'credit_debt_reduced'
   | 'customer_changed'
   /** QUI-1284: corrección del vendedor de la orden. Payload: `from_user_id`,
    * `from_label`, `to_user_id`, `to_label` (nombres congelados). */

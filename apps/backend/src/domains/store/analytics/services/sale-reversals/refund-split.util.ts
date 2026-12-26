@@ -79,13 +79,13 @@ export function splitRefund(
   const ownOther = own.filter((m) => !m.in_cash);
 
   // Cancelling a credit sale leaves one refund per Cartera collection, whole and
-  // by the method it was received with. Giving back its cash writes no movement.
-  if (refund.ar_payment_id != null && !own.length) {
+  // by the method it was received with. Without a movement its cash left unrecorded.
+  if (refund.ar_payment_id != null && (!own.length || refund.payment_is_cash)) {
     const inCash = refund.payment_is_cash ? money / 100 : 0;
     return {
       other: refund.payment_is_cash ? 0 : money / 100,
       cash: inCash,
-      unrecorded: inCash,
+      unrecorded: own.length ? 0 : inCash,
       paid_by: names([refund.payment_method]),
     };
   }

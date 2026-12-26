@@ -148,6 +148,8 @@ export interface SaleContext {
   created_at: Date;
   state: string;
   grand_total: number;
+  /** The total before refunds took products or discounts out of it. */
+  sold_total: number;
   customer_name: string | null;
   seller: ReversalPerson;
   collector: ReversalPerson | null;

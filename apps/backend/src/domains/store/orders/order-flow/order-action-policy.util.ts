@@ -164,9 +164,9 @@ function hasSettledPayment(order: { payments?: ReadonlyArray<{ state: string }> 
 
 /**
  * QUI-1210 — credit sale (`payment_form === '2'`) that already received an
- * abono. Cancelling a line recalculates the order total, but the balance, the
- * installments and the receivable of a credit belong to the payment plan and
- * do not follow it: the customer would keep owing the cancelled line.
+ * abono. Without one, cancelling a line also lowers the balance, the
+ * installments and the receivable (`lowerCreditDebtInTx`). With one it is
+ * rejected: the money already received has to be returned first.
  *
  * An abono taken in Cuentas por Cobrar leaves no `payments` row, only
  * `orders.total_paid` (QUI-979), so both facts count.

@@ -701,6 +701,55 @@ describe('RefundFlowService — order_events (plan order-truth-and-invoice-tz)',
       });
     });
 
+    describe('abono de Cartera devuelto al cancelar', () => {
+      const credit = { ...order, payment_form: '2' };
+      const abonoOf = (method: string) => {
+        const result = resultOf(391, 0, method);
+        result.refund.payment_id = null;
+        result.leg = { ...result.leg, payment_id: null, ar_payment_id: 31 };
+        return result;
+      };
+      const wire = (received: { user_id: number } | null, notice: any = { status: 'recorded', session_id: 88 }) => {
+        mockPrisma.cash_register_movements.findFirst.mockReset().mockImplementation(async ({ where }: any) =>
+          where.type === 'cash_in' && where.source_type === 'ar_payment' && where.source_id === 31 ? received : null);
+        (service as any).settingsService.getSettings = jest.fn(async () => ({ pos: { cash_register: { enabled: true } } }));
+        const durable = jest.fn(async () => notice);
+        (mockMovements as any).recordRefundCashMovementDurable = durable;
+        return durable;
+      };
+
+      it('en efectivo: sale una vez de la caja, como las demás devoluciones en efectivo', async () => {
+        const durable = wire({ user_id: 3 });
+        await service.completeCancellationNonCashRefunds(credit, [abonoOf('cash')]);
+        expect(durable).toHaveBeenCalledTimes(1);
+        expect(durable).toHaveBeenCalledWith(expect.objectContaining({
+          user_id: 7, refund_id: 391, order_id: ORDER_ID, payment_id: null, amount: 60000, channel: 'cash',
+        }));
+
+        // El cierre repetido no reclama la devolución: no vuelve a salir.
+        mockPrisma.refunds.updateMany.mockResolvedValue({ count: 0 });
+        await service.completeCancellationNonCashRefunds(credit, [abonoOf('cash')]);
+        expect(durable).toHaveBeenCalledTimes(1);
+      });
+
+      it('sin caja abierta: queda en cola y con la constancia de siempre', async () => {
+        wire({ user_id: 3 }, { status: 'pending', failure_id: 5, reason: 'no_open_session' });
+        await service.completeCancellationNonCashRefunds(credit, [abonoOf('cash')]);
+        expect(mockPrisma.audit_logs.create).toHaveBeenCalledWith({
+          data: expect.objectContaining({ metadata: expect.objectContaining({ cause: 'cash_out_queued', refund_id: 391 }) }),
+        });
+      });
+
+      it('un abono que no fue en efectivo, o que nunca entró a una caja, no saca nada', async () => {
+        let durable = wire({ user_id: 3 });
+        await service.completeCancellationNonCashRefunds(credit, [abonoOf('bank_transfer')]);
+        expect(durable).not.toHaveBeenCalled();
+        durable = wire(null);
+        await service.completeCancellationNonCashRefunds(credit, [abonoOf('cash')]);
+        expect(durable).not.toHaveBeenCalled();
+      });
+    });
+
     describe('contado sin ítems activos (QUI-1311)', () => {
       const legOf = (amount: number, unbooked = 0) => {
         const result = resultOf(383, 802, 'wompi');

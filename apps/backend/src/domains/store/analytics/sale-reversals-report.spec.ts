@@ -70,6 +70,7 @@ const sale = (id: number, extra: Record<string, unknown> = {}) => ({
 const ANSWERS: Array<[RegExp, unknown[]]> = [
   // First: it also mentions the refunds.
   [/AS origin/, []],
+  [/AS refunded_out/, [sale(1), sale(2, { state: 'cancelled' }), sale(3), sale(4)]],
   [/AS given_back/, []], // what earlier cancellations gave back (QUI-1378)
   [/AS queued_at/, []], // cash waiting for an open cash register (QUI-1378)
   [/AS recorded/, []], // cancelled cash that never was in a cash register (QUI-1378)
@@ -173,7 +174,6 @@ const ANSWERS: Array<[RegExp, unknown[]]> = [
     refund_id: 41, order_item_id: 4, product_id: 5, product_name: 'Jugo', quantity: 2,
     refund_amount: '11900', tax_amount: '1900', inventory_action: 'restock', delivered_at: null, fired: false,
   }]],
-  [/o\.order_number/, [sale(1), sale(2, { state: 'cancelled' }), sale(3), sale(4)]],
   // QUI-1378 — cash session: the sessions of the day and what ties each order to one.
   [/s\.opened_by/, []],
   [/cash_register_movements/, []],
@@ -241,6 +241,17 @@ describe('QUI-1349 · «Devoluciones y cancelaciones»', () => {
       food: 'lost',
       cost: 3500, // ingredients of the recipe, not the 4.000 saved in the sale
     });
+  });
+
+  it('«Total de la orden» incluye lo devuelto que ya había salido de él, y suma con lo reembolsado', async () => {
+    // Un producto de 23.800 devuelto sin entregar: el total guardado quedó en 45.000.
+    await answering('AS refunded_out', [sale(4, { grand_total: '45000', refunded_out: '23800' })], async () => {
+      const { data } = await service.getList({ ...period, view: 'refunds' } as never);
+      expect(data[0]).toMatchObject({ order_total: 68800 });
+    });
+    const sql = queries.find((q) => /AS refunded_out/.test(q.text))!.text.replace(/\s+/g, ' ');
+    expect(sql).toContain("r.state = 'completed'");
+    expect(sql).toContain('roi.cancelled_at IS NOT NULL');
   });
 
   it('una orden cancelada suma su total, y sin historia dice «Sin registro»', async () => {

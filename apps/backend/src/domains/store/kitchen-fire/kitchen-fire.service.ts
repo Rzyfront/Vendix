@@ -105,7 +105,8 @@ export interface KitchenOrderSyncPort {
       wasPending: boolean;
       readyOrderItemIds?: number[];
     },
-  ): Promise<void>;
+    /** Lo que se ejecuta después del commit, si hay algo. */
+  ): Promise<(() => void) | void>;
 }
 
 /** Historical delivered_* values are read-only aliases of the canonical decisions. */
@@ -5514,7 +5515,7 @@ export class KitchenFireService {
           const readyOrderItemIds = liveLines
             .map((l: { id: number }) => l.id)
             .filter((id: number) => readyIds.has(id));
-          await orderSync!.cancelItemsFromKitchenInTx(tx, {
+          const afterCancel = await orderSync!.cancelItemsFromKitchenInTx(tx, {
             orderId: ticket.order_id,
             orderItemIds: liveLines.map((l: { id: number }) => l.id),
             disposition,
@@ -5523,6 +5524,7 @@ export class KitchenFireService {
             wasPending: ticket.status === 'pending',
             ...(readyOrderItemIds.length > 0 && { readyOrderItemIds }),
           });
+          if (afterCancel) afterCommit.push(afterCancel);
         }
       }
     }, { timeout: 20_000, maxWait: 5_000 });
