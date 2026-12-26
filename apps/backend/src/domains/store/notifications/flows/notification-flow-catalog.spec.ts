@@ -107,7 +107,6 @@ const EMAIL_SENDERS_OUTSIDE_FLOWS: Record<string, string> = {
   'jobs/email-notifications.processor.ts': 'Vendix subscription billing mail to the organization address (D80)',
   'jobs/payment-confirmed-email.job.ts': 'Vendix subscription payment receipt to the organization address (D80)',
   'common/incidents/platform-incident.service.ts': 'platform (Vendix) incident alert, not a store notice',
-  'email/email.controller.ts': 'account emails (verification, password reset, welcome, onboarding)',
   'messaging/providers/ses-email.provider.ts': 'low-level transport; its callers ask their flow',
 };
 

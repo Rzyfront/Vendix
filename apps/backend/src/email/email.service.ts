@@ -5,7 +5,6 @@ import {
   EmailProvider,
   EmailResult,
   EmailConfig,
-  EmailConfigSummary,
   EmailAttachment,
   EmailSendOptions,
   OutboundEmailLogContext,
@@ -217,21 +216,6 @@ export class EmailService implements OnModuleInit {
     }
   }
 
-  // Método para cambiar proveedor en tiempo de ejecución (útil para testing)
-  switchProvider(
-    newProvider: 'resend' | 'sendgrid' | 'console',
-    apiKey?: string,
-  ) {
-    this.logger.log(`Switching email provider to: ${newProvider}`);
-
-    if (apiKey) {
-      this.config.apiKey = apiKey;
-    }
-
-    this.config.provider = newProvider;
-    this.initializeProvider();
-  }
-
   // Métodos principales del servicio
   /**
    * `options.outbound_log` records the email in the store inbox (QUI-1198);
@@ -414,15 +398,6 @@ export class EmailService implements OnModuleInit {
     );
   }
 
-  async sendOnboardingEmail(
-    to: string,
-    username: string,
-    step: string,
-  ): Promise<EmailResult> {
-    this.logger.log(`Sending onboarding email to ${to} for step: ${step}`);
-    return this.provider.sendOnboardingEmail(to, username, step);
-  }
-
   async sendInvitationEmail(
     to: string,
     token: string,
@@ -579,20 +554,6 @@ export class EmailService implements OnModuleInit {
   }
 
   // Métodos de utilidad
-  /** Resumen para mostrar, campo por campo: uno nuevo no sale hasta sumarlo aquí. */
-  getConfig(): EmailConfigSummary {
-    const { provider, apiKey, domain, fromEmail, fromName, smtp } = this.config;
-    return {
-      provider,
-      apiKey: apiKey ? '***HIDDEN***' : undefined,
-      domain,
-      fromEmail,
-      fromName,
-      smtp: smtp && { host: smtp.host, port: smtp.port, secure: smtp.secure },
-      sesConfigurationSet: this.config.sesConfigurationSet,
-    };
-  }
-
   getProviderName(): string {
     return this.config.provider;
   }
@@ -603,30 +564,6 @@ export class EmailService implements OnModuleInit {
     }
 
     return !!(this.config.apiKey && this.config.fromEmail);
-  }
-
-  // Método para testing
-  async testConnection(): Promise<{ success: boolean; message: string }> {
-    try {
-      const testResult = await this.sendEmail(
-        this.config.fromEmail,
-        'Test Email - Connection Check',
-        '<h1>Test Email</h1><p>This is a test email to verify the email service configuration.</p>',
-        'Test Email - This is a test email to verify the email service configuration.',
-      );
-
-      return {
-        success: testResult.success,
-        message: testResult.success
-          ? `Email service is working correctly with ${this.config.provider}`
-          : `Email service test failed: ${testResult.error}`,
-      };
-    } catch (error) {
-      return {
-        success: false,
-        message: `Email service test error: ${error.message}`,
-      };
-    }
   }
 }
 
