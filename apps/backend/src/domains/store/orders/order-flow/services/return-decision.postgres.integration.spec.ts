@@ -749,6 +749,24 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
       expect((await options()).sold_serials.map((serial) => serial.id).sort()).toEqual([d, ...next].sort());
     });
 
+    for (const decision of ['refund', 'store_credit'] as const) {
+      it(`${decision}: una ya volvió y la otra no va a volver: sale todo junto y nada entra a bodega`, async () => {
+        const shop = await openShop();
+        const product = await addProduct(shop);
+        const sale = await sell(shop, [{ product_id: product, quantity: 2 }]);
+        await decide(sale, [line(sale.items[0], 'customer_assumes', 'restock')]);
+        const before = await onHand(shop, product);
+        const all = [line(sale.items[0], decision, 'no_return', { quantity: 2 })];
+        const { refunds } = await decide(sale, all, { money: cash });
+        expect(refunds.map((row) => Number(row.amount))).toEqual([2000]);
+        expect(await onHand(shop, product)).toBe(before);
+        // No queda ninguna por devolver que pueda entrar otra vez.
+        expect(await codeOf(decide(sale, [line(sale.items[0], 'refund', 'restock')], { money: cash })))
+          .not.toBe('sin error');
+        expect(await onHand(shop, product)).toBe(before);
+      });
+    }
+
     it('para devolver todo en un solo reembolso, primero se registra que la otra volvió', async () => {
       const shop = await openShop();
       const product = await addProduct(shop);

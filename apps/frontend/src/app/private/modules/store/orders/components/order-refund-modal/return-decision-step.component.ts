@@ -171,6 +171,10 @@ const OPTION =
                       <span class="block mt-1" data-testid="return-split-card">
                         Para devolver todo a la tarjeta: sigue con {{ parts.now }}, elige «El cliente lo asume»
                         y di qué pasa con lo que vuelve. Después devuelve el dinero de todo junto.
+                      </span>
+                    }
+                    @if (isMoney(item)) {
+                      <span class="block mt-1">
                         Si lo que falta no va a volver, dilo aquí y devuelve todo de una vez.
                       </span>
                     }
@@ -185,7 +189,7 @@ const OPTION =
                     data-testid="return-split-now"
                     (clicked)="keepNow(group, item, parts)"
                   >Seguir con {{ parts.now }}</app-button>
-                  @if (isCardRefund() && item.decision === 'refund' && !item.isPart) {
+                  @if (isMoney(item) && !item.isPart) {
                     <app-button
                       variant="ghost"
                       size="sm"

@@ -105,6 +105,16 @@ describe('resolve_return (QUI-1402)', () => {
     expect(assumed).not.toContain('no_return');
   });
 
+  it('antes de devolver el dinero avisa que una parte ya está en la tienda, y solo entonces', async () => {
+    const hint = async (line: object) =>
+      (await returnChoices(build(line).returns as never, 3))!.por_renglon[0].aviso;
+    const mixed = await hint({ returnable: 1, held: 1 });
+    expect(mixed).toContain('1 unidad ya en la tienda y 1 por volver');
+    expect(mixed).toContain('Pregunta si lo que falta va a volver');
+    expect(await hint({})).toBeUndefined();
+    expect(await hint({ returnable: 0, held: 0 })).toBeUndefined();
+  });
+
   it('el rechazo de lo que ya volvió dice qué hacer si otras faltan por volver', () => {
     const { message } = describeToolError(new VendixHttpException(ErrorCodes.RET_DECISION_ALREADY_BACK_001));
     expect(message).toContain('haz dos devoluciones');

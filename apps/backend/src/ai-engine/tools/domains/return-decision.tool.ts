@@ -53,6 +53,9 @@ export async function returnChoices(returns: ReturnDecisionService | undefined, 
         por_decidir: line.available,
         se_puede_reponer_o_asumir: line.is_delivered ? line.decidable : 0,
         pueden_volver_a_la_tienda: line.returnable,
+        ...(line.returnable > 0 && line.returnable < line.available && {
+          aviso: `${units(line.available - line.returnable)} ya en la tienda y ${line.returnable} por volver. Pregunta si lo que falta va a volver. Si vuelve, al devolver el dinero haz dos devoluciones: primero ${line.returnable} con lo que pase con el producto y después las demás con no_return. Usa no_return para todas juntas solo si la persona dice que lo que falta no va a volver.`,
+        }),
         ...(line.held !== line.returnable && { pueden_volver_sin_devolver_dinero: line.held }),
         ...(line.replaceable !== null && { existencias_para_reponer: line.replaceable }),
         ...(line.is_serialized && {

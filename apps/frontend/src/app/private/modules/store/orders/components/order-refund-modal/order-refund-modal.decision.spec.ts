@@ -675,11 +675,35 @@ describe('OrderRefundModalComponent — ¿Qué hacemos con esta devolución? (QU
       expect(find('return-split')).not.toBeNull();
     });
 
-    it('con otro medio de pago no ofrece «Lo que falta no va a volver»', async () => {
+    for (const choice of ['refund', 'store_credit'] as const) {
+      it(`«${choice}» sin tarjeta: si lo que falta no va a volver, sale todo junto y nada entra a bodega`, async () => {
+        const modal = await reach([mixed()]);
+        await tap(`return-choice-${choice}`);
+        if (choice === 'refund') await tap('return-whole');
+        expect(text('return-split')).toContain('Si lo que falta no va a volver, dilo aquí');
+        expect(modal.canAdvance()).withContext('hay que decirlo').toBeFalse();
+        await tap('return-split-lost');
+        expect(find('return-split')).toBeNull();
+        expect(text('return-lost')).toContain('1 ya está en la tienda y 1 no va a volver');
+        expect(find('return-product-restock')!.disabled).toBeTrue();
+        expect(find('return-product-write_off')!.disabled).toBeTrue();
+        expect(modal.canAdvance()).toBeTrue();
+        expect(modal['buildDecision']().lines).toEqual([
+          jasmine.objectContaining({ quantity: 2, decision: choice, inventory_action: 'no_return' }),
+        ]);
+        await tap('return-lost-undo');
+        expect(find('return-split')).not.toBeNull();
+        expect(modal.canAdvance()).toBeFalse();
+      });
+    }
+
+    it('si no sale todo el dinero, no ofrece «Lo que falta no va a volver»', async () => {
       await reach([mixed()]);
-      await tap('return-choice-refund');
-      await tap('return-whole');
-      expect(find('return-split-lost')).toBeNull();
+      for (const choice of ['replace', 'customer_assumes']) {
+        await tap(`return-choice-${choice}`);
+        expect(find('return-split')).not.toBeNull();
+        expect(find('return-split-lost')).withContext(choice).toBeNull();
+      }
     });
 
     it('reponer varios con uno repartido lleva a decidir por producto, también si se baja la cantidad', async () => {

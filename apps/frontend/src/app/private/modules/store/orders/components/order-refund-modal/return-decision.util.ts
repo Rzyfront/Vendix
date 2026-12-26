@@ -100,7 +100,7 @@ function partsOf(item: ReturnItemState): ReturnSplit | null {
 
 /** Lo que falta no va a volver: «no vuelve» sirve para todas. Con otra cantidad hay que decirlo otra vez. */
 export function lostSplitOf(item: ReturnItemState): ReturnSplit | null {
-  if (item.decision !== 'refund' || item.isPart) return null;
+  if ((item.decision !== 'refund' && item.decision !== 'store_credit') || item.isPart) return null;
   const parts = partsOf(item);
   return parts?.missing === item.lostUnits ? parts : null;
 }
