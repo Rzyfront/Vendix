@@ -2545,9 +2545,13 @@ export class PosComponent {
 
   private waitingForPrices = false;
 
-  /** Una caja recién leída o una lista de precios que aún no tiene su precio. */
+  /** Una caja recién leída, una lista de precios o un cupón que aún no tiene su valor. */
   private pricesInFlight(): boolean {
-    return this.cartService.loading() || this.cartService.applyingTier();
+    return (
+      this.cartService.loading() ||
+      this.cartService.applyingTier() ||
+      this.cartService.couponChecking()
+    );
   }
 
   /** `false` si mientras tanto se rechazó algo: el cajero lo revisa antes de seguir. */
@@ -3259,6 +3263,9 @@ export class PosComponent {
     if (this.replacedSaleUnread() && this.saleReplacement.blocksUnread(this.cartService.cartState())) {
       return;
     }
+
+    // Sin el descuento de esta venta no se abre el cobro: mostraría un total viejo.
+    if (this.cartService.couponBlocksCharge()) return;
 
     // Fase 5·B3: el checkout pasa por el SHELL con stepper — único checkout del POS.
     // mode='create-payment' so the shell skips Actualizar and shows only the Cobro CTA.

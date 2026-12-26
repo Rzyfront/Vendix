@@ -3,6 +3,27 @@ import { HttpClient } from '@angular/common/http';
 import { Observable, share } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
 
+/** Venta sobre la que se calcula un código, con los mismos valores que usará el cobro. */
+export interface DiscountCodeRequest {
+  code: string;
+  cart_subtotal: number;
+  customer_id?: number;
+  product_ids: number[];
+  category_ids: number[];
+  /** Orden guardada que se edita: su propio uso del cupón no cuenta. */
+  order_id?: number;
+  items: Array<{
+    product_id: number;
+    category_ids: number[];
+    line_total: number;
+    /** Si el código es de una promoción, el motor necesita cantidad, precio y caja. */
+    quantity: number;
+    unit_price: number;
+    applied_price_tier_id?: number;
+    stock_units_consumed?: number;
+  }>;
+}
+
 @Injectable({
   providedIn: 'root',
 })
@@ -176,29 +197,12 @@ export class PosApiService {
       .pipe(share()));
   }
 
-  validateCoupon(
-    code: string,
-    cartSubtotal?: number,
-    customerId?: number,
-    productIds?: number[],
-    categoryIds?: number[],
-    items?: Array<{
-      product_id?: number;
-      category_ids?: number[];
-      line_total: number;
-      quantity?: number;
-      unit_price?: number;
-    }>,
-  ): Observable<any> {
-    // Casilla única: valida un cupón o, si no hay cupón con ese código, una
-    // promoción con ese código (mismo permiso y mismo cuerpo que cupones).
-    return this.http.post(`${this.apiUrl}/store/promotions/discount-code/validate`, {
-      code,
-      cart_subtotal: cartSubtotal,
-      customer_id: customerId,
-      product_ids: productIds,
-      category_ids: categoryIds,
-      items,
-    });
+  /**
+   * Casilla única: valida un cupón o, si no hay cupón con ese código, una
+   * promoción con ese código (mismo permiso y mismo cuerpo que cupones). No
+   * consume usos.
+   */
+  validateCoupon(request: DiscountCodeRequest): Observable<any> {
+    return this.http.post(`${this.apiUrl}/store/promotions/discount-code/validate`, request);
   }
 }

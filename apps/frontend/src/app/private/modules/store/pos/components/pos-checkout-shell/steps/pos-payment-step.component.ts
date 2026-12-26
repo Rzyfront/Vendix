@@ -1317,6 +1317,8 @@ export class PosPaymentStepComponent implements OnInit {
   onCollectorSubmit(submit: PaymentSubmit, partialConfirmed = false): void {
     if (this.processing()) return;
     if (!this.cartState()) return;
+    // El cupón se está recalculando: el total de la pantalla todavía es el de antes.
+    if (this.cartService.couponBlocksCharge()) return;
     if (!this.sellerCode.ready()) {
       void this.confirmSellerCode();
       return;

@@ -14,8 +14,8 @@ import {
 } from '../utils/plan-pax.util';
 import { Component, input, output, inject, DestroyRef, computed, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { Observable, of, timer } from 'rxjs';
-import { map, distinctUntilChanged, skip, switchMap, catchError } from 'rxjs/operators';
+import { Observable, Subscription, of, timer } from 'rxjs';
+import { map, distinctUntilChanged, skip, switchMap, catchError, finalize } from 'rxjs/operators';
 import { toSignal, toObservable, takeUntilDestroyed} from '@angular/core/rxjs-interop';
 import {
   PosCartService,
@@ -866,8 +866,10 @@ protected cartService = inject(PosCartService);
    * the existing loosely-typed promotions payload.
    */
   readonly activePromotions = signal<any[]>([]);
-  couponCode = '';
-  couponLoading = false;
+  readonly couponCode = signal('');
+  readonly couponLoading = signal(false);
+  readonly couponChecking = this.cartService.couponChecking;
+  private couponRequest?: Subscription;
 
   /**
    * Best-effort "faltan N und para el siguiente tramo" hints for auto-apply
@@ -2100,90 +2102,24 @@ protected cartService = inject(PosCartService);
   }
 
   applyCoupon(): void {
-    const code = this.couponCode?.trim().toUpperCase();
-    if (!code) return;
+    const code = this.couponCode().trim().toUpperCase();
+    if (!code || this.couponLoading()) return;
 
-    const currentState = this.cartService.getCurrentState();
-    const subtotal = this.cartService.couponBase();
-    const customerId = currentState.customer?.id;
-    const productIds = currentState.items
-      .filter((item) => item.itemType !== 'custom')
-      .map((item) => parseInt(item.product.id))
-      .filter((id) => Number.isFinite(id));
-    const categoryIds = Array.from(
-      new Set(
-        currentState.items.flatMap((item) => {
-          const product = item.product as any;
-          const ids = Array.isArray(product.category_ids)
-            ? product.category_ids
-            : product.category_id
-              ? [product.category_id]
-              : [];
-          return ids
-            .map((id: string | number) => Number(id))
-            .filter((id: number) => Number.isFinite(id));
-        }),
-      ),
-    );
-    const couponItems = currentState.items
-      .filter((item) => item.itemType !== 'custom')
-      .map((item) => {
-        const product = item.product as any;
-        const itemCategoryIds = Array.isArray(product.category_ids)
-          ? product.category_ids
-          : product.category_id
-            ? [product.category_id]
-            : [];
-
-        return {
-          product_id: Number(item.product.id),
-          category_ids: itemCategoryIds
-            .map((id: string | number) => Number(id))
-            .filter((id: number) => Number.isFinite(id)),
-          line_total: Number(item.totalPrice || 0),
-          // Si el código resulta ser una promoción, el motor necesita
-          // cantidad y precio unitario (escalas por cantidad).
-          quantity: Number(item.quantity || 0),
-          unit_price: Number(item.finalPrice ?? 0),
-        };
-      })
-      .filter((item) => Number.isFinite(item.product_id));
-
-    this.couponLoading = true;
-    this.posApiService
-      .validateCoupon(code, subtotal, customerId, productIds, categoryIds, couponItems)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+    this.couponLoading.set(true);
+    this.couponRequest = this.cartService
+      .applyCode(code)
+      .pipe(
+        finalize(() => this.couponLoading.set(false)),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
-        next: (response) => {
-          const validation = response?.data || response;
-          if (validation?.valid) {
-            this.cartService
-              .applyCouponDiscount(validation)
-              .pipe(takeUntilDestroyed(this.destroyRef))
-              .subscribe({
-                next: () => {
-                  this.toastService.success(`Código "${code}" aplicado`);
-                  this.couponCode = '';
-                  this.couponLoading = false;
-                  this.closeCouponModal();
-                },
-                error: (error) => {
-                  this.toastService.error(
-                    error.message || 'Error al aplicar cupón',
-                  );
-                  this.couponLoading = false;
-                } });
-          } else {
-            this.toastService.error(validation?.message || 'Cupón no válido');
-            this.couponLoading = false;
-          }
+        next: () => {
+          this.toastService.success(`Código "${code}" aplicado`);
+          this.couponCode.set('');
+          this.closeCouponModal();
         },
-        error: (error) => {
-          this.toastService.error(
-            error?.error?.message || 'Cupón no válido o expirado',
-          );
-          this.couponLoading = false;
-        } });
+        error: (error: Error) => this.toastService.error(error.message),
+      });
   }
 
   removeCoupon(): void {
@@ -2201,11 +2137,13 @@ protected cartService = inject(PosCartService);
   }
 
   openCouponModal(): void {
-    this.couponCode = '';
+    this.couponCode.set('');
     this.isCouponModalOpen.set(true);
   }
 
+  /** Cerrar mientras se valida cancela: el código no se pone después. */
   closeCouponModal(): void {
+    this.couponRequest?.unsubscribe();
     this.isCouponModalOpen.set(false);
   }
 

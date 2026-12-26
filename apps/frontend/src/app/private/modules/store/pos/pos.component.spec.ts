@@ -350,6 +350,8 @@ describe('POS con tarjetas — el precio de la caja recién leída', () => {
       loading: signal(false),
       applyingTier: signal(true),
       rejected: 0,
+      couponChecking: signal(false),
+      couponBlocksCharge: () => cartService.couponChecking(),
       rejectedSaveCount: () => cartService.rejected,
     };
     Object.assign(component, {
@@ -406,6 +408,18 @@ describe('POS con tarjetas — el precio de la caja recién leída', () => {
     expect(component.showCheckoutModal()).toBeFalse();
     // El siguiente toque cobra normal.
     component.onCheckout();
+    expect(component.showCheckoutModal()).toBeTrue();
+  });
+
+  it('V12: mientras se recalcula el cupón el cobro espera, y abre con el descuento nuevo', async () => {
+    const { component, cartService } = card();
+    cartService.applyingTier.set(false);
+    cartService.couponChecking.set(true);
+    component.onCheckout();
+    await wait();
+    expect(component.showCheckoutModal()).toBeFalse();
+    cartService.couponChecking.set(false);
+    await wait();
     expect(component.showCheckoutModal()).toBeTrue();
   });
 

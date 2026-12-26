@@ -14,6 +14,7 @@ describe('PosPaymentStepComponent — cobro de una sola sección (S9: un toque e
       triggerSubmit: jasmine.createSpy('triggerSubmit'),
     };
     const step = Object.assign(Object.create(PosPaymentStepComponent.prototype), {
+      cartService: { couponBlocksCharge: () => false },
       sellerCode: { ready: () => true, payload: () => ({}) },
       collector: () => collector,
     });
@@ -84,6 +85,7 @@ describe('PosPaymentStepComponent — S7 abono (confirmación y envío)', () => 
     const completed = jasmine.createSpy('completed');
     const step: any = {
       cartState: () => ({ summary: { total: 1000 }, customer: null, items: [] }),
+      cartService: { couponBlocksCharge: () => false },
       sellerCode: { ready: () => true, payload: () => ({}) },
       settingsFacade: { tipPolicy: () => ({ manualEnabled: false, suggested: null }), pos: () => null },
       authFacade: { isRestaurant: () => false },
@@ -226,6 +228,17 @@ describe('PosPaymentStepComponent — S7 abono (confirmación y envío)', () => 
     });
   });
 
+  it('V12: con el cupón recalculándose no cobra; con el descuento al día sí', () => {
+    let blocked = true;
+    const { step, charge } = makeStep({ cartService: { couponBlocksCharge: () => blocked } });
+    const sale = { mode: 'contado', method: { id: '1', type: 'cash' } } as any;
+    PosPaymentStepComponent.prototype.onCollectorSubmit.call(step, sale);
+    expect(charge).not.toHaveBeenCalled();
+    blocked = false;
+    PosPaymentStepComponent.prototype.onCollectorSubmit.call(step, sale);
+    expect(charge).toHaveBeenCalledTimes(1);
+  });
+
   it('a normal exact-total sale charges directly with no abono flag', () => {
     const { step, charge } = makeStep();
     PosPaymentStepComponent.prototype.onCollectorSubmit.call(step, {
@@ -289,6 +302,7 @@ describe('PosPaymentStepComponent — B.5 cleaning warning', () => {
         previous_table_status: scenario.status,
       }));
       const step = {
+        cartService: { couponBlocksCharge: () => false },
         sellerCode: { ready: () => true, payload: () => ({}) },
         cartState: () => ({ summary: { total: 1000 }, customer: null }),
         authFacade: { isRestaurant: () => false },
@@ -343,6 +357,7 @@ describe('PosPaymentStepComponent — E.1 serial capture before immediate charge
       success: true, order: { id: 88, payment_status: 'succeeded' },
     }));
     const step = Object.assign(Object.create(PosPaymentStepComponent.prototype), {
+      cartService: { couponBlocksCharge: () => false },
       sellerCode: { ready: () => true, payload: () => ({}) },
       cartState: () => ({ items: [item], customer: { id: 1 }, summary: { total: 100 } }),
       autoExecute: () => true, checkoutIntent: () => 'pickup', fulfillment: () => 'entrega',
@@ -443,6 +458,7 @@ describe('PosPaymentStepComponent — tip contract', () => {
       success: true, order: { id: 42 }, payment: { id: 77, state: 'succeeded' },
     }));
     const step = Object.assign(Object.create(PosPaymentStepComponent.prototype), {
+      cartService: { couponBlocksCharge: () => false },
       sellerCode: { ready: () => true, payload: () => ({}) },
       cartState: () => ({ items: [], customer: null, summary: { total: 1000 } }),
       cartWithConfirmedSerials: () => ({ items: [], customer: null, summary: { total: 1000 } }),
@@ -544,6 +560,7 @@ describe('PosPaymentStepComponent — cod-auto-invoicing S3 contra entrega → c
       switchToFreeCredit: jasmine.createSpy('switchToFreeCredit').and.returnValue(opts.switched ?? true),
     };
     const step = Object.assign(Object.create(PosPaymentStepComponent.prototype), {
+      cartService: { couponBlocksCharge: () => false },
       sellerCode: { ready: () => true, payload: () => ({}) },
       collector: () => collector,
       settingsFacade: {
@@ -594,6 +611,7 @@ describe('PosPaymentStepComponent — código de vendedor (QUI-1284)', () => {
     const step = Object.assign(Object.create(PosPaymentStepComponent.prototype), {
       processing: () => false,
       cartState: () => ({ items: [], summary: {} }),
+      cartService: { couponBlocksCharge: () => false },
       sellerCode: {
         ready: () => false,
         confirm: () => Promise.resolve(confirmed),

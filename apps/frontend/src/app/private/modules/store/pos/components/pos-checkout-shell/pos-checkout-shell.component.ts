@@ -1853,7 +1853,9 @@ export class PosCheckoutShellComponent {
     let label = cta?.label ?? this.confirmLabel();
     if (this.scheduledActive() && cta?.kind === 'pay') label = 'Programar pedido';
     if (this.effectiveIntent() === 'delivery' && !cta) label = this.confirmLabel();
-    const hint = this.shippingResolving()
+    const hint = this.cartService.couponChecking()
+      ? 'Recalculando el descuento…'
+      : this.shippingResolving()
       ? 'Calculando envío…'
       : this.shippingBlocksCharge() ? 'Define el envío para cobrar' : cta?.hint ?? null;
     return { kind: 'submit', label, disabled: this.confirmDisabled(), hint };
@@ -2005,7 +2007,7 @@ export class PosCheckoutShellComponent {
     !this.shippingStep()?.buildShippingContext(),
   );
   readonly confirmDisabled = computed<boolean>(() => {
-    if (this.footerProcessing()) return true;
+    if (this.footerProcessing() || this.cartService.couponChecking()) return true;
 
     // CP-POS-MODAL-SCOPE-001 / Phase A.4 — `create-draft` does not mount the
     // Cobro step (no paymentStep instance exists). The Guardar CTA must gate

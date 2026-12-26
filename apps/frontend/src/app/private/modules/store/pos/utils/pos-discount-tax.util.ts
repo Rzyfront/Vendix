@@ -107,16 +107,13 @@ function toDiscountLine(item: CartItem): DiscountLine {
  * el servidor, que usa el precio que le manda la caja (`mapCartItemsForPos`).
  */
 function promotionLineWeight(item: CartItem): number {
-  const price =
-    item.isPriceOverridden === true || item.itemType === 'custom'
-      ? item.finalPrice
-      : item.unitPrice - (item.option_delta ?? 0);
+  const price = chargedUnitPrice(item);
   const quantity = Number(item.quantity) || 0;
   const byPresentation =
     item.applied_price_tier_id != null ||
     (!isLegacyWeightLine(item) && resolveStockUnitsConsumed(item) != null);
   const scale = byPresentation ? 1 : resolvePriceUnitQuantity(item.price_unit_quantity);
-  return Math.max(0, round2(price) * (quantity / scale));
+  return Math.max(0, price * (quantity / scale));
 }
 
 function itemCategoryIds(item: CartItem): number[] {
@@ -372,6 +369,20 @@ export function cartGrossTotal(items: ReadonlyArray<CartItem>): number {
   return round2(sum(items.map((item) => toDiscountLine(item).gross)));
 }
 
+/** Lo que vale una línea con impuesto antes del descuento, como la guarda el servidor. */
+export function cartLineGross(item: CartItem): number {
+  return toDiscountLine(item).gross;
+}
+
+/** Precio unitario con el que el cobro manda la línea (`mapCartItemForPos`). */
+export function chargedUnitPrice(item: CartItem): number {
+  return round2(
+    item.isPriceOverridden === true || item.itemType === 'custom'
+      ? item.finalPrice
+      : item.unitPrice - (item.option_delta ?? 0),
+  );
+}
+
 /**
  * Impuesto de la línea sin descuento. La de una orden guardada llega sin tarifas
  * y con el impuesto ya rebajado: el completo es su bruto menos su base.
@@ -442,6 +453,27 @@ export function savedOrderTipBase(
   if (order?.subtotal_amount == null || order.tax_amount == null) return undefined;
   const base = round2(Number(order.subtotal_amount) + Number(order.tax_amount));
   return Number.isFinite(base) ? base : undefined;
+}
+
+/**
+ * Lo que el cupón descuenta en una orden guardada: lo que falta para que sus
+ * productos y promociones den el total que tiene guardado. `undefined` si la
+ * orden no trae los montos.
+ */
+export function savedCouponAmount(
+  order: { subtotal_amount?: unknown; discount_amount?: unknown; tax_amount?: unknown } | null | undefined,
+  items: ReadonlyArray<CartItem>,
+  otherDiscounts: ReadonlyArray<CartDiscount>,
+): number | undefined {
+  if (order?.subtotal_amount == null || order.tax_amount == null || order.discount_amount == null) {
+    return undefined;
+  }
+  const saved =
+    Number(order.subtotal_amount) - Number(order.discount_amount) + Number(order.tax_amount);
+  const amount = round2(
+    sum(items.map((item) => item.totalPrice)) - sum(otherDiscounts.map((d) => d.amount)) - saved,
+  );
+  return Number.isFinite(amount) ? Math.max(0, amount) : undefined;
 }
 
 /**

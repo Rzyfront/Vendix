@@ -1,3 +1,4 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { UnsavedWorkService } from '../../../../../core/app-update/unsaved-work.service';
 import { TestBed } from '@angular/core/testing';
@@ -4051,6 +4052,271 @@ describe('PosCartService — loadFromOrder repone shippingContext (flete del bor
     );
   });
 
+});
+
+describe('PosCartService — el cupón sigue a la venta (V12)', () => {
+  let service: PosCartService;
+  let validateCoupon: jasmine.Spy;
+  let toast: { error: jasmine.Spy; warning: jasmine.Spy; info: jasmine.Spy };
+
+  const line = (id: number, price: number, extra: object = {}): any => ({
+    id: `l${id}`, product: { id: String(id), name: `P${id}`, category_ids: [id * 10], tax_assignments: [] },
+    quantity: 1, unitPrice: price, finalPrice: price, totalPrice: price, taxAmount: 0, ...extra,
+  });
+  /** El servidor: 10 % de la compra, a centavos. */
+  const tenPercent = (request: any) => of({ data: {
+    valid: true, coupon_id: 9, code: request.code, discount_type: 'PERCENTAGE', discount_value: 10,
+    discount_amount: Math.round(request.cart_subtotal * 10) / 100,
+  } });
+  const rejection = (error_code: string, status = 400) =>
+    throwError(() => new HttpErrorResponse({ status, error: { error_code, message: 'x' } }));
+
+  const setItems = (items: any[], extra: object = {}) => {
+    const state = service.getCurrentState();
+    service.cartState.set({
+      ...state, ...extra, items,
+      summary: (service as any).calculateSummary(items, state.appliedDiscounts),
+    });
+    TestBed.tick();
+  };
+  const settle = (ms = 400) => {
+    jasmine.clock().tick(ms);
+    TestBed.tick();
+  };
+  const summary = () => service.getCurrentState().summary;
+  const lastRequest = () => validateCoupon.calls.mostRecent().args[0];
+  const applyTen = () => {
+    service.applyCode(' diez ').subscribe();
+    TestBed.tick();
+  };
+
+  beforeEach(() => {
+    localStorage.clear();
+    jasmine.clock().install();
+    jasmine.clock().mockDate(new Date());
+    validateCoupon = jasmine.createSpy('validateCoupon').and.callFake(tenPercent);
+    toast = jasmine.createSpyObj('toast', ['error', 'warning', 'info', 'success']);
+    TestBed.configureTestingModule({
+      providers: [
+        PosCartService,
+        { provide: PosProductService, useValue: {} },
+        { provide: PosApiService, useValue: { validateCoupon } },
+        { provide: PosSaleUnitService, useValue: {} },
+        { provide: PriceResolverService, useValue: {} },
+        { provide: PriceTierCacheService, useValue: {} },
+        { provide: WithholdingTaxService, useValue: { previewWithholding: () => of({ lines: [], total_withholding: 0 }) } },
+        { provide: CurrencyFormatService, useValue: {} },
+        { provide: AuthFacade, useValue: { userStore: () => ({ id: 1 }) } },
+        { provide: StoreSettingsFacade, useValue: { settings: () => ({ inventory: { allow_negative_stock: false } }) } },
+        { provide: PosStationBookingService, useValue: stationBookingsStub() },
+        { provide: ToastService, useValue: toast },
+      ],
+    });
+    service = TestBed.inject(PosCartService);
+    TestBed.tick();
+  });
+  afterEach(() => {
+    jasmine.clock().uninstall();
+    localStorage.clear();
+  });
+
+  it('agregar un producto después del cupón: 6.000 → 17.900 descuenta 1.790 y cobra 16.110', () => {
+    setItems([line(1, 6000)]);
+    applyTen();
+    expect(summary().total).toBe(5400);
+    expect(service.couponChecking()).toBeFalse();
+
+    setItems([line(1, 6000), line(2, 11900)]);
+    expect(service.couponChecking()).toBeTrue();
+    expect(service.couponBlocksCharge()).toBeTrue();
+    settle();
+    expect(summary().total).toBe(16110);
+    expect(service.couponChecking()).toBeFalse();
+    expect(service.couponBlocksCharge()).toBeFalse();
+  });
+
+  it('cupón al principio o al final: el mismo total', () => {
+    const items = [line(1, 6000, { quantity: 3, totalPrice: 18000 }), line(2, 11900)];
+    setItems([line(1, 6000)]);
+    applyTen();
+    setItems(items);
+    settle();
+    const first = summary().total;
+    service.removeCoupon().subscribe();
+    applyTen();
+    expect(summary().total).toBe(first);
+  });
+
+  it('cambiar cantidad, precio, tarifa o cliente, o quitar una línea, vuelve a preguntar', () => {
+    const a = line(1, 6000);
+    const b = line(2, 11900);
+    setItems([a, b]);
+    applyTen();
+    const changes: Array<[any[], object?]> = [
+      [[{ ...a, quantity: 2, totalPrice: 12000 }, b]],
+      [[{ ...a, isPriceOverridden: true, finalPrice: 5000, totalPrice: 5000 }, b]],
+      [[{ ...a, applied_price_tier_id: 4, unitPrice: 5500, finalPrice: 5500, totalPrice: 5500 }, b]],
+      [[a, b], { customer: { id: 77 } }],
+      [[b]],
+    ];
+    for (const [items, extra] of changes) {
+      const before = validateCoupon.calls.count();
+      setItems(items, extra);
+      expect(service.couponChecking()).toBeTrue();
+      settle();
+      expect(validateCoupon.calls.count()).toBe(before + 1);
+      expect(service.couponChecking()).toBeFalse();
+    }
+    expect(lastRequest().customer_id).toBe(77);
+    expect(lastRequest().product_ids).toEqual([2]);
+    expect(lastRequest().category_ids).toEqual([20]);
+  });
+
+  it('varios cambios seguidos preguntan una vez, con la última venta', () => {
+    setItems([line(1, 6000)]);
+    applyTen();
+    for (const quantity of [2, 3, 4]) {
+      setItems([line(1, 6000, { quantity, totalPrice: 6000 * quantity })]);
+      jasmine.clock().tick(100);
+    }
+    settle();
+    expect(validateCoupon).toHaveBeenCalledTimes(2);
+    expect(summary().total).toBe(21600);
+  });
+
+  it('una respuesta que llega tarde no pisa la venta nueva', () => {
+    setItems([line(1, 6000)]);
+    applyTen();
+    const slow = new Subject<any>();
+    validateCoupon.and.returnValue(slow);
+    setItems([line(1, 6000), line(2, 11900)]);
+    settle();
+    validateCoupon.and.callFake(tenPercent);
+    setItems([line(1, 6000)]);
+    slow.next({ data: { valid: true, coupon_id: 9, code: 'DIEZ', discount_type: 'PERCENTAGE', discount_value: 10, discount_amount: 1790 } });
+    settle();
+    expect(summary().total).toBe(5400);
+  });
+
+  it('si ya no cumple el mínimo se quita con aviso y quien esperaba para cobrar se detiene', () => {
+    setItems([line(1, 6000), line(2, 11900)]);
+    applyTen();
+    validateCoupon.and.returnValue(rejection('CPN_MIN_001'));
+    const rejected = service.rejectedSaveCount();
+    setItems([line(1, 6000)]);
+    settle();
+    expect(service.getAppliedCoupon()).toBeNull();
+    expect(summary().total).toBe(6000);
+    expect(toast.warning).toHaveBeenCalledOnceWith(jasmine.any(String), 'Se quitó el código DIEZ');
+    expect(service.rejectedSaveCount()).toBe(rejected + 1);
+  });
+
+  it('sin internet no cobra con el valor viejo, conserva el cupón y vuelve a intentar', () => {
+    setItems([line(1, 6000)]);
+    applyTen();
+    validateCoupon.and.returnValue(throwError(() => new HttpErrorResponse({ status: 0 })));
+    setItems([line(1, 6000), line(2, 11900)]);
+    settle();
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(service.couponChecking()).toBeFalse();
+    expect(service.getAppliedCoupon()).not.toBeNull();
+
+    validateCoupon.and.callFake(tenPercent);
+    expect(service.couponBlocksCharge()).toBeTrue();
+    TestBed.tick();
+    settle();
+    expect(service.couponBlocksCharge()).toBeFalse();
+    expect(summary().total).toBe(16110);
+  });
+
+  it('el servidor que no contesta se corta a los 15 segundos', () => {
+    setItems([line(1, 6000)]);
+    applyTen();
+    validateCoupon.and.returnValue(new Subject());
+    setItems([line(1, 6000), line(2, 11900)]);
+    settle();
+    expect(service.couponChecking()).toBeTrue();
+    settle(15_100);
+    expect(service.couponChecking()).toBeFalse();
+    expect(service.couponBlocksCharge()).toBeTrue();
+  });
+
+  it('manda cada línea como la cobra: peso, variante, caja e IVA incluido', () => {
+    setItems([
+      line(1, 20000, { quantity: 500, price_unit_quantity: 1000, totalPrice: 10000 }),
+      line(2, 11900, { variant_id: 8 }),
+      line(3, 54000, { applied_price_tier_id: 6, units_per_package: 12, quantity: 2, totalPrice: 108000 }),
+      line(4, 10000, { finalPrice: 11900, totalPrice: 11900, taxAmount: 1900 }),
+    ]);
+    applyTen();
+    const { items, cart_subtotal } = lastRequest();
+    expect(items.map((i: any) => i.line_total)).toEqual([10000, 11900, 108000, 11900]);
+    expect(cart_subtotal).toBe(141800);
+    expect(items[2]).toEqual(jasmine.objectContaining({ applied_price_tier_id: 6, unit_price: 54000, quantity: 2 }));
+    expect(summary().total).toBe(127620);
+  });
+
+  it('un cupón de valor fijo nunca descuenta más que lo que dejan las promociones', () => {
+    setItems([line(1, 6000)]);
+    validateCoupon.and.returnValue(of({ data: {
+      valid: true, coupon_id: 9, code: 'FIJO', discount_type: 'FIXED_AMOUNT', discount_value: 10000, discount_amount: 10000,
+    } }));
+    service.applyCode('fijo').subscribe();
+    expect(summary().total).toBe(0);
+  });
+
+  it('V13: el error llega listo para el cajero, en español', () => {
+    setItems([line(1, 6000)]);
+    const messageFor = (response: Observable<any>) => {
+      validateCoupon.and.returnValue(response);
+      let message = '';
+      service.applyCode('x').subscribe({ error: (e: Error) => (message = e.message) });
+      return message;
+    };
+    const offline = messageFor(throwError(() => new HttpErrorResponse({ status: 0 })));
+    expect(offline).toContain('Revisa tu conexión');
+    for (const code of ['CPN_EXPIRED_001', 'CPN_FIND_001', 'CPN_LIMIT_001']) {
+      const message = messageFor(rejection(code));
+      expect(message).toBeTruthy();
+      expect(message).not.toMatch(/coupon|Http failure|^x$/i);
+    }
+    expect(service.getAppliedCoupon()).toBeNull();
+  });
+
+  describe('orden guardada', () => {
+    const order = {
+      id: 500, order_number: 'ORD-500', subtotal_amount: 10000, discount_amount: 1000, tax_amount: 0,
+      users: { id: 99, first_name: 'Ana' }, order_promotions: [],
+      coupon_uses: [{ coupon_id: 9, discount_applied: 1000, coupon: { id: 9, code: 'DIEZ', discount_type: 'PERCENTAGE', discount_value: 10 } }],
+      order_items: [{
+        id: 1, product_id: 1, product_name: 'P1', quantity: 1, unit_price: 10000, final_unit_price: 10000,
+        total_price: 10000, tax_amount_item: 0,
+        products: { id: '1', name: 'P1', sku: 'S', price: 10000, final_price: 10000 },
+      }],
+    };
+    beforeEach(() => {
+      service.loadFromOrder(order).subscribe();
+      TestBed.tick();
+      settle();
+    });
+
+    it('abre con el descuento del cupón y sin volver a preguntar', () => {
+      expect(service.getCurrentState().appliedCoupon?.code).toBe('DIEZ');
+      expect(summary().total).toBe(9000);
+      expect(validateCoupon).not.toHaveBeenCalled();
+    });
+
+    it('al cambiarla pregunta diciendo cuál orden es, y al guardar queda el valor del servidor', () => {
+      const [item] = service.getCurrentState().items;
+      setItems([{ ...item, quantity: 2, totalPrice: 20000 }], { hasUnsavedChanges: true });
+      settle();
+      expect(lastRequest().order_id).toBe(500);
+      expect(summary().total).toBe(18000);
+      service.markSaved({ subtotal_amount: 20000, discount_amount: 2000.01, tax_amount: 0 });
+      expect(summary().total).toBe(17999.99);
+      expect(service.couponChecking()).toBeFalse();
+    });
+  });
 });
 
 describe('keepStationOfBookings (QUI-1089)', () => {

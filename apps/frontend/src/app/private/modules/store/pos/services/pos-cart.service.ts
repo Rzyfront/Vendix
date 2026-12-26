@@ -2,7 +2,7 @@ import { providerDisplayName } from '../../../../../shared/utils/provider-displa
 import { bookingNoteText } from '../../../../../shared/utils/booking-note.util';
 import { posProductNeedsSchedule } from '../utils/pos-service-schedule.util';
 import { Injectable, InjectionToken, signal, computed, inject, DestroyRef, effect, untracked } from '@angular/core';
-import { Observable, ReplaySubject, defer, of, throwError, forkJoin } from 'rxjs';
+import { EMPTY, Observable, ReplaySubject, defer, of, throwError, forkJoin } from 'rxjs';
 import { linesMissingStationCharge, stationLineAmount } from '../utils/pos-station-deposit.util';
 import {
   catchError,
@@ -15,6 +15,7 @@ import {
   retry,
   switchMap,
   take,
+  timeout,
 } from 'rxjs/operators';
 import { toObservable, takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
@@ -74,18 +75,22 @@ import {
 } from '../../price-tiers/interfaces';
 import { PriceTierCacheService } from '../../price-tiers/services/price-tier-cache.service';
 import { PosSaleUnitService } from './pos-sale-unit.service';
-import { PosApiService } from './pos-api.service';
+import { DiscountCodeRequest, PosApiService } from './pos-api.service';
 import {
   isPresentationLine,
   scannedBarcodeOf,
   resolveLineUnits,
   resolvePromotionTierQuantity,
+  resolveStockUnitsConsumed,
   WeighedAs,
 } from '../utils/line-units.util';
 import {
   cartGrossTotal,
+  cartLineGross,
+  chargedUnitPrice,
   discountedCartTotals,
   grossBeforeDiscount,
+  savedCouponAmount,
   savedOrderTipBase,
   lineTaxBeforeDiscount,
   promotionLineScope,
@@ -103,6 +108,7 @@ import {
 } from '../utils/plan-pax.util';
 import { isFreeService } from '../../../../../shared/utils/free-service.util';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { parseApiError, readApiErrorStatus } from '../../../../../core/utils/parse-api-error';
 import {
   catalogInclusiveDefault,
   estimateNetBase,
@@ -162,6 +168,11 @@ const PRESENTATION_UNREADABLE_MESSAGE =
   'No se pudo leer el precio de esta presentación. Inténtalo de nuevo.';
 const PRESENTATION_FORBIDDEN_MESSAGE =
   'No tienes permiso para ver los precios de las presentaciones. Pídele a un administrador que lo habilite en tu rol.';
+const COUPON_UNREACHABLE_MESSAGE =
+  'No pudimos calcular el descuento del código. Revisa tu conexión e inténtalo de nuevo.';
+/** Rechazos del código en sí: un error de red, de sesión o de permiso no lo es. */
+const isCodeRejection = (error: unknown): boolean =>
+  /^(CPN|PROMOTION)_/.test(String(parseApiError(error).errorCode ?? ''));
 const CATALOG_PRICE_UNREADABLE_MESSAGE =
   'No se pudo leer el precio de catálogo. La orden sigue igual. Inténtalo de nuevo.';
 
@@ -190,6 +201,9 @@ export class PosCartService {
   /** QUI-1332 — cambios sin guardar de una orden en edición, solo para cruzar una recarga. */
   private static readonly EDIT_STASH_KEY = 'vendix_pos_edit_before_update';
   private static readonly EDIT_STASH_TTL_MS = 3 * 60 * 1000;
+  /** Espera tras el último cambio antes de recalcular el cupón. */
+  private static readonly COUPON_DEBOUNCE_MS = 300;
+  private static readonly COUPON_TIMEOUT_MS = 15_000;
 
   readonly cartState = signal<CartState>(this.getInitialState());
   private activePromotions: any[] = [];
@@ -229,12 +243,33 @@ export class PosCartService {
     () => this.storeSettingsFacade.settings()?.inventory?.allow_negative_stock === true,
   );
 
+  /** Venta para la que el servidor ya calculó el código puesto. */
+  private readonly couponQuotedFor = signal<string | null>(null);
+  /** Venta para la que no se pudo calcular (red caída o lenta). */
+  private readonly couponFailedFor = signal<string | null>(null);
+  /**
+   * Venta sobre la que debe calcularse el código puesto; `null` si no hay nada
+   * que calcular. Una orden guardada sin cambios conserva el monto del servidor.
+   */
+  private readonly couponSale = computed<string | null>(() => {
+    const state = this.cartState();
+    if (!state.appliedCoupon?.code || state.items.length === 0) return null;
+    if (state.linkedOrderId != null && !state.hasUnsavedChanges) return null;
+    return JSON.stringify(this.discountCodeRequest(state.appliedCoupon.code, state));
+  });
+  /** La venta cambió y el descuento del código todavía es el de antes: no se cobra. */
+  readonly couponChecking = computed(() => {
+    const sale = this.couponSale();
+    return sale !== null && sale !== this.couponQuotedFor() && sale !== this.couponFailedFor();
+  });
+
   constructor(
     private productService: PosProductService,
     private priceResolver: PriceResolverService,
     private posApi: PosApiService,
   ) {
     this.initWithholdingPreview();
+    this.initCouponRecalculation();
     if (this.isolated) return;
     this.initPersistence();
     this.destroyRef.onDestroy(
@@ -524,6 +559,98 @@ export class PosCartService {
         withholdingLines: lines,
       },
     });
+  }
+
+  /** Vuelve a calcular el código puesto cada vez que cambia la venta. */
+  private initCouponRecalculation(): void {
+    toObservable(computed(() => (this.couponChecking() ? this.couponSale() : null)))
+      .pipe(
+        // Sin espera al dejar de haber algo pendiente: cancela lo que iba en camino.
+        switchMap((sale) =>
+          sale === null
+            ? EMPTY
+            : of(sale).pipe(
+                delay(PosCartService.COUPON_DEBOUNCE_MS),
+                switchMap(() => this.quoteCode(JSON.parse(sale) as DiscountCodeRequest)),
+                map((validation) => ({ sale, validation, error: null as unknown })),
+                catchError((error: unknown) => of({ sale, validation: null, error })),
+              ),
+        ),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe(({ sale, validation, error }) => {
+        // Entre la respuesta y ahora la venta pudo cambiar: ya hay otra en camino.
+        if (this.couponSale() !== sale) return;
+        if (validation) {
+          this.applyCouponDiscount(validation);
+          this.couponQuotedFor.set(this.couponSale());
+          return;
+        }
+        // Quien espera para cobrar se detiene: el cajero revisa antes de seguir.
+        this.rejectedSaves += 1;
+        if (!isCodeRejection(error)) {
+          this.couponFailedFor.set(sale);
+          this.toast.error(COUPON_UNREACHABLE_MESSAGE);
+          return;
+        }
+        const code = this.cartState().appliedCoupon?.code;
+        this.removeCoupon();
+        this.toast.warning(parseApiError(error).userMessage, `Se quitó el código ${code}`);
+      });
+  }
+
+  /** Pide el descuento de un código; falla si no aplica o si el servidor no responde. */
+  private quoteCode(request: DiscountCodeRequest): Observable<any> {
+    return defer(() => this.posApi.validateCoupon(request)).pipe(
+      timeout(PosCartService.COUPON_TIMEOUT_MS),
+      map((response) => {
+        const validation = response?.data ?? response;
+        if (!validation?.valid) throw new Error('El servidor no respondió el descuento');
+        return validation;
+      }),
+    );
+  }
+
+  /** La venta como la necesita el servidor para calcular el código igual que al cobrar. */
+  private discountCodeRequest(code: string, state: CartState): DiscountCodeRequest {
+    const items = state.items
+      .filter((item) => item.itemType !== 'custom' && Number.isFinite(Number(item.product.id)))
+      .map((item) => {
+        const stockUnits = isPresentationLine(item) ? resolveStockUnitsConsumed(item) : null;
+        return {
+          product_id: Number(item.product.id),
+          category_ids: this.getItemCategoryIds(item),
+          line_total: cartLineGross(item),
+          quantity: Number(item.quantity || 0),
+          unit_price: chargedUnitPrice(item),
+          ...(item.applied_price_tier_id != null
+            ? { applied_price_tier_id: Number(item.applied_price_tier_id) }
+            : {}),
+          ...(stockUnits != null ? { stock_units_consumed: Number(stockUnits) } : {}),
+        };
+      });
+    const customerId = Number(state.customer?.id) || undefined;
+    return {
+      code,
+      cart_subtotal: this.couponBase(state),
+      ...(customerId ? { customer_id: customerId } : {}),
+      product_ids: items.map((item) => item.product_id),
+      category_ids: [...new Set(items.flatMap((item) => item.category_ids))],
+      ...(state.linkedOrderId != null ? { order_id: Number(state.linkedOrderId) } : {}),
+      items,
+    };
+  }
+
+  /**
+   * `true` si el descuento del código no es el de esta venta: no se cobra. Si
+   * antes falló, lo vuelve a pedir.
+   */
+  couponBlocksCharge(): boolean {
+    const failed = this.couponSale() !== null && this.couponSale() === this.couponFailedFor();
+    if (failed) this.couponFailedFor.set(null);
+    if (!failed && !this.couponChecking()) return false;
+    this.toast.info('Estamos recalculando el descuento. Intenta cobrar de nuevo en un momento.');
+    return true;
   }
 
   // Observable getters — historical shape kept for NgRx bridge consumers
@@ -1198,12 +1325,37 @@ export class PosCartService {
    * carrito espejo vuelve a coincidir con ella y «Imprimir ticket» imprime de
    * nuevo la orden guardada.
    */
-  markSaved(order?: { subtotal_amount?: unknown; tax_amount?: unknown }): void {
+  markSaved(order?: {
+    subtotal_amount?: unknown;
+    discount_amount?: unknown;
+    tax_amount?: unknown;
+  }): void {
     this.discardEditStash();
     const current = this.cartState();
     const savedTipBase = savedOrderTipBase(order) ?? current.savedTipBase;
-    if (!current.hasUnsavedChanges && savedTipBase === current.savedTipBase) return;
-    this.cartState.set({ ...current, hasUnsavedChanges: false, savedTipBase });
+    const saved = this.withSavedCoupon(current, order);
+    if (!current.hasUnsavedChanges && savedTipBase === current.savedTipBase && saved === current) {
+      return;
+    }
+    this.cartState.set({ ...saved, hasUnsavedChanges: false, savedTipBase });
+  }
+
+  /** El código queda con lo que el servidor descontó al guardar: eso es lo que se cobra. */
+  private withSavedCoupon(
+    state: CartState,
+    order?: { subtotal_amount?: unknown; discount_amount?: unknown; tax_amount?: unknown },
+  ): CartState {
+    const code = state.appliedDiscounts.find((d) => this.isCodeDiscount(d));
+    if (!code) return state;
+    const others = state.appliedDiscounts.filter((d) => d !== code);
+    const amount = savedCouponAmount(order, state.items, others);
+    if (amount === undefined || !differsByAtLeastCents(amount, code.amount, 1)) return state;
+    const appliedDiscounts = state.appliedDiscounts.map((d) => (d === code ? { ...d, amount } : d));
+    return {
+      ...state,
+      appliedDiscounts,
+      summary: this.calculateSummary(state.items, appliedDiscounts),
+    };
   }
 
   /**
@@ -1556,6 +1708,19 @@ export class PosCartService {
       return cartItem;
     });
     this.markSavedCategoryPromotion(order, cartItems, discounts);
+    const appliedCoupon = this.mapOrderCouponsToAppliedCoupon(order);
+    const couponAmount = appliedCoupon ? savedCouponAmount(order, cartItems, discounts) : 0;
+    if (appliedCoupon && couponAmount) {
+      discounts.push({
+        id: 'COUPON_' + appliedCoupon.id,
+        type: appliedCoupon.discount_type === 'PERCENTAGE' ? 'percentage' : 'fixed',
+        value: appliedCoupon.discount_value,
+        description: `Cupón ${appliedCoupon.code}`,
+        amount: couponAmount,
+        coupon_id: appliedCoupon.id,
+        coupon_code: appliedCoupon.code,
+      });
+    }
 
     return {
       items: cartItems,
@@ -1563,7 +1728,7 @@ export class PosCartService {
       notes: order?.notes ?? '',
       internalNotes: order?.internal_notes ?? '',
       appliedDiscounts: discounts,
-      appliedCoupon: this.mapOrderCouponsToAppliedCoupon(order),
+      appliedCoupon,
       pendingBookings,
       summary: this.calculateSummary(cartItems, discounts),
       createdAt: new Date(),
@@ -3176,8 +3341,7 @@ export class PosCartService {
    * Compra sobre la que el servidor calcula el cupón: el bruto antes del
    * descuento menos las promociones que ya están puestas.
    */
-  couponBase(): number {
-    const { appliedDiscounts, summary } = this.cartState();
+  couponBase({ appliedDiscounts, summary }: CartState = this.cartState()): number {
     const promotions = appliedDiscounts
       .filter((d) => d.promotion_id != null && !this.isCodeDiscount(d))
       .reduce((sum, d) => sum + d.amount, 0);
@@ -3396,6 +3560,29 @@ export class PosCartService {
     return item ? resolvePromotionTierQuantity(item) : 0;
   }
 
+  /** Pone un código en la venta. El error trae un mensaje listo para el cajero. */
+  applyCode(typed: string): Observable<CartState> {
+    const request = this.discountCodeRequest(typed.trim().toUpperCase(), this.cartState());
+    return this.quoteCode(request).pipe(
+      catchError((error: unknown) =>
+        throwError(
+          () =>
+            new Error(
+              isCodeRejection(error) || readApiErrorStatus(error) === 403
+                ? parseApiError(error).userMessage
+                : COUPON_UNREACHABLE_MESSAGE,
+            ),
+        ),
+      ),
+      switchMap((validation) => this.applyCouponDiscount(validation)),
+      tap((state) => {
+        // Si la venta cambió mientras se validaba, se vuelve a calcular sola.
+        const quoted = { ...request, code: state.appliedCoupon?.code };
+        this.couponQuotedFor.set(JSON.stringify(quoted));
+      }),
+    );
+  }
+
   /**
    * Apply a coupon code as a discount (new coupon system)
    */
@@ -3419,7 +3606,10 @@ export class PosCartService {
       description: isPromotionCode
         ? `Promoción ${couponValidation.name ?? code}`
         : `Cupón ${code}`,
-      amount: Number(couponValidation.discount_amount),
+      // Tope del cobro: el cupón no descuenta más que lo que dejan las promociones.
+      amount: isPromotionCode
+        ? Number(couponValidation.discount_amount)
+        : Math.min(Number(couponValidation.discount_amount), this.couponBase(currentState)),
       ...(isPromotionCode
         ? {
             code_promotion_id: Number(couponValidation.promotion_id),
@@ -3470,7 +3660,7 @@ export class PosCartService {
 
   /** Descuento puesto desde la casilla de código (cupón o promoción por código). */
   isCodeDiscount(d: CartDiscount): boolean {
-    return !!d.coupon_id || !!d.code_promotion_id;
+    return !!d.coupon_id || !!d.coupon_code || !!d.code_promotion_id;
   }
 
   /**
