@@ -43,6 +43,7 @@ import {
   salvageTruncatedJson,
   type GenericExtractResult,
 } from './generic-document.extractor';
+import { importReadBatchKey } from '../../archive/import-rows-archive';
 import { contiguousPageRanges } from './page-range.preparer';
 import { rereadFailedPages } from './reread-pages';
 
@@ -1109,6 +1110,38 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       expect(h.run().ai_usage.llm_tokens).toBe(800);
     });
 
+    it('foto en dos partes, la segunda muere escribiendo: al reanudar se pide solo esa y no queda nada de la mitad (u6-23)', async () => {
+      const img = await photo(100, 1600);
+      const cut = new AiExtractionError('truncated', 'cut', { success: true, finish_reason: 'length', content: '' });
+      const answer = (tables: GenericExtractResult['tables']): Extract => ok(100, () => ({ document_kind: 'list', tables }));
+      const lines = { page: 1, headers: ['Producto', 'Precio'], rows: [['Arroz', '1'], ['Sal', '2']] };
+      const taxes = { page: 1, headers: ['Impuesto'], rows: [['IVA']] };
+      const h = setup([{ id: 31, format: 'image', pending: [1], body: img }], [
+        async () => { throw cut; },
+        answer([lines]),
+        answer([{ ...lines, rows: [['Panela', '3']] }, taxes]),
+        answer([{ ...lines, rows: [['Panela', '3']] }]),
+      ]);
+      const insert = h.repo.insertChunk.bind(h.repo);
+      let writes = 0;
+      jest.spyOn(h.repo, 'insertChunk').mockImplementation(async (...args: Parameters<typeof insert>) => {
+        if (++writes === 3) throw new Error('worker killed');
+        return insert(...args);
+      });
+      await expect(h.reader.read(h.ctx())).rejects.toThrow('worker killed');
+      expect(h.tables().map((t) => t.table_key)).toEqual(['ai-p1', 'ai-p1-t2']);
+      expect(h.batches(31).at(-1)).toMatchObject({
+        status: 'in_flight',
+        staged_from: [{ table_key: 'ai-p1', after: 2, opened: false }, { table_key: 'ai-p1-t2', after: 0, opened: true }],
+      });
+
+      await h.reader.read(h.ctx());
+      expect(h.calls).toHaveLength(4);
+      expect(h.tables().map((t) => t.table_key)).toEqual(['ai-p1']);
+      expect(h.rows(31).map((r) => r.raw.cells[0])).toEqual(['Arroz', 'Sal', 'Panela']);
+      expect(h.tables()[0].row_ledger).toMatchObject({ received: 3, last_row: 3 });
+    });
+
     it('texto libre con la app sin modelo enlazado: no sale a ningún proveedor y la fuente queda failed', async () => {
       const h = setup([{ id: 21, format: 'text', pending: [1], body: Buffer.from('Arroz, 1.000') }], ok());
       h.aiEngine.assertVisionModelLinked.mockRejectedValueOnce(new VendixHttpException(ErrorCodes.AI_VISION_001));
@@ -1416,6 +1449,79 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
     });
   });
 
+  describe('las filas quedan guardadas como se leyeron (u6-23)', () => {
+    const kept = (h: ReturnType<typeof setup>, batch: ImportAiBatch) =>
+      ((h.s3.putObjectEncrypted.mock.calls.find(([key]) => key === importReadBatchKey({ organization_id: ORG, store_id: STORE }, batch.dedup_id))?.[1] as Buffer) ?? Buffer.from(''))
+        .toString('utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+
+    it('cada lote deja las suyas con tabla, número, página y encabezados, antes de llegar a Revisar, y el recuento dice las leídas', async () => {
+      const h = setup([{ id: 11, format: 'pdf', pending: pages(1, 4) }], ok());
+      const insert = h.repo.insertChunk.bind(h.repo);
+      const keptBefore: number[] = [];
+      jest.spyOn(h.repo, 'insertChunk').mockImplementation(async (...args: Parameters<typeof insert>) => {
+        keptBefore.push(h.written.filter((k) => k.endsWith('.rows.ndjson')).length);
+        return insert(...args);
+      });
+      await h.reader.read(h.ctx());
+
+      expect(keptBefore).toEqual([1, 1, 2, 2]);
+      const [first, second] = h.batches(11);
+      expect(kept(h, first)).toEqual([1, 2].map((page) => ({
+        table_key: `ai-p${page}`, row_number: 1, page, headers: ['Producto', 'Precio'], cells: [`Producto pág ${page}`, '12.500'],
+      })));
+      expect(kept(h, second).map((r) => r.page)).toEqual([3, 4]);
+      for (const table of h.tables()) expect(table.row_ledger).toEqual({ received: 1, first_row: 1, last_row: 1, discarded: [] });
+      expect(h.written.every((k) => k.startsWith(PAGES_PREFIX))).toBe(true);
+    });
+
+    it('un texto leído por partes numera seguido y guarda las columnas en el orden de la tabla', async () => {
+      const h = setup([{ id: 21, format: 'text', pending: [1], body: Buffer.from(`${'línea de texto\n'.repeat(3000)}`) }], [
+        ok(100, () => ({ document_kind: 'list', tables: [{ page: 1, headers: ['Producto', 'Precio'], rows: [['Arroz', '1'], ['Sal', '2']] }] })),
+        ok(100, () => ({ document_kind: 'list', tables: [{ page: 1, headers: ['Precio', 'Producto'], rows: [['3', 'Panela']] }] })),
+        // The text is cut in as many parts as it needs: the rest of them bring nothing.
+        ...Array.from({ length: 10 }, () => ok(100, () => ({ document_kind: 'list', tables: [] }))),
+      ]);
+      await h.reader.read(h.ctx());
+      const all = h.batches(21).flatMap((b) => kept(h, b));
+      expect(all.map((r) => [r.row_number, ...r.cells])).toEqual([[1, 'Arroz', '1'], [2, 'Sal', '2'], [3, 'Panela', '3']]);
+      expect(h.tables()[0].row_ledger).toMatchObject({ received: 3, last_row: 3 });
+    });
+
+    it('si no se pudieron guardar, el lote no se da por leído', async () => {
+      const h = setup([{ id: 11, format: 'pdf', pending: [1, 2] }], ok());
+      const put = h.s3.putObjectEncrypted.getMockImplementation()!;
+      h.s3.putObjectEncrypted.mockImplementation(async (key: string, body: Buffer) => {
+        if (key.endsWith('.rows.ndjson')) throw new Error('S3 down');
+        return put(key, body);
+      });
+      await expect(h.reader.read(h.ctx())).rejects.toThrow('S3 down');
+      expect(h.rows(11)).toEqual([]);
+      expect(h.batches(11).map((b) => b.status)).toEqual(['in_flight']);
+    });
+
+    it('un documento de un tipo sin módulo no se lee entero: quedan las filas de su único lote, contadas y sin cargarse', async () => {
+      const h = setup([{ id: 11, format: 'pdf', pending: pages(1, 40) }], [
+        ok(300, () => ({
+          document_kind: 'bank_statement',
+          tables: [
+            { page: 1, headers: ['Fecha', 'Valor'], rows: [['01/12', '1.000'], ['02/12', '2.000']] },
+            { page: 2, headers: ['Fecha', 'Valor'], rows: [['03/12', '3.000']] },
+          ],
+        })),
+      ]);
+      await h.reader.read(h.ctx());
+      expect(h.calls).toHaveLength(1);
+      expect(kept(h, h.batches(11)[0]).map((r) => [r.table_key, r.row_number, r.cells[1]])).toEqual([
+        ['ai-p1', 1, '1.000'], ['ai-p1', 2, '2.000'], ['ai-p2', 1, '3.000'],
+      ]);
+      expect(h.tables().map((t) => [t.table_key, t.status, t.row_ledger.received])).toEqual([['ai-p1', 'deferred', 2], ['ai-p2', 'deferred', 1]]);
+      expect(h.rows(11)).toEqual([]);
+    });
+  });
+
   describe('control de lo leído (u4-03)', () => {
     it('guarda qué celdas no vio bien el modelo, no solo la fila', async () => {
       const unsure = (): GenericExtractResult => ({
@@ -1652,7 +1758,7 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       tokens_in: 0,
       tokens_out: 0,
       calls: 0,
-      dedup_id: `import:${PUBLIC_ID}:11:${pagesOf[0]}:2`,
+      dedup_id: `import:${PUBLIC_ID}:s11:${pagesOf[0]}:2`,
       status: 'in_flight',
       accepted_by: 5,
       accepted_at: AT,

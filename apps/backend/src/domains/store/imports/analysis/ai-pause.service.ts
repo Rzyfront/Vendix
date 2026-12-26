@@ -36,6 +36,7 @@ import { ImportProgressPublisher } from '../progress/import-progress.publisher';
 import { ImportRunTransitionHooks } from '../runs/import-run-hooks';
 import { stagingEditLease } from '../staging/import-run-access.service';
 import { hasRegisteredAiConsent } from './ai-consent';
+import { dropHalfBatch } from './import-half-read';
 import { ImportRereadRescueService } from './import-reread-rescue.service';
 import { IMPORT_AI_FINAL_SOURCE_FAILURES } from './import-ai-lane-reader';
 import {
@@ -1059,37 +1060,17 @@ export class AiPauseService implements ImportAiReadPause {
   }
 
   /**
-   * Rows that batches left `in_flight` wrote (`staged_from`: after which row
-   * of each table), as the reader does when it asks them again. A table only
-   * they opened goes whole, so nobody is asked about an empty one. The batch
-   * forgets `staged_from`: from now on the person may add rows there.
+   * What batches left `in_flight` wrote, as the reader does when it asks them
+   * again (`import-half-read.ts`). The batch forgets `staged_from`: from now on
+   * the person may add rows there.
    */
   private async dropHalfRead(run: PauseRunRow, sources: readonly PauseSourceRow[], tx: Prisma.TransactionClient): Promise<void> {
     const mine = { run_id: run.id, store_id: run.store_id };
     for (const source of sources) {
-      const batches = Array.isArray(source.ai_batches) ? (source.ai_batches as ImportAiBatch[]) : [];
-      const halves = batchesInFlight([source]).filter((b) => b.staged_from?.length);
+      const halves = batchesInFlight([source]).filter((b) => b.staged_from);
       if (!halves.length) continue;
-      for (const half of halves) {
-        // Another part of the same photo or text is already saved there.
-        const shared = batches.some((b) => b.status === 'saved' && b.pages.some((p) => half.pages.includes(p)));
-        for (const { table_key, after } of half.staged_from ?? []) {
-          const table = await tx.import_tables.findFirst({
-            where: { ...mine, source_id: source.id, table_key },
-            select: { id: true },
-          });
-          if (!table) continue;
-          await tx.import_staging_rows.deleteMany({ where: { ...mine, table_id: table.id, row_number: { gt: after } } });
-          if (after > 0) continue;
-          if (shared) {
-            await tx.import_tables.updateMany({ where: { ...mine, id: table.id }, data: { column_map: json([]) } });
-            continue;
-          }
-          await tx.import_decisions.deleteMany({ where: { ...mine, table_id: table.id } });
-          await tx.import_tables.deleteMany({ where: { ...mine, id: table.id } });
-        }
-      }
-      const kept = batches.map((batch) => {
+      for (const half of halves) await dropHalfBatch(tx, mine, source, half);
+      const kept = (source.ai_batches as ImportAiBatch[]).map((batch) => {
         if (!halves.includes(batch)) return batch;
         const rest = { ...batch };
         delete rest.staged_from;

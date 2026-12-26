@@ -5,7 +5,9 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { isProductTarget } from '../classify/cascade/rule-level';
 import { isSupplierDataHeader } from '../classify/cascade/signatures';
 import { IMPORT_CASCADE_NOTICES, IMPORT_IGNORE_COLUMN, IMPORT_IGNORE_COLUMN_LABEL, IMPORT_MOVEMENT_LABELS, IMPORT_STOCK_FIELDS } from '../classify/cascade/target-labels';
+import { dropUnfinishedPages } from '../analysis/import-half-read';
 import { assertImportMovementOn, assertImportTargetOn } from '../common/import-scope';
+import { importScopedTx } from '../common/import-tenant-sql';
 import { IMPORT_ENABLED_SCOPE, IMPORT_LIMITS, importMovementEnabled } from '../contracts/import-decisions';
 import {
   IMPORT_LOOKUP_ENTITIES,
@@ -845,14 +847,32 @@ export class ImportStagingService {
       }
       let leaveAiWait = false;
       if (body.page !== undefined) {
-        await this.prisma.import_sources.updateMany({
-          where: { id: source.id, run_id: run.id },
-          data: { pages_pending: (source.pages_pending ?? []).filter((p) => p !== body.page) },
-        });
+        await this.replaceUnfinishedPage(run, source, body.page);
         leaveAiWait = await this.noAiPagesLeft(run.id);
       }
       await this.decisions.settle(bumped, { leaveAiWait });
       return { revision: bumped.revision, table_id: id.toString() };
+    });
+  }
+
+  /**
+   * The page now written by hand leaves the AI lane. If the AI had read only a
+   * part of it (a long photo or text), those rows go with it: they would load
+   * next to the ones the person writes.
+   */
+  private async replaceUnfinishedPage(run: StagingRunRecord, source: StagingSourceRecord, page: number): Promise<void> {
+    const mine = { run_id: run.id, store_id: run.store_id };
+    const pending = source.pages_pending ?? [];
+    const unfinished = pending.includes(page) || failedPagesOf(source.pages_failed_ai).some((p) => p.page === page);
+    await importScopedTx(this.prisma, { store_id: run.store_id }, async (tx) => {
+      const batches = unfinished ? await dropUnfinishedPages(tx, mine, source, [page], { split: true }) : null;
+      await tx.import_sources.updateMany({
+        where: { ...mine, id: source.id },
+        data: {
+          pages_pending: pending.filter((p) => p !== page),
+          ...(batches?.length ? { ai_batches: json(batches) } : {}),
+        },
+      });
     });
   }
 

@@ -732,6 +732,10 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     const mine = await asUser(author, async () => w.view.view(await w.access.reload(run)));
     expect(mine.tables[0].received_document).toEqual({ status: 'pending', action: 'register' });
     expect(mine.confirm_mode).toBe('save_only');
+    // «Cargar» never writes it: who cannot register it still loads the rest (u6-23).
+    const without = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+    expect(without.missing_permissions).toEqual([]);
+    expect(without.tables[0].received_document).toEqual({ status: 'pending', action: null });
     const other = await asUser(COLLEAGUE, async () => w.view.view(await w.access.visible(run.public_id)));
     expect(other.tables[0].received_document).toEqual({ status: 'pending', action: null });
     Object.assign(w.db.rows('import_tables', { id: tableId })[0], { target_key: 'products', movement: 'upsert' });
@@ -1454,6 +1458,38 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     expect(await canConfirm()).toBe(true);
     manual.status = 'skipped';
     expect(await canConfirm()).toBe(false);
+  });
+
+  it.each([['sin terminar', { pages_pending: [1] }], ['que falló en su segunda parte', { pages_failed_ai: [{ page: 1, code: 'timeout' }] }]])(
+    'u6-23: escribir a mano una foto %s quita las filas que la IA alcanzó a leer de ella, y deja las de la persona',
+    async (_what, pages) => {
+      const w = build();
+      const { run, source } = await analyzed(w, AUTHOR, [productRow(1)], {
+        source: { format_class: 'image', pages_total: 1, ai_batches: [{ pages: [1], mode: 'strip', status: 'saved' }], ...pages },
+      });
+      const half = w.db.insert('import_tables', { run_id: run.id, store_id: run.store_id, organization_id: run.organization_id, source_id: source.id, table_key: 'ai-p1' });
+      w.db.insert('import_staging_rows', { run_id: run.id, store_id: run.store_id, organization_id: run.organization_id, table_id: half.id, row_number: 1, row_ref: `${source.id}:p1:f1` });
+      const others = w.db.rows('import_tables').filter((t) => t.id !== half.id).map((t) => t.id);
+      const { table_id } = await asUser(AUTHOR, () =>
+        w.staging.createManualTable(run.public_id, { revision: fresh(w, run).revision, target_key: 'products', source_id: source.id, page: 1 }),
+      );
+      expect(w.db.rows('import_tables').map((t) => t.id)).toEqual([...others, BigInt(table_id)]);
+      expect(w.db.rows('import_staging_rows', { table_id: half.id })).toEqual([]);
+      const s = w.db.rows('import_sources', { id: source.id })[0];
+      expect(s.pages_pending).toEqual([]);
+      expect(s.ai_batches).toEqual([expect.objectContaining({ status: 'excluded', split: true })]);
+    },
+  );
+
+  it('u6-23: escribir a mano una página que la IA sí terminó de leer no toca sus filas', async () => {
+    const w = build();
+    const { run, source } = await analyzed(w, AUTHOR, [productRow(1)], {
+      source: { format_class: 'image', pages_total: 1, ai_batches: [{ pages: [1], mode: 'image', status: 'saved' }] },
+    });
+    const before = w.db.rows('import_staging_rows').length;
+    await asUser(AUTHOR, () => w.staging.createManualTable(run.public_id, { revision: fresh(w, run).revision, target_key: 'products', source_id: source.id, page: 1 }));
+    expect(w.db.rows('import_staging_rows')).toHaveLength(before);
+    expect(w.db.rows('import_sources', { id: source.id })[0].ai_batches).toEqual([expect.objectContaining({ status: 'saved' })]);
   });
 
   it('u4-06: excluir un texto que la IA ya leyó deja la marca; uno que nunca leyó no la necesita', async () => {

@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { gzipSync } from 'node:zlib';
 import {
   closeTwoStoreHarness,
   describeTwoStores,
@@ -11,6 +12,7 @@ import { importCancelKey, importLockValue } from '../contracts/imports-contract'
 import { IMPORT_LIMITS, importUndoUntil } from '../contracts/import-decisions';
 import { ImportSourceArchiveService } from '../archive/import-source-archive.service';
 import { ARCHIVE_FILE, confirmService, sha, versionedS3 } from '../archive/import-archive.world-spec';
+import { importRowsArchiveKey } from '../archive/import-rows-archive';
 import { importSourceArchiveKey } from '../cleanup/import-archive-key';
 import { ImportSourceArchiveReleaseService } from '../cleanup/import-source-archive-release.service';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
@@ -610,6 +612,53 @@ describeTwoStores('ImportRunControlService · Postgres (u2-07)', () => {
         archive_deleted_at: expect.any(Date),
         archive_deleted_by: h.a.user_id,
       });
+    });
+  });
+
+  it('u6-23 · el reintento hereda las filas leídas sin copiarlas otra vez; eliminar el original se las lleva', async () => {
+    await withTwoStores(async (h) => {
+      const { env, w, job, run, source, child, key } = await parentWithErrors(h);
+      const rowsKey = importRowsArchiveKey(run, source);
+      const read = [{ table_key: 'ai-p1', row_number: 1, page: 1, headers: ['SKU'], cells: ['R-1'] }];
+      await w.s3.putObjectEncrypted(rowsKey, gzipSync(`${JSON.stringify(read[0])}\n`), 'application/gzip');
+      await h.tx.import_sources.updateMany({ where: { id: source, store_id: h.a.store_id }, data: { archive_rows_key: rowsKey } });
+      await h.tx.import_runs.updateMany({ where: { id: child.id, store_id: h.a.store_id }, data: { status: 'cancelled' } });
+      const again = await asAuthor(h.a, () => env.control.retryErrors(run.public_id));
+      const row = await h.tx.import_runs.findFirstOrThrow({ where: { public_id: again.public_id, store_id: h.a.store_id } });
+      const [inherited] = await w.sourcesOf(row.id);
+      expect(inherited).toMatchObject({ archive_key: key, archive_rows_key: rowsKey });
+
+      await h.tx.$executeRawUnsafe(`UPDATE import_staging_rows SET status = 'valid', errors = '[]'::jsonb, data = data || '{"price":"900"}'::jsonb WHERE run_id = $1`, row.id);
+      const written = w.bucket.sent.filter((c) => c.name === 'PutObjectCommand').length;
+      expect((await w.load(row.public_id, row.id, job, 'import-apply-u623-child')).outcome).toBe('completed');
+      expect(w.bucket.sent.filter((c) => c.name === 'PutObjectCommand')).toHaveLength(written);
+      expect(await asAuthor(h.a, () => w.archive.rows(row.public_id, String(inherited.id)))).toEqual(read);
+
+      await asAuthor(h.a, () => w.archive.remove(row.public_id, String(inherited.id), 'ELIMINAR'));
+      expect(w.bucket.liveKeys().filter((k) => k.startsWith('imports-archive/'))).toEqual([]);
+    });
+  });
+
+  it('u6-23 · reintento de una tabla escrita a mano: el original se descarga sin permiso de nómina si el padre leyó el archivo y no la tiene', async () => {
+    await withTwoStores(async (h) => {
+      const { w, run, source, child } = await parentWithErrors(h);
+      const [inherited] = await w.sourcesOf(child.id);
+      const parentTable = { run_id: run.id, store_id: h.a.store_id };
+      await h.tx.import_tables.updateMany({ where: { run_id: child.id, store_id: h.a.store_id }, data: { is_manual: true, table_key: 'm1' } });
+      const both = async () => {
+        const out: (number | 'ok')[] = [];
+        for (const [publicId, id] of [[child.public_id, inherited.id], [run.public_id, source]] as const) {
+          out.push(await asAuthor(h.a, () => w.archive.download(publicId, String(id))).then(() => 'ok' as const, (e) => e.getStatus()));
+        }
+        return out;
+      };
+      expect(await both()).toEqual(['ok', 'ok']);
+      // It had payroll: from either of them it asks for its permission.
+      await h.tx.import_tables.updateMany({ where: parentTable, data: { unsupported_kind: 'payroll_history' } });
+      expect(await both()).toEqual([403, 403]);
+      // Nobody read a table of it: what it holds is not known.
+      await h.tx.import_tables.updateMany({ where: parentTable, data: { unsupported_kind: null, is_manual: true, table_key: 'm1' } });
+      expect(await both()).toEqual([403, 403]);
     });
   });
 

@@ -17,6 +17,21 @@ export interface ImportArchiveTable {
   /** Set aside without its columns (a hidden sheet), and they were of employees or payroll. */
   is_payroll?: boolean;
   column_map: unknown;
+  /** `decided_by.archive_permissions`: what it asked for before the purge took its headers ({@link IMPORT_ARCHIVE_PERMISSIONS_KEY}). */
+  decided_by?: unknown;
+}
+
+/** Key of `import_tables.decided_by` the purge leaves (u6-23): permission names only. */
+export const IMPORT_ARCHIVE_PERMISSIONS_KEY = 'archive_permissions';
+
+/** What the purge kept for a table; `null` = nothing, the table says it itself. */
+function keptPermissions({ decided_by }: ImportArchiveTable): string[] | null {
+  if (!decided_by || typeof decided_by !== 'object') return null;
+  const kept = (decided_by as Record<string, unknown>)[IMPORT_ARCHIVE_PERMISSIONS_KEY];
+  if (!Array.isArray(kept)) return null;
+  const known = kept.filter((p): p is string => p === EMPLOYEES_READ || p === PAYROLL_RUNS_READ);
+  // Something else written there is not a reason to ask for less.
+  return known.length > 0 && known.length === kept.length ? known : null;
 }
 
 /** A `target` card of those tables, obsolete ones too: what each analysis recognized and what the person chose. */
@@ -46,7 +61,7 @@ function recognizedBy(card: ImportArchiveTargetCard): unknown[] {
  * are still in the file, so its cards and its headers count too.
  *
  * `is_payroll` (hidden sheets, u6-21a) does not say which of the two it was:
- * it asks for both. So does `unread`: an import kept the file without reading
+ * it asks for both, unless the purge that set it wrote down which one. So does `unread`: an import kept the file without reading
  * any table of it, so nobody knows what it holds.
  */
 export function importArchivePayrollPermissions(
@@ -56,11 +71,14 @@ export function importArchivePayrollPermissions(
 ): string[] {
   const needed = new Set<string>(opts.unread ? [EMPLOYEES_READ, PAYROLL_RUNS_READ] : []);
   for (const table of tables) {
+    const kept = table.is_payroll ? keptPermissions(table) : null;
+    kept?.forEach((permission) => needed.add(permission));
+    const flagged = table.is_payroll && !kept;
     const headers = headersOf(table.column_map);
     const payroll = table.unsupported_kind === PAYROLL_KIND || isPayroll(headers);
-    if (payroll || table.is_payroll) needed.add(PAYROLL_RUNS_READ);
+    if (payroll || flagged) needed.add(PAYROLL_RUNS_READ);
     if (
-      table.is_payroll ||
+      flagged ||
       table.target_key === EMPLOYEES ||
       table.deferred_kind === EMPLOYEES ||
       (!payroll && headers.some(isEmployeeHeader))

@@ -1019,6 +1019,8 @@ jobs:
           src/domains/store/imports/match/import-existing.postgres.spec.ts
           src/domains/store/imports/cleanup/import-store-purge.spec.ts
           src/domains/store/imports/runs/import-run-control.service.spec.ts
+          src/domains/store/imports/archive/import-rows-archive.postgres.spec.ts
+          src/domains/store/imports/extract/xml-ubl-derive/import-received-xml.service.spec.ts
           src/domains/store/imports/outcomes/import-row-outcomes.postgres.spec.ts
           src/domains/store/imports/accounting/import-stock-entry.check.spec.ts
           src/domains/store/imports/adapters/inventory-adjustments.import-target.spec.ts

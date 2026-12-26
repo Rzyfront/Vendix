@@ -99,11 +99,11 @@ interface LoadRun {
 const record = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 
-/** What a retry inherits: all but how the parent was confirmed (the child is reviewed and confirmed anew). */
+/** What a retry inherits: all but how the parent was confirmed (the child is reviewed and confirmed anew) and how often it failed to close. */
 function retryContext(value: unknown): Prisma.InputJsonValue | undefined {
   const context = record(value);
   if (!context) return undefined;
-  const { confirm: _confirm, ...rest } = context;
+  const { confirm: _confirm, auto_close_failures: _failures, ...rest } = context;
   return rest as Prisma.InputJsonValue;
 }
 
@@ -570,6 +570,8 @@ export class ImportRunControlService {
         archived_at: source.archived_at,
         archive_deleted_at: source.archive_deleted_at,
         archive_deleted_by: source.archive_deleted_by,
+        // The rows as read go with their original (u6-23): never copied again.
+        archive_rows_key: source.archived_at || source.archive_deleted_at ? source.archive_rows_key : null,
       },
       select: { id: true },
     });

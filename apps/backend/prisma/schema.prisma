@@ -3044,6 +3044,9 @@ model import_sources {
   // Lo eliminó el dueño: vale para todas las fuentes con esa clave.
   archive_deleted_at      DateTime?       @db.Timestamptz(6)
   archive_deleted_by      Int?
+  // Filas tal como se leyeron de PDF, foto o texto y tablas a mano (§18.2,
+  // u6-23): <archivo>.rows.ndjson.gz de esta fuente. Se borra con el original.
+  archive_rows_key        String?         @db.VarChar(512)
   row_count_estimate      Int?
   pages_total             Int?
   pages_done              Int?
