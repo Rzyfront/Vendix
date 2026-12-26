@@ -420,7 +420,7 @@ export class ApplyResultComponent {
   });
 
   /** The same figures «Deshacer» says in words; without them, no card. */
-  private undoneStats(figures: { reverted: number; stays: number } | null) {
+  private undoneStats(figures: { reverted: number; stays: number; waiting: number } | null) {
     if (!figures) return [];
     const texts = IMPORT_REVERT_COPY.stats;
     return [
@@ -440,6 +440,18 @@ export class ApplyResultComponent {
         color: 'text-text-secondary',
         value: importThousands(figures.stays),
       },
+      ...(figures.waiting > 0
+        ? [
+            {
+              title: texts.waiting,
+              hint: texts.waitingHint,
+              icon: 'clock',
+              background: 'bg-warning/10',
+              color: 'text-warning',
+              value: importThousands(figures.waiting),
+            },
+          ]
+        : []),
     ];
   }
 

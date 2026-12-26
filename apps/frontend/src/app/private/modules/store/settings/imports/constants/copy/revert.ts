@@ -2,6 +2,7 @@ import type {
   EffectKind,
   ImportRevertNode,
   ImportRevertRecords,
+  ImportRevertRejection,
   RevertBlockReason,
 } from '../../../../../../../shared/constants/imports-contract';
 import { IMPORT_TARGET_LABELS, importThousands } from './common';
@@ -80,6 +81,9 @@ export const IMPORT_REVERT_COPY = {
   blockedHide: 'Ocultar',
   blockedMore: (n: number): string => `Ver ${importThousands(n)} más`,
   blockedRest: (n: number): string => `y ${importThousands(n)} más`,
+  blockedDownload: 'Descargar bloqueados',
+  blockedFile: (n: number): string => `importacion-${n}-bloqueados.xlsx`,
+  blockedDownloadError: 'No pudimos descargar los bloqueados; intenta de nuevo',
 
   // Approval
   approvalNeeded: (n: number): string =>
@@ -89,6 +93,12 @@ export const IMPORT_REVERT_COPY = {
     `Esperando aprobación · ${importThousands(done)} de ${importThousands(total)}`,
   approvalRejected: (n: number): string =>
     plural(n, 'aprobación rechazada: ese ajuste se queda', 'aprobaciones rechazadas: esos ajustes se quedan'),
+  /** «Rechazada por Marta Ruiz: El conteo ya se cerró». */
+  approvalRejectedBy: ({ by, reason, count }: ImportRevertRejection): string => {
+    const who = by ? `${count === 1 ? 'Rechazada' : `${importThousands(count)} rechazadas`} por ${by}` : '';
+    const head = who || plural(count, 'aprobación rechazada', 'aprobaciones rechazadas');
+    return reason ? `${head}: ${reason}` : head;
+  },
   approvalAction: 'Solicitar aprobación de la reversión',
   approvalError: 'No pudimos solicitar la aprobación; intenta de nuevo',
 
@@ -112,11 +122,26 @@ export const IMPORT_REVERT_COPY = {
   retryBlocked: 'Reintentar los bloqueados',
   retryFailed: 'Reintentar los fallidos',
   rest: 'Deshacer lo que queda',
+  /** What an undo wrote instead of deleting. */
+  documents: {
+    adjustment: {
+      title: (n: number): string => (n === 1 ? 'Ajuste que devolvió el inventario:' : 'Ajustes que devolvieron el inventario:'),
+      link: (id: number): string => `Ajuste #${id}`,
+      more: (n: number): string => `y ${importThousands(n)} más en Ajustes`,
+    },
+    entry: {
+      title: (n: number): string => (n === 1 ? 'Asiento de reversión:' : 'Asientos de reversión:'),
+      link: (id: number, number: string | null): string => number ?? `Asiento #${id}`,
+      more: (n: number): string => `y ${importThousands(n)} más en Asientos`,
+    },
+  },
   stats: {
     reverted: 'Deshechos',
     revertedHint: 'registros',
     blocked: 'Bloqueados',
     blockedHint: 'siguen en tu tienda',
+    waiting: 'Esperan aprobación',
+    waitingHint: 'siguen en tu tienda',
   },
   /** Why it ended before finishing (`ImportRevertStop`). */
   stops: {
