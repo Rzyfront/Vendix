@@ -280,6 +280,10 @@ describe('CashSessionCloseDataProvider', () => {
       );
       expect(doubt).not.toContain('Devueltas (');
       expect(doubt).toContain('No se pudo confirmar si hubo devueltas');
+      const elsewhere = await render(
+        (cr) => (cr.reversals = { ...reversals(), refunds: none, uncertain: ['refund'], refunds_elsewhere: 2 }),
+      );
+      expect(elsewhere).toContain('Los 2 reembolsos que cuenta este cierre salieron de otra caja o de otro turno');
     });
 
     it('dice si no se pudieron cargar y si alguna no tiene caja', async () => {

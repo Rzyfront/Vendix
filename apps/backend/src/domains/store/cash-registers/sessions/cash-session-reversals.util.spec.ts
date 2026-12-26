@@ -201,9 +201,9 @@ describe('QUI-1378 · bloque del cierre', () => {
     expect(block).not.toHaveProperty('uncertain');
   });
 
-  it('un 0 que no se puede asegurar no se muestra', () => {
+  it('un 0 que no se puede asegurar se dice, y la sección sale siempre', () => {
     const both = ['cancellation' as const, 'refund' as const];
-    expect(buildCloseReversals({ rows: [], sales: new Map(), uncertain: both }, [], true)).toBeNull();
+    expect(buildCloseReversals({ rows: [], sales: new Map(), uncertain: both }, [], true).uncertain).toEqual(both);
     // Only one in doubt: the other 0 is still said.
     const uncertain = ['refund' as const];
     expect(buildCloseReversals({ rows: [], sales: new Map(), uncertain }, [], true)).toMatchObject({

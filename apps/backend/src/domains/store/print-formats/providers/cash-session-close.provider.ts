@@ -242,7 +242,7 @@ export class CashSessionCloseDataProvider implements IDocumentDataProvider {
         coupons: [{ code: 'BIENVENIDA', count: 1, total: 5000 }],
         other: { count: 0, total: 0 },
       },
-      reversals: buildCloseReversals({ rows: [], sales: new Map() }, [], true) ?? undefined,
+      reversals: buildCloseReversals({ rows: [], sales: new Map() }, [], true),
       generated_at: iso,
     };
     return this.mapReportToPrintData(

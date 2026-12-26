@@ -2785,7 +2785,7 @@ export class PrintLayoutComposerService {
         : '';
 
     // QUI-1378 — en 0 si no hubo nada cancelado ni devuelto; no llega si
-    // ningún grupo se puede asegurar. Mantener alineado con `reversalsSection` del frontend
+    // no se pudo leer. Mantener alineado con `reversalsSection` del frontend
     // (apps/frontend/.../pos/services/cash-session-report-print.service.ts).
     const rv = r.reversals;
     const reversalRows = (kind: string): string =>
@@ -2804,7 +2804,7 @@ export class PrintLayoutComposerService {
               row('Impuesto', fmt(group.tax), 'csr-sub'),
           ) + (rv.show_detail ? reversalRows(kind) : '')
         : rv.uncertain?.includes(kind)
-          ? empty(uncertainNote(kind))
+          ? empty(uncertainNote(kind, rv.refunds_elsewhere))
           : table(row(`${label} (0)`, fmt(0), 'csr-strong'));
     const reversalsHtml = rv
       ? block(

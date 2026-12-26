@@ -167,6 +167,11 @@ describe('CashSessionReversalsComponent (QUI-1378)', () => {
     await fixture.whenStable();
     expect(text()).not.toContain('Devueltas (');
     expect(byId('reversals-uncertain-refund')!.textContent).toContain('No se pudo confirmar si hubo devueltas');
+    fixture.componentRef.setInput('totals', { ...NOTHING, uncertain: ['cancellation', 'refund'], refunds_elsewhere: 1 });
+    await fixture.whenStable();
+    expect(text()).toContain('Canceladas y devueltas');
+    expect(byId('reversals-uncertain-cancellation')!.textContent).toContain('No se pudo confirmar si hubo canceladas');
+    expect(byId('reversals-uncertain-refund')!.textContent).toContain('El reembolso que cuenta este cierre salió de otra caja');
   });
 
   it('avisa las canceladas del turno sin caja identificada', async () => {
@@ -435,6 +440,8 @@ describe('Tiquete local del cierre: canceladas y devueltas (QUI-1378)', () => {
     const doubt = service.buildBody(report({ ...TOTALS, refunds: NONE, uncertain: ['refund'] }));
     expect(doubt).not.toContain('Devueltas (');
     expect(doubt).toContain('No se pudo confirmar si hubo devueltas');
+    const elsewhere = service.buildBody(report({ ...TOTALS, refunds: NONE, uncertain: ['refund'], refunds_elsewhere: 2 }));
+    expect(elsewhere).toContain('Los 2 reembolsos que cuenta este cierre salieron de otra caja o de otro turno');
   });
 
   it('dice si no se pudieron cargar y si alguna no tiene caja', () => {

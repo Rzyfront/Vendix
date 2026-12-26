@@ -166,7 +166,7 @@ const OUTCOMES: { value: ReversalOutcome; label: string }[] = [
 
       @if (!onlyUnexplained()) {
         @for (kind of t.uncertain ?? []; track kind) {
-          <p class="crv-meta" [attr.data-testid]="'reversals-uncertain-' + kind">{{ uncertainNote(kind) }}</p>
+          <p class="crv-meta" [attr.data-testid]="'reversals-uncertain-' + kind">{{ uncertainNote(kind, t.refunds_elsewhere) }}</p>
         }
       }
 

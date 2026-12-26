@@ -326,7 +326,7 @@ export class CashSessionReportPrintService {
                 .join('')
             : '')
         : rv!.uncertain?.includes(kind)
-          ? empty(uncertainNote(kind))
+          ? empty(uncertainNote(kind, rv!.refunds_elsewhere))
           : table(row(`${label} (0)`, fmt(0), 'strong'));
     const reversalsSection = rv
       ? section(

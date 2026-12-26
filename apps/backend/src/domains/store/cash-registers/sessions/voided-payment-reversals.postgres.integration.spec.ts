@@ -213,8 +213,43 @@ describeDestructiveE2E('Pagos anulados en «Canceladas y devueltas» contra Post
     expect(inA.reversals).toMatchObject({ cancellations: { count: 1, total: 5000 }, refunds: { count: 1 } });
     const inB = await close(b, []);
     expect(inB.reversals).toMatchObject({
-      cancellations: { count: 0, total: 0 }, refunds: { count: 0 }, uncertain: ['refund'],
+      cancellations: { count: 0, total: 0 }, refunds: { count: 0 }, uncertain: ['refund'], refunds_elsewhere: 1,
     });
+
+    // B also owes a transfer of its own: that does not hide the refund of A.
+    const owed = await db.orders.create({
+      data: {
+        store_id: store.id, order_number: `${tag}-2`, state: 'cancelled', currency: 'COP',
+        subtotal_amount: 8000, grand_total: 8000, created_at: ago(60), origin_cash_session_id: b.id,
+        internal_notes: JSON.stringify({ _flow_metadata: { cancelled_at: ago(15).toISOString() } }),
+        order_items: { create: { product_name: 'Café', quantity: 1, unit_price: 8000, total_price: 8000 } },
+      },
+    });
+    const transfer = await db.payments.create({
+      data: { order_id: owed.id, amount: 8000, currency: 'COP', state: 'cancelled', created_at: ago(50) },
+    });
+    await db.cash_register_movements.create({
+      data: {
+        session_id: b.id, store_id: store.id, user_id: cashier.id, order_id: owed.id, payment_id: transfer.id,
+        amount: 8000, payment_method: 'bank_transfer', type: 'sale', created_at: ago(50),
+      },
+    });
+    await db.refunds.create({
+      data: {
+        order_id: owed.id, payment_id: transfer.id, amount: 8000, state: 'processing',
+        refund_method: 'bank_transfer', notes: `Cancelación ADR-13; pago ${transfer.id}`,
+        processed_by_user_id: admin.id, processed_at: ago(15), created_at: ago(15),
+      },
+    });
+    expect((await close(b, [])).reversals).toMatchObject({
+      cancellations: { count: 1, total: 8000 }, refunds: { count: 0 }, money: { to_return: 8000 },
+      uncertain: ['refund'], refunds_elsewhere: 1,
+    });
+    // Only what is owed: 0 refunded is true.
+    await db.refunds.deleteMany({ where: { order_id: order.id } });
+    const alone = (await close(b, [])).reversals;
+    expect(alone).toMatchObject({ refunds: { count: 0 }, money: { to_return: 8000 } });
+    expect(alone).not.toHaveProperty('uncertain');
   });
 
   it('cobrada, anulada y cancelada: salió de la caja y no dice «nunca entró»', async () => {

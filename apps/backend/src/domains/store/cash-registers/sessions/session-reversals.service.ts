@@ -50,7 +50,7 @@ export class SessionReversalsService {
     private readonly order_history: OrderHistoryService,
   ) {}
 
-  /** Block of the closing report; empty = neither group can be told apart from «none». */
+  /** Block of the closing report; a 0 that cannot be trusted is said as such. */
   async closeBlock(
     session: CashSessionScope,
     movements: readonly MoneyOutMovement[],
@@ -60,10 +60,8 @@ export class SessionReversalsService {
         this.analytics.forCashSession(session),
         this.showDetailInClose(session.store_id),
       ]);
-      const { uncertain, failed } = await this.uncertainKinds(session, data, movements);
-      const reversals = buildCloseReversals({ ...data, uncertain }, movements, show_detail);
-      if (reversals) return { reversals };
-      return failed ? { reversals_failed: true } : {};
+      const doubts = await this.uncertainKinds(session, data, movements);
+      return { reversals: buildCloseReversals({ ...data, ...doubts }, movements, show_detail) };
     } catch (error) {
       // Informative block: the closing is delivered without it, and says so.
       this.logger.error(
@@ -79,10 +77,10 @@ export class SessionReversalsService {
     session: CashSessionScope,
     data: Awaited<ReturnType<SaleReversalsAnalyticsService['forCashSession']>>,
     movements: readonly MoneyOutMovement[],
-  ): Promise<{ uncertain: ReversalKind[]; failed: boolean }> {
+  ): Promise<{ uncertain: ReversalKind[]; refunds_elsewhere: number }> {
     const empty = (kind: ReversalKind) => !data.rows.some((r) => r.kind === kind);
     const uncertain: ReversalKind[] = [];
-    let failed = false;
+    let refunds_elsewhere = 0;
     if (empty('cancellation')) {
       let doubt =
         data.truncated ||
@@ -100,22 +98,26 @@ export class SessionReversalsService {
             `Cancelled orders without a date of cash session ${session.id} could not be read`,
             error instanceof Error ? error.stack : String(error),
           );
-          doubt = failed = true;
+          doubt = true;
         }
       }
       if (doubt) uncertain.push('cancellation');
     }
-    // What is still to be given back is said apart: 0 refunded is true.
-    if (empty('refund') && !(data.to_return > 0)) {
+    // What is still to be given back is said apart and `refunds_counted` leaves it out.
+    if (empty('refund')) {
       const linked = linkedRefundIds(
         movements.map(({ reference }) => ({ type: 'refund', reference })),
       );
       // The refunds the closing itself reports.
       if (data.truncated || linked.length > 0 || data.refunds_counted > 0) {
         uncertain.push('refund');
+        // All of them are known to be of another session: say that, not a doubt.
+        if (!data.truncated && !linked.length && data.refunds_elsewhere === data.refunds_counted) {
+          refunds_elsewhere = data.refunds_elsewhere;
+        }
       }
     }
-    return { uncertain, failed };
+    return { uncertain, refunds_elsewhere };
   }
 
   /** One page of the list of a kind, with its products. */

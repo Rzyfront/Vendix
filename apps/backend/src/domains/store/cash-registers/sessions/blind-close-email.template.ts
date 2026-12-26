@@ -105,8 +105,14 @@ export const unassignedNote = (count: number): string =>
     : `${count} cancelaciones o devoluciones de este turno no tienen caja identificada: están en el reporte por período`;
 
 /** QUI-1378 — un grupo vacío cuyo 0 no se puede asegurar. */
-export const uncertainNote = (kind: 'cancellation' | 'refund'): string =>
-  `No se pudo confirmar si hubo ${kind === 'refund' ? 'devueltas' : 'canceladas'}: revisa el reporte por período`;
+export const uncertainNote = (kind: 'cancellation' | 'refund', elsewhere = 0): string => {
+  if (kind === 'refund' && elsewhere > 0) {
+    return elsewhere === 1
+      ? 'El reembolso que cuenta este cierre salió de otra caja o de otro turno'
+      : `Los ${elsewhere} reembolsos que cuenta este cierre salieron de otra caja o de otro turno`;
+  }
+  return `No se pudo confirmar si hubo ${kind === 'refund' ? 'devueltas' : 'canceladas'}: revisa el reporte por período`;
+};
 
 export const REVERSALS_FAILED_NOTE = 'No se pudieron cargar las canceladas y devueltas';
 
@@ -135,7 +141,7 @@ function reversalLines(
             : []),
         ]
       : rv.uncertain?.includes(kind)
-        ? [uncertainNote(kind)]
+        ? [uncertainNote(kind, rv.refunds_elsewhere)]
         : [`${label} (0): ${money(0)}`];
   return [
     '',

@@ -274,8 +274,8 @@ export function moneyOut(
 }
 
 /**
- * Block of the closing report. Without cancellations or refunds it says 0;
- * `null` when there is nothing to show and neither 0 can be trusted.
+ * Block of the closing report. Without cancellations or refunds it says 0,
+ * or that it could not be confirmed (`uncertain`): the section is never missing.
  */
 export function buildCloseReversals(
   data: {
@@ -285,14 +285,14 @@ export function buildCloseReversals(
     to_return?: number;
     cash_due?: number;
     uncertain?: ReversalKind[];
+    refunds_elsewhere?: number;
   },
   movements: readonly MoneyOutMovement[],
   show_detail: boolean,
-): CashCloseReversals | null {
+): CashCloseReversals {
   const unassigned = data.unassigned ?? 0;
   const to_return = data.to_return ?? 0;
   const uncertain = data.uncertain ?? [];
-  if (!data.rows.length && !unassigned && !to_return && uncertain.length > 1) return null;
   const cancellations = data.rows.filter((r) => r.kind === 'cancellation');
   const refunds = data.rows.filter((r) => r.kind === 'refund');
   const unexplained = cancellations.filter((r) => r.unexplained);
@@ -331,6 +331,9 @@ export function buildCloseReversals(
     },
     unassigned,
     ...(uncertain.length ? { uncertain } : {}),
+    ...(data.refunds_elsewhere && uncertain.includes('refund')
+      ? { refunds_elsewhere: data.refunds_elsewhere }
+      : {}),
     show_detail,
     rows: ordered.slice(0, CLOSE_REVERSALS_ROWS).map((g) => ({
       kind: g.kind,
