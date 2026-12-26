@@ -49,7 +49,12 @@ import {
   type ImportAiLaneReadResult,
 } from '../../analysis/import-ai-lane-reader';
 import type { ImportAiWork } from '../../analysis/ai-estimate.port';
-import { rereadMarkOf } from '../../analysis/import-reread-rescue.service';
+import {
+  recordedCalls,
+  rereadMarkOf,
+  usageWithAsked,
+  type ImportRereadBatch,
+} from '../../analysis/import-reread-rescue.service';
 import { ImportAnalysisRunWriter } from '../../analysis/import-analysis-run.writer';
 import { ImportStagingWriterService } from '../../staging/import-staging-writer.service';
 import {
@@ -2263,7 +2268,7 @@ class ReadJob {
     if ((updated?.count ?? 0) === 0) throw new StopReading({ outcome: 'read' });
   }
 
-  private async readUsage(): Promise<UsageJson> {
+  protected async readUsage(): Promise<UsageJson> {
     const row = (await this.d.prisma.import_runs.findFirst({
       where: { id: this.runRow.id },
       select: { ai_usage: true },
@@ -2272,7 +2277,7 @@ class ReadJob {
   }
 
   /** Compare-and-set on the whole `ai_usage` (the classifier keeps its keys). */
-  private async updateUsage(change: (usage: UsageJson) => UsageJson): Promise<void> {
+  protected async updateUsage(change: (usage: UsageJson) => UsageJson): Promise<void> {
     for (let attempt = 0; attempt < USAGE_CAS_TRIES; attempt++) {
       const row = (await this.d.prisma.import_runs.findFirst({
         where: { id: this.runRow.id },
@@ -2868,11 +2873,6 @@ class RereadJob extends ReadJob {
       const masker = new ValueMasker();
       const messages = this.messagesFor(item, pages, masker, this.headersOf(source, answers));
       this.batchIndex += 1;
-      if (!entry.staged_from) {
-        // Asked from here on: if this process dies, its estimate is counted.
-        entry.staged_from = [];
-        await this.persist(source);
-      }
       const asked = await this.ask(entry, item, messages);
       if (asked.kind === 'split') queue.unshift(...asked.items);
       else if (asked.kind === 'answer') {
@@ -2986,8 +2986,30 @@ class RereadJob extends ReadJob {
     return this.tablesOf(1, answers)[0]?.headers ?? null;
   }
 
-  private async ask(entry: ImportAiBatch, item: WorkItem, messages: AIMessage[], retried = false): Promise<RereadAsk> {
+  /**
+   * Written before each call: from here on, if this process dies or the
+   * answer's spend cannot be recorded, the call counts by its estimate.
+   */
+  private async recordAsk(entry: ImportRereadBatch, item: WorkItem): Promise<void> {
+    entry.staged_from ??= [];
+    entry.asked = { before: recordedCalls(await this.readUsage(), entry.dedup_id), estimate: item.estimate };
+    try {
+      await this.persist(item.source);
+    } catch (error) {
+      // Not asked: nothing to count.
+      delete entry.asked;
+      throw error;
+    }
+  }
+
+  private async ask(
+    entry: ImportRereadBatch,
+    item: WorkItem,
+    messages: AIMessage[],
+    retried = false,
+  ): Promise<RereadAsk> {
     let result: { data: GenericExtractResult; usage: ExtractionUsage };
+    await this.recordAsk(entry, item);
     try {
       result = await this.extract(item, messages);
     } catch (error) {
@@ -2997,6 +3019,7 @@ class RereadJob extends ReadJob {
       } else if (usage) {
         entry.calls += usage.calls;
       }
+      delete entry.asked;
       const failure = classifyBatchFailure(error);
       if (failure.kind !== 'provider_error') this.providerErrors = 0;
       switch (failure.kind) {
@@ -3031,6 +3054,7 @@ class RereadJob extends ReadJob {
     }
     this.providerErrors = 0;
     await this.recordUsage(entry, result.usage);
+    delete entry.asked;
     return { kind: 'answer', data: result.data, truncated: false };
   }
 
@@ -3548,14 +3572,27 @@ class RereadJob extends ReadJob {
   /**
    * Leaves the run ready for review, whatever happened before: every batch is
    * closed (one never asked ends `failed`, without charge, so the view says
-   * that page was not read again) and no table stays `rereading`, but one
-   * that could be neither validated nor asked about. What cannot be written
-   * goes to the rescue (`unclosed`).
+   * that page was not read again) and no table stays `rereading`. What cannot
+   * be written, and a table that could be neither validated nor asked about,
+   * go to the rescue (`unclosed`).
    */
   private async settle(): Promise<void> {
+    // A call whose spend could not be recorded, while its batch still says so.
+    const lost = this.registered().filter((b: ImportRereadBatch) => b.status === 'in_flight' && b.asked);
+    if (lost.length) {
+      const counted = await this.steady('usage', async () => {
+        await this.updateUsage((usage) => usageWithAsked(usage, lost) as UsageJson);
+        return true;
+      });
+      if (!counted) {
+        this.unclosed = true;
+        return;
+      }
+    }
     await this.prepareTouched();
     // Not validated twice: its card is asked again (answering it validates
-    // the table) and, without even that, it stays out of what can be loaded.
+    // the table). Without even that nobody would explain it: the rescue, now
+    // or at the next sweep, leaves it in review.
     const closed: bigint[] = [];
     for (const id of this.touched) {
       const asked = await this.steady(`table=${id} card`, async () => {
@@ -3564,12 +3601,14 @@ class RereadJob extends ReadJob {
       });
       if (!asked) closed.push(id);
     }
+    if (closed.length) this.unclosed = true;
     for (const source of this.sources) {
       for (const b of source.batches) {
         if (!this.isMine(b) || b.status !== 'in_flight') continue;
         b.status = 'failed';
         b.reason = 'skipped';
         delete b.staged_from;
+        delete (b as ImportRereadBatch).asked;
       }
       const kept = await this.steady(`source=${source.row.id} batches`, async () => {
         await this.persist(source);
