@@ -14,6 +14,7 @@ import {
 import { IconComponent } from '../../../../../../../shared/components';
 import type { IconName } from '../../../../../../../shared/components/icon/icons.registry';
 import { PosOpenTableModalComponent } from '../../pos-open-table-modal.component';
+import { tableLabelOf } from '../../pos-table-picker.util';
 import { PosRestaurantIntegrationService } from '../../../services/pos-restaurant-integration.service';
 import { CartState } from '../../../models/cart.model';
 import type { PosShippingMethod } from '../../../models/shipping.model';
@@ -182,27 +183,19 @@ export class PosEntregaStepComponent {
     this.choice() === 'mesa' ? this.effectiveTableId() : null,
   );
 
-  readonly hasSelectedTable = computed<boolean>(
-    () => this.effectiveTableId() != null,
+  /** La mesa de esta venta: se ve en su tarjeta y sale marcada en el selector. */
+  readonly currentTableId = computed<number | null>(() =>
+    this.picked() ? this.checkoutTableId() : null,
   );
 
   readonly selectedTableLabel = computed<string>(() => {
     const picked = this.pickedTable();
-    if (picked?.name) {
-      return `${picked.name}${picked.zone ? ' · ' + picked.zone : ''}`;
-    }
+    if (picked?.name) return tableLabelOf(picked);
     const externalId = this.tableId();
     if (externalId == null) return '';
     const table = this.integration.currentTableSession()?.table;
-    if (table?.name && table.id === externalId) {
-      return `${table.name}${table.zone ? ' · ' + table.zone : ''}`;
-    }
+    if (table?.name && table.id === externalId) return tableLabelOf(table);
     return '';
-  });
-
-  readonly tablePillText = computed<string>(() => {
-    const label = this.selectedTableLabel();
-    return label ? `${label} seleccionada` : 'Mesa seleccionada';
   });
 
   readonly needsTable = computed<boolean>(
@@ -281,6 +274,9 @@ export class PosEntregaStepComponent {
     if (!step) return;
     event.preventDefault();
     event.stopPropagation();
+    // En «Cambiar mesa» las flechas no hacen nada: cambiar la forma de entrega
+    // desde ahí soltaría la mesa sin querer.
+    if ((event.target as HTMLElement | null)?.closest?.('.change-table')) return;
     const curIdx = options.findIndex((o) => o.key === this.selectedKey());
     const next = options[(curIdx + step + options.length) % options.length];
     if (next.methodId != null) this.selectMethodOption(next);

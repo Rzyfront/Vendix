@@ -184,6 +184,94 @@ describe('PosEntregaStepComponent', () => {
       expect(fixture.debugElement.queryAll(By.css('.option-row')).length).toBe(2);
     });
   });
+  describe('la mesa elegida, dentro de su tarjeta', () => {
+    const el = (): HTMLElement => fixture.nativeElement;
+    const card = (): HTMLElement => el().querySelector('.option-card')!;
+    const change = (): HTMLButtonElement | null => el().querySelector('.change-table');
+    const picker = () => fixture.debugElement.query(By.css('app-pos-open-table-modal'));
+    const choose = (id: number, name: string, zone: string | null = 'Sala'): void => {
+      component.onTableSelected({ id, name, zone } as never);
+      fixture.detectChanges();
+    };
+
+    beforeEach(() => {
+      isRestaurant.set(true);
+      fixture.componentRef.setInput('picked', false);
+      fixture.detectChanges();
+    });
+
+    it('sin mesa, la tarjeta es un solo botón y tocarla abre el selector', () => {
+      expect(change()).toBeNull();
+      card().querySelector<HTMLButtonElement>('[role="radio"]')!.click();
+      fixture.detectChanges();
+      expect(component.openTablePicker()).toBeTrue();
+      expect(el().textContent).not.toContain('Elegir mesa');
+    });
+
+    it('muestra «Mesa 7 · Sala» y «Cambiar mesa», sin pastilla ni botón de abajo', () => {
+      choose(7, '7');
+      expect(card().querySelector('.option-row__table')!.textContent).toBe('Mesa 7 · Sala');
+      expect(change()!.textContent!.trim()).toBe('Cambiar mesa');
+      expect(change()!.getAttribute('aria-label')).toBe('Cambiar mesa. Ahora: Mesa 7 · Sala');
+      expect(el().querySelector('.table-pill, .choose-table-btn')).toBeNull();
+      expect(el().textContent).not.toContain('Elegir mesa');
+      expect(el().querySelector('button button')).toBeNull();
+      expect(change()!.tabIndex).toBe(0);
+    });
+
+    it('«Cambiar mesa» abre el selector con la actual marcada; cancelar la deja y elegir otra la cambia', () => {
+      choose(7, 'Mesa 7');
+      const advanced = jasmine.createSpy('advanced');
+      component.advanceRequested.subscribe(advanced);
+      change()!.click();
+      fixture.detectChanges();
+      expect(component.openTablePicker()).toBeTrue();
+      expect(component.currentTableId()).toBe(7);
+      expect(advanced).not.toHaveBeenCalled();
+
+      picker().triggerEventHandler('isOpenChange', false);
+      fixture.detectChanges();
+      expect(component.checkoutTableId()).toBe(7);
+
+      change()!.click();
+      choose(9, 'Mesa 9', 'Terraza');
+      expect(component.checkoutTableId()).toBe(9);
+      expect(card().querySelector('.option-row__table')!.textContent).toBe('Mesa 9 · Terraza');
+      expect(advanced).toHaveBeenCalledTimes(1);
+    });
+
+    it('con mesa, tocar la tarjeta sigue adelante sin volver a preguntar', () => {
+      choose(7, 'Mesa 7');
+      const advanced = jasmine.createSpy('advanced');
+      component.advanceRequested.subscribe(advanced);
+      card().querySelector<HTMLButtonElement>('[role="radio"]')!.click();
+      expect(advanced).toHaveBeenCalledTimes(1);
+      expect(component.openTablePicker()).toBeFalse();
+    });
+
+    it('«Para llevar» y domicilio sueltan la mesa', () => {
+      for (const other of ['llevar', 'enviar'] as const) {
+        choose(7, 'Mesa 7');
+        component.onOptionClick(other);
+        fixture.detectChanges();
+        expect(component.checkoutTableId()).toBeNull();
+        expect(component.pickedTable()).toBeNull();
+        expect(change()).toBeNull();
+      }
+    });
+
+    it('las flechas en «Cambiar mesa» no sueltan la mesa ni llegan al cobro', () => {
+      choose(7, 'Mesa 7');
+      const outside = jasmine.createSpy('cobro');
+      document.body.appendChild(el());
+      document.addEventListener('keydown', outside);
+      change()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      document.removeEventListener('keydown', outside);
+      expect(component.checkoutTableId()).toBe(7);
+      expect(outside).not.toHaveBeenCalled();
+    });
+  });
+
   describe('pos-envio-flujo · paso único (tipo de pedido + método de envío)', () => {
     const methods = [
       { id: 3, name: 'Domicilio propio', type: 'own_fleet', is_active: true },

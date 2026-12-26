@@ -4118,8 +4118,12 @@ export class PosCheckoutShellComponent {
 
     const isRestaurant = this.integration.isRestaurantMode();
     const session = this.integration.currentTableSession();
+    // Con «Cambiar mesa» la elegida puede no ser la de la cuenta abierta: se
+    // guarda en la que ve el cajero.
+    const pickedTableId = this.checkoutTableId();
+    const sameTable = pickedTableId == null || session?.table_id === pickedTableId;
 
-    if (isRestaurant && session?.order_id) {
+    if (isRestaurant && session?.order_id && sameTable) {
       // B12 — la sesión cacheada puede sobrevivir a la venta anterior
       // (cobrar/"Nueva venta" no siempre la limpian) y apuntar a una orden
       // que YA NO está en draft. Reusarla a ciegas revienta

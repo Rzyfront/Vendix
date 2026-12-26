@@ -14,7 +14,7 @@ import {
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
 import { FormBuilder, FormGroup, ReactiveFormsModule } from '@angular/forms';
-import { interval, Subscription, timeout } from 'rxjs';
+import { interval, Subscription, timeout, TimeoutError } from 'rxjs';
 import {
   ButtonComponent,
   ModalComponent,
@@ -31,6 +31,7 @@ import { StoreSettingsFacade } from '../../../../../core/store/store-settings/st
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { STORE_TIMEZONE } from '../../../../../shared/services/store-timezone.token';
 import { extractApiErrorMessage } from '../../../../../core/utils/api-error-handler';
+import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
 import { ERROR_MESSAGES } from '../../../../../core/utils/error-messages';
 import type { Table } from '../../restaurant-ops/tables/interfaces';
 import { TableTileComponent } from '../../restaurant-ops/tables/components/table-tile/table-tile.component';
@@ -39,6 +40,8 @@ import { isoToStoreLocalInput } from '../../reservations/components/service-stat
 import {
   groupPickerTables,
   isPickable,
+  type PickerAccount,
+  pickerAccountOf,
   pickerStatusOf,
   type PickerTable,
   pickerZones,
@@ -50,6 +53,8 @@ import {
 export const TABLE_PICKER_REFRESH_MS = 10_000;
 /** Espera máxima al comprobar la mesa antes de usarla. */
 export const TABLE_PICKER_CHECK_MS = 8_000;
+/** Espera máxima al quitar la cuenta de una mesa. */
+export const TABLE_PICKER_CLOSE_MS = 15_000;
 /** Mismo límite con el que `app-modal` pasa a ocupar toda la pantalla. */
 const PHONE = '(max-width: 767px)';
 
@@ -58,8 +63,11 @@ type ZoneFilter = string | null | undefined;
 
 /**
  * QUI-1434 — «Elegir mesa»: primero las disponibles, después las que están en
- * limpieza y al final, sin poder tocarse, las ocupadas y reservadas. Dentro de
- * cada grupo, el orden del plano (el servidor ya las manda así).
+ * limpieza y al final las ocupadas y reservadas. Dentro de cada grupo, el orden
+ * del plano (el servidor ya las manda así).
+ *
+ * Al cobrar (`selectOnly`), tocar una libre la elige y cierra. Una ocupada queda
+ * marcada: se ve de quién es la cuenta y, tras confirmar, se quita de la mesa.
  */
 @Component({
   selector: 'app-pos-open-table-modal',
@@ -85,6 +93,7 @@ export class PosOpenTableModalComponent {
   private readonly authFacade = inject(AuthFacade);
   private readonly router = inject(Router);
   private readonly storeTimezone = inject(STORE_TIMEZONE);
+  private readonly currency = inject(CurrencyFormatService);
 
   private readonly scroller = viewChild<ElementRef<HTMLElement>>('scroller');
 
@@ -98,15 +107,18 @@ export class PosOpenTableModalComponent {
    */
   readonly customer = input<PosCustomer | null>(null);
   /**
-   * QUI-535 — modo **selección pura**. Cuando es `true`, Confirmar NO llama al
-   * backend: solo emite la {@link Table} elegida por {@link tableSelected} y
+   * QUI-535 — modo **selección pura**. Cuando es `true`, elegir NO abre la mesa
+   * en el servidor: solo emite la {@link Table} elegida por {@link tableSelected} y
    * cierra. El picker es un selector, no una acción de escritura — mientras el
    * operador elige, el sistema no toma ninguna decisión irreversible sobre la
-   * mesa (la sesión se abre y se cierra dentro de la transacción del cobro).
+   * mesa (la sesión se abre y se cierra dentro de la transacción del cobro). La
+   * única excepción es «Reemplazar mesa», que se confirma aparte.
    * Con `false` (default) se preserva el comportamiento histórico con `POST`,
    * que es el que usa el módulo de mesas para abrir cuentas explícitamente.
    */
   readonly selectOnly = input<boolean>(false);
+  /** La mesa que ya tiene esta venta: sale marcada al abrir. */
+  readonly currentTableId = input<number | null>(null);
   readonly sessionOpened = output<OpenTableSessionResult>();
   /** Emitido solo en modo {@link selectOnly}: la mesa completa seleccionada. */
   readonly tableSelected = output<Table>();
@@ -169,19 +181,60 @@ export class PosOpenTableModalComponent {
   readonly isPhone = signal(matchMedia(PHONE).matches);
   private readonly expanded = signal(false);
   /** En celular vienen plegadas; al buscar se ven, para saber por qué no está. */
-  readonly showsUnavailable = computed(() => !this.isPhone() || this.expanded() || this.hasTerm());
+  readonly showsUnavailable = computed(
+    () =>
+      !this.isPhone() ||
+      this.expanded() ||
+      this.hasTerm() ||
+      this.groups().unavailable.some((item) => item.id === this.selectedTableId()),
+  );
 
   /** Fila completa de la mesa elegida (la fuente del nombre y la zona). */
   readonly selectedTable = computed<Table | null>(() => this.selectedItem()?.table ?? null);
   readonly selectedItem = computed<PickerTable | null>(
     () => this.items().find((item) => item.id === this.selectedTableId()) ?? null,
   );
+  /** La última tarjeta con foco: moverse con las flechas no elige. */
+  readonly focusedId = signal<number | null>(null);
+  /** Las que se pueden tocar, en el orden en que se ven. */
+  private readonly touchable = computed(() => [
+    ...this.choices(),
+    ...(this.showsUnavailable() ? this.groups().unavailable.filter((item) => this.canTouch(item)) : []),
+  ]);
   /** Con Tab se llega a una sola tarjeta; entre ellas se va con las flechas. */
   readonly tabStopId = computed(() => {
-    const choices = this.choices();
-    const selected = this.selectedTableId();
-    return choices.some((item) => item.id === selected) ? selected : (choices[0]?.id ?? null);
+    const ids = this.touchable().map((item) => item.id);
+    return [this.focusedId(), this.selectedTableId()].find((id) => id !== null && ids.includes(id)) ?? ids[0] ?? null;
   });
+
+  // ── Reemplazar una mesa ocupada ──────────────────────────────────────────
+  /** La cuenta de la mesa ocupada que está marcada. */
+  readonly account = computed<PickerAccount | null>(() => {
+    const item = this.selectedItem();
+    if (!this.selectOnly() || !item || this.isUsable(item.table)) return null;
+    return pickerAccountOf(item.table, (amount) => this.currency.format(amount));
+  });
+  /** Ocupada y marcada, tenga o no una cuenta que se pueda quitar. */
+  readonly occupiedItem = computed(() => {
+    const item = this.selectedItem();
+    return this.selectOnly() && item && !this.isUsable(item.table) ? item : null;
+  });
+  private readonly canCloseAccounts = computed(() =>
+    permissionCheck(this.authFacade.userPermissions(), this.authFacade.userRoles())('store:table_sessions:update'),
+  );
+  readonly canReplace = computed(() => this.account() !== null && this.canCloseAccounts());
+  /** Por qué no se puede reemplazar, antes de intentarlo. */
+  readonly blockedReason = computed(() => {
+    if (!this.occupiedItem() || this.canReplace()) return null;
+    return this.account()
+      ? 'No tienes permiso para quitar la cuenta de esta mesa. Elige otra.'
+      : 'Está marcada como ocupada, sin una cuenta abierta. Cambia su estado en Mesas o elige otra.';
+  });
+  /** Lo que se está confirmando, tal como se vio. */
+  readonly confirming = signal<{ item: PickerTable; account: PickerAccount } | null>(null);
+  /** Quitando la cuenta: ya no se puede cancelar a medias. */
+  readonly closing = signal(false);
+  readonly mayClose = (): boolean => !this.closing();
 
   readonly canCreateTables = computed(() =>
     permissionCheck(this.authFacade.userPermissions(), this.authFacade.userRoles())('store:tables:create'),
@@ -198,8 +251,7 @@ export class PosOpenTableModalComponent {
     return `${available} ${available === 1 ? 'disponible' : 'disponibles'} de ${total}`;
   });
   readonly confirmLabel = computed(() => {
-    if (this.submitting()) return this.selectOnly() ? 'Comprobando…' : 'Abriendo…';
-    return `${this.selectOnly() ? 'Usar' : 'Abrir'} ${this.selectedItem()?.title ?? 'mesa'}`;
+    return this.submitting() ? 'Abriendo…' : `Abrir ${this.selectedItem()?.title ?? 'mesa'}`;
   });
 
   /** Lectura de mesas en curso: la carga, el refresco o la comprobación. */
@@ -225,16 +277,8 @@ export class PosOpenTableModalComponent {
     () => this.allowAnonymousSales() || this.hasCustomer(),
   );
 
-  /**
-   * En modo selección basta con tener una mesa elegida: no hay escritura que el
-   * backend pueda rechazar. El gate de cliente anónimo solo aplica al modo con
-   * `POST`, donde el backend lo exige (`TABLE_SESSION_CUSTOMER_REQUIRED`).
-   */
-  readonly canConfirm = computed(
-    () =>
-      this.selectedTableId() != null &&
-      (this.selectOnly() || this.customerRequirementMet()),
-  );
+  /** Solo para «Abrir mesa», donde el backend exige cliente (`TABLE_SESSION_CUSTOMER_REQUIRED`). */
+  readonly canConfirm = computed(() => this.selectedTableId() != null && this.customerRequirementMet());
 
   constructor() {
     effect(() => {
@@ -283,7 +327,9 @@ export class PosOpenTableModalComponent {
 
   private reset(): void {
     this.tables.set([]);
-    this.selectedTableId.set(null);
+    this.selectedTableId.set(this.selectOnly() ? this.currentTableId() : null);
+    this.focusedId.set(null);
+    this.confirming.set(null);
     this.selectedZone.set(undefined);
     this.term.set('');
     this.expanded.set(false);
@@ -325,27 +371,66 @@ export class PosOpenTableModalComponent {
     });
   }
 
-  /** Mesas recién leídas. Si la elegida ya no se puede usar, la suelta y avisa. */
+  /** Mesas recién leídas. Si la marcada cambió de estado, la suelta y avisa. */
   private applyTables(tables: Table[] | null): void {
     const before = this.selectedItem();
+    const seen = this.confirming()?.account.key;
     this.now.set(Date.now());
     this.tables.set(tables ?? []);
     if (!before) return;
+    const wasUsable = this.isUsable(before.table);
     const table = this.tables().find((row) => row.id === before.id);
-    if (table && isPickable(table)) return;
+    if (table && wasUsable && this.isUsable(table)) return;
+    if (table && !wasUsable && pickerStatusOf(table) === 'occupied') {
+      if (seen !== undefined && this.account()?.key !== seen) this.warnAccountChanged(before.title);
+      return;
+    }
+    this.confirming.set(null);
+    this.unmark(before.id);
+    if (table && !wasUsable && this.isUsable(table)) {
+      this.notice.set(`${before.title} ya quedó libre. Tócala para elegirla.`);
+      return;
+    }
     const what = !table
       ? 'ya no existe'
       : pickerStatusOf(table) === 'reserved'
         ? 'acaba de quedar reservada'
         : 'se acaba de ocupar';
-    this.selectedTableId.set(null);
     this.notice.set(`${before.title} ${what}. Elige otra.`);
   }
 
-  onPickTable(table: Table): void {
-    if (this.submitting() || !isPickable(table)) return;
+  private warnAccountChanged(title: string): void {
+    this.confirming.set(null);
+    this.notice.set(`La cuenta de ${title} acaba de cambiar. Revísala antes de reemplazarla.`);
+  }
+
+  /** Vuelve a quedar marcada la mesa que ya tenía la venta, si era otra. */
+  private unmark(id: number): void {
+    const current = this.selectOnly() ? this.currentTableId() : null;
+    this.selectedTableId.set(current === id ? null : current);
+  }
+
+  /** La cuenta abierta en la mesa es la misma que está atendiendo este cobro. */
+  private isOwn(table: Table): boolean {
+    const own = this.integration.currentTableSession()?.id;
+    return own != null && table.active_session?.id === own;
+  }
+
+  private isUsable(table: Table): boolean {
+    return isPickable(table) || (this.selectOnly() && this.isOwn(table));
+  }
+
+  /** Las reservadas nunca; las ocupadas, solo al elegir mesa para una venta. */
+  canTouch(item: PickerTable): boolean {
+    return item.selectable || (this.selectOnly() && item.status === 'occupied');
+  }
+
+  onPickTable(item: PickerTable): void {
+    if (this.submitting() || this.confirming() || !this.canTouch(item)) return;
     this.notice.set(null);
-    this.selectedTableId.set(table.id);
+    this.focusedId.set(item.id);
+    this.selectedTableId.set(item.id);
+    if (this.selectOnly() && this.isUsable(item.table)) this.useTable(item);
   }
 
   onZone(zone: ZoneFilter): void {
@@ -358,11 +443,36 @@ export class PosOpenTableModalComponent {
     this.scrollToTop();
   }
 
-  /** Enter en el buscador marca la mesa si solo una coincide. */
+  /** Enter en el buscador es tocar la mesa, si solo una coincide. */
   onSearchEnter(event: Event): void {
     event.preventDefault();
-    const [only, ...others] = this.choices();
-    if (this.hasTerm() && only && others.length === 0) this.onPickTable(only.table);
+    const [only, ...others] = this.touchable();
+    if (this.hasTerm() && only && others.length === 0) this.onPickTable(only);
+  }
+
+  /** La rueda del ratón desliza las zonas; en los extremos sigue de largo. */
+  onZonesWheel(event: WheelEvent): void {
+    const row = event.currentTarget as HTMLElement;
+    if (event.ctrlKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
+    const step = event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? event.deltaY : event.deltaY * 32;
+    const before = row.scrollLeft;
+    row.scrollLeft += step;
+    if (row.scrollLeft !== before) event.preventDefault();
+  }
+
+  /** Flechas, Inicio y Fin entre zonas: mueven el foco, Enter o espacio filtran. */
+  onZonesKeydown(event: KeyboardEvent): void {
+    const zones = Array.from((event.currentTarget as HTMLElement).querySelectorAll<HTMLElement>('.zone'));
+    const index = zones.indexOf(event.target as HTMLElement);
+    const target = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: zones.length - 1 }[event.key];
+    if (index < 0 || target === undefined) return;
+    event.preventDefault();
+    zones[target]?.focus();
+  }
+
+  /** Una zona cortada por el borde se muestra entera al llegar a ella. */
+  revealZone(event: Event): void {
+    (event.currentTarget as HTMLElement).scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
 
   toggleUnavailable(): void {
@@ -379,9 +489,7 @@ export class PosOpenTableModalComponent {
     const index = cards.indexOf(event.target as HTMLElement);
     if (index < 0) return;
     const next = this.neighbor(cards, index, event.key);
-    if (!next) return;
-    next.focus();
-    next.click();
+    next?.focus();
   }
 
   private neighbor(cards: HTMLElement[], index: number, key: string): HTMLElement | undefined {
@@ -409,21 +517,16 @@ export class PosOpenTableModalComponent {
   }
 
   onModalChange(open: boolean): void {
-    if (!open) this.isOpenChange.emit(false);
+    if (!open) this.onCancel();
   }
 
   onCancel(): void {
-    this.isOpenChange.emit(false);
+    if (!this.closing()) this.isOpenChange.emit(false);
   }
 
   onConfirm(): void {
     const tableId = this.selectedTableId();
-    if (tableId == null || !this.canConfirm() || this.submitting()) return;
-
-    if (this.selectOnly()) {
-      this.useTable();
-      return;
-    }
+    if (this.selectOnly() || tableId == null || !this.canConfirm() || this.submitting()) return;
 
     this.read?.unsubscribe();
     this.submitting.set(true);
@@ -482,10 +585,8 @@ export class PosOpenTableModalComponent {
    * vuelve a leer: al cobrar en una mesa que alguien acaba de abrir, el servidor
    * carga la venta a esa cuenta. Si no se puede comprobar, no se usa.
    */
-  private useTable(): void {
-    const title = this.selectedItem()?.title;
+  private useTable({ id, title }: PickerTable): void {
     this.submitting.set(true);
-    this.notice.set(null);
     this.read?.unsubscribe();
     this.read = this.integration
       .listTables()
@@ -495,15 +596,90 @@ export class PosOpenTableModalComponent {
           this.submitting.set(false);
           this.applyTables(tables);
           const table = this.selectedTable();
-          if (!table) return;
-          this.selectedTableId.set(null);
-          this.tableSelected.emit(table);
-          this.isOpenChange.emit(false);
+          if (table?.id === id && this.isUsable(table)) this.choose(table);
         },
         error: () => {
           this.submitting.set(false);
+          this.unmark(id);
           this.notice.set(`No pudimos comprobar que ${title} siga libre. Inténtalo otra vez.`);
         },
       });
+  }
+
+  private choose(table: Table): void {
+    // Un segundo toque antes de que la ventana desaparezca no vuelve a elegir.
+    this.submitting.set(true);
+    this.tableSelected.emit(table);
+    this.isOpenChange.emit(false);
+  }
+
+  askReplace(): void {
+    const item = this.occupiedItem();
+    const account = this.account();
+    if (!item || !account || !this.canReplace() || this.submitting()) return;
+    this.notice.set(null);
+    this.confirming.set({ item, account });
+  }
+
+  onConfirmChange(open: boolean): void {
+    if (!open) this.confirming.set(null);
+  }
+
+  /** Quita la cuenta solo si sigue siendo la que se confirmó. */
+  replaceTable(): void {
+    const asked = this.confirming();
+    if (!asked || this.submitting()) return;
+    this.submitting.set(true);
+    this.read?.unsubscribe();
+    this.read = this.integration
+      .listTables()
+      .pipe(timeout(TABLE_PICKER_CHECK_MS))
+      .subscribe({
+        next: (tables) => {
+          this.applyTables(tables);
+          // Si algo cambió, `applyTables` ya cerró la pregunta y dijo qué pasó.
+          if (this.confirming() !== asked) {
+            this.submitting.set(false);
+            return;
+          }
+          this.confirming.set(null);
+          this.closeAccount(asked.item.title, asked.account);
+        },
+        error: () => {
+          this.submitting.set(false);
+          this.confirming.set(null);
+          this.notice.set(`No pudimos comprobar la cuenta de ${asked.item.title}. No se cambió nada: inténtalo otra vez.`);
+        },
+      });
+  }
+
+  /** El cierre de siempre: la orden no se cancela ni se cobra, solo queda sin mesa. */
+  private closeAccount(title: string, account: PickerAccount): void {
+    const table = this.selectedTable();
+    this.closing.set(true);
+    this.integration
+      .closeTableSession(account.sessionId)
+      .pipe(timeout(TABLE_PICKER_CLOSE_MS), takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.closing.set(false);
+          this.submitting.set(false);
+          if (!table || !this.isOpen()) return;
+          this.choose({ ...table, status: 'cleaning', effective_status: 'cleaning', active_session: null });
+        },
+        error: (err: unknown) => {
+          this.closing.set(false);
+          this.submitting.set(false);
+          this.notice.set(`No se reemplazó ${title}. ${this.closeErrorOf(err, account)}`);
+          this.refreshTables();
+        },
+      });
+  }
+
+  private closeErrorOf(err: unknown, account: PickerAccount): string {
+    if (err instanceof TimeoutError) return 'El servidor no respondió: inténtalo otra vez.';
+    const reason = this.messageOf(err);
+    // El motivo del servidor trae el saldo: no se le muestra a quien no ve montos.
+    return account.due === null ? reason.replace(/falta cobrar [^a-záéíóúñ]*\d/i, 'tiene saldo por cobrar') : reason;
   }
 }

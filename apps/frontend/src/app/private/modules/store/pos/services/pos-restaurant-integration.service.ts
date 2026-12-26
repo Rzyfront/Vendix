@@ -8,7 +8,7 @@ import { industriesSupportIngredients } from '../../../../../shared/constants/in
 import type { InsufficientStockItem } from '../../../../../core/utils/parse-api-error';
 import { HttpClient } from '@angular/common/http';
 import { Observable, of, throwError } from 'rxjs';
-import { catchError, map, switchMap } from 'rxjs/operators';
+import { catchError, map, switchMap, timeout } from 'rxjs/operators';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Store } from '@ngrx/store';
 import { environment } from '../../../../../../environments/environment';
@@ -18,6 +18,7 @@ import { TablesService } from '../../restaurant-ops/tables/services/tables.servi
 import { MenusService } from '../../restaurant-ops/menus/services/menus.service';
 import { PosPaymentService } from './pos-payment.service';
 import type { CartState } from '../models/cart.model';
+import { tableTitleOf } from '../components/pos-table-picker.util';
 import type { MenuFull } from '../../restaurant-ops/menus/interfaces';
 import type {
   Table,
@@ -127,6 +128,8 @@ interface ActiveMenuSnapshot {
 }
 
 const ACTIVE_MENU_TTL_MS = 60_000;
+/** Espera máxima al leer las mesas para comprobar una. */
+export const TABLE_CHECK_MS = 8_000;
 
 /**
  * PosRestaurantIntegrationService (Restaurant Suite — Fase H)
@@ -496,6 +499,30 @@ export class PosRestaurantIntegrationService {
           throwError(() => this.toMessage(err, 'No se pudo cargar el mapa de mesas')),
         ),
       );
+  }
+
+  /**
+   * Justo antes de cobrar en una mesa: el servidor carga la venta a la cuenta
+   * que esté abierta allí, así que si es de otra persona no se cobra. Falla con
+   * un `Error` cuyo mensaje se le muestra al cajero; tampoco cobra a ciegas si
+   * no se pudo comprobar. `ownOrderId`: la orden que se está cobrando.
+   */
+  ensureTableIsFree(tableId: number, ownOrderId: number | null): Observable<void> {
+    return this.listTables().pipe(
+      timeout(TABLE_CHECK_MS),
+      catchError(() =>
+        throwError(() => new Error('No pudimos comprobar que la mesa siga libre. No se cobró nada: inténtalo otra vez.')),
+      ),
+      map((tables) => {
+        const table = tables.find((row) => row.id === tableId);
+        const account = table?.active_session;
+        if (!table || !account || account.closed_at) return;
+        if (ownOrderId != null && Number(account.order_id) === Number(ownOrderId)) return;
+        throw new Error(
+          `Otra persona ocupó ${tableTitleOf(table.name)}. No se cobró nada: vuelve a «Pedido» y toca «Cambiar mesa».`,
+        );
+      }),
+    );
   }
 
   /**

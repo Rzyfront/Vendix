@@ -1,5 +1,5 @@
 import type { Table } from '../../restaurant-ops/tables/interfaces';
-import { groupPickerTables, pickerZones, searchPickerTables, toPickerTables } from './pos-table-picker.util';
+import { groupPickerTables, pickerAccountOf, pickerZones, searchPickerTables, tableLabelOf, toPickerTables } from './pos-table-picker.util';
 
 const NOW = Date.parse('2026-12-25T20:00:00.000Z');
 const CLOCK = '2026-12-25T15:00';
@@ -88,5 +88,34 @@ describe('pos-table-picker.util (QUI-1434)', () => {
     expect(titles(searchPickerTables(items, 'terraza 5'))).toEqual(['Mesa 5']);
     expect(searchPickerTables(items, 'patio')).toEqual([]);
     expect(searchPickerTables(items, ' ').length).toBe(4);
+  });
+
+  it('nombra la mesa igual en todas partes', () => {
+    expect(tableLabelOf({ name: '7', zone: ' Sala ' })).toBe('Mesa 7 · Sala');
+    expect(tableLabelOf({ name: 'Barra', zone: null })).toBe('Barra');
+  });
+
+  it('dice de quién es la cuenta y cuánto debe; sin permiso de montos, nada de dinero', () => {
+    const due = (balance: number, payment_state: string, extra: Record<string, unknown> = {}) => {
+      const found = pickerAccountOf(
+        table('1', 'occupied', {
+          active_session: {
+            id: 5, opened_at: '2026-12-25T19:25:00.000Z', closed_at: null, customer_label: 'Ana',
+            account: { item_count: 1, to_fire_count: 0, in_kitchen_count: 0, to_deliver_count: 0,
+              money: { grand_total: 100, balance_due: balance, payment_state } },
+            ...extra,
+          },
+        }),
+        (n) => `$${n}`,
+      )!;
+      return [found.who, found.due, found.owes];
+    };
+    expect(due(100, 'unpaid')).toEqual(['Ana', 'Debe $100', true]);
+    expect(due(40, 'partial')).toEqual(['Ana', 'Debe $40', true]);
+    expect(due(0, 'paid')).toEqual(['Ana', 'Ya está pagada', false]);
+    expect(due(100, 'credit')).toEqual(['Ana', 'Venta a crédito', true]);
+    expect(due(0, 'unpaid', { customer_label: null })).toEqual(['Consumidor final', 'No debe nada', false]);
+    expect(due(100, 'unpaid', { account: { item_count: 1, money: null } })).toEqual(['Ana', null, null]);
+    expect(pickerAccountOf(table('1', 'occupied'), String)).toBeNull();
   });
 });

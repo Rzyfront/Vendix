@@ -2,25 +2,25 @@ import { signal } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { TestBed } from '@angular/core/testing';
 import { Store } from '@ngrx/store';
-import { EMPTY } from 'rxjs';
+import { EMPTY, NEVER, Observable, of, throwError } from 'rxjs';
 import { UnsavedWorkService } from '../../../../../core/app-update/unsaved-work.service';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { MenusService } from '../../restaurant-ops/menus/services/menus.service';
 import { TablesService } from '../../restaurant-ops/tables/services/tables.service';
 import type { TableSession } from '../../restaurant-ops/tables/interfaces';
 import { PosPaymentService } from './pos-payment.service';
-import { PosRestaurantIntegrationService } from './pos-restaurant-integration.service';
+import { PosRestaurantIntegrationService, TABLE_CHECK_MS } from './pos-restaurant-integration.service';
 
 describe('PosRestaurantIntegrationService — mesa al recargar por versión nueva (QUI-1332)', () => {
   // Karma toma cualquier `beforeunload` como una recarga de la página de pruebas.
   const karmaUnload = window.onbeforeunload;
 
   /** Un arranque nuevo de la app: servicios nuevos, mismo almacenamiento de la pestaña. */
-  function boot(): PosRestaurantIntegrationService {
+  function boot(http: unknown = {}): PosRestaurantIntegrationService {
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({
       providers: [
-        { provide: HttpClient, useValue: {} },
+        { provide: HttpClient, useValue: http },
         { provide: Store, useValue: { select: () => EMPTY } },
         { provide: AuthFacade, useValue: { isRestaurant: signal(true), storeIndustries: signal([]) } },
         { provide: TablesService, useValue: {} },
@@ -54,5 +54,40 @@ describe('PosRestaurantIntegrationService — mesa al recargar por versión nuev
     work.discardPreserved();
     service.clearTableSession();
     expect(boot().currentTableSession()).toBeNull();
+  });
+
+  describe('ensureTableIsFree — antes de cobrar en una mesa', () => {
+    const check = (rows: Observable<unknown>, ownOrderId: number | null = null): string => {
+      let result = 'sin respuesta';
+      boot({ get: () => rows }).ensureTableIsFree(7, ownOrderId).subscribe({
+        next: () => (result = 'libre'),
+        error: (err: Error) => (result = err.message),
+      });
+      return result;
+    };
+    const floor = (active_session: unknown) => of({ data: [{ id: 3, name: '3' }, { id: 7, name: '7', active_session }] });
+
+    it('deja cobrar si no hay cuenta, si ya se cerró o si es la orden que se cobra', () => {
+      expect(check(floor(null))).toBe('libre');
+      expect(check(floor({ id: 1, order_id: 40, closed_at: '2026-12-26T10:00:00Z' }))).toBe('libre');
+      expect(check(floor({ id: 1, order_id: 40, closed_at: null }), 40)).toBe('libre');
+    });
+
+    it('con la cuenta de otra persona no cobra y dice qué mesa es', () => {
+      expect(check(floor({ id: 1, order_id: 40, closed_at: null }), 41)).toContain('Otra persona ocupó Mesa 7. No se cobró nada');
+    });
+
+    it('sin conexión o sin respuesta tampoco cobra a ciegas', () => {
+      expect(check(throwError(() => ({ status: 0 })))).toContain('No pudimos comprobar que la mesa siga libre');
+      jasmine.clock().install();
+      try {
+        let message = '';
+        boot({ get: () => NEVER }).ensureTableIsFree(7, null).subscribe({ error: (err: Error) => (message = err.message) });
+        jasmine.clock().tick(TABLE_CHECK_MS);
+        expect(message).toContain('No se cobró nada');
+      } finally {
+        jasmine.clock().uninstall();
+      }
+    });
   });
 });

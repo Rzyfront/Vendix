@@ -4924,6 +4924,21 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     expect(clearTableSession).not.toHaveBeenCalled();
   });
 
+  it('«Cambiar mesa»: guarda en la mesa que se ve, no en la cuenta abierta de la anterior', () => {
+    restaurantMode.set(true);
+    (integrationMock as any).currentTableSession = () => ({ id: 77, order_id: 900, table_id: 15 });
+    const refreshTableSession = jasmine.createSpy('refreshTableSession');
+    Object.assign(TestBed.inject(PosRestaurantIntegrationService), { refreshTableSession });
+    spyOn(component, 'checkoutTableId').and.returnValue(22);
+    const open = spyOn<any>(component, 'openPickedTableThenAppend').and.stub();
+    fixture.componentRef.setInput('cartState', { items: [{ product: { id: '900' }, quantity: 1 }] });
+
+    component.onSaveDraft();
+
+    expect(refreshTableSession).not.toHaveBeenCalled();
+    expect(open).toHaveBeenCalledOnceWith(22, component.cartState() as any);
+  });
+
   it('B12 — sesión de mesa cacheada con orden ya no draft: se descarta y sigue el flujo normal', () => {
     restaurantMode.set(true);
     (integrationMock as any).currentTableSession = () => ({
