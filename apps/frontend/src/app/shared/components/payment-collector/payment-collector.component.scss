@@ -320,30 +320,6 @@
   margin: 8px 0 0 0;
 }
 
-/* Quick amounts */
-.quick-amounts {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-  margin-top: 12px;
-}
-
-.quick-btn {
-  padding: 10px 12px;
-  border: 2px solid var(--color-border);
-  border-radius: 10px;
-  background: var(--color-surface);
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--vx-primary-text, var(--color-primary));
-  cursor: pointer;
-  transition: border-color 0.2s;
-}
-
-.quick-btn:hover {
-  border-color: var(--color-primary);
-}
-
 /* Keypad */
 .keypad {
   display: grid;
@@ -825,14 +801,10 @@
     display: none;
   }
 
-  /* Se oculta el teclado numérico en pantalla y la fila de montos rápidos
-     ("Quick"/parcializar pago) en móvil — el input de efectivo ya fuerza
-     inputmode="decimal" (appCurrencyInput), así que el teclado nativo del
-     celular sigue permitiendo escribir el monto; ocultar el keypad visual no
-     rompe el cálculo de cambio. quickAmounts() y los handlers del keypad
-     siguen intactos para desktop. */
-  .keypad,
-  .quick-amounts {
+  /* Se oculta el teclado numérico en pantalla en móvil — el input de efectivo ya
+     fuerza inputmode="decimal" (appCurrencyInput), así que el teclado nativo del
+     celular sigue permitiendo escribir el monto. */
+  .keypad {
     display: none;
   }
 
@@ -2135,7 +2107,6 @@
 
   .pc-hint,
   .pc-warn,
-  .quick-amounts,
   .keypad,
   .error-text {
     margin: 0;
@@ -2203,10 +2174,6 @@
 
   .pc-cols .pc-input {
     min-height: 42px;
-  }
-
-  .pc-cols .quick-btn {
-    padding: 8px;
   }
 }
 

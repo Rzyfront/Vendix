@@ -133,46 +133,6 @@
   color: var(--color-success);
 }
 
-/* Quick Amounts */
-.quick-amounts {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-
-.quick-btn {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 10px 12px;
-  border: 2px solid var(--color-border);
-  border-radius: 10px;
-  background: var(--color-surface);
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--color-text-primary);
-  cursor: pointer;
-  transition: all 0.2s;
-}
-
-.quick-btn:hover {
-  border-color: var(--color-primary);
-}
-
-.quick-btn.primary {
-  border-color: var(--color-primary);
-  background: rgba(var(--color-primary-rgb), 0.05);
-}
-
-.quick-btn .quick-value {
-  color: var(--vx-primary-text, var(--color-primary));
-}
-
-.quick-btn.primary app-icon {
-  color: var(--vx-primary-text, var(--color-primary));
-}
-
 /* Keypad */
 .keypad {
   display: grid;

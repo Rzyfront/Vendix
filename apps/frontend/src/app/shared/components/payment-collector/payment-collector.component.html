@@ -1019,13 +1019,6 @@
                       [class.pc-flash-target]="flashSection() === 'cash'"
                       (keydown.enter)="handleEnter($event); $event.stopPropagation()" />
                   </label>
-                  @if (quickAmounts().length > 1) {
-                    <div class="quick-amounts">
-                      @for (q of quickAmounts(); track q) {
-                        <button type="button" class="quick-btn" (click)="setCash(q)">{{ q | currency }}</button>
-                      }
-                    </div>
-                  }
                   <div class="pc-cols-change" role="status" [class.is-error]="isCashInsufficient()">
                     @if (isCashInsufficient()) {
                       <span>Faltan</span><strong>{{ missingAmount() | currency }}</strong>
@@ -1435,16 +1428,6 @@
             (keydown.enter)="handleEnter($event); $event.stopPropagation()"
           />
 
-          @if (quickAmounts().length > 0) {
-            <div class="quick-amounts">
-              @for (q of quickAmounts(); track q) {
-                <button type="button" class="quick-btn" (click)="setCash(q)">
-                  {{ q | currency }}
-                </button>
-              }
-            </div>
-          }
-
           @if (config().showKeypad) {
             <div class="keypad">
               @for (n of [1, 2, 3, 4, 5, 6, 7, 8, 9]; track n) {
@@ -1635,7 +1618,7 @@
             [class.is-on]="tipAmount() > 0 && !tipFromSuggested()"
             [attr.aria-expanded]="tipExpanded()"
             aria-controls="pc-tip-fields-chip"
-            (click)="tipExpanded.set(!tipExpanded())"
+            (click)="toggleTipEditor()"
           >
             <app-icon name="pencil" [size]="14" />
             <span>{{ tipChipEditLabel() }}</span>
@@ -1661,8 +1644,8 @@
               type="button"
               role="tab"
               class="pc-tip-mode-btn"
-              [class.is-active]="tipType() === 'fixed'"
-              [attr.aria-selected]="tipType() === 'fixed'"
+              [class.is-active]="tipInputType() === 'fixed'"
+              [attr.aria-selected]="tipInputType() === 'fixed'"
               (click)="setTipType('fixed')"
             >
               Monto
@@ -1671,8 +1654,8 @@
               type="button"
               role="tab"
               class="pc-tip-mode-btn"
-              [class.is-active]="tipType() === 'percentage'"
-              [attr.aria-selected]="tipType() === 'percentage'"
+              [class.is-active]="tipInputType() === 'percentage'"
+              [attr.aria-selected]="tipInputType() === 'percentage'"
               (click)="setTipType('percentage')"
             >
               Porcentaje
@@ -1682,8 +1665,8 @@
             <span class="pc-tip-suffix">{{ tipSuffix() }}</span>
             <input
               appCurrencyInput
-              [currencyDecimals]="tipType() === 'percentage' ? 2 : currencyDecimals()"
-              [formControl]="tipControl"
+              [currencyDecimals]="tipInputType() === 'percentage' ? 2 : currencyDecimals()"
+              [formControl]="tipInputControl"
               placeholder="0"
               inputmode="decimal"
               class="pc-input"
@@ -1763,7 +1746,7 @@
           [class.pc-tip-toggle--inline]="!!sug"
           [attr.aria-expanded]="tipExpanded()"
           [attr.aria-controls]="'pc-tip-fields-' + sfx"
-          (click)="tipExpanded.set(!tipExpanded())"
+          (click)="toggleTipEditor()"
         >
           @if (tipExpanded()) {
             <span class="section-indicator"></span>
@@ -1787,8 +1770,8 @@
                 type="button"
                 role="tab"
                 class="pc-tip-mode-btn"
-                [class.is-active]="tipType() === 'fixed'"
-                [attr.aria-selected]="tipType() === 'fixed'"
+                [class.is-active]="tipInputType() === 'fixed'"
+                [attr.aria-selected]="tipInputType() === 'fixed'"
                 (click)="setTipType('fixed')"
               >
                 Monto
@@ -1797,8 +1780,8 @@
                 type="button"
                 role="tab"
                 class="pc-tip-mode-btn"
-                [class.is-active]="tipType() === 'percentage'"
-                [attr.aria-selected]="tipType() === 'percentage'"
+                [class.is-active]="tipInputType() === 'percentage'"
+                [attr.aria-selected]="tipInputType() === 'percentage'"
                 (click)="setTipType('percentage')"
               >
                 Porcentaje
@@ -1808,8 +1791,8 @@
               <span class="pc-tip-suffix">{{ tipSuffix() }}</span>
               <input
                 appCurrencyInput
-                [currencyDecimals]="tipType() === 'percentage' ? 2 : currencyDecimals()"
-                [formControl]="tipControl"
+                [currencyDecimals]="tipInputType() === 'percentage' ? 2 : currencyDecimals()"
+                [formControl]="tipInputControl"
                 placeholder="0"
                 inputmode="decimal"
                 class="pc-input"
@@ -1893,22 +1876,22 @@
           <button type="button" class="pc-cols-choice"
             [class.is-on]="tipExpanded() || (tipAmount() > 0 && !tipFromSuggested())"
             [attr.aria-expanded]="tipExpanded()" aria-controls="pc-tip-fields-columns"
-            (click)="tipExpanded.set(!tipExpanded())">{{ tipChipEditLabel() }}</button>
+            (click)="toggleTipEditor()">{{ tipChipEditLabel() }}</button>
         }
       </div>
       @if (showManualTip() && tipExpanded()) {
         <div id="pc-tip-fields-columns" class="pc-cols-tip-edit">
           <div class="pc-cols-seg" role="group" aria-label="Tipo de propina">
-            <button type="button" class="pc-cols-seg-btn" [class.is-on]="tipType() === 'fixed'"
-              aria-label="Propina en monto" [attr.aria-pressed]="tipType() === 'fixed'"
+            <button type="button" class="pc-cols-seg-btn" [class.is-on]="tipInputType() === 'fixed'"
+              aria-label="Propina en monto" [attr.aria-pressed]="tipInputType() === 'fixed'"
               (click)="setTipType('fixed')">{{ currencySymbol() }}</button>
-            <button type="button" class="pc-cols-seg-btn" [class.is-on]="tipType() === 'percentage'"
-              aria-label="Propina en porcentaje" [attr.aria-pressed]="tipType() === 'percentage'"
+            <button type="button" class="pc-cols-seg-btn" [class.is-on]="tipInputType() === 'percentage'"
+              aria-label="Propina en porcentaje" [attr.aria-pressed]="tipInputType() === 'percentage'"
               (click)="setTipType('percentage')">%</button>
           </div>
           <input appCurrencyInput [selectOnFocus]="true"
-            [currencyDecimals]="tipType() === 'percentage' ? 2 : currencyDecimals()"
-            [formControl]="tipControl" placeholder="0" inputmode="decimal" class="pc-input"
+            [currencyDecimals]="tipInputType() === 'percentage' ? 2 : currencyDecimals()"
+            [formControl]="tipInputControl" placeholder="0" inputmode="decimal" class="pc-input"
             aria-label="Monto o porcentaje de propina"
             (keydown.enter)="handleEnter($event); $event.stopPropagation()" />
           <app-store-user-select

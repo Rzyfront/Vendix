@@ -29,7 +29,7 @@ describe('OrderPaymentModalComponent credit abonos', () => {
       imports: [OrderPaymentModalComponent],
       providers: [
         provideZonelessChangeDetection(),
-        { provide: StoreSettingsFacade, useValue: { tipPolicy: signal(null) } },
+        { provide: StoreSettingsFacade, useValue: { tipPolicy: signal(null), pos: signal(null) } },
       ],
     })
       .overrideComponent(OrderPaymentModalComponent, {
@@ -142,7 +142,7 @@ describe('OrderPaymentModalComponent Fase 2 (paso 8) — cobro manual', () => {
       imports: [OrderPaymentModalComponent],
       providers: [
         provideZonelessChangeDetection(),
-        { provide: StoreSettingsFacade, useValue: { tipPolicy: signal(null) } },
+        { provide: StoreSettingsFacade, useValue: { tipPolicy: signal(null), pos: signal(null) } },
       ],
     })
       .overrideComponent(OrderPaymentModalComponent, {
@@ -372,7 +372,7 @@ describe('OrderPaymentModalComponent — QUI-1169 r2 held anticipo', () => {
       imports: [OrderPaymentModalComponent],
       providers: [
         provideZonelessChangeDetection(),
-        { provide: StoreSettingsFacade, useValue: { tipPolicy: signal(null) } },
+        { provide: StoreSettingsFacade, useValue: { tipPolicy: signal(null), pos: signal(null) } },
         { provide: ServiceStationsService, useValue: stations },
       ],
     })
@@ -516,7 +516,7 @@ describe('OrderPaymentModalComponent — método acordado en el chat', () => {
       imports: [OrderPaymentModalComponent],
       providers: [
         provideZonelessChangeDetection(),
-        { provide: StoreSettingsFacade, useValue: { tipPolicy: signal(null) } },
+        { provide: StoreSettingsFacade, useValue: { tipPolicy: signal(null), pos: signal(null) } },
       ],
     }).overrideComponent(OrderPaymentModalComponent, { set: { template: '', imports: [] } });
     const fixture = TestBed.createComponent(OrderPaymentModalComponent);
@@ -573,7 +573,7 @@ describe('OrderPaymentModalComponent — cuándo se ofrece «Pago Contra Entrega
       imports: [OrderPaymentModalComponent],
       providers: [
         provideZonelessChangeDetection(),
-        { provide: StoreSettingsFacade, useValue: { tipPolicy: signal(null) } },
+        { provide: StoreSettingsFacade, useValue: { tipPolicy: signal(null), pos: signal(null) } },
       ],
     })
       .overrideComponent(OrderPaymentModalComponent, { set: { template: '', imports: [] } })
@@ -624,7 +624,7 @@ describe('OrderPaymentModalComponent — qué falta para registrar el pago', () 
       providers: [
         provideZonelessChangeDetection(),
         provideHttpClient(),
-        { provide: StoreSettingsFacade, useValue: { tipPolicy: signal(null) } },
+        { provide: StoreSettingsFacade, useValue: { tipPolicy: signal(null), pos: signal(null) } },
         {
           provide: CurrencyFormatService,
           useValue: {
@@ -689,6 +689,7 @@ describe('OrderPaymentModalComponent — «Registrar Pago» con propina', () => 
     { id: 2, display_name: 'Tarjeta', state: 'enabled', system_payment_method: { type: 'card' } },
   ];
   type Collector = import('../../../../../../shared/components').PaymentCollectorComponent;
+  const pos = signal<{ show_onscreen_keypad?: boolean } | null>(null);
 
   async function open(order: Record<string, unknown>, remainingBalance: number, extra: Record<string, unknown> = {}) {
     TestBed.configureTestingModule({
@@ -698,7 +699,7 @@ describe('OrderPaymentModalComponent — «Registrar Pago» con propina', () => 
         provideHttpClient(),
         {
           provide: StoreSettingsFacade,
-          useValue: { tipPolicy: signal({ manualEnabled: true, suggested: null }) },
+          useValue: { tipPolicy: signal({ manualEnabled: true, suggested: null }), pos },
         },
         {
           provide: CurrencyFormatService,
@@ -742,6 +743,27 @@ describe('OrderPaymentModalComponent — «Registrar Pago» con propina', () => 
     return { fixture, collector, sent, cobrar, split };
   }
   const legsTotal = (submit: PaymentSubmit) => submit.legs!.reduce((sum, leg) => sum + leg.amount, 0);
+
+  it('T143: el teclado sigue el ajuste de la tienda y cambia en la siguiente apertura, sin volver a entrar', async () => {
+    pos.set(null);
+    const { fixture } = await open({ grand_total: 50000 }, 50000);
+    const keypad = () => document.querySelector('app-order-payment-modal .keypad, app-payment-collector .keypad');
+    const reopen = async () => {
+      for (const isOpen of [false, true]) {
+        fixture.componentRef.setInput('isOpen', isOpen);
+        fixture.detectChanges();
+        await fixture.whenStable();
+      }
+    };
+    expect(keypad()).withContext('sin guardar').not.toBeNull();
+    pos.set({ show_onscreen_keypad: false });
+    await reopen();
+    expect(keypad()).withContext('apagado').toBeNull();
+    pos.set({ show_onscreen_keypad: true });
+    await reopen();
+    expect(keypad()).withContext('encendido').not.toBeNull();
+    fixture.destroy();
+  });
 
   it('un método, saldo completo: envía la cuenta más la propina', async () => {
     const { fixture, collector, sent, cobrar } = await open({ grand_total: 50000 }, 50000);

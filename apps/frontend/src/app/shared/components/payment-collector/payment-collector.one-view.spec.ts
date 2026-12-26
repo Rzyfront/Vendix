@@ -335,7 +335,7 @@ describe('Cobro en una sola vista — comportamiento', () => {
     it('un método: 11.933 u 11.934 recibidos son el total; 12.000 da cambio', () => {
       for (const [received, change] of [[11933, 0], [11934, 0], [12000, 66.67]]) {
         mount({ amount: total });
-        c.setCash(received);
+        c.cashReceivedControl.setValue(received);
         fixture.detectChanges();
         expect(c.canSubmit()).toBeTrue();
         c.triggerSubmit();
@@ -365,10 +365,10 @@ describe('Cobro en una sola vista — comportamiento', () => {
     it('Punto de Venta: 11.933 con tarjeta es el total, no un abono', () => {
       mount({ context: 'pos', variant: 'pos-flat', layout: 'flat', allowPartial: true, autoSelectMethod: false, amount: total });
       c.selectMethod(card);
-      c.setCash(11933);
+      c.cashReceivedControl.setValue(11933);
       expect(c.isPartialPayment()).toBeFalse();
       expect(c.nonCashOverTotal()).toBeFalse();
-      c.setCash(11000);
+      c.cashReceivedControl.setValue(11000);
       expect(c.isPartialPayment()).toBeTrue();
     });
 
@@ -415,7 +415,7 @@ describe('Cobro en una sola vista — comportamiento', () => {
 
     it('Enter no cobra si falta algo: lo dice', () => {
       mount();
-      c.setCash(1000);
+      c.cashReceivedControl.setValue(1000);
       c.handleEnter();
       fixture.detectChanges();
       expect(sent.length).toBe(0);
@@ -483,6 +483,228 @@ describe('Cobro en una sola vista — comportamiento', () => {
     tap('Varios métodos');
     tap('Transferencia');
     check();
+  });
+});
+
+/**
+ * T143 — «eso en todos los modales y sitios de cobro»: sin montos rápidos, teclado
+ * solo si lo pide quien cobra y «Otro monto» en dinero, en las cuatro distribuciones.
+ */
+describe('T143 — todas las distribuciones del cobro', () => {
+  let fixture: ComponentFixture<PaymentCollectorComponent>;
+  let c: PaymentCollectorComponent;
+  let sent: PaymentSubmit[];
+  const el = () => fixture.nativeElement as HTMLElement;
+  const suggested = { manualEnabled: true, suggested: { type: 'percentage' as const, value: 10 } };
+
+  function mount(inputs: Record<string, unknown>): void {
+    fixture = TestBed.createComponent(PaymentCollectorComponent);
+    c = fixture.componentInstance;
+    sent = [];
+    c.submit.subscribe((value) => sent.push(value));
+    const all = { amount: 50000, tipBase: 50000, paymentMethods: [cash, card], allowMultiTender: true, ...inputs };
+    for (const [name, value] of Object.entries(all)) fixture.componentRef.setInput(name, value);
+    fixture.detectChanges();
+  }
+  /** Elige efectivo tocando su botón, si la ventana no lo trae ya elegido. */
+  function pickCash(): void {
+    if (c.selectedMethod()) return;
+    Array.from(el().querySelectorAll<HTMLButtonElement>('button'))
+      .find((b) => b.textContent?.includes('Efectivo'))!
+      .click();
+    fixture.detectChanges();
+  }
+
+  const LAYOUTS = [
+    { name: 'Punto de Venta', inputs: { context: 'pos', layout: 'flat', variant: 'pos-flat' } },
+    { name: 'columnas', inputs: { context: 'table', layout: 'columns', autoSelectMethod: true } },
+    { name: 'clásica', inputs: { context: 'order', layout: 'flat' } },
+    { name: 'por pasos', inputs: { context: 'order', layout: 'stepped' } },
+  ];
+
+  beforeEach(configure);
+
+  for (const { name, inputs } of LAYOUTS) {
+    describe(name, () => {
+      it('sin montos rápidos y con el recibido lleno: cobrar exacto no pide nada más', () => {
+        mount(inputs);
+        pickCash();
+        expect(c.cashReceived()).toBe(50000);
+        const received = Array.from(el().querySelectorAll('input')).map((i) => i.value);
+        expect(received).toContain('50.000');
+        expect(el().querySelector('.quick-amounts, .quick-btn')).toBeNull();
+        const loose = Array.from(el().querySelectorAll('button')).map((b) => b.textContent?.trim() ?? '');
+        expect(loose.filter((label) => /^\$[\d.]+$/.test(label))).toEqual([]);
+        c.triggerSubmit();
+        expect(sent).toEqual([jasmine.objectContaining({ amount: 50000, amountReceived: 50000, change: 0 })]);
+      });
+
+      it('el teclado sale solo si quien cobra lo pide', () => {
+        for (const showKeypad of [undefined, false, true]) {
+          mount({ ...inputs, showKeypad });
+          pickCash();
+          expect(el().querySelectorAll('.keypad').length).withContext(String(showKeypad)).toBe(showKeypad ? 1 : 0);
+          expect(!!el().querySelector('.has-keypad, .pc-stepped-grid--with-keypad'))
+            .withContext(String(showKeypad))
+            .toBe(!!showKeypad && inputs.layout !== 'flat');
+          fixture.destroy();
+        }
+      });
+
+      describe('propina «Otro monto»', () => {
+        const field = () =>
+          el().querySelector<HTMLInputElement>('[aria-label="Monto o porcentaje de propina"]');
+        const toggle = () => {
+          el().querySelector<HTMLButtonElement>('button[aria-controls^="pc-tip-fields"]')!.click();
+          fixture.detectChanges();
+        };
+        const mode = (percent: boolean) => {
+          Array.from(
+            el().querySelectorAll<HTMLButtonElement>('.pc-tip-mode button, .pc-cols-tip-edit .pc-cols-seg button'),
+          )[percent ? 1 : 0].click();
+          fixture.detectChanges();
+        };
+        const isMoney = () => {
+          const [money, percent] = Array.from(
+            el().querySelectorAll('.pc-tip-mode button, .pc-cols-tip-edit .pc-cols-seg button'),
+          );
+          const on = (b: Element) => (b.getAttribute('aria-selected') ?? b.getAttribute('aria-pressed')) === 'true';
+          return on(money) && !on(percent);
+        };
+        const write = (text: string) => {
+          const input = field()!;
+          input.value = text;
+          input.dispatchEvent(new Event('input'));
+          fixture.detectChanges();
+        };
+        const open = (extra: Record<string, unknown> = {}) =>
+          mount({ ...inputs, allowTip: true, tipPolicy: suggested, ...extra });
+
+        it('abre en dinero con lo que vale la sugerida; abrir y cerrar la deja con su porcentaje', () => {
+          open();
+          c.onSuggestedTipToggle(true);
+          fixture.detectChanges();
+          expect(c.effectiveTotal()).toBe(55000);
+          for (let i = 0; i < 2; i++) {
+            toggle();
+            expect(isMoney()).toBeTrue();
+            expect(field()!.value).toBe('5.000');
+            expect(c.effectiveTotal()).toBe(55000);
+            expect(c.tipFromSuggested()).toBeTrue();
+            toggle();
+            expect(field()).toBeNull();
+          }
+          c.selectMethod(cash, { advance: false });
+          c.triggerSubmit();
+          expect(sent).toEqual([
+            jasmine.objectContaining({ tip: 5000, tipType: 'percentage', tipValue: 10, tipFromSuggested: true }),
+          ]);
+        });
+
+        it('sin propina puesta también abre en dinero, y lo escrito es dinero', () => {
+          open();
+          toggle();
+          expect(isMoney()).toBeTrue();
+          write('3000');
+          expect(c.effectiveTotal()).toBe(53000);
+          c.selectMethod(cash, { advance: false });
+          c.triggerSubmit();
+          expect(sent[0]).toEqual(jasmine.objectContaining({ tip: 3000, tipType: 'fixed', tipValue: 3000 }));
+          expect('tipFromSuggested' in sent[0]).toBeFalse();
+        });
+
+        it('«%» sigue a un toque: muestra el porcentaje puesto y volver a dinero no mueve el total', () => {
+          open();
+          c.onSuggestedTipToggle(true);
+          fixture.detectChanges();
+          toggle();
+          mode(true);
+          expect(isMoney()).toBeFalse();
+          expect(field()!.value).toBe('10,00');
+          expect(c.effectiveTotal()).toBe(55000);
+          mode(false);
+          expect(field()!.value).toBe('5.000');
+          expect(c.effectiveTotal()).toBe(55000);
+          expect(c.tipFromSuggested()).toBeTrue();
+        });
+
+        it('al reabrir vuelve a dinero, salvo el porcentaje que la persona escribió', () => {
+          open();
+          c.onSuggestedTipToggle(true);
+          fixture.detectChanges();
+          toggle();
+          mode(true);
+          toggle();
+          toggle();
+          expect(isMoney()).withContext('solo tocó «%»').toBeTrue();
+
+          mode(true);
+          write('15');
+          expect(c.effectiveTotal()).toBe(57500);
+          toggle();
+          toggle();
+          expect(isMoney()).withContext('escribió 15 %').toBeFalse();
+          expect(field()!.value).toBe('15,00');
+
+          c.onSuggestedTipToggle(true);
+          fixture.detectChanges();
+          toggle();
+          expect(isMoney()).withContext('volvió a la sugerida').toBeTrue();
+          expect(field()!.value).toBe('5.000');
+
+          mode(true);
+          write('15');
+          fixture.componentRef.setInput('paymentResetKey', 1);
+          fixture.detectChanges();
+          toggle();
+          expect(isMoney()).withContext('ventana nueva').toBeTrue();
+        });
+
+        it('con centavos: se ve el valor redondeado y se cobra el mismo total', () => {
+          open({ amount: 11933.33, tipBase: 11933.33 });
+          c.onSuggestedTipToggle(true);
+          fixture.detectChanges();
+          const total = c.effectiveTotal();
+          toggle();
+          expect(field()!.value).toBe('1.193');
+          expect(c.effectiveTotal()).toBe(total);
+        });
+
+        it('si cambia la cuenta con el campo abierto, la sugerida la sigue como hoy', () => {
+          open();
+          c.onSuggestedTipToggle(true);
+          fixture.detectChanges();
+          toggle();
+          fixture.componentRef.setInput('amount', 40000);
+          fixture.componentRef.setInput('tipBase', 40000);
+          fixture.detectChanges();
+          expect(field()!.value).toBe('4.000');
+          expect(c.effectiveTotal()).toBe(44000);
+        });
+
+        it('un porcentaje inválido reabre como porcentaje para corregirlo', () => {
+          open();
+          toggle();
+          mode(true);
+          write('150');
+          toggle();
+          c.flashValidation();
+          fixture.detectChanges();
+          expect(isMoney()).toBeFalse();
+          expect(field()!.value).toBe('150,00');
+        });
+      });
+    });
+  }
+
+  it('columnas sin teclado: el recibido y el cambio usan todo el ancho', () => {
+    mount({ context: 'table', layout: 'columns', autoSelectMethod: true, showKeypad: false });
+    const width = (selector: string) => el().querySelector(selector)!.getBoundingClientRect().width;
+    const full = width('.pc-cols-cash');
+    expect(full).toBeGreaterThan(0);
+    expect(width('.pc-cols-cash-main')).toBeCloseTo(full, 0);
+    expect(width('.pc-cols-cash .pc-input')).toBeCloseTo(full, 0);
+    expect(width('.pc-cols-change')).toBeCloseTo(full, 0);
   });
 });
 
