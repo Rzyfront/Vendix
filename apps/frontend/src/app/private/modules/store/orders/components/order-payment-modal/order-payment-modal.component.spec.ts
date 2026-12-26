@@ -358,7 +358,7 @@ describe('OrderPaymentModalComponent Fase 2 (paso 8) — cobro manual', () => {
     fixture.detectChanges();
     const component = fixture.componentInstance;
     expect(component.manualAmountExceedsBalance(200)).toBeFalse();
-    expect(component.submitLabel()).toBe('Confirmar Pago');
+    expect(component.submitLabel()).toBe('Cobrar');
     fixture.destroy();
   });
 });
@@ -392,13 +392,13 @@ describe('OrderPaymentModalComponent — QUI-1169 r2 held anticipo', () => {
     const c = fixture.componentInstance;
     expect(c.chargeAmount()).toBe(300000);
     expect(c.collectorRemaining()).toBeUndefined();
-    expect(c.submitLabel()).toBe('Confirmar Pago');
+    expect(c.submitLabel()).toBe('Cobrar');
     expect(c.depositCoversAll()).toBeFalse();
     expect(stations.getSession).not.toHaveBeenCalled();
     fixture.destroy();
   });
 
-  it('with the anticipo covering the whole account shows balance 0 and blocks «Confirmar Pago»', () => {
+  it('with the anticipo covering the whole account shows balance 0 and blocks «Cobrar»', () => {
     const fixture = create({ isOpen: true, order: { id: 9, grand_total: 300000, payments: [] }, heldDeposit: 300000 });
     const c = fixture.componentInstance;
     const emitted: unknown[] = [];
@@ -510,7 +510,8 @@ describe('OrderPaymentModalComponent — método acordado en el chat', () => {
     { id: 7, display_name: 'Nequi', state: 'enabled', system_payment_method: { type: 'bank_transfer' } },
   ];
 
-  async function chosen(inputs: Record<string, unknown>): Promise<string[]> {
+  function preferred(inputs: Record<string, unknown>) {
+    TestBed.resetTestingModule();
     TestBed.configureTestingModule({
       imports: [OrderPaymentModalComponent],
       providers: [
@@ -519,33 +520,28 @@ describe('OrderPaymentModalComponent — método acordado en el chat', () => {
       ],
     }).overrideComponent(OrderPaymentModalComponent, { set: { template: '', imports: [] } });
     const fixture = TestBed.createComponent(OrderPaymentModalComponent);
-    const picked: string[] = [];
-    // The template is empty: the collector it would render is this double.
-    Object.defineProperty(fixture.componentInstance, 'collector', {
-      value: signal({
-        selectedMethod: () => null,
-        selectMethod: (method: { id: string }) => picked.push(method.id),
-      }),
-    });
     fixture.componentRef.setInput('paymentMethods', methods);
     for (const [name, value] of Object.entries(inputs)) fixture.componentRef.setInput(name, value);
-    fixture.detectChanges();
-    await fixture.whenStable();
-    return [...new Set(picked)];
+    return fixture.componentInstance.preferredMethod();
   }
 
-  it('arrives chosen when paying the order', async () => {
-    expect(await chosen({ agreedMethodId: 7 })).toEqual(['7']);
-    TestBed.resetTestingModule();
-    expect(await chosen({ agreedMethodId: 7, manualPaymentPending: true })).toEqual(['7']);
+  it('arrives chosen when paying the order', () => {
+    expect(preferred({ agreedMethodId: 7 })).toEqual({ id: '7' });
+    expect(preferred({ agreedMethodId: 7, manualPaymentPending: true })).toEqual({ id: '7' });
   });
 
-  it('without an agreement everything stays as before', async () => {
-    expect(await chosen({})).toEqual([]);
-    TestBed.resetTestingModule();
-    expect(await chosen({ manualPaymentPending: true })).toEqual(['1']);
-    TestBed.resetTestingModule();
-    expect(await chosen({ agreedMethodId: 99, manualPaymentPending: true })).toEqual(['1']);
+  it('the pending online payment wins, with its bank account', () => {
+    const pendingPayment = { store_payment_method_id: 7, bank_account_id: 4 };
+    expect(preferred({ agreedMethodId: 1, manualPaymentPending: true, pendingPayment })).toEqual({
+      id: '7',
+      bankAccountId: 4,
+    });
+  });
+
+  it('without a usable agreement the collector picks the usual method', () => {
+    expect(preferred({})).toBeNull();
+    expect(preferred({ agreedMethodId: 99, manualPaymentPending: true })).toBeNull();
+    expect(preferred({ agreedMethodId: 7, isCreditOrder: true })).toBeNull();
   });
 });
 
@@ -607,7 +603,7 @@ describe('OrderPaymentModalComponent — cuándo se ofrece «Pago Contra Entrega
   });
 });
 
-/** V5 — junto al botón apagado se dice qué falta; la exigencia de la referencia no cambia. */
+/** V5 — junto al botón apagado se dice qué falta; la referencia nunca falta. */
 describe('OrderPaymentModalComponent — qué falta para registrar el pago', () => {
   const methods = [
     { id: 1, display_name: 'Efectivo', state: 'enabled', system_payment_method: { type: 'cash' } },
@@ -622,7 +618,7 @@ describe('OrderPaymentModalComponent — qué falta para registrar el pago', () 
     },
   ];
 
-  it('abono por transferencia: nombra la cuenta, luego la referencia, y se quita al completar', () => {
+  it('abono por transferencia: llega listo con su cuenta; nombra la cuenta si falta y nunca la referencia', async () => {
     TestBed.configureTestingModule({
       imports: [OrderPaymentModalComponent],
       providers: [
@@ -651,6 +647,7 @@ describe('OrderPaymentModalComponent — qué falta para registrar el pago', () 
     };
     for (const [name, value] of Object.entries(inputs)) fixture.componentRef.setInput(name, value);
     fixture.detectChanges();
+    await fixture.whenStable();
 
     const hint = () =>
       document.querySelector('[data-testid="payment-missing"]')?.textContent?.trim() ?? null;
@@ -660,18 +657,27 @@ describe('OrderPaymentModalComponent — qué falta para registrar el pago', () 
       }
     ).collector();
 
-    expect(hint()).toBe('Elige un método de pago');
-    collector.selectMethod(collector.resolvedMethods().find((m) => m.type === 'bank_transfer')!);
-    fixture.detectChanges();
-    expect(hint()).toBe('Selecciona la cuenta bancaria de destino.');
-    collector.selectedBankAccountKey.set('id:3');
-    fixture.detectChanges();
-    expect(collector.canSubmit()).toBeFalse();
-    expect(hint()).toBe('Ingresa la referencia del pago');
-    collector.referenceControl.setValue('TRX-9');
-    fixture.detectChanges();
+    expect(collector.selectedMethod()?.type).toBe('cash');
     expect(collector.canSubmit()).toBeTrue();
     expect(hint()).toBeNull();
+    collector.selectMethod(collector.resolvedMethods().find((m) => m.type === 'bank_transfer')!);
+    fixture.detectChanges();
+    expect(collector.selectedBankAccountKey()).toBe('id:3');
+    expect(collector.canSubmit()).toBeTrue();
+    expect(hint()).toBeNull();
+    collector.selectedBankAccountKey.set(null);
+    fixture.detectChanges();
+    expect(hint()).toBe('Selecciona la cuenta bancaria de destino.');
+
+    // Cerrar y volver a abrir empieza de cero, otra vez con un método listo.
+    fixture.componentRef.setInput('isOpen', false);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(collector.selectedMethod()?.type).toBe('cash');
+    expect(collector.canSubmit()).toBeTrue();
     fixture.destroy();
   });
 });

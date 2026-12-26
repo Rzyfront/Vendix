@@ -1077,6 +1077,19 @@ export class SplitAccountsPanelComponent {
     this.gatewayUrl.set(null);
     this.paymentOpen.set(true);
   }
+  /** Reinicia el cobrador cuando un cobro con varios métodos quedó a medias. */
+  readonly paymentReset = signal(0);
+
+  /** Lo que identifica un cobro al reintentarlo: método, monto, cuenta y referencia. */
+  private paymentContent(request: Omit<SplitAccountPayDto, 'idempotency_key'>): string {
+    return JSON.stringify([
+      request.store_payment_method_id,
+      Math.round(money(request.amount) * 100),
+      request.payment_reference ?? null,
+      request.bank_account_id ?? null,
+      request.wompi_payment_method ?? null,
+    ]);
+  }
   async pay(submit: PaymentSubmit): Promise<void> {
     const account = this.payingAccount();
     if (!account?.id || this.busy()) return;
@@ -1149,7 +1162,13 @@ export class SplitAccountsPanelComponent {
     try {
       for (let i = 0; i < requests.length; i++) {
         const request = requests[i];
-        const fingerprint = JSON.stringify([account.id, i, request]);
+        // Dos tramos iguales del mismo cobro son pagos distintos; el mismo tramo
+        // reintentado (aunque cambie de posición) conserva su clave.
+        const content = this.paymentContent(request);
+        const twin = requests
+          .slice(0, i)
+          .filter((r) => this.paymentContent(r) === content).length;
+        const fingerprint = JSON.stringify([account.id, twin, content]);
         let key = this.paymentKeys.get(fingerprint);
         if (!key) {
           key = crypto.randomUUID();
@@ -1169,6 +1188,8 @@ export class SplitAccountsPanelComponent {
             this.applyResult(lastSplit);
             const fresh = lastSplit.accounts.find((a) => a.id === account.id);
             if (fresh) this.payingAccount.set(fresh);
+            // Lo ya registrado sale del reparto: queda por cobrar solo el resto.
+            this.paymentReset.update((n) => n + 1);
           }
           if (multi) {
             const done = registered.length

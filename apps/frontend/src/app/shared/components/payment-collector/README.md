@@ -45,6 +45,24 @@ Drive submit from the parent using the exposed `canSubmit()` and
 />
 ```
 
+## Layouts and charging rules
+
+`layout`: `stepped` (default) · `flat` (POS) · `columns` (what `app-payment-modal`
+and the order modal use): total and methods on the left, the detail of the chosen
+method or the split on the right; one column on phones. `columns` projects
+`[paymentHeader]` (left) and `[paymentNotice]` (right).
+
+- `autoSelectMethod`: opens with a method chosen (`preferredMethod` if available,
+  else cash, else the first direct one), so charging takes one tap.
+- `paymentResetKey`: change it on every opening to start from scratch.
+- The reference is never required; it travels only when typed.
+- A method with bank accounts always arrives with the first one chosen.
+- Split: a leg the person did not edit absorbs any change of another leg, the
+  tip, the coupon or the total (`rebalanceLegs`); edited legs are respected.
+- Cents the currency does not show are absorbed on submit (`chargedLegs`): the
+  legs always add up to the exact total.
+- Two `triggerSubmit()` within 700 ms emit once.
+
 ## Configuration (capability flags)
 
 Each flag is an independent `input<boolean>` that, when left unset, falls back to
@@ -123,9 +141,8 @@ policy is active (`manualEnabled` and/or `suggested`).
   `PaymentSubmit.tipFromSuggested` is `true` when it travels unedited.
 - `manualEnabled` without `suggested`: the classic manual tip card.
 - The tip block lives in the header of the Método sub-step (stepped) / before the
-  methods block (flat), so the total is split across methods WITH the tip. In
-  multi-tender, a later tip change is applied as a delta to the last legs
-  (`syncLegsToTip`), keeping `remaining` at 0.
+  methods block (flat), so the total is split across methods WITH the tip.
+  In `columns` it is one row of choices («Sin propina», the suggestion, «Otro»).
 - `variant="pos-flat"` (POS): no «Propina» button in the header; the tip is one
   compact chip (`[data-testid="pos-tip-chip"]`, 40-60 px): «Incluir propina»
   checkbox with the suggested % and amount, «Otro monto» / «Agregar propina»

@@ -361,7 +361,7 @@ describe('SplitAccountsPanelComponent', () => {
 
     it('asks to confirm before invoicing an account without customer', async () => {
       await create({ group: groupOf(paid({ customer_id: null, customer_name: null })) });
-      api.invoiceFinancialAccount.and.returnValue(of({ id: 71, status: 'draft' }));
+      const emit = spyOn(TestBed.inject(InvoicingService), 'emitFinancialAccount').and.callThrough();
       const acc = component.group()!.accounts[0];
       dialog.confirm.and.resolveTo(false);
       await component.runAction(acc, { kind: 'invoice', label: 'Facturar' });
@@ -369,10 +369,10 @@ describe('SplitAccountsPanelComponent', () => {
       expect(dialog.confirm.calls.mostRecent().args[0].message).toBe(
         'Se facturará a consumidor final. ¿Continuar?',
       );
-      expect(api.invoiceFinancialAccount).not.toHaveBeenCalled();
+      expect(emit).not.toHaveBeenCalled();
       dialog.confirm.and.resolveTo(true);
       await component.runAction(acc, { kind: 'invoice', label: 'Facturar' });
-      expect(api.invoiceFinancialAccount).toHaveBeenCalledWith(902);
+      expect(emit).toHaveBeenCalledWith(902);
     });
 
     it('confirm() on remove mentions the invoice drafts that will be discarded', async () => {
@@ -719,6 +719,38 @@ describe('SplitAccountsPanelComponent', () => {
       expect(msg).toContain('Quedaron registrados 1 de 3');
       expect(msg).toContain('Falló el cobro 2');
       expect(component.paymentOpen()).toBeTrue();
+    });
+
+    it('un reintento conserva la clave del cobro sin respuesta y reinicia el reparto', async () => {
+      await create({ allowCreate: false });
+      api.payFinancialAccount.and.returnValues(
+        of(okResult()),
+        throwError(() => new Error('sin respuesta')),
+        of(okResult()),
+      );
+      component.openPayment(account({ available_to_pay: '15000.00', remaining_balance: '15000.00' }));
+      const card = { storePaymentMethodId: 2, methodType: 'card', amount: 5000 };
+      await component.pay({
+        ...cash,
+        amount: 15000,
+        legs: [{ storePaymentMethodId: 1, methodType: 'cash', amount: 10000 }, card],
+      });
+      expect(component.paymentReset()).toBe(1);
+      await component.pay({ ...cash, ...card, legs: undefined });
+      const keys = api.payFinancialAccount.calls.allArgs().map((args: any[]) => args[2].idempotency_key);
+      expect(keys.length).toBe(3);
+      expect(keys[2]).toBe(keys[1]);
+      expect(keys[0]).not.toBe(keys[1]);
+    });
+
+    it('dos tramos iguales del mismo cobro llevan claves distintas', async () => {
+      await create({ allowCreate: false });
+      api.payFinancialAccount.and.returnValue(of(okResult()));
+      component.openPayment(account({ available_to_pay: '15000.00', remaining_balance: '15000.00' }));
+      const card = { storePaymentMethodId: 2, methodType: 'card', amount: 5000 };
+      await component.pay({ ...cash, amount: 10000, legs: [card, { ...card }] });
+      const keys = api.payFinancialAccount.calls.allArgs().map((args: any[]) => args[2].idempotency_key);
+      expect(new Set(keys).size).toBe(2);
     });
 
     it('shows the stock shortage and stops when the last account cannot close the order', async () => {

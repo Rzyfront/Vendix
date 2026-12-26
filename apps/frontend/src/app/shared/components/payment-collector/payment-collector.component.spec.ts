@@ -440,8 +440,8 @@ describe('PaymentCollectorComponent — modo multi «Varios métodos» (Paso 5)'
 
   // QUI-576 (P3-3 r3) — 1 → 2 tramos: un solo tramo Wallet cobra el bruto y
   // dos tramos cobran el neto, así que el padre baja el total. El tramo 1 sin
-  // editar se resincroniza una vez y la bandera interna queda apagada.
-  it('QUI-576: Wallet → 2 tramos resincroniza el tramo 1 al neto y apaga la bandera', () => {
+  // editar baja con él.
+  it('QUI-576: Wallet → 2 tramos resincroniza el tramo 1 al neto', () => {
     // Wallet solo es método de cobro en el POS (contexto `generic` tiene
     // allowWallet: false y lo saca del catálogo resuelto).
     fixture.componentRef.setInput('context', 'pos');
@@ -453,25 +453,22 @@ describe('PaymentCollectorComponent — modo multi «Varios métodos» (Paso 5)'
     fixture.detectChanges();
 
     component.addLeg();
-    expect((component as any).resyncLegOneAfterAdd).toBeTrue();
     fixture.componentRef.setInput('amount', 97310.91);
     fixture.detectChanges();
 
     expect(component.legs()[0].amount).toBe(97310.91);
-    expect((component as any).resyncLegOneAfterAdd).toBeFalse();
   });
 
-  it('QUI-576: con tramo 1 directo la bandera no se arma y un cambio posterior del total no reescribe el tramo 1', () => {
+  it('QUI-576: con tramo 1 directo un cambio posterior del total lo toma el último tramo sin editar', () => {
     component.setMultiEnabled(true);
     fixture.detectChanges();
     expect(component.legs()[0].methodType).toBe(PaymentMethodType.CASH);
 
     component.addLeg();
-    expect((component as any).resyncLegOneAfterAdd).toBeFalse();
     fixture.componentRef.setInput('amount', 120000);
     fixture.detectChanges();
 
-    expect(component.legs()[0].amount).toBe(100000);
+    expect(component.legs().map((l) => l.amount)).toEqual([100000, 20000]);
   });
 
   it('Enter no pasa de Método a Monto si una transferencia hace sobrar dinero', () => {
@@ -551,6 +548,7 @@ describe('PaymentCollectorComponent — modo multi «Varios métodos» (Paso 5)'
     const sub2 = component.submit.subscribe((p) => {
       multiPayload = p;
     });
+    (component as unknown as { lastSubmitAt: number }).lastSubmitAt = 0; // otro cobro, no un doble toque
     component.triggerSubmit();
     sub2.unsubscribe();
 
@@ -1163,7 +1161,7 @@ describe('PaymentCollectorComponent — QUI-1159 abono inicial a crédito', () =
     expect(component.creditBankAccountsByMethod()['3'].map((a) => a.id)).toEqual([7, 8, null]);
   });
 
-  it('transferencia con varias cuentas: pide la cuenta y no deja confirmar hasta elegirla', () => {
+  it('transferencia con varias cuentas: llega elegida la primera y se puede cambiar', () => {
     openFreeCredit([multiCashMethod, twoAccountTransfer]);
 
     abono(40000, twoAccountTransfer);
@@ -1172,8 +1170,9 @@ describe('PaymentCollectorComponent — QUI-1159 abono inicial a crédito', () =
     const select = host.querySelector<HTMLSelectElement>('#credit-initial-bank-account');
     expect(select).toBeTruthy();
     expect(host.textContent).toContain('La cuenta a la que el cliente transfirió el abono');
-    expect(component.creditTerms()).toBeNull();
-    expect(component.canSubmit()).toBeFalse();
+    expect(select!.value).toBe('id:7');
+    expect(component.creditTerms()?.initialPaymentBankAccountId).toBe(7);
+    expect(component.canSubmit()).toBeTrue();
 
     select!.value = 'id:8';
     select!.dispatchEvent(new Event('change'));
@@ -1557,22 +1556,23 @@ describe('PaymentCollectorComponent — POS flat variant (S7/S10 cobro unificado
     mount();
     component.selectMethod(posCard, { advance: false });
     expect(component.needsReference()).toBeTrue();
-    expect(component.referenceRequired()).toBeFalse();
     expect(component.canSubmit()).toBeTrue();
   });
 
-  it('regression: outside POS the reference is still required', () => {
+  it('outside POS the reference is optional too', () => {
     fixture.componentRef.setInput('context', 'order');
     fixture.componentRef.setInput('paymentMethods', [posCard]);
     fixture.detectChanges();
     component.selectMethod(posCard);
-    expect(component.referenceRequired()).toBeTrue();
-    expect(component.canSubmit()).toBeFalse();
+    expect(component.canSubmit()).toBeTrue();
   });
 
-  it('S10/L12: a transfer needs its destination account; the hint names it', () => {
+  it('S10/L12: a transfer comes with its account; without one the hint names it', () => {
     mount();
     component.selectMethod(multiTransferMethod, { advance: false });
+    expect(component.selectedBankAccountKey()).toBe(component.bankAccounts()[0].key);
+    expect(component.canSubmit()).toBeTrue();
+    component.selectedBankAccountKey.set(null);
     expect(component.canSubmit()).toBeFalse();
     expect(component.bankAccountHint()).toBe('Elige la cuenta de destino de la transferencia');
     const acc = component.bankAccounts()[0];
@@ -1582,7 +1582,7 @@ describe('PaymentCollectorComponent — POS flat variant (S7/S10 cobro unificado
     expect(component.bankAccountHint()).toBeNull();
   });
 
-  it('S10/L12: every transfer leg in multi needs its destination account', () => {
+  it('S10/L12: every transfer leg in multi comes with its account and still needs one', () => {
     mount();
     component.setMultiEnabled(true);
     component.setLegAmount(0, 50000);
@@ -1590,6 +1590,8 @@ describe('PaymentCollectorComponent — POS flat variant (S7/S10 cobro unificado
     fixture.detectChanges();
     expect(component.legs().length).toBe(2);
     expect(component.remaining()).toBe(0);
+    expect(component.canSubmit()).toBeTrue();
+    component.setLegBankAccount(1, null);
     expect(component.canSubmit()).toBeFalse();
     expect(component.bankAccountHint()).toBe('Elige la cuenta de destino de la transferencia');
     component.setLegBankAccount(1, component.legBankAccounts(1)[0].key);
@@ -1905,19 +1907,18 @@ describe('PaymentCollectorComponent — POS flat variant (S7/S10 cobro unificado
       fixture.detectChanges();
 
       expect(component.needsReference()).toBeTrue();
-      expect(component.referenceRequired()).toBeFalse();
       expect(component.referenceLabel()).toContain('(opcional)');
     });
 
-    it('fuera del POS una referencia obligatoria (tarjeta) no se rotula opcional', () => {
+    it('fuera del POS la referencia de tarjeta también se rotula opcional', () => {
       fixture.componentRef.setInput('context', 'order');
       fixture.componentRef.setInput('paymentMethods', [posCard]);
       fixture.detectChanges();
       component.selectMethod(posCard, { advance: false });
       fixture.detectChanges();
 
-      expect(component.referenceRequired()).toBeTrue();
-      expect(component.referenceLabel()).not.toContain('(opcional)');
+      expect(component.canSubmit()).toBeTrue();
+      expect(component.referenceLabel()).toContain('(opcional)');
     });
 
     it('multipago: el tramo de Datáfono pide la referencia opcional y cobra sin ella', () => {

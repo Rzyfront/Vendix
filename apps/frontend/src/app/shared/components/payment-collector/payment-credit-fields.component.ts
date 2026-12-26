@@ -155,15 +155,15 @@ export class PaymentCreditFieldsComponent implements OnInit {
   });
 
   /**
-   * Account that will travel: the explicit pick, or the only one configured.
-   * `null` keeps the plan unusable (the backend would reject it anyway).
+   * Account that will travel: the explicit pick, or the first one configured.
+   * `null` (no accounts) keeps the plan unusable (the backend would reject it anyway).
    */
   readonly effectiveInitialBankAccount = computed<BankAccountSelectOption | null>(() => {
     const accounts = this.initialBankAccounts();
     const picked = this.initialPaymentBankAccountKey();
     const match = picked != null ? accounts.find((a) => a.key === picked) : undefined;
     if (match) return match;
-    return accounts.length === 1 ? accounts[0] : null;
+    return accounts[0] ?? null;
   });
 
   /** Picked account is a legacy entry: the payment stays unassigned. */

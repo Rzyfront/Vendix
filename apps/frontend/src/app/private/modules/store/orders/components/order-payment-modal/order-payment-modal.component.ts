@@ -1,3 +1,4 @@
+import { NgTemplateOutlet } from '@angular/common';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -90,6 +91,7 @@ export interface OrderPaymentPaidLine {
   selector: 'app-order-payment-modal',
   standalone: true,
   imports: [
+    NgTemplateOutlet,
     ModalComponent,
     PaymentCollectorComponent,
     ButtonComponent,
@@ -99,7 +101,10 @@ export interface OrderPaymentPaidLine {
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './order-payment-modal.component.html',
-  styleUrl: './order-payment-modal.component.css',
+  styleUrls: [
+    './order-payment-modal.component.css',
+    '../../../../../../shared/components/payment-collector/payment-actions.scss',
+  ],
 })
 export class OrderPaymentModalComponent {
   // ── Signal Inputs ───────────────────────────────────────────
@@ -199,7 +204,14 @@ export class OrderPaymentModalComponent {
       : Number(this.order()?.tip_amount ?? 0) || 0,
   );
 
+  /** Cada apertura empieza de cero: el modal puede quedar montado entre cobros. */
+  protected readonly openings = signal(0);
+
   constructor() {
+    effect(() => {
+      if (this.isOpen()) untracked(() => this.openings.update((n) => n + 1));
+    });
+
     // QUI-1169 r2: Orders/POS do not know the session anticipo; read it from the session once per opening.
     effect(() => {
       const order = this.order();
@@ -239,44 +251,28 @@ export class OrderPaymentModalComponent {
           }),
       );
     });
-
-    // Fase 2 (paso 8): en el cobro manual se preselecciona el método del pago
-    // online pendiente (con su cuenta bancaria) o, sin él, efectivo (mismo
-    // patrón que `pos-payment-step`): corre al montar el collector o al
-    // resolver los métodos mientras nada está elegido; nunca pisa la
-    // elección explícita del operador.
-    effect(() => {
-      const agreed = this.agreedMethodId();
-      if (!this.manualPaymentPending() && (agreed == null || this.isCreditOrder())) return;
-      const collector = this.collector();
-      const methods = this.collectorMethods();
-      if (!collector || methods.length === 0 || collector.selectedMethod()) return;
-      const preset = this.pendingPayment();
-      untracked(() => {
-        const original =
-          preset?.store_payment_method_id != null
-            ? methods.find((m) => m.id === String(preset.store_payment_method_id)) ?? null
-            : null;
-        if (original) {
-          collector.selectMethod(original, {
-            advance: false,
-            bankAccountId: preset?.bank_account_id ?? null,
-          });
-          return;
-        }
-        const said = agreed == null ? null : methods.find((m) => m.id === String(agreed)) ?? null;
-        if (said) {
-          collector.selectMethod(said, { advance: false });
-          return;
-        }
-        if (!this.manualPaymentPending()) return;
-        const pick = methods.find((m) => m.type === PaymentMethodType.CASH) ?? null;
-        if (pick) collector.selectMethod(pick, { advance: false });
-      });
-    });
   }
 
   // ── Derived ─────────────────────────────────────────────────
+  /**
+   * El cobro abre con un método elegido: el del pago online pendiente (con su
+   * cuenta bancaria) o el que el cliente acordó en el chat. `null` → el de
+   * siempre (efectivo), que resuelve el collector.
+   */
+  readonly preferredMethod = computed<{ id: string; bankAccountId?: number | null } | null>(() => {
+    const available = (id: number | null | undefined) =>
+      id != null && this.collectorMethods().some((m) => m.id === String(id));
+    const preset = this.pendingPayment();
+    if (preset && available(preset.store_payment_method_id)) {
+      return {
+        id: String(preset.store_payment_method_id),
+        bankAccountId: preset.bank_account_id ?? null,
+      };
+    }
+    const agreed = this.isCreditOrder() ? null : this.agreedMethodId();
+    return available(agreed) ? { id: String(agreed) } : null;
+  });
+
   /**
    * Suggested charge: the full order total for a regular order, the remaining
    * balance for a credit abono (the collector still lets the operator override it
@@ -405,7 +401,7 @@ export class OrderPaymentModalComponent {
         ? 'Sin saldo por cobrar'
         : this.manualPaymentPending()
           ? 'Registrar Pago'
-          : 'Confirmar Pago',
+          : 'Cobrar',
   );
 
   readonly modalTitle = computed<string>(() =>
@@ -484,6 +480,8 @@ export class OrderPaymentModalComponent {
   submitPayment(submit: PaymentSubmit): void {
     if (
       this.isProcessing() ||
+      this.isApplyingCoupon() ||
+      (this.isCreditOrder() && this.creditBalance() <= 0) ||
       this.depositLookupBlocks() ||
       this.depositCoversAll() ||
       this.creditAmountExceedsBalance(submit.amount) ||

@@ -1193,7 +1193,7 @@ export abstract class TableAccountActions {
   onPay(payload: TablePaymentSubmit): void {
     if (this.hasFinancialSplit()) { this.isSplitOpen.set(true); return; }
     const sessionId = this.session()?.id;
-    if (!sessionId || this.isClosed()) return;
+    if (!sessionId || this.isClosed() || this.isPaying()) return;
     if (this.isAccountSettled()) {
       this.isPayOpen.set(false);
       this.toastService.warning(this.accountPaidReason);

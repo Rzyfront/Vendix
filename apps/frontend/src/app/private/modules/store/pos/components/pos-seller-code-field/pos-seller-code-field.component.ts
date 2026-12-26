@@ -68,6 +68,9 @@ import { PosSellerCodeService } from '../../services/pos-seller-code.service';
     }
   `,
   styles: `
+    :host(:empty) {
+      display: none;
+    }
     .seller-field {
       display: flex;
       flex-direction: column;
