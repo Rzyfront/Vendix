@@ -32,7 +32,8 @@ const PHONE_QUERY = '(max-width: 767px)';
 /**
  * QUI-1389 — menú de acciones de una mesa. Vive en una capa aparte, fuera del
  * plano que se escala: no lo recorta ni lo agranda el acercamiento. En celular
- * es una hoja desde abajo. Solo muestra y avisa; quien lo abre decide.
+ * es una hoja desde abajo. Solo muestra lo que se puede hacer y avisa; quien lo
+ * abre decide.
  */
 @Component({
   selector: 'app-table-actions-menu',
@@ -55,8 +56,10 @@ const PHONE_QUERY = '(max-width: 767px)';
         <div
           #menu
           role="menu"
+          tabindex="-1"
+          class="focus:outline-none"
           [attr.aria-label]="'Opciones de ' + label()"
-          [attr.aria-busy]="busyId() !== null"
+          [attr.aria-busy]="loading() || busyId() !== null"
           (keydown)="onKeydown($event)"
         >
           @for (action of actions(); track action.id) {
@@ -70,7 +73,6 @@ const PHONE_QUERY = '(max-width: 767px)';
               class="flex w-full items-center gap-2.5 rounded-xl px-3 py-1.5 text-left text-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
               [class]="itemClass(action)"
               [attr.data-action]="action.id"
-              [attr.aria-disabled]="action.disabled ? 'true' : null"
               (click)="choose(action)"
             >
               @if (busyId() === action.id) {
@@ -78,15 +80,21 @@ const PHONE_QUERY = '(max-width: 767px)';
               } @else {
                 <app-icon [name]="action.icon" [size]="16" class="shrink-0" />
               }
-              <span class="min-w-0 flex-1">
-                <span class="block truncate">{{ action.label }}</span>
-                @if (action.disabled && action.disabledReason) {
-                  <span class="block text-xs leading-tight">{{ action.disabledReason }}</span>
-                }
-              </span>
+              <span class="min-w-0 flex-1 truncate">{{ action.label }}</span>
             </button>
           }
         </div>
+        @if (loading()) {
+          <p
+            role="status"
+            data-testid="table-actions-loading"
+            class="flex items-center gap-2.5 px-3 text-sm text-text-secondary"
+            [class]="sheet ? 'min-h-12' : 'min-h-10'"
+          >
+            <app-spinner size="sm" class="shrink-0" />
+            Cargando opciones…
+          </p>
+        }
       </div>
     </ng-template>
   `,
@@ -101,6 +109,8 @@ export class TableActionsMenuComponent {
   readonly anchor = input.required<HTMLElement>();
   readonly label = input.required<string>();
   readonly actions = input.required<TableAction[]>();
+  /** Aún no se sabe qué se puede hacer: se espera en vez de adivinar. */
+  readonly loading = input(false);
   /** Acción que se está comprobando: mientras tanto no se elige otra. */
   readonly busyId = input<string | null>(null);
 
@@ -116,11 +126,18 @@ export class TableActionsMenuComponent {
 
   constructor() {
     afterNextRender(() => this.open());
-    // La cuenta llega con el menú abierto y puede agregar motivos: al crecer se
-    // vuelve a ubicar, o el final de la lista quedaría fuera de la pantalla.
+    // La cuenta llega con el menú abierto: al crecer se vuelve a ubicar, o el
+    // final de la lista quedaría fuera de la pantalla. Y si la opción con el foco
+    // ya no está, el foco pasa a la primera para no perder el teclado.
     afterRenderEffect(() => {
       this.actions();
-      this.overlayRef?.updatePosition();
+      this.loading();
+      if (!this.overlayRef || this.closing()) return;
+      this.overlayRef.updatePosition();
+      const focused = document.activeElement;
+      if (!focused || focused === document.body || focused === this.menu()?.nativeElement) {
+        this.focusFirst();
+      }
     });
     this.destroyRef.onDestroy(() => {
       this.closing.set(true);
@@ -159,7 +176,12 @@ export class TableActionsMenuComponent {
         this.dismiss();
       });
     ref.attach(new TemplatePortal(this.panel(), this.viewContainerRef));
-    afterNextRender(() => this.items()[0]?.focus({ preventScroll: true }), { injector: this.injector });
+    afterNextRender(() => this.focusFirst(), { injector: this.injector });
+  }
+
+  /** La primera opción; mientras carga, el menú mismo. */
+  private focusFirst(): void {
+    (this.items()[0] ?? this.menu()?.nativeElement)?.focus({ preventScroll: true });
   }
 
   /** Se cierra sin elegir nada: una sola vez, y el foco vuelve al «⋯». */
@@ -171,19 +193,23 @@ export class TableActionsMenuComponent {
   }
 
   protected choose(action: TableAction): void {
-    if (action.disabled || this.busyId() !== null || this.closing()) return;
+    if (this.busyId() !== null || this.closing()) return;
     this.chosen.emit(action.id);
   }
 
   protected itemClass(action: TableAction): string {
     const size = this.sheet ? 'min-h-12' : 'min-h-10';
-    if (action.disabled) return `${size} cursor-not-allowed text-text-muted`;
     if (action.danger) return `${size} text-error hover:bg-error/10`;
     if (action.id === 'pay') return `${size} bg-primary/10 font-semibold text-primary-on-tint hover:bg-primary/15`;
     return `${size} text-text-primary hover:bg-primary/5`;
   }
 
   protected onKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Tab') {
+      event.preventDefault();
+      this.dismiss();
+      return;
+    }
     const items = this.items();
     if (items.length === 0) return;
     const current = items.indexOf(document.activeElement as HTMLElement);
@@ -201,10 +227,6 @@ export class TableActionsMenuComponent {
       case 'End':
         next = items.length - 1;
         break;
-      case 'Tab':
-        event.preventDefault();
-        this.dismiss();
-        return;
       default:
         return;
     }

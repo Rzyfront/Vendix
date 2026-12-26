@@ -6,11 +6,12 @@ import { TableAccountActions } from '../../account/table-account-actions.base';
 import type { PaymentPendingView, SplitResult, Table, TableSession } from '../../interfaces';
 import {
   accountStateFromSummary,
-  allowedAccountActions,
-  buildTableAccountActions,
+  buildTableMenuActions,
   permissionCheck,
+  summaryIsEnough,
   TableAccountAction,
   TableAccountActionId,
+  TableAccountState,
 } from '../../utils/table-actions.util';
 import { TableAccountWindowsComponent } from '../table-account-windows/table-account-windows.component';
 import { TableActionsMenuComponent } from '../table-actions-menu/table-actions-menu.component';
@@ -25,9 +26,10 @@ interface FreshAccount {
  * «Ocupadas». Hereda las acciones de la cuenta y abre sus mismas ventanas aquí,
  * sin entrar a ella.
  *
- * El menú sale al instante con el resumen del plano y se corrige al llegar la
- * cuenta. Al elegir se vuelve a consultar: se decide siempre con datos frescos,
- * por si otra persona cobró, cerró o movió la mesa mientras tanto.
+ * El menú sale con el resumen del plano si alcanza; si no, espera la cuenta para
+ * no mostrar opciones que después desaparecen. Al elegir se vuelve a consultar:
+ * se decide siempre con datos frescos, por si otra persona cobró, cerró o movió
+ * la mesa mientras tanto.
  */
 @Component({
   selector: 'app-table-quick-actions',
@@ -39,6 +41,7 @@ interface FreshAccount {
         [anchor]="anchor()"
         [label]="table().name"
         [actions]="actions()"
+        [loading]="waiting()"
         [busyId]="checking()"
         (chosen)="choose($event)"
         (dismissed)="dismiss()"
@@ -82,19 +85,26 @@ export class TableQuickActionsComponent extends TableAccountActions implements O
       this.settling(),
   );
 
+  /** Llegó la cuenta con su división: antes de eso `session` puede estar a medias. */
+  private readonly ready = signal(false);
+  readonly waiting = computed(() => !this.ready() && !summaryIsEnough(this.table()));
+
   readonly actions = computed<TableAccountAction[]>(() => {
-    const actions = this.session()
-      ? this.accountActions()
-      : buildTableAccountActions(
-          accountStateFromSummary(this.table(), {
-            checkoutEnabled: this.checkoutEnabled(),
-            canChargeToRoom: this.canChargeToRoom(),
-          }),
-        );
-    return allowedAccountActions(
-      actions,
+    if (this.waiting()) return [];
+    return buildTableMenuActions(
+      this.ready() ? this.menuState() : accountStateFromSummary(this.table(), this.accountState()),
       permissionCheck(this.authFacade.userPermissions(), this.authFacade.userRoles()),
     );
+  });
+
+  /**
+   * La cuenta no dice qué preparados salen de inventario y no van a cocina; el
+   * plano sí: si no cuenta ninguno por enviar, no se ofrece enviarlos.
+   */
+  private readonly menuState = computed<TableAccountState>(() => {
+    const state = this.accountState();
+    const nothingToFire = this.table().active_session?.account?.to_fire_count === 0;
+    return nothingToFire ? { ...state, pendingFire: 0 } : state;
   });
 
   constructor() {
@@ -108,13 +118,27 @@ export class TableQuickActionsComponent extends TableAccountActions implements O
       }
       splitWasOpen = open;
     });
+    // Un cambio en otro equipo pudo dejar el menú sin nada que ofrecer.
+    effect(() => {
+      if (!this.ready() || !this.menuOpen() || this.checking() !== null) return;
+      if (this.actions().length > 0) return;
+      untracked(() => this.abandon('Esta mesa ya no tiene opciones disponibles.'));
+    });
   }
 
   ngOnInit(): void {
     this.preload = this.fetchAccount().subscribe({
-      next: (account) => this.adopt(account),
-      // Al elegir una acción se consulta de nuevo y ahí sí se avisa.
-      error: () => undefined,
+      next: (account) => {
+        this.adopt(account);
+        this.leaveIfGone();
+      },
+      error: (err: unknown) => {
+        // Con el resumen basta: al elegir se consulta de nuevo y ahí se avisa.
+        if (!this.waiting()) return;
+        this.warnUnread(err);
+        this.anchor().focus({ preventScroll: true });
+        this.dismiss();
+      },
     });
   }
 
@@ -139,11 +163,15 @@ export class TableQuickActionsComponent extends TableAccountActions implements O
         },
         error: (err: unknown) => {
           this.checking.set(null);
-          this.toastService.error(
-            typeof err === 'string' ? err : 'No se pudo consultar la cuenta. Intenta de nuevo.',
-          );
+          this.warnUnread(err);
         },
       });
+  }
+
+  private warnUnread(err: unknown): void {
+    this.toastService.error(
+      typeof err === 'string' ? err : 'No se pudo consultar la cuenta. Intenta de nuevo.',
+    );
   }
 
   dismiss(): void {
@@ -151,19 +179,25 @@ export class TableQuickActionsComponent extends TableAccountActions implements O
     this.finished.emit();
   }
 
-  private runIfStillPossible(id: TableAccountActionId, pending: PaymentPendingView[]): void {
+  /** La cuenta se cerró o se pasó a otra mesa: se dice y se cierra el menú. */
+  private leaveIfGone(): boolean {
     const session = this.session();
     if (!session || session.closed_at) {
       this.abandon('Esta mesa ya se cerró en otro equipo.');
-      return;
+      return true;
     }
     if (session.table_id !== this.table().id) {
       this.abandon(`Esta cuenta ya está en ${session.table?.name ?? 'otra mesa'}.`);
-      return;
+      return true;
     }
-    const action = this.actions().find((a) => a.id === id);
-    if (!action || action.disabled) {
-      this.toastService.warning(action?.disabledReason ?? 'Esta acción ya no está disponible.');
+    return false;
+  }
+
+  private runIfStillPossible(id: TableAccountActionId, pending: PaymentPendingView[]): void {
+    if (this.leaveIfGone()) return;
+    if (!this.actions().some((a) => a.id === id)) {
+      const reason = this.accountActions().find((a) => a.id === id)?.disabledReason;
+      this.toastService.warning(reason ?? 'Esta acción ya no está disponible.');
       this.changed.emit();
       return;
     }
@@ -216,6 +250,7 @@ export class TableQuickActionsComponent extends TableAccountActions implements O
 
   private abandon(reason: string): void {
     this.toastService.warning(reason);
+    this.anchor().focus({ preventScroll: true });
     this.changed.emit();
     this.dismiss();
   }
@@ -247,6 +282,7 @@ export class TableQuickActionsComponent extends TableAccountActions implements O
     this.applyServerSession(session);
     this.seedKitchenStateFromOrder(session);
     this.onFinancialSplitLoaded(split);
+    this.ready.set(true);
   }
 
   // ── Lo que cambia por estar sobre el plano ──────────────────────────────

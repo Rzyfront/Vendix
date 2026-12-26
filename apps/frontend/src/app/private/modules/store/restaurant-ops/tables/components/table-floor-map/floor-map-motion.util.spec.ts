@@ -14,7 +14,7 @@ describe('floor-map-motion.util (QUI-1388)', () => {
     expect(floorDetailOf(0.4, 'full')).toBe('far');
   });
 
-  it('la vista con la que abre el plano nunca es la lejana, venga del nivel que venga', () => {
+  it('el acercamiento legible del buscador nunca cae en el nivel lejano, venga del nivel que venga', () => {
     for (const previous of [undefined, 'far', 'mid', 'full'] as const) {
       expect(floorDetailOf(FLOOR_DETAIL.readableZoom, previous)).withContext(`${previous}`).toBe('mid');
       // Ni siquiera con una centésima menos.

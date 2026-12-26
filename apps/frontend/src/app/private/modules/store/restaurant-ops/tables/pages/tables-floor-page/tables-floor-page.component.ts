@@ -980,7 +980,7 @@ export class TablesFloorPageComponent implements OnInit {
     menu.anchor.focus({ preventScroll: true });
     const table = this.freshTable(menu.table);
     const action = buildTableStateActions(table, this.can()).find((a) => a.id === id);
-    if (!action || action.disabled) {
+    if (!action) {
       this.toastService.warning(`${table.name} cambió en otro equipo. Revisa su estado.`);
       this.refreshFloor();
       return;
@@ -999,9 +999,6 @@ export class TablesFloorPageComponent implements OnInit {
         this.stayOnFloor.set(true);
         this.seatTable.set(table);
         this.isSeatModalOpen.set(true);
-        return;
-      case 'status':
-        this.openQuickStatus(table);
         return;
       case 'release':
         this.releaseTable(table);
