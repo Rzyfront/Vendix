@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { RefundFlowService } from './refund-flow.service';
@@ -1567,6 +1568,105 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       // reversibles como wompi/stripe/paypal — para cash el refund ya
       // terminó en la tx).
       expect(paymentGatewayService.reversePaymentWithProcessor).not.toHaveBeenCalled();
+    });
+
+    describe('QUI-1397: «Pago original» de un pago con billetera devuelve el saldo al cliente', () => {
+      const refundOriginal = async (payments: { id: number; amount: number; type: string }[], walletDown?: Error) => {
+        mockPrisma.orders.findFirst.mockResolvedValue({
+          id: 5002, store_id: 10, state: 'finished', customer_id: 31,
+          payments: payments.map(({ id, amount, type }) => ({
+            id, amount, state: 'succeeded', store_payment_method: { system_payment_method: { type } },
+          })),
+          stores: { id: 10, organization_id: 1 },
+          order_items: [],
+        });
+        mockCalculationService.calculate.mockResolvedValue({
+          items: [], subtotal_refund: 100000, tax_refund: 19000, shipping_refund: 0,
+          total_refund: 119000, is_full_refund: true, already_refunded: 0, max_refundable: 119000,
+        });
+        mockPrisma.stores.findUnique.mockResolvedValue({ default_location_id: null, organization_id: 1 });
+        mockPrisma.refunds.create.mockResolvedValue({ id: 1501, state: 'processing' });
+        mockPrisma.refunds.update.mockResolvedValue({ id: 1501, state: 'completed', refund_items: [] });
+        mockPrisma.order_items.findMany.mockResolvedValue([]);
+        mockPrisma.$transaction.mockImplementation(async (cb: any) => cb(mockPrisma));
+        mockPrisma.payments.update.mockResolvedValue({});
+        const creditForRefund = jest.fn().mockResolvedValue({ wallet_id: 8 });
+        if (walletDown) creditForRefund.mockRejectedValue(walletDown);
+        (service as any).walletService.creditForRefund = creditForRefund;
+        eventEmitter.emit.mockClear();
+        await service.createRefund(5002, {
+          items: [], include_shipping: false, refund_method: 'original_payment', reason: 'test',
+        } as any);
+        const [event] = eventEmitter.emit.mock.calls
+          .filter(([name]: any) => name === 'refund.completed').map(([, payload]: any) => payload);
+        return { creditForRefund, event };
+      };
+
+      it('acredita lo mismo que asienta como saldo a favor', async () => {
+        const { creditForRefund, event } = await refundOriginal([{ id: 100, amount: 119000, type: 'wallet' }]);
+        expect(event).toMatchObject({ amount: 119000, effective_channel: 'store_credit' });
+        expect(creditForRefund).toHaveBeenCalledTimes(1);
+        // Dentro de la transacción del reembolso: otra devolución simultánea ya lo ve.
+        expect(creditForRefund).toHaveBeenCalledWith(
+          31, 119000, expect.objectContaining({ refund_id: 1501, order_id: 5002 }), mockPrisma,
+        );
+      });
+
+      it('si la base falla al acreditar, la devolución no se da por hecha', async () => {
+        await expect(
+          refundOriginal([{ id: 100, amount: 119000, type: 'wallet' }], new Error('conexión perdida')),
+        ).rejects.toThrow('conexión perdida');
+        expect(eventEmitter.emit.mock.calls.some(([name]: any) => name === 'refund.completed')).toBe(false);
+      });
+
+      it('si no se puede acreditar, la devolución sigue hecha y queda constancia', async () => {
+        const create = jest.fn().mockResolvedValue({});
+        (mockPrisma as any).audit_logs = { create };
+        const { event } = await refundOriginal([{ id: 100, amount: 119000, type: 'wallet' }], new BadRequestException('sin billetera'));
+        expect(event).toMatchObject({ amount: 119000 });
+        expect(create).toHaveBeenCalledWith({
+          data: expect.objectContaining({
+            resource_id: 5002,
+            metadata: expect.objectContaining({
+              cause: 'wallet_credit_failed', refund_id: 1501, payment_ids: [100], error: 'sin billetera',
+            }),
+          }),
+        });
+      });
+
+      it.each([
+        ['acredita solo lo pagado con ella', 0, 69500],
+        ['si una devolución anterior ya acreditó una parte, solo el resto', 50000, 19500],
+        ['si ya se acreditó todo, nada más', 69500, 0],
+      ])('pago mezclado, sin movimientos de caja: %s', async (_name, before, credited) => {
+        const mock = mockPrisma as any;
+        const findMany = mock.refunds.findMany;
+        mock.cash_register_movements = { groupBy: jest.fn().mockResolvedValue([]) };
+        mock.refunds.findMany = jest.fn(async (args: any) =>
+          args?.where?.payment_id?.in?.includes(100) ? [{ id: 1500 }, { id: 1501 }] : []);
+        mock.wallet_transactions = {
+          findMany: jest.fn(async () => (before ? [{ amount: before }] : [])),
+        };
+        try {
+          const { creditForRefund, event } = await refundOriginal([
+            { id: 100, amount: 69500, type: 'wallet' }, { id: 101, amount: 119000, type: 'card' },
+          ]);
+          expect(event).toMatchObject({ amount: 119000 });
+          expect(creditForRefund.mock.calls.map(([, amount]) => amount)).toEqual(credited ? [credited] : []);
+          expect(mock.wallet_transactions.findMany).toHaveBeenCalledWith(expect.objectContaining({
+            where: expect.objectContaining({ reference_type: 'refund', reference_id: { in: [1500, 1501] } }),
+          }));
+        } finally {
+          mock.refunds.findMany = findMany;
+        }
+      });
+
+      it('no acredita un pago en efectivo ni un bono', async () => {
+        for (const type of ['cash', 'voucher']) {
+          const { creditForRefund } = await refundOriginal([{ id: 100, amount: 119000, type }]);
+          expect(creditForRefund).not.toHaveBeenCalled();
+        }
+      });
     });
 
     it("original_payment sobre wompi → processor responded 'succeeded' → state='completed' y refund.completed con payload canónico", async () => {

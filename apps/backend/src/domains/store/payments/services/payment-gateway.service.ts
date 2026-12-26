@@ -1,6 +1,8 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { PaymentEncryptionService } from './payment-encryption.service';
 import * as crypto from 'crypto';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { RequestContextService } from '@common/context/request-context.service';
 import { Prisma, refunds_state_enum } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 // Solo el TIPO: la vitrina pública pasa su propio cliente a
@@ -34,7 +36,26 @@ import {
 } from '../utils/gateway-refund-claim.util';
 import { knownWompiTransactionId, saveWompiTransactionId } from '../utils/wompi-transaction-id.util';
 import { isCancelledCreditSale } from '../../orders/order-flow/credit-sale-closed.util';
-import { addReturnedChargeToBalance, creditAbonoRefund } from '../utils/order-balance-sync.util';
+import {
+  addReturnedChargeToBalance,
+  creditAbonoRefund,
+  moneyLeftInPaymentsCents,
+} from '../utils/order-balance-sync.util';
+import {
+  type ReturnedChargeSale,
+  readOwedSale,
+  settleReturnedCharge,
+} from '../utils/returned-charge-sale.util';
+import {
+  MANUAL_REFUND_DELIVERY_KEY,
+  MANUAL_REFUND_DELIVERY_SOURCE,
+  type ManualRefundDeliveryPayload,
+} from '../../accounting/auto-entries/manual-refund-delivery.service';
+import {
+  REFUND_TIP_KEY,
+  UNBOOKED_REFUND_KEY,
+} from '../../accounting/auto-entries/manual-refund-accounting.util';
+import { RETURNED_CHARGE_KEY } from '../utils/returned-charge-parts.util';
 import { serviceBudgetBlocks, serviceOrderTxOptions } from '../../orders/utils/service-budget-cap.util';
 import type { ChargeLineTaxes } from '../interfaces/charge-line-taxes.interface';
 import { ProcessReservedPosPaymentDto } from '../dto/create-payment.dto';
@@ -54,6 +75,13 @@ interface RefundClaim {
   withheld_cents: number;
 }
 
+/** Devolución completada con su asiento por entregar. */
+interface ReturnedChargeDelivery {
+  id: number;
+  payload: ManualRefundDeliveryPayload;
+  is_full_refund: boolean;
+}
+
 @Injectable()
 export class PaymentGatewayService {
   private readonly logger = new Logger(PaymentGatewayService.name);
@@ -69,6 +97,7 @@ export class PaymentGatewayService {
     // service positionally without it keep compiling; guarded at each call
     // site below.
     @Optional() private readonly orderHistory?: OrderHistoryService,
+    @Optional() private readonly eventEmitter?: EventEmitter2,
   ) {}
 
   /**
@@ -1414,14 +1443,27 @@ export class PaymentGatewayService {
       );
     };
     let returned = false;
+    let delivery: ReturnedChargeDelivery | null = null;
     try {
       if (completed) {
         // El reembolso y la orden se cierran juntos: si la orden no se puede marcar,
         // el reembolso sigue abierto y se puede resolver a mano.
-        await this.prisma.$transaction(
+        delivery = await this.prisma.$transaction(
           async (tx) => {
             await lockOrderLifecycle(tx, claim.order_id, claim.store_id);
+            // Sin desglose se completa igual (el dinero ya salió): su asiento queda por revisar.
+            // Si lo que falló fue la base, la transacción ya no sirve: sigue «En proceso» con su constancia.
+            const notSplit = (error: unknown): null => {
+              this.logger.error(
+                `Refund #${claim.id} (order #${claim.order_id}): its sale could not be split: ${error instanceof Error ? error.message : String(error)}`,
+              );
+              return null;
+            };
+            const owed = await readOwedSale(tx, claim.order_id).catch(notSplit);
             await save(tx);
+            const sale =
+              owed && (await settleReturnedCharge(tx, { ...claim, amount }, owed).catch(notSplit));
+            return this.recordReturnedCharge(tx, claim, sale);
           },
           { timeout: 20_000, maxWait: 5_000 },
         );
@@ -1475,9 +1517,21 @@ export class PaymentGatewayService {
           });
           if (open.count > 0) return open.count;
           // Completado a mano: con la constancia, la orden avisa si salió dos veces.
+          // Lo que ese cierre anotó para la contabilidad se conserva.
+          const where = { id: claim.id, state: refunds_state_enum.completed };
+          const row = await db.refunds.findFirst({ where, select: { gateway_response: true } });
+          const saved = (row?.gateway_response ?? {}) as Prisma.JsonObject;
+          const kept = Object.fromEntries(
+            [RETURNED_CHARGE_KEY, REFUND_TIP_KEY, UNBOOKED_REFUND_KEY]
+              .filter((key) => key in saved)
+              .map((key) => [key, saved[key]]),
+          );
           const closed = await db.refunds.updateMany({
-            where: { id: claim.id, state: refunds_state_enum.completed },
-            data,
+            where,
+            data: {
+              ...data,
+              gateway_response: { ...kept, ...data.gateway_response } as Prisma.InputJsonObject,
+            },
           });
           return closed.count;
         };
@@ -1503,6 +1557,84 @@ export class PaymentGatewayService {
       throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_NOT_CLOSED_001, undefined, {
         refund_id: claim.id,
       });
+    }
+    if (delivery) this.emitReturnedCharge(claim, cash_cents, delivery);
+  }
+
+  /**
+   * QUI-1397 — deja por entregar el asiento de la devolución, en la misma transacción
+   * que la completa: así existe una sola vez y no se pierde si el proceso se cae.
+   */
+  private async recordReturnedCharge(
+    tx: Prisma.TransactionClient,
+    claim: RefundClaim,
+    sale: ReturnedChargeSale | null,
+  ): Promise<ReturnedChargeDelivery | null> {
+    const order = await tx.orders.findUnique({
+      where: { id: claim.order_id },
+      select: { state: true, stores: { select: { organization_id: true } } },
+    });
+    const organization_id = order?.stores?.organization_id;
+    if (!organization_id) return null;
+    const prior = await tx.refunds.findMany({
+      where: { order_id: claim.order_id, state: refunds_state_enum.completed, id: { not: claim.id } },
+      select: { id: true },
+    });
+    const payload: ManualRefundDeliveryPayload = {
+      version: 1,
+      refund_id: claim.id,
+      order_id: claim.order_id,
+      organization_id,
+      store_id: claim.store_id,
+      user_id: RequestContextService.getUserId() ?? null,
+      payout_channel: 'gateway',
+      prior_refund_ids: prior.map((row) => row.id),
+      ...(sale ? { returned_charge: sale } : {}),
+    };
+    const { id } = await tx.accounting_entry_failures.create({
+      data: {
+        organization_id,
+        store_id: claim.store_id,
+        handler_key: MANUAL_REFUND_DELIVERY_KEY,
+        source_type: MANUAL_REFUND_DELIVERY_SOURCE,
+        source_id: claim.id,
+        event_payload: payload as unknown as Prisma.InputJsonValue,
+        error_message: 'PENDING_DELIVERY: gateway refund accounting not yet posted',
+      },
+      select: { id: true },
+    });
+    return { id, payload, is_full_refund: order.state === 'refunded' };
+  }
+
+  /** El mismo aviso de `flow/refund`. Contabilidad entrega el asiento guardado. */
+  private emitReturnedCharge(
+    claim: RefundClaim,
+    cash_cents: number,
+    { id, payload, is_full_refund }: ReturnedChargeDelivery,
+  ): void {
+    const sale = payload.returned_charge;
+    try {
+      this.eventEmitter?.emit('refund.completed', {
+        refund_id: claim.id,
+        order_id: claim.order_id,
+        organization_id: payload.organization_id,
+        store_id: claim.store_id,
+        amount: sale ? fromCents(toCents(sale.amount) - claim.withheld_cents) : fromCents(cash_cents),
+        subtotal: sale?.subtotal,
+        tax: sale?.tax_amount,
+        tax_amount: sale?.tax_amount,
+        tax_breakdown: sale?.tax_breakdown,
+        shipping: sale?.shipping,
+        ...(sale?.tip_amount ? { tip_amount: sale.tip_amount } : {}),
+        is_full_refund,
+        user_id: payload.user_id ?? undefined,
+        refund_method: 'original_payment',
+        effective_channel: 'gateway',
+        accounting_delivery: 'manual_durable',
+        delivery_id: id,
+      });
+    } catch (error) {
+      this.logger.error(`Refund #${claim.id}: refund.completed failed: ${error}`);
     }
   }
 
@@ -1580,20 +1712,6 @@ export class PaymentGatewayService {
       });
     }
 
-    const totalPaid = order.payments
-      .filter((p: any) => p.state === 'succeeded' || p.state === 'captured')
-      .reduce((sum: number, p: any) => sum + Number(p.amount), 0);
-
-    // `refunds` no tiene columna `status`: el estado vive en `state`
-    // (`refunds_state_enum`) y el éxito terminal es `completed`. Filtrar por
-    // `r.status === 'succeeded'` dejaba `totalRefunded` siempre en 0 y la orden
-    // nunca pasaba a `refunded` por el carril de pasarela.
-    const totalRefunded = order.refunds
-      .filter((r) => r.state === refunds_state_enum.completed)
-      .reduce((sum: number, r) => sum + Number(r.amount), 0);
-
-    const netAmount = totalPaid - totalRefunded;
-
     // QUI-1361 — un crédito que todavía debe sigue activo: «Reembolsada» ya no
     // recibe abonos y su saldo quedaría sin forma de cobrarse. El pago devuelto
     // sí se cierra, para que cancelar la venta después no lo devuelva otra vez.
@@ -1611,7 +1729,8 @@ export class PaymentGatewayService {
     }
 
     // QUI-1361 — devolver lo abonado no saca de «Cancelada» a un crédito.
-    if (netAmount <= 0 && totalRefunded > 0 && order.state !== 'refunded' &&
+    if (moneyLeftInPaymentsCents(order) <= 0 && order.state !== 'refunded' &&
+        order.refunds.some((r) => r.state === refunds_state_enum.completed && Number(r.amount) > 0) &&
         !isCancelledCreditSale(order)) {
       const previousState = order.state;
       await db.orders.update({

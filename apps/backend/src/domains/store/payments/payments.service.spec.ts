@@ -977,8 +977,8 @@ describe('PaymentsService', () => {
       });
     });
 
-    it.each(['cash', 'bank_transfer', 'card'])(
-      'B05: rejects direct refund of a %s counter payment with PAY_REFUND_USE_ORDER_FLOW',
+    it.each(['cash', 'bank_transfer', 'card', 'wallet'])(
+      'B05: rejects direct refund of a %s payment with PAY_REFUND_USE_ORDER_FLOW',
       async (type) => {
         jest.spyOn(prisma.payments, 'findFirst').mockResolvedValue({
           transaction_id: 'txn_c',
@@ -1003,7 +1003,7 @@ describe('PaymentsService', () => {
       ['cash', 'order_flow'],
       ['bank_transfer', 'order_flow'],
       ['wompi', 'gateway'],
-      ['wallet', 'gateway'],
+      ['wallet', 'order_flow'],
     ])('D6: getRefundChannel de %s responde %s', async (type, channel) => {
       jest.spyOn(prisma.payments, 'findFirst').mockResolvedValue({
         id: 9,
@@ -1050,7 +1050,7 @@ describe('PaymentsService', () => {
       expect(gateway).not.toHaveBeenCalled();
     });
 
-    it.each(['wompi', 'wallet'])(
+    it.each(['wompi', 'stripe', 'paypal'])(
       'B05: gateway %s payments keep the direct refund path',
       async (type) => {
         jest.spyOn(prisma.payments, 'findFirst').mockResolvedValue({

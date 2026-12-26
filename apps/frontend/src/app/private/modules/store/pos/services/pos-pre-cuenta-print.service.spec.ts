@@ -188,6 +188,24 @@ describe('PosPreCuentaPrintService — cantidad por línea (QUI-1080)', () => {
       expect(ticket.suggestedTip).toEqual({ label: 'Propina sugerida (10%)', amount: 5950 });
     });
 
+    it('con descuento, la propina sugerida sale del bruto antes del descuento, como el cobro', () => {
+      tipPolicy.set({ suggested: { type: 'percentage', value: 10 } });
+      const discounted = {
+        subtotal: 35000, taxAmount: 5130, discountAmount: 3000, grossBeforeDiscount: 40700, total: 37130, itemCount: 2, totalItems: 4,
+      };
+      const ticket = service.buildTicketData(cart(items, { summary: discounted }));
+      expect(ticket.suggestedTip).toEqual({ label: 'Propina sugerida (10%)', amount: 4070 });
+    });
+
+    it('orden guardada con cambios sin guardar: la propina sugerida usa el IVA ya rebajado, como su cobro', () => {
+      tipPolicy.set({ suggested: { type: 'percentage', value: 10 } });
+      const discounted = {
+        subtotal: 30000, taxAmount: 5130, discountAmount: 3000, grossBeforeDiscount: 35700, total: 32130, itemCount: 1, totalItems: 3,
+      };
+      const ticket = service.buildTicketData(cart(items, { linkedOrderId: 7, summary: discounted }));
+      expect(ticket.suggestedTip).toEqual({ label: 'Propina sugerida (10%)', amount: 3513 });
+    });
+
     it('descuenta la retención del TOTAL y la imprime aparte', () => {
       const ticket = service.buildTicketData(
         cart(items, { summary: { ...summary, withholdingAmount: 1250 } }),

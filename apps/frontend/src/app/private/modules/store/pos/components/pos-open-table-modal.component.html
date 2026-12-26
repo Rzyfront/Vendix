@@ -1,0 +1,249 @@
+<app-modal
+  [isOpen]="isOpen()"
+  (isOpenChange)="onModalChange($event)"
+  (cancel)="onCancel()"
+  [size]="'lg'"
+  [customClasses]="'table-picker md:!max-w-4xl' + (availableCount() > 0 ? ' has-available' : '')"
+  [fullScreenOnMobile]="true"
+  [showCloseButton]="true"
+  [title]="modalTitle()"
+  [subtitle]="modalSubtitle()"
+  [dialog]="true"
+>
+  <div
+    slot="header"
+    class="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center flex-shrink-0"
+  >
+    <app-icon name="layout-grid" [size]="20" class="text-primary"></app-icon>
+  </div>
+
+  @if (loading()) {
+    <div class="state" role="status" aria-label="Cargando las mesas">
+      <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
+    </div>
+  } @else if (loadFailed()) {
+    <div class="state" role="alert">
+      <app-icon name="circle-alert" [size]="24"></app-icon>
+      <p>No se pudieron cargar las mesas.</p>
+      <app-button variant="outline" size="md" (clicked)="loadTables()">Reintentar</app-button>
+    </div>
+  } @else if (tables().length === 0) {
+    <div class="state">
+      <app-icon name="layout-grid" [size]="24"></app-icon>
+      <p>Todavía no has creado mesas.</p>
+      @if (canCreateTables()) {
+        <app-button variant="outline" size="md" (clicked)="goToCreateTables()">Crear mesas</app-button>
+      } @else {
+        <span>Pídele a un administrador que las cree en Mesas.</span>
+      }
+    </div>
+  } @else {
+    <div class="tools">
+      <div class="search">
+        <app-icon name="search" [size]="16" aria-hidden="true"></app-icon>
+        <input
+          #field
+          type="text"
+          inputmode="search"
+          enterkeyhint="search"
+          autocomplete="off"
+          autocorrect="off"
+          spellcheck="false"
+          aria-label="Buscar mesa o zona"
+          placeholder="Buscar mesa o zona"
+          [value]="term()"
+          (input)="onSearch(field.value)"
+          (keydown.enter)="onSearchEnter($event)"
+        />
+        @if (term()) {
+          <button type="button" class="clear" aria-label="Borrar la búsqueda" (click)="onSearch(''); field.focus()">
+            <app-icon name="x" [size]="14"></app-icon>
+          </button>
+        }
+      </div>
+      <span class="sr-only" role="status">
+        @if (hasTerm()) {
+          {{ resultCount() }} {{ resultCount() === 1 ? 'mesa encontrada' : 'mesas encontradas' }}
+        }
+      </span>
+      @if (zones().length > 1) {
+        <div class="zones" role="group" aria-label="Zonas">
+          <button type="button" class="zone" [attr.aria-pressed]="zone() === undefined" (click)="onZone(undefined)">
+            Todas <small>{{ availableCount() }}<span class="sr-only"> disponibles</span></small>
+          </button>
+          @for (option of zones(); track option.zone) {
+            <button
+              type="button"
+              class="zone"
+              [attr.aria-pressed]="zone() === option.zone"
+              (click)="onZone(option.zone)"
+            >
+              {{ option.label }} <small>{{ option.available }}<span class="sr-only"> disponibles</span></small>
+            </button>
+          }
+        </div>
+      }
+    </div>
+
+    <div #scroller class="scroller">
+      @if (resultCount() === 0) {
+        <div class="state">
+          <p>Ninguna mesa coincide con «{{ term().trim() }}»{{ zone() === undefined ? '' : ' en ' + zoneLabel() }}.</p>
+          @if (zone() !== undefined) {
+            <app-button variant="outline" size="md" (clicked)="onZone(undefined)">Buscar en todas las zonas</app-button>
+          }
+        </div>
+      } @else {
+        <div role="radiogroup" aria-label="Mesas que se pueden usar" (keydown)="onGridKeydown($event)">
+          @if (groups().available.length === 0 && !hasTerm()) {
+            <div class="none">
+              <p>
+                {{ zone() === undefined ? 'No hay mesas disponibles ahora.' : 'No hay mesas disponibles en ' + zoneLabel() + '.' }}
+                @if (groups().cleaning.length > 0) {
+                  Puedes usar una en limpieza.
+                }
+              </p>
+              @if (zone() !== undefined && availableCount() > 0) {
+                <app-button variant="outline" size="md" (clicked)="onZone(undefined)">Ver todas las zonas</app-button>
+              } @else if (!showsUnavailable() && groups().unavailable.length > 0) {
+                <app-button variant="outline" size="md" (clicked)="toggleUnavailable()">Ver las demás</app-button>
+              }
+            </div>
+          }
+          @for (section of sections(); track section.tone) {
+            <h4 class="group-title" [attr.data-tone]="section.tone">
+              {{ section.title }} <small>{{ section.items.length }}</small>
+              @if (section.aside) {
+                &ngsp;<span class="aside">{{ section.aside }}</span>
+              }
+            </h4>
+            <div class="grid">
+              @for (item of section.items; track item.id) {
+                <button
+                  type="button"
+                  class="pick"
+                  role="radio"
+                  [attr.data-table-id]="item.id"
+                  [attr.aria-checked]="selectedTableId() === item.id"
+                  [attr.aria-label]="item.ariaLabel"
+                  [attr.tabindex]="tabStopId() === item.id ? 0 : -1"
+                  (click)="onPickTable(item.table)"
+                >
+                  <app-table-tile
+                    [name]="item.table.name"
+                    [tone]="item.status"
+                    [status]="item.lead"
+                    [zone]="item.zone"
+                    [seats]="item.seats"
+                    [selected]="selectedTableId() === item.id"
+                  ></app-table-tile>
+                </button>
+              }
+            </div>
+          }
+        </div>
+
+        @if (groups().unavailable.length > 0) {
+          <h4 class="group-title" data-tone="occupied">
+            No disponibles <small>{{ groups().unavailable.length }}</small>
+            @if (isPhone() && !hasTerm()) {
+              <button
+                type="button"
+                class="aside toggle"
+                aria-controls="picker-unavailable"
+                [attr.aria-expanded]="showsUnavailable()"
+                [attr.aria-label]="(showsUnavailable() ? 'Ocultar' : 'Ver') + ' las mesas no disponibles'"
+                (click)="toggleUnavailable()"
+              >
+                {{ showsUnavailable() ? 'Ocultar' : 'Ver' }}
+                <app-icon [name]="showsUnavailable() ? 'chevron-up' : 'chevron-down'" [size]="14"></app-icon>
+              </button>
+            }
+          </h4>
+          <ul id="picker-unavailable" class="grid" [hidden]="!showsUnavailable()">
+            @if (showsUnavailable()) {
+              @for (item of groups().unavailable; track item.id) {
+                <li>
+                  <span class="sr-only">{{ item.ariaLabel }}. No se puede elegir.</span>
+                  <app-table-tile
+                    aria-hidden="true"
+                    [name]="item.table.name"
+                    [tone]="item.status"
+                    [status]="item.lead"
+                    [statusDetail]="item.detail"
+                    [zone]="item.zone"
+                    [seats]="item.seats"
+                    [muted]="true"
+                  ></app-table-tile>
+                </li>
+              }
+            }
+          </ul>
+        }
+      }
+    </div>
+
+    <!-- Comensales. Solo en modo apertura con POST: en modo selección la
+         sesión la abre el backend al cobrar y no hay dónde persistirlo,
+         así que no se le pide al operador un dato que se descartaría. -->
+    @if (!selectOnly()) {
+      <form class="guests" [formGroup]="form" (submit)="$event.preventDefault()">
+        <app-input
+          formControlName="guest_count"
+          label="Comensales"
+          type="number"
+          [min]="1"
+          placeholder="2"
+          helperText="Opcional. Útil para la cuenta dividida."
+        ></app-input>
+        <!-- El gate de cliente solo aplica al modo con POST: en modo selección
+             no hay nada que el backend pueda rechazar todavía. -->
+        @if (!customerRequirementMet()) {
+          <p class="anon-hint">
+            <app-icon name="circle-alert" [size]="14"></app-icon>
+            Selecciona un cliente antes de abrir la mesa (ventas anónimas
+            deshabilitadas).
+          </p>
+        }
+      </form>
+    }
+  }
+
+  <div slot="footer" class="foot">
+    <div class="chosen">
+      <div role="alert">
+        @if (notice(); as text) {
+          <p class="notice"><app-icon name="circle-alert" [size]="16"></app-icon>{{ text }}</p>
+        }
+      </div>
+      <div role="status">
+        @if (selectedItem(); as item) {
+          <small>Mesa elegida</small>
+          <b>{{ item.summary }}</b>
+        } @else if (!notice() && choices().length > 0) {
+          <small>Toca una mesa para elegirla</small>
+        }
+      </div>
+    </div>
+    <div class="buttons">
+      <app-button
+        variant="ghost"
+        size="md"
+        customClasses="w-full !h-11 border border-border bg-surface"
+        (clicked)="onCancel()"
+      >
+        Cancelar
+      </app-button>
+      <app-button
+        class="use"
+        variant="primary"
+        size="md"
+        customClasses="w-full !h-11"
+        (clicked)="onConfirm()"
+        [disabled]="!canConfirm() || submitting()"
+      >
+        {{ confirmLabel() }}
+      </app-button>
+    </div>
+  </div>
+</app-modal>

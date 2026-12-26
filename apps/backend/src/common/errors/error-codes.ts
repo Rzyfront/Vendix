@@ -906,7 +906,7 @@ export const ErrorCodes = {
     code: 'PAY_REFUND_USE_ORDER_FLOW',
     httpStatus: 409,
     devMessage:
-      'Counter payments (cash, bank transfer, manual card) cannot be refunded directly; use POST /store/orders/:id/flow/refund so the cash register, ledger and refund cap are updated',
+      'Counter payments (cash, bank transfer, manual card) and wallet payments cannot be refunded directly; use POST /store/orders/:id/flow/refund so the cash register, ledger and refund cap are updated',
   },
 
   // Multi-tender cash payments (pago multimétodo de contado)

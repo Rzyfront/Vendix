@@ -20,6 +20,7 @@ import {
   forwardRef,
   NotFoundException,
   BadRequestException,
+  HttpException,
   ConflictException,
   InternalServerErrorException,
   Optional,
@@ -95,7 +96,17 @@ import {
   type GatewayVoidNoticedEvent,
   paymentFullyReturned,
 } from '../../../payments/utils/gateway-refund-claim.util';
-import { addReturnedChargeToBalance, creditAbonoRefund } from '../../../payments/utils/order-balance-sync.util';
+import {
+  readOwedSale,
+  returnsChargeOnly,
+  settleReturnedCharge,
+} from '../../../payments/utils/returned-charge-sale.util';
+import {
+  addReturnedChargeToBalance,
+  creditAbonoRefund,
+  isPaymentReturned,
+  moneyLeftInPaymentsCents,
+} from '../../../payments/utils/order-balance-sync.util';
 import { knownWompiTransactionId, lacksGatewayTransactionId } from '../../../payments/utils/wompi-transaction-id.util';
 import {
   ManualRefundDeliveryService,
@@ -1982,6 +1993,7 @@ export class RefundFlowService {
     // B25 — tramos (pago + método + monto) calculados DENTRO de la tx: si el monto
     // no se puede asignar a los pagos, el refund se aborta antes del commit.
     let movementTramos: { payment_id: number | null; amount: number; method: string }[] = [];
+    let walletCreditError: HttpException | null = null;
 
     // QUI-1359 — a gateway refund runs this same transaction twice, with the
     // call to the gateway in between and no transaction open:
@@ -2386,9 +2398,45 @@ export class RefundFlowService {
             // asiento). Sin retención `cash_refund === total_refund`.
             total: cashRefund,
             refundId: completedRefund.id,
+            orderId,
           },
           tx,
         );
+
+        // QUI-457 — `store_credit`: el saldo vuelve a la billetera del cliente. Vía
+        // `creditForRefund` (fila durable con reference refund; sin emisión
+        // `wallet.credited`: ver nota contable en WalletService).
+        // QUI-1397 — «Pago original» de un pago con billetera asienta el mismo
+        // saldo (2805): se acredita la parte que se pagó con ella. Va en esta
+        // transacción: la siguiente devolución de la orden ya ve este abono.
+        const walletRefund =
+          dto.refund_method === 'store_credit'
+            ? cashRefund
+            : effectiveChannel === 'store_credit'
+              ? fromCents(
+                  movementTramos
+                    .filter((tramo) => tramo.method === 'wallet')
+                    .reduce((sum, tramo) => sum + toCents(tramo.amount), 0),
+                )
+              : 0;
+        if ((dto.refund_method === 'store_credit' || walletRefund > 0) && order.customer_id) {
+          try {
+            await this.walletService.creditForRefund(
+              order.customer_id,
+              walletRefund,
+              { refund_id: completedRefund.id, order_id: orderId, user_id: userId },
+              tx,
+            );
+          } catch (error) {
+            // Billetera inactiva: se rechaza antes de escribir, así que el reembolso
+            // sigue y queda constancia. Un fallo de la base ya anuló la transacción.
+            if (!(error instanceof HttpException)) throw error;
+            walletCreditError = error;
+            this.logger.error(
+              `Failed to credit wallet for refund #${completedRefund.id} (customer=${order.customer_id}): ${error.message}`,
+            );
+          }
+        }
 
         return completedRefund;
       }, { timeout: 20_000, maxWait: 5_000 });
@@ -2551,31 +2599,12 @@ export class RefundFlowService {
             `${calculation.total_refund.toFixed(2)} (${calculation.is_full_refund ? 'full' : 'partial'})`,
         );
 
-        // QUI-457: If refund_method === 'store_credit', credit the customer's
-        // wallet so the refund value is actually available to them. Non-blocking
-        // because the refund row is already committed — a credit failure only
-        // means an operator alert via log; the sale refund is intact.
-        // Paso 4: vía `creditForRefund` (fila durable con reference refund;
-        // sin emisión `wallet.credited`: ver nota contable en WalletService).
-        if (dto.refund_method === 'store_credit' && order.customer_id) {
-          try {
-            await this.walletService.creditForRefund(
-              order.customer_id,
-              cashRefund,
-              {
-                refund_id: completedRefund.id,
-                order_id: orderId,
-                user_id: userId,
-              },
-            );
-            this.logger.log(
-              `Wallet credited: customer=${order.customer_id} amount=${cashRefund} refund=#${completedRefund.id}`,
-            );
-          } catch (e) {
-            this.logger.error(
-              `Failed to credit wallet for refund #${completedRefund.id} (customer=${order.customer_id}): ${e?.message ?? e}`,
-            );
-          }
+        // Como en la cancelación: queda constancia para acreditarlo a mano.
+        if (walletCreditError) {
+          await this.auditCancellationRefundIssue(
+            { id: orderId, store_id: order.store_id }, completedRefund.id,
+            channelPayments.map((p) => p.id), 'wallet_credit_failed', walletCreditError,
+          );
         }
 
         // Record cash register refund movement (non-blocking).
@@ -4399,6 +4428,43 @@ export class RefundFlowService {
     }
   }
 
+  /**
+   * QUI-1397 — una tienda sin caja abierta, o que no registra los pagos que no son
+   * efectivo, no deja movimientos. Lo que un pago con billetera ya devolvió se lee
+   * entonces de los abonos: nunca vuelve a la billetera más de lo que se pagó con ella.
+   */
+  private async countWalletCredits(
+    db: Prisma.TransactionClient | StorePrismaService,
+    orderId: number,
+    payments: { id: number; type: string | null; amount: number }[],
+    alreadyRefunded: Map<number, number>,
+  ): Promise<void> {
+    const wallet = payments.filter((p) => p.type === 'wallet').sort((a, b) => a.id - b.id);
+    if (!wallet.length) return;
+    const client = db as Prisma.TransactionClient;
+    const refunds = await client.refunds.findMany({
+      where: { order_id: orderId, payment_id: { in: wallet.map((p) => p.id) } },
+      select: { id: true },
+    });
+    if (!refunds.length) return;
+    const credits = await client.wallet_transactions.findMany({
+      where: {
+        type: 'credit', state: 'completed', reference_type: 'refund',
+        reference_id: { in: refunds.map((row) => row.id) },
+      },
+      select: { amount: true },
+    });
+    let left = credits.reduce((sum, row) => sum + toCents(row.amount), 0);
+    for (const payment of wallet) {
+      const credited = Math.min(left, toCents(payment.amount));
+      left -= credited;
+      alreadyRefunded.set(
+        payment.id,
+        Math.max(alreadyRefunded.get(payment.id) ?? 0, fromCents(credited)),
+      );
+    }
+  }
+
   private async buildRefundMovementTramos(input: {
     refundMethod: string;
     effectiveChannel: EffectiveRefundChannel;
@@ -4407,6 +4473,7 @@ export class RefundFlowService {
     typeByPaymentId: Map<number, string | null>;
     total: number;
     refundId: number;
+    orderId: number;
   },
   db?: Prisma.TransactionClient,
   ): Promise<{ payment_id: number | null; amount: number; method: string }[]> {
@@ -4431,6 +4498,9 @@ export class RefundFlowService {
           rows
             .filter((r) => r.payment_id != null)
             .map((r) => [r.payment_id as number, Number(r._sum.amount ?? 0)]),
+        );
+        await this.countWalletCredits(
+          db ?? this.prisma, input.orderId, input.channelPayments, alreadyRefunded,
         );
       } catch (error) {
         this.logger.error(
@@ -5023,6 +5093,16 @@ export class RefundFlowService {
           targetState === 'completed' &&
           isFullRefund &&
           REFUNDABLE_STATES.includes(order.state);
+        // El dinero ya salió: sin desglose se cierra igual y su asiento queda por revisar.
+        // Si lo que falló fue la base, la transacción ya no sirve: no se cierra y se puede repetir.
+        const notSplit = (error: unknown): null => {
+          this.logger.error(`Refund #${refundId}: its sale could not be split: ${errorText(error)}`);
+          return null;
+        };
+        // QUI-1397 — devolución de un cobro sin productos: se lee antes de completarla.
+        const chargeOnly =
+          targetState === 'completed' && !returnsEarlierCharge && returnsChargeOnly(refund);
+        const owed = chargeOnly ? await readOwedSale(tx, orderId).catch(notSplit) : null;
         const claim = await tx.refunds.updateMany({
           where: {
             id: refundId, order_id: orderId,
@@ -5051,24 +5131,6 @@ export class RefundFlowService {
           },
         });
         if (targetState === 'completed') {
-          const payload: ManualRefundDeliveryPayload = {
-            version: 1, refund_id: refundId, order_id: orderId,
-            organization_id: order.stores.organization_id,
-            store_id: order.store_id, user_id: userId,
-            payout_channel: payoutChannel!,
-            prior_refund_ids: prior.map((row) => row.id),
-          };
-          const delivery = await tx.accounting_entry_failures.create({ data: {
-            organization_id: payload.organization_id,
-            store_id: payload.store_id,
-            handler_key: MANUAL_REFUND_DELIVERY_KEY,
-            source_type: MANUAL_REFUND_DELIVERY_SOURCE,
-            source_id: refundId,
-            event_payload: payload as unknown as Prisma.InputJsonValue,
-            error_message: 'PENDING_DELIVERY: manual refund accounting not yet posted',
-          } });
-          deliveryId = delivery.id;
-
           if (movesPendingStock && !stockFailure) {
             await this.movePendingGatewayStock(tx, {
               orderId,
@@ -5098,7 +5160,19 @@ export class RefundFlowService {
           if (abono) {
             isFullRefund = false;
             willPromoteOrder = false;
+          } else if (chargeOnly && itemlessOrder) {
+            // QUI-1397 — otro pago puede seguir cubriendo la venta: se cierra solo si ya no
+            // queda dinero, como cuando la pasarela confirma. Los abonos que un crédito
+            // recibió en Cartera no están en sus pagos: ahí además debe cubrir el total.
+            isFullRefund =
+              moneyLeftInPaymentsCents(itemlessOrder) <= 0 &&
+              (order.payment_form !== '2' || isFullRefund);
+            willPromoteOrder = isFullRefund && REFUNDABLE_STATES.includes(order.state);
           }
+          const returnedPaymentId =
+            chargeOnly && itemlessOrder && isPaymentReturned(itemlessOrder, refund.payment_id)
+              ? refund.payment_id
+              : null;
 
           // Paso 5 — side-effects ordinarios de pago/orden, atómicos con el
           // claim. Idempotentes para refunds atascados (la creación ya los
@@ -5108,6 +5182,7 @@ export class RefundFlowService {
           // marcar un pago ajeno.
           if (isFullRefund) {
             for (const leg of settledLegs) {
+              if (leg.id === returnedPaymentId) continue;
               await tx.payments.update({
                 where: { id: leg.id },
                 data: { state: fullyRefundedLegState(leg), updated_at: new Date() },
@@ -5117,6 +5192,7 @@ export class RefundFlowService {
             const linkedPaymentId = refund.payment_id;
             if (
               linkedPaymentId != null &&
+              linkedPaymentId !== returnedPaymentId &&
               settledLegs.some((leg) => leg.id === linkedPaymentId)
             ) {
               await tx.payments.update({
@@ -5127,6 +5203,13 @@ export class RefundFlowService {
                 },
               });
             }
+          }
+          // Sale entero de la tienda, también el que había quedado por conciliar.
+          if (returnedPaymentId != null) {
+            await tx.payments.update({
+              where: { id: returnedPaymentId },
+              data: { state: 'refunded', updated_at: new Date() },
+            });
           }
           if (willPromoteOrder) {
             await tx.orders.update({
@@ -5144,6 +5227,31 @@ export class RefundFlowService {
           } else if (itemlessOrder) {
             await addReturnedChargeToBalance(tx, itemlessOrder, refundId);
           }
+          const returnedCharge = owed && refund.payment_id != null
+            ? await settleReturnedCharge(
+                tx,
+                { ...refund, payment_id: refund.payment_id },
+                owed,
+              ).catch(notSplit)
+            : null;
+          const payload: ManualRefundDeliveryPayload = {
+            version: 1, refund_id: refundId, order_id: orderId,
+            organization_id: order.stores.organization_id,
+            store_id: order.store_id, user_id: userId,
+            payout_channel: payoutChannel!,
+            prior_refund_ids: prior.map((row) => row.id),
+            ...(returnedCharge ? { returned_charge: returnedCharge } : {}),
+          };
+          const delivery = await tx.accounting_entry_failures.create({ data: {
+            organization_id: payload.organization_id,
+            store_id: payload.store_id,
+            handler_key: MANUAL_REFUND_DELIVERY_KEY,
+            source_type: MANUAL_REFUND_DELIVERY_SOURCE,
+            source_id: refundId,
+            event_payload: payload as unknown as Prisma.InputJsonValue,
+            error_message: 'PENDING_DELIVERY: manual refund accounting not yet posted',
+          } });
+          deliveryId = delivery.id;
         } else {
           // Release-853 (paso 7) — rama `failed`: el refund sale del ledger
           // en este mismo claim, así que el caché por línea se re-agrega
@@ -5285,6 +5393,10 @@ export class RefundFlowService {
         } catch (e) {
           this.logger.error(
             `Failed to credit wallet for manually resolved refund #${refundId} (customer=${order.customer_id}): ${e?.message ?? e}`,
+          );
+          await this.auditCancellationRefundIssue(
+            { id: orderId, store_id: order.store_id }, refundId,
+            refund.payment_id != null ? [refund.payment_id] : [], 'wallet_credit_failed', e,
           );
         }
       }

@@ -19,11 +19,17 @@
 import type { Prisma } from '@prisma/client';
 import type { TaxBreakdownItem } from '@common/interfaces/tax-breakdown.interface';
 import type { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
-import { COMPLETED_REFUNDS_NET_SELECT } from '../../orders/shared/refund-cancelled-lines.util';
+import {
+  COMPLETED_REFUNDS_NET_SELECT,
+  isShippingOnlyRefund,
+  isTipOnlyRefund,
+  refundedOnCancelledLines,
+} from '../../orders/shared/refund-cancelled-lines.util';
 import { returnedCharges } from '../services/payment-validator.service';
 import { creditUnappliedAmount, isCreditOnlineMoney } from './credit-payment-legs.util';
 import { buildOrderSaleTaxPayload } from './order-sale-tax-payload.util';
 import { settledPaymentAmount } from './payment-settled-amount.util';
+import { ROUNDING_CENTS, readReturnedCharge, returnedSaleFields } from './returned-charge-parts.util';
 
 export interface PaymentSaleShareInput {
   subtotal_amount: number;
@@ -555,7 +561,11 @@ export async function resolvePaymentReceivedSaleFields(
       grand_total: true,
       shipping_tax_type: true,
       shipping_tax_rate: true,
-      refunds: COMPLETED_REFUNDS_NET_SELECT,
+      refunds: {
+        ...COMPLETED_REFUNDS_NET_SELECT,
+        select: { ...COMPLETED_REFUNDS_NET_SELECT.select, id: true, gateway_response: true },
+        orderBy: { id: 'asc' },
+      },
       // Descuento de orden: el impuesto de la porción sale de la MISMA
       // proyección que la factura (`buildOrderSaleTaxPayload`).
       order_items: {
@@ -594,6 +604,8 @@ export async function resolvePaymentReceivedSaleFields(
   // La venta de un cobro devuelto sin quitar productos la paga el cobro nuevo:
   // el devuelto solo ocupa lo que quedó en la tienda.
   const returned = returnedCharges({ ...order, payments: prior_rows });
+  const again = returned.size > 0 ? saleReturnedBefore(order, prior_rows, args.amount) : null;
+  if (again) return again;
   // QUI-576 — un cobro POS de contado a un cliente agente retenedor cobra el
   // NETO y la retención sufrida salda el resto de su porción de la orden
   // (`gateway_response.metadata.withholding_amount`). Para repartir la venta,
@@ -686,6 +698,39 @@ export async function resolvePaymentReceivedSaleFields(
       }),
   );
   return tax_breakdown ? { ...share, tax_breakdown } : share;
+}
+
+/**
+ * QUI-1397 — venta que asienta un cobro cuando la orden, ya pagada, devolvió productos o propina y
+ * además un cobro sin decir productos. La venta de hoy todavía tiene los productos
+ * devueltos, así que repartirla cobraría impuesto que ya no está: el cobro asienta lo que
+ * deshicieron esas devoluciones. `null`: no aplica o alguna no guardó su desglose.
+ */
+function saleReturnedBefore(
+  order: any,
+  payments: any[],
+  amount: number,
+): PaymentReceivedSaleFields | null {
+  const refunds: any[] = order.refunds ?? [];
+  const itemized = refunds.some(
+    (row) =>
+      row.refund_items?.length ||
+      isShippingOnlyRefund(row) ||
+      isTipOnlyRefund(row, order.tip_amount),
+  );
+  if (!itemized) return null;
+  const charges = refunds
+    .filter((row) => returnedCharges({ ...order, payments, refunds: [row] }).size > 0)
+    .map((row) => readReturnedCharge(row.gateway_response));
+  if (!charges.every((charge) => charge != null)) return null;
+  const paid = payments.reduce(
+    (sum, row) => sum + toCents(bookedPaymentAmount(row.gateway_response, settledPaymentAmount(row))),
+    0,
+  );
+  const repaid =
+    paid - toCents(refundedOnCancelledLines(refunds).amount.toNumber()) - toCents(order.grand_total);
+  if (repaid < -ROUNDING_CENTS) return null;
+  return returnedSaleFields(charges, Math.max(repaid, 0), toCents(amount));
 }
 
 /**

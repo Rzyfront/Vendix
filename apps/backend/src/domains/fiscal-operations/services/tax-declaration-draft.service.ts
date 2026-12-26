@@ -44,6 +44,7 @@ import {
   isBlockedLegacyFormat,
 } from '../../store/exogenous/exogenous-generator.service';
 import { ExogenousLineData } from '../../store/exogenous/interfaces/exogenous.interface';
+import { UNBOOKED_REFUND_KEY } from '../../store/accounting/auto-entries/manual-refund-accounting.util';
 import { prorateShippingTaxRefundCents } from '../../store/shipping/utils/shipping-tax.util';
 import { resolveCiiu } from '@common/helpers/fiscal-identity.helper';
 
@@ -173,6 +174,7 @@ const REFUND_TAXES = {
   subtotal_refund: true,
   tax_refund: true,
   shipping_refund: true,
+  gateway_response: true,
   refund_items: { select: { tax_amount: true, order_items: { select: SALE_LINE_TAXES } } },
 } satisfies Prisma.refundsSelect;
 type RefundTaxes = Prisma.refundsGetPayload<{ select: typeof REFUND_TAXES }>;
@@ -2159,7 +2161,14 @@ export class TaxDeclarationDraftService {
   ): { tax: Prisma.Decimal; base: Prisma.Decimal } {
     const zero = new Prisma.Decimal(0);
     const tax = this.parseFiniteMoney(refund.tax_refund) ?? zero;
-    const base = this.parseFiniteMoney(refund.subtotal_refund) ?? zero;
+    // Money never booked as a sale (QUI-1397) is in the subtotal and is not a VAT base.
+    const unbooked = Number(
+      (refund.gateway_response as Prisma.JsonObject | null)?.[UNBOOKED_REFUND_KEY] ?? 0,
+    );
+    const base = Prisma.Decimal.max(
+      (this.parseFiniteMoney(refund.subtotal_refund) ?? zero).minus(unbooked),
+      zero,
+    );
     const lineTaxes = (line: SaleLineTaxes | null | undefined) => {
       const totals = { all: zero, vat: zero, vatBase: zero };
       for (const row of line?.order_item_taxes ?? []) {

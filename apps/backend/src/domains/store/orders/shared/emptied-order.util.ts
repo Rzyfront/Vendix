@@ -1,6 +1,7 @@
 import { Prisma, order_delivery_type_enum } from '@prisma/client';
 import type { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 import { customerCreditAmount } from '../../payments/utils/credit-payment-legs.util';
+import { UNBOOKED_REFUND_KEY } from '../../accounting/auto-entries/manual-refund-accounting.util';
 import { unbookedPaymentAmount } from '../../payments/utils/payment-sale-share.util';
 import { API_REVERSIBLE_REFUND_PROCESSORS } from '../order-flow/services/refund-channel.util';
 
@@ -111,6 +112,7 @@ interface EmptiedRefund {
   subtotal_refund?: Money;
   shipping_refund?: Money;
   tax_refund?: Money;
+  gateway_response?: unknown;
   refund_items?: ReadonlyArray<{
     order_item_id: number;
     quantity: number;
@@ -227,6 +229,9 @@ function isRefundOfVoidedPayment(
 const saleCash = (payment: EmptiedPayment): Prisma.Decimal =>
   dec(payment.amount).minus(customerCreditAmount(payment));
 
+const notedUnbooked = (refund: EmptiedRefund): Prisma.Decimal =>
+  dec((refund.gateway_response as Record<string, Money> | null | undefined)?.[UNBOOKED_REFUND_KEY]);
+
 export interface PaymentRemainder {
   /** Dinero cobrado que sigue en la tienda. */
   cash: Prisma.Decimal;
@@ -306,9 +311,11 @@ export function remaindersByPayment(
 
   // Lo que los reembolsos de ítems dejan sin asentar en toda la orden.
   const items = returned.filter((r) => !isCancellationRefund(r));
-  const itemsCash = items.reduce((acc, r) => acc.plus(refundCash(r)), loose);
+  // QUI-1397 — la devolución de un cobro sin productos anota cuánto no tenía asiento.
+  const noted = items.reduce((acc, r) => acc.plus(notedUnbooked(r)), ZERO);
+  const itemsCash = items.reduce((acc, r) => acc.plus(refundCash(r)), loose).minus(noted);
   const booked = sum('cash').minus(sum('unbooked'));
-  let unbookedLeft = max(sum('unbooked').minus(max(itemsCash.minus(booked), 0)), 0);
+  let unbookedLeft = max(sum('unbooked').minus(noted).minus(max(itemsCash.minus(booked), 0)), 0);
 
   // Con un pago que no sea de pasarela, «Pago original» no llega a ella
   // (`onlinePaymentBlocksOriginalRefund`) y el dinero salió de la tienda.

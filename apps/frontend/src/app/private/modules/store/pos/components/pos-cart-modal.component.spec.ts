@@ -147,14 +147,14 @@ describe('PosCartModalComponent · Imprimir ticket (QUI-1324)', () => {
   let state: { items: unknown[]; linkedOrderId: number | null };
 
   beforeEach(() => {
-    state = { items: [{ id: 'l1' }], linkedOrderId: null };
+    state = { items: [{ id: 'l1', itemType: 'custom', product: {} }], linkedOrderId: null };
     printTicket = jasmine.createSpy('printTicket').and.resolveTo();
     toastError = jasmine.createSpy('error');
     toastWarning = jasmine.createSpy('warning');
     TestBed.configureTestingModule({
       imports: [PosCartModalComponent],
       providers: [
-        { provide: PosCartService, useValue: loose({ getCurrentState: () => state }) },
+        { provide: PosCartService, useValue: loose({ getCurrentState: () => state, couponBase: () => 37130 }) },
         { provide: ToastService, useValue: loose({ error: toastError, warning: toastWarning }) },
         { provide: DialogService, useValue: loose({}) },
         {
@@ -168,7 +168,7 @@ describe('PosCartModalComponent · Imprimir ticket (QUI-1324)', () => {
         { provide: PriceTierCacheService, useValue: loose({}) },
         { provide: PosSaleUnitService, useValue: loose({}) },
         { provide: PosPreCuentaPrintService, useValue: { printTicket } },
-        { provide: PosApiService, useValue: loose({}) },
+        { provide: PosApiService, useValue: { validateCoupon: () => of(null) } },
         { provide: PosScaleService, useValue: loose({}) },
       ],
     });
@@ -180,6 +180,13 @@ describe('PosCartModalComponent · Imprimir ticket (QUI-1324)', () => {
     await component.printTicket();
     expect(printTicket).toHaveBeenCalledOnceWith(state as never);
     expect(component.ticketPrinting()).toBeFalse();
+  });
+
+  it('el cupón se valida sobre la compra que usará el cobro', () => {
+    const validateCoupon = spyOn(TestBed.inject(PosApiService), 'validateCoupon').and.returnValue(of(null));
+    component.couponCode.set('diez');
+    component.applyCoupon();
+    expect(validateCoupon.calls.mostRecent().args.slice(0, 2)).toEqual(['DIEZ', 37130]);
   });
 
   it('carrito vacío: avisa y no imprime', async () => {

@@ -353,6 +353,7 @@
 **/pos/components/pos-document/pos-document.component.spec.ts
 **/pos/components/pos-holder-warning.component.spec.ts
 **/pos/components/pos-manual-weight-modal.component.spec.ts
+**/pos/components/pos-open-table-modal.component.spec.ts
 **/pos/components/pos-option-selector/pos-option-selector.component.spec.ts
 **/pos/components/pos-order-confirmation.component.spec.ts
 **/pos/components/pos-oversell-badge/pos-oversell-badge.component.spec.ts
@@ -362,6 +363,7 @@
 **/pos/components/pos-scheduled-order-picker/pos-scheduled-order-picker.component.spec.ts
 **/pos/components/pos-session-detail-modal.component.spec.ts
 **/pos/components/pos-session-open-modal.component.spec.ts
+**/pos/components/pos-table-picker.util.spec.ts
 **/pos/components/pos-variant-selector/pos-variant-selector.component.spec.ts
 **/pos/models/pos-line-option-ids.spec.ts
 **/pos/pos-checkout-shortcut.spec.ts
@@ -394,6 +396,7 @@
 **/pos/utils/manual-weigh.util.spec.ts
 **/pos/utils/phone-format-hint.util.spec.ts
 **/pos/utils/pos-date-time.util.spec.ts
+**/pos/utils/pos-discount-tax.util.spec.ts
 **/pos/utils/register-stock-gate.util.spec.ts
 **/price-tier-form-page/price-tier-form-page.component.spec.ts
 **/price-tiers/services/price-tier-cache.service.spec.ts
