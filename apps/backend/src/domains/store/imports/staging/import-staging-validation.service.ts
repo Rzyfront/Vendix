@@ -116,6 +116,12 @@ interface ValidatingHandler {
   /** Key of a row in the file, when its `matchKeys` need normalizing to be compared; `null` = as written. */
   matchKeyOf?(data: Record<string, unknown>): string | null;
   /**
+   * What a row that repeats the key of another one still adds to that same
+   * `record` (another address of a customer); `null` = nothing. A row that
+   * adds something new is not left out by the `duplicate` card.
+   */
+  repeatedAdds?(data: Record<string, unknown>): { record: string; adds: string } | null;
+  /**
    * Cards the target decides about its own table, and their kinds. Opened,
    * refreshed or withdrawn with every validation. In such a table a row
    * depends on the others (a PUC account on its parent), so it is always
@@ -977,14 +983,19 @@ export class ImportStagingValidationService {
     subset = false,
   ): Promise<void> {
     const { run, table } = ctx;
+    const staying = await this.rowsThatAdd(ctx, groups);
+    // The card is only about the rows that say nothing new.
+    const repeated = groups
+      .map((g) => ({ ...g, count: g.count - (staying.get(g.match_key)?.size ?? 0) }))
+      .filter((g) => g.count > 1);
     if (!subset) {
-      if (groups.length === 0) {
+      if (repeated.length === 0) {
         await this.decisions.obsolete(run.id, table.id, 'duplicate');
         return;
       }
     }
     let choice = ctx.decisions.duplicate ?? null;
-    if (groups.length > 0) {
+    if (repeated.length > 0) {
       const card = await this.decisions.ensure(run, {
         kind: 'duplicate',
         table_id: table.id,
@@ -993,14 +1004,14 @@ export class ImportStagingValidationService {
         suggested: 'keep_last',
         suggested_by: 'rule',
         resolve_with_suggestion: true,
-        details: subset ? undefined : { keys: groups.length, rows: groups.reduce((n, g) => n + g.count, 0) },
+        details: subset ? undefined : { keys: repeated.length, rows: repeated.reduce((n, g) => n + g.count, 0) },
       });
       const chosen = card.chosen && typeof card.chosen === 'object' ? (card.chosen as { value?: string }).value : null;
       choice = chosen ?? choice ?? 'keep_last';
       ctx.decisions = { ...ctx.decisions, duplicate: choice };
     }
     if (keys.length === 0) return;
-    const byKey = new Map(groups.map((g) => [g.match_key, g]));
+    const byKey = new Map(repeated.map((g) => [g.match_key, g]));
     const updates: StagingRowUpdate[] = [];
     for (let i = 0; i < keys.length; i += PAGE) {
       const slice = keys.slice(i, i + PAGE);
@@ -1012,6 +1023,7 @@ export class ImportStagingValidationService {
         const group = row.match_key ? byKey.get(row.match_key) : undefined;
         const loser =
           !!group &&
+          !staying.get(group.match_key)?.has(row.id) &&
           ((choice === 'keep_last' && row.row_number !== group.last_row) ||
             (choice === 'keep_first' && row.row_number !== group.first_row));
         const derived = derivedIssues(row.errors);
@@ -1024,6 +1036,45 @@ export class ImportStagingValidationService {
     for (let i = 0; i < updates.length; i += PAGE) {
       await this.repo.updateRows(ctx.tenant, run.id, updates.slice(i, i + PAGE));
     }
+  }
+
+  /**
+   * Rows of `groups` that add something of their own to the record they repeat
+   * (`repeatedAdds`), by key: they stay in the load next to the row the card
+   * keeps. A record the store already has is not loaded twice: its rows follow
+   * the card as they are.
+   */
+  private async rowsThatAdd(ctx: TableValidationContext, groups: readonly StagingDuplicateGroup[]): Promise<Map<string, Set<bigint>>> {
+    const { handler, existing } = ctx;
+    const out = new Map<string, Set<bigint>>();
+    if (!handler?.repeatedAdds || !existing) return out;
+    for (let i = 0; i < groups.length; i += PAGE) {
+      const rows = (await this.prisma.import_staging_rows.findMany({
+        where: { run_id: ctx.run.id, table_id: ctx.table.id, match_key: { in: groups.slice(i, i + PAGE).map((g) => g.match_key) }, excluded: false },
+        omit: { raw: true },
+        orderBy: { row_number: ctx.decisions.duplicate === 'keep_first' ? 'asc' : 'desc' },
+      })) as StagingRowRecord[];
+      const saved = new Set<string>();
+      for (let j = 0; j < rows.length; j += PAGE) {
+        const page = rows.slice(j, j + PAGE);
+        const verdicts = await existing.findExisting(page.map((row) => this.stagingRow(ctx, row)), this.scopeOf(ctx));
+        for (const row of page) if (verdicts.get(Number(row.id))?.kind === 'skip') saved.add(row.match_key as string);
+      }
+      // The first row of each key is the one the card keeps.
+      const kept = new Map<string, { record: string; seen: Set<string> } | null>();
+      for (const row of rows) {
+        const key = row.match_key as string;
+        if (saved.has(key)) continue;
+        const own = handler.repeatedAdds(dataOf(row.data));
+        const first = kept.get(key);
+        if (first === undefined) kept.set(key, own && { record: own.record, seen: new Set([own.adds]) });
+        else if (first && own && own.record === first.record && !first.seen.has(own.adds)) {
+          first.seen.add(own.adds);
+          out.set(key, (out.get(key) ?? new Set<bigint>()).add(row.id));
+        }
+      }
+    }
+    return out;
   }
 
   /**

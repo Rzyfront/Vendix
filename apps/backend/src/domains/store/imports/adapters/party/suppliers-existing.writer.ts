@@ -291,7 +291,11 @@ export class SuppliersExistingWriter {
       }),
     ) as AddressValues;
     if (!next.address_line1) {
-      if (written.address_line1 !== null || !stored) return;
+      if (written.address_line1 !== null || !stored) {
+        // Only a department or a postal code, and no address to complete.
+        if (ADDRESS_FIELDS.some((field) => !isEmptyValue(written[field]))) patch.issues.push(incompleteAddressIssue(written, SUPPLIER_ADDRESS, !!stored));
+        return;
+      }
       // «Reemplazar» with an empty address: the supplier ends without one.
       patch.changes.push(...ADDRESS_FIELDS.flatMap((field) => changeOf(field, now(field), null, 'text', true)));
       patch.address = null;

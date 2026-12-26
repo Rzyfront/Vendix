@@ -13,7 +13,7 @@ import { IMPORT_MATCHED_OTHER_STORE, type ImportExistingChange } from '../../mat
 import { computeImportAfterHash } from '../bulk-import-target.adapter';
 import { COLLATERAL_EFFECT_KIND, collateralEffect } from '../import-adapter.helpers';
 import { canonicalPartyDocument, isEmptyValue, partyPersonType, type PartyDocumentFields } from './import-party-document';
-import { ADDRESS_TABLE, CUSTOMER_ADDRESS, incompleteAddressIssue } from './party-existing-address';
+import { ADDRESS_TABLE, CUSTOMER_ADDRESS, hasIncompleteAddress, incompleteAddressIssue } from './party-existing-address';
 
 /**
  * «Actualizar» and «Reemplazar» over a customer of the store (§18.4.3, u6-17).
@@ -427,8 +427,22 @@ export class CustomersExistingWriter {
     ctx: ApplyCtx,
   ): CustomerPatch['address'] {
     const line = text(data.address_line_1);
-    if (!line) return null;
     const city = text(data.city);
+    const differs = (saved: CustomerRecord['addresses'][number], more: [unknown, unknown][] = []) =>
+      [
+        ...more,
+        [data.address_line_2, saved.address_line2],
+        [data.state, saved.state_province],
+        [data.municipality_code, saved.municipality_code],
+        [data.location_name, saved.label],
+      ].some(([file, stored]) => !isEmptyValue(file) && nameKey(file) !== nameKey(stored));
+    if (!line) {
+      // What an address of the customer already says is not lost.
+      if (hasIncompleteAddress(data, CUSTOMER_ADDRESS) && !record.addresses.some((saved) => !differs(saved, [[city, saved.city]]))) {
+        issues.push(incompleteAddressIssue(data, CUSTOMER_ADDRESS, record.addresses.length > 0));
+      }
+      return null;
+    }
     if (!city) {
       issues.push(incompleteAddressIssue(data, CUSTOMER_ADDRESS, record.addresses.length > 0));
       return null;
@@ -440,13 +454,7 @@ export class CustomersExistingWriter {
     }
     const saved = record.addresses.find((a) => nameKey(a.address_line1) === nameKey(line) && nameKey(a.city) === nameKey(city));
     if (saved) {
-      const details = [
-        [data.address_line_2, saved.address_line2],
-        [data.state, saved.state_province],
-        [data.municipality_code, saved.municipality_code],
-        [data.location_name, saved.label],
-      ];
-      if (details.some(([file, stored]) => !isEmptyValue(file) && nameKey(file) !== nameKey(stored))) {
+      if (differs(saved)) {
         issues.push({
           field: 'address_line_1',
           code: 'address_kept',

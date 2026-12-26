@@ -52,6 +52,7 @@ import { IMPORT_MATCHED_OTHER_STORE, type ImportExistingHooks, type ImportHomony
 import { CONSENT_KINDS } from '../../../customers/consent/customer-consent';
 import { CONSENT_COLUMNS, CONSENT_SELECT, CustomersExistingWriter, consentCells, type CustomersChoiceService } from './customers-existing.writer';
 import {
+  addressPlace,
   bringsAnotherAddress,
   CUSTOMER_DOCUMENT,
   customerDocumentKey,
@@ -747,6 +748,12 @@ export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImp
 
   homonymOf(data: Record<string, unknown>): ImportHomonym {
     return this.adapter.homonymOf(data);
+  }
+
+  /** Another address: the writer adds it to the customer the first row creates. */
+  repeatedAdds(data: Record<string, unknown>): { record: string; adds: string } | null {
+    const [record, adds] = [customerDocumentKey(data), addressPlace(data)];
+    return record !== null && adds !== null ? { record, adds } : null;
   }
 
   planExisting(rows: ImportChosenRow[], scope: ImportChosenScope, ctx: ApplyCtx) {

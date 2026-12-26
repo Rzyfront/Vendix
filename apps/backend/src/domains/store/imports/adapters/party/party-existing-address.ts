@@ -41,10 +41,10 @@ export interface AddressCells {
   line: string;
   city: string;
   labels: Readonly<Record<string, string>>;
+  /** Code of a street without its city; without the street it is always `incomplete_address`. */
   code: 'incomplete_address' | 'missing_city';
 }
 
-/** A city without a street is half an address too: the writer of suppliers takes both or none. */
 export const SUPPLIER_ADDRESS: AddressCells = {
   line: 'address_line1',
   city: 'city',
@@ -74,10 +74,10 @@ export const CUSTOMER_ADDRESS: AddressCells = {
   code: 'missing_city',
 };
 
-/** Street without city, or a supplier's city without street: nothing of it can be saved (D21). */
+/** Something of an address without its street or its city: nothing of it can be saved (D21). */
 export function hasIncompleteAddress(data: Record<string, unknown>, cells: AddressCells): boolean {
-  const [line, city] = [!isEmptyValue(data[cells.line]), !isEmptyValue(data[cells.city])];
-  return cells.code === 'incomplete_address' ? line !== city : line && !city;
+  if (!isEmptyValue(data[cells.line]) && !isEmptyValue(data[cells.city])) return false;
+  return Object.keys(cells.labels).some((field) => !isEmptyValue(data[field]));
 }
 
 /** `row` without the cells of an address that cannot be saved: the writer never gets half of one. */
@@ -86,15 +86,20 @@ export function withoutIncompleteAddress<R extends { data: Record<string, unknow
   return { ...row, data: Object.fromEntries(Object.entries(row.data).filter(([field]) => !(field in cells.labels))) };
 }
 
+/** «el nombre, el correo y el teléfono» */
+export const listed = (names: readonly string[]): string =>
+  names.length > 1 ? `${names.slice(0, -1).join(', ')} y ${names[names.length - 1]}` : (names[0] ?? '');
+
+export const capitalized = (text: string): string => `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
+
 /** «La ciudad no se guardó: falta la dirección». `kept`: the record has an address, and it stays. */
 export function incompleteAddressIssue(data: Record<string, unknown>, cells: AddressCells, kept = false): ImportRowIssue {
   const lost = Object.entries(cells.labels).flatMap(([field, name]) => (isEmptyValue(data[field]) ? [] : [name]));
-  const names = lost.length > 1 ? `${lost.slice(0, -1).join(', ')} y ${lost[lost.length - 1]}` : lost[0];
-  const missing = isEmptyValue(data[cells.line]) ? cells.line : cells.city;
+  const missing = [cells.line, cells.city].filter((field) => isEmptyValue(data[field]));
   return {
-    field: missing,
-    code: cells.code,
-    message: `${names[0].toUpperCase()}${names.slice(1)} no se ${lost.length > 1 ? 'guardaron' : 'guardó'}: falta ${cells.labels[missing]}${kept ? '. La que ya tiene queda como está.' : ''}`,
+    field: missing[0],
+    code: missing[0] === cells.line ? 'incomplete_address' : cells.code,
+    message: `${capitalized(listed(lost))} no se ${lost.length > 1 ? 'guardaron' : 'guardó'}: ${missing.length > 1 ? 'faltan' : 'falta'} ${listed(missing.map((field) => cells.labels[field]))}${kept ? '. La que ya tiene queda como está.' : ''}`,
     severity: 'warning',
   };
 }
