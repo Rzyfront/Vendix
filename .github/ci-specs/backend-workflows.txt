@@ -85,6 +85,7 @@ src/domains/ecommerce/workflows-public/workflow-public-form.p3.spec.ts
 src/domains/ecommerce/workflows-public/workflow-public-form.service.spec.ts
 src/domains/ecommerce/workflows-public/workflow-tracking.spec.ts
 src/domains/fiscal-operations/services/fiscal-config-checklist.service.spec.ts
+src/domains/fiscal-operations/services/tax-declaration-excluded.spec.ts
 src/domains/organization/api-partner/documents/documents.service.spec.ts
 src/domains/organization/api-partner/documents/dto/documents.dto.spec.ts
 src/domains/organization/inventory/adjustments/org-adjustments.service.spec.ts
@@ -97,6 +98,8 @@ src/domains/platform-crm/platform-permission-assignment.spec.ts
 src/domains/received-documents/services/document-email-sqs-consumer.service.spec.ts
 src/domains/received-documents/services/received-document-pages.service.spec.ts
 src/domains/store/accounting/auto-entries/accounting-events.listener.spec.ts
+src/domains/store/accounting/auto-entries/auto-entry.pos-credit-note-lane.spec.ts
+src/domains/store/accounting/auto-entries/auto-entry.refund-withholding-reversal.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.return-lanes.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.settlement-provision.spec.ts
 src/domains/store/accounting/auto-entries/manual-refund-accounting.util.spec.ts
@@ -113,6 +116,7 @@ src/domains/store/accounting/bank-reconciliation/statement-reconciliation.servic
 src/domains/store/accounting/journal-entries/journal-entry-flow.service.spec.ts
 src/domains/store/accounting/listeners/dispatch-settlement.listener.spec.ts
 src/domains/store/accounts-payable/accounts-payable.cartera-screen.spec.ts
+src/domains/store/accounts-receivable/accounts-receivable.given-back.spec.ts
 src/domains/store/accounts-receivable/accounts-receivable.lifecycle.spec.ts
 src/domains/store/accounts-receivable/services/credit-surplus.service.spec.ts
 src/domains/store/ai-chat/ai-chat.batch-continuation.spec.ts
@@ -200,6 +204,7 @@ src/domains/store/inventory/shared/services/stock-level-manager-negative-availab
 src/domains/store/inventory/shared/services/stock-level-manager-release-all-claim.spec.ts
 src/domains/store/inventory/shared/services/stock-level-manager-release-by-id.spec.ts
 src/domains/store/inventory/shared/services/stock-level-manager.service.spec.ts
+src/domains/store/invoicing/credit-notes/credit-note-refund-options.util.spec.ts
 src/domains/store/invoicing/credit-notes/credit-notes.b1-partial-kernel.spec.ts
 src/domains/store/invoicing/credit-notes/credit-notes.recalculation.spec.ts
 src/domains/store/invoicing/credit-notes/credit-notes.refund-link.spec.ts
@@ -264,15 +269,19 @@ src/domains/store/orders/order-flow/services/refund-coverage.service.spec.ts
 src/domains/store/orders/order-flow/services/refund-dish.spec.ts
 src/domains/store/orders/order-flow/services/refund-flow.history.spec.ts
 src/domains/store/orders/order-flow/services/refund-flow.service.spec.ts
+src/domains/store/orders/order-flow/services/refund-lifecycle.spec.ts
 src/domains/store/orders/order-flow/services/refund-methods.service.spec.ts
+src/domains/store/orders/order-flow/services/refund-money.spec.ts
 src/domains/store/orders/order-flow/services/refund-original-wompi.spec.ts
 src/domains/store/orders/order-flow/services/refund-resolve.spec.ts
 src/domains/store/orders/order-flow/services/refund-ticket.service.spec.ts
 src/domains/store/orders/order-flow/services/refund-write-off-reserved-stock.spec.ts
+src/domains/store/orders/order-flow/services/returned-money.spec.ts
 src/domains/store/orders/order-history/item-price-override.util.spec.ts
 src/domains/store/orders/order-history/order-history.service.spec.ts
 src/domains/store/orders/orders-bulk.service.spec.ts
 src/domains/store/orders/orders.controller.spec.ts
+src/domains/store/orders/orders.coupon.spec.ts
 src/domains/store/orders/orders.editor-discount.spec.ts
 src/domains/store/orders/orders.service.history.spec.ts
 src/domains/store/orders/orders.service.invoice-lock.spec.ts
@@ -291,6 +300,7 @@ src/domains/store/orders/purchase-orders/purchase-orders.service.spec.ts
 src/domains/store/orders/purchase-orders/purchase-orders.uom-config.spec.ts
 src/domains/store/orders/services/order-sse.service.spec.ts
 src/domains/store/orders/shared/cancellation-refund-split.util.spec.ts
+src/domains/store/orders/shared/order-arithmetic.guard.spec.ts
 src/domains/store/orders/shared/pending-balance.util.spec.ts
 src/domains/store/orders/utils/installment-schedule-calculator.spec.ts
 src/domains/store/orders/utils/invoice-lock.util.spec.ts
@@ -308,8 +318,10 @@ src/domains/store/payments/payments.service.credit-replacement.spec.ts
 src/domains/store/payments/payments.service.spec.ts
 src/domains/store/payments/payments.service.table-promo.spec.ts
 src/domains/store/payments/services/credit-online-leg-settlement.spec.ts
-src/domains/store/payments/services/payment-gateway.history.spec.ts
 src/domains/store/payments/services/direct-refund-accounting.spec.ts
+src/domains/store/payments/services/payment-gateway-pos-reserved.spec.ts
+src/domains/store/payments/services/payment-gateway.bank-account.spec.ts
+src/domains/store/payments/services/payment-gateway.history.spec.ts
 src/domains/store/payments/services/webhook-credit-table.spec.ts
 src/domains/store/payments/services/webhook-handler.service.spec.ts
 src/domains/store/payments/utils/emptied-order-payment.util.spec.ts
@@ -350,8 +362,13 @@ src/domains/store/promotions/open-order-promotion.service.spec.ts
 src/domains/store/promotions/promotions.service.spec.ts
 src/domains/store/recipes/recipes.service.spec.ts
 src/domains/store/reservations/booking-confirmation.service.spec.ts
+src/domains/store/reservations/booking-order-paid.util.spec.ts
 src/domains/store/reservations/order-line-bookings.service.spec.ts
+src/domains/store/reservations/rental-prepay/rental-prepay.service.spec.ts
+src/domains/store/reservations/reservation-deposits.service.spec.ts
 src/domains/store/reservations/reservations.service.spec.ts
+src/domains/store/service-deposits/service-deposits.service.spec.ts
+src/domains/store/service-sessions/service-sessions.service.spec.ts
 src/domains/store/service-sessions/utils/session-order-lines.util.spec.ts
 src/domains/store/settings/rut-scanner.service.spec.ts
 src/domains/store/stores/stores.dashboard-stats.spec.ts
@@ -363,6 +380,7 @@ src/domains/store/tables/tables.service.spec.ts
 src/domains/store/tables/utils/table-line-remove-block.util.spec.ts
 src/domains/store/tables/utils/table-order.util.spec.ts
 src/domains/store/taxes/utils/final-price.util.spec.ts
+src/domains/store/template-flows/template-token-resolver.service.spec.ts
 src/domains/store/templates/variables/print-variables.real-print.spec.ts
 src/domains/store/vex/services/write-batch-executor.service.spec.ts
 src/domains/store/vex/services/write-batch.service.spec.ts

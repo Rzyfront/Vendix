@@ -157,6 +157,7 @@ function listRow(r: ReturnType<typeof arRows>[number]) {
               amount: r.paid_amount,
               payment_method: 'cash',
               reference: 'RC-9',
+              ...(r.id === 12 ? { given_back_amount: 20000 } : {}),
             },
           ]
         : [],
@@ -454,7 +455,7 @@ describe('get_customer_statement · estado de cuenta', () => {
         days_overdue: 45,
         age_range: '31 a 60 días',
         balance: 250000,
-        payments: [{ amount: 50000, method: 'cash', reference: 'RC-9' }],
+        payments: [{ amount: 50000, returned_amount: 20000, method: 'cash', reference: 'RC-9' }],
         agreements: [
           { number: 'AGR-2026-0003', state: 'Activo', installments: 3 },
         ],

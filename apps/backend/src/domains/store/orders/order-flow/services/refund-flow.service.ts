@@ -107,6 +107,12 @@ import {
   isPaymentReturned,
   moneyLeftInPaymentsCents,
 } from '../../../payments/utils/order-balance-sync.util';
+import {
+  applyOrderEffect,
+  closesWholeSale,
+  readReturnedMoneyOrder,
+  surplusReturned,
+} from '../../shared/returned-money.util';
 import { knownWompiTransactionId, lacksGatewayTransactionId } from '../../../payments/utils/wompi-transaction-id.util';
 import {
   ManualRefundDeliveryService,
@@ -4872,6 +4878,7 @@ export class RefundFlowService {
             id: true,
             amount: true,
             shipping_refund: true,
+            order_discount_amount: true,
             refund_items: REFUND_ITEMS_NET_SELECT,
           },
         },
@@ -5008,7 +5015,7 @@ export class RefundFlowService {
     // Valor pre-tx (lectura sin lock): se RECALCULA bajo el lock dentro de
     // la tx de abajo (release-853, paso 7) — un resolve concurrente puede
     // completar otro parcial entre ambas lecturas y dejarlo viejo.
-    let isFullRefund = !returnsEarlierCharge && priorCompletedTotal
+    let isFullRefund = !returnsEarlierCharge && !refund.order_effect && priorCompletedTotal
       .plus(new Prisma.Decimal(refund.amount as any))
       // Lo devuelto antes de entregar ya bajó `grand_total`: no cubre el resto.
       .minus(refundedOnCancelledLines([...(order.refunds ?? []), refund]).amount)
@@ -5075,13 +5082,25 @@ export class RefundFlowService {
         }
         const prior = await tx.refunds.findMany({
           where: { order_id: orderId, state: 'completed' },
-          select: { id: true, amount: true, refund_items: REFUND_ITEMS_NET_SELECT },
+          select: {
+            id: true, amount: true, order_discount_amount: true,
+            refund_items: REFUND_ITEMS_NET_SELECT,
+          },
         });
         // Release-853 (paso 7) — `is_full_refund` bajo el lock: la lectura
         // pre-tx pudo quedar vieja si otro resolve concurrente completó un
         // parcial en el medio. Sólo `completed` cubre (un `failed`/`pending`
         // no movió dinero y no promueve pagos ni orden a `refunded`).
-        isFullRefund = !returnsEarlierCharge && prior
+        // QUI-1397 — si la persona eligió qué pasa con el pedido, solo se cierra cuando
+        // el descuento lo deja en $0.
+        const chosen = refund.order_effect && !returnsEarlierCharge
+          ? await readReturnedMoneyOrder(tx, orderId)
+          : null;
+        isFullRefund = chosen
+          ? refund.order_effect === 'discount' &&
+            // El sobrante de un abono nunca pagó la venta: no la cierra.
+            closesWholeSale(chosen, toCents(refund.amount) - surplusReturned(chosen, refund))
+          : !returnsEarlierCharge && prior
           .reduce(
             (acc, row) => acc.plus(new Prisma.Decimal((row.amount as any) ?? 0)),
             new Prisma.Decimal(0),
@@ -5160,9 +5179,9 @@ export class RefundFlowService {
           if (abono) {
             isFullRefund = false;
             willPromoteOrder = false;
-          } else if (chargeOnly && itemlessOrder) {
-            // QUI-1397 — otro pago puede seguir cubriendo la venta: se cierra solo si ya no
-            // queda dinero, como cuando la pasarela confirma. Los abonos que un crédito
+          } else if (chargeOnly && itemlessOrder && !chosen) {
+            // QUI-1397 — nadie eligió: otro pago puede seguir cubriendo la venta. Se cierra
+            // solo si ya no queda dinero, como cuando la pasarela confirma. Los abonos que un crédito
             // recibió en Cartera no están en sus pagos: ahí además debe cubrir el total.
             isFullRefund =
               moneyLeftInPaymentsCents(itemlessOrder) <= 0 &&
@@ -5234,13 +5253,29 @@ export class RefundFlowService {
                 owed,
               ).catch(notSplit)
             : null;
+          const forgiven = chosen
+            ? await applyOrderEffect(tx, { order_id: orderId, refund_id: refundId })
+            : null;
+          if (forgiven) {
+            await this.orderHistoryService?.record(tx, {
+              orderId,
+              storeId: order.store_id,
+              organizationId: order.stores.organization_id,
+              type: 'refund_discounted',
+              paymentId: refund.payment_id ?? null,
+              amount: fromCents(forgiven.cents).toString(),
+              actorUserId: refund.order_effect_by_user_id ?? userId,
+              payload: { refund_id: refundId, reason: refund.order_effect_reason, later: false },
+            });
+          }
+          const charge = forgiven?.after ?? returnedCharge;
           const payload: ManualRefundDeliveryPayload = {
             version: 1, refund_id: refundId, order_id: orderId,
             organization_id: order.stores.organization_id,
             store_id: order.store_id, user_id: userId,
             payout_channel: payoutChannel!,
             prior_refund_ids: prior.map((row) => row.id),
-            ...(returnedCharge ? { returned_charge: returnedCharge } : {}),
+            ...(charge ? { returned_charge: charge } : {}),
           };
           const delivery = await tx.accounting_entry_failures.create({ data: {
             organization_id: payload.organization_id,
@@ -5317,6 +5352,7 @@ export class RefundFlowService {
         ? resolveEffectiveRefundChannel(payoutChannel!, null)
         : null;
     let cash_movement: RefundCashMovementNotice | undefined;
+    let wallet_credited: boolean | undefined;
     if (deliveryId !== null) {
       // The row survives a process crash here; the retry worker also sweeps
       // stranded rows. A journal failure cannot undo a real-world payout.
@@ -5391,6 +5427,7 @@ export class RefundFlowService {
             `Wallet credited: customer=${order.customer_id} amount=${payoutAmount} refund=#${refundId} (manual resolve)`,
           );
         } catch (e) {
+          wallet_credited = false;
           this.logger.error(
             `Failed to credit wallet for manually resolved refund #${refundId} (customer=${order.customer_id}): ${e?.message ?? e}`,
           );
@@ -5447,9 +5484,12 @@ export class RefundFlowService {
     this.logger.log(
       `Refund #${refundId} (order #${orderId}) manually resolved to '${newState}' by user #${userId}: "${trimmedNotes.slice(0, 80)}${trimmedNotes.length > 80 ? '…' : ''}"`,
     );
-    return cash_movement === undefined
-      ? updatedRefund
-      : { ...updatedRefund, cash_movement };
+    return {
+      ...updatedRefund,
+      ...(cash_movement === undefined ? {} : { cash_movement }),
+      // Solo viaja si el saldo no entró a la billetera, para que la pantalla lo diga.
+      ...(wallet_credited === undefined ? {} : { wallet_credited }),
+    };
   }
 
   /**

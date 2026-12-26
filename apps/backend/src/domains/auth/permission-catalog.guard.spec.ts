@@ -37,6 +37,7 @@ const SKILL = 'skills/vendix-permissions/SKILL.md, paso g';
  * ejemplo o anotan un dato técnico. Ninguna cambia algo del negocio.
  */
 const REVIEWED_ROUTES = new Set([
+  'POST /store/orders/:orderId/flow/refund/money/preview',
   'POST /store/orders/:orderId/flow/refund/preview',
   'POST /store/orders/purchase-orders/cost-preview',
   'POST /store/orders/purchase-orders/new-item-conflicts',

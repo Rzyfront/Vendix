@@ -101,6 +101,8 @@ export interface RefundOfOrder {
   state?: string;
   created_at: Date | null;
   amount: unknown;
+  /** QUI-1397: qué se eligió para el dinero devuelto sin producto; vacío = nadie eligió. */
+  order_effect?: string | null;
   /** Vacíos en un reembolso solo de propina. */
   subtotal_refund?: unknown;
   tax_refund?: unknown;
@@ -138,6 +140,29 @@ export interface RefundableReturn {
 /** Las partes de una devolución con nota a mano comparten lista con las devoluciones. */
 export const manualPartId = (manual_note_row_id: number): number => -manual_note_row_id;
 
+/** Notas crédito que documentan un reembolso: la suya o una hecha a mano que lo incluye. */
+const documentedNotes = (
+  refund: Pick<RefundOfOrder, 'invoices' | 'credit_note_answers'>,
+): number[] => [
+  ...(refund.invoices ?? []).map((note) => note.id),
+  ...(refund.credit_note_answers ?? [])
+    .filter((answer) => answer.is_included)
+    .map((answer) => answer.credit_note_id),
+];
+
+/**
+ * Dinero sin producto por el que se eligió (QUI-1397): no es de lo que volvió por la
+ * ruta. Debiendo, ya volvió a subir la deuda; como descuento, ya bajó la venta, salvo
+ * que lo documente la nota de esa devolución (`note_ids`).
+ */
+export function isMoneyApartFromReturns(
+  refund: Pick<RefundOfOrder, 'order_effect' | 'refund_items' | 'invoices' | 'credit_note_answers'>,
+  note_ids: ReadonlySet<number>,
+): boolean {
+  if (!refund.order_effect || refund.refund_items.length > 0) return false;
+  return refund.order_effect === 'owed' || !documentedNotes(refund).some((id) => note_ids.has(id));
+}
+
 interface OpenReturn {
   row: RefundableReturn;
   /** Dinero que todavía se puede devolver por ella, en centavos. */
@@ -151,7 +176,8 @@ interface OpenReturn {
  * a la entrega cubre las que la persona dijo que habían vuelto con ella o, sin ese
  * dato, primero esas (la misma convención del inventario), y primero las de una
  * nota que ya bajó la deuda. Si tiene su propia nota
- * crédito, cubre unidades pero su dinero no es de estas devoluciones.
+ * crédito, cubre unidades pero su dinero no es de estas devoluciones. Tampoco lo es
+ * el de `isMoneyApartFromReturns`.
  */
 function openReturns(
   refunds: readonly RefundOfOrder[],
@@ -174,10 +200,7 @@ function openReturns(
 
   for (const refund of refunds) {
     const answers = refund.credit_note_answers ?? [];
-    const documented = [
-      ...(refund.invoices ?? []).map((note) => note.id),
-      ...answers.filter((answer) => answer.is_included).map((answer) => answer.credit_note_id),
-    ];
+    const documented = documentedNotes(refund);
     const own = documented.filter((id) => note_ids.has(id));
     const denied = answers
       .filter((answer) => !answer.is_included)
@@ -200,7 +223,7 @@ function openReturns(
     };
 
     if (refund.refund_items.length === 0) {
-      if (has_other_note) continue;
+      if (has_other_note || isMoneyApartFromReturns(refund, note_ids)) continue;
       let money =
         refund.subtotal_refund == null
           ? cents(refund.amount)
@@ -300,6 +323,7 @@ export const REFUND_OF_ORDER_SELECT = {
   state: true,
   created_at: true,
   amount: true,
+  order_effect: true,
   subtotal_refund: true,
   tax_refund: true,
   refund_items: {

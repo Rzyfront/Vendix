@@ -99,6 +99,8 @@ export interface OrderActionSnapshot extends OrderCancellationSnapshot {
     tax_refund?: Prisma.Decimal | number | string | null;
     shipping_refund?: Prisma.Decimal | number | string | null;
     notes?: string | null;
+    order_effect?: string | null;
+    order_discount_amount?: Prisma.Decimal | number | string | null;
     refund_items?: Parameters<typeof refundedOnCancelledLines>[0][number]['refund_items'];
   }>;
   /** Hotel folio of the order, when loaded (its life cycle belongs to Hotelería). */
@@ -208,6 +210,8 @@ function toSettlementSnapshot(
       subtotal_refund: r.subtotal_refund,
       tax_refund: r.tax_refund,
       shipping_refund: r.shipping_refund,
+      order_effect: r.order_effect,
+      order_discount_amount: r.order_discount_amount,
       refund_items: r.refund_items,
     })),
   };

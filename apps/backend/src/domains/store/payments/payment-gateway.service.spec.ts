@@ -78,6 +78,7 @@ describe('PaymentGatewayService', () => {
       refunds: {
         create: jest.fn(),
         findMany: jest.fn().mockResolvedValue([]),
+        findUnique: jest.fn().mockResolvedValue(null),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       // Candado de ciclo de vida de la orden (SELECT … FOR UPDATE).

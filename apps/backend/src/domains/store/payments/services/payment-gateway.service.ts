@@ -39,8 +39,19 @@ import { isCancelledCreditSale } from '../../orders/order-flow/credit-sale-close
 import {
   addReturnedChargeToBalance,
   creditAbonoRefund,
+  isPaymentReturned,
   moneyLeftInPaymentsCents,
 } from '../utils/order-balance-sync.util';
+import {
+  type OrderEffect,
+  applyOrderEffect,
+  leavesNothing,
+  orderEffectData,
+  orderEffectToSave,
+  readReturnedMoneyOrder,
+  savedOrderEffect,
+  surplusReturned,
+} from '../../orders/shared/returned-money.util';
 import {
   type ReturnedChargeSale,
   readOwedSale,
@@ -55,7 +66,7 @@ import {
   REFUND_TIP_KEY,
   UNBOOKED_REFUND_KEY,
 } from '../../accounting/auto-entries/manual-refund-accounting.util';
-import { RETURNED_CHARGE_KEY } from '../utils/returned-charge-parts.util';
+import { DISCOUNTED_TAXES_KEY, RETURNED_CHARGE_KEY } from '../utils/returned-charge-parts.util';
 import { serviceBudgetBlocks, serviceOrderTxOptions } from '../../orders/utils/service-budget-cap.util';
 import type { ChargeLineTaxes } from '../interfaces/charge-line-taxes.interface';
 import { ProcessReservedPosPaymentDto } from '../dto/create-payment.dto';
@@ -640,6 +651,7 @@ export class PaymentGatewayService {
     paymentId: string,
     amount?: number,
     reason?: string,
+    order_effect?: OrderEffect | null,
   ): Promise<RefundResult> {
     try {
       const payment = await this.prisma.payments.findFirst({
@@ -664,7 +676,7 @@ export class PaymentGatewayService {
         payment.store_payment_method?.system_payment_method?.type === 'wompi'
           ? await this.ensureWompiTransactionId(payment)
           : paymentId;
-      const claim = await this.claimRefund(payment, amount, reason);
+      const claim = await this.claimRefund(payment, amount, reason, order_effect);
       let result: RefundResult;
       try {
         result = await this.reversePaymentWithProcessor(transactionId, amount);
@@ -1297,6 +1309,7 @@ export class PaymentGatewayService {
     },
     amount: number | undefined,
     reason: string | undefined,
+    order_effect?: OrderEffect | null,
   ): Promise<RefundClaim> {
     return this.prisma.$transaction(async (tx) => {
       const { order_id } = payment;
@@ -1371,10 +1384,20 @@ export class PaymentGatewayService {
         }
       }
 
+      // QUI-1397 — se revisa antes de pedirle el dinero a la pasarela.
+      const sale = order_effect ? await readReturnedMoneyOrder(tx, order_id) : null;
+      const document_cents = cash_cents + withheld_cents;
+      const effect = sale && orderEffectToSave(
+        sale,
+        order_effect,
+        document_cents -
+          surplusReturned(sale, { payment_id: payment.id, amount: fromCents(document_cents) }),
+      );
       const refund = await tx.refunds.create({
         data: {
           order_id,
           payment_id: payment.id,
+          ...(effect ? orderEffectData(effect, reason, RequestContextService.getUserId()) : {}),
           amount: fromCents(cash_cents + withheld_cents),
           withholding_reversed: fromCents(withheld_cents),
           reason: reason || 'Customer request',
@@ -1461,9 +1484,15 @@ export class PaymentGatewayService {
             };
             const owed = await readOwedSale(tx, claim.order_id).catch(notSplit);
             await save(tx);
+            const order_effect = await savedOrderEffect(tx, claim.id);
             const sale =
-              owed && (await settleReturnedCharge(tx, { ...claim, amount }, owed).catch(notSplit));
-            return this.recordReturnedCharge(tx, claim, sale);
+              owed &&
+              (await settleReturnedCharge(tx, { ...claim, amount, order_effect }, owed).catch(notSplit));
+            const forgiven = order_effect ? await applyOrderEffect(tx, {
+              order_id: claim.order_id, refund_id: claim.id,
+            }) : null;
+            if (forgiven) await this.recordDiscount(tx, claim, forgiven.cents);
+            return this.recordReturnedCharge(tx, claim, forgiven?.after ?? sale);
           },
           { timeout: 20_000, maxWait: 5_000 },
         );
@@ -1522,7 +1551,7 @@ export class PaymentGatewayService {
           const row = await db.refunds.findFirst({ where, select: { gateway_response: true } });
           const saved = (row?.gateway_response ?? {}) as Prisma.JsonObject;
           const kept = Object.fromEntries(
-            [RETURNED_CHARGE_KEY, REFUND_TIP_KEY, UNBOOKED_REFUND_KEY]
+            [RETURNED_CHARGE_KEY, DISCOUNTED_TAXES_KEY, REFUND_TIP_KEY, UNBOOKED_REFUND_KEY]
               .filter((key) => key in saved)
               .map((key) => [key, saved[key]]),
           );
@@ -1606,6 +1635,21 @@ export class PaymentGatewayService {
     return { id, payload, is_full_refund: order.state === 'refunded' };
   }
 
+  private async recordDiscount(
+    tx: Prisma.TransactionClient,
+    claim: RefundClaim,
+    cents: number,
+  ): Promise<void> {
+    await this.orderHistory?.record(tx, {
+      orderId: claim.order_id,
+      storeId: claim.store_id,
+      type: 'refund_discounted',
+      paymentId: claim.payment_id,
+      amount: fromCents(cents).toString(),
+      payload: { refund_id: claim.id, reason: claim.reason, later: false },
+    });
+  }
+
   /** El mismo aviso de `flow/refund`. Contabilidad entrega el asiento guardado. */
   private emitReturnedCharge(
     claim: RefundClaim,
@@ -1662,6 +1706,9 @@ export class PaymentGatewayService {
 
     if (!order) return;
 
+    // QUI-1397 — lo que la persona eligió para el pedido. `null`: nadie eligió.
+    const order_effect = order.refunds.find((row) => row.id === refund?.id)?.order_effect ?? null;
+
     // `refund_created` SIEMPRE que el carril de pasarela crea la fila de
     // `refunds`, en cualquier estado inicial (incluido `processing` cuando la
     // pasarela responde `pending`). Shape espejo de
@@ -1681,6 +1728,7 @@ export class PaymentGatewayService {
           refund_method: 'original_payment',
           initial_state: refund.state,
           payout_channel: 'gateway',
+          ...(order_effect ? { order_effect } : {}),
         },
       });
     }
@@ -1712,25 +1760,32 @@ export class PaymentGatewayService {
       });
     }
 
-    // QUI-1361 — un crédito que todavía debe sigue activo: «Reembolsada» ya no
-    // recibe abonos y su saldo quedaría sin forma de cobrarse. El pago devuelto
-    // sí se cierra, para que cancelar la venta después no lo devuelva otra vez.
+    // Sin elegir, lo de siempre.
+    const chosen = refund?.state === refunds_state_enum.completed ? order_effect : null;
     if (refund?.state === refunds_state_enum.completed) {
+      // El pago devuelto entero se cierra, de contado o a crédito, como al cerrar a mano:
+      // cancelar la venta después no lo devuelve otra vez y la factura no lo cuenta.
+      if (isPaymentReturned(order, refund.payment_id)) {
+        await db.payments.update({
+          where: { id: refund.payment_id! },
+          data: { state: 'refunded', updated_at: new Date() },
+        });
+      }
+      // QUI-1361 — un crédito que todavía debe sigue activo: «Reembolsada» ya no
+      // recibe abonos y su saldo quedaría sin forma de cobrarse.
       const abono = await creditAbonoRefund(db, order, refund);
       if (abono) {
-        if (abono.paymentReturned) {
-          await db.payments.update({
-            where: { id: refund.payment_id! },
-            data: { state: 'refunded', updated_at: new Date() },
-          });
-        }
+        if (chosen) await addReturnedChargeToBalance(db, order, refund.id);
         return;
       }
     }
 
     // QUI-1361 — devolver lo abonado no saca de «Cancelada» a un crédito.
-    if (moneyLeftInPaymentsCents(order) <= 0 && order.state !== 'refunded' &&
-        order.refunds.some((r) => r.state === refunds_state_enum.completed && Number(r.amount) > 0) &&
+    const returnedAll = chosen
+      ? chosen === 'discount' && (await leavesNothing(db, orderId, refund!.id))
+      : moneyLeftInPaymentsCents(order) <= 0 &&
+        order.refunds.some((r) => r.state === refunds_state_enum.completed && Number(r.amount) > 0);
+    if (returnedAll && order.state !== 'refunded' &&
         !isCancelledCreditSale(order)) {
       const previousState = order.state;
       await db.orders.update({

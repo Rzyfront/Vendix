@@ -89,12 +89,20 @@ const SALES_BY_USER_SELLER_SELECT = {
   users_orders_seller: { select: SALES_BY_USER_PERSON_SELECT },
   refunds: {
     where: { state: { in: [...REFUND_CASH_OUT_STATES] } },
-    select: { amount: true },
+    select: { amount: true, order_effect: true, order_discount_amount: true },
   },
 } satisfies Prisma.ordersSelect;
 
-function sumRefunds(refunds?: Array<{ amount: unknown }>): number {
-  return (refunds ?? []).reduce((sum, refund) => sum + Number(refund.amount), 0);
+/** Sin lo que ya bajó el total de la orden ni lo que el cliente sigue debiendo (QUI-1397). */
+function sumRefunds(
+  refunds?: Array<{ amount: unknown; order_effect?: string | null; order_discount_amount?: unknown }>,
+): number {
+  return (refunds ?? [])
+    .filter((refund) => refund.order_effect !== 'owed')
+    .reduce(
+      (sum, refund) => sum + Number(refund.amount) - Number(refund.order_discount_amount ?? 0),
+      0,
+    );
 }
 
 /**
@@ -2167,6 +2175,7 @@ export class SalesAnalyticsService {
             subtotal_refund: true,
             tax_refund: true,
             shipping_refund: true,
+            order_effect: true,
             refund_items: { select: { id: true }, take: 1 },
           },
         },

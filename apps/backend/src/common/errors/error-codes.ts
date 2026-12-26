@@ -3186,6 +3186,49 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Refund validation failed',
   },
+  REF_ORDER_EFFECT_SPLIT_001: {
+    code: 'REF_ORDER_EFFECT_SPLIT_001',
+    httpStatus: 409,
+    devMessage: 'La cuenta está dividida. Devuelve los productos en vez de solo dinero.',
+  },
+  REF_ORDER_EFFECT_DISCOUNT_001: {
+    code: 'REF_ORDER_EFFECT_DISCOUNT_001',
+    httpStatus: 409,
+    devMessage:
+      'El descuento no puede pasar del valor de los productos. Baja el valor o deja que el cliente lo siga debiendo.',
+  },
+  REF_ORDER_EFFECT_PRODUCTS_001: {
+    code: 'REF_ORDER_EFFECT_PRODUCTS_001',
+    httpStatus: 409,
+    devMessage:
+      'Lo devuelto pasa del valor de los productos, y el descuento no cubre el envío ni la propina. El cliente lo sigue debiendo.',
+  },
+  REF_ORDER_EFFECT_NO_DEBT_001: {
+    code: 'REF_ORDER_EFFECT_NO_DEBT_001',
+    httpStatus: 409,
+    devMessage: 'Esta devolución no dejó nada por cobrar.',
+  },
+  REF_ORDER_EFFECT_PAID_001: {
+    code: 'REF_ORDER_EFFECT_PAID_001',
+    httpStatus: 409,
+    devMessage: 'Después de esta devolución entró otro pago, y ese pago cubre primero lo devuelto. Ya no se puede dejar como descuento.',
+  },
+  REF_ORDER_EFFECT_CHARGING_001: {
+    code: 'REF_ORDER_EFFECT_CHARGING_001',
+    httpStatus: 409,
+    devMessage: 'Hay un pago en curso por este valor. Espera a que termine o anúlalo.',
+  },
+  REF_ORDER_EFFECT_TABLE_001: {
+    code: 'REF_ORDER_EFFECT_TABLE_001',
+    httpStatus: 409,
+    devMessage:
+      'La mesa sigue abierta y al cobrarla se perdería el descuento. Ciérrala primero o deja que el cliente lo siga debiendo.',
+  },
+  REF_ORDER_EFFECT_CHANGED_001: {
+    code: 'REF_ORDER_EFFECT_CHANGED_001',
+    httpStatus: 409,
+    devMessage: 'El pedido cambió mientras lo revisabas. Mira cómo queda e intenta otra vez.',
+  },
   REF_PAYOUT_REQUIRED_001: {
     code: 'REF_PAYOUT_REQUIRED_001',
     httpStatus: 400,

@@ -388,6 +388,13 @@ describe('OrderTicketService — neto con reembolsos', () => {
     expect(section).toEqual(jasmine.objectContaining({ refunded_total: 30, net_total: 70 }));
   });
 
+  it('QUI-1397: imprime el dinero devuelto como descuento y no lo resta dos veces', () => {
+    const section = refundsOf(80, [], [
+      { state: 'completed', amount: 20, order_effect: 'discount', order_discount_amount: 20, refund_items: [] },
+    ]);
+    expect(section).toEqual(jasmine.objectContaining({ refunded_total: 20, net_total: 80 }));
+  });
+
   it('MINOR-2: cuenta el reembolso solo de propina en el total reembolsado y el neto, sin contar reembolsos directos del pago', () => {
     const tipOrder = (items: Partial<OrderItem>[], refunds: Order['refunds']) =>
       service.toTicketData({

@@ -264,7 +264,9 @@ import {
 import {
   COMPLETED_REFUNDS_NET_SELECT,
   REFUND_ITEMS_NET_SELECT,
+  RETURNED_DISCOUNT_EDIT_MESSAGE,
   refundedOnCancelledLines,
+  staysOwed,
 } from './shared/refund-cancelled-lines.util';
 
 type ResolvedLineTax = {
@@ -1706,25 +1708,36 @@ export class OrdersService {
     return { [sort_by]: sort_order === 'desc' ? 'desc' : 'asc' };
   }
 
-  /** «Neto actual»: total minus completed refunds. Same figure on screen and Excel. */
+  /**
+   * «Neto actual»: total minus completed refunds, except the money the customer still
+   * owes (QUI-1397, shown as balance). Same figure on screen and Excel.
+   */
   private listNetTotal(order: {
+    state?: string | null;
     grand_total: Prisma.Decimal | number | null;
     refunds?: Array<
-      { amount: Prisma.Decimal | number } & Parameters<typeof refundedOnCancelledLines>[0][number]
+      {
+        amount: Prisma.Decimal | number;
+        order_effect?: string | null;
+      } & Parameters<typeof refundedOnCancelledLines>[0][number]
     >;
   }) {
     const refunds = order.refunds ?? [];
-    const refunded = refunds.reduce(
-      (sum, refund) => sum.plus(refund.amount),
-      new Prisma.Decimal(0),
-    );
+    const sum = (rows: typeof refunds) =>
+      rows.reduce((total, refund) => total.plus(refund.amount), new Prisma.Decimal(0));
+    const offSale = refunds.filter((refund) => !staysOwed(refund, order.state));
+    const refundedOffSale = sum(offSale);
     const net = Prisma.Decimal.max(
       new Prisma.Decimal(0),
       new Prisma.Decimal(order.grand_total ?? 0)
-        .minus(refunded)
-        .plus(refundedOnCancelledLines(refunds).amount),
+        .minus(refundedOffSale)
+        .plus(refundedOnCancelledLines(offSale).amount),
     );
-    return { refunded, net, is_partially_refunded: refunded.gt(0) && net.gt(0) };
+    return {
+      refunded: sum(refunds),
+      net,
+      is_partially_refunded: refundedOffSale.gt(0) && net.gt(0),
+    };
   }
 
   /**
@@ -4334,8 +4347,16 @@ export class OrdersService {
     // que el neto resta los reembolsos completados de la orden.
     const refunds = await tx.refunds.findMany({
       where: { order_id: orderId, state: 'completed' },
-      select: { amount: true },
+      select: { amount: true, order_discount_amount: true },
     });
+    // QUI-1397 — editar recalcula el descuento desde los productos: volvería a cobrar
+    // lo que ya se perdonó.
+    if (refunds.some((r) => Number(r.order_discount_amount ?? 0) > 0)) {
+      throw new VendixHttpException(
+        ErrorCodes.ORD_EDIT_NOT_ALLOWED_001,
+        RETURNED_DISCOUNT_EDIT_MESSAGE,
+      );
+    }
     const refunded = refunds.reduce(
       (sum, r) => sum.plus(new Prisma.Decimal(r.amount ?? 0)),
       new Prisma.Decimal(0),

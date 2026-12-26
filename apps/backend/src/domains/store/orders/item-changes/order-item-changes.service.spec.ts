@@ -375,6 +375,14 @@ describe('OrderItemChangesService (QUI-650)', () => {
     });
   });
 
+  it('QUI-1397: con dinero devuelto que quedó como descuento no se recalcula el pedido', async () => {
+    const { service, db } = build([mkLine(1)], { refunds: [{ id: 900 }] });
+    await expect(
+      service.preview(ORDER_ID, { update: [{ order_item_id: 1, quantity: 2 }] }),
+    ).rejects.toMatchObject({ errorCode: ErrorCodes.ORD_EDIT_NOT_ALLOWED_001.code });
+    expect(db.order_items.update).not.toHaveBeenCalled();
+  });
+
   it('QUI-995) tras aplicar re-sincroniza las órdenes de producción de la venta (post-commit)', async () => {
     const emitter = { emitAsync: jest.fn().mockResolvedValue([]) };
     const { service } = build([mkLine(1)], {}, emitter);

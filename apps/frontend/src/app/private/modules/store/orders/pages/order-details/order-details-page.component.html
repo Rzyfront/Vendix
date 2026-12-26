@@ -2916,6 +2916,39 @@
                         {{ refundStateLabel(refund.state) }}
                       </span>
                     </div>
+                    @if (refund.order_effect && refund.state === 'completed') {
+                      <app-badge
+                        [variant]="refund.order_effect === 'discount' ? 'info' : refundedOwedSettled() ? 'success' : 'warning'"
+                        size="sm"
+                        data-testid="refund-order-effect"
+                      >
+                        {{ refund.order_effect === 'discount' ? 'Quedó como descuento' : refundedOwedSettled() ? 'Quedó debiendo y ya está al día' : 'Quedó debiendo' }}
+                      </app-badge>
+                    }
+                    @if (moneyRefundDebts().get(refund.id); as debt) {
+                      <div class="mt-2">
+                        @if (debt.blocked_reason) {
+                          <app-tooltip [content]="debt.blocked_reason" color="default" size="sm">
+                            <span
+                              tabindex="0"
+                              class="oi-focus inline-block rounded-xl"
+                              [attr.aria-label]="'Dejar como descuento: ' + debt.blocked_reason"
+                            >
+                              <app-button variant="outline" size="xsm" [disabled]="true">Dejar como descuento</app-button>
+                            </span>
+                          </app-tooltip>
+                        } @else {
+                          <app-button
+                            variant="outline"
+                            size="xsm"
+                            data-testid="refund-as-discount"
+                            (clicked)="openMoneyRefund(debt)"
+                          >
+                            Dejar como descuento
+                          </app-button>
+                        }
+                      </div>
+                    }
                     @if (
                       refund.state === "requested" ||
                       refund.state === "pending_approval" ||
@@ -3621,12 +3654,20 @@
                    facturado (`grand_total`) intacto arriba; Reembolsado y Neto
                    derivados de refunds `completed`. -->
               @if (totalRefunded() > 0) {
-                <div class="flex justify-between items-center text-sm">
-                  <span class="text-text-secondary">Reembolsado</span>
-                  <span class="font-semibold text-orange-600"
-                    >-{{ totalRefunded() | currency }}</span
-                  >
-                </div>
+                @if (refundedOffSale() > 0) {
+                  <div class="flex justify-between items-center text-sm">
+                    <span class="text-text-secondary">Reembolsado</span>
+                    <span class="font-semibold text-orange-600"
+                      >-{{ refundedOffSale() | currency }}</span
+                    >
+                  </div>
+                }
+                @if (refundedOwed() > 0) {
+                  <div class="flex justify-between items-center text-sm" data-testid="refunded-owed">
+                    <span class="text-text-secondary">{{ refundedOwedSettled() ? 'Devuelto, ya está al día' : 'Devuelto y quedó debiendo' }}</span>
+                    <span class="font-semibold text-gray-900">{{ refundedOwed() | currency }}</span>
+                  </div>
+                }
                 <div class="flex justify-between items-center">
                   <span class="text-base font-bold text-gray-900">Neto</span>
                   <span
@@ -5225,6 +5266,16 @@
         (isOpenChange)="showRefundModal.set($event)"
         (closed)="showRefundModal.set(false)"
         (refundSubmitted)="onRefundSubmitted($event)"
+        (orderStale)="loadData()"
+      />
+    }
+
+    @defer (when showMoneyRefundModal()) {
+      <app-order-money-refund-modal
+        [(isOpen)]="showMoneyRefundModal"
+        [orderId]="orderData.id"
+        [debt]="moneyRefundDebt()"
+        (finished)="onMoneyRefundFinished($event)"
         (orderStale)="loadData()"
       />
     }

@@ -14,7 +14,7 @@ import {
 import { VOID_REFUND_STATES } from '../../invoicing/utils/order-kept-lines.util';
 import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
 import { getSettledOrderAmount } from '../../payments/services/payment-validator.service';
-import { replacedUnits } from '../utils/route-returned-units.util';
+import { chosenMoneyBack, replacedUnits } from '../utils/route-returned-units.util';
 import { creditPaidAmount } from '../../payments/utils/order-balance-sync.util';
 import {
   REFUND_OF_ORDER_SELECT,
@@ -297,7 +297,7 @@ export class UndeliveredReturnsService {
           // A crédito también cuenta lo abonado en Cuentas por cobrar.
           paid: is_credit
             ? await creditPaidAmount(this.prisma as unknown as Prisma.TransactionClient, order)
-            : getSettledOrderAmount(order),
+            : getSettledOrderAmount(order).minus(chosenMoneyBack(order.refunds)),
         },
         rows: [
           ...parts.map(({ part, id }) => ({

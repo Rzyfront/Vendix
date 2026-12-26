@@ -253,6 +253,7 @@
 **/orders/components/generate-dispatch-wizard/generate-dispatch-wizard.component.spec.ts
 **/orders/components/order-coupon-section/order-coupon-section.component.spec.ts
 **/orders/components/order-items-edit-modal/order-items-edit-modal.component.spec.ts
+**/orders/components/order-money-refund-modal/order-money-refund-modal.component.spec.ts
 **/orders/components/order-payment-modal/order-payment-modal.component.spec.ts
 **/orders/components/order-refund-modal/order-refund-modal.component.spec.ts
 **/orders/components/order-refund-modal/order-refund-modal.reason-chips.spec.ts
@@ -293,6 +294,7 @@
 **/orders/utils/emptied-order.util.spec.ts
 **/orders/utils/fiscal-alert-dictionary.spec.ts
 **/orders/utils/order-customer-tier-prompt.util.spec.ts
+**/orders/utils/order-net-total.util.spec.ts
 **/orders/utils/order-settlement.util.spec.ts
 **/organization-admin/organization-fiscal-menu.spec.ts
 **/organization/accounting/accounting.component.spec.ts

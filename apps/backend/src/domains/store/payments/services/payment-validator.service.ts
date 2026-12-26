@@ -38,6 +38,9 @@ type OrderSettlementSnapshot = {
     subtotal_refund?: MonetaryValue | null;
     tax_refund?: MonetaryValue | null;
     shipping_refund?: MonetaryValue | null;
+    /** QUI-1397 — what the person chose, and how much of it left `grand_total`. */
+    order_effect?: string | null;
+    order_discount_amount?: MonetaryValue | null;
     /** Optional: tells the refunds that already lowered `grand_total`. */
     refund_items?: Parameters<typeof refundedOnCancelledLines>[0][number]['refund_items'];
   }>;
@@ -87,9 +90,9 @@ export function getCompletedRefundAmount(
 }
 
 /**
- * QUI-1360 — money of completed refunds whose line left the order before being
- * delivered: `grand_total` already went down, so it no longer pays the rest of
- * the sale. Zero when the caller does not load `refund_items`.
+ * QUI-1360 — money of completed refunds that already left `grand_total` (lines
+ * cancelled before delivery and, since QUI-1397, money given back as a discount),
+ * so it no longer pays the rest of the sale. Zero when the caller does not load `refund_items`.
  */
 export function refundedBeforeDelivery(refunds: OrderSettlementSnapshot['refunds']): {
   refunded: Prisma.Decimal;
@@ -109,9 +112,13 @@ export function refundedBeforeDelivery(refunds: OrderSettlementSnapshot['refunds
  * change of a route) take nothing. Empty when the caller does not load the
  * payment `id`, the refund `payment_id` or the order `tip_amount`: without them
  * a returned charge cannot be told from a returned tip.
+ *
+ * What became a discount is not here: it already left the total
+ * (`refundedBeforeDelivery`). `withDiscounts` = everything the charge gave back.
  */
 export function returnedCharges(
   order: Pick<OrderSettlementSnapshot, 'payments' | 'refunds' | 'tip_amount'>,
+  { withDiscounts = false }: { withDiscounts?: boolean } = {},
 ): Map<number, Prisma.Decimal> {
   const returned = new Map<number, Prisma.Decimal>();
   if (order.tip_amount === undefined) return returned;
@@ -123,7 +130,10 @@ export function returnedCharges(
     if (refund.state !== 'completed' || refund.refund_items?.length) continue;
     if (payment_id == null || !charges.has(payment_id)) continue;
     if (isShippingOnlyRefund(refund) || isTipOnlyRefund(refund, order.tip_amount)) continue;
-    returned.set(payment_id, (returned.get(payment_id) ?? new Prisma.Decimal(0)).plus(refund.amount));
+    const amount = new Prisma.Decimal(refund.amount)
+      .minus(withDiscounts ? 0 : (refund.order_discount_amount ?? 0));
+    if (amount.lte(0)) continue;
+    returned.set(payment_id, (returned.get(payment_id) ?? new Prisma.Decimal(0)).plus(amount));
   }
   return returned;
 }
@@ -151,6 +161,21 @@ export function getPaidTowardSale(
   return getSettledOrderAmount(order)
     .minus(refundedBeforeDelivery(order.refunds).refunded)
     .minus(getReturnedChargesAmount(order));
+}
+
+/**
+ * QUI-1397 — part of the returned charges the customer already paid again (or never
+ * owed, a table paid twice). `already_out`: refunds that already lowered the total.
+ */
+export function chargedAgainAmount(
+  order: Pick<OrderSettlementSnapshot, 'payments' | 'refunds' | 'tip_amount'>,
+  sale: { grand_total: number; paid_total: number; already_out: number },
+): number {
+  const returned = getReturnedChargesAmount(order);
+  if (returned.lte(0)) return 0;
+  const kept = new Prisma.Decimal(sale.paid_total).minus(sale.already_out).minus(returned);
+  const owed = Prisma.Decimal.max(new Prisma.Decimal(sale.grand_total).minus(kept), 0);
+  return Prisma.Decimal.max(returned.minus(owed), 0).toDecimalPlaces(2).toNumber();
 }
 
 /** What already takes part of the total: the money that pays it and the charges in progress. */

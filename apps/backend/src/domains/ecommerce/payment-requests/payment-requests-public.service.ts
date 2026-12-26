@@ -13,7 +13,7 @@ import { listOnlinePageMethods } from '../checkout/utils/online-payment-methods.
 import { StartWompiDto, SubmitTransferDto } from './dto/payment-requests-public.dto';
 import { SniffedBinaryMime, sniffBinaryMime } from '@common/utils/file-signature.util';
 import { resolveStoreTimezone } from '@common/utils/store-timezone.util';
-import { getSettledOrderAmount } from '../../store/payments/services/payment-validator.service';
+import { BOOKING_ORDER_PAID_SELECT, bookingOrderPaid } from '../../store/reservations/booking-order-paid.util';
 import { bookingIdFromRentalPurpose } from '../../store/reservations/rental-prepay/rental-prepay.service';
 import {
   STATION_DEPOSIT_TERMS_SELECT,
@@ -247,11 +247,11 @@ export class PaymentRequestsPublicService {
     const order = booking.order_id != null
       ? await this.prisma.orders.findFirst({
           where: { id: booking.order_id, store_id: row.store_id },
-          select: { grand_total: true, payments: { select: { amount: true, withheld_amount: true, state: true } } },
+          select: BOOKING_ORDER_PAID_SELECT,
         })
       : null;
     const total = Number(order?.grand_total ?? booking.quoted_amount ?? 0);
-    const paid = order ? Number(getSettledOrderAmount(order)) : 0;
+    const paid = order ? bookingOrderPaid(order).paidCents / 100 : 0;
     const balance = Math.max(0, Math.round((total - paid - Number(row.amount)) * 100) / 100);
     return { mode: 'rental', total_amount: total, balance_after: balance };
   }

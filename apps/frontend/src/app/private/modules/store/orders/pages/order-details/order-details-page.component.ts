@@ -58,6 +58,7 @@ import {
 } from './order-item-row-summary.util';
 import {
   isOrderRefundableNow,
+  PRE_DELIVERY_REFUND_STATES,
   refundUnavailableMessage,
 } from './order-refund-availability.util';
 import {
@@ -183,6 +184,7 @@ import {
   OnlineAbonoStatus,
   CreditSurplusResolution,
   RefundRecord,
+  MoneyRefundOptions,
   RefundCoverageResult,
   RefundCoverageLine,
   ResolveRefundPayload,
@@ -288,7 +290,7 @@ import {
   type RefundItemSourceCandidate,
   type RefundNoteState,
 } from './refund-note-mapping.util';
-import { orderNetTotal } from '../../utils/order-net-total.util';
+import { orderNetTotal, refundedStillOwed } from '../../utils/order-net-total.util';
 import { pendingRefundTip } from '../../utils/order-refund-tip.util';
 import { isActiveRouteStop } from '../../../dispatch-notes/utils/active-route-stop.util';
 
@@ -363,6 +365,11 @@ import {
   type HolderIssue,
 } from '../../../customers/components/customer-holder-completion-modal/holder-issue.model';
 import { OrderItemsEditModalComponent } from '../../components/order-items-edit-modal/order-items-edit-modal.component';
+import {
+  type MoneyRefundDebt,
+  type MoneyRefundOutcome,
+  OrderMoneyRefundModalComponent,
+} from '../../components/order-money-refund-modal/order-money-refund-modal.component';
 import { OrderRefundModalComponent } from '../../components/order-refund-modal/order-refund-modal.component';
 import {
   OrderCompleteModalComponent,
@@ -1452,6 +1459,7 @@ export function orderEventLabel(
     payment_receipt_replaced: 'Comprobante de pago reemplazado (el anterior queda guardado)',
     refund_created: 'Reembolso creado',
     refund_resolved: 'Reembolso resuelto',
+    refund_discounted: 'Devolución dejada como descuento',
     customer_changed: 'Cliente cambiado',
     item_delivered: 'Ítem entregado',
     item_cancelled: 'Ítem cancelado',
@@ -1498,7 +1506,9 @@ export function isRefundOrderEvent(
   evt: Pick<OrderEvent, 'event_type'>,
 ): boolean {
   return (
-    evt.event_type === 'refund_created' || evt.event_type === 'refund_resolved'
+    evt.event_type === 'refund_created' ||
+    evt.event_type === 'refund_resolved' ||
+    evt.event_type === 'refund_discounted'
   );
 }
 
@@ -1583,6 +1593,7 @@ export function isInternalReturnUrl(url: string | null | undefined): url is stri
     OrderItemsEditModalComponent,
     PosCustomerTierModalComponent,
     OrderRefundModalComponent,
+    OrderMoneyRefundModalComponent,
     OrderCompleteModalComponent,
     PosCustomerModalComponent,
     InvoiceDetailComponent,
@@ -1903,10 +1914,28 @@ export class OrderDetailsPageComponent {
     return Math.round(sum * 100) / 100;
   });
 
+  /** QUI-1397 — lo devuelto que el cliente sigue debiendo: no baja el neto. */
+  readonly refundedOwed = computed(() =>
+    refundedStillOwed(this.orderRefunds(), this.order()?.state),
+  );
+
+  /** Lo que quedó debiendo ya no se debe: el pedido no tiene saldo. */
+  readonly refundedOwedSettled = computed(
+    () =>
+      this.refundedOwed() > 0 &&
+      this.order()?.remaining_balance != null &&
+      this.remainingBalance() <= 0,
+  );
+
+  /** Lo devuelto que sí baja el neto. */
+  readonly refundedOffSale = computed(
+    () => Math.round((this.totalRefunded() - this.refundedOwed()) * 100) / 100,
+  );
+
   /** Neto derivado: lo facturado menos lo devuelto. Nunca negativo. */
   readonly netTotal = computed(() => {
     const gross = Number(this.order()?.grand_total) || 0;
-    return orderNetTotal(gross, this.orderRefunds());
+    return orderNetTotal(gross, this.orderRefunds(), this.order()?.state);
   });
 
   /**
@@ -2222,6 +2251,28 @@ export class OrderDetailsPageComponent {
     () => this.settingsFacade.settings()?.inventory?.allow_negative_stock === true,
   );
   showRefundModal = signal(false);
+
+  /** QUI-1397 — «Devolver solo dinero» y «Dejar como descuento». */
+  readonly showMoneyRefundModal = signal(false);
+  readonly moneyRefundDebt = signal<MoneyRefundDebt | null>(null);
+  /** Devoluciones que dejaron deuda, por id de reembolso. Las calcula el servidor. */
+  readonly moneyRefundDebts = signal<ReadonlyMap<number, MoneyRefundOptions['debts'][number]>>(
+    new Map(),
+  );
+  readonly canRefundMoney = computed(() => {
+    const order = this.order();
+    return (
+      !!order &&
+      !order.active_financial_split_id &&
+      (PRE_DELIVERY_REFUND_STATES.includes(order.state) ||
+        order.state === 'delivered' ||
+        order.state === 'finished') &&
+      (order.payments ?? []).some((payment) =>
+        ['succeeded', 'captured', 'partially_refunded'].includes(payment.state),
+      ) &&
+      this.hasNamedPermission('store:orders:order_flow:create')
+    );
+  });
   /** QUI-1300 — id del reembolso cuyo tiquete se está imprimiendo. */
   printingRefundId = signal<number | null>(null);
   showPaymentReceiptModal = signal(false);
@@ -3311,6 +3362,18 @@ export class OrderDetailsPageComponent {
 
     const buttons = this.orderButtons(order);
 
+    // QUI-1397 — devolver dinero sin que vuelva el producto, junto al reembolso.
+    if (this.canRefundMoney()) {
+      const refundIndex = buttons.findIndex((button) => button.id === 'refund');
+      buttons.splice(refundIndex < 0 ? buttons.length : refundIndex + 1, 0, {
+        id: 'refund-money',
+        label: 'Devolver solo dinero',
+        icon: 'banknote',
+        variant: 'warning',
+        enabled: true,
+      } as OrderActionConfig);
+    }
+
     // QUI-885 — "Dividir cuenta" explícito: solo cuando la orden NO tiene
     // reparto activo pero sí es elegible. El panel ya no se abre solo.
     if (!order.active_financial_split_id && this.canCreateFinancialSplit()) {
@@ -4365,10 +4428,36 @@ export class OrderDetailsPageComponent {
               amount: Number(r.amount),
             })),
           );
+          this.loadMoneyRefundDebts();
         },
         error: () => {
           this.orderRefunds.set([]);
+          this.moneyRefundDebts.set(new Map());
         },
+      });
+  }
+
+  /** Solo se pregunta si hay dinero devuelto sin productos que nadie dejó como descuento. */
+  private loadMoneyRefundDebts(): void {
+    const mayOwe = this.orderRefunds().some(
+      (refund) =>
+        refund.state === 'completed' &&
+        refund.order_effect !== 'discount' &&
+        !refund.refund_items?.length,
+    );
+    if (!mayOwe || !this.orderId || !this.hasNamedPermission('store:orders:order_flow:create')) {
+      this.moneyRefundDebts.set(new Map());
+      return;
+    }
+    this.ordersService
+      .getMoneyRefundOptions(this.orderId)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (options) =>
+          this.moneyRefundDebts.set(
+            new Map((options.debts ?? []).map((debt) => [debt.refund_id, debt])),
+          ),
+        error: () => this.moneyRefundDebts.set(new Map()),
       });
   }
 
@@ -4431,6 +4520,9 @@ export class OrderDetailsPageComponent {
         break;
       case 'refund':
         this.openRefundModal();
+        break;
+      case 'refund-money':
+        this.openMoneyRefund();
         break;
       case 'manual-ship':
         this.handleManualShip();
@@ -6372,6 +6464,40 @@ export class OrderDetailsPageComponent {
 
   private readonly REFUND_STOCK_PENDING_TEXT =
     'El dinero ya se devolvió, pero los productos no pudieron volver al inventario. Ajusta las existencias a mano.';
+
+  openMoneyRefund(debt: MoneyRefundDebt | null = null): void {
+    this.moneyRefundDebt.set(debt);
+    this.showMoneyRefundModal.set(true);
+  }
+
+  onMoneyRefundFinished(outcome: MoneyRefundOutcome): void {
+    if (outcome === 'pending') {
+      this.toastService.warning(
+        'La pasarela todavía no confirma la devolución. Revísala en el historial de reembolsos.',
+      );
+    } else if (outcome === 'left_owed') {
+      this.toastService.warning(
+        'El dinero se devolvió, pero el pedido cambió y el descuento ya no cabe: el cliente lo sigue debiendo.',
+      );
+    } else if (outcome === 'wallet_failed') {
+      this.toastService.warning(
+        'La devolución quedó registrada, pero el saldo no entró a la billetera del cliente. Revisa su billetera antes de confirmárselo.',
+      );
+    } else if (outcome === 'cash_pending') {
+      this.toastService.warning(
+        'El dinero se devolvió, pero la salida todavía no aparece en la caja. Revisa los movimientos antes de cerrarla.',
+      );
+    } else if (outcome === 'accounting_review') {
+      this.toastService.warning(
+        'La devolución quedó como descuento, pero es antigua y no tiene su asiento contable. Pide a contabilidad que la registre.',
+      );
+    } else {
+      this.toastService.success(
+        outcome === 'discounted' ? 'La devolución quedó como descuento' : 'Dinero devuelto',
+      );
+    }
+    this.loadData();
+  }
 
   onRefundSubmitted(state?: string): void {
     this.showRefundModal.set(false);
@@ -9287,6 +9413,15 @@ export class OrderDetailsPageComponent {
       .find((r) => r != null && candidates.has(r.id));
     if (refund) {
       this.startRefundNote(refund);
+      return;
+    }
+    // QUI-1397 — un descuento no tiene productos: la nota se crea en la factura, que
+    // pregunta si lo incluye.
+    const discount = (notice.suggested_refund_ids ?? []).some((id) =>
+      this.orderRefunds().some((r) => r.id === id && r.order_effect === 'discount'),
+    );
+    if (discount && this.invoiceStub()) {
+      this.openInvoiceDetail();
       return;
     }
     // Sin reembolso con detalle mapeable: antes el clic no hacía nada.

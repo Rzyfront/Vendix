@@ -16,7 +16,7 @@ describe('RefundCoverageService — cobertura NC de reembolsos (nc-reembolso)', 
   const SHIPPING_INVOICE_ITEM_ID = 501;
   const UNIT_PRICE = 1000;
 
-  type Refund = { id: number; qty: number; shipping?: number; state?: string; gateway_response?: unknown };
+  type Refund = { id: number; qty: number; shipping?: number; state?: string; gateway_response?: unknown; discount?: number };
   type BridgeRow = { refund_item_id: number; status: string; qty: number };
   type CreditedNoteMock = {
     refund_id: number | null;
@@ -51,6 +51,7 @@ describe('RefundCoverageService — cobertura NC de reembolsos (nc-reembolso)', 
       state: r.state ?? 'completed',
       gateway_response: r.gateway_response ?? null,
       shipping_refund: r.shipping ? dec(r.shipping) : null,
+      order_discount_amount: dec(r.discount ?? 0),
       refund_items:
         r.qty > 0
           ? [
@@ -213,6 +214,23 @@ describe('RefundCoverageService — cobertura NC de reembolsos (nc-reembolso)', 
       { id: 90, refund_id: null, refund_answers: [{ refund_id: 11 }] },
     ]);
     expect((await service.getCoverage(ORDER_ID)).pending_nc_refund_ids).toEqual([12]);
+  });
+
+  it('QUI-1397: el dinero devuelto como descuento pide su nota por el valor, y no la pide dos veces', async () => {
+    const coverage = (credited: number, answers?: Record<number, boolean>) =>
+      harness({
+        itemQty: 5,
+        refunds: [{ id: 11, qty: 0, discount: 800 }, { id: 12, qty: 0 }],
+        credited: { qty: 0, fully: false, amount: credited },
+        notes: answers ? [{ refund_id: null, qty: 1, amount: credited, answers }] : [],
+      }).service.getCoverage(ORDER_ID);
+
+    // #12 quedó debiendo: la venta no cambió y no lleva nota.
+    const pending = await coverage(0);
+    expect(pending.pending_nc_refund_ids).toEqual([11]);
+    expect(pending.fe_notice?.message).toContain('por el valor que quedó como descuento');
+    expect((await coverage(800, { 11: true })).pending_nc_refund_ids).toEqual([]);
+    expect((await coverage(800, { 11: false })).pending_nc_refund_ids).toEqual([11]);
   });
 
   it('QUI-1383: el reembolso que ya cubre la nota de la entrega parcial no pide otra', async () => {

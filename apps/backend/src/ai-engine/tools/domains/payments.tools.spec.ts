@@ -33,6 +33,7 @@ describe('payments.tools · O-30 create_pos_payment / O-31 get_payment_status / 
           method_type: 'wompi',
           channel: 'gateway',
         }),
+        getRefundOrderEffects: jest.fn().mockResolvedValue(null),
         processPayment: jest.fn(),
         processPaymentWithOrder: jest.fn(),
         refundPayment: jest.fn(),
@@ -689,6 +690,87 @@ describe('payments.tools · O-30 create_pos_payment / O-31 get_payment_status / 
       expect(preview.changes).toContainEqual(
         expect.objectContaining({ to: 'partially_refunded' }),
       );
+    });
+
+    describe('QUI-1397: qué pasa con el pedido lo elige la persona', () => {
+      const EFFECTS = {
+        now: { total: 100000, paid: 100000, balance: 0 },
+        owed: { total: 100000, paid: 80000, balance: 20000 },
+        discount: { total: 80000, paid: 80000, balance: 0 },
+        discount_blocked_reason: null,
+      };
+      const build = (
+        effects: object = EFFECTS,
+        saved: object | null = { state: 'completed', amount: 20000, order_effect: 'discount' },
+      ) =>
+        buildTools({
+          paymentsService: {
+            getPaymentStatus: jest.fn().mockResolvedValue(STATUS),
+            getRefundOrderEffects: jest.fn().mockResolvedValue(effects),
+            refundPayment: jest.fn().mockResolvedValue({ data: { status: 'succeeded' } }),
+            getSavedRefund: jest.fn().mockResolvedValue(saved),
+          },
+        });
+      const ARGS = { payment_id: 'TX-100', amount: 20000 };
+
+      it('sin respuesta no propone ni devuelve: pregunta con los valores de las dos opciones', async () => {
+        const { tools, deps } = build();
+        const tool = getTool(tools, 'refund_payment');
+        const preview = await tool.preview!(ARGS, CONTEXT);
+        expect(preview.status).toBe('error');
+        expect(preview.message).toContain('lo sigue debiendo');
+        expect(preview.message).toContain('saldo $20000');
+        expect(preview.message).toContain('descuento');
+        const answer = JSON.parse(await tool.handler!(ARGS, CONTEXT));
+        expect(answer.error).toContain('elija');
+        const invented = JSON.parse(await tool.handler!({ ...ARGS, order_effect: 'lo que sea' }, CONTEXT));
+        expect(invented.error).toBeTruthy();
+        expect(deps.paymentsService.refundPayment).not.toHaveBeenCalled();
+      });
+
+      it('con la respuesta muestra total, pagado y saldo, y la manda tal cual', async () => {
+        const { tools, deps } = build();
+        const tool = getTool(tools, 'refund_payment');
+        const args = { ...ARGS, order_effect: 'discount' };
+        const preview = await tool.preview!(args, CONTEXT);
+        expect(preview.status).toBe('warning');
+        expect(preview.changes.slice(-3).map((row) => [row.from, row.to])).toEqual([
+          ['$100000', '$80000'], ['$100000', '$80000'], ['$0', '$0'],
+        ]);
+        const answer = JSON.parse(await tool.handler!(args, CONTEXT));
+        expect(answer.pedido).toBe('Queda como descuento');
+        expect(deps.paymentsService.refundPayment.mock.calls[0][1]).toMatchObject({
+          amount: 20000, order_effect: 'discount',
+        });
+      });
+
+      it('si el descuento ya no cupo al cerrar, dice que el cliente lo sigue debiendo', async () => {
+        const { tools } = build(EFFECTS, { state: 'completed', amount: 20000, order_effect: 'owed' });
+        const answer = JSON.parse(
+          await getTool(tools, 'refund_payment').handler!({ ...ARGS, order_effect: 'discount' }, CONTEXT),
+        );
+        expect(answer.pedido).toBe('El cliente lo sigue debiendo');
+        expect(answer.aviso).toContain('el descuento ya no cabe');
+        expect(JSON.stringify(answer)).not.toContain('Queda como descuento');
+      });
+
+      it('sin poder leer lo guardado no afirma cómo quedó el pedido', async () => {
+        const { tools } = build(EFFECTS, null);
+        const answer = JSON.parse(
+          await getTool(tools, 'refund_payment').handler!({ ...ARGS, order_effect: 'discount' }, CONTEXT),
+        );
+        expect(answer.verificado).toBe(false);
+        expect(answer.pedido).toBeUndefined();
+      });
+
+      it('un descuento que no cabe se dice antes de mover dinero', async () => {
+        const { tools, deps } = build({ ...EFFECTS, discount_blocked_reason: 'No cabe en los productos.' });
+        const tool = getTool(tools, 'refund_payment');
+        const args = { ...ARGS, order_effect: 'discount' };
+        expect((await tool.preview!(args, CONTEXT)).message).toContain('No cabe');
+        expect(JSON.parse(await tool.handler!(args, CONTEXT)).error).toContain('No cabe');
+        expect(deps.paymentsService.refundPayment).not.toHaveBeenCalled();
+      });
     });
 
     it('preview sobre pago ya reembolsado aborta sin token', async () => {

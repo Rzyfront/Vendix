@@ -1048,8 +1048,10 @@ export class FinancialAnalyticsService {
    *
    * PRORATION — a payment is a fraction of its order, so the order's VAT and
    * COGS enter the period in that same fraction. The ratio is computed per ORDER
-   * over the payments that fell inside the window and capped at 1 so an
-   * overpayment can never import more tax/cost than the order actually carries.
+   * as the paid share up to the window's end minus the paid share before its
+   * start, each capped at 1: however the payments fall, the periods of an order
+   * never add up to more tax/cost than it carries (QUI-1397). Money returned that
+   * the customer owes again lowers the share on its day and paying it raises it.
    * `grand_total = 0` (fully discounted order) makes the ratio undefined; the
    * `COALESCE(..., 0)` then contributes 0 tax and 0 cost instead of NULL-ing the
    * whole aggregate.
@@ -1082,6 +1084,19 @@ export class FinancialAnalyticsService {
     const taxTypes = sqlStateList([...PASSTHROUGH_TAX_TYPES]);
     const refundStates = sqlStateList([...REFUND_CASH_OUT_STATES]);
 
+    // QUI-1397 — money returned without its products that the customer owes again.
+    // A cancelled or fully returned order owes nothing: its refunds are netted apart.
+    const owedAgain = Prisma.sql`
+      SELECT r.order_id, r.amount,
+        COALESCE(r.processed_at, r.requested_at, r.created_at) AS at
+      FROM refunds r
+      INNER JOIN orders o ON o.id = r.order_id
+      WHERE o.store_id = ${storeId}
+        AND o.state NOT IN ('cancelled', 'refunded')
+        AND r.state IN (${refundStates})
+        AND r.order_effect = 'owed'
+        AND COALESCE(r.processed_at, r.requested_at, r.created_at) <= ${endDate}`;
+
     const rows = await (this.prisma.withoutScope() as any).$queryRaw<
       Array<{
         income: unknown;
@@ -1092,7 +1107,21 @@ export class FinancialAnalyticsService {
         order_count: unknown;
       }>
     >`
-      WITH paid_per_order AS (
+      WITH touched AS (
+        -- Órdenes con dinero que entró, o que volvió a deberse, en la ventana.
+        SELECT p.order_id
+        FROM payments p
+        INNER JOIN orders o ON o.id = p.order_id
+        WHERE o.store_id = ${storeId}
+          AND p.state IN (${paymentStates})
+          AND COALESCE(p.paid_at, p.created_at) >= ${startDate}
+          AND COALESCE(p.paid_at, p.created_at) <= ${endDate}
+        UNION
+        SELECT owed.order_id
+        FROM (${owedAgain}) owed
+        WHERE owed.at >= ${startDate}
+      ),
+      movements AS (
         -- QUI-576: lo que SALDÓ cada pago = cobrado (amount, neto) + la
         -- retención sufrida del cliente agente retenedor (withheld_amount).
         -- Una venta POS saldada con retención llega a pay_ratio = 1 y el
@@ -1101,20 +1130,43 @@ export class FinancialAnalyticsService {
         -- siguen sumando sólo amount.
         --
         -- QUI-1360: el sobrante que se le devolvió al cliente entró (suma en
-        -- paid_in_window) pero no pagó la venta: no trae impuesto ni costo.
-        SELECT p.order_id, SUM(p.amount + p.withheld_amount) AS paid_in_window,
-          SUM(sp.returned) AS surplus_returned
+        -- income) pero no pagó la venta: no trae impuesto ni costo.
+        SELECT p.order_id,
+          COALESCE(p.paid_at, p.created_at) AS at,
+          p.amount + p.withheld_amount AS income,
+          p.amount + p.withheld_amount - sp.returned AS toward_sale,
+          1 AS payment
         FROM payments p
-        INNER JOIN orders o ON o.id = p.order_id
         CROSS JOIN LATERAL (
           SELECT COALESCE(SUM(surplus.amount), 0) AS returned
           FROM ${SURPLUS_RETURNED_ROWS_SQL} surplus
         ) sp
-        WHERE o.store_id = ${storeId}
+        WHERE p.order_id IN (SELECT order_id FROM touched)
           AND p.state IN (${paymentStates})
-          AND COALESCE(p.paid_at, p.created_at) >= ${startDate}
           AND COALESCE(p.paid_at, p.created_at) <= ${endDate}
-        GROUP BY p.order_id
+        UNION ALL
+        -- QUI-1397: lo devuelto que el cliente volvió a deber ya no paga la venta.
+        SELECT owed.order_id, owed.at, 0, -owed.amount, 0
+        FROM (${owedAgain}) owed
+      ),
+      paid_per_order AS (
+        SELECT order_id,
+          COALESCE(SUM(income) FILTER (WHERE at >= ${startDate}), 0) AS paid_in_window,
+          COALESCE(SUM(toward_sale) FILTER (WHERE at < ${startDate}), 0) AS paid_before,
+          SUM(toward_sale) AS paid_to_date,
+          COALESCE(SUM(payment) FILTER (WHERE at >= ${startDate}), 0) AS payments_in_window
+        FROM movements
+        WHERE order_id IN (SELECT order_id FROM touched)
+        GROUP BY order_id
+      ),
+      returned_discount AS (
+        -- QUI-1397: devuelto como descuento. Ya bajó grand_total, pero el cliente
+        -- sí lo pagó y su salida se resta aparte: vuelve al total que se prorratea.
+        SELECT r.order_id, SUM(r.order_discount_amount) AS amount
+        FROM refunds r
+        WHERE r.order_id IN (SELECT order_id FROM touched)
+          AND r.state IN (${refundStates})
+        GROUP BY r.order_id
       ),
       order_tax AS (
         -- tz-audit:ignore — el SUM es de order_item_taxes.tax_amount (nivel ÍTEM,
@@ -1162,7 +1214,11 @@ export class FinancialAnalyticsService {
       recognized AS (
         SELECT
           ppo.paid_in_window,
-          COALESCE(LEAST((ppo.paid_in_window - ppo.surplus_returned) / NULLIF(o.grand_total + COALESCE(cr.amount, 0), 0), 1), 0) AS pay_ratio,
+          ppo.payments_in_window,
+          COALESCE(
+            GREATEST(LEAST(ppo.paid_to_date / sale.total, 1), 0)
+              - GREATEST(LEAST(ppo.paid_before / sale.total, 1), 0),
+          0) AS pay_ratio,
           -- The freight tax (IVA/INC of a taxed shipping rate) lives on the
           -- order, not in order_item_taxes: it is passthrough money too.
           COALESCE(ot.passthrough_tax, 0)
@@ -1177,6 +1233,10 @@ export class FinancialAnalyticsService {
         LEFT JOIN order_tax ot ON ot.order_id = ppo.order_id
         LEFT JOIN cancelled_refund cr ON cr.order_id = ppo.order_id
         LEFT JOIN order_cost oc ON oc.order_id = ppo.order_id
+        LEFT JOIN returned_discount rd ON rd.order_id = ppo.order_id
+        CROSS JOIN LATERAL (
+          SELECT NULLIF(o.grand_total + COALESCE(cr.amount, 0) + COALESCE(rd.amount, 0), 0) AS total
+        ) sale
       )
       SELECT
         COALESCE(SUM(paid_in_window), 0) AS income,
@@ -1184,7 +1244,7 @@ export class FinancialAnalyticsService {
         COALESCE(SUM(cogs * pay_ratio), 0) AS cogs,
         COALESCE(SUM(units * pay_ratio), 0) AS units,
         COALESCE(SUM(units_without_cost * pay_ratio), 0) AS units_without_cost,
-        COUNT(*) AS order_count
+        COUNT(*) FILTER (WHERE payments_in_window > 0) AS order_count
       FROM recognized
     `;
 
@@ -1429,12 +1489,14 @@ export class FinancialAnalyticsService {
 
   /**
    * Refunded money whose sale is ALREADY OUT of the period's order totals, so
-   * subtracting it again would count it twice. Three cases:
+   * subtracting it again would count it twice. Four cases:
    *
    * - CANCELLED lines (refund before delivery): the line left the order's
    *   subtotal, tax and `grand_total`, while `refunds` keeps the full amount.
    *   SQL twin of `refundedOnCancelledLines`. Its freight is NOT here:
    *   `shipping_cost` is never lowered on an order that is still a sale.
+   * - Money returned that stayed as a DISCOUNT (QUI-1397): it already lowered
+   *   `grand_total`. Its refund carries no subtotal nor tax, so only `amount` counts.
    * - CANCELLED orders (QUI-1311, a refunded order can be cancelled): absent
    *   from {@link REVENUE_STATES}, so the whole refund counts, freight included.
    * - Money never booked as a sale (QUI-1397, `UNBOOKED_REFUND_KEY`): it was never
@@ -1459,7 +1521,7 @@ export class FinancialAnalyticsService {
     >`
       SELECT
         COALESCE(SUM(CASE WHEN o.state = 'cancelled' THEN r.amount
-          ELSE COALESCE(line.amount, 0) + unsold.amount END), 0) AS cancelled_amount,
+          ELSE COALESCE(line.amount, 0) + unsold.amount + COALESCE(r.order_discount_amount, 0) END), 0) AS cancelled_amount,
         COALESCE(SUM(CASE WHEN o.state = 'cancelled' THEN COALESCE(r.subtotal_refund, 0)
           ELSE COALESCE(line.amount, 0) - COALESCE(line.tax, 0)
             + LEAST(unsold.amount, COALESCE(r.subtotal_refund, 0)) END), 0) AS cancelled_subtotal,
@@ -1599,10 +1661,33 @@ export class FinancialAnalyticsService {
           AND r.created_at >= ${startDate}
           AND r.created_at <= ${endDate}
           AND COALESCE(o.tip_amount, 0) > 0
+          -- QUI-1397: the person said what happens to the order: it never is the tip.
+          AND r.order_effect IS NULL
       ) t
       WHERE t.residue > 0 AND t.residue <= t.tip
     `;
     return Number(rows?.[0]?.tip_refund ?? 0);
+  }
+
+  /**
+   * QUI-1397 — money given back without its products that is not a return: a discount
+   * already left the sale (the denominator) and what is owed again is still sold.
+   * The return-rate numerator leaves it out; the money cards keep it.
+   */
+  private async aggregateRefundsKeptInOrder(startDate: Date, endDate: Date): Promise<number> {
+    const kept = await this.prisma.refunds.aggregate({
+      where: {
+        state: { in: [...REFUND_RECOGNIZED_STATES] },
+        created_at: { gte: startDate, lte: endDate },
+        order_effect: { not: null },
+        // Closing the whole sale is a return: its columns say so.
+        subtotal_refund: 0,
+        tax_refund: 0,
+        shipping_refund: 0,
+      },
+      _sum: { amount: true },
+    });
+    return Number(kept?._sum?.amount ?? 0);
   }
 
   /**
@@ -2157,6 +2242,8 @@ export class FinancialAnalyticsService {
       previousCancelledSales,
       currentUnbookedRefund,
       previousUnbookedRefund,
+      currentKeptInOrder,
+      previousKeptInOrder,
     ] = await Promise.all([
       this.prisma.refunds.aggregate({
         where: {
@@ -2251,6 +2338,8 @@ export class FinancialAnalyticsService {
               + COALESCE(r.shipping_refund, 0)
             )
           ) > 0.01
+          -- QUI-1397: money given back without its products has no split.
+          AND r.order_effect IS NULL
           -- QUI-1293: a residue between 0 and the order's tip is the tip
           -- returned with the refund, not a split that fails to add up.
           AND NOT (
@@ -2299,6 +2388,8 @@ export class FinancialAnalyticsService {
       ),
       this.aggregateUnbookedRefunds(storeId, startDate, endDate),
       this.aggregateUnbookedRefunds(storeId, previousStartDate, previousEndDate),
+      this.aggregateRefundsKeptInOrder(startDate, endDate),
+      this.aggregateRefundsKeptInOrder(previousStartDate, previousEndDate),
     ]);
 
     const currentRevenue = computeOperatingRevenue({
@@ -2384,13 +2475,15 @@ export class FinancialAnalyticsService {
       taxRefunds -
       Number(currentShippingTaxRefund || 0) -
       Number(currentTipRefund || 0) -
-      Number(currentUnbookedRefund || 0);
+      Number(currentUnbookedRefund || 0) -
+      currentKeptInOrder;
     const previousPreTaxRefunds =
       previousRefunds -
       previousTaxRefunds -
       Number(previousShippingTaxRefund || 0) -
       Number(previousTipRefund || 0) -
-      Number(previousUnbookedRefund || 0);
+      Number(previousUnbookedRefund || 0) -
+      previousKeptInOrder;
     // `null` (not 0) without operating revenue: a rate over no base is not
     // "0 % returns", it is "no base" (metrics contract, growth rule).
     const rateBase = currentRevenue + currentCancelledSales;

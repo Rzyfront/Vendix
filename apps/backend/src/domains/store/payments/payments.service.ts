@@ -226,6 +226,12 @@ import { SETTLED_PAYMENT_STATES } from '../orders/order-flow/order-cancellation-
 import { getPaidTowardSale } from './services/payment-validator.service';
 import { COMPLETED_REFUNDS_NET_SELECT } from '../orders/shared/refund-cancelled-lines.util';
 import {
+  assertOrderEffectFits,
+  previewOrderEffects,
+  readReturnedMoneyOrder,
+  surplusReturned,
+} from '../orders/shared/returned-money.util';
+import {
   creditOrderBalanceDue,
   syncOrderBalanceFromPayments,
   withCreditReceivable,
@@ -696,6 +702,11 @@ export class PaymentsService {
                 where: { cancelled_at: null },
                 include: { order_item_taxes: true },
               },
+              refunds: {
+                where: { state: 'completed', order_discount_amount: { gt: 0 } },
+                select: { id: true },
+                take: 1,
+              },
             },
           },
         },
@@ -714,10 +725,12 @@ export class PaymentsService {
         order,
         order_items: order.order_items,
       });
+      // QUI-1397 — con dinero devuelto como descuento, un pago igual al total tampoco es
+      // toda la venta: el cobro devuelto ya asentó su propina y su envío.
       const share = differsByAtLeastCents(
         Number(payment.amount),
         Number(order.grand_total),
-      )
+      ) || order.refunds?.length
         ? await resolvePaymentReceivedSaleFields(this.prisma.withoutScope(), {
             order_id: order.id,
             payment_id: payment.id,
@@ -788,6 +801,45 @@ export class PaymentsService {
   }
 
   /**
+   * QUI-1397 — total, pagado y saldo del pedido si lo devuelto se sigue debiendo o si
+   * queda como descuento. `null`: el pedido ya está cerrado o se cobra por cuentas.
+   */
+  async getRefundOrderEffects(paymentRowId: number, amount: number | null, user: any) {
+    const payment = await this.prisma.payments.findFirst({
+      where: { id: paymentRowId },
+      select: {
+        id: true, order_id: true, amount: true, withheld_amount: true,
+        orders: { select: { store_id: true } },
+      },
+    });
+    if (!payment) throw new VendixHttpException(ErrorCodes.PAY_FIND_001);
+    await this.validateUserAccess(user, payment.orders.store_id);
+    const order = await readReturnedMoneyOrder(this.prisma as any, payment.order_id);
+    if (
+      !order ||
+      ['cancelled', 'refunded'].includes(order.state) ||
+      order.active_financial_split_id != null
+    ) {
+      return null;
+    }
+    const whole = amount == null || toCents(amount) >= toCents(payment.amount);
+    const document_cents = whole
+      ? toCents(payment.amount) + toCents(payment.withheld_amount)
+      : toCents(amount);
+    const cents =
+      document_cents -
+      surplusReturned(order, { payment_id: payment.id, amount: document_cents / 100 });
+    let discount_blocked_reason: string | null = null;
+    try {
+      assertOrderEffectFits(order, 'discount', cents);
+    } catch (error) {
+      if (!(error instanceof VendixHttpException)) throw error;
+      discount_blocked_reason = error.message;
+    }
+    return { ...previewOrderEffects(order, cents), discount_blocked_reason };
+  }
+
+  /**
    * Última devolución GUARDADA de un pago. No le pregunta a la pasarela, que
    * responde «failed» si no contesta y «cancelled» cuando sí devolvió. Se busca
    * por la fila del pago: devolver puede cambiarle el `transaction_id`.
@@ -801,6 +853,7 @@ export class PaymentsService {
         state: true,
         amount: true,
         withholding_reversed: true,
+        order_effect: true,
         orders: { select: { order_number: true, store_id: true } },
       },
     });
@@ -814,6 +867,8 @@ export class PaymentsService {
         Math.round(
           (Number(refund.amount) - Number(refund.withholding_reversed ?? 0)) * 100,
         ) / 100,
+      // Lo que quedó: un descuento que ya no cupo al cerrar se guarda como deuda.
+      order_effect: refund.order_effect,
       order_number: refund.orders.order_number,
     };
   }
@@ -902,7 +957,12 @@ export class PaymentsService {
           store_id: payment.orders.stores.id,
         });
       const result = await this.paymentGateway
-        .refundPayment(paymentId, refundPaymentDto.amount, refundPaymentDto.reason)
+        .refundPayment(
+          paymentId,
+          refundPaymentDto.amount,
+          refundPaymentDto.reason,
+          refundPaymentDto.order_effect,
+        )
         .catch((error: unknown) => {
           emitFailed();
           throw error;

@@ -45,6 +45,7 @@ import {
 } from '../../store/exogenous/exogenous-generator.service';
 import { ExogenousLineData } from '../../store/exogenous/interfaces/exogenous.interface';
 import { UNBOOKED_REFUND_KEY } from '../../store/accounting/auto-entries/manual-refund-accounting.util';
+import { readDiscountedTaxes } from '../../store/payments/utils/returned-charge-parts.util';
 import { prorateShippingTaxRefundCents } from '../../store/shipping/utils/shipping-tax.util';
 import { resolveCiiu } from '@common/helpers/fiscal-identity.helper';
 
@@ -1730,6 +1731,61 @@ export class TaxDeclarationDraftService {
         metadata: { without_electronic_document: true, later_refund_id: refund.id },
       });
     }
+    // QUI-1397 — money given back that stayed as a discount lowered the taxes of the
+    // sale itself. Same rule: the sale keeps the VAT it had in its own period and the
+    // discount subtracts where it was given. Before the sale date, the sale was
+    // already made for less. Whatever happened to the order later counts apart.
+    const discounts = await this.prisma.refunds.findMany({
+      where: {
+        state: 'completed',
+        order_discount_amount: { gt: 0 },
+        OR: [{ order_effect_at: periodRange }, { orders: { OR: saleDateInPeriod } }],
+        orders: orderWhere,
+      },
+      select: {
+        id: true,
+        order_id: true,
+        order_effect_at: true,
+        gateway_response: true,
+        orders: {
+          select: {
+            order_number: true,
+            customer_alias: true,
+            completed_at: true,
+            placed_at: true,
+            created_at: true,
+            ...SALE_RECOGNITION,
+          },
+        },
+      },
+      orderBy: { id: 'asc' },
+    });
+    const inPeriod = (date: Date) => date >= periodRange.gte && date < periodRange.lt;
+    for (const discount of discounts) {
+      const soldAt = resolveSaleDocumentDate(discount.orders);
+      const givenAt = discount.order_effect_at;
+      if (!soldAt || !givenAt || givenAt < soldAt || wasNeverRecognized(discount.orders)) continue;
+      const soldHere = inPeriod(soldAt);
+      if (soldHere === inPeriod(givenAt)) continue;
+      const { tax, base } = this.vatOf(readDiscountedTaxes(discount.gateway_response));
+      if (tax.isZero()) continue;
+      const sign = soldHere ? 1 : -1;
+      generated = generated.plus(tax.mul(sign));
+      taxableBase = taxableBase.plus(base.mul(sign));
+      lines.push({
+        declaration_id: 0,
+        line_type: 'vat_generated',
+        source_type: soldHere ? 'order' : 'refund',
+        source_id: soldHere ? discount.order_id : discount.id,
+        third_party_name: discount.orders.customer_alias ?? undefined,
+        description: soldHere
+          ? `Venta sin documento electrónico ${discount.orders.order_number}, con descuento en otro período`
+          : `Descuento de venta sin documento electrónico ${discount.orders.order_number}`,
+        base_amount: this.moneyNumber(base.mul(sign)),
+        tax_amount: this.moneyNumber(tax.mul(sign)),
+        metadata: { without_electronic_document: true, discount_refund_id: discount.id },
+      });
+    }
     // Returning every product closes the sale as refunded even if the store kept
     // the shipping: the IVA of that part was charged and stays in its period.
     const refundedWithShipping = await this.prisma.orders.findMany({
@@ -1745,12 +1801,16 @@ export class TaxDeclarationDraftService {
         customer_alias: true,
         grand_total: true,
         ...SALE_SHIPPING,
-        refunds: { ...SALE_SHIPPING.refunds, select: { id: true, shipping_refund: true, amount: true } },
+        refunds: { ...SALE_SHIPPING.refunds, select: { id: true, shipping_refund: true, amount: true, order_discount_amount: true } },
       },
       orderBy: { id: 'asc' },
     });
     for (const order of refundedWithShipping) {
-      const returned = order.refunds.reduce((sum, row) => sum + toCents(row.amount), 0);
+      // What stayed as a discount already left `grand_total`.
+      const returned = order.refunds.reduce(
+        (sum, row) => sum + toCents(row.amount) - toCents(row.order_discount_amount),
+        0,
+      );
       const shippingReturned = order.refunds.reduce(
         (sum, row) => sum + toCents(row.shipping_refund),
         0,
@@ -2086,16 +2146,27 @@ export class TaxDeclarationDraftService {
     shipping_tax_amount: Prisma.Decimal | null;
     order_items: Array<Pick<SaleLineTaxes, 'order_item_taxes'>>;
   }): { tax: Prisma.Decimal; base: Prisma.Decimal } {
-    let tax = new Prisma.Decimal(0);
-    let base = new Prisma.Decimal(0);
-    for (const row of [
+    return this.vatOf([
       ...order.order_items.flatMap((item) => item.order_item_taxes),
       {
         tax_type: order.shipping_tax_type,
         tax_rate: order.shipping_tax_rate,
         tax_amount: order.shipping_tax_amount,
       },
-    ]) {
+    ]);
+  }
+
+  /** IVA inside some tax rows, with its base. */
+  private vatOf(
+    rows: ReadonlyArray<{
+      tax_type: string | null;
+      tax_rate: Prisma.Decimal | number | null;
+      tax_amount: Prisma.Decimal | number | null;
+    }>,
+  ): { tax: Prisma.Decimal; base: Prisma.Decimal } {
+    let tax = new Prisma.Decimal(0);
+    let base = new Prisma.Decimal(0);
+    for (const row of rows) {
       // Untyped rows mean IVA (vendix-tax-typing).
       if (row.tax_type != null && row.tax_type !== 'iva') continue;
       const amount = this.parseFiniteMoney(row.tax_amount);

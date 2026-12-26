@@ -577,8 +577,8 @@ describe('FinancialAnalyticsService', () => {
 
       expect(cashSql.length).toBeGreaterThanOrEqual(1);
       for (const sql of cashSql) {
-        expect(sql).toContain('SUM(p.amount + p.withheld_amount) AS paid_in_window');
-        expect(sql).not.toMatch(/SUM\(p\.amount\) AS paid_in_window/);
+        expect(sql).toContain('p.amount + p.withheld_amount AS income');
+        expect(sql).not.toMatch(/p\.amount AS income/);
       }
     });
   });
@@ -677,6 +677,8 @@ describe('FinancialAnalyticsService', () => {
         .map((call: unknown[]) => sqlOf(call))
         .find((s: string) => /AS cancelled_amount/.test(s));
       expect(sql).toContain('oi.cancelled_at IS NOT NULL');
+      // QUI-1397: lo que quedó como descuento ya bajó el total de la orden.
+      expect(sql).toContain('COALESCE(line.amount, 0) + unsold.amount + COALESCE(r.order_discount_amount, 0)');
       expect(sql).toContain('o.store_id =');
       expect(sql).toContain('r.created_at >=');
       // QUI-1397: lo que nunca fue venta tampoco se resta, sin pasar del subtotal devuelto.
@@ -906,7 +908,7 @@ describe('FinancialAnalyticsService', () => {
         .filter((sql: string) => /paid_per_order/.test(sql));
       expect(income).toHaveLength(2);
       for (const sql of income) {
-        expect(sql).toContain('(ppo.paid_in_window - ppo.surplus_returned) / NULLIF(');
+        expect(sql).toContain('p.amount + p.withheld_amount - sp.returned AS toward_sale');
         expect(sql).toContain('COALESCE(SUM(paid_in_window), 0) AS income');
       }
     });

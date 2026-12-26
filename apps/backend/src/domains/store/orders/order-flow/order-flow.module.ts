@@ -6,6 +6,8 @@ import {
   OrderFlowController,
   OrderRefundsController,
 } from './order-flow.controller';
+import { MoneyRefundsController } from './money-refunds.controller';
+import { ReturnedMoneyService } from './services/returned-money.service';
 import { PrismaModule } from '../../../../prisma/prisma.module';
 import { ResponseModule } from '@common/responses/response.module';
 import { RefundCalculationService } from './services/refund-calculation.service';
@@ -64,7 +66,7 @@ import { ServiceAllocationModule } from '../../reservations/service-allocation.m
     // payments.module.ts) so DI resolves on both sides of the cycle.
     forwardRef(() => PaymentsModule),
   ],
-  controllers: [OrderFlowController, OrderRefundsController],
+  controllers: [OrderFlowController, OrderRefundsController, MoneyRefundsController],
   providers: [
     OrderFlowService,
     // QUI-1015: retention of the advance when a scheduled order is cancelled. All
@@ -78,6 +80,7 @@ import { ServiceAllocationModule } from '../../reservations/service-allocation.m
     CreditNoteBalanceService,
     RefundFlowService,
     RefundMethodsService,
+    ReturnedMoneyService, // QUI-1397
     RefundTicketService,
     CreditSaleReplacementService,
     StockLevelManager,
@@ -105,6 +108,7 @@ import { ServiceAllocationModule } from '../../reservations/service-allocation.m
     OrderFlowService,
     RefundFlowService,
     RefundTicketService,
+    ReturnedMoneyService,
     OrderEtaService,
     CreditSaleReplacementService,
   ],

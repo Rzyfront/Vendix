@@ -239,9 +239,14 @@ export class OrderTicketService {
     const refundedTotal =
       refundLines.reduce((sum, line) => sum + line.refunded_amount, 0) + beyondItems;
     // Lo devuelto de líneas canceladas antes de entregar ya salió de `total`.
-    const alreadyOut = (order.order_items || [])
-      .filter((item) => !!item.cancelled_at)
-      .reduce((sum, item) => sum + Number(item.refunded_amount || 0), 0);
+    // QUI-1397: lo que quedó como descuento también.
+    const alreadyOut =
+      (order.order_items || [])
+        .filter((item) => !!item.cancelled_at)
+        .reduce((sum, item) => sum + Number(item.refunded_amount || 0), 0) +
+      (order.refunds || [])
+        .filter((refund) => COMMITTED_REFUND_STATES.includes(refund.state))
+        .reduce((sum, refund) => sum + Number(refund.order_discount_amount || 0), 0);
     const refunds: TicketRefundsSection | undefined =
       refundLines.length > 0 || beyondItems > 0
         ? { lines: refundLines, refunded_total: refundedTotal, net_total: total - refundedTotal + alreadyOut }
@@ -313,7 +318,7 @@ export class OrderTicketService {
             return sum + cents(refund.amount);
           }
           const items = refund.refund_items || [];
-          if (items.length === 0) return sum;
+          if (items.length === 0) return sum + cents(refund.order_discount_amount);
           const inItems = items.reduce((acc, item) => acc + cents(item.refund_amount), 0);
           return sum + Math.max(0, cents(refund.amount) - inItems);
         }, 0) / 100

@@ -9,6 +9,10 @@ import {
   CreatePaymentDto,
   RefundPaymentDto,
 } from '../../../domains/store/payments/dto/create-payment.dto';
+import {
+  ORDER_EFFECTS,
+  type OrderEffect,
+} from '../../../domains/store/orders/shared/returned-money.util';
 import { SessionsService } from '../../../domains/store/cash-registers/sessions/sessions.service';
 import {
   describeToolError,
@@ -69,6 +73,26 @@ function withoutGatewayData(value: any): any {
   if (!value || typeof value !== 'object') return value;
   const { gatewayResponse, gateway_response, ...rest } = value;
   return rest;
+}
+
+const EFFECT_LABEL: Record<OrderEffect, string> = {
+  owed: 'El cliente lo sigue debiendo',
+  discount: 'Queda como descuento',
+};
+
+const readOrderEffect = (value: unknown): OrderEffect | null =>
+  ORDER_EFFECTS.find((effect) => effect === value) ?? null;
+
+/** QUI-1397 — qué pasa con el pedido lo decide la persona: sin respuesta, se le pregunta. */
+function orderEffectProblem(
+  effects: NonNullable<Awaited<ReturnType<PaymentsService['getRefundOrderEffects']>>>,
+  effect: OrderEffect | null,
+): string | null {
+  if (effect === 'discount') return effects.discount_blocked_reason;
+  if (effect) return null;
+  const after = (key: OrderEffect) =>
+    `«${EFFECT_LABEL[key]}» (total $${effects[key].total}, pagado $${effects[key].paid}, saldo $${effects[key].balance})`;
+  return `Falta que el usuario elija qué pasa con el pedido. Pregúntale: ${after('owed')} o ${after('discount')}. No elijas por él.`;
 }
 
 function toPositiveInt(value: unknown): number | null {
@@ -585,7 +609,7 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'payments',
       description:
-        'Devuelve el dinero de un pago hecho por pasarela (Wompi, Stripe o PayPal), total o parcial. Úsala para «devuélvele el pago en línea». No la uses para pagos de mostrador (efectivo, transferencia o tarjeta manual) ni con billetera, que se devuelven con preview_refund y refund_order, ni para anular la orden completa (refund_order). Requiere un pago de pasarela que no esté devuelto ni fallido; míralo antes con get_payment_status. No cambia el estado de la orden. Devuelve el resultado; si la pasarela no confirma queda en proceso y no se pide otra vez. Ejemplo: {"payment_id":"TX-100","amount":20000,"reason":"Producto defectuoso"}',
+        'Devuelve el dinero de un pago hecho por pasarela (Wompi, Stripe o PayPal), total o parcial. Úsala para «devuélvele el pago en línea». No la uses para pagos de mostrador (efectivo, transferencia o tarjeta manual) ni con billetera, que se devuelven con preview_refund y refund_order, ni para anular la orden completa (refund_order). Antes pregunta qué pasa con el pedido y manda la respuesta en order_effect: nunca la elijas tú. Requiere un pago de pasarela que no esté devuelto ni fallido; míralo antes con get_payment_status. Si se devuelve todo como descuento, la orden queda «Reembolsada»; en los demás casos su estado no cambia. Devuelve el resultado; si la pasarela no confirma queda en proceso y no se pide otra vez. Ejemplo: {"payment_id":"TX-100","amount":20000,"order_effect":"owed","reason":"Producto defectuoso"}',
       parameters: {
         type: 'object',
         properties: {
@@ -601,6 +625,12 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
           reason: {
             type: 'string',
             description: 'Motivo del reembolso (auditoría).',
+          },
+          order_effect: {
+            type: 'string',
+            enum: [...ORDER_EFFECTS],
+            description:
+              'Lo que respondió el usuario sobre el pedido: owed = el cliente lo sigue debiendo; discount = dejarlo como descuento. Si no lo ha dicho, no lo mandes: pregúntale.',
           },
         },
         required: ['payment_id'],
@@ -635,7 +665,7 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
               `Reembolso de pago ${paymentId}`,
               refundChannel.method_type === 'wallet'
                 ? `Este pago se hizo con la billetera del cliente y se devuelve desde su orden ${refundChannel.order_number} para que el saldo vuelva a la billetera: usa preview_refund con order_id ${refundChannel.order_id} y luego refund_order con refund_method "store_credit".`
-                : `Este pago es de mostrador (caja) y se devuelve desde su orden ${refundChannel.order_number} para que quede el movimiento de caja: usa preview_refund con order_id ${refundChannel.order_id} y luego refund_order.`,
+                : `Este pago es de mostrador (caja) y se devuelve desde su orden ${refundChannel.order_number} para que quede el movimiento de caja: usa preview_refund con order_id ${refundChannel.order_id} y luego refund_order. Si el producto no vuelve, se hace en el detalle de esa orden con «Devolver solo dinero».`,
             );
           }
           const result = await paymentsService.getPaymentStatus(
@@ -657,6 +687,16 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
               'amount debe ser un número mayor que cero.',
             );
           }
+          const effects = await paymentsService.getRefundOrderEffects(
+            refundChannel.payment_row_id,
+            amount,
+            buildUser(context),
+          );
+          const effect = readOrderEffect(args.order_effect);
+          const unanswered = effects && orderEffectProblem(effects, effect);
+          if (unanswered) {
+            return previewError(`Reembolso de pago ${paymentId}`, unanswered);
+          }
           return {
             status: 'warning',
             target: `Reembolso de pago ${paymentId}${status.amount ? ` ($${status.amount})` : ''}`,
@@ -673,9 +713,24 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
                 from: null,
                 to: amount !== null ? `$${amount}` : 'total',
               },
+              ...(effects && effect
+                ? (
+                    [
+                      ['total', 'Total del pedido'],
+                      ['paid', 'Pagado'],
+                      ['balance', 'Saldo por cobrar'],
+                    ] as const
+                  ).map(([key, label]) => ({
+                    field: `order_${key}`,
+                    label,
+                    from: `$${effects.now[key]}`,
+                    to: `$${effects[effect][key]}`,
+                  }))
+                : []),
             ],
-            message:
-              'Mueve dinero de vuelta al cliente. No toca el estado de la orden: si hay que devolver la orden completa, usa refund_order.',
+            message: effect
+              ? `Mueve dinero de vuelta al cliente. ${EFFECT_LABEL[effect]}.`
+              : 'Mueve dinero de vuelta al cliente. No toca el estado de la orden: si hay que devolver la orden completa, usa refund_order.',
             domain: 'payments',
           };
         } catch (error) {
@@ -718,6 +773,7 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
               ? { amount: Number(args.amount) }
               : {}),
             ...(args.reason ? { reason: String(args.reason) } : {}),
+            ...(args.order_effect ? { order_effect: String(args.order_effect) } : {}),
           });
           if (!checked.ok) return toolError(checked.message);
 
@@ -725,6 +781,16 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
             paymentId,
             buildUser(context),
           );
+          const effects = await paymentsService.getRefundOrderEffects(
+            payment_row_id,
+            checked.dto.amount ?? null,
+            buildUser(context),
+          );
+          const unanswered =
+            effects && orderEffectProblem(effects, readOrderEffect(args.order_effect));
+          if (unanswered) {
+            return toolError(unanswered, 'Pregúntale al usuario y repite con su respuesta en order_effect.');
+          }
           const result = await paymentsService.refundPayment(
             paymentId,
             checked.dto,
@@ -741,22 +807,31 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
               resultado: withoutGatewayData(refund),
             });
           }
+          // QUI-1397 — se dice lo que quedó guardado, no lo que se pidió.
+          let kept = null as OrderEffect | null;
+          const quedo = await readBack(
+            async () => {
+              const saved = await paymentsService.getSavedRefund(
+                payment_row_id,
+                buildUser(context),
+              );
+              // La pasarela ya confirmó: otro estado guardado no prueba que falló.
+              if (saved?.state !== 'completed') return null;
+              kept = readOrderEffect(saved.order_effect);
+              return saved;
+            },
+            (saved) => ({ devolucion: 'completada', monto_devuelto: saved.amount }),
+            'el historial de reembolsos de la orden (no con get_payment_status: ahí un pago devuelto puede salir como fallido o cancelado)',
+          );
           return JSON.stringify({
             resumen: `Pago ${paymentId} reembolsado${args.amount !== undefined ? ` parcialmente ($${args.amount})` : ''}`,
             payment_id: paymentId,
+            ...(kept ? { pedido: EFFECT_LABEL[kept] } : {}),
+            ...(kept === 'owed' && checked.dto.order_effect === 'discount'
+              ? { aviso: 'El pedido cambió y el descuento ya no cabe: el cliente lo sigue debiendo.' }
+              : {}),
             resultado: withoutGatewayData(refund ?? result),
-            ...(await readBack(
-              async () => {
-                const saved = await paymentsService.getSavedRefund(
-                  payment_row_id,
-                  buildUser(context),
-                );
-                // La pasarela ya confirmó: otro estado guardado no prueba que falló.
-                return saved?.state === 'completed' ? saved : null;
-              },
-              (saved) => ({ devolucion: 'completada', monto_devuelto: saved.amount }),
-              'el historial de reembolsos de la orden (no con get_payment_status: ahí un pago devuelto puede salir como fallido o cancelado)',
-            )),
+            ...quedo,
           });
         } catch (error) {
           const info = describeToolError(error);

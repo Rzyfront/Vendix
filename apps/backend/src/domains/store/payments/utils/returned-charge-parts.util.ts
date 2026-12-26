@@ -11,6 +11,25 @@ import type { PaymentReceivedSaleFields } from './payment-sale-share.util';
 /** Clave de `refunds.gateway_response` con el `ReturnedChargeSale`. */
 export const RETURNED_CHARGE_KEY = 'returned_charge';
 
+/**
+ * Clave de `refunds.gateway_response`: impuestos que un descuento quitó de los productos
+ * (`DiscountedTax[]`). El IVA de la venta sigue en su período y este baja en el suyo.
+ */
+export const DISCOUNTED_TAXES_KEY = 'discounted_taxes';
+
+export interface DiscountedTax {
+  tax_type: string | null;
+  tax_rate: number;
+  tax_amount: number;
+}
+
+export function readDiscountedTaxes(gateway_response: unknown): DiscountedTax[] {
+  const saved = (gateway_response as Record<string, unknown> | null | undefined)?.[
+    DISCOUNTED_TAXES_KEY
+  ];
+  return Array.isArray(saved) ? (saved as DiscountedTax[]) : [];
+}
+
 /** Parte de la venta que lleva un monto. `subtotal` y `shipping`, sin impuesto. */
 export interface ReturnedSaleParts {
   amount: number;

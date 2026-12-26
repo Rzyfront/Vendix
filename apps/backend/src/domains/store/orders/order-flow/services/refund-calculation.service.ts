@@ -18,6 +18,7 @@ import {
   paymentWithheldDecimal,
   settledPaymentDecimal,
 } from '../../../payments/utils/payment-settled-amount.util';
+import { chargedAgainAmount } from '../../../payments/services/payment-validator.service';
 import { totalRefundedTipCents } from '../utils/refund-tip.util';
 import { splitRefundByPending } from '../../shared/cancellation-refund-split.util';
 import {
@@ -119,11 +120,14 @@ export function buildRefundCoverageLedger(
  * exacto (`b + trunc(0,19·b)` salta de a 2 ¢), la devolución queda un centavo
  * debajo, también la que CIERRA la línea: nunca se pone ese centavo en el
  * impuesto, porque la NC lo recalcula y exige igualdad exacta.
+ *
+ * `rates` en `null`: la línea no tiene tarifas legibles, y neto e impuesto bajan en
+ * la misma proporción (sin impuesto, baja solo el neto).
  */
 export function capSliceToCharged(input: {
   net_amount: number;
   tax_amount: number;
-  rates: number[];
+  rates: number[] | null;
   charged: Prisma.Decimal;
   charged_share: number | null;
   prior_refunded: Prisma.Decimal;
@@ -138,8 +142,14 @@ export function capSliceToCharged(input: {
   if (net + cents(input.tax_amount) <= limit) {
     return { net_amount: input.net_amount, tax_amount: input.tax_amount };
   }
+  const { rates } = input;
+  if (!rates) {
+    const tax = cents(input.tax_amount);
+    const kept = Math.round((tax * limit) / (net + tax));
+    return { net_amount: (limit - kept) / 100, tax_amount: kept / 100 };
+  }
   const taxOf = (net_cents: number) =>
-    input.rates.reduce(
+    rates.reduce(
       (sum, rate) =>
         sum +
         new Prisma.Decimal(net_cents)
@@ -150,7 +160,7 @@ export function capSliceToCharged(input: {
           .toNumber(),
       0,
     );
-  const total_rate = input.rates.reduce((sum, rate) => sum + rate, 0);
+  const total_rate = rates.reduce((sum, rate) => sum + rate, 0);
   let n = Math.min(net, Math.floor(limit / (1 + total_rate)) + 2);
   while (n > 0 && n + taxOf(n) > limit) n -= 1;
   return { net_amount: n / 100, tax_amount: taxOf(n) / 100 };
@@ -442,7 +452,7 @@ export class RefundCalculationService {
               in: ['succeeded', 'captured', 'partially_refunded', 'refunded'],
             },
           },
-          select: { id: true, amount: true, withheld_amount: true, gateway_response: true },
+          select: { id: true, state: true, amount: true, withheld_amount: true, gateway_response: true },
         },
         refunds: {
           where: include_pending_states
@@ -494,12 +504,22 @@ export class RefundCalculationService {
     const refundedOnCancelledLines = [...coverageLedger.values()]
       .filter((cov) => !activeLineIds.has(cov.order_item_id))
       .reduce((sum, cov) => sum + Number(cov.refunded_amount), 0);
-    const ceiling_total = grand_total + refundedOnCancelledLines;
+    // QUI-1397 — dinero devuelto que quedó como descuento: también bajó `grand_total`.
+    const discounted = order.refunds.reduce(
+      (sum, refund) => sum + Number(refund.order_discount_amount ?? 0),
+      0,
+    );
+    const already_out = refundedOnCancelledLines + discounted;
+    const ceiling_total = grand_total + already_out;
     const paid_total = skip_paid_cap
       ? ceiling_total
       : await this.paidTotal(order, client);
-    const refund_base = Math.min(ceiling_total, paid_total);
-    const max_refundable = refund_base - already_refunded;
+    // Un cobro devuelto que el cliente ya volvió a pagar no gasta lo que se puede devolver.
+    const charged_again = skip_paid_cap
+      ? 0
+      : chargedAgainAmount(order, { grand_total, paid_total, already_out });
+    const refund_base = Math.min(ceiling_total, paid_total - charged_again);
+    const max_refundable = refund_base - (already_refunded - charged_again);
     const subtotal_amount = Number(order.subtotal_amount) || 0;
     const discount_amount = Number(order.discount_amount) || 0;
     const discount_ratio =
@@ -615,22 +635,35 @@ export class RefundCalculationService {
         // unidad × cantidad, que puede quedar debajo de `trunc(base × tarifa)`
         // (orden 31171: 2.083,59 cobrado contra 2.083,61 recalculado), y la
         // devolución total pasaba lo cobrado. Sólo baja, nunca sube.
-        if (ratesUsable) {
+        // QUI-1397 — un descuento por dinero devuelto sale solo de las unidades que
+        // quedaban: con impuesto o sin él, lo que falta por devolver de la línea se
+        // reparte entre ellas, sin volver a contar las que ya volvieron.
+        if (ratesUsable || discounted > 0) {
+          const charged = projected.base.plus(projected.tax_total);
+          const prior_refunded =
+            coverageLedger.get(orderItem.id)?.refunded_amount ??
+            new Prisma.Decimal(0);
+          let charged_share: number | null = null;
+          if (after < orderItem.quantity) {
+            charged_share = share(charged.toNumber(), after);
+            if (discounted > 0) {
+              const left = charged
+                .minus(prior_refunded)
+                .times(after - before)
+                .dividedBy(orderItem.quantity - before);
+              charged_share = Math.max(
+                charged_share,
+                prior_refunded.plus(left).toDecimalPlaces(2).toNumber(),
+              );
+            }
+          }
           const capped = capSliceToCharged({
             net_amount,
             tax_amount,
-            rates,
-            charged: projected.base.plus(projected.tax_total),
-            prior_refunded:
-              coverageLedger.get(orderItem.id)?.refunded_amount ??
-              new Prisma.Decimal(0),
-            charged_share:
-              after >= orderItem.quantity
-                ? null
-                : share(
-                    projected.base.plus(projected.tax_total).toNumber(),
-                    after,
-                  ),
+            rates: ratesUsable ? rates : null,
+            charged,
+            prior_refunded,
+            charged_share,
           });
           net_amount = capped.net_amount;
           tax_amount = capped.tax_amount;

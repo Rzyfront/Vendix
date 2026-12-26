@@ -1516,6 +1516,15 @@ describe('order-action-policy — un cobro devuelto sin quitar productos se vuel
     expect(getUnpaidBalanceForFinish(sale({ state, remaining_balance: 0 }))).toBe(30);
   });
 
+  it('QUI-1397: lo que quedó como descuento no se cobra', () => {
+    const discounted = sale({
+      state: 'finished', grand_total: 70, remaining_balance: 0,
+      refunds: [{ ...returned(30), order_effect: 'discount', order_discount_amount: 30 }],
+    });
+    expect(getUnpaidBalanceForFinish(discounted)).toBe(0);
+    expect(canPay(discounted).enabled).toBe(false);
+  });
+
   it('en proceso, sin despacho: se cobra al entregar', () => {
     expect(canCollectViaShip(sale({ state: 'processing' }) as Parameters<typeof canCollectViaShip>[0])).toEqual({ enabled: true });
   });

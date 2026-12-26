@@ -26,6 +26,9 @@ export type OrderEventType =
   | 'payment_receipt_replaced'
   | 'refund_created'
   | 'refund_resolved'
+  /** QUI-1397: una devolución de dinero sin producto quedó como descuento. `amount` =
+   * lo que bajó el total. Payload: `refund_id`, `reason`, `later` (se marcó después). */
+  | 'refund_discounted'
   /** Saldo de la orden reducido sin pago (QUI-1127: entrega parcial en ruta
    * recaudando solo lo entregado). `amount` = valor descontado. Payload:
    * `reason`, `from_remaining_balance`, `to_remaining_balance`,

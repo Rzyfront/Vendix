@@ -1134,6 +1134,8 @@ export class OrdersBulkService {
           select: {
             state: true,
             amount: true,
+            order_effect: true,
+            order_discount_amount: true,
             refund_items: { select: { refund_amount: true } },
           },
         },

@@ -300,6 +300,16 @@ describe('executeApplyOrderCoupon & ApplyOrderCouponDto', () => {
     });
   });
 
+  it('QUI-1397: con dinero devuelto que quedó como descuento, el cupón no se cambia', async () => {
+    for (const coupon_code of ['DESC10', null]) {
+      prisma.orders.findFirst.mockResolvedValue(baseOrder({ state: 'pending_payment', refunds: [{ id: 900 }] }));
+      await expect(executeApplyOrderCoupon(deps, ORDER_ID, { coupon_code })).rejects.toMatchObject({
+        errorCode: ErrorCodes.ORD_EDIT_NOT_ALLOWED_001.code,
+      });
+    }
+    expect(prisma.orders.update).not.toHaveBeenCalled();
+  });
+
   describe('draft orders (quota deferred to payment)', () => {
     it('applies 10% coupon on draft, recalculates base discount/VAT/total, without burning quota', async () => {
       prisma.orders.findFirst.mockResolvedValue(baseOrder({ state: 'draft' }));

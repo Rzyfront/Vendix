@@ -28,6 +28,11 @@ export const ORDER_ROUTE_RETURNS = {
           },
           select: { amount: true, withheld_amount: true, gateway_response: true },
         },
+        // Sin confirmar todavía no cambia el pedido: ni sube la deuda ni baja el total.
+        refunds: {
+          where: { state: 'completed', order_effect: { not: null } },
+          select: { amount: true, order_effect: true, refund_items: { select: { id: true } } },
+        },
       },
     },
     dispatch_route_stops: {
@@ -80,6 +85,7 @@ export interface OrderRouteReturns {
         withheld_amount?: Prisma.Decimal | number | null;
         gateway_response?: unknown;
       }>;
+      refunds?: ReadonlyArray<MoneyBack>;
     } | null;
     dispatch_route_stops?: ReadonlyArray<{
       settled_at?: Date | null;
@@ -94,6 +100,13 @@ export interface OrderRouteReturns {
   }> | null;
 }
 
+/** Un reembolso, con lo que se eligió si fue dinero sin producto (QUI-1397). */
+export interface MoneyBack {
+  amount: unknown;
+  order_effect?: string | null;
+  refund_items: ReadonlyArray<unknown>;
+}
+
 interface OrderLineRef {
   id?: number;
   product_id?: number | null;
@@ -101,6 +114,15 @@ interface OrderLineRef {
 }
 
 const cents = (value: unknown): number => Math.round(Number(value ?? 0) * 100);
+
+/** Dinero devuelto sin producto por el que alguien eligió (QUI-1397): ya no paga la venta. */
+export function chosenMoneyBack(refunds: readonly MoneyBack[]): number {
+  return (
+    refunds
+      .filter((refund) => refund.order_effect && refund.refund_items.length === 0)
+      .reduce((sum, refund) => sum + cents(refund.amount), 0) / 100
+  );
+}
 
 const partialStops = (order: OrderRouteReturns) =>
   (order.dispatch_notes ?? []).flatMap((note) => note.dispatch_route_stops ?? []);
@@ -144,7 +166,7 @@ function paidReturns(order: OrderRouteReturns) {
   const received = (sale.payments ?? []).reduce(
     (sum, payment) =>
       sum + cents(settledPaymentAmount(payment)) - cents(creditUnappliedAmount(payment)),
-    0,
+    -cents(chosenMoneyBack(sale.refunds ?? [])),
   );
   let excess = received - (cents(sale.grand_total) - cents(undeliveredValue(order)));
   const settled = (stop: (typeof stops)[number]) => stop.settled_at?.getTime() ?? 0;

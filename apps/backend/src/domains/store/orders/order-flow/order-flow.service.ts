@@ -278,6 +278,7 @@ import {
 } from '../../payments/utils/credit-payment-legs.util';
 import {
   assertWithinCreditBalance,
+  givenBackCents,
   syncOrderBalanceFromPayments,
   withCreditReceivable,
 } from '../../payments/utils/order-balance-sync.util';
@@ -5241,15 +5242,23 @@ export class OrderFlowService {
         (row) => isHeld(row) && (row.payment_id == null || !voidedIds.includes(row.payment_id)),
       ),
     );
-    const looseCents = order.payments
-      .filter(
-        (payment) =>
-          ['captured', 'partially_refunded', 'refunded'].includes(payment.state) &&
-          !mirrored.has(payment.id),
-      )
-      .reduce((sum, payment) => sum + creditMoneyCents(payment), 0);
+    const loose = order.payments.filter(
+      (payment) =>
+        ['captured', 'partially_refunded', 'refunded'].includes(payment.state) &&
+        !mirrored.has(payment.id),
+    );
+    const looseCents = loose.reduce((sum, payment) => sum + creditMoneyCents(payment), 0);
+    // QUI-1397 — lo devuelto que el cliente volvió a deber ya no está abonado, y su
+    // fila en Cuentas por cobrar conserva el abono completo.
+    const counted = new Set([
+      ...loose.map((payment) => payment.id),
+      ...rows.filter((row) => isHeld(row)).map((row) => row.payment_id),
+    ]);
+    const givenBack = order.payments
+      .filter((payment) => counted.has(payment.id) && !voidedIds.includes(payment.id))
+      .reduce((sum, payment) => sum + givenBackCents(payment), 0);
     return {
-      total: new Prisma.Decimal(fromCents(mirroredCents + looseCents)),
+      total: new Prisma.Decimal(fromCents(mirroredCents + looseCents - givenBack)),
       receivableOnly: new Prisma.Decimal(
         fromCents(sumRows(rows.filter((row) => row.payment_id == null && isHeld(row)))),
       ),
@@ -5394,6 +5403,7 @@ export class OrderFlowService {
             subtotal_refund: true,
             tax_refund: true,
             shipping_refund: true,
+            order_effect: true,
             refund_items: { select: { id: true } },
           },
           orderBy: { id: 'asc' },
@@ -8072,7 +8082,7 @@ export class OrderFlowService {
     // se persistió al crear/cobrar la orden (`checkout.service.ts:1653`,
     // el carril POS), así que sumarla no requiere adivinar unidad.
     if (!skipTotalsRecalc) {
-      await this.recalcOrderTotalsAfterItemCancelInTx(tx, order, orderId);
+      await this.recalcOrderTotalsAfterItemCancelInTx(tx, order, orderId, [orderItemId]);
     }
     return effects;
   }
@@ -8715,13 +8725,49 @@ export class OrderFlowService {
    * F-082: suma `order_item_taxes.tax_amount` (fiable por línea), conserva
    * envío/propina/descuento y aplica clamp a 0. D.4 (F-001): la propina
    * porcentual se re-deriva sobre la base viva; la fija se respeta.
+   *
+   * QUI-1397: `cancelledItemIds` = líneas que acaban de salir completas.
    */
   private async recalcOrderTotalsAfterItemCancelInTx(
     tx: Prisma.TransactionClient,
     order: any,
     orderId: number,
+    cancelledItemIds: number[] = [],
   ): Promise<void> {
-    await this.recalcOrderTotalsFromActiveLinesInTx(tx, order, orderId);
+    const discountOverride = await this.discountWithoutCancelledLinesInTx(
+      tx, order, orderId, cancelledItemIds,
+    );
+    await this.recalcOrderTotalsFromActiveLinesInTx(
+      tx, order, orderId, discountOverride != null ? { discountOverride } : undefined,
+    );
+  }
+
+  /**
+   * QUI-1397 — con dinero devuelto como descuento, cada línea guarda su parte en
+   * `discount_amount` (`forgiveReturnedMoney`). La línea cancelada se lleva la suya:
+   * dejarla en el encabezado cobraría de menos por las que quedan. `null` = sin cambio.
+   */
+  private async discountWithoutCancelledLinesInTx(
+    tx: Prisma.TransactionClient,
+    order: any,
+    orderId: number,
+    cancelledItemIds: number[],
+  ): Promise<number | null> {
+    if (cancelledItemIds.length === 0) return null;
+    const refunds = await this.completedRefundsOf(tx, { id: orderId, payments: order?.payments });
+    if (!refunds.some((refund) => Number(refund.order_discount_amount ?? 0) > 0)) return null;
+    const [header, lines] = await Promise.all([
+      tx.orders.findFirst({ where: { id: orderId }, select: { discount_amount: true } }),
+      tx.order_items.findMany({
+        where: { id: { in: cancelledItemIds }, order_id: orderId },
+        select: { discount_amount: true },
+      }),
+    ]);
+    const next = lines.reduce(
+      (left, line) => left.minus(line.discount_amount ?? 0),
+      new Prisma.Decimal(header?.discount_amount ?? 0),
+    );
+    return Prisma.Decimal.max(0, next).toDecimalPlaces(2).toNumber();
   }
 
   /**
@@ -9306,7 +9352,7 @@ export class OrderFlowService {
 
       // Recálculo excluyendo cancelados (`cancelled_at IS NULL`) — mismo
       // patrón F-082 del seam (conserva envío/propina/descuento, clamp 0).
-      await this.recalcOrderTotalsAfterItemCancelInTx(tx, order, orderId);
+      await this.recalcOrderTotalsAfterItemCancelInTx(tx, order, orderId, [orderItemId]);
       // Presupuesto explícito (convención del repo): el default de 5 s vencía
       // en hora pico, cuando la reversa de un plato con receta tarda 7-11 s.
     }, { timeout: 20_000, maxWait: 5_000 });
@@ -11577,6 +11623,8 @@ export class OrderFlowService {
         subtotal_refund: true,
         shipping_refund: true,
         tax_refund: true,
+        order_effect: true,
+        order_discount_amount: true,
         refund_items: {
           select: { order_item_id: true, quantity: true, refund_amount: true, tax_amount: true },
         },

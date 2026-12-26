@@ -18,6 +18,7 @@ import {
   pendingCreditOnlineCents,
   toCents,
 } from '../payments/utils/credit-payment-legs.util';
+import { givenBackCents } from '../payments/utils/order-balance-sync.util';
 import { ArQueryDto } from './dto/ar-query.dto';
 import { RegisterArPaymentInput } from './dto/register-ar-payment.dto';
 import { arCustomerSelect, projectArCustomer } from './utils/ar-customer.projection';
@@ -104,8 +105,10 @@ export class AccountsReceivableService {
       this.prisma.accounts_receivable.count({ where }),
     ]);
 
+    const given_back = await this.givenBack(raw_data.flatMap((r) => r.ar_payments ?? []));
     const data = raw_data.map((r) => ({
       ...r,
+      ar_payments: r.ar_payments?.map(given_back),
       customer: projectArCustomer(r.customer),
     }));
 
@@ -154,10 +157,36 @@ export class AccountsReceivableService {
       });
     }
 
+    const given_back = await this.givenBack(ar.ar_payments ?? []);
     return {
       ...ar,
+      ar_payments: ar.ar_payments?.map(given_back),
       order_installments,
       customer: projectArCustomer(ar.customer),
+    };
+  }
+
+  /**
+   * QUI-1397 — cuánto de cada abono se devolvió sin que volviera el producto. Sin ese
+   * dato, la lista de abonos no suma lo pagado de la cuenta.
+   */
+  private async givenBack(abonos: ReadonlyArray<{ payment_id: number | null }>) {
+    const ids = [...new Set(abonos.flatMap((row) => row.payment_id ?? []))];
+    const payments = ids.length
+      ? await this.prisma.payments.findMany({
+          where: { id: { in: ids } },
+          select: { id: true, gateway_response: true },
+        })
+      : [];
+    const left = new Map<number, number>(
+      payments.map((row: { id: number; gateway_response: unknown }) => [row.id, givenBackCents(row)]),
+    );
+    return <T extends { payment_id: number | null; amount: unknown }>(abono: T) => {
+      const pending = left.get(abono.payment_id ?? 0) ?? 0;
+      const cents = Math.min(pending, toCents(abono.amount));
+      if (cents <= 0) return abono;
+      left.set(abono.payment_id!, pending - cents);
+      return { ...abono, given_back_amount: fromCents(cents) };
     };
   }
 

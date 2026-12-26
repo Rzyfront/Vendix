@@ -38,6 +38,9 @@ import {
   CreateRefundRequest,
   RefundCalculationResult,
   RefundRecord,
+  MoneyRefundOptions,
+  MoneyRefundPreview,
+  CreateMoneyRefundRequest,
   RefundTicketResponse,
   RefundCoverageResult,
   FastTrackOrderDto,
@@ -903,6 +906,63 @@ export class StoreOrdersService {
         console.error('Error creating refund:', error);
         return throwError(() => this.buildApiError(error));
       }),
+    );
+  }
+
+  // ── QUI-1397 — devolver dinero sin que vuelva el producto ──
+
+  getMoneyRefundOptions(orderId: string): Observable<MoneyRefundOptions> {
+    return this.unwrap(
+      this.http.get<any>(`${this.apiUrl}/store/orders/${orderId}/flow/refund/money`),
+    );
+  }
+
+  previewMoneyRefund(
+    orderId: string,
+    dto: { amount: number; payment_id: number },
+  ): Observable<MoneyRefundPreview> {
+    return this.unwrap(
+      this.http.post<any>(`${this.apiUrl}/store/orders/${orderId}/flow/refund/money/preview`, dto),
+    );
+  }
+
+  /**
+   * `pending`: la pasarela todavía no confirma. `left_owed`: el descuento ya no cabía.
+   * `wallet_credited: false`: el saldo no entró a la billetera. `cash_movement` en
+   * `pending`: la salida todavía no está en la caja.
+   */
+  refundMoney(
+    orderId: string,
+    dto: CreateMoneyRefundRequest,
+  ): Observable<{
+    pending?: boolean;
+    left_owed?: boolean;
+    message?: string | null;
+    wallet_credited?: boolean;
+    cash_movement?: { status: string };
+  }> {
+    return this.unwrap(
+      this.http.post<any>(`${this.apiUrl}/store/orders/${orderId}/flow/refund/money`, dto),
+    );
+  }
+
+  markRefundAsDiscount(
+    orderId: string,
+    refundId: number,
+    reason: string,
+  ): Observable<{ refund_id: number; discount: number; accounting_review?: boolean }> {
+    return this.unwrap(
+      this.http.patch<any>(
+        `${this.apiUrl}/store/orders/${orderId}/flow/refunds/${refundId}/discount`,
+        { reason },
+      ),
+    );
+  }
+
+  private unwrap<T>(request: Observable<any>): Observable<T> {
+    return request.pipe(
+      map((r) => (r.data || r) as T),
+      catchError((error) => throwError(() => this.buildApiError(error))),
     );
   }
 

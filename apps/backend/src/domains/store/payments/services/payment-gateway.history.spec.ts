@@ -43,6 +43,7 @@ describe('PaymentGatewayService.refundPayment — refund_resolved', () => {
         // La reserva; lo que responde la pasarela se guarda con updateMany.
         create: jest.fn().mockResolvedValue({ id: REFUND_ID, reason: 'cliente' }),
         findFirst: jest.fn().mockResolvedValue({ gateway_response: null }),
+        findUnique: jest.fn().mockResolvedValue({ order_effect: null }),
         findMany: jest.fn().mockResolvedValue([]),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
@@ -120,6 +121,19 @@ describe('PaymentGatewayService.refundPayment — refund_resolved', () => {
       initial_state: state,
       payout_channel: 'gateway',
     },
+  });
+
+  it.each(['owed', 'discount'])('QUI-1397: refund_created dice la opción elegida (%s), como en efectivo', async (order_effect) => {
+    const { prisma, orderHistory, service } = build(refunds_state_enum.processing);
+    const order = await prisma.orders.findUnique();
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order, refunds: [{ ...order.refunds[0], order_effect }],
+    });
+    await service.refundPayment('tx-1', 15000, 'cliente');
+    const expected = refundCreated(refunds_state_enum.processing);
+    expect(orderHistory.record.mock.calls[0][1]).toEqual({
+      ...expected, payload: { ...expected.payload, order_effect },
+    });
   });
 
   it('reembolso processing (pasarela pending): registra refund_created, sin refund_resolved ni transición', async () => {

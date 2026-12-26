@@ -6,6 +6,7 @@ src/common/services/operating-scope-migration.postgres.integration.spec.ts
 src/domains/auth/strategies/jwt.strategy.postgres.integration.spec.ts
 src/domains/ecommerce/catalog/catalog-copy.postgres.integration.spec.ts
 src/domains/platform-crm/platform-crm-links.postgres.integration.spec.ts
+src/domains/store/analytics/services/cash-profit-returned-money.postgres.integration.spec.ts
 src/domains/store/attendance/attendance.postgres.integration.spec.ts
 src/domains/store/cash-registers/close-notice/close-notice-sweep.postgres.integration.spec.ts
 src/domains/store/cash-registers/sessions/voided-payment-reversals.postgres.integration.spec.ts

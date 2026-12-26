@@ -82,6 +82,14 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
         findMany: jest.fn().mockResolvedValue(REPRO_MOVEMENTS),
         create: jest.fn().mockResolvedValue({}),
       },
+      users: {
+        findMany: jest.fn(async ({ where }: any) =>
+          [
+            { id: USER_ID, first_name: 'Luz', last_name: 'Gil' },
+            { id: 9, first_name: 'Ana', last_name: 'Paz' },
+          ].filter((u) => where.id.in.includes(u.id)),
+        ),
+      },
       stores: {
         findUnique: jest
           .fn()
@@ -1790,8 +1798,6 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
         opened_by: USER_ID,
         closed_by: null,
         register: null,
-        opened_by_user: null,
-        closed_by_user: null,
       });
       prismaMock.cash_register_movements.findMany.mockResolvedValue([
         { id: 1, type: 'sale', amount: 110000, payment_method: 'cash', order_id: ORDER_A, session_id: SESSION_ID, created_at: new Date('2026-09-28T14:00:00Z') },
@@ -1876,6 +1882,37 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
       expect(report.returns).toMatchObject({ refunds_total: 56700, refunds_tax: 4200 });
     });
 
+    it('QUI-1397: net no resta otra vez lo devuelto que quedó como descuento', async () => {
+      // El total de ORDER_A ya bajó 2.700; ORDER_B devolvió 5.000 que el cliente debe.
+      prismaMock.refunds.findMany.mockResolvedValue([
+        { id: 9, amount: 2700, tax_refund: 0, refund_method: 'cash', order_discount_amount: 2700, refund_items: [] },
+        { id: 10, amount: 5000, tax_refund: 0, refund_method: 'cash', order_discount_amount: 0, refund_items: [] },
+      ]);
+
+      const report = await service.getCloseReport(SESSION_ID);
+
+      expect(report.net.net_sales).toBe(164000 - 5000 - 1000);
+      expect(report.returns).toMatchObject({ refunds_total: 7700 });
+    });
+
+    it('QUI-1397: lo que el cliente quedó debiendo no baja la venta neta; en un pedido cancelado, sí', async () => {
+      const owed = (id: number, order_id: number, amount: number) => ({
+        id, order_id, amount, tax_refund: 0, refund_method: 'cash', order_effect: 'owed', order_discount_amount: 0, refund_items: [],
+      });
+      const others = [{ id: 77, state: 'cancelled' }, { id: 78, state: 'finished' }];
+      prismaMock.orders.findMany.mockImplementation(async (args: any) =>
+        args?.where?.remaining_balance ? [] : args?.where?.id?.in?.includes(77) ? others : rows.orders);
+      prismaMock.refunds.findMany.mockResolvedValue([
+        owed(9, ORDER_A, 20000), owed(10, 77, 3000), owed(11, 78, 4000),
+      ]);
+
+      const report = await service.getCloseReport(SESSION_ID);
+
+      expect(report.net.net_sales).toBe(164000 - 3000 - 1000);
+      // El dinero que salió se sigue informando completo.
+      expect(report.returns).toMatchObject({ refunds_total: 27000 });
+    });
+
     it('pending_collection cuenta órdenes shipped/delivered con saldo', async () => {
       const report = await service.getCloseReport(SESSION_ID);
 
@@ -1904,8 +1941,6 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
         opened_by: USER_ID,
         closed_by: USER_ID,
         register: null,
-        opened_by_user: null,
-        closed_by_user: null,
       });
 
       const report = await service.getCloseReport(SESSION_ID);
@@ -1928,14 +1963,12 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
       opened_by: USER_ID,
       closed_by: null,
       register: null,
-      opened_by_user: null,
-      closed_by_user: null,
     };
     const movs = [
       { id: 1, type: 'sale', amount: 100000, payment_method: 'cash', order_id: 1, session_id: SESSION_ID, created_at: T(14) },
       { id: 2, type: 'sale', amount: 60000, payment_method: 'card', order_id: 2, session_id: SESSION_ID, created_at: T(14) },
       { id: 3, type: 'sale', amount: 40000, payment_method: 'bank_transfer', order_id: 3, session_id: SESSION_ID, created_at: T(15) },
-      { id: 4, type: 'refund', amount: 5000, payment_method: 'cash', reference: 'refund:9', order_id: 1, notes: null, created_at: T(16), user: { first_name: 'Ana', last_name: 'Paz' } },
+      { id: 4, type: 'refund', amount: 5000, payment_method: 'cash', reference: 'refund:9', order_id: 1, notes: null, created_at: T(16), user_id: 9 },
       { id: 5, type: 'refund', amount: 60000, payment_method: 'card', reference: 'payment_cancelled', order_id: 2, created_at: T(17) },
       { id: 6, type: 'cash_out', amount: 7000, payment_method: 'cash', reference: 'Cancelación orden #X', notes: 'Devolución de efectivo por cancelación de la orden #X', order_id: 3, created_at: T(18) },
       { id: 7, type: 'cash_out', amount: 3000, payment_method: 'cash', reference: null, notes: 'Compra hielo', created_at: T(19) },
@@ -2000,6 +2033,8 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
         [7, 'withdrawal', 'cash', 3000],
       ]);
       expect(outflows[0]).toMatchObject({ reason: 'Producto dañado', user_name: 'Ana Paz', order_number: 'ORD-1' });
+      // Quien abrió y quien movió dinero salen de una sola lectura.
+      expect(prismaMock.users.findMany).toHaveBeenCalledTimes(1);
       expect(outflows[3].reason).toBe('Compra hielo');
     });
 
@@ -2064,7 +2099,7 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
     it('inflows lista los cash_in con reference/notes ordenados', async () => {
       wire(base, [ord(1, 100000)]);
       prismaMock.cash_register_movements.findMany.mockResolvedValue([
-        { id: 21, type: 'cash_in', amount: 500, payment_method: 'cash', reference: 'Cambio', notes: 'Billetes', created_at: T(22), user: { first_name: 'Ana', last_name: 'Paz' } },
+        { id: 21, type: 'cash_in', amount: 500, payment_method: 'cash', reference: 'Cambio', notes: 'Billetes', created_at: T(22), user_id: 9 },
         ...movs,
         { id: 20, type: 'cash_in', amount: 300.456, payment_method: 'cash', reference: 'refund:3', notes: null, created_at: T(20) },
       ]);
@@ -2113,6 +2148,27 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
       const r = await service.getCloseReport(SESSION_ID);
       expect(r.integrity.sales_match).toBe(false);
       expect(r.integrity.notes.join(' ')).toContain('ORD-1');
+    });
+
+    it('QUI-1397: lo devuelto como descuento ya salió del total: sin aviso de exceso', async () => {
+      wire(base, [{ ...ord(1, 80000), refunds: [{ order_discount_amount: 20000 }] }]);
+      prismaMock.cash_register_movements.findMany.mockResolvedValue([
+        { id: 40, type: 'sale', amount: 100000, payment_method: 'cash', order_id: 1, session_id: SESSION_ID, created_at: T(14) },
+      ]);
+      const r = await service.getCloseReport(SESSION_ID);
+      expect(r.integrity).toEqual({ sales_match: true, notes: [] });
+    });
+
+    it('QUI-1397: lo que el cliente quedó debiendo sale como saldo pendiente, y deja de salir si lo vuelve a pagar', async () => {
+      const sale = { id: 40, type: 'sale', amount: 100000, payment_method: 'cash', order_id: 1, session_id: SESSION_ID, created_at: T(14) };
+      wire(base, [{ ...ord(1, 100000), refunds: [{ amount: 20000, order_effect: 'owed', order_discount_amount: 0 }] }]);
+      prismaMock.cash_register_movements.findMany.mockResolvedValue([sale]);
+      const owing = await service.getCloseReport(SESSION_ID);
+      expect(owing.integrity.sales_match).toBe(false);
+      expect(owing.integrity.notes).toEqual([expect.stringContaining('cobrado 80000 de 100000')]);
+
+      prismaMock.cash_register_movements.findMany.mockResolvedValue([sale, { ...sale, id: 41, amount: 20000, created_at: T(15) }]);
+      expect((await service.getCloseReport(SESSION_ID)).integrity).toEqual({ sales_match: true, notes: [] });
     });
 
     it('un cobro anulado no cuenta como pagado: sin aviso de exceso, ni al volver a cobrar', async () => {

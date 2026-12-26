@@ -51,6 +51,7 @@ const AMOUNT_EPSILON = 0.05;
 type AcceptedSalesInvoice = {
   id: number;
   invoice_number: string | null;
+  created_at?: Date | null;
   invoice_items: Array<{
     id: number;
     product_id: number | null;
@@ -106,6 +107,8 @@ type FiscalCredit = {
 type PendingRefund = {
   refund_id: number;
   uncovered_order_item_ids: number[];
+  /** QUI-1397 — dinero devuelto que quedó como descuento: no tiene productos. */
+  as_discount?: true;
 };
 
 export interface RefundCoverageLineNote {
@@ -240,6 +243,8 @@ export class RefundCoverageService {
           created_at: true,
           gateway_response: true,
           shipping_refund: true,
+          order_discount_amount: true,
+          order_effect_at: true,
           refund_items: {
             select: {
               id: true,
@@ -353,7 +358,7 @@ export class RefundCoverageService {
       { refunded_qty: 0, refunded_amount: 0, nc_covered_qty: 0, nc_covered_amount: 0 },
     );
 
-    const uncovered = fe ? await this.resolvePendingRefunds(refunds, fiscal) : [];
+    const uncovered = fe ? await this.resolvePendingRefunds(refunds, fiscal, fe.created_at) : [];
     // QUI-1383: the note of a partial delivery covers the refund of its units
     // also while it is a draft, when it does not discount from the invoice yet.
     const pending: PendingRefund[] = [];
@@ -390,6 +395,7 @@ export class RefundCoverageService {
       select: {
         id: true,
         invoice_number: true,
+        created_at: true,
         invoice_items: {
           select: {
             id: true,
@@ -592,6 +598,8 @@ export class RefundCoverageService {
    * - Una NC manual que dice qué reembolsos incluye (QUI-1370) cubre primero a
    *   esos y nunca a los que son otra devolución. Mientras no acredite
    *   (borrador), los que incluye no se vuelven a pedir.
+   * - Dinero devuelto como descuento (QUI-1397): no dice productos, así que lo cubre
+   *   el crédito libre por valor. Si la factura salió después, ya lo trae descontado.
    * - Sin saldo legible (`fiscal` nulo) no hay crédito libre conocido: solo
    *   cuentan las NC ligadas vivas.
    */
@@ -601,6 +609,8 @@ export class RefundCoverageService {
       state: string;
       gateway_response?: unknown;
       shipping_refund: Prisma.Decimal | null;
+      order_discount_amount?: Prisma.Decimal | null;
+      order_effect_at?: Date | null;
       refund_items: Array<{
         id: number;
         order_item_id: number;
@@ -608,6 +618,7 @@ export class RefundCoverageService {
       }>;
     }>,
     fiscal: FiscalCredit | null,
+    invoiced_at?: Date | null,
   ): Promise<PendingRefund[]> {
     if (fiscal?.fully_credited) return [];
     const suggestible = refunds.filter(
@@ -725,6 +736,27 @@ export class RefundCoverageService {
         });
       }
     }
+    // Al final: cada producto devuelto toma primero su crédito.
+    for (const refund of suggestible) {
+      let left = Number(refund.order_discount_amount ?? 0);
+      if (left <= 0 || linked_ids.has(refund.id)) continue;
+      if (invoiced_at && refund.order_effect_at && refund.order_effect_at < invoiced_at) continue;
+      const { included, unasked } = poolsOf(refund.id);
+      for (const lines of [
+        ...included.map((note) => note.by_line),
+        pool,
+        ...unasked.map((note) => note.by_line),
+      ]) {
+        for (const free of lines.values()) {
+          const take = Math.min(Math.max(free.amount, 0), left);
+          free.amount -= take;
+          left -= take;
+        }
+      }
+      if (left > AMOUNT_EPSILON) {
+        pending.push({ refund_id: refund.id, uncovered_order_item_ids: [], as_discount: true });
+      }
+    }
     return pending;
   }
 
@@ -752,7 +784,9 @@ export class RefundCoverageService {
       invoice_number: fe.invoice_number,
       message:
         `La orden tiene factura electrónica aceptada (${invoice_label}) ${detail}. ` +
-        `Emite la NC por lo reembolsado: el sistema deriva las líneas del reembolso, tú revisas y confirmas.`,
+        (pending.every((p) => p.as_discount)
+          ? 'Emite la nota crédito por el valor que quedó como descuento.'
+          : `Emite la NC por lo reembolsado: el sistema deriva las líneas del reembolso, tú revisas y confirmas.`),
       suggested_refund_ids: pending.map((p) => p.refund_id),
       uncovered_order_item_ids: uncovered_ids,
     };

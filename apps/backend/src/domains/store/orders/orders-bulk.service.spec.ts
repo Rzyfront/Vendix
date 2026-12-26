@@ -848,6 +848,9 @@ describe('OrdersBulkService', () => {
       expect(args.include.refunds.select).toEqual({
         state: true,
         amount: true,
+        // QUI-1397: lo que quedó como descuento ya no está en el total.
+        order_effect: true,
+        order_discount_amount: true,
         refund_items: { select: { refund_amount: true } },
       });
 

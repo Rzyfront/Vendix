@@ -112,6 +112,7 @@ model users {
   refresh_tokens             refresh_tokens[]
   refunds                    refunds[]
   refundsResolvedBy          refunds[]                    @relation("refunds_resolved_by")
+  refundsOrderEffectBy       refunds[]                    @relation("refunds_order_effect_by")
   dispatch_return_resolutions dispatch_return_resolutions[] @relation("dispatch_return_resolutions_decided_by")
   reviews                    reviews[]
   order_reviews              order_reviews[]            @relation("order_reviews_customer")
@@ -4469,6 +4470,15 @@ model refunds {
   resolution_notes      String?            @db.Text
   /// B03 — sesión de caja donde salió el efectivo del reembolso (NULL = legacy o sin efectivo).
   cash_session_id       Int?
+  /// QUI-1397 — dinero devuelto sin producto: `owed` = el pedido lo sigue debiendo,
+  /// `discount` = bajó el valor del pedido. NULL = nadie eligió: queda debiendo.
+  order_effect            String?   @db.VarChar(10)
+  /// Lo que esta devolución bajó del total del pedido, con impuesto. Ya no se debe
+  /// ni se resta otra vez de las ventas.
+  order_discount_amount   Decimal?  @db.Decimal(12, 2)
+  order_effect_reason     String?
+  order_effect_by_user_id Int?
+  order_effect_at         DateTime? @db.Timestamp(6)
   refund_items          refund_items[]
   /// CP-REFUND-FLOW-REDESIGN paso 7 — NCs vinculadas a este refund
   /// (`invoices.refund_id`). Back-relation, sin columna propia.
@@ -4480,6 +4490,7 @@ model refunds {
   users                 users?             @relation(fields: [processed_by_user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   resolvedByUser        users?             @relation("refunds_resolved_by", fields: [resolved_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   cash_session          cash_register_sessions? @relation(fields: [cash_session_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  orderEffectByUser     users?             @relation("refunds_order_effect_by", fields: [order_effect_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
 
   @@index([order_id])
   @@index([cash_session_id])

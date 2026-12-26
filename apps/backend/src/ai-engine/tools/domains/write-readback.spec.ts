@@ -144,6 +144,7 @@ const CASES: Case[] = [
         paymentsService: {
           getPaymentStatus: jest.fn().mockResolvedValue(PAID),
           getRefundChannel: jest.fn().mockResolvedValue({ payment_row_id: 9 }),
+          getRefundOrderEffects: jest.fn().mockResolvedValue(null),
           getSavedRefund: read,
           refundPayment: jest.fn().mockResolvedValue({ data: { status: 'succeeded' } }),
         },

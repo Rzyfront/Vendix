@@ -74,6 +74,7 @@ import {
 import {
   REFUND_ITEMS_NET_SELECT,
   refundedOnCancelledLines,
+  staysOwed,
 } from '../../orders/shared/refund-cancelled-lines.util';
 
 /** Dinero en céntimos enteros: evita acumular floats. */
@@ -1390,25 +1391,38 @@ export class SessionsService {
   async getCloseReport(session_id: number): Promise<CashSessionCloseReport> {
     const session = await this.prisma.cash_register_sessions.findFirst({
       where: { id: session_id },
-      include: {
-        register: { select: { id: true, name: true, code: true } },
-        opened_by_user: {
-          select: { id: true, first_name: true, last_name: true },
-        },
-        closed_by_user: {
-          select: { id: true, first_name: true, last_name: true },
-        },
-      },
+      include: { register: { select: { id: true, name: true, code: true } } },
     });
     if (!session) {
       throw new NotFoundException('Sesión de caja no encontrada');
     }
     await this.assertCloseReportAvailable(session.status);
 
-    const movements = await this.prisma.cash_register_movements.findMany({
+    const movement_rows = await this.prisma.cash_register_movements.findMany({
       where: { session_id },
-      include: { user: { select: { first_name: true, last_name: true } } },
     });
+    // Quien abrió, quien cerró y quien hizo cada movimiento: una sola lectura.
+    const people = await this.prisma.users.findMany({
+      where: {
+        id: {
+          in: [
+            ...new Set<number>(
+              [
+                session.opened_by,
+                session.closed_by,
+                ...movement_rows.map((m) => m.user_id),
+              ].filter((id): id is number => id != null),
+            ),
+          ],
+        },
+      },
+      select: { id: true, first_name: true, last_name: true },
+    });
+    const person_by_id = new Map(people.map((u) => [u.id, u]));
+    const movements = movement_rows.map((m) => ({
+      ...m,
+      user: person_by_id.get(m.user_id) ?? null,
+    }));
     const summary = this.computeCashSummary(session, movements);
     const snap: any =
       session.status === 'closed' && session.summary ? session.summary : {};
@@ -1464,9 +1478,12 @@ export class SessionsService {
         where: cashSessionRefundsWhere(session, linkedRefundIds(movements)),
         select: {
           id: true,
+          order_id: true,
           amount: true,
           tax_refund: true,
           refund_method: true,
+          order_effect: true,
+          order_discount_amount: true,
           refund_items: REFUND_ITEMS_NET_SELECT,
         },
       }),
@@ -1586,6 +1603,18 @@ export class SessionsService {
             coupon_code: true,
             order_number: true,
             state: true,
+            refunds: {
+              where: {
+                state: 'completed',
+                OR: [{ order_discount_amount: { gt: 0 } }, { order_effect: 'owed' }],
+              },
+              select: {
+                amount: true,
+                withholding_reversed: true,
+                order_effect: true,
+                order_discount_amount: true,
+              },
+            },
           },
         })
       : [];
@@ -1718,10 +1747,32 @@ export class SessionsService {
       refunds_total += Number(rf.amount);
       refunds_tax += Number((rf as any).tax_refund ?? 0);
     }
-    // Lo devuelto de líneas canceladas ya salió del total de la orden.
-    const already_out = refundedOnCancelledLines(refunds_rows as any[]);
-    const refunds_to_net = refunds_total - already_out.amount.toNumber();
-    const refunds_tax_to_net = refunds_tax - already_out.tax.toNumber();
+    // QUI-1397 — lo que el cliente quedó debiendo no baja la venta: es saldo por cobrar.
+    const state_by_order = new Map<number, string>(orders.map((o) => [o.id, o.state]));
+    const owed_elsewhere = [
+      ...new Set(
+        refunds_rows
+          .filter((rf) => rf.order_effect === 'owed' && !state_by_order.has(rf.order_id))
+          .map((rf) => rf.order_id),
+      ),
+    ];
+    if (owed_elsewhere.length) {
+      const others = await this.prisma.orders.findMany({
+        where: { id: { in: owed_elsewhere } },
+        select: { id: true, state: true },
+      });
+      for (const o of others) state_by_order.set(o.id, o.state);
+    }
+    const off_sale = refunds_rows.filter(
+      (rf) => !staysOwed(rf, state_by_order.get(rf.order_id)),
+    );
+    // Lo devuelto de líneas canceladas o como descuento ya salió del total de la orden.
+    const already_out = refundedOnCancelledLines(off_sale as any[]);
+    const refunds_to_net =
+      off_sale.reduce((sum, rf) => sum + Number(rf.amount), 0) - already_out.amount.toNumber();
+    const refunds_tax_to_net =
+      off_sale.reduce((sum, rf) => sum + Number(rf.tax_refund ?? 0), 0) -
+      already_out.tax.toNumber();
 
     const closed = session.status === 'closed';
     // Sesión cerrada: el reporte reproduce la decisión y el saldo congelados al
@@ -1802,7 +1853,17 @@ export class SessionsService {
         );
       }
       // Un cobro anulado ya no paga la orden (ni su propina).
-      const paid_c = all_c - (voided_by_order.get(o.id) ?? 0);
+      // Lo devuelto sin producto tampoco (QUI-1397): como descuento ya salió del total y,
+      // si el cliente lo sigue debiendo, falta por cobrar.
+      const returned_c = (o.refunds ?? []).reduce(
+        (sum: number, row: any) =>
+          sum +
+          (staysOwed(row, o.state)
+            ? toCents(row.amount) - toCents(row.withholding_reversed)
+            : toCents(row.order_discount_amount)),
+        0,
+      );
+      const paid_c = all_c - (voided_by_order.get(o.id) ?? 0) - returned_c;
       if (paid_c < total_c) {
         sales_match = false;
         integrity_notes.push(
@@ -1828,8 +1889,8 @@ export class SessionsService {
               code: session.register.code ?? null,
             }
           : null,
-        opened_by: fullName(session.opened_by_user),
-        closed_by: fullName(session.closed_by_user),
+        opened_by: fullName(person_by_id.get(session.opened_by)),
+        closed_by: fullName(person_by_id.get(session.closed_by ?? 0)),
         opened_at: session.opened_at.toISOString(),
         closed_at: session.closed_at ? session.closed_at.toISOString() : null,
         closing_notes: session.closing_notes ?? null,
