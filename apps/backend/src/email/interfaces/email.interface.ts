@@ -178,6 +178,11 @@ export interface EmailConfig {
   sesConfigurationSet?: string;
 }
 
+/** What `EmailService.getConfig()` reports: how emails go out. */
+export interface EmailConfigSummary extends Omit<EmailConfig, 'smtp'> {
+  smtp?: Pick<NonNullable<EmailConfig['smtp']>, 'host' | 'port' | 'secure'>;
+}
+
 export interface EmailAttachment {
   filename: string;
   content: Buffer;

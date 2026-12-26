@@ -190,8 +190,6 @@ const R = {
     'Superficie de plataforma: solo super_admin (QUI-771, QUI-600-ext). Es permiso de sistema; organization/roles no deja asignarlo a un rol de organización (ORG_PERM_001).',
   SUPERADMIN_NO_ROW:
     'Sin fila en el seed: el endpoint es de plataforma y solo lo alcanza super_admin por el bypass del guard. Nadie más puede recibirlo hasta que exista la fila (Para decidir: crear la fila o cambiar el decorador a un permiso sembrado).',
-  TEST_CONTROLLER:
-    'Controlador de pruebas (src/test/test.controller.ts), no es superficie de producto.',
   PLATFORM_CRM:
     'Vendix Platform: solo super_admin y el rol «Comercial Vendix» de la org plataforma (platform-crm-role.seed.ts); no es rol base.',
   SUPPLIER_WRITES_ORG_ADMIN:
@@ -739,5 +737,4 @@ export const NOT_IN_SEED_ALLOWLIST: Record<string, AllowlistEntry> = {
   'superadmin:read': { since: SNAPSHOT, reason: R.SUPERADMIN_NO_ROW },
   'superadmin:subscriptions': { since: SNAPSHOT, reason: R.SUPERADMIN_NO_ROW },
   'superadmin:write': { since: SNAPSHOT, reason: R.SUPERADMIN_NO_ROW },
-  'users.read': { since: SNAPSHOT, reason: R.TEST_CONTROLLER },
 };

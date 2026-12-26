@@ -15,7 +15,6 @@ import { PrismaModule } from './prisma/prisma.module';
 import { WorkflowAuditModule } from './domains/store/workflows/audit/workflow-audit.module';
 import { WorkflowAuditInterceptor } from './domains/store/workflows/audit/workflow-audit.interceptor';
 import { UsersModule } from './domains/organization/users/users.module';
-import { TestModule } from './test/test.module';
 import { DomainsModule } from './domains/domains.module';
 import { ApiV1Module } from './domains/api-v1/api-v1.module';
 import { StorageModule } from './storage.module';
@@ -163,7 +162,6 @@ function resolveThrottleSetting(
     // Flujos P7.2: WorkflowAuditInterceptor (global) writes through it.
     WorkflowAuditModule,
     UsersModule,
-    TestModule,
     DomainsModule,
     ApiV1Module,
     PublicDomainsModule,
