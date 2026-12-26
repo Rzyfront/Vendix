@@ -39,6 +39,14 @@ import {
 } from '../../../services/revert.api';
 import { ImportRunStore } from '../../../state/import-run.store';
 
+/** What «Listo» counts after an undo, in records. */
+export interface ImportRevertFigures {
+  reverted: number;
+  stays: number;
+  waiting: number;
+  settled: number;
+}
+
 const EVERYTHING: ImportRevertRequest = { scope: 'all' };
 /** The longest wait of a browser timer; the window is of 7 days. */
 const MAX_TIMER_MS = 2_147_483_647;
@@ -98,6 +106,9 @@ const DOCUMENT_ROUTES: Readonly<Record<ImportRevertDocuments['kind'], { route: s
             }
             @if (canDownload()) {
               <app-import-revert-download [publicId]="run.public_id" [number]="run.number" />
+              @if (tally()?.failed; as failed) {
+                <p class="text-text-secondary" data-testid="download-without">{{ copy.blockedFileWithout(failed) }}</p>
+              }
             }
             @for (group of documents(); track group.kind) {
               <p class="flex flex-wrap items-center gap-x-2 gap-y-1 text-text-secondary" data-testid="revert-document">
@@ -165,6 +176,8 @@ export class ApplyRevertComponent {
   readonly last = signal<ImportRevertView | null>(null);
   /** What is left after an undo, as the server sees it now. */
   readonly left = signal<ImportRevertPreview | null>(null);
+  /** `left` was asked for and has not come yet. */
+  private readonly reading = signal(false);
   private readonly attempt = signal(0);
   /** Changes when the window ends, also with the screen left open. */
   private readonly clock = signal(0);
@@ -211,19 +224,26 @@ export class ApplyRevertComponent {
 
   /**
    * The figures of «Listo», the ones of the summary; `null` when nobody can
-   * say them in records. `stays` does not have the ones that still wait for an
-   * approval: approved meanwhile or out of time, they are just still there.
+   * say them in records. `stays` is what the file of the blocked has: neither
+   * the ones that still wait for an approval nor, in time, the ones that no
+   * longer do (`settled`: approved meanwhile, or sold). Out of time they just stay.
    */
-  readonly figures = computed<{ reverted: number; stays: number; waiting: number } | null>(() => {
+  readonly figures = computed<ImportRevertFigures | null>(() => {
     const view = this.view();
     const tally = this.tally();
     if (tally) {
       const left = this.left();
-      const waiting = this.inTime() && (!left || left.approval) ? tally.approval : 0;
-      return { reverted: tally.reverted.count, stays: tally.blocked + tally.approval - waiting, waiting };
+      const held = this.inTime() ? tally.approval : 0;
+      const waiting = !left || left.approval ? held : 0;
+      return {
+        reverted: tally.reverted.count,
+        stays: tally.blocked + tally.approval - held,
+        waiting,
+        settled: held - waiting,
+      };
     }
     if (!view || !importCountersAreRecords(view)) return null;
-    return { reverted: view.counters.reverted, stays: view.counters.blocked, waiting: 0 };
+    return { reverted: view.counters.reverted, stays: view.counters.blocked, waiting: 0, settled: 0 };
   });
 
   readonly summary = computed(() => {
@@ -235,7 +255,7 @@ export class ApplyRevertComponent {
       return view.status === 'partially_reverted' ? this.copy.revertedPart : this.copy.revertedNone;
     }
     const tally = this.tally();
-    const { stays, waiting } = figures;
+    const { stays, waiting, settled } = figures;
     const failed = tally ? tally.failed : this.left()?.retryable?.failed || this.last()?.counts.failed || 0;
     return [
       figures.reverted === 0
@@ -245,6 +265,7 @@ export class ApplyRevertComponent {
           : this.copy.reverted(figures.reverted),
       ...(stays > 0 ? [this.copy.resultBlocked(stays)] : []),
       ...(waiting > 0 ? [this.copy.resultApproval(waiting)] : []),
+      ...(settled > 0 ? [this.copy.resultSettled(settled)] : []),
       ...(failed > 0 || view.status === 'partially_reverted' ? [this.copy.resultFailed(failed)] : []),
       ...(tally && tally.gone > 0 ? [this.copy.resultGone(tally.gone)] : []),
     ].join(' · ');
@@ -260,10 +281,10 @@ export class ApplyRevertComponent {
 
   readonly actions = computed<{ label: string; retry: ImportRevertRetry | null }[]>(() => {
     const left = this.left();
-    // Nothing of what stayed can be undone now.
-    if (left?.to_revert === 0) return [];
+    // Nothing of what stayed can be undone now, or it is not known yet.
+    if (left?.to_revert === 0 || this.reading()) return [];
     if (this.view()?.status !== 'partially_reverted') return [{ label: this.copy.action, retry: null }];
-    // Still being read, or it could not be: the dialog says what is left.
+    // It could not be read: the dialog says what is left.
     if (!left) return [{ label: this.copy.rest, retry: null }];
     const { blocked, failed } = left.retryable ?? { blocked: 0, failed: 0 };
     return [
@@ -274,7 +295,7 @@ export class ApplyRevertComponent {
   });
   /** The deadline matters while something can still be undone, now or once approved. */
   readonly showUntil = computed(
-    () => this.canUndo() && (this.actions().length > 0 || (this.figures()?.waiting ?? 0) > 0),
+    () => this.canUndo() && !this.reading() && (this.actions().length > 0 || (this.figures()?.waiting ?? 0) > 0),
   );
 
   /** The file has what the last undo left blocked, also out of time. */
@@ -313,6 +334,7 @@ export class ApplyRevertComponent {
       untracked(() => {
         this.last.set(null);
         this.left.set(null);
+        this.reading.set(false);
       });
       if (!IMPORT_ENABLED_SCOPE.undo || view.confirm_mode === 'save_only') return;
       const latest = this.api.latest(id).subscribe({
@@ -323,9 +345,13 @@ export class ApplyRevertComponent {
       onCleanup(() => latest.unsubscribe());
       const touched = view.status === 'partially_reverted' || view.counters.blocked > 0;
       if (!touched || !untracked(this.canUndo)) return;
+      this.reading.set(true);
       const left = this.api.preview(id, EVERYTHING).subscribe({
-        next: (preview) => this.left.set(preview),
-        error: () => undefined,
+        next: (preview) => {
+          this.left.set(preview);
+          this.reading.set(false);
+        },
+        error: () => this.reading.set(false),
       });
       onCleanup(() => left.unsubscribe());
     });

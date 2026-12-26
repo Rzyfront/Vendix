@@ -762,6 +762,33 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       await preview(blocked14);
     });
 
+    it('los que ya no esperan aprobación no se suman a los bloqueados: el resumen dice los mismos que trae el archivo', async () => {
+      await open(undone());
+      const rows = [{ ...so_far[0], blocked: 10, approval: 4 }];
+      await latest(status({ so_far: rows }));
+      await preview({ ...blocked14, to_revert: 4, retryable: { blocked: 4, failed: 0 }, so_far: rows });
+      expect(part('revert-summary')).toContain('10 bloqueados · 4 ya no esperan aprobación');
+      expect(stats()[1]).toContain('Bloqueados10');
+      expect(stats()[2]).toContain('Ya no esperan aprobación4');
+      expect(button('Descargar bloqueados')).toBeDefined();
+      expect(button('Reintentar los bloqueados')).toBeDefined();
+    });
+
+    it('mientras se calcula qué queda no hay plazo ni botón; si no se pudo calcular, «lo que queda»', async () => {
+      await open(undone());
+      await latest(status({ so_far: [{ ...so_far[0], failed: 2 }] }));
+      expect(part('revert-summary')).toContain('14 bloqueados · 2 fallidos');
+      expect(part('undo-until')).toBe('');
+      expect(button('Deshacer lo que queda')).toBeUndefined();
+      // The file has the blocked ones only, and says so.
+      expect(part('download-without')).toBe('El archivo no incluye los 2 fallidos, que siguen en tu tienda');
+      http.expectOne(`${RUN}/revert/preview`).flush(null, { status: 500, statusText: 'Error' });
+      await settle(2);
+      fixture.detectChanges();
+      expect(button('Deshacer lo que queda')).toBeDefined();
+      expect(part('undo-until')).toContain('Puedes deshacer hasta el');
+    });
+
     it('un deshacer que se detuvo sin cambiar nada lo dice con su motivo y deja intentar de nuevo', async () => {
       await open(loaded());
       await latest(status({ status: 'failed', stop: 'lock_wait_exhausted', unrecognised: 2 }));

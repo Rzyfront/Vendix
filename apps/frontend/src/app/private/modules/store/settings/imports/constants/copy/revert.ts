@@ -83,6 +83,8 @@ export const IMPORT_REVERT_COPY = {
   blockedRest: (n: number): string => `y ${importThousands(n)} más`,
   blockedDownload: 'Descargar bloqueados',
   blockedFile: (n: number): string => `importacion-${n}-bloqueados.xlsx`,
+  blockedFileWithout: (n: number): string =>
+    `El archivo no incluye ${n === 1 ? 'el fallido, que sigue' : `los ${importThousands(n)} fallidos, que siguen`} en tu tienda`,
   blockedDownloadError: 'No pudimos descargar los bloqueados; intenta de nuevo',
 
   // Approval
@@ -117,6 +119,8 @@ export const IMPORT_REVERT_COPY = {
   revertedNone: 'No se deshizo ningún registro',
   resultBlocked: (n: number): string => plural(n, 'bloqueado', 'bloqueados'),
   resultApproval: (n: number): string => plural(n, 'espera aprobación', 'esperan aprobación'),
+  /** Approved or sold since: the list and the buttons say what can be done. */
+  resultSettled: (n: number): string => plural(n, 'ya no espera aprobación', 'ya no esperan aprobación'),
   resultGone: (n: number): string => plural(n, 'ya no existía', 'ya no existían'),
   resultFailed: (n: number): string => plural(n, 'fallido', 'fallidos'),
   retryBlocked: 'Reintentar los bloqueados',
@@ -142,6 +146,7 @@ export const IMPORT_REVERT_COPY = {
     blockedHint: 'siguen en tu tienda',
     waiting: 'Esperan aprobación',
     waitingHint: 'siguen en tu tienda',
+    settled: 'Ya no esperan aprobación',
   },
   /** Why it ended before finishing (`ImportRevertStop`). */
   stops: {
