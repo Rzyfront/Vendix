@@ -1139,6 +1139,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         // store or user with a saved panel sees it until someone turns it off;
         // the permission keeps it away from who cannot import nor read imports.
         label: 'Importación inteligente',
+        orderKey: 'settings_imports',
         icon: 'circle',
         route: '/admin/settings/imports/new',
         panelUiKey: 'settings_imports',
