@@ -25,7 +25,7 @@ Un módulo del panel puede poner **una** opción debajo de «Mi perfil» con `Us
 
 - No tiene inputs — toda la info viene de `GlobalFacade.userContext$` y `AuthFacade`
 - Muestra el nombre completo generado de `first_name + last_name`, email, iniciales y rol
-- Badge "nuevos modulos" aparece cuando `authFacade.hasNewModules$` es true; el contador va en «Mi perfil» (se activan en la sección Apariencia)
+- Badge "nuevos modulos" aparece cuando `authFacade.hasNewModules$` es true; el contador va en «Mi perfil». El aviso dice dónde se activan (Configuración › Equipo y acceso › Usuarios › Gestionar › Módulos) solo a quien puede abrir esa pantalla; a los demás, y fuera del panel de la tienda, solo cuántos hay
 - Refresca `default_panel_ui` desde la API al abrir para detectar modulos nuevos
 - Menu de opciones con `condition` dinamico (solo muestra "Pantalla completa" o "Salir de pantalla completa" segun estado)
 - Cambio de entorno via `EnvironmentSwitchService.performEnvironmentSwitch('ORG_ADMIN'|'STORE_ADMIN', slug?)`

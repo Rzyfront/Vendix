@@ -8,7 +8,7 @@ import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import { GlobalFacade } from '../../../core/store/global.facade';
 import { PanelHistoryService } from '../../services/panel-history.service';
 import { UserUiService } from '../../services/user-ui.service';
-import { DialogService } from '../dialog/dialog.service';
+import { DialogService, UNSAVED_CHANGES_DIALOG } from '../dialog/dialog.service';
 import { MyProfilePageComponent } from './my-profile-page.component';
 import { MY_PROFILE_ROUTE } from './my-profile.routes';
 
@@ -221,7 +221,7 @@ describe('QUI-1394 · vista «Mi perfil»', () => {
     const host = await open('/admin/mi-perfil/datos');
     unsaved = true;
     await router.navigateByUrl('/admin/mi-perfil/seguridad');
-    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(confirm).toHaveBeenCalledOnceWith(jasmine.anything(), UNSAVED_CHANGES_DIALOG);
     expect(router.url).toBe('/admin/mi-perfil/datos');
 
     host.querySelector<HTMLButtonElement>('[data-testid="my-profile-logout"]')!.click();

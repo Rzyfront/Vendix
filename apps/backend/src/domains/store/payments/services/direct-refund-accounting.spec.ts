@@ -450,6 +450,30 @@ function build(sold: Sale = SIMPLE) {
         });
       }
     },
+    /**
+     * Se factura con saldo pendiente: los pagos `before` asentaron su parte de la venta
+     * (99, 100…), la factura asienta solo lo que falta y los `after` la recaudan.
+     */
+    async chargeAroundInvoice(before: number[], after: number[]): Promise<void> {
+      await this.chargeIn(...before);
+      const rest = (cents(total) - before.reduce((acc, amount) => acc + cents(amount), 0)) / 100;
+      const sale = await resolvePaymentReceivedSaleFields(prisma, { order_id: ORDER, payment_id: 0, amount: rest });
+      const typed = (type: string) =>
+        (sale.tax_breakdown ?? []).filter((r) => r.tax_type === type).reduce((acc, r) => acc + cents(r.tax_amount), 0) / 100;
+      this.invoice(false);
+      list('invoices')[0].accounting_status = 'posted';
+      post({
+        source_type: 'invoice.validated', source_id: list('invoices')[0].id, description: 'Factura',
+        lines: [
+          { account_code: '130505', description: 'Accounts Receivable', debit_amount: rest, credit_amount: 0 },
+          { account_code: '413505', description: 'Ingreso', debit_amount: 0, credit_amount: (cents(sale.subtotal_amount) - cents(sale.discount_amount)) / 100 },
+          { account_code: '240802', description: 'IVA', debit_amount: 0, credit_amount: typed('iva') },
+          { account_code: '243605', description: 'INC', debit_amount: 0, credit_amount: typed('inc') },
+          { account_code: '414505', description: 'Flete', debit_amount: 0, credit_amount: sale.shipping_amount ?? 0 },
+        ].filter((line) => line.debit_amount || line.credit_amount),
+      });
+      for (const [index, amount] of after.entries()) await this.pay(amount, 99 + before.length + index);
+    },
     /** Devolución de un producto desde la orden, en efectivo, con su asiento (`engine`: el real). */
     returnItem: async (index: number, state = 'partially_refunded', engine = false) => {
       const item = sold.items[index];
@@ -707,6 +731,127 @@ describe('QUI-1397 — devolución directa de un pago en línea', () => {
     });
   });
 
+  describe.each([['sin factura', false], ['con factura', true]])('pendiente y cerrada a mano (%s)', (_n, invoiced) => {
+    const start = async (charged: number[], unbooked?: number) => {
+      const h = build();
+      if (invoiced) h.invoice();
+      await h.chargeIn(...charged);
+      if (unbooked) {
+        h.rows('payments').push({
+          ...h.rows('payments')[0], id: 101, amount: unbooked, transaction_id: 'tx-101',
+          gateway_response: { reconciliation_required: true, reconciliation_reason: 'table_overpaid' },
+        });
+      }
+      return h;
+    };
+    const byHand = async (h: Harness, payment_id: number, channel?: RefundPayoutChannel) => {
+      h.answer.status = 'pending';
+      await h.directOf(payment_id);
+      h.answer.status = 'succeeded';
+      const closed = await h.resolve('completed', h.rows('refunds').at(-1)!.id, channel);
+      expect(closed).not.toBeInstanceOf(Error);
+    };
+    const state = (h: Harness) => h.rows('orders')[0].state;
+    const payments = (h: Harness) => Object.fromEntries(h.rows('payments').map((row) => [row.id, row.state]));
+
+    it.each([
+      ['119.000', 'el asentado', 119000, 99, 101, 0],
+      ['119.000', 'el que sobra', 119000, 101, 99, 0],
+      ['20.000', 'el asentado', 20000, 99, 101, 99000],
+      ['20.000', 'el que sobra', 20000, 101, 99, 0],
+    ])('otro pago de %s: devolver %s conserva la venta, igual que si la pasarela confirma', async (_o, _w, extra, first, second, owed) => {
+      const h = await start([119000], extra);
+      const confirmed = await start([119000], extra);
+      const once = h.balance();
+      await byHand(h, first);
+      await confirmed.directOf(first);
+      expect(state(h)).toBe('finished');
+      expect(h.balance()).toEqual(confirmed.balance());
+      expect(h.balance('refund.completed').banco ?? 0).toBe(owed ? -owed : 0);
+      if (!owed) expect(h.balance()).toEqual(once);
+      expect(reported(h)).toBe(0);
+      expect(h.events('refund.completed')[0].is_full_refund).toBe(false);
+      expect(h.events('order.status_changed')).toHaveLength(0);
+      expect(payments(h)).toEqual({ [first]: 'refunded', [second]: 'succeeded' });
+      // El otro pago se puede devolver después y ahí sí se cierra la venta.
+      expect(await h.directOf(second)).toMatchObject({ status: 'succeeded' });
+      expect(state(h)).toBe('refunded');
+      expect(h.balance()).toEqual({});
+      expect(reported(h)).toBe(119000);
+    });
+
+    it.each([[119000], [20000]])('otro pago de %s: devolver los dos a mano cierra la venta en cero', async (extra) => {
+      for (const [first, second] of [[99, 101], [101, 99]]) {
+        const h = await start([119000], extra);
+        await byHand(h, first);
+        await byHand(h, second);
+        expect(state(h)).toBe('refunded');
+        expect(payments(h)).toEqual({ 99: 'refunded', 101: 'refunded' });
+        expect(h.balance()).toEqual({});
+        expect(reported(h)).toBe(119000);
+      }
+    });
+
+    it('devolver, volver a cobrar y devolver otra vez no cierra la orden si queda dinero en la tienda', async () => {
+      const h = await start([59500, 59500]);
+      await h.directOf(100);
+      await h.pay(59500, 101);
+      await byHand(h, 101);
+      expect(state(h)).toBe('finished');
+      expect(payments(h)).toMatchObject({ 99: 'succeeded', 101: 'refunded' });
+      expect(h.balance()).toEqual(
+        invoiced
+          ? { banco: 59500, venta: -100000, iva: -19000, cartera: 59500 }
+          : { banco: 59500, venta: -50000, iva: -9500 },
+      );
+      await byHand(h, 99);
+      expect(state(h)).toBe('refunded');
+      expect(h.balance()).toEqual({});
+    });
+
+    it('entregada por transferencia, el otro pago también conserva la venta', async () => {
+      const h = await start([119000], 119000);
+      const once = h.balance();
+      await byHand(h, 99, RefundPayoutChannel.BANK_TRANSFER);
+      expect(state(h)).toBe('finished');
+      expect(h.balance()).toEqual(once);
+    });
+
+    it('pagada solo en parte: devolver a mano todo lo pagado queda igual que si la pasarela confirma', async () => {
+      const h = await start([100000]);
+      const confirmed = await start([100000]);
+      await byHand(h, 99);
+      await confirmed.directOf(99);
+      expect(state(h)).toBe(state(confirmed));
+      expect(h.balance()).toEqual(confirmed.balance());
+      expect(h.balance().banco).toBeUndefined();
+      expect(reported(h)).toBe(reported(confirmed));
+    });
+
+    it('un solo pago devuelto completo deja la orden «Reembolsada»', async () => {
+      const h = await start([119000]);
+      await byHand(h, 99);
+      expect(state(h)).toBe('refunded');
+      expect(payments(h)).toEqual({ 99: 'refunded' });
+      expect(h.balance()).toEqual({});
+      expect(reported(h)).toBe(119000);
+      expect(h.events('refund.completed')[0].is_full_refund).toBe(true);
+      expect(h.events('order.status_changed')).toHaveLength(1);
+    });
+  });
+
+  it('una venta a crédito con abonos en Cartera no pasa a «Reembolsada» al cerrar a mano la de un pago', async () => {
+    const h = build({ ...SIMPLE, payment_form: '2' });
+    h.creditSale();
+    // 60.000 entraron por Cartera (no son un pago de la orden) y 59.000 en línea.
+    Object.assign(h.rows('payments')[0], { amount: 59000 });
+    h.answer.status = 'pending';
+    await h.direct();
+    await h.resolve('completed');
+    expect(h.rows('refunds')[0].state).toBe('completed');
+    expect(h.rows('orders')[0].state).toBe('finished');
+  });
+
   it('dos devoluciones con sus dos cobros: sigue siendo un solo cobro', async () => {
     for (const invoiced of [false, true]) {
       const h = build(MIXED);
@@ -897,6 +1042,91 @@ describe('QUI-1397 — devolución directa de un pago en línea', () => {
       expect(pending(h)).toEqual([]);
       expect(h.balance()).toEqual({});
     });
+  });
+
+  describe('facturada con saldo pendiente: devolver todo cierra también la cartera reabierta', () => {
+    const settle = async (h: Harness, ids: number[]) => {
+      for (const id of ids) {
+        await h.directOf(id);
+        h.rows('payments').find((row) => row.id === id)!.state = 'refunded';
+      }
+      expect(h.rows('orders')[0].state).toBe('refunded');
+    };
+    const permute = (ids: number[]): number[][] =>
+      ids.length < 2 ? [ids] : ids.flatMap((id) => permute(ids.filter((row) => row !== id)).map((rest) => [id, ...rest]));
+
+    it.each(permute([99, 100]))('dos pagos, uno antes y otro después de la factura: %s y luego %s', async (...ids) => {
+      const h = build();
+      await h.chargeAroundInvoice([59500], [59500]);
+      expect(h.balance()).toEqual({ banco: 119000, venta: -100000, iva: -19000 });
+      await settle(h, ids);
+      expect(h.balance()).toEqual({});
+      expect(reported(h)).toBe(119000);
+    });
+
+    describe.each([['un pago antes', [30000], [40000]], ['dos pagos antes', [30000, 40000], []]])(
+      'tres pagos con IVA, consumo y envío (%s)',
+      (_n, before, after) => {
+        it.each(permute([99, 100, 101]))('orden %s, %s, %s', async (...ids) => {
+          const h = build({ ...MIXED, tip: 0 });
+          await h.chargeAroundInvoice(before, [...after, (cents(h.total) - 7000000) / 100]);
+          await settle(h, ids);
+          expect(h.balance()).toEqual({});
+          expect(reported(h)).toBe(h.total);
+        });
+      },
+    );
+
+    it('si lo reabierto ya se volvió a pagar, no se cierra otra vez', async () => {
+      const h = build();
+      await h.chargeAroundInvoice([59500], [59500]);
+      await h.directOf(100);
+      h.rows('payments')[1].state = 'refunded';
+      await h.pay(59500, 101);
+      await settle(h, [99, 101]);
+      expect(h.balance()).toEqual({});
+    });
+
+    it('si falla el asiento de la primera, la que cierra la venta la espera', async () => {
+      const h = build();
+      await h.chargeAroundInvoice([59500], [59500]);
+      h.ledgerDown(900);
+      await settle(h, [100, 99]);
+      expect(h.entries()).toHaveLength(0);
+      h.ledgerDown(false);
+      await h.delivery.deliver(deliveries(h)[1].id);
+      expect(h.balance()).toEqual({});
+    });
+
+    it.each([
+      ['antes de devolver', 0, [100, 99]], ['entre las dos', 1, [100, 99]], ['al final', 2, [100, 99]],
+      ['antes de devolver', 0, [99, 100]], ['entre las dos', 1, [99, 100]], ['al final', 2, [99, 100]],
+    ])('con nota crédito total %s (orden %#): todo en cero', async (_n, at, ids) => {
+      const h = build();
+      await h.chargeAroundInvoice([59500], [59500]);
+      for (const [index, id] of ids.entries()) {
+        if (index === at) await h.creditNote();
+        await h.directOf(id);
+        h.rows('payments').find((row) => row.id === id)!.state = 'refunded';
+      }
+      if (at === 2) await h.creditNote();
+      expect(h.balance()).toEqual({});
+    });
+
+    // Factura de contado sin cobrar, de la que solo se pagaron 100.000: los 19.000 nunca entraron.
+    it.each([[[100000]], [[20000, 80000]], [[80000, 20000]], [[30000, 30000, 40000]]])(
+      'pagada en parte (%j): la cartera final no depende de cómo se pagó',
+      async (amounts) => {
+        const h = build();
+        await h.chargeAroundInvoice([], amounts);
+        await settle(h, amounts.map((_, index) => 99 + index));
+        const { banco, cartera, venta, iva } = h.balance();
+        expect(banco).toBeUndefined();
+        expect(cartera).toBe(19000);
+        expect(Math.abs(cents(iva) + 303361)).toBeLessThanOrEqual(1);
+        expect(cents(venta) + cents(iva)).toBe(-1900000);
+      },
+    );
   });
 
   /** Lo que restan los reportes: las columnas de todas las devoluciones. */
@@ -1265,10 +1495,21 @@ describe('QUI-1397 — devolución directa de un pago en línea', () => {
     h.rows('payments')[0].state = 'refunded';
     await h.pay(20000);
     await h.directOf(100);
-    expect(h.rows('orders')[0].state).toBe('refunded');
+    // Los 20.000 siguen en la tienda.
+    expect(h.rows('orders')[0].state).toBe('finished');
     await h.directOf(101);
+    expect(h.rows('orders')[0].state).toBe('refunded');
     expect(h.balance()).toEqual({});
     expect(reported(h)).toBe(119000);
+  });
+
+  it('con dinero todavía en un pago devuelto en parte, la orden no pasa a «Reembolsada»', async () => {
+    const h = build({ items: WITH_SHIPPING.items });
+    await h.chargeIn(100000, 19000);
+    await h.returnItem(0);
+    await h.directOf(100);
+    expect(h.rows('orders')[0].state).toBe('finished');
+    expect(h.balance().banco).toBe(40500);
   });
 
   it('si los totales no dicen qué impuesto se devolvió, el asiento queda por revisar', async () => {

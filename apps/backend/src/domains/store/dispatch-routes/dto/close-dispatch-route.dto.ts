@@ -1,7 +1,8 @@
 import { IsInt, IsNumber, Min, IsOptional, IsString, MaxLength } from 'class-validator';
 import { Transform } from 'class-transformer';
+import { RouteSerialsDto } from './route-serials.dto';
 
-export class CloseDispatchRouteDto {
+export class CloseDispatchRouteDto extends RouteSerialsDto {
   @Transform(({ value }) => Number(value))
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)

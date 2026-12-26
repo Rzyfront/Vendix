@@ -101,7 +101,12 @@ import {
   returnsChargeOnly,
   settleReturnedCharge,
 } from '../../../payments/utils/returned-charge-sale.util';
-import { addReturnedChargeToBalance, creditAbonoRefund } from '../../../payments/utils/order-balance-sync.util';
+import {
+  addReturnedChargeToBalance,
+  creditAbonoRefund,
+  isPaymentReturned,
+  moneyLeftInPaymentsCents,
+} from '../../../payments/utils/order-balance-sync.util';
 import {
   applyOrderEffect,
   closesWholeSale,
@@ -5114,10 +5119,9 @@ export class RefundFlowService {
           return null;
         };
         // QUI-1397 — devolución de un cobro sin productos: se lee antes de completarla.
-        const owed =
-          targetState === 'completed' && !returnsEarlierCharge && returnsChargeOnly(refund)
-            ? await readOwedSale(tx, orderId).catch(notSplit)
-            : null;
+        const chargeOnly =
+          targetState === 'completed' && !returnsEarlierCharge && returnsChargeOnly(refund);
+        const owed = chargeOnly ? await readOwedSale(tx, orderId).catch(notSplit) : null;
         const claim = await tx.refunds.updateMany({
           where: {
             id: refundId, order_id: orderId,
@@ -5175,7 +5179,19 @@ export class RefundFlowService {
           if (abono) {
             isFullRefund = false;
             willPromoteOrder = false;
+          } else if (chargeOnly && itemlessOrder && !chosen) {
+            // QUI-1397 — nadie eligió: otro pago puede seguir cubriendo la venta. Se cierra
+            // solo si ya no queda dinero, como cuando la pasarela confirma. Los abonos que un crédito
+            // recibió en Cartera no están en sus pagos: ahí además debe cubrir el total.
+            isFullRefund =
+              moneyLeftInPaymentsCents(itemlessOrder) <= 0 &&
+              (order.payment_form !== '2' || isFullRefund);
+            willPromoteOrder = isFullRefund && REFUNDABLE_STATES.includes(order.state);
           }
+          const returnedPaymentId =
+            chargeOnly && itemlessOrder && isPaymentReturned(itemlessOrder, refund.payment_id)
+              ? refund.payment_id
+              : null;
 
           // Paso 5 — side-effects ordinarios de pago/orden, atómicos con el
           // claim. Idempotentes para refunds atascados (la creación ya los
@@ -5185,6 +5201,7 @@ export class RefundFlowService {
           // marcar un pago ajeno.
           if (isFullRefund) {
             for (const leg of settledLegs) {
+              if (leg.id === returnedPaymentId) continue;
               await tx.payments.update({
                 where: { id: leg.id },
                 data: { state: fullyRefundedLegState(leg), updated_at: new Date() },
@@ -5194,6 +5211,7 @@ export class RefundFlowService {
             const linkedPaymentId = refund.payment_id;
             if (
               linkedPaymentId != null &&
+              linkedPaymentId !== returnedPaymentId &&
               settledLegs.some((leg) => leg.id === linkedPaymentId)
             ) {
               await tx.payments.update({
@@ -5204,6 +5222,13 @@ export class RefundFlowService {
                 },
               });
             }
+          }
+          // Sale entero de la tienda, también el que había quedado por conciliar.
+          if (returnedPaymentId != null) {
+            await tx.payments.update({
+              where: { id: returnedPaymentId },
+              data: { state: 'refunded', updated_at: new Date() },
+            });
           }
           if (willPromoteOrder) {
             await tx.orders.update({

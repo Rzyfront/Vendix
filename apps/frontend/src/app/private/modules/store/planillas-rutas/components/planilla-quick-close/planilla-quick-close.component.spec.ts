@@ -8,6 +8,7 @@ import {
   QuickCloseRow,
   QuickCloseStopDto,
 } from '../../interfaces/planilla.interface';
+import { SerialNumbersService } from '../../../serial-numbers/services/serial-numbers.service';
 import { PlanillasRutasService } from '../../services/planillas-rutas.service';
 import { PlanillaQuickCloseComponent } from './planilla-quick-close.component';
 
@@ -129,6 +130,7 @@ describe('PlanillaQuickCloseComponent (QUI-1376)', () => {
         provideZonelessChangeDetection(),
         { provide: PlanillasRutasService, useValue: service },
         { provide: ToastService, useValue: toast },
+        { provide: SerialNumbersService, useValue: { listAvailable: () => of([]) } },
         {
           provide: CurrencyFormatService,
           useValue: {
@@ -392,6 +394,50 @@ describe('PlanillaQuickCloseComponent (QUI-1376)', () => {
     expect(toast.info).toHaveBeenCalledOnceWith(
       'Esta ruta ya estaba cerrada. Revisa cómo quedó.',
     );
+    expect(closed).toHaveBeenCalledTimes(1);
+  });
+
+  it('si faltan números de serie los pide, sin perder lo elegido, y cierra con ellos', async () => {
+    await open();
+    service.quickClose.and.returnValue(
+      throwError(() => ({
+        status: 400,
+        error: {
+          error_code: 'SERIAL_REQUIRED_001',
+          message: 'Faltan los números de serie',
+          details: {
+            serial_lines: [
+              {
+                dispatch_note_item_id: 10,
+                dispatch_number: 'RM-1',
+                product_id: 5,
+                product_name: 'Cámara',
+                dispatched_quantity: 1,
+              },
+            ],
+          },
+        },
+      })),
+    );
+    const previews = service.previewQuickClose.calls.count();
+    submitBtn().click();
+    await paint();
+    expect(el('notice')).toBeNull();
+    expect(service.previewQuickClose.calls.count()).toBe(previews);
+    const first = service.quickClose.calls.mostRecent().args[1];
+
+    service.quickClose.and.returnValue(of({ already_closed: false, route: {} as any }));
+    const area = document.querySelector('textarea')!;
+    area.value = 'SN-1';
+    area.dispatchEvent(new Event('input'));
+    await paint();
+    Array.from(document.querySelectorAll('button'))
+      .find((b) => b.textContent?.trim() === 'Confirmar')!
+      .click();
+    expect(service.quickClose.calls.mostRecent().args[1]).toEqual({
+      ...first,
+      item_serials: [{ dispatch_note_item_id: 10, serial_numbers: ['SN-1'] }],
+    });
     expect(closed).toHaveBeenCalledTimes(1);
   });
 
