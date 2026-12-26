@@ -447,9 +447,9 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
       expect(navigate).not.toHaveBeenCalled();
     });
 
-    it('una mesa libre ofrece abrirla o cambiar su estado; al abrirla sigue en el plano', () => {
+    it('una mesa libre solo ofrece abrirla; al abrirla sigue en el plano', () => {
       openOn(FLOOR[0]);
-      expect(page.stateActions().map((a) => a.id)).toEqual(['open', 'status']);
+      expect(page.stateActions().map((a) => a.id)).toEqual(['open']);
       page.onStateAction('open');
       expect(page.stateMenu()).toBeNull();
       expect(page.isOpenModalOpen()).toBeTrue();
@@ -475,6 +475,17 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
       expect(reload).toHaveBeenCalledTimes(1);
     });
 
+    it('reservada sin reserva ofrece «Dejar libre»; tocar la mesa sigue permitiendo cambiar su estado', () => {
+      const held: Table = { ...table(8), status: 'reserved', effective_status: 'reserved' };
+      floorTables.set([...FLOOR, held]);
+      openOn(held);
+      expect(page.stateActions().map((a) => a.label)).toEqual(['Dejar libre']);
+      page.onStateAction('release');
+      expect(releaseTable).toHaveBeenCalledOnceWith(8, null);
+      page.onTableClick(held);
+      expect(page.isQuickStatusOpen()).toBeTrue();
+    });
+
     it('si otra persona abrió la mesa con el menú abierto, avisa y no actúa', () => {
       openOn(FLOOR[0]);
       floorTables.set([table(1, 99), ...FLOOR.slice(1)]);
@@ -483,7 +494,10 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
       expect(toast.warning).toHaveBeenCalledTimes(1);
     });
 
-    it('sin permisos ninguna mesa muestra «⋯»', () => {
+    it('«⋯» sale solo donde la persona tiene algo que hacer', () => {
+      // Leer las cuentas sin poder hacer nada en ellas no muestra el botón.
+      expect([...page.actionTableIds()]).toEqual([1]);
+      permissions.update((current) => [...current, 'store:orders:read']);
       expect(page.actionTableIds().size).toBe(4);
       permissions.set([]);
       expect(page.actionTableIds().size).toBe(0);

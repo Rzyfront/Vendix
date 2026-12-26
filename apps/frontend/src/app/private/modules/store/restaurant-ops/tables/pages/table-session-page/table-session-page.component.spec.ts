@@ -1319,6 +1319,18 @@ describe('TableSessionPageComponent waiter delivery', () => {
     }) as any;
     const labels = () => component.secondaryActions().map((a) => a.label);
 
+    it('T138: «Opciones» conserva cliente, estado e historial, y lo apagado con su motivo', () => {
+      settings.set({ restaurant: { enable_table_checkout: true } });
+      component.session.set(session([]));
+      expect(labels()).toEqual([
+        'Cobrar', 'Dividir cuenta', 'Cambiar de mesa', 'Asignar cliente', 'Cambiar estado de mesa',
+        'Historial de estados', 'Cerrar mesa',
+      ]);
+      expect(component.secondaryActions()[0].disabledReason).toBe('La cuenta no tiene productos');
+      component.onSecondaryAction('history');
+      expect(component.isQuickStatusOpen()).toBeTrue();
+    });
+
     beforeEach(() => component.session.set(session([item(1, false)])));
 
     it('without table checkout never offers Dividir cuenta nor Cobrar, and reports the split for the info strip', () => {

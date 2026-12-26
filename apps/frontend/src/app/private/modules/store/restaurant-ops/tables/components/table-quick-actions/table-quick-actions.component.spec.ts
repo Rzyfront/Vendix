@@ -12,8 +12,9 @@ import { LodgingReservationsService } from '../../../../hospitality/reservations
 import { StoreOrdersService } from '../../../../orders/services/store-orders.service';
 import { PosTicketService } from '../../../../pos/services/pos-ticket.service';
 import { KdsSseService, KitchenTicketsService } from '../../../kds/services';
+import type { FirePreview } from '../../../kds/interfaces';
 import { KitchenTicketPrintService } from '../../../kds/services/kitchen-ticket-print.service';
-import type { PaymentPendingView, PayTableSessionResult, Table, TableSession, TableSessionOrderItem } from '../../interfaces';
+import type { PaymentPendingView, PayTableSessionResult, SplitResult, Table, TableSession, TableSessionOrderItem } from '../../interfaces';
 import { AdminTablesSseService } from '../../services/admin-tables-sse.service';
 import { TablesService } from '../../services/tables.service';
 import { TableAccountWindowsComponent } from '../table-account-windows/table-account-windows.component';
@@ -59,6 +60,7 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
   let host: TableQuickActionsComponent;
   let anchor: HTMLButtonElement;
   let api: jasmine.SpyObj<TablesService>;
+  let kitchen: jasmine.SpyObj<KitchenTicketsService>;
   let toast: jasmine.SpyObj<ToastService>;
   let dialog: jasmine.SpyObj<DialogService>;
   let router: { navigate: jasmine.Spy; url: string };
@@ -80,6 +82,7 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
     api.listPendingPayments.and.returnValue(of([]));
     lastEvent = signal<unknown>(null);
     toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'warning', 'info']);
+    kitchen = jasmine.createSpyObj('KitchenTicketsService', ['previewFire', 'fireOrderItems']);
     dialog = jasmine.createSpyObj('DialogService', ['confirm', 'confirmChoice']);
     router = { navigate: jasmine.createSpy('navigate').and.resolveTo(true), url: '/admin/restaurant-ops/tables' };
     finishScreen = jasmine.createSpy('finish');
@@ -96,7 +99,7 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
         { provide: DialogService, useValue: dialog },
         { provide: Router, useValue: router },
         { provide: PanelHistoryService, useValue: { finish: finishScreen } },
-        { provide: KitchenTicketsService, useValue: jasmine.createSpyObj('k', ['previewFire', 'fireOrderItems']) },
+        { provide: KitchenTicketsService, useValue: kitchen },
         { provide: KitchenTicketPrintService, useValue: {} },
         { provide: KdsSseService, useValue: { tickets: signal([]) } },
         { provide: AdminTablesSseService, useValue: { lastEvent, currentSeq: () => 0, accountChangeSeq: () => 0 } },
@@ -121,11 +124,11 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
       .compileComponents();
   });
 
-  async function open(): Promise<void> {
+  async function open(table = TABLE): Promise<void> {
     anchor = document.createElement('button');
     document.body.appendChild(anchor);
     fixture = TestBed.createComponent(TableQuickActionsComponent);
-    fixture.componentRef.setInput('table', TABLE);
+    fixture.componentRef.setInput('table', table);
     fixture.componentRef.setInput('anchor', anchor);
     host = fixture.componentInstance;
     changed = 0;
@@ -144,15 +147,116 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
     TestBed.inject(OverlayContainer).ngOnDestroy();
   });
 
-  it('sale al instante con el resumen y se corrige con la cuenta', async () => {
+  const ids = () => host.actions().map((a) => a.id);
+  const shown = () =>
+    Array.from(document.querySelectorAll<HTMLElement>('[data-testid="table-actions-menu"] [role="menuitem"]'))
+      .map((item) => item.dataset['action']);
+  const withSummary = (account: object, sessionPatch: object = {}): Table => ({
+    ...TABLE,
+    active_session: {
+      ...TABLE.active_session!, ...sessionPatch, account: { ...TABLE.active_session!.account!, ...account },
+    },
+  });
+
+  it('con productos espera la cuenta: no muestra nada que después desaparezca', async () => {
+    const answer = new Subject<TableSession>();
+    const division = new Subject<SplitResult | null>();
+    api.getSession.and.returnValue(answer);
+    api.getFinancialSplit.and.returnValue(division);
+    await open();
+    expect(host.waiting()).toBeTrue();
+    expect(shown()).toEqual([]);
+    expect(document.querySelector('[data-testid="table-actions-loading"]')).not.toBeNull();
+    // Falta la división: con la cuenta sola todavía no se decide.
+    answer.next(PAID);
+    await fixture.whenStable();
+    expect(shown()).toEqual([]);
+    division.next(null);
+    await fixture.whenStable();
+    expect(shown()).toEqual(['transfer', 'customer', 'print', 'view-order', 'close']);
+    expect(changed).toBe(0);
+  });
+
+  it('un aviso en vivo antes de saber la división no adelanta opciones', async () => {
+    const division = new Subject<SplitResult | null>();
+    api.getFinancialSplit.and.returnValue(division);
+    await open();
+    lastEvent.set({ type: 'payment.confirmed', data: { table_session_id: 7 } });
+    await fixture.whenStable();
+    expect(host.session()).not.toBeNull();
+    expect(ids()).toEqual([]);
+  });
+
+  it('cuenta vacía: sale al instante con el resumen y no cambia al llegar la cuenta', async () => {
     const answer = new Subject<TableSession>();
     api.getSession.and.returnValue(answer);
+    const empty = withSummary({ item_count: 0, money: { grand_total: 0, balance_due: 0, payment_state: 'unpaid' } });
+    await open(empty);
+    const before = shown();
+    expect(before).toEqual(['add-items', 'transfer', 'customer', 'view-order', 'close']);
+    answer.next(session({}, { order_items: [], grand_total: '0', balance_due: 0 }));
+    await fixture.whenStable();
+    expect(shown()).toEqual(before);
+  });
+
+  it('con alias o cliente no ofrece opción de cliente', async () => {
+    api.getSession.and.returnValue(of(session({}, { customer_alias: 'Ana' })));
     await open();
-    const pay = () => host.actions().find((a) => a.id === 'pay')!;
-    expect(pay().disabled).toBeFalse();
-    answer.next(PAID);
-    expect(pay()).toEqual(jasmine.objectContaining({ disabled: true, disabledReason: 'La cuenta ya está pagada' }));
-    expect(changed).toBe(0);
+    expect(ids()).not.toContain('customer');
+  });
+
+  it('«Enviar todo a cocina» sale solo con platos por enviar, y los envía todos', async () => {
+    const dish = (id: number) => ({ ...ITEM, id, item_type: 'prepared', delivered_at: null });
+    api.getSession.and.returnValue(of(session({}, { order_items: [dish(1), dish(2), ITEM] })));
+    kitchen.previewFire.and.returnValue(of({ items: [] } as unknown as FirePreview));
+    kitchen.fireOrderItems.and.returnValue(new Subject());
+    await open(withSummary({ item_count: 3, to_fire_count: 2 }));
+    expect(ids()).toContain('fire');
+    host.choose('fire');
+    expect(kitchen.fireOrderItems).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(kitchen.previewFire.calls.mostRecent().args[0])).toContain('"order_item_ids":[1,2]');
+
+    // Preparados que salen de inventario: el plano no cuenta ninguno por enviar.
+    fixture.destroy();
+    anchor.remove();
+    await open(withSummary({ item_count: 3, to_fire_count: 0 }));
+    expect(ids()).not.toContain('fire');
+  });
+
+  it('dividida: «Cobrar cuentas» y «Ver cuentas», sin agregar; ya cobrada conserva «Ver cuentas»', async () => {
+    const split = (payment_state: string) =>
+      ({ split_group_id: 5, accounts: [{ id: 1, role: 'payable', payment_state }] }) as unknown as SplitResult;
+    api.getFinancialSplit.and.returnValue(of(split('unpaid')));
+    await open();
+    expect(host.actions().map((a) => a.label)).toEqual(jasmine.arrayContaining(['Cobrar cuentas', 'Ver cuentas']));
+    expect(ids()).not.toContain('add-items');
+    host.onFinancialSplitLoaded(split('paid'));
+    expect(ids()).toEqual(['split', 'transfer', 'customer', 'print', 'view-order', 'close']);
+  });
+
+  it('si no se puede leer la cuenta al abrir, avisa y cierra el menú', async () => {
+    api.getSession.and.returnValue(throwError(() => new Error('500')));
+    await open();
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(host.menuOpen()).toBeFalse();
+    expect(finished).toBe(1);
+    expect(document.activeElement).toBe(anchor);
+  });
+
+  it('si la mesa ya se cerró al abrir el menú, avisa sin ofrecer nada', async () => {
+    api.getSession.and.returnValue(of(session({ closed_at: '2026-12-24T12:00:00Z' })));
+    await open();
+    expect(toast.warning).toHaveBeenCalledOnceWith('Esta mesa ya se cerró en otro equipo.');
+    expect(shown()).toEqual([]);
+    expect(finished).toBe(1);
+  });
+
+  it('si no le queda ninguna opción, avisa y se cierra', async () => {
+    permissions.set(['store:table_sessions:read', 'store:pos:access']);
+    api.getSession.and.returnValue(of(session({}, { order_items: [] })));
+    await open();
+    expect(toast.warning).toHaveBeenCalledOnceWith('Esta mesa ya no tiene opciones disponibles.');
+    expect([changed, finished]).toEqual([1, 1]);
   });
 
   it('elegir «Cobrar» vuelve a consultar la cuenta y abre el cobro sobre el plano', async () => {

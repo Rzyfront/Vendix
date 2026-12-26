@@ -7,14 +7,11 @@ export interface TableActionsRequest {
   anchor: HTMLElement;
 }
 
-/** Una opción de un menú de mesa. Apagada, siempre dice por qué. */
+/** Una opción de un menú de mesa. */
 export interface TableAction<Id extends string = string> {
   id: Id;
   label: string;
   icon: IconName;
-  disabled?: boolean;
-  /** Motivo visible cuando está deshabilitada. */
-  disabledReason?: string;
   danger?: boolean;
 }
 
@@ -35,9 +32,13 @@ export type TableAccountActionId =
   | 'close';
 
 /** Acciones de una mesa sin cuenta. */
-export type TableStateActionId = 'open' | 'seat' | 'release' | 'status';
+export type TableStateActionId = 'open' | 'seat' | 'release';
 
-export type TableAccountAction = TableAction<TableAccountActionId>;
+/** Una acción de la cuenta. Apagada, siempre dice por qué. */
+export interface TableAccountAction extends TableAction<TableAccountActionId> {
+  disabled?: boolean;
+  disabledReason?: string;
+}
 export type TableStateAction = TableAction<TableStateActionId>;
 
 /** Lo que decide qué se puede hacer con una cuenta abierta. */
@@ -70,7 +71,8 @@ const EMPTY_ACCOUNT_REASON = 'La cuenta no tiene productos';
 /**
  * QUI-1389 — ÚNICA lista de acciones de una cuenta abierta, con sus condiciones.
  * La usan la pantalla de la cuenta, el plano y «Ocupadas»: una regla nueva se
- * escribe aquí y vale en los tres sitios.
+ * escribe aquí y vale en los tres sitios. El menú «⋯» la recorta con
+ * `buildTableMenuActions`.
  */
 export function buildTableAccountActions(state: TableAccountState): TableAccountAction[] {
   const actions: TableAccountAction[] = [];
@@ -99,7 +101,7 @@ export function buildTableAccountActions(state: TableAccountState): TableAccount
     },
     {
       id: 'fire',
-      label: 'Enviar a cocina',
+      label: 'Enviar todo a cocina',
       icon: 'chef-hat',
       disabled: state.pendingFire === 0,
       disabledReason: state.pendingFire === 0 ? 'No hay platos por enviar' : undefined,
@@ -177,24 +179,40 @@ const ACCOUNT_ACTION_PERMISSIONS: Partial<Record<TableAccountActionId, string[]>
   customer: ['store:table_sessions:update'],
   print: ['store:pos:access', 'store:orders:read'],
   'view-order': ['store:orders:read'],
-  'table-status': ['store:tables:update'],
-  // Abre la misma ventana, con el cambio de estado activo.
-  history: ['store:tables:update'],
   close: ['store:table_sessions:update'],
 };
 
-/** Menú rápido: solo lo que la persona puede hacer. Sin leer la cuenta, nada. */
+/** Viven dentro de la cuenta: el estado cambia solo al cobrar, cerrar o limpiar. */
+const ACCOUNT_SCREEN_ONLY: readonly TableAccountActionId[] = ['table-status', 'history'];
+
+/** Para el menú «⋯»: solo lo que la persona puede hacer. Sin leer la cuenta, nada. */
 export function allowedAccountActions(
   actions: TableAccountAction[],
   can: CanAny,
 ): TableAccountAction[] {
   if (!can('store:table_sessions:read')) return [];
   return actions.filter((action) => {
+    if (ACCOUNT_SCREEN_ONLY.includes(action.id)) return false;
     // Enviar consulta antes las recetas: hacen falta los dos.
     if (action.id === 'fire' && !can('store:kitchen_fire:read')) return false;
     const permissions = ACCOUNT_ACTION_PERMISSIONS[action.id];
     return !permissions || can(...permissions);
   });
+}
+
+/**
+ * Menú «⋯» del plano y de «Ocupadas»: de la lista de la cuenta, solo lo que se
+ * puede hacer ahora. Nada apagado ni con motivos.
+ */
+export function buildTableMenuActions(state: TableAccountState, can: CanAny): TableAccountAction[] {
+  // Con todo cancelado tampoco hay qué cobrar ni dividir.
+  const hasItems = state.hasItems && (state.canPrint || state.split);
+  return allowedAccountActions(buildTableAccountActions({ ...state, hasItems }), can).filter(
+    ({ id, disabled }) =>
+      !disabled &&
+      !(id === 'add-items' && state.settled) &&
+      !(id === 'customer' && state.hasCustomer),
+  );
 }
 
 const statusOf = (table: Table): TableStatus => table.effective_status ?? table.status;
@@ -206,7 +224,8 @@ export function hasOpenAccount(table: Table): boolean {
 
 /**
  * Estado provisional con el resumen del plano, mientras llega la cuenta. Lo que
- * el resumen no trae se deja permitido: al elegir se decide con la cuenta real.
+ * el resumen no trae se deja permitido: solo se muestra tal cual cuando
+ * `summaryIsEnough`.
  */
 export function accountStateFromSummary(
   table: Table,
@@ -229,13 +248,24 @@ export function accountStateFromSummary(
   };
 }
 
+/**
+ * ¿Basta el resumen para el menú? No dice si la cuenta está dividida, y de eso
+ * dependen cobrar, agregar y dividir. Solo una cuenta vacía y sin cobrar no deja
+ * dudas; con las demás se espera la cuenta.
+ */
+export function summaryIsEnough(table: Table): boolean {
+  const account = table.active_session?.account;
+  return account?.item_count === 0 && account.money?.payment_state === 'unpaid';
+}
+
 /** Mesas que muestran «⋯»: las que tienen al menos una acción permitida. */
 export function tablesWithActions(tables: Table[], can: CanAny): ReadonlySet<number> {
+  const store = { checkoutEnabled: true, canChargeToRoom: can('store:lodging:folio:charge') };
   return new Set(
     tables
       .filter((table) =>
         hasOpenAccount(table)
-          ? can('store:table_sessions:read')
+          ? buildTableMenuActions(accountStateFromSummary(table, store), can).length > 0
           : buildTableStateActions(table, can).length > 0,
       )
       .map((table) => table.id),
@@ -248,32 +278,20 @@ export function buildTableStateActions(table: Table, can: CanAny): TableStateAct
   const open: TableStateAction[] = can('store:table_sessions:create')
     ? [{ id: 'open', label: 'Abrir mesa', icon: 'door-open' }]
     : [];
-  const status: TableStateAction[] = can('store:tables:update')
-    ? [{ id: 'status', label: 'Cambiar estado', icon: 'table' }]
+  const release: TableStateAction[] = can('store:tables:update')
+    ? [{ id: 'release', label: 'Dejar libre', icon: 'sparkles' }]
     : [];
   switch (statusOf(table)) {
     case 'cleaning':
-      return can('store:tables:update')
-        ? [{ id: 'release', label: 'Dejar libre', icon: 'sparkles' }]
+      return release;
+    case 'reserved':
+      // Sin reserva que sentar se libera, para que no quede trabada.
+      if ((table.pending_bookings?.length ?? 0) === 0) return release;
+      return can('store:reservations:update')
+        ? [{ id: 'seat', label: 'Sentar la reserva', icon: 'user-check' }]
         : [];
-    case 'reserved': {
-      const hasBookings = (table.pending_bookings?.length ?? 0) > 0;
-      const seat: TableStateAction[] = can('store:reservations:update')
-        ? [
-            {
-              id: 'seat',
-              label: 'Sentar la reserva',
-              icon: 'user-check',
-              disabled: !hasBookings,
-              disabledReason: hasBookings ? undefined : 'La mesa no tiene reservas pendientes',
-            },
-          ]
-        : [];
-      // Sin reserva que sentar, tocar la mesa cambia su estado: aquí también.
-      return hasBookings ? seat : [...seat, ...status];
-    }
     default:
       // Libre, u «ocupada» por un QR sin cuenta: se abre igual que al tocarla.
-      return [...open, ...status];
+      return open;
   }
 }
