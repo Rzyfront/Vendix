@@ -899,6 +899,62 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
     expect(await customersOf(a, tag)).toHaveLength(1);
   });
 
+  // ─── Pages of another size (u6-33) ────────────────────────────────────────
+
+  describe('a load that started with pages of 100 goes on with pages of 50', () => {
+    const goods = (n: number, tag = uid()): Data[] =>
+      Array.from({ length: n }, (_, i) => ({ name: `Página ${tag} ${i + 1}`, sku: `G-${tag}-${i + 1}`, base_price: 9_000, cost_price: 4_000, stock_quantity: 5 }));
+    const stockOf = async (rows: Data[]) =>
+      (await productsOf(a, rows)).map((p) => p.stock_levels.reduce((sum: number, s: any) => sum + Number(s.quantity_on_hand), 0));
+    /** Cut as the version with pages of 100 left it: the 100 products written, none with its item. */
+    async function cutPageOf100(rows: Data[]) {
+      const job = await createRun(a, [{ target: 'products', rows }]);
+      const real = ImportApplyRepository.prototype.pageGroups;
+      const old = jest.spyOn(ImportApplyRepository.prototype, 'pageGroups').mockImplementation(function (this: any, ...args: any[]) {
+        return (real as any).apply(this, [...args.slice(0, 5), 100]);
+      });
+      await kill(a, job, 'products', 'writer');
+      old.mockRestore();
+      expect((await markOf(job))[0].missing).toHaveLength(100);
+      expect(await productsOf(a, rows)).toHaveLength(100);
+      expect(await reconcile(a, job)).toBe('partial');
+      return job;
+    }
+
+    it('«Continuar»: 150 products, once each, all with their stock', async () => {
+      const rows = goods(150);
+      const job = await cutPageOf100(rows);
+      const before = (await productsOf(a, rows)).map((p) => p.id);
+      expect(await goOn(a, job)).toBe('completed');
+      expect(await stockOf(rows)).toEqual(rows.map(() => 5));
+      const saved = (await productsOf(a, rows)).map((p) => p.id);
+      expect(saved).toEqual(expect.arrayContaining(before));
+      expect((await itemsOf(job, 'products')).map((i) => i.entity_id).sort()).toEqual([...saved].sort());
+      expect(await db().inventory_adjustments.count({ where: { product_id: { in: saved } } })).toBe(150);
+      expect(await errorsOf(job)).toEqual({});
+      expect(await markOf(job)).toEqual([null]);
+      expect((await runOf(job)).counters).toMatchObject({ created: 150, errors: 0 });
+    });
+
+    it('cut again after the first 50: what is left of the page is recognised as «Deshacer» does', async () => {
+      const rows = goods(100);
+      const job = await cutPageOf100(rows);
+      await db().import_runs.update({ where: { id: job.run_id }, data: { status: 'queued', apply_job_id: JOB } });
+      // Nothing is left for the writer (all of it is adopted): the cut falls on the commit of page 2.
+      await kill(a, job, 'products', 'commit', 2);
+      expect((await markOf(job))[0].missing).toHaveLength(50);
+      expect(await itemsOf(job, 'products')).toHaveLength(50);
+      expect(await reconcile(a, job)).toBe('partial');
+
+      const pages = new PrismaImportRevertInterruptedPages(new ImportApplyRepository(), registry);
+      const seen = await inStore(a, () => db().$transaction((tx: any) => pages.adopt(tx, job, { settle: true, now: new Date() }), { timeout: 60_000 }));
+      expect(seen).toEqual({ adopted: 50, unrecognised: 0, gone: 0 });
+      const saved = (await productsOf(a, rows)).map((p) => p.id);
+      expect((await itemsOf(job, 'products')).map((i) => i.entity_id).sort()).toEqual([...saved].sort());
+      expect((await stockOf(rows)).reduce((sum, n) => sum + n, 0)).toBe(250);
+    });
+  });
+
   // ─── The windows around the page ──────────────────────────────────────────
 
   it('a supplier someone creates between the check and the writer is «Ya existe», not a second one', async () => {
@@ -992,7 +1048,9 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
     expect(await itemsOf(job, 'products')).toHaveLength(12);
     const loaded = await itemsOf(job, 'inventory_adjustments');
     const notices = (await rowsOf(job)).flatMap((r) => ((r.errors as any[]) ?? []).map((e) => e.reason));
-    expect(notices).toEqual(Array.from({ length: 12 - loaded.length }, () => 'stock_busy'));
+    // Nobody held them: what ran out was the time (u6-33).
+    expect(loaded.length).toBeGreaterThan(0);
+    expect(notices).toEqual(Array.from({ length: 12 - loaded.length }, () => 'stock_no_time'));
     expect(notices.length).toBeGreaterThan(0);
   });
 

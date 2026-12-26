@@ -12,6 +12,8 @@ const STOCK_REASON_TEXTS: Readonly<Record<string, string>> = {
   stock_not_tracked: 'El producto no controla inventario.',
   count_excluded: 'Elegiste no cargar los conteos: su inventario no cambió.',
   stock_busy: 'Otra operación estaba usando el producto en ese momento.',
+  stock_no_time: 'No alcanzó el tiempo para cargar su cantidad. Cárgala en Inventario → Ajustes → Carga con plantilla.',
+  [IMPORT_APPLY_INTERRUPTED.code]: 'La carga se interrumpió antes de registrar su cantidad.',
   [IMPORT_OUTCOME_CODES.stockOfExisting]:
     'El producto ya estaba en la tienda: su inventario no cambia. Cárgalo en Inventario → Ajustes → Carga con plantilla.',
 };

@@ -48,4 +48,11 @@ describe('motivos de una fila (u5-04a)', () => {
   it('existencia de un producto que ya estaba: dice dónde se carga su cantidad', () => {
     expect(importStockReasonText('stock_of_existing')).toContain('Inventario → Ajustes');
   });
+
+  it('sin inventario: la falta de tiempo, el corte y el producto ocupado dicen cada uno lo suyo (u6-33)', () => {
+    expect(importStockReasonText('stock_no_time')).toMatch(/^No alcanzó el tiempo para cargar su cantidad\..*Inventario → Ajustes/);
+    expect(importStockReasonText('IMPORT_ROW_INTERRUPTED')).toBe('La carga se interrumpió antes de registrar su cantidad.');
+    // Lo guardado antes de u6-33 se lee igual.
+    expect(importStockReasonText('stock_busy')).toBe('Otra operación estaba usando el producto en ese momento.');
+  });
 });
