@@ -222,6 +222,47 @@ describe('OrderDetailsPageComponent — venta a crédito cancelada', () => {
     expect(page.remainingBalance()).toBe(11900);
   });
 
+  describe('«Total a pagar» de un crédito con devoluciones', () => {
+    const sale = (over: Record<string, unknown> = {}) =>
+      credit({
+        grand_total: 100000, total_with_interest: 100000, total_paid: 40000, remaining_balance: 60000,
+        order_installments: [installment(1, 'pending', { remaining_balance: 30000 }), installment(2, 'pending', { remaining_balance: 30000 })],
+        ...over,
+      });
+    const back = (over: Record<string, unknown>) => ({
+      id: 1, state: 'completed', amount: 20000, order_effect: 'discount', order_discount_amount: 20000, refund_items: [], ...over,
+    });
+
+    it('como descuento: total 80.000, pagado 20.000, pendiente 60.000 y 25 %', async () => {
+      const { page, summary } = await render(sale({ grand_total: 80000, total_paid: 20000 }), [back({})]);
+      expect([page.creditTotal(), page.totalPaid(), page.remainingBalance()]).toEqual([80000, 20000, 60000]);
+      expect(page.paymentProgress()).toBe(25);
+      expect(summary).toMatch(/Total a pagar\D*80[.,]000/);
+    });
+
+    it('sin interés guardado aparte, el descuento no se resta dos veces', async () => {
+      const { page } = await render(
+        sale({ grand_total: 80000, total_with_interest: null, total_paid: 20000 }), [back({})],
+      );
+      expect(page.creditTotal()).toBe(80000);
+    });
+
+    it('un descuento de antes de pasar la venta a crédito no se resta otra vez', async () => {
+      const { page } = await render(sale({ grand_total: 80000, total_with_interest: 80000, total_paid: 20000 }), [back({})]);
+      expect(page.creditTotal()).toBe(80000);
+    });
+
+    it('sin descuento se ve igual: con intereses, sin devoluciones, debiendo o sin completar', async () => {
+      const { page } = await render(sale({ total_with_interest: 110000 }), []);
+      expect(page.creditTotal()).toBe(110000);
+      expect(page.paymentProgress()).toBe(36);
+      page.orderRefunds.set([
+        back({ order_effect: 'owed', order_discount_amount: 0 }), back({ id: 2, state: 'failed' }),
+      ] as never);
+      expect(page.creditTotal()).toBe(110000);
+    });
+  });
+
   it('QUI-1397: dinero devuelto que sigue debiendo — el neto es la venta completa', async () => {
     const paid = credit({ state: 'finished', payment_form: '1', order_installments: [], remaining_balance: 2000 });
     const owed = { id: 1, state: 'completed', amount: 2000, order_effect: 'owed', order_discount_amount: 0, refund_items: [] };
