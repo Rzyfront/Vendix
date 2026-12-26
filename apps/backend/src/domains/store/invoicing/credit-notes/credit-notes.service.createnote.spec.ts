@@ -147,6 +147,7 @@ describe('CreditNotesService — createNote extremo a extremo (F-INC6)', () => {
       remaining: jest.fn().mockResolvedValue(null),
       ...balanceOverrides,
     };
+    const emission_gate = { assertAreaActive: jest.fn(async (): Promise<void> => undefined) };
     const service = new CreditNotesService(
       prisma as never,
       invoice_number_generator as never,
@@ -154,13 +155,13 @@ describe('CreditNotesService — createNote extremo a extremo (F-INC6)', () => {
       {
         findFiscalAccountingEntityId: jest.fn(async () => ENTITY_ID),
       } as never,
-      { assertAreaActive: jest.fn(async () => undefined) } as never,
+      emission_gate as never,
       {} as never,
       new InvoiceCalculatorService(),
       credit_note_balance as never,
     );
 
-    return { service, prisma, created, created_items, created_taxes, invoice_number_generator, credit_note_balance };
+    return { service, prisma, created, created_items, created_taxes, invoice_number_generator, credit_note_balance, emission_gate };
   }
 
   const baseParent = (overrides: Record<string, any> = {}) => {
@@ -503,6 +504,51 @@ describe('CreditNotesService — createNote extremo a extremo (F-INC6)', () => {
         expect(enforceApproval).toHaveBeenCalledTimes(1);
         expect(h.invoice_number_generator.generateNextNumber).not.toHaveBeenCalled();
         expect(h.created).toHaveLength(0);
+      });
+
+      it.each(['pendiente', 'aprobada'])('con el área fiscal apagada se rechaza sin tocar la aprobación (%s)', async (state) => {
+        const h = governed();
+        const consume = jest.fn(async () => ({ count: 1 }));
+        Object.assign(h.prisma, { workflow_approval_gates: { updateMany: consume } });
+        if (state === 'aprobada') {
+          jest.mocked(enforceApproval).mockResolvedValue({ status: 'approved', gate: { id: 55 } } as never);
+        }
+        const area_off = Object.assign(new Error('área apagada'), { errorCode: 'INVOICING_AREA_001' });
+        h.emission_gate.assertAreaActive.mockRejectedValue(area_off);
+
+        await expect(h.create(7, [{ refund_id: 31, is_included: false }])).rejects.toBe(area_off);
+        expect(enforceApproval).not.toHaveBeenCalled();
+        expect(consume).not.toHaveBeenCalled();
+        expect(h.invoice_number_generator.generateNextNumber).not.toHaveBeenCalled();
+        expect(h.created).toHaveLength(0);
+      });
+
+      it('con el área encendida y aprobada: área, aprobación, número y un solo consumo en la transacción', async () => {
+        const h = governed();
+        const steps: string[] = [];
+        jest.mocked(enforceApproval).mockImplementation(async () => {
+          steps.push('aprobación');
+          return { status: 'approved', gate: { id: 55 } } as never;
+        });
+        h.emission_gate.assertAreaActive.mockImplementation(async () => { steps.push('área'); });
+        h.invoice_number_generator.generateNextNumber.mockImplementation(async () => {
+          steps.push('número');
+          return { invoice_number: 'NC1', resolution_id: 40 };
+        });
+        const consume = jest.fn(async () => { steps.push('consumo'); return { count: 1 }; });
+        Object.assign(h.prisma, { workflow_approval_gates: { updateMany: consume } });
+        const run = h.prisma.$transaction.getMockImplementation()!;
+        h.prisma.$transaction.mockImplementation(async (...args: unknown[]) => {
+          steps.push('transacción');
+          return run(...args);
+        });
+
+        await h.create(7, [{ refund_id: 31, is_included: false }]);
+        expect(steps).toEqual(['área', 'aprobación', 'número', 'transacción', 'consumo']);
+        expect(consume).toHaveBeenCalledWith(expect.objectContaining({
+          where: { id: 55, status: 'approved', consumed_at: null },
+        }));
+        expect(h.created).toHaveLength(1);
       });
     });
 

@@ -1080,12 +1080,13 @@ export class CreditNotesService {
       note_lines,
       creditDto,
     );
-    const gate = await approve();
-    // F2 (DT-4): plan → área → habilitación, con el texto de la nota.
+    // F2 (DT-4): plan → área → habilitación, con el texto de la nota. Va antes
+    // de la aprobación: no se pide para una nota que aquí se rechaza.
     await this.emissionGate.assertAreaActive(
       { organization_id: context.organization_id, store_id: context.store_id },
       type,
     );
+    const gate = await approve();
     const issue_date = dto.issue_date
       ? new Date(dto.issue_date)
       : new Date(localDateString(new Date(), await resolveStoreTimezone(this.prisma, context.store_id!)));
