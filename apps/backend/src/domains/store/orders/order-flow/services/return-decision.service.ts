@@ -6,6 +6,7 @@ import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 import { InventorySerialNumbersService } from '../../../inventory/serial-numbers/inventory-serial-numbers.service';
 import { SerialNumberEnforcementService } from '../../../inventory/serial-numbers/serial-number-enforcement.service';
 import { costLayerUnits } from '../../../inventory/shared/helpers/cost-layer-units.helper';
+import { restockAtSoldCost } from '../../../inventory/shared/helpers/restock-at-sold-cost.helper';
 import {
   OrderStockCommitService,
   soldCostOf,
@@ -622,22 +623,18 @@ export class ReturnDecisionService {
     let untracked_cost = 0;
     if (is_restock) {
       const units_before = await this.unitsRestockedBefore(tx, line.id);
-      const moved = await this.stockLevels.updateStock(
-        {
-          product_id: line.product_id,
-          variant_id: line.product_variant_id ?? undefined,
-          location_id,
-          quantity_change: quantity,
-          movement_type: 'return',
-          reason: text,
-          source_module: 'return_decision',
-          user_id,
-          create_movement: true,
-          afterCommit: after.stock,
-        },
-        tx,
-      );
-      returned_cost = Math.abs(Number(moved?.cost_snapshot?.total_cost ?? 0));
+      const { moved, cost } = await restockAtSoldCost(tx, this.stockLevels, { order_item_id: line.id }, {
+        product_id: line.product_id,
+        variant_id: line.product_variant_id ?? undefined,
+        location_id,
+        quantity_change: quantity,
+        reason: text,
+        source_module: 'return_decision',
+        user_id,
+        create_movement: true,
+        afterCommit: after.stock,
+      });
+      returned_cost = cost;
       if (!moved?.stock_level) untracked_cost = sold_cost;
       // Las adiciones vuelven con el producto: su costo también.
       returned_cost += await restockStockLineAddons(tx, this.stockLevels, {
@@ -647,6 +644,7 @@ export class ReturnDecisionService {
         reason: text,
         source_module: 'return_decision',
         user_id,
+        at_sold_cost: true,
         afterCommit: after.stock,
       });
     } else if (line.inventory_committed === true) {

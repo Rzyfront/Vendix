@@ -92,6 +92,12 @@ export interface UpdateStockParams {
    */
   movement_unit_cost?: number;
   /**
+   * QUI-1419 — la entrada devuelve mercancía vendida: repone su capa de costo y, con
+   * costo promedio, promedia el costo del saldo con el de lo que vuelve
+   * (`movement_unit_cost`). Sin esto quedan unidades sin costo guardado.
+   */
+  restores_cost?: boolean;
+  /**
    * Método de costeo a aplicar en movimientos de salida (consumo negativo).
    * Si no se provee, `executeStockUpdate` lo resuelve internamente vía
    * `CostingMethodResolverService` (precedencia ORG → STORE → default
@@ -415,6 +421,28 @@ export class StockLevelManager {
       }
     }
 
+    const restored_unit_cost =
+      params.restores_cost && params.quantity_change > 0
+        ? movementCostSnapshot.unit_cost
+        : 0;
+    if (restored_unit_cost > 0) {
+      const current = Number(
+        stockUpdateData.cost_per_unit ?? stock_level.cost_per_unit ?? 0,
+      );
+      // En PEPS el costo del saldo sale de las capas; el promedio no se toca.
+      if (
+        Math.abs(restored_unit_cost - current) >= 0.01 &&
+        (await this.resolveCostingMethodForStockUpdate(prisma, params, stock_level)) ===
+          'weighted_average'
+      ) {
+        const before = Math.max(0, stock_level.quantity_on_hand);
+        stockUpdateData.cost_per_unit = new Prisma.Decimal(
+          (before * current + params.quantity_change * restored_unit_cost) /
+            (before + params.quantity_change),
+        );
+      }
+    }
+
     let updated_stock: typeof stock_level;
     if (params.validate_availability && params.quantity_change < 0) {
       // The earlier availability read is only a helpful fast rejection.
@@ -509,10 +537,19 @@ export class StockLevelManager {
     }
 
     if (params.movement_type === 'transfer' && params.quantity_change > 0) {
-      await this.createTransferCostLayer(
+      await this.createEntryCostLayer(
         prisma,
         params,
         movementCostSnapshot.unit_cost,
+        updated_stock.quantity_on_hand,
+      );
+    }
+
+    if (restored_unit_cost > 0) {
+      await this.createEntryCostLayer(
+        prisma,
+        params,
+        restored_unit_cost,
         updated_stock.quantity_on_hand,
       );
     }
@@ -841,7 +878,7 @@ export class StockLevelManager {
       : resolve();
   }
 
-  private async createTransferCostLayer(
+  private async createEntryCostLayer(
     prisma: any,
     params: UpdateStockParams,
     unitCost: number,

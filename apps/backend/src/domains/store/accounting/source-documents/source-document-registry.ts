@@ -200,6 +200,7 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   commission: doc('Comisión de pago', 'payment'),
   // Devoluciones
   'refund.completed': doc('Devolución', 'refund'),
+  'refund.restocked': doc('Costo de lo devuelto', 'refund'),
   'refund.reclassification': doc('Devolución', 'refund'),
   'refund.discounted': doc('Devolución que quedó como descuento', 'refund'),
   'refund.self_withholding_reversal': doc('Reversa de autorretención (reembolso)', 'refund'),

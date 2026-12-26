@@ -1,7 +1,31 @@
 import { Prisma, refunds_state_enum } from '@prisma/client';
+import { RequestContextService } from '@common/context/request-context.service';
 import { StockLevelManager } from '../inventory/shared/services/stock-level-manager.service';
+import { restockAtSoldCost } from '../inventory/shared/helpers/restock-at-sold-cost.helper';
 import { decidedUnitsBack } from '../orders/order-flow/utils/return-decision.util';
 import { createAddonStockConverter, expandProduction } from './addon-consumption';
+
+/** Nota del movimiento con que salen y vuelven las adiciones de una línea vendida. */
+export const lineAddonsNote = (order_item_id: number, reason: string): string =>
+  `Adiciones de la línea ${order_item_id} (${reason})`;
+
+const HOUR_MS = 3_600_000;
+
+/**
+ * Movimientos con que salieron las adiciones de una línea. No llevan `order_item_id`:
+ * se reconocen por su nota, alrededor del momento en que se descontaron.
+ */
+function lineAddonsSold(line: {
+  id: number;
+  addons_consumed_at: Date | null;
+}): Prisma.inventory_transactionsWhereInput {
+  const at = line.addons_consumed_at?.getTime() ?? 0;
+  return {
+    organization_id: RequestContextService.getOrganizationId(),
+    created_at: { gte: new Date(at - HOUR_MS), lte: new Date(at + HOUR_MS) },
+    notes: { startsWith: `Adiciones de la línea ${line.id} (` },
+  };
+}
 
 /**
  * Adiciones que salieron con una línea de mostrador, por cantidad de unidades. `null`
@@ -22,6 +46,7 @@ export async function stockLineAddonConsumption(
       product_id: true,
       product_variant_id: true,
       quantity: true,
+      addons_consumed_at: true,
       order_item_options: true,
     },
   });
@@ -76,6 +101,8 @@ export async function restockStockLineAddons(
     reason: string;
     source_module: string;
     user_id?: number | null;
+    /** QUI-1419: vuelven al costo con el que salieron y con su capa de costo. */
+    at_sold_cost?: boolean;
     /** Avisos de existencias que esperan a que la transacción quede. */
     afterCommit?: Array<() => void>;
   },
@@ -100,24 +127,25 @@ export async function restockStockLineAddons(
       component.variant_id ?? undefined,
       tx,
     );
-    const moved = await stockLevelManager.updateStock(
-      {
-        product_id: component.product_id,
-        ...(component.variant_id ? { variant_id: component.variant_id } : {}),
-        location_id,
-        quantity_change: quantity,
-        movement_type: 'return',
-        reason: `Adiciones de la línea ${line.id} (${args.reason})`,
-        source_module: args.source_module,
-        user_id: args.user_id ?? undefined,
-        create_movement: true,
-        validate_availability: false,
-        // Vendido en negativo: se repone sobre el saldo real, sin inventar stock.
-        allow_negative: true,
-        ...(args.afterCommit ? { afterCommit: args.afterCommit } : {}),
-      },
-      tx,
-    );
+    const params = {
+      product_id: component.product_id,
+      ...(component.variant_id ? { variant_id: component.variant_id } : {}),
+      location_id,
+      quantity_change: quantity,
+      reason: lineAddonsNote(line.id, args.reason),
+      source_module: args.source_module,
+      user_id: args.user_id ?? undefined,
+      create_movement: true,
+      validate_availability: false,
+      // Vendido en negativo: se repone sobre el saldo real, sin inventar stock.
+      allow_negative: true,
+      ...(args.afterCommit ? { afterCommit: args.afterCommit } : {}),
+    };
+    if (args.at_sold_cost) {
+      total_cost += (await restockAtSoldCost(tx, stockLevelManager, lineAddonsSold(line), params)).cost;
+      continue;
+    }
+    const moved = await stockLevelManager.updateStock({ ...params, movement_type: 'return' }, tx);
     total_cost += Math.abs(Number(moved?.cost_snapshot?.total_cost ?? 0));
   }
   return total_cost;

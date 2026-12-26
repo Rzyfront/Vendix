@@ -13,6 +13,11 @@ import {
 } from '../../../payments/utils/credit-payment-legs.util';
 import { tracksNonCashPayments } from '../../../cash-registers/movements/cash-movement-policy.util';
 import { costLayerUnits } from '../../../inventory/shared/helpers/cost-layer-units.helper';
+import { restockAtSoldCost } from '../../../inventory/shared/helpers/restock-at-sold-cost.helper';
+import {
+  REFUND_RESTOCK_COST_EVENT,
+  type RefundRestockCostEvent,
+} from '../../shared/refund-restock-cost.event';
 import { assertComboRestockSupported } from '../utils/combo-restock.util';
 import {
   Injectable,
@@ -205,6 +210,8 @@ export interface DishRefundPostCommit {
     disposition: 'reuse' | 'waste';
     total_cost: number;
   }>;
+  /** QUI-1419 — costo con el que salió lo que volvió a la bodega (sin platos). */
+  restockedCost: number;
 }
 
 /** Fields of a returned line that decide its stock movement. */
@@ -330,6 +337,7 @@ function clearDishPostCommit(postCommit: DishRefundPostCommit): void {
   postCommit.cancelledTicketIds.length = 0;
   postCommit.updatedTicketIds.length = 0;
   postCommit.reclassJobs.length = 0;
+  postCommit.restockedCost = 0;
 }
 
 const CHANNEL_PAYMENT_STATES = ['succeeded', 'partially_refunded'];
@@ -2084,6 +2092,7 @@ export class RefundFlowService {
       cancelledTicketIds: [],
       updatedTicketIds: [],
       reclassJobs: [],
+      restockedCost: 0,
     };
 
     // B25 — tramos (pago + método + monto) calculados DENTRO de la tx: si el monto
@@ -2696,7 +2705,12 @@ export class RefundFlowService {
         // operator reconciliation, never thrown. Guarded no-op for refunds
         // without dish lines.
         await this.drainDishPostCommit(dishPostCommit, {
-          orderId, storeId: order.store_id, refundId: completedRefund.id, userId,
+          orderId,
+          orderNumber: order.order_number,
+          organizationId: order.stores?.organization_id,
+          storeId: order.store_id,
+          refundId: completedRefund.id,
+          userId,
         });
 
         this.logger.log(
@@ -2950,20 +2964,19 @@ export class RefundFlowService {
           : Math.round((refundedStockUnits * units) / item.quantity);
 
       if (item.inventory_action === 'restock' && item.location_id) {
-        if (units > 0) await this.stockLevelManager.updateStock(
-          {
+        if (units > 0) {
+          const { cost } = await restockAtSoldCost(tx, this.stockLevelManager, { order_item_id: orderItem.id }, {
             product_id: orderItem.products.id,
             variant_id: orderItem.product_variants?.id,
             location_id: item.location_id,
             quantity_change: stockUnits,
-            movement_type: 'return',
             reason: `Refund #${refundId}: ${reason}`,
             user_id: userId,
             order_item_id: orderItem.id,
             create_movement: true,
-          },
-          tx,
-        );
+          });
+          postCommit.restockedCost += cost;
+        }
 
         // Con el producto vuelven las adiciones que salieron con él. Las
         // unidades devueltas antes son las de reembolsos vigentes que
@@ -2976,13 +2989,14 @@ export class RefundFlowService {
           refund_id: refundId,
           ledger_states: REFUND_LEDGER_STATES,
         });
-        await restockStockLineAddons(tx, this.stockLevelManager, {
+        postCommit.restockedCost += await restockStockLineAddons(tx, this.stockLevelManager, {
           order_item_id: orderItem.id,
           units: Number(item.quantity) - back.discarded,
           units_before: returnedBefore,
           reason: `reembolso #${refundId}`,
           source_module: 'refund_addons',
           user_id: userId,
+          at_sold_cost: true,
         });
 
         // QUI-431 — serialized product returning to sellable stock: move
@@ -3286,12 +3300,37 @@ export class RefundFlowService {
     );
   }
 
-  /** Best-effort KDS events and COGS reclass collected by `moveRefundStock`. */
+  /** Best-effort KDS events and costs collected by `moveRefundStock`. */
   private async drainDishPostCommit(
     postCommit: DishRefundPostCommit,
-    ctx: { orderId: number; storeId: number; refundId: number; userId: number | null | undefined },
+    ctx: {
+      orderId: number;
+      orderNumber: string;
+      organizationId: number | null | undefined;
+      storeId: number;
+      refundId: number;
+      userId: number | null | undefined;
+    },
   ): Promise<void> {
     const { orderId, storeId, refundId, userId } = ctx;
+    if (postCommit.restockedCost > 0 && ctx.organizationId) {
+      const event: RefundRestockCostEvent = {
+        refund_id: refundId,
+        order_id: orderId,
+        order_number: ctx.orderNumber,
+        organization_id: ctx.organizationId,
+        store_id: storeId,
+        total_cost: Math.round(postCommit.restockedCost * 100) / 100,
+        user_id: userId ?? undefined,
+      };
+      try {
+        this.eventEmitter.emit(REFUND_RESTOCK_COST_EVENT, event);
+      } catch (error) {
+        this.logger.error(
+          `Refund #${refundId}: restocked cost ${event.total_cost} could not be announced: ${errorText(error)}`,
+        );
+      }
+    }
     const kds = this.kitchenFireService;
     for (const ticketId of postCommit.cancelledTicketIds) {
       try {
@@ -5150,6 +5189,7 @@ export class RefundFlowService {
       cancelledTicketIds: [],
       updatedTicketIds: [],
       reclassJobs: [],
+      restockedCost: 0,
     };
     if (
       targetState === 'completed' &&
@@ -5499,7 +5539,12 @@ export class RefundFlowService {
       throw error;
     }
     await this.drainDishPostCommit(dishPostCommit, {
-      orderId, storeId: order.store_id, refundId, userId,
+      orderId,
+      orderNumber: order.order_number,
+      organizationId: order.stores.organization_id,
+      storeId: order.store_id,
+      refundId,
+      userId,
     });
     if (targetState === 'failed') this.emitRefundFailed(order, refundId);
     // QUI-1361 — al cancelar el crédito, la reversa dejó esta parte para el

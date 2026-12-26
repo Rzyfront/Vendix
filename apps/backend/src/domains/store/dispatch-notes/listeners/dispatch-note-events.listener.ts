@@ -2097,6 +2097,7 @@ export class DispatchNoteEventsListener {
               location_id,
               quantity_change: move.quantity,
               movement_type: 'return',
+              restores_cost: true,
               reason: `Customer return remisión #${dispatch_note.id}`,
               user_id,
               create_movement: true,

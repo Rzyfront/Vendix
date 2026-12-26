@@ -1,3 +1,4 @@
+import type { RefundRestockCostEvent } from '../../orders/shared/refund-restock-cost.event';
 import type { ReturnDecisionCostEvent } from '../../orders/shared/return-decision-cost.event';
 import { unbookedRefundAmount } from './manual-refund-accounting.util';
 import { readManualItems } from '../../invoicing/credit-notes/manual-return-note.util';
@@ -4972,6 +4973,7 @@ export class AutoEntryService {
       'dispatch_note.received': 'auto_inventory',
       'return_decision.delivered': 'auto_inventory',
       'return_decision.returned': 'auto_inventory',
+      'refund.restocked': 'auto_inventory',
       'dispatch_note.void': 'adjustment',
       cash_register_opened: 'adjustment',
       cash_register_closed: 'adjustment',
@@ -10659,6 +10661,88 @@ export class AutoEntryService {
       lines,
       user_id: data.user_id,
     });
+  }
+
+  /**
+   * QUI-1419 — un reembolso repuso mercancía: DR inventario / CR costo, por el costo con
+   * el que salió. Uno por reembolso. Va aparte de `refund.completed`, que solo mueve la
+   * venta. Los platos no llegan aquí: su costo lo mueve `order_item.prepared_disposition`.
+   */
+  async onRefundRestocked(data: RefundRestockCostEvent) {
+    const total = Number(data.total_cost || 0);
+    if (total <= 0) return null;
+    const text = `Producto devuelto — pedido ${data.order_number}`;
+    const event_data: AutoEntryEventData = {
+      source_type: 'refund.restocked',
+      source_id: data.refund_id,
+      organization_id: data.organization_id,
+      store_id: data.store_id,
+      description: text,
+      lines: await Promise.all([
+        this.resolveAccountLine(
+          data.organization_id, 'dispatch_note.return.inventory', text, total, 0, data.store_id,
+        ),
+        this.resolveAccountLine(
+          data.organization_id, 'dispatch_note.return.cogs', text, 0, total, data.store_id,
+        ),
+      ]),
+      user_id: data.user_id,
+    };
+    if (
+      (await this.autoAccountingAllowed(event_data)) &&
+      !(await this.saleCostIsBooked(data.organization_id, data.order_id))
+    ) {
+      await this.entry_failure_service.recordSkip({
+        organization_id: data.organization_id,
+        store_id: data.store_id,
+        source_type: event_data.source_type,
+        source_id: event_data.source_id,
+        cause: 'SKIPPED_SALE_COST_NOT_BOOKED',
+        detail: `La venta ${data.order_number} no tiene asiento de costo: no hay costo que devolver.`,
+        event_payload: event_data,
+      });
+      return null;
+    }
+    return this.createAutoEntry(event_data);
+  }
+
+  /**
+   * ¿El costo de esta venta está en los libros, o en la bandeja por entrar? Algunas
+   * ventas sacan inventario sin asiento de costo (pago digital confirmado después,
+   * cuentas separadas): devolverles un costo que nunca se cargó dejaría costo negativo.
+   */
+  private async saleCostIsBooked(organization_id: number, order_id: number): Promise<boolean> {
+    const db = this.prisma.withoutScope();
+    const [notes, productions] = await Promise.all([
+      db.dispatch_notes.findMany({
+        where: { order_id, store: { organization_id } },
+        select: { id: true },
+      }),
+      db.production_orders.findMany({
+        where: { order_id, store: { organization_id } },
+        select: { id: true },
+      }),
+    ]);
+    const sources = [
+      { source_type: 'order.completed', source_id: order_id },
+      { source_type: 'dispatch_note.delivered', source_id: { in: notes.map((n) => n.id) } },
+      { source_type: 'production.sale_cogs', source_id: { in: productions.map((p) => p.id) } },
+    ];
+    const booked = await db.accounting_entries.findFirst({
+      where: { organization_id, status: { not: 'voided' }, OR: sources },
+      select: { id: true },
+    });
+    if (booked) return true;
+    const pending = await db.accounting_entry_failures.findFirst({
+      where: {
+        organization_id,
+        resolved_at: null,
+        NOT: { error_message: { startsWith: 'SKIPPED_' } },
+        OR: sources,
+      },
+      select: { id: true },
+    });
+    return pending !== null;
   }
 
   /**
