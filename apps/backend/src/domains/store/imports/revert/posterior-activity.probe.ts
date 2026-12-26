@@ -732,6 +732,50 @@ export type PosteriorProbeCtx = Pick<RevertCtx, 'tx' | 'now'> & {
 export class PosteriorProbeShared {
   readonly runs = new Map<string, Promise<PosteriorProbeRun | null>>();
   readonly columns = new Map<string, Promise<ReadonlySet<string>>>();
+  /** Cost effects of what was already undone, by column (`costKey`). */
+  readonly settledCosts = new Map<string, Promise<ReadonlyMap<string, readonly ImportRunEffect[]>>>();
+  private ofItem: ReadonlyMap<number, readonly ImportRunEffect[]> | null = null;
+  private costs: ReadonlyMap<string, readonly ImportRunEffect[]> = new Map();
+
+  /** `effects` = every one of `itemIds`, all the records still to be undone: they are not read again. */
+  know(itemIds: Iterable<number>, effects: readonly ImportRunEffect[]): void {
+    const ofItem = new Map<number, ImportRunEffect[]>([...itemIds].map((id) => [id, []]));
+    for (const effect of effects) ofItem.get(effect.item_id)?.push(effect);
+    this.ofItem = ofItem;
+    this.costs = byCostColumn(effects);
+  }
+
+  /** Effects of `ids` in the order of the table; `null` when one of them is not known. */
+  effectsOf(ids: readonly number[]): ImportRunEffect[] | null {
+    const known = this.ofItem;
+    if (!known || !ids.every((id) => known.has(id))) return null;
+    return ids.flatMap((id) => known.get(id) as readonly ImportRunEffect[]).sort((a, b) => a.id - b.id);
+  }
+
+  /** Cost effects, of any item, over the columns `ids` wrote; same as {@link effectsOf}. */
+  async costEffectsOf(
+    ids: readonly number[],
+    settled: () => Promise<ReadonlyMap<string, readonly ImportRunEffect[]>>,
+  ): Promise<ImportRunEffect[] | null> {
+    const own = this.effectsOf(ids);
+    if (!own) return null;
+    const undone = await settled();
+    return [...byCostColumn(own).keys()]
+      .flatMap((key) => [
+        ...(this.costs.get(key) ?? []),
+        ...(undone.get(key) ?? []).filter((effect) => !this.ofItem?.has(effect.item_id)),
+      ])
+      .sort((a, b) => a.id - b.id);
+  }
+}
+
+/** `cost_price_change` effects by the column they wrote. */
+function byCostColumn(effects: readonly ImportRunEffect[]): Map<string, ImportRunEffect[]> {
+  const out = new Map<string, ImportRunEffect[]>();
+  for (const effect of effects) {
+    if (effect.kind === 'cost_price_change' && effect.ref_id !== null) pushTo(out, costKey(effect.ref_table, effect.ref_id), effect);
+  }
+  return out;
 }
 
 /** `map.get(key)`, read the first time. */
@@ -895,6 +939,8 @@ export class PosteriorActivityProbe {
   ): Promise<ImportRunEffect[]> {
     const ids = items.map((item) => item.id);
     if (ids.length === 0) return [];
+    const known = this.shared.effectsOf(ids);
+    if (known) return known;
     return this.readEffects(
       importScopedSql`
         SELECT ${effectColumns()} FROM "import_run_effects" f
@@ -913,6 +959,8 @@ export class PosteriorActivityProbe {
     if (items) {
       const ids = items.map((item) => item.id);
       if (ids.length === 0) return [];
+      const known = await this.shared.costEffectsOf(ids, () => this.settledCosts());
+      if (known) return known;
       return this.readEffects(
         importScopedSql`
           SELECT ${effectColumns()} FROM "import_run_effects" f
@@ -931,6 +979,21 @@ export class PosteriorActivityProbe {
         WHERE f."run_id" = ${this.run.run_id} AND ${tenantSql(this.storeScope, 'f')}
           AND f."kind" = 'cost_price_change'
         ORDER BY f."id"`,
+    );
+  }
+
+  private settledCosts(): Promise<ReadonlyMap<string, readonly ImportRunEffect[]>> {
+    return once(this.shared.settledCosts, `${this.run.store_id}:${this.run.run_id}`, async () =>
+      byCostColumn(
+        await this.readEffects(
+          importScopedSql`
+            SELECT ${effectColumns()} FROM "import_run_effects" f
+            JOIN "import_run_items" i ON i."id" = f."item_id" AND i."run_id" = f."run_id"
+            WHERE f."run_id" = ${this.run.run_id} AND ${tenantSql(this.storeScope, 'f')}
+              AND f."kind" = 'cost_price_change' AND i."revert_status" NOT IN ('pending', 'blocked', 'failed')
+            ORDER BY f."id"`,
+        ),
+      ),
     );
   }
 

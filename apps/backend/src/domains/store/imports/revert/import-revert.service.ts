@@ -2256,7 +2256,9 @@ export class ImportRevertService {
     const kept_item_ids = [...data.live, ...data.unavailable]
       .filter((i) => i.revert_status !== 'pending' && !inScope.has(i.id))
       .map((i) => i.id);
-    const signals = await this.engine.probe(run, plan.scope, { revert_public_id: randomUUID(), now, kept_item_ids, shared: new PosteriorProbeShared() }, true, tx);
+    const shared = new PosteriorProbeShared();
+    shared.know([...data.live, ...data.unavailable].map((i) => i.id), data.effects);
+    const signals = await this.engine.probe(run, plan.scope, { revert_public_id: randomUUID(), now, kept_item_ids, shared }, true, tx);
     const { held } = this.engine.blocks(data, plan.scope, signals);
     const blocks = [...held.values()].filter((b) => inScope.has(b.item_id)).sort((a, b) => a.item_id - b.item_id);
     // What is already gone (undone, or deleted by hand) does not hold anything.

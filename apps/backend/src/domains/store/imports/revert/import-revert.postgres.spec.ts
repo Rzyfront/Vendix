@@ -678,6 +678,28 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
     expect(await read([1])).toEqual([...chain, [Number(items[1].id), 2_000_000_000]]);
     expect(await read()).toEqual(await read([1]));
     expect(await read([])).toEqual([]);
+    // A preview already has the effects of what is left: it answers the same as the database, also of what was undone.
+    const sameAsRead = async () => {
+      const run = (await store.loadRun(db(), who.store_id, job.run_id)) as any;
+      const data = await inStore(who, () => engine.planData(db(), run));
+      const live = [...data.live, ...data.unavailable];
+      const shared = new PosteriorProbeShared();
+      shared.know(live.map((i) => i.id), data.effects);
+      const [known, fresh] = await Promise.all([shared, undefined].map((s) => PosteriorActivityProbe.open(live, { tx: db(), now: new Date(), shared: s })));
+      let costs = 0;
+      for (const list of [live, ...live.map((i) => [i])]) {
+        expect(await known!.loadEffects(list)).toEqual(await fresh!.loadEffects(list));
+        const expected = await fresh!.loadCostEffects(list);
+        expect(await known!.loadCostEffects(list)).toEqual(expected);
+        costs += expected.length;
+      }
+      return costs;
+    };
+    expect(await sameAsRead()).toBeGreaterThan(0);
+    // One already undone: its costs are not among the live ones, and still count for the other.
+    await db().import_run_items.update({ where: { id: items[0].id }, data: { revert_status: 'reverted' } });
+    expect(await sameAsRead()).toBeGreaterThan(0);
+    await db().import_run_items.update({ where: { id: items[0].id }, data: { revert_status: 'pending' } });
     expect((await preview(who, job, chosen)).preview).toMatchObject({
       to_revert: 2, blocked_total: 0, dragged: [{ target: 'inventory_adjustments', count: 1 }],
     });
