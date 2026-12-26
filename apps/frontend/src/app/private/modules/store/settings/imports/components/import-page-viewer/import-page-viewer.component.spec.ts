@@ -7,7 +7,7 @@ import { importSourceFixture } from '../../state/import-run.testing';
 import { IMPORT_PANEL_SCREEN } from '../import-table-editor/table-editor-model';
 import { type ImportPageReader, ImportPageViewerComponent, importRowLine } from './import-page-viewer.component';
 
-const PIXEL = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=';
+const PIXEL = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 
 /** Como encargado, en Revisar, quiero ver la hoja original al lado de lo leído, para comparar sin abrir el archivo. */
 describe('ImportPageViewer (u5-03, §14.4 «Origen» · §11.2)', () => {

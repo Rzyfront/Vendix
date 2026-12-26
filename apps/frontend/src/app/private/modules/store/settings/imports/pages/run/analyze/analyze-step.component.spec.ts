@@ -677,7 +677,7 @@ describe('Analizando (u5-02a, §14.4 · §18.4)', () => {
       const dialog = root().querySelector<HTMLElement>('app-import-manual-entry [role="dialog"]')!;
       expect(dialog.textContent).toContain('¿Qué datos hay en esta página?');
       const page = http.expectOne(`${url}/sources/1/pages/19`);
-      page.flush({ success: true, data: { image_url: 'data:image/gif;base64,R0lGODlhAQABAAAAACw=' } });
+      page.flush({ success: true, data: { image_url: 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7' } });
       buttonByText('Cancelar', dialog).click();
       harness.detectChanges();
 

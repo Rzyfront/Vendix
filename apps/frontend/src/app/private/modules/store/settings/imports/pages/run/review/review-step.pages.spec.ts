@@ -9,6 +9,7 @@ import { environment } from '../../../../../../../../../environments/environment
 import { SubscriptionAccessService } from '../../../../../../../../core/services/subscription-access.service';
 import { ICON_REGISTRY } from '../../../../../../../../shared/components/icon/icons.registry';
 import { ToastService } from '../../../../../../../../shared/components/toast/toast.service';
+import { IMPORT_ENABLED_SCOPE } from '../../../../../../../../shared/constants/import-decisions';
 import type { ImportDecisionView, ImportSplitView } from '../../../../../../../../shared/constants/imports-contract';
 import { IMPORT_PANEL_SCREEN, IMPORT_WIDE_SCREEN } from '../../../components/import-table-editor/table-editor-model';
 import { ImportProgressSse } from '../../../services/import-progress.sse';
@@ -28,7 +29,7 @@ import {
 } from './review.testing';
 
 const RUN = `${environment.apiUrl}/store/imports/imp_test_1`;
-const PIXEL = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=';
+const PIXEL = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 const ok = <T>(data: T) => ({ success: true, data });
 const settle = async (rounds = 6): Promise<void> => {
   for (let i = 0; i < rounds; i++) await new Promise((resolve) => setTimeout(resolve, 0));
@@ -76,7 +77,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
         { provide: ToastService, useValue: toast },
         { provide: IMPORT_WIDE_SCREEN, useFactory: () => wide },
         { provide: IMPORT_PANEL_SCREEN, useFactory: () => panel },
-        { provide: SubscriptionAccessService, useValue: { getAiUsageReport: () => Promise.resolve(null) } },
+        { provide: SubscriptionAccessService, useValue: { getAiUsageReport: () => Promise.resolve({ periodStart: null, consumption: null }) } },
         ...importReviewProviders(),
       ],
     });
@@ -263,6 +264,11 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
     });
 
     it('en Stock, «Qué hacer» y la tarjeta son la misma decisión: nada elegido hasta responder, y al responder cambia', async () => {
+      // «Conteo» se enciende con la fase que cambia lo que ya existe (D21).
+      const scope = IMPORT_ENABLED_SCOPE as { existing_choices: readonly string[] };
+      const before = scope.existing_choices;
+      scope.existing_choices = ['keep', 'update'];
+      closeScope = () => (scope.existing_choices = before);
       const movement = importDecisionFixture({
         kind: 'movement', impact: 'high', status: 'open',
         options: [{ value: 'initial_stock', label: 'initial_stock' }, { value: 'stock_count', label: 'stock_count' }],
@@ -762,7 +768,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
         name.value = `Camisa ${n}`;
         name.dispatchEvent(new Event('input'));
         await press(byText('Guardar cambios', form));
-        const written = await accept('PATCH', `/tables/20/rows/m:${n}`);
+        const written = await accept('PATCH', `/tables/20/rows/m%3A${n}`);
         expect((written.request.body as { cells: object }).cells).toEqual({ '0': `Camisa ${n}` });
       }
       expect(primary().textContent).toContain('Cargar 2 registros');

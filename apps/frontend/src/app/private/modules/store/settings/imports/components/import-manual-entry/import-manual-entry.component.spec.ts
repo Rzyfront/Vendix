@@ -5,7 +5,7 @@ import { importReviewProviders } from '../../pages/run/review/review.testing';
 import { importSourceFixture } from '../../state/import-run.testing';
 import { ImportManualEntryComponent, type ImportManualStart, importUnreadPages } from './import-manual-entry.component';
 
-const PIXEL = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=';
+const PIXEL = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 const photo = importSourceFixture({ source_id: 1, file_name: 'lista.jpg', format: 'image', pages_unread: [1] });
 const scan = importSourceFixture({ source_id: 2, file_name: 'factura.pdf', format: 'pdf', pages_unread: [2, 5] });
 
