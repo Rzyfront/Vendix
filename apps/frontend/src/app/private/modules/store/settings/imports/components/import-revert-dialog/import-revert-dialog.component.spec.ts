@@ -226,7 +226,7 @@ describe('Diálogo Deshacer (u5-06a, §9.5 · §14.4)', () => {
     );
     await new Promise((resolve) => setTimeout(resolve, 50));
     fixture.detectChanges();
-    expect(clean(el().querySelector('app-import-revert-download [role="alert"]'))).not.toBe('');
+    expect(clean(el().querySelector('app-import-revert-download [role="alert"]'))).toBe('No tienes permiso para deshacer Productos.');
   });
 
   it('una aprobación rechazada dice quién y por qué, y no se cuenta como en espera; un bloqueado dice su texto', () => {
@@ -258,6 +258,21 @@ describe('Diálogo Deshacer (u5-06a, §9.5 · §14.4)', () => {
     expect(clean(el().querySelector('[data-testid="blocked"] li'))).toBe(
       'productos_siigo.xlsx · Hoja1, fila 2 · Camiseta · XL · Rechazada por Marta Ruiz: El conteo ya se cerró',
     );
+  });
+
+  it('rechazada a otra persona: se dice quién y por qué, y quien mira todavía puede solicitar la suya', () => {
+    open(productsRun());
+    answer({
+      to_revert: 5,
+      records: [importRevertRecordsFixture('inventory_adjustments', { reverted: 5, blocked: 1 })],
+      approval: {
+        required: 1, requested: 0, approved: 0, rejected: 0, pending: 0, unrequested: 1,
+        rejections: [{ by: 'Marta Ruiz', reason: 'El conteo ya se cerró', count: 1 }],
+      },
+    });
+    expect(part('approval')).toContain('Rechazada por Marta Ruiz: El conteo ya se cerró');
+    expect(part('approval')).not.toContain('necesita aprobación');
+    expect(el().querySelector('[data-testid="approval-request"]')).not.toBeNull();
   });
 
   it('por módulo: quitar uno vuelve a calcular; lo que depende de otro va marcado y fijo, con su motivo', () => {

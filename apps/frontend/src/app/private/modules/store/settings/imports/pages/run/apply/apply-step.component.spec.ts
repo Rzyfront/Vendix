@@ -824,11 +824,15 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       });
       expect(button('Reintentar los bloqueados')).toBeDefined();
       expect(part('revert-summary')).toContain('10 bloqueados · 4 esperan aprobación');
+      expect(part('blocked')).not.toBe('');
       await new Promise((resolve) => setTimeout(resolve, 1600));
       fixture.detectChanges();
       expect(button('Reintentar los bloqueados')).toBeUndefined();
       expect(button('Solicitar aprobación')).toBeUndefined();
       expect(part('undo-until')).toBe('');
+      // The list of before says 10: the summary and the file have all of them.
+      expect(part('blocked')).toBe('');
+      expect(button('Descargar bloqueados')).toBeDefined();
       expect(part('revert-summary')).toContain('14 bloqueados');
       expect(stats()[1]).toContain('Bloqueados14');
     });

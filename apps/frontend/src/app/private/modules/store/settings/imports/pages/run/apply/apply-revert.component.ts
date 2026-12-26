@@ -87,15 +87,13 @@ const DOCUMENT_ROUTES: Readonly<Record<ImportRevertDocuments['kind'], { route: s
             @if (last()?.unrecognised; as rows) {
               <p class="text-text-primary" data-testid="revert-unrecognised">{{ copy.unrecognised(rows) }}</p>
             }
-            @if (left(); as rest) {
-              @if (canUndo()) {
-                <app-import-revert-approval
-                  [publicId]="run.public_id"
-                  [request]="everything"
-                  [preview]="rest"
-                  (requested)="again()"
-                />
-              }
+            @if (rest(); as rest) {
+              <app-import-revert-approval
+                [publicId]="run.public_id"
+                [request]="everything"
+                [preview]="rest"
+                (requested)="again()"
+              />
               <app-import-revert-blocked [preview]="rest" />
             }
             @if (canDownload()) {
@@ -181,6 +179,11 @@ export class ApplyRevertComponent {
     const view = this.view();
     return !!view && this.inTime() && canUndoImport(view, (name) => this.can(name));
   });
+  /**
+   * What to list of `left`: its figures are of before the deadline, so past it
+   * only the summary and the file speak, as when the import is opened then.
+   */
+  readonly rest = computed(() => (this.canUndo() ? this.left() : null));
   /** The import has been through an undo, even one that changed nothing. */
   readonly undone = computed(() => {
     const view = this.view();
