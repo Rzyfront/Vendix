@@ -149,7 +149,7 @@ import {
   refundedOnCancelledLines,
 } from '../../shared/refund-cancelled-lines.util';
 import { refundTipCents } from '../utils/refund-tip.util';
-import { decidedNotRefunded } from '../utils/return-decision.util';
+import { decidedNotRefunded, decidedUnitsBack } from '../utils/return-decision.util';
 import { totalsAfterRefund } from '../../shared/cancellation-refund-split.util';
 
 // order-truth-and-invoice-tz plan (B1b) — was a hand-synced local copy of
@@ -3034,10 +3034,7 @@ export class RefundFlowService {
         order_id: input.orderId,
         order_item_id: { in: [...returned.keys()] },
         decision: { notIn: ['refund', 'store_credit'] },
-        inventory_action: { not: 'no_return' },
-        OR: [{ replacement_status: null }, { replacement_status: { not: 'delivered' } }],
       },
-      select: { order_item_id: true, quantity: true },
     });
     for (const item of input.items) {
       const line = input.orderItems.find((oi) => oi.id === item.order_item_id);
@@ -3046,19 +3043,20 @@ export class RefundFlowService {
       const rows = refunded.filter((row) => row.order_item_id === item.order_item_id);
       const is_own = (row: { refund_id: number }) =>
         input.refundId != null && row.refund_id === input.refundId;
-      const decided_units = decided
-        .filter((row) => row.order_item_id === item.order_item_id)
-        .reduce((sum, row) => sum + row.quantity, 0);
+      const before = rows.filter((row) => !is_own(row));
+      const decided_units = decidedUnitsBack(
+        before, decided.filter((row) => row.order_item_id === item.order_item_id),
+      );
       result.set(
         item.order_item_id,
         unitsBackByRoute(back, {
           sold: Number(line.quantity),
-          before: rows.filter((row) => !is_own(row)),
+          before,
           quantity: Number(item.quantity),
           decided_back:
             item.inventory_action === 'no_return'
               ? 0
-              : decidedNotRefunded(decided_units, rows.filter((row) => !is_own(row))),
+              : decidedNotRefunded(decided_units, before),
           asked:
             item.route_returned_quantity ??
             rows.find(is_own)?.route_returned_quantity,
@@ -3963,7 +3961,9 @@ export class RefundFlowService {
       // QUI-1402 — los insumos de estas unidades ya volvieron por una decisión, a su costo.
       decidedUnits = Math.min(
         Math.max(0, soldQuantity - cumAfter),
-        decidedNotRefunded(await restockedDecisionUnits(tx, orderItemId), ledger),
+        decidedNotRefunded(
+          await restockedDecisionUnits(tx, orderItemId, REFUND_LEDGER_STATES), ledger,
+        ),
       );
       cumAfter += decidedUnits;
     }

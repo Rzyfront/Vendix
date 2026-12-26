@@ -901,7 +901,7 @@ export class ReturnDecisionService {
     });
     return (
       refunded.reduce((sum, row) => sum + Number(row.quantity), 0) +
-      (await restockedDecisionUnits(tx, order_item_id))
+      (await restockedDecisionUnits(tx, order_item_id, REFUND_LEDGER_STATES))
     );
   }
 

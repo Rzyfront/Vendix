@@ -220,6 +220,7 @@ import {
   AuditResource,
 } from '@common/audit/audit.service';
 import { COMPLETED_REFUNDS_NET_SELECT, REFUND_ITEMS_NET_SELECT } from '../shared/refund-cancelled-lines.util';
+import { REFUND_LEDGER_STATES } from './services/refund-calculation.service';
 import {
   RefundFlowService,
   type CancellationLegRefundResult,
@@ -895,7 +896,9 @@ export class OrderFlowService {
           },
         });
     // QUI-1402 — los insumos de lo que ya volvió en una devolución no vuelven otra vez.
-    const back = disposition === 'reuse' ? await restockedDecisionUnits(tx, orderItemId) : 0;
+    const back = disposition === 'reuse'
+      ? await restockedDecisionUnits(tx, orderItemId, REFUND_LEDGER_STATES)
+      : 0;
     const sold = back > 0
       ? (await tx.order_items.findUniqueOrThrow({
           where: { id: orderItemId }, select: { quantity: true },

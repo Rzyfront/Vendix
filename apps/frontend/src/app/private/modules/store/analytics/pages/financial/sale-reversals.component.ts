@@ -43,6 +43,7 @@ import {
   cashSessionOptionLabel,
 } from '../../../shared/utils/cash-session-option.util';
 import { AnalyticsRefreshService, Refreshable } from '../../../shared/services/analytics-refresh.service';
+import { dateRangeToQueryParams } from '../../../shared/utils/date-range-params.util';
 import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
 import { ExportButtonComponent } from '../../components/export-button/export-button.component';
 import { DateRangeFilter } from '../../interfaces/analytics.interface';
@@ -179,6 +180,8 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
 
   /** Rango compartido con las demás vistas de Analíticas y Reportes. */
   readonly dateRange = inject(DateRangeSyncService).dateRange;
+  /** QUI-1402 — «Reembolsos» tiene lo que se resolvió sin devolver dinero. */
+  readonly refundsParams = computed(() => dateRangeToQueryParams(this.dateRange()));
   private readonly multi = signal(noMulti());
   /** QUI-1378 — with a session chosen, the period does not apply. */
   private readonly cashSessionId = signal<string | null>(null);

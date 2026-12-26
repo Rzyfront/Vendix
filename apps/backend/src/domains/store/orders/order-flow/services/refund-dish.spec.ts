@@ -198,7 +198,12 @@ describe('RefundFlowService — gate de platos (paso 6, CP-REFUND-FLOW-REDESIGN)
     const t = tx({
       inventory_transactions: { findMany: jest.fn().mockResolvedValue([consumedLeaf()]) },
       refund_items: { findMany: jest.fn().mockResolvedValue([{ quantity: 1, inventory_action: 'restock' }]) },
-      order_return_decisions: { findMany: jest.fn().mockResolvedValue([{ quantity: 1 }]) },
+      order_return_decisions: {
+        findMany: jest.fn().mockResolvedValue([{
+          id: 1, decision: 'customer_assumes', quantity: 1, inventory_action: 'restock',
+          replacement_status: null, created_at: new Date(), replacement_at: null,
+        }]),
+      },
     });
     const i = input({ fired: true, item: dishItem({ quantity: 1 }) });
 
